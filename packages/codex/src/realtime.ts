@@ -16,7 +16,7 @@ import {
   CODEX_REALTIME_INITIAL_ITEMS_MAX_COUNT,
   CODEX_REALTIME_INITIAL_ITEMS_MAX_TOKENS,
   type CodexRealtimeInitialItem,
-} from "./realtime-v3";
+} from "@opengeni/contracts/codex-realtime-v3";
 
 const MAX_REALTIME_SDP_BYTES = 1024 * 1024;
 const MAX_REALTIME_PROVIDER_VALUE_LENGTH = 128;

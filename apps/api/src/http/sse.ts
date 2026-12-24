@@ -28,6 +28,36 @@ import { subscribeSessionListHints, type SessionListHintIds } from "./session-li
 const SESSION_REPLAY_PAGE_SIZE = 100;
 const SESSION_REPLAY_PAGE_MAX_BYTES = 8 * 1024 * 1024;
 const WORKSPACE_CONTROL_REPLAY_PAGE_SIZE = 100;
+
+/**
+ * Durable catch-up reads that a NATS recovery signal starts, running at once
+ * per API process. Every open stream catches up on the same signal, so this
+ * keeps the wave well below the API database pool (32 connections by
+ * default, OPENGENI_API_DATABASE_POOL_MAX) and leaves connections for
+ * requests and readiness checks. Measured on PostgreSQL 17 with 8,000 open
+ * streams: uncapped, a request waited up to 7.4 s behind the wave; at 8 the
+ * slowest took 35 ms and the wave finished sooner (6.9 s against 7.5 s).
+ * Only the read waits: writing to a slow client never holds a slot.
+ */
+export const SSE_RECOVERY_READ_CONCURRENCY = 8;
+
+function createReadGate(limit: number) {
+  let active = 0;
+  const waiting: Array<() => void> = [];
+  return async <T>(read: () => Promise<T>): Promise<T> => {
+    if (active < limit) active += 1;
+    else await new Promise<void>((resolve) => waiting.push(resolve));
+    try {
+      return await read();
+    } finally {
+      // Hand the slot straight to the next waiter, or free it.
+      const next = waiting.shift();
+      if (next) next();
+      else active -= 1;
+    }
+  };
+}
+const recoveryRead = createReadGate(SSE_RECOVERY_READ_CONCURRENCY);
 export const SSE_QUEUED_FRAME_MAX_COUNT = 1;
 export const SSE_WRITE_STALL_TIMEOUT_MS = 30_000;
 export const SSE_HEARTBEAT_INTERVAL_MS = 15_000;
@@ -378,7 +408,7 @@ export async function sseSessionStream(
     writeTail = write.catch(() => {});
     return write;
   };
-  const deliverDurableThrough = async (targetSequence?: number) => {
+  const deliverDurableThrough = async (targetSequence?: number, afterRecovery = false) => {
     while (true) {
       if (targetSequence !== undefined && lastSent >= targetSequence) return;
       const previousLastSent = lastSent;
@@ -386,11 +416,19 @@ export async function sseSessionStream(
         targetSequence === undefined
           ? SESSION_REPLAY_PAGE_SIZE
           : Math.min(SESSION_REPLAY_PAGE_SIZE, targetSequence - lastSent);
-      const replayPage = await listSessionEventPage(db, workspaceId, sessionId, {
-        after: lastSent,
-        limit,
-        maxBytes: SESSION_REPLAY_PAGE_MAX_BYTES,
-      });
+      const readPage = () =>
+        listSessionEventPage(db, workspaceId, sessionId, {
+          after: lastSent,
+          limit,
+          maxBytes: SESSION_REPLAY_PAGE_MAX_BYTES,
+        });
+      // A stream that closed while queued for a recovery slot skips its read.
+      const replayPage = afterRecovery
+        ? await recoveryRead(() => {
+            if (channel.stopped()) throw new SseStreamStoppedError();
+            return readPage();
+          })
+        : await readPage();
       const page = replayPage.events;
       const eligible =
         targetSequence === undefined
@@ -431,8 +469,13 @@ export async function sseSessionStream(
     }
   };
   let durableDeliveryTail = Promise.resolve();
-  const reconcileDurableThrough = (targetSequence?: number): Promise<void> => {
-    const deliveryRun = durableDeliveryTail.then(() => deliverDurableThrough(targetSequence));
+  const reconcileDurableThrough = (
+    targetSequence?: number,
+    afterRecovery = false,
+  ): Promise<void> => {
+    const deliveryRun = durableDeliveryTail.then(() =>
+      deliverDurableThrough(targetSequence, afterRecovery),
+    );
     durableDeliveryTail = deliveryRun.catch(() => {});
     return deliveryRun;
   };
@@ -455,7 +498,7 @@ export async function sseSessionStream(
         // catch-up. Postgres is authoritative, so that later read covers every
         // disconnect window without one query per heartbeat or buffered event.
         reconnectReconcilePending = false;
-        await reconcileDurableThrough();
+        await reconcileDurableThrough(undefined, true);
       }
     })()
       .catch((error) => {
@@ -628,6 +671,7 @@ export async function sseWorkspaceControlStream(
   let unsubscribe: (() => void) | null = null;
   let delivery: LatestWinsDelivery<WorkspaceControlEvent> | null = null;
   let stopReauthorization = () => {};
+  let stopRecoveryObservation = () => {};
   let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
   let detachAbortListener = () => {};
   let closeMetrics = () => {};
@@ -635,6 +679,8 @@ export async function sseWorkspaceControlStream(
     closeMetrics();
     detachAbortListener();
     stopReauthorization();
+    stopRecoveryObservation();
+    stopRecoveryObservation = () => {};
     if (heartbeatTimer) {
       clearTimeout(heartbeatTimer);
       heartbeatTimer = null;
@@ -714,6 +760,57 @@ export async function sseWorkspaceControlStream(
     lastSent = event.sequence;
   };
   delivery = createLatestWinsDelivery(send, fail);
+  // After the bus recovers (its connection came back, or its cluster route
+  // changed), live control fanout may have dropped events. `send` backfills
+  // any gap before an event it delivers, but a dropped tail has no later event
+  // to trigger that, so hand it the newest durable event after the cursor.
+  // One bounded read per recovery generation; a burst collapses into one.
+  let newestRecoveryGeneration = 0;
+  let recoveryPending = false;
+  let recoveryRunning = false;
+  const catchUpDurableTail = async () => {
+    for (;;) {
+      const from = lastSent;
+      const page = await recoveryRead(async () =>
+        channel.stopped()
+          ? []
+          : listWorkspaceControlEvents(db, workspaceId, from, WORKSPACE_CONTROL_REPLAY_PAGE_SIZE),
+      );
+      const newest = page.reduce<WorkspaceControlEvent | null>(
+        (latest, candidate) =>
+          !latest || candidate.sequence > latest.sequence ? candidate : latest,
+        null,
+      );
+      if (!newest || channel.stopped()) return;
+      delivery?.publish([newest]);
+      await delivery?.whenIdle();
+      if (page.length < WORKSPACE_CONTROL_REPLAY_PAGE_SIZE || lastSent <= from) return;
+    }
+  };
+  const drainRecovery = () => {
+    if (bootstrapping || recoveryRunning || !recoveryPending || channel.stopped()) return;
+    recoveryRunning = true;
+    void (async () => {
+      while (recoveryPending && !channel.stopped()) {
+        recoveryPending = false;
+        await catchUpDurableTail();
+      }
+    })()
+      .catch((error) => {
+        if (!(error instanceof SseStreamStoppedError)) fail(error);
+      })
+      .finally(() => {
+        recoveryRunning = false;
+        drainRecovery();
+      });
+  };
+  stopRecoveryObservation =
+    bus.sessionEventDurableFanout?.subscribeRecovery((generation) => {
+      if (generation <= newestRecoveryGeneration || channel.stopped()) return;
+      newestRecoveryGeneration = generation;
+      recoveryPending = true;
+      drainRecovery();
+    }) ?? (() => {});
 
   void (async () => {
     const release = await bus.subscribeWorkspaceControl(
@@ -746,6 +843,7 @@ export async function sseWorkspaceControlStream(
     await writeFrame(": connected\n\n");
     scheduleHeartbeat();
     bootstrapping = false;
+    drainRecovery();
     const buffered = newestBuffered;
     newestBuffered = null;
     if (buffered) delivery.publish([buffered]);

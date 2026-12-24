@@ -4,7 +4,8 @@ import { join, resolve } from "node:path";
 import type { InteractionOperationState } from "@opengeni/contracts";
 import { InteractionControllerError } from "@opengeni/interaction";
 import { SqliteInteractionOperationJournal } from "./operation-journal";
-import type { OwnedManagedBrowserProcess } from "./runner";
+import type { OwnedManagedBrowserProcess } from "./runner/types";
+import { openSqliteFile } from "./sqlite-file";
 
 export type BrowserWorkingRuntimeAuthority = {
   tokenGeneration: number;
@@ -505,6 +506,42 @@ function suspensionOf(
     launch.launchDigest === suspend.launchDigest &&
     launch.restoreAuthorityDigest === suspend.restoreAuthorityDigest
   );
+}
+
+/** The browser process a session's journal last recorded, whichever controller
+ * generation started it, or null when none can be read. Only for stopping what
+ * a finished session left running: the PID birth still has to match, so this
+ * grants no authority to continue that browser. */
+export async function lastRecordedBrowserProcess(
+  sessionDirectory: string,
+  browserSessionId: string,
+): Promise<OwnedManagedBrowserProcess | null> {
+  const path = join(sessionDirectory, "working-runtime.sqlite");
+  try {
+    const metadata = await lstat(path);
+    if (!metadata.isFile() || metadata.isSymbolicLink()) return null;
+    const database = openSqliteFile(path, { readonly: true, strict: true });
+    try {
+      const rows = database
+        .query<{ receipt_json: string }, [string]>(
+          `SELECT receipt_json FROM interaction_operation_journal
+            WHERE resource_kind = 'browser_session' AND resource_id = ?
+            ORDER BY sequence DESC LIMIT 64`,
+        )
+        .all(browserSessionId);
+      // A retirement or a new launch records no process of its own; the browser
+      // it follows may still run.
+      for (const row of rows) {
+        const receipt = parseReceipt(JSON.parse(row.receipt_json));
+        if (receipt.process) return receipt.process;
+      }
+      return null;
+    } finally {
+      database.close();
+    }
+  } catch {
+    return null;
+  }
 }
 
 export function recordedProcessReceipt(

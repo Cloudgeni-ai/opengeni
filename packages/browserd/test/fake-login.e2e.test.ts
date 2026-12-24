@@ -10,7 +10,7 @@ import type {
   InteractionSemanticNodeValue,
 } from "@opengeni/contracts";
 import { AgentBrowserDriver, ManagedBrowserRunner, BrowserPasskeyManager } from "../src";
-import type { BrowserCdpConnection } from "../src/cdp-driver";
+import type { BrowserCdpConnection } from "../src/cdp-driver/types";
 import { CdpConnection } from "../src/cdp";
 import { startFakeLoginServer, type FakeLoginServer } from "../../testing/src/fake-login/server";
 import { encryptString, generateSymmetricKey } from "../../vaults-bitwarden/src/crypto";

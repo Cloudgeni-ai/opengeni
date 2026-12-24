@@ -156,7 +156,7 @@ describe("error toasts", () => {
 // This source guard only catches direct use inside a toast call; raw text
 // passed through a variable or helper gets past it.
 const RAW_ERROR_TEXT =
-  /\berrorMessage\(|\b(?:error|err|e|cause|caught|reason|failure|\w+Error)\.message\b|String\((?:error|err|e|cause|caught|reason|\w+Error)\)|\$\{(?:error|err|e|cause|caught|\w+Error)\}|\bAPI \d{3}:/u;
+  /\berrorMessage\w*\(|\b(?:error|err|e|cause|caught|reason|failure|\w+Error)\.message\b|String\((?:error|err|e|cause|caught|reason|\w+Error)\)|\$\{(?:error|err|e|cause|caught|\w+Error)\}|\bAPI \d{3}:/u;
 
 /** The text of a call's parenthesised arguments, from its opening parenthesis. */
 function callArguments(source: string, open: number): string {

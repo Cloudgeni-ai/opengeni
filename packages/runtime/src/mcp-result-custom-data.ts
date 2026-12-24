@@ -1,5 +1,6 @@
 import {
   AttemptToolResult,
+  RECORDING_AUDIO_V2_FILENAMES,
   omitStructuredContentTextDuplicates,
   type AttemptToolResult as AttemptToolResultValue,
 } from "@opengeni/contracts";
@@ -116,7 +117,7 @@ function recordingExcerptAudioFileBlock(
     file: {
       data: entry.data,
       mediaType: mimeType,
-      filename: `recording-excerpt.${mimeType === "audio/wav" ? "wav" : "mp3"}`,
+      filename: RECORDING_AUDIO_V2_FILENAMES[mimeType === "audio/wav" ? "audio/wav" : "audio/mpeg"],
     },
   };
 }

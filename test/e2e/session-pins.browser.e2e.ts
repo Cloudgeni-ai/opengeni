@@ -23,7 +23,7 @@ import { freePort } from "@opengeni/testing/compose";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { runCommand, startProcess, waitFor, type StartedProcess } from "@opengeni/testing/process";
 import { testSettings } from "@opengeni/testing/settings";
-import { findUndersizedTouchTargets } from "../../scripts/workbench-live-acceptance";
+import { findUndersizedTouchTargets } from "../../scripts/workbench-live-acceptance/accessibility";
 import {
   chromium,
   type Browser,
@@ -4294,9 +4294,13 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     };
     const shapes: Shape[] = [
       ...[320, 375, 390].flatMap((width) =>
-        ["Site parent", longParent].map(
-          (parent): Shape => ({ width, parent, title: "Site child", site: true, back: "icon" }),
-        ),
+        ["Site parent", longParent].map((parent): Shape => ({
+          width,
+          parent,
+          title: "Site child",
+          site: true,
+          back: "icon",
+        })),
       ),
       // A title shorter than the icon's floor: the Site link goes to "…".
       // (A title this short is itself a tap target narrower than 44px, in

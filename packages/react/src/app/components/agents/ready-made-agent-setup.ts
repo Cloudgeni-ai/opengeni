@@ -1,9 +1,10 @@
 /**
  * What a ready-made agent's preview and list row say about it, from its
- * template's setup (ReadyMadeSetup in @opengeni/contracts): what it does and
- * won't do without asking, what it needs (Required or Optional), and at most
- * one agent it works well with. A template without setup (an older server)
- * needs nothing listed. Pure.
+ * template's setup (ReadyMadeSetup in @opengeni/contracts): what it won't do
+ * without asking, what it needs (Required or Optional), and at most one agent
+ * it works well with. Its job is the template's description, which the
+ * header already says. A template without setup (an older server) needs
+ * nothing listed. Pure.
  */
 import {
   SETUP_GUARDRAIL_UNATTENDED_NOTE,
@@ -20,7 +21,6 @@ export interface ReadyMadeNeed {
 }
 
 export interface ReadyMadeSetupWords {
-  does: string[];
   /** Each line as it really behaves: "Merge a pull request: never". */
   wontDoWithoutAsking: string[];
   /** Said when a line asks first: on its own it stops instead. */
@@ -52,7 +52,6 @@ export function readyMadeAgentSetup(
   }
   const partner = setup?.worksWellWith ?? null;
   return {
-    does: template.description ? [template.description] : [],
     wontDoWithoutAsking: (setup?.wontDoWithoutAsking ?? []).map(setupGuardrailWords),
     guardrailNote: (setup?.wontDoWithoutAsking ?? []).some((line) => line.permission === "ask")
       ? SETUP_GUARDRAIL_UNATTENDED_NOTE

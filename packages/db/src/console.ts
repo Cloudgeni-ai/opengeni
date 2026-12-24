@@ -11,7 +11,9 @@
  * - only workspaces marked in `organization_managed_workspaces`;
  * - only root sessions that are shared, or private to an end user of the
  *   product (`external_user:` owner). A private ("Only me") chat of an
- *   Opengeni account is never selected, in any workspace;
+ *   Opengeni account is never selected, in any workspace, and neither is a
+ *   private Slack conversation (a direct message with the bot), which is
+ *   stored as a shared session but belongs to one person;
  * - nothing at all when the review level is `off`, and no content (title,
  *   messages, comments, events) when it is `metadata`.
  *
@@ -33,11 +35,21 @@ import { fromPostgresLosslessText } from "./lossless-json";
 /**
  * The private-visibility predicate every Console session read uses. Site
  * conversations are excluded: a visitor's Site chat is theirs alone, even when
- * it is stored as workspace-shared.
+ * it is stored as workspace-shared. So is an Opengeni account's private Slack
+ * conversation, whose privacy lives on `slack_interactions`: those rows are
+ * readable only in their own workspace's RLS scope, so every read using this
+ * must have scoped itself to the session's workspace first.
  */
 export const CONSOLE_REVIEWABLE_SESSION_SQL = (alias: string): SQL =>
   sql.raw(
-    `(${alias}.site_access_root_id is null and (${alias}.visibility = 'workspace_shared' or (${alias}.visibility = 'user_private' and ${alias}.owner_subject_id like 'external_user:%')))`,
+    `(${alias}.site_access_root_id is null and (${alias}.visibility = 'workspace_shared' or (${alias}.visibility = 'user_private' and ${alias}.owner_subject_id like 'external_user:%'))
+      and not exists (
+        select 1 from slack_interactions private_slack
+        where private_slack.workspace_id = ${alias}.workspace_id
+          and private_slack.session_reservation_id = ${alias}.root_session_id
+          and private_slack.visibility = 'private'
+          and coalesce(private_slack.owning_subject_id, '') not like 'external_user:%'
+      ))`,
   );
 
 /** Metered spend of a ledger row, in micro-USD (the credit the organization was charged). */
@@ -151,21 +163,6 @@ export async function listManagedWorkspaceMarkers(
       },
     ]),
   );
-}
-
-export async function isManagedWorkspace(
-  db: Database,
-  accountId: string,
-  workspaceId: string,
-): Promise<boolean> {
-  const [row] = await withAccountRls(db, accountId, (tx) =>
-    rawRows<{ found: number }>(
-      tx,
-      sql`select 1 as found from organization_managed_workspaces
-        where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`,
-    ),
-  );
-  return !!row;
 }
 
 /** Mark a workspace an organization API key created. Never fails the caller's request. */
@@ -843,12 +840,14 @@ export async function consoleSessionCounts(
       await scopeWorkspace(tx, workspaceId);
       const [row] = await rawRows<{ sessions: string; last_at: Date | null }>(
         tx,
-        sql`select count(*) filter (where updated_at >= ${window.since}::timestamptz)::text as sessions,
-            max(updated_at) as last_at
-          from sessions
-          where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid
-            and parent_session_id is null
-            and ${CONSOLE_REVIEWABLE_SESSION_SQL("sessions")}`,
+        // Read the same activity as the session list, even when an event
+        // advances only the cursor and leaves sessions.updated_at alone.
+        sql`select count(*) filter (where c.activity_at >= ${window.since}::timestamptz)::text as sessions,
+            max(c.activity_at) as last_at
+          from sessions s ${SESSION_ACTIVITY_JOIN}
+          where s.account_id = ${accountId}::uuid and s.workspace_id = ${workspaceId}::uuid
+            and s.parent_session_id is null
+            and ${CONSOLE_REVIEWABLE_SESSION_SQL("s")}`,
       );
       sessions.set(workspaceId, num(row?.sessions));
       if (row?.last_at) lastActivity.set(workspaceId, iso(row.last_at));
@@ -856,13 +855,13 @@ export async function consoleSessionCounts(
         const users = await rawRows<{ subject: string }>(
           tx,
           sql`select distinct coalesce(
-              case when owner_subject_id like 'external_user:%' then owner_subject_id end,
-              case when created_by_subject_id like 'external_user:%' then created_by_subject_id end
+              case when s.owner_subject_id like 'external_user:%' then s.owner_subject_id end,
+              case when s.created_by_subject_id like 'external_user:%' then s.created_by_subject_id end
             ) as subject
-            from sessions
-            where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid
-              and parent_session_id is null and updated_at >= ${window.since}::timestamptz
-              and (owner_subject_id like 'external_user:%' or created_by_subject_id like 'external_user:%')
+            from sessions s ${SESSION_ACTIVITY_JOIN}
+            where s.account_id = ${accountId}::uuid and s.workspace_id = ${workspaceId}::uuid
+              and s.parent_session_id is null and c.activity_at >= ${window.since}::timestamptz
+              and (s.owner_subject_id like 'external_user:%' or s.created_by_subject_id like 'external_user:%')
             limit 10000`,
         );
         for (const user of users) if (user.subject) endUsers.add(user.subject);

@@ -2,14 +2,14 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import * as db from "@opengeni/db";
 import * as eventBus from "@opengeni/events";
 import { DrizzleQueryError } from "drizzle-orm";
-import { isPostClaimDatabaseRecoveryCandidate } from "../src/activities/agent-turn/errors";
+import { isPostClaimDatabaseRecoveryCandidate } from "../src/activities/agent-turn/errors/database";
 import {
   subscriptionCapacityArmingDiagnostic,
   subscriptionCapacityArmingFailure,
 } from "../src/activities/agent-turn/subscription-capacity-arming";
 import { parkCoreSubscriptionTurn } from "../src/activities/agent-turn/subscription-core-capacity";
 import type { CapacityPhaseDeps } from "../src/activities/agent-turn/codex-capacity";
-import type { CoreWaitBinding } from "../src/activities/subscription-core-codex-waits";
+import type { CoreWaitBinding } from "../src/activities/subscription-core-codex-wait-binding";
 
 const restorers: Array<{ mockRestore(): void }> = [];
 afterEach(() => {
@@ -187,10 +187,47 @@ describe.each(["codex", "claude", "xai", "antigravity"] as const)(
       },
     );
 
+    test("a goal that changed under the arm is read again; one that keeps changing names its exit", async () => {
+      const publish = spyOn(eventBus, "publishDurableSessionEvents").mockResolvedValue(
+        undefined as never,
+      );
+      restorers.push(publish);
+      const f = fixture(armErrors.plain());
+      const goal = (version: number) => ({ id: "goal-1", version, status: "active" }) as never;
+      const read = spyOn(db, "getSessionGoal")
+        .mockResolvedValueOnce(goal(1))
+        .mockResolvedValueOnce(goal(2))
+        .mockResolvedValue(goal(3));
+      restorers.push(read);
+      const stale = (reason: string) => ({ action: "stale", reason, events: [] }) as never;
+      f.arm.mockResolvedValueOnce(stale("goal_changed"));
+      f.arm.mockResolvedValueOnce(stale("lease_lost"));
+      expect(await f.run()).toMatchObject({
+        exit: { status: "cancelled", exitReason: "capacity_wait_lease_lost" },
+      });
+      expect(f.arm.mock.calls.map((call) => (call as never[])[1])).toEqual([
+        expect.objectContaining({ goalVersion: 1 }),
+        expect.objectContaining({ goalVersion: 2 }),
+      ] as never);
+
+      f.arm.mockClear();
+      f.arm.mockResolvedValue(stale("goal_changed"));
+      expect(await f.run()).toMatchObject({
+        exit: { status: "cancelled", exitReason: "capacity_wait_goal_changed" },
+      });
+      expect(f.arm).toHaveBeenCalledTimes(3);
+      expect(f.settle).not.toHaveBeenCalled();
+    });
+
     test("a superseded attempt cannot settle its successor", async () => {
       const f = fixture(armErrors.plain(), false);
       expect(await f.run()).toEqual({
-        exit: { status: "cancelled", turnId: "turn-1", attemptId: "attempt-1" },
+        exit: {
+          status: "cancelled",
+          exitReason: "capacity_wait_failure_settlement_refused",
+          turnId: "turn-1",
+          attemptId: "attempt-1",
+        },
       });
       expect(f.acknowledge).toHaveBeenCalledTimes(1);
       expect(f.deps.control).toMatchObject({

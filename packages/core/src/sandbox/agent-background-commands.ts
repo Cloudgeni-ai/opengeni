@@ -1,5 +1,6 @@
 import {
   adoptConnectedMachineSessionBackgroundCommand,
+  recordInternalConnectedMachineOperation,
   settleConnectedMachineSessionBackgroundCommand,
   signalBackgroundCommandWakes,
   type Database,
@@ -71,6 +72,33 @@ export function backgroundCommandWakeSender(
  * Machine, or the agent inside a compute sandbox): a yielded command is
  * adopted into the session's ledger, its output captured, and its exit settled.
  */
+/** Custody of an internal job a direct request starts on a Connected Machine
+ * or compute home (a workspace file transfer): an internal operation record
+ * with a purpose, which the reconciler settles silently and no model or
+ * person ever sees. Never a visible ledger row, also when the machine stops
+ * answering (`abandoned`). */
+export function directRequestInternalJobCustody(
+  db: Database,
+  ids: { accountId: string; workspaceId: string; sessionId: string },
+): NonNullable<SelfhostedSessionDeps["retainInternalJob"]> {
+  return async (command) => {
+    const recorded = await recordInternalConnectedMachineOperation(db, {
+      accountId: ids.accountId,
+      workspaceId: ids.workspaceId,
+      sessionId: ids.sessionId,
+      commandId: crypto.randomUUID(),
+      controlWorkspaceId: command.controlWorkspaceId,
+      enrollmentId: command.enrollmentId,
+      connectionInstanceId: command.connectionInstanceId,
+      opId: command.opId,
+      command: command.command,
+      purpose: command.purpose,
+      ...(command.abandoned ? { abandoned: true } : {}),
+    });
+    return { commandId: recorded.id };
+  };
+}
+
 /** One answered OpRelease to a live runner. */
 const CONNECTED_OUTPUT_RELEASE_TIMEOUT_MS = 10_000;
 
@@ -91,9 +119,15 @@ export function agentBackgroundCommandDeps(
   },
 ): Pick<
   SelfhostedSessionDeps,
-  "adoptBackgroundCommand" | "captureBackgroundCommandOutput" | "settleBackgroundCommand"
+  | "adoptBackgroundCommand"
+  | "captureBackgroundCommandOutput"
+  | "settleBackgroundCommand"
+  | "retainInternalJob"
 > {
   return {
+    // An internal job (a workspace file transfer) needs no turn fence: it is
+    // nobody's visible command, and the reconciler settles it silently.
+    retainInternalJob: directRequestInternalJobCustody(db, args),
     ...(args.backgroundCommandAttempt
       ? {
           adoptBackgroundCommand: async (command) => {
@@ -141,6 +175,13 @@ export function agentBackgroundCommandDeps(
         backgroundChildrenStopped: command.backgroundChildrenStopped,
         ...(command.failure ? { failure: command.failure } : {}),
       });
+      // First, so a wait on the command ends now: the exchange below may take
+      // seconds, and its failure must not suppress committed events.
+      if (settlement && bus) {
+        await bus
+          .publish(args.workspaceId, args.sessionId, settlement.events)
+          .catch(() => undefined);
+      }
       if (command.outputReceipt && command.outcome === "exited" && command.exitCode !== null) {
         await recordConnectedCommandOutputConsumption(db, {
           accountId: args.accountId,
@@ -172,11 +213,6 @@ export function agentBackgroundCommandDeps(
             controlRpc: new NatsControlRpc(async () => bus.getRequestConnection()),
             controlTimeoutMs: CONNECTED_OUTPUT_RELEASE_TIMEOUT_MS,
           }).catch(() => undefined);
-      }
-      if (settlement && bus) {
-        await bus
-          .publish(args.workspaceId, args.sessionId, settlement.events)
-          .catch(() => undefined);
       }
       if (settlement) await signalBackgroundCommandWakes(settlement.wakes, args.wake);
     },

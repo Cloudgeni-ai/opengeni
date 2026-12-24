@@ -423,7 +423,9 @@ installs three units:
 - `compute-host.service`, the agent, which checks before every start that
   the mounted state volume is the recorded one and that its certificate,
   Firecracker and kernel are there (`check-host`), and runs
-  with `KillMode=process` so a restart leaves its VMs running. Each start
+  with `KillMode=process` so a restart leaves its VMs running (but see
+  [A machine going down](#a-machine-going-down) for a power-off or
+  restart of the machine, and its `TimeoutStopSec=90s`). Each start
   records what it uses (`agent-inputs`: the release, `installed.env`,
   `host.env`, `ca.pem`, the base image and the unit as systemd loaded it)
   under `/run`, with the start's invocation id, and `install.sh` restarts
@@ -436,6 +438,57 @@ installs three units:
   short the wakes it began. Files `host.env` names (such as credentials)
   and `systemctl set-environment` are not part of what is recorded: after
   changing only those, restart the agent yourself.
+
+  While the agent is away, programs in running sandboxes go on, but what
+  the agent does for them waits or ends. A name lookup waits and is
+  answered after the restart, up to 5 s later with glibc's resolver
+  ([ADR 11](adr/0011-fixed-guest-network.md)). Connections through the
+  agent (commands, terminals, file access, previews, and those a guest
+  opens to a port of its host) end and must be opened again. Connections
+  to the internet do not pass through it and go on.
+
+#### A machine going down
+
+A planned power-off or restart of the machine (a `systemctl reboot`, an
+OS upgrade's reboot, a cloud's planned maintenance that shuts the machine
+down cleanly) stops the agent before the guard. An agent stopped as its
+machine goes down first puts every sandbox that has a VM (Running,
+Paused, Compressed) to Saved, its memory on the state volume, through the
+ordinary sleep request
+([ADR 50](adr/0050-a-machine-going-down-saves-its-vms-first.md)). After
+the boot each wakes from its memory image with its programs, instead of
+booting afresh with what its guest had written to its disk. An agent
+restarted or upgraded while the machine stays up leaves its VMs running,
+as always.
+
+- It spends at most `COMPUTE_GOING_DOWN_SAVE_SECS` in `host.env` (or
+  `--going-down-save-secs N` in `COMPUTE_HOST_ARGS`; empty means 60, and
+  `0` saves none). The smallest saves go first, at most `--limit save=N`
+  (16) at once. What is not saved by then (the budget ran out, no room on
+  the state volume, a save failed) keeps its VM, which ends with the
+  machine as before.
+- `compute-host.service` sets `TimeoutStopSec=90s`: the budget and about
+  30 s for the rest of the stop. To raise the budget, raise it to the
+  budget plus 30 s in a drop-in, or systemd kills the agent mid-save.
+- The agent's journal says `the machine is going down: saving every
+  sandbox's VM first`, then `saved before the machine went down` with
+  `saved`, `left`, `failed` and `took_ms`, and warns about each sandbox
+  it did not save, with why. Each save's steps are the usual events.
+- New wakes are refused while it saves, and holds are let go. A held
+  sandbox keeps its hold on disk and wakes after the boot.
+- The lease is renewed meanwhile, so the save does not count toward
+  `OpenGeniComputeHostUnreachable`, but the machine goes down that much
+  later.
+- A save writes its sandbox's memory to the state volume, so it needs the
+  room any save needs. A sandbox whose sleep rules keep no memory
+  (`keep_memory` off) has no room booked for a save ahead, so on a full
+  volume its save is refused; drain such a host first when its sandboxes
+  matter.
+- An OS upgrade that changes the host kernel or Firecracker can make
+  images unreadable (Upgrades, The host kernel; Firecracker): keep the
+  previous Firecracker with `--retained-firecracker` when its snapshot
+  format changes. An image refused a few times in a row is given up, and
+  the sandbox boots from its disk, as it would have without the save.
 
 #### A host that shares its machine
 
@@ -454,7 +507,9 @@ leave the machine's other work room outside the share. Then:
   (`compute-host guard-stopped`) kills every VM, as a reset would, and
   restarts the agent if it runs, which starts a new guard. An upgrade
   hands the guard over instead (`compute-host hand-over-guard`), and the
-  VMs stay. The hook says in the guard's journal what it did;
+  VMs stay. The hook says in the guard's journal what it did. As the
+  machine goes down, the agent has saved the VMs it could first (A
+  machine going down), so the hook finds only those left;
 - `host-setup` loads no watchdog, leaves transparent huge pages as the
   machine has them unless they are `always` (then `madvise`), and sizes
   the swap file and zswap's pool from the share;
@@ -818,9 +873,17 @@ stored image names that build.
   goes with its files alone and boots there, unless it keeps its memory
   (ADR 36). The answer counts
   those `moved` and those `left` (held awake, or the host did not answer):
-  drain again until none are left. Some never let go: a desktop someone
-  keeps open, a program that never stops working. Once the sandboxes
-  that go to sleep have gone, drain with `{"awake": true}` as the body:
+  drain again until none are left, or let their wakes move them. Once a
+  drain or a wake found one in use, the host stores it as soon as it
+  sleeps, and the next wake after that moves it to another host with room;
+  until then it wakes where it is, as it does while no other host has
+  room. One woken too often to be stored is moved at a wake after half an
+  hour, which waits up to two minutes for its upload (ADR 51). `a wake
+  moved a sandbox off a draining host` in the service's log says how long
+  each was paused. A second drain of the host is refused as busy while one
+  runs. Some never let go: a desktop someone keeps open, a program that
+  never stops working. Once the sandboxes that go to sleep have gone,
+  drain with `{"awake": true}` as the body:
   each sandbox still awake then has its holds and any wake asked of it
   ended and is paused, saved and archived where it stands, memory and
   all, and carries on where its next wake places it after a pause of
@@ -1398,7 +1461,11 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
     `OpenGeniComputeHostGivenUp`, but fires this too if fencing it is
     slow or keeps failing (`OpenGeniComputeHostGiveUpFailing`). A
     planned reboot that keeps a host holding sandboxes away for over about
-    80 seconds fires it too; silence it for planned maintenance.
+    80 seconds fires it too; silence it for planned maintenance. Such a
+    reboot loses nothing the agent saved first (see
+    [A machine going down](#a-machine-going-down)): the lease is renewed
+    while it saves, so the 80 seconds count from after the save, and the
+    host registers again only once its old lease has lapsed.
   - `OpenGeniComputeFleetFull`: the host group is at its maximum size
     (`compute_fleet_group_size` against `compute_fleet_group_max_size`)
     and no live host can promise `computeControl.alerts.spareMemoryMib`
@@ -1546,6 +1613,12 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
     while the host was short, and `oom_killed`, the kernel ending VM
     processes at the VMs' wall. Either should be rare; repeated ones mean
     requests too low for the work or a host packed too tightly.
+  - any increase of `compute.memory.vms.ended` with `compute.ended.by`
+    `pressure` and `compute.commands` `running`: memory pressure ended a VM
+    whose guest had said it runs a command, which it does only to one put
+    to sleep on request
+    ([ADR 4](adr/0004-memory-pressure-evicts.md)). Each VM ended is also in
+    the log, with its sandbox.
 - **Tune requests and packing from the memory metrics.** With the memory
   rule on (4 KiB pages, zswap and a swap device), each host reports what
   running sandboxes requested, borrowed above that, compressed and keep
@@ -1592,6 +1665,26 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   `relief` events say the host's disk is too small for what it runs, and
   templates removed that way are built again by the next create of their
   shape.
+- **Disks fetched over their image** ([ADR 8](adr/0008-lazy-wake-with-a-working-set.md)):
+  a sandbox woken from object storage starts its disk as a clone of the
+  image it was created from, and writes only what differs. Each fetch logs
+  `disk fetched` with the bytes `downloaded` (decoded), `written` and
+  `shared` with the image, and what the disk started as (`start`), also on
+  the step's event (`compute.disk.start`): `image`; `image_copy`, a full
+  copy, where the file system shares no extents; or why there was none:
+  `missing` (the host does not have it, disk relief having removed it or
+  it never having been here), `arriving` (still being fetched), `leaving`
+  (being removed), `unreadable` or `changed`. Such a fetch writes the
+  whole disk. `compute.step.moved` counts the last two by kind (`written`,
+  `shared`); many `missing` fetches beside many `relief` removals of kind
+  `image` say the host gives up images its wakes need.
+- **What a copy reads** ([ADR 34](adr/0034-a-checkpoint-copies-the-disk-alone.md)):
+  `compute.step.moved` counts what checkpoints and archives read of the
+  host's own files, `read` to find what changed and `reread` to store
+  chunks out of sparse packs again. Chunks that still lie in the image's
+  blocks are not read, so `read` far above `uploaded` means disks that hold
+  much in blocks of their own: files written since, or a disk fetched
+  without its image (`missing` above).
 - **Find a slow sandbox** by querying `compute.step` and `compute.request`
   events for its `compute.sandbox.id`. Steps carry time per phase, bytes,
   cause and the host-side pressure the sandbox saw since its previous
@@ -1739,8 +1832,9 @@ just filesystem space, for a disk refusal.
   guard's stop hook leaves the VMs to the new guard, and restarts the
   service.
   A dedicated host going down (a power-off or restart, from the machine
-  or its cloud) stops its guard too, after the agent: the guard stops the
-  VMs, then lengthens the watchdog to 10 minutes as it ends (its log says
+  or its cloud) stops its guard too, after the agent, which has saved
+  the VMs it could first (Hosts, A machine going down): the guard stops
+  the VMs left, then lengthens the watchdog to 10 minutes as it ends (its log says
   `the machine is going down`), so the machine powers off or restarts
   once, as asked, and is reset only if it hangs on its way down. Before,
   the watchdog reset the machine 3 s after the guard ended: a power-off

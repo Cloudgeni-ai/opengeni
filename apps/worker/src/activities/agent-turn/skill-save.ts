@@ -49,16 +49,18 @@ const skillSaveArguments = z
   .strict();
 
 /** Persistence owns mode enforcement, replay, and the final compare-and-swap. */
-export function createSkillSaveAttemptToolDefinition(input: {
-  authorize: () => Promise<void>;
+export function createSkillSaveAttemptToolDefinition<Reader>(input: {
+  /** Proves the live attempt for this one call; what it answers is whose private Skills the call may read. */
+  authorize: () => Promise<Reader>;
   load: (
     skillId: string,
     revisionId: string,
+    reader: Reader,
   ) => Promise<{
     revisionId: string;
     files: readonly SkillTextFile[];
   }>;
-  save: (request: SkillSaveRequest) => Promise<SkillSaveReceipt>;
+  save: (request: SkillSaveRequest, reader: Reader) => Promise<SkillSaveReceipt>;
 }): AttemptToolDefinition {
   return {
     identity: { serverId: "opengeni", toolName: "skill_save" },
@@ -121,7 +123,7 @@ export function createSkillSaveAttemptToolDefinition(input: {
     source: "opengeni",
     approval: "none",
     execute: async (args) => {
-      await input.authorize();
+      const reader = await input.authorize();
       // Some model calls stringify JSON null. Normalize only this nullable
       // creation sentinel, then validate before any revision lookup or write.
       // Missing, empty and malformed IDs must not silently become creation.
@@ -133,7 +135,7 @@ export function createSkillSaveAttemptToolDefinition(input: {
       // Expand the edit against its immutable base, not today's head. The
       // lifecycle can then replay an already committed operation before CAS.
       const current =
-        expectedRevisionId === null ? null : await input.load(skillId, expectedRevisionId);
+        expectedRevisionId === null ? null : await input.load(skillId, expectedRevisionId, reader);
       if (current && current.revisionId !== expectedRevisionId) {
         throw new Error("Skill edit base did not match the requested revision.");
       }
@@ -143,15 +145,18 @@ export function createSkillSaveAttemptToolDefinition(input: {
         request.deletions ?? [],
       );
       const artifact = buildPortableSkillArtifact(files);
-      const output = await input.save({
-        operationId: request.operationId,
-        skillId,
-        expectedRevisionId,
-        expectedScopeVersion: request.expectedScopeVersion,
-        files: artifact.files,
-        ...(request.scope ? { scope: request.scope } : {}),
-        reason: request.reason,
-      });
+      const output = await input.save(
+        {
+          operationId: request.operationId,
+          skillId,
+          expectedRevisionId,
+          expectedScopeVersion: request.expectedScopeVersion,
+          files: artifact.files,
+          ...(request.scope ? { scope: request.scope } : {}),
+          reason: request.reason,
+        },
+        reader,
+      );
       return {
         isError: false,
         content: [{ type: "text", text: JSON.stringify(output) }],

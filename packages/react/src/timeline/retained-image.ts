@@ -2,11 +2,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { RetainedArtifactReference } from "@opengeni/sdk";
 import type { ToolRendererProps } from "./registry";
 import { useOpenGeniText } from "../messages/runtime";
+import { isTransientImageLoadError, useAutomaticImageRetry } from "../lib/image-load-recovery";
 type RetainedImageState =
   | { kind: "loading" }
   | { kind: "ready"; url: string }
   | { kind: "unavailable"; label: string }
-  | { kind: "error"; message: string };
+  | { kind: "error"; message: string; transient?: boolean };
 
 export { isRetainedImageContentType } from "./presented-image";
 
@@ -20,6 +21,13 @@ export function useRetainedImageObjectUrl(
   // Retry only the immutable retained artifact; never issue a new capture or
   // rewrite the tool receipt/model history to repair a human preview.
   const retry = useCallback(() => setRetrievalAttempt((attempt) => attempt + 1), []);
+  // A fetch that failed because the server was briefly unreachable tries
+  // again by itself, keeping its fallback showing until the image loads.
+  const quietRetry = useRef(false);
+  useAutomaticImageRetry(state.kind === "error" && state.transient === true, () => {
+    quietRetry.current = true;
+    setRetrievalAttempt((attempt) => attempt + 1);
+  });
   // Function outputs are commonly serialized JSON. Parsing them creates a new
   // object on every render, so depend on the immutable wire value rather than
   // object identity; otherwise the loader can refetch after its own setState.
@@ -30,6 +38,8 @@ export function useRetainedImageObjectUrl(
   }
   const stableArtifact = stableArtifactRef.current.artifact;
   useEffect(() => {
+    const quiet = quietRetry.current;
+    quietRetry.current = false;
     if (!load) {
       setState({
         kind: "unavailable",
@@ -39,7 +49,7 @@ export function useRetainedImageObjectUrl(
     }
     const controller = new AbortController();
     let objectUrl: string | null = null;
-    setState({ kind: "loading" });
+    if (!quiet) setState({ kind: "loading" });
     void load(stableArtifact, controller.signal)
       .then((source) => {
         if (controller.signal.aborted) return;
@@ -71,7 +81,11 @@ export function useRetainedImageObjectUrl(
             ? { kind: "unavailable", label: "deleted" }
             : status === 410
               ? { kind: "unavailable", label: t("timeline.retainedImage.expiredOrUnavailable") }
-              : { kind: "error", message: t("timeline.retainedImage.retrievalFailed") },
+              : {
+                  kind: "error",
+                  message: t("timeline.retainedImage.retrievalFailed"),
+                  transient: isTransientImageLoadError(error),
+                },
         );
       });
     return () => {

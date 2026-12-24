@@ -11,7 +11,8 @@ where running VMs may be compressed, their requests are kept by
 `memory.min`. Amended 2026-11-14 by
 [44](0044-a-request-the-kernel-may-compress-is-kept-by-memory-min.md):
 where running VMs may be compressed, their requests are kept by
-`memory.min`.
+`memory.min`. Amended 2026-12-23: a new sandbox's disk that is a clone
+books no copy.
 
 ## Context
 
@@ -381,7 +382,13 @@ pick a VM.
     it (ext4 maps 340 data blocks per 4 KiB of extent tree), less what the
     disk already holds alone. Until a VM is first measured it books the
     whole bound. The agent measures every sample, after its free-space
-    reading with the concurrent-write allowance from ADR 6: on ext4 every
+    reading with the concurrent-write allowance from ADR 6, and a disk it
+    cannot read in time goes by its latest reading and what the disk gave
+    up since, which the drop in its allocated blocks shows. Blocks XFS
+    sets aside for copy-on-write (128 KiB for a write of 4 KiB) can hide
+    as much of what a guest trimmed meanwhile, but the same free-space
+    reading shows them taken, and once XFS gives them back they count as
+    given up, so no room is promised twice. On ext4 every
     allocated block counts; on XFS, where a disk
     copied from its template or the base image shares their blocks and a
     write to a shared block takes a new one, only blocks the disk holds
@@ -430,6 +437,8 @@ pick a VM.
     base image, by data ranges, whichever is larger since a stale template
     falls back to the base image) are booked before the copy starts, and a
     create the disk cannot take is refused with `host_full` naming disk.
+    Where that copy is a clone it books no bytes; see the amendment of
+    2026-12-23 below.
   - A ready clone's fill books its copy of the template's disk and what its
     guest writes until it is ready, together at most the disk's bound; a
     paused clone writes nothing and books nothing.
@@ -502,6 +511,29 @@ hydration restores the whole-disk booking, 64.25 GiB, until the step ends
 and a reading accounts for what it wrote. Local-wake savings depend on
 exclusive allocated blocks, not logical file length or guest-used space;
 shared extents and btrfs may still require the whole disk bound.
+
+### Amendment: a cloned disk books no copy (2026-12-23)
+
+A create booked its disk's whole bound for the first wake and, besides, the
+copy its disk starts as. Where files share blocks (XFS, btrfs) that copy is
+a clone, which writes no data. What its guest then writes over a shared
+block takes a new one, and the bound counts every block of the disk, shared
+or not, from before the clone is made until a reading measures the disk. So
+the copy was counted twice, and creates were refused on a host that could
+hold them.
+
+- **A clone books only its inodes.** That holds where the agent, as it
+  started, could clone a file under the state root, and the image and the
+  template to copy are on that same filesystem. A create that waits for its
+  image to be fetched books the image, and for its own disk the same.
+- **Such a disk is cloned or not made.** Nothing falls back to writing the
+  copy out. A clone that fails has written nothing: the agent removes what
+  it made for the create, books copies in full from then on until it
+  starts again, and takes the create up again so, which refuses it if the
+  copy does not fit. A clone that fails because the disk is full says
+  nothing of the next one: that create fails, as writing a copy would.
+- **Elsewhere nothing changes.** On ext4, or from an image on another
+  filesystem, the copy is booked by its data ranges besides the first wake.
 
 ## Consequences
 

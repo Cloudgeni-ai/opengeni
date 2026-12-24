@@ -63,6 +63,10 @@ import { LiveTranscript, liveStatus, type LiveTranscriptLine } from "./live-tran
 import { DETECT_LANGUAGE, meetingLanguageOptions } from "./meeting-languages";
 import { MeetingsOverlayScope } from "./overlay-scope";
 import {
+  TranscriptionModelNamesProvider,
+  useShowTranscriptionModels,
+} from "./transcription-model-names";
+import {
   MeetingImageStrip,
   useMeetingImageAdder,
   useMeetingImagePaste,
@@ -77,11 +81,16 @@ const defaultText = createOpenGeniText();
 
 type RecorderError = NonNullable<MeetingRecorder["error"]>;
 
-/** What went wrong and what to do, in the browser's terms. */
+/**
+ * What went wrong and what to do, in the browser's terms. With
+ * `showServerText` false the error's own message, which can name a
+ * transcription provider, is never quoted.
+ */
 export function recorderErrorText(
   error: RecorderError,
   systemAudioKind: MeetingRecorder["systemAudioKind"] = "display",
   msg: OpenGeniText = defaultText,
+  showServerText = true,
 ): { title: string; body: string } {
   if (systemAudioKind === "desktop" && error.code === "system_audio_unavailable") {
     return desktopSystemAudioErrorText(error.reason, msg);
@@ -119,11 +128,14 @@ export function recorderErrorText(
       return {
         title: msg("meetings.recorderPanel.uploadStopped"),
         body: msg("meetings.recorderPanel.uploadfailurereasonTheRecordingIsSaved", {
-          uploadFailureReason: uploadFailureReason(error.message, msg),
+          uploadFailureReason: uploadFailureReason(error.message, msg, showServerText),
         }),
       };
     default:
-      return { title: msg("meetings.recorderPanel.recordingStopped"), body: error.message };
+      return {
+        title: msg("meetings.recorderPanel.recordingStopped"),
+        body: showServerText ? error.message : msg("meetings.recorderPanel.startANewRecording"),
+      };
   }
 }
 
@@ -149,7 +161,11 @@ function desktopSystemAudioErrorText(
 }
 
 /** Why the server refused the audio, as a sentence; the server's own words when it's not a known case. */
-export function uploadFailureReason(message: string, msg: OpenGeniText = defaultText): string {
+export function uploadFailureReason(
+  message: string,
+  msg: OpenGeniText = defaultText,
+  showServerText = true,
+): string {
   const text = message.trim();
   if (/not.?found|\b404\b/i.test(text)) {
     return msg("meetings.recorderPanel.theMeetingWasDeletedOr");
@@ -161,7 +177,7 @@ export function uploadFailureReason(message: string, msg: OpenGeniText = default
   if (/usage allowance|\b402\b/i.test(text)) {
     return msg("meetings.recorderPanel.theUsageAllowanceIsUsed");
   }
-  if (!text) return msg("meetings.recorderPanel.theServerRefusedTheAudio");
+  if (!text || !showServerText) return msg("meetings.recorderPanel.theServerRefusedTheAudio");
   return msg("meetings.recorderPanel.theServerRefusedTheAudio2", {
     value: text.replace(/[.\s]+$/, ""),
   });
@@ -172,11 +188,16 @@ export function uploadLine(
   recorder: MeetingRecorder,
   online: boolean,
   msg: OpenGeniText = defaultText,
+  showServerText = true,
 ): string | null {
   const upload = recorder.upload;
   const capturing = recorder.state === "recording" || recorder.state === "paused";
   if (upload?.failed)
-    return msg("meetings.recorderPanel.uploadFailedMessage", { message: upload.failed.message });
+    return msg("meetings.recorderPanel.uploadFailedMessage", {
+      message: showServerText
+        ? upload.failed.message
+        : uploadFailureReason(upload.failed.message, msg, false),
+    });
   if (upload?.finalized) return msg("meetings.recorderPanel.uploaded");
   if (upload?.discarded) return msg("meetings.recorderPanel.nothingWasRecordedSoNo");
   // Offline only when it is; an upload refused while online is kept here and
@@ -404,6 +425,7 @@ function RecorderStatusLine({
   quiet?: boolean;
 }) {
   const msg = useOpenGeniText();
+  const showModels = useShowTranscriptionModels();
   const recovered = useRecoveredTrack(recorder, msg);
   const silent = useSilentMicrophone(recorder);
   const [opening, setOpening] = useState(false);
@@ -429,7 +451,7 @@ function RecorderStatusLine({
       );
     }
     if (!recovered || recorder.upload?.failed) {
-      const line = quiet && !stalled ? null : uploadLine(recorder, online, msg);
+      const line = quiet && !stalled ? null : uploadLine(recorder, online, msg, showModels);
       if (!line) return null;
       return (
         <p
@@ -469,10 +491,11 @@ function RecorderStatusLine({
               { code, message: errorMessageOf(error) } as Parameters<typeof recorderErrorText>[0],
               recorder.systemAudioKind,
               msg,
+              showModels,
             )
           : null;
       toast.error(text?.title ?? msg("meetings.recorderPanel.couldNotReconnect"), {
-        description: text?.body ?? errorMessageOf(error),
+        description: text?.body ?? (showModels ? userErrorText(error) : undefined),
       });
     } finally {
       setOpening(false);
@@ -1166,6 +1189,7 @@ function RecorderPanelContent({
   recordings?: RecordingsClientOverride["recordings"];
 }) {
   const msg = useOpenGeniText();
+  const showModels = useShowTranscriptionModels();
   const titleId = useId();
   const tabAudioId = useId();
   const [title, setTitle] = useState("");
@@ -1393,7 +1417,7 @@ function RecorderPanelContent({
           title={recorderErrorText(error, recorder?.systemAudioKind, msg).title}
           onDismiss={() => setErrorDismissed(true)}
         >
-          {recorderErrorText(error, recorder?.systemAudioKind, msg).body}
+          {recorderErrorText(error, recorder?.systemAudioKind, msg, showModels).body}
         </Notice>
       ) : null}
       {notice ? <p className="px-1 text-sm leading-5 text-og-fg-label">{notice}</p> : null}
@@ -1524,12 +1548,23 @@ function recorderHint(
  */
 const RECORDER_CONTAINER = "@container/recorder min-w-0";
 
-export function RecorderPanel(props: ComponentProps<typeof RecorderPanelContent>) {
+export function RecorderPanel({
+  showTranscriptionModels,
+  ...props
+}: ComponentProps<typeof RecorderPanelContent> & {
+  /**
+   * Whether errors may name transcription models and their providers. False
+   * says what went wrong without the server's own words. Default: true.
+   */
+  showTranscriptionModels?: boolean;
+}) {
   return (
     <MeetingsOverlayScope>
-      <div className={RECORDER_CONTAINER}>
-        <RecorderPanelContent {...props} />
-      </div>
+      <TranscriptionModelNamesProvider show={showTranscriptionModels}>
+        <div className={RECORDER_CONTAINER}>
+          <RecorderPanelContent {...props} />
+        </div>
+      </TranscriptionModelNamesProvider>
     </MeetingsOverlayScope>
   );
 }

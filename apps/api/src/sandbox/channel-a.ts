@@ -16,103 +16,25 @@
 //
 // IMPORT DISCIPLINE: sandbox symbols come ONLY from @opengeni/runtime/sandbox
 // (the agent-loop-free leaf) — enforced by sandbox-access-import-guard.test.ts.
-
 import {
-  sandboxComputePolicy,
   applyGitAuthPointerEnvironment,
   hasGitCredentialRepositorySelection,
+  largeSandboxRequest,
+  sandboxComputePolicy,
   sandboxLifecycleTransitionWaitMs,
+  sandboxWarmRateMicrosPerSecond,
   settingsForSandboxPlanTier,
   settingsForSandboxSize,
-  largeSandboxRequest,
-  sandboxWarmRateMicrosPerSecond,
   stableSandboxEnvironmentForRun,
   withCurrentSandboxBackend,
-  type Settings,
 } from "@opengeni/config";
 import {
-  sandboxActingPerson,
-  sandboxComputeRefusal,
-  sandboxComputeStandingFallbackObserver,
-} from "./compute-bounds";
-import type { AccessGrant, Session } from "@opengeni/contracts";
-import {
-  acquireLease,
-  failWarmingToCold,
-  signalBackgroundCommandWakes,
-  getLiveEnrollmentConnection,
-  getSandboxSessionEnvelope,
-  touchLeaseHolder,
-  markWarmLeaseInstanceLost,
-  readActiveSandbox,
-  readLease,
-  releaseLeaseHolder,
-  SandboxImageConflictError,
-  SandboxProviderReadLockUnavailableError,
-  SandboxRigConflictError,
-  SandboxPaidComputeAdmissionError,
-  SandboxOrganizationBoxLimitError,
-  waitWhileLeaseWarming,
-  withSandboxProviderReadLock,
-  type Database,
-  type EnrollmentRecord,
-  type LeaseSnapshot,
-} from "@opengeni/db";
-import { appendAndPublishEvents, type EventBus } from "@opengeni/events";
-import {
-  errorCauseAttributes,
-  recordTenancyCompatibilityLaneUse,
-  sandboxLeaseTelemetryKey,
-  sandboxOperationMetricObserver,
-  sandboxCaptureWaitMetricObserver,
-  type Observability,
-} from "@opengeni/observability";
-import { HTTPException } from "hono/http-exception";
-import { ApiHttpError } from "../http/api-error";
-import { isRetryableControllerTransport } from "../controller-data-plane";
-import type { ObjectStorage } from "@opengeni/storage";
-
-import {
-  buildSelfhostedBackendSession,
-  DIRECT_OPERATION_ABANDONED_SETTLE_CAP_MS,
-  DirectSandboxOperationBudget,
-  WORKSPACE_TRANSFER_DEADLINE_MARGIN_MS,
-  establishSandboxSessionFromEnvelope,
-  isProviderSandboxNotFoundError,
-  SandboxChannelAService,
-  SandboxDirectOperationAbandonedError,
-  NatsControlRpc,
-  NatsOpStreamTransport,
-  SandboxResumeIdentityMismatchError,
-  SandboxResumeIdentityUnavailableError,
-  RoutingActiveRouteChangedError,
-  RoutingMutationOutputRejectedError,
-  RoutingWorkspaceRootChangedError,
-  SelfhostedWorkspaceRootChangedError,
-  ChannelAConflictError,
-  ChannelAFileSystemRouteChangedError,
-  ChannelANotFoundError,
-  ChannelAUnsupportedError,
-  ChannelAUnavailableError,
-  SynchronousCommandOutcomeUnknownError,
-  ChannelAValidationError,
-  BrowserControlRequestError,
-  BrowserControlTransportError,
-  SelfhostedControlError,
-  agentErrorToControlError,
-  NO_CODEMODE_TOKEN_FILE,
-  offlineAgentError,
-  resolveConnectedMachineWorkspaceRoot,
-  gitSessionKey,
-  withCodemodeTokenSession,
-  withGitSessionSession,
-  withRunCredentialsSession,
-  type ChannelASession,
-  type ControllerRequestTracker,
-  type EstablishedSandboxSession,
-  type RoutingSandboxSession,
-} from "@opengeni/runtime/sandbox";
-import {
+  type ChannelAMachineAuthority,
+  type RunOnMachine,
+  backgroundCommandWakeSender,
+  directRequestAbandonCommand,
+  directRequestInternalJobCustody,
+  getChannelAMachineSandbox,
   grantHasAgentAttemptAuthority,
   managedSessionGroupBackend,
   managedSessionGroupOs,
@@ -120,159 +42,88 @@ import {
   relayConfigFromSettings,
   requireLiveAgentAttemptAuthorization,
   resolveChannelAMachineConnection,
-  directRequestAbandonCommand,
-  getChannelAMachineSandbox,
   resolveSessionSandboxRuntime,
   wrapChannelABoxWithRouting,
-  backgroundCommandWakeSender,
-  type BackgroundCommandWakeSignal,
-  type ChannelAMachineAuthority,
-  type RunOnMachine,
 } from "@opengeni/core";
-import { establishApiSandboxSpawner } from "./rematerialize";
+import {
+  type Database,
+  type LeaseSnapshot,
+  SandboxImageConflictError,
+  acquireLease,
+  failWarmingToCold,
+  getLiveEnrollmentConnection,
+  getSandboxSessionEnvelope,
+  markWarmLeaseInstanceLost,
+  readActiveSandbox,
+  readLease,
+  releaseLeaseHolder,
+  signalBackgroundCommandWakes,
+  touchLeaseHolder,
+  waitWhileLeaseWarming,
+  withSandboxProviderReadLock,
+} from "@opengeni/db";
+import { appendAndPublishEvents, publishDurableEventsBySession } from "@opengeni/events";
+import {
+  sandboxCaptureWaitMetricObserver,
+  sandboxLeaseTelemetryKey,
+  sandboxOperationMetricObserver,
+} from "@opengeni/observability";
+import {
+  type ChannelASession,
+  type ControllerRequestTracker,
+  DIRECT_OPERATION_ABANDONED_SETTLE_CAP_MS,
+  type DirectSandboxOperationBudget,
+  type EstablishedSandboxSession,
+  NO_CODEMODE_TOKEN_FILE,
+  NatsControlRpc,
+  NatsOpStreamTransport,
+  type RoutingSandboxSession,
+  SandboxChannelAService,
+  SandboxDirectOperationAbandonedError,
+  agentErrorToControlError,
+  buildSelfhostedBackendSession,
+  establishSandboxSessionFromEnvelope,
+  gitSessionKey,
+  isProviderSandboxNotFoundError,
+  offlineAgentError,
+  resolveConnectedMachineWorkspaceRoot,
+  withCodemodeTokenSession,
+  withGitSessionSession,
+  withRunCredentialsSession,
+} from "@opengeni/runtime/sandbox";
+import { HTTPException } from "hono/http-exception";
+import { isRetryableControllerTransport } from "../controller-data-plane";
+import { ApiHttpError } from "../http/api-error";
 import { otherChatRouteRefusal } from "../routes/interaction-placement-message";
-
-export type ChannelAServices = {
-  db: Database;
-  settings: Settings;
-  bus: EventBus;
-  /** Restores a parked sandbox's workspace archive when this operation starts it
-   * again; required so no route can forget it. */
-  objectStorage: ObjectStorage | null | undefined;
-  observability?: Observability | undefined;
-  /** Wakes a session waiting on a background command a request settles.
-   * Absent: the periodic wake dispatcher delivers the committed wake. */
-  wakeSessionWorkflow?: BackgroundCommandWakeSignal | null | undefined;
-};
-
-export type ChannelAOperation =
-  | "fs.list"
-  | "fs.list-batch"
-  | "fs.read"
-  | "artifact.publish"
-  | "fs.write"
-  | "fs.delete"
-  | "fs.move"
-  | "fs.mkdir"
-  | "git.status"
-  | "git.diff"
-  | "git.read-batch"
-  | "git.log"
-  | "git.show"
-  | "terminal.exec"
-  | "terminal.pty.open"
-  | "terminal.pty.write"
-  | "terminal.pty.resize"
-  | "terminal.pty.close"
-  | "browser.create"
-  | "browser.resume"
-  | "browser.suspend"
-  | "browser.end"
-  | "browser.read"
-  | "browser.action"
-  | "browser.control"
-  | "browser.download.save"
-  | "browser.recording.save"
-  | "browser.attach"
-  /** The control plane renewing an agent-held browser's idle hold. It has no
-   * request grant: it reaches the controller as the person who most recently
-   * started a turn of the holding session, with that person's own machine
-   * access, and only keeps what already runs (see `channelAMachineAuthority`). */
-  | "browser.hold"
-  | "computer.create"
-  | "computer.end"
-  | "computer.read"
-  | "computer.action"
-  | "computer.control"
-  | "computer.attach";
-
-export type ChannelAContext = {
-  accountId: string;
-  workspaceId: string;
-  session: Session;
-  // The principal that drives the op (for emit attribution + pty opened_by).
-  subjectId: string;
-  /** The authenticated route grant, when one drives the op. It resolves the
-   *  session's Sandbox Environment for an agent attempt as its initiating human. */
-  grant?: AccessGrant | undefined;
-  /** Cancel lifecycle waiting when the originating HTTP request disconnects. */
-  waitSignal?: AbortSignal | undefined;
-  /** Bounded route identity for metrics and safe operator diagnostics. */
-  operation?: ChannelAOperation | undefined;
-  /** The callback is an interaction-controller read or an exactly-once action.
-   * A controller transport failure may therefore rebuild the exact fenced
-   * provider handle and replay the request. Tab/lifecycle mutations that lack
-   * a controller operation id must never opt into this recovery. */
-  retryControllerTransport?: boolean | undefined;
-  /** Ephemeral browser callbacks must never replay after an ambiguous result. */
-  allowOperationReplay?: boolean | undefined;
-  /** Exact existing interaction provider; may not spawn/rotate on image drift. */
-  retainedInstanceId?: string | undefined;
-  /** The callback addresses the session's own managed group box (a browser or
-   * desktop placed there), not its current route. A machine-home session then
-   * reaches that box even while it routes to a Connected Machine, exactly as
-   * it does when no machine is selected. */
-  managedHome?: boolean | undefined;
-};
-
-export type ChannelAOperationFailureReason =
-  | "request_cancelled"
-  | "provider_read_busy"
-  | "provider_unavailable"
-  | "operation_deadline"
-  | "lifecycle_conflict"
-  | "request_rejected"
-  | "unexpected";
-
-export type ChannelAOperationFailureDiagnostic = {
-  reason: ChannelAOperationFailureReason;
-  status: number;
-  errorCode:
-    | "sandbox_channel_a_cancelled"
-    | "sandbox_channel_a_provider_busy"
-    | "sandbox_channel_a_provider_unavailable"
-    | "sandbox_channel_a_lifecycle_conflict"
-    | "sandbox_channel_a_operation_deadline"
-    | "sandbox_channel_a_operation_failed";
-};
-
-// The live op surface handed to a route's callback: the service + the live lease
-// (for the pty exec-session epoch fence + revision seeding).
-export type ChannelAHandle = {
-  service: SandboxChannelAService;
-  /** Connected Machine homes deliberately have no cloud lease. Durable PTYs
-   * require a real home-provider lease and reject this null case. */
-  lease: LeaseSnapshot | null;
-  /** Exact placement-home session established under this request's lease or
-   * Connected Machine fence. Unlike routingSession, this never follows a later
-   * active-sandbox pointer and is safe for placement-bound controllers. */
-  homeSession: ChannelASession;
-  routingSession: RoutingSandboxSession;
-  /** Whose access this request uses to reach a Connected Machine: the person
-   * who started an agent's turn, or the calling person. Routes that look up
-   * the routed machine again must use it rather than the raw caller grant. */
-  machineAuthority: () => Promise<ChannelAMachineAuthority>;
-  /** For a machine-home request, the Connected Machine and live runner this
-   * request was pinned to under `machineAuthority`. The routing session fails
-   * rather than follow a changed pointer, so a route that resolved this same
-   * sandbox can use it instead of looking the machine up again. */
-  pinnedMachine: {
-    sandboxId: string;
-    sandboxWorkspaceId: string;
-    enrollment: EnrollmentRecord;
-  } | null;
-  requestId: string;
-  /** Keep this request's hard deadline at least this far away, for a bounded
-   * step with its own longer limit (a browser state transfer). Never shortens
-   * it. */
-  extendDeadline: (minimumRemainingMs: number) => void;
-  /** Run one Browser or Computer controller request for this request: refused
-   * once it is stopped, and counted as in flight so its holder stays while
-   * the controller may still be acting; each dispatch it makes is rechecked. */
-  trackControllerRequest: ControllerRequestTracker;
-  /** Same budget and checkpoints, with machine attribution for this controller's errors. */
-  trackMachineControllerRequest: ControllerRequestTracker;
-};
+import {
+  directOperationAbandonedHttpError,
+  directOperationBudget,
+  operationSignalFor,
+  releaseAfterAbandonment,
+  releaseAfterAdmittedWorkSettles,
+} from "./channel-a/direct-operation-budget";
+import { mapChannelAError, observeChannelAOperationFailure } from "./channel-a/errors";
+import {
+  type EstablishedHandleCacheKind,
+  dropEstablishedHandle,
+  establishCachedChannelAHandle,
+  establishCachedChannelAProcessHandle,
+  establishedHandleCacheKey,
+  establishedProcessHandleCache,
+  establishedReadHandleCache,
+  evictAllEstablishedHandles,
+  rememberEstablishedHandle,
+  runChannelAReadWithFreshHandleRetry,
+  shouldEvictChannelAHandleAfterError,
+} from "./channel-a/handle-cache";
+import type {
+  ChannelAContext,
+  ChannelAHandle,
+  ChannelAOperation,
+  ChannelAServices,
+} from "./channel-a/types";
+import { sandboxActingPerson, sandboxComputeStandingFallbackObserver } from "./compute-bounds";
+import { establishApiSandboxSpawner } from "./rematerialize";
 
 /** Only the controller that actually refused a request can identify its backend.
  * The active pointer may not own the controller, and a later handle refresh or
@@ -294,305 +145,9 @@ export function machineControllerTracker(
     });
 }
 
-/**
- * Provider handles are lightweight references to a lease-owned sandbox, but
- * reconstructing one is not free: Modal resume-by-id plus its first command can
- * dominate a small Git/files read. Workspace panels issue several independent
- * Channel-A requests together, so reuse the exact fenced handle briefly instead
- * of making every request reattach to the same warm instance.
- *
- * The key includes the session, lease epoch, and immutable provider instance id.
- * A rotation can therefore never inherit an old handle. Entries are bounded and
- * expire opportunistically; eviction only drops local references and never
- * terminates the lease-owned sandbox.
- */
-// Read/viewer handles and process-capable handles deliberately have separate
-// caches. The pinned Modal patch rotates a handle's command-router transport in
-// place, while a typed read failure below still gets one fresh-handle fallback.
-// Periodically rebuilding a healthy hot read handle would add multi-second
-// stalls, so both caches keep the pre-existing five-minute IDLE lifetime.
-//
-// Modal and Unix/Docker SDK sessions retain yielded exec/PTY process objects in
-// a process-local map; rebuilding the wrapper cannot reconstruct those objects
-// from the numeric provider session id. Reads therefore never enter or evict
-// the process cache merely to refresh their own transport.
-const CHANNEL_A_READ_HANDLE_CACHE_IDLE_TTL_MS = 5 * 60_000;
-const CHANNEL_A_PROCESS_HANDLE_CACHE_IDLE_TTL_MS = 5 * 60_000;
-const CHANNEL_A_HANDLE_CACHE_MAX_ENTRIES = 64;
-type CachedReadHandle = {
-  promise: Promise<EstablishedSandboxSession>;
-  lastUsedAtMonotonicMs: number;
-};
-type CachedProcessHandle = {
-  promise: Promise<EstablishedSandboxSession>;
-  lastUsedAtMonotonicMs: number;
-};
-export type EstablishedHandleCacheKind = "read" | "process" | "none";
-const establishedReadHandleCache = new Map<string, CachedReadHandle>();
-const establishedProcessHandleCache = new Map<string, CachedProcessHandle>();
-
-function establishedHandleCacheKey(
-  workspaceId: string,
-  sessionId: string,
-  lease: LeaseSnapshot,
-): string {
-  return [workspaceId, sessionId, lease.leaseEpoch, lease.instanceId ?? ""].join("\u0000");
-}
-
-export function isChannelAHandleCacheEntryFresh(
-  lastUsedAtMonotonicMs: number,
-  nowMonotonicMs: number,
-  idleTtlMs = CHANNEL_A_READ_HANDLE_CACHE_IDLE_TTL_MS,
-): boolean {
-  return nowMonotonicMs - lastUsedAtMonotonicMs < idleTtlMs;
-}
-
-export function isChannelAProcessHandleCacheEntryFresh(
-  lastUsedAtMonotonicMs: number,
-  nowMonotonicMs: number,
-  idleTtlMs = CHANNEL_A_PROCESS_HANDLE_CACHE_IDLE_TTL_MS,
-): boolean {
-  return nowMonotonicMs - lastUsedAtMonotonicMs < idleTtlMs;
-}
-
-function pruneEstablishedReadHandleCache(nowMonotonicMs: number): void {
-  for (const [key, entry] of establishedReadHandleCache) {
-    if (!isChannelAHandleCacheEntryFresh(entry.lastUsedAtMonotonicMs, nowMonotonicMs)) {
-      establishedReadHandleCache.delete(key);
-    }
-  }
-}
-
-function pruneEstablishedProcessHandleCache(nowMonotonicMs: number): void {
-  for (const [key, entry] of establishedProcessHandleCache) {
-    if (!isChannelAProcessHandleCacheEntryFresh(entry.lastUsedAtMonotonicMs, nowMonotonicMs)) {
-      establishedProcessHandleCache.delete(key);
-    }
-  }
-}
-
-function enforceEstablishedHandleCacheSize<T>(cache: Map<string, T>): void {
-  while (cache.size > CHANNEL_A_HANDLE_CACHE_MAX_ENTRIES) {
-    const oldestKey = cache.keys().next().value as string | undefined;
-    if (oldestKey === undefined) break;
-    cache.delete(oldestKey);
-  }
-}
-
-async function establishCachedReadHandle(
-  key: string,
-  establish: () => Promise<EstablishedSandboxSession>,
-): Promise<EstablishedSandboxSession> {
-  const now = performance.now();
-  pruneEstablishedReadHandleCache(now);
-  const cached = establishedReadHandleCache.get(key);
-  if (cached) {
-    cached.lastUsedAtMonotonicMs = now;
-    // Refresh insertion order so the bounded map evicts the least-recently used
-    // exact lease identity first.
-    establishedReadHandleCache.delete(key);
-    establishedReadHandleCache.set(key, cached);
-    return await cached.promise;
-  }
-
-  const promise = establish();
-  const entry: CachedReadHandle = { promise, lastUsedAtMonotonicMs: now };
-  establishedReadHandleCache.set(key, entry);
-  enforceEstablishedHandleCacheSize(establishedReadHandleCache);
-  try {
-    return await promise;
-  } catch (error) {
-    if (establishedReadHandleCache.get(key) === entry) establishedReadHandleCache.delete(key);
-    throw error;
-  }
-}
-
-async function establishCachedProcessHandle(
-  key: string,
-  establish: () => Promise<EstablishedSandboxSession>,
-): Promise<EstablishedSandboxSession> {
-  const now = performance.now();
-  pruneEstablishedProcessHandleCache(now);
-  const cached = establishedProcessHandleCache.get(key);
-  if (cached) {
-    cached.lastUsedAtMonotonicMs = now;
-    establishedProcessHandleCache.delete(key);
-    establishedProcessHandleCache.set(key, cached);
-    return await cached.promise;
-  }
-
-  const promise = establish();
-  const entry: CachedProcessHandle = { promise, lastUsedAtMonotonicMs: now };
-  establishedProcessHandleCache.set(key, entry);
-  enforceEstablishedHandleCacheSize(establishedProcessHandleCache);
-  try {
-    return await promise;
-  } catch (error) {
-    if (establishedProcessHandleCache.get(key) === entry) {
-      establishedProcessHandleCache.delete(key);
-    }
-    throw error;
-  }
-}
-
-/** Reuse the exact lease-fenced provider handle across API-direct surfaces.
- * Stream capability negotiation and the first Files/Changes reads commonly run
- * back-to-back; sharing this handle avoids paying the same Modal resume twice. */
-export async function establishCachedChannelAHandle(
-  workspaceId: string,
-  sessionId: string,
-  lease: LeaseSnapshot,
-  establish: () => Promise<EstablishedSandboxSession>,
-): Promise<EstablishedSandboxSession> {
-  return await establishCachedReadHandle(
-    establishedHandleCacheKey(workspaceId, sessionId, lease),
-    establish,
-  );
-}
-
-async function establishCachedChannelAProcessHandle(
-  workspaceId: string,
-  sessionId: string,
-  lease: LeaseSnapshot,
-  establish: () => Promise<EstablishedSandboxSession>,
-): Promise<EstablishedSandboxSession> {
-  return await establishCachedProcessHandle(
-    establishedHandleCacheKey(workspaceId, sessionId, lease),
-    establish,
-  );
-}
-
-/**
- * Run independent, side-effect-free Channel-A reads concurrently without
- * releasing the direct-request holder while sibling provider commands are
- * still settling. A typed temporary-unavailable failure is retried exactly
- * once after every first attempt has settled; validation, conflict, not-found,
- * and unknown failures are never replayed.
- */
-export async function runConcurrentChannelAReads<T>(
-  operations: readonly (() => Promise<T>)[],
-): Promise<T[]> {
-  const values = new Array<T>(operations.length);
-  const first = await Promise.allSettled(
-    operations.map((operation) => Promise.resolve().then(operation)),
-  );
-  const retryIndexes: number[] = [];
-
-  for (const [index, result] of first.entries()) {
-    if (result.status === "fulfilled") {
-      values[index] = result.value;
-      continue;
-    }
-    if (!(result.reason instanceof ChannelAUnavailableError)) {
-      throw result.reason;
-    }
-    retryIndexes.push(index);
-  }
-
-  if (retryIndexes.length === 0) return values;
-
-  const retried = await Promise.allSettled(
-    retryIndexes.map((index) => Promise.resolve().then(operations[index]!)),
-  );
-  for (const [retryIndex, result] of retried.entries()) {
-    if (result.status === "rejected") throw result.reason;
-    values[retryIndexes[retryIndex]!] = result.value;
-  }
-  return values;
-}
-
-type ChannelAReadRecoveryOptions = {
-  /** Modal may expose one more stale command-router route after the first
-   * successful handle rebuild. Keep this closed and statically bounded. */
-  maxFreshHandleRetries?: 1 | 2;
-  /** Explicit opt-out overrides every transport/provider retry classification. */
-  allowOperationReplay?: boolean | undefined;
-  /** Never start another provider attempt after the originating request ends. */
-  waitSignal?: AbortSignal | undefined;
-  /** Additional callback-specific failure that is safe to replay. */
-  retryableError?: ((error: unknown) => boolean) | undefined;
-};
-
-/** Retry a side-effect-free Channel-A read only after the caller has discarded
- * and freshly re-established its provider handle. The ordinary provider-neutral
- * contract allows one retry; Modal opts into one additional rebuild because a
- * command-router rollover can outlive the first replacement handle. Provider
- * commands are never replayed for validation/conflict/unknown errors, mutation
- * routes never call this helper, and request cancellation stops recovery before
- * another provider command begins. */
-export async function runChannelAReadWithFreshHandleRetry<T>(
-  run: () => Promise<T>,
-  refreshHandle: (attempt: 1 | 2) => Promise<void>,
-  options: ChannelAReadRecoveryOptions = {},
-): Promise<T> {
-  const maxFreshHandleRetries = options.maxFreshHandleRetries ?? 1;
-  for (let retries = 0; ; retries += 1) {
-    options.waitSignal?.throwIfAborted();
-    try {
-      return await run();
-    } catch (error) {
-      const retryable =
-        error instanceof ChannelAUnavailableError || options.retryableError?.(error) === true;
-      if (
-        options.allowOperationReplay === false ||
-        !retryable ||
-        retries >= maxFreshHandleRetries
-      ) {
-        throw error;
-      }
-      options.waitSignal?.throwIfAborted();
-      const attempt = retries === 0 ? 1 : 2;
-      await refreshHandle(attempt);
-    }
-  }
-}
-
-export function shouldEvictChannelAHandleAfterError(
-  error: unknown,
-  cacheKind: EstablishedHandleCacheKind,
-): boolean {
-  return (
-    cacheKind === "read" &&
-    (error instanceof ChannelAUnavailableError ||
-      isRetryableControllerTransport(error) ||
-      (error instanceof SandboxDirectOperationAbandonedError &&
-        error.reason === "provider_failures"))
-  );
-}
-
 function evictEstablishedHandle(key: string, cacheKind: EstablishedHandleCacheKind): void {
   if (cacheKind === "read") establishedReadHandleCache.delete(key);
   if (cacheKind === "process") establishedProcessHandleCache.delete(key);
-}
-
-function evictAllEstablishedHandles(key: string): void {
-  establishedReadHandleCache.delete(key);
-  establishedProcessHandleCache.delete(key);
-}
-
-function rememberEstablishedHandle(
-  key: string,
-  established: EstablishedSandboxSession,
-  cacheKind: Exclude<EstablishedHandleCacheKind, "none">,
-): void {
-  const now = performance.now();
-  if (cacheKind === "read") {
-    pruneEstablishedReadHandleCache(now);
-    establishedReadHandleCache.delete(key);
-    establishedReadHandleCache.set(key, {
-      promise: Promise.resolve(established),
-      lastUsedAtMonotonicMs: now,
-    });
-    enforceEstablishedHandleCacheSize(establishedReadHandleCache);
-    return;
-  }
-  pruneEstablishedProcessHandleCache(now);
-  establishedProcessHandleCache.delete(key);
-  establishedProcessHandleCache.set(key, {
-    promise: Promise.resolve(established),
-    lastUsedAtMonotonicMs: now,
-  });
-  enforceEstablishedHandleCacheSize(establishedProcessHandleCache);
 }
 
 /**
@@ -623,87 +178,6 @@ export async function withChannelARead<T>(
   fn: (handle: ChannelAHandle) => Promise<T>,
 ): Promise<T> {
   return await withChannelAOperation(services, ctx, true, fn);
-}
-
-/**
- * Reach the Connected Machine a browser or Desktop controller was started on
- * after the task that started it moved elsewhere, only to end that
- * controller. The task no longer routes there, so normal Channel-A routing
- * cannot reach it, yet its processes keep running on that machine until they
- * are ended. Ending needs the same access as any end (see
- * `channelAMachineAuthority`): the owner's access to the machine, not a
- * per-chat permission. The session addresses the enrollment itself (epoch 0),
- * never the task's current route. Returns `reached: false` when that access
- * no longer reaches a live machine; nothing is attempted then.
- */
-export async function withFormerConnectedMachine<T>(
-  services: ChannelAServices,
-  ctx: ChannelAContext & { operation: "browser.end" | "computer.end" },
-  sandboxId: string,
-  fn: (session: ChannelASession) => Promise<T>,
-): Promise<{ reached: true; value: T } | { reached: false }> {
-  const { db, settings, bus } = services;
-  const authority = await channelAMachineAuthority(db, ctx);
-  const sandbox = await getChannelAMachineSandbox(
-    db,
-    { accountId: ctx.accountId, workspaceId: ctx.workspaceId, sessionId: ctx.session.id },
-    authority,
-    sandboxId,
-  );
-  if (sandbox?.kind !== "selfhosted" || !sandbox.enrollmentId) return { reached: false };
-  const enrollment = await resolveChannelAMachineConnection(
-    db,
-    {
-      accountId: ctx.accountId,
-      workspaceId: ctx.workspaceId,
-      sessionId: ctx.session.id,
-      machineWorkspaceId: sandbox.workspaceId,
-      enrollmentId: sandbox.enrollmentId,
-    },
-    authority,
-  );
-  if (
-    !enrollment ||
-    enrollment.status !== "active" ||
-    !enrollment.connectionInstanceId ||
-    !enrollment.workspaceRoot
-  ) {
-    return { reached: false };
-  }
-  ctx.waitSignal?.throwIfAborted();
-  const built = await buildSelfhostedBackendSession({
-    workspaceId: sandbox.workspaceId,
-    agentId: sandbox.enrollmentId,
-    connectionInstanceId: enrollment.connectionInstanceId,
-    workspaceRoot: enrollment.workspaceRoot,
-    relay: relayConfigFromSettings(settings),
-    controlRpcFactory: () => new NatsControlRpc(async () => bus.getRequestConnection()),
-    // The controller generation is the physical fence. Epoch 0 addresses the
-    // enrollment itself instead of the task's (changed) routing epoch.
-    epoch: 0,
-    timeoutMs: settings.sandboxSelfhostedControlTimeoutMs,
-    execTimeoutMs: settings.sandboxSelfhostedExecTimeoutMs,
-    operationResourcePolicy: enrollment.operationPolicy,
-    operationResourcePolicySupported: enrollment.agentCapabilities.operationResourcePolicy === true,
-    operationCpuQuotaSupported: enrollment.agentCapabilities.operationCpuQuota === true,
-    transactionalFsWriteSupported: enrollment.agentCapabilities.transactionalFsWrite === true,
-    transactionalFsWriteMachineSupported:
-      enrollment.agentCapabilities.transactionalFsWriteMachine === true,
-    browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
-    runAsSupported: enrollment.agentCapabilities.runAs === true,
-    ...(enrollment.opStream === true && bus.getOpStreamConnection
-      ? {
-          opStream: {
-            transport: new NatsOpStreamTransport(async () => bus.getOpStreamConnection?.() ?? null),
-            ...(enrollment.agentCapabilities.opRelease === true
-              ? { outputReleaseSupported: true }
-              : {}),
-            connectionGeneration: String(enrollment.connectionGeneration),
-          },
-        }
-      : {}),
-  });
-  return { reached: true, value: await fn(built.session as ChannelASession) };
 }
 
 /**
@@ -748,6 +222,11 @@ export async function withRunOnMachine<T>(
         workspaceId: ctx.workspaceId,
         sessionId: ctx.session.id,
       }),
+      retainInternalJob: directRequestInternalJobCustody(db, {
+        accountId: ctx.accountId,
+        workspaceId: ctx.workspaceId,
+        sessionId: ctx.session.id,
+      }),
     });
     const service = new SandboxChannelAService({
       session: built.session as ChannelASession,
@@ -784,6 +263,10 @@ export async function withRunOnMachine<T>(
  * has since gone idle, or ended from another chat, could never be stopped and
  * would keep its processes alive on the person's machine.
  *
+ * A browser or Desktop on a machine names that machine
+ * (`ctx.machineSandboxId`), so the agent's chat need not be working there. A
+ * personal machine still needs that chat's own permission, as for `run_on`.
+ *
  * Renewing a browser's idle hold (`browser.hold`) has no grant at all: the
  * control plane sends it after the agent's attempt may have ended, as the
  * person who started that session's latest turn, so it uses that person's own
@@ -802,6 +285,7 @@ async function channelAMachineAuthority(
   return {
     subjectId: actor.initiatingHumanSubjectId,
     ownerCleanup: ctx.operation === "browser.end" || ctx.operation === "computer.end",
+    namedMachine: ctx.machineSandboxId !== undefined,
     personalMachineAttempt: {
       turnId: actor.turnId,
       attemptId: actor.attemptId,
@@ -812,149 +296,6 @@ async function channelAMachineAuthority(
 
 /** How often a direct operation that is still running reports itself. */
 const DIRECT_OPERATION_SLOW_REPORT_MS = 60_000;
-
-/** Bound one direct operation: it gives up after repeated provider failures
- * or at the deployment's hard deadline, and says so in a metric and a log. */
-function directOperationBudget(
-  services: ChannelAServices,
-  attributes: {
-    workspaceId: string;
-    sessionId: string;
-    sandboxGroupId: string | null;
-    backend: string;
-    operation: string;
-    holderId: string;
-  },
-  establishmentAllowanceMs?: number,
-): DirectSandboxOperationBudget {
-  return new DirectSandboxOperationBudget({
-    deadlineMs: services.settings.sandboxDirectOperationDeadlineMs,
-    failureWindowMs: services.settings.sandboxDirectOperationFailureWindowMs,
-    ...(establishmentAllowanceMs !== undefined ? { establishmentAllowanceMs } : {}),
-    onAbandon: (error) => {
-      const observability = services.observability;
-      if (!observability) return;
-      try {
-        observability.incrementCounter({
-          name: "opengeni_sandbox_direct_operation_abandoned_total",
-          help: "API-direct sandbox operations stopped after repeated provider failures or their hard deadline.",
-          labels: {
-            backend: attributes.backend,
-            operation: attributes.operation,
-            reason: error.reason,
-          },
-        });
-      } catch {
-        // Metrics never change whether the operation stops.
-      }
-      try {
-        observability.warn("sandbox direct operation abandoned", {
-          ...attributes,
-          reason: error.reason,
-          lastFailedOperation: error.lastFailedOperation,
-          consecutiveFailures: error.consecutiveFailures,
-          elapsedMs: error.elapsedMs,
-          deadlineMs: error.deadlineMs,
-        });
-      } catch {
-        // Logs never change whether the operation stops.
-      }
-    },
-  });
-}
-
-/**
- * Release a direct holder whose operation answered while work it admitted was
- * still in flight. A provider call or write may still be running, and
- * releasing settles every unsettled admission of the holder as rejected, so
- * keep the holder (and its heartbeat) until the work settles. If it never
- * does, stop the heartbeat without releasing: the holder TTL reaper then
- * removes it as after a crashed pod, leaving the admission unsettled as a
- * fence.
- */
-/** How long a stopped request's answer waits for its holder release. A
- * release blocked on the lease row (or failing) finishes, or is left to the
- * holder TTL, in the background; it never delays or replaces the answer. */
-const ABANDONED_RELEASE_WAIT_MS = 2_000;
-
-/** Release a stopped request's holder without letting the release delay its
- * answer past {@link ABANDONED_RELEASE_WAIT_MS} or replace it with an error. */
-async function releaseAfterAbandonment(
-  services: ChannelAServices,
-  input: {
-    release: () => Promise<void>;
-    dropHandle: () => Promise<void>;
-    attributes: Record<string, string | null>;
-  },
-): Promise<void> {
-  const released = input
-    .release()
-    .catch(() => {
-      try {
-        services.observability?.warn(
-          "sandbox direct operation holder release failed; leaving its holder to expire",
-          input.attributes,
-        );
-      } catch {
-        // Logs never change the answer.
-      }
-    })
-    .then(async () => await input.dropHandle().catch(() => undefined));
-  let waitTimer: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([
-    released,
-    new Promise<void>((resolve) => {
-      waitTimer = setTimeout(resolve, ABANDONED_RELEASE_WAIT_MS);
-      (waitTimer as { unref?: () => void }).unref?.();
-    }),
-  ]);
-  clearTimeout(waitTimer);
-}
-
-function releaseAfterAdmittedWorkSettles(
-  services: ChannelAServices,
-  input: {
-    unsettled: Promise<void>;
-    capMs: number;
-    stopHeartbeat: () => void;
-    release: () => Promise<void>;
-    dropHandle: () => Promise<void>;
-    attributes: Record<string, string | null>;
-  },
-): void {
-  let capTimer: ReturnType<typeof setTimeout> | undefined;
-  const capped = new Promise<"capped">((resolve) => {
-    capTimer = setTimeout(() => resolve("capped"), input.capMs);
-    (capTimer as { unref?: () => void }).unref?.();
-  });
-  void Promise.race([input.unsettled.then(() => "settled" as const), capped])
-    .then(async (outcome) => {
-      clearTimeout(capTimer);
-      input.stopHeartbeat();
-      if (outcome === "settled") {
-        await input.release().catch(() => undefined);
-      } else {
-        try {
-          services.observability?.warn(
-            "sandbox direct operation work did not settle; leaving its holder to expire",
-            input.attributes,
-          );
-        } catch {
-          // Logs never change the release.
-        }
-      }
-      await input.dropHandle().catch(() => undefined);
-    })
-    .catch(() => undefined);
-}
-
-/** The request's own cancellation combined with its budget's abandonment. */
-function operationSignalFor(
-  waitSignal: AbortSignal | undefined,
-  budget: DirectSandboxOperationBudget,
-): AbortSignal {
-  return waitSignal ? AbortSignal.any([waitSignal, budget.signal]) : budget.signal;
-}
 
 /** Browser and Computer operations that go through the read seam but act on
  * the page or screen, or mint a viewer grant (attach): a stopped one may have
@@ -968,53 +309,11 @@ const ACTING_READ_OPERATIONS: ReadonlySet<string> = new Set<ChannelAOperation>([
   "computer.attach",
 ]);
 
-/** For a browser control client reached through an API-direct request: keep
- * the request's deadline above a long controller request (a browser state
- * transfer), with the same margin as file transfers. */
-export function directOperationDeadlineExtender(
-  extendDeadline: (minimumRemainingMs: number) => void,
-): (timeoutMs: number) => void {
-  return (timeoutMs) => extendDeadline(timeoutMs + WORKSPACE_TRANSFER_DEADLINE_MARGIN_MS);
-}
-
-/** The HTTP answer for an operation its budget stopped. A read started nothing
- * and can simply be tried again; a mutation may have run, so its caller must
- * check the result before repeating it. */
-function directOperationAbandonedHttpError(
-  error: SandboxDirectOperationAbandonedError,
-  startsNothing: boolean,
-): ApiHttpError {
-  const readOnly = startsNothing;
-  const stopped =
-    error.reason === "deadline"
-      ? `The sandbox operation reached its ${formatDirectOperationLimit(error.deadlineMs)} limit and was stopped.`
-      : "The sandbox stopped responding, so the operation was stopped.";
-  return new ApiHttpError(503, {
-    code: "upstream_unavailable",
-    message: readOnly
-      ? `${stopped} Try again shortly.`
-      : `${stopped} It may have made changes or left a command running; check before you repeat it.`,
-    retryable: readOnly,
-    ...(readOnly ? {} : { outcomeUnknown: true }),
-    details: {
-      code: "sandbox_direct_operation_abandoned",
-      reason: error.reason,
-    },
-  });
-}
-
-function formatDirectOperationLimit(milliseconds: number): string {
-  if (milliseconds < 120_000) {
-    const seconds = Math.max(1, Math.ceil(milliseconds / 1_000));
-    return `${seconds}-second`;
-  }
-  return `${Math.ceil(milliseconds / 60_000)}-minute`;
-}
-
 /** How often a request that joined a box still starting reads its lease while
  * most starts finish; after that quick window it reads every
  * {@link WARMING_POLL_MAX_INTERVAL_MS}. */
 export const WARMING_POLL_INTERVAL_MS = 250;
+
 export const WARMING_POLL_MAX_INTERVAL_MS = 1_000;
 
 async function withChannelAOperation<T>(
@@ -1059,10 +358,18 @@ async function withChannelAOperation<T>(
   // such as opening a computer or browser on that machine, follow the same
   // active pointer.
   const machineOnlyHome = session.sandboxBackend === "none";
-  if (machineOnlyHome && !(await readActiveSandbox(db, workspaceId, session.id))?.activeSandboxId) {
+  // A request that names its machine goes there whatever the chat's home or
+  // current route is, and never starts the chat's cloud box to get there.
+  const namedMachineId = ctx.machineSandboxId;
+  if (
+    machineOnlyHome &&
+    !namedMachineId &&
+    !(await readActiveSandbox(db, workspaceId, session.id))?.activeSandboxId
+  ) {
     throw new HTTPException(409, { message: "sandbox not available" });
   }
-  const effectiveBackend = machineOnlyHome ? "selfhosted" : session.sandboxBackend;
+  const effectiveBackend =
+    machineOnlyHome || namedMachineId ? "selfhosted" : session.sandboxBackend;
   const settingsForSession =
     effectiveBackend !== settings.sandboxBackend
       ? { ...settings, sandboxBackend: effectiveBackend }
@@ -1162,7 +469,15 @@ async function withChannelAOperation<T>(
     let delegatedToGroup = false;
     try {
       ctx.waitSignal?.throwIfAborted();
-      const pointer = await readActiveSandbox(db, workspaceId, session.id);
+      const current = await readActiveSandbox(db, workspaceId, session.id);
+      // Epoch 0 addresses the machine's enrollment itself, not a chat's route.
+      const pointer = namedMachineId
+        ? {
+            activeSandboxId: namedMachineId,
+            activeEpoch: 0,
+            workingDir: current?.activeSandboxId === namedMachineId ? current.workingDir : null,
+          }
+        : current;
       if (!pointer?.activeSandboxId || (ctx.managedHome === true && !machineOnlyHome)) {
         if (machineOnlyHome) {
           throw new HTTPException(409, { message: "sandbox not available" });
@@ -1217,7 +532,9 @@ async function withChannelAOperation<T>(
         );
         if (sandbox?.kind !== "selfhosted" || !sandbox.enrollmentId) {
           throw new HTTPException(409, {
-            message: "machine-home session points to an unavailable Connected Machine",
+            message: namedMachineId
+              ? "The Connected Machine this runs on is no longer available here."
+              : "machine-home session points to an unavailable Connected Machine",
           });
         }
         const originWorkspaceId = sandbox.workspaceId;
@@ -1233,12 +550,12 @@ async function withChannelAOperation<T>(
           requestMachineAuthority,
         );
         if (!enrollment?.connectionInstanceId) {
-          // An agent whose request reaches this machine through another chat's
-          // route is refused there, not offline.
+          // An agent whose chat may not use this personal machine, or whose
+          // request takes another chat's route, is refused, not offline.
           const enrollmentId = sandbox.enrollmentId;
           const refusal = await otherChatRouteRefusal({
             callerSessionId: ctx.grant?.metadata?.["sessionId"],
-            routeSessionId: session.id,
+            routeSessionId: namedMachineId ? null : session.id,
             agentAttempt: requestMachineAuthority.personalMachineAttempt !== null,
             machineSandboxId: activeSandboxId,
             machineConnected: async () =>
@@ -1289,6 +606,11 @@ async function withChannelAOperation<T>(
             workspaceId,
             sessionId: session.id,
           }),
+          retainInternalJob: directRequestInternalJobCustody(db, {
+            accountId,
+            workspaceId,
+            sessionId: session.id,
+          }),
           ...(enrollment?.opStream === true && bus.getOpStreamConnection
             ? {
                 opStream: {
@@ -1331,6 +653,7 @@ async function withChannelAOperation<T>(
             pinnedSelfhosted: {
               sandboxId: sandbox.id,
               epoch: pointer.activeEpoch,
+              ...(namedMachineId ? { named: true } : {}),
             },
             directRequest: { requestId, holderId },
           },
@@ -1473,6 +796,7 @@ async function withChannelAOperation<T>(
               expectedInstanceId: live.instanceId,
             }).catch(() => null);
             if (marked?.status === "marked") {
+              await publishDurableEventsBySession(bus, workspaceId, marked.backgroundCommandEvents);
               await appendAndPublishEvents(db, bus, workspaceId, session.id, [
                 {
                   type: "sandbox.box.lost",
@@ -1598,6 +922,7 @@ async function withChannelAOperation<T>(
         expectedInstanceId: live.instanceId!,
       });
       if (marked.status === "marked") {
+        await publishDurableEventsBySession(bus, workspaceId, marked.backgroundCommandEvents);
         await appendAndPublishEvents(db, bus, workspaceId, session.id, [
           {
             type: "sandbox.box.lost",
@@ -1941,348 +1266,4 @@ async function withChannelAOperation<T>(
       await dropEstablishedHandle(established);
     }
   }
-}
-
-/** Map the service's typed errors to HTTP status (the §5.3 matrix). Re-throws an
- *  already-HTTPException unchanged. */
-export function mapChannelAError(error: unknown, waitSignal?: AbortSignal): unknown {
-  if (error instanceof HTTPException) return error;
-  if (error instanceof SandboxPaidComputeAdmissionError)
-    return new HTTPException(402, { message: error.message, cause: error });
-  if (error instanceof SandboxOrganizationBoxLimitError) return sandboxComputeRefusal(error);
-  if (isChannelARequestCancellation(error, waitSignal))
-    return new HTTPException(499 as never, {
-      message: "request cancelled",
-      cause: error,
-    });
-  if (
-    error instanceof SandboxResumeIdentityMismatchError ||
-    error instanceof SandboxResumeIdentityUnavailableError
-  )
-    return new HTTPException(409, { message: error.message });
-  if (error instanceof RoutingMutationOutputRejectedError) {
-    const revoked = error.reasonCode === "authority_revoked";
-    return new ApiHttpError(revoked ? 403 : 409, {
-      code: revoked ? "forbidden" : "conflict",
-      message: error.message,
-      retryable: false,
-      outcomeUnknown: false,
-      details: {
-        code: error.code,
-        reasonCode: error.reasonCode,
-        physicalOutcome: "resolved",
-      },
-    });
-  }
-  if (
-    error instanceof RoutingActiveRouteChangedError ||
-    error instanceof RoutingWorkspaceRootChangedError ||
-    error instanceof SelfhostedWorkspaceRootChangedError ||
-    error instanceof ChannelAFileSystemRouteChangedError
-  )
-    return new ApiHttpError(409, {
-      code: "conflict",
-      message: error.message,
-      retryable: true,
-    });
-  if (error instanceof SandboxProviderReadLockUnavailableError)
-    return new HTTPException(503, { message: error.message });
-  // Without the caller's read/write kind, answer as for a mutation: never
-  // invite an automatic repeat of work that may have run.
-  if (error instanceof SandboxDirectOperationAbandonedError)
-    return directOperationAbandonedHttpError(error, false);
-  if (error instanceof SandboxImageConflictError || error instanceof SandboxRigConflictError)
-    return new ApiHttpError(409, {
-      code: "conflict",
-      message: "sandbox runtime changed while this session still has active operations; retry",
-      retryable: true,
-    });
-  if (error instanceof SelfhostedControlError && error.agentOffline)
-    return new HTTPException(409, { message: error.message, cause: error });
-  if (error instanceof SelfhostedControlError && error.payloadTooLarge) {
-    const outbound = error.detail.direction === "request";
-    // Project only the bounded direction. Native free-form diagnostics can
-    // contain file contents or private paths. A large reply is not evidence
-    // that the operation failed before execution, and must not invite replay.
-    return new ApiHttpError(outbound ? 413 : 502, {
-      code: "limit_exceeded",
-      message: outbound
-        ? "The request exceeds the connected machine's per-message size limit. Large file content requires a machine that supports bounded file transfers."
-        : "The connected machine's reply exceeds its per-message size limit. The operation may have completed; inspect its result before repeating it. Read large files in bounded ranges.",
-      retryable: false,
-      details: {
-        code: "machine_transport_payload_too_large",
-        direction: outbound ? "request" : "response",
-      },
-    });
-  }
-  if (error instanceof ChannelAUnavailableError)
-    return new HTTPException(503, { message: error.message });
-  if (error instanceof SynchronousCommandOutcomeUnknownError)
-    return new HTTPException(409, { message: error.message });
-  if (error instanceof ChannelAValidationError)
-    return new HTTPException(400, { message: error.message });
-  if (error instanceof ChannelANotFoundError)
-    return new HTTPException(404, { message: error.message });
-  if (error instanceof ChannelAConflictError)
-    return new HTTPException(409, { message: error.message });
-  if (error instanceof ChannelAUnsupportedError)
-    return new HTTPException(409, { message: error.message });
-  const authorityFence = workspaceMutationAuthorityFenceCode(error);
-  // A revoked grant is an authorization outcome, not a server fault; an
-  // unattributed pre-0277 writer is a conflict the caller resolves by starting
-  // fresh work. Both must be visible instead of surfacing as a 500.
-  if (authorityFence === "authority_revoked")
-    return new HTTPException(403, { message: (error as Error).message });
-  if (authorityFence === "authority_unattributed")
-    return new HTTPException(409, { message: (error as Error).message });
-  return error;
-}
-
-/** Structural check: the fence type lives in `@opengeni/db` and is raised deep
- * inside admission, so match it the same way the worker does. */
-function workspaceMutationAuthorityFenceCode(error: unknown): string | null {
-  if (
-    !(error instanceof Error) ||
-    (error.name !== "SandboxWorkspaceMutationFencedError" &&
-      error.name !== "SandboxRetainedProcessPromotionFencedError")
-  ) {
-    return null;
-  }
-  const code = (error as Error & { code?: unknown }).code;
-  return typeof code === "string" ? code : null;
-}
-
-export function isChannelARequestCancellation(error: unknown, waitSignal?: AbortSignal): boolean {
-  if (waitSignal?.aborted !== true) return false;
-  const isSignalReason = waitSignal.reason !== undefined && error === waitSignal.reason;
-  const isAbortError =
-    (error instanceof DOMException && error.name === "AbortError") ||
-    (error instanceof Error && error.name === "AbortError");
-  return isSignalReason || isAbortError;
-}
-
-/** Structural classification only: exact provider exception text, codes, URLs,
- * and identifiers never cross the telemetry boundary. */
-export function channelAOperationFailureDiagnostic(
-  error: unknown,
-  waitSignal?: AbortSignal,
-): ChannelAOperationFailureDiagnostic {
-  if (isChannelARequestCancellation(error, waitSignal)) {
-    return {
-      reason: "request_cancelled",
-      status: 499,
-      errorCode: "sandbox_channel_a_cancelled",
-    };
-  }
-  if (error instanceof RoutingMutationOutputRejectedError) {
-    return {
-      reason: "request_rejected",
-      status: error.reasonCode === "authority_revoked" ? 403 : 409,
-      errorCode: "sandbox_channel_a_operation_failed",
-    };
-  }
-  // Compute admission refusals (insufficient credits as 402, the organization's
-  // running-box limit as 403 or 429) are deliberate answers, not server faults.
-  // Report the status the route returns so the log and metric match the response.
-  if (
-    error instanceof SandboxPaidComputeAdmissionError ||
-    error instanceof SandboxOrganizationBoxLimitError
-  ) {
-    const mapped = mapChannelAError(error, waitSignal);
-    return {
-      reason: "request_rejected",
-      status: mapped instanceof HTTPException ? mapped.status : 500,
-      errorCode: "sandbox_channel_a_operation_failed",
-    };
-  }
-  if (error instanceof SandboxProviderReadLockUnavailableError) {
-    return {
-      reason: "provider_read_busy",
-      status: 503,
-      errorCode: "sandbox_channel_a_provider_busy",
-    };
-  }
-  if (error instanceof SelfhostedControlError && error.payloadTooLarge) {
-    return {
-      reason: error.detail.direction === "request" ? "request_rejected" : "provider_unavailable",
-      status: error.detail.direction === "request" ? 413 : 502,
-      errorCode: "sandbox_channel_a_operation_failed",
-    };
-  }
-  if (error instanceof SandboxImageConflictError || error instanceof SandboxRigConflictError) {
-    return {
-      reason: "lifecycle_conflict",
-      status: 409,
-      errorCode: "sandbox_channel_a_lifecycle_conflict",
-    };
-  }
-  if (error instanceof ChannelAUnavailableError || error instanceof BrowserControlTransportError) {
-    return {
-      reason: "provider_unavailable",
-      status: 503,
-      errorCode: "sandbox_channel_a_provider_unavailable",
-    };
-  }
-  if (error instanceof SandboxDirectOperationAbandonedError) {
-    // A deadline on a healthy provider is no provider outage.
-    return error.reason === "deadline"
-      ? {
-          reason: "operation_deadline",
-          status: 503,
-          errorCode: "sandbox_channel_a_operation_deadline",
-        }
-      : {
-          reason: "provider_unavailable",
-          status: 503,
-          errorCode: "sandbox_channel_a_provider_unavailable",
-        };
-  }
-  if (
-    error instanceof SandboxResumeIdentityMismatchError ||
-    error instanceof SandboxResumeIdentityUnavailableError ||
-    error instanceof RoutingActiveRouteChangedError ||
-    error instanceof RoutingWorkspaceRootChangedError ||
-    error instanceof SelfhostedWorkspaceRootChangedError ||
-    error instanceof ChannelAFileSystemRouteChangedError ||
-    (error instanceof HTTPException && error.status === 409)
-  ) {
-    return {
-      reason: "lifecycle_conflict",
-      status: 409,
-      errorCode: "sandbox_channel_a_lifecycle_conflict",
-    };
-  }
-  if (
-    error instanceof ChannelAValidationError ||
-    error instanceof ChannelANotFoundError ||
-    error instanceof ChannelAConflictError ||
-    error instanceof ChannelAUnsupportedError
-  ) {
-    const mapped = mapChannelAError(error, waitSignal);
-    return {
-      reason: "request_rejected",
-      status: mapped instanceof HTTPException ? mapped.status : 500,
-      errorCode: "sandbox_channel_a_operation_failed",
-    };
-  }
-  if (error instanceof HTTPException) {
-    return {
-      reason: error.status >= 500 ? "unexpected" : "request_rejected",
-      status: error.status,
-      errorCode: "sandbox_channel_a_operation_failed",
-    };
-  }
-  // A browser or computer controller that refuses a request (a stale target,
-  // an ended session) answers with its own 4xx, and the route returns exactly
-  // that status. Count it as the rejection it is, not as an unexpected 500.
-  if (error instanceof BrowserControlRequestError) {
-    return {
-      reason: error.status >= 500 ? "unexpected" : "request_rejected",
-      status: error.status,
-      errorCode: "sandbox_channel_a_operation_failed",
-    };
-  }
-  // An authority fence is a deliberate rejection, not a fault: keep it out of
-  // the unexpected-failure signal that operators page on.
-  const authorityFence = workspaceMutationAuthorityFenceCode(error);
-  if (authorityFence === "authority_revoked" || authorityFence === "authority_unattributed") {
-    return {
-      reason: "request_rejected",
-      status: authorityFence === "authority_revoked" ? 403 : 409,
-      errorCode: "sandbox_channel_a_operation_failed",
-    };
-  }
-  return {
-    reason: "unexpected",
-    status: 500,
-    errorCode: "sandbox_channel_a_operation_failed",
-  };
-}
-
-/** Exported for the telemetry contract tests; not a route surface. */
-export function observeChannelAOperationFailure(
-  services: ChannelAServices,
-  input: {
-    workspaceId: string;
-    sandboxGroupId: string;
-    backend: string;
-    machineControllerFailures?: WeakSet<Error>;
-    operation: string;
-    durationMs: number;
-    error: unknown;
-    waitSignal?: AbortSignal | undefined;
-  },
-): void {
-  if (!services.observability) return;
-  // A writer with no recorded authority is a compatibility lane, not a fault:
-  // count the lane itself so an operator can see whether it is still live,
-  // separately from the structural failure signal operators page on below.
-  // Lane name only - never the workspace, sandbox group, backend, or operation.
-  if (workspaceMutationAuthorityFenceCode(input.error) === "authority_unattributed") {
-    recordTenancyCompatibilityLaneUse(services.observability, "workspace_writer_unattributed");
-  }
-  const diagnostic = channelAOperationFailureDiagnostic(input.error, input.waitSignal);
-  // The opaque key still identifies the holder's home group, not a machine.
-  const backend =
-    input.error instanceof Error && input.machineControllerFailures?.has(input.error)
-      ? "selfhosted"
-      : input.backend;
-  const attributes = {
-    sandboxLeaseKey: sandboxLeaseTelemetryKey(input.workspaceId, input.sandboxGroupId),
-    backend,
-    op: input.operation,
-    outcome: "failed",
-    reason: diagnostic.reason,
-    status: diagnostic.status,
-    durationMs: Math.max(0, Math.round(input.durationMs)),
-    errorClass: "SandboxChannelAOperationError",
-    errorCode: diagnostic.errorCode,
-    origin: "api",
-    // Which component refused it (controller, machine, database), as reviewed
-    // closed values only; "unexpected" alone cannot be diagnosed after the fact.
-    ...errorCauseAttributes(input.error),
-  } as const;
-  try {
-    services.observability.incrementCounter({
-      name: "opengeni_channel_a_operation_failures_total",
-      help: "Channel-A failures by bounded operation and structural reason.",
-      labels: {
-        backend,
-        op: input.operation,
-        reason: diagnostic.reason,
-        status: String(diagnostic.status),
-      },
-    });
-  } catch {
-    // Metrics can never alter request or lease settlement.
-  }
-  try {
-    if (diagnostic.reason === "request_cancelled") {
-      services.observability.info("Channel-A request cancelled", attributes);
-    } else if (diagnostic.reason === "request_rejected") {
-      services.observability.debug("Channel-A request rejected", attributes);
-    } else {
-      services.observability.warn("Channel-A operation failed", attributes);
-    }
-  } catch {
-    // Logs can never alter request or lease settlement.
-  }
-}
-
-// Drop a transiently-established, NON-OWNED handle WITHOUT terminating the box.
-// The box is owned by the LEASE (resumed by id); this handle is incidental.
-//
-// CRITICAL (deployed-integration bug, prove-it D2): a provider session's
-// `close()` is NOT a neutral local-resource free — Modal's session.close() calls
-// sandbox.terminate(), KILLING THE BOX. Calling it after each Channel-A op
-// destroyed the box mid-flight, so a subsequent fs.read/git/exec hit a different
-// (cold-restored) box and 404'd. We DO NOT close the session; only the reaper
-// (provider stop at refcount 0) terminates a box.
-async function dropEstablishedHandle(
-  established: EstablishedSandboxSession | undefined,
-): Promise<void> {
-  // No-op beyond dropping the reference: the lease owns lifecycle, the reaper
-  // owns teardown. Never session.close()/terminate() a non-owned handle here.
-  void established;
 }

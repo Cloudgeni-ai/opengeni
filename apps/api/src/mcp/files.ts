@@ -13,6 +13,10 @@ import { userContentSignedGetUrlOptions } from "../http/user-content";
 import { FirstPartyMcpServer } from "./database-tool-failure";
 import { ToolRefusal } from "./tool-refusal";
 
+const emptyFilesSurfaceInput = z.object({});
+
+const filesGetDownloadUrlInput = { fileId: z.string().uuid() };
+
 /** Dedicated file MCP surface. The broad `opengeni` server never registers it. */
 export function buildFilesMcpServer(
   deps: ApiRouteDeps,
@@ -23,6 +27,7 @@ export function buildFilesMcpServer(
   const server = new FirstPartyMcpServer(
     { name: "opengeni-files", version: "1.0.0" },
     deps.observability,
+    grant.workspaceId,
   );
 
   if (!hasPermission(grant.permissions, "files:read")) {
@@ -31,7 +36,7 @@ export function buildFilesMcpServer(
         "__opengeni_empty_files_surface__",
         {
           description: "Internal disabled placeholder for an unauthorized files surface.",
-          inputSchema: z.object({}),
+          inputSchema: emptyFilesSurfaceInput,
         },
         async () => ({
           content: [{ type: "text" as const, text: '{"unavailable":true}' }],
@@ -45,7 +50,7 @@ export function buildFilesMcpServer(
     "files_get_download_url",
     {
       description: "Create a short-lived download URL for a ready file asset.",
-      inputSchema: { fileId: z.string().uuid() },
+      inputSchema: filesGetDownloadUrlInput,
     },
     async ({ fileId }) => {
       const actor = access

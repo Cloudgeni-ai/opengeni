@@ -49,7 +49,7 @@ beforeAll(async () => {
 const { defaultToolRegistry, ActivityRail, TimelineComputeLabelProvider } =
   await import("../src/timeline");
 const { MessageTimeline } = await import("../src");
-const { TimelineRow } = await import("../src/components/message-timeline");
+const { TimelineRow } = await import("../src/components/message-timeline/row");
 
 test("chat rows use the authored Skill title and only preview provider reasoning in English", async () => {
   const reasoning = "Checking the document";
@@ -197,13 +197,13 @@ test("connector tool rows show the connector's logo and a short label", async ()
     <MessageTimeline
       events={events}
       resolveProviderLogo={(domain) =>
-        domain === "issues.example.test" ? "/logos/issues.svg" : null
+        domain === "issues.example.test" ? "https://logos.example.test/issues.svg" : null
       }
     />,
   );
   await flush();
   const logo = withLogo.container.querySelector<HTMLImageElement>("img[data-og-connector-logo]");
-  expect(logo?.getAttribute("src")).toBe("/logos/issues.svg");
+  expect(logo?.getAttribute("src")).toBe("https://logos.example.test/issues.svg");
   expect(withLogo.container.textContent).toContain("List issues");
   expect(withLogo.container.textContent).not.toContain("Issues —");
   await withLogo.unmount();
@@ -1992,11 +1992,11 @@ describe("published file presentation", () => {
     const item = toolItem({ name: "sandbox_file_publish", output: receipt() });
     const Renderer = defaultToolRegistry.resolve(item);
     const downloads: Array<{ href: string; filename: string }> = [];
-    const click = spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
-      function (this: HTMLAnchorElement) {
-        downloads.push({ href: this.href, filename: this.download });
-      },
-    );
+    const click = spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      downloads.push({ href: this.href, filename: this.download });
+    });
     let loads = 0;
     const r = await renderComponent(
       <Renderer

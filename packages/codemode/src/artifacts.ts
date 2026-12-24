@@ -11,7 +11,7 @@ import type {
   SpreadsheetArtifactCommand,
   SpreadsheetArtifactKernelQuery,
 } from "@opengeni/contracts/editable-artifacts";
-import type { CodemodeCallOptions } from "./index";
+import type { CodemodeCallOptions } from "./client";
 import type { CodemodeClientProvider } from "./environment";
 import { callStructured } from "./structured";
 

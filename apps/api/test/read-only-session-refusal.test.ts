@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { AgentCommandAuthorityError, SessionArchivedError } from "@opengeni/db";
-import { orchestrationFailureEnvelope } from "../src/mcp/server";
+import { orchestrationFailureEnvelope } from "../src/mcp/failure-results";
 import {
   readOnlySessionRefusal,
   SESSION_ARCHIVED_MESSAGE,

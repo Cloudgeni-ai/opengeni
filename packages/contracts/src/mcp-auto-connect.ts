@@ -23,17 +23,10 @@ import { OrganizationAccessPolicy } from "./organization-access";
      they use it, once the app trusts the organization's Opengeni issuer.
    -------------------------------------------------------------------------- */
 
-/** The MCP extension both sides implement. */
-export const ENTERPRISE_MANAGED_AUTHORIZATION_EXTENSION =
-  "io.modelcontextprotocol/enterprise-managed-authorization" as const;
 /** RFC 7523 JWT bearer grant type, used to redeem an ID-JAG. */
 export const JWT_BEARER_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:jwt-bearer" as const;
-/** RFC 8693 token exchange grant type, used to request an ID-JAG from an issuer. */
-export const TOKEN_EXCHANGE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:token-exchange" as const;
 /** `authorization_grant_profiles_supported` value for the ID-JAG profile. */
 export const ID_JAG_GRANT_PROFILE = "urn:ietf:params:oauth:grant-profile:id-jag" as const;
-/** Token type an issuer advertises in `identity_chaining_requested_token_types_supported`. */
-export const ID_JAG_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:id-jag" as const;
 /** The JWT `typ` header every ID-JAG carries. */
 export const ID_JAG_JWT_TYPE = "oauth-id-jag+jwt" as const;
 /** How long an ID-JAG Opengeni issues stays valid. */
@@ -223,22 +216,6 @@ export const ListMcpTrustedIssuerEventsResponse = /* @__PURE__ */ defineSchema((
 export type ListMcpTrustedIssuerEventsResponse = z.infer<typeof ListMcpTrustedIssuerEventsResponse>;
 
 /* ------------------------- Outbound: Opengeni as issuer ------------------------- */
-
-/**
- * The organization's Opengeni issuer: what an outside app needs to trust it.
- * The issuer exists once an admin turns on auto-connect for any connector.
- */
-export const OrganizationIdentityIssuer = /* @__PURE__ */ defineSchema(() =>
-  z.object({
-    /** The issuer URL to paste into an app's "ID-JAG issuer" (or "trusted issuer") setting. */
-    issuer: primitives.string,
-    jwksUri: primitives.string,
-    /** Opengeni's client ID: its Client ID Metadata Document URL. */
-    clientId: primitives.string,
-    createdAt: primitives.string,
-  }),
-);
-export type OrganizationIdentityIssuer = z.infer<typeof OrganizationIdentityIssuer>;
 
 /** An organization connector's auto-connect setup: where it redeems and how it last went. */
 export const OrganizationConnectorAutoConnect = /* @__PURE__ */ defineSchema(() =>

@@ -8,7 +8,8 @@ import type {
   RunAgentTurnResult,
   SessionAttemptQuiescenceProof,
 } from "../types";
-import { type ResumedTurnSandbox, type WarmWorkspaceSnapshotPromise } from "../../sandbox-resume";
+import { type ResumedTurnSandbox } from "../../sandbox-resume/services";
+import { type WarmWorkspaceSnapshotPromise } from "../../sandbox-resume/workspace-snapshot";
 import { SANDBOX_ARCHIVE_CAPTURE_MAX_TIMEOUT_MS } from "@opengeni/config";
 import { type SessionEvent } from "@opengeni/contracts";
 import { sleep } from "./sandbox-provision";

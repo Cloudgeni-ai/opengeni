@@ -1,5 +1,107 @@
 # @opengeni/documents
 
+## 6.61.1
+
+### Patch Changes
+
+- Updated dependencies [e4c9e6f]
+  - @opengeni/db@6.61.1
+  - @opengeni/config@6.61.1
+  - @opengeni/contracts@6.61.1
+  - @opengeni/network@6.61.1
+  - @opengeni/storage@6.61.1
+
+## 6.61.0
+
+### Patch Changes
+
+- Updated dependencies [ec86ecf]
+- Updated dependencies [b6c33b5]
+- Updated dependencies [c979328]
+- Updated dependencies [03ad2ad]
+- Updated dependencies [e78588c]
+- Updated dependencies [2b3ea24]
+- Updated dependencies [b4ecf03]
+- Updated dependencies [6058c5a]
+- Updated dependencies [9327051]
+- Updated dependencies [e0a076c]
+- Updated dependencies [afce87f]
+- Updated dependencies [c8e46bb]
+- Updated dependencies [f7df82d]
+- Updated dependencies [1c5b98f]
+- Updated dependencies [6796821]
+- Updated dependencies [d8cff18]
+  - @opengeni/db@6.61.0
+  - @opengeni/contracts@6.61.0
+  - @opengeni/config@6.61.0
+  - @opengeni/network@6.61.0
+  - @opengeni/storage@6.61.0
+
+## 6.60.0
+
+### Patch Changes
+
+- Updated dependencies [cb0301b]
+- Updated dependencies [2d6de27]
+- Updated dependencies [fce46ac]
+- Updated dependencies [9e517c7]
+- Updated dependencies [2d6cc67]
+- Updated dependencies [14ef71d]
+- Updated dependencies [e8e86af]
+- Updated dependencies [7686dd4]
+  - @opengeni/contracts@6.60.0
+  - @opengeni/db@6.60.0
+  - @opengeni/config@6.60.0
+  - @opengeni/storage@6.60.0
+  - @opengeni/network@6.60.0
+
+## 6.59.1
+
+### Patch Changes
+
+- Updated dependencies [d5576a9]
+  - @opengeni/storage@6.59.1
+  - @opengeni/config@6.59.1
+  - @opengeni/contracts@6.59.1
+  - @opengeni/db@6.59.1
+  - @opengeni/network@6.59.1
+
+## 6.59.0
+
+### Patch Changes
+
+- Updated dependencies [95fbc4a]
+- Updated dependencies [12343f7]
+- Updated dependencies [c236bc7]
+- Updated dependencies [d8f8390]
+  - @opengeni/contracts@6.59.0
+  - @opengeni/db@6.59.0
+  - @opengeni/storage@6.59.0
+  - @opengeni/config@6.59.0
+  - @opengeni/network@6.59.0
+
+## 6.58.0
+
+### Patch Changes
+
+- Updated dependencies [fb22da1]
+- Updated dependencies [41fcff4]
+- Updated dependencies [6309d81]
+- Updated dependencies [715569b]
+- Updated dependencies [412fd9f]
+- Updated dependencies [c06fa87]
+- Updated dependencies [4a00a0b]
+- Updated dependencies [340e61e]
+- Updated dependencies [d87cd55]
+- Updated dependencies [4a00a0b]
+- Updated dependencies [7dcc7cc]
+- Updated dependencies [c762352]
+  - @opengeni/contracts@6.58.0
+  - @opengeni/db@6.58.0
+  - @opengeni/config@6.58.0
+  - @opengeni/storage@6.58.0
+  - @opengeni/network@6.58.0
+
 ## 6.57.0
 
 ### Patch Changes

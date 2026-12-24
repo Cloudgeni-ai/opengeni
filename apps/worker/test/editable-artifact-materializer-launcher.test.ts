@@ -2,7 +2,9 @@ import { existsSync, statSync } from "node:fs";
 import { describe, expect, test } from "bun:test";
 
 import {
+  EDITABLE_ARTIFACT_CHILD_STARTUP_TASKS,
   EDITABLE_ARTIFACT_MIN_CHILD_MEMORY_BYTES,
+  EDITABLE_ARTIFACT_MIN_CHILD_PROCESSES,
   describeLinuxEditableArtifactChildLimits,
   editableArtifactAddressSpaceLimitBytes,
   editableArtifactRuntimeAddressSpaceBytes,
@@ -27,6 +29,8 @@ describe("editable artifact Linux sandbox command", () => {
       runtimeRoot,
       scratchLimitBytes: 536_870_912,
       args: ["--opengeni-materialize-v1"],
+      prlimitExecutable: "/usr/bin/prlimit",
+      processLimit: 64,
     });
 
     expect(args).not.toContain("/var");
@@ -36,6 +40,7 @@ describe("editable artifact Linux sandbox command", () => {
     expect(bindMounts(args)).not.toContainEqual(["/", "/"]);
     expect(bindMounts(args)).toContainEqual([runtimeRoot, runtimeRoot]);
     expect(bindMounts(args)).toContainEqual([executable, executable]);
+    expect(bindMounts(args)).toContainEqual(["/usr/bin/prlimit", "/usr/bin/prlimit"]);
     expect(args).toContain("--remount-ro");
     expect(args.slice(args.indexOf("--size"), args.indexOf("--size") + 4)).toEqual([
       "--size",
@@ -43,31 +48,35 @@ describe("editable artifact Linux sandbox command", () => {
       "--tmpfs",
       "/tmp",
     ]);
-    expect(args.slice(-3)).toEqual(["--", executable, "--opengeni-materialize-v1"]);
-    expect(linuxEditableArtifactSandboxRootEntries({ executable, runtimeRoot })).toEqual([
-      "app",
-      "dev",
-      "etc",
-      "lib",
-      "lib64",
-      "opt",
-      "proc",
-      "tmp",
-      "usr",
+    // The process limit is set inside the child's own user namespace, so it
+    // counts the child's tasks rather than every task of the user.
+    expect(args.slice(-6)).toEqual([
+      "--",
+      "/usr/bin/prlimit",
+      "--nproc=64",
+      "--",
+      executable,
+      "--opengeni-materialize-v1",
     ]);
+    expect(
+      linuxEditableArtifactSandboxRootEntries({
+        executable,
+        runtimeRoot,
+        prlimitExecutable: "/usr/bin/prlimit",
+      }),
+    ).toEqual(["app", "dev", "etc", "lib", "lib64", "opt", "proc", "tmp", "usr"]);
   });
 
-  test("sets every independently probed process resource ceiling", () => {
+  test("sets every independently probed resource ceiling before the sandbox starts", () => {
     expect(
       linuxEditableArtifactPrlimitArguments({
         memoryLimitBytes: 536_870_912,
         runtimeExecutableBytes: EXECUTABLE_BYTES,
         cpuSeconds: 60,
         fileDescriptorLimit: 64,
-        processLimit: 64,
         fileSizeLimitBytes: 536_870_912,
       }),
-    ).toEqual(["--as=1306525696", "--cpu=60", "--nofile=64", "--nproc=64", "--fsize=536870912"]);
+    ).toEqual(["--as=1306525696", "--cpu=60", "--nofile=64", "--fsize=536870912"]);
     expect(editableArtifactAddressSpaceLimitBytes(536_870_912, EXECUTABLE_BYTES)).toBe(
       536_870_912 + editableArtifactRuntimeAddressSpaceBytes(EXECUTABLE_BYTES),
     );
@@ -86,22 +95,32 @@ describe("editable artifact Linux sandbox command", () => {
     expect(() => editableArtifactRuntimeAddressSpaceBytes(0)).toThrow();
   });
 
-  test("pins every runtime reservation that would otherwise size itself from the limit", () => {
+  test("pins every runtime reservation and thread pool that would otherwise size itself from the host", () => {
     expect(linuxEditableArtifactChildEnvironment({ LANG: "C" })).toEqual({
       LANG: "C",
       BUN_JSC_jitMemoryReservationSize: String(128 * MiB),
       BUN_JSC_structureHeapSizeInKB: String(128 * 1024),
       MIMALLOC_ARENA_RESERVE: "64MiB",
       MALLOC_ARENA_MAX: "1",
+      UV_THREADPOOL_SIZE: "2",
+      BUN_JSC_numberOfGCMarkers: "2",
+      BUN_JSC_numberOfBaselineCompilerThreads: "1",
+      BUN_JSC_numberOfDFGCompilerThreads: "1",
+      BUN_JSC_numberOfFTLCompilerThreads: "1",
+      BUN_JSC_numberOfWasmCompilerThreads: "1",
     });
-    // The caller cannot override a pinned reservation.
-    expect(
-      linuxEditableArtifactChildEnvironment({ BUN_JSC_structureHeapSizeInKB: "4194304" })
-        .BUN_JSC_structureHeapSizeInKB,
-    ).toBe(String(128 * 1024));
+    // The caller cannot override a pinned reservation or thread pool.
+    const overridden = linuxEditableArtifactChildEnvironment({
+      BUN_JSC_structureHeapSizeInKB: "4194304",
+      UV_THREADPOOL_SIZE: "64",
+      BUN_JSC_numberOfGCMarkers: "32",
+    });
+    expect(overridden.BUN_JSC_structureHeapSizeInKB).toBe(String(128 * 1024));
+    expect(overridden.UV_THREADPOOL_SIZE).toBe("2");
+    expect(overridden.BUN_JSC_numberOfGCMarkers).toBe("2");
   });
 
-  test("runs prlimit around bubblewrap, and names the limits for failure messages", () => {
+  test("runs prlimit around bubblewrap and the process limit inside it, and names the limits", () => {
     const limits = readLinuxEditableArtifactChildLimits({});
     const input = {
       prlimitExecutable: "/usr/bin/prlimit",
@@ -121,19 +140,36 @@ describe("editable artifact Linux sandbox command", () => {
       "--as=1843396608",
       "--cpu=60",
       "--nofile=64",
-      "--nproc=64",
       "--fsize=536870912",
       "--",
     ];
     expect(sandboxed.command).toBe("/usr/bin/prlimit");
-    expect(sandboxed.args.slice(0, 7)).toEqual([...prlimitArguments, "/usr/bin/bwrap"]);
-    expect(sandboxed.args.slice(-3)).toEqual(["--", input.executable, ...input.args]);
+    expect(sandboxed.args.slice(0, 6)).toEqual([...prlimitArguments, "/usr/bin/bwrap"]);
+    expect(sandboxed.args.filter((argument) => argument.startsWith("--nproc"))).toEqual([
+      "--nproc=64",
+    ]);
+    expect(sandboxed.args.slice(-6)).toEqual([
+      "--",
+      "/usr/bin/prlimit",
+      "--nproc=64",
+      "--",
+      input.executable,
+      ...input.args,
+    ]);
+    // Without a user namespace a process limit would count every task of the
+    // user, so the image build's limits-only check sets none.
     expect(limitsOnly.args).toEqual([...prlimitArguments, input.executable, ...input.args]);
     expect(limitsOnly.environment).toEqual(sandboxed.environment);
     expect(sandboxed.environment.MALLOC_ARENA_MAX).toBe("1");
     expect(describeLinuxEditableArtifactChildLimits(limits, EXECUTABLE_BYTES)).toBe(
       "prlimit --as=1843396608 (memory budget 1073741824 + runtime allowance 769654784 for a " +
-        "165087760-byte executable), --cpu=60 --nofile=64 --nproc=64 --fsize=536870912",
+        "165087760-byte executable), --cpu=60 --nofile=64 --fsize=536870912, " +
+        "--nproc=64 per child, in its own user namespace",
+    );
+    expect(describeLinuxEditableArtifactChildLimits(limits, EXECUTABLE_BYTES, false)).toBe(
+      "prlimit --as=1843396608 (memory budget 1073741824 + runtime allowance 769654784 for a " +
+        "165087760-byte executable), --cpu=60 --nofile=64 --fsize=536870912, " +
+        "no process limit outside a user namespace",
     );
   });
 
@@ -158,6 +194,21 @@ describe("editable artifact Linux sandbox command", () => {
         ),
       }),
     ).toThrow("OPENGENI_ARTIFACT_MATERIALIZER_MEMORY_BYTES is outside its allowed range");
+    // A child that reaches its process limit can hang rather than fail, so the
+    // limit always leaves the pinned runtime room to spare.
+    expect(EDITABLE_ARTIFACT_MIN_CHILD_PROCESSES).toBeGreaterThan(
+      EDITABLE_ARTIFACT_CHILD_STARTUP_TASKS,
+    );
+    expect(
+      readLinuxEditableArtifactChildLimits({
+        OPENGENI_ARTIFACT_MATERIALIZER_PROCESSES: String(EDITABLE_ARTIFACT_MIN_CHILD_PROCESSES),
+      }).processLimit,
+    ).toBe(EDITABLE_ARTIFACT_MIN_CHILD_PROCESSES);
+    expect(() =>
+      readLinuxEditableArtifactChildLimits({
+        OPENGENI_ARTIFACT_MATERIALIZER_PROCESSES: String(EDITABLE_ARTIFACT_MIN_CHILD_PROCESSES - 1),
+      }),
+    ).toThrow("OPENGENI_ARTIFACT_MATERIALIZER_PROCESSES is outside its allowed range");
   });
 
   // A Bun child reserves a few hundred MiB of address space before it does any

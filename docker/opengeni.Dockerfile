@@ -448,18 +448,21 @@ ENV NODE_ENV=production
 # reuses both layers. A build that re-runs apt (an uncached release build, or
 # a cache miss) still gives the same layer bytes for the same package
 # versions: docker/normalize-system-layer.sh fixes the build-time state
-# (time stamps, logs, caches) the install leaves behind. The GPU driver
-# exclude is written in the same RUN, so it leaves no layer of its own.
+# (time stamps, logs, caches) the install leaves behind. The excludes (GPU
+# drivers, and LibreOffice's clip-art gallery and new-presentation templates,
+# which only its editor offers and no conversion opens) are written in the same
+# RUN, so they leave no layer of their own.
 USER root
 RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
   --mount=type=bind,from=server-package-plans,source=/out/worker,target=/run/opengeni-package-plan \
   started="$(date +%s)" \
   && printf '%s\n' 'path-exclude=/usr/lib/*/libgallium-*.so' 'path-exclude=/usr/lib/*/libLLVM*.so*' 'path-exclude=/usr/lib/*/libz3.so*' \
-    > /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers \
+    'path-exclude=/usr/lib/libreoffice/share/gallery/*' 'path-exclude=/usr/lib/libreoffice/share/template/common/presnt/*' \
+    > /etc/dpkg/dpkg.cfg.d/opengeni-unused-files \
   && apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng tini \
   && install -d -o root -g root -m 0555 /opt/opengeni/tessdata \
-  && find /usr/share/tesseract-ocr -name eng.traineddata -exec cp {} /opt/opengeni/tessdata/eng.traineddata \; \
+  && find /usr/share/tesseract-ocr -name eng.traineddata -exec ln {} /opt/opengeni/tessdata/eng.traineddata \; \
   && chmod 0444 /opt/opengeni/tessdata/eng.traineddata \
   && install -m 0755 -d /etc/apt/keyrings \
   && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \
@@ -476,7 +479,7 @@ RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
   && ffmpeg -hide_banner -version >/dev/null \
   && ffprobe -hide_banner -version >/dev/null \
   && /usr/bin/tini --version >/dev/null \
-  && rm /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers \
+  && rm /etc/dpkg/dpkg.cfg.d/opengeni-unused-files \
   && rm -rf /var/lib/apt/lists/* \
   && install -d -o bun -g bun -m 0755 /workspace \
   && sh /mnt/normalize-system-layer.sh "$started"
@@ -710,16 +713,18 @@ ENV OPENGENI_ARTIFACT_MATERIALIZER_ENABLED=true \
   OPENGENI_ARTIFACT_MATERIALIZER_HTTP_PORT=9465
 # Build-time load verifies the complete manifest/file chain and native ABI, and
 # starts the codec child 200 times with the launcher's exact prlimit arguments
-# and environment, for the default memory budget and the smallest allowed one:
-# a start-up that only fails under the production limits fails the build. The
-# build cannot create the namespaces bubblewrap needs, so CI repeats the check
-# through the full launcher in the built image. Under emulation an address-space
-# limit measures the emulator rather than the program, so a cross-built image
-# only checks that the child starts.
+# and environment, 4 at a time (twice the default concurrency), for the default
+# memory budget and the smallest allowed one: a start-up that only fails under
+# the production limits fails the build. The build cannot create the namespaces
+# bubblewrap needs, and the child's process limit only applies inside its own
+# user namespace, so CI repeats the check through the full launcher in the
+# built image. Under emulation an address-space limit measures the emulator
+# rather than the program, so a cross-built image only checks that the child
+# starts.
 ARG TARGETARCH
 ARG BUILDARCH
 RUN if [ "${TARGETARCH:-}" = "${BUILDARCH:-}" ]; then \
-    bun apps/worker/dist/process/artifact-materializer/artifact-materializer-startup-check-entry.js --isolation=limits-only --runs=200; \
+    bun apps/worker/dist/process/artifact-materializer/artifact-materializer-startup-check-entry.js --isolation=limits-only --runs=200 --parallelism=4; \
   else \
     /opt/opengeni/bin/opengeni-artifact-materializer --opengeni-materializer-identity-v1 >/dev/null; \
   fi
@@ -742,6 +747,7 @@ ENV NODE_ENV=production \
   VITE_OPENGENI_DEPLOYMENT_REVISION=$OPENGENI_DEPLOYMENT_REVISION
 USER bun
 RUN bun run --cwd apps/web build \
+  && bun scripts/link-identical-files.ts apps/web/dist \
   && bun build apps/web/src/server.ts --target=bun --outfile=/app/web-server/server.ts
 
 # No target-architecture RUN steps or copied native build dependencies.

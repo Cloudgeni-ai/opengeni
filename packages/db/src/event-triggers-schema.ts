@@ -276,6 +276,13 @@ export const scheduledTaskEventOccurrences = pgTable("scheduled_task_event_occur
   lastError: text("last_error"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   startedAt: timestamp("started_at", { withTimezone: true }),
+  // Migration 2127: the attempt gave its events back; the chat it left them
+  // in, from which event of that chat on agent output counts as work on them,
+  // and whether that could no longer be told.
+  returnedAt: timestamp("returned_at", { withTimezone: true }),
+  sessionId: uuid("session_id"),
+  afterSequence: integer("after_sequence"),
+  undecidedAt: timestamp("undecided_at", { withTimezone: true }),
 });
 
 export const scheduledTaskEventInbox = pgTable(
@@ -295,6 +302,12 @@ export const scheduledTaskEventInbox = pgTable(
     occurrenceId: uuid("occurrence_id").references(() => scheduledTaskEventOccurrences.id, {
       onDelete: "set null",
     }),
+    // Migration 2127: status `held` is an event an attempt gave back before
+    // work began; retried at `retryAt`, or only by a person when null.
+    retryAt: timestamp("retry_at", { withTimezone: true }),
+    attempts: integer("attempts").notNull().default(0),
+    heldReason: text("held_reason"),
+    heldOccurrenceIds: uuid("held_occurrence_ids").array(),
   },
   (table) => ({
     event: unique("scheduled_task_event_inbox_event_uq").on(table.taskId, table.eventId),
@@ -372,12 +385,10 @@ export const githubWebhookReconciliations = pgTable("github_webhook_reconciliati
   settledBefore: timestamp("settled_before", { withTimezone: true }),
   lastSuccessAt: timestamp("last_success_at", { withTimezone: true }),
   lastError: text("last_error"),
-  scannedThroughAt: timestamp("scanned_through_at", { withTimezone: true }),
-  scanCursor: text("scan_cursor"),
-  scanTopAt: timestamp("scan_top_at", { withTimezone: true }),
-  scanFailures: integer("scan_failures").notNull().default(0),
-  // Migration 2023: this release's scan position (2011's above is the release
-  // before's, with rounded attempt ids) and how far back its first scan reads.
+  // Migration 2011's scanned_through_at, scan_cursor, scan_top_at and
+  // scan_failures (attempt ids rounded past 2^53) are still in the table but
+  // unused since 2023, so they are not declared; a later release drops them.
+  // Migration 2023: the scan position and how far back the first scan reads.
   redeliveryScanFrom: timestamp("redelivery_scan_from", { withTimezone: true }),
   redeliveryScannedThroughAt: timestamp("redelivery_scanned_through_at", { withTimezone: true }),
   redeliveryScanCursor: text("redelivery_scan_cursor"),
@@ -387,34 +398,9 @@ export const githubWebhookReconciliations = pgTable("github_webhook_reconciliati
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-// Migration 2011: per delivery that failed or was redelivered, what the
-// release before's GitHub webhook reconciler read of its attempts (attempt
-// ids rounded past 2^53), deployment-wide. This release uses
-// githubWebhookRedeliveryStates.
-export const githubWebhookDeliveryStates = pgTable(
-  "github_webhook_delivery_states",
-  {
-    appId: text("app_id").notNull(),
-    guid: text("guid").notNull(),
-    firstAt: timestamp("first_at", { withTimezone: true }).notNull(),
-    latestAttemptId: bigint("latest_attempt_id", { mode: "bigint" }).notNull(),
-    latestAt: timestamp("latest_at", { withTimezone: true }).notNull(),
-    latestStatus: integer("latest_status").notNull(),
-    settled: boolean("settled").notNull().default(false),
-    awaitingFirstAttempt: boolean("awaiting_first_attempt").notNull().default(false),
-    redeliveries: integer("redeliveries").notNull().default(0),
-    refusals: integer("refusals").notNull().default(0),
-    lastRequestedAt: timestamp("last_requested_at", { withTimezone: true }),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => ({
-    pk: primaryKey({
-      name: "github_webhook_delivery_states_pkey",
-      columns: [table.appId, table.guid],
-    }),
-    latest: index("github_webhook_delivery_states_latest_idx").on(table.appId, table.latestAt),
-  }),
-);
+// Migration 2011's github_webhook_delivery_states (attempt ids rounded past
+// 2^53) is unused since 2023 and not declared. Readiness lets it be absent
+// (RETIRING_FEATURE_TABLES), so a later release can drop it.
 
 // Migration 2023: per delivery that failed or was redelivered, what the
 // GitHub webhook reconciler has read of its attempts, with exact attempt
@@ -434,6 +420,11 @@ export const githubWebhookRedeliveryStates = pgTable(
     redeliveries: integer("redeliveries").notNull().default(0),
     refusals: integer("refusals").notNull().default(0),
     lastRequestedAt: timestamp("last_requested_at", { withTimezone: true }),
+    // Migration 2123: what GitHub's delivery list says the delivery was; null
+    // when not known (rows from before, or a replica of the release before).
+    event: text("event"),
+    installationId: bigint("installation_id", { mode: "number" }),
+    repositoryId: bigint("repository_id", { mode: "number" }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
@@ -442,5 +433,31 @@ export const githubWebhookRedeliveryStates = pgTable(
       columns: [table.appId, table.guid],
     }),
     latest: index("github_webhook_redelivery_states_latest_idx").on(table.appId, table.latestAt),
+  }),
+);
+
+// Migration 2112: verified GitHub App deliveries the API acknowledged before
+// it recorded them, until it does (or, once given up, dead_at), deployment-
+// wide. One row per X-GitHub-Delivery.
+export const githubWebhookIntake = pgTable(
+  "github_webhook_intake",
+  {
+    deliveryId: text("delivery_id").notNull().primaryKey(),
+    installationId: bigint("installation_id", { mode: "number" }).notNull(),
+    event: text("event").notNull(),
+    body: bytea("body").notNull(),
+    receivedAt: timestamp("received_at", { withTimezone: true }).notNull(),
+    availableAt: timestamp("available_at", { withTimezone: true }).notNull().defaultNow(),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: text("last_error"),
+    deadAt: timestamp("dead_at", { withTimezone: true }),
+  },
+  (table) => ({
+    turn: index("github_webhook_intake_turn_idx")
+      .on(table.installationId, table.availableAt)
+      .where(sql`dead_at IS NULL`),
+    dead: index("github_webhook_intake_dead_idx")
+      .on(table.deadAt)
+      .where(sql`dead_at IS NOT NULL`),
   }),
 );

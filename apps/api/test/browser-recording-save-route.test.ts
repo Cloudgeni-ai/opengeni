@@ -47,6 +47,7 @@ async function recordingSaveRouteFixture() {
   let actionLogMisses = 0;
   let readyForMilliseconds = 0;
   let imports: string[] = [];
+  let importsRunning = 0;
   mock.module(resolveFromApi("@opengeni/db"), () => ({
     ...db,
     getBrowserSessionControlRecord: async () => ({
@@ -73,7 +74,6 @@ async function recordingSaveRouteFixture() {
     }),
     getSession: async () => ({ id: sourceSessionId, workspaceId, activeSandboxId: machineId }),
     touchBrowserSessionController: async () => true,
-    terminalizeStaleConnectedInteractionPlacement: async () => ({ sourcePlacementChanged: false }),
     getSessionAuthorityProjection: async () => null,
     findBrowserRecording: async () => ({
       recording: { state: "ready", ownerSubjectId: subjectId, visibility: "workspace" },
@@ -145,9 +145,20 @@ async function recordingSaveRouteFixture() {
       },
       lease: null,
       service: {
-        importWorkspaceFile: async (input: { destinationPath: string; sha256: string }) => {
+        // The sandbox's download job for one output: still moving while
+        // `importsRunning` lasts, then finished.
+        beginWorkspaceFileImport: async (
+          input: { destinationPath: string; sha256: string; sizeBytes: number },
+          options: { waitMs?: number },
+        ) => {
           imports.push(input.destinationPath);
-          return { sha256: input.sha256 };
+          if (!(options.waitMs! >= 0 && options.waitMs! <= 45_000))
+            throw new Error("unbounded wait");
+          if (importsRunning > 0) {
+            importsRunning -= 1;
+            return { state: "running", transferredBytes: 1, sizeBytes: input.sizeBytes };
+          }
+          return { state: "completed", receipt: { sha256: input.sha256 } };
         },
       },
     });
@@ -156,7 +167,7 @@ async function recordingSaveRouteFixture() {
   const artifacts = await import(artifactsHref);
   mock.module(artifactsHref, () => ({
     ...artifacts,
-    publishSandboxFileArtifact: async () => ({ artifact: { artifactId } }),
+    publishSandboxFileArtifact: async () => ({ type: "sandbox_file", artifact: { artifactId } }),
   }));
   const objectStorage = {
     getObjectBytes: async (key: string) => {
@@ -217,7 +228,11 @@ async function recordingSaveRouteFixture() {
     actionLogMisses = 9;
     readyForMilliseconds = 2_000;
     imports = [];
-    results.lagging = [await save(), await save()];
+    const encoding = await save();
+    // The sandbox is still downloading the video when this request's share
+    // of time is up.
+    importsRunning = 1;
+    results.lagging = [encoding, await save(), await save()];
     results.laggingImports = imports;
     // Long after the video was made, storage still cannot show it.
     actionLogMisses = 1_000;
@@ -252,11 +267,15 @@ test("the save route waits out storage that does not show a fresh action log yet
     expect(JSON.parse(stdout)).toEqual({
       // The first poll finds the video made but its action log not readable
       // yet, so it answers 202 and is asked again; the next poll saves both.
+      // A poll that finds the sandbox still downloading answers 202 saving;
+      // the next poll follows the same downloads to the end.
       lagging: [
         { ...none, status: 202, state: "encoding" },
+        { ...none, status: 202, state: "saving" },
         { ...none, status: 201, state: null, artifactId: "published" },
       ],
       laggingImports: [
+        "recordings/browser-2026-10-26T19-28-00Z.mp4",
         "recordings/browser-2026-10-26T19-28-00Z.mp4",
         "recordings/browser-2026-10-26T19-28-00Z.actions.json",
       ],

@@ -6,7 +6,8 @@ import {
   isModelEndpointTransportFailure,
   modelEndpointTransportFailureOf,
 } from "../src/model-provider-client";
-import { withModelCallLifecycle } from "../src/model-request-capture";
+import { withModelCallLifecycle, withModelRequestCapture } from "../src/model-request-capture";
+import { withPromptCacheFingerprintObserver } from "../src/prompt-cache-fingerprint";
 import { withClaudeUsageObserver } from "../src/claude-subscription-usage";
 import {
   responsesTransport,
@@ -363,6 +364,9 @@ test("a model request that never reaches its endpoint is reported as a transport
   expect(
     isModelEndpointTransportFailure(Object.assign(new Error("tls"), { code: "CERT_HAS_EXPIRED" })),
   ).toBe(true);
+  for (const code of ["ECONNRESET", "HTTP2StreamReset", "HTTP2RefusedStream", "HTTP2GoAway"]) {
+    expect(isModelEndpointTransportFailure(Object.assign(new Error(code), { code }))).toBe(true);
+  }
   for (const notTransport of [
     badUrl,
     // Our own resolver failing, and undici errors that are not the endpoint.
@@ -492,5 +496,59 @@ test("a customer's Claude account out of credits is attributed to that account, 
     expect(invalid.map((value) => value.code)).toEqual(["invalid_request_error"]);
   } finally {
     configureRuntimeMetricsHooks(null);
+  }
+});
+
+test("a request's body is inspected once it has left, or when it never leaves", async () => {
+  for (const refused of [false, true]) {
+    const order: string[] = [];
+    const inspected = held();
+    const answer = held<Response>();
+    const capture = Object.assign(() => {}, {
+      onProviderRequest: async (_provider: string, body: string | null) => {
+        order.push(`snapshot ${body}`);
+        inspected.resolve();
+      },
+    });
+    const fetcher = instrumentedModelFetch("organization-claude-subscription", (async () => {
+      order.push("fetch");
+      return await answer.promise;
+    }) as unknown as typeof globalThis.fetch);
+    const send = () =>
+      withPromptCacheFingerprintObserver(
+        () => order.push("fingerprint"),
+        () =>
+          withModelRequestCapture(capture, () =>
+            fetcher("https://api.anthropic.com/v1/messages", { method: "POST", body: "{}" }),
+          ),
+      );
+    const sent = withClaudeUsageObserver(
+      () => undefined,
+      () => withModelTransportStartedObserver(undefined, send, () => void order.push("dispatch")),
+      async (_provider, headers) => ({
+        headers,
+        observe: () => undefined,
+        custody: {
+          admit: async () => {
+            await Bun.sleep(5);
+            order.push("custody");
+            if (refused) throw new Error("the lease was lost");
+          },
+          responded: async (response) => response,
+          failed: async () => undefined,
+        },
+      }),
+    ).then(
+      () => "sent",
+      (error: Error) => error.message,
+    );
+    await inspected.promise;
+    expect(order).toEqual(
+      refused
+        ? ["custody", "fingerprint", "snapshot {}"]
+        : ["custody", "dispatch", "fetch", "fingerprint", "snapshot {}"],
+    );
+    answer.resolve(new Response("{}"));
+    expect(await sent).toBe(refused ? "the lease was lost" : "sent");
   }
 });

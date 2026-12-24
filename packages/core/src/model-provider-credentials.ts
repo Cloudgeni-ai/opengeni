@@ -59,6 +59,7 @@ import {
   loadModelProviderExecutionInputs,
   decryptOrganizationCompatibleEndpointKeys,
   listOrganizationCompatibleEndpointsForWorkspace,
+  listOrganizationDeploymentModelListPricesForWorkspace,
   type ModelProviderExecutionInputs,
 } from "@opengeni/db";
 
@@ -479,6 +480,14 @@ export async function settingsWithOrganizationProviderCredentials(
         undefined,
       );
   }
+  // What the organization says the deployment's own unpriced models cost:
+  // usage estimates only, never debit authority (see
+  // `configuredModelListPricingSchedules`).
+  const deploymentModelListPrices =
+    prepared?.deploymentModelListPrices ??
+    (await listOrganizationDeploymentModelListPricesForWorkspace(db, { accountId, workspaceId }));
+  if (Object.keys(deploymentModelListPrices).length > 0)
+    result = { ...result, organizationDeploymentModelListPrices: deploymentModelListPrices };
   return result;
 }
 

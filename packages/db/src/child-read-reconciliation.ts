@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { isIgnoredToolArgumentsNote } from "@opengeni/contracts";
 import { fromPostgresLosslessJson } from "./lossless-json";
 
 /** Decode a stored row exactly once, by its own out-of-band version. Removing
@@ -61,9 +62,12 @@ export function historicalChildReadItems(
   let output = decode(outputValue);
   const envelope = record(output);
   if (envelope?.isError === true) return [];
-  const content = envelope?.content ?? (Array.isArray(output) ? output : null);
-  if (content !== null) {
-    if (!Array.isArray(content) || content.length !== 1) return [];
+  const blocks = envelope?.content ?? (Array.isArray(output) ? output : null);
+  if (blocks !== null) {
+    if (!Array.isArray(blocks)) return [];
+    // A line that names ignored arguments is not part of the read's answer.
+    const content = blocks.filter((block) => !isIgnoredToolArgumentsNote(record(block)?.text));
+    if (content.length !== 1) return [];
     const text = record(content[0]);
     if (text?.type !== "text") return [];
     output = decode(text.text);

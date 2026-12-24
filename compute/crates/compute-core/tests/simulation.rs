@@ -9,8 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use compute_core::{
-    Action, At, Durability, Failure, HoldId, Host, HostPolicy, Input, Level, MemoryPolicy, Notice,
-    OpId, Outcome, Priority, SandboxId, Size, SleepPolicy, SleepRules, State, Step, StepLimits,
+    Action, At, Durability, Failure, HoldId, Host, HostPolicy, Input, KnownCommands, Level,
+    MemoryPolicy, Notice, OpId, Outcome, Priority, SandboxId, Size, SleepPolicy, SleepRules, State,
+    Step, StepLimits,
 };
 
 const GIB: u64 = 1 << 30;
@@ -128,6 +129,8 @@ struct Truth {
     resident: u64,
     /// When the newest copy in object storage was taken, if one is known.
     copied: Option<At>,
+    /// When a checkpoint was last asked for at once.
+    copy_asked: Option<At>,
     /// When it last started running.
     running_since: At,
     /// A restart is under way: its VM must end without a save and its
@@ -136,9 +139,40 @@ struct Truth {
     /// Its guest did not say it wrote its files out as its VM paused:
     /// that VM must not end with nothing of its memory saved.
     unsynced: bool,
+    /// Its guest last said that it runs a command, since it last started
+    /// running.
+    command: bool,
 }
 
 impl Truth {
+    /// Whether a checkpoint may start: only once its running time since the
+    /// later of its newest copy and its wake is long enough, or once asked
+    /// for with no copy since.
+    fn checkpoint_due(&self, now: At) -> bool {
+        let after = self
+            .policy
+            .checkpoint_after(self.copied.is_some())
+            .expect("checkpointed without the rule");
+        let from = self
+            .copied
+            .map_or(self.running_since, |at| at.max(self.running_since));
+        let asked = self
+            .copy_asked
+            .is_some_and(|asked| self.copied.is_none_or(|copied| copied < asked));
+        asked || now >= from + after
+    }
+
+    /// Whether it is in use by a command its guest told of.
+    fn runs_command(&self) -> bool {
+        self.command && self.state.level == Level::Running
+    }
+
+    /// Whether an answer of its guest is taken in now.
+    fn hears(&self) -> bool {
+        self.state.level == Level::Running
+            && self.op.is_none_or(|(_, step)| step == Step::Checkpoint)
+    }
+
     fn held(&self, now: At) -> bool {
         self.holds
             .values()
@@ -233,6 +267,9 @@ struct World {
     ending: Vec<SandboxId>,
     /// Restarts that ended their VM, to prove the path was exercised.
     restart_ends: u64,
+    /// Times memory was short while a command kept a sandbox out of it that
+    /// pressure could have put to sleep.
+    spared: u64,
 }
 
 impl World {
@@ -249,6 +286,7 @@ impl World {
                 balloon_grace: Duration::from_secs(2),
                 outgrowth: None,
             }),
+            asks_commands: true,
             ..HostPolicy::default()
         };
         Self {
@@ -265,6 +303,7 @@ impl World {
             losses: 0,
             ending: Vec::new(),
             restart_ends: 0,
+            spared: 0,
         }
     }
 
@@ -330,17 +369,8 @@ impl World {
                     // Nothing may keep or bring back its programs.
                     assert_eq!(step, Step::Forget, "{sandbox:?} restarting");
                 } else if step == Step::Checkpoint {
-                    // Only once due: its running time since the later of
-                    // its newest copy and its wake.
-                    let after = truth
-                        .policy
-                        .checkpoint_after(truth.copied.is_some())
-                        .expect("checkpointed without the rule");
-                    let from = truth
-                        .copied
-                        .map_or(truth.running_since, |at| at.max(truth.running_since));
                     assert!(
-                        now >= from + after,
+                        truth.checkpoint_due(now),
                         "checkpoint for {sandbox:?} before it was due"
                     );
                 } else if !step.wakes() {
@@ -348,6 +378,11 @@ impl World {
                     assert!(
                         !truth.wake_pending,
                         "sleep step {step:?} while a wake is pending"
+                    );
+                    // Neither pressure nor idleness: only a request.
+                    assert!(
+                        !truth.runs_command() || truth.requested.is_some(),
+                        "{sandbox:?} put to sleep by {step:?} under a command"
                     );
                 }
                 truth.op = Some((op, step));
@@ -442,6 +477,7 @@ impl World {
                     truth.state = pending.step.apply(truth.state);
                     if pending.step.wakes() && truth.state.level == Level::Running {
                         truth.running_since = now;
+                        truth.command = false;
                     }
                     if matches!(pending.step, Step::Archive | Step::Checkpoint) {
                         truth.copied = Some(now);
@@ -569,6 +605,10 @@ impl World {
                 truth.requested.unwrap_or(Level::Running),
                 "{id:?} sleep request"
             );
+            if truth.runs_command() && truth.hears() {
+                assert_eq!(view.commands, KnownCommands::Running, "{id:?}");
+                assert_eq!(view.floor, Level::Running, "{id:?} pressed on");
+            }
             assert_eq!(truth.unreported_losses, 0, "{id:?} lost programs silently");
         }
     }
@@ -594,9 +634,11 @@ impl World {
                 // A VM found running counts whole until it is measured.
                 resident: if state.level.has_process() { GIB } else { 0 },
                 copied: (state.durability == Durability::Remote).then_some(self.now),
+                copy_asked: None,
                 running_since: self.now,
                 restarting: false,
                 unsynced: false,
+                command: false,
             },
         );
         self.send(Input::Add {
@@ -611,6 +653,42 @@ impl World {
     fn random_sandbox(&mut self) -> Option<SandboxId> {
         let ids: Vec<SandboxId> = self.live.keys().copied().collect();
         (!ids.is_empty()).then(|| self.rng.pick(&ids))
+    }
+
+    /// What a guest answered when asked which commands it runs.
+    fn say(&mut self, id: SandboxId, known: KnownCommands) {
+        let truth = self.live.get_mut(&id).unwrap();
+        if truth.hears() {
+            truth.command = known == KnownCommands::Running;
+        }
+        self.send(Input::Commands { sandbox: id, known });
+    }
+
+    /// A random answer of a guest.
+    fn say_something(&mut self, id: SandboxId) {
+        // Late answers speak for a while ago.
+        let late = Duration::from_millis(self.rng.below(20_000));
+        let as_of = At::from_duration(self.now.since_origin().saturating_sub(late));
+        let known = self.rng.pick(&[
+            KnownCommands::Running,
+            KnownCommands::Running,
+            KnownCommands::Idle { as_of },
+            KnownCommands::Untold,
+        ]);
+        self.say(id, known);
+    }
+
+    /// A reading of host memory, short every third time.
+    fn read_memory(&mut self) {
+        let available = 4 * GIB + self.rng.below(12 * GIB);
+        let now = self.now;
+        let spares = |truth: &Truth| {
+            truth.runs_command()
+                && !truth.waking(now)
+                && truth.policy.relief_target(Level::Running).is_some()
+        };
+        self.spared += u64::from(available < 8 * GIB && self.live.values().any(spares));
+        self.send(Input::Memory { available });
     }
 
     fn request_sleep(&mut self, id: SandboxId) {
@@ -634,6 +712,18 @@ impl World {
         }
     }
 
+    /// A sandbox is told to leave now and then: only when it is copied
+    /// changes.
+    fn maybe_ask_for_a_checkpoint(&mut self) {
+        if self.rng.chance(3)
+            && let Some(sandbox) = self.random_sandbox()
+        {
+            let truth = self.live.get_mut(&sandbox).expect("a live sandbox");
+            truth.copy_asked = Some(self.now);
+            self.send(Input::Checkpoint { sandbox });
+        }
+    }
+
     fn random_input(&mut self) {
         let Some(id) = self.random_sandbox() else {
             self.add();
@@ -644,7 +734,7 @@ impl World {
             Priority::Proactive,
             Priority::Background,
         ]);
-        match self.rng.below(100) {
+        match self.rng.below(112) {
             0..30 => {
                 let truth = self.live.get_mut(&id).unwrap();
                 // A use during a checkpoint finds it awake already, and
@@ -704,10 +794,7 @@ impl World {
                     self.send(Input::Lost { sandbox: id });
                 }
             }
-            65..75 => {
-                let available = 4 * GIB + self.rng.below(12 * GIB);
-                self.send(Input::Memory { available });
-            }
+            65..75 => self.read_memory(),
             75..85 => {
                 let bytes = 100 << 20 | self.rng.below(2 * GIB);
                 self.live.get_mut(&id).unwrap().resident = bytes;
@@ -735,20 +822,32 @@ impl World {
                 }
                 self.send_all(batch);
             }
+            100..112 => self.say_something(id),
             _ => {}
         }
     }
 }
 
-/// Runs one seeded simulation and returns how often each step started, how
-/// many times running programs were lost, and how many restarts ended a VM.
-fn run(seed: u64, events: usize) -> ([u64; Step::COUNT], u64, u64) {
+/// What one seeded simulation went through.
+struct Ran {
+    /// How often each step started.
+    started: [u64; Step::COUNT],
+    /// Times running programs were lost.
+    losses: u64,
+    /// Restarts that ended a VM.
+    restart_ends: u64,
+    /// Times a command kept its sandbox from memory pressure.
+    spared: u64,
+}
+
+fn run(seed: u64, events: usize) -> Ran {
     let mut world = World::new(seed);
     for _ in 0..8 {
         world.add();
     }
     for _ in 0..events {
         world.random_input();
+        world.maybe_ask_for_a_checkpoint();
         let step = Duration::from_millis(world.rng.below(20_000));
         world.advance(world.now + step);
     }
@@ -766,6 +865,17 @@ fn run(seed: u64, events: usize) -> ([u64; Step::COUNT], u64, u64) {
     for (sandbox, hold) in holds {
         world.live.get_mut(&sandbox).unwrap().holds.remove(&hold);
         world.send(Input::Release { sandbox, hold });
+    }
+    // Every command ends; one whose sandbox is falling asleep or waking says
+    // so once it runs.
+    while let Some(id) = world
+        .live
+        .iter()
+        .find_map(|(id, truth)| truth.runs_command().then_some(*id))
+    {
+        let as_of = world.now;
+        world.say(id, KnownCommands::Idle { as_of });
+        world.advance(world.now + Duration::from_secs(1));
     }
     world.advance(world.now + Duration::from_secs(400 * 86_400));
     // Only checkpoints of sandboxes that never sleep go on: they bound what
@@ -827,7 +937,12 @@ fn run(seed: u64, events: usize) -> ([u64; Step::COUNT], u64, u64) {
             truth.state
         );
     }
-    (world.started, world.losses, world.restart_ends)
+    Ran {
+        started: world.started,
+        losses: world.losses,
+        restart_ends: world.restart_ends,
+        spared: world.spared,
+    }
 }
 
 #[test]
@@ -835,13 +950,15 @@ fn random_interleavings_keep_every_invariant() {
     let mut started = [0; Step::COUNT];
     let mut losses = 0;
     let mut restart_ends = 0;
+    let mut spared = 0;
     for seed in 0..400 {
-        let (counts, lost, ended) = run(seed, 600);
-        restart_ends += ended;
-        for (total, count) in started.iter_mut().zip(counts) {
+        let ran = run(seed, 600);
+        restart_ends += ran.restart_ends;
+        for (total, count) in started.iter_mut().zip(ran.started) {
             *total += count;
         }
-        losses += lost;
+        losses += ran.losses;
+        spared += ran.spared;
     }
     // The simulation proves little unless it reaches every path.
     for step in Step::ALL {
@@ -856,4 +973,5 @@ fn random_interleavings_keep_every_invariant() {
         restart_ends >= 100,
         "only {restart_ends} restarts ended a VM"
     );
+    assert!(spared >= 100, "only {spared} times a command mattered");
 }

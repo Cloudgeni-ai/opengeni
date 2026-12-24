@@ -27,6 +27,7 @@ import {
   getRigVersion,
   listRigChanges,
   listRigVersions,
+  nestedPostgresSqlState,
   recordAuditEvent,
   revokeScopedRig,
   RigActiveVersionChangedError,
@@ -35,15 +36,12 @@ import {
   type Database,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
-import { assertOrganizationNotSuspended } from "../access";
+import { assertOrganizationNotSuspended } from "../access/index";
 import { rigProviderImagesFromVerification } from "./provider-images";
 
 export * from "./provider-images";
 
 export const MAX_RIGS_PER_WORKSPACE = 50;
-export const MAX_CHECKS_PER_RIG = 100;
-export const MAX_CREDENTIAL_HOOKS_PER_RIG = 50;
-
 export type RigServices = {
   db: Database;
 };
@@ -155,6 +153,17 @@ async function assertRigCostAdmitted(deps: RigServices, grant: AccessGrant): Pro
   });
 }
 
+function rigNameInUse(name: string): HTTPException {
+  return new HTTPException(409, {
+    message: `sandbox environment name is already in use: ${name}`,
+  });
+}
+
+/** Two requests can both pass the name check; the unique index stops the second. */
+function rigNameWriteError(error: unknown, name: string): unknown {
+  return nestedPostgresSqlState(error) === "23505" ? rigNameInUse(name) : error;
+}
+
 export async function createRigForApi(
   deps: RigServices,
   grant: AccessGrant,
@@ -170,9 +179,7 @@ export async function createRigForApi(
     });
   }
   if (await getRigByName(deps.db, grant, name, payload.scope)) {
-    throw new HTTPException(409, {
-      message: `sandbox environment name is already in use: ${name}`,
-    });
+    throw rigNameInUse(name);
   }
   const createdBy = rigActorForGrant(grant);
   const rig = await createRig(deps.db, {
@@ -192,6 +199,8 @@ export async function createRigForApi(
       changelog: "Initial version",
       createdBy,
     },
+  }).catch((error: unknown) => {
+    throw rigNameWriteError(error, name);
   });
   await recordRigAuditEvent(deps.db, {
     grant,
@@ -212,15 +221,15 @@ export async function updateRigForApi(
   if (name !== undefined && name !== rig.name) {
     const existing = await getRigByName(deps.db, grant, name, rig.scope);
     if (existing && existing.id !== rig.id) {
-      throw new HTTPException(409, {
-        message: `sandbox environment name is already in use: ${name}`,
-      });
+      throw rigNameInUse(name);
     }
   }
   const updated = await updateScopedRig(deps.db, grant, rig.id, {
     ...(name !== undefined ? { name } : {}),
     ...(payload.description !== undefined ? { description: payload.description } : {}),
     allowOrganization: options.allowOrganization === true,
+  }).catch((error: unknown) => {
+    throw name === undefined ? error : rigNameWriteError(error, name);
   });
   await recordRigAuditEvent(deps.db, {
     grant,

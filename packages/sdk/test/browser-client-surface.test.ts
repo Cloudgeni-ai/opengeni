@@ -7,7 +7,17 @@ import { OpenGeniClient as OpenGeniArtifactClient } from "../src/artifacts";
 import { OpenGeniDocumentAuthorityClient } from "../src/document-authority";
 
 const repoRoot = path.resolve(import.meta.dir, "../../..");
-const clientPath = path.join(repoRoot, "packages/sdk/src/client.ts");
+const clientDirectory = path.join(repoRoot, "packages/sdk/src/client");
+
+/** The eager client's source: one file per API area. */
+async function readClientSource(): Promise<string> {
+  const files = [...new Bun.Glob("*.ts").scanSync(clientDirectory)].sort();
+  const sources = await Promise.all(
+    files.map((file) => Bun.file(path.join(clientDirectory, file)).text()),
+  );
+  // As one program: the files' imports of each other would redeclare every name.
+  return sources.join("\n").replace(/^import\b[^;]*;$/gm, "");
+}
 
 // These methods predate the browser-specific entry. Keep the list explicit so
 // removing legacy surface tightens the boundary, while adding a browser-unused
@@ -106,6 +116,9 @@ const agentInteractionMethods = [
   "startBrowserRecording",
   "getBrowserRecording",
   "saveBrowserRecording",
+  // One bounded step of saving a browser download, which the agent's
+  // browser_download_save tool follows; the console saves with the full call.
+  "saveBrowserDownloadStep",
 ];
 
 // Server-side integrations replace the Skills a session carries, and hosts that
@@ -163,7 +176,8 @@ const integrationMethods = [
   "listOfficeWorkbooks",
 ];
 
-// The native app exchanges its sign-in code, signs out and manages push and
+// The native app exchanges its sign-in code, signs out, lists the newest chats
+// of its sidebar projects and manages push and
 // AI processing consent through the public client. The web app only starts the
 // authorization (and approves a relayed one); Excel creates and polls its relay.
 const nativeAppMethods = [
@@ -176,6 +190,7 @@ const nativeAppMethods = [
   "withdrawAiProcessingConsent",
   "getAgentCall",
   "getNativePushDevice",
+  "listProjectChats",
   "pollNativeAppRelay",
   "registerNativePushDevice",
   "signOutNativeApp",
@@ -287,9 +302,27 @@ const workspacePageMethods = ["listWorkspacesPage"];
 // product decision). Remove the entry when a browser consumer lands.
 const pendingAttentionCountMethods = ["getWorkspaceAttentionCounts"];
 
+// Decision cards (docs/decision-cards.md) reach the web after the phone.
+// Remove the entries when the web inbox shows them.
+const pendingDecisionCardMethods = [
+  "answerDecisionCard",
+  "getDecisionCardSettings",
+  "listDecisionCards",
+  "setDecisionCardSettings",
+  "updateDecisionCard",
+];
+
 // SDK callers read one agent's usage; the web's agent page no longer shows its
 // cost (Insights > Usage groups by Agent through its own usage source).
 const agentUsageMethods = ["getWorkspaceInsightsUsage"];
+
+// Organization instruction history and rollback are API/SDK-only for now: the
+// console editor saves the current text but has no revision list yet. Remove
+// the entry when a browser consumer lands.
+const organizationInstructionHistoryMethods = [
+  "getOrganizationInstructionPolicyRevision",
+  "rollbackOrganizationInstructionPolicy",
+];
 
 function countIdentifier(source: string, identifier: string): number {
   return source.match(new RegExp(`\\b${RegExp.escape(identifier)}\\b`, "g"))?.length ?? 0;
@@ -352,7 +385,7 @@ describe("browser client runtime surface", () => {
 
   test("rejects new SDK methods that the browser does not use", async () => {
     const [clientSource, browserSource] = await Promise.all([
-      Bun.file(clientPath).text(),
+      readClientSource(),
       readBrowserProductionSources(),
     ]);
     expect(browserSource).toContain("@opengeni/sdk/browser");
@@ -377,14 +410,16 @@ describe("browser client runtime surface", () => {
         ...retiredDeadWebComponentMethods,
         ...workspacePageMethods,
         ...pendingAttentionCountMethods,
+        ...pendingDecisionCardMethods,
         ...agentUsageMethods,
+        ...organizationInstructionHistoryMethods,
       ].sort(),
     );
   });
 
   test("still detects an unclassified addition while allowing an actual browser consumer", async () => {
     const [clientSource, browserSource] = await Promise.all([
-      Bun.file(clientPath).text(),
+      readClientSource(),
       readBrowserProductionSources(),
     ]);
     const baseline = browserUnusedMethods(clientSource, browserSource);

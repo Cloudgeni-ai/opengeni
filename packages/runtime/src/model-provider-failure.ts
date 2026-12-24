@@ -1,3 +1,4 @@
+import { HTTP2_CONNECTION_LOST_CODES } from "@opengeni/network";
 import { AnthropicRequestError } from "./anthropic-request-error";
 import { ResponsesStreamingTerminalError } from "./responses-terminal-error";
 
@@ -82,6 +83,8 @@ const UNREACHABLE_TRANSPORT_CODE =
 // open in time (Node's ETIMEDOUT while connecting): nothing was sent.
 const TRANSIENT_TRANSPORT_CODE =
   /^(?:ECONNRESET|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|EAI_AGAIN|ECONNREFUSED|EPIPE|ENETUNREACH|EHOSTUNREACH|ENETDOWN)$/i;
+/** ECONNRESET's counterparts on a multiplexed HTTP/2 connection. */
+const HTTP2_CONNECTION_LOST_CODE: ReadonlySet<string> = new Set(HTTP2_CONNECTION_LOST_CODES);
 
 /**
  * The provider's own wording, in the OpenAI-compatible error format, for a
@@ -101,10 +104,19 @@ const CONTEXT_OVERFLOW_WORDING = [
   /exceeds?\s+(?:the\s+)?context\s+window/i,
   /maximum\s+context\s+length/i,
   /context\s+window[^.]*exceed/i,
+  /\bprompt is too long\b/i,
+  /^input_too_large$/i,
+  /\bmaximum prompt length is \d/i,
+  /\binput token count\b.{0,40}\bexceeds the maximum number of tokens\b/i,
 ];
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Whether a provider's error text says the request exceeds the model's context window. */
+export function isContextOverflowText(text: string): boolean {
+  return CONTEXT_OVERFLOW_WORDING.some((pattern) => pattern.test(text));
 }
 
 /**
@@ -188,7 +200,10 @@ function transientTransportCode(error: unknown): string | undefined {
     if (seen.has(current)) break;
     seen.add(current);
     const value = current as { code?: unknown; cause?: unknown };
-    if (typeof value.code === "string" && TRANSIENT_TRANSPORT_CODE.test(value.code)) {
+    if (
+      typeof value.code === "string" &&
+      (TRANSIENT_TRANSPORT_CODE.test(value.code) || HTTP2_CONNECTION_LOST_CODE.has(value.code))
+    ) {
       return value.code;
     }
     current = value.cause;

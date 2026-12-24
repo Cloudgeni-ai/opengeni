@@ -1,5 +1,5 @@
-import { FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE } from "./agent-turn/provider-recovery-policy";
-import { settleRecordedModelUsage } from "./agent-turn/model-usage";
+import { isDependencyWait } from "./agent-turn/provider-recovery-policy";
+import { settleRecordedModelUsage } from "./agent-turn/model-usage/settlement";
 import {
   settleSessionAttemptInterruptions,
   appliedSessionAttemptInterruptionDecision,
@@ -35,17 +35,26 @@ import {
 import { publishDurableSessionEvents } from "@opengeni/events";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
 import { currentActivityContext } from "./streaming";
-import { deliverFailedChildTurnToParent, notifyParentOfChildIdle } from "./parent-wake";
+import {
+  deliverChildLifecycleOutboxToParent,
+  deliverFailedChildTurnToParent,
+  notifyParentOfChildIdle,
+} from "./parent-wake";
 import { interactionInterventionMetricObserver } from "@opengeni/observability";
-import { recordTurnsQueuedGauge, recordWorkerDeathRecoveryMetrics } from "../observability-metrics";
+import { recordRefusedUpdate } from "../observability-metrics/refused-updates";
+import { recordTurnsQueuedGauge } from "../observability-metrics/turn-queue";
+import {
+  recordReturnedAttemptMetrics,
+  recordWorkerDeathRecoveryMetrics,
+} from "../observability-metrics/worker-outcomes";
 import {
   MAX_AUTOMATIC_PROVIDER_RECOVERIES,
   PROVIDER_BACKPRESSURE_DELAY_MS,
-  SANDBOX_CAPACITY_UNAVAILABLE_CODE,
   providerRecoveryCountFromMetadata,
   providerRecoveryLimit,
   providerRecoveryJitterMs,
-} from "./agent-turn/errors";
+} from "./agent-turn/errors/provider-recovery";
+import { SANDBOX_CAPACITY_UNAVAILABLE_CODE } from "./agent-turn/errors/failure-codes";
 import {
   PROVIDER_OVERLOAD_RECOVERY_CODE,
   validProviderOverloadRecoveryDelay,
@@ -78,6 +87,7 @@ import type {
   SettleSessionInputWaitResult,
 } from "./types";
 import { SESSION_READ_ONLY_FAILURE_MESSAGE, SESSION_READ_ONLY_FAILURE_TYPE } from "./types";
+import { isTurnFailureCode, isTurnFailureOrigin } from "../turn-failure-detail";
 
 export type SessionStateActivityOverrides = Partial<{
   settleSessionAttemptInterruptions: typeof settleSessionAttemptInterruptions;
@@ -108,6 +118,7 @@ export type SessionStateActivityOverrides = Partial<{
   markSessionAttemptQuiesced: typeof markSessionAttemptQuiesced;
   publishDurableSessionEvents: typeof publishDurableSessionEvents;
   deliverFailedChildTurnToParent: typeof deliverFailedChildTurnToParent;
+  deliverChildLifecycleOutboxToParent: typeof deliverChildLifecycleOutboxToParent;
   notifyParentOfChildIdle: typeof notifyParentOfChildIdle;
   recordTurnsQueuedGauge: typeof recordTurnsQueuedGauge;
   recordWorkerDeathRecoveryMetrics: typeof recordWorkerDeathRecoveryMetrics;
@@ -175,6 +186,8 @@ export function createSessionStateActivities(
     overrides.publishDurableSessionEvents ?? publishDurableSessionEvents;
   const deliverFailedChildTurnToParentFn =
     overrides.deliverFailedChildTurnToParent ?? deliverFailedChildTurnToParent;
+  const deliverChildLifecycleOutboxToParentFn =
+    overrides.deliverChildLifecycleOutboxToParent ?? deliverChildLifecycleOutboxToParent;
   const notifyParentOfChildIdleFn = overrides.notifyParentOfChildIdle ?? notifyParentOfChildIdle;
   const recordTurnsQueuedGaugeFn = overrides.recordTurnsQueuedGauge ?? recordTurnsQueuedGauge;
   const recordWorkerDeathRecoveryMetricsFn =
@@ -190,7 +203,7 @@ export function createSessionStateActivities(
   async function settleOwedModelUsage(
     activityServices: Pick<ControlActivityServices, "settings" | "db" | "observability">,
     scope: Omit<Parameters<typeof settleRecordedModelUsage>[2], "observability">,
-    boundary: "attempt_failure" | "worker_death" | "session_idle",
+    boundary: "attempt_failure" | "worker_death" | "attempt_returned" | "session_idle",
   ): Promise<void> {
     try {
       await settleRecordedModelUsageFn(activityServices.settings, activityServices.db, {
@@ -238,7 +251,13 @@ export function createSessionStateActivities(
         return { action: "terminal" };
       throw error;
     }
-    if (session.status === "failed" || session.status === "cancelled") {
+    // A refused update can also wake a chat that had already failed: only that
+    // update is settled then (`failSessionWorkBeforeAttemptClaim`).
+    const refusedUpdate =
+      input.preClaimFailure?.disposition === "permanent" && input.trigger
+        ? input.preClaimFailure.refusedUpdate
+        : undefined;
+    if ((session.status === "failed" && !refusedUpdate) || session.status === "cancelled") {
       // The activity may be retried after failure settlement committed but its
       // response or event fanout was lost. Preserve terminal session truth so
       // the workflow cannot interpret an idle peek as permission to synthesize
@@ -281,6 +300,7 @@ export function createSessionStateActivities(
             : {}),
           reason: input.preClaimFailure.reason,
           sqlState: input.preClaimFailure.sqlState ?? null,
+          ...(input.preClaimFailure.turnIds ? { turnIds: input.preClaimFailure.turnIds } : {}),
         });
         await publishDurableSessionEventsFn(
           bus,
@@ -288,6 +308,15 @@ export function createSessionStateActivities(
           input.sessionId,
           blocked.events,
         );
+        // A parent that waits for this child learns it now; the reaper covers a
+        // crash between the two.
+        if (blocked.parentNoticeKey)
+          await deliverChildLifecycleOutboxToParentFn(
+            { db, bus, settings, observability, wakeSessionWorkflow },
+            input.workspaceId,
+            input.sessionId,
+            blocked.parentNoticeKey,
+          );
         return { action: blocked.action };
       }
       if (preClaimFailureDisposition === "permanent" && input.trigger) {
@@ -308,10 +337,18 @@ export function createSessionStateActivities(
                 },
               }
             : {}),
+          ...(refusedUpdate ? { refusedUpdate } : {}),
         });
         if (failed.action === "terminal") return { action: "terminal" };
         if (failed.action === "stale") return { action: "stale" };
         await publishDurableSessionEventsFn(bus, input.workspaceId, input.sessionId, failed.events);
+        const dropped = failed.events.find((event) => event.type === "system.update.cancelled");
+        if (refusedUpdate && dropped) {
+          const errorClass = input.preClaimFailure?.errorClass ?? "unknown";
+          recordRefusedUpdate(observability, input, { ...refusedUpdate, errorClass });
+        }
+        // The chat goes on with its remaining work.
+        if (failed.action === "refused") return { action: "stale" };
         if (failed.turnId) {
           await deliverFailedChildTurnToParentFn(
             { db, bus, settings, observability, wakeSessionWorkflow },
@@ -403,13 +440,11 @@ export function createSessionStateActivities(
           ? "legacy_retryable_preclaim_database_failure"
           : null;
     if (recoveredClaimCode) {
-      // A full sandbox fleet is a wait like our own tool service: it spends
-      // no retry budget, and when the failed attempt could not record its
-      // place in the capacity line it backs off instead of asking a full
-      // fleet again at once.
-      const budgetFreeWait =
-        providerFailureCode === FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE ||
-        providerFailureCode === SANDBOX_CAPACITY_UNAVAILABLE_CODE;
+      // A full sandbox fleet and unreachable object storage are waits like
+      // our own tool service: they spend no retry budget, and when the failed
+      // attempt could not record its place in the capacity line it backs off
+      // instead of asking a full fleet again at once.
+      const budgetFreeWait = isDependencyWait(providerFailureCode);
       const continueDelayMs =
         providerRecoveryContinueDelayMs ??
         (providerFailureCode === SANDBOX_CAPACITY_UNAVAILABLE_CODE
@@ -511,6 +546,15 @@ export function createSessionStateActivities(
             triggerEventId: turn.triggerEventId,
             trigger: trigger?.payload ?? null,
             error: input.error ?? "Agent activity failed before it could report a terminal state.",
+            // Validated again here: activity input is workflow history.
+            ...(isTurnFailureCode(input.failureCode)
+              ? {
+                  code: input.failureCode,
+                  ...(isTurnFailureOrigin(input.failureOrigin)
+                    ? { failureOrigin: input.failureOrigin }
+                    : {}),
+                }
+              : {}),
           },
         },
         { type: "session.status.changed", payload: { status: "failed" } },
@@ -540,7 +584,21 @@ export function createSessionStateActivities(
       input.attemptId,
     );
     if (applied.events.length > 0) {
-      await publishDurableSessionEventsFn(bus, input.workspaceId, input.sessionId, applied.events);
+      // The engine cancels the turn only once this activity returns, so it must
+      // not wait for a slow broker to confirm events that are already durable.
+      // The bus has them queued in order when the call returns.
+      void publishDurableSessionEventsFn(
+        bus,
+        input.workspaceId,
+        input.sessionId,
+        applied.events,
+      ).catch((error) => {
+        observability.warn("session interruption event fanout failed", {
+          "opengeni.session_id": input.sessionId,
+          "opengeni.attempt_id": input.attemptId,
+          error,
+        });
+      });
     }
     await refreshQueuedTurnsGauge(db, observability, countQueuedTurnsFn, recordTurnsQueuedGaugeFn);
     return { action: applied.action };
@@ -701,30 +759,38 @@ export function createSessionStateActivities(
    * Durable conversation truth and the original trigger stay attached to the
    * same turn; recovery creates a new fenced attempt, never a prompt-queue row
    * or a synthetic resume message. Repeated worker deaths are bounded per turn.
+   *
+   * With `returned`, no worker died: the attempt's activity ended without
+   * settling its turn. The turn is recovered the same way, after a pause, within
+   * a bound of its own.
    */
   async function recoverDispatch(input: RecoverDispatchInput): Promise<RecoverDispatchResult> {
     const { settings, db, bus, observability, wakeSessionWorkflow } = await services();
-    // The dead attempt may have made a response's usage durable before its
+    // The ended attempt may have made a response's usage durable before its
     // ledger writes. Settle them now (idempotent per source), also for a turn
     // that gets no further attempt.
     await settleOwedModelUsage(
       { settings, db, observability },
       { workspaceId: input.workspaceId, sessionId: input.sessionId, attemptId: input.attemptId },
-      "worker_death",
+      input.returned ? "attempt_returned" : "worker_death",
     );
     const result = await recoverSessionDispatchFn(db, input.workspaceId, {
       sessionId: input.sessionId,
       attemptId: input.attemptId,
       timeoutType: input.timeoutType,
       maxRedispatches: WORKER_DEATH_MAX_REDISPATCHES,
+      ...(input.returned ? { returned: input.returned } : {}),
     });
     if (result.action === "stale" || result.action === "unclaimed") {
       return { action: result.action };
     }
-    recordWorkerDeathRecoveryMetricsFn(observability, {
-      outcome: result.action === "exceeded" ? "exhausted" : "recovering",
-      timeoutType: input.timeoutType,
-    });
+    const outcome = result.action === "exceeded" ? "exhausted" : "recovering";
+    if (input.returned) recordReturnedAttemptMetrics(observability, outcome);
+    else
+      recordWorkerDeathRecoveryMetricsFn(observability, {
+        outcome,
+        timeoutType: input.timeoutType,
+      });
     await publishDurableSessionEventsFn(bus, input.workspaceId, input.sessionId, result.events);
     await refreshQueuedTurnsGauge(db, observability, countQueuedTurnsFn, recordTurnsQueuedGaugeFn);
     if (result.action === "exceeded") {

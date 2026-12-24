@@ -7,8 +7,9 @@ import {
 } from "./inference-residency";
 import {
   configuredModels,
-  azureOpenAIDeploymentIdentityAvailable,
   deploymentAzureEntraCredential,
+  deploymentAzureOpenAIIdentityCredential,
+  deploymentAzureOpenAIIdentityAllowsEndpoint,
   isDirectOpenAiApiBaseUrl,
   opperMaxOutputTokens,
   type ResolvedModelProvider,
@@ -40,6 +41,7 @@ import {
   type AzureEntraAccessTokenSource,
 } from "@opengeni/network/azure-entra";
 import {
+  HTTP2_CONNECTION_LOST_CODES,
   modelEndpointFetch,
   modelProviderFetch,
   withModelProviderConnections,
@@ -315,6 +317,18 @@ function openAIResponsesFetch(settings: Settings): typeof globalThis.fetch {
 }
 
 /**
+ * The transport for a Claude Messages provider. A subscription presents itself
+ * as Claude Code, which offers only HTTP/1.1 and sends no warm-up requests, so
+ * it uses the runtime's ordinary fetch. API-key providers share the warm
+ * HTTP/2 connections.
+ */
+export function anthropicMessagesFetch(provider: ResolvedModelProvider): typeof globalThis.fetch {
+  return provider.anthropic?.auth === "oauth"
+    ? globalThis.fetch
+    : withModelProviderConnections(globalThis.fetch);
+}
+
+/**
  * The transport for a workspace's own OpenAI-compatible endpoint (see
  * modelEndpointFetch): DNS-pinned, redirect-refusing, public HTTPS only
  * unless the deployment allows private model endpoints, and a localhost
@@ -443,6 +457,7 @@ function providerClientCacheKey(
           builtin: provider.builtin,
           baseUrl: provider.baseUrl ?? null,
           apiKeyDigest,
+          compatibleAuthHeader: provider.compatibleAuthHeader ?? null,
           defaultQuery: sortedRecord(provider.defaultQuery),
           defaultHeaders: sortedRecord(provider.defaultHeaders),
           publicDefaultQueryNames: [...(provider.publicDefaultQueryNames ?? [])].sort(),
@@ -558,7 +573,8 @@ function withoutAuthenticationHeaders(inner: typeof fetch): typeof fetch {
 /**
  * Send the key as Azure OpenAI's documented `api-key` header instead of the
  * SDK's bearer, the same authentication the setup check uses, so a verified
- * organization deployment is called exactly as it was checked.
+ * organization deployment (or an OpenAI-compatible endpoint that takes its
+ * key this way) is called exactly as it was checked.
  */
 function azureApiKeyHeaderFetch(inner: typeof fetch): typeof fetch {
   return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
@@ -592,10 +608,13 @@ function organizationAzureEntraTokenSource(
       clientSecret: credential.clientSecret,
     });
   }
-  const identity = azureOpenAIDeploymentIdentityAvailable(settings)
-    ? deploymentAzureEntraCredential(settings)
-    : null;
-  return identity ? sharedAzureEntraAccessTokenSource(identity) : null;
+  // The deployment's identity: its Entra app, or the host's managed identity
+  // when the operator chose that. Null while it isn't offered.
+  // Nor for a resource the operator didn't allow it to serve.
+  const identity = deploymentAzureOpenAIIdentityCredential(settings);
+  if (!identity || !deploymentAzureOpenAIIdentityAllowsEndpoint(settings, provider.baseUrl))
+    return null;
+  return sharedAzureEntraAccessTokenSource(identity);
 }
 
 /**
@@ -685,7 +704,8 @@ function vertexAiAccessTokenSource(
  * The fetch that carries a workspace's or organization's OpenAI-compatible
  * endpoint requests over its pinned transport, signed the way the endpoint
  * signs in: a Google access token for Vertex AI (renewed before it expires),
- * the endpoint's own key as the SDK set it, or no Authorization at all for an
+ * the endpoint's own key as the SDK set it (a bearer) or, for an endpoint
+ * that takes it so, as an `api-key` header, or no Authorization at all for an
  * endpoint connected without a key (the SDK's no-key marker never reaches the
  * wire).
  */
@@ -701,8 +721,10 @@ export function compatibleEndpointFetch(
       vertexAiTokenSource,
       vertexAiSignInRefusedResponse,
     );
-  return provider.apiKey === COMPATIBLE_MODEL_NO_API_KEY
-    ? withoutAuthenticationHeaders(transport)
+  if (provider.apiKey === COMPATIBLE_MODEL_NO_API_KEY)
+    return withoutAuthenticationHeaders(transport);
+  return provider.compatibleAuthHeader === "api_key_header"
+    ? azureApiKeyHeaderFetch(transport)
     : transport;
 }
 
@@ -1167,7 +1189,16 @@ export function instrumentedModelFetch(
     // this process can place request bytes on the network.
     await recordModelTransportStarted();
     const capture = captureProviderRequestBody(provider, input, init);
-    observePromptCacheRequestBody(init?.body);
+    // Both inspections parse the whole body, so they wait until the request is
+    // on its way; one that never left is inspected when it fails.
+    const requestBody = init?.body;
+    let inspected = false;
+    const inspectRequest = () => {
+      if (inspected) return;
+      inspected = true;
+      observePromptCacheRequestBody(requestBody);
+      setImmediate(() => void capture.inspect());
+    };
     const started = performance.now();
     // Errors thrown by the physical fetch itself. Only these can be the
     // endpoint being unreachable; a failed dispatch checkpoint (our own
@@ -1178,7 +1209,9 @@ export function instrumentedModelFetch(
     const checkpointFailures = new Set<unknown>();
     const physicalFetch = async (requestInit: RequestInit | undefined): Promise<Response> => {
       try {
-        return await inner(input, requestInit);
+        const response = inner(input, requestInit);
+        inspectRequest();
+        return await response;
       } catch (error) {
         endpointFailures.add(error);
         throw error;
@@ -1277,6 +1310,7 @@ export function instrumentedModelFetch(
       }
       return response;
     } catch (error) {
+      inspectRequest();
       capture.cancel();
       recordModelCallMetric(
         provider,
@@ -1322,7 +1356,7 @@ function errorChainIncludes(error: unknown, errors: ReadonlySet<unknown>): boole
  * Connection, name-not-found, TLS and socket failures (Node, undici and Bun
  * spellings). A temporary resolver failure (`EAI_AGAIN`) is our own DNS.
  */
-const ENDPOINT_TRANSPORT_ERROR_CODES = new Set([
+const ENDPOINT_TRANSPORT_ERROR_CODES: ReadonlySet<string> = new Set([
   "ECONNREFUSED",
   "ECONNRESET",
   "ECONNABORTED",
@@ -1346,6 +1380,7 @@ const ENDPOINT_TRANSPORT_ERROR_CODES = new Set([
   "UND_ERR_BODY_TIMEOUT",
   "UND_ERR_SOCKET",
   "UND_ERR_CLOSED",
+  ...HTTP2_CONNECTION_LOST_CODES,
 ]);
 const ENDPOINT_TRANSPORT_ERROR_CODE_PREFIXES = ["ERR_TLS_", "ERR_SSL_", "CERT_"];
 const ENDPOINT_TRANSPORT_ERROR_NAMES = new Set([

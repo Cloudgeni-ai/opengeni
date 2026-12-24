@@ -12,7 +12,7 @@ import {
   getSessionTurnPersonalConnectionDelegations,
 } from "@opengeni/db";
 import { requireAccessGrantAuthorization } from "../src/access";
-import { creationInitiatorForGrant } from "../src/domain/sessions";
+import { creationInitiatorForGrant } from "../src/domain/sessions/initiator";
 import { personalConnectionDelegationSourceForGrant } from "../src/domain/personal-connection-delegations";
 
 let shared: SharedTestDatabase;

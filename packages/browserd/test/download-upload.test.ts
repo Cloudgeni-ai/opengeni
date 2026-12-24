@@ -128,6 +128,87 @@ describe("browser download publication", () => {
     }
   });
 
+  test("sends each signed part as its own byte range and resends a failed part", async () => {
+    const root = await mkdtemp("/tmp/opengeni-download-upload-");
+    const path = join(root, "file");
+    const content = "aaaaabbbbbccccc12";
+    await writeFile(path, content);
+    const received = new Map<string, string>();
+    const attempts = new Map<string, number>();
+    const server = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const part = new URL(request.url).searchParams.get("partNumber")!;
+        attempts.set(part, (attempts.get(part) ?? 0) + 1);
+        expect(request.headers.get("content-length")).toBe(part === "4" ? "2" : "5");
+        const body = await request.text();
+        if (part === "2" && attempts.get(part) === 1) return new Response(null, { status: 503 });
+        received.set(part, body);
+        return new Response(null, { status: 200 });
+      },
+    });
+    try {
+      await uploadBrowserDownload(
+        path,
+        {
+          parts: [0, 1, 2, 3].map((index) => ({
+            partNumber: index + 1,
+            offset: index * 5,
+            sizeBytes: index === 3 ? 2 : 5,
+            url: `${server.url}/object?partNumber=${index + 1}&signature=private`,
+            requiredHeaders: {},
+          })),
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        },
+        { sizeBytes: content.length, sha256 },
+      );
+      expect(Object.fromEntries(received)).toEqual({
+        "1": "aaaaa",
+        "2": "bbbbb",
+        "3": "ccccc",
+        "4": "12",
+      });
+      expect(attempts.get("2")).toBe(2);
+    } finally {
+      server.stop(true);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("fails an upload that stops moving, however long a moving one may take", async () => {
+    const root = await mkdtemp("/tmp/opengeni-download-upload-");
+    const path = join(root, "file");
+    await writeFile(path, "export me");
+    try {
+      const started = Date.now();
+      const error = await uploadBrowserDownload(
+        path,
+        {
+          url: "https://storage.example.test/object?signature=private",
+          requiredHeaders: { "content-type": "application/octet-stream" },
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        },
+        { sizeBytes: 9, sha256 },
+        {
+          stallTimeoutMs: 1_000,
+          // Storage that accepts the request and never answers.
+          fetch: async (_input, init) =>
+            await new Promise<Response>((_resolve, reject) => {
+              init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+            }),
+        },
+      ).catch((caught: unknown) => caught);
+      expect(error).toMatchObject({
+        code: "resource_unavailable",
+        message: "browser download publication stalled: no data moved for 1 seconds",
+      });
+      expect(Date.now() - started).toBeLessThan(10_000);
+      expect(String(error)).not.toContain("signature=private");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   test("rejects unbound metadata and authority headers", () => {
     const expiresAt = new Date(Date.now() + 60_000).toISOString();
     // An S3 or R2 grant signs the digest as x-amz-meta-sha256; it is accepted

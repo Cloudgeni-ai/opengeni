@@ -78,6 +78,8 @@ test("shipped knowledge and integration guidance never sends users to retired wr
   for (const path of [
     "README.md",
     "AGENTS.md",
+    "docs/rules/knowledge-and-instructions.md",
+    "docs/rules/session-data.md",
     ".agents/skills/opengeni/SKILL.md",
     ".agents/skills/opengeni-client/SKILL.md",
     "docs/knowledge.md",

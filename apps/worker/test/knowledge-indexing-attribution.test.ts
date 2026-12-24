@@ -7,7 +7,14 @@ let refusal: { message: string } | null = null;
 const debit = mock(async (_db: unknown, _input: unknown) => undefined);
 const preflight = mock(async (_db: unknown, _input: unknown) => refusal);
 const defer = mock(async () => undefined);
-const embed = mock(async () => [[1, 0, 0]]);
+let locksHeld = 0;
+let locksHeldWhileEmbedding = -1;
+/** Reads of the claimed job until its lease belongs to another worker. */
+let readsUntilTakenOver = Number.POSITIVE_INFINITY;
+const embed = mock(async () => {
+  locksHeldWhileEmbedding = locksHeld;
+  return [[1, 0, 0]];
+});
 const spendable = mock(async (..._args: unknown[]) => ({ balanceMicros: 100 }));
 
 // mock.module is process-wide and survives mock.restore(). Each replacement
@@ -57,16 +64,22 @@ mock.module("@opengeni/db", () =>
         billingAttribution: attribution,
       },
     ],
-    readKnowledgeIndexSource: async () => ({
-      billingWorkspaceId: "workspace",
-      nextIndex: 0,
-      entry: {},
-    }),
+    readKnowledgeIndexSource: async () =>
+      readsUntilTakenOver-- > 0
+        ? { billingWorkspaceId: "workspace", nextIndex: 0, entry: {} }
+        : null,
     withWorkspaceUsageLock: async (
       _db: unknown,
       _workspace: string,
       fn: (db: unknown) => Promise<unknown>,
-    ) => fn(_db),
+    ) => {
+      locksHeld++;
+      try {
+        return await fn(_db);
+      } finally {
+        locksHeld--;
+      }
+    },
     freezeKnowledgeIndexBillingMode: async () => ({
       mode: "credits",
       rateMicrosPerMillionBytes: 1,
@@ -199,4 +212,19 @@ test("an EU-only workspace without an EU embedding route defers before any text 
   }
   expect((await worker().indexKnowledge()).completed).toBe(1);
   expect(embed.mock.calls.length).toBe(calls + 1);
+});
+
+test("no usage lock is held while embedding, and a job taken over meanwhile is neither stored nor charged", async () => {
+  attribution = { kind: "human", initiatingHumanSubjectId: "human:root" };
+  const debits = debit.mock.calls.length;
+  // The first read and the gates' read; the settlement finds the lease gone.
+  readsUntilTakenOver = 2;
+  try {
+    const result = await worker().indexKnowledge();
+    expect(result).toMatchObject({ completed: 0, unavailable: 1 });
+    expect(locksHeldWhileEmbedding).toBe(0);
+    expect(debit.mock.calls.length).toBe(debits);
+  } finally {
+    readsUntilTakenOver = Number.POSITIVE_INFINITY;
+  }
 });

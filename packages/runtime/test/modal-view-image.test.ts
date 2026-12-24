@@ -4,7 +4,7 @@ import { SandboxInvalidManifestPathError } from "@openai/agents/sandbox";
 import { testSettings } from "@opengeni/testing/settings";
 import { SandboxFilesystemNotFoundError } from "modal";
 import { buildAgentCapabilities } from "../src/index";
-import { installOpenGeniModalSnapshotPolicy } from "../src/sandbox/providers/modal";
+import { installOpenGeniModalSnapshotPolicy } from "../src/sandbox/providers/modal/session-policy";
 
 // A 1x1 PNG, as `pdftoppm -png` writes one.
 const PNG = Uint8Array.from(

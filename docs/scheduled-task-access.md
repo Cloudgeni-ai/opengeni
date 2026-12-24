@@ -80,6 +80,25 @@ deduplicated across fires and withdrawn when a later run succeeds). The
 schedule keeps its place and runs again once that chat is resumed and its run
 finishes, or the run is stopped.
 
+A schedule keeps at most one run waiting for model or sandbox capacity. When
+an occurrence fires while an older run of the same schedule is parked on
+capacity and has not started (no model output yet), the newer one takes its
+place: the older run is recorded as `skipped` with
+`scheduled_replaced_by_newer_run`, and its parked turn is stopped in the same
+transaction, under the locks a claim takes. This holds for every
+`overlapPolicy`. A run that started is never replaced. Event and manual runs
+are never replaced and replace nothing, and a chat that is paused or holds
+anyone else's input is left alone; there, only the schedule's own undelivered
+occurrences give way to the newest. Replacing is best effort: if it fails, or
+the newer occurrence is refused, the older run keeps waiting and the next
+occurrence tries again. A schedule with `overlapPolicy: skip`, a new chat per
+run and a chosen Connected Machine keeps the older run instead, and skips the
+newer one: dispatching asks the machine whether it is online, which must not
+happen under a replacement's locks. In a chat shared by runs, the replaced run's
+prompt leaves the model's history. Its "waiting for capacity" notice stays open until
+the newer run waits (its own notice takes over without a second phone alert),
+gets its capacity or ends.
+
 ## Editing messages and destinations
 
 `scheduled_tasks_update`, HTTP PATCH and the SDK accept `prompt` for a lossless
@@ -130,6 +149,13 @@ registration commits with its row (`scheduled_task_schedule_outbox`, due after
 a short grace), and the create settles it once the schedule is registered. A
 create that stops before that (a lost answer, a stopped process) is registered
 by the lifecycle pump from the saved row, on either orchestrator.
+
+Every write that changes what the scheduler holds (create, edit, its undo,
+pause, retirement, delete) gives the task's entry a new id, so the id names
+the newest such write. A sync's result (registered, retried, or rejected and
+parked) only ever changes the entry of the write it registered, matched by id
+in the same statement. A slow sync of an older write therefore can't settle,
+delay or mark as failed a newer write's entry; that write is tried on its own.
 
 If a move changes the environment, it returns a
 409 with `details.code = scheduled_target_access_change` and the affected

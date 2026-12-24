@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/runtime",
-  "version": "6.57.0",
+  "version": "6.61.1",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -28,6 +28,10 @@
     "./skill-library": {
       "types": "./src/skill-library.ts",
       "default": "./src/skill-library.ts"
+    },
+    "./mcp-list-repair": {
+      "types": "./src/mcp-list-repair.ts",
+      "default": "./src/mcp-list-repair.ts"
     },
     "./mcp-network": {
       "types": "./src/mcp-network.ts",
@@ -111,12 +115,12 @@
     "@smithy/signature-v4": "5.6.12",
     "debug": "4.4.3",
     "e2b": "2.56.0",
-    "libheif-js": "1.23.5",
+    "libheif-js": "1.23.7",
     "modal": "0.9.0",
     "openai": "6.47.0",
     "postal-mime": "2.7.5",
     "protobufjs": "7.6.6",
-    "sharp": "0.35.5",
+    "sharp": "0.35.6",
     "ws": "8.23.0",
     "zod": "4.6.7"
   },

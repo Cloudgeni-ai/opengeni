@@ -1,3 +1,4 @@
+import { useImageLoadRecovery } from "../lib/image-load-recovery";
 import { CameraIcon, CameraOffIcon, CheckIcon, ChevronRightIcon, CopyIcon } from "lucide-react";
 import { useToolDetails, useToolRowsHere } from "./tool-details";
 import { isStaticToolRow } from "./tool-rows";
@@ -110,6 +111,11 @@ export type ActivityDisclosureProps = {
    * then owns the detail), so a stat/path never appears twice at once.
    */
   preview?: ReactNode | undefined;
+  /**
+   * The preview says how the call ended ("You declined this"), so it is never
+   * cut: it stays beside the title when both fit, else takes its own line.
+   */
+  outcomePreview?: boolean | undefined;
   /** A small inline media preview (a screenshot thumbnail) shown in place of `preview`. */
   media?: ReactNode | undefined;
   /** At most one quiet settle chip, right-aligned to the gutter. */
@@ -171,6 +177,7 @@ export function ActivityDisclosure({
   running,
   preview,
   compactPreview,
+  outcomePreview,
   media,
   chip: chipProp,
   failed,
@@ -269,6 +276,9 @@ export function ActivityDisclosure({
   // The preview is detail-on-demand: it is suppressed once the row is open so a
   // path/stat shown in the body never also sits in the collapsed row.
   const previewVisible = preview != null && !open;
+  const wraps = Boolean(outcomePreview) && previewVisible && !media;
+  // On a row of two lines the chevron and icon stay with the first.
+  const leadLine = wraps && "flex h-[1lh] items-center";
 
   // ONE full-row layout for EVERY tool — media or not — so the hit target always
   // equals the visible row. The chevron → icon → title lead; a flex spacer (or
@@ -292,21 +302,31 @@ export function ActivityDisclosure({
     // A tool row is a touch target on coarse pointers: grow its hit area to the
     // 44px mobile minimum without loosening the dense desktop rail.
     "pointer-coarse:min-h-11 pointer-coarse:py-2.5",
+    wraps && "items-start pointer-coarse:py-[calc((2.75rem-1lh)/2)]",
   );
   // The chevron rotates to point down when open; it tracks `data-state` on this
   // same row (the Trigger), so the affordance never freezes.
   const inner = (
     <>
       {hasBody ? (
-        <ChevronRightIcon className="size-3.5 shrink-0 text-og-fg-subtle transition-transform duration-[var(--_og-duration-disclose)] ease-og-in-out group-data-[state=open]/disclosure:rotate-90" />
+        <ChevronRightIcon
+          className={cn(
+            "size-3.5 shrink-0 text-og-fg-subtle transition-transform duration-[var(--_og-duration-disclose)] ease-og-in-out group-data-[state=open]/disclosure:rotate-90",
+            wraps && "my-[calc((1lh-0.875rem)/2)]",
+          )}
+        />
       ) : (
         <span className="size-3.5 shrink-0" />
       )}
-      <span className={cn("shrink-0", ICON_TONE[iconTone])}>{icon}</span>
+      <span className={cn("shrink-0", leadLine, ICON_TONE[iconTone])}>{icon}</span>
       <ShimmerText
         active={Boolean(running)}
         tone="reel"
-        className={cn("og-command-reel", running && "og-command-reel-running")}
+        className={cn(
+          "og-command-reel",
+          running && "og-command-reel-running",
+          wraps && "flex-wrap gap-y-0!",
+        )}
       >
         <span
           ref={titleRef}
@@ -323,10 +343,12 @@ export function ActivityDisclosure({
           <span
             ref={previewRef}
             className={cn(
-              "min-w-0 truncate text-og-sm text-og-fg-subtle",
-              // A plain static row can't open to reveal its status. Give it its
-              // natural width up to 3/5 of the line, then any room the title leaves.
-              staticRow && plain ? "w-3/5 max-w-max grow shrink-0" : "flex-1",
+              "min-w-0 text-og-sm text-og-fg-subtle",
+              wraps
+                ? "[overflow-wrap:anywhere]"
+                : // A plain static row can't open to reveal its status. Give it its
+                  // natural width up to 3/5 of the line, then any room the title leaves.
+                  cn("truncate", staticRow && plain ? "w-3/5 max-w-max grow shrink-0" : "flex-1"),
             )}
           >
             {preview}
@@ -856,7 +878,7 @@ export function Thumbnail({
   const lightboxLabel =
     lightboxLabelProp === undefined ? t("timeline.shared.screenshot") : lightboxLabelProp;
   const lightbox = useLightboxOptional();
-  const [failed, setFailed] = useState(false);
+  const { failed, onError } = useImageLoadRecovery(displayImageSrc(src));
   if (failed) {
     return <MediaEmpty />;
   }
@@ -866,7 +888,7 @@ export function Thumbnail({
     <img
       src={displayImageSrc(src)}
       alt={alt}
-      onError={() => setFailed(true)}
+      onError={onError}
       className="h-full w-full object-cover transition-opacity group-hover/thumb:opacity-80"
     />
   );
@@ -930,7 +952,7 @@ export function ScreenshotFigure({
   const lightboxLabel =
     lightboxLabelProp === undefined ? t("timeline.shared.screenshot") : lightboxLabelProp;
   const lightbox = useLightboxOptional();
-  const [failed, setFailed] = useState(false);
+  const { failed, onError } = useImageLoadRecovery(displayImageSrc(src));
   const surface = "block w-full overflow-hidden rounded-og-md border border-og-border bg-og-bg";
   // A plain <img>, like {@link Thumbnail} — a framework-agnostic SDK has no host
   // Image component to defer to.
@@ -938,7 +960,7 @@ export function ScreenshotFigure({
     <img
       src={displayImageSrc(src)}
       alt={alt}
-      onError={() => setFailed(true)}
+      onError={onError}
       className="max-h-80 w-full object-contain"
     />
   );

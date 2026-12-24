@@ -20,12 +20,13 @@ import type {
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { revokeManagedAppleTokens } from "./auth/apple-sign-in";
+import { MANAGED_EMAIL_RECIPIENT_REFUSED } from "./auth/managed-email";
 import {
   deleteClosedOrganizationStripeCustomers,
   StripeCustomerDeletionBlocked,
 } from "./billing-stripe-customer";
 import { deleteWorkspaceForRequest } from "./workspace-deletion";
-import { dropSiteSqlDatabases } from "./site-sql/service";
+import { dropSiteSqlDatabases } from "./site-sql/manage";
 import { queueWakeTriggersReady, startWakeablePump } from "./queue-wake-pump";
 
 const ACCOUNT_DELETION_DISPATCH_INTERVAL_MS = 15_000;
@@ -83,13 +84,17 @@ class DeletionBlocked extends Error {
  * been delivered, and does not knowingly resend it. A crash between a sent
  * message and the step's progress record can still send it twice; the stable
  * Message-ID lets many receiving systems drop the copy. A send the relay
- * definitely refused is retried.
+ * definitely refused is retried, unless the provider refused the recipient
+ * address itself: no retry can deliver that, so the step ends.
  */
 export function accountDeletionConfirmationSettled(
   result: ManagedEmailDeliveryResult,
   idempotency: ManagedEmailTransport["idempotency"],
 ): boolean {
   if (result.status === "sent") return true;
+  if (result.status === "failed" && result.errorClass === MANAGED_EMAIL_RECIPIENT_REFUSED) {
+    return true;
+  }
   return result.status === "outcome_unknown" && idempotency.unkeyed === true;
 }
 

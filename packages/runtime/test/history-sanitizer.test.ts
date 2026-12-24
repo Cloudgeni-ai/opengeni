@@ -1,3 +1,5 @@
+import { azureModelRequestPolicy } from "../src/model-provider-request-policy";
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { describe, expect, test } from "bun:test";
 import {
   MODEL_ATTACHMENT_CATALOG_MARKER,
@@ -5,7 +7,6 @@ import {
   MODEL_TIMELINE_ANNOTATIONS_FIELD,
 } from "@opengeni/contracts";
 import {
-  computerCallNormalizingFetch,
   elideSupersededViewImagePairs,
   extractOpenSuffixMembers,
   normalizeComputerCallActions,
@@ -14,7 +15,6 @@ import {
   rewriteComputerCallsToActionsOnly,
   rewriteEmptyComputerCallOutputImageUrls,
   sanitizeHistoryItemsForModel,
-  serializedRunStateHasOpaqueProviderArtifact,
 } from "../src/history-sanitizer";
 
 // The legible "screen capture failed" error card the wire-level backstop now
@@ -78,7 +78,10 @@ describe("sanitizeHistoryItemsForModel", () => {
       ...userMessage("annotated model text"),
       [MODEL_TIMELINE_ANNOTATIONS_FIELD]: [{ id: "annotation-1" }],
     };
-    const [sanitized] = sanitizeHistoryItemsForModel([item]);
+    const [sanitized] = sanitizeHistoryItemsForModel(
+      [item],
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     expect(sanitized).toEqual(userMessage("annotated model text"));
     expect(item).toHaveProperty(MODEL_TIMELINE_ANNOTATIONS_FIELD);
   });
@@ -91,7 +94,10 @@ describe("sanitizeHistoryItemsForModel", () => {
         { kind: "file", fileId: "00000000-0000-4000-8000-000000000099" },
       ],
     };
-    const [sanitized] = sanitizeHistoryItemsForModel([item]);
+    const [sanitized] = sanitizeHistoryItemsForModel(
+      [item],
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     expect(sanitized).toEqual(userMessage("[Opengeni retained attachment references]"));
     expect(item).toHaveProperty(MODEL_ATTACHMENT_CATALOG_MARKER);
     expect(item).toHaveProperty(MODEL_ATTACHMENT_REFS_FIELD);
@@ -106,7 +112,7 @@ describe("sanitizeHistoryItemsForModel", () => {
       functionResult("call_orphan"),
       assistantMessage("done"),
     ];
-    const result = sanitizeHistoryItemsForModel(items);
+    const result = sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
     expect(result).toEqual([items[0], items[2]]);
     expect(result.some((item) => (item as any).type === "function_call_result")).toBe(false);
   });
@@ -116,7 +122,10 @@ describe("sanitizeHistoryItemsForModel", () => {
     const result = functionResult("call_late");
     // Result before its call: the API still rejects it.
     const items = [userMessage("hi"), result, call];
-    const sanitized = sanitizeHistoryItemsForModel(items);
+    const sanitized = sanitizeHistoryItemsForModel(
+      items,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     // The result is dropped; the now-dangling call is dropped too (no result
     // after it), leaving just the user message.
     expect(sanitized).toEqual([items[0]]);
@@ -124,7 +133,7 @@ describe("sanitizeHistoryItemsForModel", () => {
 
   test("drops a dangling function_call that has no result", () => {
     const items = [userMessage("hi"), reasoning("rs_1"), functionCall("call_dangling")];
-    const result = sanitizeHistoryItemsForModel(items);
+    const result = sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
     // The dangling call is dropped, and the reasoning item that produced it is
     // dropped with it (Responses API ties reasoning to its following call).
     expect(result).toEqual([items[0]]);
@@ -140,7 +149,9 @@ describe("sanitizeHistoryItemsForModel", () => {
         reasoningItems: [items[1]],
       },
     ]);
-    expect(sanitizeHistoryItemsForModel(items)).toEqual([items[0]]);
+    expect(
+      sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+    ).toEqual([items[0]]);
   });
 
   test("paired history yields an empty open suffix", () => {
@@ -151,7 +162,9 @@ describe("sanitizeHistoryItemsForModel", () => {
       functionResult("call_ok"),
     ];
     expect(extractOpenSuffixMembers(items)).toEqual([]);
-    expect(sanitizeHistoryItemsForModel(items)).toEqual(items);
+    expect(
+      sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+    ).toEqual(items);
   });
 
   test("keeps reasoning when its following call is well-formed", () => {
@@ -162,7 +175,7 @@ describe("sanitizeHistoryItemsForModel", () => {
       functionResult("call_ok"),
       assistantMessage("done"),
     ];
-    const result = sanitizeHistoryItemsForModel(items);
+    const result = sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
     expect(result).toEqual(items);
   });
 
@@ -178,7 +191,7 @@ describe("sanitizeHistoryItemsForModel", () => {
       functionResult("call_b"),
       assistantMessage("b done"),
     ];
-    const result = sanitizeHistoryItemsForModel(items);
+    const result = sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
     expect(result).toHaveLength(items.length);
     result.forEach((item, index) => {
       // Same reference, not a clone — the valid items pass through untouched.
@@ -198,7 +211,7 @@ describe("sanitizeHistoryItemsForModel", () => {
       functionResult("call_ghost"),
       assistantMessage("done"),
     ];
-    const result = sanitizeHistoryItemsForModel(items);
+    const result = sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
     expect(result).toEqual([items[0], items[1], items[2], items[3], items[4], items[6]]);
   });
 
@@ -215,19 +228,24 @@ describe("sanitizeHistoryItemsForModel", () => {
       output: { type: "text", text: "ok" },
     };
     const items = [userMessage("hi"), call, result, orphan];
-    const sanitized = sanitizeHistoryItemsForModel(items);
+    const sanitized = sanitizeHistoryItemsForModel(
+      items,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     expect(sanitized).toEqual([items[0], call, result]);
   });
 
   test("empty input returns empty", () => {
-    expect(sanitizeHistoryItemsForModel([])).toEqual([]);
+    expect(sanitizeHistoryItemsForModel([], DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS)).toEqual(
+      [],
+    );
   });
 
   test("does not mutate the input array or its items", () => {
     const orphan = functionResult("call_x");
     const items = [userMessage("hi"), orphan];
     const snapshot = JSON.stringify(items);
-    sanitizeHistoryItemsForModel(items);
+    sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
     expect(items).toHaveLength(2);
     expect(JSON.stringify(items)).toBe(snapshot);
   });
@@ -376,62 +394,6 @@ describe("rewriteComputerCallsToActionsOnly", () => {
     expect(rewriteComputerCallsToActionsOnly({ input: "nope" })).toBe(false);
     expect(rewriteComputerCallsToActionsOnly(null)).toBe(false);
     expect(rewriteComputerCallsToActionsOnly("string")).toBe(false);
-  });
-});
-
-describe("computerCallNormalizingFetch", () => {
-  test("rewrites a both-fields computer_call request body to actions-only on the wire", async () => {
-    let seenBody: string | undefined;
-    const base = (async (_url: unknown, init?: { body?: unknown }) => {
-      seenBody = init?.body as string;
-      return new Response("{}");
-    }) as unknown as typeof fetch;
-
-    const wrapped = computerCallNormalizingFetch(base);
-    const originalBody = JSON.stringify({
-      input: [
-        {
-          type: "computer_call",
-          call_id: "cu_1",
-          action: { type: "screenshot" },
-          actions: [{ type: "screenshot" }],
-        },
-      ],
-    });
-    await wrapped("https://aoai/openai/v1/responses", { method: "POST", body: originalBody });
-
-    expect(seenBody).toBeDefined();
-    const sent = JSON.parse(seenBody as string);
-    const cc = sent.input[0];
-    expect("action" in cc).toBe(false);
-    expect(cc.actions).toEqual([{ type: "screenshot" }]);
-  });
-
-  test("forwards a non-computer_call request untouched (same init reference)", async () => {
-    let seenInit: unknown;
-    const base = (async (_url: unknown, init?: unknown) => {
-      seenInit = init;
-      return new Response("{}");
-    }) as unknown as typeof fetch;
-
-    const wrapped = computerCallNormalizingFetch(base);
-    const init = { method: "POST", body: JSON.stringify({ input: [{ type: "message" }] }) };
-    await wrapped("https://aoai/openai/v1/responses", init);
-    // No computer_call → original init forwarded by reference (untouched).
-    expect(seenInit).toBe(init);
-  });
-
-  test("forwards non-string / streaming bodies untouched", async () => {
-    let seenInit: unknown;
-    const base = (async (_url: unknown, init?: unknown) => {
-      seenInit = init;
-      return new Response("{}");
-    }) as unknown as typeof fetch;
-
-    const wrapped = computerCallNormalizingFetch(base);
-    const init = { method: "GET" };
-    await wrapped("https://aoai/openai/v1/responses", init);
-    expect(seenInit).toBe(init);
   });
 });
 
@@ -616,47 +578,9 @@ describe("rewriteEmptyComputerCallOutputImageUrls", () => {
   });
 });
 
-describe("computerCallNormalizingFetch — empty image_url backstop (action-timeout 400)", () => {
-  test("patches an empty image_url on a computer_call_output before sending to provider", async () => {
-    // The exact scenario: action timed out → SDK set image_url:"" → Azure would 400.
-    // The wrapping fetch must replace it with the placeholder so Azure accepts it.
-    let seenBody: string | undefined;
-    const base = (async (_url: unknown, init?: { body?: unknown }) => {
-      seenBody = init?.body as string;
-      return new Response("{}");
-    }) as unknown as typeof fetch;
-
-    const wrapped = computerCallNormalizingFetch(base);
-    const originalBody = JSON.stringify({
-      input: [
-        {
-          type: "computer_call_output",
-          call_id: "cu_timeout",
-          output: { type: "computer_screenshot", image_url: "" },
-        },
-      ],
-    });
-    await wrapped("https://aoai/openai/v1/responses", { method: "POST", body: originalBody });
-
-    expect(seenBody).toBeDefined();
-    const sent = JSON.parse(seenBody as string);
-    const out = sent.input[0].output;
-    expect(out.image_url).toBe(FAILURE_CARD);
-    // The type field is preserved.
-    expect(out.type).toBe("computer_screenshot");
-  });
-
-  test("applies both rewrites in one pass: actions-only + empty image_url fix", async () => {
-    // A body that has both problems: a computer_call with both fields AND a
-    // computer_call_output with an empty image_url. Both are fixed in one parse.
-    let seenBody: string | undefined;
-    const base = (async (_url: unknown, init?: { body?: unknown }) => {
-      seenBody = init?.body as string;
-      return new Response("{}");
-    }) as unknown as typeof fetch;
-
-    const wrapped = computerCallNormalizingFetch(base);
-    const originalBody = JSON.stringify({
+describe("the Azure request policy", () => {
+  test("sends actions-only computer calls and a placeholder for an empty screenshot", () => {
+    const body = {
       input: [
         {
           type: "computer_call",
@@ -670,18 +594,16 @@ describe("computerCallNormalizingFetch — empty image_url backstop (action-time
           output: { type: "computer_screenshot", image_url: "" },
         },
       ],
-    });
-    await wrapped("https://aoai/openai/v1/responses", { method: "POST", body: originalBody });
-
-    expect(seenBody).toBeDefined();
-    const sent = JSON.parse(seenBody as string);
-    // computer_call → actions-only
-    const cc = sent.input[0];
-    expect("action" in cc).toBe(false);
-    expect(cc.actions).toEqual([{ type: "click", x: 10, y: 20 }]);
-    // computer_call_output → placeholder
-    const out = sent.input[1].output;
-    expect(out.image_url).toBe(FAILURE_CARD);
+    };
+    const before = structuredClone(body);
+    const sent = azureModelRequestPolicy({ path: "/responses", body } as never)
+      ?.body as typeof body;
+    const [call, result] = sent.input;
+    expect("action" in call!).toBe(false);
+    expect(call!.actions).toEqual([{ type: "click", x: 10, y: 20 }]);
+    expect(result!.output).toEqual({ type: "computer_screenshot", image_url: FAILURE_CARD });
+    // The caller's body stays as it was.
+    expect(body).toEqual(before);
   });
 });
 
@@ -820,7 +742,7 @@ describe("projectRejectedProviderArtifactsFromSerializedRunState", () => {
     expect(projectRejectedProviderArtifactsFromSerializedRunState(sentinel)).toBe(sentinel);
   });
 
-  test("opaque detection reads only SDK history locations, not nested tool payload data", () => {
+  test("reads only SDK history locations, not nested tool payload data", () => {
     const nestedData = JSON.stringify({
       originalInput: [
         {
@@ -835,8 +757,7 @@ describe("projectRejectedProviderArtifactsFromSerializedRunState", () => {
       generatedItems: [],
       modelResponses: [],
     });
-    expect(serializedRunStateHasOpaqueProviderArtifact(nestedData)).toBe(false);
-    expect(serializedRunStateHasOpaqueProviderArtifact(fullBlob())).toBe(true);
+    expect(projectRejectedProviderArtifactsFromSerializedRunState(nestedData)).toBe(nestedData);
   });
 });
 
@@ -848,20 +769,20 @@ describe("sanitizeHistoryItemsForModel: tool_search pairing (progressive connect
       toolSearchOutput("ts1"),
       assistantMessage("ok"),
     ];
-    const out = sanitizeHistoryItemsForModel(items);
+    const out = sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
     expect(out).toEqual(items);
     expect(out[1]).toBe(items[1]); // same references
   });
 
   test("drops an orphaned tool_search_output whose call is absent (live 400: 'No tool call found for tool search output')", () => {
     const items = [userMessage("check mail"), toolSearchOutput("ts1"), assistantMessage("ok")];
-    const out = sanitizeHistoryItemsForModel(items);
+    const out = sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
     expect(out.map((i) => i.type)).toEqual(["message", "message"]);
   });
 
   test("drops a dangling tool_search_call with no output (live 400: 'No tool output found for tool search call')", () => {
     const items = [userMessage("check mail"), toolSearchCall("ts1"), assistantMessage("ok")];
-    const out = sanitizeHistoryItemsForModel(items);
+    const out = sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
     expect(out.map((i) => i.type)).toEqual(["message", "message"]);
   });
 
@@ -872,7 +793,7 @@ describe("sanitizeHistoryItemsForModel: tool_search pairing (progressive connect
       toolSearchCall("ts1"),
       assistantMessage("a"),
     ];
-    const out = sanitizeHistoryItemsForModel(items);
+    const out = sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
     expect(out.map((i) => i.type)).toEqual(["message", "message"]);
   });
 
@@ -892,7 +813,9 @@ describe("sanitizeHistoryItemsForModel: tool_search pairing (progressive connect
       providerData: { call_id: "tsP" },
     };
     const items = [userMessage("q"), call, output];
-    expect(sanitizeHistoryItemsForModel(items)).toEqual(items);
+    expect(
+      sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+    ).toEqual(items);
   });
 
   test("keeps the original native tool-search pair and drops a later recovery duplicate", () => {
@@ -916,7 +839,10 @@ describe("sanitizeHistoryItemsForModel: tool_search pairing (progressive connect
     };
     const items = [userMessage("q"), call, output, recoveryCall, recoveryOutput];
 
-    const repaired = sanitizeHistoryItemsForModel(items);
+    const repaired = sanitizeHistoryItemsForModel(
+      items,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
 
     expect(repaired).toEqual([items[0], call, output]);
     expect(repaired[1]).toBe(call);
@@ -944,7 +870,7 @@ describe("sanitizeHistoryItemsForModel: tool_search pairing (progressive connect
       toolSearchOutput("ts-orphan"), // orphan output — only this drops
       assistantMessage("done"),
     ];
-    const out = sanitizeHistoryItemsForModel(items);
+    const out = sanitizeHistoryItemsForModel(items, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
     expect(out.map((i) => (i as { type: string }).type)).toEqual([
       "message",
       "tool_search_call",

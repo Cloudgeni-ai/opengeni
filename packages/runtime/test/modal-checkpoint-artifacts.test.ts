@@ -2,17 +2,19 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { testSettings } from "@opengeni/testing/settings";
 import {
   deleteModalCheckpointSnapshot,
-  inspectModalSandboxLifecycle,
   MODAL_CHECKPOINT_BINDING_FENCED_MESSAGE,
-  MODAL_TURN_BINDING_FAILURE_CACHE_MS,
   ModalCheckpointBindingFencedError,
-  __resetModalTurnProviderBindingsForTest,
   modalSessionMatchesCheckpointProviderBinding,
   resolveModalCheckpointProviderBinding,
   resolveModalCheckpointProviderBindingForLiveSandbox,
   resolveModalCheckpointProviderBindingForSession,
+} from "../src/sandbox/providers/modal/checkpoint-binding";
+import { inspectModalSandboxLifecycle } from "../src/sandbox/providers/modal/lifecycle";
+import {
+  MODAL_TURN_BINDING_FAILURE_CACHE_MS,
+  __resetModalTurnProviderBindingsForTest,
   resolveModalTurnProviderBinding,
-} from "../src/sandbox/providers/modal";
+} from "../src/sandbox/providers/modal/turn-binding";
 
 function fakeModalClient(input?: {
   workspaceName?: string;

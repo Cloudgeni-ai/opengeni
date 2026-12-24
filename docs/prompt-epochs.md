@@ -34,7 +34,7 @@ history generation and model:
 | `model_key` | `promptEpochModelKey`: provider, upstream model and wire API. |
 | `instructions` | The exact system instructions the epoch sends (null: none). |
 | `anthropic_system_split` | Claude Messages only: where the first instruction block ends, in UTF-16 code units of `instructions` (including any SDK preamble). Zero fixes one block. Null means the epoch predates this field or uses another wire. |
-| `tools` | JSON of the epoch's tools: type and name, and for function tools the description and parameters. It grows during the epoch: a request that sends a tool fresh (new since the epoch, or with parameters of a new shape) adds it (`extendSessionPromptEpochTools`), so later requests keep the bytes it sent. Text already in the list never changes otherwise. |
+| `tools` | JSON of the epoch's tools: type and name, and for function tools the description, the parameters and the other fields a provider request carries (`settings`, such as `strict`; absent on epochs stored before they were recorded, and filled in by the next request that has the tool). It grows during the epoch: a request that sends a tool fresh (new since the epoch, or with parameters of a new shape) adds it (`extendSessionPromptEpochTools`), so later requests keep the bytes it sent. Text already in the list never changes otherwise, and a tool never leaves it. |
 | `session_instructions` | The session's own instructions the epoch's system prompt carries. |
 | `history_projection_revision` | How the epoch projects stored history (see below). |
 | `skill_versions` | JSON of Skill id to the content version the live history last told the model about. The notices are history items every model of the live history reads, so all epochs of a generation hold the same versions, and a model switch's new epoch takes them over. The one column that advances during an epoch: bookkeeping, never prompt bytes. |
@@ -64,19 +64,70 @@ extends exactly what ordinary requests sent:
   descriptions, titles, examples and comments, removed only where a schema
   sits, never inside literal values such as `const`, `enum` or `default`)
   keeps the epoch's description and parameters;
+- so does a function tool whose parameters only widen the epoch's: the same
+  schema without annotations, except that an `enum` lists more values or a
+  length, count or numeric bound (`maxItems`, `minimum` and the like) is
+  looser, or an object schema names more optional properties, at the top or
+  inside a subschema where accepting more can only make the whole schema accept
+  more. A new property counts only where the earlier schema gave that name no
+  meaning: not when it is required, and not when unnamed properties were
+  already ordinary values (a free-form object, a typed `additionalProperties`,
+  `patternProperties`). Those positions are an allowlist:
+  `properties`, `patternProperties`, `additionalProperties`,
+  `dependentSchemas`, draft-7 `dependencies` that hold a schema, `items`,
+  `prefixItems`, `additionalItems`, `unevaluatedItems`,
+  `unevaluatedProperties`, `propertyNames`, `anyOf`, `allOf`, and `then` and
+  `else` beside an equal `if`. Every other keyword must be exactly equal,
+  including `not`, `oneOf`, `if`, `contains`, `$defs`, `definitions`, `$ref`
+  and any keyword not listed, since a looser schema there can reject a call
+  the earlier one accepted (a value added under `not`, a `oneOf` branch that
+  now overlaps another, a looser `if` that sends values to a stricter
+  `then`). With that rule, every call the epoch's parameters allow is one the
+  current tool accepts, so the session keeps the bytes it sent, and the model
+  learns the new values at its next epoch (`widenedPromptEpochSchema`). A
+  release that adds a value to a tool's enum in one of those positions (as
+  `browser_debug`'s `kinds` gained `request`) therefore never rewrites a live
+  session's tool list;
 - a tool whose parameters changed shape is sent as rendered, because its
   calls must match the tool that runs them. Tools new since the epoch follow
-  in rendered order, and tools that are gone are not sent.
+  in rendered order;
+- a function tool of the epoch that the request no longer has is still sent,
+  byte for byte and in its place (see below).
 
 A request that sends a tool fresh (new, or reshaped) then adds it to the
 stored epoch: a new tool after the epoch's tools in the order it was sent, a
 reshaped tool in place. The grown list sends that request exactly as before;
 it only keeps a later release from rewording, or a later addition from
-reordering, what that request sent. A tool that leaves and returns takes its
-old place.
+reordering, what that request sent.
 
-Only text and order come from the epoch. Which tools exist and what they
-accept is always the current turn's.
+### Tools the chat no longer has
+
+A tool can leave in the middle of a chat: its server stops answering or no
+longer lists it, a connector is disconnected, a machine is detached, a setting
+is turned off. Taking it out of the request would rewrite the start of the
+prefix and send the whole conversation to the cache again, once when it leaves
+and once when it returns. The request therefore keeps sending it until the next
+epoch, and so do a retry, a restart and a switch back to the same model.
+
+A kept tool is text only. The run binds tools from the current turn's
+authorized catalog alone, so nothing stands behind the kept name: a call to it
+reaches no server and no earlier connection, also when access was removed, and
+returns "`<tool>` is not available in this chat right now, so nothing was run.
+Continue without it or use another tool." (`unavailableToolResult`). It counts
+as a failed call for the failure guard. When the tool returns, the same bytes
+simply have a tool behind them again. If it returns reworded, the epoch's text
+stays; only a tool that returns with parameters of another shape is sent as
+rendered, in its place, because its calls must match it.
+
+Not kept: hosted tools, which the provider itself would run; a tool whose name
+a current tool has; a tool of an epoch that never recorded its settings; and
+any of them when the request would pass 128 tools
+(`PROMPT_EPOCH_MAX_TOOLS_WITH_KEPT`), the most OpenAI accepts. Kept tools never
+add text the epoch has not sent before.
+
+Only text and order come from the epoch, and parameters the current ones
+only widen. Which tools can run and what they accept is always the current
+turn's.
 
 ## Every input of the system prompt and tool list
 
@@ -91,8 +142,9 @@ accept is always the current turn's.
 | Skill content (files of a Skill whose name and description stay the same) | Appended item. Each index entry carries a content version (a workspace Skill's revision, or a digest of a session or bundled Skill's files), not rendered in the index. The epochs of the live history record the versions it told the model about (shared across models, so a model switch neither misses nor repeats a notice); before the first turn that sees a newer version of a known Skill, one `<opengeni_skill_updates>` developer item names the updated Skills and asks the model to read them again with `skill_read`. Each item names only what is new since the previous one. A turn decided before its live history had an epoch is frozen without a notice, so a retry never inserts one before input an earlier request sent. Added and removed Skills are already in the index update. Compaction drops the items, and the next epoch starts from the current versions. |
 | Repository Skill index, workspace governance (including learning settings), personal instructions, filesystem layout | Appended items, unchanged. |
 | Goals, time, attachments, turn notices | Turn input and update items, never in the system prompt. Unchanged. |
-| Tool descriptions and parameter annotations | Frozen in the epoch while the tool keeps its parameter shape, including tools added during the epoch, from the first request that sent them. |
-| Tool set and parameter shapes | Sent as the turn has them: the one remaining change inside an epoch. Earlier tools keep their bytes and positions, new tools follow them in the order first sent, and a reshaped tool keeps its place with its new text frozen from then on. |
+| Permission mode of app actions (approvals, full access) | One line in the turn's operational notice when the live history has none or the mode changed. |
+| Tool descriptions and parameter annotations | Frozen in the epoch while the tool keeps its parameter shape or only widens it, including tools added during the epoch, from the first request that sent them. |
+| Tool set and parameter shapes | New tools and new shapes are sent as the turn has them: the one remaining change inside an epoch. A function tool the turn no longer has stays in the list and its calls are refused. Earlier tools keep their bytes and positions, new tools follow them in the order first sent, and a reshaped tool keeps its place with its new text frozen from then on. A tool whose parameters only widen (an added optional argument or enum value, a looser bound) is not reshaped: it keeps the epoch's text and parameters until the next epoch. |
 | History projection | The epoch records its revision; see below. |
 
 When a chat's first repository arrives mid-chat, `repository_skill_read` is
@@ -111,8 +163,11 @@ tools that come with the repository still change the tool list once.
 ## History projection
 
 How stored history becomes model input is also part of the prefix.
-`CURRENT_HISTORY_PROJECTION_REVISION` (now 1) names the projection every
-session used when epochs were introduced, and each epoch records the revision
+`CURRENT_HISTORY_PROJECTION_REVISION` (now 2) names the current projection.
+Revision 1 is the one every session used when epochs were introduced: it cut a
+replayed tool output again at the default limit, also for a model with a larger
+one. Revision 2 replays it at the model's own limit
+(`replayedToolOutputTruncationTokens`). Each epoch records the revision
 its first request used. A later change to how an already-sent item is
 projected must add a revision and apply only to epochs on that revision or
 later (`historyProjectionRevisionAtLeast`), so sessions keep the projection
@@ -160,7 +215,8 @@ release alone no longer causes that miss.
   shown to break at each of those changes.
 - `apps/worker/test/prompt-prefix-invariant.test.ts` runs every provider wire
   through the production worker phases with epochs, including edits and
-  removal of the session's instructions.
+  removal of the session's instructions, and a release that adds an enum
+  value or an optional argument to a tool a live chat lists or loaded earlier.
 - `packages/db/test/session-prompt-epochs.test.ts` covers storage, fencing,
   generations, model keys and the context channels against Postgres.
 - `packages/runtime/test/prompt-epoch.test.ts` and

@@ -126,6 +126,7 @@ function fullAccess(here: WorkspaceContentFlowEnd) {
     actAs: () => {
       throw new Error("not used");
     },
+    sessionHasFullAccess: async () => true,
     fullAccessPerson: async () => ({
       caller: {
         kind: "person",
@@ -215,7 +216,9 @@ describe("session tools in another workspace", () => {
         // The route runs as the person in this organization and denies it,
         // exactly as for a workspace that doesn't exist.
         expect(ran).toBe(true);
-        expect(textOf(result)).toContain(NOT_REACHABLE);
+        expect(textOf(result)).toContain(
+          tool === "sessions_list" ? "There is no workspace with that id" : NOT_REACHABLE,
+        );
         expect(textOf(result)).not.toContain("EU-only");
       }
     }

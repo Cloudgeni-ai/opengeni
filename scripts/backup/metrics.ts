@@ -1,4 +1,4 @@
-import { readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 /**
@@ -132,6 +132,9 @@ async function writeAtomically(path: string, content: string, mode: number): Pro
   const temporary = `${path}.${process.pid}.tmp`;
   try {
     await writeFile(temporary, content, { mode });
+    // The process umask (the service runs with 0077 to keep secrets private)
+    // narrows the mode given at creation; set it explicitly.
+    await chmod(temporary, mode);
     await rename(temporary, path);
   } finally {
     await rm(temporary, { force: true });

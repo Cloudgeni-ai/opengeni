@@ -13,7 +13,7 @@ import {
   recordCapacityWaitingTurnGauges,
   recordQueuedTurnHoldGauges,
   recordTurnsQueuedGauge,
-} from "../src/observability-metrics";
+} from "../src/observability-metrics/turn-queue";
 
 function summary(
   partial: Partial<Record<QueuedTurnHold, QueuedTurnHoldSummary>>,

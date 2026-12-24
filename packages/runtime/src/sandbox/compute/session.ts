@@ -67,11 +67,11 @@ import {
   type UnresponsiveAgentRecovery,
 } from "../selfhosted/control-rpc";
 import { SELFHOSTED_FILE_CHUNK_BYTES } from "../selfhosted/file-transfer";
+import { SelfhostedSession } from "../selfhosted/session";
 import {
-  SelfhostedSession,
   type SelfhostedRelayConfig,
   type SelfhostedSessionDeps,
-} from "../selfhosted/session";
+} from "../selfhosted/session/types";
 import {
   ComputeControlError,
   ComputeControlClient,
@@ -144,6 +144,7 @@ export type ComputeTurnDeps = Pick<
   | "terminalScopeId"
   | "adoptBackgroundCommand"
   | "abandonCommand"
+  | "retainInternalJob"
   | "settleBackgroundCommand"
   | "captureBackgroundCommandOutput"
   | "onOp"
@@ -1018,6 +1019,7 @@ export class ComputeSandboxSession extends SelfhostedSession {
         ? { adoptBackgroundCommand: turn.adoptBackgroundCommand }
         : {}),
       ...(turn.abandonCommand ? { abandonCommand: turn.abandonCommand } : {}),
+      ...(turn.retainInternalJob ? { retainInternalJob: turn.retainInternalJob } : {}),
       ...(turn.settleBackgroundCommand
         ? { settleBackgroundCommand: turn.settleBackgroundCommand }
         : {}),

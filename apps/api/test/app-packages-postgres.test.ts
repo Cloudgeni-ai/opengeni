@@ -29,7 +29,6 @@ import {
   createSession,
   createWorkspace,
   ensureExternalIdentity,
-  markSiteToolData,
   type DbClient,
 } from "@opengeni/db";
 import type { Settings } from "@opengeni/config";
@@ -41,7 +40,7 @@ import { sweepAppPackageExports } from "../src/app-packages/exports";
 import { NO_APP_SYNCS, setAppSyncHooks } from "../src/app-packages/syncs";
 import { APP_PACKAGE_SYNC_HOOKS } from "../src/app-sync/package-hooks";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
-import { siteSqlTransport } from "../src/site-sql/service";
+import { siteSqlTransport } from "../src/site-sql/access";
 
 const SECRET = "app-package-gateway-secret-0123456789abcdef";
 const ORIGIN = "https://internal.sites.test";
@@ -478,29 +477,40 @@ test("an exported app installs into another workspace and works there, with empt
   expect(original.json.collections.find((c: any) => c.name === "tasks").recordCount).toBe(2);
 }, 120_000);
 
-test("tool data from a connected account is never packaged as demo data", async () => {
+test("members-only data is never packaged as demo data", async () => {
   const f = await fixture();
   const appId = await buildBoard(f);
-  // A shared sync stored a connected account's data in both: it stays in this workspace.
-  await markSiteToolData(f.deps.db, { accountId: f.accountId, workspaceId: f.source.id }, appId, [
-    { target: "collection:tasks", connector: "example-crm", route: "example-crm", shared: true },
-    { target: "sql", connector: "example-crm", route: "example-crm", shared: true },
-  ]);
+  const base = f.appBase(f.source.id, appId);
+  // Members-only data may come from the workspace's shared accounts: it stays in this workspace.
+  const collection = await f.call(f.author, "PUT", `${base}/data/collections/tasks`, {
+    accessMode: "shared",
+    audience: "members",
+  });
+  expect(collection.status, collection.text).toBeLessThan(300);
+  const database = await f.call(f.author, "PUT", `${base}/sql/settings`, {
+    enabled: true,
+    audience: "members",
+  });
+  expect(database.status, database.text).toBeLessThan(300);
   const exported = await f.exportApp(appId, { demoData: true });
   expect(exported.status, exported.text).toBe(200);
   expect(exported.json.package.demoData?.records.tasks).toBeUndefined();
   expect(exported.json.package.demoData?.sqlRows.items).toBeUndefined();
+  expect(exported.json.package.data.collections.find((c: any) => c.name === "tasks").audience).toBe(
+    "members",
+  );
+  expect(exported.json.package.sql.audience).toBe("members");
   expect(exported.json.notExported).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
         part: "demo_data",
         name: "tasks",
-        reason: expect.stringContaining("connected account"),
+        reason: expect.stringContaining("workspace members only"),
       }),
       expect.objectContaining({
         part: "demo_data",
         name: "items",
-        reason: expect.stringContaining("connected account"),
+        reason: expect.stringContaining("workspace members only"),
       }),
     ]),
   );
@@ -907,10 +917,261 @@ test("installing syncs needs permission to manage automations", async () => {
   ]);
 }, 120_000);
 
+/** A package as exported before collections and databases declared an audience. */
+function withoutAudiences(pkg: AppPackage): AppPackage {
+  const legacy = structuredClone(pkg) as any;
+  for (const collection of legacy.data.collections) delete collection.audience;
+  delete legacy.sql.audience;
+  return legacy as AppPackage;
+}
+
+const SHARED_SYNC = {
+  name: "Import contacts",
+  collection: "tasks",
+  mode: "shared",
+  tool: { serverId: "tracker", toolName: "list_items" },
+  key: "id",
+  schedule: { type: "interval", everySeconds: 3600 },
+};
+
+test("a package from before audiences installs its shared sync, its target for members only", async () => {
+  const f = await fixture();
+  setAppSyncHooks(APP_PACKAGE_SYNC_HOOKS);
+  const appId = await buildBoard(f, { sql: false });
+  const exported = (await f.exportApp(appId)).json.package as AppPackage;
+  const legacy = withoutAudiences({ ...exported, syncs: [SHARED_SYNC] });
+  const installer = await f.person(f.target.id, [...PERMISSIONS, "scheduled_tasks:manage"]);
+
+  // Before audiences, the sync's stored data was kept to members who may use
+  // its connector; the target it fills becomes members-only so it installs.
+  const installed = await f.install({ package: legacy }, installer);
+  expect(installed.status, installed.text).toBe(201);
+  expect(installed.json.installed.syncs, JSON.stringify(installed.json.notInstalled)).toEqual([
+    "Import contacts",
+  ]);
+  expect(installed.json.notInstalled).toEqual([]);
+  const data = await f.call(
+    installer,
+    "GET",
+    `${f.appBase(f.target.id, installed.json.app.id)}/data`,
+  );
+  const audiences = Object.fromEntries(
+    data.json.collections.map((c: any) => [c.name, c.audience ?? "app"]),
+  );
+  // Only the sync's target; the rest keeps none set (read as app).
+  expect(audiences).toEqual({ tasks: "members", notes: "app" });
+  expect(data.json.collections.find((c: any) => c.name === "notes")).not.toHaveProperty("audience");
+
+  // An audience the package states is kept as stated: "app" is not narrowed,
+  // so the shared sync isn't installed into it.
+  const stated = structuredClone(legacy);
+  stated.data.collections = stated.data.collections.map((c) =>
+    c.name === "tasks" ? { ...c, audience: "app" } : c,
+  );
+  const explicit = await f.install({ package: stated }, installer);
+  expect(explicit.status, explicit.text).toBe(201);
+  expect(explicit.json.installed.syncs).toEqual([]);
+  expect(explicit.json.notInstalled).toEqual([
+    expect.objectContaining({
+      part: "sync",
+      name: "Import contacts",
+      reason: expect.stringContaining("members"),
+    }),
+  ]);
+  const explicitData = await f.call(
+    installer,
+    "GET",
+    `${f.appBase(f.target.id, explicit.json.app.id)}/data`,
+  );
+  expect(explicitData.json.collections.find((c: any) => c.name === "tasks").audience).toBe("app");
+}, 120_000);
+
+test("upgrading from a package before audiences limits each target it newly fills from shared accounts, as a destructive change", async () => {
+  const f = await fixture();
+  setAppSyncHooks(APP_PACKAGE_SYNC_HOOKS);
+  const appId = await buildBoard(f, { sql: false });
+  const exported = (await f.exportApp(appId)).json.package as AppPackage;
+
+  // The same package without audiences changes nothing.
+  const same = await upgrade(f, appId, { package: withoutAudiences(exported), dryRun: true });
+  expect(same.status, same.text).toBe(200);
+  expect(same.json.plan.destructive).toEqual([]);
+  expect(same.json.plan.collections.changed).toEqual([]);
+
+  // One adding a shared sync into tasks limits tasks to members.
+  const legacy = withoutAudiences({ ...exported, syncs: [SHARED_SYNC] });
+  const planned = await upgrade(f, appId, { package: legacy, dryRun: true });
+  expect(planned.status, planned.text).toBe(200);
+  expect(planned.json.plan.collections.changed).toEqual(["tasks"]);
+  expect(planned.json.plan.destructive).toEqual([
+    {
+      part: "collection",
+      name: "tasks",
+      reason: "Limits its records to workspace members",
+    },
+  ]);
+
+  // A stated audience is kept: never narrowed. Stating app on a target
+  // whose audience was never set records that choice (it opens nothing:
+  // none set already reads as app), so nothing narrows it later.
+  const stated = structuredClone(legacy);
+  stated.data.collections = stated.data.collections.map((c) =>
+    c.name === "tasks" ? { ...c, audience: "app" } : c,
+  );
+  const kept = await upgrade(f, appId, { package: stated, dryRun: true });
+  expect(kept.status, kept.text).toBe(200);
+  expect(kept.json.plan.destructive).toEqual([]);
+  expect(kept.json.plan.conflicts).toEqual([]);
+  expect(kept.json.plan.collections.changed).toEqual(["tasks"]);
+
+  // Applied with allowDestructive, tasks becomes members-only.
+  const applied = await upgrade(f, appId, {
+    package: legacy,
+    allowDestructive: true,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(applied.status, applied.text).toBe(200);
+  const data = await f.call(f.author, "GET", `${f.appBase(f.source.id, appId)}/data`);
+  expect(data.json.collections.find((c: any) => c.name === "tasks").audience).toBe("members");
+}, 120_000);
+
 /** Upgrade an app of the source workspace from a package, as its author. */
 function upgrade(f: Fixture, appId: string, body: Record<string, unknown>, who: Who = f.author) {
-  return f.call(who, "POST", `${f.appBase(f.source.id, appId)}/package/upgrade`, body);
+  return upgradeIn(f, f.source.id, appId, body, who);
 }
+
+function upgradeIn(
+  f: Fixture,
+  workspaceId: string,
+  appId: string,
+  body: Record<string, unknown>,
+  who: Who,
+) {
+  return f.call(who, "POST", `${f.appBase(workspaceId, appId)}/package/upgrade`, body);
+}
+
+async function collectionAudiences(f: Fixture, who: Who, workspaceId: string, appId: string) {
+  const data = await f.call(who, "GET", `${f.appBase(workspaceId, appId)}/data`);
+  expect(data.status, data.text).toBe(200);
+  return Object.fromEntries(
+    data.json.collections.map((c: any) => [c.name, c.audience ?? "app"]),
+  ) as Record<string, string>;
+}
+
+test("a package from before audiences is read as install reads its syncs: no mode is shared, one it can't read limits nothing", async () => {
+  const f = await fixture();
+  setAppSyncHooks(APP_PACKAGE_SYNC_HOOKS);
+  const appId = await buildBoard(f, { sql: false });
+  const exported = (await f.exportApp(appId)).json.package as AppPackage;
+  const installer = await f.person(f.target.id, [...PERMISSIONS, "scheduled_tasks:manage"]);
+  const { mode: _mode, ...noMode } = SHARED_SYNC;
+  const { key: _key, ...noKey } = SHARED_SYNC;
+
+  // Without a mode the sync is shared, as install creates it: it installs,
+  // into tasks limited to members.
+  const sharedSync = await f.install(
+    { package: withoutAudiences({ ...exported, syncs: [noMode] }) },
+    installer,
+  );
+  expect(sharedSync.status, sharedSync.text).toBe(201);
+  expect(sharedSync.json.installed.syncs, JSON.stringify(sharedSync.json.notInstalled)).toEqual([
+    "Import contacts",
+  ]);
+  expect(await collectionAudiences(f, installer, f.target.id, sharedSync.json.app.id)).toEqual({
+    tasks: "members",
+    notes: "app",
+  });
+
+  // Without a key install can't read it: it isn't installed, and nothing narrows.
+  const unreadable = await f.install(
+    { package: withoutAudiences({ ...exported, syncs: [noKey] }) },
+    installer,
+  );
+  expect(unreadable.status, unreadable.text).toBe(201);
+  expect(unreadable.json.installed.syncs).toEqual([]);
+  expect(unreadable.json.notInstalled).toEqual([
+    expect.objectContaining({ part: "sync", name: "Import contacts" }),
+  ]);
+  expect(await collectionAudiences(f, installer, f.target.id, unreadable.json.app.id)).toEqual({
+    tasks: "app",
+    notes: "app",
+  });
+
+  // Upgrades read them the same way.
+  const plannedShared = await upgrade(f, appId, {
+    package: withoutAudiences({ ...exported, syncs: [noMode] }),
+    dryRun: true,
+  });
+  expect(plannedShared.status, plannedShared.text).toBe(200);
+  expect(plannedShared.json.plan.collections.changed).toEqual(["tasks"]);
+  expect(plannedShared.json.plan.destructive).toEqual([
+    { part: "collection", name: "tasks", reason: "Limits its records to workspace members" },
+  ]);
+  const plannedUnreadable = await upgrade(f, appId, {
+    package: withoutAudiences({ ...exported, syncs: [noKey] }),
+    dryRun: true,
+  });
+  expect(plannedUnreadable.status, plannedUnreadable.text).toBe(200);
+  expect(plannedUnreadable.json.plan.collections.changed).toEqual([]);
+  expect(plannedUnreadable.json.plan.destructive).toEqual([]);
+  const appliedUnreadable = await upgrade(f, appId, {
+    package: withoutAudiences({ ...exported, syncs: [noKey] }),
+    allowDestructive: true,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(appliedUnreadable.status, appliedUnreadable.text).toBe(200);
+  expect(await collectionAudiences(f, f.author, f.source.id, appId)).toEqual({
+    tasks: "app",
+    notes: "app",
+  });
+}, 120_000);
+
+test("an upgrade that widens an empty target and changes its shared sync keeps the target widened", async () => {
+  const f = await fixture();
+  setAppSyncHooks(APP_PACKAGE_SYNC_HOOKS);
+  const appId = await buildBoard(f, { sql: false });
+  const exported = (await f.exportApp(appId)).json.package as AppPackage;
+  const legacy = withoutAudiences({ ...exported, syncs: [SHARED_SYNC] });
+  const installer = await f.person(f.target.id, [...PERMISSIONS, "scheduled_tasks:manage"]);
+  const installed = await f.install({ package: legacy }, installer);
+  expect(installed.status, installed.text).toBe(201);
+  const installedId = String(installed.json.app.id);
+  expect((await collectionAudiences(f, installer, f.target.id, installedId)).tasks).toBe("members");
+
+  // The next version opens the still-empty tasks to everyone and changes the
+  // sync's schedule: collections go first, and changing the sync afterwards
+  // doesn't narrow tasks again.
+  const next = structuredClone(legacy);
+  next.data.collections = next.data.collections.map((c) =>
+    c.name === "tasks" ? { ...c, audience: "app" } : c,
+  );
+  next.syncs = [{ ...SHARED_SYNC, schedule: { type: "interval", everySeconds: 7200 } }];
+  const planned = await upgradeIn(
+    f,
+    f.target.id,
+    installedId,
+    { package: next, dryRun: true },
+    installer,
+  );
+  expect(planned.status, planned.text).toBe(200);
+  expect(planned.json.plan.collections.changed).toEqual(["tasks"]);
+  expect(planned.json.plan.syncs.changed).toEqual(["Import contacts"]);
+  const applied = await upgradeIn(
+    f,
+    f.target.id,
+    installedId,
+    { package: next, allowDestructive: true, idempotencyKey: crypto.randomUUID() },
+    installer,
+  );
+  expect(applied.status, applied.text).toBe(200);
+  expect(applied.json.upgraded.syncs, JSON.stringify(applied.json.notUpgraded)).toEqual([
+    "Import contacts",
+  ]);
+  expect((await collectionAudiences(f, installer, f.target.id, installedId)).tasks).toBe("app");
+  const marks = await shared.admin<{ target: string }[]>`
+    select target from site_tool_data_sources where site_id = ${installedId}`;
+  expect(marks).toEqual([]);
+}, 120_000);
 
 async function sqlRows(f: Fixture, appId: string, sql: string) {
   const result = await f.call(f.author, "POST", `${f.appBase(f.source.id, appId)}/sql/execute`, {
@@ -1201,7 +1462,7 @@ test("demo data carries shared files and SQL blob values", async () => {
     (
       await f.call(f.author, "POST", `${base}/sql/migrations`, {
         name: "create_blobs",
-        sql: "CREATE TABLE blobs (id INTEGER PRIMARY KEY, data BLOB);",
+        sql: "CREATE TABLE blobs (id INTEGER PRIMARY KEY, data BLOB, size INTEGER AS (length(data)) STORED);",
       })
     ).status,
   ).toBe(201);
@@ -1217,6 +1478,7 @@ test("demo data carries shared files and SQL blob values", async () => {
       base64: Buffer.from("hello").toString("base64"),
     }),
   ]);
+  // The computed `size` column stays out: the installed app computes it again.
   expect(pkg.demoData?.sqlRows.blobs).toEqual([
     { id: 1, data: { $base64: "AP8Q" } },
     { id: 2, data: null },
@@ -1245,11 +1507,11 @@ test("demo data carries shared files and SQL blob values", async () => {
   });
   expect(JSON.stringify(doc.json)).toContain(newId);
   const blobs = await f.call(f.installer, "POST", `${target}/sql/execute`, {
-    sql: "SELECT id, hex(data) AS hex FROM blobs ORDER BY id",
+    sql: "SELECT id, hex(data) AS hex, size FROM blobs ORDER BY id",
   });
   expect(blobs.json.rows).toEqual([
-    { id: 1, hex: "00FF10" },
-    { id: 2, hex: "" },
+    { id: 1, hex: "00FF10", size: 3 },
+    { id: 2, hex: "", size: null },
   ]);
 }, 120_000);
 
@@ -1665,6 +1927,41 @@ test("an automation with a schedule that can't be saved is reported with its rea
   ]);
 });
 
+test("an app's package leaves out an automation somebody else made private", async () => {
+  const f = await fixture();
+  const permissions = [...PERMISSIONS, "documents:manage", "scheduled_tasks:manage"];
+  const owner = await f.person(f.target.id, permissions);
+  const colleague = await f.person(f.target.id, permissions);
+  const installed = await f.install({ package: skilledPackage("1.0.0", "Version one.") }, owner);
+  expect(installed.status, installed.text).toBe(201);
+  const appId = installed.json.app.id as string;
+  const exported = async (who: Who) => {
+    const answer = await f.call(who, "POST", `${f.appBase(f.target.id, appId)}/package`, {});
+    expect(answer.status, answer.text).toBe(200);
+    return {
+      automations: (answer.json.package.automations ?? []).map((entry: any) => entry.name),
+      notExported: answer.json.notExported,
+    };
+  };
+  const everything = { automations: ["Tidy the board"], notExported: [] };
+  expect(await exported(colleague)).toEqual(everything);
+
+  await shared.admin`
+    update scheduled_tasks set visibility = 'user_private', owner_subject_id = ${owner.subjectId}
+    where workspace_id = ${f.target.id} and name = 'Tidy the board'`;
+  expect(await exported(owner)).toEqual(everything);
+  expect(await exported(colleague)).toEqual({
+    automations: [],
+    notExported: [
+      {
+        part: "automation",
+        name: "Tidy the board",
+        reason: "Its owner made it visible only to them",
+      },
+    ],
+  });
+});
+
 test("packages carry Skills and automations; updates show them, and go back", async () => {
   const f = await fixture();
   const manager = await f.person(f.target.id, [
@@ -1825,4 +2122,557 @@ test("packages carry Skills and automations; updates show them, and go back", as
   const plain = await f.install({ package: fresh });
   expect(plain.status, plain.text).toBe(201);
   expect(plain.json.notInstalled).toContainEqual(expect.objectContaining({ part: "skill" }));
+}, 120_000);
+
+// --- Who the app's database is for, in packages: one plan for dry run, install and apply.
+
+async function databaseRow(appId: string) {
+  const [row] = await shared.admin<Array<{ enabled: boolean; audience: string | null }>>`
+    select enabled, audience from site_sql_databases where site_id = ${appId}`;
+  return row ?? null;
+}
+
+/** The app's saved states, latest first, and whether each was gone back to or moved past. */
+async function snapshotRows(appId: string) {
+  return [
+    ...(await shared.admin<Array<{ id: string; consumed: boolean }>>`
+      select id::text as id, consumed_at is not null as consumed from app_package_snapshots
+      where artifact_id = ${appId}::uuid order by created_at desc, id desc`),
+  ];
+}
+
+async function snapshotCount(appId: string) {
+  const [row] = await shared.admin<Array<{ n: number }>>`
+    select count(*)::int as n from app_package_snapshots where artifact_id = ${appId}::uuid`;
+  return row!.n;
+}
+
+test("an audience-only change limits a turned-off database without turning it on, is saved to go back to, and going back opens no rows", async () => {
+  const f = await fixture();
+  const appId = await buildBoard(f);
+  const base = f.appBase(f.source.id, appId);
+  // A manager chose app for both explicitly.
+  const off = await f.call(f.author, "PUT", `${base}/sql/settings`, {
+    enabled: false,
+    audience: "app",
+  });
+  expect(off.status, off.text).toBe(200);
+  await shared.admin`update site_data_collections set audience = 'app'
+    where site_id = ${appId} and name = 'tasks'`;
+  const pkg = (await f.exportApp(appId)).json.package as AppPackage;
+  expect(pkg.sql.audience).toBe("app");
+  const next: AppPackage = structuredClone(pkg);
+  next.sql.audience = "members";
+  next.data.collections = next.data.collections.map((c) =>
+    c.name === "tasks" ? { ...c, audience: "members" } : c,
+  );
+
+  const planned = await upgrade(f, appId, { package: next, dryRun: true });
+  expect(planned.status, planned.text).toBe(200);
+  expect(planned.json.plan.sqlAudience).toEqual({ current: "app", next: "members" });
+  expect(planned.json.plan.migrations).toMatchObject({ new: [], conflicting: [] });
+  expect(planned.json.plan.conflicts).toEqual([]);
+  expect(planned.json.plan.destructive).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ part: "sql" }),
+      expect.objectContaining({ part: "collection", name: "tasks" }),
+    ]),
+  );
+  // Narrowing hides data from people who see it now: it is confirmed.
+  const unconfirmed = await upgrade(f, appId, {
+    package: next,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(unconfirmed.status, unconfirmed.text).toBe(409);
+  expect(await databaseRow(appId)).toEqual({ enabled: false, audience: "app" });
+  expect(await snapshotCount(appId)).toBe(0);
+
+  const applied = await upgrade(f, appId, {
+    package: next,
+    allowDestructive: true,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(applied.status, applied.text).toBe(200);
+  expect(applied.json.notUpgraded).toEqual([]);
+  // The database stays off: an audience is never a reason to turn it on.
+  expect(await databaseRow(appId)).toEqual({ enabled: false, audience: "members" });
+  // The app as it was is saved to go back to.
+  expect(await snapshotCount(appId)).toBe(1);
+
+  // Going back would open what may now be shared-account rows: the
+  // database and the collection stay members-only, and the plan says so.
+  const back = await upgrade(f, appId, { previous: true, dryRun: true });
+  expect(back.status, back.text).toBe(200);
+  expect(back.json.plan.conflicts).toEqual([]);
+  expect(back.json.plan.sqlAudience).toBeUndefined();
+  expect(back.json.plan.problems).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        part: "sql",
+        reason: expect.stringContaining("Stays for workspace members only"),
+      }),
+      expect.objectContaining({
+        part: "collection",
+        name: "tasks",
+        reason: expect.stringContaining("Stays for workspace members only: it holds 2 records"),
+      }),
+    ]),
+  );
+  const restored = await upgrade(f, appId, {
+    previous: true,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(restored.status, restored.text).toBe(200);
+  expect(await databaseRow(appId)).toEqual({ enabled: false, audience: "members" });
+  const data = await f.call(f.author, "GET", `${base}/data`);
+  expect(data.json.collections.find((c: any) => c.name === "tasks").audience).toBe("members");
+}, 120_000);
+
+test("going back to an app whose audiences were never set keeps targets an upgrade narrowed members-only", async () => {
+  const f = await fixture();
+  const appId = await buildBoard(f);
+  const base = f.appBase(f.source.id, appId);
+  const pkg = (await f.exportApp(appId)).json.package as AppPackage;
+  // None was chosen for them, so none is exported (they read as app).
+  expect(pkg.sql.audience).toBeUndefined();
+  expect(pkg.data.collections.find((c) => c.name === "tasks")).not.toHaveProperty("audience");
+  const next: AppPackage = structuredClone(pkg);
+  next.sql.audience = "members";
+  next.data.collections = next.data.collections.map((c) =>
+    c.name === "tasks" ? { ...c, audience: "members" } : c,
+  );
+  const applied = await upgrade(f, appId, {
+    package: next,
+    allowDestructive: true,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(applied.status, applied.text).toBe(200);
+  expect(await databaseRow(appId)).toEqual({ enabled: true, audience: "members" });
+  // The saved app chose no audience, so going back changes none: nothing
+  // opens, and the plan says the choices made since are kept.
+  const back = await upgrade(f, appId, { previous: true, dryRun: true });
+  expect(back.status, back.text).toBe(200);
+  expect(back.json.plan.sqlAudience).toBeUndefined();
+  expect(back.json.plan.destructive).toEqual([]);
+  expect(back.json.plan.problems).toEqual(
+    expect.arrayContaining([
+      {
+        part: "sql",
+        reason:
+          "Stays for workspace members only: the saved state didn't say who the app's database is for, so the choice made since is kept",
+      },
+      {
+        part: "collection",
+        name: "tasks",
+        reason:
+          "Stays for workspace members only: the saved state didn't say who it is for, so the choice made since is kept",
+      },
+    ]),
+  );
+  const restored = await upgrade(f, appId, {
+    previous: true,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(restored.status, restored.text).toBe(200);
+  expect(await databaseRow(appId)).toEqual({ enabled: true, audience: "members" });
+  const data = await f.call(f.author, "GET", `${base}/data`);
+  expect(data.json.collections.find((c: any) => c.name === "tasks").audience).toBe("members");
+}, 120_000);
+
+test("stating app for a database whose audience was never set is planned, saved to go back to and applied; going back keeps it", async () => {
+  const f = await fixture();
+  const appId = await buildBoard(f);
+  const pkg = (await f.exportApp(appId)).json.package as AppPackage;
+  expect(pkg.sql.audience).toBeUndefined();
+  expect(await databaseRow(appId)).toEqual({ enabled: true, audience: null });
+  const next: AppPackage = structuredClone(pkg);
+  next.sql.audience = "app";
+  const unchanged = await upgrade(f, appId, { package: pkg, dryRun: true });
+  expect(unchanged.json.plan.sqlAudience).toBeUndefined();
+
+  // Nothing opens, but a shared sync can no longer fill it: a real change.
+  const planned = await upgrade(f, appId, { package: next, dryRun: true });
+  expect(planned.status, planned.text).toBe(200);
+  expect(planned.json.plan.sqlAudience).toEqual({ current: null, next: "app" });
+  expect(planned.json.plan.destructive).toEqual([]);
+  expect(planned.json.plan.conflicts).toEqual([]);
+  expect(JSON.stringify(planned.json.plan)).not.toBe(JSON.stringify(unchanged.json.plan));
+  const applied = await upgrade(f, appId, { package: next, idempotencyKey: crypto.randomUUID() });
+  expect(applied.status, applied.text).toBe(200);
+  expect(await databaseRow(appId)).toEqual({ enabled: true, audience: "app" });
+  expect(await snapshotCount(appId)).toBe(1);
+  // Applied again, nothing is left to change.
+  const again = await upgrade(f, appId, { package: next, dryRun: true });
+  expect(again.json.plan.sqlAudience).toBeUndefined();
+
+  // The saved state chose none: going back keeps the stated app and says so.
+  const back = await upgrade(f, appId, { previous: true, dryRun: true });
+  expect(back.status, back.text).toBe(200);
+  expect(back.json.plan.sqlAudience).toBeUndefined();
+  expect(back.json.plan.problems).toContainEqual({
+    part: "sql",
+    reason:
+      "Stays set for everyone the app reaches: the saved state didn't say who the app's database is for, so the choice made since is kept",
+  });
+  const restored = await upgrade(f, appId, { previous: true, idempotencyKey: crypto.randomUUID() });
+  expect(restored.status, restored.text).toBe(200);
+  expect(await databaseRow(appId)).toEqual({ enabled: true, audience: "app" });
+}, 120_000);
+
+test("going back past a saved state that only chose who data is for is an explicit step, then reaches the change before it", async () => {
+  for (const audience of ["members", "app"] as const) {
+    const f = await fixture();
+    const appId = await buildBoard(f);
+    const base = f.appBase(f.source.id, appId);
+    const html = async () => (await f.call(f.author, "GET", `${base}/content`)).json.html as string;
+    const tasksAudience = async () =>
+      (await f.call(f.author, "GET", `${base}/data`)).json.collections.find(
+        (c: any) => c.name === "tasks",
+      ).audience;
+    const original = await html();
+    // A real change first: the HTML.
+    const pkg = (await f.exportApp(appId)).json.package as AppPackage;
+    const edited: AppPackage = structuredClone(pkg);
+    edited.app.html = "<!doctype html><h1>Team board 2</h1>";
+    const first = await upgrade(f, appId, { package: edited, idempotencyKey: crypto.randomUUID() });
+    expect(first.status, first.text).toBe(200);
+    // Then only who tasks is for, from never chosen, same package version.
+    const chosen: AppPackage = structuredClone(
+      (await f.exportApp(appId)).json.package as AppPackage,
+    );
+    expect(chosen.data.collections.find((c) => c.name === "tasks")).not.toHaveProperty("audience");
+    chosen.data.collections = chosen.data.collections.map((c) =>
+      c.name === "tasks" ? { ...c, audience } : c,
+    );
+    const second = await upgrade(f, appId, {
+      package: chosen,
+      allowDestructive: true,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    expect(second.status, second.text).toBe(200);
+    expect(await tasksAudience()).toBe(audience);
+    expect(await snapshotCount(appId)).toBe(2);
+
+    // The latest saved state didn't choose one, and going back never clears
+    // a choice: nothing to restore from it, and the plan says what stays.
+    const back = await upgrade(f, appId, { previous: true, dryRun: true });
+    expect(back.status, back.text).toBe(200);
+    expect(back.json.plan.version.changed).toBe(false);
+    expect(back.json.plan.collections.changed).toEqual([]);
+    expect(back.json.plan.destructive).toEqual([]);
+    expect(back.json.plan.conflicts).toEqual([]);
+    expect(back.json.plan.problems).toContainEqual({
+      part: "collection",
+      name: "tasks",
+      reason: `Stays ${audience === "members" ? "for workspace members only" : "set for everyone the app reaches"}: the saved state didn't say who it is for, so the choice made since is kept`,
+    });
+    // Moving past it (the dialog's explicit step) only marks that saved state:
+    // nothing else changes...
+    const [latest, earlier] = await snapshotRows(appId);
+    expect([latest!.consumed, earlier!.consumed]).toEqual([false, false]);
+    const moved = await upgrade(f, appId, {
+      skipPrevious: latest!.id,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    expect(moved.status, moved.text).toBe(200);
+    expect(moved.json).toMatchObject({ dryRun: false, applied: false, notUpgraded: [] });
+    expect(await html()).toBe("<!doctype html><h1>Team board 2</h1>");
+    expect(await tasksAudience()).toBe(audience);
+    expect(await snapshotRows(appId)).toEqual([
+      { ...latest!, consumed: true },
+      { ...earlier!, consumed: false },
+    ]);
+    // ...and going back again reaches the HTML change before it.
+    const before = await upgrade(f, appId, { previous: true, dryRun: true });
+    expect(before.status, before.text).toBe(200);
+    expect(before.json.plan.version).toMatchObject({ changed: true, html: true });
+    const restored = await upgrade(f, appId, {
+      previous: true,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    expect(restored.status, restored.text).toBe(200);
+    expect(await html()).toBe(original);
+    expect(await tasksAudience()).toBe(audience);
+  }
+}, 180_000);
+
+test("moving past a saved state only marks it; a stale dialog changes nothing, and the request is checked", async () => {
+  const f = await fixture();
+  const appId = await buildBoard(f);
+  const base = f.appBase(f.source.id, appId);
+  const html = async () => (await f.call(f.author, "GET", `${base}/content`)).json.html as string;
+  const tasksAudience = async () =>
+    (await f.call(f.author, "GET", `${base}/data`)).json.collections.find(
+      (c: any) => c.name === "tasks",
+    ).audience;
+  // Only who tasks is for changes: a saved state with nothing to restore.
+  const chosen: AppPackage = structuredClone((await f.exportApp(appId)).json.package as AppPackage);
+  chosen.data.collections = chosen.data.collections.map((c) =>
+    c.name === "tasks" ? { ...c, audience: "app" } : c,
+  );
+  const first = await upgrade(f, appId, {
+    package: chosen,
+    allowDestructive: true,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(first.status, first.text).toBe(200);
+  const [saved] = await snapshotRows(appId);
+  expect(saved).toEqual({ id: expect.any(String), consumed: false });
+  const planned = await upgrade(f, appId, { previous: saved!.id, dryRun: true });
+  expect(planned.status, planned.text).toBe(200);
+  expect(planned.json.plan.version.changed).toBe(false);
+  expect(planned.json.plan.collections.changed).toEqual([]);
+
+  // Meanwhile another tab publishes new HTML. The dialog planned before it
+  // moves past the saved state: refused, nothing is restored or marked.
+  const newer: AppPackage = structuredClone((await f.exportApp(appId)).json.package as AppPackage);
+  newer.app.html = "<!doctype html><h1>Team board 2</h1>";
+  const published = await upgrade(f, appId, {
+    package: newer,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(published.status, published.text).toBe(200);
+  expect(await html()).toBe("<!doctype html><h1>Team board 2</h1>");
+  const rows = await snapshotRows(appId);
+  expect(rows).toHaveLength(2);
+  expect(rows[1]).toEqual(saved);
+  for (const body of [
+    { skipPrevious: saved!.id, dryRun: true },
+    { skipPrevious: saved!.id, idempotencyKey: crypto.randomUUID() },
+  ]) {
+    const stale = await upgrade(f, appId, body);
+    expect(stale.status, stale.text).toBe(409);
+    expect(stale.json.error.message).toBe(
+      "Going back to this saved state would change the app now; review it again",
+    );
+    expect(stale.json.error.details.plan.version).toMatchObject({ changed: true, html: true });
+  }
+  expect(await html()).toBe("<!doctype html><h1>Team board 2</h1>");
+  expect(await tasksAudience()).toBe("app");
+  expect(await snapshotRows(appId)).toEqual(rows);
+
+  // Exactly one of package, previous or skipPrevious; moving past needs a key.
+  for (const body of [
+    { skipPrevious: saved!.id, previous: saved!.id, idempotencyKey: crypto.randomUUID() },
+    { skipPrevious: saved!.id, previous: true, idempotencyKey: crypto.randomUUID() },
+    { skipPrevious: saved!.id, package: newer, idempotencyKey: crypto.randomUUID() },
+    { skipPrevious: "not-an-id", idempotencyKey: crypto.randomUUID() },
+  ]) {
+    const invalid = await upgrade(f, appId, body);
+    expect(invalid.status, invalid.text).toBe(422);
+  }
+  const latest = rows[0]!;
+  // The latest saved state (before the HTML change) has a change to restore.
+  const unkeyed = await upgrade(f, appId, { skipPrevious: latest.id });
+  expect(unkeyed.status, unkeyed.text).toBe(422);
+  expect(unkeyed.text).toContain("idempotencyKey");
+  expect(await snapshotRows(appId)).toEqual(rows);
+  // Only a manager of the app (who can publish) may move past its saved states.
+  const other = await f.person(f.source.id, ["artifacts:read"]);
+  for (const body of [
+    { skipPrevious: saved!.id, dryRun: true },
+    { skipPrevious: saved!.id, idempotencyKey: crypto.randomUUID() },
+  ]) {
+    const notManager = await upgrade(f, appId, body, other);
+    expect(notManager.status, notManager.text).toBe(403);
+    expect(notManager.text).not.toContain("plan");
+  }
+  expect(await snapshotRows(appId)).toEqual(rows);
+
+  // An older client still goes back with previous: the saved state with the
+  // HTML change restores it, then the audience-only one can be moved past,
+  // once per key: a retry with the same key is the same step, another key
+  // is refused.
+  const restored = await upgrade(f, appId, {
+    previous: latest.id,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(restored.status, restored.text).toBe(200);
+  expect(await html()).toBe("<!doctype html><h1>Team board</h1>");
+  expect(await tasksAudience()).toBe("app");
+  const key = crypto.randomUUID();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const moved = await upgrade(f, appId, { skipPrevious: saved!.id, idempotencyKey: key });
+    expect(moved.status, moved.text).toBe(200);
+    expect(moved.json).toMatchObject({ dryRun: false, applied: false });
+  }
+  const again = await upgrade(f, appId, {
+    skipPrevious: saved!.id,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(again.status, again.text).toBe(409);
+  expect(again.json.error.message).toBe("This saved state was already gone back to or moved past");
+  expect(await snapshotRows(appId)).toEqual([
+    { ...latest, consumed: true },
+    { ...saved!, consumed: true },
+  ]);
+  expect(await html()).toBe("<!doctype html><h1>Team board</h1>");
+  expect(await tasksAudience()).toBe("app");
+}, 180_000);
+
+test("going back to a saved state without a version number is a change: it can't be moved past, and restoring takes the number away", async () => {
+  const f = await fixture();
+  const appId = await buildBoard(f);
+  const statusPath = `/v1/workspaces/${f.source.id}/app-packages/status`;
+  const packageVersion = async () =>
+    ((await f.call(f.author, "GET", statusPath)).json.apps as any[]).find(
+      (entry) => entry.appId === appId,
+    )?.packageVersion ?? null;
+  const pkg = (await f.exportApp(appId)).json.package as AppPackage;
+  expect(pkg.packageVersion).toBeUndefined();
+  const numbered: AppPackage = { ...structuredClone(pkg), packageVersion: "1.0.0" };
+  const applied = await upgrade(f, appId, {
+    package: numbered,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(applied.status, applied.text).toBe(200);
+  expect(await packageVersion()).toBe("1.0.0");
+  const [saved] = await snapshotRows(appId);
+  const back = await upgrade(f, appId, { previous: saved!.id, dryRun: true });
+  expect(back.status, back.text).toBe(200);
+  expect(back.json.plan.packageVersion).toEqual({ current: "1.0.0", next: null });
+  expect(back.json.plan.version.changed).toBe(false);
+  const skipped = await upgrade(f, appId, {
+    skipPrevious: saved!.id,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(skipped.status, skipped.text).toBe(409);
+  expect(await snapshotRows(appId)).toEqual([saved]);
+  expect(await packageVersion()).toBe("1.0.0");
+  const restored = await upgrade(f, appId, {
+    previous: saved!.id,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(restored.status, restored.text).toBe(200);
+  expect(await packageVersion()).toBeNull();
+}, 120_000);
+
+test("a package's database audience creates no database; migrations create it with that audience", async () => {
+  const f = await fixture();
+  const appId = await buildBoard(f, { sql: false });
+  const pkg = (await f.exportApp(appId)).json.package as AppPackage;
+  const next: AppPackage = structuredClone(pkg);
+  next.sql.audience = "members";
+
+  const planned = await upgrade(f, appId, { package: next, dryRun: true });
+  expect(planned.status, planned.text).toBe(200);
+  expect(planned.json.plan.sqlAudience).toBeUndefined();
+  expect(planned.json.plan.destructive).toEqual([]);
+  expect(planned.json.plan.conflicts).toEqual([]);
+  const applied = await upgrade(f, appId, { package: next, idempotencyKey: crypto.randomUUID() });
+  expect(applied.status, applied.text).toBe(200);
+  expect(applied.json.notUpgraded).toEqual([]);
+  expect(await databaseRow(appId)).toBeNull();
+
+  // Installing the same package creates none either.
+  const installed = await f.install({ package: next });
+  expect(installed.status, installed.text).toBe(201);
+  expect(installed.json.notInstalled).toEqual([]);
+  expect(await databaseRow(installed.json.app.id)).toBeNull();
+
+  // A migration needs the database: it is created with the package's
+  // audience in the same change that turns it on, like install.
+  const migrating: AppPackage = structuredClone(next);
+  migrating.sql.migrations = [{ name: "create_items", sql: "CREATE TABLE items (id INTEGER);" }];
+  const migrated = await upgrade(f, appId, {
+    package: migrating,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(migrated.status, migrated.text).toBe(200);
+  expect(migrated.json.notUpgraded).toEqual([]);
+  expect(migrated.json.upgraded.migrations).toEqual(["create_items"]);
+  expect(await databaseRow(appId)).toEqual({ enabled: true, audience: "members" });
+}, 120_000);
+
+test("where app databases aren't offered, an audience change stops before anything is written", async () => {
+  const f = await fixture({});
+  const appId = await buildBoard(f, { sql: false });
+  const pkg = (await f.exportApp(appId)).json.package as AppPackage;
+  const audienceOnly: AppPackage = structuredClone(pkg);
+  audienceOnly.sql.audience = "members";
+
+  // Without a database there is nothing to change: no conflict, no error.
+  const none = await upgrade(f, appId, {
+    package: audienceOnly,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(none.status, none.text).toBe(200);
+  expect(none.json.notUpgraded).toEqual([]);
+  expect(await databaseRow(appId)).toBeNull();
+
+  // A database from when they were offered: changing its audience needs
+  // them, so the upgrade stops in its preflight, before every other write.
+  await shared.admin`
+    insert into site_sql_databases (account_id, workspace_id, site_id, enabled, audience, created_by, updated_by)
+    values (${f.accountId}::uuid, ${f.source.id}::uuid, ${appId}, true, 'app', 'user:fixture', 'user:fixture')`;
+  const mixed: AppPackage = structuredClone(audienceOnly);
+  mixed.app.html = "<!doctype html><h1>Team board 2</h1>";
+  delete mixed.app.source;
+  mixed.data.collections = [
+    ...mixed.data.collections,
+    { name: "labels", accessMode: "shared" } as AppPackage["data"]["collections"][number],
+  ];
+  for (const candidate of [audienceOnly, mixed]) {
+    const planned = await upgrade(f, appId, { package: candidate, dryRun: true });
+    expect(planned.status, planned.text).toBe(200);
+    expect(planned.json.plan.conflicts).toEqual([
+      expect.objectContaining({
+        part: "sql",
+        reason: expect.stringContaining("App databases aren't available on this deployment"),
+      }),
+    ]);
+    const refused = await upgrade(f, appId, {
+      package: candidate,
+      allowDestructive: true,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    expect(refused.status, refused.text).toBe(409);
+  }
+  expect(await databaseRow(appId)).toEqual({ enabled: true, audience: "app" });
+  expect(await snapshotCount(appId)).toBe(0);
+  const data = await f.call(f.author, "GET", `${f.appBase(f.source.id, appId)}/data`);
+  expect(data.json.collections.map((c: any) => c.name).sort()).toEqual(["notes", "tasks"]);
+  const content = await f.call(f.author, "GET", `${f.appBase(f.source.id, appId)}/content`);
+  expect(content.json.html).toBe(pkg.app.html);
+}, 120_000);
+
+test("a package opens a members-only database only while it is empty", async () => {
+  const f = await fixture();
+  const appId = await buildBoard(f);
+  const base = f.appBase(f.source.id, appId);
+  const narrowed = await f.call(f.author, "PUT", `${base}/sql/settings`, {
+    enabled: true,
+    audience: "members",
+  });
+  expect(narrowed.status, narrowed.text).toBe(200);
+  const pkg = (await f.exportApp(appId)).json.package as AppPackage;
+  expect(pkg.sql.audience).toBe("members");
+  const wider: AppPackage = structuredClone(pkg);
+  wider.sql.audience = "app";
+
+  // Its rows may be shared-account data: the upgrade stops before writing.
+  const planned = await upgrade(f, appId, { package: wider, dryRun: true });
+  expect(planned.status, planned.text).toBe(200);
+  expect(planned.json.plan.sqlAudience).toBeUndefined();
+  expect(planned.json.plan.conflicts).toEqual([
+    expect.objectContaining({ part: "sql", reason: expect.stringContaining("it holds 2 rows") }),
+  ]);
+  const refused = await upgrade(f, appId, {
+    package: wider,
+    allowDestructive: true,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(refused.status, refused.text).toBe(409);
+  expect(await databaseRow(appId)).toEqual({ enabled: true, audience: "members" });
+
+  // Empty, it opens as a plain change.
+  await sqlRows(f, appId, "DELETE FROM items");
+  const empty = await upgrade(f, appId, { package: wider, dryRun: true });
+  expect(empty.json.plan.conflicts).toEqual([]);
+  expect(empty.json.plan.destructive).toEqual([]);
+  expect(empty.json.plan.sqlAudience).toEqual({ current: "members", next: "app" });
+  const opened = await upgrade(f, appId, { package: wider, idempotencyKey: crypto.randomUUID() });
+  expect(opened.status, opened.text).toBe(200);
+  expect(opened.json.notUpgraded).toEqual([]);
+  expect(await databaseRow(appId)).toEqual({ enabled: true, audience: "app" });
 }, 120_000);

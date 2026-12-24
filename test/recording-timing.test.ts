@@ -15,7 +15,7 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { createApp, type AppDependencies } from "../apps/api/src/app";
-import { createRecordingActivities } from "../apps/worker/src/activities/recordings";
+import { createRecordingActivities } from "../apps/worker/src/activities/recordings/activities";
 import type { ControlActivityServices } from "../apps/worker/src/activities/types";
 import { ffmpegPath, hasFfmpeg, opusWebm } from "../apps/worker/test/recording-audio-fixtures";
 
@@ -261,7 +261,10 @@ test.skipIf(!hasFfmpeg)(
       expect(durations.provider_request).toBeGreaterThanOrEqual(35);
       expect(durations.transcript_long_poll_wait).toBeGreaterThan(100);
       expect(
-        value(recordingSpans.find((span) => span.name === "recording.chunk_put")!, "audioBytes"),
+        value(
+          recordingSpans.find((span) => span.name === "recording.chunk_put")!,
+          "audioBytes",
+        ),
       ).toBe(bytes.byteLength);
       const request = recordingSpans.find((span) => span.name === "recording.provider_request")!;
       expect(value(request, "provider")).toBe("openai");

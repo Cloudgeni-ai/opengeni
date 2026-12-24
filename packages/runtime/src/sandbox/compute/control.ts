@@ -104,10 +104,6 @@ export class ComputeControlError extends Error {
   }
 }
 
-export function isComputeSandboxNotFound(error: unknown): boolean {
-  return error instanceof ComputeControlError && error.kind === "not_found";
-}
-
 /** Mark a `no_capacity` refusal with the size of the box it refused (see
  *  `ComputeControlError.refusedSize`); returns the error for a rethrow. */
 export function markComputeRefusedSize(error: unknown, size: "standard" | "large"): unknown {

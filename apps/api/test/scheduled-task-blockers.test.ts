@@ -188,6 +188,23 @@ describe("decideScheduledTaskBlocker", () => {
     expect(decision.message).toContain("The last 3 scheduled runs were skipped");
   });
 
+  test("runs a newer one replaced neither make nor break a failure streak", () => {
+    const replaced = () => run("skipped", { error: "scheduled_replaced_by_newer_run" });
+    const failed = () => run("failed", { error: "scheduled_turn_failed" });
+    const waiting = Array.from({ length: SCHEDULED_TASK_BLOCKER_STREAK * 2 }, replaced);
+    expect(decideScheduledTaskBlocker(facts(waiting))).toMatchObject({ kind: "none" });
+    const mixed = Array.from({ length: SCHEDULED_TASK_BLOCKER_STREAK }, () => [
+      replaced(),
+      failed(),
+    ]).flat();
+    expect(decideScheduledTaskBlocker(facts(mixed.slice(2)))).toMatchObject({ kind: "none" });
+    expect(decideScheduledTaskBlocker(facts(mixed))).toMatchObject({
+      kind: "block",
+      state: "notified",
+      reason: "scheduled_turn_failed",
+    });
+  });
+
   test("a previous run's paused chat tells the owner at once, in that chat, and only once", () => {
     const previousChat = "55555555-5555-4555-8555-555555555555";
     const newChatEachRun = {
@@ -262,6 +279,154 @@ describe("decideScheduledTaskBlocker", () => {
     if (decision.kind !== "block") throw new Error("expected a block");
     expect(decision.reason).not.toBe("scheduled_session_waiting_capacity");
     expect(decision.message).not.toContain("waiting for a model account");
+  });
+
+  test("a turn no subscription plan can run pauses at once, even after the owner was told", () => {
+    const planBlocked = {
+      code: "subscription_account_refused",
+      recoveryHint: "user" as const,
+      waitReason: null,
+      refusal: "entitlement",
+      model: "gpt-5.5",
+    };
+    const failed = run("failed", { error: "scheduled_turn_failed", turnFailure: planBlocked });
+    const decision = decideScheduledTaskBlocker(facts([run("succeeded"), failed]));
+    expect(decision).toMatchObject({
+      kind: "block",
+      state: "paused",
+      reason: "subscription_plan_excludes_model",
+      blockedRunId: failed.id,
+      notice: { payload: { title: "Schedule paused itself" } },
+    });
+    if (decision.kind !== "block") throw new Error("expected a block");
+    expect(decision.message).toBe(
+      "Its model isn't in the plan of any subscription it can use. Choose another model or connect a subscription whose plan includes it, then resume the schedule.",
+    );
+    // An owner already told about earlier failed runs is told again, now that
+    // the run says only a person can fix it.
+    const earlier = run("failed", { error: "scheduled_turn_failed" });
+    const later = run("failed", { error: "scheduled_turn_failed", turnFailure: planBlocked });
+    expect(
+      decideScheduledTaskBlocker(
+        facts([earlier, later], {
+          task: { schedule: daily },
+          review: review("notified", earlier.id),
+        }),
+      ),
+    ).toMatchObject({ kind: "block", state: "paused", reason: "subscription_plan_excludes_model" });
+  });
+
+  test("a turn failure that may clear by itself never pauses the schedule", () => {
+    const user = { recoveryHint: "user" as const, waitReason: null };
+    for (const turnFailure of [
+      // The one account it ran on refused; a later run may get another.
+      { ...user, code: "subscription_account_refused", refusal: "entitlement", model: null },
+      { ...user, code: "subscription_account_refused", refusal: "sign_in", model: null },
+      { ...user, code: "subscription_account_refused", refusal: "forbidden", model: null },
+      { ...user, code: "subscription_account_refused", refusal: "access_lost", model: null },
+      { ...user, code: "codex_plan_entitlement", refusal: null, model: "gpt-5.5" },
+      // Its producer does not say a person must act.
+      {
+        code: "subscription_account_refused",
+        recoveryHint: null,
+        waitReason: null,
+        refusal: "entitlement",
+        model: "gpt-5.5",
+      },
+      {
+        code: "codex_usage_limit_reached",
+        recoveryHint: "reset" as const,
+        waitReason: null,
+        refusal: null,
+        model: null,
+      },
+      {
+        code: "provider_rate_limited",
+        recoveryHint: "wait" as const,
+        waitReason: "rate_limited",
+        refusal: null,
+        model: null,
+      },
+    ]) {
+      const failed = run("failed", { error: "scheduled_turn_failed", turnFailure });
+      expect(
+        decideScheduledTaskBlocker(
+          facts([run("succeeded"), failed], { task: { schedule: daily } }),
+        ),
+      ).toMatchObject({ kind: "block", state: "notified" });
+      expect(decideScheduledTaskBlocker(facts([run("succeeded"), failed]))).toMatchObject({
+        kind: "none",
+      });
+    }
+  });
+
+  test("a failed run's notice says what stopped it, what to do and what became of its event", () => {
+    const failed = (
+      turnFailure: Partial<NonNullable<ScheduledTaskBlockerRun["turnFailure"]>> & { code: string },
+      overrides: Partial<ScheduledTaskBlockerRun> = {},
+    ) =>
+      run("failed", {
+        error: "scheduled_turn_failed",
+        turnFailure: {
+          recoveryHint: "user",
+          waitReason: null,
+          refusal: null,
+          model: null,
+          ...turnFailure,
+        },
+        ...overrides,
+      });
+    const message = (runs: ScheduledTaskBlockerRun[], task = {}) => {
+      const decision = decideScheduledTaskBlocker(
+        facts(runs, { task: { schedule: { type: "manual" }, ...task } }),
+      );
+      expect(decision).toMatchObject({ kind: "block" });
+      if (decision.kind !== "block") throw new Error("expected a block");
+      // The chat's notice, the inbox and the automation page say the same.
+      expect(String(decision.notice?.payload.body)).toStartWith(decision.message);
+      return decision.message;
+    };
+    const events = { events: { once: false, completed: false } };
+    expect(
+      message(
+        [
+          failed(
+            { code: "subscription_account_refused", refusal: "access_lost" },
+            { event: true, sessionId: chatId },
+          ),
+        ],
+        events,
+      ),
+    ).toBe(
+      "The last run failed because it isn't allowed to use the model account it was given. Choose another model for it. A scheduled or event run can't use anyone's personal account in a shared workspace. It runs again when the next event arrives. The event that started it may not have been handled and isn't tried again.",
+    );
+    expect(
+      message([
+        failed({ code: "subscription_capacity_unavailable", waitReason: "no_eligible_capacity" }),
+      ]),
+    ).toContain("failed because no connected account had capacity for its model. Connect another");
+    // A refusal or reason a newer worker added still reads as its general cause.
+    expect(message([failed({ code: "subscription_account_refused", refusal: "new" })])).toContain(
+      "because its model account can't be used.",
+    );
+    // A failure this release doesn't word keeps the general text, never the code.
+    expect(message([failed({ code: "something_new" })])).toContain(
+      "Open the latest run to see why.",
+    );
+    // A run refused before it started did nothing with its event, paused or not.
+    expect(
+      message(
+        [
+          run("failed", {
+            error: "scheduled_model_unavailable",
+            admissionRefusal: { reason: "scheduled_model_unavailable", retryable: false },
+            event: true,
+            sessionId: chatId,
+          }),
+        ],
+        events,
+      ),
+    ).toEndWith("The event that started it wasn't handled and isn't tried again.");
   });
 
   test("a daily, weekly or one-time schedule tells the owner on its first failed run", () => {

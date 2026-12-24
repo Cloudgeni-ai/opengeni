@@ -13,6 +13,9 @@ import { ApiHttpError } from "./http/api-error";
  * before answering 202; the caller repeats the request to keep waiting. */
 export const BROWSER_RECORDING_UPLOAD_WAIT_MS = 45_000;
 export const BROWSER_RECORDING_SAVE_RETRY_AFTER_MS = 2_000;
+/** How long one save request follows the sandbox's transfers before it
+ * answers 202 and lets the next save follow them. */
+export const BROWSER_RECORDING_SAVE_WAIT_MS = 45_000;
 /** A controller without resumable uploads is waited on in one request, kept
  * under the HTTP server's idle timeout. */
 export const BROWSER_RECORDING_LEGACY_EXPORT_TIMEOUT_MS = 200_000;

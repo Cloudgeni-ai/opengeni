@@ -5,10 +5,10 @@
     "target": "wasm-web",
     "modality": "presentation",
     "packageName": "@opengeni/artifact-kernel-wasm-presentation",
-    "packageVersion": "6.57.0",
-    "artifactToolVersion": "6.57.0",
-    "buildIdentity": "opengeni-artifact-kernel/0.1.0;abi=1;command=2;query=1;snapshot=2;collaboration-snapshot=2;committed-transaction=2;spreadsheet-model=2;document-snapshot=1;document-command=1;document-query=1;presentation-snapshot=1;presentation-command=1;presentation-query=1;text-layout-fonts=1;text-layout-request=1;text-layout-response=1;render-tile=1;render-patch=1;source=8a60dcd15f22dd41da5f0818aee82b9d005d2273b0d3363103857e5f56327fcf;toolchain=1367261bf04dd2fc4b2c6aa0ef397c21659ee1c973a9d98dcb8d84b46d68b06f",
-    "kernelVersion": "opengeni-artifact-kernel/0.1.0;abi=1;command=2;query=1;snapshot=2;collaboration-snapshot=2;committed-transaction=2;spreadsheet-model=2;document-snapshot=1;document-command=1;document-query=1;presentation-snapshot=1;presentation-command=1;presentation-query=1;text-layout-fonts=1;text-layout-request=1;text-layout-response=1;render-tile=1;render-patch=1;source=8a60dcd15f22dd41da5f0818aee82b9d005d2273b0d3363103857e5f56327fcf;toolchain=1367261bf04dd2fc4b2c6aa0ef397c21659ee1c973a9d98dcb8d84b46d68b06f",
+    "packageVersion": "6.61.1",
+    "artifactToolVersion": "6.61.1",
+    "buildIdentity": "opengeni-artifact-kernel/0.1.0;abi=1;command=2;query=1;snapshot=2;collaboration-snapshot=2;committed-transaction=2;spreadsheet-model=2;document-snapshot=1;document-command=1;document-query=1;presentation-snapshot=1;presentation-command=1;presentation-query=1;text-layout-fonts=1;text-layout-request=1;text-layout-response=1;render-tile=1;render-patch=1;source=6ffbe314df14ba63bd4c9e543abfb4490469e8a1599ead078b81345b4f8bbff8;toolchain=1367261bf04dd2fc4b2c6aa0ef397c21659ee1c973a9d98dcb8d84b46d68b06f",
+    "kernelVersion": "opengeni-artifact-kernel/0.1.0;abi=1;command=2;query=1;snapshot=2;collaboration-snapshot=2;committed-transaction=2;spreadsheet-model=2;document-snapshot=1;document-command=1;document-query=1;presentation-snapshot=1;presentation-command=1;presentation-query=1;text-layout-fonts=1;text-layout-request=1;text-layout-response=1;render-tile=1;render-patch=1;source=6ffbe314df14ba63bd4c9e543abfb4490469e8a1599ead078b81345b4f8bbff8;toolchain=1367261bf04dd2fc4b2c6aa0ef397c21659ee1c973a9d98dcb8d84b46d68b06f",
     "abiVersion": 1,
     "protocolVersion": 1,
     "modelSchemaVersion": 1,
@@ -26,9 +26,9 @@
   "files": [
     {
       "path": "artifact_kernel_presentation_bg.wasm",
-      "bytes": 296762,
-      "sha256": "sha256:f75517f9ecb2f8111fc248cf92cecb9f366df1de116efa0faebc3727a6422047",
-      "gzipBytes": 93469
+      "bytes": 296906,
+      "sha256": "sha256:9e5c56ef650bd751f735c0145ea46a9c6ef52fab2d8a2bd52acb0e100d2d37e5",
+      "gzipBytes": 93536
     },
     {
       "path": "artifact_kernel_presentation_bg.wasm.d.ts",
@@ -49,12 +49,12 @@
     {
       "path": "index.d.ts",
       "bytes": 2518,
-      "sha256": "sha256:d8ddc312daeeb1dc31eb7d7f6d7028fb8bb14f4f0cb7eb7e717d89299042be66"
+      "sha256": "sha256:f4ffdf77ef326d0134b459d664cf8969547c09c259b82822c5ebc1a16fdef51f"
     },
     {
       "path": "index.js",
       "bytes": 2406,
-      "sha256": "sha256:d66d7bfe91d069a39af2ffb8e28352198fc76ea114e6463624cb597cb2a1b6cf"
+      "sha256": "sha256:f6e004ae10929d01140c3442a54f32220e86559907eda7e23dc7f852971dc926"
     }
   ]
 }

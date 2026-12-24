@@ -13,7 +13,8 @@
 //! command in its environment, never written to the disk the template
 //! keeps. The builder takes one of the pool's places ([`crate::room`]),
 //! so the pool and its builder never hold more sandboxes than its
-//! maximum.
+//! maximum. A builder no host has room for is asked for again at the next
+//! look, not when the next refresh is due.
 //!
 //! A refresh outlives restarts of compute's control service, which come
 //! with every release and cut whatever was streaming through it: the
@@ -211,10 +212,26 @@ pub async fn keep(
                                 None
                             });
                         if let Some(commit) = commit {
-                            tried = Some(now_s());
+                            // Without a builder nothing was refreshed, so
+                            // the next look asks for one again.
                             let refreshed =
-                                refresh(&settings, &github, &compute, &commit, &mut leading, &stop)
-                                    .await;
+                                match start_builder(&settings, &compute, &mut leading, &stop).await
+                                {
+                                    Ok(builder) => {
+                                        tried = Some(now_s());
+                                        refresh(
+                                            &settings,
+                                            &github,
+                                            &compute,
+                                            &builder,
+                                            &commit,
+                                            &mut leading,
+                                            &stop,
+                                        )
+                                        .await
+                                    }
+                                    Err(error) => Err(error.context("starting a template builder")),
+                                };
                             if stop.is_cancelled() {
                                 return;
                             }
@@ -320,14 +337,15 @@ async fn clear_builders(compute: &Compute, pool: &str, kept: Option<&str>) {
     }
 }
 
-/// Prepares a template at `commit` and saves it, unless this replica stops
-/// leading or is stopped first. The builder goes either way. Saving is
-/// never cut short: the template it makes is whole, and the replica
-/// leading next adopts it.
+/// Prepares a template at `commit` in `builder` and saves it, unless this
+/// replica stops leading or is stopped first. The builder goes either way.
+/// Saving is never cut short: the template it makes is whole, and the
+/// replica leading next adopts it.
 async fn refresh(
     settings: &Settings,
     github: &Github,
     compute: &Compute,
+    builder: &Created,
     commit: &str,
     leading: &mut watch::Receiver<bool>,
     stop: &CancellationToken,
@@ -335,15 +353,9 @@ async fn refresh(
     let short = &commit[..COMMIT_DIGITS];
     let at = now_s();
     let name = format!("{}-{at}-{short}", settings.pool);
-    if !*leading.borrow() {
-        bail!("this replica no longer leads");
-    }
     tracing::info!(%commit, template = %name, "preparing a warm template");
-    let builder = start_builder(settings, compute, leading, stop)
-        .await
-        .context("starting a template builder")?;
     let prepared = tokio::select! {
-        prepared = prepare(settings, github, compute, &builder, commit) => prepared,
+        prepared = prepare(settings, github, compute, builder, commit) => prepared,
         _ = leading.wait_for(|leads| !*leads) => Err(anyhow!("this replica stopped leading")),
         () = stop.cancelled() => Err(anyhow!("stopping")),
     };
@@ -376,6 +388,9 @@ async fn start_builder(
     leading: &mut watch::Receiver<bool>,
     stop: &CancellationToken,
 ) -> Result<Created> {
+    if !*leading.borrow() {
+        bail!("this replica no longer leads");
+    }
     let new = NewSandbox {
         template: settings.base.clone(),
         timeout_s: settings.within.as_secs() + 45 * 60,

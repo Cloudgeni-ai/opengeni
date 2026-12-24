@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { ownAccountHomeWorkspaces } from "../src/workspace-tool-gateway";
+import { ownAccountHomeWorkspaces } from "../src/workspace-tool-gateway/authorization";
 
 const caller = { subjectId: "user:me", workspaceId: "workspace-b" };
 

@@ -30,6 +30,8 @@ const siteRequest = sitePermissions.querySelector<HTMLElement>("[data-request]")
 const manageSitePermissions = sitePermissions.querySelector<HTMLButtonElement>("[data-manage]")!;
 const tabGroupToggle = document.querySelector<HTMLButtonElement>("[data-tab-group-toggle]")!;
 const tabGroupStatus = document.querySelector<HTMLElement>("[data-tab-group-status]")!;
+const fileAccess = document.querySelector<HTMLElement>("[data-file-access]")!;
+const fileAccessOpen = fileAccess.querySelector<HTMLButtonElement>("[data-file-access-open]")!;
 const TAB_GROUPS: chrome.permissions.Permissions = { permissions: ["tabGroups"] };
 let tabGroupAllowed = false;
 
@@ -49,8 +51,21 @@ async function refresh(options: { label: boolean }): Promise<void> {
   // Only fill the label on open and after saving, so a refresh never
   // overwrites what the person is typing.
   if (options.label) label.value = status.profileLabel ?? "";
-  await Promise.all([refreshSitePermissions(), refreshTabGroup()]);
+  await Promise.all([refreshSitePermissions(), refreshTabGroup(), refreshFileAccess()]);
 }
+
+/** Without file URL access an upload's bytes go through this extension in
+ * chunks; with it Chrome reads the files itself, which is faster. Shown only
+ * while it is off. */
+async function refreshFileAccess(): Promise<void> {
+  fileAccess.hidden = await chrome.extension.isAllowedFileSchemeAccess().catch(() => true);
+}
+
+fileAccessOpen.addEventListener("click", () => {
+  void chrome.tabs
+    .create({ url: `chrome://extensions/?id=${chrome.runtime.id}` })
+    .then(() => window.close());
+});
 
 /** The tab group is optional (see the service worker): the person turns it
  * on here, and Chrome asks them to confirm. */

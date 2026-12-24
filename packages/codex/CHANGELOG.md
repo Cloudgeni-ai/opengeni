@@ -1,5 +1,63 @@
 # @opengeni/codex
 
+## 6.61.1
+
+### Patch Changes
+
+- @opengeni/contracts@6.61.1
+- @opengeni/network@6.61.1
+
+## 6.61.0
+
+### Patch Changes
+
+- 2b3ea24: Update the Codex client to 0.179.0 and let GPT-6.3 Astra on a Codex subscription hear requested excerpts of recorded calls and dictations. This does not change the live voice model or recording settings.
+- Updated dependencies [b6c33b5]
+- Updated dependencies [c979328]
+- Updated dependencies [e78588c]
+- Updated dependencies [2b3ea24]
+- Updated dependencies [6058c5a]
+- Updated dependencies [e0a076c]
+  - @opengeni/contracts@6.61.0
+  - @opengeni/network@6.61.0
+
+## 6.60.0
+
+### Patch Changes
+
+- Updated dependencies [cb0301b]
+- Updated dependencies [fce46ac]
+- Updated dependencies [2d6cc67]
+- Updated dependencies [7686dd4]
+  - @opengeni/contracts@6.60.0
+  - @opengeni/network@6.60.0
+
+## 6.59.1
+
+### Patch Changes
+
+- @opengeni/contracts@6.59.1
+- @opengeni/network@6.59.1
+
+## 6.59.0
+
+### Patch Changes
+
+- Updated dependencies [95fbc4a]
+  - @opengeni/contracts@6.59.0
+  - @opengeni/network@6.59.0
+
+## 6.58.0
+
+### Patch Changes
+
+- Updated dependencies [fb22da1]
+- Updated dependencies [41fcff4]
+- Updated dependencies [412fd9f]
+- Updated dependencies [7dcc7cc]
+  - @opengeni/contracts@6.58.0
+  - @opengeni/network@6.58.0
+
 ## 6.57.0
 
 ### Patch Changes

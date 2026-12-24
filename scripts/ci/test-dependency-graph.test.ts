@@ -66,6 +66,12 @@ const sources: Record<string, string> = {
   "test/e2e/names-test.e2e.ts": 'const other = "packages/lib/test/leaf.test.ts";',
   "scripts/catalog.test.ts": "readFileSync(`${repoRoot}data/catalog/list.json`);",
   "data/catalog/list.json": "[]",
+  "scripts/module.test.ts": 'moduleSource("apps/web/src/routes/chat");',
+  "scripts/entry-only.test.ts": 'readFileSync("apps/web/src/routes/chat.ts");',
+  "apps/web/src/routes/chat.ts": "export {};",
+  "apps/web/src/routes/chat/list.ts": "export {};",
+  "apps/web/src/routes/chat/parts/row.ts": "export {};",
+  "apps/web/src/routes/chat-menu.ts": "export {};",
   "scripts/commented.test.ts": [
     "// Reads apps/web/vite.config.ts, like ../docker/server.Dockerfile does.",
     '/* join(repoRoot, "docker", "server.Dockerfile") */',
@@ -101,6 +107,15 @@ test("files named by path count: a config read at run time, build output, joined
   expect(dependencies("scripts/catalog.test.ts")).toEqual(["data/catalog/list.json"]);
   // A repository-root variable is not a dependency on every root file.
   expect(dependencies("test/e2e/root-only.browser.e2e.ts")).toEqual([]);
+});
+
+test("a test that reads a whole module depends on every file of its folder", () => {
+  expect(dependencies("scripts/module.test.ts")).toEqual([
+    "apps/web/src/routes/chat.ts",
+    "apps/web/src/routes/chat/list.ts",
+    "apps/web/src/routes/chat/parts/row.ts",
+  ]);
+  expect(dependencies("scripts/entry-only.test.ts")).toEqual(["apps/web/src/routes/chat.ts"]);
 });
 
 test("paths only a comment names are not dependencies", () => {

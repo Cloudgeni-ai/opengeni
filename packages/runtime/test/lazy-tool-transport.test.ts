@@ -15,15 +15,17 @@ import {
   type Tool,
 } from "@openai/agents";
 import { SandboxAgent } from "@openai/agents/sandbox";
+import { LazyToolModelProvider } from "../src/lazy-tool-transport/model";
 import {
-  LazyToolModelProvider,
   createResolveMissingFunctionTool,
   installLazyToolRuntime,
-  isOpeningToolLoadResponse,
+} from "../src/lazy-tool-transport";
+import { isOpeningToolLoadResponse } from "../src/lazy-tool-transport/constants";
+import {
   restoreGenericDispatchHistory,
   restoreGenericDispatchHistoryItems,
-  transformGenericDispatchResponse,
-} from "../src/lazy-tool-transport";
+} from "../src/lazy-tool-transport/dispatch-history";
+import { storedOutputItem } from "./response-output";
 import { boundModelToolOutputItem } from "@opengeni/codex";
 import { MCP_MAX_TOOL_SEARCH_DISCLOSURE_BYTES } from "../src/mcp-network";
 import { modelTerminalResponseFromSdkEvent, normalizeSdkEvent } from "../src/run-events";
@@ -1435,17 +1437,14 @@ describe("generic lazy tool dispatch", () => {
     agent.tools.push(eager);
     const runtime = installLazyToolRuntime(agent, "generic_dispatch", new Set([SERVER_ID]));
     await agent.getAllTools();
-    const project = (name: string, argumentsText: string) =>
-      transformGenericDispatchResponse(
-        {
-          usage: new Usage(),
-          output: [{ type: "function_call", callId: "fixture", name, arguments: argumentsText }],
-        },
+    const project = async (name: string, argumentsText: string) =>
+      (await storedOutputItem(
+        { type: "function_call", callId: "fixture", name, arguments: argumentsText },
         runtime,
-      ).output[0] as { arguments: string };
+      )) as { arguments: string };
 
     const unknownKey = '{"limit":"3","__proto__":{"unused":true}}';
-    const restored = JSON.parse(project(deferredName, unknownKey).arguments);
+    const restored = JSON.parse((await project(deferredName, unknownKey)).arguments);
     expect(restored.limit).toBe(3);
     expect(Object.keys(restored)).toEqual(["limit", "__proto__"]);
     // additionalProperties:false still sees the unknown own key; it is not sanitized away.
@@ -1453,11 +1452,11 @@ describe("generic lazy tool dispatch", () => {
       Object.keys(restored).filter((key) => !Object.hasOwn(parameters.properties, key)),
     ).toEqual(["__proto__"]);
     for (const args of ['{"limit":"1e309"}', '{"limit":"3","unknown":[1e309]}']) {
-      expect(project(deferredName, args).arguments).toBe(args);
+      expect((await project(deferredName, args)).arguments).toBe(args);
     }
-    expect(project("exec_command", '{"limit":"3"}').arguments).toBe('{"limit":"3"}');
-    expect(project("not_authorized", '{"limit":"3"}').arguments).toBe('{"limit":"3"}');
-    const invoked = project(
+    expect((await project("exec_command", '{"limit":"3"}')).arguments).toBe('{"limit":"3"}');
+    expect((await project("not_authorized", '{"limit":"3"}')).arguments).toBe('{"limit":"3"}');
+    const invoked = await project(
       "tool_invoke",
       JSON.stringify({ name: deferredName, arguments: { limit: "3" } }),
     );
@@ -2528,35 +2527,31 @@ describe("generic lazy tool dispatch", () => {
       MCP_MAX_TOOL_SEARCH_DISCLOSURE_BYTES,
     );
 
-    // An unmarked historical search replays its compact ranked listing.
     const args = JSON.stringify({ query: "weather capability", limit: 20 });
-    const historical = runtime.genericSearchOutput(args);
-    expect(Buffer.byteLength(historical)).toBeLessThan(3_000);
-    const item = { type: "function_call_result", callId: "search-1", output: historical };
-    const truncated = boundModelToolOutputItem(item, 100) as typeof item;
-    expect(truncated.output).not.toBe(historical);
-    expect(String(truncated.output)).toContain("tokens truncated");
+    // A search recorded without a receipt has only its compact ranked listing.
+    expect(Buffer.byteLength(runtime.genericSearchOutput(args))).toBeLessThan(3_000);
 
-    const marked = transformGenericDispatchResponse(
+    const marked = (await storedOutputItem(
       {
-        usage: new Usage(),
-        output: [
-          {
-            type: "function_call",
-            callId: "search-1",
-            name: "tool_search",
-            arguments: args,
-          },
-        ],
+        type: "function_call",
+        callId: "search-1",
+        name: "tool_search",
+        arguments: args,
       },
       runtime,
-    ).output[0]!;
+    )) as { providerData?: Record<string, { output: string }> };
+    const recorded = marked.providerData!["opengeni.lazy_search.v1"]!.output;
+    expect(Buffer.byteLength(recorded)).toBeLessThan(3_000);
+    const item = { type: "function_call_result", callId: "search-1", output: recorded };
+    const truncated = boundModelToolOutputItem(item, 100) as typeof item;
+    expect(truncated.output).not.toBe(recorded);
+    expect(String(truncated.output)).toContain("tokens truncated");
     const inner = new CapturingModel();
     const wrapped = await new LazyToolModelProvider(providerFor(inner), runtime).getModel("test");
     const visible = await fakeAgent.getAllTools(undefined);
     await wrapped.getResponse({
       ...baseRequest(visible.map(serializedFunction)),
-      input: [marked, truncated] as ModelRequest["input"],
+      input: [marked, truncated] as unknown as ModelRequest["input"],
     });
 
     const providerInput = inner.requests[0]!.input as Array<Record<string, unknown>>;
@@ -2565,7 +2560,7 @@ describe("generic lazy tool dispatch", () => {
       (candidate) => candidate.type === "function_call_result",
     );
     expect(providerCall?.providerData).toBeUndefined();
-    expect(providerResult?.output).toBe(historical);
+    expect(providerResult?.output).toBe(recorded);
     expect(() => JSON.parse(String(providerResult?.output))).not.toThrow();
   });
 

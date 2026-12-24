@@ -261,6 +261,8 @@ export class PostgresSessionCoordinator {
   private readonly loops = new Map<string, LoopState>();
   private readonly watched = new Map<string, Array<(row: OrchestratorTurnDispatchRow) => void>>();
   private readonly timers: Array<ReturnType<typeof setInterval>> = [];
+  /** Renews the leases; outlives the other timers until every loop ended. */
+  private renewTimer: ReturnType<typeof setInterval> | undefined;
   private readonly lifetime = new AbortController();
   private unsubscribe: (() => void) | undefined;
   private claiming: Promise<void> | null = null;
@@ -403,7 +405,8 @@ export class PostgresSessionCoordinator {
       arm();
     };
     jittered(this.options.claimPollMs, () => this.kickClaim({ expired: true }));
-    every(this.options.renewEveryMs, () => void this.renewLeases());
+    this.renewTimer = setInterval(() => void this.renewLeases(), this.options.renewEveryMs);
+    this.renewTimer.unref?.();
     every(this.options.dispatchPollMs, () => void this.pollDispatches([...this.watched.keys()]));
     every(this.options.sweepEveryMs, () => void this.sweep());
     every(this.options.statusEveryMs, () => void this.reportStatus());
@@ -419,7 +422,6 @@ export class PostgresSessionCoordinator {
     if (this.stopping) return;
     this.stopping = true;
     for (const timer of this.timers) clearInterval(timer);
-    clearTimeout(this.renewRetry);
     clearTimeout(this.hintClaimTimer);
     clearTimeout(this.wakeTimer);
     // A claim in flight may still start loops: let it finish (it abandons
@@ -427,7 +429,12 @@ export class PostgresSessionCoordinator {
     await this.claiming?.catch(() => undefined);
     const loops = [...this.loops.values()];
     for (const loop of loops) this.stopLoop(loop, "shutdown");
+    // A stopped loop still ends the activity it is running: its lease is
+    // renewed until then, so no other process runs that step beside it.
     await Promise.allSettled(loops.map((loop) => loop.done));
+    clearInterval(this.renewTimer);
+    await this.renewing;
+    clearTimeout(this.renewRetry);
     await this.outboxRunning?.catch(() => undefined);
     // Abandoned leases are due again: let other coordinators hear it now.
     await flushOrchestratorHints(this.db);
@@ -966,8 +973,8 @@ export class PostgresSessionCoordinator {
   }
 
   private async renewOnce(): Promise<void> {
-    const loops = [...this.loops.values()].filter(
-      (loop) => !loop.stop.signal.aborted && !this.leaseExpired(loop),
+    const loops = [...this.loops.values()].filter((loop) =>
+      loop.stop.signal.aborted ? loop.stop.signal.reason === "shutdown" : !this.leaseExpired(loop),
     );
     if (loops.length === 0) return;
     const requestedAtMs = performance.now();
@@ -999,7 +1006,7 @@ export class PostgresSessionCoordinator {
   }
 
   private retryRenewalSoon(): void {
-    if (this.renewRetry || this.stopping) return;
+    if (this.renewRetry) return;
     this.renewRetry = setTimeout(() => {
       this.renewRetry = undefined;
       void this.renewLeases();

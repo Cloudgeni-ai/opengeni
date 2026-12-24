@@ -181,6 +181,8 @@ export function workspaceEndpointConnect(
       model: request.model,
       api: request.api,
       ...(request.label ? { label: request.label } : {}),
+      ...(request.authHeader ? { authHeader: request.authHeader } : {}),
+      ...(request.apiVersion ? { apiVersion: request.apiVersion } : {}),
     });
     const connection = await createWorkspaceModelKey(
       client,

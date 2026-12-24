@@ -105,6 +105,45 @@ export function legacyInteractionCapacityError(
 }
 
 /**
+ * The fixed sentence agents released before 0.1.173 send, as a retryable-looking
+ * 503 `resource_unavailable` (but marked not retryable), when a window still
+ * listed on screen could not be read twice in a row, the second time a moment
+ * after the first. Their Windows adapter listed a minimized window as on screen,
+ * so every read of one ended here. Current agents send the same sentence as
+ * `unsupported`, which keeps its own wording.
+ */
+const LEGACY_UNREADABLE_WINDOW_MESSAGE =
+  /^cua:window:\d+:\d+ is still open, but it could not be read, even when tried again a moment later\. Its app may be busy or changing the window: observe it once more in a few seconds, and if it still cannot be read, use another way the app offers or ask the person to finish it at the computer\.$/u;
+
+/**
+ * An older agent's failed read of one window, which every 5xx would otherwise
+ * present as "the workspace is temporarily unavailable — retry": a model then
+ * reads the same window again and again. Nothing about the workspace is
+ * unavailable, so say what happened in Opengeni's own words, without the
+ * agent's text, and as the definite, non-retryable failure the agent marked it.
+ */
+export function legacyUnreadableWindowError(error: unknown): ApiHttpError | null {
+  if (
+    !(error instanceof BrowserControlRequestError) ||
+    error.status !== 503 ||
+    error.retryable ||
+    error.error.code !== "resource_unavailable" ||
+    !LEGACY_UNREADABLE_WINDOW_MESSAGE.test(error.error.message)
+  ) {
+    return null;
+  }
+  const failure = new ApiHttpError(409, {
+    code: "conflict",
+    message:
+      "This window could not be read, even when it was tried again a moment later. If it is minimized, it has to be shown on screen before it can be read.",
+    retryable: false,
+    outcomeUnknown: false,
+  });
+  failure.cause = error;
+  return failure;
+}
+
+/**
  * The agent's `detail` key and fixed value for a browser request refused
  * because this computer's system cannot run the browser controller at all
  * (`PlatformError::UnsupportedPlatform` in the agent). Today its only cause is

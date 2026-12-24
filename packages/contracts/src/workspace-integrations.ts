@@ -7,10 +7,9 @@ import {
   NotificationLink,
   NotificationUndeliveredReason,
   NotificationUrgency,
-  TurnUsage,
-  type TurnInitiator,
-  type TurnInitiatorContext,
-} from "./index";
+} from "./notifications/notifications";
+import { TurnUsage } from "./sessions/turns";
+import { type TurnInitiator, type TurnInitiatorContext } from "./access/principals";
 
 import {
   OPENGENI_WEBHOOK_TEST_EVENT_TYPE,
@@ -37,7 +36,7 @@ export const WorkspaceWebhookEventType = /* @__PURE__ */ defineSchema(() =>
 );
 export type WorkspaceWebhookEventType = z.infer<typeof WorkspaceWebhookEventType>;
 
-export const WORKSPACE_WEBHOOK_LIMIT_PER_WORKSPACE = 10;
+/** How many webhooks an organization may have. */
 export const ORGANIZATION_WEBHOOK_LIMIT_PER_ORGANIZATION = 10;
 
 /** Scoping convenience, never authority. Null means all non-personal workspaces. */
@@ -139,22 +138,6 @@ export const ListWorkspaceWebhooksResponse = /* @__PURE__ */ defineSchema(() =>
 );
 export type ListWorkspaceWebhooksResponse = z.infer<typeof ListWorkspaceWebhooksResponse>;
 
-/**
- * Organization webhooks fan out session and recording events; usage and agent
- * call events are per-workspace.
- */
-export const OrganizationWebhookEventType = WorkspaceWebhookEventType.exclude([
-  "usage.threshold_reached",
-  "usage.exhausted",
-  "usage.period_reset",
-  "session.agentCall.ringing",
-  "session.agentCall.settled",
-  "app.record.added",
-  "app.record.changed",
-  "app.record.removed",
-  "app.sql.changed",
-]);
-export type OrganizationWebhookEventType = z.infer<typeof OrganizationWebhookEventType>;
 const OrganizationEventTypes = /* @__PURE__ */ defineSchema(() =>
   z
     .array(WorkspaceWebhookEventType)
@@ -998,21 +981,20 @@ export const OrganizationCredentialProvider = /* @__PURE__ */ defineSchema(() =>
 );
 export type OrganizationCredentialProvider = z.infer<typeof OrganizationCredentialProvider>;
 
-export const PutOrganizationCredentialProviderRequest =
-  /* @__PURE__ */ defineSchema(() =>
-    PutWorkspaceCredentialProviderRequest.extend({
-      /** Required; null explicitly covers all non-personal workspaces. PUT replaces configuration. */
-      workspaceFilter: IntegrationWorkspaceFilter.nullable(),
-      /** Also cover members' Personal workspaces. Defaults to false; PUT replaces configuration. */
-      allowPersonalWorkspaces: primitives.optionalBoolean,
-      /**
-       * Shared workspaces it serves; null is every one. Unlike the other
-       * fields, omitting it keeps the stored list (every one on create), so
-       * an older client never widens where the provider works.
-       */
-      allowedWorkspaceIds: OrganizationIntegrationWorkspaceIds.optional(),
-    }),
-  );
+export const PutOrganizationCredentialProviderRequest = /* @__PURE__ */ defineSchema(() =>
+  PutWorkspaceCredentialProviderRequest.extend({
+    /** Required; null explicitly covers all non-personal workspaces. PUT replaces configuration. */
+    workspaceFilter: IntegrationWorkspaceFilter.nullable(),
+    /** Also cover members' Personal workspaces. Defaults to false; PUT replaces configuration. */
+    allowPersonalWorkspaces: primitives.optionalBoolean,
+    /**
+     * Shared workspaces it serves; null is every one. Unlike the other
+     * fields, omitting it keeps the stored list (every one on create), so
+     * an older client never widens where the provider works.
+     */
+    allowedWorkspaceIds: OrganizationIntegrationWorkspaceIds.optional(),
+  }),
+);
 export type PutOrganizationCredentialProviderRequest = z.input<
   typeof PutOrganizationCredentialProviderRequest
 >;

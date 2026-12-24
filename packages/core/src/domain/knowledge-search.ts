@@ -35,6 +35,25 @@ const MAX_PAID_QUERY_BYTES_PER_MONTH = 8 * 1024 * 1024;
 const MAX_PAID_QUERY_MICROS_PER_MINUTE = 10_000;
 const MAX_PAID_QUERY_MICROS_PER_MONTH = 1_000_000;
 
+// Paid queries this process has admitted and not yet settled, per account.
+// The usage rows a quota sums appear only at settlement, so admission counts
+// these too: concurrent queries can't all pass on the same remaining room.
+// Another replica's queries in flight are not seen; they add at most their own
+// few bytes to a ceiling meant to stop runaway use.
+const unsettledPaidQueries = new Map<string, { bytes: number; micros: number }>();
+
+function reservePaidQuery(accountId: string, bytes: number, micros: number): () => void {
+  const held = unsettledPaidQueries.get(accountId) ?? { bytes: 0, micros: 0 };
+  held.bytes += bytes;
+  held.micros += micros;
+  unsettledPaidQueries.set(accountId, held);
+  return () => {
+    held.bytes -= bytes;
+    held.micros -= micros;
+    if (held.bytes <= 0 && held.micros <= 0) unsettledPaidQueries.delete(accountId);
+  };
+}
+
 export class KnowledgeVectorFundingError extends Error {
   readonly code = "knowledge_vector_funding_required";
   constructor() {
@@ -98,7 +117,9 @@ export async function searchKnowledgeEntries(
   }
   // Hybrid queries are natural language, not a conjunction of every synonym.
   // Keep lexical recall useful when embeddings or vector indexing are unavailable.
-  // Explicit keyword syntax and keyword-mode queries retain their exact semantics.
+  // Explicit keyword syntax and keyword-mode queries pass through unchanged; the
+  // keyword reader itself matches any meaningful word and ranks entries holding
+  // more, and rarer, query words first.
   const lexicalQuery =
     /^[\p{L}\p{N}\s]+$/u.test(request.query) && !/\bOR\b/i.test(request.query)
       ? [...new Set(request.query.trim().split(/\s+/u))].map((term) => `"${term}"`).join(" OR ")
@@ -181,7 +202,13 @@ export async function searchKnowledgeEntries(
       "query_limit",
     );
 
-  const retrieveThenSettle = async (queryDb: Database) => {
+  // The provider is called with no transaction, lock or database connection
+  // held. `settle` opens the paid mode's settlement transaction.
+  const retrieveThenSettle = async (
+    settle: (
+      work: (queryDb: Database) => Promise<KnowledgeEntryListResponse>,
+    ) => Promise<KnowledgeEntryListResponse>,
+  ): Promise<KnowledgeEntryListResponse> => {
     let embedding: { model: string; values: number[] };
     // Where the query was embedded; nothing is sent anywhere by a local embedder.
     const processingResidency =
@@ -220,140 +247,155 @@ export async function searchKnowledgeEntries(
     } catch (error) {
       // Only provider failure may fall back. Retrieval and settlement errors
       // after use surface; they never masquerade as a successful keyword hit.
-      return keywordFallback(queryDb, error, "provider_unavailable");
+      return keywordFallback(db, error, "provider_unavailable");
     }
-    // Read before billing, in the same transaction for the paid mode. Failure
-    // here leaves no customer charge and no vector result to return.
-    const found = await listKnowledgeEntries(
-      queryDb,
-      context,
-      retrievalRequest,
-      embedding,
-      options,
-    );
-    if (settings) {
-      const usageId = crypto.randomUUID();
-      await recordUsageEvent(queryDb, {
-        accountId: context.accountId,
-        workspaceId: context.workspaceId,
-        eventType: "document.query_embedding_bytes",
-        quantity: bytes,
-        unit: "byte",
-        sourceResourceType: "knowledge_query",
-        sourceResourceId: usageId,
-        idempotencyKey: `knowledge.query_bytes:${usageId}`,
-        ...(processingResidency ? { processingResidency } : {}),
-      });
-      if (paidSettings && cost > 0)
+    return await settle(async (queryDb) => {
+      // Read before billing, in the same transaction for the paid mode. Failure
+      // here leaves no customer charge and no vector result to return.
+      const found = await listKnowledgeEntries(
+        queryDb,
+        context,
+        retrievalRequest,
+        embedding,
+        options,
+      );
+      if (settings) {
+        const usageId = crypto.randomUUID();
         await recordUsageEvent(queryDb, {
           accountId: context.accountId,
           workspaceId: context.workspaceId,
-          eventType: "document.query_embedding_cost",
-          quantity: cost,
-          unit: "micro_usd",
+          eventType: "document.query_embedding_bytes",
+          quantity: bytes,
+          unit: "byte",
           sourceResourceType: "knowledge_query",
           sourceResourceId: usageId,
-          idempotencyKey: `knowledge.query_cost:${usageId}`,
+          idempotencyKey: `knowledge.query_bytes:${usageId}`,
           ...(processingResidency ? { processingResidency } : {}),
-          // Durable receipt inserted before the debit in this same transaction.
-          // The service is the writer, not an inferred causal human.
-          initiator: { kind: "service", subjectId: "worker:knowledge-query" },
-          initiatorContext: { creditDebitAttribution: paidAttribution },
         });
-      if (paidSettings && cost > 0)
-        await applyCreditDebitAfterUse(queryDb, {
+        if (paidSettings && cost > 0)
+          await recordUsageEvent(queryDb, {
+            accountId: context.accountId,
+            workspaceId: context.workspaceId,
+            eventType: "document.query_embedding_cost",
+            quantity: cost,
+            unit: "micro_usd",
+            sourceResourceType: "knowledge_query",
+            sourceResourceId: usageId,
+            idempotencyKey: `knowledge.query_cost:${usageId}`,
+            ...(processingResidency ? { processingResidency } : {}),
+            // Durable receipt inserted before the debit in this same transaction.
+            // The service is the writer, not an inferred causal human.
+            initiator: { kind: "service", subjectId: "worker:knowledge-query" },
+            initiatorContext: { creditDebitAttribution: paidAttribution },
+          });
+        if (paidSettings && cost > 0)
+          await applyCreditDebitAfterUse(queryDb, {
+            accountId: context.accountId,
+            workspaceId: context.workspaceId,
+            type: "document_embedding_debit",
+            amountMicros: cost,
+            sourceType: "knowledge_query",
+            sourceId: usageId,
+            idempotencyKey: `knowledge.query_embedding:${usageId}`,
+            metadata: {
+              model: embedding.model,
+              bytes,
+              // This context is constructed by the trusted HTTP/MCP host, never
+              // from request input. The ledger resolves the immutable exact turn;
+              // an API key's subject (or a session creator) is not a human.
+              ...(billingActor.kind === "agent"
+                ? { turnId: billingActor.turnId }
+                : billingActor.kind === "human"
+                  ? { initiatingHumanSubjectId: billingActor.subjectId }
+                  : {}),
+            },
+          });
+      }
+      return { ...found, searchMode: request.mode };
+    });
+  };
+  if (!paidSettings) return retrieveThenSettle((work) => work(db));
+  // Admission and settlement are each serialized across all workspaces of the
+  // account, in two short transactions around the provider call. The
+  // reservation holds quota, not credits.
+  const accountLocked = <T>(work: (lockedDb: Database) => Promise<T>) =>
+    withKnowledgeQueryAccountLock(db, context.accountId, context.workspaceId, work);
+  let release: (() => void) | undefined;
+  try {
+    const refused = await accountLocked(
+      async (lockedDb): Promise<KnowledgeEntryListResponse | null> => {
+        const balance = await getSpendableCreditBalance(lockedDb, context.accountId);
+        if (balance.balanceMicros <= 0)
+          return keywordFallback(lockedDb, new KnowledgeVectorFundingError(), "awaiting_funding");
+        const attribution =
+          billingActor.kind === "agent"
+            ? await creditDebitAttributionForTurn(lockedDb, {
+                accountId: context.accountId,
+                workspaceId: context.workspaceId,
+                turnId: billingActor.turnId,
+              })
+            : null;
+        if (attribution) paidAttribution = attribution;
+        const refusal = await checkWorkspaceAllowance(lockedDb, {
           accountId: context.accountId,
           workspaceId: context.workspaceId,
-          type: "document_embedding_debit",
-          amountMicros: cost,
-          sourceType: "knowledge_query",
-          sourceId: usageId,
-          idempotencyKey: `knowledge.query_embedding:${usageId}`,
-          metadata: {
-            model: embedding.model,
-            bytes,
-            // This context is constructed by the trusted HTTP/MCP host, never
-            // from request input. The ledger resolves the immutable exact turn;
-            // an API key's subject (or a session creator) is not a human.
-            ...(billingActor.kind === "agent"
-              ? { turnId: billingActor.turnId }
-              : billingActor.kind === "human"
-                ? { initiatingHumanSubjectId: billingActor.subjectId }
-                : {}),
-          },
+          subjectId:
+            billingActor.kind === "human"
+              ? billingActor.subjectId
+              : attribution?.kind === "turn"
+                ? attribution.initiatingHumanSubjectId
+                : null,
         });
-    }
-    return { ...found, searchMode: request.mode };
-  };
-  if (!paidSettings) return retrieveThenSettle(db);
-  // Serialize paid queries across all workspaces of the account before
-  // checking balance. This is an execution fence, not a credit reservation.
-  return withKnowledgeQueryAccountLock(
-    db,
-    context.accountId,
-    context.workspaceId,
-    async (lockedDb) => {
-      const balance = await getSpendableCreditBalance(lockedDb, context.accountId);
-      if (balance.balanceMicros <= 0)
-        return keywordFallback(lockedDb, new KnowledgeVectorFundingError(), "awaiting_funding");
-      const attribution =
-        billingActor.kind === "agent"
-          ? await creditDebitAttributionForTurn(lockedDb, {
-              accountId: context.accountId,
-              workspaceId: context.workspaceId,
-              turnId: billingActor.turnId,
-            })
-          : null;
-      if (attribution) paidAttribution = attribution;
-      const refusal = await checkWorkspaceAllowance(lockedDb, {
-        accountId: context.accountId,
-        workspaceId: context.workspaceId,
-        subjectId:
-          billingActor.kind === "human"
-            ? billingActor.subjectId
-            : attribution?.kind === "turn"
-              ? attribution.initiatingHumanSubjectId
-              : null,
-      });
-      if (refusal)
-        return keywordFallback(
-          lockedDb,
-          Object.assign(new Error(refusal.message), refusal),
-          "quota",
-        );
-      const now = new Date();
-      const minuteBytes = await sumUsageQuantity(lockedDb, {
-        accountId: context.accountId,
-        eventType: "document.query_embedding_bytes",
-        since: new Date(now.getTime() - 60_000),
-      });
-      const monthBytes = await sumUsageQuantity(lockedDb, {
-        accountId: context.accountId,
-        eventType: "document.query_embedding_bytes",
-        since: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)),
-      });
-      const minuteMicros = await sumUsageQuantity(lockedDb, {
-        accountId: context.accountId,
-        eventType: "document.query_embedding_cost",
-        since: new Date(now.getTime() - 60_000),
-      });
-      const monthMicros = await sumUsageQuantity(lockedDb, {
-        accountId: context.accountId,
-        eventType: "document.query_embedding_cost",
-        since: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)),
-      });
-      if (
-        minuteBytes + bytes > MAX_PAID_QUERY_BYTES_PER_MINUTE ||
-        monthBytes + bytes > MAX_PAID_QUERY_BYTES_PER_MONTH ||
-        minuteMicros + cost > MAX_PAID_QUERY_MICROS_PER_MINUTE ||
-        monthMicros + cost > MAX_PAID_QUERY_MICROS_PER_MONTH
-      )
-        return keywordFallback(
-          lockedDb,
-          new KnowledgeVectorQueryRejectedError("quota", "Paid Knowledge query rate limit reached"),
-          "quota",
-        );
-      return retrieveThenSettle(lockedDb);
-    },
-  );
+        if (refusal)
+          return keywordFallback(
+            lockedDb,
+            Object.assign(new Error(refusal.message), refusal),
+            "quota",
+          );
+        const now = new Date();
+        const minuteBytes = await sumUsageQuantity(lockedDb, {
+          accountId: context.accountId,
+          eventType: "document.query_embedding_bytes",
+          since: new Date(now.getTime() - 60_000),
+        });
+        const monthBytes = await sumUsageQuantity(lockedDb, {
+          accountId: context.accountId,
+          eventType: "document.query_embedding_bytes",
+          since: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)),
+        });
+        const minuteMicros = await sumUsageQuantity(lockedDb, {
+          accountId: context.accountId,
+          eventType: "document.query_embedding_cost",
+          since: new Date(now.getTime() - 60_000),
+        });
+        const monthMicros = await sumUsageQuantity(lockedDb, {
+          accountId: context.accountId,
+          eventType: "document.query_embedding_cost",
+          since: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)),
+        });
+        const held = unsettledPaidQueries.get(context.accountId) ?? { bytes: 0, micros: 0 };
+        const nextBytes = held.bytes + bytes;
+        const nextMicros = held.micros + cost;
+        if (
+          minuteBytes + nextBytes > MAX_PAID_QUERY_BYTES_PER_MINUTE ||
+          monthBytes + nextBytes > MAX_PAID_QUERY_BYTES_PER_MONTH ||
+          minuteMicros + nextMicros > MAX_PAID_QUERY_MICROS_PER_MINUTE ||
+          monthMicros + nextMicros > MAX_PAID_QUERY_MICROS_PER_MONTH
+        )
+          return keywordFallback(
+            lockedDb,
+            new KnowledgeVectorQueryRejectedError(
+              "quota",
+              "Paid Knowledge query rate limit reached",
+            ),
+            "quota",
+          );
+        release = reservePaidQuery(context.accountId, bytes, cost);
+        return null;
+      },
+    );
+    return refused ?? (await retrieveThenSettle(accountLocked));
+  } finally {
+    release?.();
+  }
 }

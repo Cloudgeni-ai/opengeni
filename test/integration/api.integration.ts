@@ -12,7 +12,6 @@ import {
   bootstrapWorkspace,
   bindAuthorizedGitHubInstallationRepositories,
   applyGitHubInstallationRepositoryObservation,
-  bindGitHubInstallationRepositories,
   buildConnectionTokenResolver,
   claimCodemodeOperation,
   claimSessionWorkForAttempt,
@@ -55,6 +54,7 @@ import {
 } from "@opengeni/db";
 import * as schema from "@opengeni/db/schema";
 import { appendAndPublishEvents } from "@opengeni/events";
+import { S3_MAX_OBJECT_BYTES } from "@opengeni/storage";
 import {
   OPENGENI_API_CONTRACT_HEADER,
   OPENGENI_API_CONTRACT_REVISION,
@@ -67,6 +67,7 @@ import {
   type ScheduledTask,
 } from "@opengeni/contracts";
 import { createApp, type SessionWorkflowClient } from "../../apps/api/src/app";
+import { settleDeferredManagedAuthEmails } from "../../apps/api/src/auth/managed-auth-deferred-email";
 import { buildOpenGeniMcpServer } from "../../apps/api/src/mcp/server";
 import { createTemporalScheduleSynchronizer } from "../../apps/api/src/temporal-schedule-sync";
 import { drainTemporalScheduleCleanupOutbox } from "../../apps/api/src/temporal-schedule-cleanup";
@@ -97,6 +98,7 @@ import { createAttemptToolEnvironment } from "@opengeni/codemode";
 import { buildTimeline } from "../../packages/react/src/timeline";
 import { createOpenGeniText } from "../../packages/react/src/messages/runtime";
 import { submitTestHumanPrompt } from "./helpers/session-control";
+import { bindGitHubInstallationRepositories } from "../../packages/db/test/helpers/workspace-rows";
 
 async function setSessionStatus(
   db: Database,
@@ -1512,6 +1514,8 @@ describe("API component integration", () => {
     });
     expect(signup.status).toBeGreaterThanOrEqual(200);
     expect(signup.status).toBeLessThan(300);
+    // The account is created just after the answer.
+    await settleDeferredManagedAuthEmails();
     await dbClient.db.execute(
       dbSql`update auth_users set email_verified = true where email = ${email}`,
     );
@@ -5217,9 +5221,10 @@ describe("API component integration", () => {
     const payload = (await response.json()) as {
       fileUploads: { enabled: boolean; maxSizeBytes: number };
     };
+    // The backend's largest object: S3-compatible storage takes 5 TiB in parts.
     expect(payload.fileUploads).toEqual({
       enabled: true,
-      maxSizeBytes: 5_000_000_000,
+      maxSizeBytes: S3_MAX_OBJECT_BYTES,
     });
   });
 

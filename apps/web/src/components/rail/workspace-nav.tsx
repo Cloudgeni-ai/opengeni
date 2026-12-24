@@ -14,7 +14,6 @@ export type {
   WorkspaceConfigTarget,
 } from "@/components/rail/workspace-nav-data";
 export {
-  filterWorkspaceConfigGroups,
   isWorkspaceConfigPath,
   WORKSPACE_BROWSE_ITEMS,
   WORKSPACE_CONFIG_GROUPS,

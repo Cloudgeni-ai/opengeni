@@ -170,6 +170,18 @@ answer 401; a body the adapter cannot read is stored as `failed` and answers
 400, so it can be replayed after an adapter fix. A disabled source stores the
 delivery as `ignored`.
 
+A webhook create may carry an `idempotencyKey` (the guided agent setup sends
+one per setup and source). The same person repeating the create with the same
+key gets the source the first one made, with 200 and no secret, while that
+source isn't disabled or deleted; after that the key makes a new one. As with
+the other idempotent creates, the same key with a different request (owner,
+adapter, format, name, visibility, or a pasted secret the source doesn't hold)
+is a 409. `external_key` holds the key's hash followed by the request's hash,
+and creates with one key are serialized by a transaction advisory lock, so
+concurrent requests make one source and only its maker sees the secret; after
+a lost response the secret is rotated. Without a key every create makes a new
+source.
+
 A body digest key (a delivery whose sender gave it no id of its own) only
 tells a retry from its original: it deduplicates within 24 hours
 (`BODY_HASH_DEDUPE_WINDOW_MS`). The same body arriving later is a new event,
@@ -361,6 +373,42 @@ has.
   - Events: issues, issue and review comments, pull requests, reviews, pushes,
     check runs and suites, workflow runs, releases. The logins of the
     deployment's own Apps (`<slug>[bot]`) mark own events.
+  - **A burst is answered fast and recorded in the background.** A replica
+    records a verified delivery while GitHub waits, as before, for up to 8
+    deliveries at a time and 3 s each. Beyond that it keeps the delivery in
+    `github_webhook_intake` (migration 2112, one row per
+    `X-GitHub-Delivery`) and answers 202. Each API replica's processor, on
+    5 connections of its own, claims kept deliveries with `FOR UPDATE SKIP
+    LOCKED` (skipping, within each installation, rows another replica
+    holds), taking turns between installations (the oldest of each first,
+    at most 4 of one per claim), records 4 at a time as the request would
+    have, each lane taking the next as soon as it is done, and deletes each.
+    A failure is retried with backoff (5 s, doubling, at most
+    an hour) for as long as GitHub keeps deliveries (3 days from receipt;
+    GitHub got a 202, so the redelivery reconciler won't ask for it) and at
+    least 12 times, then it is kept with `dead_at` for 7 days. To record it,
+    `update github_webhook_intake set dead_at = null, attempts = 0,
+    available_at = now() where delivery_id = '<id>'` gives it to the
+    processor again for at least 12 more tries (GitHub no longer keeps it to
+    redeliver). Its
+    `last_error` says why it failed, and logs name it by `correlationId`.
+    A delivery over budget goes on recording in its request and its
+    row waits a minute first, so the processor takes it only if that
+    request fails or its replica dies; a replica shutting down waits for
+    those recordings, within its drain deadline. Recording twice is harmless: a source
+    skips a delivery id it has. Without the table (before migration 2112,
+    which a host with the default forced row security applies before the
+    image starts; scoped hosts and embedders can run without it) every
+    delivery is recorded while GitHub waits. Rolling back to a release
+    before this one leaves rows that were answered 202 waiting until a
+    release with the processor runs again; nothing is lost, but their
+    automations start late (`select count(*) from github_webhook_intake
+    where dead_at is null` shows how many). The body is kept only
+    until the delivery is recorded; Postgres compresses bodies over about
+    2 kB. Metrics: `opengeni_github_webhook_intake_total{outcome}` (inline,
+    queued, late, processed, retried, dead) and
+    `opengeni_github_webhook_intake_deliveries{state}` (waiting, dead;
+    counted up to 10,000).
   - **Missed deliveries are asked for again.** GitHub does not retry a
     failed webhook by itself; it keeps every delivery attempt of an App for
     three days and redelivers one on request, with its original
@@ -400,8 +448,19 @@ has.
     doubles. GitHub also
     answers 422 when it throttles, so a refusal counts toward giving the
     delivery up (at three) only when GitHub takes a later request of the
-    pass; two refusals in a row stop the pass. A delivery GitHub no longer
-    has (404 or 410) is given up at once. A failed redelivery that someone
+    pass; two refusals in a row stop the pass. GitHub answers 404 now and
+    then for a fresh delivery too, so a 404 or 410 counts as a refusal,
+    and gives the delivery up at once only when GitHub would stop keeping
+    its latest attempt within an hour of when it could next be asked for.
+    Before a delivery is given up, every workspace GitHub source it was
+    meant for (each bound workspace that allows its repository, by the
+    installation and repository GitHub's delivery list gives, kept since
+    migration 2123) is checked for `github:<delivery id>`: when every one
+    recorded it, it is settled quietly. Otherwise the give-up is counted in
+    `opengeni_github_webhook_redelivery_given_up_total{reason}` (`refused`,
+    `gone`, `expired` for one GitHub stopped keeping before a redelivery
+    got through, `attempt_id_unusable`) and logged with the delivery id
+    (`correlationId`) and event (`eventType`). A failed redelivery that someone
     else asked for waits until the scan reads the delivery's first
     attempt, so one whose first attempt succeeded is not repeated (on the
     first scan, one whose first attempt is before the range read is). A

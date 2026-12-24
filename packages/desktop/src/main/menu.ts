@@ -166,15 +166,13 @@ export function applicationMenuTemplate(model: MenuModel): MenuItemConstructorOp
     click: () => model.openSettings?.(),
   };
   const accounts: MenuItemConstructorOptions[] = [
-    ...model.accounts.map(
-      (account, index): MenuItemConstructorOptions => ({
-        label: account.label,
-        type: "radio",
-        checked: account.active,
-        ...(index < 9 ? { accelerator: `CmdOrCtrl+Alt+${index + 1}` } : {}),
-        click: () => model.switchTo(account.id),
-      }),
-    ),
+    ...model.accounts.map((account, index): MenuItemConstructorOptions => ({
+      label: account.label,
+      type: "radio",
+      checked: account.active,
+      ...(index < 9 ? { accelerator: `CmdOrCtrl+Alt+${index + 1}` } : {}),
+      click: () => model.switchTo(account.id),
+    })),
     ...(model.accounts.length > 0 ? [{ type: "separator" as const }] : []),
     { label: "Add Account…", click: () => model.addAccount() },
     {

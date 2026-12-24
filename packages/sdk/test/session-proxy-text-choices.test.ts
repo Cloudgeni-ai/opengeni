@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { deepStrictEqual } from "node:assert/strict";
+import type { ConnectAccount, ConnectAttempt, ConnectProvider } from "@opengeni/connect";
 import {
   SaveComposerDraftRequest,
   SessionEvent,
@@ -14,6 +16,8 @@ import {
   type TextChoices,
 } from "../src/session-proxy";
 import { parseSseStream } from "../src/sse";
+import { textChoiceFeatures } from "../src/text-choice-features";
+import { createSiteToolBridge } from "../src/site-tool-bridge";
 import { makeEvent, SESSION_ID, sseBlock, WORKSPACE_ID } from "./helpers";
 
 const baseUrl = "https://example.test/chat";
@@ -79,9 +83,10 @@ const choices = [
 type Row = Record<string, unknown>;
 
 function setup(
-  answer: (path: string, body: Row, query: URLSearchParams) => Response,
+  answer: (path: string, body: Row, query: URLSearchParams, headers: Headers) => Response,
   overrides: Partial<TextChoices> = {},
   options: Partial<SessionProxyHandlerOptions> = {},
+  speedChoices?: Parameters<typeof createTextChoiceFetch>[0]["speedChoices"],
 ) {
   const attempts: TextChoiceInput[] = [];
   const upstream: Row[] = [];
@@ -91,10 +96,13 @@ function setup(
     apiKey: "test-key",
     fetch: async (input, init) => {
       const request = new Request(input, init);
-      const body = JSON.parse((await request.text()) || "{}");
+      const body =
+        request.headers.get("content-type") === "application/octet-stream"
+          ? { bytes: Array.from(new Uint8Array(await request.arrayBuffer())) }
+          : JSON.parse((await request.text()) || "{}");
       upstream.push(body);
       const url = new URL(request.url);
-      return answer(url.pathname, body, url.searchParams);
+      return answer(url.pathname, body, url.searchParams, request.headers);
     },
   });
   const handler = createSessionProxyHandler(service, {
@@ -115,20 +123,19 @@ function setup(
     },
     ...options,
   });
-  const browser = new OpenGeniBrowserClient({
+  const relayFetch = createTextChoiceFetch({
     baseUrl,
-    fetch: createTextChoiceFetch({
-      baseUrl,
-      fetch: async (input, init) => {
-        const request = new Request(input, init);
-        wire.push(request.url, await request.clone().text());
-        const response = await handler(request);
-        if (!response.headers.get("content-type")?.includes("event-stream"))
-          wire.push(await response.clone().text());
-        return response;
-      },
-    }),
+    speedChoices,
+    fetch: async (input, init) => {
+      const request = new Request(input, init);
+      wire.push(request.url, await request.clone().text());
+      const response = await handler(request);
+      if (!response.headers.get("content-type")?.includes("event-stream"))
+        wire.push(await response.clone().text());
+      return response;
+    },
   });
+  const browser = new OpenGeniBrowserClient({ baseUrl, fetch: relayFetch });
   const call = (path: string, body?: Row, method = body ? "POST" : "GET") =>
     handler(
       new Request(`${baseUrl}/v1/text-choices${path}`, {
@@ -137,7 +144,7 @@ function setup(
         ...(body ? { body: JSON.stringify(body) } : {}),
       }),
     );
-  return { handler, browser, attempts, upstream, wire, call, service };
+  return { handler, browser, attempts, upstream, wire, call, service, relayFetch };
 }
 
 function checkPublic(text: string) {
@@ -148,6 +155,1189 @@ function checkPublic(text: string) {
 }
 
 describe("text choices relay", () => {
+  test("only the host can enable chat features, and a separate creator owns new sessions", async () => {
+    const old = setup(() => Response.json(internal));
+    for (const path of [
+      `${root}/machines`,
+      `${root}/browser-sessions`,
+      `${root}/interaction-interventions`,
+      `${root}/connect/accounts`,
+      `${root}/user-resource-authorities?scope=user&resourceKind=connected_machine`,
+      `${root}/artifacts/${turnId}`,
+      `${root}/published-artifacts/${turnId}`,
+      `${root}/tools/catalog`,
+      `${chat}/artifacts/${turnId}/content`,
+    ])
+      expect((await old.call(path)).status).toBe(404);
+    expect((await old.call(`${chat}/fs/read`, {})).status).toBe(404);
+    expect((await old.call(`${chat}/visibility`, {}, "PUT")).status).toBe(404);
+    await expect(old.browser.listMachines(WORKSPACE_ID)).rejects.toMatchObject({ status: 404 });
+    expect(old.upstream).toHaveLength(0);
+    expect(() =>
+      setup(() => Response.json({}), { features: textChoiceFeatures("sharing") }),
+    ).toThrow("Sharing requires");
+    expect(() => setup(() => Response.json({}), { existingSessionsOnly: true })).toThrow();
+    const f = setup(
+      () => Response.json({ ...internal, sessionCreation: true }),
+      { existingSessionsOnly: true, features: textChoiceFeatures("sharing") },
+      { createSession: undefined },
+    );
+    expect((await f.call(`${root}/sessions`, { initialMessage: "hi" })).status).toBe(404);
+    expect(f.upstream).toHaveLength(0);
+    expect(await f.browser.getClientConfig()).toMatchObject({
+      sessionCreation: false,
+      chatConnections: false,
+    });
+    checkPublic(f.wire.join("\n"));
+  });
+
+  test("stock chat offers file links and inline previews only for their own opt-ins, never the editor", async () => {
+    for (const feature of ["apps", "fileReads", "artifacts", null] as const) {
+      const f = setup(
+        () =>
+          Response.json({
+            ...internal,
+            sandboxFiles: true,
+            appPreviews: true,
+            artifacts: internal,
+          }),
+        feature ? { features: textChoiceFeatures(feature) } : {},
+      );
+      const config = await f.browser.getClientConfig();
+      expect(config.sandboxFiles).toBe(feature === "fileReads");
+      expect(config.artifacts).toBe(feature === "apps" ? undefined : false);
+      expect(config.chatConnections).toBe(false);
+      checkPublic(f.wire.join("\n"));
+    }
+  });
+
+  test("app snapshots pin display HTML, without returning source, history or wrong-version data", async () => {
+    const app = `${root}/published-artifacts/${turnId}`;
+    const version = {
+      ...internal,
+      id: SESSION_ID,
+      workspaceId: WORKSPACE_ID,
+      artifactId: turnId,
+      requestedTools: [{ serverId: "public", toolName: "lookup", future: hidden }],
+      revision: 3,
+    };
+    let wrong = false;
+    const f = setup(
+      (path) => {
+        if (path.endsWith("/html"))
+          return wrong
+            ? Response.json(internal)
+            : new Response("<p>Hi</p>", {
+                headers: {
+                  "content-type": "text/html; charset=utf-8",
+                  "x-opengeni-provider": hidden,
+                },
+              });
+        if (path.endsWith("/content"))
+          return Response.json({
+            ...version,
+            versionId: wrong ? turnId : SESSION_ID,
+            source: internal,
+            contentType: "text/html",
+            html: "<p>Hi</p>",
+          });
+        return Response.json({
+          artifact: {
+            ...internal,
+            id: turnId,
+            workspaceId: WORKSPACE_ID,
+            status: "active",
+            currentVersion: version,
+          },
+          versions: [version],
+          events: [internal],
+        });
+      },
+      { features: textChoiceFeatures("apps") },
+    );
+    const detail = await f.browser.getWorkspaceArtifact(WORKSPACE_ID, turnId);
+    expect(detail.artifact.currentVersion?.id).toBe(SESSION_ID);
+    expect(detail.artifact.currentVersion?.requestedTools).toEqual([
+      { serverId: "public", toolName: "lookup" },
+    ]);
+    expect(detail.events).toEqual([]);
+    expect(
+      await f.browser.getWorkspaceArtifactHtml(WORKSPACE_ID, turnId, { versionId: SESSION_ID }),
+    ).toBe("<p>Hi</p>");
+    const html = await f.call(`${app}/html?versionId=${SESSION_ID}`);
+    expect(html.headers.get("content-disposition")).toBe("attachment");
+    expect(html.headers.get("content-security-policy")).toBe("sandbox");
+    expect(html.headers.has("x-opengeni-provider")).toBe(false);
+    const content = await f.call(`${app}/content?versionId=${SESSION_ID}`);
+    checkPublic(await content.text());
+    expect((await f.call(`${app}/content`)).status).toBe(404);
+    expect((await f.call(`${app}/content?versionId=a&versionId=b`)).status).toBe(404);
+    wrong = true;
+    for (const part of ["html", "content"])
+      expect((await f.call(`${app}/${part}?versionId=${SESSION_ID}`)).status).toBe(502);
+    checkPublic(f.wire.join("\n"));
+  });
+
+  test("app bridge retains immutable frame scope through the public fetch adapter, including binary files", async () => {
+    const received: Headers[] = [];
+    const f = setup(
+      (path, _body, query, headers) => {
+        received.push(headers);
+        if (path.endsWith("/sessions")) {
+          expect(query.get("originSiteId")).toBe(turnId);
+          return Response.json([session]);
+        }
+        if (path.endsWith("/files")) return Response.json({ ...internal, id: "file" });
+        return Response.json({
+          ...internal,
+          records: [{ ...internal, id: "record", data: { quantity: 2 } }],
+          nextCursor: null,
+        });
+      },
+      { features: textChoiceFeatures("apps") },
+    );
+    const bridge = createSiteToolBridge({
+      workspaceId: WORKSPACE_ID,
+      artifactId: turnId,
+      siteVersionId: SESSION_ID,
+      requestedTools: [],
+      workspaceTools: f.browser.tools.forWorkspace(WORKSPACE_ID),
+      callTool: async () => {
+        throw new Error("unexpected");
+      },
+      fetchResponse: async (path, init) =>
+        f.relayFetch(`${baseUrl}${path}`, init) as Promise<Response>,
+    });
+    const message = {
+      type: "opengeni.site.http" as const,
+      requestId: "one",
+      path: "/v1/workspaces/site-host/sessions?originSiteId=current",
+      method: "GET",
+      headers: [["x-opengeni-site-id", "other"]] as [string, string][],
+    };
+    const signal = new AbortController().signal;
+    const list = await bridge.fetch!(message, signal);
+    expect(await list.json()).toMatchObject([{ id: SESSION_ID, model: "a" }]);
+    const path = "/v1/workspaces/site-host/published-artifacts/current";
+    const page = await bridge.fetch!(
+      {
+        ...message,
+        method: "POST",
+        path: `${path}/data/query`,
+        headers: [["content-type", "application/json"]],
+        body: JSON.stringify({ collection: "items" }),
+      },
+      signal,
+    );
+    expect(await page.json()).toEqual({
+      records: [{ id: "record", data: { quantity: 2 } }],
+      nextCursor: null,
+    });
+    const upload = await bridge.fetch!(
+      {
+        ...message,
+        method: "POST",
+        path: `${path}/files?name=test`,
+        headers: [["content-type", "application/octet-stream"]],
+        body: new Uint8Array([0, 255, 3]).buffer,
+      },
+      signal,
+    );
+    expect(await upload.json()).toEqual({ id: "file" });
+    expect(f.upstream.at(-1)).toEqual({ bytes: [0, 255, 3] });
+    expect(received).toHaveLength(3);
+    for (const h of received) {
+      expect(h.get("x-opengeni-site-id")).toBe(turnId);
+      expect(h.get("x-opengeni-site-version")).toBe(SESSION_ID);
+      expect(h.get("x-opengeni-site-frame")).toBe("1");
+      expect(h.get("x-opengeni-site-frame-id")).toBe(received[0]!.get("x-opengeni-site-frame-id"));
+    }
+    const app = `${root}/published-artifacts/${turnId}`;
+    expect((await f.call(`${app}/data/query`, {})).status).toBe(404);
+    expect((await f.call(`${app}/data/collections/items/reset`, {})).status).toBe(404);
+    for (const endpoint of [`${app}/data/write`, `${chat}/retry`]) {
+      const denied = await f.handler(
+        new Request(`${baseUrl}/v1/text-choices${endpoint}`, {
+          method: "POST",
+          body: "{}",
+          headers: {
+            "x-opengeni-site-id": SESSION_ID,
+            "x-opengeni-site-version": turnId,
+            "x-opengeni-site-frame": "1",
+            "x-opengeni-site-frame-id": "frame",
+          },
+        }),
+      );
+      expect(denied.status).toBe(404);
+    }
+    expect(f.upstream).toHaveLength(3);
+    checkPublic(f.wire.join("\n"));
+  });
+
+  test("the app gateway resolves before execution, pins the approved identity and projects results once", async () => {
+    const identity = { serverId: "public", toolName: "lookup" };
+    const other = { serverId: "private", toolName: hidden };
+    const entry = {
+      identity,
+      modelName: "public__lookup",
+      codemodePath: ["public", "lookup"],
+      inputSchema: { type: "object" },
+      source: "mcp" as const,
+      approval: "none" as const,
+    };
+    const digest = "a".repeat(64);
+    const tool = { version: 1 as const, definitionDigest: digest, entry };
+    const newerTool = {
+      ...tool,
+      future: hidden,
+      entry: { ...entry, identity: { ...identity, future: hidden } },
+    };
+    const invoked: string[] = [];
+    const toolResult = {
+      content: [{ type: "text", text: hidden }],
+      structuredContent: { ...internal, quantity: 2 },
+      _meta: internal,
+    };
+    const f = setup(
+      (path, body) => {
+        const end = path.split("/").at(-1)!;
+        invoked.push(end);
+        if (end === "catalog")
+          return Response.json({
+            version: 1,
+            accountId: SESSION_ID,
+            workspaceId: WORKSPACE_ID,
+            generation: 1,
+            createdAt: "2026-01-01T00:00:00Z",
+            digest,
+            entries: [
+              entry,
+              { ...entry, identity: other, codemodePath: ["private", "other"], modelName: "other" },
+            ],
+          });
+        if (end === "manifest") return Response.json({ version: 1, digest, tools: [newerTool] });
+        if (end === "resolve")
+          return Response.json(
+            JSON.stringify(body).includes("private")
+              ? { ...tool, entry: { ...entry, identity: other } }
+              : newerTool,
+          );
+        if (end === "calls")
+          return Response.json({
+            operationId: turnId,
+            catalogDigest: digest,
+            result: toolResult,
+            future: hidden,
+          });
+        if (end !== "invoke") throw new Error("unexpected tool route");
+        return Response.json({
+          operationId: body.operationId,
+          tool: newerTool,
+          result: toolResult,
+          future: hidden,
+        });
+      },
+      {
+        features: textChoiceFeatures("apps"),
+        appTools: {
+          identities: () => [identity],
+          project: (id, output) => {
+            expect(id).toEqual(identity);
+            return { structuredContent: { quantity: output.structuredContent?.quantity } };
+          },
+        },
+      },
+    );
+    const api = `${root}/tools`;
+    const req = {
+      target: { path: ["public", "lookup"] },
+      arguments: {},
+      operationId: turnId,
+      siteArtifactId: turnId,
+      siteVersionId: SESSION_ID,
+    };
+    const tools = f.browser.tools.forWorkspace(WORKSPACE_ID);
+    const catalog = await tools.$catalog();
+    expect(catalog.entries).toEqual([entry]);
+    expect(catalog).not.toHaveProperty("accountId");
+    expect(
+      (
+        await tools.$manifest!({
+          identities: [identity],
+          siteArtifactId: turnId,
+          siteVersionId: SESSION_ID,
+        })
+      ).tools,
+    ).toEqual([tool]);
+    const answer = await tools.$invoke!(req);
+    expect(answer.tool).toEqual(tool);
+    expect(answer.result).toEqual({ content: [], structuredContent: { quantity: 2 } });
+    expect(f.upstream.at(-2)).toEqual({
+      target: req.target,
+      siteArtifactId: req.siteArtifactId,
+      siteVersionId: req.siteVersionId,
+    });
+    expect(f.upstream.at(-1)).toEqual({ ...req, expectedDefinitionDigest: digest });
+    expect(invoked).toEqual(["catalog", "manifest", "resolve", "invoke"]);
+    const call = await f.call(`${api}/calls`, {
+      operationId: turnId,
+      catalogDigest: digest,
+      identity,
+      arguments: {},
+    });
+    expect(call.status).toBe(200);
+    checkPublic(await call.text());
+    expect((await f.call(`${api}/invoke`, { ...req, future: true })).status).toBe(404);
+    expect(
+      (await f.call(`${api}/invoke`, { ...req, expectedDefinitionDigest: "b".repeat(64) })).status,
+    ).toBe(409);
+    expect(
+      (await f.call(`${api}/invoke`, { ...req, target: { path: ["private", "other"] } })).status,
+    ).toBe(404);
+    expect((await f.call(`${api}/invoke`, { ...req, target: { identity: other } })).status).toBe(
+      404,
+    );
+    expect(
+      (
+        await f.call(`${api}/calls`, {
+          operationId: turnId,
+          catalogDigest: digest,
+          identity: other,
+          arguments: {},
+        })
+      ).status,
+    ).toBe(404);
+    expect((await f.call(`${api}/approvals`, req)).status).toBe(404);
+    expect(invoked.filter((x) => x === "invoke" || x === "calls")).toEqual(["invoke", "calls"]);
+    const disabled = setup(() => Response.json(internal), { features: textChoiceFeatures("apps") });
+    expect((await disabled.call(`${api}/invoke`, req)).status).toBe(404);
+    expect(disabled.upstream).toHaveLength(0);
+    checkPublic(f.wire.join("\n"));
+  });
+
+  test("a withheld result, missing reply or transport failure never invites another tool execution", async () => {
+    const identity = { serverId: "public", toolName: "save" };
+    const catalogDigest = "a".repeat(64);
+    const body = { operationId: turnId, catalogDigest, identity, arguments: {} };
+    for (const reply of [
+      () => Response.json({ operationId: turnId, catalogDigest, result: { content: [] } }),
+      () => new Response(null, { status: 204 }),
+      () => new Response(hidden, { status: 502 }),
+      () =>
+        Response.json(
+          { error: { message: hidden, outcomeUnknown: true, retryable: true } },
+          { status: 409 },
+        ),
+    ]) {
+      const f = setup(reply, {
+        features: textChoiceFeatures("apps"),
+        appTools: { identities: () => [identity], project: () => null },
+      });
+      const response = await f.call(`${root}/tools/calls`, body);
+      expect(response.ok).toBe(false);
+      const wire = await response.text();
+      checkPublic(wire);
+      expect(JSON.parse(wire).error).toMatchObject({ outcomeUnknown: true, retryable: false });
+      expect(f.upstream).toEqual([body]);
+    }
+  });
+
+  test("browser intervention decisions bind the actual originating chat before forwarding", async () => {
+    const now = "2026-01-01T00:00:00.000Z";
+    const entry = {
+      id: turnId,
+      accountId: WORKSPACE_ID,
+      workspaceId: WORKSPACE_ID,
+      resourceKind: "browser_session",
+      resourceId: SESSION_ID,
+      targetId: "page",
+      controllerGeneration: "one",
+      targetGeneration: "one",
+      documentGeneration: null,
+      kind: "confirmation",
+      reason: "Continue?",
+      status: "open",
+      authRunId: null,
+      originatingSessionId: SESSION_ID,
+      originatingTurnId: null,
+      originatingAttemptId: null,
+      originatingToolOperationId: null,
+      responseActorSubjectId: hidden,
+      future: hidden,
+      version: 1,
+      operationId: turnId,
+      expiresAt: now,
+      createdAt: now,
+      updatedAt: now,
+      settledAt: null,
+    };
+    const foreign = { ...entry, originatingSessionId: turnId };
+    const computer = { ...entry, resourceKind: "computer_session" };
+    const decision = { operationId: turnId, expectedVersion: 1, outcome: "completed" as const };
+    const forwarded: string[] = [];
+    let current = entry;
+    const f = setup(
+      (path, body, _query, headers) => {
+        expect(headers.get("x-opengeni-external-actor")).toContain("viewer");
+        if (path.endsWith("/resolve")) {
+          expect(body).toEqual(decision);
+          return Response.json({
+            intervention: { ...entry, status: "completed" },
+            operationId: turnId,
+            replayed: false,
+          });
+        }
+        return Response.json(
+          path.endsWith(turnId) ? current : { interventions: [entry, foreign, computer] },
+        );
+      },
+      { features: textChoiceFeatures("browserViewer") },
+      {
+        authorizeSession: (id) => id === SESSION_ID,
+        afterForward(route) {
+          if (route.method === "POST") forwarded.push(route.sessionId!);
+        },
+      },
+    );
+    const list = await f.browser.listInteractionInterventions(WORKSPACE_ID);
+    expect(list.interventions.map((i) => i.originatingSessionId)).toEqual([SESSION_ID]);
+    const resolve = () => f.browser.resolveInteractionIntervention(WORKSPACE_ID, turnId, decision);
+    for (current of [
+      foreign,
+      computer,
+      { ...entry, workspaceId: turnId },
+      { ...entry, id: SESSION_ID },
+    ]) {
+      await expect(resolve()).rejects.toMatchObject({ status: 404 });
+    }
+    current = entry;
+    expect(f.upstream.every((body) => Object.keys(body).length === 0)).toBe(true);
+    expect(forwarded).toEqual([]);
+    expect((await resolve()).intervention.status).toBe("completed");
+    expect(forwarded).toEqual([SESSION_ID]);
+    expect(f.upstream.at(-1)).toEqual(decision);
+    checkPublic(f.wire.join("\n"));
+  });
+
+  test("browser inventory, tabs, viewer grants and action receipts share the actor but not private metadata", async () => {
+    const now = "2026-01-01T00:00:00.000Z";
+    const association = {
+      sessionId: SESSION_ID,
+      turnId: null,
+      attemptId: null,
+      relationship: "created",
+      actorSubjectId: hidden,
+      lastUsedAt: now,
+    };
+    const item = {
+      id: turnId,
+      accountId: WORKSPACE_ID,
+      workspaceId: WORKSPACE_ID,
+      name: "Review",
+      lifecycle: "active",
+      placement: { kind: "sandbox_group", sandboxGroupId: SESSION_ID, future: hidden },
+      controller: null,
+      driverId: "chromium",
+      engine: "chromium",
+      engineVersion: null,
+      headless: true,
+      identityId: null,
+      baseRevisionId: null,
+      networkRouteId: null,
+      linkedComputerSessionId: null,
+      capabilities: {
+        semanticObservation: true,
+        screenshots: true,
+        liveFrames: true,
+        humanInput: true,
+        tabs: true,
+        downloads: false,
+        uploads: false,
+        clipboard: true,
+        permissions: false,
+        diagnostics: false,
+        rawCdp: false,
+        linkedComputer: false,
+        privateCheckpoint: false,
+        identityPublication: false,
+        parallelTargets: false,
+      },
+      associations: [association, { ...association, sessionId: turnId }],
+      createdBySubjectId: hidden,
+      createdAt: now,
+      lastUsedAt: now,
+      failureCode: null,
+    };
+    const binding = { browserSessionId: turnId, controllerGeneration: "one" };
+    const tab = {
+      ...binding,
+      id: "tab",
+      targetGeneration: "one",
+      documentGeneration: "one",
+      kind: "page" as const,
+      title: "Test",
+      url: "https://example.test/",
+      selected: true,
+      attached: true,
+      createdAt: now,
+    };
+    const observation = {
+      protocolVersion: 1,
+      observationId: "one",
+      browserSessionId: turnId,
+      target: tab,
+      frameId: "one",
+      semantic: {
+        kind: "snapshot",
+        roots: [
+          {
+            ref: "x",
+            role: "div",
+            states: [],
+            actions: [],
+            native: { platform: "dom", data: internal },
+          },
+        ],
+        nodeCount: 1,
+      },
+      screenshot: null,
+      focusedRef: null,
+      changedRegions: [],
+      diagnostics: {
+        consoleErrorCount: 0,
+        failedRequestCount: 0,
+        downloadCount: 0,
+        pageErrorCount: 0,
+      },
+      dialog: null,
+      observedAt: now,
+    };
+    const inventory = { ...binding, targets: [tab] };
+    const attachment = {
+      ...binding,
+      targetId: "tab",
+      expiresAt: now,
+      stream: {
+        kind: "direct_websocket" as const,
+        url: "wss://example.test/view",
+        protocols: ["binary", "ticket"],
+      },
+    };
+    let checks = 0;
+    const f = setup(
+      (path, body) => {
+        if (path.endsWith("/browser-sessions"))
+          return Response.json({ revision: 4, sessions: [item, { ...item, id: SESSION_ID }] });
+        if (path.endsWith("/attachments")) return Response.json(attachment);
+        if (path.endsWith("/heartbeat")) return Response.json({ ...binding, alive: true });
+        if (path.endsWith("/actions"))
+          return Response.json({
+            ...binding,
+            protocolVersion: 1,
+            operationId: SESSION_ID,
+            targetId: "tab",
+            state: "failed",
+            dispatchedAt: now,
+            settledAt: now,
+            observation,
+            error: { code: "target_stale", message: hidden, retryable: true, details: internal },
+          });
+        if ((path.endsWith("/targets") && !body.url) || path.endsWith("/tab"))
+          return Response.json(inventory);
+        if (path.includes("/targets")) return Response.json(observation);
+        return Response.json(item);
+      },
+      { features: textChoiceFeatures("browserViewer") },
+      {
+        authorizeSession: (id) => {
+          checks++;
+          return id === SESSION_ID;
+        },
+      },
+    );
+    const b = f.browser;
+    expect(
+      (await b.listBrowserSessions(WORKSPACE_ID)).sessions.map((s) =>
+        s.associations.map((a) => a.sessionId),
+      ),
+    ).toEqual([[SESSION_ID], [SESSION_ID]]);
+    expect(checks).toBe(2);
+    await expect(
+      b.listBrowserSessions(WORKSPACE_ID, { associatedSessionId: turnId }),
+    ).rejects.toMatchObject({ status: 404 });
+    expect((await b.getBrowserSession(WORKSPACE_ID, turnId)).name).toBe("Review");
+    expect(await b.listBrowserTargets(WORKSPACE_ID, turnId)).toEqual(inventory);
+    expect((await b.selectBrowserTarget(WORKSPACE_ID, turnId, "tab")).target).toEqual(tab);
+    expect((await b.openBrowserTarget(WORKSPACE_ID, turnId, { url: tab.url })).target).toEqual(tab);
+    expect((await b.observeBrowserTarget(WORKSPACE_ID, turnId, "tab")).semantic).toBeNull();
+    expect(await b.attachBrowserSession(WORKSPACE_ID, turnId, { targetId: "tab" })).toEqual(
+      attachment,
+    );
+    expect((await b.heartbeatBrowserSession(WORKSPACE_ID, turnId)).alive).toBe(true);
+    const receipt = await b.actInBrowser(WORKSPACE_ID, turnId, {
+      targetId: "tab",
+      operationId: SESSION_ID,
+      action: { type: "press", key: "Enter" },
+    });
+    expect(receipt.error?.code).toBe("target_stale");
+    expect(await b.closeBrowserTarget(WORKSPACE_ID, turnId, "tab")).toEqual(inventory);
+    expect((await f.call(`${root}/browser-sessions/${SESSION_ID}`)).status).toBe(502);
+    expect((await f.call(`${root}/browser-sessions/${turnId}/diagnostics`)).status).toBe(404);
+    const denied = setup(
+      () => Response.json(attachment),
+      { features: textChoiceFeatures("browserViewer") },
+      { interactionViewerOrigin: "https://example.test" },
+    );
+    await expect(
+      denied.browser.attachBrowserSession(WORKSPACE_ID, turnId, { targetId: "tab" }),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(denied.upstream).toHaveLength(0);
+    checkPublic(f.wire.join("\n"));
+  });
+
+  test("interaction invalidations keep the SDK cursor and discard unrelated frames", async () => {
+    const event = {
+      type: "workspace.interaction.changed" as const,
+      workspaceId: WORKSPACE_ID,
+      sequence: 8,
+      revision: 8,
+      occurredAt: "2026-01-01T00:00:00Z",
+    };
+    const f = setup(
+      (_path, _body, query) => {
+        expect(query.get("after")).toBe("7");
+        return new Response(
+          [
+            { ...event, workspaceId: turnId },
+            { ...event, type: "workspace.control.cursor" },
+            { ...event, ...internal },
+          ]
+            .map((v) => `data: ${JSON.stringify(v)}\n\n`)
+            .join(""),
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      },
+      { features: textChoiceFeatures("browserViewer") },
+    );
+    const stream = f.browser.streamWorkspaceInteractionRevisions(WORKSPACE_ID, { after: 7 });
+    try {
+      expect((await stream.next()).value).toEqual(event);
+    } finally {
+      await stream.return();
+    }
+  });
+
+  test("Connect keeps revision, request identity and ordinary setup steps, not raw errors or disconnect metadata", async () => {
+    const provider: ConnectProvider = {
+      id: "gmail",
+      label: "Mail",
+      family: "email",
+      readiness: "available",
+      ownership: ["personal"],
+      setup: ["oauth"],
+    };
+    const account: ConnectAccount = {
+      id: turnId,
+      providerId: provider.id,
+      ownership: "personal",
+      version: 4,
+      label: "Inbox",
+      status: "connected",
+    };
+    const attempt = {
+      id: SESSION_ID,
+      workspaceId: WORKSPACE_ID,
+      providerId: provider.id,
+      ownership: "personal",
+      revision: 2,
+      state: "requires_user_action",
+      credentialsCommitted: false,
+      integrationInstalled: false,
+      completionRequirement: "connection",
+      nextAction: { type: "authorize", url: "https://example.test/login" },
+      expiresAt: "2026-01-01T00:00:00Z",
+    } satisfies ConnectAttempt;
+    const f = setup(
+      (path, body, query) => {
+        if (path.endsWith("/catalog")) return Response.json([{ ...provider, iconUrl: hidden }]);
+        if (path.endsWith("/accounts")) return Response.json([{ ...account, future: hidden }]);
+        if ((path.endsWith("/attempts") && !body.providerId) || path.endsWith("/finish"))
+          return Response.json([
+            { ...attempt, future: hidden, nextAction: { ...attempt.nextAction, future: hidden } },
+          ]);
+        if (path.endsWith("/cancel"))
+          return Response.json({ ...attempt, state: "cancelled", nextAction: { type: "none" } });
+        if (path.endsWith("/advance"))
+          return Response.json({
+            ...attempt,
+            error: { code: "setup_failed", retryable: true, message: hidden },
+          });
+        if (path.includes("/connections/")) {
+          expect(query.get("expectedVersion")).toBe("4");
+          return Response.json(internal);
+        }
+        return Response.json(attempt);
+      },
+      { features: textChoiceFeatures("connections") },
+    );
+    const c = f.browser.connectTransport();
+    expect(await c.catalog(WORKSPACE_ID)).toEqual([provider]);
+    const malformed = setup(() => Response.json([{ ...provider, label: 42, iconUrl: hidden }]), {
+      features: textChoiceFeatures("connections"),
+    });
+    await expect(malformed.browser.connectTransport().catalog(WORKSPACE_ID)).rejects.toMatchObject({
+      status: 502,
+    });
+    checkPublic(malformed.wire.join("\n"));
+    expect(await c.accounts(WORKSPACE_ID)).toEqual([account]);
+    expect(await c.pending(WORKSPACE_ID)).toEqual([attempt]);
+    const start = {
+      providerId: provider.id,
+      ownership: "personal" as const,
+      returnUrl: baseUrl,
+      idempotencyKey: "one",
+    };
+    expect(await f.browser.beginConnect(WORKSPACE_ID, start)).toEqual(attempt);
+    expect(f.upstream.at(-1)).toEqual(start);
+    const step = { expectedRevision: 2, idempotencyKey: "two", action: { type: "retry" as const } };
+    expect((await c.advance(WORKSPACE_ID, SESSION_ID, step)).error?.retryable).toBe(true);
+    expect(f.upstream.at(-1)).toEqual(step);
+    expect(
+      (await c.cancel(WORKSPACE_ID, SESSION_ID, { expectedRevision: 2, idempotencyKey: "three" }))
+        .state,
+    ).toBe("cancelled");
+    await c.disconnect(WORKSPACE_ID, turnId, { expectedVersion: 4 });
+    const newer = setup(() => Response.json({ ...attempt, ...internal }), {
+      features: textChoiceFeatures("connections"),
+    });
+    const projected = await newer.call(`${root}/connect/attempts/${SESSION_ID}`);
+    expect(projected.status).toBe(200);
+    expect(await projected.json()).toEqual(attempt);
+    for (const bad of [
+      { ...attempt, id: turnId },
+      { ...attempt, workspaceId: turnId },
+      { ...attempt, ...internal, nextAction: { type: "future", url: hidden } },
+    ]) {
+      const invalid = setup(() => Response.json(bad), {
+        features: textChoiceFeatures("connections"),
+      });
+      const response = await invalid.call(`${root}/connect/attempts/${SESSION_ID}`);
+      expect(response.status).toBe(502);
+      checkPublic(await response.text());
+    }
+    checkPublic(f.wire.join("\n"));
+  });
+
+  test("machine and file requests respect workspace, session and host admission before forwarding", async () => {
+    const f = setup(
+      () => Response.json(internal),
+      { features: textChoiceFeatures("machines", "artifacts", "fileReads") },
+      {
+        authorizeSession: (id) => id === SESSION_ID,
+        refuse: (route) => route.segments.includes("read-workspace"),
+      },
+    );
+    for (const path of [
+      `/workspaces/${turnId}/machines`,
+      `${root}/machines?sessionId=other`,
+      `${root}/machines?sessionId=${SESSION_ID}&sessionId=other`,
+      `${root}/sessions/other/artifacts/${turnId}`,
+      `${root}/user-resource-authorities?scope=user&resourceKind=subscription_connection`,
+      `${root}/user-resource-authorities?scope=user&resourceKind=connected_machine&resourceKind=other`,
+    ])
+      expect([403, 404]).toContain((await f.call(path)).status);
+    expect(
+      (
+        await f.handler(
+          new Request(`${baseUrl}/v1/text-choices${root}/machines?sessionId=${SESSION_ID}`, {
+            headers: { "x-opengeni-session-id": "other" },
+          }),
+        )
+      ).status,
+    ).toBe(404);
+    expect((await f.call(`${root}/files/${turnId}/download-url?sessionId=other`, {})).status).toBe(
+      404,
+    );
+    expect((await f.call(`${chat}/fs/read-workspace`, { path: "a" })).status).toBe(404);
+    expect((await f.call(`${chat}/fs/write`, { path: "a" })).status).toBe(404);
+    expect(f.upstream).toHaveLength(0);
+  });
+
+  test("machine picker sees only machine grants for this workspace; both file read methods work", async () => {
+    const machine = { sandboxId: "runner", enrollmentId: "desk", state: "online", name: "Desktop" };
+    const grant = {
+      action: "connected_machine.use",
+      mode: "always",
+      targetWorkspaceId: WORKSPACE_ID,
+      targetSessionId: null,
+      status: "active",
+    };
+    const file = {
+      path: "note",
+      content: "YWJj",
+      encoding: "base64" as const,
+      revision: 4,
+      sizeBytes: 3,
+      isBinary: false,
+      truncated: false,
+    };
+    const f = setup(
+      (path, body, query) => {
+        if (path.endsWith("/machines"))
+          return Response.json({
+            ...internal,
+            machines: [{ ...machine, ...internal }],
+            activeSandboxId: query.get("sessionId"),
+          });
+        if (path.endsWith("/user-resource-authorities"))
+          return Response.json({
+            ...internal,
+            nextCursor: "next",
+            authorities: [
+              { resourceKind: "subscription_connection", resourceId: hidden, grants: [] },
+              {
+                ...internal,
+                resourceKind: "connected_machine",
+                resourceId: "desk",
+                grants: [
+                  { ...internal, ...grant },
+                  { ...grant, targetWorkspaceId: hidden },
+                  { ...grant, targetSessionId: hidden },
+                  { ...grant, mode: "once" },
+                ],
+              },
+            ],
+          });
+        return path.endsWith(body.workspaceOnly ? "/read-workspace" : "/read")
+          ? Response.json({ ...internal, ...file })
+          : Response.json(internal, { status: 404 });
+      },
+      { features: textChoiceFeatures("machines", "fileReads") },
+    );
+    // Compare the exact public subsets, not a full dashboard MachineView or grant.
+    deepStrictEqual(await f.browser.listMachines(WORKSPACE_ID, { sessionId: SESSION_ID }), {
+      activeSandboxId: SESSION_ID,
+      machines: [machine],
+    });
+    deepStrictEqual(
+      await f.browser.listUserResourceAuthorities(WORKSPACE_ID, {
+        resourceKind: "connected_machine",
+      }),
+      {
+        scope: "user",
+        nextCursor: "next",
+        authorities: [{ resourceId: "desk", resourceKind: "connected_machine", grants: [grant] }],
+      },
+    );
+    for (const workspaceOnly of [true, false])
+      expect(
+        await f.browser.fsRead(WORKSPACE_ID, SESSION_ID, {
+          path: "note",
+          encoding: "base64",
+          workspaceOnly,
+        }),
+      ).toEqual(file);
+    checkPublic(f.wire.join("\n"));
+  });
+
+  test("sharing keeps the exact operation and conflict reason without private details", async () => {
+    const tenancy = {
+      visibility: "private" as const,
+      authorityEpoch: 3,
+      ownedByCurrentUser: true,
+      fork: null,
+    };
+    const change = {
+      visibility: "workspace",
+      expectedAuthorityEpoch: 3,
+      idempotencyKey: "share",
+    } as const;
+    const shared = {
+      operationId: turnId,
+      eventId: SESSION_ID,
+      eventSequence: 8,
+      authorityEpoch: 4,
+      visibility: change.visibility,
+      changed: true,
+      revokedGrantCount: 0,
+    };
+    let calls = 0;
+    const f = setup(
+      (path) => {
+        if (!path.endsWith("/visibility"))
+          return Response.json({ ...session, tenancy: { ...tenancy, ...internal } });
+        if (++calls === 1)
+          return Response.json(
+            {
+              error: {
+                code: "conflict",
+                message: hidden,
+                details: { reason: "not_quiescent", ...internal },
+              },
+            },
+            { status: 409 },
+          );
+        return Response.json({
+          ...internal,
+          ...shared,
+          replay: calls > 2,
+        });
+      },
+      { existingSessionsOnly: true, features: textChoiceFeatures("sharing") },
+      { createSession: undefined },
+    );
+    expect((await f.browser.getSession(WORKSPACE_ID, SESSION_ID)).tenancy).toEqual(tenancy);
+    const send = () => f.browser.updateSessionVisibility(WORKSPACE_ID, SESSION_ID, change);
+    await expect(send()).rejects.toMatchObject({
+      status: 409,
+      code: "conflict",
+      details: { reason: "not_quiescent" },
+    });
+    expect(await send()).toEqual({ ...shared, replay: false });
+    expect(await send()).toEqual({ ...shared, replay: true });
+    expect(f.upstream.slice(1)).toEqual([change, change, change]);
+    checkPublic(f.wire.join("\n"));
+  });
+
+  test("retained files and screenshots download through the real SDK with range and checksum validation", async () => {
+    const bytes = new Uint8Array([1, 2, 3]);
+    const sha256 = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+    const ranges: (string | null)[] = [];
+    let corrupt = false;
+    const f = setup(
+      (path, _body, _query, headers) => {
+        const screenshot = path.includes("/sessions/");
+        const contentType = screenshot ? "image/png" : "application/octet-stream";
+        if (path.endsWith("/content")) {
+          ranges.push(headers.get("range"));
+          return new Response(corrupt ? new Uint8Array([1, 2, 4]) : bytes, {
+            status: 206,
+            headers: {
+              "content-type": contentType,
+              "accept-ranges": "bytes",
+              "content-length": "3",
+              "content-range": "bytes 0-2/3",
+              "x-opengeni-model": hidden,
+              "content-disposition": hidden,
+              etag: hidden,
+            },
+          });
+        }
+        return Response.json({
+          ...internal,
+          available: true,
+          artifactId: turnId,
+          kind: screenshot ? "browser_screenshot" : "file",
+          contentType,
+          originalBytes: 3,
+          sha256,
+          retainedAt: "2026-01-01T00:00:00Z",
+          retention: { ...internal, policy: "workspace_file", expiresAt: null },
+          ...(screenshot ? { dimensions: { ...internal, width: 1, height: 1 } } : {}),
+          retrieval: {
+            ...internal,
+            path: `${path}/content`,
+            method: "GET",
+            acceptRanges: "bytes",
+            maxRangeBytes: 1048576,
+          },
+        });
+      },
+      { features: textChoiceFeatures("artifacts") },
+    );
+    const metadata = await f.browser.getRetainedArtifact(WORKSPACE_ID, turnId);
+    if (!metadata.available) throw new Error("missing file");
+    expect((await f.browser.downloadRetainedArtifact(WORKSPACE_ID, metadata)).bytes).toEqual(bytes);
+    expect(
+      (await f.browser.downloadRetainedScreenshot(WORKSPACE_ID, SESSION_ID, turnId)).bytes,
+    ).toEqual(bytes);
+    expect(ranges).toEqual(["bytes=0-2", "bytes=0-2"]);
+    const response = await f.call(`${root}/artifacts/${turnId}/content`);
+    expect(JSON.stringify([...response.headers])).not.toContain(hidden);
+    expect(response.headers.get("content-disposition")).toBe("attachment");
+    corrupt = true;
+    await expect(f.browser.downloadRetainedArtifact(WORKSPACE_ID, metadata)).rejects.toThrow(
+      "checksum",
+    );
+    checkPublic(f.wire.join("\n"));
+    const bad = setup(
+      () =>
+        Response.json({
+          ...internal,
+          available: true,
+          artifactId: turnId,
+          retrieval: { path: "/other" },
+        }),
+      { features: textChoiceFeatures("artifacts") },
+    );
+    for (const tail of ["", "/content"]) {
+      const denied = await bad.call(`${root}/artifacts/${turnId}${tail}`);
+      expect(denied.status).toBe(502);
+      checkPublic(await denied.text());
+    }
+  });
+
+  test("speeds round-trip as stable public choices, even before a catalog read or after retirement", async () => {
+    const seen: TextChoiceInput[] = [];
+    const speeds = [
+      { levelId: "b", choiceId: "rush", speed: "ultrafast" as const },
+      { levelId: null, choiceId: "implicit", speed: "ultrafast" as const },
+    ];
+    let retired = false;
+    const f = setup(
+      (path) =>
+        Response.json(
+          path.endsWith("/submit")
+            ? result
+            : path.endsWith("/composer-draft")
+              ? draft
+              : path.endsWith("/events")
+                ? accepted
+                : path.endsWith("/queue")
+                  ? queue
+                  : session,
+        ),
+      {
+        catalog: () => ({
+          choices: [
+            ...choices,
+            ...["rush", "implicit"].map((id) => ({
+              id,
+              label: "Quick delivery",
+              available: !retired,
+            })),
+          ],
+          defaultChoiceId: "a",
+        }),
+        identify: () => "rush",
+        resolve(input) {
+          seen.push(input);
+          if (input.choiceId === null) return "inherit";
+          if (
+            !input.available &&
+            input.operationId === "original" &&
+            input.choiceId === "rush" &&
+            input.revision === 9
+          )
+            return { replay: true, policy };
+          return input.available ? policy : null;
+        },
+      },
+      {},
+      speeds,
+    );
+    const selected = { model: "b", reasoningEffort: "low", latencyMode: "ultrafast" } as const;
+    const saved = await f.browser.saveComposerDraft(WORKSPACE_ID, SESSION_ID, {
+      text: "saved",
+      resources: [],
+      expectedRevision: 8,
+      ...selected,
+    });
+    expect(saved).toMatchObject({ ...selected, revision: 9 });
+    expect(f.upstream[0]).toEqual({ text: "saved", resources: [], expectedRevision: 8, ...policy });
+    const submit = {
+      ...selected,
+      clientEventId: "original",
+      text: "saved",
+      resources: [],
+      delivery: "send" as const,
+      expectedDraftRevision: saved.revision,
+    };
+    expect(await f.browser.submitComposerDraft(WORKSPACE_ID, SESSION_ID, submit)).toMatchObject({
+      draft: selected,
+      turn: selected,
+    });
+    const config = await f.browser.getClientConfig();
+    expect(config.allowedModels).toEqual(["a", "b"]);
+    const level = config.models?.find((m) => m.id === "b");
+    expect(level?.choiceSpeeds).toEqual(["standard", "ultrafast"]);
+    expect(level?.capabilities).toBeUndefined();
+    expect(await f.browser.getQueue(WORKSPACE_ID, SESSION_ID)).toMatchObject({ items: [selected] });
+    await f.browser.createSession(WORKSPACE_ID, {
+      initialMessage: "first",
+      latencyMode: "ultrafast",
+      idempotencyKey: "implicit-create",
+    });
+    await f.browser.sendMessage(WORKSPACE_ID, SESSION_ID, "follow");
+    expect(seen.map((i) => i.choiceId)).toEqual(["rush", "rush", "implicit", null]);
+    expect(f.upstream.at(-1)?.payload).not.toHaveProperty("model");
+    retired = true;
+    speeds[0]!.choiceId = "changed";
+    const catalog = await f.browser.getWorkspaceModelCatalog(WORKSPACE_ID);
+    expect(catalog.models.map((m) => m.id)).toEqual(["a", "b", "c"]);
+    expect(catalog.models[1]!.choiceSpeeds).toEqual(["standard"]);
+    expect(await f.browser.getSession(WORKSPACE_ID, SESSION_ID)).toMatchObject(selected);
+    await f.browser.submitComposerDraft(WORKSPACE_ID, SESSION_ID, submit);
+    expect(f.upstream.at(-1)).toEqual(f.upstream[1]);
+    expect(seen.at(-1)?.publicRequest).toEqual(seen[1]?.publicRequest);
+    await expect(
+      f.browser.submitComposerDraft(WORKSPACE_ID, SESSION_ID, { ...submit, clientEventId: "new" }),
+    ).rejects.toMatchObject({ status: 400 });
+    checkPublic(f.wire.join("\n"));
+    expect(f.wire.join("\n")).not.toContain("ultrafast");
+  });
+
+  test("ambiguous or missing speed choices cannot silently send a different policy", async () => {
+    const speed = { levelId: "b", choiceId: "rush", speed: "fast" } as const;
+    for (const duplicate of [
+      speed,
+      { ...speed, choiceId: "other" },
+      { ...speed, levelId: "rush", choiceId: "other" },
+      { ...speed, levelId: "a" },
+    ]) {
+      expect(() => createTextChoiceFetch({ baseUrl, speedChoices: [speed, duplicate] })).toThrow(
+        "Invalid speed choices",
+      );
+    }
+    const f = setup(() => Response.json(session), {}, {}, [speed]);
+    await expect(
+      f.browser.createSession(WORKSPACE_ID, {
+        initialMessage: "first",
+        model: "a",
+        latencyMode: "fast",
+      }),
+    ).rejects.toThrow();
+    expect(f.upstream).toHaveLength(0);
+  });
+
+  test("an empty selection inherits; an explicit ordinary level and a speed-only retry are different receipts", async () => {
+    const receipts: (string | null)[] = [];
+    const f = setup(
+      () => Response.json(result),
+      {
+        existingSessionsOnly: true,
+        catalog: () => ({ choices, defaultChoiceId: "a" }),
+        resolve: ({ choiceId }) => {
+          receipts.push(choiceId);
+          return choiceId === null
+            ? "inherit"
+            : choiceId === "a"
+              ? { ...policy, latencyMode: "standard" }
+              : policy;
+        },
+      },
+      { createSession: undefined },
+      [{ levelId: null, choiceId: "b", speed: "fast" }],
+    );
+    for (const [clientEventId, model, latencyMode] of [
+      ["unset", "", "standard"],
+      ["ordinary", "a", "standard"],
+      ["urgent", "", "fast"],
+    ] as const) {
+      await f.browser.retrySession(WORKSPACE_ID, SESSION_ID, {
+        clientEventId,
+        failureEventId: accepted.id,
+        model,
+        latencyMode,
+      });
+    }
+    expect(receipts).toEqual([null, "a", "b"]);
+    expect(f.upstream[0]).toEqual({ clientEventId: "unset", failureEventId: accepted.id });
+    expect(f.upstream[1]).toMatchObject({ ...policy, latencyMode: "standard" });
+    expect(f.upstream[2]).toMatchObject(policy);
+    checkPublic(f.wire.join("\n"));
+  });
+
   test("public config and catalog, local SDK choices, and identical resolved policy on creation", async () => {
     const f = setup((path) =>
       Response.json(
@@ -426,6 +1616,16 @@ describe("text choices relay", () => {
               "x-amz-meta-sha256": "def",
               "x-private": hidden,
             },
+            parts: [
+              {
+                ...internal,
+                partNumber: 1,
+                offset: 0,
+                sizeBytes: 8,
+                url: "https://storage.example.test/part/1",
+                requiredHeaders: { "x-private": hidden },
+              },
+            ],
           });
         return Response.json({
           ...session,
@@ -467,6 +1667,16 @@ describe("text choices relay", () => {
     checkPublic(upload);
     expect(JSON.parse(upload).requiredHeaders["x-ms-meta-sha256"]).toBe("abc");
     expect(JSON.parse(upload).requiredHeaders["x-amz-meta-sha256"]).toBe("def");
+    // A large file's parts reach the client, each with only its signed headers.
+    expect(JSON.parse(upload).parts).toEqual([
+      {
+        partNumber: 1,
+        offset: 0,
+        sizeBytes: 8,
+        url: "https://storage.example.test/part/1",
+        requiredHeaders: {},
+      },
+    ]);
   });
 
   test("an action review keeps the selected records and the server's decision restrictions", async () => {

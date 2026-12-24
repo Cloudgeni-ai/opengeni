@@ -11,7 +11,7 @@ import {
 } from "@opengeni/runtime";
 import type { Agent } from "@openai/agents";
 import type { MintedRunGitCredentials } from "../environment";
-import type { ResumedTurnSandbox } from "../../sandbox-resume";
+import type { ResumedTurnSandbox } from "../../sandbox-resume/services";
 import type { WorkspaceMutationOptions } from "./sandbox-runtime";
 import { REPOSITORY_ATTACH_TOOL_NAME } from "./repository-attach-approval";
 
@@ -96,10 +96,14 @@ export type SameTurnRepositoryAttachDeps = {
   mintGitCredentials: (
     resource: RepositoryResource,
   ) => Promise<MintedRunGitCredentials | undefined>;
+  /** Stops the running renewal, once its writes have landed. */
+  stopGitCredentialRenewal: () => Promise<void>;
+  /** `refreshNow` writes the credentials at once, for a clone that may not have. */
   attachGitCredentialRenewal: (
     session: GitCredentialTokenWriterSession,
     credentials: MintedRunGitCredentials | undefined,
     sandbox?: ResumedTurnSandbox,
+    options?: { refreshNow?: boolean },
   ) => Promise<void>;
   runWorkspaceMutationForSandbox: <T>(
     sandbox: ResumedTurnSandbox,
@@ -198,31 +202,40 @@ export function createSameTurnRepositoryAttach(
         }
         const session = deps.setupSession(sandbox);
         const fence = deps.commandFence();
-        const { skippedMountPaths } = await deps.runWorkspaceMutationForSandbox(
-          sandbox,
-          "sameTurnRepositoryAttach",
-          async () =>
-            await runAgentRepositoryClone(agent, session as never, {
-              environment: deps.sandboxEnvironment,
-              onRuntimeEvent: deps.publish,
-              ...(fence ? { commandRunner: fence.runSandboxCommand.bind(fence) } : {}),
-            }),
-          undefined,
-          fence ? { commandFence: fence } : {},
-        );
-        // The clone's outcome stands whether or not renewal could be set up.
-        await deps
-          .attachGitCredentialRenewal(
-            session as GitCredentialTokenWriterSession,
-            credentials,
+        // A renewal write still under way could replace what the clone writes.
+        await deps.stopGitCredentialRenewal();
+        let cloned = false;
+        let skippedMountPaths: readonly string[];
+        try {
+          ({ skippedMountPaths } = await deps.runWorkspaceMutationForSandbox(
             sandbox,
-          )
-          .catch((error: unknown) =>
-            deps.warn("Git credential renewal for a repository attached mid-turn failed", {
-              sessionId: deps.sessionId,
-              errorClass: error instanceof Error ? error.name : typeof error,
-            }),
-          );
+            "sameTurnRepositoryAttach",
+            async () =>
+              await runAgentRepositoryClone(agent, session as never, {
+                environment: deps.sandboxEnvironment,
+                onRuntimeEvent: deps.publish,
+                ...(fence ? { commandRunner: fence.runSandboxCommand.bind(fence) } : {}),
+              }),
+            undefined,
+            fence ? { commandFence: fence } : {},
+          ));
+          cloned = true;
+        } finally {
+          // The clone's outcome stands whether or not renewal could be set up.
+          await deps
+            .attachGitCredentialRenewal(
+              session as GitCredentialTokenWriterSession,
+              credentials,
+              sandbox,
+              { refreshNow: !cloned },
+            )
+            .catch((error: unknown) =>
+              deps.warn("Git credential renewal for a repository attached mid-turn failed", {
+                sessionId: deps.sessionId,
+                errorClass: error instanceof Error ? error.name : typeof error,
+              }),
+            );
+        }
         // Only this repository's skip matters; another optional one the
         // clone skipped again is that repository's story.
         if (skippedMountPaths.includes(resourceMountPath(resource))) {

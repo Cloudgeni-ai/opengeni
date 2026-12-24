@@ -1,21 +1,34 @@
-import { createHash } from "node:crypto";
-
 import { McpPersonalConnectionDelegations, ReasoningEffort } from "@opengeni/contracts";
+import { NO_REPLY_SENTINEL } from "@opengeni/contracts/no-reply";
 import {
   parseAcceptedMcpAccountBindings,
   parseConnectionAccountIntent,
 } from "./mcp-account-bindings";
-import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 
 import type { Database, SessionActivityDatabase } from "./database";
+import {
+  readTurnAppActionGrant,
+  recordTurnAppActionGrant,
+  type TurnAppActionGrant,
+} from "./session-admin-access";
 import { fromPostgresLosslessJson, fromPostgresLosslessText } from "./lossless-json";
 import * as schema from "./schema";
-import { submitHumanPromptInTransaction } from "./session-queue-commands";
+import { callConnectionAccounts } from "./sessions/own-messages";
+import { submitHumanPromptInTransaction } from "./session-queue-commands/submit-prompt";
+import { deterministicUuid } from "./deterministic-uuid";
 
 export const SESSION_REALTIME_CONTEXT_MAX_BYTES = 65_536;
 export const SESSION_REALTIME_TAIL_SOURCE = "transcript_tail_flush";
-export const SESSION_REALTIME_TAIL_INSTRUCTION =
-  "The user just ended the realtime voice session but remains reachable by text. Ending voice changes only the communication mode; it does not stop, pause, or complete existing work. Treat the remaining transcript tail as additional context. If work was already underway, continue it from the current state. Change or stop that work only if the user explicitly requested it. If nothing was underway and the transcript contains no unhandled request, acknowledge briefly; otherwise handle any unhandled request. Reply in the language the user spoke in the transcript, not the language of this note.";
+/**
+ * The hand-off's own instruction, written once into the new turn's input
+ * (never re-rendered, so changing it only affects later calls). The voice
+ * assistant answers the person live; its replies in the tail were already
+ * heard. The turn is there so nothing the voice left undone is lost and so
+ * the call is part of the chat's history, not to answer again: when nothing
+ * is left, the agent ends with the no-reply token and the chat shows nothing.
+ */
+export const SESSION_REALTIME_TAIL_INSTRUCTION = `The user just ended the realtime voice session but remains reachable by text. Ending voice changes only the communication mode; it does not stop, pause, or complete existing work. The transcript below is the end of the call that was not passed to you during it: user lines are what the user said, and assistant lines are what the voice assistant already said to the user aloud. Treat it as context. If work was already underway, continue it from the current state. Change or stop that work only if the user explicitly requested it. Never repeat, restate or answer again anything the voice assistant already answered. Handle only what the voice assistant did not finish itself, such as a request it said it would pass on or a question it left unanswered. If nothing was underway and nothing is left to handle, make your entire final response exactly ${NO_REPLY_SENTINEL}, and nothing is shown to the user. Never answer ${NO_REPLY_SENTINEL} after you did work or when the user should hear something. Reply in the language the user spoke in the transcript, not the language of this note.`;
 
 export type SessionRealtimeContextProjection = {
   id: string;
@@ -47,14 +60,6 @@ export type SessionRealtimeContinuityEntry = {
   turnId: string;
   createdAt: string;
 };
-
-function deterministicUuid(seed: string): string {
-  const bytes = createHash("sha256").update(seed, "utf8").digest().subarray(0, 16);
-  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x50;
-  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
-  const hex = bytes.toString("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
 
 function escapeXmlText(input: string): string {
   return input.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
@@ -211,6 +216,37 @@ function mapProjection(
 }
 
 /**
+ * What the call's last accepted delegation may do through app actions. A
+ * refused one has no turn, so it says nothing about the speaker's access.
+ */
+async function lastAcceptedDelegationGrant(
+  db: Database,
+  input: { workspaceId: string; realtimeId: string; subjectId: string },
+): Promise<TurnAppActionGrant | null> {
+  const entries = schema.sessionRealtimeEntries;
+  const [accepted] = await db
+    .select({ turnId: entries.turnId })
+    .from(entries)
+    .where(
+      and(
+        eq(entries.realtimeId, input.realtimeId),
+        eq(entries.direction, "provider_in"),
+        eq(entries.kind, "delegation_call"),
+        isNotNull(entries.turnId),
+      ),
+    )
+    .orderBy(desc(entries.sequence))
+    .limit(1);
+  return accepted?.turnId
+    ? await readTurnAppActionGrant(db, {
+        workspaceId: input.workspaceId,
+        turnId: accepted.turnId,
+        subjectId: input.subjectId,
+      })
+    : null;
+}
+
+/**
  * Codex-style end fence: route only finalized voice transcript after the last
  * delegation into the same canonical Steer-or-start path used by a human.
  */
@@ -224,6 +260,16 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
     ownerSubjectId: string;
     /** The owner's own label (their email) when a request carries it. */
     ownerSubjectLabel?: string | null | undefined;
+    /**
+     * The owner's own app-action access when their request ends the call; null
+     * when that request has none, which nothing earlier replaces.
+     */
+    appActionGrant?: TurnAppActionGrant | null | undefined;
+    /**
+     * Without a request (the call ran out), use what the owner's last accepted
+     * delegation in this same call was accepted with.
+     */
+    inheritAppActionGrant?: boolean | undefined;
     now?: Date;
   },
 ): Promise<SessionRealtimeContextProjection | null> {
@@ -329,6 +375,30 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
     .limit(1);
   if (!session) throw new Error(`Realtime tail session ${input.sessionId} disappeared`);
   const reasoningEffort = ReasoningEffort.parse(session.reasoningEffort);
+  const accounts = await callConnectionAccounts(
+    {
+      db,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      subjectId: input.ownerSubjectId,
+      realtimeId: mode.id,
+    },
+    {
+      personalConnectionDelegations: McpPersonalConnectionDelegations.parse(
+        mode.personalConnectionDelegations,
+      ),
+      mcpAccountBindings: parseAcceptedMcpAccountBindings(mode.mcpAccountBindings),
+      connectionAccountIntent: parseConnectionAccountIntent(mode.connectionAccountIntent),
+    },
+  );
+  const appActionGrant =
+    input.appActionGrant === undefined && input.inheritAppActionGrant
+      ? await lastAcceptedDelegationGrant(db, {
+          workspaceId: input.workspaceId,
+          realtimeId: mode.id,
+          subjectId: input.ownerSubjectId,
+        })
+      : (input.appActionGrant ?? null);
   const admitted = await submitHumanPromptInTransaction(db, {
     accountId: input.accountId,
     workspaceId: input.workspaceId,
@@ -366,11 +436,18 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
     },
     source: "api",
     surface: "voice",
-    personalConnectionDelegations: McpPersonalConnectionDelegations.parse(
-      mode.personalConnectionDelegations,
-    ),
-    mcpAccountBindings: parseAcceptedMcpAccountBindings(mode.mcpAccountBindings),
-    connectionAccountIntent: parseConnectionAccountIntent(mode.connectionAccountIntent),
+    ...accounts,
+    ...(appActionGrant
+      ? {
+          captureTurnAuthority: (tx: Database, turnId: string) =>
+            recordTurnAppActionGrant(tx, {
+              accountId: input.accountId,
+              workspaceId: input.workspaceId,
+              turnId,
+              grant: appActionGrant,
+            }),
+        }
+      : {}),
   });
   const now = input.now ?? new Date();
   const [projection] = await db

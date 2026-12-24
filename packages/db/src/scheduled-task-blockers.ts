@@ -1,5 +1,7 @@
 import { sql } from "drizzle-orm";
+import type { SessionEvent } from "@opengeni/contracts";
 import { rawRows, withWorkspaceRls, type Database } from "./database";
+import { appendSessionEvents, type AppendEventInput } from "./sessions/event-append";
 
 // Migration 0792. A schedule's newest settled scheduled run is reviewed once.
 // The decision itself is a pure function the caller supplies; this module only
@@ -9,6 +11,19 @@ import { rawRows, withWorkspaceRls, type Database } from "./database";
 
 export type ScheduledTaskBlockerState = "clear" | "notified" | "paused";
 
+/** A failed turn's own failure, as its run recorded it (migration 2074). */
+export type ScheduledTaskBlockerTurnFailure = {
+  code: string;
+  /** The failure's `recoveryHint`: `user` when a person must act. */
+  recoveryHint: "user" | "reset" | "automatic" | "wait" | null;
+  /** A capacity wait's reason, when the turn gave up waiting. */
+  waitReason: string | null;
+  /** A subscription refusal's class (`turn.failed` code `subscription_account_refused`). */
+  refusal: string | null;
+  /** The model a subscription refusal names, when every available plan excludes it. */
+  model: string | null;
+};
+
 export type ScheduledTaskBlockerRun = {
   id: string;
   status: string;
@@ -16,6 +31,10 @@ export type ScheduledTaskBlockerRun = {
   admissionRefusal: { reason: string; retryable: boolean } | null;
   /** Present when a pinned connector account could not be selected. */
   admissionDiagnostic: unknown;
+  /** Set when the run's turn failed (runs settled before 2074 have none). */
+  turnFailure?: ScheduledTaskBlockerTurnFailure | null;
+  /** Started by an event, which this run used up whatever its outcome. */
+  event?: boolean;
   sessionId: string | null;
   createdAt: Date;
 };
@@ -117,6 +136,28 @@ function refusal(value: unknown): ScheduledTaskBlockerRun["admissionRefusal"] {
     : null;
 }
 
+function turnFailure(value: unknown): ScheduledTaskBlockerTurnFailure | null {
+  const parsed = typeof value === "string" ? (JSON.parse(value) as unknown) : value;
+  if (!parsed || typeof parsed !== "object") return null;
+  const failure = parsed as {
+    code?: unknown;
+    recoveryHint?: unknown;
+    waitReason?: unknown;
+    refusal?: unknown;
+    model?: unknown;
+  };
+  if (typeof failure.code !== "string" || failure.code === "") return null;
+  const hint = failure.recoveryHint;
+  return {
+    code: failure.code,
+    recoveryHint:
+      hint === "user" || hint === "reset" || hint === "automatic" || hint === "wait" ? hint : null,
+    waitReason: typeof failure.waitReason === "string" ? failure.waitReason : null,
+    refusal: typeof failure.refusal === "string" ? failure.refusal : null,
+    model: typeof failure.model === "string" ? failure.model : null,
+  };
+}
+
 /**
  * Review one schedule under its task lock (the lock run admission also takes),
  * so a decision never races a freshly accepted run or a concurrent edit.
@@ -182,11 +223,14 @@ export async function reviewScheduledTaskBlockers(
         error: string | null;
         admission_refusal: unknown;
         admission_diagnostic: unknown;
+        turn_failure: unknown;
+        trigger_type: string;
         session_id: string | null;
         created_at: Date | string;
       }>(
         exec,
-        sql`select id, status, error, admission_refusal, admission_diagnostic, session_id, created_at
+        sql`select id, status, error, admission_refusal, admission_diagnostic, turn_failure,
+              trigger_type, session_id, created_at
             from scheduled_task_runs
             where workspace_id = ${workspaceId} and task_id = ${taskId}
               and account_id = ${task.account_id}
@@ -239,6 +283,8 @@ export async function reviewScheduledTaskBlockers(
           error: run.error,
           admissionRefusal: refusal(run.admission_refusal),
           admissionDiagnostic: run.admission_diagnostic ?? null,
+          turnFailure: turnFailure(run.turn_failure),
+          event: run.trigger_type === "event",
           sessionId: run.session_id,
           createdAt: new Date(run.created_at),
         })),
@@ -382,27 +428,64 @@ export async function getPendingScheduledTaskBlockerNotice(
 }
 
 /**
- * Record that exactly this pending notice was delivered. A post keeps its
- * session and key so the notice can be withdrawn later; a withdrawal forgets them.
- * A review that changed meanwhile is left for its own delivery.
+ * Take exactly this pending notice, inside the caller's transaction: true for
+ * one caller only. A post keeps its session and key so the notice can be
+ * withdrawn later; a withdrawal forgets them. A review that changed since the
+ * notice was read (another text, or a post turned withdrawal) is not taken and
+ * stays pending for its own delivery.
  */
-export async function settleScheduledTaskBlockerNotice(
+async function claimScheduledTaskBlockerNotice(
+  tx: Database,
+  workspaceId: string,
+  taskId: string,
+  notice: PendingScheduledTaskBlockerNotice,
+): Promise<boolean> {
+  const claimed = await rawRows<{ task_id: string }>(
+    tx,
+    sql`update scheduled_task_blocker_reviews set
+        notice_pending = null,
+        notice_payload = null,
+        notice_session_id = case when ${notice.pending} = 'withdraw' then null else notice_session_id end,
+        notice_key = case when ${notice.pending} = 'withdraw' then null else notice_key end,
+        updated_at = now()
+      where workspace_id = ${workspaceId} and task_id = ${taskId}
+        and notice_pending = ${notice.pending}
+        and notice_session_id = ${notice.sessionId} and notice_key = ${notice.key}
+        and notice_payload is not distinct from ${
+          notice.payload === null ? null : JSON.stringify(notice.payload)
+        }::jsonb
+      returning task_id`,
+  );
+  return claimed.length === 1;
+}
+
+/**
+ * Write a pending notice's events to its chat and mark it delivered in one
+ * transaction, so API processes that deliver at the same moment post it once
+ * and a failed write leaves it pending. Returns no events when another process
+ * delivered it or the review changed meanwhile.
+ */
+export async function appendScheduledTaskBlockerNotice(
   db: Database,
   workspaceId: string,
   taskId: string,
-  delivered: Pick<PendingScheduledTaskBlockerNotice, "sessionId" | "key" | "pending">,
+  notice: PendingScheduledTaskBlockerNotice,
+  events: AppendEventInput[],
+): Promise<SessionEvent[]> {
+  return await appendSessionEvents(db, workspaceId, notice.sessionId, events, {
+    onlyIf: (tx) => claimScheduledTaskBlockerNotice(tx, workspaceId, taskId, notice),
+  });
+}
+
+/** Drop a pending notice whose chat is gone, so it is not tried forever. */
+export async function dropScheduledTaskBlockerNotice(
+  db: Database,
+  workspaceId: string,
+  taskId: string,
+  notice: PendingScheduledTaskBlockerNotice,
 ): Promise<void> {
   await withWorkspaceRls(db, workspaceId, (scopedDb) =>
-    scopedDb.execute(sql`
-      update scheduled_task_blocker_reviews set
-        notice_pending = null,
-        notice_payload = null,
-        notice_session_id = case when ${delivered.pending} = 'withdraw' then null else notice_session_id end,
-        notice_key = case when ${delivered.pending} = 'withdraw' then null else notice_key end,
-        updated_at = now()
-      where workspace_id = ${workspaceId} and task_id = ${taskId}
-        and notice_pending = ${delivered.pending}
-        and notice_session_id = ${delivered.sessionId} and notice_key = ${delivered.key}`),
+    claimScheduledTaskBlockerNotice(scopedDb, workspaceId, taskId, notice),
   );
 }
 

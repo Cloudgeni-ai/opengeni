@@ -5,6 +5,7 @@ import {
   type CommitSummary,
   type GitHub,
   type PullFile,
+  type PullSummary,
   type RunSummary,
 } from "./github";
 import { MIGRATIONS_DIR } from "../migration-ordinals";
@@ -58,6 +59,10 @@ const code = (path: string) => `\`${path}\``;
 /** A conflict regenerating cannot settle, naming the files that conflict. */
 export const conflictsIn = (paths: string[]) =>
   `it conflicts with main in ${paths.map(code).join(", ")}`;
+
+/** Why a PR from a fork leaves the queue: its branch cannot be updated or landed as a batch member. */
+export const FROM_FORK =
+  "its branch is in a fork, and the queue only takes branches of this repository.";
 
 export const couldNotRegenerate = (detail: string) =>
   `it conflicts with main and the batcher could not regenerate its generated files: ${detail}`;
@@ -126,6 +131,12 @@ interface Context {
    * batcher's doing, not their author's.
    */
   ejected: Set<number>;
+  /**
+   * PR heads that conflicted with main when this pass built on it. They sit
+   * out the rest of the pass, whatever GitHub says about them meanwhile, so
+   * the PRs behind them get their turn.
+   */
+  conflicted: Set<string>;
   /** Batch runs GitHub refused to run again in this pass, by run ID: their failure is final. */
   unretryable: Set<number>;
 }
@@ -143,6 +154,7 @@ function context(gh: GitHub, options: PassOptions & { dryRun?: boolean }): Conte
     queuedSlots: new Map(),
     dryRun: options.dryRun ?? false,
     ejected: new Set(),
+    conflicted: new Set(),
     unretryable: new Set(),
   };
 }
@@ -166,9 +178,28 @@ async function observe(ctx: Context): Promise<Observation> {
     }
     return files;
   };
+  const candidates: { name: string; commit: CommitSummary; manifest: Manifest }[] = [];
+  for (const branch of await gh.branches(BATCH_PREFIX)) {
+    const commit = await gh.commit(branch.sha);
+    const manifest = parseManifest(commit.message);
+    if (manifest && branch.name === `${BATCH_PREFIX}${manifest.id}`)
+      candidates.push({ name: branch.name, commit, manifest });
+    else {
+      ctx.log(`Deleting ${branch.name}: it is not a batch this batcher built`);
+      await gh.deleteBranch(branch.name);
+    }
+  }
+  const testing = new Set(candidates.flatMap((b) => b.manifest.members.map((m) => m.number)));
   for (const pull of await gh.queuedPulls(QUEUE_LABEL)) {
-    if (pull.draft || !pull.sameRepository) continue;
+    if (pull.draft) continue;
     if (pull.autoMergeAt !== null) ctx.autoMerge.set(pull.number, pull.id);
+    const queuedAt = Math.min(
+      ...[pull.labeledAt, pull.autoMergeAt].filter((t): t is number => t !== null),
+    );
+    if (!pull.sameRepository) {
+      pulls.push(forkPull(pull, queuedAt));
+      continue;
+    }
     const check = await gh.check(pull.headSha, PR_CHECK);
     const ownRun = check?.workflow === PR_WORKFLOW && check.runHeadSha === pull.headSha;
     const current = ownRun && check?.status === "completed";
@@ -179,9 +210,6 @@ async function observe(ctx: Context): Promise<Observation> {
     const added = numberedFiles(
       (changed ?? []).filter((f) => ADDED.has(f.status)).map((f) => f.path),
     );
-    const queuedAt = Math.min(
-      ...[pull.labeledAt, pull.autoMergeAt].filter((t): t is number => t !== null),
-    );
     // A Version PR is regenerated, never merged with main. A Git conflict
     // means main changed a file it also changes, so the overlap check below
     // holds it for a regenerate instead of ejecting it.
@@ -191,9 +219,17 @@ async function observe(ctx: Context): Promise<Observation> {
     // What regenerating cannot settle parks the PR: it keeps its label and is
     // skipped until a new head merges main cleanly. A head it was told about
     // is not regenerated again.
+    // Each time main moves, GitHub takes a moment to work out whether a PR
+    // still conflicts. A head already told that it does stays skipped
+    // meanwhile; one in a running batch merged cleanly since, so it stays there.
     const conflicting = pull.mergeable === "CONFLICTING" && !version;
+    const unsettled = pull.mergeable === "UNKNOWN" && !version;
     let parked: QueuedPull["parked"] = null;
-    if (conflicting && (await parkNoted(gh, pull.number, pull.headSha)))
+    if (ctx.conflicted.has(pull.headSha)) parked = { reason: CONFLICTING, noted: true };
+    else if (
+      (conflicting || (unsettled && !testing.has(pull.number))) &&
+      (await parkNoted(gh, pull.number, pull.headSha))
+    )
       parked = { reason: CONFLICTING, noted: true };
     else if (conflicting && pull.headRef === PRODUCTION_BRANCH)
       parked = { reason: CONFLICTING, noted: false };
@@ -222,7 +258,7 @@ async function observe(ctx: Context): Promise<Observation> {
     const renumber: string[] = [];
     // Numbers are compared once the conflict is settled, on the new head.
     for (const directory of new Set(
-      conflicting ? [] : added.map((f) => f.slot.slice(0, f.slot.lastIndexOf("/") + 1)),
+      conflicting || parked ? [] : added.map((f) => f.slot.slice(0, f.slot.lastIndexOf("/") + 1)),
     )) {
       const main = await onMain(directory);
       const taken = takenNumbers(added, main);
@@ -262,6 +298,7 @@ async function observe(ctx: Context): Promise<Observation> {
       parked: conflict === null ? parked : null,
       renumber: conflict === null ? renumber : [],
       regenerate,
+      ...(unsettled ? { unsettled } : {}),
       slots: added.map((f) => f.slot),
       priority: pull.labels.includes(PRIORITY_LABEL),
       version,
@@ -276,24 +313,17 @@ async function observe(ctx: Context): Promise<Observation> {
     );
   }
   const batches: Batch[] = [];
-  for (const branch of await gh.branches(BATCH_PREFIX)) {
-    const commit = await gh.commit(branch.sha);
-    const manifest = parseManifest(commit.message);
-    if (!manifest || branch.name !== `${BATCH_PREFIX}${manifest.id}`) {
-      ctx.log(`Deleting ${branch.name}: it is not a batch this batcher built`);
-      await gh.deleteBranch(branch.name);
-      continue;
-    }
+  for (const { name, commit, manifest } of candidates) {
     const batch: Batch = {
-      branch: branch.name,
-      tip: branch.sha,
+      branch: name,
+      tip: commit.sha,
       manifest,
       createdAt: commit.date,
       runs: (
         await withFailedJobs(
           ctx,
           await Promise.all(
-            (await gh.runs(branch.name, branch.sha)).map((summary) => stuckRun(ctx, now, summary)),
+            (await gh.runs(name, commit.sha)).map((summary) => stuckRun(ctx, now, summary)),
           ),
         )
       ).map((summary) =>
@@ -305,6 +335,26 @@ async function observe(ctx: Context): Promise<Observation> {
     batches.push(batch);
   }
   return { now, mainSha, pulls, batches };
+}
+
+/** A queued PR from a fork, which only leaves the queue: it is told so and not looked at further. */
+function forkPull(pull: PullSummary, queuedAt: number): QueuedPull {
+  return {
+    number: pull.number,
+    title: pull.title,
+    headSha: pull.headSha,
+    queuedAt,
+    greenAt: null,
+    conflict: FROM_FORK,
+    parked: null,
+    renumber: [],
+    regenerate: false,
+    slots: [],
+    priority: false,
+    version: false,
+    behind: false,
+    controlPlane: false,
+  };
 }
 
 /**
@@ -460,7 +510,11 @@ async function eject(ctx: Context, number: number, reason: string) {
   ctx.ejected.add(number);
   await ctx.gh.comment(
     number,
-    `Removed from the merge queue because ${reason}\n\nFix it, then add the \`${QUEUE_LABEL}\` label again.`,
+    `Removed from the merge queue because ${reason}\n\n${
+      reason === FROM_FORK
+        ? "A maintainer lands it by pushing the same commits to a branch here and queueing a PR from that branch."
+        : `Fix it, then add the \`${QUEUE_LABEL}\` label again.`
+    }`,
   );
   await ctx.gh.removeLabel(number, QUEUE_LABEL);
   const autoMerge = ctx.autoMerge.get(number);
@@ -875,10 +929,19 @@ async function applyRegeneration(
   }
 }
 
+/** A squash commit's body: the batch it landed with, which main CI looks for, and who else wrote it. */
+const landingMessage = (id: string, coAuthors: string[]) =>
+  // Git reads trailers only from the last paragraph, and only when most of it is trailers.
+  [`Batch: ${id}`, coAuthors.map((author) => `Co-authored-by: ${author}`).join("\n")]
+    .filter(Boolean)
+    .join("\n\n");
+
 /**
  * Land each member as one squash commit through GitHub's merge API, so the
- * PR shows as merged. A Version PR keeps a true merge commit for release
- * provenance. Each landed tree must equal the tree CI tested at that point.
+ * PR shows as merged. GitHub makes whoever opened the PR its author, so the
+ * others who wrote its commits are credited as co-authors. A Version PR keeps a
+ * true merge commit for release provenance. Each landed tree must equal the
+ * tree CI tested at that point.
  */
 async function land(ctx: Context, batch: Batch) {
   const { gh } = ctx;
@@ -892,12 +955,16 @@ async function land(ctx: Context, batch: Batch) {
   const main = await gh.mainSha();
   if (manifest.stackedOn ? !(await parentLanded(gh, manifest, main)) : main !== manifest.base)
     return;
+  // Read before anything lands: a failure here must not leave a batch half landed.
+  const credits = new Map<number, string[]>();
+  for (const member of ownMembers(manifest))
+    if (!member.version) credits.set(member.number, await gh.coAuthors(member.number));
   for (const member of ownMembers(manifest)) {
     const sha = await gh.mergePull(member.number, {
       sha: batch.sameTree?.[member.number] ?? member.head,
       method: member.version ? "merge" : "squash",
       ...(member.version ? {} : { title: squashTitle(member) }),
-      message: `Batch: ${manifest.id}`,
+      message: landingMessage(manifest.id, credits.get(member.number) ?? []),
     });
     const landed = await gh.commit(sha);
     if (landed.tree !== member.tree) {
@@ -998,8 +1065,14 @@ async function build(
         // A Version PR is regenerated, not merged with main: the next pass holds it.
         if (pull.version)
           ctx.log(`Not building Version PR #${pull.number}: it conflicts with main`);
-        else if (head === base) await park(ctx, pull.number, pull.headSha, CONFLICTING);
-        else
+        else if (head === base) {
+          ctx.conflicted.add(pull.headSha);
+          // Once GitHub knows too, a conflict only in generated files is
+          // regenerated; a head told that it conflicts never would be.
+          if (pull.unsettled)
+            ctx.log(`Skipping #${pull.number} until GitHub knows whether it conflicts with main`);
+          else await park(ctx, pull.number, pull.headSha, CONFLICTING);
+        } else
           ctx.log(
             `Deferring #${pull.number}: it conflicts with an earlier PR in this batch or the one it is built on`,
           );
@@ -1179,6 +1252,7 @@ export async function run(
       if (options.dryRun) return actions;
       let waitUntil: number | null = null;
       const unretryable = ctx.unretryable.size;
+      const conflicted = ctx.conflicted.size;
       for (const action of actions) {
         if (action.kind === "wait") waitUntil = action.until;
         else await act(ctx, action);
@@ -1192,10 +1266,12 @@ export async function run(
         continue;
       }
       // Only a landing, an ejection, an abandoned batch or a run GitHub would
-      // not retry (its batch is judged next) can make more work now.
+      // not retry (its batch is judged next) can make more work now, or a PR
+      // that conflicted with main when it was built: the ones behind it go on.
       if (
         !actions.some((a) => a.kind === "land" || a.kind === "eject" || a.kind === "abandon") &&
-        ctx.unretryable.size === unretryable
+        ctx.unretryable.size === unretryable &&
+        ctx.conflicted.size === conflicted
       )
         break;
     }

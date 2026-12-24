@@ -15,12 +15,14 @@ use compute_storage::manifest::{DiskManifest, Extent, ExtentSource};
 use futures::{StreamExt as _, stream};
 use tokio::sync::{OnceCell, Semaphore};
 
+use super::fill::{Filled, Start, put_changed};
 use super::{
     CHUNK_BYTES, Chunked, DOWNLOADS_PER_FILE, Identity, Piece, Seed, UPLOADS_PER_FILE, ZSTD_LEVEL,
     hash_from_hex, storage_error,
 };
 use crate::image::{Hash, ZERO, chunk_count, chunk_range, data_ranges, overlaps, punch_hole};
 use crate::layout::Staging;
+use crate::store::{DiskChunks, NoSeed};
 
 /// A chunk an earlier copy holds at an offset of the file being stored: a
 /// range there with the same bytes names it instead of storing them again.
@@ -50,12 +52,53 @@ impl Checks {
 /// What earlier copies hold, by offset, the confirmed first.
 pub(super) type Earlier = HashMap<u64, Vec<Reusable>>;
 
+/// What is known of a file's chunks before any is read.
+#[derive(Clone, Debug)]
+pub(super) enum Known {
+    Nothing,
+    /// The hash of each, from the map made when the file was saved: a chunk
+    /// that is read is checked against it.
+    All(Arc<Vec<Hash>>),
+    /// The hashes of some, from the image whose blocks they lie in: a chunk
+    /// no earlier copy holds is read like any other.
+    Part(DiskChunks),
+}
+
+impl Known {
+    fn count(&self) -> Option<usize> {
+        match self {
+            Self::Nothing => None,
+            Self::All(hashes) => Some(hashes.len()),
+            Self::Part(hashes) => Some(hashes.len()),
+        }
+    }
+
+    fn hash(&self, index: usize) -> Option<Hash> {
+        match self {
+            Self::Nothing => None,
+            Self::All(hashes) => Some(hashes[index]),
+            Self::Part(hashes) => hashes[index],
+        }
+    }
+
+    /// The hash chunk `index` is taken to have, given what the `earlier`
+    /// copies hold there.
+    pub(super) fn expected(&self, index: usize, earlier: &[Reusable]) -> Option<Hash> {
+        let hash = self.hash(index)?;
+        let named = || {
+            earlier
+                .iter()
+                .any(|reusable| hash_from_hex(&reusable.reference.hash) == Ok(hash))
+        };
+        (matches!(self, Self::All(_)) || named()).then_some(hash)
+    }
+}
+
 impl Chunked {
     /// Stores `path` and returns its manifest's digest. A chunk-sized range
     /// holding what an `earlier` copy holds at the same offset names that
-    /// chunk. With `known`, the file's per-chunk hashes, such chunks are
-    /// recognised without being read, and every chunk read is checked
-    /// against its hash. A chunk not confirmed to be in the store is asked
+    /// chunk. Chunks whose hash is `known` are recognised without being
+    /// read ([`Known`]). A chunk not confirmed to be in the store is asked
     /// about first, and stored again from the local bytes if it is not.
     ///
     /// With `packing`, new chunks are stored in packs ([`Self::put_packed`],
@@ -70,7 +113,7 @@ impl Chunked {
         path: &Path,
         file: io::Result<File>,
         earlier: Earlier,
-        known: Option<Arc<Vec<Hash>>>,
+        known: Known,
         packing: bool,
         cancel: &CancellationToken,
     ) -> Result<Option<String>, EngineError> {
@@ -81,8 +124,8 @@ impl Chunked {
             .map_err(|error| EngineError::io(OP, error))?
             .len();
         if known
-            .as_ref()
-            .is_some_and(|known| known.len() != chunk_count(length))
+            .count()
+            .is_some_and(|count| count != chunk_count(length))
         {
             return Err(EngineError::new(
                 ErrorKind::Fatal,
@@ -95,8 +138,8 @@ impl Chunked {
         let earlier = Arc::new(earlier);
         // Stops new chunks on a cancel or on the first failure.
         let stop = cancel.child_token();
-        let wanted = (0..chunk_count(length)).filter(|&index| match &known {
-            Some(known) => known[index] != ZERO,
+        let wanted = (0..chunk_count(length)).filter(|&index| match known.hash(index) {
+            Some(hash) => hash != ZERO,
             None => overlaps(&data, &chunk_range(index, length)),
         });
         if packing {
@@ -116,7 +159,7 @@ impl Chunked {
             .map(|index| {
                 let file = Arc::clone(&file);
                 let earlier = Arc::clone(&earlier);
-                let expected = known.as_ref().map(|known| known[index]);
+                let known = known.clone();
                 let stop = stop.clone();
                 async move {
                     if stop.is_cancelled() {
@@ -124,6 +167,7 @@ impl Chunked {
                     }
                     let range = chunk_range(index, length);
                     let earlier = earlier.get(&range.start).cloned().unwrap_or_default();
+                    let expected = known.expected(index, &earlier);
                     let stored = self
                         .store_chunk(&file, range.clone(), earlier, expected, checks)
                         .await;
@@ -252,14 +296,16 @@ impl Chunked {
     }
 
     /// Writes the file a manifest describes to `path`, replacing it whole.
-    /// With a `seed`, the file starts as a copy of it and only chunks that
-    /// differ from the seed at the same offset are downloaded.
+    /// With a `seed`, the file starts as a copy of it, sharing its blocks
+    /// where the file system can: only chunks that differ from the seed at
+    /// the same offset are downloaded, and of those only blocks that differ
+    /// are written.
     pub(super) async fn get_file(
         &self,
         digest: &str,
         path: &Path,
         seed: Option<&Seed>,
-    ) -> Result<(), EngineError> {
+    ) -> Result<Filled, EngineError> {
         const OP: &str = "fetch";
         let manifest = self
             .chunks
@@ -269,16 +315,22 @@ impl Chunked {
         // A name of this attempt's own: blocking writes of an attempt that
         // was abandoned mid-way land in its file, never in this one.
         let staging = Staging::beside(path).map_err(|error| EngineError::io(OP, error))?;
-        let seed = match seed {
-            Some(seed) if copy_seed(seed, staging.path()).await? => Some(seed),
-            _ => None,
+        let (seed, mut filled) = match seed {
+            Some(seed) => match copy_seed(seed, staging.path()).await? {
+                Ok(copied) => (Some(seed), Filled::over_copy(copied)),
+                Err(why) => (None, Filled::new(Start::Empty(Some(why)))),
+            },
+            None => (None, Filled::new(Start::Empty(None))),
         };
-        let file = if seed.is_some() {
-            fs::OpenOptions::new().write(true).open(staging.path())
-        } else {
-            File::create(staging.path())
-        }
-        .map_err(|error| EngineError::io(OP, error))?;
+        let start = filled.start;
+        // Read as well: what the seed holds is compared with what comes.
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(seed.is_none())
+            .open(staging.path())
+            .map_err(|error| EngineError::io(OP, error))?;
         file.set_len(manifest.disk_len)
             .map_err(|error| EngineError::io(OP, error))?;
         let file = Arc::new(file);
@@ -298,23 +350,17 @@ impl Chunked {
             .map_err(|error| EngineError::caused_by(ErrorKind::Transient, OP, error))?
             .map_err(|error| EngineError::io(OP, error))?;
         }
-        let downloaded: u64 = reads.iter().map(|(_, length, ..)| length).sum();
-        tracing::debug!(
-            path = %path.display(),
-            local_mib = local >> 20,
-            downloaded_mib = downloaded >> 20,
-            "fetching file"
-        );
+        filled.kept(local);
         // Every download runs to its end, so nothing writes into the file
         // once this returns; after the first failure the rest are skipped.
         // Chunks that follow one another in a pack come in one read.
         let stop = CancellationToken::new();
-        let results: Vec<Result<(), EngineError>> = stream::iter(runs(reads))
+        let results: Vec<Result<Filled, EngineError>> = stream::iter(runs(reads))
             .map(|run| {
                 let file = Arc::clone(&file);
                 let stop = stop.clone();
                 async move {
-                    let written = self.fetch_run(file, run, &stop).await;
+                    let written = self.fetch_run(file, start, run, &stop).await;
                     if written.is_err() {
                         stop.cancel();
                     }
@@ -324,23 +370,27 @@ impl Chunked {
             .buffer_unordered(DOWNLOADS_PER_FILE)
             .collect()
             .await;
-        results.into_iter().collect::<Result<(), _>>()?;
+        for result in results {
+            filled.add(&result?);
+        }
         drop(file);
         tokio::task::spawn_blocking(move || staging.publish())
             .await
             .map_err(|error| EngineError::caused_by(ErrorKind::Transient, OP, error))?
-            .map_err(|error| EngineError::io(OP, error))
+            .map_err(|error| EngineError::io(OP, error))?;
+        Ok(filled)
     }
 
     /// Downloads `run`, chunks that follow one another (see [`runs`]), with
-    /// one read, and writes each where it goes in `file`; nothing once
-    /// `stop` fired.
+    /// one read, and writes what each changes of `file`, which began as
+    /// `start`, where it goes; nothing once `stop` fired.
     async fn fetch_run(
         &self,
         file: Arc<File>,
+        start: Start,
         run: Vec<Read>,
         stop: &CancellationToken,
-    ) -> Result<(), EngineError> {
+    ) -> Result<Filled, EngineError> {
         const OP: &str = "fetch";
         let plains = {
             let _permit = self
@@ -349,7 +399,7 @@ impl Chunked {
                 .await
                 .map_err(|error| EngineError::caused_by(ErrorKind::Transient, OP, error))?;
             if stop.is_cancelled() {
-                return Ok(());
+                return Ok(Filled::new(start));
             }
             let references: Vec<ChunkRef> = run
                 .iter()
@@ -365,15 +415,16 @@ impl Chunked {
             plains
         };
         tokio::task::spawn_blocking(move || {
+            let mut filled = Filled::new(start);
             for ((at, length, _, within), plain) in run.into_iter().zip(plains) {
-                let start = usize::try_from(within).unwrap_or(usize::MAX);
+                let from = usize::try_from(within).unwrap_or(usize::MAX);
                 let bytes = usize::try_from(length)
                     .ok()
-                    .and_then(|length| plain.get(start..start.checked_add(length)?))
+                    .and_then(|length| plain.get(from..from.checked_add(length)?))
                     .ok_or_else(|| io::Error::other("extent outside its chunk"))?;
-                file.write_all_at(bytes, at)?;
+                put_changed(&file, bytes, at, &mut filled)?;
             }
-            Ok(())
+            Ok(filled)
         })
         .await
         .map_err(|error| EngineError::caused_by(ErrorKind::Transient, OP, error))?
@@ -388,27 +439,31 @@ pub(super) enum Prepared {
     New(EncodedChunk),
 }
 
+/// The chunk of an earlier copy that holds `range` whole, if one has the
+/// hash the range is `expected` to: then nothing need be read.
+fn unread(range: &Range<u64>, earlier: &[Reusable], expected: Option<Hash>) -> Option<Reusable> {
+    let expected = expected?;
+    earlier
+        .iter()
+        .filter(|reusable| holds_whole(reusable, range))
+        .find(|reusable| hash_from_hex(&reusable.reference.hash) == Ok(expected))
+        .cloned()
+}
+
+fn holds_whole(reusable: &Reusable, range: &Range<u64>) -> bool {
+    u64::from(reusable.reference.plain_len) == range.end - range.start
+}
+
 /// Reads `range` and decides how to store it: as zeros, as a chunk an
 /// earlier copy holds there if the bytes are the same (the first that
-/// matches), or as a new chunk. With `expected`, the range's hash from the
-/// image's chunk map, an unchanged chunk is recognised without reading it,
-/// and a chunk read is checked.
+/// matches), or as a new chunk. With `expected`, the hash the range has,
+/// what is read is checked against it.
 fn prepare(
     file: &File,
     range: Range<u64>,
     earlier: &[Reusable],
     expected: Option<Hash>,
 ) -> Result<Prepared, StorageError> {
-    let whole =
-        |reusable: &&Reusable| u64::from(reusable.reference.plain_len) == range.end - range.start;
-    if let Some(expected) = expected
-        && let Some(found) = earlier
-            .iter()
-            .filter(whole)
-            .find(|reusable| hash_from_hex(&reusable.reference.hash) == Ok(expected))
-    {
-        return Ok(Prepared::Known(found.clone()));
-    }
     let length = usize::try_from(range.end - range.start)
         .map_err(|_| StorageError::Invalid("chunk length"))?;
     let mut plain = vec![0_u8; length];
@@ -428,7 +483,7 @@ fn prepare(
     let hex = hash.to_hex();
     if let Some(found) = earlier
         .iter()
-        .filter(whole)
+        .filter(|reusable| holds_whole(reusable, &range))
         .find(|reusable| hex.as_str() == reusable.reference.hash)
     {
         return Ok(Prepared::Known(found.clone()));
@@ -446,14 +501,24 @@ pub(super) async fn prepare_blocking(
 ) -> Result<Prepared, EngineError> {
     const OP: &str = "archive";
     let file = Arc::clone(file);
+    let length = range.end - range.start;
     let _permit = permits
         .acquire()
         .await
         .map_err(|error| EngineError::caused_by(ErrorKind::Transient, OP, error))?;
-    tokio::task::spawn_blocking(move || prepare(&file, range, &earlier, expected))
-        .await
-        .map_err(|error| EngineError::caused_by(ErrorKind::Transient, OP, error))?
-        .map_err(|error| storage_error(OP, error))
+    let prepared = tokio::task::spawn_blocking(move || {
+        if let Some(found) = unread(&range, &earlier, expected) {
+            return Ok((Prepared::Known(found), false));
+        }
+        prepare(&file, range, &earlier, expected).map(|prepared| (prepared, true))
+    })
+    .await
+    .map_err(|error| EngineError::caused_by(ErrorKind::Transient, OP, error))?;
+    let (prepared, read) = prepared.map_err(|error| storage_error(OP, error))?;
+    if read {
+        crate::observe::notes::bytes("read", length);
+    }
+    Ok(prepared)
 }
 
 /// A complete manifest from the stored chunks, with every gap between them
@@ -583,21 +648,26 @@ fn plan(extents: Vec<Extent>, seed: Option<&Seed>) -> Result<Plan, EngineError> 
     Ok(plan)
 }
 
-/// Starts `staging` as a copy of `seed`'s file. Returns whether the copy
-/// matches the seed's hashes; a file replaced since they were taken does
-/// not, and the fetch then starts from an empty file instead.
-async fn copy_seed(seed: &Seed, staging: &Path) -> Result<bool, EngineError> {
+/// Starts `staging` as a copy of `seed`'s file and returns how many bytes
+/// that wrote, or why the fetch must start from an empty file instead: a
+/// file replaced since the seed's hashes were taken does not match them.
+async fn copy_seed(seed: &Seed, staging: &Path) -> Result<Result<u64, NoSeed>, EngineError> {
     let (from, to) = (seed.path.clone(), staging.to_owned());
     let identity = seed.identity;
     let copied = tokio::task::spawn_blocking(move || {
-        crate::layout::copy_sparse(&from, &to)?;
-        Ok::<_, io::Error>(Identity::of(&from)? == identity)
+        let bytes = crate::layout::copy_counted(&File::open(&from)?, &to)?;
+        let same = Identity::of(&from)? == identity;
+        Ok::<_, io::Error>(if same {
+            Ok(bytes)
+        } else {
+            Err(NoSeed::Changed)
+        })
     })
     .await
     .map_err(|error| EngineError::caused_by(ErrorKind::Transient, "fetch", error))?;
     Ok(copied.unwrap_or_else(|error| {
-        tracing::debug!(%error, "could not start from the base image");
-        false
+        tracing::warn!(%error, "could not start a disk from its image");
+        Err(NoSeed::Unreadable)
     }))
 }
 

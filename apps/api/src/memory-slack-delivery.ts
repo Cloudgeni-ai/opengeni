@@ -9,10 +9,8 @@ import {
 } from "@opengeni/db";
 import { startWakeablePump } from "./queue-wake-pump";
 import { sanitizeSlackPublicationText, type ApiRouteDeps } from "@opengeni/core";
-import {
-  createOpenGeniSlackBotInteractionClient,
-  SlackBotProviderError,
-} from "./integrations/slack-bot";
+import { createOpenGeniSlackBotInteractionClient } from "./integrations/slack-bot/create-client";
+import { SlackBotProviderError } from "./integrations/slack-bot/api";
 
 const DELIVERY_LEASE_MS = 30_000;
 const MAX_DELIVERY_ATTEMPTS = 8;

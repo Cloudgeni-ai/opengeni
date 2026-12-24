@@ -17,7 +17,7 @@ and the zod-free refusal leaf `packages/contracts/src/session-usage-limit-refusa
 storage, settlement and import in `packages/db/src/session-usage-limits.ts`; authority, edge admission and
 write rules in `packages/core/src/session-usage-limits.ts`; worker admission in
 `apps/worker/src/activities/agent-turn/admission.ts`; HTTP routes in
-`apps/api/src/routes/sessions.ts`; diagnostics in
+`apps/api/src/routes/sessions/`; diagnostics in
 `packages/core/src/session-usage-limit-metrics.ts`. Workspace and member
 spending ceilings are a separate feature: see [usage allowances](usage-allowances.md).
 

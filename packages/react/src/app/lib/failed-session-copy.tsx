@@ -344,9 +344,12 @@ export function failedSessionCopy(
       ...(diagnostic ? { detail: diagnostic } : {}),
     };
   }
-  // Require an explicit claim about the model itself, not e.g. its connection
-  // or service being unavailable.
+  // The worker's `model_unavailable` code says the model can't run (removed,
+  // retired, or its connection gone or changed). Uncoded text must make an
+  // explicit claim about the model itself, not e.g. its connection or service
+  // being unavailable.
   const unavailableModel =
+    code === "model_unavailable" ||
     /\bmodel(?:\s+[`'"][^`'"]+[`'"])?\s+(?:(?:is|was)\s+)?(?:not supported|not available|unavailable|does not exist)\b/i.test(
       recorded ?? "",
     );

@@ -10,7 +10,6 @@ import {
   createSession,
   getRetainedScreenshotArtifact,
   getSessionRetainedScreenshotArtifacts,
-  getWorkspaceScreenshotQuota,
   initializeSessionStartAtomically,
   prepareRetainedScreenshotArtifact,
   promoteRetainedScreenshotMaintenanceCleanup,
@@ -25,19 +24,20 @@ import {
   createRetainedScreenshotMaintenanceActivities,
   type RetainedScreenshotMaintenanceActivityOptions,
 } from "../src/activities/retained-screenshot-reaper";
+import { compactRetainedScreenshotHistory } from "../src/activities/retained-screenshots/run-state";
+import { inlineImagesFromToolResultItem } from "../src/activities/retained-screenshots/inline-images";
 import {
-  compactRetainedScreenshotHistory,
-  inlineImagesFromToolResultItem,
   materializeRetainedScreenshotHistory,
   RETAINED_SCREENSHOT_INCOMPLETE_READ_RETRY_DELAYS_MS,
   RETAINED_SCREENSHOT_READ_CONCURRENCY,
   retainComputerScreenshot,
   retainSessionScreenshot,
-  validateComputerScreenshot,
-} from "../src/activities/retained-screenshots";
-import { agentRunFailurePayload } from "../src/activities/agent-turn/errors";
+} from "../src/activities/retained-screenshots/history";
+import { validateComputerScreenshot } from "../src/activities/retained-screenshots/validation";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
 import { RetainedAttachmentUnavailableError } from "../src/activities/retained-image-unavailable";
 import type { ActivityServices } from "../src/activities/types";
+import { getWorkspaceScreenshotQuota } from "../../../packages/db/test/helpers/media-rows";
 
 const PNG = Uint8Array.from(
   Buffer.from(
@@ -1395,9 +1395,11 @@ describe("retained screenshot lifecycle fences", () => {
     }).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(RetainedAttachmentUnavailableError);
     expect((failure as Error).cause).toBe(refused);
-    // A connection reset from storage is never reported as the model provider failing.
+    // A connection reset from storage is never reported as the model provider
+    // failing: the store is unreachable, so the turn waits for it.
+    expect((failure as RetainedAttachmentUnavailableError).storageUnreachable).toBe(true);
     expect(agentRunFailurePayload(failure)).toMatchObject({
-      code: "retained_attachment_unavailable",
+      code: "object_storage_unavailable",
       retryable: true,
     });
   }, 180_000);

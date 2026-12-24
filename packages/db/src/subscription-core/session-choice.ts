@@ -41,7 +41,7 @@ import {
   type Database,
 } from "../database";
 import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "../lossless-json";
-import { lockSessionEventWriteRows } from "../session-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import {
   readSubscriptionEffectiveSettings,
   resolveSubscriptionConnectionId,
@@ -381,19 +381,17 @@ export async function readSubscriptionCoreSessionAccountChoice(
         : null;
       const bindings = stored
         .filter((row) => !input.disabledProviders?.includes(row.provider))
-        .map(
-          (binding): SubscriptionCoreSessionChoiceBinding => ({
-            provider: binding.provider,
-            connectionId: connections.some(
-              (connection) =>
-                connection.provider === binding.provider &&
-                connection.connectionId === binding.connection_id,
-            )
-              ? binding.connection_id
-              : null,
-            choice: binding.choice === "explicit" ? "explicit" : "automatic",
-          }),
-        );
+        .map((binding): SubscriptionCoreSessionChoiceBinding => ({
+          provider: binding.provider,
+          connectionId: connections.some(
+            (connection) =>
+              connection.provider === binding.provider &&
+              connection.connectionId === binding.connection_id,
+          )
+            ? binding.connection_id
+            : null,
+          choice: binding.choice === "explicit" ? "explicit" : "automatic",
+        }));
       return {
         serving:
           serving?.success && !input.disabledProviders?.includes(serving.data.provider)

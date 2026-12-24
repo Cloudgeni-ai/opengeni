@@ -542,11 +542,79 @@ pub(crate) fn copy_sparse(from: &Path, to: &Path) -> io::Result<()> {
     copy_file(&File::open(from)?, to)
 }
 
+/// How a new sandbox's disk may be made from its image or template.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Copying {
+    /// As a clone that shares every block of its source, or not at all:
+    /// where it cannot be one it fails (see [`is_unshared`]), with nothing
+    /// written.
+    Shared,
+    /// Like [`copy_sparse`], writing out what cannot be shared.
+    Whole,
+}
+
+impl Copying {
+    /// Makes the new file `to` hold what `from` does.
+    pub(crate) fn copy(self, from: &Path, to: &Path) -> io::Result<()> {
+        match self {
+            Self::Shared => clone_whole(&File::open(from)?, to),
+            Self::Whole => copy_sparse(from, to),
+        }
+    }
+}
+
+/// Why a file could not be cloned; see [`is_unshared`].
+#[derive(Debug, thiserror::Error)]
+#[error("cloning the file failed: {0}")]
+struct NotCloned(io::Error);
+
+/// Whether `error` says that a file could not share another's blocks,
+/// rather than that one of them could not be opened or made.
+pub(crate) fn is_unshared(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(<dyn std::error::Error + Send + Sync>::is::<NotCloned>)
+}
+
+/// What failing to clone a file with `error` means: that its blocks cannot
+/// be shared, unless there was no room to note that they are, which passes
+/// and leaves none for a copy either.
+fn not_cloned(error: io::Error) -> io::Error {
+    match error.kind() {
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => error,
+        _ => io::Error::other(NotCloned(error)),
+    }
+}
+
+/// Makes the new file `to` a clone of `source`.
+fn clone_whole(source: &File, to: &Path) -> io::Result<()> {
+    let target = File::create(to)?;
+    clone_contents(source, &target).map_err(not_cloned)?;
+    target.sync_all()
+}
+
+#[cfg(target_os = "linux")]
+fn clone_contents(source: &File, target: &File) -> io::Result<()> {
+    rustix::fs::ioctl_ficlone(target, source).map_err(io::Error::from)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn clone_contents(_: &File, _: &File) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 /// Copies the open file `source` to a new file `to` like [`copy_sparse`].
 pub(crate) fn copy_file(source: &File, to: &Path) -> io::Result<()> {
+    copy_counted(source, to).map(drop)
+}
+
+/// Copies like [`copy_file`] and returns how many bytes that wrote: none
+/// where the copy shares the source's extents.
+pub(crate) fn copy_counted(source: &File, to: &Path) -> io::Result<u64> {
     let target = File::create(to)?;
-    copy_contents(source, &target)?;
-    target.sync_all()
+    let written = copy_contents(source, &target)?;
+    target.sync_all()?;
+    Ok(written)
 }
 
 /// A file being written beside `target` under a name of its own, so work
@@ -755,13 +823,16 @@ pub(crate) fn allocation_unit(dir: &Path) -> io::Result<u64> {
     result
 }
 
+/// Makes the empty `target` hold what `source` does, and returns how many
+/// bytes that wrote: none where the two share their extents from now on.
 #[cfg(target_os = "linux")]
-fn copy_contents(source: &File, target: &File) -> io::Result<()> {
+fn copy_contents(source: &File, target: &File) -> io::Result<u64> {
     use rustix::fs::SeekFrom;
 
     if rustix::fs::ioctl_ficlone(target, source).is_ok() {
-        return Ok(());
+        return Ok(0);
     }
+    let mut written = 0;
     let length = source.metadata()?.len();
     target.set_len(length)?;
     let mut offset = 0_u64;
@@ -773,9 +844,10 @@ fn copy_contents(source: &File, target: &File) -> io::Result<()> {
         };
         let end = rustix::fs::seek(source, SeekFrom::Hole(start)).map_err(io::Error::from)?;
         copy_range(source, target, start, end)?;
+        written += end - start;
         offset = end;
     }
-    Ok(())
+    Ok(written)
 }
 
 /// Whether files under `dir` can share extents: then a save's merge clones
@@ -849,8 +921,8 @@ fn copy_range(source: &File, target: &File, start: u64, end: u64) -> io::Result<
 }
 
 #[cfg(not(target_os = "linux"))]
-fn copy_contents(mut source: &File, mut target: &File) -> io::Result<()> {
-    io::copy(&mut source, &mut target).map(drop)
+fn copy_contents(mut source: &File, mut target: &File) -> io::Result<u64> {
+    io::copy(&mut source, &mut target)
 }
 
 #[cfg(test)]
@@ -1023,6 +1095,21 @@ pub(crate) mod tests {
         copy_sparse(&from, &to).unwrap();
         assert_eq!(fs::read(&from).unwrap(), fs::read(&to).unwrap());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Files that cannot share blocks have new disks copied from then on;
+    /// a disk that is full for now does not.
+    #[test]
+    fn a_full_disk_does_not_say_that_files_cannot_be_cloned() {
+        use rustix::io::Errno;
+        for error in [Errno::XDEV, Errno::INVAL, Errno::OPNOTSUPP, Errno::IO] {
+            assert!(is_unshared(&not_cloned(error.into())), "{error}");
+        }
+        for error in [Errno::NOSPC, Errno::DQUOT] {
+            let left = not_cloned(error.into());
+            assert!(!is_unshared(&left), "{error}");
+            assert_eq!(left.raw_os_error(), Some(error.raw_os_error()));
+        }
     }
 
     #[test]

@@ -2,19 +2,20 @@ import { afterEach, describe, expect, test } from "bun:test";
 import type { SessionTurn, TimelineAnnotation } from "@opengeni/sdk";
 import { act } from "react";
 
+import { SessionChrome } from "../src/components/session-chrome";
 import {
-  SessionChrome,
   sessionChromeGoalPillExplanation,
   sessionChromeGoalPillLabel,
   sessionChromeGoalPillState,
   sessionChromeInitialActive,
-  sessionChromeNeedsYouPresentation,
   sessionChromeShouldOfferQueue,
-  sessionChromeWaitPresentation,
-} from "../src/components/session-chrome";
-import { formatClockTime } from "../src/lib/format";
+} from "../src/components/session-chrome/goal-pill";
+import { sessionChromeNeedsYouPresentation } from "../src/components/session-chrome/needs-you";
+import { sessionChromeWaitPresentation } from "../src/components/session-chrome/waiting";
+import { formatClockTime } from "../src/lib/clock-time";
 import { sessionInputWait } from "../src/session-list-model";
-import type { ComposerOptimisticMessage, ComposerState } from "../src/hooks/use-composer";
+import type { ComposerOptimisticMessage } from "../src/hooks/use-composer/operation-memory";
+import type { ComposerState } from "../src/hooks/use-composer/types";
 import type { UseGoalResult } from "../src/hooks/use-goal";
 import type { UseTurnQueueResult } from "../src/hooks/use-turn-queue";
 import { fakeTurn } from "./fake-client";
@@ -1163,6 +1164,29 @@ describe("SessionChrome", () => {
       dismiss?.click();
     });
     expect(dismissed).toEqual(["33333333-3333-4333-8333-333333333333"]);
+  });
+
+  test("a worker that can't start is not labelled as one with a question", async () => {
+    const asks = { ...pendingInput(), kind: "child_requires_action" as const };
+    mounted = await renderComponent(
+      <SessionChrome
+        queue={queue({
+          queue: [],
+          pendingInputs: [
+            { ...asks, id: "asks", summary: "Worker w is blocked and needs input." },
+            { ...asks, id: "blocked", summary: "Worker w can't start: it needs approval." },
+          ],
+        })}
+      />,
+    );
+    await act(async () => {
+      mounted!.container
+        .querySelector<HTMLButtonElement>('[aria-label="Session activity"]')
+        ?.click();
+    });
+    const rows = [...mounted.container.querySelectorAll("li")].map((row) => row.textContent);
+    expect(rows[0]).toStartWith("Child needs input");
+    expect(rows[1]).toStartWith("Child can't start");
   });
 
   test("segment switches keep the panel shell and drop native title tooltips", async () => {

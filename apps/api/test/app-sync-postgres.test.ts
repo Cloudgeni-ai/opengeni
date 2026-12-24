@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import { ScheduledTaskAgentConfig, type AccessGrant } from "@opengeni/contracts";
 import {
   eventMatchesTrigger,
+  ScheduledTaskScheduleRefusedError,
+  ScheduledTaskScheduleUnavailableError,
   workspaceActivityEvent,
   type ObjectStorageDependency,
   type SessionWorkflowClient,
@@ -16,6 +18,7 @@ import {
   createEventSource,
   createOrganizationApiKey,
   createScheduledTask,
+  DatabaseTransactionError,
   createScheduledTaskRun,
   createSession,
   EVENT_AUTOMATION_MAX_CHAIN_DEPTH,
@@ -47,15 +50,20 @@ import {
   type SiteToolAccountInventory,
 } from "../src/site-tool-routing";
 import {
+  appSyncStatusForSite,
   createAppSyncFromDefinition,
-  drainAppSyncRuns,
   listAppSyncDefinitions,
-  runAppSyncNow,
-  type AppSyncDeps,
-  type AppSyncToolCaller,
-} from "../src/app-sync/service";
+} from "../src/app-sync/manage";
+import { drainAppSyncRuns, runAppSyncNow } from "../src/app-sync/run";
+import { type AppSyncDeps, type AppSyncToolCaller } from "../src/app-sync/context";
 import { readSiteSharedSyncTools } from "../src/workspace-tool-target";
-import { keepSyncToolDataMarked, markToolData } from "../src/site-tool-data";
+import {
+  keepSyncToolDataMarked,
+  markToolData,
+  markToolDataBeforeSyncWrite,
+} from "../src/site-tool-data";
+import { setSiteDataCollectionAudience } from "../src/site-data/operations";
+import { holdRowLocks, waitForBlockedSessions } from "./helpers/row-lock";
 
 // App data sync against PostgreSQL as the restricted application role. The
 // connected tool is a fake; everything else (automations, run history, Site
@@ -413,6 +421,116 @@ test("a failing tool fails the run in history and shows as the App's last sync e
   expect(status.json.syncs[0].lastRun.error).toContain("rate limited");
   const listed = await f.request(f.owner, "GET", `/${f.siteId}/syncs`);
   expect(listed.json.syncs[0].lastRun.error).toContain("rate limited");
+
+  // Somebody outside the workspace learns that it failed, not what the tool said.
+  const published = async (access: "member" | "invited" | "user" | "guest") => {
+    const { syncs } = await appSyncStatusForSite(
+      f.deps,
+      {
+        kind: "published_viewer",
+        accountId: f.accountId,
+        workspaceId: f.workspace.id,
+        site: {
+          id: f.siteId,
+          title: "Orders",
+          status: "active",
+          visibility: "workspace",
+          ownerSubjectId: f.owner.subjectId,
+          createdBySubjectId: f.owner.subjectId,
+        },
+        principal: access === "guest" ? "guest:visitor" : `user:${f.alice.subjectId}`,
+        guest: access === "guest",
+        access,
+      },
+      f.siteId,
+    );
+    return syncs[0]!.lastRun;
+  };
+  expect((await published("member"))?.error).toContain("rate limited");
+  for (const access of ["invited", "user", "guest"] as const)
+    expect(await published(access)).toMatchObject({
+      status: "failed",
+      error: "The last run failed",
+    });
+  // An error or a record holding a NUL character, which the database can't
+  // store, still settles the run with a reason.
+  const nulError: AppSyncToolCaller = async () =>
+    ({ isError: true, content: [{ type: "text", text: "bad\u0000 gateway" }] }) as never;
+  const settled = await runAppSyncNow(f.deps, f.owner.grant, f.siteId, syncId, nulError);
+  expect(settled.lastRun).toMatchObject({ status: "failed" });
+  const recorded = await f.request(f.owner, "GET", `/${f.siteId}/syncs`);
+  expect(recorded.json.syncs[0].lastRun.error).toContain("bad gateway");
+  const nulRecord = fakeTool(() => [{ id: "o-1", note: "a\u0000b" }]);
+  const refused = await runAppSyncNow(f.deps, f.owner.grant, f.siteId, syncId, nulRecord.callTool);
+  expect(refused.lastRun).toMatchObject({ status: "failed" });
+  expect(refused.lastRun.error).toContain("NUL character");
+});
+
+test("a run the database fails records a plain error, never the SQL or the records' values", async () => {
+  const f = await fixture();
+  await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, { accessMode: "shared" });
+  const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
+    name: "Orders",
+    collection: "orders",
+    tool,
+    key: "id",
+    schedule: { type: "manual" },
+  });
+  expect(created.status, JSON.stringify(created.json)).toBe(201);
+  const syncId = String(created.json.id);
+  // The record write fails in the database, as a real failure would.
+  const name = `fail_records_${f.workspace.id.replaceAll("-", "")}`;
+  await shared.admin.unsafe(
+    `create function ${name}() returns trigger language plpgsql security definer as $$
+      begin raise exception 'injected record write failure'; end $$`,
+  );
+  await shared.admin.unsafe(
+    `create trigger ${name} before insert or update on site_data_records for each row
+      when (new.workspace_id = '${f.workspace.id}') execute function ${name}()`,
+  );
+  const marker = `tool-data-${crypto.randomUUID()}`;
+  const logged: unknown[] = [];
+  const deps = {
+    ...f.deps,
+    observability: {
+      ...f.deps.observability,
+      warn: (...args: unknown[]) => void logged.push(args),
+    },
+  } as typeof f.deps;
+  try {
+    const fake = fakeTool(() => [{ id: "o-1", note: marker }]);
+    const run = await runAppSyncNow(deps, f.owner.grant, f.siteId, syncId, fake.callTool);
+    expect(run.lastRun.status).toBe("failed");
+    expect(run.lastRun.error).toBe("The sync stopped on a database error. Try again later.");
+  } finally {
+    await shared.admin.unsafe(`drop trigger ${name} on site_data_records`);
+    await shared.admin.unsafe(`drop function ${name}()`);
+  }
+  // Stored and shown without the SQL or values; the log keeps the database's own message.
+  const runs = await listScheduledTaskRuns(f.deps.db, f.workspace.id, syncId);
+  expect(runs.map((run) => run.status)).toEqual(["failed"]);
+  const status = await f.request(f.alice, "GET", `/${f.siteId}/data/syncs`);
+  for (const shown of [JSON.stringify(runs), JSON.stringify(status.json)]) {
+    expect(shown).not.toContain(marker);
+    expect(shown).not.toContain("site_data_records");
+  }
+  expect(JSON.stringify(logged)).toContain("injected record write failure");
+  expect(JSON.stringify(logged)).not.toContain(marker);
+
+  // A transaction that failed to get a connection or commit reads the same.
+  const lost = fakeTool(
+    () =>
+      new DatabaseTransactionError(
+        "settlement",
+        Object.assign(new Error("terminating connection due to administrator command"), {
+          name: "PostgresError",
+          code: "57P01",
+        }),
+      ),
+  );
+  const again = await runAppSyncNow(deps, f.owner.grant, f.siteId, syncId, lost.callTool);
+  expect(again.lastRun.error).toBe("The sync stopped on a database error. Try again later.");
+  expect(JSON.stringify(logged.at(-1))).toContain("terminating connection");
 });
 
 test("a personal sync fills only the opted-in person's own records", async () => {
@@ -1052,6 +1170,29 @@ test("changing what a personal sync runs clears its opt-ins", async () => {
   expect(renamed.status, JSON.stringify(renamed.json)).toBe(200);
   expect(await optedIn()).toBe(true);
 
+  // Ending the opt-ins is part of the change: when it fails, nothing is saved.
+  const trigger = `keep_opt_ins_${f.workspace.id.replaceAll("-", "")}`;
+  await shared.admin.unsafe(
+    `create function ${trigger}() returns trigger language plpgsql security definer as $$
+      begin raise exception 'injected opt-in failure'; end $$`,
+  );
+  await shared.admin.unsafe(
+    `create trigger ${trigger} before delete on app_sync_subscriptions for each row
+      when (old.workspace_id = '${f.workspace.id}') execute function ${trigger}()`,
+  );
+  try {
+    const failed = await f.request(f.owner, "PATCH", `/${f.siteId}/syncs/${syncId}`, {
+      arguments: { status: "all" },
+    });
+    expect(failed.status).toBeGreaterThanOrEqual(500);
+  } finally {
+    await shared.admin.unsafe(`drop trigger ${trigger} on app_sync_subscriptions`);
+    await shared.admin.unsafe(`drop function ${trigger}()`);
+  }
+  const kept = await f.request(f.owner, "GET", `/${f.siteId}/syncs`);
+  expect(kept.json.syncs[0].arguments).toEqual({ status: "open" });
+  expect(await optedIn()).toBe(true);
+
   // New arguments: people opt in again.
   const changed = await f.request(f.owner, "PATCH", `/${f.siteId}/syncs/${syncId}`, {
     arguments: { status: "all" },
@@ -1066,6 +1207,21 @@ test("changing what a personal sync runs clears its opt-ins", async () => {
     tool: { serverId: "orders-server", toolName: "list_all_orders" },
   });
   expect(await optedIn()).toBe(false);
+
+  // And new paging, which fills in arguments of its own. Saving it unchanged keeps consent.
+  await f.request(f.alice, "PUT", `/${f.siteId}/syncs/${syncId}/subscription`);
+  expect(await optedIn()).toBe(true);
+  const page = async (body: Record<string, unknown>) => {
+    const paged = await f.request(f.owner, "PATCH", `/${f.siteId}/syncs/${syncId}`, body);
+    expect(paged.status, JSON.stringify(paged.json)).toBe(200);
+    return await optedIn();
+  };
+  const paging = { mode: "cursor", cursorPath: "next", cursorArgument: "after" };
+  expect(await page({ paging })).toBe(false);
+  await f.request(f.alice, "PUT", `/${f.siteId}/syncs/${syncId}/subscription`);
+  expect(await page({ paging })).toBe(true);
+  expect(await page({ name: "My orders" })).toBe(true);
+  expect(await page({ paging: null })).toBe(false);
 });
 
 test("each person's run uses their own account, and a new owner's shared sync uses theirs", async () => {
@@ -1448,9 +1604,16 @@ test("a writer's mark right before a reset stays, even when the target was marke
 test("a shared-account mark raises the shared flag of an existing mark and nothing lowers it", async () => {
   const f = await fixture();
   const scope = { accountId: f.accountId, workspaceId: f.workspace.id };
+  // A sync edit keeps marking only a members-only target; its marker row is not a mark.
+  const defined = await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
+    accessMode: "shared_read",
+    audience: "members",
+  });
+  expect(defined.status, JSON.stringify(defined.json)).toBe(201);
   const marks = async () =>
     await shared.admin<{ connector: string; route: string; shared: boolean }[]>`
-      select connector, route, shared from site_tool_data_sources where site_id = ${f.siteId}`;
+      select connector, route, shared from site_tool_data_sources where site_id = ${f.siteId}
+        and not (connector = 'vault' and route = 'members')`;
   // A sync edit keeps its target marked first, without knowing the route is
   // a shared account.
   await keepSyncToolDataMarked({ db: db.db }, scope, f.siteId, {
@@ -1528,6 +1691,701 @@ test("editing a shared sync keeps its old target's mark time, so a reset right a
   expect(reset.status, JSON.stringify(reset.json)).toBe(200);
   expect(await read("orders")).toBe(200);
   expect(await read("archive")).toBe(403);
+});
+
+test("a shared sync fills only a members-only collection, checked when it writes", async () => {
+  const f = await fixture();
+  const define = (audience?: "app" | "members") =>
+    f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
+      accessMode: "shared_read",
+      ...(audience ? { audience } : {}),
+    });
+  expect((await define("app")).status).toBe(201);
+  const sync = {
+    name: "Orders",
+    collection: "orders",
+    tool,
+    key: "id",
+    schedule: { type: "manual" },
+  };
+  // Saving a shared sync into a collection set for everyone the app reaches
+  // is refused, and the manager's choice stays.
+  const refused = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, sync);
+  expect(refused.status, JSON.stringify(refused.json)).toBe(422);
+  expect(JSON.stringify(refused.json)).toContain("set for everyone the app reaches (app)");
+  // A definition that names no audience keeps the chosen one.
+  expect((await define()).json.audience).toBe("app");
+  expect((await f.request(f.owner, "POST", `/${f.siteId}/syncs`, sync)).status).toBe(422);
+  expect(await collectionAudience(f.siteId, "orders")).toBe("app");
+
+  expect((await define("members")).status).toBe(200);
+  const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, sync);
+  expect(created.status, JSON.stringify(created.json)).toBe(201);
+  const syncId = String(created.json.id);
+
+  // Widened while still empty (allowed), the run itself refuses to write.
+  expect((await define("app")).status).toBe(200);
+  const fake = fakeTool(() => [{ id: "o-1", total: 3 }]);
+  const blocked = await runAppSyncNow(f.deps, f.owner.grant, f.siteId, syncId, fake.callTool);
+  expect(blocked.lastRun.status, JSON.stringify(blocked.lastRun)).toBe("failed");
+  expect(JSON.stringify(blocked.lastRun)).toContain("members");
+  const read = async (who: typeof f.alice) =>
+    await f.request(who, "POST", `/${f.siteId}/data/query`, { collection: "orders" });
+  expect((await read(f.owner)).json.records).toEqual([]);
+
+  expect((await define("members")).status).toBe(200);
+  const run = await runAppSyncNow(f.deps, f.owner.grant, f.siteId, syncId, fake.callTool);
+  expect(run.lastRun.status, JSON.stringify(run.lastRun)).toBe("succeeded");
+  // The release before audiences restricts it by its own mark during a rollout.
+  // Its members-only marker stays beside the sync's mark.
+  const marks = await shared.admin<{ target: string; marker: boolean }[]>`
+    select target, (connector = 'vault' and route = 'members') as marker
+    from site_tool_data_sources where site_id = ${f.siteId} order by 2, 1`;
+  expect(marks).toEqual([
+    { target: "collection:orders", marker: false },
+    { target: "collection:orders", marker: true },
+  ]);
+
+  // Members only is an extra limit: a member who can't use the orders tool
+  // still doesn't see what it fetched; one who can does.
+  inventories(f, { [f.owner.subjectId]: [{ serverId: "orders-server" }] });
+  expect((await read(f.alice)).status).toBe(403);
+  inventories(f, {
+    [f.owner.subjectId]: [{ serverId: "orders-server" }],
+    [f.alice.subjectId]: [{ serverId: "orders-server" }],
+  });
+  const alice = await read(f.alice);
+  expect(alice.status, JSON.stringify(alice.json)).toBe(200);
+  expect(alice.json.records).toHaveLength(1);
+
+  // It can't be widened while it holds records, even after the sync is gone.
+  expect((await f.request(f.owner, "DELETE", `/${f.siteId}/syncs/${syncId}`)).status).toBe(200);
+  const widened = await define("app");
+  expect(widened.status, JSON.stringify(widened.json)).toBe(409);
+  expect(JSON.stringify(widened.json)).toContain("audience_locked");
+  // A manager resets the data; then it widens.
+  const reset = await f.request(f.owner, "POST", `/${f.siteId}/data/collections/orders/reset`, {
+    confirm: true,
+  });
+  expect(reset.status, JSON.stringify(reset.json)).toBe(200);
+  expect((await define("app")).status).toBe(200);
+});
+
+/** A collection's stored audience: null while none was ever chosen. */
+async function collectionAudience(
+  siteId: string,
+  name: string,
+): Promise<string | null | undefined> {
+  const [row] = await shared.admin<{ audience: string | null }[]>`
+    select audience from site_data_collections where site_id = ${siteId} and name = ${name}`;
+  return row?.audience;
+}
+
+/** A target's members-only markers (migration 2088), which the release before audiences reads. */
+async function markerCount(siteId: string, target: string): Promise<number> {
+  const [row] = await shared.admin<{ count: number }[]>`
+    select count(*)::int as count from site_tool_data_sources
+    where site_id = ${siteId} and target = ${target} and connector = 'vault' and route = 'members'`;
+  return row?.count ?? 0;
+}
+
+test("a shared sync into a collection whose audience was never set: saving narrows nothing, its first run makes it members-only", async () => {
+  const f = await fixture();
+  // Guests' and people's records written before any sync stay; the sync's
+  // first run makes them members-only too, as its marks restricted them before.
+  const defined = await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
+    accessMode: "shared",
+  });
+  expect(defined.status, JSON.stringify(defined.json)).toBe(201);
+  expect(defined.json).not.toHaveProperty("audience");
+  const written = await f.request(f.alice, "POST", `/${f.siteId}/data/write`, {
+    operations: [
+      { op: "put", collection: "orders", key: "earlier", data: { id: "earlier", total: 1 } },
+    ],
+  });
+  expect(written.status, JSON.stringify(written.json)).toBe(200);
+  const read = async (who: typeof f.alice) =>
+    await f.request(who, "POST", `/${f.siteId}/data/query`, { collection: "orders" });
+  expect((await read(f.alice)).status).toBe(200);
+  // Alice has no account of the sync's connector.
+  inventories(f, { [f.owner.subjectId]: [{ serverId: "orders-server" }] });
+
+  const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
+    name: "Orders",
+    collection: "orders",
+    tool,
+    key: "id",
+    schedule: { type: "manual" },
+  });
+  expect(created.status, JSON.stringify(created.json)).toBe(201);
+  const syncId = String(created.json.id);
+  // The save chose nothing: the collection has no audience and no marker yet.
+  // The saved sync already limits reads to members who may use its connector.
+  expect(await collectionAudience(f.siteId, "orders")).toBeNull();
+  expect(await markerCount(f.siteId, "collection:orders")).toBe(0);
+  expect((await read(f.alice)).status).toBe(403);
+  inventories(f, {
+    [f.owner.subjectId]: [{ serverId: "orders-server" }],
+    [f.alice.subjectId]: [{ serverId: "orders-server" }],
+  });
+  expect((await read(f.alice)).status).toBe(200);
+
+  const run = await runAppSyncNow(
+    f.deps,
+    f.owner.grant,
+    f.siteId,
+    syncId,
+    fakeTool(() => [{ id: "o-1", total: 3 }]).callTool,
+  );
+  expect(run.lastRun.status, JSON.stringify(run.lastRun)).toBe("succeeded");
+  expect(await collectionAudience(f.siteId, "orders")).toBe("members");
+  expect(await markerCount(f.siteId, "collection:orders")).toBe(1);
+  const described = await f.request(f.owner, "GET", `/${f.siteId}/data`);
+  expect(
+    described.json.collections.find((c: { name: string }) => c.name === "orders").audience,
+  ).toBe("members");
+  // A member who may use the connector reads both records; one who can't, none.
+  const alice = await read(f.alice);
+  expect(alice.status, JSON.stringify(alice.json)).toBe(200);
+  expect(alice.json.records).toHaveLength(2);
+  inventories(f, { [f.owner.subjectId]: [{ serverId: "orders-server" }] });
+  expect((await read(f.alice)).status).toBe(403);
+});
+
+test("saves that fail narrow nothing; a sync the scheduler only couldn't reach yet stays saved", async () => {
+  const f = await fixture();
+  for (const name of ["orders", "archive"]) {
+    const defined = await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/${name}`, {
+      accessMode: "shared_read",
+    });
+    expect(defined.status, JSON.stringify(defined.json)).toBe(201);
+  }
+  const body = (collection: string, schedule: Record<string, unknown>) => ({
+    name: "Orders",
+    collection,
+    tool,
+    key: "id",
+    schedule,
+  });
+  const unchanged = async () => {
+    expect(await collectionAudience(f.siteId, "orders")).toBeNull();
+    expect(await markerCount(f.siteId, "collection:orders")).toBe(0);
+  };
+  // An invalid schedule is refused before anything is written.
+  const invalid = await f.request(
+    f.owner,
+    "POST",
+    `/${f.siteId}/syncs`,
+    body("orders", { type: "interval", everySeconds: 60 }),
+  );
+  expect(invalid.status, JSON.stringify(invalid.json)).toBe(422);
+  await unchanged();
+
+  // The scheduler refuses the new schedule after the task was stored: the
+  // task is removed again, and the collection is as it was.
+  const workflow = f.deps.workflowClient as unknown as {
+    syncScheduledTask: (input: {
+      onFailure?: (tx: never, error: unknown) => Promise<Error | null>;
+    }) => Promise<void>;
+  };
+  const original = workflow.syncScheduledTask;
+  const failWith = (error: Error) => {
+    workflow.syncScheduledTask = async ({ onFailure }) => {
+      const rejected = await db.db.transaction(
+        async (tx) => (await onFailure?.(tx as never, error)) ?? null,
+      );
+      if (rejected) throw rejected;
+    };
+  };
+  const hourly = { type: "interval", everySeconds: 3600 };
+  try {
+    failWith(new ScheduledTaskScheduleRefusedError(new Error("too many schedules")));
+    const refused = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, body("orders", hourly));
+    expect(refused.status, JSON.stringify(refused.json)).toBeGreaterThanOrEqual(400);
+    expect((await f.request(f.owner, "GET", `/${f.siteId}/syncs`)).json.syncs).toEqual([]);
+    await unchanged();
+
+    // A retarget the scheduler refuses is undone, and neither target narrows.
+    workflow.syncScheduledTask = original;
+    const saved = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, body("archive", hourly));
+    expect(saved.status, JSON.stringify(saved.json)).toBe(201);
+    failWith(new ScheduledTaskScheduleRefusedError(new Error("too many schedules")));
+    const retarget = await f.request(f.owner, "PATCH", `/${f.siteId}/syncs/${saved.json.id}`, {
+      collection: "orders",
+      schedule: { type: "interval", everySeconds: 7200 },
+    });
+    expect(retarget.status, JSON.stringify(retarget.json)).toBeGreaterThanOrEqual(400);
+    const [kept] = (await f.request(f.owner, "GET", `/${f.siteId}/syncs`)).json.syncs;
+    expect(kept.collection).toBe("archive");
+    await unchanged();
+    expect(await collectionAudience(f.siteId, "archive")).toBeNull();
+
+    // Only unreachable: the sync stays saved (the scheduler catches up), and
+    // its first run, not the save, makes its collection members-only.
+    failWith(new ScheduledTaskScheduleUnavailableError(new Error("connection refused")));
+    const pending = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, body("orders", hourly));
+    expect(pending.status, JSON.stringify(pending.json)).toBe(201);
+    await unchanged();
+    workflow.syncScheduledTask = original;
+    const run = await runAppSyncNow(
+      f.deps,
+      f.owner.grant,
+      f.siteId,
+      String(pending.json.id),
+      fakeTool(() => [{ id: "o-1" }]).callTool,
+    );
+    expect(run.lastRun.status, JSON.stringify(run.lastRun)).toBe("succeeded");
+    expect(await collectionAudience(f.siteId, "orders")).toBe("members");
+  } finally {
+    workflow.syncScheduledTask = original;
+  }
+});
+
+test("a sync an older release saved or retargeted into a collection never set runs, and its run makes it members-only", async () => {
+  const f = await fixture();
+  for (const name of ["orders", "legacy"])
+    await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/${name}`, {
+      accessMode: "shared_read",
+    });
+  const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
+    name: "Orders",
+    collection: "orders",
+    tool,
+    key: "id",
+    schedule: { type: "manual" },
+  });
+  expect(created.status, JSON.stringify(created.json)).toBe(201);
+  const syncId = String(created.json.id);
+  // An older pod retargets it as it saved syncs: the definition only.
+  await shared.admin`update scheduled_tasks
+    set action = jsonb_set(action, '{collection}', '"legacy"')
+    where id = ${syncId}`;
+  expect(await collectionAudience(f.siteId, "legacy")).toBeNull();
+  const run = await runAppSyncNow(
+    f.deps,
+    f.owner.grant,
+    f.siteId,
+    syncId,
+    fakeTool(() => [{ id: "l-1" }]).callTool,
+  );
+  expect(run.lastRun.status, JSON.stringify(run.lastRun)).toBe("succeeded");
+  expect(await collectionAudience(f.siteId, "legacy")).toBe("members");
+  expect(await markerCount(f.siteId, "collection:legacy")).toBe(1);
+  // The collection the newer save pointed at, never filled, chose nothing.
+  expect(await collectionAudience(f.siteId, "orders")).toBeNull();
+
+  // An older pod's own run marks without looking at audiences; migration
+  // 2088's trigger makes a collection never set members-only before it writes.
+  await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/older`, {
+    accessMode: "shared_read",
+  });
+  await markSiteToolData(db.db, { accountId: f.accountId, workspaceId: f.workspace.id }, f.siteId, [
+    { target: "collection:older", connector: "orders", route: "orders-server", shared: true },
+  ]);
+  expect(await collectionAudience(f.siteId, "older")).toBe("members");
+});
+
+test("a widening that races a shared sync's first run into a collection never set holds; nothing is stored", async () => {
+  const f = await fixture();
+  await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
+    accessMode: "shared_read",
+  });
+  const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
+    name: "Orders",
+    collection: "orders",
+    tool,
+    key: "id",
+    schedule: { type: "manual" },
+  });
+  expect(created.status, JSON.stringify(created.json)).toBe(201);
+  const syncId = String(created.json.id);
+  const stored = async () =>
+    (
+      await shared.admin<{ audience: string | null; record_count: number }[]>`
+        select audience, record_count::int as record_count from site_data_collections
+        where site_id = ${f.siteId} and name = 'orders'`
+    )[0];
+
+  // The run's first mark and a manager's explicit app both wait on the
+  // collection's row; whichever goes first, the manager's choice holds.
+  const lock = await holdRowLocks(
+    shared.adminUrl,
+    (tx) => tx`select 1 from site_data_collections
+      where site_id = ${f.siteId} and name = 'orders' for update`,
+  );
+  expect(lock.rows).toHaveLength(1);
+  const running = runAppSyncNow(
+    f.deps,
+    f.owner.grant,
+    f.siteId,
+    syncId,
+    fakeTool(() => [{ id: "o-1" }]).callTool,
+  );
+  await waitForBlockedSessions(shared.admin, 1);
+  let settled = false;
+  const widening = f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
+    accessMode: "shared_read",
+    audience: "app",
+  });
+  void widening.finally(() => {
+    settled = true;
+  });
+  await waitForBlockedSessions(shared.admin, 2, () => settled);
+  await lock.release();
+  const [run, widened] = await Promise.all([running, widening]);
+  expect(widened.status, JSON.stringify(widened.json)).toBe(200);
+  expect(run.lastRun.status, JSON.stringify(run.lastRun)).toBe("failed");
+  expect(await stored()).toEqual({ audience: "app", record_count: 0 });
+  // An explicit app is never narrowed by a later run either.
+  const again = await runAppSyncNow(
+    f.deps,
+    f.owner.grant,
+    f.siteId,
+    syncId,
+    fakeTool(() => [{ id: "o-1" }]).callTool,
+  );
+  expect(again.lastRun.status, JSON.stringify(again.lastRun)).toBe("failed");
+  expect(await stored()).toEqual({ audience: "app", record_count: 0 });
+}, 60_000);
+
+test("a manager's edit that waits on a first run's claim of a collection never set keeps it members-only", async () => {
+  const f = await fixture();
+  const scope = { accountId: f.accountId, workspaceId: f.workspace.id };
+  type Edit = { status: number; json: any };
+  // Each edit reaches the collection while a run's claim (this release's
+  // first-run claim, or the previous release's mark and its trigger) holds
+  // the collection's row; it then sees the claim, never the value before it.
+  const edits: Record<string, (name: string) => Promise<Edit>> = {
+    "a definition that leaves out the audience": (name) =>
+      f.request(f.owner, "PUT", `/${f.siteId}/data/collections/${name}`, { accessMode: "shared" }),
+    "a definition for everyone": (name) =>
+      f.request(f.owner, "PUT", `/${f.siteId}/data/collections/${name}`, {
+        accessMode: "shared",
+        audience: "app",
+      }),
+    "app_data_set_audience for everyone": async (name) => {
+      try {
+        const set = await setSiteDataCollectionAudience(
+          f.deps,
+          f.owner.grant,
+          f.siteId,
+          name,
+          "app",
+        );
+        return { status: 200, json: set };
+      } catch (error) {
+        if (!(error instanceof SiteDataError) || error.code !== "conflict") throw error;
+        return { status: 409, json: { message: error.message, details: error.details } };
+      }
+    },
+  };
+  const claims: Record<string, (name: string) => Promise<() => Promise<void>>> = {
+    "this release's first run": async (name) => {
+      let commit!: () => void;
+      const committed = new Promise<void>((resolve) => {
+        commit = resolve;
+      });
+      let claimed!: () => void;
+      const held = new Promise<void>((resolve) => {
+        claimed = resolve;
+      });
+      const done = db.db.transaction(async (tx) => {
+        await markToolDataBeforeSyncWrite({ db: tx as never }, scope, f.siteId, [
+          {
+            target: `collection:${name}`,
+            connector: "orders-server",
+            route: "orders-server",
+            shared: true,
+          },
+        ]);
+        claimed();
+        await committed;
+      });
+      await held;
+      return async () => {
+        commit();
+        await done;
+      };
+    },
+    "the previous release's mark": async (name) => {
+      const lock = await holdRowLocks(
+        shared.adminUrl,
+        (tx) => tx`insert into site_tool_data_sources
+            (account_id, workspace_id, site_id, target, connector, route, shared)
+          values (${f.accountId}, ${f.workspace.id}, ${f.siteId}, ${`collection:${name}`},
+            'orders', 'orders-server', true)
+          returning target`,
+      );
+      return lock.release;
+    },
+  };
+  let n = 0;
+  for (const [claimName, claim] of Object.entries(claims))
+    for (const [editName, edit] of Object.entries(edits)) {
+      const name = `orders${(n += 1)}`;
+      const defined = await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/${name}`, {
+        accessMode: "shared",
+      });
+      expect(defined.status, JSON.stringify(defined.json)).toBe(201);
+      const written = await f.request(f.alice, "POST", `/${f.siteId}/data/write`, {
+        operations: [{ op: "put", collection: name, key: "earlier", data: { id: "earlier" } }],
+      });
+      expect(written.status, JSON.stringify(written.json)).toBe(200);
+      expect(await collectionAudience(f.siteId, name)).toBeNull();
+
+      const release = await claim(name);
+      let settled = false;
+      const editing = edit(name);
+      void editing.finally(() => {
+        settled = true;
+      });
+      await waitForBlockedSessions(shared.admin, 1, () => settled);
+      const label = `${claimName}, ${editName}`;
+      expect(settled, label).toBe(false);
+      await release();
+      const result = await editing;
+      // Kept members-only: the definition keeps it, a widening with a record is refused.
+      if (editName === "a definition that leaves out the audience")
+        expect(result.status, `${label}: ${JSON.stringify(result.json)}`).toBe(200);
+      else {
+        expect(result.status, `${label}: ${JSON.stringify(result.json)}`).toBe(409);
+        expect(JSON.stringify(result.json), label).toContain("audience_locked");
+      }
+      expect(await collectionAudience(f.siteId, name), label).toBe("members");
+      expect(await markerCount(f.siteId, `collection:${name}`), label).toBe(1);
+    }
+}, 60_000);
+
+test("a manager who widens a collection never set while its shared sync reads keeps the widening", async () => {
+  const f = await fixture();
+  await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
+    accessMode: "shared_read",
+  });
+  const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
+    name: "Orders",
+    collection: "orders",
+    tool,
+    key: "id",
+    schedule: { type: "manual" },
+  });
+  expect(created.status, JSON.stringify(created.json)).toBe(201);
+  let widened: { status: number; json: any } | null = null;
+  const callTool: AppSyncToolCaller = async () => {
+    widened = await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
+      accessMode: "shared_read",
+      audience: "app",
+    });
+    return { content: [{ type: "text", text: JSON.stringify([{ id: "one" }]) }] } as never;
+  };
+  const run = await runAppSyncNow(
+    f.deps,
+    f.owner.grant,
+    f.siteId,
+    String(created.json.id),
+    callTool,
+  );
+  expect(widened!.status, JSON.stringify(widened!.json)).toBe(200);
+  expect(run.lastRun.status, JSON.stringify(run.lastRun)).toBe("failed");
+  expect(await collectionAudience(f.siteId, "orders")).toBe("app");
+  // Saving it again into that collection is refused now: app was chosen.
+  const patched = await f.request(f.owner, "PATCH", `/${f.siteId}/syncs/${created.json.id}`, {
+    collection: "orders",
+  });
+  expect(patched.status, JSON.stringify(patched.json)).toBe(422);
+  expect(await collectionAudience(f.siteId, "orders")).toBe("app");
+});
+
+test("a target a manager widened while empty stays widened when its shared sync changes or goes; one holding data stays marked", async () => {
+  const f = await fixture();
+  for (const name of ["orders", "archive"])
+    await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/${name}`, {
+      accessMode: "shared_read",
+      audience: "members",
+    });
+  const save = async (name: string, collection: string) => {
+    const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
+      name,
+      collection,
+      tool,
+      key: "id",
+      schedule: { type: "manual" },
+    });
+    expect(created.status, JSON.stringify(created.json)).toBe(201);
+    return String(created.json.id);
+  };
+  const audienceOf = async (collection: string) =>
+    (await f.request(f.owner, "GET", `/${f.siteId}/data`)).json.collections.find(
+      (c: any) => c.name === collection,
+    ).audience;
+  const marks = async (target: string) =>
+    (
+      await shared.admin<{ connector: string }[]>`
+        select connector from site_tool_data_sources
+        where site_id = ${f.siteId} and target = ${target}
+          and not (connector = 'vault' and route = 'members')`
+    ).map((row) => row.connector);
+
+  // An empty target, widened on purpose: changing the sync's name, then
+  // deleting it, leaves it for everyone the app reaches.
+  const empty = await save("Orders", "orders");
+  const widened = await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
+    accessMode: "shared_read",
+    audience: "app",
+  });
+  expect(widened.status, JSON.stringify(widened.json)).toBe(200);
+  const renamed = await f.request(f.owner, "PATCH", `/${f.siteId}/syncs/${empty}`, {
+    name: "Orders again",
+  });
+  expect(renamed.status, JSON.stringify(renamed.json)).toBe(200);
+  expect(await audienceOf("orders")).toBe("app");
+  expect((await f.request(f.owner, "DELETE", `/${f.siteId}/syncs/${empty}`)).status).toBe(200);
+  expect(await audienceOf("orders")).toBe("app");
+  expect(await marks("collection:orders")).toEqual([]);
+
+  // A members-only target holding the sync's data keeps its mark through a
+  // change and the sync's deletion, so every release keeps restricting it.
+  const filled = await save("Archive", "archive");
+  const run = await runAppSyncNow(
+    f.deps,
+    f.owner.grant,
+    f.siteId,
+    filled,
+    fakeTool(() => [{ id: "a-1" }]).callTool,
+  );
+  expect(run.lastRun.status, JSON.stringify(run.lastRun)).toBe("succeeded");
+  await shared.admin`delete from site_tool_data_sources
+    where site_id = ${f.siteId} and target = 'collection:archive'
+      and not (connector = 'vault' and route = 'members')`;
+  const changed = await f.request(f.owner, "PATCH", `/${f.siteId}/syncs/${filled}`, {
+    name: "Archive again",
+  });
+  expect(changed.status, JSON.stringify(changed.json)).toBe(200);
+  expect(await marks("collection:archive")).toEqual(["orders-server"]);
+  await shared.admin`delete from site_tool_data_sources
+    where site_id = ${f.siteId} and target = 'collection:archive'
+      and not (connector = 'vault' and route = 'members')`;
+  expect((await f.request(f.owner, "DELETE", `/${f.siteId}/syncs/${filled}`)).status).toBe(200);
+  expect(await marks("collection:archive")).toEqual(["orders-server"]);
+  expect(await audienceOf("archive")).toBe("members");
+});
+
+test("a manager who widens an empty target while its shared sync reads keeps the widening; the run stores nothing", async () => {
+  const f = await fixture();
+  const define = (audience: "app" | "members") =>
+    f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
+      accessMode: "shared_read",
+      audience,
+    });
+  expect((await define("members")).status).toBe(201);
+  const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
+    name: "Orders",
+    collection: "orders",
+    tool,
+    key: "id",
+    schedule: { type: "manual" },
+  });
+  expect(created.status, JSON.stringify(created.json)).toBe(201);
+  // The manager widens the still-empty collection while the tool is answering.
+  let widened: Awaited<ReturnType<typeof define>> | null = null;
+  const callTool: AppSyncToolCaller = async () => {
+    widened = await define("app");
+    return { content: [{ type: "text", text: JSON.stringify([{ id: "one" }]) }] } as never;
+  };
+  const run = await runAppSyncNow(
+    f.deps,
+    f.owner.grant,
+    f.siteId,
+    String(created.json.id),
+    callTool,
+  );
+  expect(widened!.status, JSON.stringify(widened!.json)).toBe(200);
+  // The page is refused, not stored after narrowing the collection back.
+  expect(run.lastRun.status, JSON.stringify(run.lastRun)).toBe("failed");
+  expect(JSON.stringify(run.lastRun)).toContain("isn't for workspace members only");
+  const [collection] = await shared.admin<{ audience: string; record_count: number }[]>`
+    select audience, record_count::int as record_count from site_data_collections
+    where site_id = ${f.siteId} and name = 'orders'`;
+  expect(collection).toEqual({ audience: "app", record_count: 0 });
+  // The manager's choice holds: they can narrow and widen it again.
+  expect((await define("members")).status).toBe(200);
+  expect((await define("app")).status).toBe(200);
+});
+
+test("a widening that lands while a shared sync's change or deletion keeps its mark stays widened", async () => {
+  const f = await fixture();
+  const define = (audience: "app" | "members") =>
+    f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
+      accessMode: "shared_read",
+      audience,
+    });
+  expect((await define("members")).status).toBe(201);
+  const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
+    name: "Orders",
+    collection: "orders",
+    tool,
+    key: "id",
+    schedule: { type: "manual" },
+  });
+  expect(created.status, JSON.stringify(created.json)).toBe(201);
+  const syncId = String(created.json.id);
+  // An earlier change kept the sync's mark on its (members-only) collection.
+  const renamed = await f.request(f.owner, "PATCH", `/${f.siteId}/syncs/${syncId}`, {
+    name: "Orders 1",
+  });
+  expect(renamed.status, JSON.stringify(renamed.json)).toBe(200);
+  const audience = async () =>
+    (
+      await shared.admin<{ audience: string }[]>`
+        select audience from site_data_collections where site_id = ${f.siteId} and name = 'orders'`
+    )[0]?.audience;
+
+  // The change (or deletion) waits at that mark while the manager widens.
+  const race = async (change: () => Promise<{ status: number; json: any }>) => {
+    const lock = await holdRowLocks(
+      shared.adminUrl,
+      (tx) => tx`select 1 from site_tool_data_sources
+        where site_id = ${f.siteId} and target = 'collection:orders'
+          and not (connector = 'vault' and route = 'members')
+        for update`,
+    );
+    expect(lock.rows).toHaveLength(1);
+    const changing = change();
+    await waitForBlockedSessions(shared.admin, 1);
+    let settled = false;
+    const widening = define("app").finally(() => {
+      settled = true;
+    });
+    // The widening waits for the change's lock on the collection (or, before
+    // the fix, lands while the change waits).
+    await waitForBlockedSessions(shared.admin, 2, () => settled);
+    await lock.release();
+    const [changed, widened] = await Promise.all([changing, widening]);
+    expect(changed.status, JSON.stringify(changed.json)).toBe(200);
+    expect(widened.status, JSON.stringify(widened.json)).toBe(200);
+    expect(await audience()).toBe("app");
+  };
+  await race(() =>
+    f.request(f.owner, "PATCH", `/${f.siteId}/syncs/${syncId}`, { name: "Orders 2" }),
+  );
+  expect((await define("members")).status).toBe(200);
+  await race(() => f.request(f.owner, "DELETE", `/${f.siteId}/syncs/${syncId}`));
+}, 60_000);
+
+test("a personal sync's own records don't need a members-only collection", async () => {
+  const f = await fixture();
+  const defined = await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/mine`, {
+    accessMode: "per_viewer",
+  });
+  expect(defined.status, JSON.stringify(defined.json)).toBe(201);
+  const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
+    name: "My orders",
+    collection: "mine",
+    tool,
+    key: "id",
+    mode: "personal",
+    schedule: { type: "manual" },
+  });
+  expect(created.status, JSON.stringify(created.json)).toBe(201);
 });
 
 test("an archived App's syncs stop", async () => {
@@ -1897,6 +2755,48 @@ test("a run that loses its lease stops calling and writing; the new holder settl
     }),
   ).toBe(true);
   expect((await syncRuns(f, syncId))[0]?.status).toBe("succeeded");
+});
+
+test("a run whose account changes between two pages fails and removes nothing", async () => {
+  const f = await fixture();
+  await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
+    accessMode: "shared_read",
+  });
+  const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
+    name: "Orders",
+    collection: "orders",
+    tool,
+    key: "id",
+    paging: { mode: "page", pageArgument: "page" },
+    removeMissing: true,
+    schedule: { type: "manual" },
+  });
+  expect(created.status, JSON.stringify(created.json)).toBeLessThan(300);
+  const syncId = String(created.json.id);
+  // Which account answers each call; the tool caller itself is tested in
+  // workspace-tool-gateway-reconnect-postgres.test.ts.
+  let accounts: string[] = [];
+  let ids: Record<number, string[]> = { 1: ["a"], 2: ["b"] };
+  const callTool: AppSyncToolCaller = async ({ arguments: args, account }) => {
+    const current = accounts.shift() ?? "first";
+    if (account!.used !== undefined && account!.used !== current) throw new Error("changed");
+    account!.used = current;
+    const records = (ids[Number(args.page)] ?? []).map((id) => ({ id }));
+    return { content: [{ type: "text", text: JSON.stringify(records) }] };
+  };
+  const run = async () =>
+    (await runAppSyncNow(f.deps, f.owner.grant, f.siteId, syncId, callTool)).lastRun;
+  expect(await run()).toMatchObject({ status: "succeeded" });
+  expect(await readKeys(f, f.owner, "orders")).toEqual(["a", "b"]);
+  // The second page would come from another account.
+  ids = { 1: ["a"], 2: ["c"] };
+  accounts = ["first", "second"];
+  expect(await run()).toMatchObject({ status: "failed", error: "changed" });
+  expect(await readKeys(f, f.owner, "orders")).toEqual(["a", "b"]);
+  // A new run reads everything with the new account.
+  accounts = ["second", "second", "second"];
+  expect(await run()).toMatchObject({ status: "succeeded" });
+  expect(await readKeys(f, f.owner, "orders")).toEqual(["a", "c"]);
 });
 
 test("a shared sync's owner picks one of several accounts; every run checks it is still theirs", async () => {

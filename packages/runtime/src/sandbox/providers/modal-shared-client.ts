@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
-import { ModalClient, type App, type Image } from "modal";
+import type { App, Image, ModalClient } from "modal";
+import { modalSdk } from "../../modal-sdk-loader";
 
 type ModalMiddleware = NonNullable<
   NonNullable<ConstructorParameters<typeof ModalClient>[0]>["grpcMiddleware"]
@@ -61,7 +62,7 @@ export function sharedModalClient(options: SharedModalClientOptions): ModalClien
   const key = clientKey(options);
   const existing = clients.get(key);
   if (existing) return existing;
-  const client = new ModalClient({
+  const client = new (modalSdk().ModalClient)({
     ...(options.tokenId ? { tokenId: options.tokenId } : {}),
     ...(options.tokenSecret ? { tokenSecret: options.tokenSecret } : {}),
     ...(options.environment ? { environment: options.environment } : {}),

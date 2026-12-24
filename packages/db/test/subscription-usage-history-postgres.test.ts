@@ -5,7 +5,6 @@ import { sql } from "drizzle-orm";
 import {
   createDb,
   ensureManagedAccessForUser,
-  createOrganizationSharedWorkspace,
   readSubscriptionUsagePool,
   withRlsContext,
   withSessionRlsActorContext,
@@ -23,6 +22,7 @@ import {
   type SubscriptionQuota,
   type SubscriptionUsagePoolInput,
 } from "@opengeni/subscriptions";
+import { createOrganizationSharedWorkspace } from "./helpers/workspace-rows";
 
 const real = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 let shared: SharedTestDatabase | null = null;

@@ -44,7 +44,6 @@ import {
   listOrgToolServers,
   OrgAgentError,
   orgAgentConfigHash,
-  orgAgentReachableInWorkspace,
   publishOrgAgent,
   putEndUserToolCredential,
   rememberEndUserLabel,
@@ -54,7 +53,6 @@ import {
   submitHumanPromptInTransaction,
   updateOrgAgent,
   updateOrgToolServer,
-  withOrgAgentsScope,
   withWorkspaceSubjectSessionActivityRls,
 } from "../src/index";
 import { withSessionRlsActorContext } from "../src/database";
@@ -471,16 +469,6 @@ describe("organization agents: versions and publishing", () => {
       key: "helper",
       definition: definition("Help."),
     });
-    const reachable = (workspaceId: string) =>
-      withOrgAgentsScope(app.db, { accountId: org.accountId, workspaceId }, (tx) =>
-        orgAgentReachableInWorkspace(tx, {
-          accountId: org.accountId,
-          agentId: agent.id,
-          workspaceId,
-        }),
-      );
-    expect(await reachable(org.managed)).toBe(true);
-    expect(await reachable(org.unmanaged)).toBe(false);
 
     // Unknown or other organizations' workspaces are refused.
     const foreign = await refusal(
@@ -502,7 +490,6 @@ describe("organization agents: versions and publishing", () => {
       workspaceIds: [org.unmanaged],
     });
     expect(withAccess.workspaceIds).toEqual([org.unmanaged]);
-    expect(await reachable(org.unmanaged)).toBe(true);
 
     // Unpublished agents are not listed for workspaces.
     expect(
@@ -546,7 +533,6 @@ describe("organization agents: versions and publishing", () => {
         workspaceId: org.unmanaged,
       }),
     ).toEqual([]);
-    expect(await reachable(org.unmanaged)).toBe(false);
   }, 120_000);
 
   test("movable chats count root chats pinned to another version", async () => {
@@ -1074,13 +1060,12 @@ describe("organization tool servers and end users' logins", () => {
       "clientSecretDropped",
       "endUserLoginsRemoved",
     ];
-    const moves = audits.map(
-      ({ detail }): Record<string, unknown> =>
-        Object.fromEntries(
-          fields
-            .filter((field) => detail[field] !== undefined)
-            .map((field) => [field, detail[field]]),
-        ),
+    const moves = audits.map(({ detail }): Record<string, unknown> =>
+      Object.fromEntries(
+        fields
+          .filter((field) => detail[field] !== undefined)
+          .map((field) => [field, detail[field]]),
+      ),
     );
     expect(moves).toEqual([
       {},

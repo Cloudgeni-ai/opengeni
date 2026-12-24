@@ -11,12 +11,10 @@ import {
   SessionInboxMute,
   UpdateInboxItemRequest,
   type AccessGrant,
-  type AccessContext,
   type InboxItem,
   type InboxNotice,
 } from "@opengeni/contracts";
 import {
-  inboxSubjectForContext,
   requireAccessContext,
   requireAccessGrant,
   requireSessionAuthorization,
@@ -34,7 +32,6 @@ import {
   getSessionTitles,
   listInboxEntries,
   listBillingCreditNotifications,
-  listWorkspacesForSubject,
   setInboxSettings,
   setMemberNotificationsAllowed,
   setSessionRepliesMuted,
@@ -43,53 +40,10 @@ import {
   type InboxNoticeRow,
 } from "@opengeni/db";
 import { withoutProviderCitationHandles } from "@opengeni/contracts/provider-citation-handles";
-import type { Context, Hono } from "hono";
+import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { parseRequestBody } from "../http/request-body";
-
-/**
- * Only a person has an inbox: a signed-in person, or the one human of a local
- * install. Keys, services and agents act through sessions.
- */
-function requirePerson(context: AccessContext): string {
-  const subjectId = inboxSubjectForContext(context);
-  if (!subjectId) {
-    throw new HTTPException(403, { message: "Only a signed-in person has an inbox" });
-  }
-  return subjectId;
-}
-
-async function personAccounts(deps: ApiRouteDeps, context: AccessContext): Promise<string[]> {
-  const accounts = new Set<string>([
-    ...context.accountGrants.map((grant) => grant.accountId),
-    ...context.workspaceGrants.map((grant) => grant.accountId),
-  ]);
-  if (accounts.size === 0) {
-    for (const workspace of await listWorkspacesForSubject(deps.db, context.subjectId)) {
-      accounts.add(workspace.accountId);
-    }
-  }
-  return [...accounts];
-}
-
-/** Workspaces the person can still read sessions in; access can change after an item opened. */
-async function readableWorkspaces(
-  c: Context,
-  deps: ApiRouteDeps,
-  workspaceIds: Iterable<string>,
-): Promise<Map<string, AccessGrant>> {
-  const readable = new Map<string, AccessGrant>();
-  await Promise.all(
-    [...new Set(workspaceIds)].map(async (workspaceId) => {
-      try {
-        readable.set(workspaceId, await requireAccessGrant(c, deps, workspaceId, "sessions:read"));
-      } catch {
-        // No longer reachable: its items stay hidden until access returns.
-      }
-    }),
-  );
-  return readable;
-}
+import { personAccounts, readableWorkspaces, requirePerson } from "./person-scope";
 
 /** Whether the person may open this session; any refusal or failure counts as no. */
 async function sessionReadable(
@@ -112,7 +66,8 @@ async function sessionReadable(
 /**
  * The items another member's agent sent from a session the person cannot
  * open (such as that member's private session). Those show no session: no
- * title and no link. The person's own items are never checked here.
+ * title and no link. The person's own items are never checked here; reading
+ * their titles as that person finds a session that became private since.
  */
 export async function itemsWithUnavailableSession(
   rows: readonly InboxItemRow[],
@@ -198,9 +153,9 @@ export function registerInboxRoutes(app: Hono, deps: ApiRouteDeps): void {
     const workspaceFilter = c.req.query("workspaceId") ?? null;
     const entries = (
       await Promise.all(
-        (
-          await personAccounts(deps, context)
-        ).map((accountId) => listInboxEntries(deps.db, { accountId, subjectId })),
+        (await personAccounts(deps, context)).map((accountId) =>
+          listInboxEntries(deps.db, { accountId, subjectId }),
+        ),
       )
     )
       .flat()
@@ -226,8 +181,10 @@ export function registerInboxRoutes(app: Hono, deps: ApiRouteDeps): void {
           deps.db,
           workspaceId,
           ids.map((row) => row.sessionId),
+          subjectId,
         );
         for (const [id, title] of found) titles.set(id, title);
+        for (const row of ids) if (!found.has(row.sessionId)) unavailable.add(row.id);
       }),
     );
     const now = Date.now();

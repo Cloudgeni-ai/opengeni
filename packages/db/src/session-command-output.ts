@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import type { SessionEvent } from "@opengeni/contracts";
 import {
   isSecretRedactionInRange,
@@ -11,7 +11,7 @@ import {
 } from "@opengeni/vaults";
 import type { Database } from "./database";
 import { withSessionActivityRlsContext } from "./database";
-import { lockSessionEventWriteRows } from "./session-control";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
 import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "./lossless-json";
 import * as schema from "./schema";
 import {
@@ -83,6 +83,9 @@ export async function appendSessionCommandOutput(
 ): Promise<SessionEvent[]> {
   return await appendSessionCommandOutputs(db, [input]);
 }
+
+/** How much of an internal operation's output its row keeps (migration 2075). */
+const INTERNAL_OUTPUT_TAIL_CHARACTERS = 4_096;
 
 /** Parts read or written per statement: keeps each statement's parameters
  * well within PostgreSQL's limit however large a batch's chunks are. */
@@ -173,7 +176,10 @@ export async function appendSessionCommandOutputs(
     if (!session || session.accountId !== input.accountId)
       throw new Error("Command output session not found");
     const [command] = await tx
-      .select({ id: schema.sessionBackgroundCommands.id })
+      .select({
+        id: schema.sessionBackgroundCommands.id,
+        purpose: schema.sessionBackgroundCommands.purpose,
+      })
       .from(schema.sessionBackgroundCommands)
       .where(
         and(
@@ -184,6 +190,26 @@ export async function appendSessionCommandOutputs(
         ),
       )
       .limit(1);
+    // An internal operation the platform owns (a workspace transfer job) has
+    // no visible output: nobody reads it as a session's command. Only the
+    // end of it is kept on its own row, where an import job prints its
+    // receipt for the reconciler (readWorkspaceTransferCommandOutput).
+    if (command?.purpose) {
+      const text = inputs.map((each) => each.chunk).join("");
+      if (text)
+        await tx
+          .update(schema.sessionBackgroundCommands)
+          .set({
+            internalOutputTail: sql`right(coalesce(${schema.sessionBackgroundCommands.internalOutputTail}, '') || ${text}, ${INTERNAL_OUTPUT_TAIL_CHARACTERS}::integer)`,
+          })
+          .where(
+            and(
+              eq(schema.sessionBackgroundCommands.workspaceId, input.workspaceId),
+              eq(schema.sessionBackgroundCommands.id, input.commandId),
+            ),
+          );
+      return events;
+    }
     if (!command) {
       const [process] = await tx
         .select({ id: schema.sandboxRetainedProcesses.id })

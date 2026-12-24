@@ -12,19 +12,19 @@ import {
   createDb,
   listScheduledTaskRuns,
   markScheduledTaskTemporalSpecSynced,
-  readScheduledTaskClockRevision,
   updateScheduledTask,
   type DbClient,
 } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
+import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
 import {
-  createScheduledTaskActivities,
   scheduledClockNextFireAt,
   scheduledFireNominalTime,
-} from "../src/activities/scheduled-tasks";
+} from "../src/activities/scheduled-tasks/occurrence";
 import type { ActivityServices } from "../src/activities/types";
+import { readScheduledTaskClockRevision } from "../../../packages/db/test/helpers/scheduled-task-rows";
 
 /**
  * Clock fires missed during an outage give one catch-up run, and a local time

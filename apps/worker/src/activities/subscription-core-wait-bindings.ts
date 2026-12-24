@@ -9,7 +9,10 @@ import {
   subscriptionCoreTurns,
   wakeSubscriptionCoreProviderCapacityWaiters,
 } from "@opengeni/db";
-import { CODEX_CORE_WAIT_BINDING, type CoreWaitBinding } from "./subscription-core-codex-waits";
+import {
+  CODEX_CORE_WAIT_BINDING,
+  type CoreWaitBinding,
+} from "./subscription-core-codex-wait-binding";
 import { CLAUDE_CORE_WAIT_BINDING } from "./subscription-core-claude-waits";
 import { XAI_CORE_WAIT_BINDING } from "./subscription-core-xai-waits";
 

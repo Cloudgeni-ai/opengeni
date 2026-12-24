@@ -7,10 +7,8 @@ import { join } from "node:path";
 import { testSettings } from "@opengeni/testing/settings";
 import { buildAgentCapabilities } from "../src/index";
 import { sandboxCommandOutput } from "../src/sandbox/command-result";
-import {
-  createTurnToolCancellationController,
-  type TurnToolCancellationFence,
-} from "../src/sandbox/turn-tool-cancellation";
+import { createTurnToolCancellationController } from "../src/sandbox/turn-tool-cancellation";
+import { type TurnToolCancellationFence } from "../src/sandbox/turn-tool-cancellation/types";
 
 test("production capabilities use the manifest temporary directory for setup and tool markers", async () => {
   // Spaces and shell metacharacters must stay literal through every wrapper.

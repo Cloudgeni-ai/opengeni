@@ -22,7 +22,7 @@ import {
   type AccessGrantAuthorization,
 } from "../access";
 import type { ApiRouteDeps } from "../dependencies";
-import { creationInitiatorForGrant } from "../domain/sessions";
+import { creationInitiatorForGrant } from "../domain/sessions/initiator";
 import { fileOwnerContextForAccess } from "../domain/file-owner";
 import {
   grantHasAgentAttemptAuthority,

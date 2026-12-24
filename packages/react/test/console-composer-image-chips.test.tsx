@@ -8,7 +8,7 @@ import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { AppContext, type AppContextValue } from "../src/app/app-context";
 import { ConsoleComposer } from "../src/app/components/Composer";
-import type { ComposerState } from "../src/hooks/use-composer";
+import type { ComposerState } from "../src/hooks/use-composer/types";
 import type { FileAttachment, UseFileAttachmentsResult } from "../src/hooks/use-file-attachments";
 import { registerDom } from "./render-hook";
 
@@ -38,15 +38,13 @@ function Harness() {
   const addFiles = (incoming: Iterable<File>) =>
     setFiles((current) => [
       ...current,
-      ...[...incoming].map(
-        (file): FileAttachment => ({
-          id: `attachment:${file.name}`,
-          name: file.name,
-          contentType: file.type || "application/octet-stream",
-          sizeBytes: file.size,
-          status: "ready",
-        }),
-      ),
+      ...[...incoming].map((file): FileAttachment => ({
+        id: `attachment:${file.name}`,
+        name: file.name,
+        contentType: file.type || "application/octet-stream",
+        sizeBytes: file.size,
+        status: "ready",
+      })),
     ]);
   const attachments: UseFileAttachmentsResult = {
     attachments: files,

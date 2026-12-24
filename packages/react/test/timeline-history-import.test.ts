@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { ArchivedSessionImportEvent } from "@opengeni/contracts";
-import { buildTimeline, groupTimeline } from "../src/timeline/projection";
+import { buildTimeline } from "../src/timeline/projection";
+import { groupTimeline } from "../src/timeline/projection/grouping";
 import {
   archivedImportTranscript,
   archivedTranscriptEvents,

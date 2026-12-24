@@ -144,6 +144,8 @@ async function fixture(
   await completeFileUpload(client.db, grant.workspaceId, uploaded.uploadId);
   const calls: string[] = [];
   let parserFails = false;
+  let parserError = "Test extraction unavailable";
+  let stored: Uint8Array | null = bytes;
   const app = new Hono();
   const deps = {
     settings: testSettings({ productAccessMode: "managed", delegationSecret: SECRET }),
@@ -152,7 +154,7 @@ async function fixture(
     objectStorage: {
       getObjectBytes: async (key: string) => {
         calls.push(`read:${key}`);
-        return { bytes };
+        return stored ? { bytes: stored } : null;
       },
     },
     getDocumentServices: () => ({
@@ -161,7 +163,7 @@ async function fixture(
         parse: async (input: Uint8Array) => {
           expect(input).toEqual(bytes);
           calls.push("parse");
-          if (parserFails) throw new Error("Test extraction unavailable");
+          if (parserFails) throw new Error(parserError);
           return { text: "  Acme renews in December.\n\u0000Exact extracted text.  " };
         },
       },
@@ -199,8 +201,12 @@ async function fixture(
     url,
     calls,
     authorization,
-    failParser: (value: boolean) => {
+    failParser: (value: boolean, message = parserError) => {
       parserFails = value;
+      parserError = message;
+    },
+    store: (value: Uint8Array | null) => {
+      stored = value;
     },
   };
 }
@@ -264,6 +270,48 @@ describe("chat file to retained source through the public API", () => {
     expect(f.calls.filter((call) => call === "parse")).toHaveLength(2);
   });
 });
+
+test("a file that can't be read says why instead of asking for a retry", async () => {
+  const f = await fixture();
+  const server = new McpServer({ name: "unreadable-file-test", version: "1" });
+  registerKnowledgeEntryTools(server, f.deps, f.agentGrant, f.session.id);
+  const mcp = new McpClient({ name: "agent", version: "1" });
+  const [left, right] = InMemoryTransport.createLinkedPair();
+  await server.connect(right);
+  await mcp.connect(left);
+  const headers = { authorization: await f.authorization() };
+  const expectRefusal = async (code: string) => {
+    const response = await f.app.request(f.url, { method: "POST", headers });
+    expect(response.status).toBe(422);
+    const refused = (await response.text()).trim();
+    const result = await mcp.callTool({
+      name: "knowledge_retain_file",
+      arguments: { fileId: f.fileId },
+    });
+    expect(result.isError).toBe(true);
+    const { error } = JSON.parse((result.content as Array<{ text: string }>)[0]!.text);
+    expect(error.code).toBe(code);
+    expect(error.message).not.toMatch(/retry|temporarily/u);
+    expect(refused).toBe(error.message);
+  };
+  try {
+    for (const [message, code] of [
+      ["Parsed document is empty: Acme.pdf", "knowledge_file_no_text"],
+      ["PDF error: password required", "knowledge_file_password"],
+      ["PDF error: invalid PDF format", "knowledge_file_unreadable"],
+      ["image error: Format error decoding Png", "knowledge_file_unreadable"],
+      ["conversion error: LibreOffice is not installed.", "knowledge_file_unreadable"],
+    ] as const) {
+      f.failParser(true, message);
+      await expectRefusal(code);
+    }
+    f.store(new TextEncoder().encode("other bytes"));
+    await expectRefusal("knowledge_file_changed");
+  } finally {
+    await mcp.close();
+    await server.close();
+  }
+}, 60_000);
 
 test("the public file catalogue excludes private originals before paging and validates cursors", async () => {
   const f = await fixture();

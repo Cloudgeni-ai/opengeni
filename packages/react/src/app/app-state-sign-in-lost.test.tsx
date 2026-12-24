@@ -4,12 +4,10 @@ import { forwardRef } from "react";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 
 import { actRun, flush, registerDom, renderHook } from "../../test/render-hook";
-import {
-  createSlackLinkPrepareController,
-  PRINCIPAL_RECHECK_INTERVAL_MS,
-  useAppState,
-  type AppStateHost,
-} from "./app-state";
+import { createSlackLinkPrepareController } from "./app-state/slack-link";
+import { PRINCIPAL_RECHECK_INTERVAL_MS } from "./app-state/auth";
+import { useAppState } from "./app-state";
+import { type AppStateHost } from "./app-state/types";
 import { configurePageAppHost } from "./lib/app-host";
 import { browserPage, type NavigationHost } from "./lib/navigation";
 import {

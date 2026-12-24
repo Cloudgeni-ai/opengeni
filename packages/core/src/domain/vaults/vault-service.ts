@@ -94,7 +94,7 @@ import {
   EMPTY_VAULT_PROVIDER_REGISTRY,
   isVaultProviderError,
 } from "@opengeni/vaults";
-import { hasLiteralPermission, hasPermission } from "../../access";
+import { hasLiteralPermission, hasPermission } from "../../access/index";
 import {
   toVaultItem,
   toVaultItemSummary,

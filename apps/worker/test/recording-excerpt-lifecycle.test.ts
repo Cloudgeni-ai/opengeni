@@ -27,10 +27,8 @@ import {
   retainRecordingExcerpts,
 } from "../src/activities/agent-turn/recording-media-tools";
 import { createRetainedScreenshotMaintenanceActivities } from "../src/activities/retained-screenshot-reaper";
-import {
-  compactRetainedScreenshotHistory,
-  materializeRetainedScreenshotHistory,
-} from "../src/activities/retained-screenshots";
+import { compactRetainedScreenshotHistory } from "../src/activities/retained-screenshots/run-state";
+import { materializeRetainedScreenshotHistory } from "../src/activities/retained-screenshots/history";
 import type { ActivityServices } from "../src/activities/types";
 import { adtsAac, adtsFrames, ffmpegPath, hasFfmpeg } from "./recording-audio-fixtures";
 

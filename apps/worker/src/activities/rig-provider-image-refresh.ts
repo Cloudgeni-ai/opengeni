@@ -40,7 +40,15 @@ export function requestStaleRigProviderImageRefresh(input: {
    * workspace-selected base could never be served by that rebuild.
    */
   turnUsesDeploymentBase: boolean;
+  /** The turn's workspace. */
   workspaceId: string;
+  /**
+   * The workspace the version's rows live in, where the rebuild must read
+   * and record it. An organization or personal rig's version can live outside
+   * the turn's workspace. Absent (an earlier database function), the turn's
+   * workspace is used, as before.
+   */
+  versionWorkspaceId?: string | null;
   versionId: string | null;
   start: StartRigProviderImageRefresh | null | undefined;
   warn: (message: string, context: { versionId: string; error: string }) => void;
@@ -50,10 +58,11 @@ export function requestStaleRigProviderImageRefresh(input: {
   }
   if (!input.versionId || !input.selection.contentHash || !input.start) return false;
   const versionId = input.versionId;
+  const workspaceId = input.versionWorkspaceId || input.workspaceId;
   void Promise.resolve()
     .then(() =>
       input.start!({
-        workspaceId: input.workspaceId,
+        workspaceId,
         versionId,
         contentHash: input.selection.contentHash!,
       }),

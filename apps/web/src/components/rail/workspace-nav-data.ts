@@ -2,7 +2,6 @@
 // `workspace-config-link.tsx`.
 
 export type WorkspaceConfigTarget =
-  | "/workspaces/$workspaceId/get-started"
   | "/workspaces/$workspaceId/insights"
   | "/workspaces/$workspaceId/secrets"
   | "/workspaces/$workspaceId/rigs"
@@ -96,14 +95,6 @@ export const APPS_WORKSPACE_ITEM: WorkspaceConfigItem = {
   icon: "layout-grid",
   label: "Apps",
   description: "Your team's apps, and ready-made ones to add",
-};
-
-/** The guided setups. No rail lists them; the page keeps its address. */
-export const GET_STARTED_WORKSPACE_ITEM: WorkspaceConfigItem = {
-  to: "/workspaces/$workspaceId/get-started",
-  icon: "rocket",
-  label: "Get started",
-  description: "Guided setups that end with an agent at work",
 };
 
 /** A rail entry's identity. */
@@ -324,18 +315,6 @@ export function groupedWorkspaceItems(simplified: boolean): {
     : null;
 }
 
-export function filterWorkspaceConfigGroups(
-  groups: WorkspaceConfigGroup[],
-  canReadInsights: boolean,
-): WorkspaceConfigGroup[] {
-  return groups
-    .map((group) => ({
-      ...group,
-      items: group.items.filter((item) => !item.requiresAdmin || canReadInsights),
-    }))
-    .filter((group) => group.items.length > 0);
-}
-
 function configPathSuffix(to: WorkspaceConfigTarget): string {
   const parts = to.split("/");
   return parts[parts.length - 1] ?? "";
@@ -417,12 +396,7 @@ export function workspaceSectionForPath(
   const prefix = `/workspaces/${workspaceId}/`;
   if (!pathname.startsWith(prefix)) return null;
   const first = pathname.slice(prefix.length).split("/")[0] ?? "";
-  const items = [
-    ...PRIMARY_WORKSPACE_ITEMS,
-    APPS_WORKSPACE_ITEM,
-    GET_STARTED_WORKSPACE_ITEM,
-    ...WORKSPACE_BROWSE_ITEMS,
-  ];
+  const items = [...PRIMARY_WORKSPACE_ITEMS, APPS_WORKSPACE_ITEM, ...WORKSPACE_BROWSE_ITEMS];
   const target = SECTION_ALIASES[first];
   const item = items.find((each) =>
     target ? each.to === target : configPathSuffix(each.to) === first,

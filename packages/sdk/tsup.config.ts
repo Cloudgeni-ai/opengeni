@@ -1,8 +1,8 @@
 import { defineConfig } from "tsup";
 
 // @opengeni/sdk ships ESM + .d.ts. Its ordinary surfaces hand-mirror the public
-// wire types (pinned by test/contract-parity.test.ts); only the opt-in editable
-// artifact entries import canonical bounds/codecs from @opengeni/contracts.
+// wire types (pinned by test/contract-parity.test.ts); opt-in editable artifact
+// and server text-choice features import canonical codecs from @opengeni/contracts.
 //
 // Every @opengeni/* specifier stays external except the dependency-free,
 // client-safe policy leaves. Bundle these exact leaves so browser
@@ -22,7 +22,9 @@ export default defineConfig({
     "src/office/index.ts",
     "src/chat/index.ts",
     "src/tenant-workspaces.ts",
+    "src/custom-model-definitions.ts",
     "src/session-proxy.ts",
+    "src/text-choice-features.ts",
     "src/tool-auth.ts",
     "src/adapters/next.ts",
     "src/adapters/express.ts",
@@ -43,6 +45,7 @@ export default defineConfig({
     "src/workspace-integrations.ts",
     "src/organization-agents.ts",
     "src/teams.ts",
+    "src/custom-api-oauth.ts",
     "src/external-vault-receiver.ts",
     "src/session-history-import.ts",
     "src/session-list-entries.ts",
@@ -95,6 +98,7 @@ export default defineConfig({
     "@opengeni/contracts/secret-use-approval-question",
     "@opengeni/contracts/tool-review-presentation",
     "@opengeni/contracts/message-time-zone",
+    "@opengeni/contracts/codex-realtime-v3",
     "@opengeni/contracts/values",
     "@opengeni/contracts/inbox-attention",
     "@opengeni/contracts/notification-origin",

@@ -4,7 +4,7 @@
 // host's `sendExtras`. Renderer-neutral: the web and React Native screens
 // provide the same function from their composer.
 import { createContext, createElement, useContext, type ReactNode } from "react";
-import type { ComposerSendOptions } from "../hooks/use-composer";
+import type { ComposerSendOptions } from "../hooks/use-composer/types";
 
 /**
  * Send `text` as the person's next message, like the composer's Send.

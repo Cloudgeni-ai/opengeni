@@ -18,6 +18,8 @@ import {
 import { withRlsContext } from "../src/database";
 import {
   applySessionTurnSettlement,
+  attachOpenSuffixToPendingToolCalls,
+  listTurnOpenSuffixToolCalls,
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
   createDb,
@@ -570,6 +572,83 @@ describe("atomic tool receipt and timeline checkpoints", () => {
       expect(outputs).toHaveLength(1);
     }
     expect(histories[1]).toBe(histories[0]);
+  });
+
+  test("calls of one response keep the model's order when they are resumed or recovered", async () => {
+    const { input, triggerEventId } = await fixture();
+    // Names, receipt IDs and row positions all run opposite to the model's order.
+    const calls = Array.from({ length: 6 }, (_, index) => {
+      const callId = `call-${9 - index}`;
+      return { ...input, callId, callItem: { ...input.callItem, callId } };
+    });
+    const modelOrder = calls.map((call) => call.callId);
+    // The worker commits a whole response's receipts and created events together.
+    const committed = await mutateAndAppendSessionEventsForTurnAttempt(
+      client.db,
+      input.workspaceId,
+      input.sessionId,
+      input.turnId,
+      input.executionGeneration,
+      input.attemptId,
+      calls.map((call) => ({
+        type: "agent.toolCall.created" as const,
+        payload: { id: call.callId, name: "effect", arguments: "{}" },
+      })),
+      {
+        rowProjection: "event",
+        mutate: async (tx, fence) => {
+          if (!fence.allowed) return false;
+          for (const call of calls)
+            await registerPendingSessionToolCallInTransaction(tx, call, fence);
+          return true;
+        },
+      },
+    );
+    expect(committed.accepted).toBe(true);
+    for (const [index, callId] of modelOrder.entries()) {
+      const id = `00000000-0000-4000-8000-${String(9 - index).padStart(12, "0")}`;
+      await shared.admin`update session_pending_tool_calls set id = ${id}
+        where turn_id = ${input.turnId} and call_id = ${callId}`;
+    }
+    const times = await shared.admin`select distinct created_at from session_pending_tool_calls
+      where turn_id = ${input.turnId}`;
+    expect(times).toHaveLength(1);
+
+    expect(
+      await attachOpenSuffixToPendingToolCalls(client.db, {
+        ...input,
+        members: modelOrder.map((callId) => ({
+          callId,
+          interruptionKind: "approval" as const,
+          reasoningItems: [],
+        })),
+      }),
+    ).toEqual({ accepted: true, attached: 6 });
+    const suffix = await listTurnOpenSuffixToolCalls(
+      client.db,
+      input.workspaceId,
+      input.sessionId,
+      input.turnId,
+    );
+    expect(suffix.map((row) => row.callId)).toEqual(modelOrder);
+
+    await shared.admin`update session_pending_tool_calls set interruption_kind = null
+      where turn_id = ${input.turnId}`;
+    const recovery = await requestSessionTurnRecovery(client.db, input.workspaceId, {
+      sessionId: input.sessionId,
+      turnId: input.turnId,
+      triggerEventId,
+      attemptId: input.attemptId,
+      reason: "worker_shutdown",
+    });
+    expect(recovery.action).toBe("recovering");
+    const items = (
+      await getActiveSessionHistoryItems(client.db, input.workspaceId, input.sessionId)
+    ).map((row) => row.item);
+    for (const type of ["function_call", "function_call_result"])
+      expect(items.filter((item) => item.type === type).map((item) => item.callId)).toEqual(
+        modelOrder,
+      );
   });
 
   test("oversized tool output is stored and replayed within the output event bound", async () => {

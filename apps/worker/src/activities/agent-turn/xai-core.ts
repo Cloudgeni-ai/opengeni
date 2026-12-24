@@ -17,7 +17,7 @@ import type { Settings } from "@opengeni/config";
 import type { XaiSubscriptionRequestContext } from "@opengeni/xai-subscription";
 import type { CapacityPhaseDeps, CapacityPhaseOutcome } from "./codex-capacity";
 import type { XaiTurnLease } from "./credential-leases";
-import { classifyXaiProviderError } from "./errors";
+import { classifyXaiProviderError } from "./errors/provider-errors";
 import {
   admitCoreRequest,
   coreLeaseRef,

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { staleBrowserEndRetryDelayMs } from "../src/components/browser-viewer";
+import { staleBrowserEndRetryDelayMs } from "../src/components/browser-viewer/types";
 
 describe("staleBrowserEndRetryDelayMs", () => {
   test("never retries a refusal", () => {

@@ -6,7 +6,7 @@
  * (for an app that can't sign, such as Azure Monitor, the secret the person added to the URL).
  */
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 
 import { t } from "@opengeni/react/app/lib/console-text";
@@ -136,6 +136,7 @@ function EventSourceForm({
 }) {
   const { client } = useAppContext();
   const navigate = useNavigate();
+  const { search } = useLocation();
   const meta = eventSourceChoiceMeta(t, choice);
   const [name, setName] = useState("");
   const [visibility, setVisibility] = useState<"private" | "workspace">("workspace");
@@ -185,7 +186,7 @@ function EventSourceForm({
       }
       onSubmit={async () => {
         if (needsGitHub) {
-          void navigate({ href: connectGitHubHref(workspaceId) });
+          void navigate({ href: connectGitHubHref(workspaceId, search) });
           return false;
         }
         const next: typeof errors = {};

@@ -2,13 +2,13 @@ import { expect, test } from "bun:test";
 import { PrefixedMcpServer, mcpTransportErrorWithRetryMetadata } from "@opengeni/runtime";
 import {
   MAX_AUTOMATIC_PROVIDER_RECOVERIES,
-  MCP_SERVICE_UNAVAILABLE_RECOVERY_CODE,
-  agentRunFailurePayload,
-  postClaimDatabaseRecoveryFailure,
-  providerRecoveryCode,
   providerRecoveryLimit,
   providerRecoveryResult,
-} from "../src/activities/agent-turn/errors";
+} from "../src/activities/agent-turn/errors/provider-recovery";
+import { MCP_SERVICE_UNAVAILABLE_RECOVERY_CODE } from "../src/activities/agent-turn/errors";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
+import { postClaimDatabaseRecoveryFailure } from "../src/activities/agent-turn/errors/database";
+import { providerRecoveryCode } from "../src/activities/agent-turn/errors/provider-errors";
 import {
   FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE,
   MCP_SERVICE_UNAVAILABLE_RECOVERY_WINDOW_MS,

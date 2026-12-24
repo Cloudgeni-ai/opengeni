@@ -15,8 +15,8 @@ import {
   ensureManagedAccessForUser,
   ensureOrgAgentTestWorkspace,
   getRig,
+  getRigVersionById,
   getSandbox,
-  isManagedWorkspace,
   initializeSessionStartAtomically,
   listEnrollments,
   listOrganizationCompute,
@@ -34,6 +34,7 @@ import {
   updateOrganizationRigReach,
   type DbClient,
 } from "../src/index";
+import { isManagedWorkspace } from "./managed-workspace";
 
 // An organization's machines and rigs work in the workspaces it picks: every
 // shared workspace or chosen ones, members' Personal workspaces when switched
@@ -237,9 +238,21 @@ describe("where an organization rig works", () => {
     // A chat in the second workspace gets the rig: not only the workspace it
     // was made in, where its rows live.
     const attempt = await chatOnRig(org, org.second, rig.id, rig.activeVersion!.id);
-    expect((await materializeRigVersionForAttempt(client.db, attempt))?.version.id).toBe(
-      rig.activeVersion!.id,
-    );
+    const firstMaterialized = await materializeRigVersionForAttempt(client.db, attempt);
+    expect(firstMaterialized?.version.id).toBe(rig.activeVersion!.id);
+    // It names the workspace the version's rows live in: work on the version
+    // itself (rebuilding its provider image) reads it there, not in the chat's.
+    expect(firstMaterialized?.homeWorkspaceId).toBe(org.home);
+    expect(await getRigVersionById(client.db, org.second, rig.activeVersion!.id)).toBeNull();
+    expect(
+      (
+        await getRigVersionById(
+          client.db,
+          firstMaterialized!.homeWorkspaceId!,
+          rig.activeVersion!.id,
+        )
+      )?.id,
+    ).toBe(rig.activeVersion!.id);
 
     const narrowed = await updateOrganizationRigReach(
       client.db,

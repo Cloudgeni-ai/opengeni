@@ -1,4 +1,4 @@
-import type { SessionEventsConnectionState } from "../../hooks/use-session-events";
+import type { SessionEventsConnectionState } from "../../hooks/use-session-events/types";
 import { AlertTriangleIcon, CopyIcon, InfoIcon, Loader2Icon, RefreshCwIcon } from "lucide-react";
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";

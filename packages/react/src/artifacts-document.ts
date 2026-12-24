@@ -8,6 +8,8 @@ export {
   DocumentEditor,
   DocumentProjectionArtifactSurface,
   DocumentProjectionEditor,
+} from "./components/artifacts/document-editor";
+export {
   type DocumentArtifactSurfaceProps,
   type DocumentCommit,
   type DocumentCommitHandler,
@@ -28,4 +30,4 @@ export {
   type DocumentProjectionTextRun,
   type DocumentProjectionTextStyle,
   type DocumentSelection,
-} from "./components/artifacts/document-editor";
+} from "./components/artifacts/document-editor/types";

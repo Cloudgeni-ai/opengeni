@@ -40,6 +40,7 @@ import {
   getInteractionInterventionApprovalTarget,
   getNetworkRoute,
   getSiteAuthConnection,
+  interactionSourceSessions,
   listAuthRuns,
   listInteractionInterventions,
   listNetworkRoutes,
@@ -50,6 +51,7 @@ import {
   resolveInteractionIntervention,
   updateNetworkRoute,
   updateSiteAuthConnection,
+  type InteractionResourceRef,
 } from "@opengeni/db";
 import {
   getManagedAuthRequestActorEpoch,
@@ -75,6 +77,7 @@ import {
   sseWorkspaceInteractionRevisionStream,
   sseWorkspaceLiveStream,
 } from "../http/sse";
+import { filterInteractionSessionsForGrant } from "../interaction-agent-access";
 import { observeInterventionMutation } from "../interaction-metrics";
 import { workspaceControlEventVisibility } from "../workspace-control-visibility";
 
@@ -146,10 +149,10 @@ export function registerInteractionResourceRoutes(app: Hono, deps: ApiRouteDeps)
                   return false;
                 if (appIds === null) return true;
                 const viewer = await siteViewerForGrant(deps.db, freshGrant);
-                return viewer.subjectId
+                return viewer.privateSubject
                   ? await anyVisibleBadgeApp(deps.db, {
                       workspaceId,
-                      subjectId: viewer.subjectId,
+                      subjectId: viewer.privateSubject,
                       siteIds: appIds,
                     })
                   : false;
@@ -349,15 +352,22 @@ export function registerInteractionResourceRoutes(app: Hono, deps: ApiRouteDeps)
     const siteAuthConnectionId = optionalUuidQuery(context, "siteAuthConnectionId");
     try {
       return context.json(
-        AuthRunListResponse.parse(
-          await listAuthRuns(deps.db, {
-            accountId: grant.accountId,
-            workspaceId,
-            ...(browserSessionId ? { browserSessionId } : {}),
-            ...(siteAuthConnectionId ? { siteAuthConnectionId } : {}),
-            includeSettled: context.req.query("includeSettled") === "true",
-          }),
-        ),
+        AuthRunListResponse.parse({
+          runs: await readableInteractions(
+            deps,
+            grant,
+            (
+              await listAuthRuns(deps.db, {
+                accountId: grant.accountId,
+                workspaceId,
+                ...(browserSessionId ? { browserSessionId } : {}),
+                ...(siteAuthConnectionId ? { siteAuthConnectionId } : {}),
+                includeSettled: context.req.query("includeSettled") === "true",
+              })
+            ).runs,
+            authRunResource,
+          ),
+        }),
       );
     } catch (error) {
       throw interactionResourceRouteError(error);
@@ -367,15 +377,13 @@ export function registerInteractionResourceRoutes(app: Hono, deps: ApiRouteDeps)
   app.get("/v1/workspaces/:workspaceId/auth-runs/:authRunId", async (context) => {
     const { workspaceId, grant } = await preamble(context, deps, "sessions:read");
     try {
-      return context.json(
-        AuthRun.parse(
-          await getAuthRun(deps.db, {
-            accountId: grant.accountId,
-            workspaceId,
-            authRunId: uuidParam(context, "authRunId"),
-          }),
-        ),
+      const authRunId = uuidParam(context, "authRunId");
+      const run = AuthRun.parse(
+        await getAuthRun(deps.db, { accountId: grant.accountId, workspaceId, authRunId }),
       );
+      if ((await readableInteractions(deps, grant, [run], authRunResource)).length === 0)
+        throw new InteractionResourceNotFoundError("Auth run not found");
+      return context.json(run);
     } catch (error) {
       throw interactionResourceRouteError(error);
     }
@@ -387,15 +395,21 @@ export function registerInteractionResourceRoutes(app: Hono, deps: ApiRouteDeps)
     const resourceId = optionalUuidQuery(context, "resourceId");
     try {
       return context.json(
-        InteractionInterventionListResponse.parse(
-          await listInteractionInterventions(deps.db, {
-            accountId: grant.accountId,
-            workspaceId,
-            ...(resourceKind ? { resourceKind } : {}),
-            ...(resourceId ? { resourceId } : {}),
-            includeSettled: context.req.query("includeSettled") === "true",
-          }),
-        ),
+        InteractionInterventionListResponse.parse({
+          interventions: await readableInterventions(
+            deps,
+            grant,
+            (
+              await listInteractionInterventions(deps.db, {
+                accountId: grant.accountId,
+                workspaceId,
+                ...(resourceKind ? { resourceKind } : {}),
+                ...(resourceId ? { resourceId } : {}),
+                includeSettled: context.req.query("includeSettled") === "true",
+              })
+            ).interventions,
+          ),
+        }),
       );
     } catch (error) {
       throw interactionResourceRouteError(error);
@@ -436,15 +450,16 @@ export function registerInteractionResourceRoutes(app: Hono, deps: ApiRouteDeps)
     async (context) => {
       const { workspaceId, grant } = await preamble(context, deps, "sessions:read");
       try {
-        return context.json(
-          InteractionIntervention.parse(
-            await getInteractionIntervention(deps.db, {
-              accountId: grant.accountId,
-              workspaceId,
-              interventionId: uuidParam(context, "interventionId"),
-            }),
-          ),
+        const intervention = InteractionIntervention.parse(
+          await getInteractionIntervention(deps.db, {
+            accountId: grant.accountId,
+            workspaceId,
+            interventionId: uuidParam(context, "interventionId"),
+          }),
         );
+        if ((await readableInterventions(deps, grant, [intervention])).length === 0)
+          throw new InteractionResourceNotFoundError("Interaction intervention not found");
+        return context.json(intervention);
       } catch (error) {
         throw interactionResourceRouteError(error);
       }
@@ -467,6 +482,22 @@ export function registerInteractionResourceRoutes(app: Hono, deps: ApiRouteDeps)
           await authorizeSession(deps, grant, approvalTarget.sessionId, "session.approval.write");
         }
         if (!approvalTarget) {
+          const intervention = await getInteractionIntervention(deps.db, {
+            accountId: grant.accountId,
+            workspaceId,
+            interventionId,
+          });
+          const resource = interventionResource(intervention);
+          const sourceOf = await interactionSourceSessions(
+            deps.db,
+            { accountId: grant.accountId, workspaceId },
+            [resource],
+          );
+          const sourceSessionId = sourceOf(resource);
+          if (!sourceSessionId)
+            throw new InteractionResourceNotFoundError("Interaction intervention not found");
+          for (const sessionId of new Set([sourceSessionId, intervention.originatingSessionId]))
+            await authorizeSession(deps, grant, sessionId, "session.control");
           const response = InteractionInterventionMutationResponse.parse(
             await resolveInteractionIntervention(deps.db, {
               accountId: grant.accountId,
@@ -571,6 +602,73 @@ async function resourceSourceSessionId(
       computerSessionId: request.resourceId,
     })
   ).sourceSessionId;
+}
+
+const authRunResource = (run: { browserSessionId: string }): InteractionResourceRef => ({
+  resourceKind: "browser_session",
+  resourceId: run.browserSessionId,
+});
+
+const interventionResource = (intervention: InteractionResourceRef): InteractionResourceRef => ({
+  resourceKind: intervention.resourceKind,
+  resourceId: intervention.resourceId,
+});
+
+/** The items whose browser or computer session was created by a chat this caller may read. */
+async function readableInteractions<T>(
+  deps: ApiRouteDeps,
+  grant: AccessGrant,
+  items: readonly T[],
+  resourceOf: (item: T) => InteractionResourceRef,
+): Promise<T[]> {
+  const sourceOf = await interactionSourceSessions(
+    deps.db,
+    { accountId: grant.accountId, workspaceId: grant.workspaceId },
+    items.map(resourceOf),
+  );
+  return await itemsOfReadableChats(deps, grant, items, (item) => sourceOf(resourceOf(item)));
+}
+
+/**
+ * The help requests this caller may read. A chat can ask for help in a browser
+ * another chat created, so both chats must be readable.
+ */
+async function readableInterventions<
+  T extends InteractionResourceRef & { originatingSessionId: string },
+>(deps: ApiRouteDeps, grant: AccessGrant, interventions: readonly T[]): Promise<T[]> {
+  return await itemsOfReadableChats(
+    deps,
+    grant,
+    await readableInteractions(deps, grant, interventions, interventionResource),
+    (intervention) => intervention.originatingSessionId,
+  );
+}
+
+async function itemsOfReadableChats<T>(
+  deps: ApiRouteDeps,
+  grant: AccessGrant,
+  items: readonly T[],
+  chatOf: (item: T) => string | null | undefined,
+): Promise<T[]> {
+  try {
+    const readable = await filterInteractionSessionsForGrant(
+      deps,
+      grant,
+      items.map((item) => {
+        const sessionId = chatOf(item);
+        return { item, associations: sessionId ? [{ sessionId, relationship: "created" }] : [] };
+      }),
+    );
+    return readable.map(({ item }) => item);
+  } catch (error) {
+    if (error instanceof SessionAuthorizationUnavailableError) {
+      throw new HTTPException(503, {
+        message: "session authorization is unavailable",
+        cause: error,
+      });
+    }
+    throw error;
+  }
 }
 
 async function authorizeSession(

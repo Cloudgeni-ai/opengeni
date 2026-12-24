@@ -32,7 +32,7 @@ import {
   type SiteDataCaller,
   type SiteDataWriteOp,
 } from "@opengeni/db";
-import { appSyncRecords, readPath, writePath } from "../app-sync/service";
+import { appSyncRecords, readPath, writePath } from "../app-sync/records";
 import { writeSiteDataWithAccess } from "../site-data/operations";
 import { asAppAutomation } from "../site-tool-data";
 import {

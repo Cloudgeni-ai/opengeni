@@ -384,6 +384,25 @@ the console uses:
 - The smaller pieces they are built from: `RecorderPanel`,
   `MeetingTranscript`, `MeetingPlayer` and `LiveTranscript`.
 
+To keep the names of transcription models and their providers from the people
+who use your meetings, pass `showTranscriptionModels={false}` to
+`MeetingsListPage`, `MeetingDetailPage`, `MeetingDefaultsView` and
+`RecorderPanel`, and `showTranscriptionModels: false` to `useMeetingView` and
+`MeetingsList` in `@opengeni/react-native/meetings`. It is `true` by default.
+With `false`:
+
+- a transcript version shows its number, date and language, or that it was
+  imported, never a model's name or id;
+- Transcribe again asks only for the language and the number of speakers and
+  sends no model, so the server uses the workspace's default;
+- transcription, upload and recorder errors say what to do without naming a
+  model or suggesting another one, and don't quote the server or provider;
+- the settings leave out the choice of model. What the workspace chose stays.
+
+It only changes what these components show. The recordings API still returns
+the names. When a page can't load, `renderError` and the built-in error's
+technical details still get the original error.
+
 The pages navigate through callbacks (`onOpen`, `meetingHref`, `onBack`), so
 any router works. `@opengeni/react/testing/meetings` has an in-memory
 recordings client with meetings in every state, for previews and tests.
@@ -2089,6 +2108,19 @@ retained screenshot, so every later request of the chat sends the same
 bytes, even after the full recording is gone. Excerpts stay with the chat
 and are deleted with it; they never appear in Files.
 
+An excerpt is read only through its chat, by people who can read the chat.
+The database enforces this against releases that predate the rule too: a
+row-security policy on `files` hides every excerpt from a transaction that
+does not declare it applies the rule, which only releases from this one on
+do. So an earlier API or worker, during a rolling upgrade or after a
+rollback, never lists or serves an excerpt to anyone; it answers as if the
+file did not exist, and the chat serves it again once the current release
+runs. Nothing needs to be switched on or off for this. Excerpts are only
+kept once that policy exists. The runtime database logins never bypass row
+security (readiness refuses them otherwise); an embedding host that connects
+under its own role with the scoped RLS strategy keeps this guarantee only if
+that role does not bypass row security either.
+
 The workspace's recording audio retention (`recordings.retention.audioDays`)
 applies here too:
 
@@ -2115,12 +2147,17 @@ its place. That changes the earlier item once and it never comes back.
 
 Audio input is offered per route, by evidence: a route is switched on only
 after a real request on it took audio inside a tool result. Today that is
-the OpenAI API's Responses route (for models that declare audio input).
-Codex subscription, Azure OpenAI and Anthropic routes get frames only.
+the OpenAI API's Responses route (for models that declare audio input)
+and Codex subscription Responses with `gpt-6.3-astra`. Other Codex models,
+Azure OpenAI and Anthropic routes get frames only. The model hearing a saved
+excerpt is the chat model, independent of the live voice model.
+On Codex, excerpts fetched before this support was added keep their old
+omission text, including in a fork. Request the stretch again to hear it.
 
 A model declares audio input in its catalog entry (`inputModalities`
 including `audio`). Models served with a workspace's or organization's own
-OpenAI API key declare it for `gpt-6.3-astra` by default. Every other catalog
+OpenAI API key and the Codex subscription catalog declare it for
+`gpt-6.3-astra` by default. Every other catalog
 entry, such as a model a deployment configures itself in its model catalog
 (even one that reaches the same OpenAI model), gets the audio tool only once
 its entry lists `audio` among its `inputModalities`; until then it gets

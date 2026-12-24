@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { moduleSource } from "../../testing/src/module-source";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, createRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -294,9 +295,7 @@ describe("ordinary session Codex realtime control", () => {
   });
 
   test("keeps the shipped control independent of Vite runtime globals", async () => {
-    const source = await Bun.file(
-      new URL("../src/realtime/realtime-control.tsx", import.meta.url),
-    ).text();
+    const source = moduleSource("packages/react/src/realtime/realtime-control.tsx");
     expect(source).not.toContain("import.meta.env");
   });
 
@@ -2919,15 +2918,15 @@ describe("voice replies in an open chat", () => {
     const { client, transcripts } = voiceClient(catalog);
     const playing: unknown[] = [];
     let blockPlay = options.blockFirstPlay === true;
-    const play = spyOn(HTMLMediaElement.prototype, "play").mockImplementation(
-      async function (this: HTMLMediaElement) {
-        if (blockPlay) {
-          blockPlay = false;
-          throw new DOMException("play() needs a user gesture", "NotAllowedError");
-        }
-        playing.push(this.srcObject);
-      },
-    );
+    const play = spyOn(HTMLMediaElement.prototype, "play").mockImplementation(async function (
+      this: HTMLMediaElement,
+    ) {
+      if (blockPlay) {
+        blockPlay = false;
+        throw new DOMException("play() needs a user gesture", "NotAllowedError");
+      }
+      playing.push(this.srcObject);
+    });
     const { createSessionRealtimeController } = await import("@opengeni/sdk/realtime");
     const controllerFactory: SessionRealtimeControllerFactory = (controllerOptions) =>
       createSessionRealtimeController({

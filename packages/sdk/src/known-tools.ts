@@ -1,13 +1,15 @@
 import { OpenGeniApiError } from "./errors";
 import { createSharedCatalogLoader, type SharedCatalogLoader } from "./shared-catalog-loader";
 import {
-  OpenGeniToolCallError,
-  OpenGeniToolReapprovalRequiredError,
   type OpenGeniToolTransport,
   type OpenGeniWorkspaceTools,
   type OpenGeniToolCallOptions,
-  toolReadiness,
 } from "./tools";
+import {
+  OpenGeniToolCallError,
+  OpenGeniToolReapprovalRequiredError,
+  toolReadiness,
+} from "./tool-readiness";
 import type {
   ToolGatewayTarget,
   ToolGatewayResolvedTool,

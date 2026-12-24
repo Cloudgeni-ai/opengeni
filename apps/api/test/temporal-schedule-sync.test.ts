@@ -2,8 +2,11 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { CreateScheduledTaskRequest, type ScheduledTask } from "@opengeni/contracts";
 import {
   createValidatedScheduledTask,
+  scheduledTaskTimeZoneName,
+  scheduledTaskTimeZoneProblem,
   ScheduledTaskScheduleUnavailableError,
   ScheduledTaskScheduleRefusedError,
+  ScheduledTaskScheduleRejectedError,
   ScheduledTaskSyncError,
   syncCreatedScheduledTask,
   syncUpdatedScheduledTask,
@@ -16,6 +19,8 @@ import {
   deleteScheduledTask,
   getScheduledTask,
   listScheduledTaskScheduleReconciliations,
+  enqueueScheduledTaskScheduleReconciliation,
+  scheduledTaskScheduleRegistration,
   updateScheduledTask,
   type Database,
   type DbClient,
@@ -23,11 +28,13 @@ import {
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { ScheduleNotFoundError, ServiceError } from "@temporalio/client";
+import { temporalScheduleOptions } from "../src/index";
 import { reconcileExhaustedScheduledTasks } from "../src/scheduled-task-lifecycle";
 import {
   createTemporalScheduleSynchronizer,
   isTemporalRefusedError,
   isTemporalUnavailableError,
+  temporalScheduleWriteFailure,
 } from "../src/temporal-schedule-sync";
 
 let shared: SharedTestDatabase;
@@ -891,6 +898,91 @@ test.each(["create", "update"] as const)(
   },
 );
 
+test("a create kept on failure stays saved, queued for the pump, which registers it", async () => {
+  if (!available) return;
+  const created = await createdThroughTheApi();
+  const refusing = createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async () => {
+      throw temporalRpcFailure("create", 8);
+    },
+    remove: async () => {},
+  });
+  expect(
+    await syncCreatedScheduledTask({
+      db: client.db,
+      workflowClient: workflowClientFor(refusing),
+      task: created,
+      keepOnFailure: true,
+    }),
+  ).toEqual({ schedule: "pending" });
+  // Never undone: the task stands, and its registration is still queued.
+  expect(await getScheduledTask(client.db, workspace.workspaceId, created.id)).toEqual(created);
+  expect(await outboxEntries(created.id)).toBe(1);
+
+  const installed: string[] = [];
+  const up = createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async (current) => {
+      installed.push(current.id);
+    },
+    remove: async () => {},
+  });
+  await shared.admin`
+    update scheduled_task_schedule_outbox set next_attempt_at = now() where task_id = ${created.id}`;
+  await reconcileExhaustedScheduledTasks({ db: client.db, sync: (pending) => up.sync(pending) });
+  expect(installed).toContain(created.id);
+  expect(await outboxEntries(created.id)).toBe(0);
+});
+
+test("a create kept on failure whose retry can't be queued keeps the entry saved with it", async () => {
+  if (!available) return;
+  const created = await createdThroughTheApi();
+  expect(await outboxEntries(created.id)).toBe(1);
+  const refusing = createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async () => {
+      throw temporalRpcFailure("create", 8);
+    },
+    remove: async () => {},
+  });
+  let savepoints = 0;
+  const error = await syncCreatedScheduledTask({
+    db: client.db,
+    task: created,
+    keepOnFailure: true,
+    workflowClient: {
+      syncScheduledTask: async ({ task: saved, onFailure }) =>
+        refusing.sync(saved, async (tx, cause) =>
+          onFailure!(
+            {
+              // Every savepoint fails: the retry can't be queued.
+              transaction: async (work: (savepoint: Database) => Promise<unknown>) =>
+                tx.transaction(async (savepoint) => {
+                  await work(savepoint);
+                  savepoints += 1;
+                  throw new Error("Synthetic outbox failure");
+                }),
+            } as Database,
+            cause,
+          ),
+        ),
+    } as SessionWorkflowClient,
+  }).then(
+    () => null,
+    (rejected: unknown) => rejected,
+  );
+  expect(savepoints).toBeGreaterThan(0);
+  expect(error).toBeInstanceOf(ScheduledTaskSyncError);
+  expect(error).toMatchObject({ persistenceRestored: false, reason: "scheduler_refused" });
+  // Neither undone nor acknowledged: the entry saved with it has the pump register it.
+  expect(await getScheduledTask(client.db, workspace.workspaceId, created.id)).toEqual(created);
+  expect(await outboxEntries(created.id)).toBe(1);
+});
+
 test("when the retry cannot be queued, an unreachable Temporal still undoes the create", async () => {
   if (!available) return;
   const original = await task();
@@ -1040,3 +1132,574 @@ test.each(["create", "update"] as const)(
     expect(external).toEqual(latest!);
   },
 );
+
+test("a schedule Temporal can never accept, or that can't be built, is a rejection, not a retry", () => {
+  const rejected = temporalScheduleWriteFailure(temporalRpcFailure("create", 3));
+  expect(rejected).toBeInstanceOf(ScheduledTaskScheduleRejectedError);
+  const unbuildable = new ScheduledTaskScheduleRejectedError(
+    new RangeError("Invalid time zone specified: Europe/Osol"),
+  );
+  expect(temporalScheduleWriteFailure(unbuildable)).toBe(unbuildable);
+  // A RangeError from anywhere else in the write (a buffer, transport or
+  // storage code) is not read as the schedule's fault.
+  const elsewhere = new RangeError('The value of "offset" is out of range.');
+  expect(temporalScheduleWriteFailure(elsewhere)).toBe(elsewhere);
+  const wrapped = new Error("write failed", { cause: elsewhere });
+  expect(temporalScheduleWriteFailure(wrapped)).toBe(wrapped);
+  // Limits and an unreachable Temporal keep their own meaning; anything
+  // else stays as it is (retried).
+  expect(temporalScheduleWriteFailure(temporalRpcFailure("create", 8))).toBeInstanceOf(
+    ScheduledTaskScheduleRefusedError,
+  );
+  expect(temporalScheduleWriteFailure(temporalRpcFailure("create", 14))).toBeInstanceOf(
+    ScheduledTaskScheduleUnavailableError,
+  );
+  const internal = temporalRpcFailure("create", 13);
+  expect(temporalScheduleWriteFailure(internal)).toBe(internal);
+});
+
+test("the time zone check refuses every name the schedule can't be built with", () => {
+  for (const timeZone of [
+    "Europe/Oslo",
+    "UTC",
+    "Etc/UTC",
+    "America/New_York",
+    "Asia/Kolkata",
+    "Etc/GMT+5",
+    "Europe/Osol",
+    "Mars/Olympus_Mons",
+    "europe/oslo",
+    "EUROPE/OSLO",
+    "Oslo",
+  ]) {
+    const problem = scheduledTaskTimeZoneProblem(timeZone);
+    let built: unknown = null;
+    try {
+      temporalScheduleOptions(
+        {
+          id: crypto.randomUUID(),
+          temporalScheduleId: "scheduled-task-zone-check",
+          schedule: { type: "calendar", timeZone, hour: 9, minute: 0 },
+          overlapPolicy: "buffer_one",
+          status: "active",
+        } as ScheduledTask,
+        "scheduled-tasks",
+        0,
+      );
+    } catch (error) {
+      built = error;
+    }
+    if (built !== null) {
+      expect(problem, timeZone).toContain(timeZone);
+      // What the scheduler would meet: a rejection, parked, not retried.
+      expect(built, timeZone).toBeInstanceOf(ScheduledTaskScheduleRejectedError);
+      expect(temporalScheduleWriteFailure(built), timeZone).toBe(built);
+    }
+    // Temporal reads zone names exactly as written: other letter case is
+    // accepted and saved as the zone data writes it.
+    if (timeZone.toLowerCase() === "europe/oslo") {
+      expect(problem, timeZone).toBeNull();
+      expect(scheduledTaskTimeZoneName(timeZone), timeZone).toBe("Europe/Oslo");
+    }
+  }
+  for (const known of ["Europe/Oslo", "UTC", "Etc/UTC", "America/New_York", "Etc/GMT+5"])
+    expect(scheduledTaskTimeZoneProblem(known), known).toBeNull();
+  // Fixed offsets: this runtime reads them, but Temporal loads zones by name.
+  for (const offset of ["+01:00", "-05:30", "+0100", "+00:00"])
+    expect(scheduledTaskTimeZoneProblem(offset), offset).toContain(offset);
+  // Aliases and refused names are kept as given.
+  expect(scheduledTaskTimeZoneName("Asia/Calcutta")).toBe("Asia/Calcutta");
+  expect(scheduledTaskTimeZoneName("Europe/Osol")).toBe("Europe/Osol");
+});
+
+test("a calendar schedule in a time zone the scheduler doesn't know isn't saved", async () => {
+  if (!available) return;
+  for (const timeZone of ["Europe/Osol", "+01:00"]) {
+    const error = await createValidatedScheduledTask({
+      settings: testSettings({ sandboxBackend: "none" }),
+      db: client.db,
+      objectStorage: null,
+      grant: {
+        accountId: workspace.accountId,
+        workspaceId: workspace.workspaceId,
+        subjectId: workspace.subjectId,
+        subjectLabel: "Schedule owner",
+        principalKind: "human_session",
+        permissions: ["workspace:read", "scheduled_tasks:manage", "scheduled_tasks:run"],
+        metadata: {},
+      },
+      toolsProvided: false,
+      payload: CreateScheduledTaskRequest.parse({
+        name: "Misspelt zone",
+        schedule: { type: "calendar", timeZone, hour: 9, minute: 0 },
+        runMode: "new_session_per_run",
+        agentConfig: { prompt: "Review activity" },
+      }),
+    }).then(
+      () => null,
+      (rejected: unknown) => rejected,
+    );
+    expect(error).toMatchObject({ status: 422 });
+    expect(String((error as Error).message)).toContain(timeZone);
+  }
+});
+
+test("a kept create the scheduler can never accept is parked as failed until its schedule changes", async () => {
+  if (!available) return;
+  // Saved before the check existed: its schedule can't be built.
+  const saved = await task({ type: "calendar", timeZone: "Europe/Osol", hour: 9, minute: 0 });
+  expect(await outboxEntries(saved.id)).toBe(1);
+  const installed: string[] = [];
+  const real = createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async (current) => {
+      // As the real writer does: build the schedule, then write it.
+      temporalScheduleOptions(current, "scheduled-tasks", 0);
+      installed.push(current.id);
+    },
+    remove: async () => {},
+  });
+  expect(
+    await syncCreatedScheduledTask({
+      db: client.db,
+      workflowClient: workflowClientFor(real),
+      task: saved,
+      keepOnFailure: true,
+    }),
+  ).toEqual({ schedule: "failed" });
+  // Never undone, and not retried: its entry stays, never due.
+  expect(await getScheduledTask(client.db, workspace.workspaceId, saved.id)).toEqual(saved);
+  expect(await outboxEntries(saved.id)).toBe(1);
+  expect(await pendingReconciliations(saved.id)).toEqual([]);
+  const said: string[] = [];
+  const observability = {
+    error: (message: string) => said.push(message),
+    warn: (message: string) => said.push(message),
+  };
+  await reconcileExhaustedScheduledTasks({
+    db: client.db,
+    sync: (pending) => real.sync(pending),
+    observability,
+  });
+  expect(installed).not.toContain(saved.id);
+
+  // Its schedule fixed: queued again at once, and the pump registers it.
+  await updateScheduledTask(client.db, workspace.workspaceId, saved.id, {
+    schedule: { type: "calendar", timeZone: "Europe/Oslo", hour: 9, minute: 0 },
+  });
+  expect(await pendingReconciliations(saved.id)).toHaveLength(1);
+  await reconcileExhaustedScheduledTasks({
+    db: client.db,
+    sync: (pending) => real.sync(pending),
+    observability,
+  });
+  expect(installed.filter((id) => id === saved.id)).toEqual([saved.id]);
+  expect(await outboxEntries(saved.id)).toBe(0);
+  expect(said.filter((message) => message.includes(saved.id))).toEqual([]);
+});
+
+test("Temporal's INVALID_ARGUMENT on a kept create is parked; the pump parks one it finds, said once", async () => {
+  if (!available) return;
+  const created = await createdThroughTheApi();
+  const invalid = createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async () => {
+      throw temporalRpcFailure("create", 3);
+    },
+    remove: async () => {},
+  });
+  expect(
+    await syncCreatedScheduledTask({
+      db: client.db,
+      workflowClient: workflowClientFor(invalid),
+      task: created,
+      keepOnFailure: true,
+    }),
+  ).toEqual({ schedule: "failed" });
+  expect(await getScheduledTask(client.db, workspace.workspaceId, created.id)).toEqual(created);
+  expect(await outboxEntries(created.id)).toBe(1);
+  expect(await pendingReconciliations(created.id)).toEqual([]);
+
+  // Found due by the pump (an older build left it due): parked, said once.
+  await shared.admin`
+    update scheduled_task_schedule_outbox set next_attempt_at = now() where task_id = ${created.id}`;
+  const warnings: unknown[] = [];
+  const errors: unknown[] = [];
+  const observability = {
+    error: (_message: string, fields: { taskId?: string }) => {
+      if (fields.taskId === created.id) errors.push(fields);
+    },
+    warn: (_message: string, fields: { taskId?: string }) => {
+      if (fields.taskId === created.id) warnings.push(fields);
+    },
+  };
+  for (let pass = 0; pass < 3; pass += 1) {
+    await reconcileExhaustedScheduledTasks({
+      db: client.db,
+      sync: (pending) => invalid.sync(pending),
+      observability,
+    });
+  }
+  expect(warnings).toHaveLength(1);
+  expect(errors).toEqual([]);
+  expect(await outboxEntries(created.id)).toBe(1);
+  expect(await pendingReconciliations(created.id)).toEqual([]);
+
+  // Tried again rarely, not never: after a day, then after about as long as
+  // it has waited, up to a week. A release that fixes a fault on our side
+  // so recovers it on its own.
+  const parkedFor = async () => {
+    const [row] = await shared.admin<{ hours: number }[]>`
+      select extract(epoch from next_attempt_at - now()) / 3600 as hours
+      from scheduled_task_schedule_outbox where task_id = ${created.id}`;
+    return Number(row!.hours);
+  };
+  expect(await parkedFor()).toBeGreaterThan(23);
+  expect(await parkedFor()).toBeLessThan(25);
+  for (const [waitedDays, parkedDays] of [
+    [3, 3],
+    [30, 7],
+  ] as const) {
+    await shared.admin`
+      update scheduled_task_schedule_outbox
+      set next_attempt_at = now(), created_at = now() - make_interval(days => ${waitedDays})
+      where task_id = ${created.id}`;
+    await reconcileExhaustedScheduledTasks({
+      db: client.db,
+      sync: (pending) => invalid.sync(pending),
+      observability,
+    });
+    expect(await parkedFor()).toBeGreaterThan(parkedDays * 24 - 1);
+    expect(await parkedFor()).toBeLessThan(parkedDays * 24 + 1);
+  }
+  expect(warnings).toHaveLength(3);
+  // Once the scheduler accepts it, the next try registers it.
+  await shared.admin`
+    update scheduled_task_schedule_outbox set next_attempt_at = now() where task_id = ${created.id}`;
+  const accepting = createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async () => {},
+    remove: async () => {},
+  });
+  await reconcileExhaustedScheduledTasks({
+    db: client.db,
+    sync: (pending) => accepting.sync(pending),
+    observability,
+  });
+  expect(await outboxEntries(created.id)).toBe(0);
+});
+
+test("a create Temporal can never accept, not kept, is undone and reported", async () => {
+  if (!available) return;
+  const created = await createdThroughTheApi();
+  const invalid = createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async () => {
+      throw temporalRpcFailure("create", 3);
+    },
+    remove: async () => {},
+  });
+  const error = await syncCreatedScheduledTask({
+    db: client.db,
+    workflowClient: workflowClientFor(invalid),
+    task: created,
+  }).then(
+    () => null,
+    (rejected: unknown) => rejected,
+  );
+  expect(error).toBeInstanceOf(ScheduledTaskSyncError);
+  expect(error).toMatchObject({ persistenceRestored: true, reason: "scheduler_error" });
+  expect((error as ScheduledTaskSyncError).cause).toBeInstanceOf(
+    ScheduledTaskScheduleRejectedError,
+  );
+  expect(await getScheduledTask(client.db, workspace.workspaceId, created.id)).toBeNull();
+  expect(await outboxEntries(created.id)).toBe(0);
+});
+
+/**
+ * The task's reconciliation entry as it stands: its id (the generation of the
+ * write it carries), when it was queued, whether it records a rejection and
+ * whether it is due.
+ */
+async function entryOf(taskId: string) {
+  const [row] = await shared.admin<
+    { id: string; created_at: Date; next_attempt_at: Date; rejected: boolean; due: boolean }[]
+  >`
+    select id::text, created_at, next_attempt_at,
+      (rejected_entry_id is not distinct from id) as rejected, next_attempt_at <= now() as due
+    from scheduled_task_schedule_outbox where task_id = ${taskId}`;
+  return row ?? null;
+}
+
+const unbuildable = { type: "calendar", timeZone: "Europe/Osol", hour: 9, minute: 0 } as const;
+
+/** A synchronizer that builds the schedule as the real writer does, after `during`. */
+function buildingSynchronizer(during: (current: ScheduledTask) => Promise<void> = async () => {}) {
+  const installed: ScheduledTask[] = [];
+  const sync = createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async (current) => {
+      await during(current);
+      temporalScheduleOptions(current, "scheduled-tasks", 0);
+      installed.push(current);
+    },
+    remove: async () => {},
+  });
+  return { sync, installed };
+}
+
+test.each([
+  ["a corrected schedule", "active", "fix"],
+  ["a pause", "active", "pause"],
+  ["a resume", "paused", "resume"],
+  ["a delete", "active", "delete"],
+] as const)(
+  "a stale rejection never parks the entry of %s saved while it was in flight",
+  async (_label, status, newer) => {
+    if (!available) return;
+    // Saved before the check existed: its schedule can't be built.
+    const original = await updateScheduledTask(
+      client.db,
+      workspace.workspaceId,
+      (await task(unbuildable)).id,
+      { status },
+    );
+    const renamed = await updateScheduledTask(client.db, workspace.workspaceId, original.id, {
+      name: "Renamed review",
+    });
+    let newerEntry: Awaited<ReturnType<typeof entryOf>> = null;
+    const { sync } = buildingSynchronizer(async () => {
+      if (newerEntry) return;
+      // Committed while the rename's sync holds the old, unbuildable schedule.
+      if (newer === "fix")
+        await updateScheduledTask(client.db, workspace.workspaceId, original.id, {
+          schedule: { ...unbuildable, timeZone: "Europe/Oslo" },
+        });
+      if (newer === "pause")
+        await updateScheduledTask(client.db, workspace.workspaceId, original.id, {
+          status: "paused",
+        });
+      if (newer === "resume")
+        await updateScheduledTask(client.db, workspace.workspaceId, original.id, {
+          status: "active",
+        });
+      if (newer === "delete")
+        await deleteScheduledTask(client.db, workspace.workspaceId, original.id);
+      newerEntry = await entryOf(original.id);
+    });
+    const result = await syncUpdatedScheduledTask({
+      db: client.db,
+      workflowClient: workflowClientFor(sync),
+      previous: { task: original },
+      task: renamed,
+    });
+    // The rename stands; the newer write is left to be tried as it was saved.
+    expect(result).toEqual({ schedule: "pending" });
+    expect(newerEntry).not.toBeNull();
+    expect(await entryOf(original.id)).toEqual(newerEntry);
+    expect(newerEntry!.rejected).toBe(false);
+    expect(newerEntry!.due).toBe(true);
+    if (newer !== "delete")
+      expect(
+        await scheduledTaskScheduleRegistration(client.db, workspace.workspaceId, original.id),
+      ).toBe("pending");
+    if (newer !== "fix") return;
+    // The pump registers the corrected schedule at once.
+    const pump = buildingSynchronizer();
+    await reconcileExhaustedScheduledTasks({
+      db: client.db,
+      sync: (pending) => pump.sync.sync(pending),
+    });
+    expect(pump.installed.filter((current) => current.id === original.id)).toHaveLength(1);
+    expect(await outboxEntries(original.id)).toBe(0);
+  },
+);
+
+test("a stale rejection the pump finds never parks a newer write's entry", async () => {
+  if (!available) return;
+  const original = await task(unbuildable);
+  let newerEntry: Awaited<ReturnType<typeof entryOf>> = null;
+  const { sync } = buildingSynchronizer(async (current) => {
+    if (current.id !== original.id || newerEntry) return;
+    await updateScheduledTask(client.db, workspace.workspaceId, original.id, {
+      schedule: { ...unbuildable, timeZone: "Europe/Oslo" },
+    });
+    newerEntry = await entryOf(original.id);
+  });
+  await reconcileExhaustedScheduledTasks({
+    db: client.db,
+    sync: (pending) => sync.sync(pending),
+    observability: { error: () => {}, warn: () => {} },
+  });
+  expect(newerEntry).not.toBeNull();
+  expect(await entryOf(original.id)).toEqual(newerEntry);
+  expect(newerEntry!.due).toBe(true);
+});
+
+test("a stale retry for an unreachable scheduler leaves a newer write's entry as it was saved", async () => {
+  if (!available) return;
+  const original = await task();
+  const renamed = await updateScheduledTask(client.db, workspace.workspaceId, original.id, {
+    name: "Renamed review",
+  });
+  let newerEntry: Awaited<ReturnType<typeof entryOf>> = null;
+  const sync = createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async () => {
+      await updateScheduledTask(client.db, workspace.workspaceId, original.id, {
+        schedule: { type: "interval", everySeconds: 7_200 },
+      });
+      newerEntry = await entryOf(original.id);
+      throw temporalRpcFailure("update", 14);
+    },
+    remove: async () => {},
+  });
+  const result = await syncUpdatedScheduledTask({
+    db: client.db,
+    workflowClient: workflowClientFor(sync),
+    previous: { task: original },
+    task: renamed,
+  });
+  expect(result).toEqual({ schedule: "pending" });
+  expect(newerEntry).not.toBeNull();
+  expect(await entryOf(original.id)).toEqual(newerEntry);
+});
+
+test("a stale success leaves a newer write's entry for the pump, a delete's included", async () => {
+  if (!available) return;
+  for (const newer of ["edit", "delete"] as const) {
+    const original = await task();
+    let newerEntry: Awaited<ReturnType<typeof entryOf>> = null;
+    const removed: string[] = [];
+    const sync = createTemporalScheduleSynchronizer({
+      db: client.db,
+      withDeadline,
+      upsert: async () => {
+        if (newerEntry) return;
+        if (newer === "edit")
+          await updateScheduledTask(client.db, workspace.workspaceId, original.id, {
+            schedule: { type: "interval", everySeconds: 7_200 },
+          });
+        else await deleteScheduledTask(client.db, workspace.workspaceId, original.id);
+        newerEntry = await entryOf(original.id);
+      },
+      remove: async (id) => {
+        removed.push(id);
+      },
+    });
+    // The request's own sync of the create succeeds for the state it read.
+    expect(
+      await syncCreatedScheduledTask({
+        db: client.db,
+        workflowClient: workflowClientFor(sync),
+        task: original,
+      }),
+    ).toEqual({ schedule: "synced" });
+    expect(newerEntry).not.toBeNull();
+    expect(await entryOf(original.id)).toEqual(newerEntry);
+    // The pump then writes the newer state and settles it.
+    await reconcileExhaustedScheduledTasks({
+      db: client.db,
+      sync: (pending) => sync.sync(pending),
+    });
+    expect(await outboxEntries(original.id)).toBe(0);
+    expect(removed).toEqual(newer === "delete" ? [original.temporalScheduleId] : []);
+  }
+});
+
+test("a write landing between a save and its sync is judged on its own, never as that save", async () => {
+  if (!available) return;
+  const original = await task(unbuildable);
+  const paused = await updateScheduledTask(client.db, workspace.workspaceId, original.id, {
+    status: "paused",
+  });
+  // A resume commits before the pause's sync takes the scheduler's lock.
+  const resumed = await updateScheduledTask(client.db, workspace.workspaceId, original.id, {
+    status: "active",
+  });
+  const resumeEntry = await entryOf(original.id);
+  const { sync } = buildingSynchronizer();
+  // The pause is kept on a rejection, but what the scheduler judged was the
+  // resume: its entry is left as it was saved, not parked as failed.
+  expect(
+    await syncUpdatedScheduledTask({
+      db: client.db,
+      workflowClient: workflowClientFor(sync),
+      previous: { task: original },
+      task: paused,
+    }),
+  ).toEqual({ schedule: "pending" });
+  expect(await entryOf(original.id)).toEqual(resumeEntry);
+  expect(resumeEntry!.rejected).toBe(false);
+  // The resume's own sync undoes it, as for any resume the scheduler rejects.
+  await expect(
+    syncUpdatedScheduledTask({
+      db: client.db,
+      workflowClient: workflowClientFor(sync),
+      previous: { task: paused },
+      task: resumed,
+    }),
+  ).rejects.toMatchObject({ persistenceRestored: true });
+  expect((await getScheduledTask(client.db, workspace.workspaceId, original.id))?.status).toBe(
+    "paused",
+  );
+  expect((await entryOf(original.id))?.rejected).toBe(false);
+});
+
+test("a spec refresh queued during a sync is left for the pump, which judges it", async () => {
+  if (!available) return;
+  const original = await task(unbuildable);
+  const renamed = await updateScheduledTask(client.db, workspace.workspaceId, original.id, {
+    name: "Renamed review",
+  });
+  let refreshed: Awaited<ReturnType<typeof entryOf>> = null;
+  const { sync } = buildingSynchronizer(async () => {
+    if (refreshed) return;
+    // As the worker does when a fire finds its spec stale: same state, new id.
+    await enqueueScheduledTaskScheduleReconciliation(client.db, workspace.workspaceId, original.id);
+    refreshed = await entryOf(original.id);
+  });
+  expect(
+    await syncUpdatedScheduledTask({
+      db: client.db,
+      workflowClient: workflowClientFor(sync),
+      previous: { task: original },
+      task: renamed,
+    }),
+  ).toEqual({ schedule: "pending" });
+  expect(await entryOf(original.id)).toEqual(refreshed);
+  await reconcileExhaustedScheduledTasks({
+    db: client.db,
+    sync: (pending) => sync.sync(pending),
+    observability: { error: () => {}, warn: () => {} },
+  });
+  expect(
+    await scheduledTaskScheduleRegistration(client.db, workspace.workspaceId, original.id),
+  ).toBe("failed");
+});
+
+test("a failure the caller keeps is never acknowledged by the synchronizer", async () => {
+  if (!available) return;
+  const saved = await task();
+  const before = await entryOf(saved.id);
+  const sync = createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async () => {
+      throw temporalRpcFailure("update", 14);
+    },
+    remove: async () => {},
+  });
+  await sync.sync(saved, async () => null);
+  await expect(
+    sync.sync(saved, async (_tx, error) => new ScheduledTaskSyncError(error, false)),
+  ).rejects.toBeInstanceOf(ScheduledTaskSyncError);
+  expect(before).not.toBeNull();
+  expect(await entryOf(saved.id)).toEqual(before);
+});

@@ -13,7 +13,6 @@
  * posted through the Slack post-operation ledger, so a retry never sends twice
  * and the limits hold across processes.
  */
-import { createHash } from "node:crypto";
 
 import { slackAgentCallText, slackAgentDescriptionSentence } from "@opengeni/contracts";
 import type { ApiRouteDeps } from "@opengeni/core";
@@ -43,12 +42,11 @@ import {
 } from "@opengeni/db";
 
 import { escapeSlackMrkdwn } from "./slack-app-home";
-import {
-  createOpenGeniSlackBotInteractionClient,
-  SlackBotProviderError,
-  type OpenGeniSlackBotClient,
-  type SlackMessageBlock,
-} from "./slack-bot";
+import { createOpenGeniSlackBotInteractionClient } from "./slack-bot/create-client";
+import { SlackBotProviderError } from "./slack-bot/api";
+import { type OpenGeniSlackBotClient } from "./slack-bot/client";
+import { type SlackMessageBlock } from "./slack-bot/messages";
+import { deterministicUuid } from "../deterministic-uuid";
 
 export const SLACK_AGENT_UPDATE_HOME_ACTION_ID = "opengeni.updates.home";
 export const SLACK_AGENT_UPDATE_MUTE_ACTION_ID = "opengeni.updates.mute";
@@ -71,14 +69,6 @@ const PROFILE_TTL_MS = DAY_MS;
 export const SLACK_AGENT_UPDATE_LOCAL_HOUR = 10;
 /** Agents named by name in one message; the rest are "N more". */
 const NAMED_AGENTS = 2;
-
-function deterministicUuid(value: string): string {
-  const bytes = createHash("sha256").update(value).digest().subarray(0, 16);
-  bytes[6] = (bytes[6]! & 0x0f) | 0x50;
-  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
-  const hex = bytes.toString("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
 
 // ---------------------------------------------------------------------------
 // Message builders

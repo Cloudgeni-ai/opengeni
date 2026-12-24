@@ -175,6 +175,11 @@ function nameKey(name: string): string {
   return name.normalize("NFC").trim().toLowerCase();
 }
 
+/** The name without the numbers that tell same-named fields apart. */
+function nameStem(name: string): string {
+  return nameKey(name).replace(/(?: \(\d+\))+$/, "");
+}
+
 // Mirrors Opengeni's secret-name rule: no / { } # \ or control characters,
 // 1..120 characters, not "id:..."; field names may not be "otp".
 // oxlint-disable-next-line no-control-regex
@@ -412,9 +417,11 @@ export function mapCipher(cipher: Json, ownerKey: SymmetricKey): MappedCipher {
         ? providerUsernameHint(decryptOptional(json(cipher.login)?.username, key))
         : null,
     websites: websites(cipher, key),
-    fields: fields.map(
-      ({ id, name, kind }): ProviderFieldMeta => ({ externalFieldId: id, name, kind }),
-    ),
+    fields: fields.map(({ id, name, kind }): ProviderFieldMeta => ({
+      externalFieldId: id,
+      name,
+      kind,
+    })),
     version: revision,
     updatedAt: revision ? new Date(revision).toISOString() : null,
     archivedAt: archivedDateOf(cipher),
@@ -895,14 +902,16 @@ export function updateRequest(
       continue;
     }
     const entry = fields[existing.index]!;
-    if (nameKey(field.name) !== nameKey(target.name)) {
+    // A mirrored name keeps its number when same-named fields come and go, so
+    // a name that differs only there is a rename only when the caller made it.
+    if (field.renamed || nameStem(field.name) !== nameStem(target.name)) {
+      names.delete(nameKey(target.name));
       if (names.has(nameKey(field.name))) {
         throw new WriteRefused(
           "provider_conflict",
           `The item already has a field named "${field.name}"`,
         );
       }
-      names.delete(nameKey(target.name));
       names.add(nameKey(field.name));
       entry.name = encryptString(field.name, key);
     }

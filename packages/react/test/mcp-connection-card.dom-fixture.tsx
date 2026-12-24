@@ -2406,8 +2406,6 @@ test("a finished card drawn again shows Connected at once from the reads the cli
 });
 
 test("a finished card follows the shared reads when its account stops working elsewhere", async () => {
-  const { fetchSharedQuery } = await import("../src/hooks/shared-query");
-  const { connectionHealthAccountsQueryKey } = await import("../src/app/lib/shared-catalog-reads");
   const h = slowChatClient(["eleven"]);
   const view = await renderComponent(
     <McpConnectionCard
@@ -2424,20 +2422,37 @@ test("a finished card follows the shared reads when its account stops working el
     expect(document.querySelector('[data-state="complete"]')).not.toBeNull();
     // Another view of this workspace re-reads the accounts after a sign-out.
     h.signOut();
-    const reread = fetchSharedQuery(
-      h.client,
-      connectionHealthAccountsQueryKey("workspace"),
-      async () => await h.client.listOwnConnectionAccounts("workspace", { includeInactive: true }),
-      { fresh: true },
-    );
-    await h.release();
-    await reread;
-    await flush();
+    await rereadAccounts(h);
     expect(document.querySelector('[data-state="complete"]')).toBeNull();
   } finally {
     await view.unmount();
   }
 });
+
+/**
+ * Reads the workspace's accounts again, as another view of the chat would, and
+ * lets the card follow. The read must start and settle inside `act`: a card
+ * updated between two `act` scopes may not have rendered yet.
+ */
+async function rereadAccounts(h: ReturnType<typeof slowChatClient>) {
+  const { fetchSharedQuery } = await import("../src/hooks/shared-query");
+  const { connectionHealthAccountsQueryKey } = await import("../src/app/lib/shared-catalog-reads");
+  // The card follows only a read that finishes after its own last check, by the
+  // clock's milliseconds: these reads take no time, so let the clock move first.
+  await flush(2);
+  let reread!: Promise<unknown>;
+  await actRun(() => {
+    reread = fetchSharedQuery(
+      h.client,
+      connectionHealthAccountsQueryKey("workspace"),
+      async () => await h.client.listOwnConnectionAccounts("workspace", { includeInactive: true }),
+      { fresh: true },
+    );
+  });
+  for (let round = 0; round < 4; round++) await h.release();
+  await actRun(() => reread);
+  await h.release();
+}
 
 async function failedCheckCard(h: ReturnType<typeof slowChatClient>) {
   const offered: string[] = [];
@@ -2461,8 +2476,6 @@ async function failedCheckCard(h: ReturnType<typeof slowChatClient>) {
 }
 
 test("a card whose first check fails offers Retry, never Connect, and recovers from the shared reads", async () => {
-  const { fetchSharedQuery } = await import("../src/hooks/shared-query");
-  const { connectionHealthAccountsQueryKey } = await import("../src/app/lib/shared-catalog-reads");
   const h = slowChatClient(["eleven"], { failAccounts: 2 });
   const { offered, observer, view, retry } = await failedCheckCard(h);
   try {
@@ -2474,15 +2487,7 @@ test("a card whose first check fails offers Retry, never Connect, and recovers f
     expect(card.textContent).not.toContain("You choose what to authorize");
     expect(document.querySelector('[data-state="complete"]')).toBeNull();
     // The chat reads the same accounts again: the card rechecks from it.
-    const reread = fetchSharedQuery(
-      h.client,
-      connectionHealthAccountsQueryKey("workspace"),
-      async () => await h.client.listOwnConnectionAccounts("workspace", { includeInactive: true }),
-      { fresh: true },
-    );
-    for (let round = 0; round < 4; round++) await h.release();
-    await reread;
-    await flush();
+    await rereadAccounts(h);
     expect(document.querySelector('[data-state="complete"]')?.textContent).toContain("Connected");
     expect(retry()).toBeNull();
     observer.takeRecords();

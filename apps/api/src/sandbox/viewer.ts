@@ -11,7 +11,7 @@
 //              attached/rearmed -> the holder alone keeps the box warm.
 //              lifecycle claim -> wait for settlement; true epoch supersession
 //              -> release + surface a 409.
-//   heartbeat -> heartbeatLeaseHolder (epoch-fenced) refreshes the holder TTL.
+//   heartbeat -> heartbeatLeaseHolderStatus (epoch-fenced) refreshes the holder TTL.
 //   detach  -> releaseLeaseHolder (idempotent); the reaper (P1.3) stop()s the
 //              box at refcount 0 past the drain grace.
 //
@@ -60,7 +60,11 @@ import {
   getSessionAuthorityEpoch,
   namedSubjectHasLiveWorkspaceAuthority,
 } from "@opengeni/db";
-import { appendAndPublishEvents, type EventBus } from "@opengeni/events";
+import {
+  appendAndPublishEvents,
+  publishDurableEventsBySession,
+  type EventBus,
+} from "@opengeni/events";
 import { HTTPException } from "hono/http-exception";
 import type { ObjectStorage } from "@opengeni/storage";
 
@@ -103,7 +107,7 @@ import {
   RUNNING_LIMIT_RETRY_AFTER_SECONDS,
   sandboxComputeRefusalRetryAfterSeconds,
 } from "./compute-bounds";
-import { establishCachedChannelAHandle } from "./channel-a";
+import { establishCachedChannelAHandle } from "./channel-a/handle-cache";
 import { errorMessage } from "@opengeni/contracts/values";
 
 /** The minimal services a viewer op needs: the DB + settings (lease cadence +
@@ -802,6 +806,11 @@ async function retireMissingWarmLease(
     expectedInstanceId: input.lease.instanceId,
   });
   if (marked.status === "marked" && services.bus) {
+    await publishDurableEventsBySession(
+      services.bus,
+      input.workspaceId,
+      marked.backgroundCommandEvents,
+    );
     await appendAndPublishEvents(services.db, services.bus, input.workspaceId, input.session.id, [
       {
         type: "sandbox.box.lost",

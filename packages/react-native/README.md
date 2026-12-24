@@ -283,7 +283,11 @@ returns `null`. If no review is found (`null` or a 404 `OpenGeniApiError`),
 the standard card appears. Any other failure shows the
 standard card, still decidable, with Try again. `availableActions` decides
 whether Approve is offered, and `approvedBy` / `accountOwnerLabel` say who may
-approve. A question from the tool's MCP server is never read as a review.
+approve. A review that offers only Decline without `approvedBy` shows its
+plain `reason` when it has no `reasonCode`; a coded policy reason (every server
+review has one) or an empty one gets a neutral line, in your catalog's words,
+that it can't be approved here. It never guesses why, as on the web. A question from the tool's MCP
+server is never read as a review.
 
 The card is the same standard card as the web's: a quiet status line, the
 heading, up to three named records (`samples`, which your own review may supply

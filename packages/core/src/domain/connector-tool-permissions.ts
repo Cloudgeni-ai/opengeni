@@ -21,7 +21,6 @@ import type {
   ConnectorToolPermissionEntry,
   ConnectorToolPermissionsResponse,
   UpdateConnectorToolPermissionsRequest,
-  ConnectionMetadata,
   McpServerConnectionRef,
   SessionMcpToolPermissionsQuery,
   SessionMcpToolPermissionsResponse,
@@ -63,11 +62,9 @@ import {
   personalConnectionDelegationSourceForGrant,
   visibleMcpAccountConnections,
 } from "./personal-connection-delegations";
-import {
-  buildCapabilityCatalog,
-  settingsWithEnabledCapabilityMcpServers,
-  settingsWithApiIntegrationServers,
-} from "./capabilities";
+import { buildCapabilityCatalog } from "./capabilities/catalog";
+import { settingsWithEnabledCapabilityMcpServers } from "./capabilities/runtime-servers";
+import { settingsWithApiIntegrationServers } from "./capabilities/api-integration-servers";
 import {
   carryConnectorToolChoices,
   mirrorConnectorToolChoices,
@@ -108,27 +105,6 @@ export function connectorToolGroup(tool: ListedTool): "read" | "write" | "other"
     return "write";
   if (tool.annotations?.readOnlyHint === true) return "read";
   return "other";
-}
-
-/** A selector can supply discovery credentials only when one visible account
- * matches. Never apply one account's approval choices to an arbitrary sibling. */
-export function unpinnedConnectorToolPermissionAccount<T extends ConnectionMetadata>(
-  ref: McpServerConnectionRef,
-  visible: T[],
-  subjectId: string,
-): T | null {
-  const matches = visible.filter(
-    (candidate) =>
-      candidate.subjectId === (ref.subjectScope === "subject" ? subjectId : null) &&
-      candidate.providerDomain === ref.providerDomain &&
-      (!ref.kind || candidate.kind === ref.kind) &&
-      candidate.status === "active",
-  );
-  if (matches.length > 1)
-    throw new HTTPException(409, {
-      message: "Choose one account to manage its tool permissions",
-    });
-  return matches[0] ?? null;
 }
 
 export function connectorToolPermissionReference(
@@ -217,17 +193,15 @@ async function resolveTarget(input: Input) {
       instanceKey: integration.instanceKey,
       listedTools: integration.revision.tools
         .filter((tool) => integration.allowedTools.includes(tool.id))
-        .map(
-          (tool): ListedTool => ({
-            name: tool.id,
-            title: tool.name,
-            description: tool.description,
-            annotations: {
-              readOnlyHint: tool.safety === "read",
-              destructiveHint: tool.safety === "destructive",
-            },
-          }),
-        ),
+        .map((tool): ListedTool => ({
+          name: tool.id,
+          title: tool.name,
+          description: tool.description,
+          annotations: {
+            readOnlyHint: tool.safety === "read",
+            destructiveHint: tool.safety === "destructive",
+          },
+        })),
     };
   }
   const catalog = await buildCapabilityCatalog({
@@ -353,16 +327,14 @@ export function reviewedConnectorToolCatalog(
         ? slackRestMcpToolsForScopes(grantedScopes)
         : // Drive through Nango is served from Drive REST, never its hosted server.
           isNangoDriveConfig(server)
-          ? nangoDriveTools().map(
-              (tool): ListedTool => ({
-                name: tool.name,
-                description: tool.description,
-                annotations: {
-                  readOnlyHint: tool.annotations.readOnlyHint,
-                  destructiveHint: tool.annotations.destructiveHint,
-                },
-              }),
-            )
+          ? nangoDriveTools().map((tool): ListedTool => ({
+              name: tool.name,
+              description: tool.description,
+              annotations: {
+                readOnlyHint: tool.annotations.readOnlyHint,
+                destructiveHint: tool.annotations.destructiveHint,
+              },
+            }))
           : // A bridge's fixed tools: its hosted server is never what agents call.
             (fixedBridgeConnectorTools(server.url, server.connectionRef)?.map(
               (tool): ListedTool => ({
@@ -455,6 +427,7 @@ export async function collectConnectorToolPages(
   deadline: AbortSignal,
 ): Promise<ListedTool[]> {
   const tools: ListedTool[] = [];
+  const names = new Set<string>();
   const cursors = new Set<string>();
   let cursor: string | undefined;
   do {
@@ -463,10 +436,13 @@ export async function collectConnectorToolPages(
       maxTotalTimeout: 15_000,
       signal: deadline,
     });
-    tools.push(...page.tools);
+    // Keep the first of a repeated name, as turns do, instead of losing the list.
+    for (const tool of page.tools) {
+      if (names.has(tool.name)) continue;
+      names.add(tool.name);
+      tools.push(tool);
+    }
     assertMcpToolListWithinBounds(tools);
-    if (new Set(tools.map((tool) => tool.name)).size !== tools.length)
-      throw new Error("The connector returned duplicate tool names.");
     cursor = page.nextCursor;
     if (cursor && cursors.has(cursor))
       throw new Error("The connector returned an invalid or oversized tool catalog.");
@@ -522,29 +498,27 @@ export async function getConnectorToolPermissions(
     connectionId: target.connectionId,
     serverId: target.server.id,
     defaultPermission: defaultPolicy?.policy ?? null,
-    tools: tools.map(
-      (tool): ConnectorToolPermissionEntry => ({
-        name: tool.name,
-        ...(changedTools.has(tool.name) ? { resetReason: "operation_changed" as const } : {}),
-        ...((tool.title ?? tool.annotations?.title)
-          ? { title: tool.title ?? tool.annotations?.title }
-          : {}),
-        ...(tool.description ? { description: tool.description } : {}),
-        group: connectorToolGroup(tool),
-        ...projectConnectorToolPermission(policies, {
-          connectionId: target.connectionId,
-          serverId: target.server.id,
-          toolName: tool.name,
-          defaultDecision:
-            target.server.requireApproval === true ||
-            (Array.isArray(target.server.requireApproval) &&
-              target.server.requireApproval.includes(tool.name)) ||
-            mcpToolRecommendsApproval(tool)
-              ? "ask"
-              : "allow",
-        }),
+    tools: tools.map((tool): ConnectorToolPermissionEntry => ({
+      name: tool.name,
+      ...(changedTools.has(tool.name) ? { resetReason: "operation_changed" as const } : {}),
+      ...((tool.title ?? tool.annotations?.title)
+        ? { title: tool.title ?? tool.annotations?.title }
+        : {}),
+      ...(tool.description ? { description: tool.description } : {}),
+      group: connectorToolGroup(tool),
+      ...projectConnectorToolPermission(policies, {
+        connectionId: target.connectionId,
+        serverId: target.server.id,
+        toolName: tool.name,
+        defaultDecision:
+          target.server.requireApproval === true ||
+          (Array.isArray(target.server.requireApproval) &&
+            target.server.requireApproval.includes(tool.name)) ||
+          mcpToolRecommendsApproval(tool)
+            ? "ask"
+            : "allow",
       }),
-    ),
+    })),
     discoveryError,
     canManage: canManageConnectorPermissions(input.grant),
     appliesTo: "next_attempt",

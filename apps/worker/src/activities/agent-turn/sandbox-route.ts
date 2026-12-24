@@ -16,10 +16,10 @@ import type { TurnActivityServices as ActivityServices } from "../types";
 import {
   sandboxLeaseHolderIdForAttempt,
   type TurnSandboxLeaseHolderId,
-} from "../../sandbox-resume";
-import { type TurnSandboxEstablishReason } from "../../observability-metrics";
+} from "../../sandbox-resume/services";
+import { type TurnSandboxEstablishReason } from "../../observability-metrics/sandbox-provision";
 import { type SessionEventType } from "@opengeni/contracts";
-import { safeErrorDiagnostic } from "./errors";
+import { safeErrorDiagnostic } from "./errors/diagnostics";
 
 /**
  * Refuse a turn whose session would build its box on a host backend (`local`,

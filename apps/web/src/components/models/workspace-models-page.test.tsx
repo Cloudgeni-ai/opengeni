@@ -152,8 +152,8 @@ let accounts: CodexAccountsResponse = {
 };
 
 const client = {
-  listAntigravityAccounts: mock(
-    async (_workspaceId: string): Promise<unknown> => antigravityAccounts([]),
+  listAntigravityAccounts: mock(async (_workspaceId: string): Promise<unknown> =>
+    antigravityAccounts([]),
   ),
   antigravityConnectStart: mock(async (_workspaceId: string, _accountId?: string) => ({
     authorizationUrl: "https://accounts.example.test/consent",
@@ -174,9 +174,9 @@ const client = {
   codexConnectStart: mock(async (_workspaceId: string): Promise<unknown> => {
     throw new Error("Device authorization unavailable in fixture");
   }),
-  codexConnectPoll: mock(
-    async (_workspaceId: string, _state: string): Promise<unknown> => ({ status: "pending" }),
-  ),
+  codexConnectPoll: mock(async (_workspaceId: string, _state: string): Promise<unknown> => ({
+    status: "pending",
+  })),
   setCodexAccountAllocator: mock(async () => ({})),
   setCodexRotationSettings: mock(async () => ({})),
   disconnectCodexAccount: mock(async () => ({})),
@@ -187,13 +187,11 @@ const client = {
     throw new Error("must not read access for this account");
   }),
   removeModelConnectionFromWorkspace: mock(async (_target: unknown): Promise<void> => undefined),
-  listSuperGrokAccounts: mock(
-    async (): Promise<unknown> => ({
-      accounts: [],
-      activeAccountId: null,
-      settings: { rotationEnabled: false, rotationStrategy: "sharded", activeCredentialId: null },
-    }),
-  ),
+  listSuperGrokAccounts: mock(async (): Promise<unknown> => ({
+    accounts: [],
+    activeAccountId: null,
+    settings: { rotationEnabled: false, rotationStrategy: "sharded", activeCredentialId: null },
+  })),
   listConnections: mock(async (): Promise<ConnectionMetadata[]> => []),
   createConnection: mock(
     async (_workspaceId: string, request: Record<string, unknown>): Promise<unknown> => ({
@@ -208,22 +206,18 @@ const client = {
   ),
   deleteConnection: mock(async (_workspaceId: string, _id: string): Promise<void> => undefined),
   listOrganizationCompatibleEndpoints: mock(async (): Promise<unknown> => ({ endpoints: [] })),
-  listClaudeSubscriptionAccounts: mock(
-    async (): Promise<unknown> => ({
-      accounts: [],
-      activeAccountId: null,
-      source: "workspace",
-      settings: { rotationEnabled: true, rotationStrategy: "sharded", activeCredentialId: null },
-    }),
-  ),
-  listOrganizationClaudeSubscriptionAccounts: mock(
-    async (): Promise<unknown> => ({
-      accounts: [],
-      activeAccountId: null,
-      source: "organization",
-      settings: { rotationEnabled: true, rotationStrategy: "sharded", activeCredentialId: null },
-    }),
-  ),
+  listClaudeSubscriptionAccounts: mock(async (): Promise<unknown> => ({
+    accounts: [],
+    activeAccountId: null,
+    source: "workspace",
+    settings: { rotationEnabled: true, rotationStrategy: "sharded", activeCredentialId: null },
+  })),
+  listOrganizationClaudeSubscriptionAccounts: mock(async (): Promise<unknown> => ({
+    accounts: [],
+    activeAccountId: null,
+    source: "organization",
+    settings: { rotationEnabled: true, rotationStrategy: "sharded", activeCredentialId: null },
+  })),
   getClaudeSubscriptionAccountUsage: mock(async () => ({
     connected: true,
     credentialVersion: 1,
@@ -302,9 +296,11 @@ const client = {
     nextCursor: null,
   })),
   getOrganizationModelProviderConnection: mock(async (): Promise<unknown> => null),
-  upsertOrganizationModelProviderConnection: mock(
-    async (): Promise<unknown> => ({ id: "org-key", status: "active", version: 1 }),
-  ),
+  upsertOrganizationModelProviderConnection: mock(async (): Promise<unknown> => ({
+    id: "org-key",
+    status: "active",
+    version: 1,
+  })),
   getOrganizationAdministrationOverview: mock(async () => ({
     organization: { id: "organization-a", name: "Acme" },
     roles: [],
@@ -351,31 +347,25 @@ const client = {
     },
   })),
   listOrganizationProviderCustomModels: mock(async (): Promise<unknown> => ({ models: [] })),
-  createOrganizationProviderCustomModel: mock(
-    async (...args: unknown[]): Promise<unknown> => ({
-      id: "org-model",
-      upstreamModelId: (args[2] as { upstreamModelId: string }).upstreamModelId,
-      label: null,
-      version: 1,
-      createdAt: "2026-10-17T12:00:00.000Z",
-      updatedAt: "2026-10-17T12:00:00.000Z",
-    }),
-  ),
+  createOrganizationProviderCustomModel: mock(async (...args: unknown[]): Promise<unknown> => ({
+    id: "org-model",
+    upstreamModelId: (args[2] as { upstreamModelId: string }).upstreamModelId,
+    label: null,
+    version: 1,
+    createdAt: "2026-10-17T12:00:00.000Z",
+    updatedAt: "2026-10-17T12:00:00.000Z",
+  })),
   getWorkspaceSubscriptionUsagePools: mock(async (_workspaceId: string) => ({ pools: [] })),
   getOrganizationSubscriptionUsagePools: mock(async (_organizationId: string) => ({ pools: [] })),
-  listOrganizationSuperGrokAccounts: mock(
-    async (): Promise<unknown> => ({
-      accounts: [],
-      activeAccountId: null,
-      settings: { rotationEnabled: false, rotationStrategy: "sharded", activeCredentialId: null },
-    }),
-  ),
-  getBilling: mock(
-    async (_request: { accountId: string }): Promise<unknown> => ({
-      mode: "stripe",
-      balance: { balanceMicros: 12_500_000, currency: "usd" },
-    }),
-  ),
+  listOrganizationSuperGrokAccounts: mock(async (): Promise<unknown> => ({
+    accounts: [],
+    activeAccountId: null,
+    settings: { rotationEnabled: false, rotationStrategy: "sharded", activeCredentialId: null },
+  })),
+  getBilling: mock(async (_request: { accountId: string }): Promise<unknown> => ({
+    mode: "stripe",
+    balance: { balanceMicros: 12_500_000, currency: "usd" },
+  })),
 };
 
 const CREDITS_MODEL = { id: "gpt-credits", label: "GPT credits", cost: "credits" };
@@ -1618,6 +1608,41 @@ describe("Models list", () => {
       const text = view.container.textContent ?? "";
       expect(text).toContain("Base URL");
       expect(text).toContain("Model ID");
+    } finally {
+      await cleanup(view);
+    }
+  });
+
+  test("an invalid API version hidden by a Vertex AI base URL does not block Connect", async () => {
+    asOrganizationAdmin();
+    const view = await render();
+    try {
+      await act(async () => button(view.container, /Connect provider/)!.click());
+      await flush();
+      const row = [...view.container.querySelectorAll<HTMLElement>("[data-slot=list-row]")].find(
+        (candidate) => candidate.textContent?.startsWith("Custom endpoint"),
+      )!;
+      await act(async () => row.querySelector<HTMLElement>("[data-row-action]")!.click());
+      await flush();
+      const baseUrl = view.container.querySelector<HTMLInputElement>(
+        'input[placeholder="https://api.example.com/v1"]',
+      )!;
+      await typeIntoField(baseUrl, "https://models.example.com/v1");
+      await typeIntoField(
+        view.container.querySelector<HTMLInputElement>('input[placeholder="provider/model-name"]')!,
+        "acme/coder-1",
+      );
+      await typeIntoField(
+        view.container.querySelector<HTMLInputElement>('input[aria-label="API version"]')!,
+        "2024 05",
+      );
+      expect(button(view.container, "Connect endpoint")!.disabled).toBe(true);
+      await typeIntoField(
+        baseUrl,
+        "https://aiplatform.googleapis.com/v1/projects/acme-models/locations/global/endpoints/openapi",
+      );
+      expect(view.container.querySelector('input[aria-label="API version"]')).toBeNull();
+      expect(button(view.container, "Connect endpoint")!.disabled).toBe(false);
     } finally {
       await cleanup(view);
     }

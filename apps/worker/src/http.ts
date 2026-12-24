@@ -155,9 +155,36 @@ export function dbReadyCheck(
   };
 }
 
-export function natsReadyCheck(bus: EventBus): () => void {
+/**
+ * How long a worker stays ready while its NATS connection is reconnecting.
+ *
+ * Worker readiness routes no traffic: the worker Service serves only metrics,
+ * workers pull their work from Temporal, and turns stay durable while NATS is
+ * away. What readiness does gate is the worker PodDisruptionBudgets and
+ * rollouts. Failing it for an ordinary broker restart (about a minute when the
+ * NATS node drains) made every worker unready at once, so the drain of the
+ * node they ran on stalled behind their PDBs. Readiness fails only once NATS
+ * has been gone longer than a restart takes; a persistent outage still shows.
+ */
+export const NATS_READINESS_GRACE_MS = 120_000;
+
+export function natsReadyCheck(
+  bus: EventBus,
+  graceMs: number = NATS_READINESS_GRACE_MS,
+): () => void {
   return () => {
     requireSessionEventDurableFanoutCapability(bus);
+    if (bus.disconnectedForMs) {
+      const disconnectedForMs = bus.disconnectedForMs();
+      if (disconnectedForMs > graceMs) {
+        throw new Error(
+          Number.isFinite(disconnectedForMs)
+            ? `NATS has been disconnected for ${Math.round(disconnectedForMs / 1_000)}s`
+            : "NATS is closed",
+        );
+      }
+      return;
+    }
     if (bus.isConnected && !bus.isConnected()) {
       throw new Error("NATS is not connected");
     }

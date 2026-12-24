@@ -52,29 +52,30 @@ import {
 import { rigProviderImageSourceImage } from "@opengeni/core";
 import type { TurnActivityServices as ActivityServices, RunAgentTurnInput } from "../types";
 import type { currentActivityContext } from "../streaming";
-import {
-  createFreshSandboxReadinessReplacementBudget,
-  resumeBoxForTurn,
-  type ResumedTurnSandbox,
-} from "../../sandbox-resume";
-import {
-  wrapTurnBoxWithRouting,
-  wrapLazyTurnBoxWithRouting,
-  agentBackgroundCommandDeps,
-  establishSelfhostedTurnSession,
-  routingEnabled,
-} from "../../sandbox-routing";
+import { createFreshSandboxReadinessReplacementBudget } from "../../sandbox-resume/readiness";
+import { resumeBoxForTurn } from "../../sandbox-resume/resume";
+import { type ResumedTurnSandbox } from "../../sandbox-resume/services";
+import { wrapTurnBoxWithRouting, routingEnabled } from "../../sandbox-routing/wrap-turn-box";
+import { wrapLazyTurnBoxWithRouting } from "../../sandbox-routing/wrap-lazy-turn-box";
+import { agentBackgroundCommandDeps } from "../../sandbox-routing";
+import { establishSelfhostedTurnSession } from "../../sandbox-routing/selfhosted-session";
 import {
   makeMachineOpObserver,
+  runtimeMetricsHooksForObservability,
+} from "../../observability-metrics/runtime-hooks";
+import {
   recordSandboxAutomaticRecoverySelected,
   sandboxAutomaticRecoveryOutcome,
+} from "../../observability-metrics/sandbox-fleet";
+import {
   recordSandboxLogicalProvision,
   recordSandboxProvisionAttempt,
   recordSandboxSharedPreparation,
+} from "../../observability-metrics/sandbox-provision";
+import {
   recordTurnStartupPhase,
   measureTurnStartupPhase,
-  runtimeMetricsHooksForObservability,
-} from "../../observability-metrics";
+} from "../../observability-metrics/turn-startup";
 import type { createTurnMediaArtifacts } from "./media-artifacts";
 
 import {
@@ -1370,6 +1371,7 @@ export async function bindLazySandboxProvisioner(
               publish: async (events) => {
                 // The restart guard counts these events: an unrecorded
                 // restart could repeat, so no publisher means no restart.
+                // eslint-disable-next-line preserve-caught-error -- runs later as a callback, not a rethrow of the enclosing catch
                 if (!eventing.publish) throw new Error("no event publisher for this turn");
                 await eventing.publish(events, true);
               },

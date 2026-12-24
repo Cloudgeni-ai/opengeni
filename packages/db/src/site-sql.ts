@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { SITE_SQL_HARD_LIMITS } from "@opengeni/contracts";
 import { rawRows, withRlsContext, type Database } from "./database";
+import type { SiteDataAudience } from "./site-data-policy";
 
 /**
  * Site SQL definitions in Postgres (migration 0783): whether the owner turned
@@ -29,6 +30,12 @@ export class SiteSqlStoreError extends Error {
 export type SiteSqlDatabase = {
   siteId: string;
   enabled: boolean;
+  /**
+   * Who the database is for (`SiteDataAudience`); members only may hold
+   * shared-account data. Absent while none was chosen: read as app, and made
+   * members by the first write of a shared sync into it.
+   */
+  audience?: SiteDataAudience;
   storageBytes: number;
   /** First day of the month the row counters are for (YYYY-MM-01). */
   usageMonth: string;
@@ -66,6 +73,7 @@ export type SiteSqlStoredQuery = {
 type DatabaseRow = {
   site_id: string;
   enabled: boolean;
+  audience?: SiteDataAudience | null;
   storage_bytes: string | number;
   usage_month: string | Date | null;
   rows_read_month: string | number;
@@ -87,6 +95,7 @@ function toDatabase(row: DatabaseRow): SiteSqlDatabase {
   return {
     siteId: row.site_id,
     enabled: row.enabled,
+    ...(row.audience ? { audience: row.audience } : {}),
     storageBytes: Number(row.storage_bytes),
     usageMonth: day(row.current_month),
     rowsReadThisMonth: current ? Number(row.rows_read_month) : 0,
@@ -150,7 +159,7 @@ const scoped = <T>(db: Database, scope: SiteSqlScope, fn: (tx: Database) => Prom
 // `for no key update` keeps usage inserts (whose foreign key takes a key-share
 // lock on this row) from waiting on a migration that holds it.
 const selectDatabase = (scope: SiteSqlScope, lock: boolean) =>
-  sql`select d.site_id, d.enabled, d.migration_count, d.rebuilt_at, d.created_at, d.updated_at,
+  sql`select d.site_id, d.enabled, d.audience, d.migration_count, d.rebuilt_at, d.created_at, d.updated_at,
       coalesce(u.storage_bytes, 0) as storage_bytes, u.usage_month,
       coalesce(u.rows_read_month, 0) as rows_read_month,
       coalesce(u.rows_written_month, 0) as rows_written_month,
@@ -170,32 +179,59 @@ export async function getSiteSqlDatabase(
   });
 }
 
-/** Turn a Site's database on or off; the definitions and data are kept either way. */
-export async function setSiteSqlEnabled(
+/**
+ * Turn a Site's database on or off and set who it is for, in one
+ * transaction holding the database row lock (which shared-account writes
+ * also hold): either both change or neither does, and a database first
+ * created here is kept only when the whole change is. `allowWiden` runs
+ * under that lock before a members-only database's audience is widened, and
+ * refuses by throwing. Without `enabled`, the database must already exist.
+ */
+export async function updateSiteSqlSettings(
   db: Database,
   scope: SiteSqlScope,
-  enabled: boolean,
+  change: { enabled?: boolean | undefined; audience?: SiteDataAudience | undefined },
   actor: string,
+  allowWiden: (database: SiteSqlDatabase) => Promise<void>,
 ): Promise<SiteSqlDatabase> {
   return scoped(db, scope, async (tx) => {
+    if (change.enabled !== undefined) {
+      await rawRows(
+        tx,
+        sql`insert into site_sql_databases
+            (account_id, workspace_id, site_id, enabled, audience, created_by, updated_by)
+          values (${scope.accountId}, ${scope.workspaceId}, ${scope.siteId}, ${change.enabled},
+            ${change.audience ?? null}, ${actor}, ${actor})
+          on conflict (workspace_id, site_id) do nothing
+          returning site_id`,
+      );
+      await rawRows(
+        tx,
+        sql`insert into site_sql_usage (account_id, workspace_id, site_id)
+          values (${scope.accountId}, ${scope.workspaceId}, ${scope.siteId})
+          on conflict (workspace_id, site_id) do nothing
+          returning site_id`,
+      );
+    }
+    const [row] = await rawRows<DatabaseRow>(tx, selectDatabase(scope, true));
+    if (!row)
+      throw new SiteSqlStoreError(
+        "not_found",
+        "This app has no SQL database yet; turn it on with app_sql_enable first",
+      );
+    const current = toDatabase(row);
+    const enabled = change.enabled ?? current.enabled;
+    const audience = change.audience ?? current.audience;
+    if (current.audience === "members" && audience !== "members") await allowWiden(current);
     await rawRows(
       tx,
-      sql`insert into site_sql_databases
-          (account_id, workspace_id, site_id, enabled, created_by, updated_by)
-        values (${scope.accountId}, ${scope.workspaceId}, ${scope.siteId}, ${enabled}, ${actor}, ${actor})
-        on conflict (workspace_id, site_id) do update set
-          enabled = excluded.enabled, updated_by = excluded.updated_by, updated_at = now()
+      sql`update site_sql_databases
+        set enabled = ${enabled}, audience = ${audience ?? null}, updated_by = ${actor}, updated_at = now()
+        where workspace_id = ${scope.workspaceId} and site_id = ${scope.siteId}
         returning site_id`,
     );
-    await rawRows(
-      tx,
-      sql`insert into site_sql_usage (account_id, workspace_id, site_id)
-        values (${scope.accountId}, ${scope.workspaceId}, ${scope.siteId})
-        on conflict (workspace_id, site_id) do nothing
-        returning site_id`,
-    );
-    const [row] = await rawRows<DatabaseRow>(tx, selectDatabase(scope, false));
-    return toDatabase(row!);
+    const [updated] = await rawRows<DatabaseRow>(tx, selectDatabase(scope, false));
+    return toDatabase(updated!);
   });
 }
 

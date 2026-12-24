@@ -334,7 +334,7 @@ test("named Claude model additions persist a friendly picker label", async () =>
 });
 
 test("Claude subscription row has its logo and plan, never API-key billing", async () => {
-  const { ProviderConnectionRow } = await import("../ai-gateway-connection");
+  const { ProviderConnectionRow } = await import("../ai-gateway-connection/provider-status");
   const { ORGANIZATION_PROVIDER_META } = await import("../organization-model-provider-connection");
   const state = {
     config: ORGANIZATION_PROVIDER_META.claude_subscription,
@@ -352,7 +352,7 @@ test("Claude subscription row has its logo and plan, never API-key billing", asy
 });
 
 test("workspace connect offers workspace Claude setup only when permitted", async () => {
-  const { ConnectPickerPage } = await import("./workspace-models-page");
+  const { ConnectPickerPage } = await import("./workspace-models-page/connect-picker");
   const pick = mock(() => {});
   await act(async () =>
     root.render(
@@ -457,4 +457,48 @@ test("workspace Claude submits only a setup token and stays off without network 
     upstreamModelId: "claude-opus-5-5",
     label: "Claude Opus 5.5",
   });
+});
+
+test("replacing an Azure OpenAI key accepts a pasted Target URI as the resource endpoint", async () => {
+  const { ORGANIZATION_PROVIDER_META } = await import("../organization-model-provider-connection");
+  const state = {
+    config: ORGANIZATION_PROVIDER_META.azure_openai,
+    endpoint: "https://design.openai.azure.com/openai/v1",
+    saveKey: async () => true,
+  } as unknown as ProviderConnection;
+  await act(async () =>
+    root.render(<ReplaceKeyDialog state={state} open onOpenChange={() => {}} />),
+  );
+  const endpoint = document.querySelector<HTMLInputElement>(
+    'input[aria-label="Azure OpenAI endpoint"]',
+  )!;
+  const enter = async (value: string) =>
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        endpoint,
+        value,
+      );
+      const reactPropsKey = Object.keys(endpoint).find((key) => key.startsWith("__reactProps$"));
+      const props = (
+        endpoint as unknown as Record<
+          string,
+          {
+            onChange?: (event: { target: HTMLInputElement }) => void;
+            onBlur?: (event: { target: HTMLInputElement }) => void;
+          }
+        >
+      )[reactPropsKey ?? ""];
+      props?.onChange?.({ target: endpoint });
+      props?.onBlur?.({ target: endpoint });
+    });
+  await enter(
+    "https://other.openai.azure.com/openai/deployments/gpt-6-sol/chat/completions?api-version=2025-01-01-preview",
+  );
+  expect(endpoint.value).toContain("/openai/deployments/gpt-6-sol");
+  // Judged as the endpoint it amounts to, as when connecting: no error.
+  expect(endpoint.getAttribute("aria-invalid")).toBeNull();
+  expect(document.body.textContent).toContain("Connects to https://other.openai.azure.com.");
+  // An address that is not an endpoint still shows its error once left.
+  await enter("not an endpoint");
+  expect(endpoint.getAttribute("aria-invalid")).toBe("true");
 });

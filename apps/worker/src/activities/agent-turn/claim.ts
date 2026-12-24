@@ -66,17 +66,20 @@ import {
   recordSessionEventAppendLatency,
   recordSessionEventAppendPhase,
   recordSessionEventPublishLatency,
+} from "../../observability-metrics/session-events";
+import {
   recordTurnStartupPhase,
   measureTurnStartupPhase,
   recordTurnStartupMilestone,
-  turnLifecycleMetricsFor,
-} from "../../observability-metrics";
+} from "../../observability-metrics/turn-startup";
+import { recordRefusedUpdate } from "../../observability-metrics/refused-updates";
+import { turnLifecycleMetricsFor } from "../../observability-metrics/turn-lifecycle";
 import { createTurnCredentialLeases } from "./credential-leases";
 import { createTurnMediaArtifacts } from "./media-artifacts";
 import { readTurnExecutionPolicyV1 } from "@opengeni/contracts";
 import { turnCredentialRestriction } from "./credential-restriction";
 import { readProviderRecoveryObservation } from "./provider-recovery-metrics";
-import { readProviderRecoveryStartedAt } from "./provider-recovery-policy";
+import { dependencyWaitStartedAt, readProviderRecoveryStartedAt } from "./provider-recovery-policy";
 
 import {
   credentialSubjectIdForTurnInitiator,
@@ -96,7 +99,8 @@ import {
   SESSION_USAGE_CUSTODY_RECHECK_MS,
   sessionUsageCustodyPending,
 } from "./session-usage-custody";
-import { providerRecoveryCountFromMetadata, isWorkerShutdownCancellation } from "./errors";
+import { providerRecoveryCountFromMetadata } from "./errors/provider-recovery";
+import { isWorkerShutdownCancellation } from "./errors/diagnostics";
 import {
   throwIfTurnOperationCancelled,
   TurnOperationCancelledError,
@@ -114,7 +118,7 @@ import type {
   TurnSettleFn,
   TurnSettleInput,
 } from "./turn-context";
-import type { TurnEventPublisher } from "./model-usage";
+import type { TurnEventPublisher } from "./model-usage/events";
 import { createTurnEventPublisher } from "./turn-event-lane";
 
 export type ClaimTurnDeps = {
@@ -361,6 +365,7 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
       : undefined;
   attempt.providerRecoveryObservation = readProviderRecoveryObservation(turn.metadata ?? {});
   attempt.providerRecoveryStartedAt = readProviderRecoveryStartedAt(turn.metadata);
+  attempt.dependencyWaitStartedAt = dependencyWaitStartedAt(turn.metadata ?? {});
   attempt.triggerEventId = turn.triggerEventId;
   attempt.subscriptionLeaseBusy = readSubscriptionLeaseBusyChain(turn.metadata);
   attempt.sandboxCapacityWait = sandboxCapacityWaitFromMetadata(turn.metadata) ?? undefined;
@@ -483,18 +488,14 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
         }),
     );
   });
-  const policyRead =
+  // A policy frozen at acceptance never changes while the attempt that claimed
+  // the turn owns it, and the claim returned the turn's row from the
+  // transaction that took ownership. Only a turn accepted without one has
+  // something to freeze here. Every later write still checks the ownership.
+  const acceptedPolicy =
     claimedPolicy.kind === "valid"
-      ? installOrReadTurnExecutionPolicyForAttempt(db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          turnId: turn.id,
-          executionGeneration: turn.executionGeneration,
-          attemptId: input.attemptId,
-          policyForAbsent: claimedPolicy.policy,
-        })
-      : Promise.resolve(null);
+      ? { accepted: true as const, policy: claimedPolicy.policy }
+      : null;
   const acceptedPolicyExpectation = {
     modelId: turn.model,
     reasoningEffort: turn.reasoningEffort,
@@ -538,26 +539,24 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
   // otherwise (a legacy policy install, a failure while deriving them) the
   // check runs there as before. A serving revision re-derives both, so with
   // failover on admission keeps its usual place.
-  const earlyRunAdmission =
-    claimedPolicy.kind === "valid"
-      ? Promise.all([providerRead, policyRead, triggerRead]).then(
-          async ([providerSettings, policy, trigger]) => {
-            if (!providerSettings || !policy?.accepted || !trigger) return null;
-            if (providerSettings.subscriptionCrossProviderFailoverEnabled) return null;
-            const accepted = acceptedTurnSettings(providerSettings, policy.policy);
-            const verified = assertTurnExecutionPolicyMatchesConfigV1(
-              accepted,
-              policy.policy,
-              acceptedPolicyExpectation,
-            );
-            const allowed = await checkRunAllowed(accepted, verified).then(
-              (value) => ({ ok: true as const, value }),
-              (error: unknown) => ({ ok: false as const, error }),
-            );
-            return { providerSettings, policy, settings: accepted, verified, allowed };
-          },
-        )
-      : Promise.resolve(null);
+  const earlyRunAdmission = acceptedPolicy
+    ? Promise.all([providerRead, triggerRead]).then(async ([providerSettings, trigger]) => {
+        const policy = acceptedPolicy;
+        if (!providerSettings || !trigger) return null;
+        if (providerSettings.subscriptionCrossProviderFailoverEnabled) return null;
+        const accepted = acceptedTurnSettings(providerSettings, policy.policy);
+        const verified = assertTurnExecutionPolicyMatchesConfigV1(
+          accepted,
+          policy.policy,
+          acceptedPolicyExpectation,
+        );
+        const allowed = await checkRunAllowed(accepted, verified).then(
+          (value) => ({ ok: true as const, value }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+        return { providerSettings, policy, settings: accepted, verified, allowed };
+      })
+    : Promise.resolve(null);
   void earlyRunAdmission.catch(() => undefined);
   const resumeReads = triggerRead.then(async (event) => {
     if (!event) return null;
@@ -576,26 +575,23 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
     return { humanInputResume, interactionInterventionResume };
   });
   // The capability settings reach the claim only through provider settings.
-  const [loadedSession, , preparedPolicy, trigger, providerSettingsRead, resumeRead, earlyRead] =
+  const [loadedSession, , trigger, providerSettingsRead, resumeRead, earlyRead] =
     await Promise.allSettled([
       sessionRead,
       capabilitiesRead,
-      policyRead,
       triggerRead,
       providerRead,
       resumeReads,
       // A stop or shutdown stops waiting for it, as at its usual place.
       waitForTurnOperation(earlyRunAdmission, cancellationSignal, undefined),
       providerInputsRead,
-    ]).then(([session, capabilities, policy, triggerEvent, provider, resumes, early]) => {
+    ]).then(([session, capabilities, triggerEvent, provider, resumes, early]) => {
       if (session.status === "rejected") throw session.reason;
       if (capabilities.status === "rejected") throw capabilities.reason;
-      if (policy.status === "rejected") throw policy.reason;
       if (triggerEvent.status === "rejected") throw triggerEvent.reason;
       return [
         session.value,
         capabilities.value,
-        policy.value,
         triggerEvent.value,
         provider,
         resumes,
@@ -629,7 +625,7 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
     ? { ...candidatePolicy, credentialRestriction }
     : candidatePolicy;
   const installedPolicy =
-    preparedPolicy ??
+    acceptedPolicy ??
     (await installOrReadTurnExecutionPolicyForAttempt(db, {
       accountId: input.accountId,
       workspaceId: input.workspaceId,
@@ -768,6 +764,8 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
       resolveContinuedConnectionAccounts: resolveContinuedAccounts,
       attachPendingUpdatesToRunningAttempt: true,
     });
+    for (const refused of attached.action === "claimed" ? (attached.refusedUpdates ?? []) : [])
+      recordRefusedUpdate(observability, input, refused);
     return attached.action === "claimed" && attached.turn.id === turn.id;
   };
   turnLifecycleMetricsFor(observability).start({ attemptId: input.attemptId });
@@ -914,13 +912,6 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
     if (inputs.length > 0) {
       turnLifecycleMetricsFor(observability).progress({ attemptId: input.attemptId });
     }
-    if (!eventing.heartbeatsReleased) {
-      activityContext?.heartbeat({
-        ...heartbeatDetails,
-        phase: "events_published",
-        producerSeq,
-      });
-    }
     // The durable append and fan-out above already yielded to I/O. Returning
     // their acknowledgement needs no additional event-loop timer.
     return appended;
@@ -1046,13 +1037,6 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
         { turnId: attempt.turnId!, turnGeneration: attempt.executionGeneration },
       );
     }
-    if (!eventing.heartbeatsReleased) {
-      activityContext?.heartbeat({
-        ...heartbeatDetails,
-        phase: "events_published",
-        producerSeq,
-      });
-    }
     return true;
   };
   // The settlement's events follow the progress receipts issued before it.
@@ -1110,7 +1094,12 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
         activeTurnId: null,
       }))
     ) {
-      return { exit: claimedResult({ status: "cancelled" }) };
+      return {
+        exit: claimedResult({
+          status: "cancelled",
+          exitReason: "committed_answer_settlement_refused",
+        }),
+      };
     }
     control.turnMetricOutcome = "completed";
     control.activityStatus = "idle";
@@ -1145,7 +1134,9 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
         },
       }))
     ) {
-      return { exit: claimedResult({ status: "cancelled" }) };
+      return {
+        exit: claimedResult({ status: "cancelled", exitReason: "usage_limit_settlement_refused" }),
+      };
     }
     control.turnMetricOutcome = "completed";
     control.activityStatus = "idle";
@@ -1175,7 +1166,9 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
         allowanceGoalPause: { rationale: allowanceRefusal.message },
       }))
     ) {
-      return { exit: claimedResult({ status: "cancelled" }) };
+      return {
+        exit: claimedResult({ status: "cancelled", exitReason: "allowance_settlement_refused" }),
+      };
     }
     control.turnMetricOutcome = "completed";
     control.activityStatus = "idle";
@@ -1200,7 +1193,9 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
         activeTurnId: null,
       }))
     ) {
-      return { exit: claimedResult({ status: "cancelled" }) };
+      return {
+        exit: claimedResult({ status: "cancelled", exitReason: "credits_settlement_refused" }),
+      };
     }
     control.turnMetricOutcome = "completed";
     control.activityStatus = "idle";
@@ -1225,7 +1220,9 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
       },
     });
     if (recovery.action !== "recovering") {
-      return { exit: claimedResult({ status: "cancelled" }) };
+      return {
+        exit: claimedResult({ status: "cancelled", exitReason: "usage_custody_recovery_stale" }),
+      };
     }
     await publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, recovery.events);
     control.turnMetricOutcome = "recovering";
@@ -1252,7 +1249,7 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
       activeTurnId: attempt.turnId,
     }))
   ) {
-    return { exit: claimedResult({ status: "cancelled" }) };
+    return { exit: claimedResult({ status: "cancelled", exitReason: "turn_start_refused" }) };
   }
   recordTurnStartupPhase(observability, {
     phase: "turn_start_settlement",

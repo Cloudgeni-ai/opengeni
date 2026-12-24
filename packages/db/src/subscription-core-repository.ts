@@ -4,10 +4,7 @@ import type {
   ConnectionKind,
   ConnectionOwnership,
   ProviderId,
-  QuotaBlockClaim,
-  QuotaProviderDetail,
   SubscriptionConnection,
-  SubscriptionQuota,
   SubscriptionSettingValues,
 } from "@opengeni/subscriptions";
 import {
@@ -21,6 +18,7 @@ import {
   subscriptionCoreProviderIds,
 } from "./subscription-core-providers";
 import { subscriptionCoreConnectionKind } from "./subscription-core/provider";
+import { decodeSubscriptionQuota } from "./subscription-core/quota-codec";
 
 /**
  * A connection's model list read in every id form of its models (the
@@ -299,148 +297,6 @@ function groupStrings<
   return grouped;
 }
 
-export function decodeSubscriptionQuota(row: {
-  quota: unknown;
-  quota_revision: number | string | null;
-  quota_observed_refresh_generation: number | string | null;
-  quota_updated_at: Date | string | null;
-}): SubscriptionQuota | null {
-  if (row.quota_observed_refresh_generation === null) return null;
-  if (row.quota === null || typeof row.quota !== "object" || Array.isArray(row.quota)) return null;
-  const raw = row.quota as Record<string, unknown>;
-  const windows = raw.windows;
-  const cooldowns = raw.modelCooldowns;
-  if (!Array.isArray(windows) || cooldowns === null || typeof cooldowns !== "object") return null;
-  const parsedWindows = [];
-  for (const window of windows) {
-    if (window === null || typeof window !== "object" || Array.isArray(window)) return null;
-    const item = window as Record<string, unknown>;
-    if (
-      typeof item.id !== "string" ||
-      !(
-        item.usedPercent === null ||
-        (typeof item.usedPercent === "number" && Number.isFinite(item.usedPercent))
-      ) ||
-      !(
-        item.resetsAt === null ||
-        (typeof item.resetsAt === "number" && Number.isFinite(item.resetsAt))
-      ) ||
-      (item.status !== "ok" &&
-        item.status !== "warning" &&
-        item.status !== "exhausted" &&
-        item.status !== "unknown")
-    )
-      return null;
-    parsedWindows.push({
-      id: item.id,
-      usedPercent: item.usedPercent,
-      resetsAt: item.resetsAt,
-      status: item.status as "ok" | "warning" | "exhausted" | "unknown",
-    });
-  }
-  const modelCooldowns: Record<string, number> = {};
-  for (const [modelId, until] of Object.entries(cooldowns)) {
-    if (typeof until !== "number" || !Number.isFinite(until)) return null;
-    modelCooldowns[modelId] = until;
-  }
-  const exhaustedUntil = raw.exhaustedUntil === undefined ? null : raw.exhaustedUntil;
-  const exhaustedKind = raw.exhaustedKind === undefined ? null : raw.exhaustedKind;
-  const source = raw.source === undefined ? null : raw.source;
-  if (
-    !(
-      exhaustedUntil === null ||
-      (typeof exhaustedUntil === "number" && Number.isFinite(exhaustedUntil))
-    ) ||
-    !(exhaustedKind === null || exhaustedKind === "quota" || exhaustedKind === "rate_limit") ||
-    !(
-      source === null ||
-      source === "usage_endpoint" ||
-      source === "response_headers" ||
-      source === "refusal"
-    )
-  )
-    return null;
-  const quota: SubscriptionQuota = {
-    windows: parsedWindows,
-    modelCooldowns,
-    exhaustedUntil,
-    exhaustedKind,
-    revision: Number(row.quota_revision ?? 1),
-    observedAt: row.quota_updated_at === null ? null : new Date(row.quota_updated_at).getTime(),
-    observedRefreshGeneration:
-      row.quota_observed_refresh_generation === null
-        ? null
-        : Number(row.quota_observed_refresh_generation),
-    source,
-  };
-  // Block evidence is optional and fails closed: a malformed claim is
-  // dropped (its block runs to its own deadline), never the quota.
-  const claims = raw.modelCooldownClaims;
-  const causes = raw.modelCooldownCauses;
-  if (causes !== null && typeof causes === "object" && !Array.isArray(causes)) {
-    const parsed: Record<string, NonNullable<SubscriptionQuota["modelCooldownCauses"]>[string]> =
-      {};
-    for (const [modelId, evidence] of Object.entries(causes)) {
-      if (!evidence || typeof evidence !== "object" || Array.isArray(evidence)) continue;
-      const { until, cause } = evidence as Record<string, unknown>;
-      if (
-        typeof until === "number" &&
-        until === modelCooldowns[modelId] &&
-        (cause === "entitlement" || cause === "rate_limit" || cause === "quota")
-      )
-        parsed[modelId] = { until, cause };
-    }
-    if (Object.keys(parsed).length > 0) quota.modelCooldownCauses = parsed;
-  }
-  if (claims !== null && typeof claims === "object" && !Array.isArray(claims)) {
-    const parsed: Record<string, QuotaBlockClaim> = {};
-    for (const [modelId, claim] of Object.entries(claims)) {
-      const decoded = decodeQuotaBlockClaim(claim);
-      if (decoded && modelCooldowns[modelId] !== undefined) parsed[modelId] = decoded;
-    }
-    if (Object.keys(parsed).length > 0) quota.modelCooldownClaims = parsed;
-  }
-  const exhaustedClaim = exhaustedUntil === null ? null : decodeQuotaBlockClaim(raw.exhaustedClaim);
-  if (exhaustedClaim) quota.exhaustedClaim = exhaustedClaim;
-  // Reduced service and provider details are optional too: a malformed
-  // value is dropped, never the quota.
-  if (typeof raw.constrainedUntil === "number" && Number.isFinite(raw.constrainedUntil))
-    quota.constrainedUntil = raw.constrainedUntil;
-  const details = raw.providerDetails;
-  if (details !== null && typeof details === "object" && !Array.isArray(details)) {
-    const parsed: Record<string, QuotaProviderDetail> = {};
-    for (const [key, part] of Object.entries(details)) {
-      if (part === null || typeof part !== "object" || Array.isArray(part)) continue;
-      const { observedAt, value } = part as Record<string, unknown>;
-      if (typeof observedAt === "number" && Number.isFinite(observedAt) && value !== undefined)
-        parsed[key] = { observedAt, value: value as QuotaProviderDetail["value"] };
-    }
-    if (Object.keys(parsed).length > 0) quota.providerDetails = parsed;
-  }
-  return quota;
-}
-
-function decodeQuotaBlockClaim(value: unknown): QuotaBlockClaim | null {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
-  const claim = value as Record<string, unknown>;
-  if (
-    typeof claim.until !== "number" ||
-    !Number.isFinite(claim.until) ||
-    typeof claim.observedAt !== "number" ||
-    !Number.isFinite(claim.observedAt) ||
-    !Array.isArray(claim.windowIds) ||
-    claim.windowIds.length === 0 ||
-    claim.windowIds.length > 16 ||
-    !claim.windowIds.every((id) => typeof id === "string" && id.length > 0 && id.length <= 128)
-  )
-    return null;
-  return {
-    until: claim.until,
-    observedAt: claim.observedAt,
-    windowIds: [...new Set(claim.windowIds as string[])],
-  };
-}
-
 /**
  * Record, inside the caller's transaction, that the provider reset a
  * connection's rate limits at `resetAt` (`quotaAfterRateLimitReset`): the
@@ -692,29 +548,6 @@ export async function advanceSubscriptionBindingCacheClock(
       returning true as advanced`,
   );
   return rows.length > 0;
-}
-
-export async function createSubscriptionConnection(
-  db: Database,
-  input: {
-    accountId: string;
-    provider: ProviderId;
-    kind: "subscription" | "api_key";
-    credentialEncrypted: string;
-    providerAccountId?: string | null;
-  },
-): Promise<string> {
-  const [row] = await rawRows<{ id: string }>(
-    db,
-    sql`insert into subscription_connections (
-      account_id, provider, kind, credential_encrypted, provider_account_id
-    ) values (
-      ${input.accountId}::uuid, ${input.provider}, ${input.kind},
-      ${input.credentialEncrypted}, ${input.providerAccountId ?? null}
-    ) returning id::text as id`,
-  );
-  if (!row) throw new Error("Subscription connection insert returned no row");
-  return row.id;
 }
 
 export type SubscriptionTurnLeaseIdentity = {
@@ -1109,21 +942,6 @@ export async function renewSubscriptionOperationLease(
   return row ? new Date(row.leased_until) : null;
 }
 
-/** Pre-dispatch fence; the caller must separately recheck current eligibility. */
-export async function assertSubscriptionOperationLeaseCurrent(
-  db: Database,
-  input: SubscriptionOperationLeaseIdentity,
-): Promise<boolean> {
-  const [row] = await rawRows<{ current: boolean }>(
-    db,
-    sql`select exists (
-      select 1 from subscription_operation_leases
-      where ${operationLeaseWhere(input)} and leased_until > clock_timestamp()
-    ) as current`,
-  );
-  return row?.current ?? false;
-}
-
 /** Release is fenced by operation, attempt, holder and generation. */
 export async function releaseSubscriptionOperationLease(
   db: Database,
@@ -1135,173 +953,6 @@ export async function releaseSubscriptionOperationLease(
       where ${operationLeaseWhere(input)} returning operation_id::text as operation_id`,
   );
   return rows.length === 1;
-}
-
-export type SubscriptionCapacityWaiter = {
-  accountId: string;
-  workspaceId: string;
-  sessionId: string;
-  turnId: string;
-  waiterId: string;
-  provider: ProviderId;
-  waitReason: string;
-  policyHash?: string | null;
-  resetKind?: string | null;
-  refreshAttempt?: number;
-  resumedUpdateId?: string | null;
-  earliestResetAt?: Date | null;
-  generation: number;
-  wakeRevision: number;
-  observedWakeRevision: number;
-  nextCheckAt?: Date | null;
-  blockedTurnGeneration?: number | null;
-};
-
-/** Upsert is monotonic: stale generations cannot replace the current waiter. */
-export async function upsertSubscriptionCapacityWaiter(
-  db: Database,
-  input: SubscriptionCapacityWaiter,
-): Promise<SubscriptionCapacityWaiter | null> {
-  assertPositiveGeneration(input.generation);
-  if (!Number.isSafeInteger(input.wakeRevision) || input.wakeRevision < 1)
-    throw new Error("Subscription waiter wake revision must be a positive safe integer");
-  if (
-    !Number.isSafeInteger(input.observedWakeRevision) ||
-    input.observedWakeRevision < 0 ||
-    input.observedWakeRevision > input.wakeRevision
-  ) {
-    throw new Error("Subscription waiter observed revision must be between zero and wake revision");
-  }
-  const [row] = await rawRows<{
-    waiter_id: string;
-    provider: ProviderId;
-    wait_reason: string;
-    policy_hash: string | null;
-    reset_kind: string | null;
-    refresh_attempt: number | string;
-    resumed_update_id: string | null;
-    earliest_reset_at: Date | string | null;
-    generation: number | string;
-    wake_revision: number | string;
-    observed_wake_revision: number | string;
-    next_check_at: Date | string | null;
-    blocked_turn_generation: number | string | null;
-  }>(
-    db,
-    sql`insert into subscription_capacity_waiters (
-      account_id, workspace_id, session_id, turn_id, waiter_id, provider, wait_reason,
-      policy_hash, reset_kind, refresh_attempt, resumed_update_id, earliest_reset_at,
-      generation, wake_revision, observed_wake_revision, next_check_at,
-      blocked_turn_generation, updated_at
-    ) values (
-      ${input.accountId}::uuid, ${input.workspaceId}::uuid, ${input.sessionId}::uuid,
-      ${input.turnId}::uuid, ${input.waiterId}::uuid, ${input.provider}, ${input.waitReason},
-      ${input.policyHash ?? null}, ${input.resetKind ?? null}, ${input.refreshAttempt ?? 0},
-      ${input.resumedUpdateId ?? null}::uuid, ${input.earliestResetAt?.toISOString() ?? null}::timestamptz,
-      ${input.generation}, ${input.wakeRevision}, ${input.observedWakeRevision},
-      ${input.nextCheckAt?.toISOString() ?? null}::timestamptz, ${input.blockedTurnGeneration ?? null},
-      clock_timestamp()
-    )
-    on conflict (workspace_id, session_id) do update
-      set turn_id = excluded.turn_id,
-          provider = CASE WHEN excluded.generation > subscription_capacity_waiters.generation
-              OR excluded.wake_revision > subscription_capacity_waiters.wake_revision
-            THEN excluded.provider ELSE subscription_capacity_waiters.provider END,
-          wait_reason = CASE WHEN excluded.generation > subscription_capacity_waiters.generation
-              OR excluded.wake_revision > subscription_capacity_waiters.wake_revision
-            THEN excluded.wait_reason ELSE subscription_capacity_waiters.wait_reason END,
-          policy_hash = CASE WHEN excluded.generation > subscription_capacity_waiters.generation
-              OR excluded.wake_revision > subscription_capacity_waiters.wake_revision
-            THEN excluded.policy_hash ELSE subscription_capacity_waiters.policy_hash END,
-          reset_kind = CASE WHEN excluded.generation > subscription_capacity_waiters.generation
-              OR excluded.wake_revision > subscription_capacity_waiters.wake_revision
-            THEN excluded.reset_kind ELSE subscription_capacity_waiters.reset_kind END,
-          refresh_attempt = CASE WHEN excluded.generation > subscription_capacity_waiters.generation
-              OR excluded.wake_revision > subscription_capacity_waiters.wake_revision
-            THEN excluded.refresh_attempt ELSE subscription_capacity_waiters.refresh_attempt END,
-          resumed_update_id = CASE WHEN excluded.generation > subscription_capacity_waiters.generation
-              OR excluded.wake_revision > subscription_capacity_waiters.wake_revision
-            THEN excluded.resumed_update_id ELSE subscription_capacity_waiters.resumed_update_id END,
-          earliest_reset_at = CASE WHEN excluded.generation > subscription_capacity_waiters.generation
-              OR excluded.wake_revision > subscription_capacity_waiters.wake_revision
-            THEN excluded.earliest_reset_at ELSE subscription_capacity_waiters.earliest_reset_at END,
-          generation = greatest(subscription_capacity_waiters.generation, excluded.generation),
-          wake_revision = CASE WHEN excluded.generation > subscription_capacity_waiters.generation
-              THEN excluded.wake_revision
-            ELSE greatest(subscription_capacity_waiters.wake_revision, excluded.wake_revision) END,
-          observed_wake_revision = CASE WHEN excluded.generation > subscription_capacity_waiters.generation
-              THEN excluded.observed_wake_revision
-            ELSE greatest(subscription_capacity_waiters.observed_wake_revision, excluded.observed_wake_revision) END,
-          next_check_at = CASE WHEN excluded.generation > subscription_capacity_waiters.generation
-              OR excluded.wake_revision > subscription_capacity_waiters.wake_revision
-            THEN excluded.next_check_at ELSE subscription_capacity_waiters.next_check_at END,
-          blocked_turn_generation = CASE WHEN excluded.generation > subscription_capacity_waiters.generation
-              OR excluded.wake_revision > subscription_capacity_waiters.wake_revision
-            THEN excluded.blocked_turn_generation ELSE subscription_capacity_waiters.blocked_turn_generation END,
-          updated_at = CASE WHEN excluded.generation > subscription_capacity_waiters.generation
-              OR excluded.wake_revision > subscription_capacity_waiters.wake_revision
-            THEN clock_timestamp() ELSE subscription_capacity_waiters.updated_at END
-      where subscription_capacity_waiters.account_id = excluded.account_id
-        and (subscription_capacity_waiters.generation < excluded.generation
-          or (subscription_capacity_waiters.generation = excluded.generation
-            and subscription_capacity_waiters.turn_id = excluded.turn_id))
-    returning waiter_id::text as waiter_id, provider, wait_reason, policy_hash, reset_kind,
-      refresh_attempt, resumed_update_id::text as resumed_update_id, earliest_reset_at,
-      generation, wake_revision, observed_wake_revision, next_check_at, blocked_turn_generation`,
-  );
-  if (!row) return null;
-  return {
-    ...input,
-    waiterId: row.waiter_id,
-    provider: row.provider,
-    waitReason: row.wait_reason,
-    policyHash: row.policy_hash,
-    resetKind: row.reset_kind,
-    refreshAttempt: Number(row.refresh_attempt),
-    resumedUpdateId: row.resumed_update_id,
-    earliestResetAt: row.earliest_reset_at === null ? null : new Date(row.earliest_reset_at),
-    generation: Number(row.generation),
-    wakeRevision: Number(row.wake_revision),
-    observedWakeRevision: Number(row.observed_wake_revision),
-    nextCheckAt: row.next_check_at === null ? null : new Date(row.next_check_at),
-    blockedTurnGeneration:
-      row.blocked_turn_generation === null ? null : Number(row.blocked_turn_generation),
-  };
-}
-
-/** Bump one exact waiter's revision; workflow signalling remains outbox-owned. */
-export async function wakeSubscriptionCapacityWaiter(
-  db: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    sessionId: string;
-    waiterId: string;
-    generation: number;
-    nextCheckAt?: Date | null;
-  },
-): Promise<number | null> {
-  const [row] = await rawRows<{ wake_revision: number | string }>(
-    db,
-    sql`with bumped as (
-      update subscription_capacity_waiters
-      set wake_revision = wake_revision + 1,
-          next_check_at = ${input.nextCheckAt?.toISOString() ?? null}::timestamptz,
-          updated_at = clock_timestamp()
-      where account_id = ${input.accountId}::uuid
-        and workspace_id = ${input.workspaceId}::uuid
-        and session_id = ${input.sessionId}::uuid
-        and waiter_id = ${input.waiterId}::uuid
-        and generation = ${input.generation}
-      returning account_id, workspace_id, session_id, waiter_id, generation, wake_revision
-    )
-    insert into subscription_capacity_wake_outbox (
-      account_id, workspace_id, session_id, waiter_id, generation, wake_revision
-    ) select account_id, workspace_id, session_id, waiter_id, generation, wake_revision from bumped
-    on conflict (account_id, waiter_id, generation, wake_revision) do nothing
-    returning wake_revision`,
-  );
-  return row ? Number(row.wake_revision) : null;
 }
 
 export type SubscriptionCapacityWakeDelivery = {
@@ -1431,91 +1082,6 @@ export async function abandonSubscriptionCapacityWakeDelivery(
       where id = ${input.id}::uuid and claim_generation = ${input.claimGeneration}
         and delivered_at is null
       returning id::text as id`,
-  );
-  return rows.length === 1;
-}
-
-export type DueSubscriptionCapacityWaiter = {
-  accountId: string;
-  workspaceId: string;
-  sessionId: string;
-  turnId: string;
-  waiterId: string;
-  provider: ProviderId;
-  generation: number;
-  wakeRevision: number;
-  observedWakeRevision: number;
-  nextCheckAt: Date | null;
-};
-
-/** Lists due or newly-woken waiters inside the caller's authorized workspace scope. */
-export async function listDueSubscriptionCapacityWaiters(
-  db: Database,
-  input: { provider?: ProviderId; limit: number },
-): Promise<DueSubscriptionCapacityWaiter[]> {
-  if (!Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > 500)
-    throw new Error("Subscription waiter list limit must be between 1 and 500");
-  const rows = await rawRows<{
-    account_id: string;
-    workspace_id: string;
-    session_id: string;
-    turn_id: string;
-    waiter_id: string;
-    provider: ProviderId;
-    generation: number | string;
-    wake_revision: number | string;
-    observed_wake_revision: number | string;
-    next_check_at: Date | string | null;
-  }>(
-    db,
-    sql`select account_id::text as account_id, workspace_id::text as workspace_id,
-      session_id::text as session_id, turn_id::text as turn_id, waiter_id::text as waiter_id,
-      provider, generation, wake_revision, observed_wake_revision, next_check_at
-    from subscription_capacity_waiters
-    where (${input.provider ?? null}::text is null or provider = ${input.provider ?? null})
-      and (wake_revision > observed_wake_revision
-        or (next_check_at is not null and next_check_at <= clock_timestamp()))
-    order by coalesce(next_check_at, updated_at), account_id, waiter_id
-    limit ${input.limit}`,
-  );
-  return rows.map((row) => ({
-    accountId: row.account_id,
-    workspaceId: row.workspace_id,
-    sessionId: row.session_id,
-    turnId: row.turn_id,
-    waiterId: row.waiter_id,
-    provider: row.provider,
-    generation: Number(row.generation),
-    wakeRevision: Number(row.wake_revision),
-    observedWakeRevision: Number(row.observed_wake_revision),
-    nextCheckAt: row.next_check_at === null ? null : new Date(row.next_check_at),
-  }));
-}
-
-/** Acknowledges only the revision actually observed by the workflow. */
-export async function observeSubscriptionCapacityWaiterWake(
-  db: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    sessionId: string;
-    waiterId: string;
-    generation: number;
-    wakeRevision: number;
-  },
-): Promise<boolean> {
-  const rows = await rawRows<{ waiter_id: string }>(
-    db,
-    sql`update subscription_capacity_waiters
-      set observed_wake_revision = ${input.wakeRevision}, updated_at = clock_timestamp()
-      where account_id = ${input.accountId}::uuid
-        and workspace_id = ${input.workspaceId}::uuid
-        and session_id = ${input.sessionId}::uuid
-        and waiter_id = ${input.waiterId}::uuid
-        and generation = ${input.generation}
-        and wake_revision = ${input.wakeRevision}
-        and observed_wake_revision <= ${input.wakeRevision}
-      returning waiter_id::text as waiter_id`,
   );
   return rows.length === 1;
 }

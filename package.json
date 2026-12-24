@@ -60,9 +60,9 @@
     "slack:icons": "bun scripts/generate-slack-bot-icons.ts",
     "typecheck": "bun scripts/typecheck.ts",
     "check:bun-version": "bun scripts/bun-version.ts",
-    "lint": "oxlint --deny-warnings .",
-    "format": "oxfmt",
-    "format:check": "oxfmt --check",
+    "lint": "bun scripts/bun-version.ts && bun lint --no-script --max-warnings=0 .",
+    "format": "bun fmt --no-script .",
+    "format:check": "bun fmt --no-script --check .",
     "test": "bun test --max-concurrency=8 --timeout=30000",
     "test:unit": "bun scripts/ci/run-unit-shard.ts --all",
     "test:unit:all": "bun scripts/ci/run-unit-shard.ts --all --keep-going",
@@ -147,6 +147,7 @@
     "check:full": "bun run check && bun run test:integration && bun run test:e2e",
     "sync:client-skill": "bun scripts/sync-client-skill.ts",
     "check:client-skill": "bun scripts/sync-client-skill.ts --check",
+    "check:path-rules": "bun scripts/check-path-rules.ts",
     "check:docs-refs": "bun scripts/check-docs-refs.ts",
     "check:doc-snippets": "bun scripts/check-doc-snippets.ts",
     "check:model-pricing": "bun scripts/check-model-pricing.ts",
@@ -223,11 +224,9 @@
     "metro-runtime": "0.82.2",
     "openai": "6.47.0",
     "oxc-parser": "0.142.0",
-    "oxfmt": "0.58.0",
-    "oxlint": "1.73.0",
     "playwright": "^1.61.1",
     "postgres": "^3.4.9",
-    "sharp": "0.35.5",
+    "sharp": "0.35.6",
     "sigstore": "5.0.0",
     "tsrs": "0.18.0-ts7.1.0-dev.20260929",
     "typescript": "7.0.2",
@@ -274,7 +273,7 @@
     "markdown-it": "14.3.3",
     "mermaid": "11.16.1",
     "miniflare": {
-      "sharp": "0.35.5",
+      "sharp": "0.35.6",
       "undici": "7.30.2"
     },
     "modal": "0.9.0",
@@ -304,6 +303,7 @@
     "ts-proto@2.12.0": "patches/ts-proto@2.12.0.patch",
     "postcss-selector-parser@7.2.0": "patches/postcss-selector-parser@7.2.0.patch",
     "happy-dom@21.0.4": "patches/happy-dom@21.0.4.patch",
-    "zod@4.6.7": "patches/zod@4.6.7.patch"
+    "zod@4.6.7": "patches/zod@4.6.7.patch",
+    "drizzle-orm@0.45.2": "patches/drizzle-orm@0.45.2.patch"
   }
 }

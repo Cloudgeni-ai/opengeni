@@ -1,7 +1,6 @@
 import {
   APP_PACKAGE_MAX_BYTES,
   APP_PACKAGE_SNAPSHOTS_KEPT,
-  parseAppPackage,
   siteSqlDestructiveChanges,
   stableJson,
   type AccessGrant,
@@ -10,6 +9,7 @@ import {
   type AppPackageProblem,
   type AppPackageUpgradePlan,
   type AppPackageUpgradeResponse,
+  type AppServerManifest,
   type ToolGatewayIdentity,
 } from "@opengeni/contracts";
 import { siteViewerForGrant, type ApiRouteDeps } from "@opengeni/core";
@@ -21,6 +21,8 @@ import {
   getWorkspaceArtifactContentRef,
   getWorkspaceArtifactCurrent,
   getAppPackageSnapshot,
+  getAppServerManifest,
+  getSiteSqlDatabase,
   normalizedSiteDataBadge,
   publishWorkspaceArtifactVersion,
   putAppPackageInstall,
@@ -34,11 +36,12 @@ import { ApiHttpError } from "../http/api-error";
 import { defineSiteDataCollection, describeSiteData } from "../site-data/operations";
 import { siteSqlGatewayConfig, siteSqlOffered } from "../site-sql/gateway";
 import {
+  countSiteSqlRows,
   defineSiteSqlQuery,
   describeSiteSql,
   migrateSiteSql,
   setSiteSqlSettings,
-} from "../site-sql/service";
+} from "../site-sql/manage";
 import {
   afterSiteArtifactMutation,
   requireSiteVersionPublishOpen,
@@ -48,15 +51,16 @@ import { decodeSiteAssetFiles, storeSiteAssetFiles, type DecodedSiteAssets } fro
 import { prepareWorkspaceArtifactPublication } from "../site-uploads";
 import { readWorkspaceArtifactContent } from "../workspace-artifact-content";
 import { redactWorkspaceArtifactProvenance } from "../workspace-artifact-provenance";
-import {
-  AppPackageError,
-  appPackageFilesAt,
-  exportAppPackage,
-  jsonBytes,
-  ownPackageId,
-  reason,
-} from "./service";
+import { appPackageFilesAt, exportAppPackage, jsonBytes, ownPackageId } from "./service";
+import { AppPackageError, reason } from "./errors";
 import { appSyncHooks, syncName } from "./syncs";
+import { packageServerReachesSharedAccounts, withInferredAudiences } from "./audience";
+import {
+  audienceKeptOnRestore,
+  membersOnlyKept,
+  planSqlAudience,
+  type SqlAudiencePlan,
+} from "./sql-audience";
 import {
   APP_CUSTOMIZED_MESSAGE,
   appPackageCustomized,
@@ -66,6 +70,14 @@ import {
   type PackageSkillWriter,
 } from "./skills";
 import { addPackageAutomations } from "./automations";
+import {
+  checkPackageServerCode,
+  packageServerCodeIdentity,
+  parseAppPackageWithServer,
+  serverCodeIdentity,
+  storePackageServerCode,
+  type PackageServerCode,
+} from "./server";
 
 /**
  * Upgrading an app from a package (docs/app-packages.md#upgrade): a plan of
@@ -134,8 +146,12 @@ type Prepared = {
   migrations: AppPackage["sql"]["migrations"];
   queries: AppPackage["sql"]["queries"];
   sqlEnabled: boolean;
+  /** What the package does to the database's audience (sql-audience.ts). */
+  sqlAudience: SqlAudiencePlan;
   /** The package's asset files, checked; null without any (or when they're invalid). */
   assets: DecodedSiteAssets | null;
+  /** The package's server code, checked, when it changes the app's; undefined keeps the app's. */
+  server: PackageServerCode | undefined;
   /** What came with the app from its package, or null when it wasn't installed from one. */
   install: AppPackageInstall | null;
   skills: PackageSkillPlan | null;
@@ -192,6 +208,11 @@ async function prepare(
   grant: AccessGrant,
   appId: string,
   raw: unknown,
+  /**
+   * Going back: the restored version's bound account routes (see
+   * upgradeAppFromPackage). Undefined for an ordinary package upgrade.
+   */
+  restore?: { accountRoutes: Readonly<Record<string, string>> | null },
 ): Promise<Prepared> {
   if (!deps.objectStorage)
     throw new AppPackageError("unavailable", "File storage isn't configured");
@@ -200,12 +221,24 @@ async function prepare(
       "too_large",
       `This package is over ${APP_PACKAGE_MAX_BYTES / (1024 * 1024)} MB`,
     );
-  const { package: pkg, problems } = parseAppPackage(raw);
+  const parsed = parseAppPackageWithServer(raw);
+  const { problems, serverInvalid } = parsed;
   const viewer = await siteViewerForGrant(deps.db, grant);
   const [artifact, ref] = await Promise.all([
     getWorkspaceArtifactCurrent(deps.db, grant.workspaceId, viewer, appId),
     getWorkspaceArtifactContentRef(deps.db, grant.workspaceId, viewer, appId),
   ]);
+  // A package from before audiences keeps its shared-account data to members,
+  // judged by the server code the app has after the upgrade (a package
+  // without code keeps the app's). Limiting an existing target is shown as a
+  // destructive change below.
+  const pkg = withInferredAudiences(
+    parsed.package,
+    packageServerReachesSharedAccounts(
+      parsed.package.app.server ??
+        (await getAppServerManifest(deps.db, grant.workspaceId, appId, ref.version.id)),
+    ),
+  );
   // Managers only: the same check as reading the app's data definitions.
   const data = await describeSiteData(deps, grant, appId);
   const sql = await describeSiteSql(deps, grant, appId);
@@ -270,6 +303,66 @@ async function prepare(
     }
   const assets =
     assetIdentity(ref.assetManifest?.files ?? []) !== assetIdentity(decodedAssets?.decoded ?? []);
+  // Server code: a package without it keeps the app's. Code that changes is
+  // checked now as a publish would check it, so a dry run shows what stops it.
+  // An invalid bundle stops the upgrade: it isn't an older package without
+  // code, and applying it would pair the new page with the old code.
+  let server: PackageServerCode | undefined;
+  if (serverInvalid)
+    conflicts.push({
+      part: "version",
+      name: "server",
+      reason: `The package's server code is invalid (${serverInvalid}), so the upgrade would leave the app's code out of step with its page. Export the package again`,
+    });
+  else if (pkg.app.server) {
+    const current = await getAppServerManifest(deps.db, grant.workspaceId, appId, ref.version.id);
+    // Unchanged code needs no publish, so only changed code is checked. The
+    // comparison reads nothing else: a version keeps its code exactly as the
+    // package had it (with the account routes bound at install beside it), so
+    // a retry of an upgrade that published this code finds it unchanged even
+    // while the tools can't be read, and goes on with the remaining steps.
+    const codeChanged = packageServerCodeIdentity(pkg.app.server) !== serverCodeIdentity(current);
+    // Going back restores the saved version's bindings too: the same code
+    // may run a route on another connector now. A retry, once they are
+    // restored, finds them unchanged.
+    const routes = (manifest: AppServerManifest | null) =>
+      stableJson(manifest?.accountRoutes ?? {});
+    const bindingsChanged =
+      restore !== undefined &&
+      current !== null &&
+      stableJson(restore.accountRoutes ?? {}) !== routes(current);
+    if (codeChanged || bindingsChanged) {
+      const checked = await checkPackageServerCode(
+        deps,
+        grant,
+        pkg.app.server,
+        restore?.accountRoutes,
+      );
+      if (checked.ok) {
+        // Bindings the check settles as they already are need no publish.
+        if (codeChanged || routes(checked.code.manifest) !== routes(current)) server = checked.code;
+      }
+      // Going back that can't restore the saved version's code stops, even
+      // when the app has no code now: it would bring back the page without
+      // its backend, and use up the saved state.
+      else if (restore !== undefined)
+        conflicts.push({
+          part: "version",
+          name: "server",
+          reason: `${checked.reason.replace(/\.$/u, "")}. Going back would restore the saved version without its server code`,
+        });
+      // An app without code (an install left it out, say where server code
+      // can't run) upgrades without it too, as an install would; only code
+      // the app has stops the upgrade, since it would go out of step.
+      else if (current === null)
+        problems.push({
+          part: "version",
+          name: "server",
+          reason: `${checked.reason.replace(/\.$/u, "")}. The app upgrades without the package's server code, as it was installed`,
+        });
+      else conflicts.push({ part: "version", name: "server", reason: checked.reason });
+    }
+  }
 
   // Provenance: another app's package is confirmed like a destructive
   // change. An app made here has the id its exports carry; a package
@@ -284,11 +377,12 @@ async function prepare(
   const collections: AppPackageCollection[] = [];
   const plan: AppPackageUpgradePlan = {
     version: {
-      changed: html || source || toolsChanged || assets,
+      changed: html || source || toolsChanged || assets || server !== undefined,
       html,
       source,
       tools: toolsChanged,
       assets,
+      server: server !== undefined,
     },
     package: { id: pkg.packageId ?? null, current: currentPackageId },
     tools: { added, removed },
@@ -300,7 +394,7 @@ async function prepare(
     conflicts,
     problems,
   };
-  for (const collection of pkg.data.collections) {
+  for (let collection of pkg.data.collections) {
     const existing = existingCollections.get(collection.name);
     if (!existing) {
       plan.collections.added.push(collection.name);
@@ -311,13 +405,53 @@ async function prepare(
     const after = collectionShape(collection);
     const guestChanged =
       collection.guestAccess !== undefined && collection.guestAccess !== existing.guestAccess;
+    // Like guest access, a package without an audience keeps the app's own.
+    // Opening a members-only collection that holds records would show what
+    // may be shared-account data: an upgrade stops, going back keeps it
+    // members-only and says so (sql-audience.ts).
+    const existingAudience = existing.audience ?? "app";
+    if (restore !== undefined && collection.audience === undefined && existing.audience)
+      problems.push({
+        part: "collection",
+        name: collection.name,
+        reason: audienceKeptOnRestore("it", existing.audience),
+      });
+    if (
+      restore !== undefined &&
+      collection.audience === "app" &&
+      existingAudience === "members" &&
+      existing.recordCount > 0
+    ) {
+      problems.push({
+        part: "collection",
+        name: collection.name,
+        reason: membersOnlyKept(
+          "it",
+          `${existing.recordCount} ${existing.recordCount === 1 ? "record" : "records"}`,
+          true,
+        ),
+      });
+      collection = { ...collection, audience: "members" };
+    }
+    // A stated audience is recorded even where it matches what the app's
+    // collection is read as: an app whose audience was never chosen reads as
+    // app, but a shared sync saved into it later would make it members-only.
+    const audienceChanged =
+      collection.audience !== undefined && collection.audience !== existing.audience;
+    const audienceWidened =
+      audienceChanged && collection.audience === "app" && existingAudience === "members";
     // A package without a badge rule keeps the app's own, like guest access;
     // a rule is compared as it would be stored.
     const badgeChanged =
       collection.badge !== undefined &&
       stableJson(normalizedSiteDataBadge(collection.badge) ?? collection.badge) !==
         stableJson(existing.badge ?? null);
-    if (stableJson(before) === stableJson(after) && !guestChanged && !badgeChanged) {
+    if (
+      stableJson(before) === stableJson(after) &&
+      !guestChanged &&
+      !audienceChanged &&
+      !badgeChanged
+    ) {
       plan.collections.unchanged.push(collection.name);
       continue;
     }
@@ -348,7 +482,55 @@ async function prepare(
         name: collection.name,
         reason: `Changes what guests of a public app can do (${existing.guestAccess} to ${collection.guestAccess})`,
       });
+    if (audienceChanged && collection.audience === "members")
+      destructive.push({
+        part: "collection",
+        name: collection.name,
+        reason: "Limits its records to workspace members",
+      });
+    // Members-only records may be data from shared accounts; the store widens
+    // the audience only while the collection is empty.
+    else if (audienceWidened && existing.recordCount > 0)
+      conflicts.push({
+        part: "collection",
+        name: collection.name,
+        reason: membersOnlyKept(
+          "it",
+          `${existing.recordCount} ${existing.recordCount === 1 ? "record" : "records"}`,
+          false,
+        ),
+      });
   }
+  // The database's audience: set on the row that exists, never a reason to
+  // turn the database on or create it. Widening checks the rows first.
+  const databaseExists =
+    (await getSiteSqlDatabase(deps.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      siteId: appId,
+    })) !== null;
+  const gateway = siteSqlGatewayConfig(deps.settings) !== null;
+  const sqlAudience = planSqlAudience({
+    wanted: pkg.sql.audience,
+    current: databaseExists
+      ? {
+          audience: sql.audience,
+          rows:
+            pkg.sql.audience === "app" && (sql.audience ?? "app") === "members" && gateway
+              ? await countSiteSqlRows(deps, grant, appId)
+              : null,
+        }
+      : null,
+    gateway,
+    restoring: restore !== undefined,
+  });
+  destructive.push(...sqlAudience.destructive);
+  conflicts.push(...sqlAudience.conflicts);
+  problems.push(...sqlAudience.problems);
+  // A stated app where none was chosen is a change too: shared syncs can no
+  // longer fill the database (current null: never chosen, read as app).
+  if (sqlAudience.set && sqlAudience.exists)
+    plan.sqlAudience = { current: sql.audience ?? null, next: sqlAudience.set };
   const packagedCollections = new Set(pkg.data.collections.map((entry) => entry.name));
   for (const entry of data.collections)
     if (!packagedCollections.has(entry.name)) plan.collections.kept.push(entry.name);
@@ -403,13 +585,18 @@ async function prepare(
   const sqlChanges =
     migrations.length + queries.length + plan.queries.removed.length > 0 ||
     (pkg.sql.migrations.length > 0 && !sql.enabled);
+  // A change of the database's audience counts too: it goes before every
+  // other write, so where app databases aren't offered the upgrade stops
+  // here instead of after some of it ran.
   if (
-    sqlChanges &&
+    (sqlChanges || sqlAudience.set !== null) &&
     (!siteSqlOffered(deps.settings) || siteSqlGatewayConfig(deps.settings) === null)
   )
     conflicts.push({
       part: "sql",
-      reason: `App databases aren't available on this deployment, so its ${migrations.length} new migrations and query changes can't run`,
+      reason: sqlChanges
+        ? `App databases aren't available on this deployment, so its ${migrations.length} new migrations and query changes can't run`
+        : "App databases aren't available on this deployment, so who the app's database is for can't be changed",
     });
 
   // Syncs, by name, through the sync feature's hook.
@@ -491,7 +678,9 @@ async function prepare(
     migrations,
     queries,
     sqlEnabled: sql.enabled,
+    sqlAudience,
     assets: decodedAssets,
+    server,
     install,
     skills,
   };
@@ -512,6 +701,7 @@ export function upgradePlanChanges(plan: AppPackageUpgradePlan): boolean {
     plan.collections.added.length + plan.collections.changed.length > 0 ||
     plan.migrations.new.length > 0 ||
     plan.queries.added.length + plan.queries.changed.length + plan.queries.removed.length > 0 ||
+    plan.sqlAudience !== undefined ||
     plan.syncs.added.length + plan.syncs.changed.length > 0 ||
     (plan.skills?.added.length ?? 0) + (plan.skills?.changed.length ?? 0) > 0 ||
     (plan.automations?.added.length ?? 0) > 0 ||
@@ -525,7 +715,10 @@ export function upgradePlanChanges(plan: AppPackageUpgradePlan): boolean {
  * gone back to, so a retry applies the same one) or, with `true`, the latest
  * not gone back to. Its package is the saved definitions plus the app's
  * files at the saved version. The app must be one the caller sees; the
- * upgrade itself checks they manage it.
+ * upgrade itself checks they manage it. `serverAccountRoutes` are the saved
+ * version's bound account routes, passed to the upgrade beside the package
+ * (never in it), so the restored code runs its routes on the connectors it
+ * ran them on.
  */
 export async function resolveAppUpgradeSource(
   deps: ApiRouteDeps,
@@ -537,8 +730,13 @@ export async function resolveAppUpgradeSource(
   },
   /** appRestoreRequestKey of this request, when it has an idempotency key. */
   restoreKey: string | null = null,
-): Promise<{ package: unknown; snapshotId: string | null }> {
-  if (!request.previous) return { package: request.package, snapshotId: null };
+): Promise<{
+  package: unknown;
+  snapshotId: string | null;
+  serverAccountRoutes: Readonly<Record<string, string>> | null;
+}> {
+  if (!request.previous)
+    return { package: request.package, snapshotId: null, serverAccountRoutes: null };
   const viewer = await siteViewerForGrant(deps.db, grant);
   await getWorkspaceArtifactCurrent(deps.db, grant.workspaceId, viewer, appId);
   const snapshot = await getAppPackageSnapshot(
@@ -555,9 +753,79 @@ export async function resolveAppUpgradeSource(
   const saved = snapshot.package as { app?: Record<string, unknown> };
   const files = await appPackageFilesAt(deps, grant, appId, snapshot.versionId);
   return {
-    package: { ...saved, app: { ...saved.app, ...files } },
+    package: { ...saved, app: { ...saved.app, ...files.app } },
     snapshotId: snapshot.id,
+    serverAccountRoutes: files.serverAccountRoutes,
   };
+}
+
+/**
+ * Move past a saved state without going back to it: only when going back to
+ * it would change nothing now, checked again here (so a dialog planned
+ * before another change can't apply anything), it is marked gone back to by
+ * this request, so "Restore previous version" offers the one before it.
+ * Nothing else is written: no version, files, package version or data. The
+ * same caller and key may retry; a saved state another request already went
+ * back to is refused.
+ */
+export async function skipAppUpgradeSnapshot(
+  deps: ApiRouteDeps,
+  grant: AccessGrant,
+  appId: string,
+  input: {
+    snapshotId: string;
+    /** appRestoreRequestKey of this request; required unless `dryRun`. */
+    restoreKey: string | null;
+    skillWriter: PackageSkillWriter;
+    dryRun?: boolean | undefined;
+  },
+): Promise<AppPackageUpgradeResponse> {
+  if (!input.dryRun && !input.restoreKey)
+    throw new AppPackageError("validation", "Give an idempotencyKey to move past a saved state");
+  const source = await resolveAppUpgradeSource(
+    deps,
+    grant,
+    appId,
+    { previous: input.snapshotId },
+    input.restoreKey,
+  );
+  // The plan of going back to it, as Restore would apply it now; planning
+  // checks the caller manages the app.
+  const { app, plan } = await upgradeAppFromPackage(deps, grant, appId, {
+    package: source.package,
+    snapshotId: source.snapshotId,
+    serverAccountRoutes: source.serverAccountRoutes,
+    skillWriter: input.skillWriter,
+    dryRun: true,
+    provenance: null,
+  });
+  if (plan.conflicts.length > 0 || plan.destructive.length > 0 || upgradePlanChanges(plan))
+    throw refused("Going back to this saved state would change the app now; review it again", plan);
+  const result = {
+    app,
+    plan,
+    upgraded: {
+      version: false,
+      collections: [],
+      migrations: [],
+      queries: [],
+      syncs: [],
+      skills: [],
+      automations: [],
+    },
+    notUpgraded: [],
+  };
+  if (input.dryRun) return { ...result, dryRun: true, applied: false };
+  const held = await consumeAppPackageSnapshot(deps.db, grant.workspaceId, {
+    snapshotId: source.snapshotId!,
+    restoreKey: input.restoreKey!,
+  });
+  if (!held)
+    throw new ApiHttpError(409, {
+      code: "conflict",
+      message: "This saved state was already gone back to or moved past",
+    });
+  return { ...result, dryRun: false, applied: false };
 }
 
 /**
@@ -585,9 +853,21 @@ export async function upgradeAppFromPackage(
     snapshotId?: string | null | undefined;
     /** appRestoreRequestKey of this request, kept on the saved state it applied. */
     restoreKey?: string | null | undefined;
+    /**
+     * Going back: the saved version's bound account routes
+     * (resolveAppUpgradeSource), which its code is checked against. Never
+     * from a request's package.
+     */
+    serverAccountRoutes?: Readonly<Record<string, string>> | null | undefined;
   },
 ): Promise<AppPackageUpgradeResponse> {
-  const prepared = await prepare(deps, grant, appId, input.package);
+  const prepared = await prepare(
+    deps,
+    grant,
+    appId,
+    input.package,
+    input.snapshotId ? { accountRoutes: input.serverAccountRoutes ?? null } : undefined,
+  );
   const { plan, pkg } = prepared;
   const upgraded: AppPackageUpgradeResponse["upgraded"] = {
     version: false,
@@ -644,7 +924,13 @@ export async function upgradeAppFromPackage(
       if (!before.currentVersion) throw new Error("The app has no published version");
       // Its files stay in the app's version history; only the definitions are saved.
       const exported = await exportAppPackage(deps, grant, appId, {}, { files: false });
-      const { html: _html, source: _source, assets: _assets, ...app } = exported.package.app;
+      const {
+        html: _html,
+        source: _source,
+        assets: _assets,
+        server: _server,
+        ...app
+      } = exported.package.app;
       await saveAppPackageSnapshot(deps.db, {
         accountId: grant.accountId,
         workspaceId: grant.workspaceId,
@@ -664,6 +950,32 @@ export async function upgradeAppFromPackage(
   }
 
   // 1. Collections the package adds or changes.
+  // The database's audience goes first, before any other write: limiting it
+  // keeps no shared-account write waiting on it, and widening (checked
+  // empty when planned) changes nothing else if the store refuses it. It is
+  // set on the database the app has and never turns it on or creates it.
+  if (prepared.sqlAudience.set && prepared.sqlAudience.exists)
+    try {
+      await setSiteSqlSettings(deps, grant, appId, { audience: prepared.sqlAudience.set });
+    } catch (error) {
+      notUpgraded.push({
+        part: "sql",
+        reason: reason(error, "changing who the database is for"),
+      });
+      if (plan.version.changed)
+        notUpgraded.push({
+          part: "version",
+          reason: "Not published because changing who the database is for failed",
+        });
+      return {
+        app: await current(),
+        dryRun: false,
+        applied: true,
+        plan,
+        upgraded,
+        notUpgraded,
+      };
+    }
   for (const { name, ...definition } of prepared.collections) {
     try {
       await defineSiteDataCollection(deps, grant, appId, name, definition);
@@ -682,7 +994,10 @@ export async function upgradeAppFromPackage(
   if (prepared.migrations.length > 0 || prepared.queries.length > 0) {
     if (!prepared.sqlEnabled)
       try {
-        await setSiteSqlSettings(deps, grant, appId, { enabled: true });
+        await setSiteSqlSettings(deps, grant, appId, {
+          enabled: true,
+          ...(prepared.sqlAudience.create ? { audience: prepared.sqlAudience.create } : {}),
+        });
       } catch (error) {
         stopped = "the database";
         notUpgraded.push({
@@ -934,6 +1249,11 @@ async function publishVersion(
         prepared.assets ?? prepared.pkg.app.assets,
       )
     : null;
+  // Server code that changes; without it the version keeps the app's.
+  const serverManifest =
+    prepared.server === undefined
+      ? undefined
+      : await storePackageServerCode(deps, grant.workspaceId, prepared.server);
   const result = await publishWorkspaceArtifactVersion(deps.db, {
     accountId: grant.accountId,
     workspaceId: grant.workspaceId,
@@ -942,6 +1262,7 @@ async function publishVersion(
     expectedCurrentVersionId: prepared.currentVersionId,
     ...content,
     assetManifest,
+    ...(serverManifest === undefined ? {} : { serverManifest }),
     ...provenance,
   });
   await afterSiteArtifactMutation(deps, result, { scan: true });

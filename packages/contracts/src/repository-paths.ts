@@ -1,7 +1,7 @@
 // Repository URI normalization and portable resource mount paths. Lives outside the
 // root module so clients that need only these helpers (for example the native app)
 // do not evaluate every contract schema. The root re-exports everything here.
-import type { GitCredentialProvider } from "./index";
+import type { GitCredentialProvider } from "./connections/git-credentials";
 
 type GitRemotePathSemantics = "dot_git_alias" | "exact";
 

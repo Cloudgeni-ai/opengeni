@@ -382,6 +382,8 @@ export class Dictation {
       this.cancelled.delete(report.dictationId);
       if (report.audio) {
         this.keepCancelled(report.dictationId, asked.profile, asked.at, report.audio);
+        // Such as that the speech waits in the recent dictations; never over a newer dictation.
+        if (report.notice && !this.active) this.notice("info", report.notice);
       }
       return;
     }
@@ -402,8 +404,13 @@ export class Dictation {
       case "transcribing":
         this.clearWatchdog();
         active.phase = "transcribing";
+        active.warning = report.warning ?? null;
         this.preparePaste();
-        this.show({ kind: "transcribing", label: this.label(active.profile) });
+        this.show({
+          kind: "transcribing",
+          label: this.label(active.profile),
+          warning: active.warning,
+        });
         return;
       case "done":
         void this.deliver(active, report.text, report.audio ?? null);
@@ -417,7 +424,8 @@ export class Dictation {
           this.keepCancelled(active.id, active.profile, this.now(), report.audio);
         }
         this.finish();
-        this.show({ kind: "hidden" });
+        if (report.audio && !active.again && report.notice) this.notice("info", report.notice);
+        else this.show({ kind: "hidden" });
         return;
     }
   }
@@ -672,17 +680,28 @@ export class Dictation {
     at: number,
     audio: DesktopDictationAudio,
   ): void {
-    this.deps.store.remember(
-      {
-        id,
-        text: "",
-        at: new Date(at).toISOString(),
-        profileName: profile.name,
-        language: profile.language,
-        cancelled: true,
-      },
-      audio,
+    this.keep(() =>
+      this.deps.store.remember(
+        {
+          id,
+          text: "",
+          at: new Date(at).toISOString(),
+          profileName: profile.name,
+          language: profile.language,
+          cancelled: true,
+        },
+        audio,
+      ),
     );
+  }
+
+  /** Save to the recent dictations. A full disk must not lose the text being typed. */
+  private keep(save: () => void): void {
+    try {
+      save();
+    } catch (caught) {
+      this.deps.log?.("dictation not saved", caught);
+    }
     this.changed();
   }
 
@@ -744,8 +763,8 @@ export class Dictation {
       return;
     }
     if (active.again) {
-      this.deps.store.replaceText(active.again.entryId, text);
-      this.changed();
+      const { entryId } = active.again;
+      this.keep(() => this.deps.store.replaceText(entryId, text));
       if (!active.again.type) {
         paste?.cancel();
         this.show({ kind: "hidden" });
@@ -753,17 +772,18 @@ export class Dictation {
         return;
       }
     } else {
-      this.deps.store.remember(
-        {
-          id: active.id,
-          text,
-          at: new Date(this.now()).toISOString(),
-          profileName: active.profile.name,
-          language: active.profile.language,
-        },
-        audio,
+      this.keep(() =>
+        this.deps.store.remember(
+          {
+            id: active.id,
+            text,
+            at: new Date(this.now()).toISOString(),
+            profileName: active.profile.name,
+            language: active.profile.language,
+          },
+          audio,
+        ),
       );
-      this.changed();
     }
     const output = this.settings.output;
     const clipboard = this.deps.clipboard;

@@ -58,7 +58,7 @@ mock.module("@opengeni/react/ui/confirm-dialog", () => ({
       </div>
     ) : null,
 }));
-const { ProviderConnectionPage } = await import("../ai-gateway-connection");
+const { ProviderConnectionPage } = await import("../ai-gateway-connection/connection-pages");
 
 // The dialog renders its real form frame inline: the Radix dialog around it is a portal.
 const actualFormDialog = await import("@opengeni/react/ui/form-dialog");
@@ -381,8 +381,9 @@ test("the price dialog saves an administrator's own rate in micros", async () =>
         props!
       ]!.onChange?.({ target: input });
     });
+  // Input, cached input, cache write, output.
   await type(inputs[0]!, "2.50");
-  await type(inputs[2]!, "10");
+  await type(inputs[3]!, "10");
   await act(async () => button("Save price").click());
   await settle();
   expect(saved).toEqual([

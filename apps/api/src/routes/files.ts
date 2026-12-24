@@ -61,7 +61,6 @@ import {
   requireAccessGrantAuthorization,
   grantHasAgentAttemptAuthority,
   requireAccessGrant,
-  requireLiveAgentAttemptAuthorization,
   requireSessionAuthorization,
   SessionAuthorizationDeniedError,
   SessionAuthorizationUnavailableError,
@@ -73,19 +72,27 @@ import {
   sanitizeWorkspaceFilename,
 } from "@opengeni/core";
 import type { ApiRouteDeps } from "@opengeni/core";
-import { retryWhileMissing } from "@opengeni/storage";
+import {
+  abortObjectUpload,
+  completeObjectUpload,
+  createObjectUpload,
+  objectUploadRecord,
+  ObjectTooLargeError,
+  ObjectUploadIncompleteError,
+  objectStorageMaxObjectBytes,
+  retryWhileMissing,
+} from "@opengeni/storage";
 import { createApiMcpTransport } from "../mcp/transport";
 import { buildFilesMcpServer } from "../mcp/files";
 import { userContentResponseHeaders, userContentSignedGetUrlOptions } from "../http/user-content";
 import { mcpOAuthAuthenticateHeader, resolveMcpOAuthRouteAccess } from "../mcp-oauth";
 import { requireCallingWorkspaceContentExchange } from "../mcp/workspace-content-flow";
 import { withAccessGrantSessionRlsContext } from "../access-grant-rls";
-import {
-  buildWorkspaceToolGatewayMcpServer,
-  prepareMcpOAuthWorkspaceToolGateway,
-} from "../workspace-tool-gateway";
+import { buildWorkspaceToolGatewayMcpServer } from "../workspace-tool-gateway/call";
+import { prepareMcpOAuthWorkspaceToolGateway } from "../workspace-tool-gateway/prepare";
 import { parseRequestJson, parseRequestQuery } from "../http/request-body";
 import { errorMessage } from "@opengeni/contracts/values";
+import { fileAuthoritySubjectIdForGrant } from "../file-authority";
 
 export function registerFileRoutes(app: Hono, deps: ApiRouteDeps): void {
   const { db, objectStorage } = deps;
@@ -229,19 +236,35 @@ export function registerFileRoutes(app: Hono, deps: ApiRouteDeps): void {
       action: "file:upload",
       quantity: payload.sizeBytes,
     });
-    if (payload.sizeBytes > objectStorage.maxSinglePutSizeBytes) {
-      throw new HTTPException(413, {
-        message: `file exceeds single PUT limit of ${objectStorage.maxSinglePutSizeBytes} bytes`,
-      });
-    }
     const fileId = crypto.randomUUID();
     const safeFilename = sanitizeFilename(payload.filename);
     const objectKey = `workspaces/${workspaceId}/files/${fileId}/original/${safeFilename}`;
-    const signed = await objectStorage.createPutUrl({
-      key: objectKey,
-      contentType: payload.contentType,
-      ...(payload.sha256 ? { sha256: payload.sha256 } : {}),
-    });
+    // The only size limit is the storage backend's own: what it stores per
+    // object for an uploader that sends parts, else what one PUT carries.
+    let signed: Awaited<ReturnType<typeof createObjectUpload>>;
+    try {
+      signed = await createObjectUpload(objectStorage, {
+        key: objectKey,
+        contentType: payload.contentType,
+        ...(payload.sha256 ? { sha256: payload.sha256 } : {}),
+        sizeBytes: payload.sizeBytes,
+        allowMultipart: payload.multipart === true,
+      });
+    } catch (error) {
+      if (error instanceof ObjectTooLargeError) {
+        throw new HTTPException(413, {
+          message:
+            error.reason === "single_put_limit"
+              ? `the file is larger than one upload request to this storage accepts (${error.maxBytes} bytes); upload it in parts by setting multipart: true`
+              : `the file is larger than this storage accepts per file (${error.maxBytes} bytes)`,
+        });
+      }
+      throw error;
+    }
+    const maxSizeBytes =
+      payload.multipart === true
+        ? objectStorageMaxObjectBytes(objectStorage)
+        : objectStorage.maxSinglePutSizeBytes;
     const upload = await createFileUpload(db, {
       accountId: grant.accountId,
       workspaceId,
@@ -255,6 +278,7 @@ export function registerFileRoutes(app: Hono, deps: ApiRouteDeps): void {
       bucket: objectStorage.bucket,
       objectKey,
       expiresAt: signed.expiresAt,
+      objectUpload: objectUploadRecord(signed),
       appShot: payload.appShot ?? null,
       // Only a text upload is a pasted text; on anything else the count is
       // ignored rather than refused, so the upload still goes through.
@@ -284,10 +308,15 @@ export function registerFileRoutes(app: Hono, deps: ApiRouteDeps): void {
       CreateFileUploadResponse.parse({
         fileId: upload.file.id,
         uploadId: upload.uploadId,
-        putUrl: signed.url,
-        requiredHeaders: signed.requiredHeaders,
+        ...(signed.kind === "single"
+          ? { putUrl: signed.url, requiredHeaders: signed.requiredHeaders }
+          : {
+              putUrl: signed.parts[0]!.url,
+              requiredHeaders: signed.parts[0]!.requiredHeaders,
+              parts: signed.parts,
+            }),
         expiresAt: upload.expiresAt,
-        maxSizeBytes: objectStorage.maxSinglePutSizeBytes,
+        maxSizeBytes,
         access: await fileAccessFor(db, {
           workspace,
           file: { scope: personal ? "personal" : "workspace", ownerSubjectId: privateOwner },
@@ -368,6 +397,17 @@ export function registerFileRoutes(app: Hono, deps: ApiRouteDeps): void {
         });
       }
       try {
+        // Parts left behind only cost storage until the bucket's own cleanup
+        // clears them; the object itself must go either way.
+        await abortObjectUpload(objectStorage, upload.file.objectKey, upload.objectUpload).catch(
+          (error: unknown) =>
+            deps.observability?.warn("file upload parts were not discarded", {
+              workspaceId,
+              fileId: upload.file.id,
+              uploadId: upload.id,
+              error: errorMessage(error),
+            }),
+        );
         await objectStorage.deleteObject(upload.file.objectKey);
       } catch (error) {
         // The row remains cleanup_pending and the file non-ready. The global
@@ -418,6 +458,23 @@ export function registerFileRoutes(app: Hono, deps: ApiRouteDeps): void {
       return c.json(
         CompleteFileUploadResponse.parse({ file: await withFileAccess(workspaceId, file) }),
       );
+    }
+    // An upload in parts becomes an object only when the parts the backend
+    // recorded are joined. A missing part leaves the upload pending, so the
+    // client can send it and complete again.
+    try {
+      await completeObjectUpload(objectStorage, {
+        key: upload.file.objectKey,
+        contentType: upload.file.contentType,
+        sha256: upload.file.sha256,
+        sizeBytes: upload.file.sizeBytes,
+        upload: upload.objectUpload,
+      });
+    } catch (error) {
+      if (error instanceof ObjectUploadIncompleteError) {
+        throw new HTTPException(409, { message: error.message });
+      }
+      throw error;
     }
     const head = await retryWhileMissing(async () => {
       if (!(await objectStorage.fileExists(upload.file))) return null;
@@ -990,29 +1047,6 @@ async function getWorkspaceArtifact(
     file: authorizedFile,
     metadata: retainedArtifactMetadata(authorizedArtifact),
   };
-}
-
-/** Human and stable service grants already carry their immutable subject.
- * Agent tokens carry only a technical worker subject, so resolve the exact
- * live attempt and use the initiating human frozen on its durable turn. */
-export async function fileAuthoritySubjectIdForGrant(
-  deps: Pick<ApiRouteDeps, "db">,
-  grant: import("@opengeni/contracts").AccessGrant,
-): Promise<string | null> {
-  if (grant.principalKind !== "agent_attempt") return grant.subjectId;
-  const sessionId = grant.metadata?.["sessionId"];
-  if (typeof sessionId !== "string") {
-    throw new HTTPException(404, { message: "file not found" });
-  }
-  try {
-    const actor = await requireLiveAgentAttemptAuthorization(deps.db, grant, sessionId);
-    return actor.initiatingHumanSubjectId;
-  } catch (error) {
-    if (error instanceof SessionAuthorizationDeniedError) {
-      throw new HTTPException(404, { message: "file not found", cause: error });
-    }
-    throw error;
-  }
 }
 
 function generatedVideoFileAsset(

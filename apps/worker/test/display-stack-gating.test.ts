@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { moduleSource } from "@opengeni/testing/module-source";
 
 // Regression for the production capacity incident of 2026-07-15: every
 // filesystem turn eagerly started Xvfb/XFCE/ffmpeg, occupying all turn-worker
@@ -8,10 +9,7 @@ import { join } from "node:path";
 // now strictly compute-only. Viewer attach and managed ComputerSession operations
 // own desktop initialization in their respective lazy paths.
 describe("turn sandbox resume is desktop-free", () => {
-  const resumeSource = readFileSync(
-    join(import.meta.dir, "..", "src", "sandbox-resume.ts"),
-    "utf8",
-  );
+  const resumeSource = moduleSource("apps/worker/src/sandbox-resume");
   const agentTurnSource = readFileSync(
     join(import.meta.dir, "..", "src", "activities", "agent-turn", "agent-build.ts"),
     "utf8",

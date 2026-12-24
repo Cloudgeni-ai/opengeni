@@ -180,6 +180,12 @@ a small team's cluster, pass `values.small.yaml` first, before your own values
 replica of each Opengeni process with right-sized requests, about 0.5 CPU and
 1.75 GiB requested for those processes against 3.2 CPU and 7.5 GiB, limits
 unchanged. `test/small-profile.test.ts` renders both profiles.
+`values.aks-pilot.example.yaml` is a sizing overlay for a pilot of roughly 20
+to 50 people: it turns on the resource-based autoscalers with conservative
+bounds, raises the turn worker's memory request and keeps the defaults' other
+requests, limits and disruption budgets
+([Running on AKS](../../../docs/aks.md#how-it-scales);
+`test/aks-pilot-profile.test.ts` renders it).
 
 When a workload's `autoscaling.enabled` is true (API, web, relay, control
 worker, turn worker), its HPA owns the replica count. The Deployment then keeps
@@ -196,7 +202,15 @@ replacement turn pod before removing an old one, and renders
 `worker.terminationGracePeriodSeconds`, 120): 90 seconds of natural completion,
 then the recoverable `WORKER_SHUTDOWN` checkpoint and an SDK force stop at 105
 seconds, with process exit by 115. Rendering fails for explicit values that do
-not fit. See
+not fit.
+
+`maxSurge` does not count pods that are shutting down, so a fast-starting
+release can run every new turn pod next to every old one that still drains. Set
+`worker.turns.minReadySeconds` to at least the drain time (115 at the defaults)
+to replace turn pods at the pace the old ones exit, with at most two extra, or
+one with `maxSurge: 0` and `maxUnavailable: 1`, which leaves one pod fewer
+taking turns until each replacement is ready. A rollout or rollback then takes
+about `replicaCount` times that long, so raise Helm's `--timeout` too. See
 [`worker-autoscaling.md`](../../../docs/worker-autoscaling.md#deletion-and-shutdown-limitations).
 
 `worker.turns.autoscaling.queueDemand` is an explicit, default-off schema-v1

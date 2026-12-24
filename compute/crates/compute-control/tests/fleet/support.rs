@@ -444,6 +444,32 @@ impl Fleet {
         }
     }
 
+    /// Another replica of the service, over the same store and archive.
+    pub async fn replica(&self) -> Running<MemoryStore> {
+        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        compute_control::start(
+            Arc::clone(&self.store),
+            Config {
+                api: loopback,
+                api_tls: None,
+                hosts: loopback,
+                tls: self.pki.service(),
+                identity: None,
+                archive: Some(self.objects.clone()),
+                settings: self.running.service.settings().clone(),
+                operator: "operator".into(),
+                scaling: None,
+                seed: 8,
+                e2b: None,
+                metrics: None,
+                host_metrics: None,
+                image_sources: BTreeMap::new(),
+            },
+        )
+        .await
+        .unwrap()
+    }
+
     fn url(&self, path: &str) -> String {
         format!("http://{}{path}", self.running.api)
     }
@@ -600,6 +626,9 @@ pub fn roomy() -> Capacity {
         guest: None,
         memory_free_mib: 64 * 1024,
         memory_reclaimable_mib: 0,
+        paused_holding_commands: 0,
+        paused_holding_memory_mib: 0,
+        paused_holding_save_mib: 0,
         cpu_millis: 64_000,
         cpu_free_millis: 64_000,
         vcpus_awake: 0,
@@ -633,6 +662,8 @@ pub enum Act {
     After(Duration),
     /// Answers this.
     Reply(Reply),
+    /// Answers this, after this long.
+    ReplyAfter(Duration, Reply),
 }
 
 /// Decides each request; [`Act::Ordinary`] for all by default.
@@ -1283,6 +1314,10 @@ async fn answer(
     } else {
         match behaviour(&envelope) {
             Act::Reply(reply) => reply,
+            Act::ReplyAfter(wait, reply) => {
+                tokio::time::sleep(wait).await;
+                reply
+            }
             Act::Ordinary => ordinary(inner, &envelope).await,
             Act::After(wait) => {
                 tokio::time::sleep(wait).await;

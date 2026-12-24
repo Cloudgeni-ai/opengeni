@@ -25,6 +25,7 @@ import {
   type CodexRequestContext,
 } from "@opengeni/codex";
 import {
+  assertTurnExecutionPolicyMatchesConfigV1,
   resolveTurnExecutionPolicyV1,
   withAntigravitySubscriptionCatalogProvider,
   withCodexCatalogProvider,
@@ -55,6 +56,7 @@ import {
   prepareAgentTools,
   prepareRunInput,
   projectHistoryForProvider,
+  projectModelInputForCapabilities,
   resolveTurnModel,
   runAgentStream,
   summarizeForCompaction,
@@ -62,6 +64,7 @@ import {
   type OpenGeniRuntime,
 } from "@opengeni/runtime";
 import { startTestMcpServer } from "@opengeni/testing/mcp";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ScriptedModel, functionCall } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
 import {
@@ -73,11 +76,20 @@ import { requestBodyText } from "../../../../packages/runtime/src/replayable-jso
 import { ARTIFACT_ORIGIN_KEY } from "../../../../packages/runtime/src/provider-history-adapter";
 import { withRecordingExcerptAudioForSdk } from "../../../../packages/runtime/src/mcp-result-custom-data";
 import { buildTurnAgent, type BuildTurnAgentDeps } from "../../src/activities/agent-turn/agent-build";
+import { portableCompactionUsesPreparedPrefix } from "../../src/activities/agent-turn/compaction-prep";
 import { promptCacheKeyForTurn } from "../../src/activities/agent-turn/prompt-cache-key";
-import { createPromptEpochBinding } from "../../src/activities/agent-turn/prompt-epoch";
+import {
+  createPromptEpochBinding,
+  replayedToolOutputTruncationTokens,
+} from "../../src/activities/agent-turn/prompt-epoch";
+import {
+  permissionModeLine,
+  type PermissionMode,
+} from "../../src/activities/agent-turn/permission-mode";
+import { startTurnStartReads } from "../../src/activities/agent-turn/turn-start-reads";
 import {
   modelInputFileMediaTypesForTurn,
-  recordingMediaToolOfferForTurn,
+  recordingAudioReplayForTurn,
 } from "../../src/activities/agent-turn/recording-media-policy";
 import { createRecordingMediaToolDefinitions } from "../../src/activities/agent-turn/recording-media-tools";
 import { ffmpegPath, hasFfmpeg } from "../recording-audio-fixtures";
@@ -86,17 +98,11 @@ import {
   recordingMediaEarlierTexts,
   withAttachmentOccurrence,
 } from "../../src/activities/run-input";
-import {
-  compactRetainedScreenshotHistory,
-  historyImagesToOmitForTurn,
-  materializeRetainedScreenshotHistory,
-  omitOlderHistoryImages,
-} from "../../src/activities/retained-screenshots";
-import {
-  prepareTurnToolPolicy,
-  prepareTurnToolRuntime,
-  type PrepareTurnToolRuntimeDeps,
-} from "../../src/activities/agent-turn/tool-environment";
+import { compactRetainedScreenshotHistory } from "../../src/activities/retained-screenshots/run-state";
+import { historyImagesToOmitForTurn, omitOlderHistoryImages } from "../../src/activities/retained-screenshots/history-omission";
+import { materializeRetainedScreenshotHistory } from "../../src/activities/retained-screenshots/history";
+import { prepareTurnToolPolicy } from "../../src/activities/agent-turn/tool-environment/policy";
+import { prepareTurnToolRuntime, type PrepareTurnToolRuntimeDeps } from "../../src/activities/agent-turn/tool-environment/runtime";
 import { createTurnContext } from "../../src/activities/agent-turn/turn-context";
 
 const SCOPE = {
@@ -137,6 +143,11 @@ export type Wire = {
   subscription?: "codex-subscription" | "xai-subscription" | "antigravity-subscription";
   /** Answer one captured request in the provider's own streaming format. */
   respond: (body: Record<string, unknown>, ordinal: number) => Response;
+  /**
+   * Answer a request that did not ask to stream (a checkpoint on a Responses
+   * or Claude route), in the provider's non-streaming format.
+   */
+  respondJson?: (body: Record<string, unknown>, ordinal: number) => Response;
   prefix: (body: Record<string, unknown>) => RequestPrefix;
 };
 
@@ -156,7 +167,7 @@ function sse(events: unknown[], done = false): Response {
   );
 }
 
-function responsesReply(_body: Record<string, unknown>, n: number): Response {
+function responsesOutput(n: number) {
   const output = [
     { type: "reasoning", id: `rs_${n}`, summary: [], encrypted_content: `enc-${n}` },
     {
@@ -174,6 +185,11 @@ function responsesReply(_body: Record<string, unknown>, n: number): Response {
     output_tokens_details: { reasoning_tokens: 0 },
     total_tokens: 105,
   };
+  return { output, usage };
+}
+
+function responsesReply(_body: Record<string, unknown>, n: number): Response {
+  const { output, usage } = responsesOutput(n);
   return sse([
     { type: "response.created", response: { id: `resp_${n}`, status: "in_progress" } },
     ...output.map((item, index) => ({
@@ -186,6 +202,14 @@ function responsesReply(_body: Record<string, unknown>, n: number): Response {
       response: { id: `resp_${n}`, status: "completed", output, usage },
     },
   ]);
+}
+
+function responsesJson(_body: Record<string, unknown>, n: number): Response {
+  const { output, usage } = responsesOutput(n);
+  return Response.json(
+    { id: `resp_${n}`, object: "response", status: "completed", output, usage },
+    { headers: { "request-id": "req_fixture" } },
+  );
 }
 
 function responsesPrefix(body: Record<string, unknown>): RequestPrefix {
@@ -224,6 +248,20 @@ function anthropicReply(_body: Record<string, unknown>, n: number): Response {
     { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 5 } },
     { type: "message_stop" },
   ]);
+}
+
+function anthropicJson(_body: Record<string, unknown>, n: number): Response {
+  return Response.json(
+    {
+      id: `msg_${n}`,
+      type: "message",
+      role: "assistant",
+      content: [{ type: "text", text: `reply ${n}` }],
+      stop_reason: "end_turn",
+      usage: { input_tokens: 100, output_tokens: 5 },
+    },
+    { headers: { "request-id": "req_fixture" } },
+  );
 }
 
 function anthropicPrefix(body: Record<string, unknown>): RequestPrefix {
@@ -303,9 +341,17 @@ const registry = (
   models: readonly [string, string],
   respond: Wire["respond"],
   prefix: Wire["prefix"],
+  respondJson?: Wire["respondJson"],
 ): Wire => {
   const modelIds = models.map((model) => `${provider.id}/${model}`) as [string, string];
-  return { name, modelIds, settings: registrySettings(provider, modelIds), respond, prefix };
+  return {
+    name,
+    modelIds,
+    settings: registrySettings(provider, modelIds),
+    respond,
+    prefix,
+    ...(respondJson ? { respondJson } : {}),
+  };
 };
 
 export const WIRES: readonly Wire[] = [
@@ -331,6 +377,7 @@ export const WIRES: readonly Wire[] = [
     ["gpt-6-sol", "gpt-6-luna"],
     responsesReply,
     responsesPrefix,
+    responsesJson,
   ),
   registry(
     "azure-openai",
@@ -345,6 +392,7 @@ export const WIRES: readonly Wire[] = [
     ["gpt-6-sol", "gpt-6-luna"],
     responsesReply,
     responsesPrefix,
+    responsesJson,
   ),
   registry(
     "anthropic",
@@ -359,6 +407,7 @@ export const WIRES: readonly Wire[] = [
     ["claude-opus-5-5", "claude-sonnet-5"],
     anthropicReply,
     anthropicPrefix,
+    anthropicJson,
   ),
   {
     name: "xai-subscription",
@@ -479,6 +528,8 @@ export type SessionState = {
   agentInstructions: string;
   /** The "Work without me" switch, now. */
   unattendedNow: boolean;
+  /** How the chat's app-action changes run (`resolveSessionPermissionMode`). */
+  permissionMode: PermissionMode;
   /** The chat has used tool search before. */
   toolRouterInHistory: boolean;
   /** The chat has a title. */
@@ -506,6 +557,7 @@ export const INITIAL_STATE: SessionState = {
   personalInstructions: "Keep answers short.",
   agentInstructions: "You help the team ship.",
   unattendedNow: false,
+  permissionMode: "approvals",
   toolRouterInHistory: false,
   titled: true,
   humanInputEnabled: true,
@@ -530,8 +582,12 @@ export type TurnTrigger =
   | { kind: "child_result"; text: string }
   | { kind: "child_capacity_wait"; summary: string; noticeId: string }
   | { kind: "agent_message"; text: string; updateId: string }
-  /** A voice call hands off to the chat; the caller's client recorded the call. */
-  | { kind: "call_handoff"; text: string; recordingId: string; atMs: number };
+  /**
+   * A voice call hands off to the chat; the caller's client recorded the
+   * call. `ended`: the hand-off of the call's last words when it ended
+   * (otherwise a delegation during the call).
+   */
+  | { kind: "call_handoff"; text: string; recordingId: string; atMs: number; ended?: boolean };
 
 function goalSnapshot(state: SessionState["goal"]): SessionGoalSnapshot {
   if (state === "none") return { state: "none", capturedAt: "2026-01-01T00:00:00.000Z" };
@@ -588,7 +644,8 @@ function withRecordingInputs<T extends ReturnType<typeof resolveTurnModel>>(
   model: T,
   directOpenAi: boolean,
 ): T {
-  if (!model?.configured?.capabilities) return model;
+  // Exercise the actual subscription catalog, including its model-specific audio declaration.
+  if (!model?.configured?.capabilities || model.provider.kind === "codex-subscription") return model;
   return {
     ...model,
     // A workspace's own OpenAI connection: the route where audio is proven.
@@ -777,14 +834,28 @@ async function sdkFunctionCallResult(
  * one per live history (compaction starts the next) and model, storing the
  * system prompt and tools the epoch's first request rendered. With
  * `promptEpochs: false` every request goes as rendered, as before epochs.
+ * With `lazyToolSearch: false` every tool is listed in the request itself,
+ * as a deployment without lazy tool search lists them. With
+ * `interactionTools`, the browser and computer tools are the runtime's own
+ * in-process definitions, as a deployment with a delegation secret has them.
+ * `firstPartyToolConfigs` serves those first-party tools with their real
+ * registrations instead of placeholders. `firstPartyMcpTools` is the chat's
+ * own first-party selection: an explicit list, or "workspace_default" for a
+ * chat that follows today's defaults (every tool by default).
  */
 export function prefixChat(
   wire: Wire,
   chatOptions: {
     promptEpochs?: boolean;
     epochs?: Map<string, db.SessionPromptEpoch>;
+    lazyToolSearch?: boolean;
+    /** The model's tool output limit, as deployment settings carry it. */
+    toolOutputTruncationTokens?: number;
+    interactionTools?: boolean;
     /** The OpenAI wire runs as a workspace's own OpenAI connection. */
     directOpenAi?: boolean;
+    firstPartyToolConfigs?: ReadonlyMap<string, Parameters<McpServer["registerTool"]>[1]>;
+    firstPartyMcpTools?: readonly contracts.FirstPartyMcpToolName[] | "workspace_default";
   } = {},
 ) {
   const promptEpochs = chatOptions.promptEpochs ?? true;
@@ -898,6 +969,7 @@ export function prefixChat(
     callId: string,
     toolName: string,
     args: Record<string, unknown>,
+    audio?: { legacy?: boolean; inline?: boolean },
   ) => {
     const recordingId = String(args.recordingId);
     callRecording ??= inMemoryCallRecording(recordingId);
@@ -945,6 +1017,22 @@ export function prefixChat(
       toolName === contracts.RECORDING_AUDIO_TOOL_NAME,
     );
     const callArgs = { name: toolName, arguments: args };
+    if (audio?.legacy) {
+      // The SDK bridge replaces MCP audio blocks with SDK file blocks.
+      const blocks: readonly unknown[] = content;
+      for (const block of blocks) {
+        if (
+          block &&
+          typeof block === "object" &&
+          "file" in block &&
+          block.file &&
+          typeof block.file === "object" &&
+          "filename" in block.file
+        ) {
+          block.file.filename = "recording-excerpt.mp3";
+        }
+      }
+    }
     const [compacted] = compactRetainedScreenshotHistory(
       [
         await sdkFunctionCallResult(
@@ -954,7 +1042,7 @@ export function prefixChat(
           content.length === 1 ? content[0] : content,
         ),
       ],
-      new Map([[callId, receipts]]),
+      audio?.inline ? new Map() : new Map([[callId, receipts]]),
     );
     store(
       turnIdOf(turns),
@@ -992,7 +1080,12 @@ export function prefixChat(
   async function turn(
     state: SessionState,
     trigger: TurnTrigger,
-    options: { checkpoint?: boolean; resume?: boolean; pasteBudget?: number } = {},
+    options: {
+      checkpoint?: boolean;
+      resume?: boolean;
+      pasteBudget?: number;
+      acceptedDefinitionVersion?: string;
+    } = {},
   ) {
     turnStart = { history: [...history], channels: new Map(channels) };
     builtAgentInstructions ??= state.agentInstructions;
@@ -1002,6 +1095,9 @@ export function prefixChat(
     const attemptId = `55555555-5555-4555-8555-${suffix}`;
     const mcp = startTestMcpServer({
       toolsForAuthorization: () => [...FIRST_PARTY_MCP_TOOL_NAMES],
+      ...(chatOptions.firstPartyToolConfigs
+        ? { scopedToolConfigs: chatOptions.firstPartyToolConfigs }
+        : {}),
       servesWorkspaceRoute: true,
     });
     const modelId = wire.modelIds[state.model];
@@ -1017,7 +1113,11 @@ export function prefixChat(
     const settings: Settings = {
       ...wire.settings(),
       openaiModel: modelId,
-      lazyToolSearchEnabled: true,
+      ...(chatOptions.toolOutputTruncationTokens !== undefined
+        ? { modelToolOutputTruncationTokens: chatOptions.toolOutputTruncationTokens }
+        : {}),
+      lazyToolSearchEnabled: chatOptions.lazyToolSearch ?? true,
+      ...(chatOptions.interactionTools ? { delegationSecret: "fixture-delegation-secret" } : {}),
       allowedFirstPartyMcpTools: [...FIRST_PARTY_MCP_TOOL_NAMES],
       opengeniMcpUrl: firstPartyUrl,
       opengeniMcpInternalUrl: firstPartyUrl,
@@ -1028,7 +1128,7 @@ export function prefixChat(
         allowedTools: id === "opengeni" ? [...FIRST_PARTY_MCP_TOOL_NAMES] : ["search_documents"],
       })),
     };
-    const resolvedModel = withRecordingInputs(
+    let resolvedModel = withRecordingInputs(
       resolveTurnModel(settings, modelId),
       chatOptions.directOpenAi === true && wire.name === "openai",
     );
@@ -1176,7 +1276,16 @@ export function prefixChat(
             ),
           ]
         : []),
-      spyOn(db, "getExternalLinkTurnAuthorization").mockResolvedValue(null),
+      spyOn(db, "getExternalLinkTurnSnapshot").mockResolvedValue(null),
+      // The stored epochs, as a turn reads them at its start: the live
+      // history's, and the newest one on the model whatever its history.
+      spyOn(db, "readSessionPromptEpochs").mockImplementation(async (_db, read) => ({
+        current: epochs.get(epochKey(read.modelKey)) ?? null,
+        latest:
+          [...epochs.values()]
+            .filter((epoch) => epoch.modelKey === read.modelKey)
+            .sort((a, b) => b.generation - a.generation)[0] ?? null,
+      })),
       ...(typeof db.sessionHasToolRouterHistory === "function"
         ? [spyOn(db, "sessionHasToolRouterHistory").mockResolvedValue(state.toolRouterInHistory)]
         : []),
@@ -1231,10 +1340,16 @@ export function prefixChat(
           ? { kind: "mcp" as const, id, optional: true, eager: ["search_documents"] }
           : { kind: "mcp" as const, id },
       ),
-      toolPolicy: { mode: "explicit", inheritedFromSessionId: null },
+      toolPolicy:
+        chatOptions.firstPartyMcpTools === "workspace_default"
+          ? { mode: "explicit", firstPartyMode: "workspace_default", inheritedFromSessionId: null }
+          : { mode: "explicit", inheritedFromSessionId: null },
       bundledSkillIds: [],
       skills: [],
-      firstPartyMcpTools: [...FIRST_PARTY_MCP_TOOL_NAMES],
+      firstPartyMcpTools:
+        chatOptions.firstPartyMcpTools === "workspace_default"
+          ? null
+          : [...(chatOptions.firstPartyMcpTools ?? FIRST_PARTY_MCP_TOOL_NAMES)],
       firstPartyMcpPermissions: null,
       model: modelId,
       sandboxBackend: "none",
@@ -1256,7 +1371,12 @@ export function prefixChat(
       initiatingHumanSubjectId: human ? "user:fixture-human" : null,
       metadata:
         trigger.kind === "call_handoff"
-          ? { realtimeDelegation: { realtimeId: "fixture-call", callClockMs: trigger.atMs } }
+          ? {
+              [trigger.ended ? "realtimeTailFlush" : "realtimeDelegation"]: {
+                realtimeId: "fixture-call",
+                callClockMs: trigger.atMs,
+              },
+            }
           : trigger.kind === "message" && trigger.dictations
             ? {
                 [contracts.MESSAGE_DICTATIONS_METADATA_KEY]: trigger.dictations.map(
@@ -1284,13 +1404,23 @@ export function prefixChat(
       type: trigger.kind === "answer" ? "user.humanInputResponse" : "user.message",
       payload: {},
     } as BuildTurnAgentDeps["trigger"];
-    const turnExecutionPolicy = resolveTurnExecutionPolicyV1(settings, {
+    const currentPolicy = resolveTurnExecutionPolicyV1(settings, {
       modelId,
       requestedModelId: null,
       modelSource: "session",
       reasoningEffort: "medium",
       reasoningSource: "session",
     });
+    const turnExecutionPolicy = options.acceptedDefinitionVersion
+      ? { ...currentPolicy, definitionVersion: options.acceptedDefinitionVersion }
+      : currentPolicy;
+    if (options.acceptedDefinitionVersion) {
+      const { model } = assertTurnExecutionPolicyMatchesConfigV1(settings, turnExecutionPolicy, {
+        modelId,
+        reasoningEffort: turnExecutionPolicy.reasoningEffort,
+      });
+      resolvedModel = { ...resolvedModel, configured: model };
+    }
     // The key the worker sends on this route, derived as production derives it.
     const promptCacheKey = promptCacheKeyForTurn({
       settings,
@@ -1298,6 +1428,17 @@ export function prefixChat(
       upstreamModelId: turnExecutionPolicy.upstreamModelId,
       workspaceId: SCOPE.workspaceId,
       sessionId: SCOPE.sessionId,
+    });
+    const turnStartReads = startTurnStartReads({
+      db: {} as db.Database,
+      accountId: SCOPE.accountId,
+      workspaceId: SCOPE.workspaceId,
+      turnId,
+      session,
+      executionGeneration: 1,
+      attemptId,
+      modelKey: contracts.promptEpochModelKey(turnExecutionPolicy),
+      privateSubject: null,
     });
     const promptEpoch = promptEpochs
       ? createPromptEpochBinding({
@@ -1325,7 +1466,8 @@ export function prefixChat(
             epochs.set(key, epoch);
             return epoch;
           },
-          read: async (_db, readInput) => epochs.get(epochKey(readInput.modelKey)) ?? null,
+          // Every request before the first settle reads the turn's early answer.
+          read: async () => (await turnStartReads.promptEpochs.take()).current,
         })
       : null;
     const credentialId = `fixture-${state.credential}-credential`;
@@ -1390,6 +1532,8 @@ export function prefixChat(
         codeSearchEnabled: false,
         throwIfWorkerShuttingDown: () => {},
         throwIfTurnCancelled: () => {},
+        turnStartReads,
+        workspaceSettings: {},
       } as PrepareTurnToolRuntimeDeps);
       recordingTools = toolRuntime.recordingMediaToolNames;
       const built = await buildTurnAgent({
@@ -1410,6 +1554,7 @@ export function prefixChat(
         media: {} as BuildTurnAgentDeps["media"],
         turn: turnRow,
         session,
+        turnStartReads,
         runSettings: settings,
         capabilitySettings: settings,
         nativeImageProviderBinding: null,
@@ -1511,6 +1656,20 @@ export function prefixChat(
                 turnId,
               ),
             });
+      const permissionLine =
+        options.resume || trigger.kind === "answer"
+          ? undefined
+          : await permissionModeLine({
+              rows: history.map((item) => ({
+                turnId: rows.get(item)?.turnId ?? null,
+                item: item as Record<string, unknown>,
+              })),
+              turnId,
+              offersAppActions: toolRuntime.selectsAppActions,
+              mode: async () => state.permissionMode,
+              besideOtherNotes: recordingContext !== undefined,
+            });
+      const internalContext = [recordingContext, permissionLine].filter(Boolean).join("\n\n");
 
       const api =
         resolvedModel.provider.api === "anthropic-messages"
@@ -1559,12 +1718,19 @@ export function prefixChat(
           Record<string, unknown>
         >,
         now: new Date(clock),
-        audioInput: recordingMediaToolOfferForTurn(resolvedModel).audio,
+        audioInput: recordingAudioReplayForTurn(resolvedModel),
       });
-      const prepared = await prepareRunInput(built.agent, {
+      const prepared = await prepareRunInput(built.agent, { 
+        toolOutputTruncationTokens: await replayedToolOutputTruncationTokens(
+          settings.modelToolOutputTruncationTokens,
+          promptEpoch,
+        ),
         kind: "message",
-        historyItems: (await projector(materialized)) as AgentInputItem[],
-        ...(recordingContext ? { internalContext: recordingContext } : {}),
+        historyItems: projectModelInputForCapabilities(await projector(materialized), {
+          supportsImageInput: true,
+          inputFileMediaTypes: modelInputFileMediaTypesForTurn([], resolvedModel),
+        }) as AgentInputItem[],
+        ...(internalContext ? { internalContext } : {}),
         modelInputAlreadyProjected: true,
       });
       const first = requests.length;
@@ -1577,7 +1743,9 @@ export function prefixChat(
           body,
           prefix: wire.prefix(body),
         });
-        return wire.respond(body, requests.length);
+        return wire.respondJson && body.stream !== true
+          ? wire.respondJson(body, requests.length)
+          : wire.respond(body, requests.length);
       };
       if (options.checkpoint) {
         await withProviderContext(wire, credentialId, turnId, async () => {
@@ -1602,18 +1770,25 @@ export function prefixChat(
           }
           const withheld = takeWithheldCompactionInput(built.agent);
           if (!withheld) throw new Error(`${wire.name}: no ordinary request was withheld`);
-          await summarizeForCompaction(settings, buildCompactionPromptInput(withheld), {
+          // The worker's routing decision: every wire summarizes on the
+          // agent's prepared prefix (a Chat Completions route through its own
+          // chat model).
+          if (!portableCompactionUsesPreparedPrefix(api))
+            throw new Error(`${wire.name}: the checkpoint does not use the prepared prefix`);
+          const summary = await summarizeForCompaction(settings, buildCompactionPromptInput(withheld), {
             client: resolvedModel.client,
             provider: resolvedModel.provider,
-            api: resolvedModel.provider.api,
+            api,
             model: turnExecutionPolicy.upstreamModelId,
             maxOutputTokens: 4_000,
             preparedRequest: preparedCompactionRequest(built.agent),
+            routeModel: resolvedModel.model,
             ...(promptCacheKey ? { promptCacheKey } : {}),
-          }).catch(() => {
-            // The fixture answers in the streaming form only; the checkpoint
-            // request it captured is what the case compares.
-          });
+          } as Parameters<typeof summarizeForCompaction>[2]);
+          // The checkpoint completed with the fixture's reply as its summary;
+          // a failed checkpoint fails the case instead of passing silently.
+          if (summary !== `reply ${requests.length}`)
+            throw new Error(`${wire.name}: the checkpoint returned ${JSON.stringify(summary)}`);
         });
         if (requests.length === first)
           throw new Error(`${wire.name}: turn ${turnNumber} sent no checkpoint`);
@@ -1733,8 +1908,12 @@ export function prefixChat(
       await fetchRecordingMedia(callId, contracts.RECORDING_FRAMES_TOOL_NAME, args);
     },
     /** The latest turn fetched a stretch of the call's audio with `recording_audio`. */
-    async addRecordingAudio(callId: string, args: Record<string, unknown>) {
-      await fetchRecordingMedia(callId, contracts.RECORDING_AUDIO_TOOL_NAME, args);
+    async addRecordingAudio(
+      callId: string,
+      args: Record<string, unknown>,
+      options?: { legacy?: boolean; inline?: boolean },
+    ) {
+      await fetchRecordingMedia(callId, contracts.RECORDING_AUDIO_TOOL_NAME, args, options);
     },
     /**
      * The workspace's recording retention passes: the reaper expires every

@@ -10,6 +10,7 @@ import {
   CreateScheduledTaskRequest,
   UpdateScheduledTaskRequest,
   type McpPersonalConnectionDelegation,
+  type SandboxOs,
 } from "@opengeni/contracts";
 import { resolveFirstPartyMcpToolPolicy } from "@opengeni/config";
 import {
@@ -59,7 +60,7 @@ import postgres from "postgres";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { ControlRequest, ControlResponse } from "@opengeni/agent-proto";
 import { MockAgentResponder, subjectFor } from "@opengeni/runtime";
-import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks";
+import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
 import type { ActivityServices } from "../src/activities/types";
 
 let available = true;
@@ -109,6 +110,59 @@ async function workspaceFixture(subjectId = `subject-${crypto.randomUUID()}`) {
   await admin`insert into workspace_memberships (account_id, workspace_id, subject_id)
     values (${fixture.accountId}, ${fixture.workspaceId}, ${fixture.subjectId})`;
   return fixture;
+}
+
+/**
+ * Enrolls a Connected Machine reporting `os` and leases its connection to an
+ * in-memory stand-in for the machine's agent on `bus`, which answers the
+ * dispatcher's liveness ping. An organization machine gets its own home
+ * workspace.
+ */
+async function installConnectedMachine(
+  workspace: Awaited<ReturnType<typeof workspaceFixture>>,
+  bus: MemoryEventBus,
+  input: {
+    scope: "workspace" | "user" | "organization";
+    os?: SandboxOs;
+    name?: string;
+  },
+) {
+  const { scope, os = "linux", name = "Default machine" } = input;
+  let originWorkspaceId = workspace.workspaceId;
+  if (scope === "organization") {
+    const [home] = await admin<
+      Array<{ id: string }>
+    >`insert into workspaces (account_id, name) values (${workspace.accountId}, 'Organization machine home') returning id`;
+    originWorkspaceId = home!.id;
+    await admin`insert into workspace_inference_controls(workspace_id, account_id) values (${originWorkspaceId}, ${workspace.accountId})`;
+  }
+  const machine = await admin.begin(async (tx) => {
+    await tx`select set_config('opengeni.account_id', ${workspace.accountId}, true)`;
+    await tx`select set_config('opengeni.workspace_id', ${originWorkspaceId}, true)`;
+    await tx`select set_config('opengeni.subject_id', ${workspace.subjectId}, true)`;
+    const [row] = await tx<Array<{ enrollmentId: string; sandboxId: string }>>`
+      select enrollment_id as "enrollmentId", sandbox_id as "sandboxId"
+      from finalize_scoped_enrollment(${workspace.accountId}::uuid, ${originWorkspaceId}::uuid, ${scope},
+        ${`pubkey-${crypto.randomUUID()}`}, false, false, ${os}, 'x86_64', ${name}, ${scope === "organization"})`;
+    return row!;
+  });
+  const connectionInstanceId = crypto.randomUUID();
+  const responder = new MockAgentResponder();
+  bus.subscribeRequests(
+    subjectFor(originWorkspaceId, machine.enrollmentId, connectionInstanceId),
+    async (payload, subject) =>
+      ControlResponse.encode(
+        await responder.request(subject, ControlRequest.decode(payload), { timeoutMs: 0 }),
+      ).finish(),
+  );
+  await admin.begin(async (tx) => {
+    await tx`alter table enrollments no force row level security`;
+    await tx`update enrollments set connection_instance_id = ${connectionInstanceId}, connection_generation = 1,
+      connection_lease_expires_at = clock_timestamp() + interval '1 hour', workspace_root = '/home/me/work'
+      where id = ${machine.enrollmentId}`;
+    await tx`alter table enrollments force row level security`;
+  });
+  return machine;
 }
 
 async function commonConnectionDelegationFixture(
@@ -683,43 +737,8 @@ describe("scheduled task personal MCP authority", () => {
       if (!available) return;
       const workspace = await workspaceFixture(`user:${crypto.randomUUID()}`);
       const machineBus = new MemoryEventBus();
-      const install = async (scope: "workspace" | "user" | "organization") => {
-        let originWorkspaceId = workspace.workspaceId;
-        if (scope === "organization") {
-          const [home] = await admin<
-            Array<{ id: string }>
-          >`insert into workspaces (account_id, name) values (${workspace.accountId}, 'Organization machine home') returning id`;
-          originWorkspaceId = home!.id;
-          await admin`insert into workspace_inference_controls(workspace_id, account_id) values (${originWorkspaceId}, ${workspace.accountId})`;
-        }
-        const machine = await admin.begin(async (tx) => {
-          await tx`select set_config('opengeni.account_id', ${workspace.accountId}, true)`;
-          await tx`select set_config('opengeni.workspace_id', ${originWorkspaceId}, true)`;
-          await tx`select set_config('opengeni.subject_id', ${workspace.subjectId}, true)`;
-          const [row] = await tx<Array<{ enrollmentId: string; sandboxId: string }>>`
-          select enrollment_id as "enrollmentId", sandbox_id as "sandboxId"
-          from finalize_scoped_enrollment(${workspace.accountId}::uuid, ${originWorkspaceId}::uuid, ${scope},
-            ${`pubkey-${crypto.randomUUID()}`}, false, false, 'linux', 'x86_64', 'Default machine', ${scope === "organization"})`;
-          return row!;
-        });
-        const connectionInstanceId = crypto.randomUUID();
-        const responder = new MockAgentResponder();
-        machineBus.subscribeRequests(
-          subjectFor(originWorkspaceId, machine.enrollmentId, connectionInstanceId),
-          async (payload, subject) =>
-            ControlResponse.encode(
-              await responder.request(subject, ControlRequest.decode(payload), { timeoutMs: 0 }),
-            ).finish(),
-        );
-        await admin.begin(async (tx) => {
-          await tx`alter table enrollments no force row level security`;
-          await tx`update enrollments set connection_instance_id = ${connectionInstanceId}, connection_generation = 1,
-          connection_lease_expires_at = clock_timestamp() + interval '1 hour', workspace_root = '/home/me/work'
-          where id = ${machine.enrollmentId}`;
-          await tx`alter table enrollments force row level security`;
-        });
-        return machine;
-      };
+      const install = (scope: "workspace" | "user" | "organization") =>
+        installConnectedMachine(workspace, machineBus, { scope });
       const machine = await install(machineScope);
       await admin`update workspaces set settings = settings || ${admin.json({ defaultExecutionTarget: { kind: "machine", targetSandboxId: machine.sandboxId } })} where id = ${workspace.workspaceId}`;
       const task = await createScheduledTask(client.db, {
@@ -818,6 +837,105 @@ describe("scheduled task personal MCP authority", () => {
     180_000,
   );
 
+  test.each(["macos", "windows"] as const)(
+    "a schedule on a %s Connected Machine creates, runs and replays its chat on that OS",
+    async (os) => {
+      if (!available) return;
+      const workspace = await workspaceFixture(`user:${crypto.randomUUID()}`);
+      const machineBus = new MemoryEventBus();
+      const machine = await installConnectedMachine(workspace, machineBus, {
+        scope: "workspace",
+        os,
+      });
+      const task = await createScheduledTask(client.db, {
+        ...workspace,
+        name: `On the ${os} machine`,
+        status: "active",
+        schedule: { type: "interval", everySeconds: 3_600 },
+        temporalScheduleId: `scheduled-task-${crypto.randomUUID()}`,
+        runMode: "new_session_per_run",
+        overlapPolicy: "allow_concurrent",
+        agentConfig: {
+          prompt: "Check the build machine",
+          resources: [],
+          tools: [],
+          metadata: {},
+          machineTarget: { targetSandboxId: machine.sandboxId },
+        },
+        createdBy: { kind: "subject", subjectId: workspace.subjectId },
+        metadata: {},
+      });
+      const dispatch = (producerKey: string) =>
+        activities({}, machineBus).dispatchScheduledTaskRun({
+          workspaceId: workspace.workspaceId,
+          taskId: task.id,
+          triggerType: "scheduled",
+          producerKey,
+        });
+      const onMachine = {
+        activeSandboxId: machine.sandboxId,
+        sandboxBackend: "selfhosted",
+        sandboxOs: os,
+      };
+
+      // The enrollment's OS reaches the accepted occurrence and the chat it creates.
+      const first = await dispatch(`machine-os:${crypto.randomUUID()}`);
+      if (first.action !== "start") throw new Error(`Unexpected: ${JSON.stringify(first)}`);
+      expect(await requireSession(client.db, workspace.workspaceId, first.sessionId)).toMatchObject(
+        onMachine,
+      );
+      const [run] = await listScheduledTaskRuns(client.db, workspace.workspaceId, task.id, 10);
+      const accepted = await getScheduledTaskRunAcceptedExecution(client.db, {
+        workspaceId: workspace.workspaceId,
+        runId: run!.id,
+      });
+      expect(accepted).toMatchObject({
+        resolvedSandboxBackend: "selfhosted",
+        resolvedSandboxOs: os,
+        resolvedMachineTarget: { targetSandboxId: machine.sandboxId },
+      });
+
+      // The turn the worker claims for that occurrence runs on the same OS.
+      const claimed = await claimSessionWorkForAttempt(client.db, workspace.workspaceId, {
+        sessionId: first.sessionId,
+        workflowId: first.workflowId,
+        workflowRunId: crypto.randomUUID(),
+        attemptId: crypto.randomUUID(),
+        dispatchId: crypto.randomUUID(),
+        trigger: { kind: "next" },
+      });
+      if (claimed.action !== "claimed") throw new Error(`claim ${JSON.stringify(claimed)}`);
+      expect(claimed.turn).toMatchObject({ sandboxBackend: "selfhosted", sandboxOs: os });
+
+      // A replayed occurrence creates its chat from the accepted snapshot, on the same OS.
+      const recoveryRunId = crypto.randomUUID();
+      const recoveryKey = `machine-os-recovery:${crypto.randomUUID()}`;
+      await createScheduledTaskRun(client.db, {
+        runId: recoveryRunId,
+        workspaceId: workspace.workspaceId,
+        taskId: task.id,
+        taskAuthorityRevision: task.authorityRevision,
+        taskExecutionDigest: task.executionDigest,
+        triggerType: "scheduled",
+        producerKey: recoveryKey,
+        acceptedExecutionSnapshot: {
+          ...accepted!,
+          generatedSessionBinding: {
+            ...accepted!.generatedSessionBinding!,
+            createIdempotencyKey: `scheduled-task-run:${recoveryRunId}`,
+          },
+        },
+      });
+      const recovered = await dispatch(recoveryKey);
+      if (recovered.action !== "start") throw new Error(`Unexpected: ${JSON.stringify(recovered)}`);
+      expect(recovered.sessionId).not.toBe(first.sessionId);
+      expect(
+        await requireSession(client.db, workspace.workspaceId, recovered.sessionId),
+      ).toMatchObject(onMachine);
+    },
+    120_000,
+  );
+
   test("its owner's schedules run on their own machine, Only me or shared; nobody else's can", async () => {
     if (!available) return;
     const workspace = await workspaceFixture(`user:${crypto.randomUUID()}`);
@@ -831,38 +949,10 @@ describe("scheduled task personal MCP authority", () => {
       values (${workspace.accountId}, ${colleague}, 'active', ${colleagueHome!.id})`;
     await admin`insert into workspace_memberships (account_id, workspace_id, subject_id)
       values (${workspace.accountId}, ${workspace.workspaceId}, ${colleague})`;
-    const machine = await admin.begin(async (tx) => {
-      await tx`select set_config('opengeni.account_id', ${workspace.accountId}, true)`;
-      await tx`select set_config('opengeni.workspace_id', ${workspace.workspaceId}, true)`;
-      await tx`select set_config('opengeni.subject_id', ${workspace.subjectId}, true)`;
-      const [row] = await tx<Array<{ enrollmentId: string; sandboxId: string }>>`
-        select enrollment_id as "enrollmentId", sandbox_id as "sandboxId"
-        from finalize_scoped_enrollment(
-          ${workspace.accountId}::uuid, ${workspace.workspaceId}::uuid, 'user',
-          ${`pubkey-${crypto.randomUUID()}`}, false, false, 'linux', 'x86_64',
-          'My laptop', false
-        )`;
-      return row!;
-    });
-    // An in-memory stand-in for the machine's agent answers the liveness ping.
-    const connectionInstanceId = crypto.randomUUID();
     const machineBus = new MemoryEventBus();
-    const responder = new MockAgentResponder();
-    machineBus.subscribeRequests(
-      subjectFor(workspace.workspaceId, machine.enrollmentId, connectionInstanceId),
-      async (payload, subject) =>
-        ControlResponse.encode(
-          await responder.request(subject, ControlRequest.decode(payload), { timeoutMs: 0 }),
-        ).finish(),
-    );
-    await admin.begin(async (tx) => {
-      await tx`alter table enrollments no force row level security`;
-      await tx`update enrollments set connection_instance_id = ${connectionInstanceId},
-          connection_generation = 1,
-          connection_lease_expires_at = clock_timestamp() + interval '1 hour',
-          workspace_root = '/home/me/work'
-        where id = ${machine.enrollmentId}`;
-      await tx`alter table enrollments force row level security`;
+    const machine = await installConnectedMachine(workspace, machineBus, {
+      scope: "user",
+      name: "My laptop",
     });
     const scheduleOnMachine = async (input: {
       owner: string;

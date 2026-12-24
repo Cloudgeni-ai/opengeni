@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { moduleSource } from "@opengeni/testing/module-source";
 import * as db from "@opengeni/db";
 import * as events from "@opengeni/events";
 import {
@@ -16,11 +16,9 @@ import {
   type TurnFinalizationDeps,
 } from "../src/activities/agent-turn/finalization";
 import { createTurnContext } from "../src/activities/agent-turn/turn-context";
-import {
-  agentRunFailurePayload,
-  classifyXaiProviderError,
-} from "../src/activities/agent-turn/errors";
-import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
+import { classifyXaiProviderError } from "../src/activities/agent-turn/errors/provider-errors";
+import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement/settle";
 import { SUBSCRIPTION_CORE_TURN_REFUSAL_LIMIT } from "../src/activities/agent-turn/subscription-core-failover";
 import type { SubscriptionCoreTurn } from "../src/activities/agent-turn/turn-context";
 import {
@@ -248,6 +246,10 @@ describe("SuperGrok refusal settlement on the core", () => {
 
   test("a rate limit is recorded against the leased connection and the same turn re-places", async () => {
     const runtime = coreRuntime({ refusals: 1 });
+    spy(db, "settleSubscriptionTurnCapacityRefusal").mockResolvedValue({
+      heldBack: true,
+      repeats: 1,
+    });
     const recovery = spy(db, "requestSessionTurnRecovery").mockResolvedValue({
       action: "recovering",
       events: [],
@@ -283,8 +285,6 @@ describe("SuperGrok refusal settlement on the core", () => {
         provider: "supergrok-subscription",
         credentialId: "connection-core",
         failureKind: "rate_limited",
-        failoverCount: 1,
-        maxFailovers: SUBSCRIPTION_CORE_TURN_REFUSAL_LIMIT - 1,
       },
     });
     expect(settle).not.toHaveBeenCalled();
@@ -332,13 +332,80 @@ describe("SuperGrok refusal settlement on the core", () => {
     expect(runtime.apply.mock.calls[0]![4]).toMatchObject({ refreshGeneration: 4 });
   });
 
+  test("an account that is out of capacity never fails the turn, however many it met", async () => {
+    // Neither bound applies, not even when it is used up or unreadable.
+    coreRuntime({ refusals: null });
+    spy(db, "readSubscriptionCoreTurnFailoverBudget").mockResolvedValue({
+      changes: 4,
+      refusals: 4,
+      steps: 8,
+    });
+    spy(db, "settleSubscriptionTurnCapacityRefusal").mockResolvedValue({
+      heldBack: true,
+      repeats: 1,
+    });
+    const recovery = spy(db, "requestSessionTurnRecovery").mockResolvedValue({
+      action: "recovering",
+      events: [],
+    } as never);
+    spy(events, "publishDurableSessionEvents").mockResolvedValue(undefined as never);
+    const { deps, settle } = failureDeps(marked(429), core());
+    Object.assign(deps.settings, { subscriptionCrossProviderFailoverEnabled: true });
+    expect(await settleTurnFailure(deps as never)).toEqual({
+      status: "recovering",
+      turnId: "turn-1",
+    } as never);
+    expect(settle).not.toHaveBeenCalled();
+    expect(recovery.mock.calls[0]![2].retryAfterMs).toBeUndefined();
+  });
+
+  test("the same account out of capacity again pauses the turn before it asks once more", async () => {
+    coreRuntime({ refusals: 0 });
+    const counted = spy(db, "settleSubscriptionTurnCapacityRefusal");
+    const recovery = spy(db, "requestSessionTurnRecovery").mockResolvedValue({
+      action: "recovering",
+      events: [],
+    } as never);
+    spy(events, "publishDurableSessionEvents").mockResolvedValue(undefined as never);
+    for (const [refusals, delay] of [
+      [2, 1_000],
+      [3, 2_000],
+      [40, 60_000],
+    ] as const) {
+      counted.mockResolvedValue({ heldBack: true, repeats: refusals });
+      const { deps } = failureDeps(marked(429), core());
+      expect(await settleTurnFailure(deps as never)).toMatchObject({
+        status: "recovering",
+        continueDelayMs: delay,
+      });
+      expect(recovery.mock.calls.at(-1)![2]).toMatchObject({ retryAfterMs: delay });
+    }
+  });
+
+  test("an account that says it is out but is not held back uses up the bound", async () => {
+    coreRuntime({ refusals: SUBSCRIPTION_CORE_TURN_REFUSAL_LIMIT });
+    spy(db, "settleSubscriptionTurnCapacityRefusal").mockResolvedValue({
+      heldBack: false,
+      repeats: 4,
+    });
+    const recovery = spy(db, "requestSessionTurnRecovery");
+    spy(parentWake, "deliverFailedChildTurnToParent").mockResolvedValue(undefined as never);
+    spy(events, "publishDurableSessionEvents").mockResolvedValue(undefined as never);
+    const { deps, settle } = failureDeps(marked(429), core());
+    expect(await settleTurnFailure(deps as never)).toMatchObject({ status: "idle" });
+    expect(recovery).not.toHaveBeenCalled();
+    expect(settle.mock.calls[0]![0]).toMatchObject({
+      events: [{ type: "turn.failed", payload: { code: "subscription_failover_exhausted" } }, {}],
+    });
+  });
+
   test("the refusal that reaches the shared bound fails the turn with SuperGrok copy", async () => {
     coreRuntime({ refusals: SUBSCRIPTION_CORE_TURN_REFUSAL_LIMIT });
     const recovery = spy(db, "requestSessionTurnRecovery");
     const parent = spy(parentWake, "deliverFailedChildTurnToParent").mockResolvedValue(
       undefined as never,
     );
-    const { deps, settle, counters } = failureDeps(marked(429), core());
+    const { deps, settle, counters } = failureDeps(marked(401), core());
     expect(await settleTurnFailure(deps as never)).toMatchObject({ status: "idle" });
     expect(recovery).not.toHaveBeenCalled();
     const settled = settle.mock.calls[0]![0] as {
@@ -571,17 +638,12 @@ test("a cancelled session title checkpoints the title lane of whichever core tur
   // Source-level wiring check (comments stripped, whitespace collapsed): the
   // parallel-title finish hook runs inside the stream attempt, which is not
   // unit-constructible. The lane itself is tested in the Codex suite.
-  const source = readFileSync(
-    new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    "utf8",
-  )
+  const source = moduleSource("apps/worker/src/activities/agent-turn/stream-attempt")
     .replace(/^\s*\/\/.*$/gm, "")
     .replace(/\s+/g, " ");
-  const hook = source.slice(source.indexOf("const persistParallelSessionTitle = async ("));
-  expect(
-    hook.startsWith(
-      "const persistParallelSessionTitle = async ( generated: GeneratedSessionTitle | null, ): Promise<void> => { if (!generated) { await subscriptionCoreTurnOf(providerTurn)?.titleRequests?.checkpoint(); return; }",
-    ),
-  ).toBe(true);
+  const hook = source.slice(source.indexOf("async function persistParallelSessionTitle("));
+  expect(hook.slice(hook.indexOf("} = run.deps;"))).toStartWith(
+    "} = run.deps; if (!generated) { await subscriptionCoreTurnOf(providerTurn)?.titleRequests?.checkpoint(); return; }",
+  );
   expect(source.includes("codexSubscriptionCore?.titleRequests?.checkpoint()")).toBe(false);
 });

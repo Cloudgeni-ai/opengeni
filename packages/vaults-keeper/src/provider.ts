@@ -30,9 +30,8 @@ import {
   mapRecord,
   totpParamsFor,
 } from "./mapping";
-import { safeSecretName } from "./naming";
 import { keeperPasskeys, raiseKeeperPasskeySignCount } from "./passkeys";
-import { restrictToOperations } from "@opengeni/vaults";
+import { restrictToOperations, safeSecretName } from "@opengeni/vaults";
 import {
   type CapturedConsole,
   KEEPER_REQUEST_TIMEOUT_MS,

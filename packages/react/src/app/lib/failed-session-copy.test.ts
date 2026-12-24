@@ -48,6 +48,34 @@ test("unusable picker does not receive unavailable-model guidance", () => {
     "This model isn’t available.",
   );
 });
+test("the model_unavailable code, not its wording, names an unavailable model", () => {
+  for (const reason of [
+    "This model connection is no longer available",
+    "This model connection changed; reconnect and select its model",
+    "Turn execution policy model is no longer configured",
+  ]) {
+    const failure = {
+      ...summary,
+      reason,
+      recordedDetail: reason,
+      failureCode: "model_unavailable",
+    };
+    expect(failedSessionCopy(failure, false, false, true)).toEqual({
+      reason: "This model isn’t available. Choose another below.",
+      unavailableModel: true,
+      detail: reason,
+    });
+    expect(failedSessionCopy(failure, false, true, true)).toEqual({
+      reason: "The previous model isn’t available.",
+      unavailableModel: true,
+      detail: reason,
+    });
+    // Uncoded, the same connection wording keeps today's behaviour.
+    expect(failedSessionCopy({ ...summary, reason }, false, false, true).unavailableModel).toBe(
+      false,
+    );
+  }
+});
 test("unknown errors have a plain headline and complete recorded details", () => {
   const recorded = "Connection interrupted. ".repeat(100);
   const result = failedSessionCopy({ ...summary, reason: recorded });
@@ -544,6 +572,7 @@ test("codes that record operator text get the plain headline, like unclassified 
   for (const failureCode of [
     "interrupted_turn_retired",
     "worker_death_redispatch_exhausted",
+    "attempt_returned_exhausted",
     "sandbox_command_observation_unavailable",
     "invalid_sse_terminal",
   ]) {

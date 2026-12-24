@@ -7,7 +7,7 @@ import {
   getSessionVisibility,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
-import { fileAuthoritySubjectIdForGrant } from "./files";
+import { fileAuthoritySubjectIdForGrant } from "../file-authority";
 
 /**
  * An image avatar must be a finished image in this workspace that the caller

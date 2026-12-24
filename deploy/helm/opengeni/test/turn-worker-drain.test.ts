@@ -11,6 +11,7 @@ type Deployment = {
   metadata: { name: string };
   spec: {
     strategy?: { type?: string; rollingUpdate?: { maxSurge?: number; maxUnavailable?: number } };
+    minReadySeconds?: number;
     template: {
       spec: { terminationGracePeriodSeconds: number; containers: Array<{ env?: Env[] }> };
     };
@@ -119,6 +120,28 @@ describe("turn worker natural drain", () => {
     expect(control.spec.template.spec.terminationGracePeriodSeconds).toBe(120);
     expect(env(control, "OPENGENI_TURN_WORKER_SHUTDOWN_GRACE_MS")).toBeUndefined();
     expect(env(control, "OPENGENI_TURN_WORKER_SHUTDOWN_FORCE_MS")).toBeUndefined();
+  });
+
+  test("minReadySeconds paces turn pods only and is omitted by default", async () => {
+    const defaults = await render();
+    expect(
+      deployment(defaults, "drain-opengeni-worker-turns").spec.minReadySeconds,
+    ).toBeUndefined();
+
+    const paced = await render({ worker: { turns: { minReadySeconds: 115 } } });
+    const turns = deployment(paced, "drain-opengeni-worker-turns");
+    expect(turns.spec.minReadySeconds).toBe(115);
+    expect(turns.spec.minReadySeconds! * 1_000).toBeGreaterThanOrEqual(
+      turnSequence(turns).forceMs + PROCESS_EXIT_MARGIN_MS,
+    );
+    expect(deployment(paced, "drain-opengeni-worker-control").spec.minReadySeconds).toBeUndefined();
+
+    // Kubernetes requires it below progressDeadlineSeconds (600 by default).
+    for (const minReadySeconds of [-1, 1.5, 600]) {
+      expect(await renderError({ worker: { turns: { minReadySeconds } } })).toContain(
+        "minReadySeconds",
+      );
+    }
   });
 
   test("a longer turn pod grace lengthens the derived drain without touching control", async () => {

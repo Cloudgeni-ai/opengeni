@@ -618,7 +618,12 @@ chart's highly available defaults and keep its state outside the release:
 - Object storage: S3, GCS or Azure Blob.
 - Temporal and NATS from their official charts, with the production overlays
   in [deploy/stacks](../deploy/stacks): `official-temporal.production.values.yaml`
-  and `official-nats.production.values.yaml`.
+  and `official-nats.production.values.yaml`. With three or more nodes, add
+  `official-nats.ha.values.yaml` last to run three NATS servers, so a node
+  drain no longer pauses live updates and machine connections for about a
+  minute; it needs the route certificate in `official-nats.ha.route-tls.yaml`
+  (cert-manager) applied and issued first, and `OPENGENI_NATS_CLUSTER_SIZE=3`
+  on Opengeni.
 - An ingress controller your team maintains, cert-manager and, for a cloud
   secret manager, external-secrets, with `cert-manager.production.values.yaml`
   and `external-secrets.production.values.yaml` from the same directory.
@@ -631,7 +636,9 @@ Start from the chart's example for your cloud
 `values.azure-managed.example.yaml`), or `values.small.yaml` for one replica
 of each process. The reference Terraform in `deploy/terraform` creates the
 cloud resources; `bun run deployment:stack -- --profile aws-managed` prints
-the full plan. Details: [deployment guide](deployment.md).
+the full plan. Details: [deployment guide](deployment.md). On AKS,
+[Running on AKS](aks.md) covers where sandboxes run, autoscaling and a
+pilot-sized values file (`values.aks-pilot.example.yaml`).
 
 ## Advanced
 

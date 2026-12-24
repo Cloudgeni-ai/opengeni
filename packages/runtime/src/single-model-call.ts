@@ -1,10 +1,9 @@
 import type { Model, ModelRequest, ModelResponse } from "@openai/agents";
-import type { ResolvedModelProvider } from "@opengeni/config";
+import type { ClaudeNativeModelProfile, ResolvedModelProvider } from "@opengeni/config";
 import type { ReasoningEffort } from "@opengeni/contracts";
-import { withModelProviderConnections } from "@opengeni/network";
 import type OpenAI from "openai";
 import { AnthropicMessagesModel } from "./anthropic-messages";
-import { instrumentedModelFetch } from "./model-provider-client";
+import { anthropicMessagesFetch, instrumentedModelFetch } from "./model-provider-client";
 import type { InferenceResidencyRequirement } from "./inference-residency";
 import { failedResponsesRefusal } from "./responses-terminal-error";
 import { modelResponseUsageFromResponse, type ModelResponseUsage } from "./run-events";
@@ -66,6 +65,8 @@ export type SingleModelCallTarget =
       modelId: string;
       /** The EU requirement of the run's settings; see inference-residency.ts. */
       residency?: InferenceResidencyRequirement | null;
+      /** The configured model's resolved Claude profile (a live definition's, else compiled). */
+      claudeProfile?: ClaudeNativeModelProfile;
     }
   | { model: Model };
 
@@ -111,7 +112,7 @@ export async function runSingleModelCall(
   if ("model" in target) {
     return await runAgentsModelCall(target.model, request, options, false);
   }
-  const { client, provider, modelId, residency = null } = target;
+  const { client, provider, modelId, residency = null, claudeProfile } = target;
   if (provider.api === "chat") {
     return await runChatCall(client, modelId, request, options);
   }
@@ -120,12 +121,8 @@ export async function runSingleModelCall(
       new AnthropicMessagesModel(
         provider,
         modelId,
-        instrumentedModelFetch(
-          provider.id,
-          withModelProviderConnections(globalThis.fetch),
-          false,
-          residency,
-        ),
+        instrumentedModelFetch(provider.id, anthropicMessagesFetch(provider), false, residency),
+        claudeProfile,
       ),
       request,
       options,

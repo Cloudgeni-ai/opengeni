@@ -48,7 +48,7 @@ const EXEMPT_STATES: Record<string, number> = {
   // Better Auth session through requireGitHubManageGrant.
   "src/routes/github.ts": 8,
   // The MCP-started GitHub installation link, re-checked the same way.
-  "src/mcp/server.ts": 1,
+  "src/mcp/github-tools.ts": 1,
 };
 
 /**
@@ -59,7 +59,7 @@ const EXEMPT_STATES: Record<string, number> = {
 const KINDLESS_OWNER_STATES: Record<string, number> = {
   // The full MCP OAuth state never reaches the browser: it is stored
   // encrypted and the provider only sees its `mcp_oauth_reference` pointer.
-  "src/integrations/oauth-client.ts": 1,
+  "src/integrations/oauth-client/start.ts": 1,
 };
 
 async function sources(): Promise<Array<{ path: string; text: string }>> {
@@ -68,6 +68,16 @@ async function sources(): Promise<Array<{ path: string; text: string }>> {
     files.push({ path, text: await readFile(join(apiRoot, path), "utf8") });
   }
   return files;
+}
+
+/** A module split over a folder (`name.ts` with `name/`) is one flow: read it as one text. */
+async function flows(): Promise<Map<string, string>> {
+  const texts = new Map<string, string>();
+  for (const { path, text } of await sources()) {
+    const flow = /^src\/(?:integrations|routes)\/[^/.]+/u.exec(path)?.[0] ?? path;
+    texts.set(flow, `${texts.get(flow) ?? ""}\n${text}`);
+  }
+  return texts;
 }
 
 /** The argument text of every `name(` call, with nested brackets balanced. */
@@ -113,7 +123,7 @@ describe("owner-bound Connect state", () => {
   test("owner-bound callbacks re-check through requireConnectOwnerAuthority, never a bare membership lookup", async () => {
     const offenders: string[] = [];
     const ownerStateModules: string[] = [];
-    for (const { path, text } of await sources()) {
+    for (const [path, text] of await flows()) {
       if (!/\b(connectOwnerStateFields|personalOwnerVerifiedInState)\(/u.test(text)) continue;
       ownerStateModules.push(path);
       if (/\bgetWorkspaceGrant\(/u.test(text)) offenders.push(path);
@@ -121,10 +131,12 @@ describe("owner-bound Connect state", () => {
     expect(offenders).toEqual([]);
     expect(ownerStateModules).toEqual(
       expect.arrayContaining([
-        "src/integrations/fiken.ts",
-        "src/integrations/slack-install.ts",
-        "src/integrations/social-oauth.ts",
-        "src/routes/connections.ts",
+        // Custom API sign-in: owner-bound personal or workspace Connections.
+        "src/integrations/custom-api-oauth",
+        "src/integrations/fiken",
+        "src/integrations/slack-install",
+        "src/integrations/social-oauth",
+        "src/routes/connections",
       ]),
     );
   });

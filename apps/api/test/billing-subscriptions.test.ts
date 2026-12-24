@@ -18,11 +18,8 @@ import {
   serializedStripeCustomer,
   type StripeCustomerTransaction,
 } from "../src/billing-stripe-customer";
-import {
-  registerBillingRoutes,
-  requireSelectedAccount,
-  stripeCheckoutCreditDecision,
-} from "../src/routes/billing";
+import { registerBillingRoutes, stripeCheckoutCreditDecision } from "../src/routes/billing";
+import { requireSelectedAccount } from "../src/routes/billing-stripe";
 
 const accountId = "7d6c2b1e-4a5f-4e3d-9c8b-1a2b3c4d5e6f";
 const requestKey = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -228,11 +225,9 @@ function fixture(enabled = true) {
   const stripe = {
     prices: { retrieve: mock(async (priceId: string) => price(priceId.slice(6))) },
     promotionCodes: {
-      list: mock(
-        async (_input: Stripe.PromotionCodeListParams): Promise<{ data: unknown[] }> => ({
-          data: [],
-        }),
-      ),
+      list: mock(async (_input: Stripe.PromotionCodeListParams): Promise<{ data: unknown[] }> => ({
+        data: [],
+      })),
     },
     checkout: {
       sessions: {
@@ -575,6 +570,61 @@ describe("subscription checkout and catalog", () => {
     });
     expect(catalog.plans.find((p) => p.key === "enterprise")!.selfService).toBe(false);
     expect(catalog.plans.find((p) => p.key === "free")!.selfService).toBe(false);
+  });
+
+  test("a subscriber kept on a legacy price is shown that price, not the plan's new one", async () => {
+    const f = fixture();
+    const changed = plans.map((plan) =>
+      plan.key === "pro"
+        ? {
+            ...plan,
+            stripePriceId: "price_pro_v2",
+            legacyStripePriceIds: ["price_pro"],
+            monthlyPriceMicros: 100_000_000,
+          }
+        : plan,
+    );
+    f.store.catalog = async () => ({ revision: 4, plans: changed });
+    // Without a subscription there is nothing to ask Stripe.
+    expect(await f.service.catalog(accountId)).not.toHaveProperty("subscribedMonthlyPriceMicros");
+    expect(f.stripe.subscriptions.retrieve).not.toHaveBeenCalled();
+
+    f.add();
+    await f.service.handleEvent(event("invoice.paid", invoice()));
+    expect(f.state()?.plan_key).toBe("pro");
+    const legacy = await f.service.catalog(accountId);
+    expect(legacy.subscribedMonthlyPriceMicros).toBe(20_000_000);
+    // A short lookup with no retries, so a slow Stripe cannot hold the catalog.
+    expect(f.stripe.subscriptions.retrieve).toHaveBeenLastCalledWith(
+      "sub_main",
+      {},
+      {
+        timeout: 3_000,
+        maxNetworkRetries: 0,
+      },
+    );
+    expect(legacy.plans.find((p) => p.key === "pro")!.monthlyPriceMicros).toBe(100_000_000);
+
+    // On the current price, or when Stripe cannot be read, the plan price stands.
+    f.subscriptions.get("sub_main")!.items.data[0]!.price = {
+      ...price("pro"),
+      id: "price_pro_v2",
+      unit_amount: 10_000,
+    };
+    expect(await f.service.catalog(accountId)).not.toHaveProperty("subscribedMonthlyPriceMicros");
+    f.stripe.subscriptions.retrieve.mockImplementationOnce(async () => {
+      throw new Error("stripe unavailable");
+    });
+    expect(await f.service.catalog(accountId)).not.toHaveProperty("subscribedMonthlyPriceMicros");
+  });
+
+  test("plans without legacy prices never ask Stripe when the catalog is read", async () => {
+    const f = fixture();
+    f.add();
+    await f.service.handleEvent(event("invoice.paid", invoice()));
+    f.stripe.subscriptions.retrieve.mockClear();
+    expect(await f.service.catalog(accountId)).not.toHaveProperty("subscribedMonthlyPriceMicros");
+    expect(f.stripe.subscriptions.retrieve).not.toHaveBeenCalled();
   });
 
   test("rejects a second active subscription and operator-only plans", async () => {

@@ -93,6 +93,8 @@ const EPSILON = 1e-10;
 const WINDOW_DURATION = { five_hour: 5 * HOUR, weekly: WEEK };
 // A reading is not refreshed by the passage of a reset. These TTLs are presentation policy.
 const FRESHNESS = { five_hour: HOUR, weekly: DAY };
+// How far back the weekly forecast looks for the hours just ahead of it.
+const RECENT_PACE = { minHours: 1, maxHours: 12 };
 const WINDOW_IDS: SubscriptionUsagePoolWindowId[] = ["five_hour", "weekly"];
 
 type Reading = { usedPercent: number; resetsAt: number | null; observedAt: number };
@@ -401,12 +403,28 @@ export function buildSubscriptionUsagePool(
             ? "last 7 days"
             : `${Math.max(1, Math.ceil(historyDays))} days of history`,
           `same-hours weekly trend ${trend.toFixed(2)}x`,
-          ...(id === "five_hour" ? [`last-hour adjustment ${recent.toFixed(2)}x`] : []),
+          ...(id === "five_hour"
+            ? [`last-hour adjustment ${recent.toFixed(2)}x`]
+            : [`next ${RECENT_PACE.maxHours} hours at the recent pace`]),
         ].join("; ");
         forecast = simulate(
           known,
           held,
-          profile.map((rate) => rate * scale),
+          (at) => {
+            const usual = profile[hourOfWeek(at)]! * scale;
+            if (id === "five_hour") return usual;
+            return (
+              recentRate(
+                knownIndexes.map((index, position) => ({
+                  segments: data[index]!.segments,
+                  weight: accounts[index]!.weight,
+                  pace: availablePaces[position]!,
+                })),
+                input.now,
+                at,
+              ) ?? usual
+            );
+          },
           input.now,
           duration,
           historyDays,
@@ -639,11 +657,47 @@ function lastHourAdjustment(paces: Pace[], now: number): number {
   return actual !== null && average > EPSILON ? clamp(Math.sqrt(actual / average), 0.5, 2) : 1;
 }
 
+/**
+ * The weekly demand expected at `at`, a moment just ahead, from what the pool has
+ * used lately: null once that says nothing about it and the usual week applies.
+ *
+ * What was used in the last hour says what the next hour will use, and the last
+ * twelve hours what the next twelve will: the pool is followed over as long a time
+ * as the forecast looks ahead. A burst that lasts carries through, while one busy
+ * hour weighs less with every hour ahead and nothing beyond the twelve. The observed
+ * movement is taken as it is: the usual week damps unusual hours, and a burst is
+ * unusual hours that are happening now.
+ */
+function recentRate(
+  accounts: Array<{ segments: Segment[]; weight: number; pace: Pace }>,
+  now: number,
+  at: number,
+): number | null {
+  const hours = Math.max(RECENT_PACE.minHours, (at - now) / HOUR + 0.5);
+  if (hours > RECENT_PACE.maxHours) return null;
+  return sum(
+    accounts.map(({ segments, weight, pace }) => {
+      // Too little was observed of this account to have a recent pace of its own.
+      if (pace.fallback) return pace.profile[0]!;
+      // An account observed for less time than that is measured over what there is.
+      const from = Math.max(now - hours * HOUR, segments[0]!.start);
+      const moved = sum(
+        segments.map((segment) => {
+          const overlap = segment.end - Math.max(segment.start, from);
+          return overlap > 0 ? (segment.fraction * overlap) / (segment.end - segment.start) : 0;
+        }),
+      );
+      return (weight * moved) / ((now - from) / HOUR);
+    }),
+  );
+}
+
 function simulate(
   accounts: SubscriptionUsagePoolAccount[],
   /** When an account held by its other window's limit can serve again; null: now. */
   heldUntil: Array<number | null>,
-  profile: number[],
+  /** Expected demand per hour at a moment ahead. */
+  demandRate: (at: number) => number,
   now: number,
   duration: number,
   historyDays: number,
@@ -675,7 +729,7 @@ function simulate(
       (Math.floor(at / HOUR) + 1) * HOUR,
       ...[...resets, ...releases].filter((event) => event > at),
     );
-    const rate = profile[hourOfWeek(at)]!;
+    const rate = demandRate(at);
     const demand = (rate * (end - at)) / HOUR;
     const serving = open(at);
     const available = usable(serving);

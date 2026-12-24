@@ -185,7 +185,8 @@ export function compactModelPill(
 }
 
 export function runnableLatencyModesForModel(model: ClientModel): LatencyModeId[] {
-  const modes = model.capabilities?.latencyModes ?? [];
+  if (!model.capabilities) return model.choiceSpeeds?.slice() ?? [];
+  const modes = model.capabilities.latencyModes;
   return modes.filter((mode) => mode.runnable).map((mode) => mode.id);
 }
 

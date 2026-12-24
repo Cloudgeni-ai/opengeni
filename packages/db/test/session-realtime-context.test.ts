@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MODEL_CONTEXT_LABEL, renderMessageSentAtForModel } from "@opengeni/contracts";
+import { isNoReplyText, NO_REPLY_SENTINEL } from "@opengeni/contracts/no-reply";
 import { and, asc, eq } from "drizzle-orm";
 
 import {
@@ -23,6 +24,7 @@ import {
   getOrCreatePreferenceRegistrySnapshot,
   getOrCreateWorkspaceInstructionPolicySnapshot,
   getOrganizationPrivateSessionSettings,
+  getSessionQueueSnapshot,
   getSessionRealtimeContinuityEntries,
   mutateSessionControlInTransaction,
   renderSessionRealtimeTail,
@@ -526,6 +528,30 @@ describe("session realtime transcript tail and continuity", () => {
     expect(rendered.includedEntryCount + rendered.omittedEntryCount).toBe(3);
   });
 
+  test("the hand-off says the voice's replies were heard and ends quietly when nothing is left", () => {
+    // The voice answers the person live. Its replies in the tail were heard
+    // already, so the agent never answers them again, and when nothing was
+    // underway and nothing is left the chat shows nothing.
+    const instruction = SESSION_REALTIME_TAIL_INSTRUCTION;
+    expect(instruction).toContain(
+      "assistant lines are what the voice assistant already said to the user aloud",
+    );
+    expect(instruction).toContain(
+      "Never repeat, restate or answer again anything the voice assistant already answered",
+    );
+    expect(instruction).toContain(
+      "If nothing was underway and nothing is left to handle, make your entire final response exactly NO_REPLY",
+    );
+    expect(isNoReplyText(NO_REPLY_SENTINEL)).toBe(true);
+    // Work in flight is never dropped or silenced by the end of a call.
+    expect(instruction).toContain(
+      "If work was already underway, continue it from the current state.",
+    );
+    expect(instruction).toContain("Never answer NO_REPLY after you did work");
+    // An "acknowledge briefly" reply is what answered the call again.
+    expect(instruction).not.toContain("acknowledge briefly");
+  });
+
   test("ending an empty realtime mode creates no backend turn", async () => {
     const value = await fixture();
     const mode = await runMode(value, []);
@@ -651,6 +677,33 @@ describe("session realtime transcript tail and continuity", () => {
     );
     expect(turn?.status).toBe("queued");
     expect(turn?.metadata).not.toHaveProperty("delivery");
+  });
+
+  test("a claim that ends an expired call starts what was said last, from the queue it just joined", async () => {
+    const value = await fixture();
+    const queueVersion = async () =>
+      (await getSessionQueueSnapshot(client.db, value.workspaceId, value.session.id))!.version;
+    const mode = await openMode(value, [transcript("user", "Please check the last build")], {
+      baseMs: Date.now() - 60 * 60 * 1_000,
+    });
+    const before = await queueVersion();
+    const claim = await claimSessionWorkForAttempt(client.db, value.workspaceId, {
+      sessionId: value.session.id,
+      workflowId: `session-${value.session.id}`,
+      workflowRunId: crypto.randomUUID(),
+      attemptId: crypto.randomUUID(),
+      dispatchId: crypto.randomUUID(),
+      trigger: { kind: "next" },
+    });
+    expect(claim).toMatchObject({
+      action: "claimed",
+      turn: { metadata: { realtimeTailFlush: { source: SESSION_REALTIME_TAIL_SOURCE } } },
+    });
+    const [ended] = await shared.admin`
+      select state, end_reason from session_realtime_modes where id = ${mode.started.mode.id}`;
+    expect(ended).toEqual({ state: "ended", end_reason: "lease_expired" });
+    // Once for joining the queue, once for leaving it.
+    expect(await queueVersion()).toBe(before + 2);
   });
 
   test("ending with transcript tail attaches the latest user message context to one canonical turn", async () => {

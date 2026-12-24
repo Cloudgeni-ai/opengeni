@@ -1,5 +1,59 @@
 # @opengeni/desktop
 
+## 6.61.1
+
+### Patch Changes
+
+- @opengeni/agent-host@6.61.1
+- @opengeni/sdk@6.61.1
+
+## 6.61.0
+
+### Patch Changes
+
+- Updated dependencies [b6c33b5]
+- Updated dependencies [6058c5a]
+- Updated dependencies [e0a076c]
+- Updated dependencies [9409a8e]
+- Updated dependencies [c82720a]
+  - @opengeni/sdk@6.61.0
+  - @opengeni/agent-host@6.61.0
+
+## 6.60.0
+
+### Patch Changes
+
+- Updated dependencies [fce46ac]
+- Updated dependencies [2d6cc67]
+- Updated dependencies [7686dd4]
+  - @opengeni/sdk@6.60.0
+  - @opengeni/agent-host@6.60.0
+
+## 6.59.1
+
+### Patch Changes
+
+- @opengeni/agent-host@6.59.1
+- @opengeni/sdk@6.59.1
+
+## 6.59.0
+
+### Patch Changes
+
+- Updated dependencies [95fbc4a]
+  - @opengeni/sdk@6.59.0
+  - @opengeni/agent-host@6.59.0
+
+## 6.58.0
+
+### Patch Changes
+
+- Updated dependencies [fb22da1]
+- Updated dependencies [9719678]
+- Updated dependencies [6ff4131]
+  - @opengeni/sdk@6.58.0
+  - @opengeni/agent-host@6.58.0
+
 ## 6.57.0
 
 ### Minor Changes

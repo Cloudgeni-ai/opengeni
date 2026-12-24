@@ -1,5 +1,13 @@
 import { test, expect } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -16,7 +24,7 @@ import {
   type Run,
 } from "./config";
 import { tablesCheck, tablesScript } from "./tables";
-import { parseRelationSizes, renderMetrics } from "./metrics";
+import { parseRelationSizes, recordMetrics, renderMetrics } from "./metrics";
 
 const config: BackupConfig = parseConfig({
   repository: "s3:https://storage.example.internal/backups/database",
@@ -354,6 +362,29 @@ test("metrics render every family with escaped labels and skip unknown values", 
     { relation: "public.a", heap: 1, toast: 2, indexes: 3 },
   ]);
   expect(() => parseRelationSizes("public.a\t1\tx\t3")).toThrow();
+});
+test("under a private umask the metrics file stays readable to a scraper and the state private", async () => {
+  const root = mkdtempSync(join(tmpdir(), "opengeni-backup-metrics-mode-"));
+  const previous = process.umask(0o077);
+  try {
+    const metricsFile = join(root, "backup.prom");
+    await recordMetrics({
+      stateDirectory: root,
+      metricsFile,
+      command: "check",
+      outcome: "success",
+      at: 100,
+    });
+    expect(readFileSync(metricsFile, "utf8")).toContain(
+      'opengeni_backup_last_success_timestamp_seconds{command="check"} 100',
+    );
+    expect(statSync(metricsFile).mode & 0o777).toBe(0o644);
+    const state = join(root, "metrics-state.json");
+    expect(statSync(state).mode & 0o777).toBe(0o600);
+  } finally {
+    process.umask(previous);
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 (resticAvailable ? test : test.skip)(

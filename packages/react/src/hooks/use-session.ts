@@ -93,6 +93,8 @@ function isSessionDetailEvent(event: Pick<SessionEvent, "type" | "payload">): bo
     event.type === "session.status.changed" ||
     // Who can see the chat changed (shared or Only me).
     event.type === "session.visibility.changed" ||
+    // A guided agent setup's choice changed or it was turned on (any view).
+    event.type === "session.agent_setup.changed" ||
     event.type === "system.update.pending"
   );
 }
@@ -120,7 +122,10 @@ export function useSession(
   // one started ahead of the open.
   const openedSessionRef = useRef<string | null>(null);
   const beginRead = options.beginRead;
-  const { run, mutating, mutationError, clearMutationError } = useMutationRunner();
+  // A rename's progress and error belong to the conversation it was sent for.
+  const { run, mutating, mutationError, clearMutationError } = useMutationRunner(
+    `${workspaceId}\u0000${sessionId ?? ""}`,
+  );
   const load = useCallback(
     async (signal?: AbortSignal) => {
       if (!sessionId) {
@@ -252,11 +257,7 @@ export function useSession(
       if (!sessionId) {
         return null;
       }
-      const result = await run(() => client.updateSession(workspaceId, sessionId, { title }));
-      if (result) {
-        setOverride(result);
-      }
-      return result;
+      return await run(() => client.updateSession(workspaceId, sessionId, { title }), setOverride);
     },
     [client, workspaceId, sessionId, run],
   );

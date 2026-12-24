@@ -39,7 +39,6 @@ import {
   sniffModelImageType,
   type HeifImageKind,
   projectHistoryForProvider,
-  projectRejectedProviderArtifactsFromSerializedRunState,
   projectRejectedReasoningArtifact,
   hasOpaqueProviderArtifact,
   MODEL_ATTACHMENT_OCCURRENCE_FIELD,
@@ -47,10 +46,16 @@ import {
   type HistoryProviderApi,
   type OpenGeniRuntime,
 } from "@opengeni/runtime";
+import { permissionModeLine, type PermissionMode } from "./agent-turn/permission-mode";
 import { mapConcurrently } from "./concurrently";
 import { requesterUnavailableReceiptText } from "./requester-unavailable-receipt";
-import { RetainedAttachmentUnavailableError } from "./retained-image-unavailable";
-import { historyImagesToOmitForTurn } from "./retained-screenshots";
+import {
+  RetainedAttachmentUnavailableError,
+  RetainedAttachmentUnreadableError,
+  retainedAttachmentReadError,
+  retainedAttachmentReadFailure,
+} from "./retained-image-unavailable";
+import { historyImagesToOmitForTurn } from "./retained-screenshots/history-omission";
 import {
   projectTurnHistoryForProvider,
   settleTurnSearchRecords,
@@ -143,17 +148,6 @@ export function projectRejectedProviderArtifacts(
   return out;
 }
 
-/** Build the attempt-local RunState view after an explicit provider rejection. */
-export function resumeRunState(state: {
-  serializedRunState: string;
-  providerArtifactInvalidatedAt?: Date | null;
-}): string {
-  if (!state.providerArtifactInvalidatedAt) {
-    return state.serializedRunState;
-  }
-  return projectRejectedProviderArtifactsFromSerializedRunState(state.serializedRunState);
-}
-
 /** Prepared input and its exact durable-history prefix length for reconciliation. */
 export type PreparedTurnInput = {
   input: Awaited<ReturnType<OpenGeniRuntime["prepareInput"]>>;
@@ -184,7 +178,6 @@ export type TurnInputOptions = {
   mcpAvailabilityNote?: string;
   codemodeContinuationNote?: string;
   programmaticApprovalAcknowledged?: boolean;
-  knowledgeSourcePreparationNote?: string;
   workspaceRecoveryNote?: string;
   /** The latest save left rebuildable folders out (see `reducedWorkspaceSaveNote`). */
   workspaceSaveNote?: string;
@@ -194,12 +187,16 @@ export type TurnInputOptions = {
   sandboxSizeNote?: string;
   /** The chat's attendance differs from how it started (see `attendanceChangeNote`). */
   attendanceNote?: string;
+  /** Tells the model how app-action changes run (see `permissionModeLine`). */
+  permissionMode?: { offersAppActions: boolean; mode: () => Promise<PermissionMode | undefined> };
   /**
    * File resources mounted into the sandbox for this turn. The system
    * instructions never list them, so each one must appear in the turn's
    * attachment notice even when it did not come from the message payload.
    */
   mountedFileResources?: readonly ResourceRef[];
+  /** The model's tool output limit, which bounds the replayed history. */
+  toolOutputTruncationTokens: number;
   providerApi: HistoryProviderApi;
   servingProviderId?: string;
   /**
@@ -218,6 +215,9 @@ export type TurnInputOptions = {
   materializeModelHistory?: ModelHistoryMaterializer;
   projectModelHistory?: ModelHistoryAttachmentProjector;
   loadActiveHistory?: ActiveHistoryLoader;
+  /** Where the attempt reads these beside other work; by default they are read here. */
+  loadSystemUpdates?: () => ReturnType<typeof listSessionSystemUpdatesForTurn>;
+  loadSandboxEnvelope?: () => ReturnType<typeof getSandboxSessionEnvelope>;
   /**
    * The recording lines this message carries, if any: the reference to the
    * call or dictation it came from, led once per chat by the notice naming
@@ -350,8 +350,9 @@ export class RetainedAttachmentTransportLimitError extends Error {
 }
 
 // A user attachment's pixels are part of the accepted prompt, so a read that
-// fails right now waits and retries rather than continuing without them.
-export { RetainedAttachmentUnavailableError };
+// fails right now waits and retries rather than continuing without them; one
+// that can never succeed fails the turn at once.
+export { RetainedAttachmentUnavailableError, RetainedAttachmentUnreadableError };
 
 /** "not_viewable": verified bytes that are not a decodable image (permanent). */
 export type ModelAttachmentReadFailure = "unavailable" | "integrity_mismatch" | "not_viewable";
@@ -511,8 +512,11 @@ export async function modelAttachmentContentForFiles(
     retainAll?: boolean;
     /** Files to show as a JPEG when they are HEIC/HEIF photos. */
     heifFileIds?: ReadonlySet<string>;
-    /** Why a selected file produced no content; omitted files are not reported. */
-    onReadFailure?: (fileId: string, failure: ModelAttachmentReadFailure) => void;
+    /**
+     * Why a selected file produced no content; omitted files are not
+     * reported. An "unavailable" read carries the storage error it threw.
+     */
+    onReadFailure?: (fileId: string, failure: ModelAttachmentReadFailure, error?: unknown) => void;
   } = {},
 ): Promise<ModelAttachmentContent[]> {
   const selected: Array<{
@@ -599,7 +603,7 @@ export async function modelAttachmentContentForFiles(
           fileId: file.id,
           errorType: safeErrorType(error),
         });
-        options.onReadFailure?.(file.id, "unavailable");
+        options.onReadFailure?.(file.id, "unavailable", error);
       }
     }
   };
@@ -637,9 +641,10 @@ function inlinesPastedText(file: FileAsset): boolean {
  * The pasted text's verified UTF-8 content, or null when it stays a file
  * reference because its bytes don't match the file's checksum or aren't UTF-8
  * text. Both are fixed facts about immutable bytes, so every turn renders the
- * same. A storage read that fails right now throws
- * RetainedAttachmentUnavailableError instead: the turn retries rather than
- * send this turn's history differently from the next one's.
+ * same. A storage read that fails throws instead (see
+ * retainedAttachmentReadError): the turn retries, or fails when the read can
+ * never succeed, rather than send this turn's history differently from the
+ * next one's.
  */
 async function readPastedText(
   file: FileAsset,
@@ -649,7 +654,7 @@ async function readPastedText(
   try {
     bytes = await readFileBytes(file);
   } catch (error) {
-    throw new RetainedAttachmentUnavailableError([file.id], { cause: error });
+    throw retainedAttachmentReadError([file.id], error);
   }
   if (
     bytes.byteLength !== file.sizeBytes ||
@@ -940,10 +945,14 @@ export function createModelHistoryAttachmentProjector(
         });
       for (const file of readable) attemptedContentIds.add(file.id);
       const readFailures = new Map<string, ModelAttachmentReadFailure>();
+      const readErrors = new Map<string, unknown>();
       const content = await modelAttachmentContentForFiles(readable, readFileBytes, {
         retainAll: true,
         heifFileIds,
-        onReadFailure: (fileId, failure) => readFailures.set(fileId, failure),
+        onReadFailure: (fileId, failure, error) => {
+          readFailures.set(fileId, failure);
+          if (error !== undefined) readErrors.set(fileId, error);
+        },
       });
       const loadedIds = new Set(content.map((entry) => entry.fileId));
       const missing = readable.filter(
@@ -961,9 +970,11 @@ export function createModelHistoryAttachmentProjector(
         for (const candidate of readable) attemptedContentIds.delete(candidate.id);
         const corrupt = missing.find((file) => readFailures.get(file.id) === "integrity_mismatch");
         if (corrupt) {
-          throw new Error(`Retained attachment bytes unavailable or invalid: ${corrupt.id}`);
+          throw new RetainedAttachmentUnreadableError([corrupt.id], "integrity");
         }
-        throw new RetainedAttachmentUnavailableError(missing.map((file) => file.id));
+        throw retainedAttachmentReadFailure(
+          missing.map((file) => ({ fileId: file.id, error: readErrors.get(file.id) })),
+        );
       }
       for (const attachment of content) contentById.set(attachment.fileId, attachment);
       // A pasted text reaches every model as text in its message, like typed
@@ -998,8 +1009,14 @@ export function createModelHistoryAttachmentProjector(
       for (const [refIndex, ref] of refsByIndex.get(index)!.entries()) {
         if (projection[refIndex] !== "inline" || !fileById.has(ref.fileId)) continue;
         if (typeof pastedTextById.get(ref.fileId) === "string") continue;
+        // A text already sent in full has no verified copy to send again: its
+        // bytes no longer verify (or are no longer stored), or there is no
+        // storage to read them from. Neither passes with time.
         if (row?.projection?.[refIndex] === "inline")
-          throw new RetainedAttachmentUnavailableError([ref.fileId]);
+          throw new RetainedAttachmentUnreadableError(
+            [ref.fileId],
+            readFileBytes ? "integrity" : "storage_not_configured",
+          );
         projection[refIndex] = "file";
       }
     }
@@ -1185,12 +1202,13 @@ export async function turnInput(
     options,
     "system_update_load",
     async () =>
-      await listSessionSystemUpdatesForTurn(
-        db,
-        trigger.workspaceId,
-        trigger.sessionId,
-        options.turnId,
-      ),
+      await (options.loadSystemUpdates?.() ??
+        listSessionSystemUpdatesForTurn(
+          db,
+          trigger.workspaceId,
+          trigger.sessionId,
+          options.turnId,
+        )),
   );
   // A logical turn can receive another atomic batch when an interrupted
   // attempt resumes. Every update must retain its durable receipt, but the
@@ -1210,7 +1228,6 @@ export async function turnInput(
     options.runCredentialsNote,
     options.mcpAvailabilityNote,
     options.codemodeContinuationNote,
-    options.knowledgeSourcePreparationNote,
     options.workspaceRecoveryNote,
     options.workspaceSaveNote,
     options.sandboxStopNote,
@@ -1450,15 +1467,20 @@ async function messageInput(
   internalContext: string | undefined,
   currentAttachments: UserMessageFileAttachment[] = [],
   providerApi: HistoryProviderApi = "responses",
-  projectCanonicalHistory?: ModelHistoryAttachmentProjector,
-  materializeModelHistory?: ModelHistoryMaterializer,
-  projectModelHistory?: ModelHistoryAttachmentProjector,
+  projectCanonicalHistory: ModelHistoryAttachmentProjector | undefined,
+  materializeModelHistory: ModelHistoryMaterializer | undefined,
+  projectModelHistory: ModelHistoryAttachmentProjector | undefined,
   loadActiveHistory: ActiveHistoryLoader = loadActiveHistoryForTurn,
   preparationOptions: Pick<
     TurnInputOptions,
-    "onPreparationPhase" | "servingProviderId" | "omitRemoteCompactionItems" | "searchRecords"
+    | "toolOutputTruncationTokens"
+    | "onPreparationPhase"
+    | "servingProviderId"
+    | "omitRemoteCompactionItems"
+    | "searchRecords"
+    | "permissionMode"
   > &
-    Partial<Pick<TurnInputOptions, "turnId" | "recordingMediaContext">> = {},
+    Partial<Pick<TurnInputOptions, "turnId" | "recordingMediaContext" | "loadSandboxEnvelope">>,
 ): Promise<PreparedTurnInput> {
   const currentAttachmentRefs = currentAttachments.map((attachment) => attachment.resource);
   const [activeHistory, envelope] = await Promise.all([
@@ -1466,7 +1488,9 @@ async function messageInput(
       loadActiveHistory(db, trigger.workspaceId, trigger.sessionId),
     ),
     measureHistoryPreparationPhase(preparationOptions, "sandbox_envelope_load", async () =>
-      getSandboxSessionEnvelope(db, trigger.workspaceId, trigger.sessionId),
+      preparationOptions.loadSandboxEnvelope
+        ? preparationOptions.loadSandboxEnvelope()
+        : getSandboxSessionEnvelope(db, trigger.workspaceId, trigger.sessionId),
     ),
   ]);
   const stored = preparationOptions.omitRemoteCompactionItems
@@ -1479,6 +1503,15 @@ async function messageInput(
       earlierTexts: recordingMediaEarlierTexts(stored, preparationOptions.turnId),
     });
     internalContext = joinInternalContext(internalContext, recordingContext);
+  }
+  if (preparationOptions.permissionMode) {
+    const permissionLine = await permissionModeLine({
+      ...preparationOptions.permissionMode,
+      rows: stored,
+      turnId: preparationOptions.turnId,
+      besideOtherNotes: internalContext !== undefined,
+    });
+    internalContext = joinInternalContext(internalContext, permissionLine);
   }
   const searchRecords = preparationOptions.searchRecords;
   const storedIds = new Set(stored.map((row) => row.id));
@@ -1599,6 +1632,7 @@ async function messageInput(
         ...(internalContext ? { internalContext } : {}),
         ...(lastOperationalNotice !== undefined ? { lastOperationalNotice } : {}),
         historyItems: historyItems as any,
+        toolOutputTruncationTokens: preparationOptions.toolOutputTruncationTokens,
         sandboxEnvelope: envelope,
         ...(projectModelHistory ? { modelInputAlreadyProjected: true } : {}),
       });
@@ -1615,6 +1649,7 @@ async function messageInput(
               rowsWithRepositorySkills(stored, turnId, index),
               false,
             )) as any,
+            toolOutputTruncationTokens: preparationOptions.toolOutputTruncationTokens,
             ...(projectModelHistory ? { modelInputAlreadyProjected: true } : {}),
           });
           return Array.isArray(withIndex.input)
@@ -1651,25 +1686,6 @@ async function messageInput(
     historyRecovery: activeHistory.recovery,
     providerArtifactCandidates,
   };
-}
-
-export async function userMessageTextWithAttachments(
-  db: Database,
-  accountId: string,
-  workspaceId: string,
-  subjectId: string | null,
-  text: string,
-  resources: ResourceRef[],
-): Promise<string> {
-  const fileAttachments = await resolveUserMessageFileAttachments(
-    db,
-    accountId,
-    workspaceId,
-    subjectId,
-    resources,
-  );
-  const attachmentContext = userMessageAttachmentsContext(fileAttachments);
-  return attachmentContext ? [text, "", attachmentContext].join("\n") : text;
 }
 
 type UserMessageFileAttachment = {
