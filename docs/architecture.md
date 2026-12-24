@@ -2320,20 +2320,24 @@ tokens per second is derived, not stored:
 `1000 * output_tokens / (duration_ms - time_to_first_token_ms)` when the denominator is
 positive.
 
-A Responses request the provider ends as `failed` or `incomplete` still bills the
-usage it reports, but the Agents SDK throws before `response_done`. The transport
-reports such a terminal's usage through the model-call lifecycle
-(`onUnsuccessfulModelResponse`) before the request fails, streamed or not and on
-subscription transports too. The worker records it as a `model_call_facts` row
+A request that fails after the provider processed it still bills the usage it
+reports, but the run never sees a `response_done`: a Responses request that ends
+as `failed` or `incomplete`, a refused or unusable Claude response, or a Chat
+completion without a usable finish. The transport reports that usage through the
+model-call lifecycle (`onUnsuccessfulModelResponse`) before the request fails,
+streamed or not. A subscription transport that throws the terminal event attaches
+its id, status and usage to the error. The worker records it as a `model_call_facts` row
 alone, keyed by the provider's response id and marked in `response_status`, priced
 for the provider-cost estimate but with `priced_cost_micros` zero: no usage event,
 credit debit or token-cap use. A retry is a new response with its own row; the
 same response is never recorded twice.
 
 A response that is interrupted after the provider created it also bills, but
-reports no usage. A stream that ends without a terminal (the turn cancelled,
-the connection lost, an `error` event) is reported as `interrupted` with its
-response id and streamed text; a request that ends before the provider created
+its usage is not fully reported. A stream that ends without a terminal (the turn
+cancelled, the connection lost, an `error` event) is reported as `interrupted`
+with its response id, streamed text and any usage the provider did report (Claude
+reports the input when it starts), which replaces that part of the estimate
+below; a request that ends before the provider created
 its response (a refusal or rate limit) is not billed and is not reported. A
 Steer that supersedes the turn ends the request with its own preempted
 `response_done`, marked when the provider had already started streaming it.
