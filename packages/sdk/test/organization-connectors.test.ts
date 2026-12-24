@@ -66,3 +66,39 @@ test("organization connector methods use the organization's connector routes", a
     { method: "DELETE", url: `${base}/${connectorId}`, body: null },
   ]);
 });
+
+test("a connector's address is changed through its own route", async () => {
+  const requests: { method: string; url: string; body: unknown }[] = [];
+  const client = new OpenGeniClient({
+    baseUrl: "https://api.example.test/",
+    apiKey: "og_test_key",
+    fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(input instanceof Request ? input : String(input), init);
+      requests.push({
+        method: request.method,
+        url: request.url,
+        body: JSON.parse(String(init?.body)),
+      });
+      return Response.json({ signIn: "kept" });
+    }) as typeof fetch,
+  });
+  const change = {
+    currentEndpointUrl: "https://docs.example.test/mcp",
+    endpointUrl: "https://new.example.test/mcp",
+    keepSavedSignIn: true,
+  };
+  await client.changeConnectorAddress(organizationId, "mcp:team docs", change);
+  await client.changeOrganizationConnectorAddress(organizationId, connectorId, change);
+  expect(requests).toEqual([
+    {
+      method: "POST",
+      url: `https://api.example.test/v1/workspaces/${organizationId}/capabilities/mcp%3Ateam%20docs/address`,
+      body: change,
+    },
+    {
+      method: "POST",
+      url: `https://api.example.test/v1/organizations/${organizationId}/connectors/${connectorId}/address`,
+      body: change,
+    },
+  ]);
+});

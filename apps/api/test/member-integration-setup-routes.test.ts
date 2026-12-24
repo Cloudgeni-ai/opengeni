@@ -153,6 +153,30 @@ describe("members add custom MCP servers", () => {
     expect(await catalogRow(id)).toMatchObject({ name: "Team tools" });
   });
 
+  test("an integration admin changes a server's address in place; a member can't", async () => {
+    const id = `mcp:moving-${crypto.randomUUID()}`;
+    const from = "https://before.example/mcp";
+    const to = "https://after.example/mcp";
+    const admin = [...MEMBER, "capabilities:manage"];
+    const added = await call("POST", "/capabilities", {
+      body: { id, kind: "mcp", name: "Moving", endpointUrl: from },
+    });
+    expect(added.status).toBe(201);
+    const path = `/capabilities/${encodeURIComponent(id)}/address`;
+    const body = { currentEndpointUrl: from, endpointUrl: to };
+    expect((await call("POST", path, { body })).status).toBe(403);
+    const stale = await call("POST", path, {
+      permissions: admin,
+      body: { ...body, currentEndpointUrl: "https://earlier.example/mcp" },
+    });
+    expect(stale.status).toBe(409);
+    expect(await catalogRow(id)).toMatchObject({ endpoint_url: from });
+    const moved = await call("POST", path, { permissions: admin, body });
+    expect(moved.status).toBe(200);
+    expect(await moved.json()).toEqual({ capabilityId: id, endpointUrl: to, signIn: "none" });
+    expect(await catalogRow(id)).toMatchObject({ endpoint_url: to });
+  });
+
   test("a member never rewrites or shadows an existing connection", async () => {
     const id = `mcp:member-owned-${crypto.randomUUID()}`;
     const body = { id, kind: "mcp", name: "Owned", endpointUrl: "https://owned.example/mcp" };

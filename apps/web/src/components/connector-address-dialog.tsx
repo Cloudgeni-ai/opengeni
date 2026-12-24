@@ -99,7 +99,7 @@ export function ChangeConnectorAddressDialog({
       onOpenChange={onOpenChange}
       size="sm"
       title="Change server address"
-      description={`${name} stays the same connector: its tools keep their names and approval choices, and chats keep working.`}
+      description={`${name} stays the same connector: its tools keep their names and approval choices.`}
       submitLabel="Change address"
       pendingLabel="Checking…"
       loading={signIn === null && readError === null}
