@@ -136,6 +136,8 @@ export type RequestMove =
       said: string;
       /** What they wrote themselves: back on the card if it doesn't go out. */
       words?: string | undefined;
+      /** What they typed in the form's own fields, in full, and what they picked beside it. */
+      typed?: { words: string; picked: string } | undefined;
       /** It is a no, or no answer: the card leaves to the left. */
       no?: boolean | undefined;
       /** Never kept on the device or tried again: it carries a secret or allows one. */
@@ -163,10 +165,12 @@ export function questionMove(
     response.outcome !== "answered" ||
     (wayOut !== undefined && response.answers[0]?.values[0] === wayOut);
   const secret = response.outcome === "answered" && Boolean(response.secretAnswers?.length);
+  const typed = typedAnswers(request.questions, response, t);
   return {
     kind: "question",
     response,
     said: questionAnswerWords(request.questions, response, t),
+    ...(typed ? { typed } : {}),
     ...(no ? { no } : {}),
     ...(secret || request.origin === "secret_use_approval" ? { once: true } : {}),
   };
@@ -226,6 +230,27 @@ export async function sendRequestMove(
   return !event.clientEventId || event.clientEventId === id;
 }
 
+type Response = HumanInputResponse | SubmitHumanInputResponseRequest;
+
+/** Whether two answers to the same questions say the same. A secret can't be compared, and isn't. */
+function sameResponse(
+  questions: readonly HumanInputQuestion[],
+  one: Response,
+  other: Response,
+): boolean {
+  if (one.outcome !== "answered" || other.outcome !== "answered") {
+    const decides = (each: Response) => each.outcome === "skipped" && Boolean(each.agentDecides);
+    return one.outcome === other.outcome && decides(one) === decides(other);
+  }
+  const plain = ({ answers }: Extract<Response, { outcome: "answered" }>) =>
+    questions.flatMap(({ id, kind }) => {
+      if (kind === "secret") return [];
+      const answer = answers.find((each) => each.questionId === id);
+      return [[id, [...(answer?.values ?? [])].sort(), answer?.other?.trim() ?? ""]];
+    });
+  return JSON.stringify(plain(one)) === JSON.stringify(plain(other));
+}
+
 /** Whether this outcome is what the person asked for, so there is nothing to tell them. */
 export function isOwnOutcome(
   outcome: DecisionCardRequestOutcome,
@@ -233,9 +258,13 @@ export function isOwnOutcome(
   subjectId: string,
 ): boolean {
   if (outcome.kind !== "answered") return false;
-  return "decision" in outcome.answer
-    ? move.kind === "approval" && move.decision === outcome.answer.decision
-    : outcome.by === subjectId;
+  const { answer, by } = outcome;
+  if ("decision" in answer) return move.kind === "approval" && move.decision === answer.decision;
+  return (
+    move.kind === "question" &&
+    by === subjectId &&
+    sameResponse(answer.questions, answer.response, move.response)
+  );
 }
 
 export function requestAnsweredWords(answer: DecisionCardRequestAnswered, t: OpenGeniText): string {
@@ -245,6 +274,28 @@ export function requestAnsweredWords(answer: DecisionCardRequestAnswered, t: Ope
 
 /** Longer answers are cut: the line beside Undo and a row in the list have no room for them. */
 const WORDS_MAX = 240;
+
+/** The person's own words in an answer, apart from what they picked. Never a secret. */
+function typedAnswers(
+  questions: readonly HumanInputQuestion[],
+  response: SubmitHumanInputResponseRequest,
+  t: OpenGeniText,
+): { words: string; picked: string } | undefined {
+  if (response.outcome !== "answered") return undefined;
+  const words: string[] = [];
+  const picks = response.answers.flatMap((answer) => {
+    const kind = questions.find((each) => each.id === answer.questionId)?.kind;
+    if (kind === "secret") return [];
+    words.push(...(kind === "text" ? answer.values : []), answer.other ?? "");
+    return kind === "text" ? [] : [{ ...answer, other: undefined }];
+  });
+  const own = words.map((each) => each.trim()).filter(Boolean);
+  if (own.length === 0) return undefined;
+  const picked = picks.some((answer) => answer.values.length > 0)
+    ? questionAnswerWords(questions, { outcome: "answered", answers: picks }, t)
+    : "";
+  return { words: own.join("\n\n"), picked };
+}
 
 /** What was answered to a question, in the words of its options. A secret is never repeated. */
 export function questionAnswerWords(

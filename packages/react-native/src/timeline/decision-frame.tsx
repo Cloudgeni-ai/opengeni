@@ -16,6 +16,8 @@ import { NativeTimelineSizes, useNativeTimelineTheme } from "./theme";
 export type DecisionFrame = {
   /** The card shows something else where these buttons are. */
   hidesActions: boolean;
+  /** The card has just come up: a press meant for the one before it does nothing. */
+  early: boolean;
   /** The button as it was pressed: "Send email" says more than "Approved". */
   onPressed: (label: string) => void;
 };
@@ -30,9 +32,13 @@ const TEXT = { xs: 13, sm: 13, base: 15, md: 15 };
 const RADIUS = { md: 12 };
 
 export function DecisionFrameProvider(props: DecisionFrame & { children: ReactNode }) {
-  const { children, hidesActions, onPressed } = props;
+  const { children, early, hidesActions, onPressed } = props;
+  const frame = useMemo(
+    () => ({ early, hidesActions, onPressed }),
+    [early, hidesActions, onPressed],
+  );
   return (
-    <Frame.Provider value={useMemo(() => ({ hidesActions, onPressed }), [hidesActions, onPressed])}>
+    <Frame.Provider value={frame}>
       <NativeTimelineSizes size={TEXT} radius={RADIUS}>
         {children}
       </NativeTimelineSizes>
@@ -51,6 +57,8 @@ export function FramedDecision(props: { children: ReactNode; actions: ReactNode 
   const page = useRef<ComponentRef<typeof View>>(null);
   const now = useRef({ offset: 0, view: 0 });
   const { more, onLayout, onScroll, onContentSizeChange } = useMoreBelow();
+  // Too early a touch goes to the scroller, which still scrolls.
+  const touches = frame?.early ? "none" : "auto";
   /** The keyboard takes room from the page: the field being written in stays in sight. */
   const follow = () => {
     const field = TextInput.State.currentlyFocusedInput();
@@ -92,6 +100,7 @@ export function FramedDecision(props: { children: ReactNode; actions: ReactNode 
       >
         <View
           ref={page}
+          pointerEvents={touches}
           collapsable={false}
           onFocus={follow}
           style={{ gap: 14, paddingHorizontal: 20, paddingTop: 14, paddingBottom: 20 }}
@@ -101,6 +110,7 @@ export function FramedDecision(props: { children: ReactNode; actions: ReactNode 
       </ScrollView>
       {frame?.hidesActions ? null : (
         <View
+          pointerEvents={touches}
           style={{
             paddingTop: 12,
             paddingHorizontal: 16,

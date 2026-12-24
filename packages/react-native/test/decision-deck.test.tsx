@@ -8,6 +8,10 @@ import {
   type DecisionCardsFixture,
 } from "../../react/src/testing/decision-cards-fixture";
 import {
+  DECISION_CARD_ARRIVES_MS,
+  DECISION_CARD_IN_PLACE_MS,
+} from "../../react/src/decision-cards-model";
+import {
   actRun,
   flush,
   registerDom,
@@ -41,8 +45,12 @@ type HostProps = {
   accessibilityLabel?: string;
   accessibilityRole?: string;
   accessibilityElementsHidden?: boolean;
+  pointerEvents?: string;
   style?: unknown;
+  onLayout?: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
 };
+/** What asked how large it became. */
+const layouts = new WeakMap<Element, NonNullable<HostProps["onLayout"]>>();
 
 /** The gesture of each card on screen, by the element around it. */
 const pans = new WeakMap<Element, Pan>();
@@ -58,9 +66,13 @@ function host(tag: string) {
     return createElement(
       tag,
       {
+        ref: (node: Element | null) => {
+          if (node && props.onLayout) layouts.set(node, props.onLayout);
+        },
         "aria-label": props.accessibilityLabel,
         "data-role": props.accessibilityRole,
         "aria-hidden": props.accessibilityElementsHidden ? "true" : undefined,
+        "data-untouchable": props.pointerEvents === "none" ? "" : undefined,
         "data-bottom": bottomPadding(props.style),
       },
       props.children,
@@ -341,6 +353,7 @@ let store: DecisionStackStore;
 let writtenDown: (text: string) => void;
 let storage: Map<string, string>;
 const opened: string[] = [];
+const copied: string[] = [];
 
 function Deck() {
   const mine = useNativeDecisionStackStore({ client: fixture.client, subjectId: "person" });
@@ -354,6 +367,7 @@ function Deck() {
     workspaceName: (id: string) =>
       DECISION_CARDS_FIXTURE_WORKSPACES.find((each) => each.id === id)?.name ?? null,
     onOpenChat: (card: { id: string }) => void opened.push(card.id),
+    onCopy: (words: string) => void copied.push(words),
     useVoice: (input: { setValue: (text: string) => void }) => {
       writtenDown = input.setValue;
       return { ...SILENT, ...voice };
@@ -398,10 +412,18 @@ const buttons = (within: ParentNode = mounted.container) =>
 const nameOf = (each: Element) =>
   (each.getAttribute("aria-label") ?? each.textContent ?? "").replaceAll("\u00a0", " ").trim();
 const button = (label: string) => buttons().find((each) => nameOf(each) === label);
-const tap = async (label: string) => {
+/** A finger that comes down on it now; nothing happens where touches go through. */
+const tapNow = async (label: string) => {
   const target = button(label);
   if (!target) throw new Error(`No button ${label} in: ${buttons().map(nameOf)}`);
-  await actRun(() => target.click());
+  if (!target.closest("[data-untouchable]")) await actRun(() => target.click());
+};
+/** The card on top has stood in its place long enough for a press to count. */
+const settled = () => flush(DECISION_CARD_ARRIVES_MS + DECISION_CARD_IN_PLACE_MS);
+const tap = async (label: string) => {
+  const target = button(label);
+  if (!target || target.closest("[data-card]")) await settled();
+  await tapNow(label);
 };
 /** The card that can be reached: the only one that takes a swipe. */
 const topCard = () =>
@@ -415,6 +437,7 @@ const drag = async (
   dx: number,
   options: { from?: number; vx?: number; dy?: number; cancelled?: boolean } = {},
 ) => {
+  await settled();
   const pan = pans.get(topCard())!;
   const from = options.from ?? 200;
   const at = (x: number): PanEvent => ({
@@ -441,6 +464,7 @@ beforeEach(() => {
   voice = {};
   focused = true;
   opened.length = 0;
+  copied.length = 0;
   announced.length = 0;
 });
 afterEach(async () => {
@@ -457,6 +481,8 @@ const change = async (id: string, over: Parameters<DecisionCardsFixture["change"
   await flush(600);
 };
 const CHANGED = "This card changed. Take another look.";
+const LOST = "Your answer wasn't used";
+const CHANGED_FIRST = "The agent changed the card first. It waits for you again.";
 const DELETE = "Delete the message store instead?";
 
 describe("the stack of decision cards on a phone", () => {
@@ -468,7 +494,10 @@ describe("the stack of decision cards on a phone", () => {
     await change("merge", { title: DELETE });
     await actRun(() => writtenDown("Yes, go ahead"));
     expect(topCard().textContent).toContain(DELETE);
-    expect(text()).toContain(CHANGED);
+    // One line beside the words, which are still in the field.
+    expect(text()).toContain(`${LOST}. ${CHANGED_FIRST}`);
+    expect(button("Copy my words")).toBeUndefined();
+    expect(announced).toContain(`${LOST}. ${CHANGED_FIRST}`);
     await flush(20_000);
     expect(fixture.answers).toEqual([]);
     voice = { available: true, status: "idle" };
@@ -839,12 +868,103 @@ describe("the stack of decision cards on a phone", () => {
     expect(text()).not.toContain("not sent yet");
   });
 
-  test("someone else's answer is shown, not overwritten", async () => {
+  test("an answer that didn't count says so, and gives the words back", async () => {
+    await open("answered-elsewhere");
+    const words = "Only after the backup has finished tonight.";
+    await tap("Say what you want");
+    await actRun(() => typed!(words));
+    await tap("Close");
+    await tap("Merge");
+    await flush(6_000);
+    // What it was about, what they gave, and what happened instead.
+    expect(topCard().textContent).toContain(USAGE);
+    for (const each of [
+      MERGE,
+      LOST,
+      "You: Merge",
+      "Jonas Lie answered it first: “Not before Monday”",
+      words,
+    ]) {
+      expect(text()).toContain(each);
+    }
+    expect(announced).toContain(`${LOST}. Jonas Lie answered it first: “Not before Monday”`);
+    await tap("Copy my words");
+    expect(copied).toEqual([words]);
+    expect(button("Copied")).toBeDefined();
+
+    // It waits while they write about another card, and stays until put away.
+    await setKeyboard({ screenY: 500, height: 344 });
+    expect(text()).not.toContain(LOST);
+    await setKeyboard(undefined);
+    await flush(60_000);
+    expect(text()).toContain(LOST);
+    await tap("Dismiss");
+    await flush(600);
+    expect(text()).not.toContain(LOST);
+  });
+
+  test("without room for both, the next card waits until the notice is put away", async () => {
     await open("answered-elsewhere");
     await tap("Merge");
     await flush(6_000);
-    expect(text()).toContain("Jonas Lie");
-    expect(text()).toContain("Not before Monday");
+    const measured = (from: Element, height: number) =>
+      actRun(() => {
+        let node: Element | null = from;
+        while (node && !layouts.has(node)) node = node.parentElement;
+        layouts.get(node!)!({ nativeEvent: { layout: { width: 366, height } } });
+      });
+    const notice = () => mounted.container.querySelector(`[aria-label="${LOST}"]`)!;
+    const cards = mounted.container.querySelector("[data-card]")!.parentElement!;
+    await measured(notice(), 230);
+    await measured(cards, 560);
+    expect(button("Pick What's left")).toBeDefined();
+    await measured(cards, 540);
+    // Its buttons would stand there without what they are about.
+    expect(button("Pick What's left")).toBeUndefined();
+    expect(text()).toContain(LOST);
+    await tap("Dismiss");
+    await flush(300);
+    // What comes up takes no press yet, as any card.
+    await tapNow("Pick What's left");
+    expect(topCard().textContent).toContain(USAGE);
+    await tap("Pick What's left");
+    expect(topCard().textContent).not.toContain(USAGE);
+  });
+
+  test("a press or a swipe that comes too early does nothing, and counts a moment later", async () => {
+    await open();
+    await tap("Merge");
+    expect(topCard().textContent).toContain(USAGE);
+    const pan = pans.get(topCard())!;
+    const swipe = () =>
+      act(async () => {
+        pan.onStart({ absoluteX: 230, velocityX: 0 });
+        pan.onUpdate({ absoluteX: 360, velocityX: 0 });
+        pan.onEnd({ absoluteX: 360, velocityX: 0 }, true);
+      });
+    await flush(DECISION_CARD_ARRIVES_MS + DECISION_CARD_IN_PLACE_MS - 100);
+    await tapNow("Pick What's left");
+    await act(async () => pan.onBegin({ absoluteX: 200, velocityX: 0 }));
+    // The finger came down too early, whenever it is lifted.
+    await flush(1_000);
+    await swipe();
+    expect(topCard().textContent).toContain(USAGE);
+    expect(button("Pick What's left")!.disabled).toBe(false);
+    await tapNow("Pick What's left");
+    expect(topCard().textContent).not.toContain(USAGE);
+  });
+
+  test("a card the agent has just changed takes no press meant for the one before", async () => {
+    await open();
+    await settled();
+    fixture.change("merge", { yesLabel: "Delete it" });
+    await actRun(() => void store.refresh());
+    // As long as reading takes.
+    await flush(300);
+    await tapNow("Delete it");
+    expect(store.getSnapshot().undoable).toBeNull();
+    await tap("Delete it");
+    expect(store.getSnapshot().undoable?.cardId).toBe("merge");
   });
 
   test("the list opens any card, and the agent's line opens its chat", async () => {
@@ -928,6 +1048,26 @@ describe("questions and approvals in the stack on a phone", () => {
     expect(fixture.chatAnswers).toEqual([]);
     await flush(6_000);
     expect(fixture.chatAnswers).toMatchObject([{ decision: "approve" }]);
+  });
+
+  test("a double press sends one of two emails", async () => {
+    await open("approvals");
+    await flush(600);
+    await tap(APPROVE);
+    const waiting = () => store.getSnapshot().waiting.map((each) => each.title);
+    const left = waiting();
+    expect(left).toHaveLength(2);
+    await flush(100);
+    await tapNow(APPROVE);
+    await flush(300);
+    await tapNow(APPROVE);
+    expect(waiting()).toEqual(left);
+    expect(button(APPROVE)!.disabled).toBe(false);
+    await flush(6_000);
+    expect(fixture.chatAnswers).toHaveLength(1);
+    await tap(APPROVE);
+    await flush(6_000);
+    expect(fixture.chatAnswers).toHaveLength(2);
   });
 
   test("an approval shows all of the text it sends", async () => {

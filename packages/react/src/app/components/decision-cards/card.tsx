@@ -33,6 +33,7 @@ import { useAppContext } from "../../app-context";
 import { cn } from "../../lib/utils";
 import { CARD_TITLE, CardText, DecisionCardBody, DecisionCardWho } from "./body";
 import { useDecisionDeckHost } from "./host";
+import { useOnlyInPlace, type InPlace } from "./in-place";
 import { useMoreBelow } from "./more-below";
 import { DecisionCardPriorityMenu } from "./priority";
 
@@ -172,6 +173,8 @@ export type DecisionCardViewProps = {
   way: DecisionCardWay | null;
   /** Where it comes back from after an undo. */
   enter: DecisionCardWay | null;
+  /** When a press on the card on top counts. */
+  inPlace: InPlace;
   /** Sideways drags answer only while the plain buttons are showing. */
   swipes: boolean;
   yes: SwipeSide;
@@ -201,7 +204,7 @@ type Drag = {
 };
 
 export function DecisionCardView(props: DecisionCardViewProps) {
-  const { card, enter, mode, way } = props;
+  const { card, enter, inPlace, mode, way } = props;
   const { wide } = useDecisionDeckHost();
   const root = useRef<HTMLElement | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -212,6 +215,11 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   const [ready, setReady] = useState(false);
   const more = useMoreBelow(useCallback(() => scroller.current, []));
   const asks = answeredOnCard(card);
+  const only = useOnlyInPlace(inPlace);
+  const round = card.request?.round;
+  useLayoutEffect(() => {
+    if (mode === "current") inPlace.begin();
+  }, [card.revision, inPlace, mode, round]);
 
   const place = (dx: number) => {
     const node = root.current;
@@ -345,11 +353,13 @@ export function DecisionCardView(props: DecisionCardViewProps) {
       data-decision-card={card.id}
       data-mode={mode}
       data-panel={props.panelOpen ? "true" : undefined}
+      {...only}
       onPointerDown={begin}
       onPointerMove={follow}
       onPointerUp={end}
       onPointerCancel={(event) => end(event, true)}
       onClickCapture={(event) => {
+        only.onClickCapture(event);
         // The click that ends a drag is not a press.
         if (root.current?.style.transform) {
           event.preventDefault();

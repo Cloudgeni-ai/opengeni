@@ -1,17 +1,21 @@
 // The lines above the deck: what the person just did, with the seconds left to
 // undo it, what became of a card while they were looking, and what came.
 import type { DecisionCard } from "@opengeni/sdk";
-import { XIcon } from "lucide-react";
+import { MessageCircleXIcon, XIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
+import { DecisionActions, DecisionButton } from "../../../components/decision-card";
 import {
   DECISION_CARD_UNDO_MS,
+  decisionCardLostWords,
   decisionCardMoveWords,
   decisionCardNoticeWords,
   decisionCardPriority,
+  type DecisionCardLost,
   type DecisionCardNotice,
   type UnsentDecisionCardMove,
 } from "../../../decision-cards-model";
+import { copyTextToClipboard } from "../../../lib/clipboard";
 import { inertProps } from "../../../lib/inert";
 import { useOpenGeniText } from "../../../messages";
 import { cn } from "../../lib/utils";
@@ -139,6 +143,20 @@ export function NoticeLine(props: {
   );
 }
 
+/** The same as {@link LostAnswer} in a line, while the person writes on that very card: their words are in the field. */
+export function LostLine(props: { lost: DecisionCardLost; onClose: () => void }) {
+  const t = useOpenGeniText();
+  return (
+    <div className={LINE} data-lost-answer={props.lost.id}>
+      <p className="line-clamp-2 min-w-0 flex-1 break-words">
+        <span className="font-medium">{t("decisionCards.lostTitle")}.</span>{" "}
+        {decisionCardLostWords(props.lost, t).instead}
+      </p>
+      <Close onClose={props.onClose} />
+    </div>
+  );
+}
+
 /** Something pressing that came while the person read another card. It stays until it is seen or closed. */
 export function NewsLine(props: { card: DecisionCard; onShow: () => void; onClose: () => void }) {
   const t = useOpenGeniText();
@@ -165,6 +183,65 @@ export function NewsLine(props: { card: DecisionCard; onShow: () => void; onClos
       </button>
       <Close onClose={props.onClose} />
     </div>
+  );
+}
+
+/** How long "Copied" stands on the button. */
+const COPIED_MS = 1_600;
+
+/**
+ * An answer that didn't count: what it was about, what the person gave, what
+ * happened instead, and their own words to copy. It looks as the notice about
+ * a person's own version of an email, and stays until they put it away.
+ */
+export function LostAnswer(props: { lost: DecisionCardLost; onDismiss: () => void }) {
+  const { lost, onDismiss } = props;
+  const t = useOpenGeniText();
+  const { did, instead, words } = decisionCardLostWords(lost, t);
+  const title = t("decisionCards.lostTitle");
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), COPIED_MS);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  return (
+    <section
+      aria-label={title}
+      data-lost-answer={lost.id}
+      className="og-root @container/decision rounded-[14px] border border-og-border bg-og-surface-1 px-4 pt-3 pb-3.5 text-og-fg"
+    >
+      <p className="flex min-w-0 items-center gap-1.5 text-[12px] leading-5 text-og-fg-muted">
+        <MessageCircleXIcon aria-hidden="true" className="size-3.5 shrink-0" />
+        <span className="truncate font-medium">{lost.asked.title}</span>
+      </p>
+      <h2 className="mt-0.5 text-[16px] leading-[22px] font-semibold">{title}</h2>
+      <p className="mt-1 text-[14px] leading-5 break-words">{instead}</p>
+      {did ? (
+        <p className="mt-1 text-[14px] leading-5 break-words text-og-fg-muted">
+          {t("decisionCards.youWhat", { what: did })}
+        </p>
+      ) : null}
+      {words ? (
+        <p className="mt-2 max-h-[84px] overflow-y-auto overscroll-contain border-l-2 border-og-border-strong pl-3 text-[14px] leading-5 break-words whitespace-pre-wrap">
+          {words}
+        </p>
+      ) : null}
+      <DecisionActions pair className="mt-3">
+        {words ? (
+          <DecisionButton
+            onClick={async () => {
+              if (await copyTextToClipboard(words)) setCopied(true);
+            }}
+          >
+            <span aria-live="polite">
+              {t(copied ? "copyButton.copied" : "decisionCards.copyWords")}
+            </span>
+          </DecisionButton>
+        ) : null}
+        <DecisionButton onClick={onDismiss}>{t("decisionCards.dismiss")}</DecisionButton>
+      </DecisionActions>
+    </section>
   );
 }
 

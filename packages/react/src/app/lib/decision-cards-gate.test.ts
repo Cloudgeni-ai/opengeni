@@ -76,6 +76,34 @@ test("cards turned on load the stack, and whoever watches hears of it", async ()
   cards.stop();
 });
 
+test("cards turned on while the server was being asked are asked about once more", async () => {
+  const answers: ((on: boolean) => void)[] = [];
+  const { gate: cards, seen } = gate(() => new Promise((resolve) => answers.push(resolve)));
+  const reading = cards.read(false);
+  // Turned on now: the answer on its way is from before. Several hints ask once.
+  void cards.read(true);
+  void cards.read(true);
+  expect(seen.asked).toBe(1);
+  const asked = async (times: number) => {
+    while (seen.asked < times) await Bun.sleep(1);
+    expect(seen.asked).toBe(times);
+  };
+  answers.shift()!(false);
+  await asked(2);
+  answers.shift()!(true);
+  await asked(3);
+  // The stack's own first read.
+  answers.shift()!(true);
+  await reading;
+  expect(cards.enabled).toBe(true);
+  expect(cards.getSnapshot()!.waiting.length).toBeGreaterThan(0);
+  cards.stop();
+  // A routine check during another asks nothing more.
+  const quiet = gate(async () => false);
+  await Promise.all([quiet.gate.read(false), quiet.gate.read(false)]);
+  expect(quiet.seen.asked).toBe(1);
+});
+
 test("a person who had cards gets the stack without being asked about first", async () => {
   const { gate: cards, seen } = gate(async () => true, memory({ [ENABLED]: "1" }));
   expect(cards.enabled).toBe(true);

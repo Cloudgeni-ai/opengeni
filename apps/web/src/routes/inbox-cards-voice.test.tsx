@@ -5,9 +5,11 @@ import {
   fakePlatform,
   resumableCapability,
 } from "../../../../packages/react/test/voice-input-fakes";
+import { pressCardsAtOnce } from "../../../../packages/react/test/decision-cards-in-place";
 import { actRun, registerDom, renderComponent } from "../../../../packages/react/test/render-hook";
 
 registerDom();
+pressCardsAtOnce();
 
 // The microphone and the recordings server; everything else is the real page.
 const server = new FakeServer();
@@ -241,7 +243,7 @@ test("words spoken to a card the agent changed meanwhile stay on it, unsent", as
     await speak();
     await view.change("merge", { yesLabel: "Merge without the test" });
     await press("Send");
-    await until(() => view.container.textContent!.includes("This card changed"));
+    await until(() => view.container.textContent!.includes("The agent changed the card first"));
     expect(current()).toBe(MERGE);
     await leavePage();
     await pass(400);

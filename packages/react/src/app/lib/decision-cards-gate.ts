@@ -26,6 +26,8 @@ export class DecisionCardsGate {
   private stopped = false;
   private askedAt: number | null = null;
   private asking: Promise<void> | null = null;
+  /** Something changed while it was being asked, so that answer may be from before. */
+  private askAgain = false;
   private listeners = new Set<() => void>();
 
   constructor(
@@ -69,12 +71,19 @@ export class DecisionCardsGate {
       this.started = true;
       return this.store.start();
     }
-    if (this.asking) return this.asking;
+    if (this.asking) {
+      this.askAgain ||= hinted;
+      return this.asking;
+    }
     if (!this.wanted()) {
       const age = this.askedAt === null ? Number.POSITIVE_INFINITY : Date.now() - this.askedAt;
       if (!hinted && age < DECISION_CARDS_OFF_RECHECK_MS) return Promise.resolve();
     }
-    this.asking = this.ask().finally(() => (this.asking = null));
+    this.askAgain = false;
+    this.asking = this.ask().finally(() => {
+      this.asking = null;
+      return this.askAgain && !this.store ? this.read(true) : undefined;
+    });
     return this.asking;
   }
 

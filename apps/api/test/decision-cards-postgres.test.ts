@@ -1107,7 +1107,8 @@ describe("an answer an agent gave for the person", () => {
       `/v1/workspaces/${release.workspaceId}/decision-cards/${cardId}/answers/${answerId}/take-back`,
     );
     expect(own.status).toBe(404);
-    expect((await stack()).map((each) => each.state)).toEqual(["with_agent", "with_agent"]);
+    // Both still count. No turn is followed for one that came through another chat.
+    expect((await stack()).map((each) => each.state)).toEqual(["with_agent", "done"]);
     expect(await release.messages()).toHaveLength(1);
     expect(await asks.messages()).toHaveLength(0);
   });

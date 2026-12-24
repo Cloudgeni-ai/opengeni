@@ -178,6 +178,8 @@ export function DecisionButton({
         label={label}
         disabled={disabled || busy}
         onPress={() => {
+          // A screen reader presses without a touch.
+          if (frame.early) return;
           frame.onPressed(label);
           onPress?.();
         }}

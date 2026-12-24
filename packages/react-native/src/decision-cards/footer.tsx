@@ -38,6 +38,7 @@ import { Icon, type NativeIconName } from "../timeline/icon";
 import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "../timeline/theme";
 import type { NativeVoiceInput } from "../voice-input";
 import { useDecisionCardHost } from "./body";
+import { useInPlace } from "./in-place";
 
 /** A filled control's edge: in the dark theme its fill alone barely shows on a card. */
 function tileEdge(theme: ReturnType<typeof useNativeTimelineTheme>): ViewStyle {
@@ -188,9 +189,11 @@ export type DecisionCardFooterProps = {
 };
 
 export function DecisionCardFooter(props: DecisionCardFooterProps) {
+  const { onMove } = props;
+  const inPlace = useInPlace();
   return (
     <BackCloses.Provider value={props.backCloses ?? false}>
-      <Panel {...props} />
+      <Panel {...props} onMove={(move) => (inPlace ? onMove(move) : undefined)} />
     </BackCloses.Provider>
   );
 }

@@ -8,7 +8,9 @@ import {
   type RequestMove,
 } from "@opengeni/react/decision-card-open-request";
 import {
+  DECISION_CARD_MIN_HEIGHT,
   decisionCardChoice,
+  decisionCardLostWords,
   decisionCardMoveWords,
   decisionCardNo,
   decisionCardNoticeWords,
@@ -61,10 +63,17 @@ import { BottomSheet, BottomSheetScrollView } from "../timeline/sheet";
 import { BAR_MAX_FONT_SCALE, fontStyle, useNativeTimelineTheme } from "../timeline/theme";
 import type { NativeVoiceInput } from "../voice-input";
 import { DecisionCardHostProvider, type DecisionCardHost, type DecisionDeckHost } from "./body";
-import { DecisionCardView, leaveDuration, useCalm, type CardMode, type SwipeSide } from "./card";
+import {
+  DecisionCardView,
+  leaveDuration,
+  useCalm,
+  useKeyboardUp,
+  type CardMode,
+  type SwipeSide,
+} from "./card";
 import { DecisionCardFooter, type DecisionCardPanel, type DecisionCardVoice } from "./footer";
 import { DecisionCardList } from "./list";
-import { LineSlot, NewsLine, NoticeLine, UndoBar } from "./notice";
+import { LineSlot, LostAnswer, LostLine, NewsLine, NoticeLine, UndoBar } from "./notice";
 import { PickSheet } from "./pick-sheet";
 import { useDecisionStack } from "./stack";
 
@@ -91,6 +100,8 @@ export type NativeDecisionDeckProps = DecisionCardHost & {
   keyboardBottomOffset?: number | undefined;
   /** Whether this is the screen in front: only then Android's Back closes a panel. */
   focused?: boolean | undefined;
+  /** Puts text on the clipboard: their own words, when an answer didn't count. */
+  onCopy?: ((text: string) => void) | undefined;
   /** Haptics: a swipe is far enough to answer, a card was answered, or picked. */
   onFeedback?: ((event: "ready" | "answered" | "undone" | "picked") => void) | undefined;
 };
@@ -317,6 +328,27 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
     }, 900);
     return () => clearTimeout(timer);
   }, [currentId]);
+  // While they write there is no room for all of it: then only what happened to
+  // this card is told, in a line.
+  const roomy = !useKeyboardUp() && panel === "none";
+  const lost = roomy ? stack.lost[0] : undefined;
+  const lostHere = roomy
+    ? undefined
+    : stack.lost.filter((each) => each.cardId === currentId).at(-1);
+  // Without room for both, the answer that didn't count comes before the next
+  // card: never buttons whose question can't be seen.
+  const [room, setRoom] = useState(Number.POSITIVE_INFINITY);
+  const [lostHeight, setLostHeight] = useState(0);
+  const covered = lost !== undefined && room - lostHeight < DECISION_CARD_MIN_HEIGHT;
+  const lostToTell = lost ?? lostHere;
+  useEffect(() => {
+    if (!lostToTell) return;
+    AccessibilityInfo.announceForAccessibility(
+      `${t("decisionCards.lostTitle")}. ${decisionCardLostWords(lostToTell, t).instead}`,
+    );
+    // Once for each answer.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [lostToTell?.id]);
   const { notice } = stack;
   useEffect(() => {
     if (notice) {
@@ -525,7 +557,13 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
         </View>
         {props.above}
         <LineSlot>
-          {news ? (
+          {lostHere ? (
+            <LostLine
+              key={lostHere.id}
+              lost={lostHere}
+              onClose={() => store.dismissLost(lostHere.id)}
+            />
+          ) : news ? (
             <NewsLine
               key={news.id}
               card={news}
@@ -541,109 +579,129 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
             />
           ) : null}
         </LineSlot>
-        <View style={{ flex: 1 }}>
-          {current ? (
-            <>
-              <Edge side={20} bottom={-11} shown={under > 1} />
-              <Edge side={10} bottom={-6} shown={under > 0} />
-            </>
-          ) : stack.loading ? (
-            <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
-              <ActivityIndicator color={c["fg-muted"]} />
-            </View>
-          ) : !stack.loaded ? (
-            <Empty title={t("decisionCards.couldnTLoad")}>
-              <CardButton
-                label={t("decisionCards.tryAgain")}
-                onPress={() => void store.refresh()}
-                style={{ paddingHorizontal: 24 }}
+        {/* It takes its room from the card's text: the buttons stay where they are. */}
+        <View style={{ flex: 1 }} onLayout={(event) => setRoom(event.nativeEvent.layout.height)}>
+          <LineSlot tall onHeight={setLostHeight}>
+            {lost ? (
+              <LostAnswer
+                key={lost.id}
+                lost={lost}
+                onCopy={props.onCopy}
+                onDismiss={() => store.dismissLost(lost.id)}
               />
-            </Empty>
-          ) : (
-            <Empty
-              title={t(
-                props.moreWaiting
-                  ? "decisionCards.noCardsWaiting"
-                  : "decisionCards.nothingIsWaiting",
-              )}
-              detail={[
-                stack.withAgents.length > 0 &&
-                  t("decisionCards.withAgentsCount", { count: stack.withAgents.length }),
-                stack.away.length > 0 && t("decisionCards.awayCount", { count: stack.away.length }),
-              ]
-                .filter(Boolean)
-                .join(". ")}
-            >
-              {stack.withAgents.length + stack.away.length + stack.settled.length > 0 ? (
+            ) : null}
+          </LineSlot>
+          <View
+            pointerEvents={covered ? "none" : "auto"}
+            accessibilityElementsHidden={covered}
+            importantForAccessibility={covered ? "no-hide-descendants" : "auto"}
+            style={{ flex: 1, opacity: covered ? 0 : 1 }}
+          >
+            {current ? (
+              <>
+                <Edge side={20} bottom={-11} shown={under > 1} />
+                <Edge side={10} bottom={-6} shown={under > 0} />
+              </>
+            ) : stack.loading ? (
+              <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
+                <ActivityIndicator color={c["fg-muted"]} />
+              </View>
+            ) : !stack.loaded ? (
+              <Empty title={t("decisionCards.couldnTLoad")}>
                 <CardButton
-                  label={t("decisionCards.seeAllCards")}
-                  onPress={() => setListOpen(true)}
+                  label={t("decisionCards.tryAgain")}
+                  onPress={() => void store.refresh()}
                   style={{ paddingHorizontal: 24 }}
                 />
-              ) : null}
-            </Empty>
-          )}
-          {shown.map(({ card, mode, way, from }) => {
-            const choiceId = decisionCardChoice(card, stack);
-            const swipes = !isRequestCard(card);
-            const yes = decisionCardYes(card, choiceId, t);
-            const no = swipes ? decisionCardNo(card) : null;
-            const right: SwipeSide =
-              swipes && yes.move
-                ? { label: yes.label, icon: "check", onAnswer: swipe(yes.move) }
-                : null;
-            const left: SwipeSide = no
-              ? { label: no.label, icon: "x", onAnswer: swipe(no.move) }
-              : // Something to know has one answer, whichever way it goes.
-                card.kind === "fyi"
-                ? right
-                : null;
-            const live = mode === "current";
-            return (
-              <DecisionCardView
-                key={card.id}
-                card={card}
-                mode={mode}
-                way={way}
-                enter={entering?.id === card.id ? entering.way : null}
-                calm={calm}
-                swipes={swipes && panel === "none"}
-                yes={right}
-                no={left}
-                onReady={() => onFeedback?.("ready")}
-                choiceId={choiceId}
-                onPick={(picked) => {
-                  onFeedback?.("picked");
-                  store.pick(card, picked);
-                }}
-                onOpenPicture={(picture) => openPicture(card, picture)}
-                onPictureUrl={onPictureUrl}
-                titleRef={live ? title : undefined}
-                onRequestMove={(move) => answerRequest(card, move)}
-                attempt={attempts.current.get(card.id) ?? 0}
-                panelOpen={(live ? panel : (from?.panel ?? "none")) !== "none"}
-                footer={
-                  <DecisionCardFooter
-                    card={card}
-                    choiceId={choiceId}
-                    panel={live ? panel : (from?.panel ?? "none")}
-                    onPanel={live ? setPanel : nothing}
-                    backCloses={live && (props.focused ?? true)}
-                    onMove={live ? (move) => void act.current(card, move) : nothing}
-                    onLeave={live && stack.changing ? leave : undefined}
-                    focusPanel={openedHere !== null}
-                    text={live ? text : (from?.text ?? "")}
-                    onText={live ? setText : nothing}
-                    voice={voice}
+              </Empty>
+            ) : (
+              <Empty
+                title={t(
+                  props.moreWaiting
+                    ? "decisionCards.noCardsWaiting"
+                    : "decisionCards.nothingIsWaiting",
+                )}
+                detail={[
+                  stack.withAgents.length > 0 &&
+                    t("decisionCards.withAgentsCount", { count: stack.withAgents.length }),
+                  stack.away.length > 0 &&
+                    t("decisionCards.awayCount", { count: stack.away.length }),
+                ]
+                  .filter(Boolean)
+                  .join(". ")}
+              >
+                {stack.withAgents.length + stack.away.length + stack.settled.length > 0 ? (
+                  <CardButton
+                    label={t("decisionCards.seeAllCards")}
+                    onPress={() => setListOpen(true)}
+                    style={{ paddingHorizontal: 24 }}
                   />
-                }
-              />
-            );
-          })}
+                ) : null}
+              </Empty>
+            )}
+            {shown.map(({ card, mode, way, from }) => {
+              const choiceId = decisionCardChoice(card, stack);
+              const swipes = !isRequestCard(card);
+              const yes = decisionCardYes(card, choiceId, t);
+              const no = swipes ? decisionCardNo(card) : null;
+              const right: SwipeSide =
+                swipes && yes.move
+                  ? { label: yes.label, icon: "check", onAnswer: swipe(yes.move) }
+                  : null;
+              const left: SwipeSide = no
+                ? { label: no.label, icon: "x", onAnswer: swipe(no.move) }
+                : // Something to know has one answer, whichever way it goes.
+                  card.kind === "fyi"
+                  ? right
+                  : null;
+              const live = mode === "current";
+              return (
+                <DecisionCardView
+                  key={card.id}
+                  card={card}
+                  mode={mode}
+                  covered={covered}
+                  way={way}
+                  enter={entering?.id === card.id ? entering.way : null}
+                  calm={calm}
+                  swipes={swipes && panel === "none"}
+                  yes={right}
+                  no={left}
+                  onReady={() => onFeedback?.("ready")}
+                  choiceId={choiceId}
+                  onPick={(picked) => {
+                    onFeedback?.("picked");
+                    store.pick(card, picked);
+                  }}
+                  onOpenPicture={(picture) => openPicture(card, picture)}
+                  onPictureUrl={onPictureUrl}
+                  titleRef={live ? title : undefined}
+                  onRequestMove={(move) => answerRequest(card, move)}
+                  attempt={attempts.current.get(card.id) ?? 0}
+                  panelOpen={(live ? panel : (from?.panel ?? "none")) !== "none"}
+                  footer={
+                    <DecisionCardFooter
+                      card={card}
+                      choiceId={choiceId}
+                      panel={live ? panel : (from?.panel ?? "none")}
+                      onPanel={live ? setPanel : nothing}
+                      backCloses={live && (props.focused ?? true)}
+                      onMove={live ? (move) => void act.current(card, move) : nothing}
+                      onLeave={live && stack.changing ? leave : undefined}
+                      focusPanel={openedHere !== null}
+                      text={live ? text : (from?.text ?? "")}
+                      onText={live ? setText : nothing}
+                      voice={voice}
+                    />
+                  }
+                />
+              );
+            })}
+          </View>
         </View>
         {/* Always as high, so the buttons never move under a finger. */}
         <View style={{ height: 40, justifyContent: "flex-end" }}>
-          {hint ? (
+          {hint && !covered ? (
             <Text
               numberOfLines={1}
               maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}

@@ -188,6 +188,11 @@ dates. Screens only draw it.
   screen and says so. The store binds an answer, a pick and spoken words to the
   version of the card the person had in front of them, and sends none of them
   for another; what they wrote or said stays on the card, unsent.
+- An answer that didn't count is always told: which card, what the person
+  answered, what happened instead, and their own words to copy. It stays until
+  they dismiss it. Where both don't fit, the next card waits behind it.
+- A press, a swipe or a key counts only on a card that had been in its place for
+  600 ms when it began. The second half of a double press answers nothing.
 - Words written on a card go along with whatever button answers it, and the line
   with Undo says both. A person who has written "only after the backup" and
   presses yes must not have said yes without it.
