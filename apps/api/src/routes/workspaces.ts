@@ -89,6 +89,7 @@ import { browserSseDeliveryOptions, sseWorkspaceControlStream } from "../http/ss
 import { workspaceControlEventVisibility } from "../workspace-control-visibility";
 import { deleteWorkspaceForRequest } from "../workspace-deletion";
 import { requireAiProcessingConsent } from "./ai-processing-consent";
+import { commandConflictResponse } from "./sessions/http-responses";
 import { registerCustomModelRoutes } from "./workspaces/custom-models";
 import { registerWorkspaceMemberRoutes } from "./workspaces/members";
 import {
@@ -623,20 +624,24 @@ function registerWorkspaceControlRoutes(app: Hono, deps: ApiRouteDeps): void {
       { status: 400, message: "invalid workspace inference-control request" },
     );
     if (parsed.action === "resume") await requireAiProcessingConsent(c, deps);
-    return c.json(
-      await controlHumanWorkspace(
-        {
-          db: deps.db,
-          bus: deps.bus,
-          workflowClient: deps.workflowClient,
-          ...(deps.schedulePromptPostCommit
-            ? { schedulePromptPostCommit: deps.schedulePromptPostCommit }
-            : {}),
-        },
-        { accountId: grant.accountId, workspaceId, subjectId: grant.subjectId },
-        parsed,
-      ),
-    );
+    try {
+      return c.json(
+        await controlHumanWorkspace(
+          {
+            db: deps.db,
+            bus: deps.bus,
+            workflowClient: deps.workflowClient,
+            ...(deps.schedulePromptPostCommit
+              ? { schedulePromptPostCommit: deps.schedulePromptPostCommit }
+              : {}),
+          },
+          { accountId: grant.accountId, workspaceId, subjectId: grant.subjectId },
+          parsed,
+        ),
+      );
+    } catch (error) {
+      return commandConflictResponse(c, error);
+    }
   });
 
   app.get("/v1/workspaces/:workspaceId/control-events", async (c) => {

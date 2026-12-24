@@ -35,6 +35,14 @@ export {
 export * from "./browser-sessions/resume";
 export { readStoredBrowserCapabilities } from "./browser-sessions/rows";
 export * from "./browser-sessions/suspend";
+export { type InteractionUse, recordBrowserSignIn } from "./browser-sessions/use";
+export {
+  endUnusedAgentBrowser,
+  getUnusedBrowserRemovalMessage,
+  listUnusedAgentBrowsers,
+  unusedAgentBrowserCleanupAvailable,
+  type UnusedAgentBrowser,
+} from "./browser-sessions/unused";
 export type {
   PrepareBrowserSessionCreateInput,
   PrepareBrowserSessionEndInput,

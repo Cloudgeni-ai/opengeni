@@ -531,9 +531,9 @@ export function buildOpenGeniMcpServer(
   // Only where an Opengeni Slack bot is installed or shared: elsewhere the
   // tools can only fail, and listing them hides the Slack Connect card.
   if (options.slackBotAvailable !== false)
-    registerSlackBotTools(server, deps, grant, sessionId, json);
+    registerSlackBotTools(server, deps, grant, sessionId, json, options.onAccountUse);
 
-  registerFikenTools(server, deps, grant, sessionId, json);
+  registerFikenTools(server, deps, grant, sessionId, json, options.onAccountUse);
 
   // Orchestration, secret, and GitHub status tools are permission-gated
   // at registration: a grant without the permission does not see the tool.

@@ -96,6 +96,38 @@ function consentName(scopes: readonly string[]): string | null {
 }
 
 /**
+ * What asking a connected account for more access says: a title for the new
+ * kind of action, what it includes, and the button that opens the provider's
+ * own consent page. Nothing lapsed, so nothing says "connect" or "reconnect".
+ */
+export function moreAccessWording(
+  t: OpenGeniText,
+  { provider, scopes }: { provider: string; scopes: readonly string[] },
+): { title: string; reason: string; actionLabel: string } {
+  const access = [...new Set(scopes.flatMap((scope) => ADDITIONAL_ACCESS[scope] ?? []))];
+  const consent = consentName(scopes) ?? provider;
+  return {
+    title:
+      access.length > 0
+        ? t("messageTimeline.allowProductTo", {
+            access: access
+              .map((entry) => t(entry.action, { provider }))
+              .join(t("messageTimeline.accessJoin")),
+          })
+        : t("messageTimeline.allowProductMoreProviderAccess", { provider }),
+    // The person's approval settings still decide what runs without asking:
+    // the provider's permission is what Opengeni can do, not what runs on its own.
+    reason: [
+      ...(access.length > 0
+        ? access.map((entry) => t(entry.includes))
+        : [t("messageTimeline.accessOneMoreKindOfAction", { consent })]),
+      t("messageTimeline.accessApprovalSettingsStillDecide"),
+    ].join(" "),
+    actionLabel: t("messageTimeline.allowInConsent", { consent }),
+  };
+}
+
+/**
  * How an approval names access its account still lacks: who asks for it (the
  * consent page's owner, "Google") and the line saying so ("Google will ask you
  * to allow Opengeni to organize your Gmail (one time).").
@@ -170,9 +202,7 @@ export function authNeededPresentation(
   // A connected account that needs more access is asked to allow it, not to
   // "reconnect": nothing lapsed.
   const moreAccess = !request && item.reason === "insufficient_scope" && !!item.connectionId;
-  const access = moreAccess
-    ? [...new Set(item.scopes.flatMap((scope) => ADDITIONAL_ACCESS[scope] ?? []))]
-    : [];
+  const more = moreAccess ? moreAccessWording(t, { provider, scopes: item.scopes }) : null;
   // The step-up opens the provider's own consent page: the button says so.
   const consent = moreAccess ? (consentName(item.scopes) ?? provider) : provider;
   // A plugin is installed for the workspace, not connected to an account.
@@ -185,8 +215,8 @@ export function authNeededPresentation(
         : t("messageTimeline.review")
       : missing || request
         ? t("messageTimeline.connect")
-        : moreAccess
-          ? t("messageTimeline.allowInConsent", { consent })
+        : more
+          ? more.actionLabel
           : t("messageTimeline.reconnect");
   const title = reconnect
     ? `${actionLabel} ${provider}`
@@ -204,29 +234,13 @@ export function authNeededPresentation(
           ? t("messageTimeline.providerCantDoThisWithAccount", { provider })
           : unavailable
             ? t("messageTimeline.providerToolsUnavailable", { provider })
-            : moreAccess
-              ? access.length > 0
-                ? t("messageTimeline.allowProductTo", {
-                    access: access
-                      .map((entry) => t(entry.action, { provider }))
-                      .join(t("messageTimeline.accessJoin")),
-                  })
-                : t("messageTimeline.allowProductMoreProviderAccess", { provider })
+            : more
+              ? more.title
               : `${actionLabel} ${provider}`;
-  // A step-up says what the new kind of action includes, and that the
-  // person's approval settings still decide what runs without asking: the
-  // provider's permission is what Opengeni can do, not what runs on its own.
   const reasonLine =
     recommendation?.rationale ??
     item.setupRequest?.rationale ??
-    (moreAccess
-      ? [
-          ...(access.length > 0
-            ? access.map((entry) => t(entry.includes))
-            : [t("messageTimeline.accessOneMoreKindOfAction", { consent })]),
-          t("messageTimeline.accessApprovalSettingsStillDecide"),
-        ].join(" ")
-      : authReasonLine(t, item.reason));
+    (more ? more.reason : authReasonLine(t, item.reason));
   const hostManaged = item.authoritySource === "host";
   const firstTime = missing || !!request;
   return {

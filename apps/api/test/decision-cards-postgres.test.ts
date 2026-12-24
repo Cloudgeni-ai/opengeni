@@ -305,7 +305,23 @@ async function team() {
       );
     /** From here on another attempt has taken the turn over. */
     const replace = () => void (replaced = true);
-    return { session, workspaceId, tool, messages, replace, turnId: claimed.turn.id, attemptId };
+    /** The turn that runs was started by this person's message. */
+    const worksFor = async (subjectId: string) =>
+      await shared!.admin.begin(async (sql) => {
+        await sql`set local session_replication_role = replica`;
+        await sql`update session_turns set initiating_human_subject_id = ${subjectId},
+          initiator_subject_id = ${subjectId} where id = ${claimed.turn.id}`;
+      });
+    return {
+      session,
+      workspaceId,
+      tool,
+      messages,
+      replace,
+      worksFor,
+      turnId: claimed.turn.id,
+      attemptId,
+    };
   };
   const stack = async (subjectId = ada) => {
     const listed = await http(subjectId, "GET", "/v1/decision-cards");
@@ -809,30 +825,169 @@ describe("what the tool returns and refuses", () => {
     expect(await stack()).toHaveLength(300);
   });
 
+  /** Until this many of the test's connections wait for a lock. */
+  const untilWaiting = async (wanted: number): Promise<void> => {
+    for (let waiting = 0; waiting < wanted;) {
+      await Bun.sleep(50);
+      const [row] = await shared!.admin<{ waiting: number }[]>`
+        select count(*)::int as waiting from pg_stat_activity
+        where datname = current_database() and wait_event_type = 'Lock'`;
+      waiting = row!.waiting;
+    }
+  };
+
+  /** What a call returns, or fails with, when the card settles between its read and its write. */
+  const whileSettling = async (
+    cardId: string,
+    state: "answered" | "withdrawn",
+    call: () => Promise<unknown>,
+    options: { postedAgain?: boolean } = {},
+  ): Promise<unknown> => {
+    const settling = await shared!.admin.reserve();
+    const posting = await shared!.admin.reserve();
+    let result: Promise<unknown>;
+    try {
+      const answerId = state === "answered" ? crypto.randomUUID() : null;
+      await settling`begin`;
+      if (answerId)
+        await settling`insert into decision_card_answers (
+            id, account_id, workspace_id, session_id, card_id, card_revision, subject_id, answer, said)
+          select ${answerId}, card.account_id, card.workspace_id, card.session_id, card.id,
+            card.revision, place.subject_id, 'yes', 'Ship it'
+          from decision_cards card join decision_card_places place on place.card_id = card.id
+          where card.id = ${cardId}`;
+      await settling`update decision_cards
+        set state = ${state}, settled_at = now(), answer_id = ${answerId} where id = ${cardId}`;
+      result = call().catch((error) => String(error));
+      await untilWaiting(1);
+      if (options.postedAgain) {
+        // It gets the table when the call has seen the card settled, and before it looks again.
+        await posting`begin`;
+        const locked = posting`lock table decision_cards in access exclusive mode`.execute();
+        await untilWaiting(2);
+        await settling`commit`;
+        await locked;
+        await posting`update decision_cards set state = 'waiting', settled_at = null,
+          revision = revision + 1 where id = ${cardId}`;
+        await posting`commit`;
+      } else await settling`commit`;
+    } finally {
+      settling.release();
+      posting.release();
+    }
+    return await result;
+  };
+
   test("withdrawing a card that is being answered says so", async () => {
     const { agent } = await team();
     const release = await agent();
     const { cardId } = await release.tool({ action: "post", key: "r", card: card("Ship?") });
-    const answering = await shared!.admin.reserve();
-    let withdrawing: Promise<unknown>;
-    try {
-      await answering`begin`;
-      await answering`update decision_cards
-        set state = 'answered', answer_id = ${crypto.randomUUID()}, settled_at = now()
-        where id = ${cardId}`;
-      withdrawing = release.tool({ action: "withdraw", key: "r" }).catch((error) => error);
-      for (let waiting = 0; waiting === 0;) {
-        await Bun.sleep(50);
-        const [row] = await shared!.admin<{ waiting: number }[]>`
-          select count(*)::int as waiting from pg_stat_activity
-          where datname = current_database() and wait_event_type = 'Lock'`;
-        waiting = row!.waiting;
-      }
-      await answering`commit`;
-    } finally {
-      answering.release();
+    expect(
+      await whileSettling(cardId, "answered", () => release.tool({ action: "withdraw", key: "r" })),
+    ).toContain("already answered this card. Read the answer");
+  });
+
+  test("withdrawing what another call has just withdrawn is no failure", async () => {
+    const { agent } = await team();
+    const release = await agent();
+    const { cardId } = await release.tool({ action: "post", key: "r", card: card("Ship?") });
+    expect(
+      await whileSettling(cardId, "withdrawn", () =>
+        release.tool({ action: "withdraw", key: "r" }),
+      ),
+    ).toEqual({ ok: true, key: "r", state: "withdrawn", withdrawn: false });
+  });
+
+  test("withdrawing takes back what another call has just posted again", async () => {
+    const { agent, stack } = await team();
+    const release = await agent();
+    const { cardId } = await release.tool({ action: "post", key: "r", card: card("Ship?") });
+    const withdraw = () => release.tool({ action: "withdraw", key: "r" });
+    expect(await whileSettling(cardId, "withdrawn", withdraw, { postedAgain: true })).toEqual({
+      ok: true,
+      key: "r",
+      withdrawn: true,
+    });
+    expect((await stack())[0]).toMatchObject({ state: "withdrawn", revision: 2 });
+  });
+
+  test("a post never covers an answer they gave at that very moment", async () => {
+    const { agent, stack } = await team();
+    const release = await agent();
+    const post = (change: Record<string, unknown>) => () =>
+      release.tool({ action: "post", key: "r", card: card("Ship?", change) });
+    const { cardId } = await post({})();
+    // Not even with a change to tell of, which was written before the answer.
+    for (const change of [{ body: "Tested." }, { changed: "Tested." }]) {
+      expect(await whileSettling(cardId, "answered", post(change))).toContain(
+        "Someone already answered this card. Read the answer with action list.",
+      );
+      expect((await stack())[0]).toMatchObject({ body: "The build is green.", revision: 1 });
+      await shared!.admin`update decision_cards
+        set state = 'waiting', settled_at = null, answer_id = null where id = ${cardId}`;
     }
-    expect(String(await withdrawing)).toContain("already answered this card. Read the answer");
+    // One that a call took back at that moment is posted again.
+    await post({ changed: "Tested." })();
+    expect(
+      await whileSettling(cardId, "withdrawn", post({ changed: "Tested twice." })),
+    ).toMatchObject({ ok: true, updated: true });
+    expect((await stack())[0]).toMatchObject({ state: "waiting", revision: 3 });
+  });
+
+  test("in a shared chat, a card for one person never lands on another person's card", async () => {
+    const { ada, bea, agent, answer, stack, accountId, main } = await team();
+    await setMemberNotificationsAllowed(client.db, {
+      accountId,
+      workspaceId: main,
+      subjectId: ada,
+      allowed: true,
+    });
+    const report = await agent();
+    const post = (title: string, more: Record<string, unknown> = {}) =>
+      report.tool({ action: "post", key: "report", card: card(title), ...more });
+    const { cardId } = await post("Send Ada's report?");
+    await report.worksFor(bea);
+    await expect(post("Send Bea's report?")).rejects.toThrow(
+      /report is a card for someone else in this chat.*away from the people it asks now/,
+    );
+    expect(await stack()).toEqual([
+      expect.objectContaining({ title: "Send Ada's report?", state: "waiting", revision: 1 }),
+    ]);
+    expect(await stack(bea)).toEqual([]);
+    // Ada's settled card is no place for Bea's question either.
+    expect((await answer(report, cardId, { answer: "yes" })).status).toBe(200);
+    await expect(post("Send Bea's report?")).rejects.toThrow(/someone else in this chat/);
+    // Naming her moves the card to her, as the refusal says.
+    await post("Send Bea's report?", {
+      card: card("Send Bea's report?", { changed: "It is Bea's now" }),
+      deciders: [bea],
+    });
+    expect((await stack(bea)).map((each) => each.title)).toEqual(["Send Bea's report?"]);
+    expect(await stack()).toEqual([]);
+    // One that asks them both stays with both.
+    await report.tool({ action: "post", key: "both", card: card("Ship?"), deciders: [ada, bea] });
+    await report.tool({ action: "post", key: "both", card: card("Ship now?") });
+    for (const subjectId of [ada, bea])
+      expect((await stack(subjectId)).map((each) => each.title)).toContain("Ship now?");
+  });
+
+  test("posts at the same moment with one key all count, on one card", async () => {
+    const { agent, stack } = await team();
+    const release = await agent();
+    for (const round of [1, 2]) {
+      await Promise.all(
+        [1, 2, 3, 4, 5].map((n) =>
+          release.tool({
+            action: "post",
+            key: "q",
+            card: card("Ship?", { body: `${n} of round ${round}` }),
+          }),
+        ),
+      );
+      expect(await stack()).toEqual([
+        expect.objectContaining({ title: "Ship?", state: "waiting", revision: round * 5 }),
+      ]);
+    }
   });
 
   test("an attempt that lost its turn changes nothing", async () => {

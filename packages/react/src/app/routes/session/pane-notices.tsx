@@ -1,4 +1,5 @@
 import { type Dispatch, type SetStateAction, Suspense, useState } from "react";
+import { explicitMachineConsent } from "../../../machine-request-model";
 import { machineDisplayName } from "../../../sandbox-label-model";
 import { ToolActionReviewDetails } from "../../../session-ui";
 import { apiErrorFacts, userErrorText } from "../../../ui/api-error";
@@ -66,7 +67,13 @@ export function usePaneNotices({
   setCreditRefusal: Dispatch<SetStateAction<CreditRefusalRecord<{ sessionId: string }> | null>>;
 }) {
   const { reviewDetails, setReviewDetails, loadToolReviewDetails } = approvals;
-  const { runsOn, readChatSendContext, runsOnActiveMachineConsent, runsOnCanMessage } = tools;
+  const {
+    machineAccess,
+    runsOn,
+    readChatSendContext,
+    runsOnActiveMachineConsent,
+    runsOnCanMessage,
+  } = tools;
   const { composerSendBlocker, workspaceAccountId, canBuyCredits, composer } = sending;
   const {
     composerPolicy,
@@ -132,7 +139,7 @@ export function usePaneNotices({
     runsOnActiveMachineConsent &&
     runsOn.activeMachine
       ? {
-          consent: runsOnActiveMachineConsent,
+          consent: explicitMachineConsent(runsOnActiveMachineConsent, machineAccess),
           machineName: machineDisplayName(t, runsOn.activeMachine),
         }
       : null;

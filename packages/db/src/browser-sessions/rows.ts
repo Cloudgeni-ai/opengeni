@@ -153,6 +153,8 @@ export async function loadAssociations(
     .where(
       and(
         eq(schema.browserSessionAssociations.workspaceId, workspaceId),
+        // The chats that use it are recorded for its clean-up only (use.ts).
+        eq(schema.browserSessionAssociations.relationship, "created"),
         inArray(schema.browserSessionAssociations.browserSessionId, [...browserSessionIds]),
       ),
     )

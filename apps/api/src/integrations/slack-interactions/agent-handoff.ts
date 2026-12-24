@@ -41,10 +41,10 @@ import {
 import { boundedSlackInboxText } from "./invocation-context";
 import { linkUrl } from "./links";
 import { openSlackAgentAskerPerson, openSlackAgentPersonRefusalText } from "./route-choice";
+import { deterministicUuid } from "../../deterministic-uuid";
 import {
   SLACK_INTERACTION_BOT_SUBJECT_ID,
   boundedOutput,
-  deterministicUuid,
   slackChannelIsDirectMessage,
   slackRouteKey,
 } from "./text";

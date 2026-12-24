@@ -54,13 +54,24 @@ function fixture(
     hold?: Promise<void>;
     /** While set, a list read answers with the list as it was when it started, once this settles. */
     holdRead?: { current: Promise<void> | null };
+    /** The server's review of the one waiting approval; without it the server has none. */
+    review?: unknown;
   } = {},
 ) {
   const updates: [string, unknown][] = [];
+  const decisions: unknown[] = [];
   let listed = items;
   let reads = 0;
   const context = {
     client: {
+      getToolActionReview: async () => {
+        if (options.review) return options.review;
+        throw Object.assign(new Error("Review not found"), { status: 404 });
+      },
+      sendApprovalDecision: async (_workspaceId: string, _sessionId: string, decision: unknown) => {
+        decisions.push(decision);
+        return {};
+      },
       listInbox: async (): Promise<ListInboxResponse> => {
         reads += 1;
         const then = listed;
@@ -107,7 +118,7 @@ function fixture(
     },
     workspaces: [{ id: workspaceId, accountId, name: "Personal" }],
   } as unknown as AppContextValue;
-  return { context, updates, reads: () => reads };
+  return { context, updates, decisions, reads: () => reads };
 }
 
 async function render(context: AppContextValue, page: () => ReactNode, at = "/") {
@@ -593,3 +604,60 @@ test("Inbox settings live in Preferences; the Inbox page has no subtitle and one
     await without.unmount();
   }
 });
+
+const sendEmail = item(1, {
+  kind: "approval",
+  sourceKey: "approval-1",
+  title: "Send email",
+  sessionTitle: "Reply to Kari",
+  body: "",
+});
+const approveButton = () =>
+  [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+    (each) => each.textContent?.trim() === "Approve",
+  )!;
+
+test("approving from the inbox never uses up an action whose account lacks the access", async () => {
+  const { context, decisions } = fixture([sendEmail], {
+    review: {
+      status: "pending",
+      accessNeeded: {
+        connectionId: "conn-1",
+        providerDomain: "gmailmcp.googleapis.com",
+        scopes: ["https://www.googleapis.com/auth/gmail.compose"],
+      },
+    },
+  });
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    await settle();
+    await actRun(() => approveButton().click());
+    await settle();
+    await actRun(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    // Its card in the chat asks the provider first, so the chat opens instead.
+    expect(decisions).toEqual([]);
+    expect(view.router.state.location.pathname).toBe(
+      `/workspaces/${workspaceId}/sessions/${sendEmail.sessionId}`,
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+
+for (const [name, review] of [
+  ["has its access", { status: "pending" }],
+  ["has no saved review", undefined],
+] as const)
+  test(`approving from the inbox goes through when the action ${name}`, async () => {
+    const { context, decisions } = fixture([sendEmail], { review });
+    const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+    try {
+      await settle();
+      await actRun(() => approveButton().click());
+      await settle();
+      expect(decisions).toEqual([{ approvalId: "approval-1", decision: "approve" }]);
+      expect(view.router.state.location.pathname).toBe("/");
+    } finally {
+      await view.unmount();
+    }
+  });
