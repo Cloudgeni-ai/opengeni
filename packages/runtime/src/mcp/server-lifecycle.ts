@@ -1,5 +1,6 @@
 import { type MCPServer, connectMcpServers } from "@openai/agents";
 import type { Settings } from "@opengeni/config";
+import type { LocalMcpBridgeMissingAccess } from "@opengeni/capabilities";
 import type {
   McpAccountRouteLabel,
   ToolDisplayMetadata,
@@ -217,6 +218,10 @@ export class DeferredPreparedMcpServer implements MCPServer {
   /** The connected account this server reaches, once prepared. */
   connectedAccountRoute(): McpAccountRouteLabel | undefined {
     return this.preparedTarget?.connectedAccountRoute();
+  }
+
+  missingToolAccess(modelName: string): LocalMcpBridgeMissingAccess | undefined {
+    return this.preparedTarget?.missingToolAccess(modelName);
   }
 
   async reviewContext(

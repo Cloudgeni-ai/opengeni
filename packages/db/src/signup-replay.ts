@@ -10,44 +10,41 @@ import type { Database } from "./database";
 import { rawRows } from "./database";
 import { signupMailDomainKind, type SignupMailDomainKind } from "./signup-mail-domains";
 import {
+  CARD_NEVER_CLEARS_POLICY_VERSIONS,
+  PROMOTION_DETECTOR_ACTOR,
   readSignupNetworkVelocitySettings,
-  type SignupNetworkVelocitySettings,
 } from "./signup-network";
+import {
+  countedDecision,
+  recordAt,
+  setUpAt,
+  signupPeersAt,
+  signupRuleSettings,
+  type SignupHistoryEntry,
+  type StoredSignup,
+} from "./signup-peers";
 import {
   emailCluster,
   signupRuleMatches,
   SIGNUP_RULE_EVALUATION_WINDOW,
-  type SignupDecision,
   type SignupPeers,
   type SignupRecord,
   type SignupRuleMatch,
   type SignupRuleSettings,
 } from "./signup-rules";
 
-const DETECTOR = "service:promotion-detector";
 const SIGNUP_POLICIES: readonly string[] = [
   "ip-velocity-v1",
   "denied-network-v1",
   "email-cluster-v1",
 ];
-/** Automatic holds a verified card never clears (migration 2161). */
-const CARD_NEVER_CLEARS: readonly string[] = ["farm-signals-v1", "linked-owner-v1"];
+const CARD_NEVER_CLEARS: readonly string[] = CARD_NEVER_CLEARS_POLICY_VERSIONS;
 
-export type SignupHistoryEntry = SignupDecision & {
-  actor: string;
-  ruleId: string;
-  at: number;
-  settingsRevision: number | null;
-};
-
-export type SignupReplaySubject = {
-  record: SignupRecord;
+export type SignupReplaySubject = StoredSignup & {
   /** False when the organization is gone: it still counts as a peer. */
   exists: boolean;
   /** The mail domain's class by this release's lists, null without an address. */
   currentMailKind: SignupMailDomainKind | null;
-  /** Oldest first. */
-  history: SignupHistoryEntry[];
   paying: boolean;
   boughtCredit: boolean;
   verifiedCard: boolean;
@@ -104,101 +101,15 @@ export type SignupReplayReport = {
     underOtherSettings: number;
   };
   /**
-   * With "a verified card clears an automatic hold" switched on: an
-   * unanswered card request no longer counts against others on its network.
+   * If a card had cleared every automatic hold it can clear: such a hold then
+   * no longer counts against others on its network. The most that switching
+   * "a verified card clears an automatic hold" on can free this way; an
+   * unanswered request still counts.
    */
   withCardClearing: { held: number; noLongerHeld: number };
   /** Mail domains whose stored class differs from this release's lists. */
   mailDomainClasses: { compared: number; different: number };
 };
-
-export function signupRuleSettings(settings: SignupNetworkVelocitySettings): SignupRuleSettings {
-  return {
-    revision: settings.revision,
-    mode: settings.mode,
-    windowHours: settings.windowHours,
-    exactHoldThreshold: settings.exactHoldThreshold,
-    prefixHoldThreshold: settings.prefixHoldThreshold,
-    deniedNetworkMode: settings.deniedNetworkMode ?? "off",
-    signInNetworkMode: settings.signInNetworkMode ?? "off",
-    emailDomainMode: settings.emailDomainMode ?? "observe",
-    emailDomainHoldThreshold: settings.emailDomainHoldThreshold ?? 3,
-    emailDomainWindowMinutes: settings.emailDomainWindowMinutes ?? 60,
-    burstMode: settings.burstMode ?? "enforce",
-    burstHoldThreshold: settings.burstHoldThreshold ?? 4,
-    burstWindowSeconds: settings.burstWindowSeconds ?? 10,
-    deniedDomainMode: settings.deniedDomainMode ?? "enforce",
-    deniedDomainHoldThreshold: settings.deniedDomainHoldThreshold ?? 2,
-    deniedDomainLookbackDays: settings.deniedDomainLookbackDays ?? 30,
-    disposableMailMode: settings.disposableMailMode ?? "enforce",
-    slowDomainMode: settings.slowDomainMode ?? "enforce",
-    slowDomainHoldThreshold: settings.slowDomainHoldThreshold ?? 3,
-    slowDomainWindowHours: settings.slowDomainWindowHours ?? 24,
-  };
-}
-
-const setUpAt = (record: SignupRecord) =>
-  record.network?.setUpAt ?? record.ownerSetUpAt ?? record.mail?.setUpAt ?? null;
-
-/** The stored signups by the keys the rules group on, as they stood at a time. */
-export function signupPeersAt(
-  subjects: readonly SignupReplaySubject[],
-): (at: number, decisionOf?: (entry: SignupHistoryEntry) => string) => SignupPeers {
-  const group = () => new Map<string, SignupRecord[]>();
-  const [addresses, prefixes, signIns, domains] = [group(), group(), group(), group()];
-  const add = (map: Map<string, SignupRecord[]>, key: string, record: SignupRecord) => {
-    const known = map.get(key);
-    if (known) known.push(record);
-    else map.set(key, [record]);
-  };
-  const history = new Map<string, SignupHistoryEntry[]>();
-  const mails: SignupRecord[] = [];
-  for (const { record, history: entries } of subjects) {
-    if (record.network) {
-      add(addresses, record.network.addressHash, record);
-      add(prefixes, record.network.prefixHash, record);
-    }
-    for (const seen of record.signIns) add(signIns, seen.addressHash, record);
-    if (record.mail) mails.push(record);
-    if (record.mail?.domainHash) add(domains, record.mail.domainHash, record);
-    if (entries.length > 0) history.set(record.accountId, entries);
-  }
-  mails.sort((a, b) => a.mail!.setUpAt - b.mail!.setUpAt);
-  const firstFrom = (time: number) => {
-    let low = 0;
-    let high = mails.length;
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      if (mails[middle]!.mail!.setUpAt < time) low = middle + 1;
-      else high = middle;
-    }
-    return low;
-  };
-  return (at, decisionOf = (entry) => entry.decision) => {
-    const known = (records: readonly SignupRecord[] | undefined) =>
-      (records ?? []).filter((record) => (setUpAt(record) ?? at) <= at);
-    return {
-      byAddress: (hash) => known(addresses.get(hash)),
-      byPrefix: (hash) => known(prefixes.get(hash)),
-      bySignInAddress: (hash) => known(signIns.get(hash)),
-      byDomain: (hash) => known(domains.get(hash)).map((record) => recordAt(record, at)),
-      setUpBetween: (from, to) => mails.slice(firstFrom(from), firstFrom(Math.min(to, at) + 1)),
-      decision: (accountId) => {
-        const entry = history
-          .get(accountId)
-          ?.filter((candidate) => candidate.at <= at)
-          .at(-1);
-        return entry ? { decision: decisionOf(entry), policyVersion: entry.policyVersion } : null;
-      },
-    };
-  };
-}
-
-/** The record without a first model call that came later. */
-function recordAt(record: SignupRecord, at: number): SignupRecord {
-  if (!record.mail?.firstAdmittedAt || record.mail.firstAdmittedAt <= at) return record;
-  return { ...record, mail: { ...record.mail, firstAdmittedAt: null } };
-}
 
 /**
  * The rules that match an organization at the end of its evaluation, plus the
@@ -271,12 +182,14 @@ export function replaySignups(snapshot: SignupReplaySnapshot): SignupReplayRepor
   const { settings, now, subjects } = snapshot;
   const replayed = subjects.filter((subject) => subject.exists && setUpAt(subject.record) !== null);
   const peersAt = signupPeersAt(subjects);
-  const asCardRequest = (entry: SignupHistoryEntry) =>
-    entry.decision === "held" &&
-    entry.actor === DETECTOR &&
-    !CARD_NEVER_CLEARS.includes(entry.policyVersion)
-      ? "verification_required"
-      : entry.decision;
+  const ifCleared = (entry: SignupHistoryEntry) => {
+    const decision = countedDecision(entry);
+    return decision === "held" &&
+      entry.actor === PROMOTION_DETECTOR_ACTOR &&
+      !CARD_NEVER_CLEARS.includes(entry.policyVersion)
+      ? "eligible"
+      : decision;
+  };
   const times = replayed.map((subject) => setUpAt(subject.record)!);
   const oldest = times.reduce((least, time) => Math.min(least, time), Infinity);
   const report: SignupReplayReport = {
@@ -321,13 +234,13 @@ export function replaySignups(snapshot: SignupReplaySnapshot): SignupReplayRepor
     const holds = matches.filter((match) => match.hold);
     if (holds.length > 0) {
       count(report.held, subject);
-      const still = replayOne(settings, record, (at) => peersAt(at, asCardRequest), now);
+      const still = replayOne(settings, record, (at) => peersAt(at, ifCleared), now);
       report.withCardClearing[still.some((match) => match.hold) ? "held" : "noLongerHeld"] += 1;
     }
     const stored = history.find(
       (entry) =>
-        entry.actor === DETECTOR &&
-        (entry.decision === "held" || entry.decision === "verification_required") &&
+        entry.actor === PROMOTION_DETECTOR_ACTOR &&
+        countedDecision(entry) === "held" &&
         SIGNUP_POLICIES.includes(entry.policyVersion),
     );
     if (!stored) {

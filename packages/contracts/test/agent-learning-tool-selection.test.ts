@@ -25,10 +25,8 @@ describe("current Agent learning tool selection", () => {
     expect(currentAgentLearningToolSelection(["memory_correct"])).toEqual([]);
     expect(currentAgentLearningToolSelection(["memory_search"])).not.toContain("knowledge_save");
   });
-  test("keeps only confirmation recovery from an old remember selection", () => {
-    expect(currentAgentLearningToolSelection(["remember", "remember_confirm"])).toEqual([
-      "remember_confirm",
-    ]);
+  test("an old remember selection selects nothing", () => {
+    expect(currentAgentLearningToolSelection(["remember", "remember_confirm"])).toEqual([]);
     expect(DEFAULT_FIRST_PARTY_MCP_TOOLS).not.toContain("remember_confirm");
   });
   test("new defaults contain only the current learning surfaces", () => {

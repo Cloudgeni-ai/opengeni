@@ -53,6 +53,11 @@ describe("external vault connection metadata", () => {
     ).toBeNull();
   });
 
+  test("an account name PostgreSQL cannot store is cleaned", () => {
+    const metadata = externalVaultConnectionMetadata({ ...details, accountName: "Team\0 \ud83d" });
+    expect(externalVaultConnectionDetails(metadata)?.accountName).toBe("Team\ufffd \ufffd");
+  });
+
   test("checks domain, kind and personal ownership rather than labels", () => {
     const connection = {
       providerDomain: "vault:external",

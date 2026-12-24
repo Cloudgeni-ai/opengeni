@@ -103,11 +103,9 @@ function extractContent(root: GmailPart | undefined): {
       });
     } else if (part.body?.data) {
       try {
-        const charset =
-          /charset\s*=\s*["']?([^;\s"']+)/iu.exec(headers["content-type"] ?? "")?.[1] ?? "utf-8";
-        const decoded = new TextDecoder(charset, { fatal: true }).decode(
-          decodeBinary(part.body.data),
-        );
+        const charset = /charset\s*=\s*["']?([^;\s"']+)/iu.exec(headers["content-type"] ?? "")?.[1];
+        const { text: decoded, exact } = decodeText(decodeBinary(part.body.data), charset);
+        if (!exact) decodingErrors.push(part.partId ?? "");
         if (part.mimeType === "text/plain") {
           truncated ||= plain.length + decoded.length + (plain ? 1 : 0) > MAX_BODY_CHARS;
           plain = appendBounded(plain, decoded, MAX_BODY_CHARS);
@@ -131,6 +129,35 @@ function extractContent(root: GmailPart | undefined): {
     truncated: truncated || pending.length > 0,
     decodingErrors,
   };
+}
+
+/**
+ * Gmail returns a text body already converted to UTF-8 while its header still
+ * names the sender's charset, so the declared charset only applies to bytes
+ * that aren't UTF-8 text. NUL (UTF-16) and ESC (ISO-2022) mark unconverted
+ * bytes that would pass as UTF-8. Bytes the charset can't read become U+FFFD
+ * so the rest of the body survives.
+ */
+function decodeText(
+  bytes: Uint8Array,
+  charset: string | undefined,
+): { text: string; exact: boolean } {
+  const converted = !bytes.includes(0x00) && !bytes.includes(0x1b);
+  for (const label of converted ? ["utf-8", charset] : [charset, "utf-8"]) {
+    if (!label) continue;
+    try {
+      return { text: new TextDecoder(label, { fatal: true }).decode(bytes), exact: true };
+    } catch {
+      // Not this charset, or not one this runtime knows.
+    }
+  }
+  let lenient = new TextDecoder("utf-8");
+  try {
+    if (charset) lenient = new TextDecoder(charset);
+  } catch {
+    // An unknown charset reads as UTF-8.
+  }
+  return { text: lenient.decode(bytes), exact: false };
 }
 
 export function messageView(value: unknown): "metadata" | "minimal" | "full" {

@@ -33,6 +33,7 @@ export const RUNTIME_SOURCE_FILES = [
   "packages/runtime/src/sandbox/selfhosted/op-stream/consumer.ts",
   "packages/runtime/src/sandbox/selfhosted/op-stream/control.ts",
   "packages/runtime/src/sandbox/selfhosted/op-stream/errors.ts",
+  "packages/runtime/src/sandbox/selfhosted/op-stream/read-checkpoints.ts",
   "packages/runtime/src/sandbox/selfhosted/op-stream/types.ts",
   "packages/runtime/src/sandbox/selfhosted/op-testing.ts",
   "packages/runtime/src/sandbox/selfhosted/op-transport.ts",

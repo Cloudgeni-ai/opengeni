@@ -103,3 +103,25 @@ test("a reply shows its recipients once, with its own message and attachments", 
   expect(labels).toContain("/body/message/body");
   expect(labels).toContain("/body/message/attachments");
 });
+
+test("an attachment whose size the provider didn't give shows its name alone", () => {
+  const email = {
+    from: "",
+    to: "ann@example.com",
+    cc: "",
+    bcc: "",
+    subject: "Plan",
+    textBody: "Hi",
+    htmlBody: "",
+    contentSha256: "a".repeat(64),
+    attachments: [
+      { name: "a.pdf", mediaType: "application/pdf", bytes: 0 },
+      { name: "b.pdf", mediaType: "application/pdf", bytes: 2000 },
+    ],
+  };
+  expect(rows({}, { kind: "api", email })).toContainEqual([
+    "/$email/attachments",
+    "Attachments",
+    "a.pdf\nb.pdf (2 KB)",
+  ]);
+});
