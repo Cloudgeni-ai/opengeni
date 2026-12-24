@@ -148,7 +148,18 @@ test("API database reads stalled pages only when every API pod is stuck", async 
       alert_rule_test: [quiet(18), quiet(35)],
     },
   ];
-  expectRulesPass(promtool, [{ ...group, rules: [rule] }], { tests });
+  // Prometheus 3 stores the "10" bucket as le="10.0"; Prometheus 2 keeps le="10".
+  const bothBounds = ["10", "10.0"].flatMap((bound) =>
+    tests.map((each) => ({
+      ...each,
+      name: `${each.name} (le="${bound}")`,
+      input_series: each.input_series.map((input) => ({
+        ...input,
+        series: input.series.replace('le="10"', `le="${bound}"`),
+      })),
+    })),
+  );
+  expectRulesPass(promtool, [{ ...group, rules: [rule] }], { tests: bothBounds });
 }, 180_000);
 
 // A replica that can't read the database repeats its last counts. Those must

@@ -1844,13 +1844,14 @@ spec:
         # outage too, so slower admissions do not count. A pod that works
         # admits at least the count read each scrape starts.
         - alert: OpenGeniApiDatabaseReadsStalled
+          # Prometheus 3 stores the "10" bucket as le="10.0".
           expr: |
             min by (namespace, release) (
               min_over_time(opengeni_database_pool_transactions_waiting{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},pool="api"}[5m])
             ) > 0
             unless
             sum by (namespace, release) (
-              increase(opengeni_database_pool_transaction_admission_seconds_bucket{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},pool="api",outcome="completed",le="10"}[5m])
+              increase(opengeni_database_pool_transaction_admission_seconds_bucket{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},pool="api",outcome="completed",le=~"10(\\.0)?"}[5m])
             ) > 0
           for: 1m
           labels:
