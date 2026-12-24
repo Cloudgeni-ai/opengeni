@@ -18,6 +18,7 @@ import {
   missingAccessViolations,
 } from "../src/runtime-posture/contract";
 import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
+import { classifyRuntimeDatabasePosture } from "../src/runtime-posture/readiness";
 
 // An installation may keep tables of its own beside ours. The release before the
 // runtime access contract accepts such a table by its shape alone; the contract
@@ -175,6 +176,16 @@ const asOwner = ({ owned, schema }: Installation, statements: string) =>
     ),
   );
 
+/** What a running process makes of it: a fatal finding stops it, a degraded one is reported. */
+async function readiness({ client, schema, role }: Installation) {
+  const options = { rlsStrategy: "force", targetSchema: schema, expectedRole: role } as const;
+  const { fatal, degraded } = classifyRuntimeDatabasePosture(
+    await inspectRuntimeDatabasePosture(client.db, options),
+    options,
+  );
+  return { fatal, degraded };
+}
+
 async function violations(
   { client, schema, role }: Installation,
   evaluate: typeof missingAccessViolations = evaluateRuntimeDatabasePosture,
@@ -284,22 +295,58 @@ describe.each([
       ),
     ).toEqual([]);
 
-    // A declared right that goes missing is reported, and provisioning brings it back.
+    // Some declared rights that go missing stop nothing, and provisioning brings them back.
     await owned.admin.unsafe(
-      `REVOKE UPDATE (title), DELETE ON ${schema}.crm_invoices FROM "${role}"`,
+      `REVOKE UPDATE (title), DELETE ON ${schema}.crm_invoices FROM "${role}";
+       REVOKE DELETE ON ${schema}.crm_orders FROM "${role}";`,
     );
-    expect(await violations(installation)).toEqual(
-      expect.arrayContaining([
-        "runtime role lacks the declared DELETE on table target.crm_invoices",
-        "runtime role lacks the declared UPDATE (title) on table target.crm_invoices",
-      ]),
-    );
+    const missing = [
+      "runtime role lacks the declared DELETE on table target.crm_invoices",
+      "runtime role lacks the declared UPDATE (title) on table target.crm_invoices",
+      "runtime role lacks the declared DELETE on table target.crm_orders",
+    ];
+    expect(await readiness(installation)).toEqual({ fatal: [], degraded: missing });
+    expect(await violations(installation)).toEqual(missing);
     await installation.provision();
     expect(await violations(installation)).toEqual([]);
-    // One on a table that is gone is not missing.
+    // A column that is gone is not missing, and neither is a table.
+    await asOwner(installation, "ALTER TABLE crm_invoices DROP COLUMN title");
+    expect(await readiness(installation)).toEqual({ fatal: [], degraded: [] });
+    await installation.provision();
     await asOwner(installation, "DROP TABLE crm_orders");
-    expect(await violations(installation)).toEqual([]);
+    expect(await readiness(installation)).toEqual({ fatal: [], degraded: [] });
     await installation.provision();
+
+    // Another table of that name stays closed while anything of its shape is missing.
+    for (const unguarded of [
+      `CREATE TABLE crm_orders (id uuid);
+       ALTER TABLE crm_orders ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;`,
+      `CREATE TABLE crm_base (id uuid); ALTER TABLE crm_orders INHERIT crm_base;
+       CREATE POLICY own_rows ON crm_orders USING (true);`,
+      `ALTER TABLE crm_orders NO INHERIT crm_base, NO FORCE ROW LEVEL SECURITY;
+       DROP TABLE crm_base;`,
+      "ALTER TABLE crm_orders DISABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;",
+    ]) {
+      await asOwner(installation, unguarded);
+      await installation.provision();
+      expect({
+        unguarded,
+        rights: (await granted(installation)).filter((right) => right.startsWith("crm_orders")),
+      }).toEqual({ unguarded, rights: [] });
+    }
+    expect(await readiness(installation)).toEqual({
+      fatal: [],
+      degraded: ["DELETE", "INSERT", "SELECT", "UPDATE"].map(
+        (right) =>
+          `runtime role lacks the declared ${right} on table target.crm_orders; provisioning grants it once the table has forced row security, a policy and no parent or child`,
+      ),
+    });
+    await asOwner(installation, "ALTER TABLE crm_orders ENABLE ROW LEVEL SECURITY");
+    await installation.provision();
+    expect(await readiness(installation)).toEqual({ fatal: [], degraded: [] });
+    expect(
+      (await granted(installation)).filter((right) => right.startsWith("crm_orders")),
+    ).toHaveLength(4);
 
     // The upgrade did this once: a table added later must be declared.
     const later = `

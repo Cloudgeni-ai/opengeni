@@ -3598,7 +3598,7 @@ describe("runtime database posture evaluator", () => {
     );
   });
 
-  test("accepts grants on an unknown securely shaped table only when its row declares exactly them", () => {
+  test("accepts grants on an unknown securely shaped table only when its row covers them", () => {
     const posture = safePosture();
     const table: RuntimeTablePosture = { ...posture.tables[0]!, name: "future_tenant_rows" };
     posture.tables.push(table);
@@ -3624,12 +3624,12 @@ describe("runtime database posture evaluator", () => {
       expect(findings(...rows)).toContain(excess("SELECT, INSERT, UPDATE, DELETE"));
     }
 
-    // A row may not promise more than the runtime holds either.
+    // Holding less than the row says is no excess; the missing rights are reported on their own.
     Object.assign(table, { insert: false, update: false, delete: false });
-    expect(findings(declaredAccess("future_tenant_rows"))).toContain(excess("SELECT"));
+    expect(findings(declaredAccess("future_tenant_rows"))).toEqual([]);
     expect(findings(declaredAccess("future_tenant_rows", { rights: ["SELECT"] }))).toEqual([]);
 
-    // A right limited to columns must name exactly those columns.
+    // A right held on some columns needs a row that names those, or the whole table.
     for (const right of ["UPDATE", "INSERT"]) {
       Object.assign(table, {
         columnPrivileges: [right],
@@ -3638,12 +3638,11 @@ describe("runtime database posture evaluator", () => {
       const limited = (rights: string[], columnRights: Record<string, string[]> = {}) =>
         findings(declaredAccess("future_tenant_rows", { rights, columnRights }));
       expect(limited(["SELECT"], { [right]: ["state", "title"] })).toEqual([]);
+      expect(limited(["SELECT", right])).toEqual([]);
+      expect(limited(["SELECT"], { [right]: ["title", "state", "owner"] })).toEqual([]);
       expect(limited(["SELECT"])).not.toEqual([]);
-      expect(limited(["SELECT", right])).not.toEqual([]);
       expect(limited(["SELECT"], { DELETE: ["state", "title"] })).not.toEqual([]);
-      for (const columns of [["title"], ["title", "state", "owner"]]) {
-        expect(limited(["SELECT"], { [right]: columns })).not.toEqual([]);
-      }
+      expect(limited(["SELECT"], { [right]: ["title"] })).not.toEqual([]);
     }
   });
 

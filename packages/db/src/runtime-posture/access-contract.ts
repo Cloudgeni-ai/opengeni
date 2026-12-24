@@ -22,7 +22,7 @@ import type {
  * runtime holds a right on that table or routine.
  *
  * Readiness uses it for two things. An object newer than this binary may hold
- * runtime rights only when its row says the same; objects the binary knows keep
+ * runtime rights only when its row covers them; objects the binary knows keep
  * their exact checks. And a declared right that the runtime does not hold is
  * reported. {@link runtimeAccessContractDifferences} compares all of it with the
  * catalog, for CI.
@@ -35,15 +35,8 @@ type CatalogObjects = Pick<
   "tables" | "privateTables" | "targetRoutines" | "privateRoutines"
 >;
 
-const TABLE_RIGHTS = [
-  "SELECT",
-  "INSERT",
-  "UPDATE",
-  "DELETE",
-  "TRUNCATE",
-  "REFERENCES",
-  "TRIGGER",
-] as const;
+const ROW_RIGHTS = ["SELECT", "INSERT", "UPDATE", "DELETE"] as const;
+const TABLE_RIGHTS = [...ROW_RIGHTS, "TRUNCATE", "REFERENCES", "TRIGGER"] as const;
 
 export function runtimeAccessKey({ kind, schema, name }: RuntimeAccessKey): string {
   return `${kind} ${schema}.${name}`;
@@ -72,7 +65,25 @@ function declaredRights({ rights, columnRights }: RuntimeAccessDeclaration): str
   ].sort();
 }
 
-export function declaresExactly(
+/**
+ * Whether the row covers every row right the runtime holds on the table, so a
+ * right taken away leaves nothing in excess. TRUNCATE and the like cannot be
+ * declared; readiness refuses them by name.
+ */
+export function rowRightsAreCovered(
+  table: AnyTable,
+  declaration: RuntimeAccessDeclaration | undefined,
+): boolean {
+  return ROW_RIGHTS.every((right) => {
+    if (declaration?.rights.includes(right)) return true;
+    if (table[right.toLowerCase() as Lowercase<typeof right>]) return false;
+    if (!table.columnPrivileges?.includes(right)) return true;
+    const declared = declaration?.columnRights[right] ?? [];
+    return table.columnRights?.[right]?.every((column) => declared.includes(column)) === true;
+  });
+}
+
+function declaresExactly(
   declaration: RuntimeAccessDeclaration | undefined,
   held: readonly string[],
 ): boolean {
@@ -155,8 +166,8 @@ const MISSING_ACCESS_ROUTINE = "missing_runtime_access(name)";
 /**
  * Declared rights the connected role does not hold, each as a sentence. An
  * object that no longer exists is not one of them: nothing can be held on it,
- * and an operator may drop a table of their own. A private routine this binary
- * requires has its own finding, so it is left out here.
+ * and an operator may drop a table of their own, or a column. A private routine
+ * this binary requires has its own finding, so it is left out here.
  */
 export async function readMissingRuntimeAccess(
   db: Pick<Database, "execute">,
@@ -169,8 +180,9 @@ export async function readMissingRuntimeAccess(
     schema: string;
     name: string;
     privilege: string;
+    guarded: boolean;
   }>(sql`
-    select object_kind as kind, object_schema as schema, object_name as name, privilege
+    select object_kind as kind, object_schema as schema, object_name as name, privilege, guarded
     from opengeni_private.missing_runtime_access(current_user)
     order by object_kind, object_schema, object_name, privilege`);
   const required = new Set(
@@ -178,11 +190,19 @@ export async function readMissingRuntimeAccess(
       .filter(runtimeRequiresPrivateRoutineExecute)
       .map(({ name }) => runtimeAccessKey({ kind: "routine", schema: "opengeni_private", name })),
   );
-  return Array.from(rows, ({ kind, schema, name, privilege }) =>
-    required.has(runtimeAccessKey({ kind, schema, name }))
-      ? []
-      : [`runtime role lacks the declared ${privilege} on ${kind} ${schema}.${name}`],
-  ).flat();
+  return Array.from(rows, ({ kind, schema, name, privilege, guarded }) => {
+    if (required.has(runtimeAccessKey({ kind, schema, name }))) return [];
+    const known = (schema === "target" ? DECLARED_TARGET_TABLES : DECLARED_PRIVATE_TABLES).has(
+      name,
+    );
+    return [
+      `runtime role lacks the declared ${privilege} on ${kind} ${schema}.${name}${
+        guarded || known
+          ? ""
+          : "; provisioning grants it once the table has forced row security, a policy and no parent or child"
+      }`,
+    ];
+  }).flat();
 }
 
 /**

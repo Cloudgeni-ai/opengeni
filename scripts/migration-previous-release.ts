@@ -1251,26 +1251,104 @@ export function migrationRemovals(
 /** The migration that creates the access contract, whatever number it got. */
 const ACCESS_CONTRACT_MIGRATION = /^\d{4}_runtime_access_contract\.sql$/;
 
+/** Rights on these are outside the access contract. */
+const OUTSIDE_ACCESS_CONTRACT =
+  /\bON\s+(?:DATABASE|DOMAIN|FOREIGN|LANGUAGE|LARGE|PARAMETER|TABLESPACE|TYPE)\b/i;
+/** Another owner means other rights: the runtime role holds what a role it is in owns. */
+const OWNER_CHANGE =
+  /^ALTER\s+(?:TABLE|(?:MATERIALIZED\s+)?VIEW|FUNCTION|PROCEDURE|ROUTINE|%\w)\b.*\bOWNER\s+TO\b|^(?:REASSIGN|DROP)\s+OWNED\b/i;
+
+/**
+ * Whether a migration changes rights in a way that names no object to remove
+ * or grant on, so {@link migrationOperations} has nothing for it: default
+ * privileges, another owner, a role granted to a role, and a REVOKE on columns.
+ */
+function changesAccessWithoutOperation(sql: string): boolean {
+  const statements = splitStatements(sql.replace(/^\uFEFF/, "").replaceAll("\r\n", "\n"));
+  const helpers = calledHelperBodies(statements);
+  return statements
+    .flatMap((statement, index) => executableFragments(statement, helpers.has(index)))
+    .some((fragment) => {
+      const text = /\b(?:REVOKE|GRANT|DROP|ALTER|REASSIGN)\b.*/i.exec(fragment.text)?.[0] ?? "";
+      if (/^ALTER\s+DEFAULT\s+PRIVILEGES\b/i.test(text) || OWNER_CHANGE.test(text)) return true;
+      return (
+        /^(?:GRANT\b.*\bTO|REVOKE\b.*\bFROM)\b/i.test(text) &&
+        !OUTSIDE_ACCESS_CONTRACT.test(text) &&
+        fragmentOperations(fragment).length === 0
+      );
+    });
+}
+
+/**
+ * Which overloads of `names` exist once `files` have run, as far as their SQL
+ * can be read. Only statements that mention a name are parsed: the baseline is
+ * a schema dump of several megabytes.
+ */
+function overloadsAfter(
+  files: readonly string[],
+  read: (file: string) => string,
+  names: readonly string[],
+): ObjectRef[] {
+  const mentions = (text: string) => names.some((name) => text.toLowerCase().includes(name));
+  let routines: ObjectRef[] = [];
+  for (const operation of files
+    .map(read)
+    .filter(mentions)
+    .flatMap((sql) => migrationOperations(splitStatements(sql).filter(mentions).join(";\n")))) {
+    const { op, target } = operation;
+    if (target.kind !== "routine") continue;
+    if (op === "create") routines.push(target);
+    if (op === "drop" || op === "rename")
+      routines = routines.filter((routine) => !sameRoutine(routine, target));
+  }
+  return routines;
+}
+
+/** The same signature, in schemas that may be the same: one may be unwritten or a placeholder. */
+function sameRoutine(a: ObjectRef, b: ObjectRef): boolean {
+  return sameObject(a, b) && (!a.schema || !b.schema || a.schema === b.schema);
+}
+
 /**
  * An added migration that changes rights although it is numbered below the
  * access contract, once a release ships that one (`shipped` holds the files of
- * the merge base). Creating a routine counts, because PUBLIC can execute a new
- * one; `CREATE OR REPLACE` keeps the rights of the one it replaces.
+ * the merge base, which `read` reads). Creating a routine counts, because
+ * PUBLIC can execute a new one; `CREATE OR REPLACE` keeps the rights only of
+ * one that an earlier migration made.
  */
 export function undeclarableAccessFinding(
   file: string,
   sql: string,
   shipped: Iterable<string>,
+  read: (file: string) => string,
 ): PreviousReleaseFinding | null {
-  const contract = [...shipped].find((name) => ACCESS_CONTRACT_MIGRATION.test(name));
+  const names = [...shipped].sort();
+  const contract = names.find((name) => ACCESS_CONTRACT_MIGRATION.test(name));
   if (!contract || file > contract) return null;
-  const changesAccess = migrationOperations(sql).some((operation) => {
-    const { op, target } = operation;
-    if (op === "create") return target.kind === "routine" && !operation.replace;
-    if (target.kind === "all-in-schema") return target.allOf !== "sequences";
-    return ["routine", "table", "view", "dynamic"].includes(target.kind);
-  });
-  if (!changesAccess) return null;
+  const operations = migrationOperations(sql);
+  const replaced = operations.flatMap((operation) =>
+    operation.op === "create" && operation.target.kind === "routine" && operation.replace
+      ? [operation.target]
+      : [],
+  );
+  const changesAccess =
+    changesAccessWithoutOperation(sql) ||
+    operations.some((operation) => {
+      const { op, target } = operation;
+      if (op === "create") return target.kind === "routine" && !operation.replace;
+      if (target.kind === "all-in-schema") return target.allOf !== "sequences";
+      return ["routine", "table", "view", "dynamic"].includes(target.kind);
+    });
+  if (!changesAccess) {
+    if (replaced.length === 0) return null;
+    const earlier = overloadsAfter(
+      names.filter((name) => name.endsWith(".sql") && name < file),
+      read,
+      replaced.map(({ name }) => routineName(name).toLowerCase()),
+    );
+    if (replaced.every((target) => earlier.some((routine) => sameRoutine(routine, target))))
+      return null;
+  }
   return {
     file,
     kind: "undeclarable-access",

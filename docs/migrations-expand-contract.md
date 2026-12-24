@@ -262,7 +262,7 @@ schema or `opengeni_private` may have SELECT, INSERT, UPDATE and DELETE grants w
 forced, active for the runtime role, has at least one policy, and the runtime
 does not own it, and it has no inheritance or partition relationship. From
 2151 those grants must also be [declared](#declaring-runtime-access): the table
-needs a row with exactly the rights the runtime holds. Parent queries use the parent's ACL/RLS rather than a known child's contract, so these
+needs a row that names every right the runtime holds. Parent queries use the parent's ACL/RLS rather than a known child's contract, so these
 relationships require explicit compatibility review, even when the unknown
 child has no direct grants (a known parent still exposes it). TRUNCATE, REFERENCES,
 TRIGGER, MAINTAIN and other non-row privileges are never tolerated on unknown
@@ -334,11 +334,11 @@ afterwards has no row. Never write to the table directly.
 
 Provisioning ends by granting every declared right the role lacks
 (`opengeni_private.missing_runtime_access(role)` lists them), and readiness
-reports one that is missing as degraded: the process stays ready. A row for an object that no longer exists asks for
-nothing.
+reports one that is missing as degraded: the process stays ready. A row for an
+object or a column that no longer exists asks for nothing.
 
 Readiness also reads the rows of **objects newer than the running binary**. Such a table or `SECURITY DEFINER` routine may hold runtime rights only
-when its row names exactly those rights, and it still has to pass every
+when its row names them all, and it still has to pass every
 structural check: for a table the secure shape above; for a definer the owner of
 `sessions` as its owner, no PUBLIC EXECUTE, a pinned `search_path` of trusted
 schemas that ends with `pg_temp`, no trigger function and no catalog dependents
@@ -360,11 +360,16 @@ grants it names. It reads literal arguments only; any other form needs a
 `contract-step` reason, like dynamic SQL it can't read.
 
 **An operator's own tables** in these two schemas follow the same rule. 2151
-declared the ones it found, once, with exactly the rights they had, marked
+declared the ones it found, once, with the rights they had, marked
 `declared_by = 'operator'`: only those the release before it accepted, so an
-upgrade leaves a healthy installation ready and accepts nothing new. A table or
-`SECURITY DEFINER` function they add later needs its own declaration, run as the
-migration owner:
+upgrade leaves a healthy installation ready and accepts nothing new. A row names
+no role. With several application roles, provisioning gives each of them every
+right that any of them had on the table; use one role, or run the declaration
+below with less, if that is too much. Provisioning leaves a declared table of
+theirs closed while it lacks forced row security or a policy, or has a parent or
+child, for example one made again under the name of a table they dropped.
+Readiness reports it as degraded. A table or `SECURITY DEFINER` function they add
+later needs its own declaration, run as the migration owner:
 
 ```sql
 BEGIN;
@@ -376,7 +381,8 @@ COMMIT;
 **A migration numbered below 2151 can't declare**: on a new database it runs
 before the contract exists. `check:migration-previous-release` refuses a new one
 below that number that gives or takes a runtime right; give it the next free
-number instead.
+number instead. That includes a new routine, also one written as `CREATE OR
+REPLACE`, default privileges, another owner, and a role granted to a role.
 
 **A new definer the runtime must call takes one release** once the pinned
 production baseline contains 2151: create it, declare it and call it. While the

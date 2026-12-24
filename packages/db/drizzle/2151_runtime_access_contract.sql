@@ -1483,13 +1483,16 @@ BEGIN
 END $function$;
 
 -- Every declared right that a role does not hold, on objects that exist: what
--- readiness reports, and what provisioning grants at its end.
+-- readiness reports, and what provisioning grants at its end. "guarded" is false
+-- for a table whose rows the runtime would see without a policy: readiness
+-- refuses rights on one that no release knows, so provisioning leaves it closed.
+-- An operator may have dropped a declared table and made another of that name.
 -- SECURITY INVOKER: it reads the contract and the catalogs, nothing else.
 CREATE FUNCTION opengeni_private.missing_runtime_access(p_role name)
 RETURNS TABLE (
   object_kind text, object_schema text, object_name text,
   -- As GRANT takes them: 'UPDATE (title, state)' and 'TABLE things'.
-  privilege text, target text
+  privilege text, target text, guarded boolean
 )
 LANGUAGE sql STABLE SECURITY INVOKER AS $function$
   WITH declared AS MATERIALIZED (
@@ -1499,28 +1502,34 @@ LANGUAGE sql STABLE SECURITY INVOKER AS $function$
       ON n.nspname = CASE c.object_schema WHEN 'target' THEN current_schema() ELSE c.object_schema END
   ), tables AS (
     SELECT d.object_kind, d.object_schema, d.object_name, d.rights, d.column_rights, t.oid,
-      format('TABLE %I.%I', d.nspname, t.relname) AS target
+      format('TABLE %I.%I', d.nspname, t.relname) AS target,
+      t.relrowsecurity AND t.relforcerowsecurity
+        AND EXISTS (SELECT FROM pg_catalog.pg_policy p WHERE p.polrelid = t.oid)
+        AND NOT EXISTS (
+          SELECT FROM pg_catalog.pg_inherits i WHERE t.oid IN (i.inhrelid, i.inhparent)
+        ) AS guarded
     FROM declared d
     JOIN pg_catalog.pg_class t
       ON t.relnamespace = d.schema_oid AND t.relname = d.object_name AND t.relkind IN ('r', 'p')
     WHERE d.object_kind = 'table'
   )
-  SELECT t.object_kind, t.object_schema, t.object_name, whole.name, t.target
+  SELECT t.object_kind, t.object_schema, t.object_name, whole.name, t.target, t.guarded
   FROM tables t CROSS JOIN LATERAL unnest(t.rights) AS whole(name)
   WHERE NOT has_table_privilege(p_role, t.oid, whole.name)
   UNION ALL
   SELECT t.object_kind, t.object_schema, t.object_name,
-    format('%s (%s)', limited.name, string_agg(quote_ident(a.attname), ', ' ORDER BY a.attname)), t.target
+    format('%s (%s)', limited.name, string_agg(quote_ident(a.attname), ', ' ORDER BY a.attname)),
+    t.target, t.guarded
   FROM tables t
   CROSS JOIN LATERAL jsonb_each(t.column_rights) AS limited(name, columns)
   CROSS JOIN LATERAL jsonb_array_elements_text(limited.columns) AS declared_column(name)
   JOIN pg_catalog.pg_attribute a
     ON a.attrelid = t.oid AND a.attname = declared_column.name AND a.attnum > 0 AND NOT a.attisdropped
   WHERE NOT has_column_privilege(p_role, t.oid, a.attnum, limited.name)
-  GROUP BY t.object_kind, t.object_schema, t.object_name, limited.name, t.target
+  GROUP BY t.object_kind, t.object_schema, t.object_name, limited.name, t.target, t.guarded
   UNION ALL
   SELECT d.object_kind, d.object_schema, d.object_name, 'EXECUTE',
-    format('ROUTINE %I.%I(%s)', d.nspname, p.proname, pg_catalog.oidvectortypes(p.proargtypes))
+    format('ROUTINE %I.%I(%s)', d.nspname, p.proname, pg_catalog.oidvectortypes(p.proargtypes)), true
   FROM declared d
   JOIN pg_catalog.pg_proc p
     ON p.pronamespace = d.schema_oid AND p.proname = split_part(d.object_name, '(', 1)

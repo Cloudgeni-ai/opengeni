@@ -173,9 +173,23 @@ describe("migration previous-release guard", () => {
   });
 
   test("a migration numbered below the access contract may not change rights once that one shipped", () => {
-    const shipped = ["2150_things.sql", "2151_runtime_access_contract.sql", "2170_more_things.sql"];
+    const shipped = [
+      "0977_baseline.sql",
+      "2100_gone.sql",
+      "2150_things.sql",
+      "2151_runtime_access_contract.sql",
+      "2160_newer.sql",
+    ];
+    const contents: Record<string, string> = {
+      "0977_baseline.sql": `CREATE FUNCTION opengeni_private.kept_v1(p_id uuid) RETURNS void LANGUAGE sql AS $$ SELECT $$;
+        CREATE FUNCTION opengeni_private.gone_v1() RETURNS void LANGUAGE sql AS $$ SELECT $$;`,
+      "2100_gone.sql": "DROP FUNCTION opengeni_private.gone_v1();",
+      "2160_newer.sql":
+        "CREATE FUNCTION opengeni_private.newer_v1() RETURNS void LANGUAGE sql AS $$ SELECT $$;",
+    };
+    const read = (name: string) => contents[name] ?? "SELECT 1;";
     const finding = (body: string, name = "2149_late.sql", files: Iterable<string> = shipped) =>
-      undeclarableAccessFinding(name, rolling(body), files)?.kind ?? null;
+      undeclarableAccessFinding(name, rolling(body), files, read)?.kind ?? null;
     const grant = "GRANT SELECT ON things TO opengeni_app;";
     for (const body of [
       grant,
@@ -186,6 +200,22 @@ describe("migration previous-release guard", () => {
       "DROP TABLE things;",
       "ALTER TABLE things RENAME TO other_things;",
       "SELECT opengeni_private.declare_runtime_access('table', 'things', '{SELECT}');",
+      // New for the database: no earlier migration left a routine with this signature.
+      "CREATE OR REPLACE FUNCTION opengeni_private.new_v1() RETURNS void LANGUAGE sql AS $$ SELECT $$;",
+      "CREATE OR REPLACE FUNCTION opengeni_private.kept_v1(p_id text) RETURNS void LANGUAGE sql AS $$ SELECT $$;",
+      "CREATE OR REPLACE FUNCTION opengeni_private.gone_v1() RETURNS void LANGUAGE sql AS $$ SELECT $$;",
+      "CREATE OR REPLACE FUNCTION opengeni_private.newer_v1() RETURNS void LANGUAGE sql AS $$ SELECT $$;",
+      "ALTER DEFAULT PRIVILEGES IN SCHEMA opengeni_private GRANT SELECT ON TABLES TO opengeni_app;",
+      "DO $$ BEGIN EXECUTE format('ALTER DEFAULT PRIVILEGES REVOKE ALL ON TABLES FROM %I', 'app'); END $$;",
+      "ALTER TABLE things OWNER TO opengeni_app;",
+      "ALTER FUNCTION opengeni_private.kept_v1(uuid) OWNER TO other_role;",
+      "DO $$ BEGIN EXECUTE format('ALTER FUNCTION %I.%s OWNER TO %I', 'a', 'b()', 'app'); END $$;",
+      "REASSIGN OWNED BY old_role TO opengeni_app;",
+      "GRANT other_role TO opengeni_app;",
+      "REVOKE other_role FROM opengeni_app;",
+      "DO $$ BEGIN EXECUTE format('GRANT %I TO %I', 'other_role', 'app'); END $$;",
+      "GRANT UPDATE (title) ON things TO opengeni_app;",
+      "REVOKE UPDATE (title) ON things FROM opengeni_app;",
     ])
       expect({ body, finding: finding(body) }).toEqual({ body, finding: "undeclarable-access" });
     for (const body of [
@@ -193,6 +223,8 @@ describe("migration previous-release guard", () => {
       "ALTER TABLE things ADD COLUMN name text;",
       "CREATE OR REPLACE FUNCTION opengeni_private.kept_v1(uuid) RETURNS void LANGUAGE sql AS $$ SELECT $$;",
       "GRANT USAGE ON SEQUENCE things_id_seq TO opengeni_app;",
+      "GRANT CONNECT ON DATABASE opengeni TO opengeni_app;",
+      "ALTER SEQUENCE things_id_seq OWNER TO other_role;",
       "CREATE INDEX things_name_idx ON things (name);",
     ])
       expect({ body, finding: finding(body) }).toEqual({ body, finding: null });
@@ -209,6 +241,7 @@ describe("migration previous-release guard", () => {
         "2149_late.sql",
         `-- deployment-mode: maintenance\n${grant}`,
         shipped,
+        read,
       )?.detail,
     ).toContain("bun scripts/renumber-migration.ts 2149_late --next");
   });

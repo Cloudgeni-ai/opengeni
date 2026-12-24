@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   heldTableRights,
+  rowRightsAreCovered,
   runtimeAccessContractDifferences,
   runtimeAccessNewerThanThisBinary,
 } from "../src/runtime-posture/access-contract";
@@ -155,6 +156,37 @@ test("every kind of table right counts, on the table or on some of its columns",
     "TRIGGER",
     "TRUNCATE",
   ]);
+});
+
+test("a row covers the rights it names and any part of them, and nothing beyond", () => {
+  const things = row("table", "target", "things", ["SELECT", "DELETE"], {
+    UPDATE: ["title", "state"],
+  });
+  const update = (columns?: string[]) => ({
+    columnPrivileges: ["UPDATE"],
+    ...(columns ? { columnRights: { UPDATE: columns } } : {}),
+  });
+  const cases: [Partial<RuntimeTablePosture>, boolean][] = [
+    [{ select: true, delete: true, ...update(["state", "title"]) }, true],
+    // One right taken away, a column dropped, some columns of a right on them all.
+    [{ select: true, ...update(["state", "title"]) }, true],
+    [{ select: true, delete: true, ...update(["title"]) }, true],
+    [{ columnPrivileges: ["SELECT"], columnRights: { SELECT: ["title"] } }, true],
+    [{}, true],
+    // More than it names, on the table or on another column.
+    [{ select: true, insert: true }, false],
+    [{ update: true }, false],
+    [update(["title", "owner"]), false],
+    // Columns the inspection did not name can't be compared.
+    [update(), false],
+  ];
+  for (const [held, covered] of cases)
+    expect({ held, covered: rowRightsAreCovered(table("things", held), things) }).toEqual({
+      held,
+      covered,
+    });
+  expect(rowRightsAreCovered(table("things"), undefined)).toBe(true);
+  expect(rowRightsAreCovered(table("things", { select: true }), undefined)).toBe(false);
 });
 
 test("readiness reads rows only for newer objects whose rights need one", () => {

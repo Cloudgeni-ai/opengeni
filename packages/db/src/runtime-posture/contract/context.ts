@@ -1,6 +1,5 @@
 import {
-  declaresExactly,
-  heldTableRights,
+  rowRightsAreCovered,
   runtimeAccessKey,
   untrustedRuntimeAccessContract,
 } from "../access-contract";
@@ -14,7 +13,6 @@ import {
 } from "../routine-privileges";
 import {
   FORCE_RLS_TABLES,
-  FULL_DML_PRIVILEGES,
   PROTECTED_NO_DIRECT_DML_TABLES,
   RUNTIME_TABLE_PRIVILEGES,
   SUBSCRIPTION_CUTOVER_READ_ONLY_TABLES,
@@ -131,24 +129,19 @@ export function contractContext(
   const accessSchema = (schema: string) =>
     schema === "opengeni_private" ? ("opengeni_private" as const) : ("target" as const);
   /**
-   * A table newer than this binary: its runtime row rights, if any, are exactly
-   * the declared ones. TRUNCATE and the like cannot be declared; they are
-   * refused by name.
+   * A table newer than this binary: the runtime holds no row right beyond the
+   * declared ones. One that it lacks is reported without stopping the process.
    */
   const rowRightsAreDeclared = (
     table: RuntimeTablePosture | RuntimePrivateTablePosture,
     schema: string,
   ) => {
-    const held = heldTableRights(table).filter((right) =>
-      FULL_DML_PRIVILEGES.some((privilege) => right.split(" ")[0] === privilege),
-    );
-    if (held.length === 0) return true;
     const key = runtimeAccessKey({
       kind: "table",
       schema: accessSchema(schema),
       name: table.name,
     });
-    return declaresExactly(declaredAccess.get(key), held);
+    return rowRightsAreCovered(table, declaredAccess.get(key));
   };
   /** A definer newer than this binary: declared for the runtime, and safe by its own shape. */
   const isDeclaredDefiner = (routine: RuntimeRoutinePosture, schema: string) => {

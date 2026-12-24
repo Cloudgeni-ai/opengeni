@@ -193,7 +193,9 @@ async function main(): Promise<void> {
         new Set(dropped),
       ),
     );
-    const undeclarable = undeclarableAccessFinding(file, sql, shipped);
+    const undeclarable = undeclarableAccessFinding(file, sql, shipped, (name) =>
+      readFileSync(join(root, MIGRATIONS_DIR, name), "utf8"),
+    );
     if (undeclarable) findings.push(undeclarable);
     for (const table of migrationDroppedTables(sql)) dropped.add(table);
   }
