@@ -220,3 +220,15 @@ pgTest(
   },
   30_000,
 );
+
+pgTest(
+  "the inbox reads billing notices beside its entries",
+  async () => {
+    await startsWhileLocked(
+      "/v1/inbox",
+      "opengeni_private.inbox_items",
+      /from billing_credit_notifications/,
+    );
+  },
+  30_000,
+);
