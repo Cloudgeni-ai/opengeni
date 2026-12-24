@@ -337,7 +337,8 @@ export async function getSessionAuthorizationFactsBatch(
   const requestedSessionIds = [...new Set(input.sessionIds)];
   const callerSessionId = input.caller?.sessionId ?? null;
   const attemptId = input.caller?.attemptId ?? null;
-  return await withSessionReadRls(db, { workspaceId: input.workspaceId }, async (scopedDb) => {
+  const scope = { workspaceId: input.workspaceId, sharedRead: true };
+  return await withSessionReadRls(db, scope, async (scopedDb) => {
     const rows = await rawRows<{
       requested_session_index: number | string;
       target_id: string | null;

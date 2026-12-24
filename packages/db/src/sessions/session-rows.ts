@@ -41,7 +41,7 @@ import { serializeEffectiveSessionControl } from "../session-control/discovery-c
 import { withEffectiveSessionPolicy } from "../session-execution-policy";
 import { requireSessionSkills, sessionSkillsColumn } from "../session-skill-sets";
 import { anyOf } from "../sql-arrays";
-import { getSubscriptionCoreCodexCurrentSelections } from "../subscriptions/session-selections";
+import { readSubscriptionCoreCodexCurrentSelectionsInTransaction } from "../subscriptions/session-selections";
 import { initiatorFromStorage } from "../turn-initiator";
 import {
   sessionAgentAccessFromRow,
@@ -424,7 +424,7 @@ export async function mapSessionWithControl(
   }
   // A selection belongs to the active turn; without one there is none to read.
   const selections = row.activeTurnId
-    ? await getSubscriptionCoreCodexCurrentSelections(db, {
+    ? await readSubscriptionCoreCodexCurrentSelectionsInTransaction(db, {
         accountId: row.accountId,
         workspaceId: row.workspaceId,
         sessionIds: [row.id],

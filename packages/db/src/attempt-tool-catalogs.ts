@@ -6,7 +6,7 @@ import {
 import type { AttemptToolCatalog } from "@opengeni/contracts";
 import { and, eq } from "drizzle-orm";
 import type { Database } from "./database";
-import { withRlsContext } from "./database";
+import { readByIdInRlsContext, withRlsContext } from "./database";
 import * as schema from "./schema";
 import {
   encodeAttemptToolCatalogContent,
@@ -128,7 +128,7 @@ export async function getAttemptToolCatalog(
   db: Database,
   input: { accountId: string; workspaceId: string; attemptId: string },
 ): Promise<AttemptToolCatalog | null> {
-  return await withRlsContext(
+  return await readByIdInRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (scopedDb) => await loadVerifiedAttemptToolCatalogTx(scopedDb, input),

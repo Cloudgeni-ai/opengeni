@@ -1,6 +1,6 @@
 import {
   rlsContextForWorkspace,
-  withRlsContext,
+  readByIdInRlsContext,
   WorkspaceNotFoundError,
   type Database,
 } from "./database";
@@ -29,7 +29,7 @@ export async function loadWorkspaceModelCatalogInputs(
     organizationProviderKinds: readonly OrganizationModelCatalogProviderKind[];
   },
 ) {
-  return await withRlsContext(db, input, async (scopedDb) => {
+  return await readByIdInRlsContext(db, input, async (scopedDb) => {
     // The former connection reader resolved its account from the workspace.
     // Retain that existence check under the shared fence; an explicit account
     // alone must not turn a deleted workspace into an empty catalog. Refuse

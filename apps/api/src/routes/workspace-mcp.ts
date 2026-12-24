@@ -17,7 +17,12 @@ import {
   stampRequestBillingOrigin,
   withSessionAuthorizationReadReuse,
 } from "@opengeni/core";
-import { ambientBillingOrigin, resolveSessionAdminAuthority, sessionToolFacts } from "@opengeni/db";
+import {
+  ambientBillingOrigin,
+  resolveSessionAdminAuthority,
+  sessionToolFacts,
+  withSharedReads,
+} from "@opengeni/db";
 import { McpPayloadTooLargeError, boundedMcpRequest } from "@opengeni/runtime/mcp-network";
 import type { Hono, MiddlewareHandler } from "hono";
 import { HTTPException } from "hono/http-exception";
@@ -75,6 +80,12 @@ export function registerWorkspaceMcpRoute(
   app: Hono,
   routeDeps: ApiRouteDeps,
 ): void {
+  // A request's reads of a few rows by their ids share transactions
+  // (packages/db/src/database/shared-reads.ts).
+  app.use(
+    "/v1/workspaces/:workspaceId/*",
+    nativeWorkspaceMiddleware((_c, next) => withSharedReads(next, { keepPlans: true })),
+  );
   app.use(
     "/v1/workspaces/:workspaceId/*",
     nativeWorkspaceMiddleware(async (c, next) => {

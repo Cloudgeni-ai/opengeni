@@ -174,6 +174,37 @@ async function fixture(
   return { bearer, post, session, owner, create };
 }
 
+const transactions = (sent: string[]) => sent.filter((query) => /^begin/i.test(query)).length;
+
+test("a request's reads of its chat, caller and workspace share their transactions", async () => {
+  const f = await fixture("workspace");
+  const authorization = await f.bearer();
+  const commandId = crypto.randomUUID();
+  await database.admin`insert into session_background_commands
+      (id, account_id, workspace_id, session_id, provider, state, control_workspace_id,
+        enrollment_id, connection_instance_id, op_id, reconcile_after)
+    values (${commandId}, ${f.owner.accountId}, ${f.owner.workspaceId}, ${f.session.id},
+      'connected_machine', 'running', ${f.owner.workspaceId}, gen_random_uuid(),
+      gen_random_uuid(), 'op-1', now())`;
+  for (const [name, request] of [
+    ["tools/list", listTools],
+    ["session_get", call("session_get")],
+    ["command_read", call("command_read", { commandId, waitSeconds: 0 })],
+  ] as const) {
+    // The first call fills what the process keeps between requests.
+    await f.post(request, authorization);
+    // A read joins only a transaction that opened a moment ago, so a machine
+    // that stalls in between opens more. The best of a few is what the code asks for.
+    let fewest = Infinity;
+    for (let attempt = 0; attempt < 10 && fewest > 5; attempt++) {
+      const response = await f.post(request, authorization);
+      expect(response.body.result?.isError).not.toBe(true);
+      fewest = Math.min(fewest, transactions(response.queries));
+    }
+    expect(fewest, `${name} opened ${fewest} transactions`).toBeLessThanOrEqual(5);
+  }
+}, 60_000);
+
 test("MCP HTTP preparation omits unused Memory reads for every retained selector", async () => {
   let catalog: unknown;
   const measurements = [];
@@ -211,7 +242,7 @@ test("MCP HTTP preparation omits unused Memory reads for every retained selector
         method,
         samples: requests.length,
         statements: first.queries.length,
-        transactions: first.queries.filter((query) => query.toLowerCase() === "begin").length,
+        transactions: transactions(first.queries),
         medianMs: durations[5],
         p95Ms: durations[9],
         // These are precisely the projections used only by the removed route

@@ -23,7 +23,7 @@ import {
 } from "./actor-context";
 import { type Database, dbBindingFor } from "./client";
 import { rawRows } from "./raw-rows";
-import { readsAreShared, shareRead } from "./shared-reads";
+import { readsAreShared, sharedReadsKeepPlans, shareRead } from "./shared-reads";
 import { proveTenant } from "./tenant-proof";
 
 export type RlsContext = {
@@ -632,8 +632,9 @@ export async function withRlsScope<T>(
   // than the workspace's must not, and gets its answer alone.
   const shared = scope.workspaceId ? { ...scope, accountId: null } : scope;
   // One transaction serves many reads here, so none of them chooses how it
-  // plans; a read alone in its transaction still does.
-  const { planFamily: _family, ...sharedConfig } = transactionConfig;
+  // plans unless all of them want the same; a read alone still does.
+  const { planFamily, ...config } = transactionConfig;
+  const sharedConfig = sharedReadsKeepPlans() && planFamily ? { ...config, planFamily } : config;
   return await shareRead<T, AppliedRlsScope["context"]>({
     db,
     scopeKey: JSON.stringify([rlsScopeValues(shared), scope.locks, sharedConfig]),

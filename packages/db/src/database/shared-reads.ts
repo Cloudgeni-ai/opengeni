@@ -46,17 +46,31 @@ type SharedReadTransaction<Context> = {
   finish: () => void;
 };
 
-type SharedReadRegistry = WeakMap<object, Map<string, SharedReadTransaction<never>[]>>;
+type SharedReadRegistry = {
+  keepPlans: boolean;
+  transactions: WeakMap<object, Map<string, SharedReadTransaction<never>[]>>;
+};
 
 const sharedReads = new AsyncLocalStorage<SharedReadRegistry>();
 
-/** Reads marked `sharedRead` may share transactions while `run` runs. */
-export function withSharedReads<T>(run: () => T): T {
-  return sharedReads.getStore() ? run() : sharedReads.run(new WeakMap(), run);
+/**
+ * Reads marked `sharedRead` may share transactions while `run` runs. Those of a
+ * plan family (see plan-affinity.ts) share with every other one and plan as they
+ * would without a family; with `keepPlans` they share only within their family
+ * and keep their plans.
+ */
+export function withSharedReads<T>(run: () => T, options: { keepPlans?: boolean } = {}): T {
+  return sharedReads.getStore()
+    ? run()
+    : sharedReads.run({ keepPlans: options.keepPlans ?? false, transactions: new WeakMap() }, run);
 }
 
 export function readsAreShared(): boolean {
   return sharedReads.getStore() !== undefined;
+}
+
+export function sharedReadsKeepPlans(): boolean {
+  return sharedReads.getStore()?.keepPlans === true;
 }
 
 /** A read asked its shared transaction for a savepoint. */
@@ -67,11 +81,14 @@ class NestedSharedReadError extends Error {
   }
 }
 
-function withoutNesting(db: Database): Database {
+function withoutNesting(db: Database, refused: () => void): Database {
   return new Proxy(db, {
     get(target, property) {
       if (property === "transaction") {
-        return () => Promise.reject(new NestedSharedReadError());
+        return () => {
+          refused();
+          return Promise.reject(new NestedSharedReadError());
+        };
       }
       const value = Reflect.get(target, property, target) as unknown;
       return typeof value === "function" ? value.bind(target) : value;
@@ -116,8 +133,8 @@ export async function shareRead<T, Context>(input: {
 }): Promise<T> {
   const registry = sharedReads.getStore();
   if (!registry) return await input.alone();
-  let byScope = registry.get(input.db);
-  if (!byScope) registry.set(input.db, (byScope = new Map()));
+  let byScope = registry.transactions.get(input.db);
+  if (!byScope) registry.transactions.set(input.db, (byScope = new Map()));
   const open = (byScope.get(input.scopeKey) ?? []).filter((candidate) => !candidate.closed);
   let transaction = open.find(mayShareAnotherRead) as SharedReadTransaction<Context> | undefined;
   if (!transaction) {
@@ -129,7 +146,15 @@ export async function shareRead<T, Context>(input: {
   transaction.inFlight += 1;
   try {
     const opened = await transaction.opened;
-    if (opened && input.fits(opened.context)) return await input.read(opened.db, opened.context);
+    if (opened && input.fits(opened.context)) {
+      let nested = false;
+      const db = withoutNesting(opened.db, () => {
+        nested = true;
+      });
+      const answer = await input.read(db, opened.context);
+      // A read may have caught the refusal and answered without what it asked for.
+      if (!nested) return answer;
+    }
   } catch (error) {
     if (!(error instanceof NestedSharedReadError) && !isDatabasePersistenceFailure(error)) {
       throw error;
@@ -154,7 +179,7 @@ function openSharedRead<Context>(
     finish: finished.resolve,
   };
   void open(async (db, context) => {
-    opened.resolve({ db: withoutNesting(db), context });
+    opened.resolve({ db, context });
     await finished.promise;
   }).then(
     () => undefined,

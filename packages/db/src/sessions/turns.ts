@@ -24,7 +24,12 @@ import {
 } from "@opengeni/contracts";
 import { and, asc, desc, eq, inArray, isNotNull, lte, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, setSubjectRlsContext, withWorkspaceRls } from "../database";
+import {
+  type Database,
+  setSubjectRlsContext,
+  withSessionReadRls,
+  withWorkspaceRls,
+} from "../database";
 import {
   authorizeSelectedExternalLinkTurn,
   externalLinkTurnSnapshotColumn,
@@ -224,7 +229,7 @@ export async function getActiveSessionTurnForExecution(
   workspaceId: string,
   sessionId: string,
 ): Promise<SessionTurnForExecution | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await withSessionReadRls(db, { workspaceId, sharedRead: true }, async (scopedDb) => {
     const [row] = await scopedDb
       .select({
         turn: schema.sessionTurns,

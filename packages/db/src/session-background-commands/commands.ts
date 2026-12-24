@@ -6,7 +6,12 @@ import {
 } from "@opengeni/contracts";
 import { type SQL, and, asc, desc, eq, getTableColumns, inArray, isNull, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, withRlsContext, withSessionActivityRlsContext } from "../database";
+import {
+  type Database,
+  readByIdInRlsContext,
+  withRlsContext,
+  withSessionActivityRlsContext,
+} from "../database";
 import { anyOf } from "../sql-arrays";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import type { SessionCommandIdentity } from "./identity";
@@ -330,7 +335,7 @@ export async function getSessionBackgroundCommand(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string; commandId: string },
 ): Promise<SessionBackgroundCommand | null> {
-  return await withRlsContext(
+  return await readByIdInRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (scopedDb) => {

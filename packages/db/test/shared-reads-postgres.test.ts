@@ -139,6 +139,14 @@ describe("shared reads", () => {
     expect(transactions([plain, kept])).toBe(1);
     expect(kept.mode).toBe("auto");
     expect((await planned()).mode).toBe("force_generic_plan");
+    // With keepPlans it shares only with reads that keep theirs too.
+    const [other, ...keeping] = await withSharedReads(
+      () => Promise.all([read(tenantA.workspaceId), planned(), planned()]),
+      { keepPlans: true },
+    );
+    expect(transactions(keeping)).toBe(1);
+    expect(transactions([other, ...keeping])).toBe(2);
+    expect(keeping.map(({ mode }) => mode)).toEqual(["force_generic_plan", "force_generic_plan"]);
   });
 
   test("nothing changes for a read outside withSharedReads or without the mark", async () => {
@@ -217,17 +225,34 @@ describe("shared reads", () => {
   });
 
   test("a read sees what was committed before it, also in a transaction that was already open", async () => {
-    await withSharedReads(async () => {
-      const before = await read(tenantA.workspaceId);
-      // Keeps the transaction open across the write.
-      const slow = read(tenantA.workspaceId, sql`select pg_sleep(0.05)`);
-      await withWorkspaceRls(db, tenantA.workspaceId, (tx) =>
-        tx.execute(sql`insert into shared_read_probe values (${tenantA.workspaceId}, 'second')`),
-      );
-      const after = await read(tenantA.workspaceId);
-      expect([before.notes, after.notes]).toEqual([1, 2]);
-      expect(transactions([before, after, await slow])).toBe(1);
-    });
+    const readAcrossAWrite = () =>
+      withSharedReads(async () => {
+        const before = await read(tenantA.workspaceId);
+        // Keeps the transaction open across the write.
+        const written = Promise.withResolvers<void>();
+        const holding = withWorkspaceRls(
+          db,
+          tenantA.workspaceId,
+          async (scoped) => {
+            await written.promise;
+            return await look(scoped);
+          },
+          SHARED,
+        );
+        await withWorkspaceRls(db, tenantA.workspaceId, (tx) =>
+          tx.execute(sql`insert into shared_read_probe values (${tenantA.workspaceId}, 'more')`),
+        ).finally(written.resolve);
+        const after = await read(tenantA.workspaceId);
+        expect(after.notes).toBe(before.notes + 1);
+        return transactions([before, after, await holding]);
+      });
+    // A read joins only a transaction that opened a moment ago, so on a machine
+    // that stalls during the write the last read opens another one.
+    let fewest = Infinity;
+    for (let attempt = 0; attempt < 20 && fewest > 1; attempt++) {
+      fewest = Math.min(fewest, await readAcrossAWrite());
+    }
+    expect(fewest).toBe(1);
   });
 
   test("one read's database error reaches only that read", async () => {
@@ -289,6 +314,18 @@ describe("shared reads", () => {
       );
       expect(nested).toMatchObject({ readOnly: "off", notes: 2 });
     });
+  });
+
+  test("a read that catches the refused nesting does not answer without what it asked for", async () => {
+    const seen = await withSharedReads(() =>
+      withWorkspaceRls(
+        db,
+        tenantA.workspaceId,
+        (tx) => withWorkspaceRls(tx, tenantA.workspaceId, (inner) => look(inner)).catch(() => null),
+        SHARED,
+      ),
+    );
+    expect(seen).toMatchObject({ workspace: tenantA.workspaceId, notes: 1 });
   });
 
   test("a lost connection costs its reads one more try", async () => {

@@ -120,3 +120,12 @@ export async function readInWorkspace<T>(
 ): Promise<T> {
   return await withWorkspaceRls(db, workspaceId, read, { sharedRead: true });
 }
+
+/** `readInRlsContext` for a read that also keeps its plans (see `withSessionReadRls`). */
+export async function readByIdInRlsContext<T>(
+  db: Database,
+  context: RlsContext,
+  read: (db: Database) => Promise<T>,
+): Promise<T> {
+  return await withRlsContext(db, context, read, { sharedRead: true, planFamily: "session-read" });
+}

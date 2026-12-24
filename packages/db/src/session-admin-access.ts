@@ -3,7 +3,12 @@ import { assertOrganizationAdministrationAuthority } from "./organization-admini
 import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
 
 import { nestedPostgresSqlState } from "./persistence-errors";
-import { type Database, setSubjectRlsContext, withRlsContext } from "./database";
+import {
+  type Database,
+  readByIdInRlsContext,
+  setSubjectRlsContext,
+  withRlsContext,
+} from "./database";
 import * as schema from "./schema";
 import { subjectHasLiveWorkspaceAuthorityInScope } from "./workspace-authority";
 
@@ -544,7 +549,7 @@ export async function sessionToolFacts(
   workspaceSettings: unknown;
   agentSetup: { agentSetup: unknown } | null;
 }> {
-  return await withRlsContext(
+  return await readByIdInRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (scopedDb) => {

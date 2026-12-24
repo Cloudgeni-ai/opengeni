@@ -152,23 +152,34 @@ export async function getSubscriptionCoreCodexSessionPointers(
 export async function getSubscriptionCoreCodexCurrentSelections(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionIds: readonly string[] },
-): Promise<Map<string, { credentialId: string | null; waiting: boolean }>> {
-  const selections = new Map<string, { credentialId: string | null; waiting: boolean }>();
-  const ids = [...new Set(input.sessionIds)];
-  if (ids.length === 0) return selections;
-  const rows = await withRlsContext(
+): Promise<Map<string, CodexCurrentSelection>> {
+  if (input.sessionIds.length === 0) return new Map();
+  return await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
-    async (tx) =>
-      await rawRows<{
-        session_id: string;
-        status: string;
-        lease_connection_id: string | null;
-        binding_connection_id: string | null;
-        binding_choice: string | null;
-      }>(
-        tx,
-        sql`select session.id::text as session_id, turn.status,
+    (tx) => readSubscriptionCoreCodexCurrentSelectionsInTransaction(tx, input),
+  );
+}
+
+type CodexCurrentSelection = { credentialId: string | null; waiting: boolean };
+
+/** The same, in a transaction that is already scoped to the sessions' workspace. */
+export async function readSubscriptionCoreCodexCurrentSelectionsInTransaction(
+  tx: Database,
+  input: { accountId: string; workspaceId: string; sessionIds: readonly string[] },
+): Promise<Map<string, CodexCurrentSelection>> {
+  const selections = new Map<string, CodexCurrentSelection>();
+  const ids = [...new Set(input.sessionIds)];
+  if (ids.length === 0) return selections;
+  const rows = await rawRows<{
+    session_id: string;
+    status: string;
+    lease_connection_id: string | null;
+    binding_connection_id: string | null;
+    binding_choice: string | null;
+  }>(
+    tx,
+    sql`select session.id::text as session_id, turn.status,
             lease.connection_id::text as lease_connection_id,
             binding.connection_id::text as binding_connection_id,
             binding.choice as binding_choice
@@ -192,7 +203,6 @@ export async function getSubscriptionCoreCodexCurrentSelections(
             )})
             and turn.status in ('running', 'recovering', 'waiting_capacity', 'requires_action')
             and turn.model like 'codex/%'`,
-      ),
   );
   for (const row of rows) {
     const waiting = row.status === "waiting_capacity";
