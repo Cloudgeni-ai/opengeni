@@ -8,6 +8,7 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { EmbeddedSessionEventClientLike } from "../client";
 import { normalizeError } from "../lib/error-message";
+import { listenToPage } from "../lib/page-listener";
 
 const HIDDEN_STREAM_GRACE_MS = 2_000;
 
@@ -23,6 +24,7 @@ export function usePageLiveActivity(hiddenGraceMs = HIDDEN_STREAM_GRACE_MS): boo
 
   useEffect(() => {
     if (typeof document === "undefined") return;
+    const page = document;
     let hiddenTimer: ReturnType<typeof setTimeout> | null = null;
     const cancelHiddenTimer = () => {
       if (hiddenTimer !== null) {
@@ -32,22 +34,22 @@ export function usePageLiveActivity(hiddenGraceMs = HIDDEN_STREAM_GRACE_MS): boo
     };
     const sync = () => {
       cancelHiddenTimer();
-      if (document.visibilityState !== "hidden") {
+      if (page.visibilityState !== "hidden") {
         setActive(true);
         return;
       }
       hiddenTimer = setTimeout(() => {
         hiddenTimer = null;
-        if (document.visibilityState === "hidden") setActive(false);
+        if (page.visibilityState === "hidden") setActive(false);
       }, hiddenGraceMs);
     };
-    document.addEventListener("visibilitychange", sync);
-    window.addEventListener("pageshow", sync);
+    const stopVisibility = listenToPage(page, "visibilitychange", sync);
+    const stopPageShow = listenToPage(window, "pageshow", sync);
     sync();
     return () => {
       cancelHiddenTimer();
-      document.removeEventListener("visibilitychange", sync);
-      window.removeEventListener("pageshow", sync);
+      stopVisibility();
+      stopPageShow();
     };
   }, [hiddenGraceMs]);
 
