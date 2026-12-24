@@ -843,7 +843,7 @@ impl Host {
                     alone.saturating_sub(whole).is_empty()
                 }
             })
-            .filter_map(|(id, slot)| Some((slot.checkpoint_at()?, *id)))
+            .filter_map(|(id, slot)| Some((slot.checkpoint_due_by_rules()?, *id)))
             .min()
             .map(|(_, id)| id)
     }

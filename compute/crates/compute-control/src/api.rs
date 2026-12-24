@@ -470,7 +470,7 @@ pub struct HostView {
     /// disk relief (ADR 30); placement counts it as free.
     pub disk_reclaimable_mib: u64,
     /// Disk in MiB it frees for a sandbox by having running checkpoints
-    /// start over (ADR 51); placement uses it when no host fits without.
+    /// start over (ADR 52); placement uses it when no host fits without.
     pub disk_from_checkpoints_mib: u64,
     pub sandboxes: u32,
     pub awake: u32,

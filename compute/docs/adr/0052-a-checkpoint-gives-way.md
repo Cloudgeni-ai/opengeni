@@ -1,4 +1,4 @@
-# 51. A checkpoint gives way
+# 52. A checkpoint gives way
 
 Status: Accepted, 2026-12-23. Amends
 [14](0014-requests-limits-and-admission.md) (who gets the disk a
@@ -43,7 +43,9 @@ had 7 GB left to book and refused hundreds of wakes as host full.
   apart, as `disk_from_checkpoints_mib`, less the starving one's, and a
   create goes to such a host only when no host has room without, to the one
   that lacks the least. A host or a service of an earlier release does not
-  know the number, and then counts none.
+  know the number, and then counts none. A sandbox that leaves a draining
+  host ([51](0051-a-sandbox-leaves-a-draining-host-at-a-wake.md)) is kept a
+  place only in room that ends none: it can run where it is.
 - **Nothing is kept for a checkpoint that is only due.** It starts when
   its room is free, the longest due first, and one that gave way is due
   still. Room kept at all times would be refused to creates around the
@@ -54,7 +56,8 @@ had 7 GB left to book and refused hundreds of wakes as host full.
   limit follows each sandbox's own rules. Room is kept for one sandbox at
   a time, the longest due, no more than its checkpoint books, and until
   it is done. One that would not fit even were nothing else booked keeps
-  nothing.
+  nothing. A checkpoint asked for before its rules have it due, as on a
+  draining host, starts sooner but starves no sooner.
 - **A wake ends a starving checkpoint too, for three intervals.** Another
   host can take a create; a wake has someone waiting. But where wakes never
   stop, one sandbox's checkpoint would be held off for hours. So once three

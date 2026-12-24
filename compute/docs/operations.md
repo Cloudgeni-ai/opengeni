@@ -242,7 +242,7 @@ for making them yourself.
    minutes it runs: losing its host costs it what it did since its newest
    copy (ADR 18). A checkpoint copies the disk alone and never pauses the
    VM (ADR 34), and ends early when a wake or create needs the disk it
-   books (ADR 51). Memory is saved nowhere by default: an idle sandbox stays
+   books (ADR 52). Memory is saved nowhere by default: an idle sandbox stays
    paused in host RAM, its VM process ends when the host needs the memory,
    and its next wake boots from its files. Memory is saved for a sandbox
    in use that is handed off, for an explicit sleep, and for one created
@@ -1597,7 +1597,7 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   - `compute.checkpoint.overdue` (seconds) above two checkpoint intervals,
     20 minutes by default: some sandbox's checkpoint gets no room for the
     disk it books, though after three intervals it gives way to nothing
-    any more ([ADR 51](adr/0051-a-checkpoint-gives-way.md)), or it keeps
+    any more ([ADR 52](adr/0052-a-checkpoint-gives-way.md)), or it keeps
     failing.
     Losing the host now would cost it its work since. The
     `compute.checkpoint.late` events name the sandbox, how overdue it is
@@ -1611,7 +1611,7 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
     `compute.reason` says what was short: `memory`, `disk`, `inodes`,
     `cpu`, or `late_checkpoint` for a wake that would fit but for the disk
     a checkpoint three intervals late keeps
-    ([ADR 51](adr/0051-a-checkpoint-gives-way.md)). Each time it is refused
+    ([ADR 52](adr/0052-a-checkpoint-gives-way.md)). Each time it is refused
     counts, so a caller that tries again counts again.
   - `compute.sandbox.unhealthy` above zero: sandboxes broken, blocked or
     unsavable need a person. A sandbox blocked as `not recovered, tried
@@ -1689,7 +1689,7 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   templates removed that way are built again by the next create of their
   shape. Running checkpoints give way after all of these, and show as
   cancelled `checkpoint` steps
-  ([ADR 51](adr/0051-a-checkpoint-gives-way.md)). What they would free is
+  ([ADR 52](adr/0052-a-checkpoint-gives-way.md)). What they would free is
   in the status apart (`disk.from_checkpoints`) and in the lease report
   (`disk_from_checkpoints_mib`), and placement sends a sandbox there for it
   only when no host has room without.

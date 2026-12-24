@@ -3,8 +3,9 @@
 //! end, its clone go, and a reading then let the work in. One that gets no
 //! room for long is told of, and after three intervals gives way no more.
 
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use compute_host::protocol::{ErrorCode, Id, LevelName, Reply, SandboxConfig, Sle
 use compute_host::{Directory, DiskGauge};
 use tokio::time::{Instant, sleep};
 
-use super::checkpoint::{Slow, shared_extents};
+use super::checkpoint::{Slow, Stalled, shared_extents};
 use super::{Delays, Lab, NEVER, id};
 
 /// What the sandbox's disk holds, all its own.
@@ -46,6 +47,7 @@ async fn in_use(
     dir: &Path,
     gauge: &DiskGauge,
     every_ms: u64,
+    compares: Option<Stalled>,
 ) -> (Lab, Observer, tokio::sync::mpsc::Receiver<Event>) {
     let root = Lab::root_in(dir);
     let mut config = Lab::config(
@@ -73,6 +75,7 @@ async fn in_use(
     let store = Slow {
         inner: Directory::new(root.join("shelf")),
         delay: Duration::from_secs(30),
+        compares,
     };
     gauge.give(space(PLENTY));
     let lab = Lab::launch(root, Arc::default(), Delays::default(), config, store).await;
@@ -100,7 +103,7 @@ fn step(lab_status: &compute_host::protocol::HostStatus, sandbox: Id) -> Option<
 /// gone. The sandbox copied runs on, and its checkpoint is tried again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_create_has_a_running_checkpoint_give_way() {
-    gives_way_to_a_create(false).await;
+    gives_way_to_a_create(HeldBy::Nothing).await;
 }
 
 /// The clone's blocks are free by then also where something still has it
@@ -108,23 +111,60 @@ async fn a_create_has_a_running_checkpoint_give_way() {
 /// the room that the checkpoint ended for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_checkpoint_gives_its_disk_way_while_its_clone_is_held_open() {
-    gives_way_to_a_create(true).await;
+    gives_way_to_a_create(HeldBy::Other).await;
 }
 
-async fn gives_way_to_a_create(held_open: bool) {
+/// So also where what has it open is the comparison of the clone with its
+/// image, which a cancelled checkpoint does not wait for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_checkpoint_gives_its_disk_way_while_its_clone_is_compared() {
+    gives_way_to_a_create(HeldBy::Comparison).await;
+}
+
+/// What has the clone open as its checkpoint ends.
+#[derive(PartialEq)]
+enum HeldBy {
+    Nothing,
+    Other,
+    Comparison,
+}
+
+/// Where this process has `path` open, if it has.
+fn open_as(path: &Path) -> Option<PathBuf> {
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .find(|fd| std::fs::read_link(fd).is_ok_and(|to| to == path))
+}
+
+async fn gives_way_to_a_create(held_by: HeldBy) {
     let Some(dir) = shared_extents() else {
         return;
     };
     let gauge = DiskGauge::default();
+    let pipe = tempfile::tempdir_in(&dir).unwrap();
+    let (stalled, release) = Stalled::new(pipe.path());
+    let compares = (held_by == HeldBy::Comparison).then_some(stalled);
     // Due as long again it would starve, and keep its room from the create.
-    let (lab, _, _told) = in_use(&dir, &gauge, 8_000).await;
+    let (lab, _, _told) = Box::pin(in_use(&dir, &gauge, 8_000, compares)).await;
     let clone = lab.sandbox_dir(id(1)).join("checkpoint.disk");
     let alone = read(&gauge, &lab, PLENTY).await;
     lab.wait_until("a checkpoint under way", |status| {
         step(status, id(1)).as_deref() == Some("checkpoint") && clone.exists()
     })
     .await;
-    let held = held_open.then(|| std::fs::File::open(&clone).unwrap());
+    let other = (held_by == HeldBy::Other).then(|| std::fs::File::open(&clone).unwrap());
+    let mut held: Option<PathBuf> =
+        (other.as_ref()).map(|file| format!("/proc/self/fd/{}", file.as_raw_fd()).into());
+    if held_by == HeldBy::Comparison {
+        // The checkpoint itself has closed the clone by then.
+        lab.wait_until("the clone compared", |_| {
+            release.asked() && open_as(&clone).is_some()
+        })
+        .await;
+        held = open_as(&clone);
+    }
+    let inode = std::fs::metadata(&clone).unwrap().ino();
     let copying = read(&gauge, &lab, PLENTY).await;
     assert!(
         copying >= alone + DISK,
@@ -145,8 +185,9 @@ async fn gives_way_to_a_create(held_open: bool) {
         sleep(Duration::from_millis(10)).await;
     }
     assert!(!create.is_finished(), "it waits for a reading");
-    if let Some(held) = held.as_ref() {
-        assert_eq!(held.metadata().unwrap().blocks(), 0, "emptied first");
+    if let Some(held) = &held {
+        let clone = std::fs::metadata(held).expect("still open");
+        assert_eq!((clone.ino(), clone.blocks()), (inode, 0), "emptied first");
     }
     while !create.is_finished() {
         assert!(
@@ -165,6 +206,7 @@ async fn gives_way_to_a_create(held_open: bool) {
         step(status, id(1)).as_deref() == Some("checkpoint")
     })
     .await;
+    drop((other, release));
     lab.assert_clean();
 }
 
@@ -177,7 +219,7 @@ async fn a_checkpoint_that_ends_for_sleep_does_not_empty_its_clone() {
         return;
     };
     let gauge = DiskGauge::default();
-    let (lab, _, _told) = in_use(&dir, &gauge, 2_000).await;
+    let (lab, _, _told) = in_use(&dir, &gauge, 2_000, None).await;
     let clone = lab.sandbox_dir(id(1)).join("checkpoint.disk");
     lab.wait_until("a checkpoint under way", |status| {
         step(status, id(1)).as_deref() == Some("checkpoint") && clone.exists()
@@ -198,7 +240,7 @@ async fn a_checkpoint_that_gets_no_room_is_told_of() {
         return;
     };
     let gauge = DiskGauge::default();
-    let (lab, _, mut told) = in_use(&dir, &gauge, 2_000).await;
+    let (lab, _, mut told) = in_use(&dir, &gauge, 2_000, None).await;
     let alone = read(&gauge, &lab, PLENTY).await;
     read(&gauge, &lab, alone + DISK / 2).await;
     let late = tokio::time::timeout(Duration::from_secs(20), async {
@@ -230,7 +272,7 @@ async fn a_late_checkpoint_stands_and_the_wake_it_refuses_is_counted() {
         return;
     };
     let gauge = DiskGauge::default();
-    let (lab, observer, _told) = in_use(&dir, &gauge, 1_000).await;
+    let (lab, observer, _told) = in_use(&dir, &gauge, 1_000, None).await;
     lab.create(id(2), NEVER).await;
     // Its create booked its first wake, so it is the second that lacks room.
     lab.run(id(2), &["set kept"]).await;

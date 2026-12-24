@@ -344,7 +344,7 @@ pub(crate) fn capacity(info: &Described, reported: &Reported) -> Capacity {
         free_disk_mib: reported
             .disk_free_mib
             .saturating_add(reported.disk_reclaimable_mib),
-        // Ending a checkpoint loses its work: a last resort (ADR 51).
+        // Ending a checkpoint loses its work: a last resort (ADR 52).
         checkpoint_disk_mib: reported.disk_from_checkpoints_mib,
         ready: reported
             .ready

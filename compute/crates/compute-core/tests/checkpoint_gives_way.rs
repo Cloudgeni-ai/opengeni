@@ -403,6 +403,31 @@ fn a_checkpoint_that_can_never_fit_keeps_no_room() {
     assert_eq!(rig.create_room(5 * GIB), CreateRoom::Fits);
 }
 
+/// One asked for ahead of its rules is due then, yet starves no sooner for
+/// it, nor comes before one its rules have had due for longer.
+#[test]
+fn a_checkpoint_asked_for_early_starves_no_sooner() {
+    let ask = |rig: &mut Rig| {
+        rig.send(Input::Checkpoint {
+            sandbox: SandboxId(2),
+        })
+    };
+    let mut rig = Rig::new(2, 5 * GIB);
+    rig.at(300);
+    assert_eq!(started(&ask(&mut rig)), [], "6 GiB do not fit in 5");
+    assert_eq!(late(&rig.at(1199)), []);
+    assert_eq!(rig.create_room(5 * GIB), CreateRoom::Fits);
+    let mut told = late(&rig.at(1200));
+    told.sort_unstable_by_key(|late| late.0);
+    assert_eq!(told, [(1, 600, 0, None), (2, 600, 0, None)]);
+    let steps = started(&rig.disk(2 * GROWS + 7 * GIB));
+    assert_eq!((steps.len(), steps[0].0), (1, 1));
+
+    let mut rig = Rig::new(2, 7 * GIB);
+    rig.at(300);
+    assert_eq!(started(&ask(&mut rig)).len(), 1, "with room it starts");
+}
+
 /// Work that waits for nothing ends no checkpoint, however short what a
 /// guest writes meanwhile leaves the disk.
 #[test]

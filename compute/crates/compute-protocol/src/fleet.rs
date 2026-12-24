@@ -244,7 +244,7 @@ pub struct Capacity {
     #[serde(default)]
     pub disk_reclaimable_mib: u64,
     /// Disk in MiB beyond both that a new sandbox could take now by running
-    /// checkpoints giving way, which then start over (ADR 51). Placement
+    /// checkpoints giving way, which then start over (ADR 52). Placement
     /// uses it only when no host fits without. Missing from what a host or
     /// the service of an earlier release wrote, which then counts none.
     #[serde(default)]
