@@ -1744,7 +1744,7 @@ describe("questions and approvals in the stack", () => {
     expect(await wholeStack(bea)).toEqual([]);
   });
 
-  test("a host that closes the chat closes them too, and so does turning cards off", async () => {
+  test("a chat its host closed or that is archived asks nothing, nor one with cards off", async () => {
     const { ada, http, agent, wholeStack } = await team();
     const asks = await agent();
     await asks.pause({ question: "Which box?" });
@@ -1757,6 +1757,13 @@ describe("questions and approvals in the stack", () => {
         expect((await http(ada, "PATCH", path, { priority: 5 })).status).toBe(404);
       },
     );
+    expect(await wholeStack()).toMatchObject([{ priority: 3 }]);
+    const archive = async (at: string | null) => {
+      await shared!.admin`update sessions set archived_at = ${at} where id = ${asks.session.id}`;
+    };
+    await archive(new Date().toISOString());
+    expect(await wholeStack()).toEqual([]);
+    await archive(null);
     expect(await wholeStack()).toMatchObject([{ priority: 3 }]);
     await shared!.admin`update workspaces set settings = '{"decisionCardsEnabled": false}'::jsonb
       where id = ${asks.workspaceId}`;
