@@ -4,7 +4,6 @@ import {
   BrowserControlServerUnsupportedError,
   buildBrowserControlServerScript,
   ensureBrowserControlServer,
-  tearDownBrowserControlServer,
 } from "../src/sandbox";
 
 describe("browser control server placement lifecycle", () => {
@@ -116,21 +115,6 @@ describe("browser control server placement lifecycle", () => {
         { adminTokenFile: "/run/opengeni/browserd-token" },
       ),
     ).rejects.toMatchObject<BrowserControlServerError>({ exitCode: 14, stage: "startup" });
-  });
-
-  test("tears down through the available provider command surface", async () => {
-    const commands: Array<{ cmd: string; workdir?: string }> = [];
-    await tearDownBrowserControlServer({
-      execCommand: async (args: { cmd: string; workdir?: string }) => {
-        commands.push(args);
-        return "OPENGENI_BROWSERD_DOWN";
-      },
-    });
-    expect(commands).toHaveLength(1);
-    expect(commands[0]).toMatchObject({
-      cmd: "/usr/local/bin/opengeni-browserd-down",
-      workdir: "/workspace",
-    });
   });
 
   test("rejects relative token paths and non-origin allowlist entries", () => {

@@ -18,6 +18,7 @@ import {
   agentMemoryAccess,
   type AgentMemoryAccess,
   agentMemoryReadOnlyMessage,
+  KnowledgeFileRefusedError,
   prepareKnowledgeFile,
   prepareKnowledgeSave,
   readKnowledgeContent,
@@ -273,6 +274,7 @@ export function registerKnowledgeEntryTools(
       if (
         error instanceof KnowledgeEntryIdTakenError ||
         error instanceof KnowledgeEntryIdRequiredError ||
+        error instanceof KnowledgeFileRefusedError ||
         error instanceof AgentMemoryReadOnlyError
       ) {
         const result = {

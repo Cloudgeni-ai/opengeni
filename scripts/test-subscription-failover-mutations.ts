@@ -6,7 +6,8 @@
  */
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
-import { mutationDrift, mutations, pg, unit } from "./subscription-failover-mutations";
+import { mutationDrift } from "./source-mutation";
+import { mutations, pg, unit } from "./subscription-failover-mutations";
 
 const output = process.argv[2];
 const url = new URL(process.env.OPENGENI_TEST_PG_URL ?? "postgres://invalid");
@@ -49,7 +50,7 @@ for (const mutation of mutations) {
   const mutated = original.replace(mutation.before, mutation.after);
   try {
     await Bun.write(file, mutated);
-    const result = await run(mutation.unit ? unit : pg);
+    const result = await run(mutation.testFile);
     await Bun.write(resolve(directory, `${mutation.id}.log`), result.text);
     const killed =
       result.exitCode !== 0 &&

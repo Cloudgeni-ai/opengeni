@@ -1,4 +1,5 @@
 import postgres from "postgres";
+import { ensureTestImage } from "../test-image";
 import {
   claimReaperPass,
   finishAcquisition,
@@ -15,6 +16,7 @@ import {
   PASSWORD,
   PORT,
   docker,
+  dockerCallFailure,
   dockerOk,
 } from "./server";
 import {
@@ -26,13 +28,26 @@ import {
 } from "./state-files";
 import { ensureTemplateBuilt, templateReady } from "./template";
 
-async function startSharedContainer(args: string[], minimumAttempts = 1): Promise<string | null> {
-  const attempts = Math.max(process.env.OPENGENI_REQUIRE_REAL_DB === "1" ? 5 : 1, minimumAttempts);
+async function startSharedContainer(
+  minimumAttempts: number,
+): Promise<{ id: string } | { failure: string }> {
+  const required = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
+  let args: string[];
+  try {
+    args = sharedTestContainerRunArgs(await ensureTestImage(IMAGE, { once: !required }));
+  } catch (error) {
+    return { failure: error instanceof Error ? error.message : String(error) };
+  }
+  const attempts = Math.max(required ? 5 : 1, minimumAttempts);
+  let failure = "";
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    const started = await docker(args).catch(() => null);
+    const started = await docker(args).catch((error: unknown) => {
+      failure = dockerCallFailure(error);
+      return null;
+    });
     const startedId = started?.stdout.trim() ?? "";
     if (/^[a-f0-9]{64}$/u.test(startedId)) {
-      return startedId;
+      return { id: startedId };
     }
 
     // `docker run` is outcome-ambiguous when the daemon briefly stops
@@ -41,14 +56,14 @@ async function startSharedContainer(args: string[], minimumAttempts = 1): Promis
     const probe = await probeContainer();
     if (probe.available && probe.id) {
       if (probe.status === "running" || probe.status === "restarting") {
-        return probe.id;
+        return { id: probe.id };
       }
       const resumed =
         probe.status === "paused"
           ? await dockerOk(["unpause", probe.id])
           : await dockerOk(["start", probe.id]);
       if (resumed) {
-        return probe.id;
+        return { id: probe.id };
       }
       await dockerOk(["rm", "-f", "-v", probe.id]);
     }
@@ -57,14 +72,15 @@ async function startSharedContainer(args: string[], minimumAttempts = 1): Promis
       await Bun.sleep(250 * attempt);
     }
   }
-  return null;
+  return { failure: failure || "docker run returned no container id" };
 }
 
 type ContainerProbe =
   | { available: true; id: string | null; status: string | null }
-  | { available: false };
+  | { available: false; failure: string };
 
 async function probeContainer(): Promise<ContainerProbe> {
+  let failure = "";
   for (let attempt = 0; attempt < 5; attempt += 1) {
     try {
       const result = await docker([
@@ -85,10 +101,11 @@ async function probeContainer(): Promise<ContainerProbe> {
       if (/no such (object|container)/iu.test(stderr)) {
         return { available: true, id: null, status: null };
       }
+      failure = dockerCallFailure(error);
     }
     await Bun.sleep(100 * (attempt + 1));
   }
-  return { available: false };
+  return { available: false, failure };
 }
 
 async function waitForReady(url: string): Promise<void> {
@@ -183,7 +200,7 @@ export async function ensureContainerAndAcquire(): Promise<ContainerHandle | nul
     if (!generation) {
       const probe = await probeContainer();
       if (!probe.available) {
-        return unavailableSharedTestDatabase();
+        return unavailableSharedTestDatabase(probe.failure);
       }
       generation = probe.id;
       if (generation && probe.status !== "running" && probe.status !== "restarting") {
@@ -214,13 +231,11 @@ export async function ensureContainerAndAcquire(): Promise<ContainerHandle | nul
       // generous ceiling so the whole suite fits. `MAX_CONNECTIONS` keeps the
       // per-file pools small as a second line of defence.
       // A just-replaced container's port can take a moment to free up.
-      generation = await startSharedContainer(
-        sharedTestContainerRunArgs(),
-        replacedStaleContainer ? 5 : 1,
-      );
-      if (!generation) {
-        return unavailableSharedTestDatabase();
+      const started = await startSharedContainer(replacedStaleContainer ? 5 : 1);
+      if ("failure" in started) {
+        return unavailableSharedTestDatabase(started.failure);
       }
+      generation = started.id;
     }
     if (!generation) {
       throw new Error("shared-pg: running container has no generation id");
@@ -313,9 +328,11 @@ export async function releaseContainer(handle: ContainerHandle): Promise<void> {
   }
 }
 
-function unavailableSharedTestDatabase(): null {
+function unavailableSharedTestDatabase(reason: string): null {
   if (process.env.OPENGENI_REQUIRE_REAL_DB === "1") {
-    throw new Error("OPENGENI_REQUIRE_REAL_DB=1 but disposable PostgreSQL is unavailable");
+    throw new Error(
+      `OPENGENI_REQUIRE_REAL_DB=1 but disposable PostgreSQL is unavailable: ${reason}`,
+    );
   }
   return null;
 }
@@ -352,15 +369,16 @@ export function sharedTestContainerSpec(): string {
     .slice(0, 16);
 }
 
-/** `docker run` arguments for the shared test server. */
-export function sharedTestContainerRunArgs(): string[] {
+/** `docker run` arguments for the shared test server. `image` names the same
+ * pinned image, by the registry it was pulled from. */
+export function sharedTestContainerRunArgs(image = IMAGE): string[] {
   return [
     "run",
     "-d",
     ...sharedTestContainerOptions(),
     "--label",
     `${SHARED_TEST_CONTAINER_SPEC_LABEL}=${sharedTestContainerSpec()}`,
-    IMAGE,
+    image,
     ...SHARED_TEST_SERVER_ARGS,
   ];
 }
