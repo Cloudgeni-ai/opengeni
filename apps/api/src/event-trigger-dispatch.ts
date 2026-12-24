@@ -160,8 +160,8 @@ async function postNotice(
   inbox: { title: string; body: string } = payload,
 ): Promise<void> {
   try {
-    const target = { taskId: notice.taskId, sessionId: notice.sessionId, kind };
-    if (await syncAutomationEventInboxNotice(deps.db, workspaceId, target, inbox)) return;
+    const target = { taskId: notice.taskId, sessionId: notice.sessionId, kind, notice: inbox };
+    if (await syncAutomationEventInboxNotice(deps.db, workspaceId, target)) return;
     await appendAndPublishEvents(deps.db, deps.bus, workspaceId, notice.sessionId, [
       { type: "session.notification.posted", payload },
     ] as Parameters<typeof appendAndPublishEvents>[4]);

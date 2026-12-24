@@ -85,7 +85,7 @@ export const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * and settling a deletion, pruning tombstones and the ledger summary (2036),
  * and the control worker's check of allowance balances against the credit
  * ledger, which returns totals and the workspaces that are wrong (2148), and
- * an automation's inbox notice about its event triggers (2206). Each is
+ * an automation's inbox notice about its event triggers (2216). Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
  * DEFERRED_RUNTIME_PRIVATE_ROUTINES.
@@ -236,7 +236,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * granted, a card alerts no phone.
  * 2148 withholds the allowance balance check; until it is granted, balances
  * are not compared with the ledger and the worker exports none of its gauges.
- * 2206 withholds the inbox notice about an automation's event triggers; until
+ * 2216 withholds the inbox notice about an automation's event triggers; until
  * it is granted, the notice goes to the automation's chat.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [

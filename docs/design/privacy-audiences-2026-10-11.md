@@ -44,8 +44,8 @@ Rules:
    an Only me chat, or at its next review when its chat becomes Only me. A
    paused schedule has no next review, so if only its chat becomes Only me
    while it is paused, an old notice in another chat stays. A notice about its
-   event triggers follows the same rule when it is posted (migration 2206; until
-   2207 grants the routine, it still goes to the chat). One already in a chat
+   event triggers follows the same rule when it is posted (migration 2216; until
+   2222 grants the routine, it still goes to the chat). One already in a chat
    stays there until the trigger works again.
 3. An Only me schedule runs as its owner. Each run rechecks that the owner is
    still an active member who can create Only me chats, exactly like the

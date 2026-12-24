@@ -7,7 +7,7 @@ const SYNC = "opengeni_private.sync_automation_event_inbox_notice_v1(uuid, text,
 /** What a notice about an automation's event triggers says; a repeat replaces the last of its kind. */
 export type AutomationEventNoticeKind = "trigger" | "throttle" | "chain-limit" | "owner-only";
 
-/** Until migration 2207 grants the routine, notices go to the chat, as before. */
+/** Until migration 2222 grants the routine, notices go to the chat, as before. */
 async function inboxNoticesAllowed(scoped: Database): Promise<boolean> {
   const [row] = await rawRows<{ allowed: boolean }>(
     scoped,
@@ -20,14 +20,18 @@ async function inboxNoticesAllowed(scoped: Database): Promise<boolean> {
  * Tell an automation's owner alone, in the inbox, when `sessionId` may not
  * name it (`chatsBarredFromNotices`). True when that is where the notice
  * belongs; false when the chat carries it, which settles an earlier one in the
- * inbox. Without a notice, that one is settled only.
+ * inbox. Without a notice, that one is settled only, also for an automation
+ * that has no chat any more.
  */
 export async function syncAutomationEventInboxNotice(
   db: Database,
   workspaceId: string,
-  target: { taskId: string; sessionId: string; kind: AutomationEventNoticeKind },
-  notice: { title: string; body: string } | null,
+  target: { taskId: string; kind: AutomationEventNoticeKind } & (
+    | { sessionId: string; notice: { title: string; body: string } }
+    | { sessionId: string | null; notice: null }
+  ),
 ): Promise<boolean> {
+  const { notice, sessionId } = target;
   return await withWorkspaceRls(db, workspaceId, async (scoped) => {
     if (!(await inboxNoticesAllowed(scoped))) return false;
     const [task] = await rawRows<{
@@ -42,6 +46,7 @@ export async function syncAutomationEventInboxNotice(
     if (!task) return false;
     const barred =
       notice !== null &&
+      sessionId !== null &&
       (
         await chatsBarredFromNotices(
           scoped,
@@ -51,7 +56,7 @@ export async function syncAutomationEventInboxNotice(
             ownerSubjectId: task.owner_subject_id,
             chatId: task.reusable_session_id,
           },
-          [target.sessionId],
+          [sessionId],
         )
       ).length > 0;
     const told = barred ? notice : null;

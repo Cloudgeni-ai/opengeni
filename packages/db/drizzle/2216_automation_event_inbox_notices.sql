@@ -11,13 +11,15 @@
 --   body)` opens the notice as a chat-less inbox item (1503) for the
 --   automation's owner, linking to the automation; the same kind again updates
 --   it in place, under the rule for repeated notices (2144). Without a title it
---   settles that notice, and without a kind either, all of the automation's.
+--   settles that notice, and without a kind either, all of the automation's; a
+--   dismissed one settles too, so the next outage is told again. The automation
+--   is locked against being deleted while its notice is written.
 --   The recipient, the automation's name and the link come from the automation
 --   as stored, and only in the workspace the calling transaction is scoped to,
 --   so a caller reaches only the owners of that workspace's automations.
 -- * The runtime role's EXECUTE is withheld for one release
 --   (DEFERRED_RUNTIME_PRIVATE_ROUTINES), because the previous release refuses a
---   runtime grant on a definer it doesn't know. Until 2207 grants it, the notice
+--   runtime grant on a definer it doesn't know. Until 2222 grants it, the notice
 --   goes to the chat, as before.
 --
 -- Rolling: a new definer nobody can call yet.
@@ -55,7 +57,8 @@ BEGIN
       FROM scheduled_tasks task
       WHERE task.id = p_task_id
         AND task.workspace_id
-          = nullif(current_setting('opengeni.workspace_id', true), '')::uuid;
+          = nullif(current_setting('opengeni.workspace_id', true), '')::uuid
+      FOR SHARE;
       IF NOT FOUND THEN
         RETURN 0;
       END IF;
@@ -64,7 +67,8 @@ BEGIN
         UPDATE opengeni_private.inbox_items item
         SET status = 'resolved', resolved_at = now(), updated_at = now()
         WHERE item.account_id = v_task.account_id
-          AND item.session_id IS NULL AND item.kind = 'notification' AND item.status = 'open'
+          AND item.session_id IS NULL AND item.kind = 'notification'
+          AND item.status IN ('open', 'dismissed')
           AND item.source_key = ANY (CASE WHEN v_key IS NOT NULL THEN ARRAY[v_key] ELSE ARRAY[
             'automation-trigger-' || p_task_id::text,
             'automation-throttle-' || p_task_id::text,

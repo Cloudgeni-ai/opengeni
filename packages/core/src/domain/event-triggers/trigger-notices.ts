@@ -76,7 +76,10 @@ export async function postTriggerNotices(
     | { blocked: false },
 ): Promise<void> {
   for (const notice of notices) {
-    if (!notice.sessionId) continue;
+    const { sessionId } = notice;
+    // Without a chat nothing is told, but an earlier notice in the inbox still
+    // settles when events flow again.
+    if (!sessionId && change.blocked) continue;
     const key = triggerNoticeKey(notice.taskId);
     const posted = change.blocked
       ? SessionNotificationPostedPayload.parse({
@@ -97,15 +100,18 @@ export async function postTriggerNotices(
       ? { type: "session.notification.posted", payload: posted }
       : { type: "session.notification.withdrawn", payload: { key } };
     try {
-      const target = {
-        taskId: notice.taskId,
-        sessionId: notice.sessionId,
-        kind: "trigger" as const,
-      };
-      if (await syncAutomationEventInboxNotice(deps.db, workspaceId, target, posted)) continue;
-      await appendAndPublishEvents(deps.db, deps.bus, workspaceId, notice.sessionId, [
-        event,
-      ] as Parameters<typeof appendAndPublishEvents>[4]);
+      const automation = { taskId: notice.taskId, kind: "trigger" as const };
+      const toldInInbox = await syncAutomationEventInboxNotice(
+        deps.db,
+        workspaceId,
+        posted && sessionId
+          ? { ...automation, sessionId, notice: posted }
+          : { ...automation, sessionId, notice: null },
+      );
+      if (toldInInbox || !sessionId) continue;
+      await appendAndPublishEvents(deps.db, deps.bus, workspaceId, sessionId, [event] as Parameters<
+        typeof appendAndPublishEvents
+      >[4]);
     } catch (error) {
       // The automation page still shows the trigger's state and reason.
       deps.observability?.warn("Automation trigger notice was not posted", {

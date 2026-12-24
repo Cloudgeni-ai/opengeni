@@ -21,7 +21,7 @@ import { dispatchDueEventTriggers } from "../src/event-trigger-dispatch";
 
 /* What an automation says about its event triggers names it. In a chat read by
    people who may not see it, that goes to its owner's inbox instead, once the
-   runtime may call the routine of migration 2206. */
+   runtime may call the routine of migration 2216. */
 
 setDefaultTimeout(120_000);
 
@@ -175,7 +175,7 @@ async function dispatch() {
   expect(outcome.failed).toBe(0);
 }
 
-function triggerNotice(taskId: string, sessionId: string, blocked: boolean) {
+function triggerNotice(taskId: string, sessionId: string | null, blocked: boolean) {
   return postTriggerNotices(
     { db: client.db, bus },
     space.workspaceId,
@@ -219,7 +219,7 @@ test("a trigger that stopped is told in the inbox when the chat may not name the
   const room = await chat();
   const { taskId } = await automation(room, "user_private");
 
-  // Until 2207 grants the routine the chat is told, as before: an owner who
+  // Until 2222 grants the routine the chat is told, as before: an owner who
   // isn't told is worse off.
   await mayTellInInbox(false);
   await triggerNotice(taskId, room, true);
@@ -253,14 +253,15 @@ test("a trigger that stopped is told in the inbox when the chat may not name the
     where session_id is null and source_key = ${`automation-trigger-${taskId}`}`;
   await triggerNotice(taskId, room, true);
   expect(await inInbox(taskId)).toMatchObject([{ ...notice, status: "dismissed" }]);
+  // The next outage is news again, though the notice says the same.
   await triggerNotice(taskId, room, false);
+  expect(await inInbox(taskId)).toMatchObject([{ ...notice, status: "resolved" }]);
   await triggerNotice(taskId, room, true);
+  expect(await inInbox(taskId)).toMatchObject([notice]);
   // None of it named the automation in the chat.
   expect((await inChat(room)).filter((entry) => entry !== "withdrawn")).toHaveLength(1);
 
   // Shared with the workspace, its chat is told again, and the inbox settles.
-  await shared.admin`update opengeni_private.inbox_items set status = 'open'
-    where session_id is null and source_key = ${`automation-trigger-${taskId}`}`;
   await updateScheduledTask(client.db, space.workspaceId, taskId, {
     visibility: "workspace_shared",
   });
@@ -360,6 +361,58 @@ test("deleting the automation settles its notices, and opens no new one", async 
   expect(await inInbox(other.taskId)).toMatchObject([{ status: "open" }]);
   // A late notice doesn't open one for a deleted automation.
   await triggerNotice(taskId, room, true);
+  expect(await inInbox(taskId)).toMatchObject([{ status: "resolved" }]);
+});
+
+test("a notice written while its automation is being deleted never stays open", async () => {
+  await mayTellInInbox(true);
+  for (const first of ["notice", "deletion"] as const) {
+    const room = await chat();
+    const { taskId } = await automation(room, "user_private");
+    const notice = () => triggerNotice(taskId, room, true);
+    const deletion = () => deleteScheduledTask(client.db, space.workspaceId, taskId);
+    // The first one is held up just before it writes to the inbox, or just
+    // before it commits; the second one starts meanwhile.
+    let running!: Promise<unknown>[];
+    await shared.admin.begin(async (tx) => {
+      const [{ pid }] = (await tx`select pg_backend_pid() as pid`) as unknown as [{ pid: number }];
+      await tx`lock table opengeni_private.inbox_items in access exclusive mode`;
+      const waiting = async (count: number) => {
+        for (let seen = 0; seen < count; await Bun.sleep(20)) {
+          const [row] = await shared.admin`
+            with recursive behind(pid) as (
+              select ${pid}::int
+              union
+              select activity.pid from pg_stat_activity activity, behind
+              where behind.pid = any (pg_blocking_pids(activity.pid))
+            ) select count(*)::int - 1 as seen from behind`;
+          seen = row!.seen;
+        }
+      };
+      running = [first === "notice" ? notice() : deletion()];
+      await waiting(1);
+      running.push(first === "notice" ? deletion() : notice());
+      await waiting(2);
+    });
+    await Promise.all(running);
+    expect(
+      (await inInbox(taskId)).filter((item) => item.status === "open"),
+      `${first} first`,
+    ).toEqual([]);
+    const [task] = await shared.admin`select deleted_at from scheduled_tasks where id = ${taskId}`;
+    expect(task!.deleted_at).not.toBeNull();
+  }
+});
+
+test("a trigger that works again settles its notice when the automation's chat is gone", async () => {
+  await mayTellInInbox(true);
+  const room = await chat();
+  const { taskId } = await automation(room, "user_private");
+  await triggerNotice(taskId, room, true);
+  expect(await inInbox(taskId)).toMatchObject([{ status: "open" }]);
+  await triggerNotice(taskId, null, true);
+  expect(await inInbox(taskId)).toMatchObject([{ status: "open" }]);
+  await triggerNotice(taskId, null, false);
   expect(await inInbox(taskId)).toMatchObject([{ status: "resolved" }]);
 });
 
