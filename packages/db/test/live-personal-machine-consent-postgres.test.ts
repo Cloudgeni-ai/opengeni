@@ -2511,6 +2511,38 @@ describe("turning a personal machine off in a workspace", () => {
     }
   }, 120_000);
 
+  for (const meeting of ["a message", "a turn's start"] as const) {
+    test(`allowing the chat never deadlocks with ${meeting}`, async () => {
+      for (const allowFirst of [true, false]) {
+        const f = await fixture();
+        const session = await chatOnOwnersMachine(f);
+        await turnOnHere(f, f.enrollmentId, "user_private");
+        if (meeting === "a turn's start") await submitAs(f, session.id, f.owner, "Build it");
+        const authorityId = await machineAuthorityId(f.enrollmentId);
+        const allow = () => allowChat(f, session.id);
+        let running: Attempt | null = null;
+        const other =
+          meeting === "a message"
+            ? () => submitAs(f, session.id, f.owner, "Build it")
+            : async () => {
+                running = await claim(f.workspaceId, session.id);
+              };
+        const before = await deadlockCount(shared.admin);
+        const sides = await raceBehindRowLock(shared.admin, {
+          hold: async (holder) =>
+            await holder`select 1 from organization_user_resource_authorities
+              where id = ${authorityId} for update`,
+          first: allowFirst ? allow : other,
+          second: allowFirst ? other : allow,
+        });
+        expect(sides).toMatchObject([{ ok: true }, { ok: true }]);
+        expect(await deadlockCount(shared.admin)).toBe(before);
+        if (meeting === "a turn's start") expect(running).not.toBeNull();
+        expect((await chatGrants(f)).map((each) => each.status)).toEqual(["active"]);
+      }
+    }, 120_000);
+  }
+
   test("counts the chats it stops: allowed, running on it, and not archived or other people's", async () => {
     const f = await fixture();
     const count = async (allowedSessionIds: string[] = []) =>
