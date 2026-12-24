@@ -50,14 +50,14 @@ export function buildSubscriptionCoreTurnTokenResolver<Snapshot>(
       subscriptionCoreRefreshPolicy(adapter, loaded.credential),
     load: () => turns.loadSubscriptionCoreCredential(db, settings, identity, lease),
     embeddedExpiry: (loaded) => adapter.credential.expiry(loaded.credential),
-    refresh: (loaded) =>
+    refresh: (loaded, wait) =>
       turns.refreshSubscriptionCoreCredential(
         db,
         settings,
         identity,
         lease,
         loaded.refreshGeneration,
-        deps,
+        { ...deps, wait },
       ),
     snapshot: mapping.snapshot,
     refreshedSnapshot: (outcome, loaded) =>

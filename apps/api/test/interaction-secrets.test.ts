@@ -23,6 +23,7 @@ import {
   releaseBrowserPasskeys,
   resolveInteractionSecretValues,
   syncBrowserPasskeys,
+  usesSecretValues,
 } from "../src/interaction-secrets";
 
 const PASSWORD = "Fake-Login-Totp-Password-2";
@@ -316,6 +317,14 @@ describe("resolveInteractionSecretValues", () => {
   });
 });
 
+test("only an action that types a saved secret uses one", () => {
+  expect([undefined, {}, { "secret:Shop/password": "synthetic" }].map(usesSecretValues)).toEqual([
+    false,
+    false,
+    true,
+  ]);
+});
+
 describe("syncBrowserPasskeys", () => {
   const stored: BrowserPasskeyCredential = {
     itemId: "77777777-7777-4777-8777-777777777777",
@@ -504,6 +513,39 @@ describe("syncBrowserPasskeys", () => {
     expect(client.requests[2]!.credentials![0]!.signCount).toBe(4); // stale vault is reconciled by browserd
     expect(calls).toContain(`count:${stored.itemId}:9`);
     expect(pending).toEqual([]);
+  });
+
+  test("a used passkey is reported before its event is gone, and again when that failed", async () => {
+    const { store } = fakeStore();
+    const pending: BrowserPasskeyEvent[] = [];
+    let used = 0;
+    const input = {
+      port: { ...port({}), passkeys: store },
+      grant: agentGrant,
+      browserSessionId: BROWSER,
+      controllerGeneration: "controller-1",
+      client: fakeClient(pending),
+      onUsed: async () => {
+        used += 1;
+        if (used === 1) throw new Error("not stored");
+      },
+    };
+    expect(await syncBrowserPasskeys(input)).toEqual({ saved: 0, asserted: 0 });
+    expect(used).toBe(0);
+    pending.push({
+      type: "asserted",
+      eventId: "99999999-9999-4999-8999-999999999993",
+      occurredAt: "2026-10-29T08:00:00.000Z",
+      targetId: "target-1",
+      rpId: stored.rpId,
+      credentialId: stored.credentialId,
+      itemId: stored.itemId,
+      signCount: 9,
+    });
+    expect(await syncBrowserPasskeys(input)).toBeNull();
+    expect(pending).toHaveLength(1);
+    expect(await syncBrowserPasskeys(input)).toEqual({ saved: 0, asserted: 1 });
+    expect({ used, pending }).toEqual({ used: 2, pending: [] });
   });
 
   test("a failed load after discovery has not cleared the browser's existing credentials", async () => {
@@ -791,6 +833,16 @@ describe("passkeys belong to the attempt that loaded them", () => {
     signCount: 3,
   };
 
+  const bobPasskey: BrowserPasskeyCredential = {
+    ...alicePasskey,
+    itemId: "77777777-7777-4777-8777-77777777bbbb",
+    credentialId: "Ym9iLWJhbms",
+    userName: "bob",
+  };
+  // As the browser spells the two credential ids.
+  const ALICE_HELD = "YWxpY2UtYmFuaw==";
+  const BOB_HELD = "Ym9iLWJhbms=";
+
   beforeEach(() => resetPasskeySessionCacheForTests());
 
   /** The real browserd manager behind a fake CDP peer, and a vault that, like
@@ -883,8 +935,162 @@ describe("passkeys belong to the attempt that loaded them", () => {
       });
     };
     const holding = (tab: string) => [...(installed.get(tab) ?? [])].sort();
-    return { manager, live, saved, sync, attach, register, holding };
+    return { cdp, listeners, store, manager, live, saved, sync, attach, register, holding };
   }
+
+  /** The same browser with a vault that says when a set is unchanged. */
+  function taggedBrowser() {
+    const { cdp, listeners, store, manager, holding } = browser();
+    const controller = { manager, tags: true };
+    const vault = {
+      passkeys: new Map([
+        [ALICE_ATTEMPT, [alicePasskey]],
+        [BOB_ATTEMPT, [bobPasskey]],
+      ]),
+      revision: 1,
+      /** What each lease was asked to compare with, and whether it loaded. */
+      leases: [] as Array<{ held: string | null; loaded: boolean }>,
+      counts: [] as number[],
+      reachable: true,
+    };
+    const passkeys: InteractionPasskeyStore = {
+      ...store,
+      async updateSignCount(_principal, _itemId, signCount) {
+        if (!vault.reachable) throw new Error("the vault did not answer");
+        vault.counts.push(signCount);
+        vault.revision += 1;
+      },
+      async leaseUnlessHeld(principal, _holder, _ttl, held) {
+        const tag = `${principal.attemptId}.${vault.revision}`;
+        const loaded = held !== tag;
+        vault.leases.push({ held, loaded });
+        return { credentials: loaded ? vault.passkeys.get(principal.attemptId)! : null, tag };
+      },
+    };
+    const sent: Array<{ kind: "load" | "keep"; tag: string | undefined }> = [];
+    const act = async (grant: AccessGrant, refresh = true) => {
+      sent.length = 0;
+      vault.leases.length = 0;
+      await syncBrowserPasskeys({
+        port: { ...port({}), passkeys },
+        grant,
+        browserSessionId: BROWSER,
+        controllerGeneration: "controller-1",
+        client: {
+          passkeySync: async (request) => {
+            sent.push({
+              kind: request.credentials === null ? "keep" : "load",
+              tag: request.credentialsTag,
+            });
+            const { credentialsTag = null, ...response } = await controller.manager.sync(request);
+            return controller.tags ? { ...response, credentialsTag } : response;
+          },
+        },
+        refresh,
+      });
+      return sent.map(({ kind }) => kind);
+    };
+    const restart = async () => {
+      controller.manager = new BrowserPasskeyManager({
+        browserSessionId: BROWSER,
+        controllerGeneration: "controller-1",
+      });
+      await controller.manager.attachTarget(cdp, { targetId: "target-a", sessionId: "a" });
+    };
+    const signIn = (signCount: number) =>
+      listeners.get("a:WebAuthn.credentialAsserted")?.({
+        params: {
+          authenticatorId: "authenticator-a",
+          credential: {
+            credentialId: ALICE_HELD,
+            rpId: alicePasskey.rpId,
+            signCount,
+          },
+        },
+      });
+    return { vault, controller, sent, act, restart, signIn, holding: () => holding("a") };
+  }
+
+  test("an unchanged set is checked at every action and sent to the browser once", async () => {
+    const { vault, sent, act, restart, holding } = taggedBrowser();
+    await restart();
+    // The first answer says that the controller keeps tags; the next load has one.
+    expect(await act(aliceGrant)).toEqual(["load"]);
+    expect(sent[0]!.tag).toBeUndefined();
+    expect(await act(aliceGrant)).toEqual(["load"]);
+    expect(sent[0]!.tag).toBe(`${ALICE_ATTEMPT}.1`);
+    for (let action = 0; action < 3; action += 1) {
+      expect(await act(aliceGrant)).toEqual(["keep"]);
+      expect(vault.leases).toEqual([{ held: `${ALICE_ATTEMPT}.1`, loaded: false }]);
+      expect(await act(aliceGrant, false)).toEqual(["keep"]);
+      expect(vault.leases).toEqual([]);
+    }
+    expect(holding()).toEqual([ALICE_HELD]);
+
+    // Withdrawn: gone from the browser before the next action runs.
+    vault.passkeys.set(ALICE_ATTEMPT, []);
+    vault.revision += 1;
+    expect(await act(aliceGrant)).toEqual(["load"]);
+    expect(holding()).toEqual([]);
+    expect(await act(aliceGrant)).toEqual(["keep"]);
+  });
+
+  test("attempts of two people taking turns each act with their own passkeys", async () => {
+    const { vault, act, restart, holding } = taggedBrowser();
+    await restart();
+    for (let round = 0; round < 3; round += 1) {
+      for (const [grant, own] of [
+        [aliceGrant, ALICE_HELD],
+        [bobGrant, BOB_HELD],
+      ] as const) {
+        const steps = await act(grant);
+        // Unchanged in the vault, but the browser holds the other one's set.
+        if (round > 1) expect(steps).toEqual(["keep", "load"]);
+        expect(holding()).toEqual([own]);
+        expect(await act(grant, false)).toEqual(["keep"]);
+        expect(holding()).toEqual([own]);
+      }
+    }
+    // An action for nobody empties the browser; Alice's next one fills it.
+    await act(memberGrant);
+    expect(holding()).toEqual([]);
+    expect(await act(aliceGrant)).toEqual(["keep", "load"]);
+    expect(vault.leases.map(({ loaded }) => loaded)).toEqual([false, true]);
+    expect(holding()).toEqual([ALICE_HELD]);
+  });
+
+  test("a restarted controller, a used passkey or one that keeps no tags loads in full", async () => {
+    const { vault, controller, sent, act, restart, signIn, holding } = taggedBrowser();
+    await restart();
+    await act(aliceGrant);
+    await act(aliceGrant);
+    expect(await act(aliceGrant)).toEqual(["keep"]);
+
+    await restart();
+    expect(holding()).toEqual([]);
+    expect(await act(aliceGrant)).toEqual(["keep", "load"]);
+    expect(holding()).toEqual([ALICE_HELD]);
+    expect(await act(aliceGrant)).toEqual(["keep"]);
+
+    // Used, while the vault cannot store the count: nothing changed there.
+    vault.reachable = false;
+    signIn(8);
+    expect(await act(aliceGrant, false)).toEqual(["keep", "keep"]);
+    expect(vault.revision).toBe(1);
+    expect(await act(aliceGrant)).toEqual(["keep", "load", "keep"]);
+    vault.reachable = true;
+    await act(aliceGrant, false);
+    expect(vault.counts).toEqual([8]);
+    expect((await act(aliceGrant))[0]).toBe("load");
+    expect(await act(aliceGrant)).toEqual(["keep"]);
+
+    controller.tags = false;
+    resetPasskeySessionCacheForTests();
+    for (let action = 0; action < 3; action += 1) {
+      expect(await act(aliceGrant)).toEqual(["load"]);
+      expect(sent[0]!.tag).toBeUndefined();
+    }
+  });
 
   test("an action no attempt owns runs with nobody's passkeys loaded", async () => {
     const { live, sync, attach, holding } = browser();

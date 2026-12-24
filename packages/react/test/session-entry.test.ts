@@ -294,9 +294,17 @@ describe("session-only entry", () => {
     expect(reactSources.some((id) => id.endsWith("/src/timeline/decision-card-link.ts"))).toBe(
       true,
     );
+    // The rule and words for an answer that came too late.
+    expect(reactSources.some((id) => id.endsWith("/src/answer-not-used.ts"))).toBe(true);
     // Saving a draft edit as the page goes away (an event listener, no imports).
     expect(reactSources.some((id) => id.endsWith("/src/lib/page-leave.ts"))).toBe(true);
-    expect(reactSources.length).toBe(152);
+    // A chat's subscription accounts, read and chosen through the session's
+    // endpoints, for the phone's model sheet (SDK types and shared hook plumbing).
+    expect(reactSources.some((id) => id.endsWith("/src/hooks/use-codex-accounts.ts"))).toBe(true);
+    expect(reactSources.some((id) => id.endsWith("/src/hooks/use-session-model-account.ts"))).toBe(
+      true,
+    );
+    expect(reactSources.length).toBe(155);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);

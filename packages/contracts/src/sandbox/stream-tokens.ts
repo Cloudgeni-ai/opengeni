@@ -112,6 +112,11 @@ export const StreamTokenPayload = /* @__PURE__ */ defineSchema(() =>
     // compatibility: older relays ignore them, provider tunnels omit them.
     agentId: z.string().min(1).max(256).optional(),
     channelId: z.string().min(1).max(512).optional(),
+    // The client presents a new token on the open connection before this one
+    // expires, so the relay ends the connection at `exp`. Set only for a client
+    // that asked for it (`AttachViewerRequest.renewsStreamTokens`); the connection
+    // of any other client outlives its token. Earlier relays ignore it.
+    renews: z.boolean().optional(),
   }),
 );
 

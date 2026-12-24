@@ -44,6 +44,7 @@ const observability = {
   incrementCounter() {}, incrementGauge() {}, observeHistogram() {},
   warn(message: string) { console.log(message); },
   error(message: string, attributes: unknown) { console.log(message, JSON.stringify(attributes)); },
+  info() {},
   recordWorkerActivity(activity: unknown) { console.log("worker_activity", JSON.stringify(activity)); },
 } as unknown as Observability;
 // Use the complete production lease shape, including inactive providers. No

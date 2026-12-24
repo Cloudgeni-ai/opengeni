@@ -11,6 +11,7 @@ export {
   vaultCanManage,
   vaultCanWrite,
   vaultItemReferences,
+  vaultWriteAuthority,
   type VaultCallerAuthority,
 } from "./mapping";
 export {
@@ -23,6 +24,12 @@ export {
   createSecretResolver,
   type SecretResolverOptions,
 } from "./secret-resolver";
+export {
+  answerNotSavedMessage,
+  newSecretsVaultProblem,
+  saveInNewSecretsVault,
+  vaultItemNamed,
+} from "./new-secrets-vault";
 export { noteSecretReferencesSaved } from "./saved-references";
 export {
   resolveServiceConnectionHeaders,

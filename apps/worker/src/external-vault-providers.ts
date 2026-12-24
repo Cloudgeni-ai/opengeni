@@ -167,6 +167,10 @@ function bitwardenFactory(
       credentials: stored,
       fetch,
       allowHttp,
+      // Setup and "Verify connection" have no version: they always ask the server.
+      ...(input.connectionId && input.connectionVersion !== undefined
+        ? { connectionState: `${input.connectionId}@${input.connectionVersion}` }
+        : {}),
       ...(input.operations ? { operations: input.operations } : {}),
     });
     return { provider, credentials: { provider: "bitwarden", ...stored } };

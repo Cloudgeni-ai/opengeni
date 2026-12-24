@@ -4,9 +4,9 @@
  * read stored facts and answer whether a rule matches, whether it holds and
  * with which evidence. They read no clock and no database.
  *
- * The database routines still decide for the service.
- * signup-rules-postgres.test.ts runs both on the same signups and requires the
- * same evidence and the same holds.
+ * signup-decisions.ts applies them for the service. The database routines decide
+ * where it can't; signup-rules-postgres.test.ts runs both on the same signups
+ * and requires the same evidence and the same holds.
  *
  * Times are whole microseconds since 1970, the precision of the stored times.
  */
@@ -308,6 +308,8 @@ export function emailCluster(
   own: SignupRecord,
   peers: SignupPeers,
   now: number,
+  /** The slow domain rule holds it now: evaluate whatever its age and matches. */
+  slowDomainHold = false,
 ): SignupRuleMatch | null {
   const mail = own.mail;
   const modes = {
@@ -317,8 +319,9 @@ export function emailCluster(
     slow: settings.slowDomainMode,
     domain: settings.emailDomainMode,
   };
-  if (Object.values(modes).every((mode) => mode === "off")) return null;
-  if (!mail || mail.kind === "reserved" || !due(mail.setUpAt, now)) return null;
+  if (!slowDomainHold && Object.values(modes).every((mode) => mode === "off")) return null;
+  if (!mail || mail.kind === "reserved") return null;
+  if (!slowDomainHold && !due(mail.setUpAt, now)) return null;
   const around = (records: readonly SignupRecord[], reach: number) =>
     records
       .filter((peer) => within(peer.mail!.setUpAt, mail.setUpAt - reach, mail.setUpAt + reach))
@@ -380,19 +383,27 @@ export function emailCluster(
   }
 
   const slow =
-    modes.slow !== "off" && grouped
+    (modes.slow !== "off" || slowDomainHold) && grouped
       ? around(sameDomain, settings.slowDomainWindowHours * HOUR)
       : [];
   const slowCount = owners(slow);
   const slowUsed = slow.some((peer) => peer.mail!.firstAdmittedAt !== null);
   const disposable = mail.signal === "disposable";
-  if (domainCount < 2 && burstCount < 2 && deniedCount === 0 && slowCount < 2 && !disposable)
+  if (
+    !slowDomainHold &&
+    domainCount < 2 &&
+    burstCount < 2 &&
+    deniedCount === 0 &&
+    slowCount < 2 &&
+    !disposable
+  )
     return null;
 
   // A per-person relay or dynamic DNS name is one person: one denial is enough.
   const deniedThreshold = mail.kind === "personal_relay" ? 1 : settings.deniedDomainHoldThreshold;
   const denied = deniedCount >= deniedThreshold;
-  const slowMatch = slowCount >= settings.slowDomainHoldThreshold && !slowUsed;
+  const slowMatch =
+    modes.slow !== "off" && slowCount >= settings.slowDomainHoldThreshold && !slowUsed;
   const domain = domainCount >= settings.emailDomainHoldThreshold;
   const held = [
     [disposable, modes.disposable, "disposable-mail-v1"],
@@ -405,7 +416,7 @@ export function emailCluster(
     [disposable && modes.disposable !== "off", "disposable-mail-v1"],
     [denied, "email-denied-domain-v1"],
     [relatedBurstCount >= settings.burstHoldThreshold, "signup-burst-v1"],
-    [slowMatch && modes.slow !== "off", "email-slow-domain-v1"],
+    [slowMatch, "email-slow-domain-v1"],
     [domain, "email-domain-v1"],
   ].find(([match]) => match);
   const ruleId = String(held?.[2] ?? observed?.[1] ?? "email-cluster-observed-v1");
@@ -451,8 +462,11 @@ export function signupRuleMatches(
   own: SignupRecord,
   peers: SignupPeers,
   now: number,
+  slowDomainHold = false,
 ): SignupRuleMatch[] {
-  return [networkVelocity, deniedNetwork, emailCluster].flatMap(
-    (rule) => rule(settings, own, peers, now) ?? [],
-  );
+  return [
+    networkVelocity(settings, own, peers, now),
+    deniedNetwork(settings, own, peers, now),
+    emailCluster(settings, own, peers, now, slowDomainHold),
+  ].filter((match) => match !== null);
 }

@@ -5,6 +5,7 @@ import type {
   NativePushRule,
   OpenGeniClient,
 } from "@opengeni/sdk";
+import { approvalAccessMissing, toolReviewDraftEdits } from "@opengeni/react/approval-review-model";
 import type { ChatClient } from "@opengeni/sdk";
 import { inboxAttention, inboxBadgeCount } from "@opengeni/sdk";
 import * as Application from "expo-application";
@@ -241,11 +242,13 @@ void Notifications.setNotificationCategoryAsync("og.question", [
  * approval in that session, or answer its one open question. Returns false when
  * the app has to open (several open, or a question that needs the full form).
  */
-async function actOnNotification(
+export async function actOnNotification(
   client: ChatClient<OpenGeniClient>,
   data: PushData,
   action: string,
   text: string | undefined,
+  /** What the person changed on that email's card here and hasn't sent. */
+  unsentEdits: typeof toolReviewDraftEdits = toolReviewDraftEdits,
 ): Promise<boolean> {
   if (!data.sessionId) return false;
   const inbox = await client.listInbox();
@@ -259,6 +262,22 @@ async function actOnNotification(
     // An MCP server's question is answered in the app, where it is shown; an
     // older lock-screen action must not answer a question asked since.
     if (item.serverQuestion) return false;
+    // An email changed here and not sent yet: its card shows that version, and
+    // this button must not send the agent's over it.
+    if (action === APPROVE_ACTION) {
+      const version = unsentEdits(item.sourceKey);
+      if (!version.ok || version.edits) return false;
+    }
+    // Its account lacks the access: the chat asks the provider before approving.
+    if (
+      action === APPROVE_ACTION &&
+      (await approvalAccessMissing(client, {
+        workspaceId: item.workspaceId,
+        sessionId: item.sessionId,
+        approvalId: item.sourceKey,
+      }))
+    )
+      return false;
     await client.sendApprovalDecision(item.workspaceId, item.sessionId, {
       approvalId: item.sourceKey,
       decision: action === APPROVE_ACTION ? "approve" : "reject",

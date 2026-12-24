@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { tokenizeSecretText } from "@opengeni/contracts";
+import { OpenGeniApiError } from "@opengeni/sdk";
 import type {
+  HumanInputNewSecretsVault,
   HumanInputQuestion,
   HumanInputSecretSpec,
   SessionEvent,
@@ -81,6 +83,7 @@ type FormOptions = {
   provider?: boolean;
   messages?: OpenGeniMessages;
   allowedSaveTo?: Array<"user" | "task" | "workspace">;
+  newSecretsVault?: HumanInputNewSecretsVault;
   allowSkip?: boolean;
   onSubmit?: (response: SubmitHumanInputResponseRequest) => void | Promise<void>;
 };
@@ -89,7 +92,10 @@ async function renderForm(questions: HumanInputQuestion[], options: FormOptions 
   const submissions: SubmitHumanInputResponseRequest[] = [];
   const form = (
     <HumanInputForm
-      request={requestWith(questions, options.allowSkip)}
+      request={{
+        ...requestWith(questions, options.allowSkip),
+        ...(options.newSecretsVault ? { newSecretsVault: options.newSecretsVault } : {}),
+      }}
       autoFocus={false}
       allowedSaveTo={options.allowedSaveTo}
       onSubmit={
@@ -828,6 +834,86 @@ describe("secret ask card: Save to", () => {
     await typeSecret(secretInput(container), SECRET);
     await submit(container);
     expect(secretAnswersOf(submissions[0])?.[0]?.saveTo).toBe("workspace");
+  });
+
+  test("Only me names the connected vault the person chose for new secrets", async () => {
+    const { container, submissions } = await renderForm(
+      [secretQuestion({ item: "GitHub", vault: "Agent's idea" })],
+      { newSecretsVault: { name: "Bitwarden", questionIds: ["github"], problem: null } },
+    );
+    expect(description(container)).toBe(
+      "Suggested · Your Bitwarden vault. Your agents can reuse it in other chats.",
+    );
+    expect(container.querySelector("[data-secret-new-vault-problem]")).toBeNull();
+    await choose(container, "task");
+    expect(description(container)).toBe("Only this chat and the agents it starts can use it.");
+    await choose(container, "user");
+    await typeSecret(secretInput(container), SECRET);
+    await submit(container);
+    expect(secretAnswersOf(submissions[0])).toEqual([
+      { questionId: "github", value: SECRET, saveTo: "user" },
+    ]);
+  });
+
+  test("an item Private already has is still said to go there", async () => {
+    const { container } = await renderForm([secretQuestion({ item: "GitHub" })], {
+      newSecretsVault: { name: "Bitwarden", questionIds: [], problem: "read_only" },
+    });
+    expect(description(container)).toContain("Your private vault.");
+    expect(container.querySelector("[data-secret-new-vault-problem]")).toBeNull();
+  });
+
+  test.each([
+    [
+      "needs_sign_in",
+      "You save new secrets in Bitwarden, but it needs to be connected again. Reconnect it, or choose another place here.",
+    ],
+    [
+      "not_available_here",
+      "You save new secrets in Bitwarden, but it isn't available in this workspace. Add this workspace on the vault's page, or choose another place here.",
+    ],
+    [
+      "not_in_chat_list",
+      "You save new secrets in Bitwarden, but this chat's own list of vaults leaves it out. Choose another place here.",
+    ],
+    [
+      "read_only",
+      "You save new secrets in Bitwarden, but it is read-only. Choose another place here.",
+    ],
+  ] as const)(
+    "says before typing why the chosen vault can't be used: %s",
+    async (problem, text) => {
+      const { container } = await renderForm([secretQuestion({ item: "GitHub" })], {
+        newSecretsVault: { name: "Bitwarden", questionIds: ["github"], problem },
+      });
+      const note = container.querySelector<HTMLElement>("[data-secret-new-vault-problem]")!;
+      expect(note.textContent).toBe(text);
+      expect(secretInput(container).getAttribute("aria-describedby")?.split(" ")).toContain(
+        note.id,
+      );
+      await choose(container, "task");
+      expect(container.querySelector("[data-secret-new-vault-problem]")).toBeNull();
+    },
+  );
+
+  test("a refused answer shows the server's reason and keeps what was typed", async () => {
+    const message = "GitHub was not saved. What you typed is still here.";
+    const { container } = await renderForm([secretQuestion({ item: "GitHub" })], {
+      onSubmit: async () => {
+        throw new OpenGeniApiError(
+          422,
+          JSON.stringify({
+            error: "secret_save_forbidden",
+            message,
+            details: { code: "secret_answer_not_saved" },
+          }),
+        );
+      },
+    });
+    await typeSecret(secretInput(container), SECRET);
+    await submit(container);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(message);
+    expect(secretInput(container).value).toBe(SECRET);
   });
 
   test("Save to is disabled while the answer is sending", async () => {

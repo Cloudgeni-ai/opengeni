@@ -7,15 +7,16 @@
 {{- if lt (int $values.terminationGracePeriodSeconds) 60 }}
 {{- fail "pgbouncer.terminationGracePeriodSeconds must be at least 60: clients need that long to move to the next pod" }}
 {{- end }}
-{{- /* Two pods exist during a rollout. When PostgreSQL has no connection left for
-the next one, its clients' transactions fail, so refuse the setup here. */}}
+{{- $replicas := max 1 (int $values.replicas) }}
+{{- /* A rollout runs one pod more. When PostgreSQL has no connection left for it,
+its clients' transactions fail, so refuse the setup here. */}}
 {{- if .Values.postgres.enabled }}
 {{- $given := regexFind "max_connections=[0-9]+" (join " " .Values.postgres.args) | trimPrefix "max_connections=" }}
 {{- $available := int (.Values.postgres.parameters.max_connections | default $given | default 100) }}
 {{- $reserve := max 2 (div (add (int $values.poolSize) 7) 8) }}
-{{- $needed := mul 2 (add (int $values.poolSize) $reserve) }}
+{{- $needed := mul (add1 $replicas) (add (int $values.poolSize) $reserve) }}
 {{- if lt $available (int $needed) }}
-{{- fail (printf "pgbouncer.poolSize=%d needs up to %d PostgreSQL connections during a rollout, before Temporal and other direct connections, but postgres allows %d: raise postgres.parameters.max_connections (which restarts PostgreSQL) or lower the pool size" (int $values.poolSize) (int $needed) $available) }}
+{{- fail (printf "pgbouncer.poolSize=%d with pgbouncer.replicas=%d needs up to %d PostgreSQL connections during a rollout, before Temporal and other direct connections, but postgres allows %d: raise postgres.parameters.max_connections (which restarts PostgreSQL) or lower the pool size" (int $values.poolSize) $replicas (int $needed) $available) }}
 {{- end }}
 {{- end }}
 apiVersion: apps/v1
@@ -26,9 +27,7 @@ metadata:
     {{- include "opengeni.labels" . | nindent 4 }}
     app.kubernetes.io/component: pgbouncer
 spec:
-  # Every pod opens its own server connections, so a second replica doubles
-  # them instead of adding safety to them.
-  replicas: 1
+  replicas: {{ $replicas }}
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -150,6 +149,12 @@ spec:
               value: {{ int $values.maxClientConnections | quote }}
             - name: OPENGENI_POOLER_MAX_PREPARED_STATEMENTS
               value: {{ int $values.maxPreparedStatements | quote }}
+            # A stopping pod waits here until another one answers. The rest of the
+            # time is for moving the clients and for transactions that still run.
+            - name: OPENGENI_POOLER_SERVICE_ADDRESS
+              value: {{ printf "%s-pgbouncer:%d" (include "opengeni.fullname" .) (int $values.port) | quote }}
+            - name: OPENGENI_POOLER_NEXT_POOLER_WAIT_MS
+              value: {{ mul 1000 (sub (int $values.terminationGracePeriodSeconds) 30) | quote }}
             - name: OPENGENI_POOLER_SERVER_LIFETIME_SECONDS
               value: {{ int $values.serverLifetimeSeconds | quote }}
             - name: OPENGENI_POOLER_SERVER_IDLE_TIMEOUT_SECONDS
@@ -206,6 +211,17 @@ spec:
             secretName: {{ $values.clientTlsSecret | quote }}
             defaultMode: 0444
         {{- end }}
+      {{- if gt $replicas 1 }}
+      # One lost node should not take every pooler.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "opengeni.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: pgbouncer
+      {{- end }}
       {{- with $values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -240,6 +256,22 @@ spec:
       port: {{ int $values.metricsPort }}
       targetPort: metrics
       protocol: TCP
+{{- if gt $replicas 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "opengeni.fullname" . }}-pgbouncer
+  labels:
+    {{- include "opengeni.labels" . | nindent 4 }}
+    app.kubernetes.io/component: pgbouncer
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "opengeni.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: pgbouncer
+{{- end }}
 {{- if .Values.networkPolicy.enabled }}
 ---
 apiVersion: networking.k8s.io/v1
@@ -268,6 +300,11 @@ spec:
             matchExpressions:
               - key: opengeni.ai/worker-role
                 operator: Exists
+        # A stopping pooler checks that another one answers.
+        - podSelector:
+            matchLabels:
+              {{- include "opengeni.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: pgbouncer
       ports:
         - protocol: TCP
           port: {{ int $values.port }}

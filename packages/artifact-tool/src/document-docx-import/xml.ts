@@ -86,7 +86,7 @@ function parseXml(
         rootElementChildren += 1;
       }
       parent.children.push(node);
-    } else if (node.type === "text" && isOnlyXmlWhitespace(node.value)) return;
+    } else if (node.type === "text" && isXmlWhitespace(node.value)) return;
     else if (node.type === "element" && !root) root = node;
     else
       throw new DocxImportError(
@@ -269,7 +269,7 @@ function isXmlSpace(value: string | undefined): boolean {
   return value === " " || value === "\t" || value === "\r" || value === "\n";
 }
 
-function isOnlyXmlWhitespace(value: string): boolean {
+export function isXmlWhitespace(value: string): boolean {
   for (let index = 0; index < value.length; index += 1) if (!isXmlSpace(value[index])) return false;
   return true;
 }
@@ -476,7 +476,7 @@ export function assertExactAttributes(
 
 export function requireLeafElement(element: XmlElement, partName: string): void {
   for (const child of element.children) {
-    if (child.type === "element" || !isOnlyXmlWhitespace(child.value)) {
+    if (child.type === "element" || !isXmlWhitespace(child.value)) {
       throw new DocxImportError(
         "invalid_package",
         "Package declaration element must be empty",

@@ -317,6 +317,7 @@ const DIRECT_TABLES: readonly DirectTableSpec[] = [
     cells: [
       { column: "review_arguments", kind: "text" },
       { column: "review_context", kind: "jsonb" },
+      { column: "approved_edits", kind: "jsonb" },
     ],
   },
   {

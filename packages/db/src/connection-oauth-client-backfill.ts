@@ -27,7 +27,12 @@
  * (docs/force-rls-migration-backfills.md) for its own short transaction.
  */
 import postgres from "postgres";
-import { environmentsEncryptionKeyBytes, getSettings, type Settings } from "@opengeni/config";
+import {
+  assertDatabaseUrl,
+  environmentsEncryptionKeyBytes,
+  getSettings,
+  type Settings,
+} from "@opengeni/config";
 import { databaseBootConnectOptions } from "./boot-connect";
 import {
   effectiveConnectionOAuthClient,
@@ -206,6 +211,7 @@ export async function runConnectionOAuthClientBackfillCli(
   if (!databaseUrl) {
     throw new Error("Set OPENGENI_MIGRATIONS_DATABASE_URL to the migration owner database URL");
   }
+  assertDatabaseUrl(databaseUrl, "OPENGENI_MIGRATIONS_DATABASE_URL");
   const settings = getSettings();
   const apply = argv.includes("--apply");
   const batchArgument = argv.find((value) => value.startsWith("--batch-size="));

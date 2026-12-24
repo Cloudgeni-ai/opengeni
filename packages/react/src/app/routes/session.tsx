@@ -1,7 +1,7 @@
 // The session view — live timeline plus one compact prompt queue above the
 // composer. Enter queues and Cmd/Ctrl+Enter steers; failed sessions stay
 // honest (reason + retry history) and revivable from the same composer.
-import type { McpElicitationAnswer, SessionRealtimeModel } from "@opengeni/sdk";
+import type { McpElicitationAnswer, SessionRealtimeModel, ToolReviewEdits } from "@opengeni/sdk";
 import { OpenGeniApiError } from "@opengeni/sdk/browser";
 import { Suspense, useCallback, useMemo } from "react";
 import { LazyPart } from "../../components/lazy-part";
@@ -230,8 +230,13 @@ export function SessionRoute({
     jumpToSequence,
   });
   const readingPlace = useMemo(
-    () => ({ reader, restore: readerPlace, restoring: history.restoring }),
-    [reader, readerPlace, history.restoring],
+    () => ({
+      reader,
+      restore: history.restore,
+      restoring: history.restoring,
+      givenUp: history.givenUp,
+    }),
+    [reader, history.restore, history.restoring, history.givenUp],
   );
   const attention = useRouteAttention({
     openSession,
@@ -250,6 +255,7 @@ export function SessionRoute({
     connectGitHubApp,
     onReconnect,
     allowAccessForApproval,
+    settleWaitingApproval,
   } = useRouteConnections({ attention, workspaceId, sessionId, context, page });
   const {
     logos,
@@ -433,7 +439,7 @@ export function SessionRoute({
             ? restoreArchived
             : undefined
         }
-        onApprove={(approvalId, answer) => approve(approvalId, "approve", answer)}
+        onApprove={(approvalId, answer, edits) => approve(approvalId, "approve", answer, edits)}
         onReject={(approvalId) => approve(approvalId, "reject")}
         onReconnect={onReconnect}
         onAllowAccess={allowAccessForApproval}
@@ -457,10 +463,15 @@ export function SessionRoute({
         <LazyPart fallback={<LoadingPanel label="Opening connection setup" />}>
           <NativeConnectSetup
             transport={reconnectTransport}
-            workspaceId={workspaceId}
+            // The account's own workspace, which can be another than the chat's.
+            workspaceId={reconnectRequest.scope.workspaceId}
             request={reconnectRequest}
-            onClose={() => setReconnectRequest(null)}
+            onClose={() => {
+              setReconnectRequest(null);
+              settleWaitingApproval(reconnectRequest, false);
+            }}
             onComplete={() => {
+              settleWaitingApproval(reconnectRequest, true);
               // Setup can finish after its dialog closed: leave a newer one open.
               setReconnectRequest((current) => (current === reconnectRequest ? null : current));
               if (reconnectRequest.providerId === "github-app") {
@@ -537,12 +548,14 @@ export function SessionRoute({
     approvalId: string,
     decision: "approve" | "reject",
     answer?: McpElicitationAnswer,
+    edits?: ToolReviewEdits,
   ) {
     try {
       await context.client.sendApprovalDecision(workspaceId, sessionId, {
         approvalId,
         decision,
         ...answer,
+        ...(edits ? { edits } : {}),
       });
     } catch (error) {
       // Already decided (elsewhere, or by an earlier Approve all): no news.

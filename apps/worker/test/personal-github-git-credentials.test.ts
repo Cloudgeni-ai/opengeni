@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { PersonalGitHubUnavailableError } from "@opengeni/core/git-credentials";
 import { testSettings } from "@opengeni/testing/settings";
 import {
   acceptedRequestedRepositories,
@@ -65,7 +66,23 @@ describe("the repositories a personal Git mint may name", () => {
         BINDING,
         accepted,
       ),
-    ).toThrow("does not match the accepted repository set");
+    ).toThrow("exceeds the accepted repository authority");
+  });
+
+  test("a refusal names every repository the turn has no access to", () => {
+    const other = { ...requested(accepted[0]!), uri: "https://github.com/acme/other" };
+    const readOnly = { ...requested(accepted[0]!), access: "read" as const };
+    let refused: unknown;
+    try {
+      acceptedRequestedRepositories([other, requested(accepted[1]!), readOnly], BINDING, accepted);
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused).toBeInstanceOf(PersonalGitHubUnavailableError);
+    expect((refused as PersonalGitHubUnavailableError).repositoryUris).toEqual([
+      other.uri,
+      readOnly.uri,
+    ]);
   });
 });
 

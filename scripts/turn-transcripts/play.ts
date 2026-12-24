@@ -350,6 +350,7 @@ function answer(api: Api, body: RequestBody, reply: Reply, n: number, signal?: A
               signal?.addEventListener("abort", abort, { once: true });
             });
           }
+          if (reply.end === "broken") throw connectionReset();
           if (reply.end !== "cut-off") {
             for (const event of final) controller.enqueue(line(event));
             if (api === "chat") controller.enqueue(encoder.encode("data: [DONE]\n\n"));

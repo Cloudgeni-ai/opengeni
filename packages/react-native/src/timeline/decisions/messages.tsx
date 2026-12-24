@@ -1,7 +1,9 @@
 import type { McpElicitationAnswer } from "@opengeni/contracts/mcp-elicitation-model";
 import { formatApprovalToolName } from "@opengeni/react/approval-review-model";
 import { type OpenGeniText, createOpenGeniText } from "@opengeni/react/messages";
+import type { ApprovalAccessNeeded } from "@opengeni/react/approval-review-model";
 import type { PendingApproval } from "@opengeni/react/session";
+import type { ToolReviewEdits } from "@opengeni/sdk";
 import {
   type HumanInputFormMessages,
   defaultHumanInputFormMessages,
@@ -114,6 +116,29 @@ export interface ApprovalStripProps {
     decision: "approve" | "reject",
     answer?: McpElicitationAnswer,
   ) => void | Promise<void>;
+  /**
+   * Approve the person's own version of an email: send `edits` with the
+   * decision, and reject when it doesn't get through. The card offers Edit
+   * only when this is given and the server allows it (`review.editable`).
+   */
+  onApproveEdited?: ((approvalId: string, edits: ToolReviewEdits) => Promise<void>) | undefined;
+  /** Puts text on the clipboard: lets a person copy their own version that wasn't sent. */
+  onCopy?: ((text: string) => void) | undefined;
+  /**
+   * Approving an action whose account lacks access (`review.accessNeeded`)
+   * asks its provider for it first, as on the web. Resolve `true` once the
+   * account has it: the approval then goes through. Resolve `false`, or
+   * reject with a line the person can read, to leave the action waiting.
+   * `signal` ends when the person declines instead or the action goes.
+   * Without it the card says the access is missing.
+   */
+  onAllowAccess?:
+    | ((
+        access: ApprovalAccessNeeded,
+        approval: PendingApproval,
+        signal: AbortSignal,
+      ) => Promise<boolean>)
+    | undefined;
   messages?: Partial<ApprovalStripMessages> | undefined;
   /**
    * The review each card shows, as the web `ApprovalSurface`'s `loadReview`
@@ -134,4 +159,11 @@ export interface ApprovalStripProps {
    * stays.
    */
   allowApproveAll?: boolean | undefined;
+  /**
+   * The chat these actions wait in. When a person's own version of an email
+   * wasn't sent because the action was decided first, the strip says so and
+   * shows what was approved; with this, also after it was unmounted. Keep it
+   * mounted with no approvals for the notice to show.
+   */
+  unsentEditsScope?: string | undefined;
 }

@@ -188,6 +188,29 @@ test("the answer pump waits while no thread is open", async () => {
   }
 }, 60_000);
 
+test("a reopened thread's answer is claimed by its hint, not by the idle wait", async () => {
+  if (!shared || !client) return;
+  const release = await listening();
+  const thread = await slackThread("completed");
+  await thread.answer();
+  // Only a hint can start a pass within the minute.
+  const stop = startSlackInteractionPump(
+    { db: client.db, settings: testSettings() } as unknown as ApiRouteDeps,
+    { intervalMs: 60_000 },
+  );
+  try {
+    // Let the passes at the start end.
+    await Bun.sleep(1_000);
+    expect(await thread.attempts()).toBe(0);
+    await thread.reopen();
+    await waitFor(async () => (await thread.attempts()) > 0, { timeoutMs: 30_000 });
+  } finally {
+    stop();
+    release();
+    await thread.remove();
+  }
+}, 60_000);
+
 /** Runs the cleanup pump over real hints, counting its claims and recording what it deletes. */
 async function withCleanupPump(
   intervalMs: number,

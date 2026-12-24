@@ -83,6 +83,34 @@ describe("editable artifact Office import adapter", () => {
     );
   });
 
+  test("imports a file whose upload declared no checksum, and still checks its bytes", async () => {
+    const undeclared = storage();
+    undeclared.headFile = async () => ({
+      ContentLength: sourceBytes.byteLength,
+      ContentType: MIME,
+      Metadata: {},
+      VersionToken: "generation-1",
+    });
+    const imports = (objectStorage: ObjectStorage) =>
+      new EditableArtifactOfficeImportAdapter({
+        db: {} as never,
+        objectStorage,
+        runtime: runtime(),
+        sourceObjects: writer("source", []),
+        snapshotObjects: writer("snapshot", []),
+        readFiles: async () => [file()],
+        prepareOffice: async () => prepared(),
+      }).prepare(request());
+    await imports(undeclared);
+
+    // The bytes still have to match the file's own checksum.
+    undeclared.getFileRange = async (_file, range) =>
+      new Uint8Array(range.end + 1 - range.start).fill(7);
+    await expect(imports(undeclared)).rejects.toEqual(
+      new EditableArtifactOfficeImportError("source_changed"),
+    );
+  });
+
   test("maps only a typed unsupported Office source to user input failure", async () => {
     const adapter = new EditableArtifactOfficeImportAdapter({
       db: {} as never,
@@ -126,6 +154,44 @@ describe("editable artifact Office import adapter", () => {
       new EditableArtifactOfficeImportError("invalid_source"),
     );
     expect(storageReads).toBe(0);
+  });
+
+  test("gives the importer's own reason as one short line and no other error text", async () => {
+    const refusal = async (name: string, message: string) => {
+      const adapter = new EditableArtifactOfficeImportAdapter({
+        db: {} as never,
+        objectStorage: storage(),
+        runtime: runtime(),
+        sourceObjects: writer("unused", []),
+        snapshotObjects: writer("unused", []),
+        readFiles: async () => [file()],
+        prepareOffice: async () => {
+          throw new ArtifactOfficeSourceUnsupportedError(".xlsx", {
+            cause: Object.assign(new Error(message), { name }),
+          });
+        },
+      });
+      return (await adapter.prepare(request()).then(
+        () => undefined,
+        (error: unknown) => error,
+      )) as EditableArtifactOfficeImportError;
+    };
+
+    expect(
+      await refusal(
+        "SpreadsheetSecurityError",
+        "Pictures\n\u202e are\u3164\ufe0f not\u0000 supported",
+      ),
+    ).toMatchObject({
+      code: "unsupported_content",
+      message: "unsupported_content: Pictures are not supported",
+    });
+    const long = await refusal("DocxImportError", "😀".repeat(5_000));
+    expect(Array.from(long.reason!)).toHaveLength(300);
+    expect(long.reason!.isWellFormed()).toBe(true);
+    const internal = await refusal("TypeError", "undefined is not an object");
+    expect(internal.message).toBe("unsupported_content");
+    expect(internal.reason).toBeUndefined();
   });
 
   for (const condition of [

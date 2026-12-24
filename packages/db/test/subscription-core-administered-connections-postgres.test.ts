@@ -386,12 +386,15 @@ describe("the owner-only routines' predicates (0735)", () => {
   // 1724 lets acceptance freeze an Only me meeting summary's owner entry for
   // that chat's own owner; apps/worker/test/meeting-summary-postgres.test.ts
   // exercises it.
+  // 2162 lets the two refresh begins turn the access they checked into a
+  // refresh lease, and makes the previous release wait for a live one;
+  // subscription-refresh-lease-postgres.test.ts exercises it.
   // Every other authorization clause remains byte-identical to its prior body.
   const expectedBodies: Record<string, string> = {
     "opengeni_private.begin_subscription_core_owned_connection_refresh(text, uuid, uuid, text, uuid)":
-      "ae583ca6bf31f1ef2ac97f8be27bfde5daec12c7cd16fba9d5e5d2507926585d",
+      "b4f2a76f5e1fa1b3286049110a591afe8b03b0d66ba99e022d23a2d781d9b812",
     "opengeni_private.begin_subscription_core_refresh(text, uuid, uuid, uuid, uuid, text, text, uuid, text, bigint)":
-      "5a29f278a4dfe1f8cf96afe72692d3fcb2aee14b4f43c52706ba25311b9067dd",
+      "8e1abcc4a530fff11321a5565512e6889da1063355d539d760614626fb0966da",
     "opengeni_private.connect_subscription_core_personal(text, uuid, uuid, text, text, text, text, text, jsonb, timestamp with time zone, timestamp with time zone, text, text, text)":
       "26f859c3d1bf85c7793cf94754823129951408b7baace816c712e37dae837442",
     "opengeni_private.connect_subscription_core_personal(text, uuid, uuid, text, text, text, text, text, jsonb, timestamp with time zone, timestamp with time zone, text, text, text, text)":
@@ -508,20 +511,15 @@ describe("an organization administrator's read (organization route)", () => {
     expect(peak).toBe(5);
   });
 
-  test("requests for the same connection still serialize under credential custody", async () => {
+  test("reads of the same connection don't wait for each other's provider request", async () => {
     const org = await organization();
     const id = await sharedConnection(org, "same-connection");
-    let active = 0;
-    let peak = 0;
+    // Nobody is answered before all three have asked.
+    const all = Promise.withResolvers<void>();
     const upstream = scriptedUsage(async () => {
-      active += 1;
-      peak = Math.max(peak, active);
-      try {
-        await Bun.sleep(100);
-        return Response.json({ data: { spentCents: 100, limitCents: 10_000, resetsAt: null } });
-      } finally {
-        active -= 1;
-      }
+      if (upstream.calls.length === 3) all.resolve();
+      await all.promise;
+      return Response.json({ data: { spentCents: 100, limitCents: 10_000, resetsAt: null } });
     });
     const results = await Promise.all(
       Array.from({ length: 3 }, () =>
@@ -530,10 +528,9 @@ describe("an organization administrator's read (organization route)", () => {
     );
     expect(results.every((result) => result.kind === "read")).toBe(true);
     expect(upstream.calls).toHaveLength(3);
-    expect(peak).toBe(1);
   });
 
-  test("administrator demotion waits for provider custody and prevents later reads and recording", async () => {
+  test("administrator demotion commits during a provider request, which then records nothing and is the last", async () => {
     const org = await organization();
     const administrator = await member(org, "admin");
     const id = await sharedConnection(org, "demotion-custody");
@@ -545,37 +542,18 @@ describe("an organization administrator's read (organization route)", () => {
       return Response.json({ data: { spentCents: 100, limitCents: 10_000, resetsAt: null } });
     });
     const probe = orgProbe(org.accountId, administrator.subjectId, id, upstream.fetchImpl);
-    let writer: Promise<unknown> | undefined;
-    let committed = false;
     try {
       await entered.promise;
-      writer = shared.admin
-        .begin(async (tx) => {
-          await tx`select pg_advisory_xact_lock(hashtextextended(${`organization-membership:${org.accountId}`}, 0))`;
-          await tx`update organization_memberships set role = 'member' where id = ${administrator.membershipId}::uuid`;
-        })
-        .then(() => {
-          committed = true;
-        });
-      let waiting = false;
-      for (let i = 0; i < 100 && !waiting; i += 1) {
-        const [row] = await shared.admin<{ waiting: boolean }[]>`
-          select exists(select 1 from pg_locks where locktype = 'advisory'
-            and not granted and mode = 'ExclusiveLock'
-            and classid::bigint = ((hashtextextended(${`organization-membership:${org.accountId}`}, 0) >> 32) & 4294967295)
-            and objid::bigint = (hashtextextended(${`organization-membership:${org.accountId}`}, 0) & 4294967295)) as waiting`;
-        waiting = row!.waiting;
-        if (!waiting) await Bun.sleep(10);
-      }
-      expect(waiting).toBe(true);
-      expect(committed).toBe(false);
+      await shared.admin.begin(async (tx) => {
+        await tx`set local lock_timeout = '10s'`;
+        await tx`select pg_advisory_xact_lock(hashtextextended(${`organization-membership:${org.accountId}`}, 0))`;
+        await tx`update organization_memberships set role = 'member' where id = ${administrator.membershipId}::uuid`;
+      });
     } finally {
       release.resolve();
-      await writer;
       await probe;
     }
     expect(await probe).toMatchObject({ kind: "read", applied: false });
-    expect(committed).toBe(true);
     expect(await storedQuota(id)).toBeNull();
     expect(await orgProbe(org.accountId, administrator.subjectId, id, upstream.fetchImpl)).toEqual({
       kind: "not_visible",
@@ -1066,10 +1044,10 @@ describe("the organization's personal-connections rule (owner scope)", () => {
 });
 
 describe("refresh writers and request custody of both scopes", () => {
-  test("an organization administrator's refresh writes through the shared refresh writer with the plan, under the organization's own authority", async () => {
-    const { persistSubscriptionCoreAdministratorRefresh } =
-      await import("../src/subscription-core-repository");
-    const { setSubscriptionAdministrationSubject } =
+  test("an organization administrator claims a refresh under the organization's own authority and stores the plan on that lease", async () => {
+    const { claimSubscriptionRefreshAsAdministrator, withSubscriptionRefreshLease } =
+      await import("../src/subscription-core/refresh-lease");
+    const { resolveSubscriptionAdministration, setSubscriptionAdministrationSubject } =
       await import("../src/subscription-core/account-administrator");
     const org = await organization();
     const sharedId = await sharedConnection(org, "org-plan");
@@ -1081,20 +1059,42 @@ describe("refresh writers and request custody of both scopes", () => {
       values (${org.accountId}::uuid, ${sharedId}::uuid,
         ${shared.admin.json({ modelCooldowns: { "pro-model": { until: "2999-01-01T00:00:00Z" } } })},
         1, 1)`;
-    const refresh = (subjectId: string, generation: number, plan: string | null) =>
-      withRlsContext(client.db, { accountId: org.accountId, workspaceId: null }, async (tx) => {
-        await setSubscriptionAdministrationSubject(tx, { accountId: org.accountId, subjectId });
-        return await persistSubscriptionCoreAdministratorRefresh(tx, {
+    const refresh = async (subjectId: string, generation: number, plan: string | null) => {
+      const administration = await resolveSubscriptionAdministration({
+        accountId: org.accountId,
+        subjectId,
+      });
+      const result = await withSubscriptionRefreshLease(
+        client.db,
+        {
           provider: FAKE_API_KEY_PROVIDER,
           accountId: org.accountId,
+          workspaceId: null,
           connectionId: sharedId,
-          expectedRefreshGeneration: generation,
-          credentialEncrypted: credential("sk-org-plan-2"),
-          expiresAt: null,
-          lastRefreshAt: new Date(),
-          planType: plan,
-        });
-      });
+        },
+        generation,
+        (request) =>
+          withRlsContext(client.db, { accountId: org.accountId, workspaceId: null }, async (tx) => {
+            await setSubscriptionAdministrationSubject(tx, administration);
+            return await claimSubscriptionRefreshAsAdministrator(
+              tx,
+              sharedId,
+              request,
+              sql`connection.id = ${sharedId}::uuid`,
+            );
+          }),
+        {
+          exchange: async () => ({
+            credentialEncrypted: credential("sk-org-plan-2"),
+            expiresAt: null,
+            refreshedAt: new Date(),
+            planType: plan,
+          }),
+          record: (settle, rotated) => settle.persist(rotated),
+        },
+      );
+      return result.status === "completed" && result.recorded;
+    };
     const stored = async () => {
       const [row] = await shared.admin<
         { plan_type: string | null; generation: number; cooldowns: unknown }[]
@@ -1316,18 +1316,15 @@ describe("refresh writers and request custody of both scopes", () => {
         expect(signal.aborted).toBe(true);
         expect(performance.now() - started).toBeLessThan(deadline + 3_000);
         expect(joinCalls).toBe(1);
-        // Fetch has rejected, but the exact join promise is still pending.
-        const [held] = await shared.admin<{ acquired: boolean }[]>`
+        // Fetch has rejected, but the exact join promise is still pending. The
+        // request holds no lock, so a refresh or disconnect need not wait.
+        const [free] = await shared.admin<{ acquired: boolean }[]>`
           select pg_try_advisory_xact_lock(hashtextextended(
             ${`subscription-refresh:${connectionId}`}, 0)) as acquired`;
-        expect(held!.acquired).toBe(false);
+        expect(free!.acquired).toBe(true);
         expect(settled).toBe(false);
         teardown.resolve();
         expect((await result).kind).toBe("fetch_error");
-        const [released] = await shared.admin<{ acquired: boolean }[]>`
-          select pg_try_advisory_xact_lock(hashtextextended(
-            ${`subscription-refresh:${connectionId}`}, 0)) as acquired`;
-        expect(released!.acquired).toBe(true);
         expect(await storedQuota(connectionId)).toBeNull();
       } finally {
         clearTimeout(watchdog);

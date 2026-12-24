@@ -47,11 +47,13 @@ import {
   isDeveloperSetupAuthorization,
   isDeveloperSetupGrant,
   requireAgentOrganizationPermissionsHeld,
+  permissionsToHandOn,
   requireExplicitPermissionDelegation,
 } from "../../access";
 import { prepareExternalLinkTaskAdmission } from "../../application/external-link-work-admission";
 import { requirePersonalWorkspaceOpenToNewWork } from "../../application/organization-privacy";
 import { resolveTurnBillingOrigin } from "../../billing-origin";
+import { assertReasoningEffortOffered } from "../../default-session-model";
 import type { ObjectStorageDependency } from "../../dependencies";
 import { currentSiteSessionOrigin, withSiteOriginMetadata } from "../../site-session-origin";
 import { settingsWithEnabledCapabilityMcpServers } from "../capabilities/runtime-servers";
@@ -106,6 +108,7 @@ import {
   trimmedScheduledTaskName,
   withScheduledTaskPins,
 } from "./pins";
+import { requireScheduledTaskMaySteerAnyTurn } from "./steers-any-turn";
 import { triggerBringsRepository } from "./repository-sources";
 import { scheduledTaskTemporalScheduleId } from "./schedule-sync";
 import {
@@ -236,6 +239,13 @@ export async function createValidatedScheduledTask(input: {
     workspaceId: input.grant.workspaceId,
     workspaceRun,
   });
+  // Without a model the run resolves one, and its effort is fitted then.
+  if (validatedAgentConfig.model)
+    assertReasoningEffortOffered(
+      input.settings,
+      validatedAgentConfig.model,
+      validatedAgentConfig.reasoningEffort,
+    );
   // Nobody starts a new schedule in a Personal workspace the organization
   // turned off; schedules made before keep running. Checked after the
   // model allow-list guard, which must reject a curated-out model first.
@@ -486,6 +496,22 @@ export async function createValidatedScheduledTask(input: {
     action.kind === "agent_turn" && !workspaceRun
       ? (await scheduledTaskViewerForGrant(input.db, input.grant, input.settings)).subjectId
       : null;
+  const steersAnyTurn = "steersAnyTurn" in input.payload && input.payload.steersAnyTurn === true;
+  if (steersAnyTurn)
+    await requireScheduledTaskMaySteerAnyTurn({
+      db: input.db,
+      sessionAuthorization: input.sessionAuthorization,
+      authorizationSurface: input.authorizationSurface,
+      grant: input.grant,
+      overlapPolicy: input.payload.overlapPolicy,
+      runMode: input.payload.runMode,
+      sessionId: target?.id ?? null,
+      identity: {
+        ownerSubjectId: workspaceRun ? null : (ownerSubjectId ?? input.grant.subjectId),
+        createdBySubjectId: null,
+        creatorPermissions: creatorPolicy?.firstPartyMcpPermissions ?? null,
+      },
+    });
   if (input.payload.runMode !== "existing_session")
     await assertScheduledModelServesRuns({
       db: input.db,
@@ -597,6 +623,7 @@ export async function createValidatedScheduledTask(input: {
         rigId,
         metadata: input.payload.metadata,
         ...(creatorLocked ? { creatorLocked } : {}),
+        ...(steersAnyTurn ? { steersAnyTurn } : {}),
         ...(beforeCreateCommit ? { beforeCreateCommit } : {}),
       });
       // createScheduledTask commits the schedule's registration entry with
@@ -821,12 +848,17 @@ export async function frozenScheduledTaskCreatorPolicy(input: {
   const firstPartyMcpTools = Array.isArray(signedSelection)
     ? currentSelection.filter((name) => signedSelection.includes(name))
     : currentSelection;
+  // Each run is limited to what its person may do then, so the schedule keeps
+  // the agent's own permissions. An agent never makes a schedule that runs
+  // without its person (`requireScheduledTaskWorkspaceRunAuthor`).
+  const handedOn = permissionsToHandOn(input.grant);
   const firstPartyMcpPermissions = (
     session.firstPartyMcpPermissions ?? [...DEFAULT_FIRST_PARTY_MCP_PERMISSIONS]
-  ).filter((permission) =>
-    hasPermission(input.grant.permissions, permission, input.grant.permissionMode),
+  ).filter((permission) => hasPermission(handedOn, permission, input.grant.permissionMode));
+  requireExplicitPermissionDelegation(
+    { permissions: handedOn, permissionMode: input.grant.permissionMode },
+    firstPartyMcpPermissions,
   );
-  requireExplicitPermissionDelegation(input.grant, firstPartyMcpPermissions);
   if (firstPartyMcpPermissions.length === 0) {
     throw new HTTPException(403, {
       message:

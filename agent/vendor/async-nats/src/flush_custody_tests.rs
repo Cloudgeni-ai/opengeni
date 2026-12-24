@@ -511,3 +511,64 @@ async fn flush_custody_publish_round_trip_settles_on_the_answer_behind_its_publi
     server.abort();
     let _ = server.await;
 }
+
+#[cfg(feature = "websockets")]
+#[tokio::test]
+async fn flush_custody_websocket_counts_bytes_as_they_leave() {
+    use tokio::io::AsyncReadExt;
+    let (near, mut far) = tokio::io::duplex(1024);
+    let near = tokio_websockets::ClientBuilder::new().take_over(near);
+    let statistics = Arc::new(Statistics::default());
+    let adapter = crate::connection::WebSocketAdapter::new(near);
+    let mut connection = Connection::new(Box::new(adapter), 0, statistics.clone());
+    let payload: Vec<u8> = (0..1024 * 1024).map(|i| (i % 251) as u8).collect();
+    connection.enqueue_write_op(&ClientOp::Publish {
+        subject: "fixture.reply".into(),
+        payload: payload.clone().into(),
+        respond: None,
+        headers: None,
+    });
+
+    // The peer reads nothing, so most of the reply has not left.
+    let stalled = std::future::poll_fn(|cx| Poll::Ready(connection.poll_write(cx))).await;
+    assert!(stalled.is_pending());
+    let counted = statistics.out_bytes.load(Ordering::Relaxed);
+    assert!(counted < 64 * 1024, "{counted} bytes counted as sent");
+
+    let mut expected = format!("PUB fixture.reply {}\r\n", payload.len()).into_bytes();
+    expected.extend_from_slice(&payload);
+    expected.extend_from_slice(b"\r\n");
+    let length = expected.len();
+    let send = async {
+        std::future::poll_fn(|cx| connection.poll_write(cx))
+            .await
+            .unwrap();
+        std::future::poll_fn(|cx| connection.poll_flush(cx))
+            .await
+            .unwrap();
+    };
+    let receive = async {
+        let mut received = Vec::new();
+        while received.len() < length {
+            // One masked binary message in one frame, as a client sends it.
+            assert_eq!(far.read_u8().await.unwrap(), 0x82);
+            let size = match far.read_u8().await.unwrap() & 0x7f {
+                126 => far.read_u16().await.unwrap() as usize,
+                127 => far.read_u64().await.unwrap() as usize,
+                size => size as usize,
+            };
+            let mut mask = [0; 4];
+            far.read_exact(&mut mask).await.unwrap();
+            let mut message = vec![0; size];
+            far.read_exact(&mut message).await.unwrap();
+            received.extend(message.iter().zip(mask.iter().cycle()).map(|(b, m)| b ^ m));
+        }
+        received
+    };
+    let ((), received) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(send, receive)
+    })
+    .await
+    .expect("the reply arrives");
+    assert!(received == expected, "the reply arrived changed");
+}

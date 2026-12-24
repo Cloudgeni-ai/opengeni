@@ -14,13 +14,14 @@ const gauge = (name: string, values: string): Input => ({
   series: `opengeni_usage_allowance_${name}{${base},component="worker-control"}`,
   values,
 });
-const passes = (perMinute: number, slowPerMinute: number): Input[] => [
+// Prometheus 2 stores the 10-second bucket as le="10", Prometheus 3 as le="10.0".
+const passes = (perMinute: number, slowPerMinute: number, bound: string): Input[] => [
   {
     series: `opengeni_usage_allowance_fold_duration_seconds_count{${base}}`,
     values: `0+${perMinute}x60`,
   },
   {
-    series: `opengeni_usage_allowance_fold_duration_seconds_bucket{${base},le="10"}`,
+    series: `opengeni_usage_allowance_fold_duration_seconds_bucket{${base},le="${bound}"}`,
     values: `0+${perMinute - slowPerMinute}x60`,
   },
 ];
@@ -86,9 +87,11 @@ test("allowance alerts fire on a wrong balance, a stalled check, old waiting usa
   );
   scenario("usage waiting seconds", old, [gauge("oldest_pending_seconds", "20x60")], false);
   scenario("usage waiting for minutes", old, [gauge("oldest_pending_seconds", "600x60")], 600);
-  scenario("fast passes", slow, passes(60, 0), false);
-  scenario("one slow pass in a while", slow, passes(60, 0.05), false);
-  scenario("passes of more than 10 seconds", slow, passes(10, 2), 60);
+  for (const bound of ["10", "10.0"]) {
+    scenario(`fast passes, le="${bound}"`, slow, passes(60, 0, bound), false);
+    scenario(`one slow pass in a while, le="${bound}"`, slow, passes(60, 0.05, bound), false);
+    scenario(`passes of more than 10 seconds, le="${bound}"`, slow, passes(10, 2, bound), 60);
+  }
 
   const directory = mkdtempSync(join(tmpdir(), "usage-allowance-alert-"));
   try {

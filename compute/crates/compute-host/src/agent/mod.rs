@@ -272,6 +272,7 @@ fn shortage(resource: Resource) -> &'static str {
     match resource {
         Resource::Memory => "bytes of memory reserved",
         Resource::Disk => "bytes of local disk booked",
+        Resource::LateCheckpoint => "bytes of local disk booked besides a late checkpoint's",
         Resource::Inodes => "local disk inodes booked",
         Resource::Cpu => "millicores of processor time reserved",
     }
@@ -363,6 +364,10 @@ enum Command {
     Keep {
         image: ImageId,
         before: Option<ImageId>,
+        reply: Reply<()>,
+    },
+    /// See [`crate::protocol::Request::Stay`].
+    Stay {
         reply: Reply<()>,
     },
     /// A named hold from the API, with an optional expiry.
@@ -494,11 +499,12 @@ enum Event<V> {
         id: Id,
         op: OpId,
     },
-    /// A step that holds `id`'s running VM read its activity; see
-    /// [`crate::step::Meter`].
+    /// A step that holds `id`'s running VM read its activity, and what it
+    /// wrote since the step took it; see [`crate::step::Meter`].
     Reading {
         id: Id,
         reading: Reading,
+        wrote: Option<u64>,
     },
     Exited(Exit),
     /// The VM of `id`, under removal, is known to have ended; the rest of

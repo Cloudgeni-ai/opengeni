@@ -70,14 +70,17 @@ test("automation rules deduplicate API replicas and sum only this deployment's a
   const costSeries = (instance: string, source: string, payer = "deployment") =>
     `opengeni_model_provider_cost_micros_total{${labels},source="${source}",payer="${payer}",instance="${instance}"}`;
   // 0.06 USD/min except for two-hour bursts starting at 24h and 192h.
-  // Last week's burst was 0.60 USD/min ($36 in the hour).
-  const weeklyCosts = (currentMicrosPerMinute: number) =>
-    `0+60000x1440 87000000+600000x119 158460000+60000x9959 ${756000000 + currentMicrosPerMinute}+${currentMicrosPerMinute}x119`;
+  // Last week's burst was 0.60 USD/min ($36 in the hour). One sample every five
+  // minutes: at one a minute, eight days of history take minutes to simulate.
+  const weeklyCosts = (currentMicrosPerMinute: number) => {
+    const step = currentMicrosPerMinute * 5;
+    return `0+300000x288 89400000+3000000x23 158700000+300000x1991 ${756000000 + step}+${step}x23`;
+  };
   const directory = mkdtempSync(join(tmpdir(), "opengeni-automation-rules-"));
   try {
     writeFileSync(join(directory, "rules.yml"), Bun.YAML.stringify({ groups }));
     writeFileSync(
-      join(directory, "test.yml"),
+      join(directory, "hour.yml"),
       Bun.YAML.stringify({
         rule_files: ["rules.yml"],
         evaluation_interval: "30s",
@@ -121,6 +124,16 @@ test("automation rules deduplicate API replicas and sum only this deployment's a
               },
             ],
           },
+        ],
+      }),
+    );
+    writeFileSync(
+      join(directory, "day.yml"),
+      Bun.YAML.stringify({
+        rule_files: ["rules.yml"],
+        evaluation_interval: "1m",
+        fuzzy_compare: true,
+        tests: [
           {
             // A steady day of 1 run and 0.06 USD a minute, then two hours at
             // ten times that: both ramps fire. Another release's ramp does not.
@@ -139,43 +152,12 @@ test("automation rules deduplicate API replicas and sum only this deployment's a
               {
                 eval_time: "25h50m",
                 alertname: "OpenGeniAutomationRunsRamp",
-                // The recorded hour extrapolates across the one-minute recording grid.
-                exp_alerts: firing("OpenGeniAutomationRunsRamp", 605),
+                exp_alerts: firing("OpenGeniAutomationRunsRamp", 600),
               },
               {
                 eval_time: "25h50m",
                 alertname: "OpenGeniAutomationCostRamp",
                 exp_alerts: firing("OpenGeniAutomationCostRamp", 36),
-              },
-            ],
-          },
-          {
-            name: "an equally expensive spike in the same hour as last week stays quiet",
-            interval: "1m",
-            input_series: [
-              {
-                series: costSeries("worker-a", "schedule", "external"),
-                values: weeklyCosts(600000),
-              },
-            ],
-            alert_rule_test: [
-              { eval_time: "193h50m", alertname: "OpenGeniAutomationCostRamp", exp_alerts: [] },
-            ],
-          },
-          {
-            name: "a new spend ramp above both baselines warns even for externally paid usage",
-            interval: "1m",
-            input_series: [
-              {
-                series: costSeries("worker-a", "schedule", "external"),
-                values: weeklyCosts(2400000),
-              },
-            ],
-            alert_rule_test: [
-              {
-                eval_time: "193h50m",
-                alertname: "OpenGeniAutomationCostRamp",
-                exp_alerts: firing("OpenGeniAutomationCostRamp", 144),
               },
             ],
           },
@@ -249,7 +231,49 @@ test("automation rules deduplicate API replicas and sum only this deployment's a
         ],
       }),
     );
-    const result = Bun.spawnSync([promtool, "test", "rules", "test.yml"], { cwd: directory });
+    writeFileSync(
+      join(directory, "week.yml"),
+      Bun.YAML.stringify({
+        rule_files: ["rules.yml"],
+        evaluation_interval: "5m",
+        fuzzy_compare: true,
+        tests: [
+          {
+            name: "an equally expensive spike in the same hour as last week stays quiet",
+            interval: "5m",
+            input_series: [
+              {
+                series: costSeries("worker-a", "schedule", "external"),
+                values: weeklyCosts(600000),
+              },
+            ],
+            alert_rule_test: [
+              { eval_time: "193h50m", alertname: "OpenGeniAutomationCostRamp", exp_alerts: [] },
+            ],
+          },
+          {
+            name: "a new spend ramp above both baselines warns even for externally paid usage",
+            interval: "5m",
+            input_series: [
+              {
+                series: costSeries("worker-a", "schedule", "external"),
+                values: weeklyCosts(2400000),
+              },
+            ],
+            alert_rule_test: [
+              {
+                eval_time: "193h50m",
+                alertname: "OpenGeniAutomationCostRamp",
+                exp_alerts: firing("OpenGeniAutomationCostRamp", 144),
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    const result = Bun.spawnSync([promtool, "test", "rules", "hour.yml", "day.yml", "week.yml"], {
+      cwd: directory,
+    });
     expect(result.exitCode, result.stderr.toString() + result.stdout.toString()).toBe(0);
   } finally {
     rmSync(directory, { recursive: true, force: true });

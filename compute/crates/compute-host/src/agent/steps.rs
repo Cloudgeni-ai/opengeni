@@ -3,11 +3,12 @@
 //! deleting sandboxes is in [`super::remove`].
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use compute_core::{
-    Action, BalloonRequest, DiskSpace, Durability, Failure, Input, Level, Notice, OpId, Outcome,
-    Resource, ShrinkCause, ShrinkRequest, State, Step,
+    Action, BalloonRequest, DiskSpace, Durability, Failure, GaveWay, Input, Level, Notice, OpId,
+    Outcome, Resource, ShrinkCause, ShrinkRequest, State, Step,
 };
 use compute_engine::{CancellationToken, Engine, VmSpec};
 use tokio::time::Instant;
@@ -26,12 +27,17 @@ use super::commands::ended_for_pressure;
 use super::observe::Why;
 use super::{End, Event, HostAgent, HostError, Leftover, Reply, Slot, Woke};
 
+mod cancel;
+
 /// The step a sandbox is in.
 #[derive(Debug)]
 pub(super) struct Running {
     pub op: OpId,
     pub step: Step,
     pub cancel: CancellationToken,
+    /// Set before it is cancelled to give its disk to waiting work; see
+    /// [`Job::gives_way`].
+    pub gives_way: Arc<AtomicBool>,
     pub started: Instant,
     /// Why it runs.
     pub why: Why,
@@ -91,7 +97,8 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 self.input(Input::Return { loan });
             }
             Event::Unthrottled { id, op } => self.input(Input::Unthrottled { sandbox: id.0, op }),
-            Event::Reading { id, reading } => {
+            Event::Reading { id, reading, wrote } => {
+                self.clone_holds(id, wrote);
                 // The last reading before a checkpoint's capture is judged
                 // at once: the capture must not hide a busy guest.
                 if let Some(slot) = self.slots.get_mut(&id.0)
@@ -309,26 +316,11 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             Action::Start { sandbox, op, step } => {
                 self.start_step(Id(sandbox), op, step);
             }
-            Action::Cancel { sandbox, op } => {
-                let Some(slot) = self.slots.get_mut(&sandbox) else {
-                    return;
-                };
-                let Some(running) = slot.op.as_ref().filter(|running| running.op == op) else {
-                    return;
-                };
-                running.cancel.cancel();
-                if slot.deferred.take().is_some() {
-                    // It never started, so nothing changed.
-                    let after = slot.vm.take().map_or(After::NoVm, After::Kept);
-                    let _ = self.events_tx.send(Event::StepDone {
-                        id: Id(sandbox),
-                        op,
-                        outcome: Outcome::Cancelled,
-                        after,
-                        report: Box::default(),
-                    });
-                }
-            }
+            Action::Cancel {
+                sandbox,
+                op,
+                gives_way,
+            } => self.cancel_step(Id(sandbox), op, gives_way),
             Action::Destroy { sandbox } => {
                 if let Some(slot) = self.slots.get_mut(&sandbox) {
                     slot.destroy = true;
@@ -579,6 +571,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             op,
             step,
             cancel: CancellationToken::new(),
+            gives_way: Arc::default(),
             started: Instant::now(),
             why,
             before,
@@ -687,7 +680,11 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             });
             return;
         };
-        let Some(cancel) = slot.op.as_ref().map(|running| running.cancel.clone()) else {
+        let Some((cancel, gives_way)) = slot
+            .op
+            .as_ref()
+            .map(|running| (running.cancel.clone(), Arc::clone(&running.gives_way)))
+        else {
             return;
         };
         // A step that may run while a VM process exists owns it until the
@@ -718,6 +715,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             (!step.wakes() && slot.holds.paused_for_memory().is_some()).then(|| slot.holds.flush());
         let mut job = self.job(record, spec, paths, cancel);
         job.live = live;
+        job.gives_way = gives_way;
         job.link_clock = Some(link_clock);
         job.unthrottle = Some({
             let events = events.clone();
@@ -729,8 +727,8 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             let events = events.clone();
             job.meter = Some(Meter {
                 every: self.sample_every,
-                send: Box::new(move |reading| {
-                    let _ = events.send(Event::Reading { id, reading });
+                send: Box::new(move |reading, wrote| {
+                    let _ = events.send(Event::Reading { id, reading, wrote });
                 }),
             });
         }
@@ -789,6 +787,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             spec,
             paths,
             cancel,
+            gives_way: Arc::default(),
             live: None,
             restore_notice_port: self.restore_notice_port,
             rootfs: Arc::clone(&self.rootfs),
@@ -800,6 +799,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             launches: 0,
             link_clock: None,
             untouched: false,
+            unshared: false,
             unthrottle: None,
             meter: None,
             last_used_ms: self.unix_ms(last_activity),
@@ -900,12 +900,16 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             && self.records.get(id).is_some_and(|record| record.unsynced);
         let unsynced = unsynced.then_some(Input::Unsynced { sandbox: id.0 });
         let gave_up = self.gave_up_copy(id.0, step, outcome);
+        let headroom = report.unshared.then(|| self.disks.running_reading(id.0));
         self.inputs(
             std::iter::once(finished)
                 .chain(unsynced)
                 .chain(activity)
                 .chain(remove),
         );
+        if let Some(headroom) = headroom.flatten() {
+            self.disks.stands(id.0, headroom);
+        }
         if let Some(relieved) = gave_up {
             self.copy_freed(id.0, relieved);
         }
@@ -958,12 +962,18 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 self.settle(id);
             }
             Notice::PausedForMemory(bytes) => self.keep_memory_wait(id, bytes),
+            Notice::CheckpointLate {
+                overdue,
+                gave_way,
+                to,
+            } => self.checkpoint_late(id, overdue, gave_way, to),
             Notice::HostFull {
                 resource,
                 needed,
                 free,
             } => {
                 tracing::warn!(%id, %resource, needed, free, "wake refused: host full");
+                self.observer.metrics().wake_refused(resource);
                 // Requests on its agent link that asked to be told hear it
                 // now, rather than waiting for a wake that does not come:
                 // their senders wake it through the fleet, which moves it
@@ -989,6 +999,54 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 }
             }
         }
+    }
+
+    /// Says that the running sandbox `id` has a checkpoint overdue by as
+    /// long as it may take to come due, how many of its checkpoints gave
+    /// their disk to other work since its newest copy, and what the last
+    /// gave way to.
+    fn checkpoint_late(&self, id: Id, overdue: Duration, gave_way: u32, to: Option<GaveWay>) {
+        let to = to.map(|to| match to {
+            GaveWay::Wake => "wake",
+            GaveWay::Create => "create",
+        });
+        tracing::warn!(
+            %id,
+            overdue_s = overdue.as_secs(),
+            gave_way,
+            to,
+            "a sandbox in use is late for its checkpoint: losing this host now loses what it did since its newest copy"
+        );
+        self.observer.emit(
+            crate::observe::Event::new("compute.checkpoint.late", crate::observe::Severity::Warn)
+                .with("compute.sandbox.id", id.to_string())
+                .with("compute.checkpoint.overdue_us", overdue)
+                .with("compute.checkpoint.gave_way", u64::from(gave_way))
+                .with_some("compute.checkpoint.gave_way_to", to),
+        );
+    }
+
+    /// Tells the core about what the clone holds alone that a checkpoint of
+    /// sandbox `id` copies: at most what its guest `wrote` since, every
+    /// block of which the clone may hold the earlier content of. An
+    /// estimate, by which relief picks what gives way; a disk reading lets
+    /// in what it made room for.
+    fn clone_holds(&mut self, id: Id, wrote: Option<u64>) {
+        let Some(wrote) = wrote.filter(|_| {
+            self.core
+                .sandbox(id.0)
+                .is_some_and(|view| view.step == Some(Step::Checkpoint))
+        }) else {
+            return;
+        };
+        let Some(record) = self.records.get(id) else {
+            return;
+        };
+        let bytes = wrote.min(self.record_size(&record).disk);
+        self.input(Input::LocalCopy {
+            sandbox: id.0,
+            disk: DiskSpace { bytes, inodes: 0 },
+        });
     }
 
     /// Answers everyone waiting for `id` once it runs or cannot.

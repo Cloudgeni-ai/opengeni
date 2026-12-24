@@ -6,6 +6,7 @@ import {
   valueOf,
 } from "./attribute-values";
 import { DocxImportError, type ImportedParagraphStyle, type ImportedRunStyle } from "./contract";
+import { type DocxTheme, assertThemeColorIsResolved, parseScriptFonts } from "./theme";
 import { assertAllowedAttributes, assertAllowedPropertyChildren } from "./unsupported";
 import { stripUndefined, twipsToPt } from "./values";
 import { type XmlElement, assertUniqueChildNames, attribute, firstChild } from "./xml";
@@ -113,7 +114,10 @@ export function parseParagraphProperties(element: XmlElement | undefined): Impor
   });
 }
 
-export function parseRunProperties(element: XmlElement | undefined): ImportedRunStyle {
+export function parseRunProperties(
+  element: XmlElement | undefined,
+  theme: DocxTheme | undefined,
+): ImportedRunStyle {
   assertAllowedPropertyChildren(
     element,
     new Set([
@@ -137,28 +141,27 @@ export function parseRunProperties(element: XmlElement | undefined): ImportedRun
   assertUniqueChildNames(element, "run properties");
   const fonts = firstChild(element, "rFonts");
   const color = firstChild(element, "color");
-  if (
-    ["asciiTheme", "hAnsiTheme", "eastAsiaTheme", "cstheme"].some(
-      (name) => attribute(fonts, name) !== undefined,
-    )
-  ) {
-    throw new DocxImportError(
-      "unsupported_feature",
-      "Theme font references are not represented by the document model",
-      "run properties",
-    );
-  }
-  if (
-    ["themeColor", "themeTint", "themeShade"].some((name) => attribute(color, name) !== undefined)
-  ) {
-    throw new DocxImportError(
-      "unsupported_feature",
-      "Theme colors are not represented by the document model",
-      "run properties",
-    );
-  }
-  assertAllowedAttributes(fonts, new Set(["ascii", "hAnsi", "eastAsia", "cs"]), "run fonts");
-  assertAllowedAttributes(color, new Set(["val"]), "run color");
+  const { fonts: scriptFonts, themed } = parseScriptFonts(fonts, theme);
+  assertThemeColorIsResolved(color, theme);
+  assertAllowedAttributes(
+    fonts,
+    new Set([
+      "ascii",
+      "hAnsi",
+      "eastAsia",
+      "cs",
+      "asciiTheme",
+      "hAnsiTheme",
+      "eastAsiaTheme",
+      "cstheme",
+    ]),
+    "run fonts",
+  );
+  assertAllowedAttributes(
+    color,
+    new Set(["val", "themeColor", "themeTint", "themeShade"]),
+    "run color",
+  );
   const underlineElement = firstChild(element, "u");
   assertAllowedAttributes(underlineElement, new Set(["val"]), "run underline");
   for (const name of [
@@ -184,16 +187,8 @@ export function parseRunProperties(element: XmlElement | undefined): ImportedRun
       "run properties",
     );
   }
-  const directFonts = ["ascii", "hAnsi", "eastAsia", "cs"]
-    .map((name) => attribute(fonts, name))
-    .filter((value): value is string => value !== undefined);
-  if (new Set(directFonts).size > 1) {
-    throw new DocxImportError(
-      "unsupported_feature",
-      "Script-specific font families are not represented by the document model",
-      "run properties",
-    );
-  }
+  const slots = Object.values(scriptFonts);
+  const strictFonts = themed || new Set(slots).size > 1;
   const colorValue = valueOf(color);
   if (colorValue?.toLowerCase() === "auto") {
     throw new DocxImportError(
@@ -203,7 +198,9 @@ export function parseRunProperties(element: XmlElement | undefined): ImportedRun
     );
   }
   return stripUndefined({
-    fontFamily: directFonts[0],
+    fontFamily: strictFonts ? undefined : (slots[0] ?? undefined),
+    scriptFonts: strictFonts || (slots.length > 0 && slots.length < 4) ? scriptFonts : undefined,
+    strictFonts: strictFonts ? (true as const) : undefined,
     fontSizePt: numberValue(firstChild(element, "sz"), (value) => value / 2),
     fontSizeComplexScriptPt: numberValue(firstChild(element, "szCs"), (value) => value / 2),
     color: colorValue,

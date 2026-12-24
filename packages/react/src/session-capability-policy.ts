@@ -249,10 +249,12 @@ export function continueAfterCapabilitySetup(
   client: ChatClient<OpenGeniClient>,
   workspaceId: string,
   sessionId: string,
-  capabilityId: string,
+  /** The capability the card asked for, or the account a reconnect card names. */
+  subject: string | { connectionId: string },
 ): void {
+  const request = typeof subject === "string" ? { capabilityId: subject } : subject;
   void Promise.resolve()
-    .then(() => client.continueAfterCapabilitySetup(workspaceId, sessionId, { capabilityId }))
+    .then(() => client.continueAfterCapabilitySetup(workspaceId, sessionId, request))
     .catch(() => undefined);
 }
 

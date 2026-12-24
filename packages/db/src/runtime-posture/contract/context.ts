@@ -150,6 +150,9 @@ export function contractContext(
   const notYetCreatedRoutines = new Set(options.routinesCreatedByLaterMigrations ?? []);
   const targetSchemaOwner = posture.schemas.find((schema) => schema.name === targetSchema)?.owner;
   const notYetCreatedTargetRoutines = new Set(options.targetRoutinesCreatedByLaterMigrations ?? []);
+  const notYetCreatedSubscriptionRoutines = new Set(
+    options.subscriptionRoutinesCreatedByLaterMigrations ?? [],
+  );
   return {
     posture,
     options,
@@ -183,6 +186,7 @@ export function contractContext(
     notYetCreatedRoutines,
     targetSchemaOwner,
     notYetCreatedTargetRoutines,
+    notYetCreatedSubscriptionRoutines,
   };
 }
 

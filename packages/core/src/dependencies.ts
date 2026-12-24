@@ -333,6 +333,11 @@ export type AppDependencies = {
    */
   readinessDb?: Database;
   /**
+   * Takes the place of `readinessDb` with a connection that is replaced when
+   * it stops answering (`createReadinessPool`). The host closes it.
+   */
+  readinessPool?: import("@opengeni/db").ReadinessPool;
+  /**
    * Acknowledges the GitHub App's webhooks fast under load and records the
    * rest in the background (createGitHubWebhookIntake). Without it every
    * delivery is recorded while GitHub waits.
