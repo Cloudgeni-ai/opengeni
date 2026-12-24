@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { tool, toolSearchTool, type ModelRequest, type StreamEvent } from "@openai/agents";
 import { ToolCallCommandNotStartedError } from "@opengeni/runtime";
 import { ModalCommandStartPreDispatchUnavailableError } from "../../../packages/runtime/src/sandbox/providers/modal-command-router-wire";
+import * as dbModule from "@opengeni/db";
 import type postgres from "postgres";
 import {
   acquireRestrictedRuntimeTestDatabase,
@@ -371,6 +372,23 @@ test("a running call's receipt holds its reply, also what was read after it was 
     whileRunning[callId] = held;
     return "ran";
   });
+  // Each write of the receipts read one by one, and what ended before the next.
+  const writes: string[] = [];
+  const { updatePendingSessionToolCallReply: update } = dbModule;
+  const { registerPendingSessionToolCallInTransaction: register } = dbModule;
+  const updated = spyOn(dbModule, "updatePendingSessionToolCallReply");
+  updated.mockImplementation(async (db, input) => {
+    // Longer than the next write takes: whoever doesn't wait for this one is seen.
+    await Bun.sleep(1_000);
+    const result = await update(db, input);
+    writes.push(`${input.callId} updated`);
+    return result;
+  });
+  const registered = spyOn(dbModule, "registerPendingSessionToolCallInTransaction");
+  registered.mockImplementation(async (tx, input, fence) => {
+    writes.push(`${input.callId} stored`);
+    return await register(tx, input, fence);
+  });
   const build = runtime.buildAgent;
   runtime.buildAgent = (...args) => {
     const agent = build(...args);
@@ -388,16 +406,31 @@ test("a running call's receipt holds its reply, also what was read after it was 
     bus: new MemoryEventBus(),
     runtime,
     observability: recordingObservability(settings).observability,
-  }).runAgentTurn({
-    accountId: ctx.accountId,
-    workspaceId: ctx.workspaceId,
-    sessionId: session.id,
-    workflowId: `session-${session.id}`,
-    workflowRunId: crypto.randomUUID(),
-    attemptId: crypto.randomUUID(),
-    trigger: { kind: "next" },
-  });
+  })
+    .runAgentTurn({
+      accountId: ctx.accountId,
+      workspaceId: ctx.workspaceId,
+      sessionId: session.id,
+      workflowId: `session-${session.id}`,
+      workflowRunId: crypto.randomUUID(),
+      attemptId: crypto.randomUUID(),
+      trigger: { kind: "next" },
+    })
+    .finally(() => {
+      updated.mockRestore();
+      registered.mockRestore();
+    });
   expect(status).toBe("idle");
+  // "Between." moves from c's receipt to d's in the write that stores d's.
+  expect(writes).toEqual([
+    "a stored",
+    "b stored",
+    "search stored",
+    "c stored",
+    "c updated",
+    "d stored",
+    "d updated",
+  ]);
   expect(whileRunning).toEqual({
     a: [["a", "Looking.", "at a", "Behind it."]],
     b: [["b"]],

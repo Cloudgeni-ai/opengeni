@@ -98,6 +98,9 @@ test("each item tells which earlier call's receipt it changes", () => {
   // What stood behind b now stands before c.
   expect(add(event("tool_call_item", call("c")))).toBe("b");
   expect(read.around({ callType: "function_call", callId: "b" })).toEqual([]);
+  // The empty final message of a run that is handed over isn't worth a write.
+  expect(add(event("message_output_item", message("")))).toBe(null);
+  expect(add(event("message_output_item", message("All of it.")))).toBe("c");
 });
 
 // Ending a turn skips the reply items a checkpoint has already stored, and

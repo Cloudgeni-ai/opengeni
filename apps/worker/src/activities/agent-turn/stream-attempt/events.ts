@@ -1,6 +1,7 @@
 import type { RunStreamEvent } from "@openai/agents-core";
 import type { RetainedArtifactMetadata } from "@opengeni/contracts";
 import {
+  type ReplyItemsAroundCall,
   type SessionEventMutation,
   registerPendingSessionToolCall,
   updatePendingSessionToolCallReply,
@@ -65,6 +66,8 @@ export class StreamEventRecord {
   normalizedSdkEvents: ReturnType<typeof normalizeSdkEvent> | null = null;
   toolCheckpoint!: SessionEventMutation<"event"> | undefined;
   toolCallCollected = false;
+  /** An earlier call of the reply whose stored receipt this event changes, with what it holds now. */
+  earlierCall: { callId: string; replyItems: ReplyItemsAroundCall } | undefined;
 
   constructor(modelStream: StreamAttempt) {
     this.modelStream = modelStream;
@@ -229,6 +232,13 @@ async function recordStreamEvent(
   if (earlierCall && !responseItems) {
     // The result of a tool search that ran with the response came between, and
     // the earlier call's receipt was stored before this item was read.
+    record.earlierCall = {
+      callId: earlierCall.callId,
+      replyItems: modelStream.reply.around(earlierCall),
+    };
+  }
+  // A new call's own receipt carries the change; any other item needs a write.
+  if (record.earlierCall && !pendingToolCall) {
     const stored = await updatePendingSessionToolCallReply(db, {
       accountId: input.accountId,
       workspaceId: input.workspaceId,
@@ -236,8 +246,7 @@ async function recordStreamEvent(
       turnId: modelStream.run.activeTurnId,
       executionGeneration: attempt.executionGeneration,
       attemptId: input.attemptId,
-      callId: earlierCall.callId,
-      replyItems: modelStream.reply.around(earlierCall),
+      ...record.earlierCall,
     });
     if (!stored.accepted)
       throw new TurnAttemptFencedError("turn attempt ended while recording its reply");
@@ -287,6 +296,7 @@ async function recordStreamEvent(
       callType: pendingToolCall.callType,
       callItem: pendingToolCall.callItem as Record<string, unknown>,
       replyItems: modelStream.reply.around(pendingToolCall),
+      earlierCall: record.earlierCall,
     });
     if (!registered.accepted)
       throw new TurnAttemptFencedError("turn attempt ended while recording an in-flight tool call");

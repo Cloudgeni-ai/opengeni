@@ -38,6 +38,8 @@ export type PendingSessionToolCallInput = {
   callItem: Record<string, unknown>;
   /** What the model's reply holds around this call. */
   replyItems?: ReplyItemsAroundCall;
+  /** The reply's call before this one, when this call changes what its stored receipt holds. */
+  earlierCall?: { callId: string; replyItems: ReplyItemsAroundCall } | undefined;
   modelToolOutputTruncationTokens?: number;
 };
 
@@ -152,8 +154,36 @@ export async function registerPendingSessionToolCallInTransaction(
         })
         .where(eq(schema.sessionPendingToolCalls.id, pending.id));
     }
+  } else if (input.earlierCall) {
+    // What moves from one receipt to the other is never in neither.
+    await updateReplyItemsInTransaction(tx, { ...input, ...input.earlierCall });
   }
   return { accepted: true, registered: inserted.length === 1 };
+}
+
+async function updateReplyItemsInTransaction(
+  tx: Database,
+  input: Pick<PendingSessionToolCallInput, "workspaceId" | "sessionId" | "turnId" | "callId"> & {
+    replyItems: ReplyItemsAroundCall;
+  },
+): Promise<void> {
+  await tx
+    .update(schema.sessionPendingToolCalls)
+    .set(
+      withLosslessContentWriteVersion(
+        { tiedReasoningItems: input.replyItems },
+        "tiedReasoningItems",
+        "tiedReasoningItemsCodecVersion",
+      ),
+    )
+    .where(
+      and(
+        eq(schema.sessionPendingToolCalls.workspaceId, input.workspaceId),
+        eq(schema.sessionPendingToolCalls.sessionId, input.sessionId),
+        eq(schema.sessionPendingToolCalls.turnId, input.turnId),
+        eq(schema.sessionPendingToolCalls.callId, input.callId),
+      ),
+    );
 }
 
 export function assertPendingToolCallCheckpointScope(
@@ -229,10 +259,13 @@ export async function registerPendingSessionToolCall(
   return result;
 }
 
-/** Store what the model's reply holds around a registered call, read further since. */
+/** Store what the model's reply holds around a registered call, with what was read since. */
 export async function updatePendingSessionToolCallReply(
   db: Database,
-  input: Omit<PendingSessionToolCallInput, "callType" | "callItem" | "replyItems"> & {
+  input: Omit<
+    PendingSessionToolCallInput,
+    "callType" | "callItem" | "replyItems" | "earlierCall"
+  > & {
     replyItems: ReplyItemsAroundCall;
   },
 ): Promise<{ accepted: boolean }> {
@@ -243,23 +276,7 @@ export async function updatePendingSessionToolCallReply(
     async (tx) => {
       const fence = await lockTurnAttemptWriteFenceTx(tx, { ...input, rowProjection: "event" });
       if (!fence.allowed) return { accepted: false };
-      await tx
-        .update(schema.sessionPendingToolCalls)
-        .set(
-          withLosslessContentWriteVersion(
-            { tiedReasoningItems: input.replyItems },
-            "tiedReasoningItems",
-            "tiedReasoningItemsCodecVersion",
-          ),
-        )
-        .where(
-          and(
-            eq(schema.sessionPendingToolCalls.workspaceId, input.workspaceId),
-            eq(schema.sessionPendingToolCalls.sessionId, input.sessionId),
-            eq(schema.sessionPendingToolCalls.turnId, input.turnId),
-            eq(schema.sessionPendingToolCalls.callId, input.callId),
-          ),
-        );
+      await updateReplyItemsInTransaction(tx, input);
       return { accepted: true };
     },
   );

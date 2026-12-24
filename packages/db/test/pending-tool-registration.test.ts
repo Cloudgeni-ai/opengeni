@@ -795,6 +795,87 @@ describe("atomic tool receipt and timeline checkpoints", () => {
       ).toEqual({ accepted: false });
     });
 
+    test("moves an item to the next call's receipt in one transaction", async () => {
+      const { input, history, end } = await reply([{ callId: "a", after: [message("Between.")] }]);
+      const next = {
+        ...input,
+        callId: "b",
+        callItem: { ...input.callItem, callId: "b" },
+        replyItems: [message("Between.")],
+        earlierCall: { callId: "a", replyItems: [] },
+      };
+      const stored = async () =>
+        (
+          await shared.admin`select call_id, tied_reasoning_items as reply, xmin::text as written
+            from session_pending_tool_calls where turn_id = ${input.turnId} order by call_id`
+        ).map((row) => ({ ...row }));
+      expect(await registerPendingSessionToolCall(client.db, next)).toEqual({
+        accepted: true,
+        registered: true,
+      });
+      const moved = await stored();
+      expect(moved).toEqual([
+        { call_id: "a", reply: [], written: moved[1]!.written },
+        { call_id: "b", reply: [message("Between.")], written: expect.any(String) },
+      ]);
+      // The same registration again changes neither.
+      await registerPendingSessionToolCall(client.db, next);
+      expect(await stored()).toEqual(moved);
+      const earlier = (await history()).length;
+      expect((await end()).slice(earlier).map(shown)).toEqual([
+        "function_call a",
+        "Between.",
+        "function_call b",
+        "function_call_result a",
+        "function_call_result b",
+      ]);
+    });
+
+    test("changes no receipt of another turn or chat with the same call ID", async () => {
+      const { input } = await reply([{ callId: "a", before: [message("Looking.")] }]);
+      const other = await createSession(client.db, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        initialMessage: "",
+        resources: [],
+        metadata: {},
+        model: "scripted-model",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        sandboxBackend: "none",
+      });
+      // A later turn of this chat, and one of the other chat.
+      const turns = [input.sessionId, other.id].map((sessionId) => ({
+        sessionId,
+        turnId: crypto.randomUUID(),
+      }));
+      for (const { sessionId, turnId } of turns) {
+        await shared.admin`insert into session_turns
+          select (jsonb_populate_record(turn, jsonb_build_object('id', ${turnId}::text,
+            'session_id', ${sessionId}::text, 'status', 'completed', 'position', turn.position + 1,
+            'active_attempt_id', null))).*
+          from session_turns turn where id = ${input.turnId}`;
+        await shared.admin`insert into session_pending_tool_calls
+          select (jsonb_populate_record(call, jsonb_build_object('id', gen_random_uuid(),
+            'session_id', ${sessionId}::text, 'turn_id', ${turnId}::text))).*
+          from session_pending_tool_calls call where turn_id = ${input.turnId}`;
+      }
+      await updatePendingSessionToolCallReply(client.db, {
+        ...input,
+        callId: "a",
+        replyItems: [message("Changed.")],
+      });
+      const texts = await shared.admin`
+        select turn_id, tied_reasoning_items->0->'content'->0->>'text' as text
+        from session_pending_tool_calls where workspace_id = ${input.workspaceId}`;
+      expect(new Map(texts.map((row) => [row.turn_id, row.text]))).toEqual(
+        new Map([
+          [input.turnId, "Changed."],
+          ...turns.map(({ turnId }) => [turnId, "Looking."] as [string, string]),
+        ]),
+      );
+    });
+
     test("is not written twice when a checkpoint stored it first", async () => {
       const { append, history, end } = await reply([
         { callId: "a", before: [message("Looking."), message("Looking.")] },
