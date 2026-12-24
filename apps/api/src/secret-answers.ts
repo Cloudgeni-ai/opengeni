@@ -130,7 +130,7 @@ async function privateItemNames(
   const found = new Set<string>();
   const { privateVaultId } = chosen;
   if (!privateVaultId) return found;
-  for (const name of new Map(names.map((name) => [secretNameKey(name), name])).values()) {
+  for (const name of new Map(names.map((each) => [secretNameKey(each), each])).values()) {
     if (await vaultItemNamed(db, context, privateVaultId, name)) found.add(secretNameKey(name));
   }
   return found;

@@ -1430,11 +1430,11 @@ describe("answers to secret questions follow the vault chosen for new secrets", 
       expect(await f.inOpengeni()).toEqual([]);
     };
 
-    const policy = async (value: Parameters<typeof setSessionVaultPolicy>[2]["policy"]) =>
-      await setSessionVaultPolicy(client.db, f.context, { sessionId: f.sessionId, policy: value });
-    await policy({ mode: "selected", vaultIds: [] });
+    const setPolicy = async (policy: Parameters<typeof setSessionVaultPolicy>[2]["policy"]) =>
+      await setSessionVaultPolicy(client.db, f.context, { sessionId: f.sessionId, policy });
+    await setPolicy({ mode: "selected", vaultIds: [] });
     await refused("this chat's own list of vaults leaves it out", "not_in_chat_list");
-    await policy({ mode: "all" });
+    await setPolicy({ mode: "all" });
 
     await shared.admin`update vaults set mode = 'read_only' where id = ${f.vaultId}::uuid`;
     await refused("it is read-only", "read_only");

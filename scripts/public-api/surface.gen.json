@@ -23620,6 +23620,18 @@
         "$.values[]": "string"
       }
     },
+    "HumanInputNewSecretsVault": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.name": "string!",
+        "$.problem": "enum! null=[\"\\\"needs_sign_in\\\"\",\"\\\"not_available_here\\\"\",\"\\\"not_in_chat_list\\\"\",\"\\\"read_only\\\"\"]",
+        "$.questionIds": "array!",
+        "$.questionIds[]": "string"
+      }
+    },
     "HumanInputOption": {
       "io": [
         "input"
@@ -33844,6 +33856,7 @@
         "$.creationAttemptId": "string!",
         "$.expiresAt": "string! null",
         "$.id": "string!",
+        "$.newSecretsVault": "ref(HumanInputNewSecretsVault)?",
         "$.origin": "enum?=[\"\\\"secret_use_approval\\\"\",\"\\\"tool_call\\\"\"]",
         "$.questions": "array!",
         "$.questions[]": "ref(HumanInputQuestion)",
@@ -42972,6 +42985,7 @@
       "GrantSessionAdminAccessRequest": "type",
       "GrantWorkspaceCreditsRequest": "type",
       "HumanInputAnswer": "type",
+      "HumanInputNewSecretsVault": "type",
       "HumanInputOption": "type",
       "HumanInputQuestion": "type",
       "HumanInputQuestionKind": "type",
@@ -49075,6 +49089,7 @@
       "SECRET_SAVE_TO_ORDER": "value",
       "secretAnswerFromReading": "value",
       "secretAnswerLabel": "value",
+      "secretAnswerRefusalText": "value",
       "secretAutocomplete": "value",
       "SecretAutocomplete": "type",
       "secretCanGenerate": "value",
@@ -49082,6 +49097,9 @@
       "secretFieldLabel": "value",
       "SecretFieldReading": "type",
       "secretInputMode": "value",
+      "secretNewVaultDescriptionText": "value",
+      "secretNewVaultFor": "value",
+      "secretNewVaultProblemText": "value",
       "secretPatternMismatch": "value",
       "secretReferenceLabel": "value",
       "SecretReferenceLabel": "type",
