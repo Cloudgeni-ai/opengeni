@@ -34,6 +34,7 @@ import {
   RigChangeTransitionError,
   updateScopedRig,
   type Database,
+  type RigVerificationRunIdentity,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import { assertOrganizationNotSuspended } from "../access/index";
@@ -363,6 +364,7 @@ export async function promoteSetupAppendChange(
   grant: AccessGrant,
   rig: Rig,
   change: RigChange,
+  expectedRun?: RigVerificationRunIdentity,
 ): Promise<{ change: RigChange; version: RigVersion }> {
   if (change.kind !== "setup_append") {
     throw new HTTPException(422, {
@@ -400,6 +402,7 @@ export async function promoteSetupAppendChange(
     change.id,
     {
       expectedActiveVersionId: change.baseVersionId,
+      ...(expectedRun ? { expectedRun } : {}),
       ...nextDefinition,
       changelog:
         typeof payload.note === "string" && payload.note.trim()

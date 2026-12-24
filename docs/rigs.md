@@ -126,6 +126,8 @@ Every proposed change is verified the same way, in a throwaway sandbox with no a
 
 The Temporal activity heartbeats every 10 seconds, reserves up to two minutes of its 15-minute start-to-close budget for cleanup, and uses `WAIT_CANCELLATION_COMPLETED` so workflow cancellation does not report completion before the physical command/provider fence has run.
 
+A run can end without recording a result, for example when its worker is lost or the start was never dispatched. The maintenance sweep then asks both workflow engines about every change that has been `verifying` without an update for five minutes. Only when each engine says the run ended, or doesn't know it, is the change marked `failed`, so it can be verified again. A run that is still open is left alone. Each run has its own identity (`attempt` and `runId`), and a result from an earlier run is refused.
+
 | Kind              | Checks passed? | Infra error? | Outcome                                                                                                                                                      |
 | ----------------- | -------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `setup_append`    | yes            | no           | `merged` — a new version is minted from the base version with the command appended to `setupScript`, and activated automatically. No `rigs:manage` involved. |

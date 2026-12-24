@@ -164,6 +164,7 @@ export const reconcileRecentModelCallFacts = defaultControlActivities.reconcileR
 export const recordRecentTurnTimingProfiles =
   defaultControlActivities.recordRecentTurnTimingProfiles;
 export const sweepUnusedNangoConnections = defaultControlActivities.sweepUnusedNangoConnections;
+export const settleEndedRigVerifications = defaultControlActivities.settleEndedRigVerifications;
 export const beginOrgAgentPublishMove = defaultControlActivities.beginOrgAgentPublishMove;
 export const moveOrgAgentChatsBatch = defaultControlActivities.moveOrgAgentChatsBatch;
 export const finishOrgAgentPublishMove = defaultControlActivities.finishOrgAgentPublishMove;

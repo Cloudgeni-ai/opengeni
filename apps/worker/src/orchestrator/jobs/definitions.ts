@@ -101,6 +101,7 @@ const FILE_UPLOAD_SWEEPS = [
   "reconcileRecentModelCallFacts",
   "recordRecentTurnTimingProfiles",
   "sweepUnusedNangoConnections",
+  "settleEndedRigVerifications",
 ] as const;
 
 const SPEAKER_SCAN_INTERVAL_MS = 30_000;
