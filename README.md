@@ -8,8 +8,8 @@ They expect this folder at `/work/oq`, with worktrees of the repository beside `
 
 - `tools/dedupe-next/build-helpers.sh <root> <branch> <base>` rebuilds the whole branch from any commit of main. `plan.txt` and `plan2.txt` say which copies move where.
 - `tools/dedupe-next/same.ts` and `output.ts` compare each old copy with its shared replacement, by reading and by running it. `output.ts` writes into both roots, so reset them afterwards. `canonicalJsonText` is a false match.
-- `tools/leave-out.py` puts back the ten files in `tmp/ten` that other pull requests changed at the same time. The branch `helpers-rest` changes them after all.
-- `tmp/simland.sh` lands the merge queue's batches on a copy of main, one squash commit per pull request, and merges a branch on top.
+- `tools/leave-out.py` is what this pull request used and a rebuild on a quiet main doesn't need. It puts back the ten files in `tmp/ten` that other pull requests changed at the same time. The branch `helpers-rest` changes them after all.
+- `tools/land-in-order.sh <main> <branch> <PR numbers>` lands queued pull requests on a copy of main, one squash commit each, and says whether the branch still merges.
 - `tools/dup-groups.ts` lists functions with the same body.
 
 ## The guard
