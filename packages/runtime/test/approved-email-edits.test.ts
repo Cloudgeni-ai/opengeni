@@ -72,6 +72,8 @@ async function approve(input: {
   draft?: Buffer;
   refuse?: boolean;
   secrets?: Record<string, string>;
+  /** A host whose policy tells of the person's version only when the call starts. */
+  knownAtStart?: boolean;
 }) {
   const { written, fetchImpl } = mailbox(input.draft);
   const outcomes: string[] = [];
@@ -122,6 +124,7 @@ async function approve(input: {
       authorizeAttemptExecution: async () => {},
       connectorActionPolicy: {
         prepare: async () => ({ managed: true, decision: "allow" }),
+        ...(input.knownAtStart ? {} : { approvedEdits: async () => input.edits ?? null }),
         begin: async () => ({
           allowed: true,
           managed: true,
@@ -218,6 +221,28 @@ describe("an email the person edited before approving it", () => {
     expect(people(sent.to)).toEqual(["anna@example.test"]);
     expect(sent.subject).toBe("Friday");
     expect(JSON.stringify(result)).not.toContain(VALUE);
+  });
+
+  test("a reference the person took out is never looked up", async () => {
+    const edits = { body: [{ text: "Hi Anna" }] };
+    const input = { toolName: "send_message", args: send, edits, secrets: {} };
+    const { written, outcomes } = await approve(input);
+    expect(text((await PostalMime.parse(written[0]!.raw)).text)).toBe("Hi Anna");
+    expect(outcomes).toEqual(["completed"]);
+    // Without that knowledge nothing goes out, rather than the agent's text.
+    expect((await approve({ ...input, knownAtStart: true })).written).toEqual([]);
+  });
+
+  test("a reply they left without a subject goes out without one", async () => {
+    for (const toolName of ["send_message", "create_draft"]) {
+      const args = { to: ["anna@example.test"], replyToMessageId: "m-0", body: "Yes" };
+      const emptied = await approve({ toolName, args, edits: { subject: [] } });
+      expect((await PostalMime.parse(emptied.written[0]!.raw)).subject ?? "").toBe("");
+      expect(emptied.written[0]!.threadId).toBe("thread-1");
+      // The agent leaving it out still means the conversation's own.
+      const plain = await approve({ toolName, args: { ...args, subject: "" } });
+      expect((await PostalMime.parse(plain.written[0]!.raw)).subject).toBe("Re: Friday");
+    }
   });
 
   test("a reply stays in its thread, keeps its attachment and loses its old formatting", async () => {
@@ -318,6 +343,91 @@ describe("a saved draft the person edited before it is sent", () => {
     expect(people(sent.bcc)).toEqual(["hidden@example.test"]);
     expect(raw.toString()).toContain("X-Custom: kept");
     expect(raw.toString()).toContain("References: <zero@example.test>\r\n <first@example.test>");
+  });
+
+  test("an address outside ASCII goes to that address, and adds no header", async () => {
+    const to = [
+      "łukasz@example.test",
+      "Åse Berg <post@blåbær.no>",
+      "bĺc@example.test",
+      "aĊb@example.test",
+    ];
+    const { written } = await approve({ toolName: "send_draft", args, draft, edits: { to } });
+    const raw = written[0]!.raw;
+    const sent = await PostalMime.parse(raw);
+    expect(people(sent.to)).toEqual([
+      "łukasz@example.test",
+      "post@blåbær.no",
+      "bĺc@example.test",
+      "aĊb@example.test",
+    ]);
+    expect(sent.to?.[1]?.name).toBe("Åse Berg");
+    // Valid UTF-8, with the same header lines as before.
+    const head = (bytes: Buffer) =>
+      new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, bytes.indexOf("\r\n\r\n")));
+    const names = (bytes: Buffer) =>
+      head(bytes)
+        .split(/\r\n(?![ \t])/u)
+        .map((header) => header.split(":")[0]);
+    expect(names(raw)).toEqual(names(draft));
+    expect(people(sent.bcc)).toEqual(["hidden@example.test"]);
+  });
+
+  test("shows names as they read, and keeps an attachment's own type", async () => {
+    const encode = (name: string) => `=?UTF-8?B?${Buffer.from(name).toString("base64")}?=`;
+    const csv = Buffer.from("navn;by\nÅse;Bodø\n", "latin1");
+    const invitation = Buffer.from("BEGIN:VCALENDAR\r\nSUMMARY:Møte\r\nEND:VCALENDAR\r\n", "latin1");
+    const part = (type: string, content: Buffer, name: string) => [
+      "--b",
+      `Content-Type: ${type}`,
+      "Content-Transfer-Encoding: base64",
+      `Content-Disposition: attachment; filename="${name}"`,
+      "",
+      content.toString("base64"),
+    ];
+    const named = Buffer.from(
+      [
+        `From: ${encode("Mia Ødegård")} <owner@example.test>`,
+        `To: ${encode("Åse Berg")} <ase@example.test>, "${encode("Bø, Kåre")}" <kare@example.test>,`,
+        " Anna <anna@example.test>, bo@example.test",
+        `Cc: ${encode("Møre")} ${encode(" og")} Romsdal <mr@example.test>`,
+        "Subject: Friday",
+        "MIME-Version: 1.0",
+        'Content-Type: multipart/mixed; boundary="b"',
+        "",
+        "--b",
+        "Content-Type: text/plain",
+        "",
+        "Old words",
+        ...part('text/csv; charset=iso-8859-1; header=present; name="liste.csv"', csv, "liste.csv"),
+        ...part("text/calendar; charset=iso-8859-1; method=REQUEST", invitation, "invite.ics"),
+        "--b--",
+        "",
+      ].join("\r\n"),
+    );
+    const { written, editable, shown } = await approve({
+      toolName: "send_draft",
+      args: { draftId: "draft-1", expectedContentSha256: digest(named) },
+      draft: named,
+      edits: { body: [{ text: "Nye ord" }] },
+    });
+    expect(editable).toMatchObject({
+      to: [
+        "Åse Berg <ase@example.test>",
+        '"Bø, Kåre" <kare@example.test>',
+        "Anna <anna@example.test>",
+        "bo@example.test",
+      ],
+      cc: ["Møre og Romsdal <mr@example.test>"],
+    });
+    expect(shown.from).toBe("Mia Ødegård <owner@example.test>");
+    const raw = written[0]!.raw.toString("latin1").replace(/\r\n[ \t]+/gu, " ");
+    expect(raw).toContain('Content-Type: text/csv; charset="iso-8859-1"; header="present"\r\n');
+    // The parser turned the invitation into UTF-8, so that is what it says.
+    expect(raw).toContain('Content-Type: text/calendar; charset="UTF-8"; method="REQUEST"\r\n');
+    const sent = await PostalMime.parse(written[0]!.raw);
+    expect(Buffer.from(sent.attachments[0]!.content as ArrayBuffer)).toEqual(csv);
+    expect(Buffer.from(sent.attachments[1]!.content as Uint8Array).toString()).toContain("Møte");
   });
 
   test("new words replace the message, and the attachment stays", async () => {

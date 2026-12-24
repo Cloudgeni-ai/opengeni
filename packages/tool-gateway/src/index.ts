@@ -156,8 +156,18 @@ export type PreparedToolGatewayCallLifecycle = {
   /** Exact durable review created by a trusted policy adapter. */
   waitingForApproval?: { requestId: string; actionFingerprint: string };
   /**
+   * The version to run when the person changed the call they approved. Read
+   * before anything is resolved, so nothing only the replaced version refers
+   * to is looked up.
+   */
+  approvedArguments?: () =>
+    | Promise<ToolGatewayApprovedArguments | undefined>
+    | ToolGatewayApprovedArguments
+    | undefined;
+  /**
    * Cross the side-effect boundary immediately before the executor closure.
-   * Returns the version to run when the person changed the call they approved.
+   * Returns the approved version too: it runs even when `approvedArguments`
+   * did not know of it.
    */
   begin?: () =>
     | Promise<{ approvedArguments: ToolGatewayApprovedArguments } | void>
@@ -420,14 +430,14 @@ export class ToolGateway {
                     context,
                   })
                 : args;
-            let executeArguments = await resolve(callArguments);
+            const assemble = async (approved: ToolGatewayApprovedArguments) =>
+              approved.assemble(await resolve(approved.resolve));
+            const known = await lifecycle?.approvedArguments?.();
+            let executeArguments = known ? await assemble(known) : await resolve(callArguments);
             const begun = await measureMcpPhase("lifecycle_begin", () => lifecycle?.begin?.());
-            if (begun) {
-              const { approvedArguments } = begun;
+            if (begun && !known) {
               try {
-                executeArguments = approvedArguments.assemble(
-                  await resolve(approvedArguments.resolve),
-                );
+                executeArguments = await assemble(begun.approvedArguments);
               } catch (error) {
                 await lifecycle?.complete?.({ outcome: "failed", error, notStarted: true });
                 throw error;

@@ -36,6 +36,7 @@ export {
   previewConnectorActionApproval,
   resolveAttemptConnectorToolDecision,
   beginConnectorActionExecution,
+  readApprovedConnectorActionEdits,
   completeConnectorActionExecution,
 } from "./connector-actions";
 export { ApprovalEditsRefusedError } from "./connector-action-edits";

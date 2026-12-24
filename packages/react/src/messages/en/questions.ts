@@ -256,6 +256,10 @@ export const questionsMessages = {
   "toolActionReview.edit.noRecipient": "Add at least one recipient.",
   "toolActionReview.edit.subjectTooLong": "The subject is too long.",
   "toolActionReview.edit.messageTooLong": "The message is too long.",
+  "toolActionReview.edit.subjectInvalidCharacter":
+    "The subject has an invisible character that can't be sent. Delete the text you pasted and type it.",
+  "toolActionReview.edit.messageInvalidCharacter":
+    "The message has an invisible character that can't be sent. Delete the text you pasted and type it.",
   "toolActionReview.edit.referenceUnknown":
     "A reference to a secret can't be used there. Undo your changes and try again.",
   "toolActionReview.edit.earlier":

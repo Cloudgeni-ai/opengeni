@@ -192,6 +192,35 @@ describe("checking a person's version", () => {
     });
   });
 
+  test("text the database can't hold is refused, and half a character is shown as one", () => {
+    for (const field of ["subject", "body"] as const)
+      expect(check({ [field]: [{ text: "a\u0000b" }] })).toEqual({
+        ok: false,
+        problem: { code: "invalid_character", field },
+      });
+    expect(check({ to: ["An\u0000na <anna@example.test>"] })).toMatchObject({
+      problem: { code: "recipient_invalid", field: "to" },
+    });
+    expect(
+      check({
+        to: ["Anna \ud83d <anna@example.test>"],
+        subject: [{ text: "Half \udc00" }],
+        // Two halves in two parts are one whole character.
+        body: [{ text: "Whole \ud83d" }, { text: "\ude42" }],
+      }),
+    ).toEqual({
+      ok: true,
+      fields: {
+        to: ["Anna \ufffd <anna@example.test>"],
+        subject: [{ text: "Half \ufffd" }],
+        body: [{ text: "Whole 🙂" }],
+      },
+    });
+    expect(check({ to: ["an\ud83dna@example.test"] })).toMatchObject({
+      problem: { code: "recipient_invalid", field: "to" },
+    });
+  });
+
   test("a reference is only ever one the agent used in that field, as often as there", () => {
     const refused = { ok: false, problem: { code: "reference_unknown" } };
     expect(check({ subject: [{ reference: REFERENCE }] })).toMatchObject(refused);

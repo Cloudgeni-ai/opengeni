@@ -355,6 +355,12 @@ export function toolReviewProblemText(t: OpenGeniText, problem: ToolReviewEditPr
           ? "toolActionReview.edit.subjectTooLong"
           : "toolActionReview.edit.messageTooLong",
       );
+    case "invalid_character":
+      return t(
+        problem.field === "subject"
+          ? "toolActionReview.edit.subjectInvalidCharacter"
+          : "toolActionReview.edit.messageInvalidCharacter",
+      );
     case "reference_unknown":
       return t("toolActionReview.edit.referenceUnknown");
   }

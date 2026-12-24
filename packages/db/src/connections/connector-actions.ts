@@ -1144,6 +1144,43 @@ export async function connectorActionNeverBeganInTransaction(
   return row?.status === "approved" || (row?.status === "rejected" && row.inputRound > 0);
 }
 
+/**
+ * What the person changed before approving this call, read before it starts so
+ * only the version that runs is put together. Approval sets it once, so it is
+ * the one `beginConnectorActionExecution` admits. Null for every other call.
+ */
+export async function readApprovedConnectorActionEdits(
+  db: Database,
+  identity: ConnectorActionAttemptIdentity,
+  invocation: ConnectorActionInvocation,
+): Promise<ToolReviewEditedFields | null> {
+  const normalized = normalizedConnectorActionInvocation(identity, invocation);
+  if (!normalized.connectionId) return null;
+  const requests = schema.connectorActionRequests;
+  return await withRlsContext(
+    db,
+    { accountId: identity.accountId, workspaceId: identity.workspaceId },
+    async (scopedDb) => {
+      const [row] = await scopedDb
+        .select()
+        .from(requests)
+        .where(
+          and(
+            eq(requests.workspaceId, identity.workspaceId),
+            eq(requests.sessionId, identity.sessionId),
+            eq(requests.turnId, identity.turnId),
+            eq(requests.approvalId, normalized.approvalId),
+            eq(requests.status, "approved"),
+          ),
+        )
+        .limit(1);
+      return row && connectorActionRequestMatchesLogicalCall(row, identity, normalized)
+        ? row.approvedEdits
+        : null;
+    },
+  );
+}
+
 export async function beginConnectorActionExecution(
   db: Database,
   identity: ConnectorActionAttemptIdentity,

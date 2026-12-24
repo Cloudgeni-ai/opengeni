@@ -14,8 +14,11 @@ import {
   getToolActionReview,
   getToolReviewDetailsPage,
   prepareConnectorActionApproval,
+  readApprovedConnectorActionEdits,
   registerPendingSessionToolCall,
   saveRunState,
+  scrubSessionSecretHistory,
+  secretRedactionMarker,
   SessionApprovalAnswerError,
   submitHumanPromptInTransaction,
   withWorkspaceSubjectSessionActivityRls,
@@ -209,7 +212,7 @@ async function waitingEmails(input: { count: number; cards?: boolean; toolName?:
     (
       await sql`select status, approved_edits, call_fingerprint, action_fingerprint from connector_action_requests where approval_id = ${approvalId}`
     )[0]!;
-  return { sql, scope, ids, review, reviewScope, approve, row, claim, call, alice };
+  return { sql, scope, sessionId: session.id, ids, review, reviewScope, approve, row, claim, call, alice };
 }
 
 const words = (text: string): ToolReviewEditedFields => ({ body: [{ text }] });
@@ -266,6 +269,13 @@ test("the person's version is stored with the approval, shown afterwards, and ru
 
   expect((await approve(untouched)).action).toBe("accepted");
   const resumed = await claim({ kind: "approval", triggerEventId: accepted.event.id });
+  // Known before the call starts, so only that version is put together.
+  const known = (id: string) => readApprovedConnectorActionEdits(client.db, resumed, call(id));
+  expect(await known(edited)).toEqual({
+    cc: ["bo@example.test"],
+    body: [{ text: "See you Monday." }],
+  });
+  expect(await known(untouched)).toBeNull();
   const { approvedEdits, ...begun } = (await beginConnectorActionExecution(
     client.db,
     resumed,
@@ -382,4 +392,47 @@ test("of two versions pressed at the same moment exactly one is approved, and is
     expect(won).toHaveLength(1);
     expect((await row(id)).approved_edits).toEqual(words(won[0]!));
   }
+}, 180_000);
+
+test("half a character is stored as one, and a NUL is refused with a reason", async () => {
+  if (!shared) return;
+  const { ids, approve, row } = await waitingEmails({ count: 1 });
+  await expect(approve(ids[0]!, words("a\u0000b"))).rejects.toMatchObject({
+    code: "invalid",
+    message: expect.stringContaining("NUL"),
+  });
+  expect((await approve(ids[0]!, words("Hi \ud83d"))).action).toBe("accepted");
+  expect((await row(ids[0]!)).approved_edits).toEqual(words("Hi \ufffd"));
+}, 180_000);
+
+test("a secret the person typed can be scrubbed out of the version they approved, and nothing else changed", async () => {
+  if (!shared) return;
+  const { sql, scope, ids, review, approve, row, sessionId } = await waitingEmails({ count: 1 });
+  const id = ids[0]!;
+  const typed = "typed-fake-value-1234";
+  expect((await approve(id, words(`Use ${typed} today`))).action).toBe("accepted");
+  const before = await row(id);
+  const marker = secretRedactionMarker("typed");
+  const report = await scrubSessionSecretHistory(client.db, scope, {
+    sessionIds: [sessionId],
+    matchers: [{ marker, redact: (text) => text.split(typed).join(marker) }],
+    dryRun: false,
+  });
+  expect(report.failures).toEqual([]);
+  expect(await row(id)).toEqual({ ...before, approved_edits: words(`Use ${marker} today`) });
+  expect(JSON.stringify((await review(id)).fields)).not.toContain(typed);
+  // Nobody else may rewrite it, and the scrub may change nothing but the text.
+  const change = (set: string, marked: boolean) =>
+    sql.begin(async (tx) => {
+      if (marked) await tx`select set_config('opengeni.session_secret_redaction', 'v1', true)`;
+      await tx.unsafe(`update connector_action_requests set ${set} where approval_id = '${id}'`);
+    });
+  const text = `approved_edits = '{"body":[{"text":"x"}]}'`;
+  for (const [set, marked] of [
+    [text, false],
+    ["approved_edits = null", true],
+    [`${text}, action_fingerprint = 'x'`, true],
+    [`${text}, call_fingerprint = 'x'`, true],
+  ] as const)
+    await expect(change(set, marked)).rejects.toThrow("identity is immutable");
 }, 180_000);

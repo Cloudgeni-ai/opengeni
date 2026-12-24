@@ -58,7 +58,7 @@ import {
 } from "./gmail-rest-mcp/errors";
 import { headerMap } from "./gmail-rest-mcp/headers";
 import { labelChanges, labelDefinition } from "./gmail-rest-mcp/labels";
-import { mailboxAddress } from "./gmail-rest-mcp/mailboxes";
+import { mailboxAddress, readableMailboxes } from "./gmail-rest-mcp/mailboxes";
 import {
   MESSAGE_HEADERS,
   decodeBinary,
@@ -70,6 +70,7 @@ import {
   walkParts,
 } from "./gmail-rest-mcp/messages";
 import {
+  APPROVED_EMPTY_SUBJECT,
   assertContentHash,
   attachmentMetadata,
   buildDraftMime,
@@ -263,10 +264,10 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       return {
         protectedFields: ["raw"],
         email: {
-          from: clean(headers.from ?? ""),
-          to: clean(headers.to ?? ""),
-          cc: clean(headers.cc ?? ""),
-          bcc: clean(headers.bcc ?? ""),
+          from: clean(readableMailboxes(headers.from ?? "")),
+          to: clean(readableMailboxes(headers.to ?? "")),
+          cc: clean(readableMailboxes(headers.cc ?? "")),
+          bcc: clean(readableMailboxes(headers.bcc ?? "")),
           subject: clean(parsed.subject ?? ""),
           textBody: clean(parsed.text ?? ""),
           htmlBody: clean(parsed.html ?? ""),
@@ -520,6 +521,7 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       {
         ...args,
         ...headers,
+        ...(headers.subject === "" ? { subject: APPROVED_EMPTY_SUBJECT } : {}),
         // Formatting written for the old words can't be kept with new ones.
         ...(body === undefined ? {} : { body, htmlBody: undefined }),
       },

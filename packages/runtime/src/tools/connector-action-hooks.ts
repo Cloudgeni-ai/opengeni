@@ -100,6 +100,11 @@ export type ConnectorActionPolicyHooks = {
   /** Side-effect-free policy projection for callers that cannot resume approval. */
   preview?: (call: ConnectorActionToolCall) => Promise<ConnectorActionPolicyPreparation>;
   prepare: (call: ConnectorActionToolCall) => Promise<ConnectorActionPolicyPreparation>;
+  /**
+   * What the person changed before approving this call, read before it starts:
+   * only the version that runs is put together.
+   */
+  approvedEdits?: (call: ConnectorActionToolCall) => Promise<ToolReviewEditedFields | null>;
   begin: (call: ConnectorActionToolCall) => Promise<ConnectorActionExecutionAdmission>;
   complete: (input: {
     requestId: string;

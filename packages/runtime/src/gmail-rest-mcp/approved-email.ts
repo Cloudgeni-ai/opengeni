@@ -5,9 +5,9 @@ import {
   type ToolReviewTextPart,
 } from "@opengeni/contracts";
 import type { ToolGatewayApprovedArguments } from "@opengeni/tool-gateway";
-import PostalMime from "postal-mime";
+import PostalMime, { type Attachment } from "postal-mime";
 import { GmailRestInputError } from "./errors";
-import { encodeHeader } from "./headers";
+import { encodeHeader, escapeQuoted } from "./headers";
 import { formatMailbox } from "./mailboxes";
 import { mimeBody, mixedEntity } from "./mime";
 
@@ -54,7 +54,8 @@ export function approvedEmailArguments(
 ): ToolGatewayApprovedArguments {
   const kept = { ...callArguments };
   if (toolName !== "send_draft") {
-    // Never look up what the person's version no longer says.
+    // The gateway puts together only this version, so what the person took
+    // out is never looked up.
     for (const field of [...RECIPIENT_FIELDS, ...TEXT_FIELDS])
       if (edits[field] !== undefined) delete kept[field];
     if (edits.body !== undefined) delete kept.htmlBody;
@@ -137,7 +138,14 @@ export async function editedDraftMime(raw: Buffer, edits: EmailFields): Promise<
     .split(/\r?\n(?![ \t])/u);
   const without = (name: string) =>
     headers.filter((header) => !header.toLowerCase().startsWith(`${name.toLowerCase()}:`));
-  const replace = (name: string, value: string | undefined) => {
+  const replace = (name: string, written: string | undefined) => {
+    // The other headers are the draft's own bytes, one character each; an
+    // address or a name outside ASCII goes in as its UTF-8 bytes.
+    const value =
+      written === undefined ? undefined : Buffer.from(written, "utf8").toString("latin1");
+    // eslint-disable-next-line no-control-regex
+    if (value !== undefined && /[\u0000-\u001f\u007f]/u.test(value.replaceAll("\r\n ", "")))
+      throw new GmailRestInputError(`${name} contains an invalid header character`);
     const at = headers.findIndex((header) =>
       header.toLowerCase().startsWith(`${name.toLowerCase()}:`),
     );
@@ -160,7 +168,9 @@ export async function editedDraftMime(raw: Buffer, edits: EmailFields): Promise<
       raw.subarray(end + separator),
     ]);
   }
-  const parsed = await PostalMime.parse(raw, { maxHeadersSize: 128 * 1024, maxNestingDepth: 128 });
+  const parser = new PostalMime({ maxHeadersSize: 128 * 1024, maxNestingDepth: 128 });
+  const parsed = await parser.parse(raw);
+  const typeParameters = attachmentTypeParameters(parser);
   for (const name of ["Content-Type", "Content-Transfer-Encoding", "Content-Disposition"])
     headers = without(name);
   if (!headers.some((header) => /^mime-version:/iu.test(header))) headers.push("MIME-Version: 1.0");
@@ -175,6 +185,7 @@ export async function editedDraftMime(raw: Buffer, edits: EmailFields): Promise<
               : Buffer.from(new Uint8Array(attachment.content)),
           filename: attachment.filename ?? "",
           mimeType: attachment.mimeType,
+          typeParameters: typeParameters(attachment),
           // Nothing in plain text shows an inline picture, so it is attached.
           inline: false,
           contentId: undefined,
@@ -182,4 +193,42 @@ export async function editedDraftMime(raw: Buffer, edits: EmailFields): Promise<
       )
     : text;
   return Buffer.concat([Buffer.from(`${headers.join("\r\n")}\r\n`, "latin1"), Buffer.from(entity)]);
+}
+
+type MimeNode = {
+  content?: unknown;
+  childNodes?: MimeNode[];
+  contentType?: { parsed?: { params?: Record<string, string> } };
+};
+
+/**
+ * What a saved attachment's type said besides the type, such as its charset.
+ * The parser gives each attachment the content of the part it came from, and
+ * leaves the part's own header out.
+ */
+function attachmentTypeParameters(parser: PostalMime): (attachment: Attachment) => string {
+  const byContent = new Map<unknown, Record<string, string>>();
+  const visit = (node: MimeNode | undefined) => {
+    if (node?.content) byContent.set(node.content, node.contentType?.parsed?.params ?? {});
+    for (const child of node?.childNodes ?? []) visit(child);
+  };
+  visit((parser as unknown as { root?: MimeNode }).root);
+  return (attachment) => {
+    const params: Record<string, string> =
+      byContent.get(attachment.content) ??
+      // An invitation is the one attachment the parser turns into UTF-8.
+      (attachment.method !== undefined || /^(?:text\/calendar|application\/ics)$/iu.test(attachment.mimeType)
+        ? { charset: "UTF-8", ...(attachment.method ? { method: attachment.method } : {}) }
+        : {});
+    return Object.entries(params)
+      .filter(
+        ([name, value]) =>
+          // Its name stands in Content-Disposition.
+          name !== "name" &&
+          /^[a-z0-9!#$&^_.+-]+$/iu.test(name) &&
+          /^[\x20-\x7e]{1,900}$/u.test(value),
+      )
+      .map(([name, value]) => `;\r\n ${name}="${escapeQuoted(value)}"`)
+      .join("");
+  };
 }

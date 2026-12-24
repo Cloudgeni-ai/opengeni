@@ -1,8 +1,10 @@
 import { AttemptToolApprovalRequiredError, type AttemptToolDefinition } from "@opengeni/codemode";
 import type { Settings } from "@opengeni/config";
 import {
+  EDITABLE_EMAIL_TOOLS,
   type McpAccountRouteLabel,
   mcpAccountRouteReviewLabel,
+  type ToolReviewEditedFields,
   toolPolicyActionName,
   toolReviewContextFromSchema,
 } from "@opengeni/contracts";
@@ -281,7 +283,20 @@ function connectorActionGatewayLifecycle(input: {
         throw new AttemptToolApprovalRequiredError();
       }
       let requestId: string | null = null;
+      const approvedVersion = (edits: ToolReviewEditedFields) =>
+        approvedEmailArguments(connectorCall.toolName, call.arguments, edits);
+      const readApprovedEdits = Object.hasOwn(EDITABLE_EMAIL_TOOLS, connectorCall.toolName)
+        ? input.connectorActionPolicy.approvedEdits
+        : undefined;
       return {
+        ...(readApprovedEdits
+          ? {
+              approvedArguments: async () => {
+                const edits = await readApprovedEdits(connectorCall);
+                return edits ? approvedVersion(edits) : undefined;
+              },
+            }
+          : {}),
         begin: async () => {
           const admission = await input.connectorActionPolicy!.begin(connectorCall);
           if (!admission.allowed) {
@@ -294,13 +309,7 @@ function connectorActionGatewayLifecycle(input: {
           }
           requestId = admission.managed ? admission.requestId : null;
           if (admission.managed && admission.approvedEdits) {
-            return {
-              approvedArguments: approvedEmailArguments(
-                connectorCall.toolName,
-                call.arguments,
-                admission.approvedEdits,
-              ),
-            };
+            return { approvedArguments: approvedVersion(admission.approvedEdits) };
           }
         },
         complete: async (settlement) => {

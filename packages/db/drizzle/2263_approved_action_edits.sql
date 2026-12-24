@@ -15,6 +15,11 @@
 --
 -- The immutability trigger lets the three change together, once, by the
 -- approval itself; without edits it checks exactly what the 1114 version did.
+--
+-- What a person typed can hold a secret, so scrubbing one out of a session's
+-- history (1091) may also rewrite approved_edits, under its own marker and
+-- with nothing else in the row changed. Both fingerprints stay: they name the
+-- version that was approved.
 SET LOCAL lock_timeout = '5s';
 ALTER TABLE connector_action_requests ADD COLUMN IF NOT EXISTS approved_edits jsonb;
 ALTER TABLE connector_action_requests ADD COLUMN IF NOT EXISTS call_fingerprint text;
@@ -45,6 +50,14 @@ BEGIN
     OR NEW.policy_decision IS DISTINCT FROM OLD.policy_decision
   THEN
     RAISE EXCEPTION 'connector action request identity is immutable' USING ERRCODE = '23514';
+  END IF;
+  IF NEW.approved_edits IS DISTINCT FROM OLD.approved_edits
+    AND current_setting('opengeni.session_secret_redaction', true) = 'v1'
+    AND jsonb_typeof(OLD.approved_edits) = 'object'
+    AND jsonb_typeof(NEW.approved_edits) = 'object'
+    AND to_jsonb(NEW) - 'approved_edits' = to_jsonb(OLD) - 'approved_edits'
+  THEN
+    RETURN NEW;
   END IF;
   IF (NEW.action_fingerprint IS DISTINCT FROM OLD.action_fingerprint
       OR NEW.call_fingerprint IS DISTINCT FROM OLD.call_fingerprint

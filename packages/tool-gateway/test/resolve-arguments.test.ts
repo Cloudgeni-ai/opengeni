@@ -226,7 +226,64 @@ describe("ToolGateway resolveArguments", () => {
     expect(settled).toMatchObject([{ outcome: "completed" }]);
   });
 
-  test("an approved version that can't be put together settles as never started", async () => {
+  const knownVersion = (
+    observed: Array<Record<string, unknown>>,
+    order: string[],
+    changed = true,
+  ) => {
+    const approvedArguments = {
+      resolve: { kept: REF },
+      assemble: ({ kept }: Record<string, unknown>) => ({ token: String(kept) }),
+    };
+    return baseDefinition(observed, {
+      lifecycle: {
+        prepare: () => ({
+          approvedArguments: () => (changed ? approvedArguments : undefined),
+          begin: () => {
+            order.push("begin");
+            if (changed) return { approvedArguments };
+          },
+          complete: () => void order.push("complete"),
+        }),
+      },
+    });
+  };
+
+  test("looks up only what the approved version still says, once, before it starts", async () => {
+    const observed: Array<Record<string, unknown>> = [];
+    const order: string[] = [];
+    const { catalog, gateway } = gatewayFor(knownVersion(observed, order), (input) => {
+      order.push(JSON.stringify(input.arguments));
+      return literal(input);
+    });
+    await gateway.call(callFor(catalog.digest, { token: "a reference they took out" }));
+    expect(observed).toEqual([{ token: VALUE }]);
+    expect(order).toEqual([JSON.stringify({ kept: REF }), "begin", "complete"]);
+  });
+
+  test("an approved version that can't be put together never starts", async () => {
+    const observed: Array<Record<string, unknown>> = [];
+    const order: string[] = [];
+    const { catalog, gateway } = gatewayFor(knownVersion(observed, order), () => {
+      throw new Error("The secret was removed");
+    });
+    await expect(gateway.call(callFor(catalog.digest, { token: "x" }))).rejects.toThrow(
+      "The secret was removed",
+    );
+    expect(order).toEqual([]);
+    expect(observed).toEqual([]);
+  });
+
+  test("a call nobody changed runs as it was written", async () => {
+    const observed: Array<Record<string, unknown>> = [];
+    const order: string[] = [];
+    const { catalog, gateway } = gatewayFor(knownVersion(observed, order, false), literal);
+    await gateway.call(callFor(catalog.digest, { token: REF }));
+    expect(observed).toEqual([{ token: VALUE }]);
+    expect(order).toEqual(["begin", "complete"]);
+  });
+
+  test("a version only known at the start, that can't be put together, settles as never started", async () => {
     const observed: Array<Record<string, unknown>> = [];
     const settled: unknown[] = [];
     let lookups = 0;

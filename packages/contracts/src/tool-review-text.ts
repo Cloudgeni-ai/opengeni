@@ -135,11 +135,15 @@ function joined(parts: readonly ToolReviewTextPart[]): ToolReviewTextPart[] {
   return out;
 }
 
+/** Half of a character, such as a cut emoji, as the review itself shows it. */
+const wellFormed = (text: string) => text.replace(/\p{Surrogate}/gu, "\ufffd");
+
 /** Why an edited email can't be sent as it is, as a code a host words itself. */
 export type ToolReviewEditProblem =
   | { code: "recipient_invalid"; field: "to" | "cc" | "bcc"; value: string }
   | { code: "no_recipient" }
   | { code: "too_long"; field: "subject" | "body" }
+  | { code: "invalid_character"; field: "subject" | "body" }
   | { code: "reference_unknown"; field: "subject" | "body" };
 
 /**
@@ -158,8 +162,8 @@ export function checkToolReviewEdits(
     if (next === undefined) continue;
     const recipients: string[] = [];
     for (const value of next) {
-      const recipient = emailRecipient(value);
-      if (!recipient) return { ok: false, problem: { code: "recipient_invalid", field, value } };
+      const recipient = emailRecipient(wellFormed(value));
+      if (!recipient || recipient.slice(recipient.lastIndexOf("<") + 1).includes("\ufffd")) return { ok: false, problem: { code: "recipient_invalid", field, value } };
       recipients.push(recipient);
     }
     if (JSON.stringify(recipients) !== JSON.stringify(editable[field])) changed[field] = recipients;
@@ -174,7 +178,9 @@ export function checkToolReviewEdits(
             "text" in part ? { text: part.text.replace(/[\r\n]+/gu, " ") } : part,
           )
         : next,
-    );
+    ).map((part) => ("text" in part ? { text: wellFormed(part.text) } : part));
+    if (parts.some((part) => "text" in part && part.text.includes("\u0000")))
+      return { ok: false, problem: { code: "invalid_character", field } };
     if (sameParts(parts, editable[field])) continue;
     if (
       toolReviewPartsText(parts).length >
@@ -207,6 +213,8 @@ export function toolReviewEditProblemText(problem: ToolReviewEditProblem): strin
       return "The email needs at least one recipient";
     case "too_long":
       return `The ${problem.field === "subject" ? "subject" : "message"} is too long`;
+    case "invalid_character":
+      return `The ${problem.field === "subject" ? "subject" : "message"} has an invisible character that can't be sent (NUL); remove it`;
     case "reference_unknown":
       return `The ${problem.field === "subject" ? "subject" : "message"} refers to a secret the agent did not use there`;
   }

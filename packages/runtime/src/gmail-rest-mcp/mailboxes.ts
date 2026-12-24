@@ -1,4 +1,4 @@
-import { addressParser } from "postal-mime";
+import { addressParser, decodeWords } from "postal-mime";
 import { GmailRestInputError } from "./errors";
 import { encodeHeader, escapeQuoted } from "./headers";
 
@@ -10,6 +10,24 @@ export function mailboxAddress(value: string): string {
   if (addresses.length !== 1 || !address || !/^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/u.test(address))
     throw new GmailRestInputError("Supply exactly one valid mailbox address per recipient");
   return address;
+}
+
+/**
+ * An address line with its encoded names as a person reads them. Names that
+ * would then read as something else in the line are quoted; the rest of the
+ * line stays as it was written.
+ */
+export function readableMailboxes(line: string): string {
+  return line.replace(
+    /"?([^",;:<>]*=\?[^",;<>]*\?=[^",;:<>]*)"?\s*(?=<)/gu,
+    (written: string, encoded: string) => {
+      // eslint-disable-next-line no-control-regex
+      const name = decodeWords(encoded.trim()).replace(/[\u0000-\u001f\u007f]+/gu, " ").trim();
+      if (!name || /[<>]/u.test(name)) return written;
+      const before = /^"?\s*/u.exec(written)![0].replace('"', "");
+      return `${before}${/[",;:()@[\]\\.]/u.test(name) ? `"${escapeQuoted(name)}"` : name} `;
+    },
+  );
 }
 
 export function formatMailbox(value: string): string {
