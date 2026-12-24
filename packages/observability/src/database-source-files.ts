@@ -129,6 +129,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/provision-roles/app-role.ts",
   "packages/db/src/provision-roles/artifact-workers.ts",
   "packages/db/src/provision-roles/billing-switches.ts",
+  "packages/db/src/provision-roles/declared-access.ts",
   "packages/db/src/provision-roles/job-queue.ts",
   "packages/db/src/provision-roles/knowledge-and-learning.ts",
   "packages/db/src/provision-roles/machines-and-schedules.ts",

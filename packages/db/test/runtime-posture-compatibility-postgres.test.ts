@@ -102,7 +102,7 @@ realTest("readiness inspects both namespaces once without caching posture", asyn
       expect(posture.privateTables.length).toBeGreaterThan(0);
       expect(posture.targetRoutines.length).toBeGreaterThan(0);
       expect(posture.privateRoutines.length).toBeGreaterThan(0);
-      expect(statements).toHaveLength(14);
+      expect(statements).toHaveLength(15);
       // The rows of the few objects no list names; every other row stays unread.
       expect(
         statements.filter((query) => query.includes("runtime_access_contract c")),
@@ -305,7 +305,7 @@ realTest(
         schema: "target",
         name: `future_${name}`,
         rights: heldTableRights(table),
-        updateColumns: null,
+        columnRights: {},
       });
     }
     const unsafeTriggerNames: string[] = [];
@@ -511,6 +511,8 @@ realTest(
       await admin`ALTER TABLE future_posture_rows OWNER TO opengeni_app`;
       await expectUnready("runtime role owns");
       await admin.unsafe(`ALTER TABLE future_posture_rows OWNER TO "${owner}"`);
+      // Handing the table back took the declared rights along with it.
+      await admin`GRANT SELECT, INSERT, UPDATE, DELETE ON future_posture_rows TO opengeni_app`;
 
       await admin`GRANT EXECUTE ON FUNCTION opengeni_private.future_posture_definer() TO opengeni_app`;
       await expectUnready("exposes SECURITY DEFINER execution");
@@ -678,7 +680,7 @@ realTest(
           schema: "opengeni_private",
           name: "future_definer(uuid)",
           rights: ["EXECUTE"],
-          updateColumns: null,
+          columnRights: {},
         },
       ]);
       expect(await current()).toEqual([]);
@@ -829,7 +831,9 @@ realTest(
       expect(await held("PUBLIC")).toEqual([]);
 
       // Declaring again replaces the rights, also column by column.
-      await declare("'table', 'future_declared', '{SELECT,UPDATE}', '{title,state}'");
+      await declare(
+        "'table', 'future_declared', '{SELECT}', '{\"UPDATE\": [\"title\", \"state\"]}'",
+      );
       for (const grantee of [role, "opengeni_app"])
         expect(await held(grantee)).toEqual(["SELECT", "UPDATE state", "UPDATE title"]);
       await declare("'table', 'future_declared', '{SELECT}'");

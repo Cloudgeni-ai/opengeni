@@ -10,6 +10,7 @@ import {
   migrationRemovals,
   normalizeRoutineSignature,
   previousReleaseContract,
+  undeclarableAccessFinding,
 } from "./migration-previous-release";
 
 const COMPACT_INVENTORY = "list_uncompacted_recording_tracks_v1(integer, text)";
@@ -108,7 +109,11 @@ describe("migration previous-release guard", () => {
       "previous-release-dependency",
     ]);
     expect(
-      kinds(declare("'table', 'workspaces', '{SELECT,INSERT,UPDATE,DELETE}', '{name}'")),
+      kinds(
+        declare(
+          "'table', 'workspaces', '{SELECT,INSERT,DELETE}', '{\"UPDATE\": [\"name\", \"slug\"]}'",
+        ),
+      ),
     ).toEqual(["previous-release-dependency"]);
     // An object the guard cannot read needs a reviewed reason.
     expect(kinds(declare("'routine', kept_routine, '{}'"))).toEqual(["unannotated-removal"]);
@@ -149,8 +154,8 @@ describe("migration previous-release guard", () => {
       // A routine nothing calls while the migration runs.
       `CREATE FUNCTION opengeni_private.later() RETURNS void LANGUAGE sql AS $$ SELECT ${take} $$;`,
       // The function itself, not a call of it.
-      "REVOKE ALL ON FUNCTION opengeni_private.declare_runtime_access(text, text, text[], text[]) FROM PUBLIC;",
-      "COMMENT ON FUNCTION opengeni_private.declare_runtime_access(text, text, text[], text[]) IS 'text';",
+      "REVOKE ALL ON FUNCTION opengeni_private.declare_runtime_access(text, text, text[], jsonb) FROM PUBLIC;",
+      "COMMENT ON FUNCTION opengeni_private.declare_runtime_access(text, text, text[], jsonb) IS 'text';",
     ])
       expect({ body, kinds: kinds(rolling(body)) }).toEqual({ body, kinds: [] });
     // Forms whose object or rights the guard can't read need a reviewed reason.
@@ -165,6 +170,47 @@ describe("migration previous-release guard", () => {
         body,
         kinds: ["unannotated-removal"],
       });
+  });
+
+  test("a migration numbered below the access contract may not change rights once that one shipped", () => {
+    const shipped = ["2150_things.sql", "2151_runtime_access_contract.sql", "2170_more_things.sql"];
+    const finding = (body: string, name = "2149_late.sql", files: Iterable<string> = shipped) =>
+      undeclarableAccessFinding(name, rolling(body), files)?.kind ?? null;
+    const grant = "GRANT SELECT ON things TO opengeni_app;";
+    for (const body of [
+      grant,
+      "REVOKE ALL ON FUNCTION opengeni_private.kept_v1(uuid) FROM PUBLIC;",
+      "DO $$ BEGIN EXECUTE format('GRANT SELECT ON TABLE %I TO %I', 'things', 'app'); END $$;",
+      "GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA opengeni_private TO opengeni_app;",
+      "CREATE FUNCTION opengeni_private.new_v1() RETURNS void LANGUAGE sql AS $$ SELECT $$;",
+      "DROP TABLE things;",
+      "ALTER TABLE things RENAME TO other_things;",
+      "SELECT opengeni_private.declare_runtime_access('table', 'things', '{SELECT}');",
+    ])
+      expect({ body, finding: finding(body) }).toEqual({ body, finding: "undeclarable-access" });
+    for (const body of [
+      "CREATE TABLE things (id uuid);",
+      "ALTER TABLE things ADD COLUMN name text;",
+      "CREATE OR REPLACE FUNCTION opengeni_private.kept_v1(uuid) RETURNS void LANGUAGE sql AS $$ SELECT $$;",
+      "GRANT USAGE ON SEQUENCE things_id_seq TO opengeni_app;",
+      "CREATE INDEX things_name_idx ON things (name);",
+    ])
+      expect({ body, finding: finding(body) }).toEqual({ body, finding: null });
+    // Above it, or before any release has it, the order is right.
+    expect(finding(grant, "2171_next.sql")).toBeNull();
+    expect(finding(grant, "2149_late.sql", ["2150_things.sql"])).toBeNull();
+    // The number the contract got does not matter.
+    expect(finding(grant, "2171_late.sql", ["2180_runtime_access_contract.sql"])).toBe(
+      "undeclarable-access",
+    );
+    // A maintenance migration has the same problem.
+    expect(
+      undeclarableAccessFinding(
+        "2149_late.sql",
+        `-- deployment-mode: maintenance\n${grant}`,
+        shipped,
+      )?.detail,
+    ).toContain("bun scripts/renumber-migration.ts 2149_late --next");
   });
 
   test("removals the migration undoes before it commits are not removals", () => {

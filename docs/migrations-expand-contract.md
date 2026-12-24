@@ -300,8 +300,9 @@ degraded. It is logged as `Runtime database posture is degraded`, counted
 in `opengeni_runtime_database_degraded_findings`, and alerted as
 `OpenGeniRuntimeDatabaseGrantMissing`. Startup and readiness still pass,
 and only the calls to those routines fail. Every other finding stays fatal
-for startup and readiness, except runtime or PUBLIC EXECUTE on an owner
-trigger function, which is degraded too: the owner check every owner
+for startup and readiness, except two that are degraded too: a declared right
+the runtime lacks (see below), and runtime or PUBLIC EXECUTE on an owner
+trigger function: the owner check every owner
 SECURITY DEFINER trigger function starts with (1968) means it lends no owner
 rights, and a new trigger function holds PUBLIC's default grant from its
 migration until role provisioning revokes it. Still revoke that grant in
@@ -323,7 +324,7 @@ SELECT opengeni_private.declare_runtime_access(
   'routine', 'opengeni_private.list_due_things_v1(integer)', '{EXECUTE}');
 SELECT opengeni_private.declare_runtime_access('table', 'things', '{SELECT,INSERT}');
 SELECT opengeni_private.declare_runtime_access(
-  'table', 'things', '{SELECT,UPDATE}', '{title,state}');            -- UPDATE of two columns only
+  'table', 'things', '{SELECT}', '{"UPDATE": ["title", "state"]}');  -- UPDATE of two columns only
 SELECT opengeni_private.declare_runtime_access('table', 'things', '{}'); -- before dropping it
 ```
 
@@ -331,8 +332,12 @@ The call replaces every right the application roles had on the object, and takes
 PUBLIC's. Run it as the last statement about the object: a right granted
 afterwards has no row. Never write to the table directly.
 
-Readiness reads the rows for one purpose: **objects newer than the running
-binary**. Such a table or `SECURITY DEFINER` routine may hold runtime rights only
+Provisioning ends by granting every declared right the role lacks
+(`opengeni_private.missing_runtime_access(role)` lists them), and readiness
+reports one that is missing as degraded: the process stays ready. A row for an object that no longer exists asks for
+nothing.
+
+Readiness also reads the rows of **objects newer than the running binary**. Such a table or `SECURITY DEFINER` routine may hold runtime rights only
 when its row names exactly those rights, and it still has to pass every
 structural check: for a table the secure shape above; for a definer the owner of
 `sessions` as its owner, no PUBLIC EXECUTE, a pinned `search_path` of trusted
@@ -353,6 +358,25 @@ all fail. It does not cover sequences, other schemas or an extension's own
 functions. The previous-release guard reads a call as a revoke followed by the
 grants it names. It reads literal arguments only; any other form needs a
 `contract-step` reason, like dynamic SQL it can't read.
+
+**An operator's own tables** in these two schemas follow the same rule. 2151
+declared the ones it found, once, with exactly the rights they had, marked
+`declared_by = 'operator'`: only those the release before it accepted, so an
+upgrade leaves a healthy installation ready and accepts nothing new. A table or
+`SECURITY DEFINER` function they add later needs its own declaration, run as the
+migration owner:
+
+```sql
+BEGIN;
+SELECT set_config('opengeni.migration_application_roles', '["opengeni_app"]', true);
+SELECT opengeni_private.declare_runtime_access('table', 'crm_orders', '{SELECT,INSERT}');
+COMMIT;
+```
+
+**A migration numbered below 2151 can't declare**: on a new database it runs
+before the contract exists. `check:migration-previous-release` refuses a new one
+below that number that gives or takes a runtime right; give it the next free
+number instead.
 
 **A new definer the runtime must call takes one release** once the pinned
 production baseline contains 2151: create it, declare it and call it. While the

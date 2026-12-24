@@ -13,6 +13,7 @@ import { provisionRoles } from "../src/provision-roles";
 import { assertRuntimeDatabasePosture } from "../src/runtime-posture/readiness";
 import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
 import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
+import { assertPostureBeforeProvisioning } from "./predecessor-runtime-posture";
 
 const postureOptions = { rlsStrategy: "force", targetSchema: "public" } as const;
 // The database stops before 1120, so tables later migrations add are absent
@@ -154,10 +155,7 @@ describe.skipIf(!realDatabase)("retire subscription SQL cutover switches", () =>
           : "subscription_provider_cutover_committed(p_provider)",
       );
     }
-    await assertRuntimeDatabasePosture(client!.db, {
-      rlsStrategy: "force",
-      targetSchema: "public",
-    });
+    await assertPostureBeforeProvisioning(client!.db, postureOptions);
     await provisionRoles(owned!.adminUrl, { appPassword: owned!.appPassword });
     await assertRuntimeDatabasePosture(client!.db, {
       rlsStrategy: "force",

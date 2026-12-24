@@ -187,8 +187,8 @@ export function privateRoutineGrants({ role, schema }: AppRoleTarget): string {
     -- Migration 0751 gives the plan-change and auto-assignment trigger
     -- functions provider-free names.
     -- Migration 2151: only migrations declare runtime access.
-    IF to_regprocedure('opengeni_private.declare_runtime_access(text,text,text[],text[])') IS NOT NULL THEN
-      EXECUTE format('REVOKE ALL ON FUNCTION opengeni_private.declare_runtime_access(text,text,text[],text[]) FROM PUBLIC, %I', ${literal(role)});
+    IF to_regprocedure('opengeni_private.declare_runtime_access(text,text,text[],jsonb)') IS NOT NULL THEN
+      EXECUTE format('REVOKE ALL ON FUNCTION opengeni_private.declare_runtime_access(text,text,text[],jsonb) FROM PUBLIC, %I', ${literal(role)});
     END IF;
     FOREACH routine_signature IN ARRAY ARRAY[
       'subscription_codex_cutover_v1_active()',

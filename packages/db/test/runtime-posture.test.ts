@@ -433,7 +433,7 @@ function declaredAccess(
     schema: "target",
     name,
     rights: kind === "routine" ? ["EXECUTE"] : ["SELECT", "INSERT", "UPDATE", "DELETE"],
-    updateColumns: null,
+    columnRights: {},
     ...change,
   };
 }
@@ -3614,7 +3614,12 @@ describe("runtime database posture evaluator", () => {
       [declaredAccess("another_table")],
       [declaredAccess("future_tenant_rows", { schema: "opengeni_private" })],
       [declaredAccess("future_tenant_rows", { rights: ["SELECT"] })],
-      [declaredAccess("future_tenant_rows", { updateColumns: ["title"] })],
+      [
+        declaredAccess("future_tenant_rows", {
+          rights: ["SELECT", "INSERT", "DELETE"],
+          columnRights: { UPDATE: ["title"] },
+        }),
+      ],
     ]) {
       expect(findings(...rows)).toContain(excess("SELECT, INSERT, UPDATE, DELETE"));
     }
@@ -3624,15 +3629,21 @@ describe("runtime database posture evaluator", () => {
     expect(findings(declaredAccess("future_tenant_rows"))).toContain(excess("SELECT"));
     expect(findings(declaredAccess("future_tenant_rows", { rights: ["SELECT"] }))).toEqual([]);
 
-    // An UPDATE limited to columns must name exactly those columns.
-    Object.assign(table, { columnPrivileges: ["UPDATE"], updateColumns: ["title", "state"] });
-    const limited = (updateColumns: string[] | null) =>
-      findings(
-        declaredAccess("future_tenant_rows", { rights: ["SELECT", "UPDATE"], updateColumns }),
-      );
-    expect(limited(["state", "title"])).toEqual([]);
-    for (const columns of [null, ["title"], ["title", "state", "owner"]]) {
-      expect(limited(columns)).not.toEqual([]);
+    // A right limited to columns must name exactly those columns.
+    for (const right of ["UPDATE", "INSERT"]) {
+      Object.assign(table, {
+        columnPrivileges: [right],
+        columnRights: { [right]: ["title", "state"] },
+      });
+      const limited = (rights: string[], columnRights: Record<string, string[]> = {}) =>
+        findings(declaredAccess("future_tenant_rows", { rights, columnRights }));
+      expect(limited(["SELECT"], { [right]: ["state", "title"] })).toEqual([]);
+      expect(limited(["SELECT"])).not.toEqual([]);
+      expect(limited(["SELECT", right])).not.toEqual([]);
+      expect(limited(["SELECT"], { DELETE: ["state", "title"] })).not.toEqual([]);
+      for (const columns of [["title"], ["title", "state", "owner"]]) {
+        expect(limited(["SELECT"], { [right]: columns })).not.toEqual([]);
+      }
     }
   });
 
@@ -3671,6 +3682,17 @@ describe("runtime database posture evaluator", () => {
     expect(evaluateRuntimeDatabasePosture(unreadable, options)).toEqual([
       "runtime role cannot read the runtime access contract",
     ]);
+
+    // A declared right the runtime lacks fails the release gates.
+    const lacking = "runtime role lacks the declared SELECT on table target.future_tenant_rows";
+    const lacks = safePosture();
+    lacks.missingRuntimeAccess = [lacking];
+    expect(evaluateRuntimeDatabasePosture(lacks, options)).toEqual([lacking]);
+    // It exposes nothing, so a running process reports it and stays ready.
+    expect(runtimePosture.classifyRuntimeDatabasePosture(lacks, options)).toEqual({
+      fatal: [],
+      degraded: [lacking],
+    });
 
     const missing = safePosture();
     missing.privateTables = missing.privateTables.filter(

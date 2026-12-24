@@ -6,6 +6,7 @@ import {
   roleRelationshipsCatalogQuery,
 } from "../role-relationships";
 import {
+  readMissingRuntimeAccess,
   readRuntimeAccessContract,
   runtimeAccessNewerThanThisBinary,
   untrustedRuntimeAccessContract,
@@ -104,6 +105,7 @@ type RuntimeCatalogPosture = Pick<
   | "targetRoutines"
   | "privateRoutines"
   | "subscriptionOwnerRoutines"
+  | "missingRuntimeAccess"
 >;
 
 /**
@@ -168,12 +170,27 @@ const RUNTIME_CATALOG_FINGERPRINT = sql.raw(`
   )) as fingerprint
 `);
 
+/**
+ * Whether the declared rights can be read and count. With row_security off the
+ * read would fail; the setting itself is refused.
+ */
+function runtimeAccessContractCounts(
+  catalog: Pick<RuntimeDatabasePosture, "tables" | "privateTables">,
+  identity: Pick<RuntimeDatabaseIdentity, "currentUser" | "rowSecurity">,
+): boolean {
+  return (
+    identity.rowSecurity.toLowerCase() === "on" &&
+    untrustedRuntimeAccessContract(catalog, identity.currentUser) === null
+  );
+}
+
 async function inspectRuntimeCatalogPostureUnlessUnchanged(
   tx: Database,
   targetSchema: string,
+  identity: RuntimeDatabaseIdentity,
   cache: RuntimeDatabaseCatalogPostureCache | undefined,
 ): Promise<RuntimeCatalogPosture> {
-  if (!cache) return await inspectRuntimeCatalogPosture(tx, targetSchema);
+  if (!cache) return await inspectRuntimeCatalogPosture(tx, targetSchema, identity);
   const fingerprint = resultRows<{ fingerprint: string }>(
     await tx.execute(RUNTIME_CATALOG_FINGERPRINT),
   )[0]?.fingerprint;
@@ -182,7 +199,7 @@ async function inspectRuntimeCatalogPostureUnlessUnchanged(
   }
   const key = `${targetSchema}\u0000${fingerprint}`;
   if (cache.entry?.key === key) return structuredClone(cache.entry.catalog);
-  const catalog = await inspectRuntimeCatalogPosture(tx, targetSchema);
+  const catalog = await inspectRuntimeCatalogPosture(tx, targetSchema, identity);
   cache.entry = { key, catalog: structuredClone(catalog) };
   return catalog;
 }
@@ -311,15 +328,17 @@ export async function inspectRuntimeDatabasePosture(
               targetRoutines: [],
               privateRoutines: [],
             }
-          : await inspectRuntimeCatalogPostureUnlessUnchanged(tx, targetSchema, catalogCache);
+          : await inspectRuntimeCatalogPostureUnlessUnchanged(
+              tx,
+              targetSchema,
+              mappedIdentity,
+              catalogCache,
+            );
       // Rows are not catalog rows, so the fingerprint does not cover them. An
-      // object this binary knows needs no row, so only a few are read. With
-      // row_security off the read would fail; the setting itself is refused.
+      // object this binary knows needs no row, so only a few are read.
       const newer = runtimeAccessNewerThanThisBinary(catalog, targetSchema);
       const runtimeAccessDeclarations =
-        newer.length > 0 &&
-        mappedIdentity.rowSecurity.toLowerCase() === "on" &&
-        untrustedRuntimeAccessContract(catalog, mappedIdentity.currentUser) === null
+        newer.length > 0 && runtimeAccessContractCounts(catalog, mappedIdentity)
           ? await readRuntimeAccessContract(tx, newer)
           : [];
       return {
@@ -333,6 +352,9 @@ export async function inspectRuntimeDatabasePosture(
         targetRoutines: catalog.targetRoutines,
         privateRoutines: catalog.privateRoutines,
         runtimeAccessDeclarations,
+        ...("missingRuntimeAccess" in catalog
+          ? { missingRuntimeAccess: catalog.missingRuntimeAccess }
+          : {}),
         ...("subscriptionOwnerRoutines" in catalog
           ? { subscriptionOwnerRoutines: catalog.subscriptionOwnerRoutines }
           : {}),
@@ -412,6 +434,7 @@ async function inspectRetiredSubscriptionObjects(
 async function inspectRuntimeCatalogPosture(
   tx: Database,
   targetSchema: string,
+  identity: RuntimeDatabaseIdentity,
 ): Promise<RuntimeCatalogPosture> {
   const relationshipRows = resultRows<RoleRelationshipCatalogRow>(
     await tx.execute(sql.raw(roleRelationshipsCatalogQuery("current_user"))),
@@ -483,6 +506,7 @@ async function inspectRuntimeCatalogPosture(
     can_trigger: boolean;
     column_privileges: string[];
     update_columns: string[] | null;
+    column_rights: Record<string, string[]> | null;
     extra_privileges: string[];
     has_inheritance: boolean;
   }>(
@@ -521,14 +545,25 @@ async function inspectRuntimeCatalogPosture(
           WHERE has_table_privilege(current_user, c.oid, privilege)
             OR EXISTS (SELECT 1 FROM unnest(column_acls.attnums) attnum
               WHERE has_column_privilege(current_user, c.oid, attnum, privilege))) as column_privileges,
-        -- Only for the few tables with a column-limited UPDATE, by contract or in fact.
+        -- Only for the few tables with a column-limited UPDATE contract.
         CASE WHEN c.relname IN (${sql.join(
           Object.keys(RUNTIME_UPDATE_COLUMNS).map((name) => sql`${name}`),
           sql`, `,
-        )}) OR column_acls.attnums IS NOT NULL THEN ARRAY(SELECT a.attname::text FROM pg_attribute a
+        )}) THEN ARRAY(SELECT a.attname::text FROM pg_attribute a
           WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
             AND has_column_privilege(current_user, c.oid, a.attnum, 'UPDATE')
-          ORDER BY a.attname) END as update_columns
+          ORDER BY a.attname) END as update_columns,
+        -- Rights held on some columns only, with those columns.
+        CASE WHEN column_acls.attnums IS NOT NULL THEN (
+          SELECT jsonb_object_agg(held.privilege, held.columns) FROM (
+            SELECT privilege, jsonb_agg(a.attname ORDER BY a.attname) AS columns
+            FROM unnest(ARRAY['SELECT','INSERT','UPDATE','REFERENCES']) privilege
+              JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY (column_acls.attnums)
+            WHERE NOT has_table_privilege(current_user, c.oid, privilege)
+              AND has_column_privilege(current_user, c.oid, a.attnum, privilege)
+            GROUP BY privilege
+          ) held
+        ) END as column_rights
       from pg_class c
       join pg_namespace n on n.oid = c.relnamespace
       left join (
@@ -568,6 +603,7 @@ async function inspectRuntimeCatalogPosture(
       trigger: row.can_trigger,
       columnPrivileges: row.column_privileges,
       updateColumns: row.update_columns ?? undefined,
+      ...(row.column_rights ? { columnRights: row.column_rights } : {}),
       extraPrivileges: row.extra_privileges,
       hasInheritance: row.has_inheritance,
     }));
@@ -590,6 +626,7 @@ async function inspectRuntimeCatalogPosture(
       trigger: row.can_trigger,
       ...(row.extra_privileges?.length ? { extraPrivileges: row.extra_privileges } : {}),
       columnPrivileges: row.column_privileges,
+      ...(row.column_rights ? { columnRights: row.column_rights } : {}),
       hasInheritance: row.has_inheritance,
     }));
 
@@ -695,5 +732,10 @@ async function inspectRuntimeCatalogPosture(
     targetRoutines,
     privateRoutines,
     subscriptionOwnerRoutines,
+    // The fingerprint covers this too: a declaration and its grant are one
+    // step, so a right goes missing only through a catalog change.
+    missingRuntimeAccess: runtimeAccessContractCounts({ tables, privateTables }, identity)
+      ? await readMissingRuntimeAccess(tx, { privateRoutines })
+      : [],
   };
 }

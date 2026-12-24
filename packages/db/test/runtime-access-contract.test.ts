@@ -60,8 +60,8 @@ const row = (
   schema: RuntimeAccessDeclaration["schema"],
   name: string,
   rights: string[],
-  updateColumns: string[] | null = null,
-): RuntimeAccessDeclaration => ({ kind, schema, name, rights, updateColumns });
+  columnRights: RuntimeAccessDeclaration["columnRights"] = {},
+): RuntimeAccessDeclaration => ({ kind, schema, name, rights, columnRights });
 
 test("the contract and the catalog agree only when every row and every right match, both ways", () => {
   const posture = catalog({
@@ -70,7 +70,7 @@ test("the contract and the catalog agree only when every row and every right mat
       table("titled_rows", {
         select: true,
         columnPrivileges: ["UPDATE"],
-        updateColumns: ["title", "state"],
+        columnRights: { UPDATE: ["title", "state"] },
       }),
       table("closed_rows"),
     ],
@@ -84,7 +84,7 @@ test("the contract and the catalog agree only when every row and every right mat
   });
   const rows = [
     row("table", "target", "open_rows", ["INSERT", "SELECT"]),
-    row("table", "target", "titled_rows", ["SELECT", "UPDATE"], ["state", "title"]),
+    row("table", "target", "titled_rows", ["SELECT"], { UPDATE: ["state", "title"] }),
     row("table", "opengeni_private", "open_rows", ["SELECT"]),
     row("routine", "target", "open_rows(uuid)", ["EXECUTE"]),
     row("routine", "opengeni_private", "helper()", ["EXECUTE"]),
@@ -114,7 +114,7 @@ test("the contract and the catalog agree only when every row and every right mat
     "table target.titled_rows: the runtime holds SELECT, UPDATE (state, title), its row says SELECT, UPDATE",
   ]);
   expect(
-    without(1, row("table", "target", "titled_rows", ["SELECT", "UPDATE"], ["title"])),
+    without(1, row("table", "target", "titled_rows", ["SELECT"], { UPDATE: ["title"] })),
   ).toEqual([
     "table target.titled_rows: the runtime holds SELECT, UPDATE (state, title), its row says SELECT, UPDATE (title)",
   ]);
@@ -143,11 +143,12 @@ test("every kind of table right counts, on the table or on some of its columns",
         truncate: true,
         trigger: true,
         columnPrivileges: ["SELECT", "REFERENCES", "INSERT"],
+        columnRights: { INSERT: ["title", "state"] },
         extraPrivileges: ["MAINTAIN"],
       }),
     ),
   ).toEqual([
-    "INSERT (some columns)",
+    "INSERT (state, title)",
     "MAINTAIN",
     "REFERENCES (some columns)",
     "SELECT",

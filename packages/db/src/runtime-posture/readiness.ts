@@ -3,6 +3,7 @@ import type { Database } from "../database";
 import {
   evaluateRuntimeDatabaseContract,
   evaluateRuntimeDatabasePosture,
+  missingAccessViolations,
   ownerTriggerExecuteViolations,
 } from "./contract";
 import {
@@ -43,7 +44,8 @@ export async function assertRuntimeDatabasePosture(
  *   grant that this binary's contract requires. Only the features behind those
  *   routines fail (PostgreSQL refuses the call); nothing is exposed. Also the
  *   runtime role or PUBLIC holding EXECUTE on an owner trigger function
- *   ({@link ownerTriggerExecuteViolations}), which lends no owner rights.
+ *   ({@link ownerTriggerExecuteViolations}), which lends no owner rights, and
+ *   a declared right the role does not hold ({@link missingAccessViolations}).
  */
 export type RuntimeDatabasePostureFindings = {
   fatal: string[];
@@ -93,8 +95,9 @@ function withRequiredRuntimeExecuteGranted(
  * removes it and raises no finding the actual catalog does not already have
  * (a grant that would expose another problem means the missing grant was
  * hiding it, so everything stays fatal). This holds for every check, present
- * and future, without tagging individual messages. Owner trigger EXECUTE
- * findings are always degraded ({@link ownerTriggerExecuteViolations}).
+ * and future, without tagging individual messages. Always degraded are owner
+ * trigger EXECUTE findings ({@link ownerTriggerExecuteViolations}) and missing
+ * declared rights ({@link missingAccessViolations}).
  *
  * Release and CI gates (the posture CLI, the compatibility workflow, the
  * previous-binary checks) keep using {@link evaluateRuntimeDatabasePosture},
@@ -104,15 +107,18 @@ export function classifyRuntimeDatabasePosture(
   posture: RuntimeDatabasePosture,
   options: RuntimeDatabasePostureOptions,
 ): RuntimeDatabasePostureFindings {
-  const triggerExecute = ownerTriggerExecuteViolations(posture, options);
+  const alwaysDegraded = [
+    ...ownerTriggerExecuteViolations(posture, options),
+    ...missingAccessViolations(posture, options),
+  ];
   const findings = evaluateRuntimeDatabaseContract(posture, options);
-  if (findings.length === 0) return { fatal: [], degraded: triggerExecute };
+  if (findings.length === 0) return { fatal: [], degraded: alwaysDegraded };
   const granted = withRequiredRuntimeExecuteGranted(posture, options);
-  if (!granted) return { fatal: findings, degraded: triggerExecute };
+  if (!granted) return { fatal: findings, degraded: alwaysDegraded };
   const strict = countFindings(findings);
   const remaining = countFindings(evaluateRuntimeDatabaseContract(granted, options));
   for (const [finding, count] of remaining) {
-    if (count > (strict.get(finding) ?? 0)) return { fatal: findings, degraded: triggerExecute };
+    if (count > (strict.get(finding) ?? 0)) return { fatal: findings, degraded: alwaysDegraded };
   }
   const fatal: string[] = [];
   const degraded: string[] = [];
@@ -125,7 +131,7 @@ export function classifyRuntimeDatabasePosture(
       degraded.push(finding);
     }
   }
-  return { fatal, degraded: [...degraded, ...triggerExecute] };
+  return { fatal, degraded: [...degraded, ...alwaysDegraded] };
 }
 
 /** Receives the degraded findings of every runtime readiness inspection (empty when none). */

@@ -33,6 +33,12 @@
  * and calls is read too. So is a call of
  * `opengeni_private.declare_runtime_access`: it takes every right on its object
  * from the runtime and PUBLIC, then grants the ones it names.
+ *
+ * `undeclarable-access` is about a fresh install instead. It runs the
+ * migrations in the order of their numbers, so one numbered below the access
+ * contract (2151) runs before `declare_runtime_access` exists, while the list
+ * of rights inside that migration can no longer change. A migration that
+ * changes rights must therefore have a higher number.
  */
 import { splitStatements, stripComments } from "../packages/db/src/migration-sql";
 import { stripRoutineBodies } from "./migration-rls-backfills";
@@ -85,7 +91,10 @@ export type PreviousReleaseContract = {
   requiredSchemas: ReadonlySet<string>;
 };
 
-export type PreviousReleaseFindingKind = "previous-release-dependency" | "unannotated-removal";
+export type PreviousReleaseFindingKind =
+  | "previous-release-dependency"
+  | "unannotated-removal"
+  | "undeclarable-access";
 
 export type PreviousReleaseFinding = {
   file: string;
@@ -861,13 +870,17 @@ const DECLARE_ACCESS_MENTION =
   /(?:(?:"opengeni_private"|\bopengeni_private)\s*\.\s*)?(?:"declare_runtime_access"|\bdeclare_runtime_access\b)\s*\(?/gi;
 /** Text before a mention that names the function itself: its definition, grants or comment. */
 const NAMES_THE_ROUTINE = /\b(?:FUNCTION|PROCEDURE|ROUTINE)\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?$/i;
-/** The arguments as documented: kind, object, `'{...}'` rights and update columns, all literals. */
+/**
+ * The arguments as documented: kind, object, `'{...}'` rights and column
+ * rights, all literals. A right on some columns is not the table-level right a
+ * release requires, so what the last one says does not count as a grant.
+ */
 const DECLARE_ACCESS_ARGUMENTS =
-  /^\s*'(routine|table)'\s*,\s*'([^']+)'\s*,\s*'\{([^'{}]*)\}'\s*(?:,\s*'\{[^'{}]*(\})'\s*)?\)/i;
+  /^\s*'(routine|table)'\s*,\s*'([^']+)'\s*,\s*'\{([^'{}]*)\}'\s*(?:,\s*'\{[^']*\}'\s*)?\)/i;
 
 /** What one `declare_runtime_access` call takes away and grants; `null` arguments can't be read. */
 function declaredAccessOperations(call: RegExpExecArray | null, sql: string): Operation[] {
-  const [, kind, object, rights, updateColumns] = call ?? [];
+  const [, kind, object, rights] = call ?? [];
   const revoke = (target: ObjectRef): Operation => ({
     op: "revoke",
     target,
@@ -879,8 +892,6 @@ function declaredAccessOperations(call: RegExpExecArray | null, sql: string): Op
   const granted = new Set(
     rights!.split(",").flatMap((right) => right.trim().replaceAll('"', "").toUpperCase() || []),
   );
-  // UPDATE on some columns is not the table-level right a release requires.
-  if (updateColumns) granted.delete("UPDATE");
   const targets = refsFor(kind!.toLowerCase() === "table" ? "table" : "routine", object);
   return targets.flatMap((target): Operation[] => [
     revoke(target),
@@ -1235,6 +1246,36 @@ export function migrationRemovals(
     if (removal.dependencies.length > 0 || removal.annotationReason) removals.push(removal);
   }
   return removals;
+}
+
+/** The migration that creates the access contract, whatever number it got. */
+const ACCESS_CONTRACT_MIGRATION = /^\d{4}_runtime_access_contract\.sql$/;
+
+/**
+ * An added migration that changes rights although it is numbered below the
+ * access contract, once a release ships that one (`shipped` holds the files of
+ * the merge base). Creating a routine counts, because PUBLIC can execute a new
+ * one; `CREATE OR REPLACE` keeps the rights of the one it replaces.
+ */
+export function undeclarableAccessFinding(
+  file: string,
+  sql: string,
+  shipped: Iterable<string>,
+): PreviousReleaseFinding | null {
+  const contract = [...shipped].find((name) => ACCESS_CONTRACT_MIGRATION.test(name));
+  if (!contract || file > contract) return null;
+  const changesAccess = migrationOperations(sql).some((operation) => {
+    const { op, target } = operation;
+    if (op === "create") return target.kind === "routine" && !operation.replace;
+    if (target.kind === "all-in-schema") return target.allOf !== "sequences";
+    return ["routine", "table", "view", "dynamic"].includes(target.kind);
+  });
+  if (!changesAccess) return null;
+  return {
+    file,
+    kind: "undeclarable-access",
+    detail: `changes what the runtime role may use, but a fresh install runs it before ${contract}, which declares those rights. Take a higher number, \`bun scripts/renumber-migration.ts ${file.replace(/\.sql$/, "")} --next\`, and declare the change with opengeni_private.declare_runtime_access`,
+  };
 }
 
 /**

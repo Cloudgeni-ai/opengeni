@@ -2,7 +2,11 @@ import { sql } from "drizzle-orm";
 import type { Database } from "../database";
 import { DECLARED_PRIVATE_ROUTINES, DECLARED_TARGET_TABLES } from "./declarations";
 import { DECLARED_PRIVATE_TABLES, RUNTIME_ACCESS_CONTRACT_TABLE } from "./private-tables";
-import { DECLARED_TARGET_ROUTINES, securelyShapedUnknownTable } from "./routine-privileges";
+import {
+  DECLARED_TARGET_ROUTINES,
+  runtimeRequiresPrivateRoutineExecute,
+  securelyShapedUnknownTable,
+} from "./routine-privileges";
 import type {
   RuntimeAccessDeclaration,
   RuntimeDatabasePosture,
@@ -17,10 +21,11 @@ import type {
  * `opengeni_private.declare_runtime_access`). A row exists exactly when the
  * runtime holds a right on that table or routine.
  *
- * Readiness uses it for one thing: an object newer than this binary may hold
- * runtime rights only when its row says the same. Objects the binary knows keep
- * their exact checks. {@link runtimeAccessContractDifferences} compares all of
- * it with the catalog, for CI.
+ * Readiness uses it for two things. An object newer than this binary may hold
+ * runtime rights only when its row says the same; objects the binary knows keep
+ * their exact checks. And a declared right that the runtime does not hold is
+ * reported. {@link runtimeAccessContractDifferences} compares all of it with the
+ * catalog, for CI.
  */
 
 type RuntimeAccessKey = Pick<RuntimeAccessDeclaration, "kind" | "schema" | "name">;
@@ -44,14 +49,13 @@ export function runtimeAccessKey({ kind, schema, name }: RuntimeAccessKey): stri
   return `${kind} ${schema}.${name}`;
 }
 
-/** Every right the runtime holds on a table; one on some columns only names them. */
+/** Every right the runtime holds on a table; one on some columns only names the columns. */
 export function heldTableRights(table: AnyTable): string[] {
-  const updateColumns = "updateColumns" in table ? table.updateColumns : undefined;
   return [
     ...TABLE_RIGHTS.flatMap((right) => {
       if (table[right.toLowerCase() as Lowercase<typeof right>]) return [right];
       if (!table.columnPrivileges?.includes(right)) return [];
-      return [columnRight(right, right === "UPDATE" ? updateColumns : undefined)];
+      return [columnRight(right, table.columnRights?.[right])];
     }),
     ...(table.extraPrivileges ?? []),
   ].sort();
@@ -61,12 +65,11 @@ function columnRight(right: string, columns: readonly string[] | undefined): str
   return `${right} (${columns ? [...columns].sort().join(", ") : "some columns"})`;
 }
 
-function declaredRights({ rights, updateColumns }: RuntimeAccessDeclaration): string[] {
-  return rights
-    .map((right) =>
-      right === "UPDATE" && updateColumns ? columnRight(right, updateColumns) : right,
-    )
-    .sort();
+function declaredRights({ rights, columnRights }: RuntimeAccessDeclaration): string[] {
+  return [
+    ...rights,
+    ...Object.entries(columnRights).map(([right, columns]) => columnRight(right, columns)),
+  ].sort();
 }
 
 export function declaresExactly(
@@ -139,11 +142,47 @@ export async function readRuntimeAccessContract(
     : sql``;
   const result = await db.execute(sql`
     select c.object_kind as kind, c.object_schema as schema, c.object_name as name,
-      c.rights, c.update_columns as "updateColumns"
+      c.rights, c.column_rights as "columnRights"
     from opengeni_private.runtime_access_contract c
     ${wanted}
     order by c.object_kind, c.object_schema, c.object_name`);
   return Array.from(result as unknown as RuntimeAccessDeclaration[]);
+}
+
+/** Lists the declared rights a role does not hold; the runtime may execute it (2151). */
+const MISSING_ACCESS_ROUTINE = "missing_runtime_access(name)";
+
+/**
+ * Declared rights the connected role does not hold, each as a sentence. An
+ * object that no longer exists is not one of them: nothing can be held on it,
+ * and an operator may drop a table of their own. A private routine this binary
+ * requires has its own finding, so it is left out here.
+ */
+export async function readMissingRuntimeAccess(
+  db: Pick<Database, "execute">,
+  { privateRoutines }: Pick<RuntimeDatabasePosture, "privateRoutines">,
+): Promise<string[]> {
+  if (!privateRoutines.some(({ name, execute }) => name === MISSING_ACCESS_ROUTINE && execute))
+    return [`runtime role cannot execute opengeni_private.${MISSING_ACCESS_ROUTINE}`];
+  const rows = await db.execute<{
+    kind: string;
+    schema: string;
+    name: string;
+    privilege: string;
+  }>(sql`
+    select object_kind as kind, object_schema as schema, object_name as name, privilege
+    from opengeni_private.missing_runtime_access(current_user)
+    order by object_kind, object_schema, object_name, privilege`);
+  const required = new Set(
+    privateRoutines
+      .filter(runtimeRequiresPrivateRoutineExecute)
+      .map(({ name }) => runtimeAccessKey({ kind: "routine", schema: "opengeni_private", name })),
+  );
+  return Array.from(rows, ({ kind, schema, name, privilege }) =>
+    required.has(runtimeAccessKey({ kind, schema, name }))
+      ? []
+      : [`runtime role lacks the declared ${privilege} on ${kind} ${schema}.${name}`],
+  ).flat();
 }
 
 /**

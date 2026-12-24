@@ -3,6 +3,7 @@ import { join } from "node:path";
 import {
   ACTIVITY_REVISION_SEED_ROUTINE,
   evaluateRuntimeDatabasePosture,
+  missingAccessViolations,
 } from "../src/runtime-posture/contract";
 import {
   inspectRuntimeDatabasePosture,
@@ -175,7 +176,7 @@ function declaredPrivateTableRights(): Map<string, string> {
   const sql = readFileSync(join(migrationsDirectory, ACCESS_CONTRACT_MIGRATION), "utf8");
   const declared = new Map<string, string>();
   for (const [, rights, names] of sql.matchAll(
-    /\('table', 'opengeni_private', '\{([A-Z,]+)\}', NULL, ARRAY\[([^\]]+)\]\)/g,
+    /\('table', 'opengeni_private', '\{([A-Z,]+)\}', '\{\}', ARRAY\[([^\]]+)\]\)/g,
   )) {
     for (const [, name] of names!.matchAll(/'([^']+)'/g))
       declared.set(name!, rights!.split(",").sort().join());
@@ -262,5 +263,23 @@ export async function assertPredecessorRuntimePosture(
     options,
   );
   const violations = evaluateRuntimeDatabasePosture(posture, options);
+  if (violations.length > 0) throw new RuntimeDatabasePostureError(violations);
+}
+
+/**
+ * {@link assertRuntimeDatabasePosture} for a database that was provisioned
+ * before some of its migrations and not since. Provisioning then still has to
+ * grant declared rights on routines those migrations added; nothing else may
+ * be wrong.
+ */
+export async function assertPostureBeforeProvisioning(
+  db: Parameters<typeof inspectRuntimeDatabasePosture>[0],
+  options: RuntimeDatabasePostureOptions,
+): Promise<void> {
+  const posture = await inspectRuntimeDatabasePosture(db, options);
+  const missing = new Set(missingAccessViolations(posture, options));
+  const violations = evaluateRuntimeDatabasePosture(posture, options).filter(
+    (violation) => !missing.has(violation),
+  );
   if (violations.length > 0) throw new RuntimeDatabasePostureError(violations);
 }

@@ -11,6 +11,7 @@ calls `opengeni_private.declare_runtime_access`, which grants and records it
 (`docs/migrations-expand-contract.md#declaring-runtime-access`). Runtime posture
 accepts an object newer than the binary only when its rights are declared and its
 shape is safe; it accepts no change to a known contract.
+Such a migration needs a number above 2151, where the contract starts.
 Run the pinned previous-binary readiness test for schema changes and keep its
 production baseline advancement separate from migration PRs. The initial pin
 is bootstrap evidence until this compatibility binary ships; see

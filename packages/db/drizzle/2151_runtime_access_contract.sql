@@ -1,11 +1,12 @@
 -- deployment-mode: rolling
 -- contract-step: this migration takes no right away; it only defines the function that later migrations call, and each of those is judged by the calls it makes
--- online-safety-exception: unbatched-data: the INSERT reads only the literal list written out below it and no existing table
+-- online-safety-exception: unbatched-data: the INSERTs read only the literal list written out below and the system catalogs, no existing table
 -- The rights the runtime role is meant to hold on each table and routine, as
 -- the migrations declare them. A row exists exactly when the runtime holds a
 -- right. Readiness accepts an object newer than the running binary only when
 -- its row says the same as the catalog, so a new function the runtime calls no
--- longer needs a release that knows it first.
+-- longer needs a release that knows it first. It also reports a declared right
+-- that the runtime does not hold.
 -- See docs/migrations-expand-contract.md#declaring-runtime-access.
 CREATE TABLE opengeni_private.runtime_access_contract (
   object_kind text NOT NULL,
@@ -13,18 +14,25 @@ CREATE TABLE opengeni_private.runtime_access_contract (
   object_schema text NOT NULL,
   -- A routine's name includes its argument types: 'name(uuid, text)'.
   object_name text NOT NULL,
+  -- Rights on the whole object.
   rights text[] NOT NULL,
-  -- With an UPDATE right: the only columns it covers; null for the whole table.
-  update_columns text[],
+  -- Rights on some columns only: {"UPDATE": ["title", "state"]}.
+  column_rights jsonb NOT NULL DEFAULT '{}',
+  -- 'operator': a table of the operator's own that this migration found.
+  declared_by text NOT NULL DEFAULT 'migration' CHECK (declared_by IN ('migration', 'operator')),
   PRIMARY KEY (object_kind, object_schema, object_name),
   CONSTRAINT runtime_access_contract_schema_check
     CHECK (object_schema IN ('target', 'opengeni_private')),
   CONSTRAINT runtime_access_contract_rights_check CHECK (
-    cardinality(rights) > 0
-    AND CASE object_kind
-      WHEN 'routine' THEN rights = ARRAY['EXECUTE'] AND update_columns IS NULL
+    CASE object_kind
+      WHEN 'routine' THEN rights = ARRAY['EXECUTE'] AND column_rights = '{}'
       WHEN 'table' THEN rights <@ ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']
-        AND (update_columns IS NULL OR ('UPDATE' = ANY (rights) AND cardinality(update_columns) > 0))
+        AND jsonb_typeof(column_rights) = 'object'
+        AND column_rights - ARRAY['SELECT', 'INSERT', 'UPDATE'] = '{}'
+        -- Never both the whole table and some of its columns, nor an empty list.
+        AND NOT column_rights ?| rights
+        AND NOT jsonb_path_exists(column_rights, 'strict $.* ? (@.type() != "array" || @.size() == 0)')
+        AND (cardinality(rights) > 0 OR column_rights <> '{}')
       ELSE false
     END
   )
@@ -33,10 +41,10 @@ CREATE TABLE opengeni_private.runtime_access_contract (
 -- What the runtime holds today: the rights the release before this migration checks
 -- by name, table by table and routine by routine.
 INSERT INTO opengeni_private.runtime_access_contract
-  (object_kind, object_schema, object_name, rights, update_columns)
-SELECT object_kind, object_schema, object_name, rights::text[], update_columns::text[]
+  (object_kind, object_schema, object_name, rights, column_rights)
+SELECT object_kind, object_schema, object_name, rights::text[], column_rights::jsonb
 FROM (VALUES
-  ('routine', 'opengeni_private', '{EXECUTE}', NULL, ARRAY[
+  ('routine', 'opengeni_private', '{EXECUTE}', '{}', ARRAY[
     'abandon_session_content_archive(uuid, uuid)',
     'accept_session_file_attachments(uuid, uuid, uuid, uuid, text, uuid[])',
     'account_deletion_receipt_v1(account_deletion_requests)',
@@ -275,6 +283,7 @@ FROM (VALUES
     'memory_labels_valid(text[])',
     'memory_scope_authorized(text, text, text, uuid)',
     'memory_scope_visible(text, text, text, uuid, timestamp with time zone, timestamp with time zone)',
+    'missing_runtime_access(name)',
     'model_context_contributions_valid(jsonb)',
     'model_context_value_valid(text)',
     'nango_connections_in_use_v1(text[])',
@@ -564,7 +573,7 @@ FROM (VALUES
     'workspace_rls_visible(uuid, uuid)',
     'write_subscription_connection_refresh(text, text, uuid, uuid, bigint, text, timestamp with time zone, timestamp with time zone, text)'
   ]),
-  ('routine', 'target', '{EXECUTE}', NULL, ARRAY[
+  ('routine', 'target', '{EXECUTE}', '{}', ARRAY[
     'accept_organization_invitation_v2(jsonb)',
     'accept_turn_personal_resource_attachment(uuid, uuid, uuid, uuid, text, integer, boolean, integer)',
     'agent_instruction_apply(uuid, uuid, jsonb, jsonb)',
@@ -865,17 +874,17 @@ FROM (VALUES
     'workspace_membership_removal_command(jsonb)',
     'xai_provider_account_authority_snapshot_v1_valid(jsonb)'
   ]),
-  ('table', 'opengeni_private', '{INSERT,DELETE}', NULL, ARRAY[
+  ('table', 'opengeni_private', '{INSERT,DELETE}', '{}', ARRAY[
     'signup_heedeo_evaluations'
   ]),
-  ('table', 'opengeni_private', '{SELECT,DELETE}', NULL, ARRAY[
+  ('table', 'opengeni_private', '{SELECT,DELETE}', '{}', ARRAY[
     'farm_signal_evaluations'
   ]),
-  ('table', 'opengeni_private', '{SELECT,INSERT,UPDATE}', NULL, ARRAY[
+  ('table', 'opengeni_private', '{SELECT,INSERT,UPDATE}', '{}', ARRAY[
     'organization_signup_current_use_cases',
     'slack_file_upload_operations'
   ]),
-  ('table', 'opengeni_private', '{SELECT}', NULL, ARRAY[
+  ('table', 'opengeni_private', '{SELECT}', '{}', ARRAY[
     'credit_promotion_policy_revisions',
     'managed_auth_new_signups_switch_revisions',
     'runtime_access_contract',
@@ -884,7 +893,10 @@ FROM (VALUES
     'subscription_plan_catalog_revisions',
     'verified_signup_trial_switch_revisions'
   ]),
-  ('table', 'target', '{SELECT,INSERT,UPDATE,DELETE}', NULL, ARRAY[
+  ('table', 'target', '{SELECT,DELETE}', '{"UPDATE": ["effective_at", "settled_at", "state", "updated_at"]}', ARRAY[
+    'orchestrator_workspace_engines'
+  ]),
+  ('table', 'target', '{SELECT,INSERT,UPDATE,DELETE}', '{}', ARRAY[
     'agent_call_host_phones',
     'agent_run_states',
     'agent_slack_installs',
@@ -1210,7 +1222,7 @@ FROM (VALUES
     'workspace_webhooks',
     'workspaces'
   ]),
-  ('table', 'target', '{SELECT,INSERT,UPDATE}', NULL, ARRAY[
+  ('table', 'target', '{SELECT,INSERT,UPDATE}', '{}', ARRAY[
     'agent_calls',
     'agent_publish_operations',
     'ai_processing_consents',
@@ -1264,7 +1276,7 @@ FROM (VALUES
     'user_model_picker_preferences',
     'workspace_interaction_revisions'
   ]),
-  ('table', 'target', '{SELECT,INSERT}', NULL, ARRAY[
+  ('table', 'target', '{SELECT,INSERT}', '{}', ARRAY[
     'agent_revisions',
     'app_notifications',
     'app_server_grants',
@@ -1336,13 +1348,10 @@ FROM (VALUES
     'workspace_instruction_policy_onboarding_proposals',
     'workspace_instruction_policy_revisions'
   ]),
-  ('table', 'target', '{SELECT,UPDATE,DELETE}', '{effective_at,settled_at,state,updated_at}', ARRAY[
-    'orchestrator_workspace_engines'
-  ]),
-  ('table', 'target', '{SELECT,UPDATE}', NULL, ARRAY[
+  ('table', 'target', '{SELECT,UPDATE}', '{}', ARRAY[
     'workspace_session_activity_revisions'
   ]),
-  ('table', 'target', '{SELECT}', NULL, ARRAY[
+  ('table', 'target', '{SELECT}', '{}', ARRAY[
     'billing_credit_notification_recipients',
     'billing_subscription_operations',
     'card_verification_gate_revisions',
@@ -1382,7 +1391,7 @@ FROM (VALUES
     'workspace_learning_policy_revisions',
     'workspace_learning_policy_snapshots'
   ])
-) AS declared(object_kind, object_schema, rights, update_columns, names)
+) AS declared(object_kind, object_schema, rights, column_rights, names)
 CROSS JOIN LATERAL unnest(names) AS object_name;
 
 ALTER TABLE opengeni_private.runtime_access_contract ENABLE ROW LEVEL SECURITY;
@@ -1397,13 +1406,14 @@ CREATE POLICY runtime_access_contract_declare ON opengeni_private.runtime_access
 -- step: the application roles end with exactly these rights, PUBLIC with none.
 -- '{}' takes every right away and removes the row; do that before dropping the
 -- object. Object names are written as in any migration, unqualified for the
--- data schema.
+-- data schema. p_column_rights names rights on some columns only, as in
+-- {"UPDATE": ["title", "state"]}.
 --
 -- SECURITY INVOKER on purpose: it lends nobody the owner's rights, so holding
 -- EXECUTE on it is harmless. Only the owner of the contract can write a row
 -- and only the owner of the object can grant on it.
 CREATE FUNCTION opengeni_private.declare_runtime_access(
-  p_kind text, p_object text, p_rights text[], p_update_columns text[] DEFAULT NULL
+  p_kind text, p_object text, p_rights text[], p_column_rights jsonb DEFAULT '{}'
 ) RETURNS void
 LANGUAGE plpgsql SECURITY INVOKER AS $function$
 DECLARE
@@ -1411,13 +1421,13 @@ DECLARE
   home name;
   signature text;
   target text;
-  whole_table_rights text[];
   grantee text;
+  granted text;
 BEGIN
   IF configured_roles IS NULL THEN
     RAISE EXCEPTION 'declare_runtime_access runs only inside a migration: opengeni.migration_application_roles is not set';
   END IF;
-  IF p_rights IS NULL THEN
+  IF p_rights IS NULL OR p_column_rights IS NULL THEN
     RAISE EXCEPTION 'declare_runtime_access(%) needs the rights to declare', p_object;
   END IF;
   IF p_kind = 'routine' THEN
@@ -1442,19 +1452,17 @@ BEGIN
   END IF;
   home := CASE home WHEN 'opengeni_private' THEN 'opengeni_private' ELSE 'target' END;
 
-  IF cardinality(p_rights) = 0 THEN
+  IF cardinality(p_rights) = 0 AND p_column_rights = '{}' THEN
     DELETE FROM opengeni_private.runtime_access_contract
     WHERE object_kind = p_kind AND object_schema = home AND object_name = signature;
   ELSE
     INSERT INTO opengeni_private.runtime_access_contract AS contract
-      (object_kind, object_schema, object_name, rights, update_columns)
-    VALUES (p_kind, home, signature, p_rights, p_update_columns)
+      (object_kind, object_schema, object_name, rights, column_rights)
+    VALUES (p_kind, home, signature, p_rights, p_column_rights)
     ON CONFLICT (object_kind, object_schema, object_name)
-    DO UPDATE SET rights = excluded.rights, update_columns = excluded.update_columns;
+    DO UPDATE SET rights = excluded.rights, column_rights = excluded.column_rights;
   END IF;
 
-  whole_table_rights := CASE WHEN p_update_columns IS NULL THEN p_rights
-    ELSE array_remove(p_rights, 'UPDATE') END;
   EXECUTE format('REVOKE ALL ON %s FROM PUBLIC', target);
   FOR grantee IN
     SELECT r.rolname FROM pg_catalog.jsonb_array_elements_text(configured_roles::jsonb) AS configured(value)
@@ -1462,24 +1470,76 @@ BEGIN
     UNION SELECT r.rolname FROM pg_catalog.pg_roles r WHERE r.rolname = 'opengeni_app'
   LOOP
     EXECUTE format('REVOKE ALL ON %s FROM %I', target, grantee);
-    IF cardinality(whole_table_rights) > 0 THEN
-      EXECUTE format('GRANT %s ON %s TO %I', array_to_string(whole_table_rights, ', '), target, grantee);
-    END IF;
-    IF p_update_columns IS NOT NULL THEN
-      EXECUTE format('GRANT UPDATE (%s) ON %s TO %I',
-        (SELECT string_agg(quote_ident(name), ', ') FROM unnest(p_update_columns) AS column_name(name)),
-        target, grantee);
-    END IF;
+    FOR granted IN
+      SELECT unnest(p_rights)
+      UNION ALL SELECT format('%s (%s)', limited.name,
+          (SELECT string_agg(quote_ident(column_name), ', ')
+            FROM jsonb_array_elements_text(limited.columns) AS column_name))
+        FROM jsonb_each(p_column_rights) AS limited(name, columns)
+    LOOP
+      EXECUTE format('GRANT %s ON %s TO %I', granted, target, grantee);
+    END LOOP;
   END LOOP;
 END $function$;
--- A caller's temporary objects are looked up last, as in every owner routine (1931).
-DO $path$ BEGIN
-  EXECUTE format(
-    'ALTER FUNCTION opengeni_private.declare_runtime_access(text, text, text[], text[]) SET search_path = %s, pg_temp',
-    current_setting('search_path'));
-END $path$;
-REVOKE ALL ON FUNCTION opengeni_private.declare_runtime_access(text, text, text[], text[]) FROM PUBLIC;
 
+-- Every declared right that a role does not hold, on objects that exist: what
+-- readiness reports, and what provisioning grants at its end.
+-- SECURITY INVOKER: it reads the contract and the catalogs, nothing else.
+CREATE FUNCTION opengeni_private.missing_runtime_access(p_role name)
+RETURNS TABLE (
+  object_kind text, object_schema text, object_name text,
+  -- As GRANT takes them: 'UPDATE (title, state)' and 'TABLE things'.
+  privilege text, target text
+)
+LANGUAGE sql STABLE SECURITY INVOKER AS $function$
+  WITH declared AS MATERIALIZED (
+    SELECT c.*, n.oid AS schema_oid, n.nspname
+    FROM opengeni_private.runtime_access_contract c
+    JOIN pg_catalog.pg_namespace n
+      ON n.nspname = CASE c.object_schema WHEN 'target' THEN current_schema() ELSE c.object_schema END
+  ), tables AS (
+    SELECT d.object_kind, d.object_schema, d.object_name, d.rights, d.column_rights, t.oid,
+      format('TABLE %I.%I', d.nspname, t.relname) AS target
+    FROM declared d
+    JOIN pg_catalog.pg_class t
+      ON t.relnamespace = d.schema_oid AND t.relname = d.object_name AND t.relkind IN ('r', 'p')
+    WHERE d.object_kind = 'table'
+  )
+  SELECT t.object_kind, t.object_schema, t.object_name, whole.name, t.target
+  FROM tables t CROSS JOIN LATERAL unnest(t.rights) AS whole(name)
+  WHERE NOT has_table_privilege(p_role, t.oid, whole.name)
+  UNION ALL
+  SELECT t.object_kind, t.object_schema, t.object_name,
+    format('%s (%s)', limited.name, string_agg(quote_ident(a.attname), ', ' ORDER BY a.attname)), t.target
+  FROM tables t
+  CROSS JOIN LATERAL jsonb_each(t.column_rights) AS limited(name, columns)
+  CROSS JOIN LATERAL jsonb_array_elements_text(limited.columns) AS declared_column(name)
+  JOIN pg_catalog.pg_attribute a
+    ON a.attrelid = t.oid AND a.attname = declared_column.name AND a.attnum > 0 AND NOT a.attisdropped
+  WHERE NOT has_column_privilege(p_role, t.oid, a.attnum, limited.name)
+  GROUP BY t.object_kind, t.object_schema, t.object_name, limited.name, t.target
+  UNION ALL
+  SELECT d.object_kind, d.object_schema, d.object_name, 'EXECUTE',
+    format('ROUTINE %I.%I(%s)', d.nspname, p.proname, pg_catalog.oidvectortypes(p.proargtypes))
+  FROM declared d
+  JOIN pg_catalog.pg_proc p
+    ON p.pronamespace = d.schema_oid AND p.proname = split_part(d.object_name, '(', 1)
+      AND p.proname || '(' || pg_catalog.oidvectortypes(p.proargtypes) || ')' = d.object_name
+  WHERE d.object_kind = 'routine' AND NOT has_function_privilege(p_role, p.oid, 'EXECUTE')
+$function$;
+-- A caller's temporary objects are looked up last, as in every owner routine (1931).
+DO $path$
+DECLARE signature text;
+BEGIN
+  FOREACH signature IN ARRAY ARRAY[
+    'declare_runtime_access(text, text, text[], jsonb)', 'missing_runtime_access(name)'
+  ] LOOP
+    EXECUTE format('ALTER FUNCTION opengeni_private.%s SET search_path = %s, pg_temp',
+      signature, current_setting('search_path'));
+  END LOOP;
+END $path$;
+REVOKE ALL ON FUNCTION opengeni_private.declare_runtime_access(text, text, text[], jsonb),
+  opengeni_private.missing_runtime_access(name) FROM PUBLIC;
 REVOKE ALL ON TABLE opengeni_private.runtime_access_contract FROM PUBLIC;
 DO $grant$
 DECLARE application_role text;
@@ -1491,5 +1551,355 @@ BEGIN
     UNION SELECT 'opengeni_app' WHERE EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'opengeni_app')
   LOOP
     EXECUTE format('GRANT SELECT ON TABLE opengeni_private.runtime_access_contract TO %I', application_role);
+    EXECUTE format('GRANT EXECUTE ON FUNCTION opengeni_private.missing_runtime_access(name) TO %I', application_role);
   END LOOP;
 END $grant$;
+
+-- An installation may keep tables of its own in these two schemas, with rights
+-- for the runtime. The release before this one accepts such a table when it has
+-- forced row security, a policy and no relatives, and the runtime holds row
+-- rights only. Declare each of those as it stands, once, so that the upgrade
+-- leaves the installation as ready as it was. What that release refuses gets no
+-- row, and nothing added later does either: its owner declares it. A routine
+-- without SECURITY DEFINER needs no row to be accepted.
+DO $upgrade$
+DECLARE
+  -- Our own tables on which the runtime holds nothing; the rows above name the rest.
+  closed_tables CONSTANT text[] := ARRAY[
+    'opengeni_private.activity_dirty_hours',
+    'opengeni_private.activity_model_hours',
+    'opengeni_private.activity_scopes',
+    'opengeni_private.activity_seed',
+    'opengeni_private.activity_usage_hours',
+    'opengeni_private.artifact_catalog_pins',
+    'opengeni_private.automatic_session_title_fanout_outbox_v1',
+    'opengeni_private.claude_subscription_runtime_capabilities',
+    'opengeni_private.connection_tenancy_backfill_capabilities',
+    'opengeni_private.context_compaction_pending_observations',
+    'opengeni_private.credit_grant_observations',
+    'opengeni_private.document_migration_capabilities',
+    'opengeni_private.free_credit_signup_cutoff_revisions',
+    'opengeni_private.free_trial_card_claims',
+    'opengeni_private.google_drive_object_acl_runtime_capabilities',
+    'opengeni_private.inbox_items',
+    'opengeni_private.inbox_member_notify_optins',
+    'opengeni_private.inbox_session_mutes',
+    'opengeni_private.inbox_settings',
+    'opengeni_private.insights_fact_read_runtime_capabilities',
+    'opengeni_private.insights_usage_attr_changes',
+    'opengeni_private.insights_usage_axis_rollups',
+    'opengeni_private.insights_usage_call_deltas',
+    'opengeni_private.insights_usage_charge_call_changes',
+    'opengeni_private.insights_usage_charge_fold_cursor',
+    'opengeni_private.insights_usage_charge_pending',
+    'opengeni_private.insights_usage_charge_rollup_scopes',
+    'opengeni_private.insights_usage_charge_rollups',
+    'opengeni_private.insights_usage_chat_dims',
+    'opengeni_private.insights_usage_day_rollup_scopes',
+    'opengeni_private.insights_usage_day_rollups',
+    'opengeni_private.insights_usage_dims',
+    'opengeni_private.insights_usage_fold_backoff',
+    'opengeni_private.insights_usage_hourly_backfill',
+    'opengeni_private.insights_usage_hourly_repairs',
+    'opengeni_private.insights_usage_hourly_rollups',
+    'opengeni_private.insights_usage_root_ranks',
+    'opengeni_private.insights_usage_root_rollups',
+    'opengeni_private.insights_usage_root_trees',
+    'opengeni_private.lifecycle_backfill_read_capabilities',
+    'opengeni_private.maintenance_claim_capabilities',
+    'opengeni_private.maintenance_claim_grants',
+    'opengeni_private.maintenance_probe_browser_sessions',
+    'opengeni_private.maintenance_probe_enrollments',
+    'opengeni_private.maintenance_probe_rig_changes',
+    'opengeni_private.maintenance_probe_rig_versions',
+    'opengeni_private.maintenance_probe_sandbox_checkpoint_artifacts',
+    'opengeni_private.maintenance_probe_sandbox_lease_holders',
+    'opengeni_private.maintenance_probe_sandbox_leases',
+    'opengeni_private.maintenance_probe_sandbox_retained_processes',
+    'opengeni_private.maintenance_probe_sandbox_workspace_mutation_admissions',
+    'opengeni_private.maintenance_probe_session_background_commands',
+    'opengeni_private.maintenance_probe_session_list_snapshots',
+    'opengeni_private.maintenance_probe_session_system_update_outbox',
+    'opengeni_private.maintenance_probe_session_turns',
+    'opengeni_private.maintenance_probe_session_workflow_wake_outbox',
+    'opengeni_private.maintenance_probe_sessions',
+    'opengeni_private.maintenance_probe_site_auth_connections',
+    'opengeni_private.modal_inventory_read_capabilities',
+    'opengeni_private.modal_native_origin_read_capabilities',
+    'opengeni_private.native_push_deliveries',
+    'opengeni_private.native_push_devices',
+    'opengeni_private.organization_signup_use_cases',
+    'opengeni_private.organization_slack_bot_access',
+    'opengeni_private.organization_tenancy_inventory_capabilities',
+    'opengeni_private.organization_tenancy_parity_capabilities',
+    'opengeni_private.organization_usage_read_capabilities',
+    'opengeni_private.personal_document_authority_capabilities',
+    'opengeni_private.personal_resource_delegation_capabilities',
+    'opengeni_private.product_lifecycle_backfill_progress',
+    'opengeni_private.product_lifecycle_backfill_queue',
+    'opengeni_private.promotion_decision_history',
+    'opengeni_private.promotion_detector_mode_history',
+    'opengeni_private.promotion_detector_observations',
+    'opengeni_private.promotion_detector_settings',
+    'opengeni_private.promotion_enforcement_events',
+    'opengeni_private.resource_classification_capabilities',
+    'opengeni_private.sandbox_archive_retirements',
+    'opengeni_private.sandbox_file_publications',
+    'opengeni_private.sandbox_recovery_operator_receipts',
+    'opengeni_private.scheduled_personal_resource_capabilities',
+    'opengeni_private.scheduled_slack_bot_messages',
+    'opengeni_private.scoped_compute_capabilities',
+    'opengeni_private.seat_exempt_email_domain_revisions',
+    'opengeni_private.session_archive_object_deletions',
+    'opengeni_private.session_content_collections',
+    'opengeni_private.session_file_attachments',
+    'opengeni_private.session_file_read_capabilities',
+    'opengeni_private.session_import_batches',
+    'opengeni_private.session_ownership_capabilities',
+    'opengeni_private.session_tenancy_fence_inventory_capabilities',
+    'opengeni_private.session_tenancy_fence_target_registry',
+    'opengeni_private.session_tenancy_fenced_access_capabilities',
+    'opengeni_private.session_turn_delta_folds',
+    'opengeni_private.session_usage_limit_capabilities',
+    'opengeni_private.session_usage_limit_config_receipts',
+    'opengeni_private.session_usage_limit_receipts',
+    'opengeni_private.session_usage_limit_roots',
+    'opengeni_private.signup_network_flagged_owners',
+    'opengeni_private.signup_network_owner_addresses',
+    'opengeni_private.signup_network_owner_setups',
+    'opengeni_private.signup_network_session_keys',
+    'opengeni_private.signup_network_sources',
+    'opengeni_private.signup_network_velocity_revisions',
+    'opengeni_private.signup_owner_email_domains',
+    'opengeni_private.site_session_cancellation_capabilities',
+    'opengeni_private.slack_action_handle_tenancy',
+    'opengeni_private.slack_routing_runtime_capabilities',
+    'opengeni_private.subscription_authority_compat',
+    'opengeni_private.subscription_codex_cutover_report',
+    'opengeni_private.subscription_core_auto_assignments',
+    'opengeni_private.subscription_core_plan_change_providers',
+    'opengeni_private.subscription_core_providers',
+    'opengeni_private.subscription_cutover_report',
+    'opengeni_private.subscription_pool_notice_sweep',
+    'opengeni_private.subscription_pool_notices',
+    'opengeni_private.subscription_provider_cutover_receipts',
+    'opengeni_private.subscription_runtime_capabilities',
+    'opengeni_private.subscription_usage_calls',
+    'opengeni_private.subscription_usage_readings',
+    'opengeni_private.usage_allowance_attribution_receipts',
+    'opengeni_private.usage_allowance_capabilities',
+    'opengeni_private.usage_allowance_fold_state',
+    'opengeni_private.usage_allowance_membership_changes',
+    'opengeni_private.usage_allowance_pending',
+    'opengeni_private.usage_allowance_roster_signals',
+    'opengeni_private.usage_allowance_roster_sweeps',
+    'opengeni_private.usage_allowance_rosters',
+    'opengeni_private.usage_maintenance_due',
+    'opengeni_private.user_activity_presence',
+    'opengeni_private.vault_authority_capabilities',
+    'opengeni_private.workspace_allowance_clear_receipts',
+    'opengeni_private.workspace_allowance_counters',
+    'opengeni_private.workspace_allowance_grants',
+    'opengeni_private.workspace_allowance_notifications',
+    'opengeni_private.workspace_allowance_periods',
+    'opengeni_private.workspace_content_collections',
+    'opengeni_private.workspace_member_allowances',
+    'opengeni_private.workspace_usage_allowances',
+    'opengeni_private.workspace_video_allowance_allocations',
+    'opengeni_private.xai_subscription_runtime_capabilities',
+    'target.account_deletion_requests',
+    'target.additional_organization_creation_receipts',
+    'target.agent_instruction_operations',
+    'target.agent_learning_revisions',
+    'target.agent_learning_snapshots',
+    'target.canonical_human_identities',
+    'target.canonical_human_identity_operations',
+    'target.canonical_human_identity_subjects',
+    'target.canonical_human_login_bindings',
+    'target.company_brain_context_selection_receipts',
+    'target.company_brain_preference_proposal_receipts',
+    'target.company_brain_turn_context_snapshots',
+    'target.company_profile_agent_automatic_activation_receipts',
+    'target.company_profile_agent_confirmation_receipts',
+    'target.company_profile_agent_proposal_receipts',
+    'target.connection_authority_convergence_audit_capabilities',
+    'target.connection_use_audit_facts',
+    'target.connection_use_once_consumption_receipts',
+    'target.document_default_collection_backfill_operations',
+    'target.document_default_collection_backfill_receipts',
+    'target.document_default_collection_backfill_runs',
+    'target.document_migration_audit_capabilities',
+    'target.editable_artifact_live_tickets',
+    'target.editable_artifact_scope_authorization_heads',
+    'target.external_identities',
+    'target.governed_learning_activation_receipts',
+    'target.governed_learning_activation_undo_receipts',
+    'target.governed_learning_decision_receipts',
+    'target.host_export_config',
+    'target.host_export_consumers',
+    'target.host_export_cursor_state',
+    'target.host_export_dead_letters',
+    'target.host_export_outbox',
+    'target.knowledge_collection_activity',
+    'target.knowledge_collection_activity_accounts',
+    'target.knowledge_entries',
+    'target.knowledge_entry_decisions',
+    'target.knowledge_entry_links',
+    'target.knowledge_entry_operations',
+    'target.knowledge_entry_revisions',
+    'target.knowledge_entry_search',
+    'target.knowledge_entry_vectors',
+    'target.knowledge_index_jobs',
+    'target.knowledge_review_batches',
+    'target.managed_auth_actor_mutation_leases',
+    'target.managed_auth_browser_installations',
+    'target.managed_auth_login_return_intents',
+    'target.managed_auth_login_slots',
+    'target.managed_auth_login_transaction_rate_limits',
+    'target.managed_auth_login_transactions',
+    'target.managed_auth_session_set_operations',
+    'target.managed_auth_session_sets',
+    'target.managed_sign_in_method_operations',
+    'target.mcp_operations',
+    'target.organization_company_profile_agent_policies',
+    'target.organization_company_profile_agent_policy_events',
+    'target.organization_inference_residency_events',
+    'target.organization_invitation_binding_events',
+    'target.organization_membership_invitations',
+    'target.organization_membership_lifecycle_events',
+    'target.organization_membership_operation_receipts',
+    'target.organization_memberships',
+    'target.organization_private_session_setting_events',
+    'target.organization_private_session_settings',
+    'target.organization_profile_events',
+    'target.organization_recovery_approvals',
+    'target.organization_recovery_command_receipts',
+    'target.organization_recovery_custodian_acceptances',
+    'target.organization_recovery_custodians',
+    'target.organization_recovery_events',
+    'target.organization_recovery_notification_attempts',
+    'target.organization_recovery_notification_outbox',
+    'target.organization_recovery_operations',
+    'target.organization_recovery_policies',
+    'target.organization_recovery_policy_heads',
+    'target.organization_shared_workspace_administration_capabilities',
+    'target.organization_user_resource_authorities',
+    'target.organization_user_resource_grants',
+    'target.organization_user_retention_deletion_events',
+    'target.organization_user_retention_deletions',
+    'target.organization_user_retention_object_deletion_receipts',
+    'target.organization_user_retention_object_obligations',
+    'target.organization_user_retention_policies',
+    'target.organization_user_setup_deliveries',
+    'target.organization_user_setup_delivery_attempts',
+    'target.organization_user_setup_intents',
+    'target.organization_workspace_lifecycle_events',
+    'target.organization_workspace_operation_receipts',
+    'target.personal_document_once_consumption_receipts',
+    'target.personal_github_repository_selection_heads',
+    'target.personal_github_repository_selection_operations',
+    'target.personal_github_repository_selections',
+    'target.personal_resource_once_consumption_receipts',
+    'target.private_session_create_capabilities',
+    'target.remember_knowledge_confirmation_receipts',
+    'target.remember_knowledge_memory_materializations',
+    'target.scheduled_task_connection_authority_snapshots',
+    'target.scheduled_task_personal_resource_authorities',
+    'target.scheduled_task_personal_resource_snapshots',
+    'target.scheduled_task_reusable_connection_materializations',
+    'target.scheduled_task_revision_authorities',
+    'target.scheduled_task_run_connection_authority_snapshots',
+    'target.scheduled_task_run_personal_resource_admissions',
+    'target.scheduled_task_run_personal_resource_once_receipts',
+    'target.scheduled_task_run_personal_resource_snapshots',
+    'target.schema_migrations',
+    'target.self_service_organization_setup_receipts',
+    'target.session_attempt_connected_machine_authorizations',
+    'target.session_attempt_machine_consents',
+    'target.session_attempt_personal_document_admissions',
+    'target.session_attempt_personal_document_snapshots',
+    'target.session_attempt_personal_resource_admissions',
+    'target.session_attempt_personal_resource_snapshots',
+    'target.session_create_idempotency_guard',
+    'target.session_history_items_repair_audit',
+    'target.session_tenancy_additional_organization_activation_evidence',
+    'target.session_tenancy_greenfield_activation_evidence',
+    'target.session_turn_machine_consents',
+    'target.session_visibility_write_capabilities',
+    'target.session_work_claim_revisions',
+    'target.session_work_claim_write_capabilities',
+    'target.skill_config_conversion_receipts',
+    'target.task_note_events',
+    'target.task_note_knowledge_promotion_capabilities',
+    'target.task_note_replacement_receipts',
+    'target.task_note_write_capabilities',
+    'target.task_notes',
+    'target.tenancy_backfill_receipts',
+    'target.tenancy_backfill_unresolved_rows',
+    'target.turn_connection_authority_snapshots',
+    'target.turn_personal_resource_attachment_receipts',
+    'target.turn_personal_resource_once_receipts',
+    'target.turn_personal_resource_snapshots',
+    'target.vault_field_versions',
+    'target.vault_item_chat_origins',
+    'target.vault_item_fields',
+    'target.vault_item_name_aliases',
+    'target.vault_items',
+    'target.vault_name_aliases',
+    'target.vault_passkey_leases',
+    'target.vaults'
+  ];
+  application_roles name[] := ARRAY(
+    SELECT r.rolname FROM pg_catalog.jsonb_array_elements_text(
+      coalesce(nullif(current_setting('opengeni.migration_application_roles', true), ''), '[]')::jsonb
+    ) configured(value) JOIN pg_catalog.pg_roles r ON r.rolname = configured.value
+  );
+BEGIN
+  INSERT INTO opengeni_private.runtime_access_contract
+    (object_kind, object_schema, object_name, rights, column_rights, declared_by)
+  SELECT 'table', home.name, c.relname, whole.rights, limited.rights, 'operator'
+  FROM pg_catalog.pg_class c
+  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  CROSS JOIN LATERAL (VALUES (
+    CASE n.nspname WHEN 'opengeni_private' THEN 'opengeni_private' ELSE 'target' END
+  )) AS home(name)
+  -- An installation's roles have the same rights; if they differ, the row names all of them.
+  CROSS JOIN LATERAL (
+    SELECT ARRAY(
+      SELECT held.name FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) AS held(name)
+      WHERE EXISTS (SELECT FROM unnest(application_roles) AS role(name)
+        WHERE has_table_privilege(role.name, c.oid, held.name))
+    ) AS rights
+  ) whole
+  CROSS JOIN LATERAL (
+    SELECT coalesce(jsonb_object_agg(some_columns.name, some_columns.columns), '{}') AS rights
+    FROM (
+      SELECT held.name, jsonb_agg(a.attname ORDER BY a.attname) AS columns
+      FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE']) AS held(name)
+      JOIN pg_catalog.pg_attribute a
+        ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped AND a.attacl IS NOT NULL
+      WHERE held.name <> ALL (whole.rights)
+        AND EXISTS (SELECT FROM unnest(application_roles) AS role(name)
+          WHERE has_column_privilege(role.name, c.oid, a.attnum, held.name))
+      GROUP BY held.name
+    ) some_columns
+  ) limited
+  WHERE n.nspname IN (current_schema(), 'opengeni_private')
+    AND c.relkind IN ('r', 'p')
+    AND (whole.rights <> '{}' OR limited.rights <> '{}')
+    AND home.name || '.' || c.relname <> ALL (closed_tables)
+    AND c.relrowsecurity AND c.relforcerowsecurity
+    AND EXISTS (SELECT FROM pg_catalog.pg_policy p WHERE p.polrelid = c.oid)
+    AND NOT EXISTS (SELECT FROM pg_catalog.pg_inherits i WHERE c.oid IN (i.inhrelid, i.inhparent))
+    -- No role owns it, bypasses row security, or holds more than row rights.
+    AND NOT EXISTS (
+      SELECT FROM pg_catalog.pg_roles r
+      WHERE r.rolname = ANY (application_roles)
+        AND (r.rolsuper OR r.rolbypassrls OR pg_has_role(r.oid, c.relowner, 'USAGE')
+          OR EXISTS (SELECT FROM aclexplode(c.relacl) acl
+            WHERE acl.privilege_type NOT IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE')
+              AND CASE WHEN acl.grantee = 0 THEN true ELSE pg_has_role(r.oid, acl.grantee, 'USAGE') END)
+          OR has_any_column_privilege(r.oid, c.oid, 'REFERENCES'))
+    )
+  ON CONFLICT DO NOTHING;
+END $upgrade$;

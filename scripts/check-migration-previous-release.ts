@@ -11,7 +11,9 @@
  * binary that may already be deployed) and every posture revision on main
  * between them, because staging and canaries can run any main commit. A
  * rolling migration may not revoke, drop or rename what any of them declares
- * it needs. See scripts/migration-previous-release.ts.
+ * it needs. A migration numbered below the access contract may not change rights
+ * either, because a fresh install couldn't declare them. See
+ * scripts/migration-previous-release.ts.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -23,6 +25,7 @@ import {
   analyzeMigrationPreviousRelease,
   migrationDroppedTables,
   previousReleaseContract,
+  undeclarableAccessFinding,
 } from "./migration-previous-release";
 import {
   RUNTIME_POSTURE_SOURCES,
@@ -65,7 +68,10 @@ async function resolveBase(root: string): Promise<string> {
 }
 
 /** Migrations present in the working tree that the merge base does not have. */
-async function addedMigrations(root: string, base: string): Promise<string[]> {
+async function addedMigrations(
+  root: string,
+  base: string,
+): Promise<{ added: string[]; shipped: Set<string> }> {
   const listed = await git(root, "ls-tree", "--name-only", `${base}:${MIGRATIONS_DIR}`);
   if (listed.code !== 0)
     throw new Error(`cannot list ${MIGRATIONS_DIR} at ${base}: ${listed.stderr.trim()}`);
@@ -80,7 +86,7 @@ async function addedMigrations(root: string, base: string): Promise<string[]> {
   );
   if (tracked.code !== 0)
     throw new Error(`cannot list ${MIGRATIONS_DIR}: ${tracked.stderr.trim()}`);
-  return [
+  const added = [
     ...new Set(
       tracked.stdout
         .split("\n")
@@ -90,6 +96,7 @@ async function addedMigrations(root: string, base: string): Promise<string[]> {
   ]
     .filter((file) => existsSync(join(root, MIGRATIONS_DIR, file)))
     .sort();
+  return { added, shipped };
 }
 
 async function ensureCommit(root: string, sha: string): Promise<void> {
@@ -162,7 +169,7 @@ async function main(): Promise<void> {
   if (!existsSync(join(root, MIGRATIONS_DIR)))
     throw new Error(`run from the repository root (missing ${MIGRATIONS_DIR})`);
   const base = await resolveBase(root);
-  const added = await addedMigrations(root, base);
+  const { added, shipped } = await addedMigrations(root, base);
   if (added.length === 0) {
     console.log(`[migration-previous-release] ok: no migration added since ${base.slice(0, 12)}`);
     return;
@@ -186,6 +193,8 @@ async function main(): Promise<void> {
         new Set(dropped),
       ),
     );
+    const undeclarable = undeclarableAccessFinding(file, sql, shipped);
+    if (undeclarable) findings.push(undeclarable);
     for (const table of migrationDroppedTables(sql)) dropped.add(table);
   }
   if (findings.length === 0) {
@@ -195,7 +204,7 @@ async function main(): Promise<void> {
     return;
   }
   console.error(
-    `[migration-previous-release] ${findings.length} migration(s) would break a release that is still serving while they run:`,
+    `[migration-previous-release] ${findings.length} finding(s) in the migrations this change adds:`,
   );
   for (const finding of findings)
     console.error(`  - ${MIGRATIONS_DIR}/${finding.file} (${finding.kind}): ${finding.detail}`);

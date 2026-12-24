@@ -122,7 +122,7 @@ export const OWNER_INTERNAL_PRIVATE_ROUTINES = new Set<string>([
   "wake_teams_route_for_session_event()",
   // Migration 2151: writes the runtime access contract. An invoker routine:
   // only the owner of the contract and of the object it names can use it.
-  "declare_runtime_access(text, text, text[], text[])",
+  "declare_runtime_access(text, text, text[], jsonb)",
   // Migration 1213: clears a new session's archive marker; triggers fire
   // without the inserting role holding EXECUTE.
   "session_insert_not_archived()",
