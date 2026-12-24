@@ -111,6 +111,8 @@ export function DecisionCardList(props: {
   onShow: (card: DecisionCard) => void;
   /** Bring a card that was put away back now; rejects when it couldn't. */
   onBringBack: (card: DecisionCard) => Promise<void>;
+  /** Take back what an agent answered for the person; rejects when it couldn't. */
+  onTakeBack: (card: DecisionCard) => Promise<void>;
   /** Answer a card after all that its agent went on without. */
   onChange: (card: DecisionCard) => void;
   /** Look at every workspace again. */
@@ -123,15 +125,18 @@ export function DecisionCardList(props: {
   });
   const t = useOpenGeniText();
   const { subjectId } = useDecisionDeckHost();
-  const [bringing, setBringing] = useState<{ id: string; failed: boolean } | null>(null);
+  /** The card on its way back into the stack. */
+  const [returning, setReturning] = useState<{ id: string; failed: boolean } | null>(null);
+  const comes = (card: DecisionCard) => returning?.id === card.id && !returning.failed;
+  const failed = (card: DecisionCard) => returning?.id === card.id && returning.failed;
   const said = (card: DecisionCard) => decisionCardLastWords(card, stack, subjectId, t);
   const onItsWay = (card: DecisionCard) =>
     stack.unsent.get(card.id)?.delayed ? t("decisionCards.notSentYet") : null;
-  const bringBack = (card: DecisionCard) => {
-    setBringing({ id: card.id, failed: false });
-    props.onBringBack(card).then(
-      () => setBringing(null),
-      () => setBringing({ id: card.id, failed: true }),
+  const comeBack = (card: DecisionCard, back: (card: DecisionCard) => Promise<void>) => {
+    setReturning({ id: card.id, failed: false });
+    back(card).then(
+      () => setReturning(null),
+      () => setReturning({ id: card.id, failed: true }),
     );
   };
   return (
@@ -176,6 +181,37 @@ export function DecisionCardList(props: {
           {t("decisionCards.elsewhere", { count: stack.elsewhere })}
         </button>
       ) : null}
+      {stack.forYou.length > 0 ? (
+        <Section title={t("decisionCards.answeredForYou")} count={stack.forYou.length}>
+          {stack.forYou.map((card) => (
+            <Row
+              key={card.id}
+              card={card}
+              line={said(card)}
+              extra={
+                failed(card)
+                  ? t("decisionCards.couldnTTakeBack")
+                  : card.failed
+                    ? t("decisionCards.agentStopped")
+                    : null
+              }
+              danger
+              action={
+                <Button
+                  variant="outline"
+                  size="sm"
+                  aria-label={`${t("decisionCards.takeBack")}, ${card.title}`}
+                  disabled={comes(card)}
+                  onClick={() => comeBack(card, props.onTakeBack)}
+                  className="mr-1 pointer-coarse:h-11 pointer-coarse:rounded-[12px]"
+                >
+                  {t("decisionCards.takeBack")}
+                </Button>
+              }
+            />
+          ))}
+        </Section>
+      ) : null}
       {stack.withAgents.length > 0 ? (
         <Section title={t("decisionCards.withYourAgents")} count={stack.withAgents.length}>
           {stack.withAgents.map((card) => (
@@ -185,36 +221,33 @@ export function DecisionCardList(props: {
       ) : null}
       {stack.away.length > 0 ? (
         <Section title={t("decisionCards.comingBack")} count={stack.away.length}>
-          {stack.away.map((card) => {
-            const failed = bringing?.id === card.id && bringing.failed;
-            return (
-              <Row
-                key={card.id}
-                card={card}
-                line={
-                  card.awayUntil
-                    ? t("decisionCards.backWhen", {
-                        when: decisionCardWhen(new Date(card.awayUntil), t),
-                      })
-                    : ""
-                }
-                extra={failed ? t("decisionCards.couldnTBringItBack") : onItsWay(card)}
-                danger={failed}
-                action={
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    aria-label={`${t("decisionCards.showNow")}, ${card.title}`}
-                    disabled={bringing?.id === card.id && !bringing.failed}
-                    onClick={() => bringBack(card)}
-                    className="mr-1 pointer-coarse:h-11 pointer-coarse:rounded-[12px]"
-                  >
-                    {t("decisionCards.showNow")}
-                  </Button>
-                }
-              />
-            );
-          })}
+          {stack.away.map((card) => (
+            <Row
+              key={card.id}
+              card={card}
+              line={
+                card.awayUntil
+                  ? t("decisionCards.backWhen", {
+                      when: decisionCardWhen(new Date(card.awayUntil), t),
+                    })
+                  : ""
+              }
+              extra={failed(card) ? t("decisionCards.couldnTBringItBack") : onItsWay(card)}
+              danger={failed(card)}
+              action={
+                <Button
+                  variant="outline"
+                  size="sm"
+                  aria-label={`${t("decisionCards.showNow")}, ${card.title}`}
+                  disabled={comes(card)}
+                  onClick={() => comeBack(card, props.onBringBack)}
+                  className="mr-1 pointer-coarse:h-11 pointer-coarse:rounded-[12px]"
+                >
+                  {t("decisionCards.showNow")}
+                </Button>
+              }
+            />
+          ))}
         </Section>
       ) : null}
       {stack.settled.length > 0 ? (

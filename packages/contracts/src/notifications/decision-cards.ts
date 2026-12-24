@@ -229,6 +229,8 @@ export const DecisionCardAnswer = /* @__PURE__ */ defineSchema(() =>
     /** The words the agent got. */
     said: primitives.string,
     createdAt: primitives.string,
+    /** When the person took back an answer an agent had given for them. */
+    takenBackAt: primitives.nullableString.default(null),
   }),
 );
 

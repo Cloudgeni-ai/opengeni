@@ -34,11 +34,12 @@ export function useOpenDecisionCard(cardId: string): (() => void) | undefined {
   return links?.waiting.some((card) => card.id === cardId) ? () => links.onOpen(cardId) : undefined;
 }
 
-const ANSWER = /^This message answers your decision card ("(?:[^"\\]|\\.)*") \(key /;
+const ANSWER =
+  /^This message (?:answers|takes back an answer to) your decision card ("(?:[^"\\]|\\.)*") \(key /;
 
 /**
- * The title of the card a message answered, read from what the agent was told
- * with it, or null for any other message.
+ * The title of the card a message answered, or took an answer to back, read from
+ * what the agent was told with it; null for any other message.
  */
 export function answeredDecisionCardTitle(modelContext: unknown): string | null {
   const quoted = typeof modelContext === "string" ? ANSWER.exec(modelContext)?.[1] : undefined;

@@ -2,7 +2,7 @@
 // undo it, what became of a card while they were looking, and what came.
 import type { DecisionCard } from "@opengeni/sdk";
 import { XIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import {
   DECISION_CARD_UNDO_MS,
@@ -98,19 +98,42 @@ function Close({ onClose }: { onClose: () => void }) {
 }
 
 /** What became of a card, beside the page's own controls and never over them. */
-export function NoticeLine(props: { notice: DecisionCardNotice; onClose: () => void }) {
+export function NoticeLine(props: {
+  notice: DecisionCardNotice;
+  onClose: () => void;
+  /** Take back what an agent answered for the person; rejects when it couldn't. */
+  onTakeBack: (card: DecisionCard) => Promise<void>;
+}) {
   const t = useOpenGeniText();
-  const words = decisionCardNoticeWords(props.notice, t);
+  const [taking, setTaking] = useState<"no" | "now" | "failed">("no");
+  const words =
+    taking === "failed"
+      ? t("decisionCards.couldnTTakeBack")
+      : decisionCardNoticeWords(props.notice, t);
   const { onClose } = props;
   useEffect(() => {
     // Long enough to read; a refused answer stays until it is put away.
-    if (props.notice.kind === "refused") return;
+    if (props.notice.kind === "refused" || taking !== "no") return;
     const timer = setTimeout(onClose, 3_200 + words.length * 45);
     return () => clearTimeout(timer);
-  }, [onClose, props.notice.kind, words]);
+  }, [onClose, props.notice.kind, taking, words]);
+  const takeBack = () => {
+    setTaking("now");
+    props.onTakeBack(props.notice.card).catch(() => setTaking("failed"));
+  };
   return (
     <div className={LINE}>
       <p className="line-clamp-2 min-w-0 flex-1 break-words">{words}</p>
+      {props.notice.kind === "answered_for_you" ? (
+        <button
+          type="button"
+          disabled={taking === "now"}
+          onClick={takeBack}
+          className="h-11 shrink-0 cursor-pointer rounded-[10px] px-2.5 font-semibold transition-colors duration-[120ms] hover:bg-og-hover disabled:cursor-default disabled:opacity-50"
+        >
+          {t("decisionCards.takeBack")}
+        </button>
+      ) : null}
       <Close onClose={onClose} />
     </div>
   );

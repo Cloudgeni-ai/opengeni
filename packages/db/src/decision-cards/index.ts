@@ -52,6 +52,7 @@ export {
   setDecisionCardPriorityInTransaction,
   setDecisionCardsArchivedInTransaction,
   settleDecisionCardInTransaction,
+  takeBackDecisionCardAnswerInTransaction,
   updateDecisionCardPlace,
   updateDecisionCardPlaceInTransaction,
   withdrawDecisionCardInTransaction,

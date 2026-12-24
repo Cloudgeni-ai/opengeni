@@ -82,6 +82,8 @@ function server(cards: DecisionCard[]) {
     failures: [] as unknown[],
     answers: [] as AnswerDecisionCardRequest[],
     updates: [] as UpdateDecisionCardRequest[],
+    /** The answers the person took back, by id. */
+    takenBack: [] as string[],
     enabled: true,
     /** How often the stack was asked for. */
     reads: 0,
@@ -131,6 +133,16 @@ function server(cards: DecisionCard[]) {
             createdAt: "2026-01-05T09:00:00.000Z",
           },
         ],
+      });
+    },
+    takeBackDecisionCardAnswer: async (target: { id: string }, answerId: string) => {
+      state.takenBack.push(answerId);
+      if (state.failures.length > 0) throw state.failures.shift();
+      const { answers } = state.cards.find((each) => each.id === target.id)!;
+      const takenBackAt = "2026-01-05T10:00:00.000Z";
+      return set(target.id, {
+        state: "waiting",
+        answers: answers.map((each) => (each.id === answerId ? { ...each, takenBackAt } : each)),
       });
     },
     updateDecisionCard: async (target: { id: string }, request: UpdateDecisionCardRequest) => {
@@ -1004,6 +1016,12 @@ describe("what a card says about itself", () => {
     expect(say({})).toBe("You said “Not yet”");
     expect(say({ by: { subjectId: "user:kai", label: "Kai" } })).toBe("Kai said “Not yet”");
     expect(say({ agentSessionId: "s" })).toBe("Answered for you by an agent: Not yet");
+    expect(say({ agentSessionId: "s", takenBackAt: "2026-01-05T10:00:00.000Z" })).toBe(
+      "You took back “Not yet”",
+    );
+    // Another person's agent didn't answer for this one.
+    const theirs = { by: { subjectId: "user:kai", label: "Kai" }, agentSessionId: "s" };
+    expect(say(theirs)).toBe("Kai said “Not yet”");
     expect(decisionCardEarlierWords(card("a"), "user:me", t)).toBeNull();
   });
 
@@ -1359,6 +1377,124 @@ describe("a card the agent goes on without", () => {
     store.move(store.getSnapshot().current!, yes);
     await pass(DECISION_CARD_UNDO_MS);
     expect(api.answers).toHaveLength(1);
+  });
+});
+
+describe("an answer an agent gave for the person", () => {
+  const given = (over: Partial<DecisionCardAnswer> = {}): DecisionCardAnswer => ({
+    id: "given",
+    revision: 1,
+    by: { subjectId: "me", label: "Me" },
+    agentSessionId: "another-chat",
+    answer: "yes",
+    choiceId: null,
+    said: "Merge",
+    createdAt: "2026-01-05T09:00:00.000Z",
+    ...over,
+  });
+  const answered = (id: string, over: Partial<DecisionCardAnswer> = {}) =>
+    card(id, { state: "with_agent", answers: [given({ id: `${id}-given`, ...over })] });
+
+  test("it stands in a list of its own, newest first, and in no other", async () => {
+    const api = server([
+      card("a"),
+      answered("old"),
+      { ...answered("new", { createdAt: "2026-01-05T09:30:00.000Z" }), state: "done" },
+      answered("mine", { agentSessionId: null }),
+      answered("kari", { by: { subjectId: "kari", label: "Kari" } }),
+    ]);
+    const stack = (await open(api)).getSnapshot();
+    expect(ids(stack.forYou)).toEqual(["new", "old"]);
+    expect(ids(stack.withAgents)).toEqual(["mine", "kari"]);
+    expect(ids(stack.settled)).toEqual([]);
+    const say = (each: DecisionCard) => decisionCardLastWords(each, stack, "me", t);
+    expect([...stack.forYou, ...stack.withAgents].map(say)).toEqual([
+      "Merge",
+      "Merge",
+      "You: Merge",
+      "Kari: Merge",
+    ]);
+  });
+
+  test("the person hears when it happens to the card they are reading", async () => {
+    const api = server([card("a"), card("b")]);
+    const store = await open(api);
+    api.set("a", { state: "with_agent", answers: [given()] });
+    await store.refresh();
+    const { current, notice } = store.getSnapshot();
+    expect([current?.id, notice?.kind, notice?.card.id]).toEqual(["b", "answered_for_you", "a"]);
+    expect(decisionCardNoticeWords(notice!, t)).toBe("Answered for you: Merge");
+    // Their own answer on another device is no news to them.
+    store.dismissNotice();
+    api.set("b", { state: "with_agent", answers: [given({ agentSessionId: null })] });
+    await store.refresh();
+    expect(store.getSnapshot().notice).toBeNull();
+  });
+
+  test("their own answer came later: it says an agent was first", async () => {
+    const api = server([card("a")]);
+    const store = await open(api);
+    const now = answered("a");
+    api.failures.push(new OpenGeniApiError(409, JSON.stringify({ reason: "answered", card: now })));
+    store.move(store.getSnapshot().current!, yes);
+    api.set("a", now);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(store.getSnapshot().notice).toMatchObject({ kind: "answered_for_you", said: "Merge" });
+  });
+
+  test("taken back, the card is on screen again and says so", async () => {
+    const api = server([card("a"), card("b")]);
+    const store = await open(api);
+    api.set("a", { state: "with_agent", answers: [given()] });
+    await store.refresh();
+    await store.takeBack(store.getSnapshot().notice!.card);
+    const stack = store.getSnapshot();
+    expect(api.takenBack).toEqual(["given"]);
+    expect([stack.current?.id, stack.notice, ids(stack.forYou)]).toEqual(["a", null, []]);
+    expect(decisionCardEarlierWords(stack.current!, "me", t)).toBe("You took back “Merge”");
+    // A card that waits has no answer to take back.
+    await store.takeBack(stack.current!);
+    expect(api.takenBack).toHaveLength(1);
+  });
+
+  test("it leaves the filter that would hide it", async () => {
+    const api = server([card("a"), { ...answered("b"), workspaceId: "home" }]);
+    const store = await open(api);
+    const [taken] = store.getSnapshot().forYou;
+    store.only("w");
+    await store.takeBack(taken!);
+    expect(store.getSnapshot()).toMatchObject({ only: null, current: { id: "b" } });
+  });
+
+  test("over an answer to what the agent went on with, that is what stands again", async () => {
+    const assumed = { pick: "Plan A", choiceId: null, at: "2026-01-05T08:30:00.000Z", early: true };
+    const api = server([card("b"), { ...answered("a"), assumed }]);
+    const store = await open(api);
+    const take = api.client.takeBackDecisionCardAnswer;
+    api.client.takeBackDecisionCardAnswer = async (target, id) => {
+      await take(target, id);
+      return api.set("a", { state: "assumed" });
+    };
+    await store.takeBack(store.getSnapshot().forYou[0]!);
+    expect(store.getSnapshot()).toMatchObject({ changing: true, current: { id: "a" } });
+  });
+
+  test("without a connection it stays answered; a card that moved on shows as it is", async () => {
+    const api = server([card("b"), answered("a")]);
+    const store = await open(api);
+    const [taken] = store.getSnapshot().forYou;
+    api.failures.push(new TypeError("offline"));
+    await expect(store.takeBack(taken!)).rejects.toThrow("offline");
+    expect(ids(store.getSnapshot().forYou)).toEqual(["a"]);
+    const now = { ...taken!, state: "waiting" as const, revision: 2 };
+    api.failures.push(new OpenGeniApiError(409, JSON.stringify({ reason: "changed", card: now })));
+    await store.takeBack(taken!);
+    const stack = store.getSnapshot();
+    expect([stack.notice?.kind, stack.current?.id, stack.current?.revision]).toEqual([
+      "changed",
+      "a",
+      2,
+    ]);
   });
 });
 

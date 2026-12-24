@@ -20,9 +20,10 @@ import { KitCanvas, KitSection } from "../kit";
  * DEV only. The production stack of decision cards over the fixture the phone's
  * lab uses too. `?scenario=` opens one, `&fill=1` gives it the whole window as
  * the Inbox does, `&voice=1` hears the same sentence every time it records.
- * `&change=8` lets the agent change the card on screen after eight seconds, and
- * `&back=8` brings the connection back in the offline scenario, and `&news=4`
- * posts a new card after four seconds.
+ * `&change=8` lets the agent change the card on screen after eight seconds,
+ * `&back=8` brings the connection back in the offline scenario, `&news=4` posts
+ * a new card after four seconds, and `&foryou=4` lets another agent answer the
+ * card on screen.
  */
 
 const SPOKEN = "Yes, but send it to me first and leave the prices out.";
@@ -67,6 +68,7 @@ function Deck(props: {
   change: number;
   back: number;
   news: number;
+  forYou: number;
 }) {
   const [{ sample, store, value }] = useState(() => {
     const fixture = createDecisionCardsFixture({
@@ -96,12 +98,18 @@ function Deck(props: {
       sample.postOnTop();
       void store.refresh();
     });
+    const forYou = later(props.forYou, () => {
+      const shown = store.getSnapshot().current;
+      if (shown) sample.answerForThem(shown.id);
+      void store.refresh();
+    });
     return () => {
+      clearTimeout(forYou);
       clearTimeout(news);
       clearTimeout(change);
       clearTimeout(back);
     };
-  }, [sample, props.back, props.change, props.news, store]);
+  }, [sample, props.back, props.change, props.forYou, props.news, store]);
   return (
     <AppContext.Provider value={value}>
       <Stage fill={props.fill}>
@@ -139,6 +147,7 @@ export default function DecisionCardsSection() {
         change={Number(asked.get("change"))}
         back={Number(asked.get("back"))}
         news={Number(asked.get("news"))}
+        forYou={Number(asked.get("foryou"))}
       />
     </KitSection>
   );

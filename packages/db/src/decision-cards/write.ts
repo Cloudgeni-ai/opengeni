@@ -557,7 +557,23 @@ export async function reopenDecisionCardForRemovedTurn(
     await tx.delete(decisionCardAnswers).where(eq(decisionCardAnswers.id, answer.id));
     return;
   }
+  await reopenAnswered(tx, card, now);
+  await tx.delete(decisionCardAnswers).where(eq(decisionCardAnswers.id, answer.id));
+}
+
+/**
+ * An answered card without its answer: it waits where it stood, or is back at
+ * what the agent had gone on with. It alerts nobody. When the time its agent
+ * named has passed meanwhile, it waits without one instead of closing at once.
+ */
+async function reopenAnswered(
+  tx: Database,
+  card: typeof decisionCards.$inferSelect,
+  now: Date,
+): Promise<void> {
   const { assumed } = card;
+  const overdue = !assumed && card.assumeAt !== null && card.assumeAt <= now;
+  const { assume } = card.content as { assume?: DecisionCardDraft["assume"] };
   await tx
     .update(decisionCards)
     .set({
@@ -565,14 +581,55 @@ export async function reopenDecisionCardForRemovedTurn(
       answerId: null,
       settledAt: assumed ? new Date(assumed.at) : null,
       updatedAt: now,
+      ...(overdue
+        ? { assumeAt: null, content: { ...card.content, assume: { ...assume, at: undefined } } }
+        : {}),
     })
-    .where(cardIs(input, answer.cardId));
-  await tx.delete(decisionCardAnswers).where(eq(decisionCardAnswers.id, answer.id));
-  await lockStacksOf(tx, input, [answer.cardId]);
+    .where(cardIs(card, card.id));
+  await lockStacksOf(tx, card, [card.id]);
   await tx
     .update(decisionCardPlaces)
-    .set({ open: !assumed, updatedAt: now })
-    .where(placesOf(input, answer.cardId));
+    .set({ open: !assumed, updatedAt: now, ...(overdue ? { decideBy: card.decideBy } : {}) })
+    .where(placesOf(card, card.id));
+}
+
+/**
+ * The person takes back an answer an agent gave for them. The answer stays on
+ * the card, marked, so no agent gives it again. Null when it was taken back
+ * already; throws {@link DecisionCardConflictError} when the card has moved on.
+ */
+export async function takeBackDecisionCardAnswerInTransaction(
+  tx: Database,
+  input: DecisionCardScope & { cardId: string; answerId: string; subjectId: string; now?: Date },
+): Promise<typeof decisionCards.$inferSelect | null> {
+  const now = input.now ?? new Date();
+  const card = await lockCard(tx, input, input.cardId);
+  if (!card) throw new DecisionCardNotFoundError();
+  const [answer] = await tx
+    .select()
+    .from(decisionCardAnswers)
+    .where(
+      and(
+        eq(decisionCardAnswers.workspaceId, input.workspaceId),
+        eq(decisionCardAnswers.cardId, input.cardId),
+        eq(decisionCardAnswers.id, input.answerId),
+        eq(decisionCardAnswers.subjectId, input.subjectId),
+      ),
+    );
+  if (!answer?.agentSessionId) throw new DecisionCardNotFoundError();
+  if (answer.takenBackAt) return null;
+  if (card.answerId !== answer.id) {
+    throw new DecisionCardConflictError(
+      card.state === "answered" || card.state === "withdrawn" ? card.state : "changed",
+      input.cardId,
+    );
+  }
+  await reopenAnswered(tx, card, now);
+  await tx
+    .update(decisionCardAnswers)
+    .set({ takenBackAt: now })
+    .where(eq(decisionCardAnswers.id, answer.id));
+  return card;
 }
 
 /**

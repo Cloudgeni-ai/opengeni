@@ -150,9 +150,11 @@ test("a message a person wrote gets the line as a new item; nothing else does", 
     const plain = JSON.stringify(await inputOf({}));
     expect(plain).not.toContain("[Opengeni cards]");
     expect(JSON.stringify(await inputOf({}, []))).toBe(plain);
-    // The answer a card itself sent says which card it settled.
+    // What the person did on a card says which card it was.
     const answered = { clientEventId: `card-answer:${crypto.randomUUID()}` };
     expect(JSON.stringify(await inputOf(answered, [release]))).toBe(plain);
+    const takenBack = { clientEventId: `card-take-back:${crypto.randomUUID()}` };
+    expect(JSON.stringify(await inputOf(takenBack, [release]))).toBe(plain);
     expect(reads).toHaveLength(2);
     // Nobody wrote anything: a goal the agent goes on with by itself.
     expect(mayAnswerWaitingCard({ type: "goal.continuation" })).toBe(false);

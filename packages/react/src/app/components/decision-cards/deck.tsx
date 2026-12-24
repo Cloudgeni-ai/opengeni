@@ -264,6 +264,15 @@ export function DecisionDeck(props: DecisionDeckProps) {
     },
     [store],
   );
+  const takeBack = useCallback(
+    async (card: DecisionCard) => {
+      await store.takeBack(card);
+      setEntering(null);
+      setOpened(null);
+      setListOpen(false);
+    },
+    [store],
+  );
   const asked = useRef(onAsked);
   asked.current = onAsked;
   useEffect(() => {
@@ -408,7 +417,12 @@ export function DecisionDeck(props: DecisionDeckProps) {
   const told = news ? (
     <NewsLine key={news.id} card={news} onShow={() => show(news.id)} onClose={store.heard} />
   ) : notice ? (
-    <NoticeLine key={notice.key} notice={notice} onClose={store.dismissNotice} />
+    <NoticeLine
+      key={notice.key}
+      notice={notice}
+      onClose={store.dismissNotice}
+      onTakeBack={takeBack}
+    />
   ) : null;
   const filter =
     stack.workspaces.length > 1 || stack.only !== null ? (
@@ -464,6 +478,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
       moreWaiting={props.moreWaiting}
       onShow={(card) => show(card.id)}
       onBringBack={bringBack}
+      onTakeBack={takeBack}
       onChange={(card) => {
         setEntering(null);
         setOpened(null);

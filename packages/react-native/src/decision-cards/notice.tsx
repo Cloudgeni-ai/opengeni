@@ -10,7 +10,7 @@ import {
 } from "@opengeni/react/decision-cards-model";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import type { DecisionCard } from "@opengeni/sdk";
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Pressable, Text, View, type ViewStyle } from "react-native";
 import Animated, {
   createAnimatedComponent,
@@ -165,17 +165,30 @@ function Close({ onClose }: { onClose: () => void }) {
 }
 
 /** What became of a card, beside the page's own controls and never over them. */
-export function NoticeLine(props: { notice: DecisionCardNotice; onClose: () => void }) {
+export function NoticeLine(props: {
+  notice: DecisionCardNotice;
+  onClose: () => void;
+  /** Take back what an agent answered for the person; rejects when it couldn't. */
+  onTakeBack: (card: DecisionCard) => Promise<void>;
+}) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
-  const words = decisionCardNoticeWords(props.notice, t);
+  const [taking, setTaking] = useState<"no" | "now" | "failed">("no");
+  const words =
+    taking === "failed"
+      ? t("decisionCards.couldnTTakeBack")
+      : decisionCardNoticeWords(props.notice, t);
   const { onClose } = props;
   useEffect(() => {
     // Long enough to read; a refused answer stays until it is put away.
-    if (props.notice.kind === "refused") return;
+    if (props.notice.kind === "refused" || taking !== "no") return;
     const timer = setTimeout(onClose, 3_200 + words.length * 45);
     return () => clearTimeout(timer);
-  }, [onClose, props.notice.kind, words]);
+  }, [onClose, props.notice.kind, taking, words]);
+  const takeBack = () => {
+    setTaking("now");
+    props.onTakeBack(props.notice.card).catch(() => setTaking("failed"));
+  };
   return (
     <View style={{ ...lineStyle(theme), paddingLeft: 12 }}>
       <Text
@@ -191,6 +204,34 @@ export function NoticeLine(props: { notice: DecisionCardNotice; onClose: () => v
       >
         {words}
       </Text>
+      {props.notice.kind === "answered_for_you" ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ disabled: taking === "now" }}
+          disabled={taking === "now"}
+          onPress={takeBack}
+          style={({ pressed }) => ({
+            height: 44,
+            justifyContent: "center",
+            paddingHorizontal: 10,
+            borderRadius: 10,
+            backgroundColor: pressed ? theme.colors["surface-2"] : "transparent",
+            opacity: taking === "now" ? 0.5 : 1,
+          })}
+        >
+          <Text
+            maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
+            style={{
+              ...fontStyle(theme, 600),
+              fontSize: 14,
+              lineHeight: 20,
+              color: theme.colors.fg,
+            }}
+          >
+            {t("decisionCards.takeBack")}
+          </Text>
+        </Pressable>
+      ) : null}
       <Close onClose={onClose} />
     </View>
   );

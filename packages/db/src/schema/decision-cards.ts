@@ -101,6 +101,8 @@ export const decisionCardAnswers = pgTable(
     said: text("said").notNull(),
     turnId: uuid("turn_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    /** When the person took back an answer an agent gave for them (2236). */
+    takenBackAt: timestamp("taken_back_at", { withTimezone: true }),
   },
   (table) => ({
     card: foreignKey({
