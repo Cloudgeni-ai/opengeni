@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { ReactNode } from "react";
-import type { InboxItem, ListInboxResponse } from "@opengeni/sdk";
+import type { InboxItem, ListInboxResponse, ToolActionReview } from "@opengeni/sdk";
 import type { AppContextValue } from "@opengeni/react/app/app-context";
 import { actRun, registerDom, renderComponent } from "../../../../packages/react/test/render-hook";
 
@@ -12,6 +12,8 @@ const { AppContext } = await import("@opengeni/react/app/app-context");
 const { inboxRailBadge, inboxStoreFor } = await import("@opengeni/react/app/lib/inbox");
 const { PreferencesPage } = await import("../components/settings/preferences-page");
 const { InboxRoute } = await import("./inbox");
+const { UnsentToolReviewNotices } = await import("@opengeni/react");
+const { useToolReviewEdit } = await import("@opengeni/react/approval-review-model");
 
 const accountId = "11111111-1111-4111-8111-111111111111";
 const workspaceId = "22222222-2222-4222-8222-222222222222";
@@ -1025,3 +1027,70 @@ for (const [name, review] of [
       await view.unmount();
     }
   });
+
+test("a version of an email that lost to another is never called approved; the chat shows which one was", async () => {
+  const waiting = {
+    id: "approval-1",
+    actionDigest: "digest",
+    toolName: "send_message",
+    title: "Send email",
+    status: "pending",
+    availableActions: ["approve", "reject"],
+    fields: [],
+    samples: [],
+    editable: { kind: "email", to: ["kari@example.com"], cc: [], bcc: [], subject: [], body: [] },
+  } as unknown as ToolActionReview;
+  let write!: (text: string) => void;
+  function Card() {
+    const edit = useToolReviewEdit(waiting, { enabled: true });
+    write = (text) => edit!.set("body", text);
+    return null;
+  }
+  const { context } = fixture([sendEmail]);
+  const sent: unknown[] = [];
+  Object.assign(context.client, {
+    getToolActionReview: async () =>
+      sent.length === 0
+        ? waiting
+        : {
+            ...waiting,
+            status: "completed",
+            edited: true,
+            fields: [{ path: "/$email/textBody", label: "Message", preview: "From my phone" }],
+          },
+    sendApprovalDecision: async (_workspace: string, _session: string, decision: unknown) => {
+      sent.push(decision);
+      throw Object.assign(new Error("already decided"), { status: 409 });
+    },
+  });
+  const view = await render(context, () => (
+    <>
+      <Card />
+      <InboxRoute workspaceId={workspaceId} />
+      <UnsentToolReviewNotices scope={sendEmail.sessionId!} />
+    </>
+  ));
+  try {
+    await settle();
+    await actRun(() => write("My own words"));
+    await actRun(() => approveButton().click());
+    await settle();
+    await actRun(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(sent).toEqual([
+      {
+        approvalId: "approval-1",
+        decision: "approve",
+        edits: { actionDigest: "digest", fields: { body: [{ text: "My own words" }] } },
+      },
+    ]);
+    const notice = document.querySelector("[data-og-unsent-review]")?.textContent;
+    expect(notice).toContain("Your version of this email wasn't sent");
+    expect(notice).toContain("From my phone");
+    expect(document.body.textContent).not.toContain("Approved");
+    expect(view.router.state.location.pathname).toBe(
+      `/workspaces/${workspaceId}/sessions/${sendEmail.sessionId}`,
+    );
+  } finally {
+    await view.unmount();
+  }
+});
