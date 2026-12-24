@@ -172,11 +172,16 @@ export function useNativeInChatConnect({
       // A notice about an account that stopped working names a connection, not
       // a connector: with the catalog read, it is that connector's own
       // reconnect card, as on the web.
-      const reconnect =
+      const connector =
         support.status === "ready" && isInChatReconnect(notice)
           ? sessionAuthRecommendation(t, notice, [...support.catalog.values()])
           : undefined;
-      const item = reconnect ?? notice;
+      const reconnects = connector
+        ? inChatConnectDecision(connector, support, chatConnections).kind
+        : undefined;
+      // Without a card to press, the notice keeps its own words and reason.
+      const item =
+        connector && (reconnects === "card" || reconnects === "integration") ? connector : notice;
       const logo = logos.forServer(item.capability?.id, item.providerDomain);
       if (item.capability?.id === "api:connected-machine") {
         // The same request was made again further down, where its card is live.

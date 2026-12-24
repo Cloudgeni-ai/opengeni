@@ -945,7 +945,7 @@ describe("native request for more access", () => {
 });
 
 /** A chat whose Gmail sign-in lapsed: `permissions` is what this person may do there. */
-function lapsedGmail(permissions: string[]) {
+function lapsedGmail(permissions: string[], connector: Record<string, unknown> = {}) {
   const calls: string[] = [];
   const begins: unknown[] = [];
   let active = false;
@@ -969,6 +969,7 @@ function lapsedGmail(permissions: string[]) {
       subjectScope: "subject",
     },
     tools: [],
+    ...connector,
   };
   const connection = () => ({
     id: "conn-1",
@@ -1037,7 +1038,9 @@ function lapsedGmail(permissions: string[]) {
     calls.push(`open:${opened}`);
     active = true;
   };
-  return { client, calls, begins, openAuthSession, catalogReads: () => reads };
+  /** The same account signed in to again on another device. */
+  const reconnectElsewhere = () => void (active = true);
+  return { client, calls, begins, openAuthSession, reconnectElsewhere, catalogReads: () => reads };
 }
 
 describe("native reconnect of an account that stopped working", () => {
@@ -1072,6 +1075,38 @@ describe("native reconnect of an account that stopped working", () => {
       "continue",
     ]);
     expect(buttonLabels()).toEqual([]);
+  });
+
+  test("an account that works again already never opens the provider's sign-in", async () => {
+    const h = lapsedGmail(ALL);
+    await show(h, notice());
+    h.reconnectElsewhere();
+    await act(async () => buttonNamed("Reconnect Gmail")!.click());
+    for (let pass = 0; pass < 8; pass += 1) await flush();
+    expect(h.begins).toEqual([]);
+    expect(h.calls.filter((call) => call.startsWith("open:"))).toEqual([]);
+    expect(buttonNamed("Reconnect Gmail")).toBeUndefined();
+    expect(mounted!.container.textContent).toContain("Connected");
+  });
+
+  test("an automation without access to the person's account keeps its reason", async () => {
+    const h = lapsedGmail(ALL);
+    await show(
+      h,
+      notice({ reason: "personal_authority_unavailable", connectionSubjectScope: "subject" }),
+    );
+    expect(buttonLabels()).toEqual([]);
+    expect(mounted!.container.textContent).toContain(
+      "This automation was not granted access to your personal connection.",
+    );
+  });
+
+  test("a connector that uses a key, which the chat can't reconnect, keeps its reason", async () => {
+    const h = lapsedGmail(ALL, { authKind: "api_key" });
+    await show(h, notice({ reason: "revoked" }));
+    expect(buttonLabels()).toEqual([]);
+    expect(mounted!.container.textContent).toContain("Reconnect Gmail");
+    expect(mounted!.container.textContent).toContain("Its connection needs attention");
   });
 
   test("tools that can't work here keep the plain row, and nothing is read for them", async () => {

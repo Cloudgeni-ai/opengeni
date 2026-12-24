@@ -962,7 +962,7 @@ export function useMcpCapabilityConnect({
     }
   }
 
-  async function begin(fresh = false) {
+  async function begin(fresh = false, onlyIfLapsed = false) {
     await run(async (active) => {
       if (fresh || (view.attempt && RESTART_STATES.includes(view.attempt.state))) {
         startKey.current = crypto.randomUUID();
@@ -987,16 +987,24 @@ export function useMcpCapabilityConnect({
         // Only a connection this person can see here, for this same endpoint,
         // is reconnected; anything else connects as before (a teammate viewing
         // the card connects their own account).
-        const lapsed = reconnectConnectionId
+        const saved = reconnectConnectionId
           ? (await client.listConnections(workspaceId)).find(
-              (entry) =>
-                entry.id === reconnectConnectionId &&
-                entry.kind === "oauth2" &&
-                entry.status !== "active" &&
-                (typeof entry.metadata.mcpUrl !== "string" || entry.metadata.mcpUrl === mcpUrl),
+              (entry) => entry.id === reconnectConnectionId,
             )
           : undefined;
         if (!active()) return;
+        if (onlyIfLapsed && saved?.status === "active") {
+          // Reconnected somewhere else meanwhile: `load` already shows it connected.
+          await recoverSavedAttempt(active);
+          return;
+        }
+        const lapsed =
+          saved &&
+          saved.kind === "oauth2" &&
+          saved.status !== "active" &&
+          (typeof saved.metadata.mcpUrl !== "string" || saved.metadata.mcpUrl === mcpUrl)
+            ? saved
+            : undefined;
         const beginOwnership: ConnectOwnership = lapsed
           ? lapsed.subjectId === null
             ? "workspace"
@@ -1254,11 +1262,11 @@ export function useMcpCapabilityConnect({
   }
 
   /** The setup's main button: a fresh sign-in, or the waiting attempt's sign-in. */
-  function signIn() {
-    if (notice || retryFresh) void begin(true);
+  function signIn(onlyIfLapsed = false) {
+    if (notice || retryFresh) void begin(true, onlyIfLapsed);
     else if (view.attempt?.nextAction.type === "authorize" && view.attempt.ownership === ownership)
       void authorize(view.attempt);
-    else void begin();
+    else void begin(false, onlyIfLapsed);
   }
 
   const attempt = view.attempt;
@@ -1305,9 +1313,9 @@ export function useMcpCapabilityConnect({
     open: () => void open(),
     reconnect: () => {
       setExpanded(true);
-      signIn();
+      signIn(true);
     },
-    signIn,
+    signIn: () => signIn(),
     addHere: () => void addHere(),
     useHere: () => void useHere(),
     close,

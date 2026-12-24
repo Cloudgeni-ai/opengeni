@@ -83,6 +83,8 @@ export function isInChatReconnect(item: AuthNeededItem): boolean {
     item.reason !== "unsupported_auth" &&
     item.reason !== "resource_scope_unavailable" &&
     item.reason !== "account_scope_fixed" &&
+    // Signing in again gives an automation no access to a person's account.
+    item.reason !== "personal_authority_unavailable" &&
     // A connected account that needs more access is asked to allow it instead.
     !(item.reason === "insufficient_scope" && item.connectionId)
   );
