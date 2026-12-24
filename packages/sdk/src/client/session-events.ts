@@ -1,4 +1,4 @@
-import type { McpElicitationContent } from "@opengeni/contracts";
+import type { McpElicitationContent, ToolReviewEdits } from "@opengeni/contracts";
 import { SESSION_EVENT_CONVERSATION_FILTER_HEADER } from "@opengeni/contracts/session-history";
 import { OpenGeniApiError } from "../errors";
 import { copyObservedSessionSequence } from "../session-sequence";
@@ -299,6 +299,8 @@ export class SessionEventsApi extends SessionControlApi {
       content?: McpElicitationContent;
       /** The `elicitation.round` this answers; required to approve one. */
       elicitationRound?: number;
+      /** The person's own version of an action whose review has `editable`; only with `approve`. */
+      edits?: ToolReviewEdits;
       clientEventId?: string;
     },
   ): Promise<SessionEvent> {

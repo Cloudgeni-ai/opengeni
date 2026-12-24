@@ -394,6 +394,229 @@ test("a schedule that posts into an Only me chat is Only me", async () => {
   expect(await again.json()).toMatchObject({ id: task.id, status: "paused" });
 });
 
+test("an automation whose chat became Only me stays Only me when it leaves that chat", async () => {
+  const f = await fixture();
+  const start = (visibility: "user_private" | "workspace_shared") =>
+    withSessionRlsActorContext({ subjectId: f.owner.subjectId }, () =>
+      createSession(db.db, {
+        accountId: f.accountId,
+        workspaceId: f.workspace.id,
+        initialMessage: "Team work",
+        resources: [],
+        metadata: {},
+        visibility,
+        createdBy: { kind: "subject", subjectId: f.owner.subjectId },
+        subjectId: f.owner.subjectId,
+        model: "test-model",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        sandboxBackend: "none",
+      }),
+    );
+  const elsewhere = await start("workspace_shared");
+  const agentConfig = {
+    prompt: "Check in",
+    resources: [],
+    tools: [],
+    metadata: {},
+    sandboxBackend: "none",
+  };
+  const newChats = { runMode: "new_session_per_run", agentConfig };
+  const read = async (headers: Record<string, string>, id: string) => {
+    const response = await f.app.request(`${f.base}/${id}`, { headers });
+    return response.status === 200
+      ? ((await response.json()) as { visibility: string }).visibility
+      : response.status;
+  };
+  const edit = async (id: string, body: Record<string, unknown>) => {
+    const response = await f.app.request(`${f.base}/${id}`, {
+      method: "PATCH",
+      headers: f.owner.headers,
+      body: JSON.stringify(body),
+    });
+    expect({ status: response.status, body: await response.clone().json() }).toMatchObject({
+      status: 200,
+    });
+    return ((await response.json()) as { visibility: string }).visibility;
+  };
+  /** Made while its chat was shared; the chat became Only me afterwards. */
+  const hiddenWithItsChat = async () => {
+    const chat = await start("workspace_shared");
+    const created = await f.create(f.owner.headers, {
+      name: "Morning check-in",
+      prompt: "Check in",
+      targetSessionId: chat.id,
+      agentConfig: undefined,
+    });
+    expect(created.status).toBe(201);
+    const { id, visibility } = (await created.json()) as { id: string; visibility: string };
+    expect(visibility).toBe("workspace");
+    expect(await read(f.other.headers, id)).toBe("workspace");
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update sessions set visibility = 'user_private', owner_subject_id = ${f.owner.subjectId}
+        where id = ${chat.id}`;
+    });
+    // Its owner reads what colleagues now see of it, on every read.
+    expect(await read(f.other.headers, id)).toBe(404);
+    expect(await read(f.owner.headers, id)).toBe("private");
+    const listed = (await (
+      await f.app.request(f.base, { headers: f.owner.headers })
+    ).json()) as Array<{ id: string; visibility: string }>;
+    expect(listed.find((row) => row.id === id)?.visibility).toBe("private");
+    return id;
+  };
+
+  for (const move of [newChats, { targetSessionId: elsewhere.id }]) {
+    const id = await hiddenWithItsChat();
+    expect(await edit(id, move)).toBe("private");
+    expect(await read(f.owner.headers, id)).toBe("private");
+    expect(await read(f.other.headers, id)).toBe(404);
+  }
+  // The same edit can share it.
+  const id = await hiddenWithItsChat();
+  expect(await edit(id, { ...newChats, visibility: "workspace" })).toBe("workspace");
+  expect(await read(f.other.headers, id)).toBe("workspace");
+  // The chat an automation keeps for all its runs counts the same way.
+  const kept = await f.create(f.owner.headers, {
+    name: "Weekly check-in",
+    runMode: "reusable_session",
+  });
+  expect(kept.status).toBe(201);
+  const reusing = ((await kept.json()) as { id: string }).id;
+  const own = await start("user_private");
+  await shared.admin`update scheduled_tasks set reusable_session_id = ${own.id} where id = ${reusing}`;
+  expect(await read(f.other.headers, reusing)).toBe(404);
+  expect(await read(f.owner.headers, reusing)).toBe("private");
+  // An edit that leaves it there, such as a new name, records it too, so a
+  // later move doesn't depend on that chat.
+  const renamed = await hiddenWithItsChat();
+  expect(await edit(renamed, { name: "Evening check-in" })).toBe("private");
+  const [stored] = await shared.admin`select visibility from scheduled_tasks where id = ${renamed}`;
+  expect(stored?.visibility).toBe("user_private");
+});
+
+test("an automation without an owner can still be managed when its chat becomes Only me", async () => {
+  const f = await fixture();
+  const start = () =>
+    withSessionRlsActorContext({ subjectId: f.owner.subjectId }, () =>
+      createSession(db.db, {
+        accountId: f.accountId,
+        workspaceId: f.workspace.id,
+        initialMessage: "Team work",
+        resources: [],
+        metadata: {},
+        visibility: "workspace_shared",
+        createdBy: { kind: "subject", subjectId: f.owner.subjectId },
+        subjectId: f.owner.subjectId,
+        model: "test-model",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        sandboxBackend: "none",
+      }),
+    );
+  const elsewhere = await start();
+  const newChats = {
+    runMode: "new_session_per_run",
+    agentConfig: { prompt: "Check in", resources: [], tools: [], metadata: {} },
+  };
+  const read = async (headers: Record<string, string>, id: string) => {
+    const response = await f.app.request(`${f.base}/${id}`, { headers });
+    return response.status === 200
+      ? ((await response.json()) as { visibility: string }).visibility
+      : response.status;
+  };
+  const edit = async (id: string, body: Record<string, unknown>) => {
+    const response = await f.app.request(`${f.base}/${id}`, {
+      method: "PATCH",
+      headers: f.owner.headers,
+      body: JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.text() };
+  };
+  const stored = async (id: string) => {
+    const [row] = await shared.admin`
+      select name, status, visibility, owner_subject_id, reusable_session_id, authority_revision::int,
+        agent_config ->> 'prompt' as prompt, created_by_subject_id
+      from scheduled_tasks where id = ${id}`;
+    return row!;
+  };
+  /** One nobody owns, made while its chat was shared; the chat's owner made it Only me since. */
+  const hiddenWithItsChat = async () => {
+    const chat = await start();
+    const created = await f.create(f.owner.headers, {
+      name: "Morning check-in",
+      prompt: "Check in",
+      targetSessionId: chat.id,
+      agentConfig: undefined,
+    });
+    expect(created.status).toBe(201);
+    const { id } = (await created.json()) as { id: string };
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update sessions set visibility = 'user_private', owner_subject_id = ${f.owner.subjectId}
+        where id = ${chat.id}`;
+      await tx`update scheduled_tasks set owner_subject_id = null, created_by_kind = 'service',
+          created_by_subject_id = ${`api_key:${crypto.randomUUID()}`}
+        where id = ${id}`;
+    });
+    expect(await read(f.owner.headers, id)).toBe("private");
+    expect(await read(f.other.headers, id)).toBe(404);
+    return id;
+  };
+
+  // It can be renamed and paused where it is. As for any automation, each copies
+  // what its runs may use to a new revision, with nothing of the editor's.
+  const id = await hiddenWithItsChat();
+  const before = await stored(id);
+  for (const [body, change] of [
+    [{ name: "Evening check-in" }, { name: "Evening check-in", authority_revision: 2 }],
+    [{ status: "paused" }, { name: "Evening check-in", status: "paused", authority_revision: 3 }],
+  ] as const) {
+    const edited = await edit(id, body);
+    expect(edited).toMatchObject({ status: 200 });
+    expect(JSON.parse(edited.body).visibility).toBe("private");
+    expect(await stored(id)).toEqual({ ...before, ...change });
+  }
+  expect(await read(f.other.headers, id)).toBe(404);
+
+  // Its runs are refused in that chat, so there it can't be turned back on or
+  // told to do something else, nor be Only me itself. Nothing is saved.
+  const paused = await stored(id);
+  for (const [body, reason] of [
+    [{ status: "active" }, "it can't run in an Only me chat"],
+    [{ prompt: "Something else" }, "it can't run in an Only me chat"],
+    // Moving it shows it to the workspace, so the same edit has to choose that.
+    [newChats, "Choose Workspace to move it"],
+    [{ targetSessionId: elsewhere.id }, "Choose Workspace to move it"],
+    [{ ...newChats, visibility: "private" }, "Only a person can have an Only me schedule"],
+  ] as const) {
+    const refused = await edit(id, body);
+    expect(refused.status).toBe(422);
+    expect(refused.body).toContain(reason);
+    expect(await stored(id)).toEqual(paused);
+  }
+
+  // With that choice it moves, still without an owner, and works as any other.
+  for (const [move, chatId] of [
+    [newChats, null],
+    [{ targetSessionId: elsewhere.id }, elsewhere.id],
+  ] as const) {
+    const moving = await hiddenWithItsChat();
+    const moved = await edit(moving, { ...move, visibility: "workspace" });
+    expect(moved).toMatchObject({ status: 200 });
+    expect(await stored(moving)).toMatchObject({
+      visibility: "workspace_shared",
+      owner_subject_id: null,
+      reusable_session_id: chatId,
+      authority_revision: before.authority_revision + 1,
+    });
+    expect(await read(f.other.headers, moving)).toBe("workspace");
+    expect(await edit(moving, { status: "paused" })).toMatchObject({ status: 200 });
+    expect(await edit(moving, { status: "active" })).toMatchObject({ status: 200 });
+  }
+});
+
 test("Only me schedules follow the organization's Only me setting", async () => {
   const f = await fixture();
   await shared.admin`update organization_private_session_settings set enabled = false where account_id = ${f.accountId}`;

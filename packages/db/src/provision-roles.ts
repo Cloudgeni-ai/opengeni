@@ -1,12 +1,15 @@
 import postgres from "postgres";
+import { assertDatabaseUrl, invalidConnectionSetting } from "@opengeni/config";
 import { databaseBootConnectOptions } from "./boot-connect";
 import type { RlsStrategy } from "./database";
+import { acquireUpgradeLock } from "./migration-upgrade-lock";
 import {
   classifyRoleRelationships,
   roleRelationshipsCatalogQuery,
   type RoleRelationshipCatalogRow,
 } from "./role-relationships";
 import { grantAppRoleIfSchemaExists } from "./provision-roles/app-role";
+import { retrySharedCatalogConflicts } from "./provision-roles/shared-catalog-conflicts";
 import { identifier, literal } from "./provision-roles/sql-text";
 
 export type ProvisionResult = {
@@ -123,8 +126,18 @@ export async function provisionRoles(
     commaSeparated(process.env.OPENGENI_TEMPORAL_DATABASES ?? "temporal,temporal_visibility")
   ).map((name) => validateIdentifier("temporalDatabases", name));
 
-  const sql = postgres(adminConnection, { max: 1, ...databaseBootConnectOptions(adminConnection) });
+  assertDatabaseUrl(adminConnection, "The admin database URL");
+  const sql: postgres.Sql = postgres(adminConnection, {
+    max: 1,
+    ...databaseBootConnectOptions(adminConnection),
+    // The lock below lives on this one connection, so never replace it.
+    max_lifetime: null,
+    onclose: () => void sql.end({ timeout: 0 }),
+  });
   try {
+    // An upgrade or another provisioning run changes the same grants, and
+    // PostgreSQL fails one of two overlapping changes.
+    await acquireUpgradeLock(sql, { label: "provision-roles" });
     // Converge PUBLIC drift even for dedicated-only/scoped provisioning. The
     // ordinary app grant below includes these policy predicates; dedicated
     // artifact roles must only receive their explicit entry points.
@@ -156,41 +169,42 @@ export async function provisionRoles(
       // attributes and direct grants, however, are deterministic and are
       // converged below on every run. PostgreSQL 16+'s exact non-runtime-bearing
       // creator-management edge is classified separately.
-      await assertAppRoleSafeToNormalize(sql, appRole);
       await ensureRestrictedAppLoginRole(sql, appRole, appPassword);
       provisionedAppRole = appRole;
     }
 
     let provisionedArtifactOutboxDispatcherRole: string | null = null;
     if (artifactOutboxDispatcherPassword) {
-      await assertAppRoleSafeToNormalize(sql, artifactOutboxDispatcherRole);
       await ensureRestrictedAppLoginRole(
         sql,
         artifactOutboxDispatcherRole,
         artifactOutboxDispatcherPassword,
       );
-      await grantArtifactCapabilityRoleIfSchemaExists(
-        sql,
-        artifactOutboxDispatcherRole,
-        schema,
-        "outbox",
+      await retrySharedCatalogConflicts(() =>
+        grantArtifactCapabilityRoleIfSchemaExists(
+          sql,
+          artifactOutboxDispatcherRole,
+          schema,
+          "outbox",
+        ),
       );
       provisionedArtifactOutboxDispatcherRole = artifactOutboxDispatcherRole;
     }
 
     let provisionedArtifactMaterializerRole: string | null = null;
     if (artifactMaterializerPassword) {
-      await assertAppRoleSafeToNormalize(sql, artifactMaterializerRole);
       await ensureRestrictedAppLoginRole(
         sql,
         artifactMaterializerRole,
         artifactMaterializerPassword,
       );
-      await grantArtifactCapabilityRoleIfSchemaExists(
-        sql,
-        artifactMaterializerRole,
-        schema,
-        "materializer",
+      await retrySharedCatalogConflicts(() =>
+        grantArtifactCapabilityRoleIfSchemaExists(
+          sql,
+          artifactMaterializerRole,
+          schema,
+          "materializer",
+        ),
       );
       provisionedArtifactMaterializerRole = artifactMaterializerRole;
     }
@@ -198,18 +212,20 @@ export async function provisionRoles(
     if (temporalPassword) {
       await ensureLoginRole(sql, temporalRole, temporalPassword);
       for (const database of temporalDatabases) {
-        await ensureDatabase(sql, database, temporalRole);
+        await retrySharedCatalogConflicts(() => ensureDatabase(sql, database, temporalRole));
         await grantTemporalRoleInDatabase(adminConnection, database, temporalRole);
       }
     }
 
     if (hostExportPassword) {
       await ensureLoginRole(sql, hostExportRole, hostExportPassword);
-      await grantHostExportRoleIfSchemaExists(sql, hostExportRole);
+      await retrySharedCatalogConflicts(() =>
+        grantHostExportRoleIfSchemaExists(sql, hostExportRole),
+      );
     }
 
     if (rlsStrategy === "force") {
-      await grantAppRoleIfSchemaExists(sql, appRole, schema);
+      await retrySharedCatalogConflicts(() => grantAppRoleIfSchemaExists(sql, appRole, schema));
     }
 
     return {
@@ -223,7 +239,7 @@ export async function provisionRoles(
       rlsStrategy,
     };
   } finally {
-    await sql.end();
+    await sql.end({ timeout: 5 });
   }
 }
 
@@ -309,18 +325,20 @@ END $$;
 `);
 }
 
+// The blocks below have a named tag because a password may contain `$$`, which
+// would end a plain one early and leave the rest in the syntax error.
 async function ensureLoginRole(sql: postgres.Sql, role: string, password: string): Promise<void> {
   await executeRoleConvergence(
     sql,
     `
-DO $$
+DO $opengeni_login_role$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ${literal(role)}) THEN
     EXECUTE format('CREATE ROLE %I LOGIN PASSWORD %L', ${literal(role)}, ${literal(password)});
   ELSE
     EXECUTE format('ALTER ROLE %I LOGIN PASSWORD %L', ${literal(role)}, ${literal(password)});
   END IF;
-END $$;
+END $opengeni_login_role$;
 `,
   );
 }
@@ -333,7 +351,7 @@ async function ensureRestrictedAppLoginRole(
   await executeRoleConvergence(
     sql,
     `
-DO $$
+DO $opengeni_login_role$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ${literal(role)}) THEN
     EXECUTE format(
@@ -359,45 +377,40 @@ BEGIN
       ${literal(password)}
     );
   END IF;
-END $$;
+END $opengeni_login_role$;
 `,
+    () => assertAppRoleSafeToNormalize(sql, role),
   );
 }
 
-const ROLE_CONVERGENCE_MAX_ATTEMPTS = 20;
-
-function isRetryableConcurrentRoleMutation(error: unknown): boolean {
-  const details = error as {
-    code?: unknown;
-    message?: unknown;
-    routine?: unknown;
-  };
-  return (
-    (details.code === "XX000" &&
-      details.message === "tuple concurrently updated" &&
-      details.routine === "simple_heap_update") ||
-    (details.code === "42710" &&
-      typeof details.message === "string" &&
-      /^role ".+" already exists$/u.test(details.message))
-  );
+/**
+ * PostgreSQL reports the statement it was running, and the driver attaches it
+ * to every failed query, a lost connection included. These statements hold the
+ * role's password, so keep only the fields that cannot repeat it.
+ */
+function withoutStatement(error: unknown): unknown {
+  if (!(error instanceof Error)) return error;
+  const { message, code, detail, hint } = error as Partial<postgres.PostgresError>;
+  return Object.assign(new Error(message), {
+    ...(code ? { code } : {}),
+    ...(detail ? { detail } : {}),
+    ...(hint ? { hint } : {}),
+  });
 }
 
-async function executeRoleConvergence(sql: postgres.Sql, statement: string): Promise<void> {
-  // Roles live in a cluster-global catalog. Two otherwise independent
-  // databases can therefore race an identical CREATE/ALTER during parallel
-  // deployment or test setup. PostgreSQL exposes no cross-database advisory
-  // lock, so retry only its exact concurrent-catalog outcomes and keep every
-  // other provisioning failure immediate.
-  for (let attempt = 1; attempt <= ROLE_CONVERGENCE_MAX_ATTEMPTS; attempt += 1) {
-    try {
+async function executeRoleConvergence(
+  sql: postgres.Sql,
+  statement: string,
+  assertSafe?: () => Promise<void>,
+): Promise<void> {
+  try {
+    await retrySharedCatalogConflicts(async () => {
+      // Every attempt, because a conflict can mean the role was just created.
+      await assertSafe?.();
       await sql.unsafe(statement);
-      return;
-    } catch (error) {
-      if (!isRetryableConcurrentRoleMutation(error) || attempt === ROLE_CONVERGENCE_MAX_ATTEMPTS) {
-        throw error;
-      }
-      await new Promise((resolve) => setTimeout(resolve, Math.min(25 * attempt, 250)));
-    }
+    });
+  } catch (error) {
+    throw withoutStatement(error);
   }
 }
 
@@ -520,7 +533,9 @@ async function grantTemporalRoleInDatabase(
   const databaseUrl = databaseUrlFor(adminConnection, database);
   const databaseSql = postgres(databaseUrl, { max: 1, ...databaseBootConnectOptions(databaseUrl) });
   try {
-    await databaseSql.unsafe(`GRANT USAGE, CREATE ON SCHEMA public TO ${identifier(role)}`);
+    await retrySharedCatalogConflicts(() =>
+      databaseSql.unsafe(`GRANT USAGE, CREATE ON SCHEMA public TO ${identifier(role)}`),
+    );
   } finally {
     await databaseSql.end();
   }
@@ -541,7 +556,16 @@ function validateIdentifier(name: string, value: string): string {
 }
 
 function databaseUrlFor(value: string, database: string): string {
-  const url = new URL(value);
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    // The error `new URL` throws repeats the value, password included.
+    throw invalidConnectionSetting(
+      "The admin database URL",
+      "must name a single host to set up the Temporal databases",
+    );
+  }
   url.pathname = `/${database}`;
   return url.toString();
 }
@@ -553,15 +577,20 @@ function databaseUrlFor(value: string, database: string): string {
 /** Command-line entry. Bundled release images call this explicitly; see
  * scripts/assemble-server-runtime.ts. */
 export async function runProvisionRolesCli(): Promise<void> {
-  const adminUrl =
-    process.env.OPENGENI_MIGRATIONS_DATABASE_URL ??
-    process.env.OPENGENI_DATABASE_ADMIN_URL ??
-    process.env.OPENGENI_DATABASE_URL;
+  const setting = (
+    [
+      "OPENGENI_MIGRATIONS_DATABASE_URL",
+      "OPENGENI_DATABASE_ADMIN_URL",
+      "OPENGENI_DATABASE_URL",
+    ] as const
+  ).find((name) => process.env[name] !== undefined);
+  const adminUrl = setting && process.env[setting];
   if (!adminUrl) {
     throw new Error(
       "OPENGENI_MIGRATIONS_DATABASE_URL, OPENGENI_DATABASE_ADMIN_URL, or OPENGENI_DATABASE_URL is required",
     );
   }
+  assertDatabaseUrl(adminUrl, setting);
   const result = await provisionRoles(adminUrl, {
     ...(process.env.OPENGENI_DB_SCHEMA?.trim()
       ? { targetSchema: process.env.OPENGENI_DB_SCHEMA.trim() }

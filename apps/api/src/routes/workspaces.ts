@@ -6,6 +6,8 @@ import {
   EnsureWorkspaceResponse,
   MemberDefaultExecutionTarget,
   type Permission,
+  SESSION_ARCHIVE_IDLE_DAYS_MAX,
+  SessionArchivePreview,
   SetWorkspaceDefaultRigRequest,
   UpdateMemberDefaultExecutionTargetRequest,
   UpdateWorkspaceRequest,
@@ -15,6 +17,7 @@ import {
   WorkspaceInferenceControlRequest,
   WorkspaceListPage,
   WorkspacePauseTimerRequest,
+  WorkspaceSessionArchiveIdleDays,
   machineCanBeWorkspaceDefault,
   resolveWorkspaceRecordingSettings,
   workspaceControlUtf8Bytes,
@@ -27,6 +30,7 @@ import {
   addExternalWorkspaceMemberForRequest,
   controlHumanWorkspace,
   controlHumanWorkspaceTimer,
+  credentialWorkspaceLimit,
   getManagedAuthRequestActorEpoch,
   hasPermission,
   isDeveloperSetupApiKeyContext,
@@ -41,6 +45,7 @@ import {
   requireLimit,
   requireWorkspaceContributorGrant,
   requireWorkspaceSettingsGrant,
+  requireWorkspaceWithinLimit,
   resolveMemberExecutionDefault,
 } from "@opengeni/core";
 import {
@@ -53,10 +58,12 @@ import {
   WorkspacePageCursorError,
   type WorkspacePageSource,
   WorkspacePauseTimerInputError,
+  WorkspaceSlugConflictError,
   allWorkspacePermissions,
   clearWorkspaceMemberExecutionDefault,
   createWorkspace,
   ensureWorkspaceByExternalIdentity,
+  countSessionsIdleFor,
   findWorkspaceByExternalIdentity,
   forgetWorkspaceRecordingVoices,
   getEnrollment,
@@ -88,7 +95,9 @@ import { liveStreamSignal } from "../http/server-drain";
 import { browserSseDeliveryOptions, sseWorkspaceControlStream } from "../http/sse";
 import { workspaceControlEventVisibility } from "../workspace-control-visibility";
 import { deleteWorkspaceForRequest } from "../workspace-deletion";
+import { requireAllowedSessionArchiveIdleDays } from "../workspace-session-archive";
 import { requireAiProcessingConsent } from "./ai-processing-consent";
+import { commandConflictResponse } from "./sessions/http-responses";
 import { registerCustomModelRoutes } from "./workspaces/custom-models";
 import { registerWorkspaceMemberRoutes } from "./workspaces/members";
 import {
@@ -144,6 +153,17 @@ async function markProductManagedWorkspace(
       error: error instanceof Error ? error.message : String(error),
     });
   }
+}
+
+/** The clear answer for a workspace write the database refused; other errors pass through. */
+function workspaceWriteHttpError(error: unknown): unknown {
+  if (error instanceof WorkspaceExternalIdentityConflictError)
+    return new HTTPException(409, { message: "external workspace identity is already in use" });
+  if (error instanceof WorkspaceSlugConflictError)
+    return new HTTPException(409, { message: "workspace slug is already in use" });
+  if (error instanceof WorkspaceLimitExceededError)
+    return new HTTPException(429, { message: error.message });
+  return error;
 }
 
 function registerWorkspaceCollectionRoutes(app: Hono, deps: ApiRouteDeps): void {
@@ -271,13 +291,7 @@ function registerWorkspaceCollectionRoutes(app: Hono, deps: ApiRouteDeps): void 
         if (existing.accountId !== payload.accountId || existing.kind !== "shared") {
           throw new WorkspaceExternalIdentityConflictError();
         }
-        const authority = accountScopedApiKeyWorkspaceAuthority(context);
-        if (authority && !organizationWorkspaceInScope(authority.workspaceScope, existing.id))
-          throw new ClassifiedRefusal(
-            403,
-            "workspace is outside organization key scope",
-            "organization_key_workspace_out_of_scope",
-          );
+        requireExistingWorkspaceInScope(context, existing.id);
         return c.json(
           EnsureWorkspaceResponse.parse({
             workspace: existing,
@@ -306,29 +320,12 @@ function registerWorkspaceCollectionRoutes(app: Hono, deps: ApiRouteDeps): void 
       const response = EnsureWorkspaceResponse.parse(result);
       if (result.created) {
         await markProductManagedWorkspace(deps, context, payload.accountId, result.workspace.id);
+      } else {
+        requireExistingWorkspaceInScope(context, result.workspace.id);
       }
-      const authority = accountScopedApiKeyWorkspaceAuthority(context);
-      if (
-        !result.created &&
-        authority &&
-        !organizationWorkspaceInScope(authority.workspaceScope, result.workspace.id)
-      )
-        throw new ClassifiedRefusal(
-          403,
-          "workspace is outside organization key scope",
-          "organization_key_workspace_out_of_scope",
-        );
       return result.created ? c.json(response, 201) : c.json(response);
     } catch (error) {
-      if (error instanceof WorkspaceExternalIdentityConflictError) {
-        throw new HTTPException(409, {
-          message: "external workspace identity is already in use",
-        });
-      }
-      if (error instanceof WorkspaceLimitExceededError) {
-        throw new HTTPException(429, { message: error.message });
-      }
-      throw error;
+      throw workspaceWriteHttpError(error);
     }
   });
 
@@ -380,10 +377,7 @@ function registerWorkspaceCollectionRoutes(app: Hono, deps: ApiRouteDeps): void 
       }
       return c.json(Workspace.parse(workspace), 201);
     } catch (error) {
-      if (error instanceof WorkspaceLimitExceededError) {
-        throw new HTTPException(429, { message: error.message });
-      }
-      throw error;
+      throw workspaceWriteHttpError(error);
     }
   });
 
@@ -450,6 +444,8 @@ function registerWorkspaceCollectionRoutes(app: Hono, deps: ApiRouteDeps): void 
             agentInstructions: normalizeAgentInstructions(payload.agentInstructions),
           }
         : {}),
+    }).catch((error: unknown) => {
+      throw workspaceWriteHttpError(error);
     });
     return c.json(Workspace.parse(workspace));
   });
@@ -465,6 +461,7 @@ function registerWorkspaceSettingsRoutes(app: Hono, deps: ApiRouteDeps): void {
       status: 400,
       message: "invalid workspace settings patch",
     });
+    requireAllowedSessionArchiveIdleDays(deps.settings, parsed);
     const requestedImage = parsed.defaultSandboxImage;
     if (requestedImage && !sandboxImageAllowlist(deps.settings).includes(requestedImage)) {
       throw new HTTPException(422, {
@@ -532,6 +529,26 @@ function registerWorkspaceSettingsRoutes(app: Hono, deps: ApiRouteDeps): void {
       }
       throw error;
     }
+  });
+
+  // How many chats a shorter idle time would archive soon, for the settings
+  // page to say before it is saved. Only for people who may change it.
+  app.get("/v1/workspaces/:workspaceId/session-archive-preview", async (c) => {
+    const workspaceId = c.req.param("workspaceId");
+    const grant = await requireWorkspaceSettingsGrant(c, deps, workspaceId);
+    const requested = WorkspaceSessionArchiveIdleDays.safeParse(Number(c.req.query("idleDays")));
+    if (!requested.success) {
+      throw new HTTPException(400, {
+        message: `idleDays must be a whole number of days from 1 to ${SESSION_ARCHIVE_IDLE_DAYS_MAX}`,
+      });
+    }
+    const idleDays = requested.data;
+    const counted = await countSessionsIdleFor(
+      deps.db,
+      { accountId: grant.accountId, workspaceId },
+      idleDays * 24 * 60 * 60,
+    );
+    return c.json(SessionArchivePreview.parse({ idleDays, ...counted }));
   });
 
   // "Your default machine": the caller's own placement for the new chats they
@@ -623,20 +640,24 @@ function registerWorkspaceControlRoutes(app: Hono, deps: ApiRouteDeps): void {
       { status: 400, message: "invalid workspace inference-control request" },
     );
     if (parsed.action === "resume") await requireAiProcessingConsent(c, deps);
-    return c.json(
-      await controlHumanWorkspace(
-        {
-          db: deps.db,
-          bus: deps.bus,
-          workflowClient: deps.workflowClient,
-          ...(deps.schedulePromptPostCommit
-            ? { schedulePromptPostCommit: deps.schedulePromptPostCommit }
-            : {}),
-        },
-        { accountId: grant.accountId, workspaceId, subjectId: grant.subjectId },
-        parsed,
-      ),
-    );
+    try {
+      return c.json(
+        await controlHumanWorkspace(
+          {
+            db: deps.db,
+            bus: deps.bus,
+            workflowClient: deps.workflowClient,
+            ...(deps.schedulePromptPostCommit
+              ? { schedulePromptPostCommit: deps.schedulePromptPostCommit }
+              : {}),
+          },
+          { accountId: grant.accountId, workspaceId, subjectId: grant.subjectId },
+          parsed,
+        ),
+      );
+    } catch (error) {
+      return commandConflictResponse(c, error);
+    }
   });
 
   app.get("/v1/workspaces/:workspaceId/control-events", async (c) => {
@@ -761,6 +782,18 @@ function refusePersonalWorkspaceIdentity(externalSource: string | null | undefin
       message: "This external source is reserved for Personal workspaces.",
     });
   }
+}
+
+/** An external ID finds any workspace in the organization; a limited credential gets only its own. */
+function requireExistingWorkspaceInScope(context: AccessContext, workspaceId: string): void {
+  const key = accountScopedApiKeyWorkspaceAuthority(context);
+  if (key && !organizationWorkspaceInScope(key.workspaceScope, workspaceId))
+    throw new ClassifiedRefusal(
+      403,
+      "workspace is outside organization key scope",
+      "organization_key_workspace_out_of_scope",
+    );
+  requireWorkspaceWithinLimit(credentialWorkspaceLimit(context), workspaceId);
 }
 
 // A persona override that is null or trims to empty collapses to null (use the

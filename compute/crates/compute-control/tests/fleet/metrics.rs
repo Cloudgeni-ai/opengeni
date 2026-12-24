@@ -197,60 +197,111 @@ async fn a_host_s_own_metrics_are_passed_on_under_its_name_and_no_other_s() {
     }
 }
 
+/// How many data points `answer` tells the host were rejected.
+fn rejected(answer: &str) -> u64 {
+    let answer: Value = serde_json::from_str(answer).unwrap();
+    let rejected = &answer["partialSuccess"]["rejectedDataPoints"];
+    rejected.as_str().map_or(0, |count| count.parse().unwrap())
+}
+
 #[tokio::test]
-async fn series_hosts_do_not_send_are_left_out_and_reported_as_rejected() {
+async fn data_points_hosts_do_not_send_are_left_out_and_reported_as_rejected() {
     let (store, url) = metrics_store().await;
     let fleet = Fleet::start_passing_metrics_to(&url).await;
     let host = fleet.host("hosts-a").await;
 
-    // A host may not pass off the control service's or the fleet's
-    // series as its own, nor add labels of its own.
-    let forged = json!({
+    // One without its label, beside a good one.
+    let malformed = json!({
+        "name": "compute.sandbox.count",
+        "unit": "{sandbox}",
+        "gauge": {"dataPoints": [point(&[], 1)]},
+    });
+    let (status, _, answer) = host
+        .post_metrics(&export_of("hosts-a", &[sandboxes(2), malformed.clone()]))
+        .await;
+    assert_eq!((status, rejected(&answer)), (200, 1), "{answer}");
+    let sent = store.exports();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(shape(&sent[0]).1, vec!["compute.sandbox.count".to_owned()]);
+
+    // An export with nothing to pass on does not reach the store.
+    let (status, _, answer) = host.post_metrics(&export_of("hosts-a", &[malformed])).await;
+    assert_eq!((status, rejected(&answer)), (200, 1), "{answer}");
+    assert_eq!(store.got.lock().unwrap().len(), 1);
+
+    let text = fleet.scrape().await;
+    for (series, count) in [
+        ("compute_control_host_metric_points_left_out_total", 2.0),
+        ("compute_control_host_metric_points_unknown_total", 0.0),
+        (
+            "compute_control_host_metrics_total{outcome=\"refused\"}",
+            1.0,
+        ),
+    ] {
+        assert_eq!(value(&text, series), Some(count), "{series}: {text}");
+    }
+}
+
+#[tokio::test]
+async fn what_a_newer_host_sends_is_not_reported_to_it_as_rejected() {
+    let (store, url) = metrics_store().await;
+    let fleet = Fleet::start_passing_metrics_to(&url).await;
+    let host = fleet.host("hosts-a").await;
+
+    // A metric this release does not know, as also the fleet's own
+    // series are when a host sends them; a value; and a label.
+    let metric = json!({
         "name": "compute_fleet_host_info",
         "unit": "1",
         "gauge": {"dataPoints": [point(&[("host_name", "hosts-b")], 1)]},
     });
-    let labelled = json!({
+    let counted = json!({
         "name": "compute.sandbox.count",
         "unit": "{sandbox}",
-        "gauge": {"dataPoints": [point(&[("compute.level", "running"), ("team", "x")], 1)]},
+        "gauge": {"dataPoints": [
+            point(&[("compute.level", "frozen")], 4),
+            point(&[("compute.level", "running"), ("compute.tier", "x")], 5),
+        ]},
     });
     let (status, _, answer) = host
-        .post_metrics(&export_of(
-            "hosts-a",
-            &[sandboxes(2), forged.clone(), labelled],
-        ))
+        .post_metrics(&export_of("hosts-a", &[metric.clone(), counted]))
         .await;
-    assert_eq!(status, 200);
-    let answer: Value = serde_json::from_str(&answer).unwrap();
-    assert_eq!(
-        answer["partialSuccess"]["rejectedDataPoints"], "2",
-        "{answer}"
-    );
-    let sent = store.exports();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(shape(&sent[0]).1, vec!["compute.sandbox.count".to_owned()]);
+    assert_eq!((status, answer.as_str()), (200, "{}"));
+    let sent = &store.exports()[0];
+    assert_eq!(shape(sent).1, vec!["compute.sandbox.count".to_owned()]);
     let points =
-        &sent[0]["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]["gauge"]["dataPoints"];
-    assert_eq!(points.as_array().unwrap().len(), 1);
-    assert_eq!(points[0]["asInt"], "2");
-
-    // An export with nothing to pass on does not reach the store.
-    let (status, _, answer) = host.post_metrics(&export_of("hosts-a", &[forged])).await;
-    assert_eq!(status, 200);
-    let answer: Value = serde_json::from_str(&answer).unwrap();
+        &sent["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]["gauge"]["dataPoints"];
+    let counts: Vec<(&Value, &Value)> = points
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|point| (&point["attributes"], &point["asInt"]))
+        .collect();
     assert_eq!(
-        answer["partialSuccess"]["rejectedDataPoints"], "1",
-        "{answer}"
+        counts,
+        [
+            (&json!([text("compute.level", "other")]), &json!("4")),
+            (&json!([text("compute.level", "running")]), &json!("5")),
+        ]
     );
+
+    // Nor when nothing else is in the export, which then is no failure
+    // to pass metrics on either.
+    let (status, _, answer) = host.post_metrics(&export_of("hosts-a", &[metric])).await;
+    assert_eq!((status, rejected(&answer)), (200, 0), "{answer}");
     assert_eq!(store.got.lock().unwrap().len(), 1);
 
     let text = fleet.scrape().await;
-    assert_eq!(
-        value(&text, "compute_control_host_metric_points_left_out_total"),
-        Some(3.0),
-        "{text}"
-    );
+    for (series, count) in [
+        ("compute_control_host_metric_points_left_out_total", 0.0),
+        ("compute_control_host_metric_points_unknown_total", 4.0),
+        (
+            "compute_control_host_metrics_total{outcome=\"refused\"}",
+            0.0,
+        ),
+    ] {
+        assert_eq!(value(&text, series), Some(count), "{series}: {text}");
+    }
 }
 
 #[tokio::test]

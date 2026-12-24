@@ -1,7 +1,6 @@
 import type {
   GitChangedPayload,
   GitCommit,
-  GitDiffHunk,
   GitDiffRequest,
   GitDiffResponse,
   GitFileDiff,
@@ -24,7 +23,12 @@ import {
 } from "../git-capture-reads";
 import { TurnSandboxCommandCancelledError } from "../turn-tool-cancellation/types";
 import { internalBashCommand, settleConcurrentReads } from "./commands";
-import { ChannelANotFoundError, ChannelAUnavailableError, ChannelAValidationError } from "./errors";
+import {
+  ChannelANotFoundError,
+  ChannelAUnavailableError,
+  ChannelAUnsupportedError,
+  ChannelAValidationError,
+} from "./errors";
 import { isImagePath, safeInt, sniffBinary } from "./file-kinds";
 import {
   GIT_COMBINED_DIFF_MAX_BYTES,
@@ -47,7 +51,6 @@ import {
   parseCombinedUntrackedSnapshots,
   parseNumstatZ,
   parsePorcelainV2,
-  parseUnifiedPatch,
   splitUnifiedPatchFiles,
 } from "./git-parsing";
 import {
@@ -58,6 +61,15 @@ import {
   REPOSITORY_DISCOVERY_TRUNCATED_SENTINEL,
   type RepositoryDiscoveryResult,
 } from "./git-types";
+import { startGitReadLimits } from "./git-limits";
+import {
+  matchSectionsToFiles,
+  parseNameStatusZ,
+  sectionWithinLimit,
+  sectionsAreInFileOrder,
+  trackedFileDiff,
+  wholeNulRecords,
+} from "./git-tracked-files";
 import { MAC_HOME_GUARD_DETECT } from "./mac-home";
 import {
   GIT_STATUS_COMMAND,
@@ -69,6 +81,9 @@ import {
 } from "./shell-functions";
 import { ChannelATransfers } from "./transfers";
 import { assertSafeRelPathOrRoot, dirnameAbs, stripDotSlash } from "./workspace-paths";
+
+/** With limits, only a commit up to this size may still read each file alone. */
+const LIMITED_PER_FILE_READS = 100;
 
 /** Large Git captures fall back to individual files. Admit those reads lazily:
  * eager Promise construction dispatches one physical command per file before
@@ -103,6 +118,10 @@ async function readGitFiles<T, R>(
 function assertGitRevision(ref: string): void {
   if (ref.startsWith("-")) throw new ChannelAValidationError("a Git ref cannot start with '-'");
 }
+
+/** Git's built-in empty tree, in each object format. */
+const EMPTY_TREE_SHA1 = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+const EMPTY_TREE_SHA256 = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
 
 /** Reads the state of the workspace's repositories. @internal */
 export class ChannelAGit extends ChannelATransfers {
@@ -267,7 +286,11 @@ export class ChannelAGit extends ChannelATransfers {
     };
   }
 
-  async gitDiff(req: GitDiffRequest, options?: GitCaptureReadOptions): Promise<GitDiffResponse> {
+  /** `filesTruncated` is only set for a read with limits. */
+  async gitDiff(
+    req: GitDiffRequest,
+    options?: GitCaptureReadOptions,
+  ): Promise<GitDiffResponse & { filesTruncated?: true }> {
     if (req.fromRef) assertGitRevision(req.fromRef);
     if (req.toRef) assertGitRevision(req.toRef);
     const repo = assertSafeRelPathOrRoot(req.path, this.workspaceRoot);
@@ -304,6 +327,12 @@ export class ChannelAGit extends ChannelATransfers {
     // read as a file path.
     const gitCommand = (command: string) => scoped(`${rangeSetup}${command}`);
 
+    const limits = options?.limits;
+    const bounded = limits && { limits };
+    // Sections are found by their header, so its prefixes must not depend on
+    // the repository's configuration.
+    const prefixes = limits ? " --src-prefix=a/ --dst-prefix=b/" : "";
+
     // Capture tracked metadata, the complete ordinary patch, and all untracked
     // after-images concurrently. A normal review now completes in one provider
     // round; oversized captures retain the exact per-file fallback below.
@@ -314,13 +343,15 @@ export class ChannelAGit extends ChannelATransfers {
           `git -c core.quotePath=false diff --no-color -z --numstat ${range}${pathspec || " --"}`,
         ),
         GIT_METADATA_MAX_BYTES,
+        bounded,
       ),
       this.readConfinedCommandBytes(
         repo,
         gitCommand(
-          `git -c core.quotePath=false diff --no-color -U${ctx} ${range}${pathspec || " --"}`,
+          `git -c core.quotePath=false diff --no-color${prefixes} -U${ctx} ${range}${pathspec || " --"}`,
         ),
         GIT_COMBINED_DIFF_MAX_BYTES,
+        limits && { limits, sectionBytes: req.maxBytesPerFile },
       ),
       req.includeUntracked
         ? this.readConfinedCommandBytes(
@@ -332,91 +363,81 @@ export class ChannelAGit extends ChannelATransfers {
           )
         : Promise.resolve(null),
     ]);
-    if (numstat.truncated) {
+    if (numstat.truncated && !limits) {
       throw new ChannelAUnavailableError(
         "Workspace Git metadata exceeded the safe capture limit. Retry with a narrower path.",
       );
     }
-    const stats = parseNumstatZ(decodeGitMetadataUtf8(numstat.bytes));
+    const stats = parseNumstatZ(
+      decodeGitMetadataUtf8(numstat.truncated ? wholeNulRecords(numstat.bytes) : numstat.bytes),
+      // A rename cut between its two paths has no new path.
+    ).filter((stat) => stat.newPath !== "");
 
     const readTrackedFile = async (stat: NumstatEntry): Promise<GitFileDiff> => {
-      const target = stat.newPath;
-      if (stat.binary) {
-        return {
-          path: target,
-          oldPath: stat.oldPath,
-          status: "modified",
-          isBinary: true,
-          isImage: isImagePath(target),
-          additions: 0,
-          deletions: 0,
-          hunks: [],
-          truncated: false,
-        };
-      }
+      if (stat.binary) return trackedFileDiff(stat, "");
       const patch = await this.readConfinedCommandBytes(
         repo,
         gitCommand(
-          `git -c core.quotePath=false diff --no-color -U${ctx} ${range} -- ${shellQuote(target)}`.trim(),
+          `git -c core.quotePath=false diff --no-color -U${ctx} ${range} -- ${shellQuote(stat.newPath)}`.trim(),
         ),
         req.maxBytesPerFile,
+        bounded,
       );
-      const parsed = patch.truncated
-        ? { hunks: [] as GitDiffHunk[], status: "modified" as GitFileStatusCode }
-        : parseUnifiedPatch(patch.bytes.toString("utf8"));
-      return {
-        path: target,
-        oldPath: stat.oldPath,
-        status: parsed.status,
-        isBinary: false,
-        isImage: isImagePath(target),
-        additions: stat.additions,
-        deletions: stat.deletions,
-        hunks: parsed.hunks,
-        truncated: patch.truncated,
-      };
+      return trackedFileDiff(stat, patch.truncated ? null : patch.bytes.toString("utf8"));
     };
 
-    const combinedSections = combinedPatch.truncated
-      ? null
-      : splitUnifiedPatchFiles(combinedPatch.bytes.toString("utf8"));
-    const trackedFilesPromise: Promise<GitFileDiff[]> =
-      combinedSections && combinedSections.length === stats.length
-        ? Promise.resolve(
-            stats.map((stat, index): GitFileDiff => {
-              const target = stat.newPath;
-              if (stat.binary) {
-                return {
-                  path: target,
-                  oldPath: stat.oldPath,
-                  status: "modified",
-                  isBinary: true,
-                  isImage: isImagePath(target),
-                  additions: 0,
-                  deletions: 0,
-                  hunks: [],
-                  truncated: false,
-                };
-              }
-              const section = combinedSections[index] ?? "";
-              const truncated = Buffer.byteLength(section, "utf8") > req.maxBytesPerFile;
-              const parsed = truncated
-                ? { hunks: [] as GitDiffHunk[], status: "modified" as GitFileStatusCode }
-                : parseUnifiedPatch(section);
-              return {
-                path: target,
-                oldPath: stat.oldPath,
-                status: parsed.status,
-                isBinary: false,
-                isImage: isImagePath(target),
-                additions: stat.additions,
-                deletions: stat.deletions,
-                hunks: parsed.hunks,
-                truncated,
-              };
-            }),
-          )
-        : readGitFiles(stats, readTrackedFile);
+    const readTrackedFiles = async (): Promise<GitFileDiff[]> => {
+      const sections =
+        combinedPatch.truncated && !limits
+          ? null
+          : splitUnifiedPatchFiles(combinedPatch.bytes.toString("utf8"));
+      if (combinedPatch.partialEnd) sections?.pop();
+      const cut = combinedPatch.truncated || numstat.truncated;
+      const paired =
+        sections &&
+        !cut &&
+        (limits ? sectionsAreInFileOrder(stats, sections) : sections.length === stats.length);
+      if (paired) {
+        return stats.map((stat, index) =>
+          trackedFileDiff(stat, sectionWithinLimit(sections[index] ?? "", req.maxBytesPerFile)),
+        );
+      }
+      const readEach =
+        !cut && sections?.length !== stats.length && stats.length <= LIMITED_PER_FILE_READS;
+      if (!limits || !sections || readEach) {
+        return await readGitFiles(stats, readTrackedFile);
+      }
+      const matched = matchSectionsToFiles({
+        stats,
+        sections,
+        patchCut: combinedPatch.truncated,
+        statuses: combinedPatch.truncated ? await readStatuses() : new Map(),
+        maxBytesPerFile: req.maxBytesPerFile,
+      });
+      const alone = stats.filter((_, index) => matched[index] === null);
+      const read = (await readGitFiles(alone, readTrackedFile)).values();
+      return matched.map((file) => file ?? read.next().value!);
+    };
+
+    /** How each file changed, for those whose patch was not read. */
+    const readStatuses = async (): Promise<Map<string, GitFileStatusCode>> => {
+      try {
+        const listing = await this.readConfinedCommandBytes(
+          repo,
+          gitCommand(
+            `git -c core.quotePath=false diff --no-color -z --name-status ${range}${pathspec || " --"}`,
+          ),
+          GIT_METADATA_MAX_BYTES,
+          bounded && { ...bounded, step: "status" },
+        );
+        return parseNameStatusZ(decodeGitMetadataUtf8(wholeNulRecords(listing.bytes)));
+      } catch (error) {
+        // Without it the files are still listed, as modified.
+        if (error instanceof ChannelAUnavailableError) return new Map();
+        throw error;
+      }
+    };
+    const trackedFilesPromise = readTrackedFiles();
 
     const shapeUntrackedSnapshot = (snapshot: CombinedUntrackedSnapshot): GitFileDiff => {
       let { sampled, sizeBytes, lineCount } = snapshot;
@@ -563,7 +584,11 @@ export class ChannelAGit extends ChannelATransfers {
       untrackedFilesPromise,
     ]);
     files.push(...untrackedFiles);
-    return { files, revision: this.revision };
+    return {
+      files,
+      revision: this.revision,
+      ...(numstat.truncated ? { filesTruncated: true as const } : {}),
+    };
   }
 
   async gitLog(req: GitLogRequest): Promise<GitLogResponse> {
@@ -599,7 +624,7 @@ export class ChannelAGit extends ChannelATransfers {
     return { commits, hasMore: records.length > req.maxCount };
   }
 
-  async gitShow(req: GitShowRequest): Promise<GitShowResponse> {
+  async gitShow(req: GitShowRequest, options?: { timeLimitMs?: number }): Promise<GitShowResponse> {
     assertGitRevision(req.ref);
     const repo = assertSafeRelPathOrRoot(req.path, this.workspaceRoot);
     if (req.filePath) {
@@ -627,7 +652,11 @@ export class ChannelAGit extends ChannelATransfers {
         revision: this.revision,
       };
     }
-    // Commit mode: metadata + diff vs first parent.
+    // Commit mode: metadata + diff vs first parent. A commit can touch any
+    // number of files, so the whole read shares one time limit and shows what
+    // fits; a caller that left stops it. Looking up the commit itself reads one
+    // object, so it stays a plain command.
+    const limits = startGitReadLimits(options?.timeLimitMs);
     const log = await this.gitLog({
       path: req.path,
       ref: req.ref,
@@ -636,18 +665,59 @@ export class ChannelAGit extends ChannelATransfers {
       pathspec: [],
     });
     const commit = log.commits[0] ?? null;
-    const diff = await this.gitDiff({
-      path: req.path,
-      staged: false,
-      includeUntracked: false,
-      fromRef: `${req.ref}^`,
-      toRef: req.ref,
-      mergeBase: false,
-      pathspec: [],
-      contextLines: 3,
-      maxBytesPerFile: req.maxBytesPerFile,
+    // Without a loaded commit the ref is bad, and the diff below reports it.
+    // A first commit is pinned by its sha: if the ref moved meanwhile, the
+    // diff from the empty tree would list a later commit's whole repository.
+    const range =
+      commit && commit.parents.length === 0
+        ? { fromRef: await this.firstCommitBase(repo, commit.sha), toRef: commit.sha }
+        : { fromRef: `${req.ref}^`, toRef: req.ref };
+    const diff = await this.gitDiff(
+      {
+        path: req.path,
+        staged: false,
+        includeUntracked: false,
+        ...range,
+        mergeBase: false,
+        pathspec: [],
+        contextLines: 3,
+        maxBytesPerFile: req.maxBytesPerFile,
+      },
+      { limits },
+    );
+    return {
+      commit,
+      files: diff.files,
+      ...(diff.filesTruncated ? { filesTruncated: true } : {}),
+      blob: null,
+      revision: this.revision,
+    };
+  }
+
+  /**
+   * What a commit without a parent is compared with: Git's empty tree, so all
+   * its files show as added. The oldest commit of a shallow clone also looks
+   * parentless to `git log`, but its stored header still names the parent.
+   * Showing the whole repository as added by that commit would be wrong.
+   */
+  private async firstCommitBase(repo: string, sha: string): Promise<string> {
+    const { stdout, exitCode } = await this.runInConfinedDirectory(repo, {
+      // LC_ALL=C: BSD sed refuses header bytes that are not valid UTF-8.
+      cmd: `git cat-file commit ${shellQuote(sha)} | LC_ALL=C sed -n -e '/^$/q' -e '/^tree /p' -e '/^parent /p'`,
     });
-    return { commit, files: diff.files, blob: null, revision: this.revision };
+    const header = stdout.split("\n");
+    // The pipe hides a failed `git cat-file`; every commit has a tree line.
+    if ((exitCode !== null && exitCode !== 0) || !header.some((line) => line.startsWith("tree "))) {
+      throw new ChannelAUnavailableError(
+        "Workspace Git data is temporarily unavailable. Retry the operation.",
+      );
+    }
+    if (header.some((line) => line.startsWith("parent "))) {
+      throw new ChannelAUnsupportedError(
+        "This commit's changes can't be shown because the clone doesn't include its parent commit. Fetch more history, for example with git fetch --unshallow, and try again.",
+      );
+    }
+    return sha.length === 64 ? EMPTY_TREE_SHA256 : EMPTY_TREE_SHA1;
   }
 
   /**

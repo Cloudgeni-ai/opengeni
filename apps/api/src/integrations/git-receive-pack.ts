@@ -37,11 +37,11 @@ const PARENT_LINK_BYTES = 256;
 const DELTA_BYTE_COST = 8;
 /** How much of a commit is read for its parents. */
 const MAX_COMMIT_HEADER_BYTES = 64 * 1024;
-/** How long the pack scan works before it lets other requests run. */
+/** How long reading a push works before it lets other requests run. */
 const SCAN_SLICE_MS = 10;
 
 /** Returns to the event loop once the caller has worked for a slice. */
-function eventLoopYielder(): () => Promise<void> | undefined {
+export function eventLoopYielder(): () => Promise<void> | undefined {
   let sliceStart = performance.now();
   return () => {
     if (performance.now() - sliceStart < SCAN_SLICE_MS) return undefined;
@@ -55,11 +55,11 @@ function eventLoopYielder(): () => Promise<void> | undefined {
 }
 
 function readPktLine(
-  body: Uint8Array,
+  body: Buffer,
   offset: number,
-): { payload: Uint8Array | null; next: number } | null {
+): { payload: Buffer | null; next: number } | null {
   if (offset + 4 > body.length) return null;
-  const header = Buffer.from(body.subarray(offset, offset + 4)).toString("latin1");
+  const header = body.toString("latin1", offset, offset + 4);
   if (!/^[0-9a-f]{4}$/iu.test(header)) return null;
   const length = Number.parseInt(header, 16);
   if (length === 0) return { payload: null, next: offset + 4 };
@@ -74,26 +74,31 @@ function readPktLine(
  * Read as Git's own receive-pack reads it: a push from a shallow clone (the
  * way managed sandboxes clone) lists its `shallow <oid>` lines first, so the
  * capabilities, after a NUL, are on the first command line rather than the
- * first line.
+ * first line. A push can update very many refs, so other requests run while
+ * it is read.
  */
-export function parseReceivePackRequest(body: Uint8Array): ReceivePackRequest | null {
+export async function parseReceivePackRequest(
+  body: Uint8Array,
+): Promise<ReceivePackRequest | null> {
   const commands: ReceivePackCommand[] = [];
-  const capabilities: string[] = [];
+  const capabilities = new Set<string>();
+  const yieldIfDue = eventLoopYielder();
+  const data = Buffer.from(body.buffer, body.byteOffset, body.byteLength);
   let offset = 0;
   for (;;) {
-    const line = readPktLine(body, offset);
+    const pause = yieldIfDue();
+    if (pause) await pause;
+    const line = readPktLine(data, offset);
     if (!line) return null;
     offset = line.next;
     if (line.payload === null) break;
-    let text = Buffer.from(line.payload).toString("utf8");
+    let text = line.payload.toString("utf8");
     if (text.endsWith("\n")) text = text.slice(0, -1);
     if (text.startsWith("shallow ")) continue;
     const nul = text.indexOf("\0");
     if (nul >= 0) {
       for (const capability of text.slice(nul + 1).split(" ")) {
-        if (capability.length > 0 && !capabilities.includes(capability)) {
-          capabilities.push(capability);
-        }
+        if (capability.length > 0) capabilities.add(capability);
       }
       text = text.slice(0, nul);
     }
@@ -103,15 +108,17 @@ export function parseReceivePackRequest(body: Uint8Array): ReceivePackRequest | 
     if (!OID_PATTERN.test(oldOid) || !OID_PATTERN.test(newOid)) return null;
     commands.push({ oldOid, newOid, ref });
   }
-  if (capabilities.includes("push-options")) {
+  if (capabilities.has("push-options")) {
     for (;;) {
-      const line = readPktLine(body, offset);
+      const pause = yieldIfDue();
+      if (pause) await pause;
+      const line = readPktLine(data, offset);
       if (!line) break;
       offset = line.next;
       if (line.payload === null) break;
     }
   }
-  return { commands, capabilities, packOffset: offset };
+  return { commands, capabilities: [...capabilities], packOffset: offset };
 }
 
 function pktLine(text: string | Uint8Array): Buffer {
@@ -129,20 +136,22 @@ function sanitizeReason(reason: string): string {
 /**
  * Git's own answer refusing every ref of a push, so `git push` prints
  * `! [remote rejected] <ref> (<reason>)` and `remote: <message>` lines.
+ * Other requests run while it is written.
  */
-export function receivePackRejection(
+export async function receivePackRejection(
   request: ReceivePackRequest,
-  reasons: Map<string, string>,
-  fallbackReason: string,
+  reasonFor: (ref: string) => string,
   messages: string[] = [],
-): Buffer {
-  const report = Buffer.concat([
-    pktLine("unpack ok\n"),
-    ...request.commands.map((command) =>
-      pktLine(`ng ${command.ref} ${sanitizeReason(reasons.get(command.ref) ?? fallbackReason)}\n`),
-    ),
-    Buffer.from("0000", "latin1"),
-  ]);
+): Promise<Buffer> {
+  const yieldIfDue = eventLoopYielder();
+  const lines: Buffer[] = [pktLine("unpack ok\n")];
+  for (const command of request.commands) {
+    const pause = yieldIfDue();
+    if (pause) await pause;
+    lines.push(pktLine(`ng ${command.ref} ${sanitizeReason(reasonFor(command.ref))}\n`));
+  }
+  lines.push(Buffer.from("0000", "latin1"));
+  const report = Buffer.concat(lines);
   const sideBand =
     request.capabilities.includes("side-band-64k") || request.capabilities.includes("side-band");
   if (!sideBand) return report;

@@ -1,5 +1,7 @@
 import { sha256Hex } from "@opengeni/contracts/values";
 import { FileBlob } from "./file-blob";
+import { recordLeftOut } from "./office-left-out";
+import { modelOfficeSource } from "./office-model-refusal";
 import type { Workbook } from "./spreadsheet";
 import {
   SpreadsheetFidelityError,
@@ -11,6 +13,7 @@ import {
   XLSX_MEDIA_TYPE,
 } from "./spreadsheet-xlsx-api";
 import { normalizeGeneratedZip } from "./spreadsheet-xlsx-codec/generated-zip";
+import { leftOutOfWorkbook } from "./spreadsheet-xlsx-codec/left-out";
 import {
   normalizeLossPreservationEnvelope,
   sameOpaqueContent,
@@ -24,9 +27,10 @@ import {
 import { toBytes } from "./spreadsheet-xlsx-codec/package-parts";
 import { preflightXlsx } from "./spreadsheet-xlsx-codec/preflight";
 import {
-  createExcelWorkbook,
+  defaultExcelFont,
   exportWorkbook,
   importWorkbook,
+  loadExcelWorkbook,
   workbookModelDigest,
 } from "./spreadsheet-xlsx-codec/workbook";
 import {
@@ -56,13 +60,28 @@ export class SpreadsheetXlsxCodec {
       );
     }
 
-    const excelWorkbook = await createExcelWorkbook();
     // toBytes always returns an owned, full-span Uint8Array. Hand that buffer to ExcelJS directly;
     // retaining unsupported OOXML then needs only this one canonical package copy.
-    await excelWorkbook.xlsx.load(
-      sourceBytes.buffer as Parameters<typeof excelWorkbook.xlsx.load>[0],
+    const excelWorkbook = await loadExcelWorkbook(sourceBytes, preflight.relationships);
+    const workbook = modelOfficeSource(
+      () => importWorkbook(excelWorkbook, preflight.comments),
+      (detail) =>
+        new SpreadsheetSecurityError(
+          `The workbook contains an invalid or unsupported value${detail}`,
+          "invalid-package",
+        ),
     );
-    const workbook = importWorkbook(excelWorkbook, preflight.comments);
+    recordLeftOut(
+      workbook,
+      leftOutOfWorkbook(excelWorkbook, {
+        comments: preflight.comments.length > 0,
+        shapes: preflight.shapes,
+        namedRanges: preflight.namedRanges,
+        printNames: preflight.printNames,
+        features: preflight.opaqueContent.features,
+        defaultFont: defaultExcelFont(excelWorkbook),
+      }),
+    );
     LOSS_PRESERVATION.set(workbook, {
       sourceBytes,
       sourceDigest: await sha256Hex(sourceBytes),
@@ -144,10 +163,7 @@ export class SpreadsheetXlsxCodec {
         "invalid-package",
       );
     }
-    const projectedSource = await createExcelWorkbook();
-    await projectedSource.xlsx.load(
-      sourceBytes.buffer as Parameters<typeof projectedSource.xlsx.load>[0],
-    );
+    const projectedSource = await loadExcelWorkbook(sourceBytes, preflight.relationships);
     const projectedDigest = await workbookModelDigest(
       importWorkbook(projectedSource, preflight.comments),
     );

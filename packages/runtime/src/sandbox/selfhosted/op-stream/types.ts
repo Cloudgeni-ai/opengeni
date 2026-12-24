@@ -3,6 +3,7 @@ import type { ConnectionCurrent } from "../control-replay";
 import type { ControlRpc } from "../control-rpc";
 import type { OpStreamTransport } from "../op-transport";
 import type { SelfhostedRetryClock } from "../retry-policy";
+import type { OpReadCheckpoints } from "./read-checkpoints";
 
 /**
  * The durable-resume journal the worker adapts onto Temporal (design delta Δ1:
@@ -60,6 +61,9 @@ export interface OpStreamExecClientDeps {
    * see ControlRpc. Once it is not, another agent process holds the
    * connection, and the op's outcome is unknown to this client. */
   connectionCurrent?: ConnectionCurrent;
+  /** Where running reads keep how far they got. A caller that builds a client
+   * per read passes one that outlives them (see `OpReadCheckpoints`). */
+  readCheckpoints?: OpReadCheckpoints;
   /** The runner serves `OpRelease` (`capabilities.op_release`; every compute
    * agent does): a durably stored op is released in one answered exchange.
    * Without it the op is released by a final ACK. */

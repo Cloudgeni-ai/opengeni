@@ -33,6 +33,7 @@ import { HTTPException } from "hono/http-exception";
 import { isDeepStrictEqual } from "node:util";
 import type { AccessGrantAuthorization } from "../../access";
 import { prepareExternalLinkTaskAdmission } from "../../application/external-link-work-admission";
+import { assertReasoningEffortOffered } from "../../default-session-model";
 import type { ObjectStorageDependency } from "../../dependencies";
 import { SITE_ORIGIN_METADATA_KEY, withSiteOriginMetadata } from "../../site-session-origin";
 import { settingsWithEnabledCapabilityMcpServers } from "../capabilities/runtime-servers";
@@ -55,7 +56,12 @@ import {
   recordScheduledTaskAccountChoiceChanges,
   scheduledTaskAccountChoiceChanges,
 } from "../scheduled-task-account-audit";
-import { resolveScheduledTaskVisibility } from "../scheduled-task-audience";
+import {
+  resolveScheduledTaskVisibility,
+  SCHEDULED_TASK_OWNERLESS_PRIVATE_CHAT_MESSAGE,
+  SCHEDULED_TASK_OWNERLESS_SHARE_MESSAGE,
+  withScheduledTaskAudience,
+} from "../scheduled-task-audience";
 import {
   assertOwnerlessEditWithinEditorPermissions,
   assertOwnerlessRunsWithinMemberAllowance,
@@ -98,6 +104,10 @@ import {
   runChat,
   triggerBringsRepository,
 } from "./repository-sources";
+import {
+  requireScheduledTaskMaySteerAnyTurn,
+  scheduledTaskCanSteerAnyTurn,
+} from "./steers-any-turn";
 import {
   requireScheduledTaskRig,
   scheduledTargetIsOnlyMe,
@@ -163,9 +173,39 @@ export function scheduledTaskAuthorityUpdateForGrant(
 }
 
 /**
+ * Whether this edit only renames or pauses an automation nobody owns, whose
+ * chat became Only me. It can't be Only me itself, which needs a person, and
+ * its runs are refused in that chat: any other edit has to move it out, where
+ * the workspace sees it, so the same edit must choose that.
+ */
+function ownerlessLabelEditInOnlyMeChat(
+  existing: ScheduledTask,
+  shown: ScheduledTask,
+  payload: UpdateScheduledTaskPayload,
+  nextChatId: string | null | undefined,
+): boolean {
+  if (
+    existing.ownerSubjectId !== null ||
+    existing.visibility === "private" ||
+    shown.visibility !== "private" ||
+    payload.visibility === "private"
+  )
+    return false;
+  if (nextChatId !== (existing.targetSessionId ?? existing.reusableSessionId)) {
+    if (payload.visibility !== "workspace")
+      throw new HTTPException(422, { message: SCHEDULED_TASK_OWNERLESS_SHARE_MESSAGE });
+    return false;
+  }
+  if (ownerlessEditKind(payload) !== "label")
+    throw new HTTPException(422, { message: SCHEDULED_TASK_OWNERLESS_PRIVATE_CHAT_MESSAGE });
+  return true;
+}
+
+/**
  * The validated update for a schedule edit, including its audience: a schedule
- * that ends up posting into an Only me chat is Only me, and only its owner can
- * change who sees it (the update itself is owner-only).
+ * that ends up posting into an Only me chat is Only me, one that leaves such a
+ * chat stays Only me unless the edit shares it, and only its owner can change
+ * who sees it (the update itself is owner-only).
  */
 export async function validatedScheduledTaskUpdate(
   input: Parameters<typeof validatedScheduledTaskUpdateWithoutAudience>[0],
@@ -180,12 +220,15 @@ export async function validatedScheduledTaskUpdate(
           update.reusableSessionId !== null
         ? input.existing.reusableSessionId
         : null;
+  const [shown = input.existing] = await withScheduledTaskAudience(input.db, [input.existing]);
+  if (ownerlessLabelEditInOnlyMeChat(input.existing, shown, input.payload, targetSessionId))
+    return withScheduledTaskEventsUpdate(input, update);
   const visibility = await resolveScheduledTaskVisibility({
     db: input.db,
     settings: input.settings,
     grant: input.grant,
     requested: input.payload.visibility,
-    current: input.existing,
+    current: shown,
     targetSessionId,
     ownerSubjectId: input.existing.ownerSubjectId,
   });
@@ -415,6 +458,56 @@ function withScheduledTaskAccountChoiceAudit(
       });
     },
   };
+}
+
+/**
+ * The `steersAnyTurn` to store, or undefined to leave it. It ends by itself
+ * when the automation no longer steers a chat, and is checked again when it is
+ * turned on or the automation moves to another chat.
+ */
+async function nextSteersAnyTurn(input: {
+  db: Database;
+  grant: AccessGrant;
+  existing: ScheduledTask;
+  payload: UpdateScheduledTaskPayload;
+  sessionAuthorization?: SessionAuthorizationPort | null | undefined;
+  authorizationSurface?: SessionAuthorizationSurface | undefined;
+  runMode: ScheduledTask["runMode"];
+  sessionId: string | null;
+  targetChanged: boolean;
+}): Promise<boolean | undefined> {
+  const current = input.existing.steersAnyTurn === true;
+  const requested = input.payload.steersAnyTurn;
+  const overlapPolicy = input.payload.overlapPolicy ?? input.existing.overlapPolicy;
+  const possible = scheduledTaskCanSteerAnyTurn({ overlapPolicy, runMode: input.runMode });
+  const next = requested ?? (current && possible);
+  // It changes whom the runs interrupt, so it takes the same owner as any
+  // other change of what they do.
+  if (next !== current)
+    await assertScheduledTaskMutationOwner(input.db, input.grant, input.existing.id);
+  if (next && (!current || input.targetChanged || !possible))
+    await requireScheduledTaskMaySteerAnyTurn({
+      db: input.db,
+      sessionAuthorization: input.sessionAuthorization,
+      authorizationSurface: input.authorizationSurface,
+      grant: input.grant,
+      overlapPolicy,
+      runMode: input.runMode,
+      sessionId: input.sessionId,
+      identity: {
+        ownerSubjectId: input.existing.ownerSubjectId,
+        createdBySubjectId: input.existing.createdBy.subjectId,
+        creatorPermissions:
+          (
+            await getScheduledTaskCreatorPolicy(
+              input.db,
+              input.existing.workspaceId,
+              input.existing.id,
+            )
+          )?.firstPartyMcpPermissions ?? null,
+      },
+    });
+  return next === current ? undefined : next;
 }
 
 async function validatedScheduledTaskUpdateWithoutAudience(input: {
@@ -664,6 +757,10 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
       ...(model !== undefined && model !== null ? { model } : {}),
       ...(patch.reasoningEffort !== undefined ? { reasoningEffort: patch.reasoningEffort } : {}),
     };
+    // Only an effort this edit names is refused; one kept from before a model
+    // change is fitted when the schedule runs.
+    if (patch.reasoningEffort !== undefined && update.agentConfig.model)
+      assertReasoningEffortOffered(input.settings, update.agentConfig.model, patch.reasoningEffort);
     // Validation performs asynchronous authority checks before persistence.
     // Reuse the locked-row CAS so that merging this snapshot cannot erase a
     // concurrent config edit. The caller receives 409, never an automatic retry.
@@ -694,6 +791,17 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
         : {}),
       githubPersonalFetch: input.githubPersonalFetch,
     });
+    // A full form save may carry an effort saved before; runs fit that one.
+    if (
+      nextAgentConfig.model &&
+      (nextAgentConfig.model !== input.existing.agentConfig.model ||
+        nextAgentConfig.reasoningEffort !== input.existing.agentConfig.reasoningEffort)
+    )
+      assertReasoningEffortOffered(
+        input.settings,
+        nextAgentConfig.model,
+        nextAgentConfig.reasoningEffort,
+      );
     if (
       materializedReusable &&
       (input.existing.agentConfig.slackBotConnectionId ?? null) !==
@@ -794,6 +902,18 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
     nextRunMode !== input.existing.runMode ||
     nextTargetSessionId !== input.existing.targetSessionId ||
     (input.payload.rigId !== undefined && input.payload.rigId !== input.existing.rigId);
+  const steersAnyTurn = await nextSteersAnyTurn({
+    ...input,
+    runMode: nextRunMode,
+    sessionId:
+      nextRunMode === "existing_session"
+        ? nextTargetSessionId
+        : materializedReusable
+          ? input.existing.reusableSessionId
+          : null,
+    targetChanged: authorityTargetChanged,
+  });
+  if (steersAnyTurn !== undefined) update.steersAnyTurn = steersAnyTurn;
   const materialExecutionChange =
     authorityTargetChanged ||
     pinsProvided ||

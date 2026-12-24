@@ -410,6 +410,11 @@ Settled-owner recovery re-inspects original dispatch and atomically closes
 only the exact current owner under control and physical/inference writer fences,
 committing quiescence receipt, same-turn recovery and durable wake.
 
+A transaction uses one connection for all its work. Code inside it reads
+through its handle, or gets what it needs before the transaction opens; it
+never waits for a read on the pool. Enough transactions that each hold one
+connection and wait for a second would block each other.
+
 Idle [omits grace](run-lifecycle.md), retaining durable fences.
 
 ### 3.3 Logical turns and physical attempts are different
@@ -1436,7 +1441,11 @@ their command paths and reviewed data in the API image. Temporal's prebuilt
 workflow path does not eagerly load its source compiler; explicit compilation
 keeps the existing compiler behavior. Documents upload parsing already runs on
 the control worker via Temporal: only the worker image carries LiteParse's native
-closure, LibreOffice and English OCR data. API-local voice normalization/segmentation
+closure, LibreOffice and English OCR data. The worker starts one short-lived process
+per file, which takes its memory from the budget shared with the speaker models and
+PDF export, so parallel files wait instead of exceeding the container's limit.
+A file that waits too long goes back in line and holds no worker meanwhile.
+API-local voice normalization/segmentation
 retains FFmpeg,
 with no additional hop or cold start; native artifact rendering retains fonts.
 Worker-side video validation needs FFprobe from the FFmpeg package. Desktop
@@ -1760,10 +1769,53 @@ predicate behind `hasPendingSteerForTurn` matches it, so the steer watch, the
 model-step admission and the `requirePendingSteer` re-check all treat it like a
 person's Steer, and the run is then claimed on the unchanged history. A turn
 anyone else started (a person, a goal continuation, another automation) never
-matches, so the run waits for it as a queued run does. The waiting-Steer path
-that replaces an approval, question or capacity wait reads only queued Steer
-messages and Agent Steer instructions, so an automation run never closes a wait
-for a person; it hands over at the first model step after the wait resumes.
+matches, so the run waits for it as a queued run does, and it never closes an
+approval, question or capacity wait: it hands over at the first model step
+after the wait resumes.
+
+An automation may also interrupt the chat whoever started its turn:
+`steersAnyTurn: true` beside `overlapPolicy: "steer"`, off by default. Its runs
+then behave like an agent's `session_steer`, through the same path. The
+dispatch decides once per run, in the transaction that delivers it, and records
+the answer as the run's `steerOutcome`. `interrupts` counts as a waiting Steer
+for any running turn: the shared predicate matches it, the step's tool calls
+finish, a response being generated is cut short with its finished items kept,
+and an approval, question or capacity wait is replaced at once
+(`resolveWaitingSteer`; a pending approval's call is not run). A wait whose
+answer or approval was already accepted is never replaced, by this or any other
+Steer: the turn resumes, applies it, and hands over at its next model step. If
+that resume is refused for good, for example because access to the machine was
+withdrawn, the chat's admission block says so and the Steer replaces the wait
+after all, whether it came before or after the refusal; the typed answer stays
+in the chat as the question's result. A refusal that passes by itself, such as
+a lock timeout, sets no block and leaves the wait as it is.
+
+Runs and ordinary queued messages take turns: a run is claimed before them, but
+a message that has waited for one interrupting run goes before the next
+(`queuedMessageGoesBeforeRun`). It runs as a turn of its own, with its own
+files, model, approvals and sender, and the next run leaves it alone until its
+first model step is done. While such a message waits, a run at work also
+finishes its turn: another run could not start before the message anyway. After
+that a waiting run may interrupt it like any person's turn. The interrupted
+turn ends there, with everything it did kept in the chat, and the run's own
+instructions ask the agent to finish that work and answer any message still
+without an answer (`SCHEDULED_OCCURRENCE_INTERRUPTS_GUIDANCE`). The newest
+direction wins, as between a person's and an agent's Steer: a message a person
+steers after the run arrived is read first, and the run follows it. A run its
+claim would refuse, for example because the chat's tools changed since the
+dispatch, never ends a turn. The run waits like plain `steer`, and says why,
+when the identity it runs as may no longer control the chat (`waits_no_access`;
+also checked when the option is saved), when the chat works on somebody else's
+personal machine (`waits_personal_machine`), or when every event of the run
+happened in this chat itself (`waits_own_event`), so a chat can't keep
+interrupting itself that way. A paused chat stays paused: unlike
+`session_steer`, which resumes it, a run is refused there whatever its overlap
+choice. A run is one update in the chat however often its dispatch is retried,
+so it interrupts at most once, and event batching, the hourly limit and loop
+protection apply before a run exists. An older release reads the task as plain
+`steer` and ignores the flag. If it changes `overlapPolicy` and leaves the flag
+on, the flag reads as off.
+
 `steerQueueItem` with `interrupt: true` (an API option on the Steer's turn as
 `steerMessage` returned it; the web and React Native surfaces no longer offer
 it)
@@ -3596,11 +3648,13 @@ Turn-end review capture and the turn-end recovery snapshot give way when the ses
 
 Before tools close the peek ignores only the settling attempt's open processes (`TurnEndSettlingAttempt`, `settling`); a write of its own that nothing settles still holds the next turn, unless its quiesced release settles it (`ownTurnWritesSettleIn`). A capture that gave way is run again after the close when a process outlived it (`strict`), so the revision is not lost to a turn that still waits.
 
-A goal continuation armed at settlement is materialized by the workflow's own goal step from that gate (`createTurnEndGoalContinuation`), so it does not wait for the capture; a paced one is not retried before its deadline. A child with nothing left to do and no wait still set settles idle and reports its result before its capture (`reportChildResultAtTurnEnd`), and finalization moves that report to the final episode key so the workflow's idle settlement reports it once.
+A goal continuation armed at settlement is materialized by the workflow's own goal step from that gate (`createTurnEndGoalContinuation`), so it does not wait for the capture; a paced one is not retried before its deadline. A child with nothing left to do and no wait still set settles idle and reports its result before its credential cleanup and capture (`reportChildResultAtTurnEnd`), and finalization moves that report to the final episode key so the workflow's idle settlement reports it once.
 
 The snapshot is skipped only when the next turn starts at once and takes the box (a compaction-only turn does not): there is no idle window to protect, and that turn holds the same box under the periodic snapshot's interval bound.
 
 Its cancellation signal also fences admission of queued per-file Git reads; already-started reads retain output collection and exact spool cleanup. Single-read files and unique storage keys isolate cleanup. Recovery snapshots retain their separate fifteen-minute cadence.
+
+Showing one commit to a person (`gitShow`) has one time limit and one size limit for all its Git reads, and returns what fits: a file over a limit is `truncated`, and `filesTruncated` says the file list itself was cut. Git runs in its own process group in the sandbox, which the capture kills at a limit, or when a caller that left asks for it through a second command. The turn-end capture sets no such limits, because a stored review must be complete.
 
 ## 9. Data and storage
 

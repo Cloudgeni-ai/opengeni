@@ -11,7 +11,7 @@ import {
   sessionChromeGoalPillExplanation,
   sessionChromeGoalPillLabel,
 } from "./goal-pill";
-import { CANNOT_START } from "../machine-input-display";
+import { CANNOT_START, isUnansweredCard } from "../machine-input-display";
 import { IconAction } from "./queue-panel";
 import type { SessionChromeSignalTone } from "./types";
 import type { SessionChromeWaitPresentation } from "./waiting";
@@ -48,7 +48,11 @@ function pendingKindLabel(
     case "background_command_result":
       return t("sessionChrome.commandResult");
     case "session_wait_timeout":
-      return t("sessionChrome.waitEnded");
+      return t(
+        isUnansweredCard({ kind, summary })
+          ? "sessionChrome.nobodyAnswered"
+          : "sessionChrome.waitEnded",
+      );
     case "media_generation_result":
       return t("sessionChrome.videoResult");
     case "secret_use_approval_decided":

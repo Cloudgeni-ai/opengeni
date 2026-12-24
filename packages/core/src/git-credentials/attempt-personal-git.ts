@@ -79,9 +79,10 @@ export function acceptedPersonalRepositoriesForAttempt(
  * connection and the accepted repository set itself.
  *
  * Undefined when the attempt has no Your GitHub repositories (the command
- * then runs exactly as before). Every repository the attempt accepted is
- * routed: one detached since stops with the reason, as on the turn's own
- * machine, instead of reaching GitHub as the machine. Throws when the
+ * then runs exactly as before). Every Your GitHub repository the attempt
+ * accepted or the chat has is routed: one detached since, or that the turn has
+ * no access to, stops with the reason, as on the turn's own machine, instead
+ * of reaching GitHub as the machine. Throws when the
  * attempt is no longer live in a chat with Your GitHub repositories, so the
  * caller refuses the command.
  */
@@ -113,11 +114,10 @@ export async function personalGitExecEnvironmentForAttempt(
       ) ?? [],
   );
   if (acceptedUris.length === 0) return undefined;
-  const resources = acceptedPersonalRepositoriesForAttempt(
-    turn,
-    await getSessionResourcesForAuthority(input.db, input.workspaceId, input.sessionId),
-  );
-  const attachedUris = personalRepositoryUrisForMachine(resources);
+  const liveResources =
+    (await getSessionResourcesForAuthority(input.db, input.workspaceId, input.sessionId)) ?? [];
+  const resources = acceptedPersonalRepositoriesForAttempt(turn, liveResources);
+  const attachedUris = personalRepositoryUrisForMachine(liveResources);
   const attached = new Set(attachedUris.map((uri) => gitRemoteIdentity(uri, "github")));
   const repositoryUris = [
     ...attachedUris,

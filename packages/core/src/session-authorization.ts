@@ -24,6 +24,7 @@ import {
   type SessionAuthorizationFacts,
   type SessionRlsActorContext,
 } from "@opengeni/db";
+import type { TurnPerson } from "./access/access-context";
 import type { AppDependencies } from "./dependencies";
 import { currentSiteSessionOrigin } from "./site-session-origin";
 
@@ -144,6 +145,8 @@ type ResolvedSessionAuthorizationActor = {
   callerParentSessionId: string | null;
   /** The caller session's own access facts; null for non-agent principals. */
   callerAccess: SessionAgentAccessFacts | null;
+  /** The person the caller's turn works for; null for non-agent principals. */
+  person: TurnPerson | null;
 };
 
 function sameScopeSubject(
@@ -273,6 +276,8 @@ export type LiveAgentAttempt = {
   privateSubject: PrivateSubjectId | null;
   /** The turn works for a person who no longer has access to the workspace. */
   personLeft: boolean;
+  /** That person, with what they may do here now; see the fact it is read from. */
+  person: TurnPerson | null;
 };
 
 /** {@link requireLiveAgentAttemptAuthorization}, for requests that read private things. */
@@ -286,7 +291,7 @@ export async function requireLiveAgentAttempt(
   const facts = claims
     ? await readSessionAuthorizationFacts(db, grant, claims.callerSessionId, claims, reads)
     : null;
-  const { actor } = resolveSessionAuthorizationActor(grant, claims, facts);
+  const { actor, person } = resolveSessionAuthorizationActor(grant, claims, facts);
   if (actor.kind !== "agent_attempt" || actor.callerSessionId !== callerSessionId) {
     throw new SessionAuthorizationDeniedError("caller_stale");
   }
@@ -297,6 +302,7 @@ export async function requireLiveAgentAttempt(
     actor,
     privateSubject,
     personLeft: Boolean(actor.initiatingHumanSubjectId) && privateSubject === null,
+    person,
   };
 }
 
@@ -668,6 +674,7 @@ function resolveSessionAuthorizationActor(
       }),
       callerParentSessionId: null,
       callerAccess: null,
+      person: null,
     };
   }
   const callerSession = facts?.caller?.session ?? null;
@@ -702,5 +709,6 @@ function resolveSessionAuthorizationActor(
       agentAccess: callerSession.agentAccess,
       scopeSubjectId: callerSession.scopeSubjectId,
     },
+    person: turn.person,
   };
 }

@@ -111,6 +111,7 @@ describe("App tool consent dialog", () => {
           to: "anyone@example.test",
           cc: "",
           bcc: "hidden@example.test",
+          replyTo: "elsewhere@example.test",
           subject: "",
           attachments: 2,
         },
@@ -122,6 +123,7 @@ describe("App tool consent dialog", () => {
       rows: [
         { label: "To", value: "anyone@example.test" },
         { label: "Bcc", value: "hidden@example.test" },
+        { label: "Reply to", value: "elsewhere@example.test" },
         { label: "Subject", value: "(No subject)" },
         { label: "Attachments", value: "2" },
       ],

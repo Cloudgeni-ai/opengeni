@@ -34,9 +34,9 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use opengeni_agent_proto::v1::StreamFrame;
+use opengeni_agent_proto::v1::{StreamClose, StreamCloseReason, StreamFrame};
 use opengeni_agent_stream::codec::RelayMessage;
-use opengeni_agent_stream::{ChannelKey, PTY_STREAM_PORT};
+use opengeni_agent_stream::{ChannelKey, DESKTOP_STREAM_PORT, PTY_STREAM_PORT};
 
 use crate::config::RelayConfig;
 use crate::metrics::RelayMetrics;
@@ -160,6 +160,10 @@ struct Direction {
     ring: Option<ReplayRing>,
 }
 
+/// The replay kept for a terminal nobody watches and that prints nothing: enough to
+/// draw its screen again.
+const QUIET_TERMINAL_REPLAY_BYTES: usize = 64 * 1024;
+
 /// One live channel: the two sides + the two directional rings + the epoch floor.
 struct LiveChannel {
     agent: Option<Side>,
@@ -177,6 +181,30 @@ struct LiveChannel {
     authority_floor: u64,
     /// When the channel was created / last touched (for half-open reaping).
     last_touch: Instant,
+    /// When the last viewer left, or the channel was created. Read only while no
+    /// viewer is attached.
+    unwatched_since: Instant,
+}
+
+impl LiveChannel {
+    /// Apply the epoch fences: `false` when either claim is below its floor, and
+    /// then no floor moves. Otherwise the floors advance to the claims.
+    fn pass_epoch_fences(&mut self, viewer: ViewerEpochs) -> bool {
+        let authority_stale = viewer
+            .authority
+            .is_some_and(|epoch| epoch < self.authority_floor);
+        let lease_stale = viewer.lease.is_some_and(|epoch| epoch < self.epoch_floor);
+        if authority_stale || lease_stale {
+            return false;
+        }
+        if let Some(epoch) = viewer.authority {
+            self.authority_floor = self.authority_floor.max(epoch);
+        }
+        if let Some(epoch) = viewer.lease {
+            self.epoch_floor = self.epoch_floor.max(epoch);
+        }
+        true
+    }
 }
 
 /// The registry of live channels.
@@ -256,6 +284,7 @@ impl ChannelRegistry {
             epoch_floor: 0,
             authority_floor: 0,
             last_touch: now,
+            unwatched_since: now,
         });
         if fresh {
             self.metrics.channel_opened();
@@ -267,11 +296,7 @@ impl ChannelRegistry {
         // the session authority epoch when the token carries the claim. Both
         // rejections are evaluated BEFORE either floor advances, so a rejected
         // attach never moves a floor.
-        let authority_stale = viewer
-            .authority
-            .is_some_and(|epoch| epoch < chan.authority_floor);
-        let lease_stale = viewer.lease.is_some_and(|epoch| epoch < chan.epoch_floor);
-        if authority_stale || lease_stale {
+        if !chan.pass_epoch_fences(viewer) {
             self.metrics.record_open_rejected();
             // Drop the channel entry if it was created fresh just for this
             // rejected attach and is otherwise empty.
@@ -286,13 +311,6 @@ impl ChannelRegistry {
             }
             return Err(AttachError::StaleEpoch);
         }
-        if let Some(authority_epoch) = viewer.authority {
-            chan.authority_floor = chan.authority_floor.max(authority_epoch);
-        }
-        if let Some(epoch) = viewer.lease {
-            chan.epoch_floor = chan.epoch_floor.max(epoch);
-        }
-
         let gen = ConnGen(
             self.gen_counter
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -327,6 +345,33 @@ impl ChannelRegistry {
             replay,
             gen,
         })
+    }
+
+    /// Apply a renewed token's epoch claims for the live connection `gen`, with the
+    /// same fences as [`attach`](Self::attach). The connection keeps its queue, its
+    /// cursors and its rate budget.
+    ///
+    /// # Errors
+    ///
+    /// [`AttachError::StaleEpoch`] when an epoch is below the floor or a newer
+    /// connection has taken this side over. Nothing changes then.
+    pub fn renew(
+        &self,
+        key: &ChannelKey,
+        role: Role,
+        gen: ConnGen,
+        viewer: ViewerEpochs,
+    ) -> Result<(), AttachError> {
+        let renewed = self
+            .channels()
+            .get_mut(key)
+            .is_some_and(|chan| owns_connection(chan, role, gen) && chan.pass_epoch_fences(viewer));
+        if renewed {
+            Ok(())
+        } else {
+            self.metrics.record_open_rejected();
+            Err(AttachError::StaleEpoch)
+        }
     }
 
     /// Pass a frame or a typed `DesktopInput` from the live `from_role` connection
@@ -486,6 +531,7 @@ impl ChannelRegistry {
             Role::Client => {
                 if chan.client.as_ref().is_some_and(|s| s.gen == gen) {
                     chan.client = None;
+                    chan.unwatched_since = Instant::now();
                     true
                 } else {
                     false
@@ -532,19 +578,58 @@ impl ChannelRegistry {
 
     /// Reap channels whose only side has been half-open longer than the pair
     /// timeout (bounds transient state). Returns how many were reaped.
+    ///
+    /// A desktop nobody watches is reaped although its machine keeps sending: the
+    /// machine is told to close it, which ends the capture. A viewer that comes back
+    /// within the timeout finds the same stream. A terminal is kept for as long as its
+    /// machine is connected, however quiet it is: the command running in it must outlive
+    /// its viewer, and its replay is what a reopened terminal shows. Once it has been
+    /// quiet and unwatched for the timeout, only [`QUIET_TERMINAL_REPLAY_BYTES`] of that
+    /// replay stay, so many such terminals do not fill the relay's memory.
     pub fn reap_half_open(&self, now: Instant) -> usize {
         let mut channels = self.channels();
         let timeout = self.pair_timeout;
+        for (key, chan) in channels.iter_mut() {
+            if key.port == PTY_STREAM_PORT
+                && chan.client.is_none()
+                && now.saturating_duration_since(chan.last_touch.max(chan.unwatched_since))
+                    > timeout
+            {
+                for dir in [&mut chan.to_client, &mut chan.to_agent] {
+                    if let Some(ring) = &mut dir.ring {
+                        ring.shrink_to_tail(QUIET_TERMINAL_REPLAY_BYTES);
+                    }
+                }
+            }
+        }
         let stale: Vec<ChannelKey> = channels
             .iter()
-            .filter(|(_, c)| {
-                let half_open = c.agent.is_none() || c.client.is_none();
-                half_open && now.saturating_duration_since(c.last_touch) > timeout
+            .filter(|(key, c)| {
+                let half_open = if key.port == PTY_STREAM_PORT {
+                    c.agent.is_none()
+                } else {
+                    c.agent.is_none() || c.client.is_none()
+                };
+                let since = if key.port == DESKTOP_STREAM_PORT && c.client.is_none() {
+                    c.unwatched_since
+                } else {
+                    c.last_touch
+                };
+                half_open && now.saturating_duration_since(since) > timeout
             })
             .map(|(k, _)| k.clone())
             .collect();
         for key in &stale {
-            channels.remove(key);
+            let removed = channels.remove(key);
+            if let Some(agent) = removed.and_then(|channel| channel.agent) {
+                if key.port == DESKTOP_STREAM_PORT {
+                    agent.sink.push_final(RelayMessage::Close(StreamClose {
+                        channel_id: key.channel_id.clone(),
+                        reason: StreamCloseReason::Normal as i32,
+                        message: "nobody is watching".to_string(),
+                    }));
+                }
+            }
             self.metrics.channel_closed();
         }
         stale.len()
@@ -1251,6 +1336,120 @@ mod tests {
         assert!(!reg.is_paired(&key()));
     }
 
+    /// A channel's machine sends a frame every second for `seconds`, with the reaper
+    /// running; whether the channel is still there afterwards.
+    fn sends_for(reg: &ChannelRegistry, key: &ChannelKey, start: Instant, seconds: u64) -> bool {
+        for second in 0..=seconds {
+            let now = start + Duration::from_secs(second);
+            let gen = match reg.channels().get(key) {
+                Some(channel) => channel.agent.as_ref().expect("agent attached").gen,
+                None => return false,
+            };
+            reg.try_forward(key, Role::Agent, gen, &frame(second, "frame"), now);
+            reg.reap_half_open(now);
+        }
+        reg.channels().contains_key(key)
+    }
+
+    #[tokio::test]
+    async fn a_desktop_nobody_watches_is_closed_after_the_pair_timeout() {
+        let reg = registry(); // The pair timeout is 5 seconds.
+        let desktop = ChannelKey {
+            port: DESKTOP_STREAM_PORT,
+            ..key()
+        };
+        let start = Instant::now();
+        let (agent_tx, mut agent_rx) = channel(16, 1024);
+        reg.attach(
+            &desktop,
+            Role::Agent,
+            ViewerEpochs::default(),
+            0,
+            agent_tx,
+            start,
+        )
+        .unwrap();
+        assert!(
+            sends_for(&reg, &desktop, start, 5),
+            "a viewer may still come"
+        );
+
+        // Watched: it stays for as long as the viewer does.
+        let (client_tx, _client_rx) = channel(16, 1024);
+        let viewer = reg
+            .attach(
+                &desktop,
+                Role::Client,
+                ViewerEpochs::lease_only(0),
+                0,
+                client_tx,
+                start,
+            )
+            .unwrap();
+        assert!(sends_for(&reg, &desktop, start, 60));
+        assert!(agent_rx.try_recv().is_none());
+
+        // The time counts from when the viewer left, not from the channel's start.
+        reg.detach(&desktop, Role::Client, viewer.gen);
+        let left = Instant::now();
+        assert!(sends_for(&reg, &desktop, left, 4));
+        assert!(!sends_for(&reg, &desktop, left, 7));
+        assert!(matches!(
+            agent_rx.recv().await,
+            Some(RelayMessage::Close(close)) if close.channel_id == desktop.channel_id
+        ));
+        assert_eq!(reg.metrics().live_channels(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_terminal_without_a_viewer_is_kept() {
+        let reg = registry();
+        let start = Instant::now();
+        let (agent_tx, mut agent_rx) = channel(16, 1024);
+        reg.attach(
+            &key(),
+            Role::Agent,
+            ViewerEpochs::default(),
+            0,
+            agent_tx,
+            start,
+        )
+        .unwrap();
+        assert!(sends_for(&reg, &key(), start, 600));
+        assert!(agent_rx.try_recv().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_quiet_terminal_without_a_viewer_keeps_only_its_last_output() {
+        let reg = registry();
+        let start = Instant::now();
+        let (agent_tx, _agent_rx) = channel(16, 1024);
+        let agent = reg
+            .attach(
+                &key(),
+                Role::Agent,
+                ViewerEpochs::default(),
+                0,
+                agent_tx,
+                start,
+            )
+            .unwrap();
+        let held = || -> Vec<u64> {
+            let channels = reg.channels();
+            let replay = replay_dir(&channels[&key()].to_client, 0);
+            replay.iter().map(|frame| frame.seq).collect()
+        };
+        let output = "x".repeat(8 * 1024);
+        for seq in 0..60 {
+            reg.try_forward(&key(), Role::Agent, agent.gen, &frame(seq, &output), start);
+        }
+        reg.reap_half_open(start);
+        assert_eq!(held(), (0..60).collect::<Vec<_>>(), "within the timeout");
+
+        assert_eq!(reg.reap_half_open(start + Duration::from_secs(3600)), 0);
+        assert_eq!(held(), (52..60).collect::<Vec<_>>());
+    }
+
     #[tokio::test]
     async fn authority_floor_rejects_stale_and_ignores_absent_claims() {
         let reg = registry();
@@ -1300,5 +1499,30 @@ mod tests {
             now,
         )
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_renewal_passes_the_same_epoch_fences_as_an_attach() {
+        let reg = registry();
+        let (_agent, _agent_rx, _client_rx) = attach_pair(&reg, &key(), 4);
+        let client = live_gen(&reg, &key(), Role::Client);
+        let renew =
+            |gen, epoch| reg.renew(&key(), Role::Client, gen, ViewerEpochs::lease_only(epoch));
+        renew(client, 3).expect("a newer epoch");
+        assert_eq!(renew(client, 2), Err(AttachError::StaleEpoch));
+        renew(client, 3).expect("the refused renewal changed nothing");
+
+        // A connection that was replaced cannot renew.
+        let (tx, _rx) = channel(4, 1024);
+        reg.attach(
+            &key(),
+            Role::Client,
+            ViewerEpochs::lease_only(3),
+            0,
+            tx,
+            Instant::now(),
+        )
+        .unwrap();
+        assert_eq!(renew(client, 9), Err(AttachError::StaleEpoch));
     }
 }

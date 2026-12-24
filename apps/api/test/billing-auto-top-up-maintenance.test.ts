@@ -119,6 +119,242 @@ function deps(overrides: Parameters<typeof testSettings>[0] = {}): ApiRouteDeps 
   return { db: {}, settings: testSettings(overrides) } as ApiRouteDeps;
 }
 
+/** Ids that sort like the database's. */
+const ids = (count: number, prefix = "") =>
+  Array.from({ length: count }, (_, i) => `${prefix}${String(i).padStart(6, "0")}`);
+/** A database list: sorted, after the cursor, at most `limit`. */
+const listed = (current: () => Iterable<string>) => async (after: string | null, limit: number) =>
+  [...current()]
+    .sort()
+    .filter((id) => after === null || id > after)
+    .slice(0, limit);
+const noDiscovery = async (): Promise<string[]> => {
+  throw new Error("The plain walk must not run");
+};
+const noErrors = (error: unknown) => {
+  throw error;
+};
+
+test("a pass starts at most 50 charges, and the next passes reach everyone else once", async () => {
+  const waiting = new Set(ids(120));
+  const passes: number[] = [];
+  let processed: string[] = [];
+  const runner = billingAutoTopUpMaintenance({
+    discover: noDiscovery,
+    due: async () => ({ unfinished: async () => [], fresh: listed(() => waiting) }),
+    process: async (id) => {
+      processed.push(id);
+      waiting.delete(id);
+      return "worked";
+    },
+    onError: noErrors,
+  });
+  const all: string[] = [];
+  for (let pass = 0; pass < 4; pass++) {
+    processed = [];
+    await runner.run();
+    passes.push(processed.length);
+    all.push(...processed);
+  }
+  expect(passes).toEqual([50, 50, 20, 0]);
+  expect(all.sort()).toEqual(ids(120));
+});
+
+test("listed organizations with nothing to do cost no budget, so one pass gets past all of them", async () => {
+  const idle = new Set(ids(230));
+  const last = "zz-needs-credit";
+  const processed: string[] = [];
+  const runner = billingAutoTopUpMaintenance({
+    discover: noDiscovery,
+    due: async () => ({ unfinished: async () => [], fresh: listed(() => [...idle, last]) }),
+    process: async (id) => {
+      processed.push(id);
+      return id === last ? "worked" : "idle";
+    },
+    onError: noErrors,
+  });
+  await runner.run();
+  // Once around, wherever the walk began: each organization exactly once.
+  expect(processed.sort()).toEqual([...ids(230), last]);
+});
+
+test("a pass checks at most 1,000 listed organizations, and the next passes continue from there", async () => {
+  const idle = ids(2_300);
+  const passes: string[][] = [];
+  const runner = billingAutoTopUpMaintenance({
+    discover: noDiscovery,
+    due: async () => ({ unfinished: async () => [], fresh: listed(() => idle) }),
+    process: async (id) => {
+      passes.at(-1)!.push(id);
+      return "idle";
+    },
+    onError: noErrors,
+  });
+  for (let pass = 0; pass < 3; pass++) {
+    passes.push([]);
+    await runner.run();
+  }
+  expect(passes.map((pass) => pass.length)).toEqual([1_000, 1_000, 1_000]);
+  expect(new Set(passes.slice(0, 2).flat()).size).toBe(2_000);
+  expect([...new Set(passes.flat())].sort()).toEqual(idle);
+});
+
+test("organizations whose charge keeps failing cannot keep others waiting", async () => {
+  const broken = new Set(ids(60, "a"));
+  const waiting = new Set([...broken, ...ids(40, "b")]);
+  const charged: string[] = [];
+  let attempts = 0;
+  const runner = billingAutoTopUpMaintenance({
+    discover: noDiscovery,
+    due: async () => ({ unfinished: async () => [], fresh: listed(() => waiting) }),
+    process: async (id) => {
+      attempts++;
+      if (broken.has(id)) throw new Error("Stripe is unavailable");
+      waiting.delete(id);
+      charged.push(id);
+      return "worked";
+    },
+    onError: () => {},
+  });
+  await runner.run();
+  expect(attempts).toBe(50);
+  await runner.run();
+  expect(attempts).toBe(100);
+  expect(charged.sort()).toEqual(ids(40, "b"));
+});
+
+test("unfinished payments go first, rotate, and leave half the budget for new charges", async () => {
+  const stuck = ids(60, "s");
+  const fresh = ids(200, "f");
+  let pass: string[] = [];
+  const runner = billingAutoTopUpMaintenance({
+    discover: noDiscovery,
+    due: async () => ({ unfinished: listed(() => stuck), fresh: listed(() => fresh) }),
+    process: async (id) => {
+      pass.push(id);
+      return "worked";
+    },
+    onError: noErrors,
+  });
+  const seen: string[] = [];
+  for (const expected of [25, 25, 10, 25]) {
+    pass = [];
+    await runner.run();
+    expect(pass).toHaveLength(50);
+    expect(pass.slice(0, expected).every((id) => id.startsWith("s"))).toBe(true);
+    expect(pass.slice(expected).every((id) => id.startsWith("f"))).toBe(true);
+    seen.push(...pass.slice(0, expected));
+  }
+  expect(seen).toEqual([...stuck, ...stuck.slice(0, 25)]);
+});
+
+test("an organization gets one turn per pass, so a finished payment is not followed at once by a new charge", async () => {
+  let pending = true;
+  const processed: string[] = [];
+  const runner = billingAutoTopUpMaintenance({
+    discover: noDiscovery,
+    due: async () => ({
+      unfinished: async () => (pending ? ["org"] : []),
+      fresh: listed(() => (pending ? [] : ["org"])),
+    }),
+    process: async (id) => {
+      processed.push(id);
+      pending = false;
+      return "worked";
+    },
+    onError: noErrors,
+  });
+  await runner.run();
+  expect(processed).toEqual(["org"]);
+  await runner.run();
+  expect(processed).toEqual(["org", "org"]);
+});
+
+test("without the list the plain walk continues; with it, the plain walk stops", async () => {
+  let available = false;
+  const discovered: (string | null)[] = [];
+  const processed: string[] = [];
+  const runner = billingAutoTopUpMaintenance({
+    discover: async (after, limit) => {
+      discovered.push(after);
+      expect(limit).toBe(50);
+      return ["every-organization"];
+    },
+    due: async () =>
+      available ? { unfinished: async () => [], fresh: listed(() => ["due"]) } : null,
+    process: async (id) => {
+      processed.push(id);
+      return "worked";
+    },
+    onError: noErrors,
+  });
+  await runner.run();
+  available = true;
+  await runner.run();
+  expect(discovered).toEqual([null]);
+  expect(processed).toEqual(["every-organization", "due"]);
+});
+
+test("a failing list falls back within the same budget and gives nobody a second turn", async () => {
+  const limits: number[] = [];
+  const processed: string[] = [];
+  const errors: unknown[] = [];
+  const runner = billingAutoTopUpMaintenance({
+    discover: async (_after, limit) => {
+      limits.push(limit);
+      return ["both", "other"];
+    },
+    due: async () => ({
+      unfinished: async () => ["both"],
+      fresh: async () => {
+        throw new Error("statement timeout");
+      },
+    }),
+    process: async (id) => {
+      processed.push(id);
+      return "worked";
+    },
+    onError: (error) => {
+      errors.push(error);
+    },
+  });
+  await runner.run();
+  expect(limits).toEqual([49]);
+  expect(processed).toEqual(["both", "other"]);
+  expect(errors).toHaveLength(1);
+});
+
+test("with new charges off only unfinished payments are looked at", async () => {
+  const processed: string[] = [];
+  const runner = billingAutoTopUpMaintenance({
+    discover: noDiscovery,
+    due: async () => ({ unfinished: async () => ["pending"], fresh: null }),
+    process: async (id) => {
+      processed.push(id);
+      return "worked";
+    },
+    onError: noErrors,
+  });
+  await runner.run();
+  expect(processed).toEqual(["pending"]);
+});
+
+test("stopping ends the list walk after the organization in progress", async () => {
+  const processed: string[] = [];
+  const runner = billingAutoTopUpMaintenance({
+    discover: noDiscovery,
+    due: async () => ({ unfinished: async () => [], fresh: listed(() => ids(10)) }),
+    process: async (id) => {
+      processed.push(id);
+      void runner.stop();
+      return "worked";
+    },
+    onError: noErrors,
+  });
+  await runner.run();
+  expect(processed).toHaveLength(1);
+});
+
 test("startup requires Stripe configuration, not the fresh-charge activation flag", async () => {
   let starts = 0,
     runs = 0;
@@ -151,6 +387,28 @@ test("startup requires Stripe configuration, not the fresh-charge activation fla
   } finally {
     handle?.stop();
   }
+});
+
+test("a failing list is reported with its database code, never its text", async () => {
+  const warnings: unknown[][] = [];
+  const configured = {
+    ...deps({ billingMode: "stripe", stripeSecretKey: "sk_test_fixture" }),
+    db: {
+      execute: async () => {
+        throw new Error("Failed query", {
+          cause: Object.assign(new Error("customer-123 timed out"), { code: "57014" }),
+        });
+      },
+    },
+    observability: { warn: (...args: unknown[]) => warnings.push(args) },
+  } as unknown as ApiRouteDeps;
+  await startBillingAutoTopUpMaintenance(configured)!.stop();
+  expect(warnings.length).toBeGreaterThan(0);
+  for (const warning of warnings)
+    expect(warning).toEqual([
+      "Automatic top-up could not list organizations",
+      { sqlState: "57014" },
+    ]);
 });
 
 test("duplicate application startup shares a handle; stopping allows a clean restart", () => {

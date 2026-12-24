@@ -1,12 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import ExcelJS from "exceljs";
 
+import { leftOutOnImport } from "../src/office-left-out";
+import { inspectXml } from "../src/spreadsheet-xlsx-codec/inspect-xml";
+import { detectOpaqueXmlFeature } from "../src/spreadsheet-xlsx-codec/opaque-features";
+import { DEFAULT_XLSX_IMPORT_LIMITS } from "../src/spreadsheet-xlsx-codec/options";
 import {
   SpreadsheetFidelityError,
   SpreadsheetFile,
   SpreadsheetSecurityError,
 } from "../src/spreadsheet-file";
 import { InvalidSpreadsheetImageError, Workbook } from "../src/spreadsheet";
+import { preflightXlsx } from "../src/spreadsheet-xlsx-codec/preflight";
+import { importWorkbook, loadExcelWorkbook } from "../src/spreadsheet-xlsx-codec/workbook";
 
 describe("XLSX codec", () => {
   test("exports an empty workbook as one blank sheet, since XLSX requires a sheet", async () => {
@@ -35,6 +41,79 @@ describe("XLSX codec", () => {
     const imported = await SpreadsheetFile.importXlsx(exported);
     expect(imported.worksheets.getItem("S").getRange("A1:G1").values).toEqual([texts]);
     expect(imported.worksheets.getItem("S").getRange("A3:G4").values).toEqual([texts, texts]);
+  });
+
+  test("limits the text that cells repeat, plain or rich", async () => {
+    const workbookOf = async (value: ExcelJS.CellValue, cells: number): Promise<Uint8Array> => {
+      const source = new ExcelJS.Workbook();
+      const sheet = source.addWorksheet("S");
+      for (let row = 1; row <= cells; row += 1) sheet.getCell(row, 1).value = value;
+      return new Uint8Array(await source.xlsx.writeBuffer({ useSharedStrings: true } as never));
+    };
+    const text = "ab c".repeat(8_000);
+    const rich = { richText: [{ text }, { font: { bold: true }, text: "end" }] };
+    for (const [value, expected] of [
+      [text, text],
+      [rich, `${text}end`],
+    ] as const) {
+      const imported = await SpreadsheetFile.importXlsx(await workbookOf(value, 20));
+      expect(imported.worksheets.getItem("S").getRange("A20").values).toEqual([[expected]]);
+      await expect(
+        SpreadsheetFile.importXlsx(await workbookOf(value, 1_100)),
+      ).rejects.toMatchObject({
+        code: "limit-exceeded",
+        message: "This workbook is too large: its cells repeat too much text",
+      });
+    }
+  });
+
+  test("limits the bytes of all cell text", async () => {
+    const workbookOf = async (cells: number): Promise<Uint8Array> => {
+      const source = new ExcelJS.Workbook();
+      const sheet = source.addWorksheet("S");
+      const text = "\u6f22".repeat(30_000);
+      for (let row = 1; row <= cells; row += 1) sheet.getCell(row, 1).value = text;
+      return new Uint8Array(await source.xlsx.writeBuffer({ useSharedStrings: true } as never));
+    };
+    const imported = await SpreadsheetFile.importXlsx(await workbookOf(300));
+    expect(imported.worksheets.getItem("S").getRange("A300").values).toEqual([
+      ["\u6f22".repeat(30_000)],
+    ]);
+    // Below the limit on repeated characters.
+    await expect(SpreadsheetFile.importXlsx(await workbookOf(760))).rejects.toMatchObject({
+      code: "limit-exceeded",
+      message: "This workbook is too large: its cells hold too much text",
+    });
+  });
+
+  test("limits the rule text that validated cells repeat", async () => {
+    const workbookOf = async (cells: number): Promise<Uint8Array> => {
+      const source = new ExcelJS.Workbook();
+      const sheet = source.addWorksheet("S");
+      const rule = {
+        type: "list" as const,
+        formulae: ['"Yes,No"'],
+        prompt: "p".repeat(20_000),
+        error: "e".repeat(20_000),
+      };
+      for (let row = 1; row <= cells; row += 1) {
+        sheet.getCell(row, 1).value = row;
+        sheet.getCell(row, 1).dataValidation = rule;
+      }
+      return new Uint8Array(await source.xlsx.writeBuffer());
+    };
+    const imported = await SpreadsheetFile.importXlsx(await workbookOf(1_700));
+    const rules = imported.worksheets.getItem("S").dataValidations.all();
+    expect(rules).toHaveLength(1_700);
+    expect(rules[19]!.config.rule).toMatchObject({
+      type: "list",
+      values: ["Yes", "No"],
+      prompt: "p".repeat(20_000),
+    });
+    await expect(SpreadsheetFile.importXlsx(await workbookOf(3_300))).rejects.toMatchObject({
+      code: "limit-exceeded",
+      message: "This workbook is too large: its data validation rules repeat too much text",
+    });
   });
 
   test("imports a sheet without a saved view", async () => {
@@ -112,6 +191,299 @@ describe("XLSX codec", () => {
     expect(imported.toJSON().comments.map((thread) => thread.comments[0]?.text)).toEqual([
       "Check this",
     ]);
+  });
+
+  test("resolves every valid spelling of a part's path and never leaves a linked part out", async () => {
+    const { bytes, relationships } = await linkedXlsx();
+    const targets: Record<string, string> = {
+      "worksheets/sheet1.xml": "xl/_rels/workbook.xml.rels",
+      "../tables/table1.xml": relationships,
+      "../drawings/drawing1.xml": relationships,
+      "../media/image1.png": "xl/drawings/_rels/drawing1.xml.rels",
+    };
+    for (const [target, part] of Object.entries(targets)) {
+      const path = target.replace(/^\.\.\//, "");
+      for (const spelling of [
+        `/xl/${path}`,
+        `/xl/../xl/${path}`,
+        `/xl/./${path}`,
+        `${target.startsWith("../") ? "../" : ""}theme/../${path}`,
+        target.replace(path, path.toUpperCase().replace("PNG", "png").replace("XML", "xml")),
+      ]) {
+        const imported = await SpreadsheetFile.importXlsx(
+          await editXlsx(bytes, {
+            [part]: (xml) => xml.replace(`Target="${target}"`, `Target="${spelling}"`),
+          }),
+        );
+        const sheet = imported.worksheets.getItem("S");
+        expect(sheet.getRange("A1:B2").values).toEqual([
+          ["Item", "Cost"],
+          ["Pen", 3],
+        ]);
+        expect(sheet.tables.items.map((table) => table.name)).toEqual(["T1"]);
+        expect(sheet.images.items).toHaveLength(1);
+
+        const again = await SpreadsheetFile.importXlsx(await SpreadsheetFile.exportXlsx(imported));
+        const sheetAgain = again.worksheets.getItem("S");
+        expect(sheetAgain.getRange("A1:B2").values).toEqual(sheet.getRange("A1:B2").values);
+        expect(sheetAgain.tables.items.map((table) => table.name)).toEqual(["T1"]);
+        expect(sheetAgain.images.items).toHaveLength(1);
+      }
+      for (const hostile of [
+        `/../xl/${path}`,
+        `../../../${path}`,
+        `//xl/${path}`,
+        `/xl/%2e%2e/xl/${path}`,
+        `/xl\\${path}`,
+        `file:///xl/${path}`,
+        `/xl/missing/${path}`,
+      ]) {
+        await expect(
+          SpreadsheetFile.importXlsx(
+            await editXlsx(bytes, {
+              [part]: (xml) => xml.replace(`Target="${target}"`, `Target="${hostile}"`),
+            }),
+          ),
+        ).rejects.toBeInstanceOf(SpreadsheetSecurityError);
+      }
+    }
+
+    // ExcelJS reads only the part names Excel writes.
+    for (const [from, to, part] of [
+      ["worksheets/sheet1.xml", "worksheets/data.xml", "xl/_rels/workbook.xml.rels"],
+      ["tables/table1.xml", "tables/costs.xml", relationships],
+      ["drawings/drawing1.xml", "drawings/my-drawing.xml", relationships],
+      ["media/image1.png", "media/my-image.png", "xl/drawings/_rels/drawing1.xml.rels"],
+      ["sharedStrings.xml", "SharedStrings.xml", "xl/_rels/workbook.xml.rels"],
+      ["styles.xml", "Styles.xml", "xl/_rels/workbook.xml.rels"],
+    ] as const) {
+      const relationshipPart = (name: string) =>
+        `xl/${name.replace(/\/([^/]+)$/, "/_rels/$1.rels")}`;
+      await expect(
+        SpreadsheetFile.importXlsx(
+          await editXlsx(
+            bytes,
+            {
+              [part]: (xml) => xml.replace(from, to),
+              "[Content_Types].xml": (xml) => xml.replace(from, to),
+            },
+            { [`xl/${from}`]: `xl/${to}`, [relationshipPart(from)]: relationshipPart(to) },
+          ),
+        ),
+      ).rejects.toMatchObject({ code: "invalid-package", entryName: `xl/${to}` });
+    }
+
+    // Elements with a namespace prefix are valid, but ExcelJS cannot read them.
+    await expect(
+      SpreadsheetFile.importXlsx(
+        await editXlsx(bytes, {
+          "xl/worksheets/sheet1.xml": () =>
+            '<x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><x:sheetData/></x:worksheet>',
+        }),
+      ),
+    ).rejects.toBeInstanceOf(SpreadsheetSecurityError);
+  });
+
+  test("opens workbooks with a thumbnail and printer settings, and reports both", async () => {
+    const { bytes, relationships } = await linkedXlsx();
+    const printerType =
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings";
+    const withParts = (
+      thumbnailType = "image/jpeg",
+      binType = printerType,
+      thumbnailTarget = "docProps/thumbnail.jpeg",
+      printerTarget = "../printerSettings/printerSettings1.bin",
+    ) =>
+      editXlsx(
+        bytes,
+        {
+          "[Content_Types].xml": (xml) =>
+            xml
+              .replace(/<Default Extension="(?:jpe?g|bin)"[^>]*>/g, "")
+              .replace(
+                "</Types>",
+                `<Default Extension="jpeg" ContentType="${thumbnailType}"/><Default Extension="bin" ContentType="${binType}"/></Types>`,
+              ),
+          "_rels/.rels": (xml) =>
+            xml.replace(
+              "</Relationships>",
+              `<Relationship Id="thumb" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail" Target="${thumbnailTarget}"/></Relationships>`,
+            ),
+          [relationships]: (xml) =>
+            xml.replace(
+              "</Relationships>",
+              `<Relationship Id="printer" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/printerSettings" Target="${printerTarget}"/></Relationships>`,
+            ),
+        },
+        {},
+        {
+          "docProps/thumbnail.jpeg": new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+          "xl/printerSettings/printerSettings1.bin": new Uint8Array([1, 2, 3]),
+        },
+      );
+
+    const imported = await SpreadsheetFile.importXlsx(await withParts());
+    const plain = await SpreadsheetFile.importXlsx(bytes);
+    expect(JSON.stringify(imported.worksheets.getItem("S").getRange("A1:D4").values)).toBe(
+      JSON.stringify(plain.worksheets.getItem("S").getRange("A1:D4").values),
+    );
+    const parts = SpreadsheetFile.fidelityReport(imported).flatMap((issue) => issue.parts ?? []);
+    expect(parts).toContain("docProps/thumbnail.jpeg");
+    expect(parts).toContain("xl/printerSettings/printerSettings1.bin");
+    await expect(
+      SpreadsheetFile.importXlsx(await withParts(), { unsupportedContent: "error" }),
+    ).rejects.toBeInstanceOf(SpreadsheetFidelityError);
+
+    for (const hostile of [
+      withParts("image/svg+xml"),
+      withParts("text/plain"),
+      withParts("image/jpeg", "application/vnd.ms-office.activeX"),
+      withParts("image/jpeg", "application/octet-stream"),
+      withParts("image/jpeg", printerType, "https://example.com/thumbnail.jpeg"),
+      withParts("image/jpeg", printerType, "xl/printerSettings/printerSettings1.bin"),
+      withParts("image/jpeg", printerType, undefined, "../../docProps/thumbnail.jpeg"),
+    ]) {
+      await expect(SpreadsheetFile.importXlsx(await hostile)).rejects.toBeInstanceOf(
+        SpreadsheetSecurityError,
+      );
+    }
+    for (const name of ["xl/printerSettings/run.exe", "xl/other/printerSettings1.bin"]) {
+      await expect(
+        SpreadsheetFile.importXlsx(await editXlsx(bytes, {}, {}, { [name]: new Uint8Array([1]) })),
+      ).rejects.toBeInstanceOf(SpreadsheetSecurityError);
+    }
+  });
+
+  test("imports a picture stored with the shorter JPEG extension", async () => {
+    const source = new ExcelJS.Workbook();
+    const sheet = source.addWorksheet("S");
+    const imageId = source.addImage({ base64: ONE_PIXEL_JPEG, extension: "jpeg" });
+    sheet.addImage(imageId, { tl: { col: 1, row: 1 }, ext: { width: 4, height: 4 } });
+    const imported = await SpreadsheetFile.importXlsx(
+      await editXlsx(
+        new Uint8Array(await source.xlsx.writeBuffer()),
+        {
+          "[Content_Types].xml": (xml) =>
+            xml
+              .replace(/<Default Extension="jpe?g"[^>]*>/g, "")
+              .replace("</Types>", '<Default Extension="jpg" ContentType="image/jpeg"/></Types>'),
+          "xl/drawings/_rels/drawing1.xml.rels": (xml) => xml.replace("image1.jpeg", "image1.jpg"),
+        },
+        { "xl/media/image1.jpeg": "xl/media/image1.jpg" },
+      ),
+    );
+    expect(
+      imported.worksheets.getItem("S").images.items.map((image) => image.config.contentType),
+    ).toEqual(["image/jpeg"]);
+  });
+
+  test("names what the stored copy leaves out, and nothing for a plain workbook", async () => {
+    type Sheet = ExcelJS.Worksheet;
+    const leftOut = async (
+      build: (sheet: Sheet, workbook: ExcelJS.Workbook) => void,
+      edit: (bytes: Uint8Array) => Promise<Uint8Array> = async (bytes) => bytes,
+    ): Promise<readonly string[]> => {
+      const source = new ExcelJS.Workbook();
+      const sheet = source.addWorksheet("S");
+      sheet.getCell("A1").value = "Name";
+      sheet.getCell("B1").value = 2;
+      sheet.getCell("C1").value = { formula: "B1*2", result: 4 };
+      build(sheet, source);
+      const bytes = await edit(new Uint8Array(await source.xlsx.writeBuffer()));
+      return leftOutOnImport(await SpreadsheetFile.importXlsx(bytes));
+    };
+    const otherDefaultFont = (bytes: Uint8Array): Promise<Uint8Array> =>
+      editXlsx(bytes, {
+        "xl/styles.xml": (xml) => {
+          const edited = xml.replace('<name val="Calibri"/>', '<name val="Arial"/>');
+          expect(edited).not.toBe(xml);
+          return edited;
+        },
+      });
+    const picture = (sheet: Sheet, workbook: ExcelJS.Workbook): void => {
+      const id = workbook.addImage({ base64: ONE_PIXEL_JPEG, extension: "jpeg" });
+      sheet.addImage(id, { tl: { col: 1, row: 1 }, ext: { width: 4, height: 4 } });
+    };
+    const textBox = (bytes: Uint8Array): Promise<Uint8Array> =>
+      editXlsx(bytes, {
+        "xl/drawings/drawing1.xml": (xml) =>
+          xml.replace(
+            "</xdr:wsDr>",
+            '<xdr:absoluteAnchor><xdr:pos x="0" y="0"/><xdr:ext cx="9525" cy="9525"/><xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="9" name="Box"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr><xdr:spPr/></xdr:sp><xdr:clientData/></xdr:absoluteAnchor></xdr:wsDr>',
+          ),
+      });
+
+    expect(await leftOut(() => {})).toEqual([]);
+    expect(await leftOut(() => {}, otherDefaultFont)).toEqual([]);
+    expect(await leftOut(picture, textBox)).toEqual(["pictures", "shapes"]);
+    expect(
+      await leftOut(
+        () => {},
+        (bytes) =>
+          editXlsx(bytes, {
+            "xl/worksheets/sheet1.xml": (xml) =>
+              xml.replace(
+                "</sheetData>",
+                '</sheetData><hyperlinks><hyperlink ref="A1" location="S!B1"/></hyperlinks>',
+              ),
+          }),
+      ),
+    ).toEqual(["clickable_links"]);
+    const yellow: ExcelJS.Fill = {
+      type: "pattern",
+      pattern: "solid",
+      fgColor: { argb: "FFFFFF00" },
+    };
+    const cases: ReadonlyArray<readonly [string, (sheet: Sheet, book: ExcelJS.Workbook) => void]> =
+      [
+        [
+          "table_features",
+          (sheet) =>
+            sheet.addTable({ name: "T", ref: "E1", columns: [{ name: "Head" }], rows: [[1]] }),
+        ],
+        ["comments", (sheet) => (sheet.getCell("A1").note = "Check this")],
+        ["pictures", picture],
+        ["formatting", (sheet) => (sheet.getCell("A1").font = { bold: true })],
+        ["formatting", (sheet) => (sheet.getCell("B1").numFmt = "0.00%")],
+        ["formatting", (sheet) => (sheet.getCell("B1").fill = yellow)],
+        ["formatting", (sheet) => (sheet.getCell("B1").border = { top: { style: "thin" } })],
+        ["formatting", (sheet) => (sheet.getCell("A1").alignment = { horizontal: "center" })],
+        ["formatting", (sheet) => (sheet.getCell("B9").fill = yellow)],
+        ["formatting", (sheet) => Object.assign(sheet.getRow(9), { height: 15, fill: yellow })],
+        ["formatting", (sheet) => (sheet.getColumn(9).fill = yellow)],
+        ["formatting", (sheet) => (sheet.properties.tabColor = { argb: "FFFF0000" })],
+        ["formatting", (sheet) => (sheet.views = [{ state: "normal", showGridLines: false }])],
+        ["merged_cells", (sheet) => sheet.mergeCells("A3:B3")],
+        ["filters", (sheet) => (sheet.autoFilter = "A1:C1")],
+        ["protection", (sheet) => void sheet.protect("", {})],
+        ["page_setup", (sheet) => (sheet.headerFooter.oddFooter = "Page &P")],
+        ["page_setup", (sheet) => (sheet.pageSetup.orientation = "landscape")],
+        ["page_setup", (sheet) => (sheet.pageSetup.printArea = "A1:B2")],
+        ["page_setup", (sheet) => sheet.getRow(1).addPageBreak()],
+        ["named_ranges", (_sheet, workbook) => workbook.definedNames.add("S!$A$1", "Total")],
+        ["groups", (sheet) => (sheet.getRow(1).outlineLevel = 1)],
+        ["groups", (sheet) => (sheet.getColumn(2).outlineLevel = 1)],
+        ["frozen_panes", (sheet) => (sheet.views = [{ state: "frozen", ySplit: 1 }])],
+        [
+          "input_rules",
+          (sheet) =>
+            (sheet.getCell("A5").dataValidation = {
+              type: "list",
+              allowBlank: true,
+              formulae: ['"Yes,No"'],
+            }),
+        ],
+        ["hidden_state", (sheet) => (sheet.getRow(1).hidden = true)],
+        ["hidden_state", (sheet) => (sheet.getColumn(2).hidden = true)],
+        [
+          "hidden_state",
+          (_sheet, workbook) => workbook.addWorksheet("Hidden", { state: "hidden" }).id,
+        ],
+        ["formulas", (sheet) => sheet.fillFormula("D1:D3", "B1*2", [4, 0, 0])],
+      ];
+    for (const [index, [kind, build]] of cases.entries()) {
+      expect([index, await leftOut(build)]).toEqual([index, [kind]]);
+    }
   });
 
   test("imports a merged value once", async () => {
@@ -524,6 +896,142 @@ describe("XLSX codec", () => {
 });
 
 describe("XLSX security preflight", () => {
+  // The names are written out here on purpose: a name dropped from the source must fail.
+  test("refuses every active or externally connected element", () => {
+    const inspect = (path: string, xml: string) => () =>
+      inspectXml(xml, path, DEFAULT_XLSX_IMPORT_LIMITS, new Map([[path, path]]));
+    const sheet = "xl/worksheets/sheet1.xml";
+    for (const name of [
+      "oleObject",
+      "oleObjects",
+      "controls",
+      "control",
+      "activeX",
+      "externalLink",
+      "externalData",
+      "connection",
+      "connections",
+      "queryTable",
+      "webExtension",
+    ])
+      expect(inspect(sheet, `<x><${name}/></x>`)).toThrow(
+        "Active or externally connected OOXML is unsupported",
+      );
+    expect(inspect(sheet, "<x><sheetData/></x>")).not.toThrow();
+
+    const vml = "xl/drawings/vmlDrawing1.vml";
+    for (const element of ["<imagedata/>", "<OLEObject/>", '<shape href="a"/>', '<shape src="a"/>'])
+      expect(inspect(vml, `<x>${element}</x>`)).toThrow(
+        "Active or linked VML content is unsupported",
+      );
+    expect(inspect(vml, '<x><shape id="a"/></x>')).not.toThrow();
+  });
+
+  test("names every feature an edited export would lose", () => {
+    const detect = (
+      path: string,
+      name: string,
+      attributes: Record<string, string> = {},
+      parents: string[] = [],
+    ) => {
+      const features = new Set<string>();
+      detectOpaqueXmlFeature(
+        path,
+        name,
+        new Map(Object.entries(attributes)),
+        [...parents, name],
+        features,
+      );
+      return [...features];
+    };
+    const sheet = "xl/worksheets/sheet1.xml";
+    const styles = "xl/styles.xml";
+    const table = "xl/tables/table1.xml";
+    const drawing = "xl/drawings/drawing1.xml";
+    const theme = "xl/theme/theme1.xml";
+
+    for (const name of [
+      "hyperlinks",
+      "hyperlink",
+      "sheetProtection",
+      "protectedRanges",
+      "autoFilter",
+      "sortState",
+      "printOptions",
+      "headerFooter",
+      "rowBreaks",
+      "colBreaks",
+      "selection",
+    ])
+      expect(detect(sheet, name)).toEqual([`worksheet-${name}`]);
+    for (const name of ["hidden", "outlineLevel", "collapsed", "s", "customFormat"])
+      expect(detect(sheet, "row", { [name]: "1" })).toEqual(["row-metadata"]);
+    for (const name of ["hidden", "outlineLevel", "collapsed", "style", "bestFit"])
+      expect(detect(sheet, "col", { [name]: "1" })).toEqual(["column-metadata"]);
+    expect(detect(sheet, "sheetView", { zoomScale: "80" })).toEqual(["worksheet-view-state"]);
+    expect(detect(sheet, "pane", { state: "split" })).toEqual(["worksheet-pane-state"]);
+    expect(detect(sheet, "pane", { activePane: "topRight" })).toEqual(["worksheet-pane-state"]);
+    for (const name of [
+      "gradientFill",
+      "protection",
+      "vertical",
+      "horizontal",
+      "strike",
+      "outline",
+      "shadow",
+      "condense",
+      "extend",
+      "vertAlign",
+    ])
+      expect(detect(styles, name)).toEqual(["advanced-cell-styles"]);
+    for (const name of [
+      "indexed",
+      "auto",
+      "textRotation",
+      "indent",
+      "shrinkToFit",
+      "readingOrder",
+      "justifyLastLine",
+      "relativeIndent",
+      "diagonalUp",
+      "diagonalDown",
+      "theme",
+    ])
+      expect(detect(styles, "xf", { [name]: "2" })).toEqual(["advanced-cell-styles"]);
+    for (const name of ["calculatedColumnFormula", "totalsRowFormula", "sortState", "filterColumn"])
+      expect(detect(table, name)).toEqual(["advanced-table-semantics"]);
+    for (const name of ["sp", "grpSp", "cxnSp", "graphicFrame", "absoluteAnchor", "twoCellAnchor"])
+      expect(detect(drawing, name)).toEqual(["drawing-objects"]);
+
+    const officeColors = {
+      dk1: "000000",
+      lt1: "FFFFFF",
+      dk2: "1F497D",
+      lt2: "EEECE1",
+      accent1: "4F81BD",
+      accent2: "C0504D",
+      accent3: "9BBB59",
+      accent4: "8064A2",
+      accent5: "4BACC6",
+      accent6: "F79646",
+      hlink: "0000FF",
+      folHlink: "800080",
+    };
+    for (const [role, color] of Object.entries(officeColors)) {
+      expect(detect(theme, "srgbClr", { val: color }, ["clrScheme", role])).toEqual([]);
+      expect(detect(theme, "srgbClr", { val: "123456" }, ["clrScheme", role])).toEqual([
+        "workbook-theme",
+      ]);
+    }
+
+    expect(detect(sheet, "c", { r: "A1" })).toEqual([]);
+    expect(detect(sheet, "row", { r: "1", ht: "20" })).toEqual([]);
+    expect(detect(sheet, "sheetView", { workbookViewId: "0", showGridLines: "0" })).toEqual([]);
+    expect(detect(sheet, "pane", { xSplit: "1", ySplit: "1", state: "frozen" })).toEqual([]);
+    expect(detect(styles, "color", { theme: "1" })).toEqual([]);
+    expect(detect(drawing, "oneCellAnchor")).toEqual([]);
+  });
+
   test("rejects active content, OLE embeddings, and external relationships before ExcelJS", async () => {
     const plain = await plainXlsx();
     const macro = appendStoredZipEntry(plain, "xl/vbaProject.bin", new Uint8Array([1, 2, 3]));
@@ -877,6 +1385,269 @@ describe("XLSX security preflight", () => {
     }
   });
 
+  test("refuses row and column numbers no worksheet can have", async () => {
+    for (const body of [
+      '<cols><col min="1" max="16385" width="9"/></cols><sheetData/>',
+      '<cols><col min="16385" max="16385" width="9"/></cols><sheetData/>',
+      '<sheetData><row r="1048577"><c r="A1048577"><v>1</v></c></row></sheetData>',
+    ]) {
+      await expect(SpreadsheetFile.importXlsx(await xlsxWithSheets([body]))).rejects.toMatchObject({
+        code: "limit-exceeded",
+        message: expect.stringMatching(/^Worksheet (row|column) number exceeds the maximum of/),
+      });
+    }
+  });
+
+  test("limits how many columns all sheets reach together", async () => {
+    const lastColumn = '<sheetData><row r="1"><c r="XFD1"><v>1</v></c></row></sheetData>';
+    const loosely = '<sheetData><row r="1"><c r="$XFD$1"><v>1</v></c></row></sheetData>';
+    const byColumn = '<cols><col min="16384" max="16384" width="9"/></cols><sheetData/>';
+    const byMerge = '<sheetData/><mergeCells count="1"><mergeCell ref="XFC1:XFD1"/></mergeCells>';
+    const sheets = (body: string, count: number) => Array.from({ length: count }, () => body);
+
+    for (const body of [lastColumn, loosely, byColumn, byMerge]) {
+      await expect(
+        SpreadsheetFile.importXlsx(await xlsxWithSheets(sheets(body, 129))),
+      ).rejects.toMatchObject({
+        code: "limit-exceeded",
+        message: expect.stringContaining("total column limit"),
+      });
+    }
+
+    const imported = await SpreadsheetFile.importXlsx(await xlsxWithSheets(sheets(lastColumn, 3)));
+    expect(imported.worksheets.items.map((sheet) => sheet.getRange("XFD1").values)).toEqual([
+      [[1]],
+      [[1]],
+      [[1]],
+    ]);
+  }, 30_000);
+
+  // The shape Excel writes after formatting whole columns or a whole sheet.
+  test("imports several sheets whose formatting covers every column", async () => {
+    const body =
+      '<cols><col min="1" max="1" width="30" customWidth="1"/>' +
+      '<col min="2" max="16384" width="12" style="0" customWidth="1"/></cols><sheetData>' +
+      '<row r="1" spans="1:2"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c></row></sheetData>';
+    const imported = await SpreadsheetFile.importXlsx(
+      await xlsxWithSheets(Array.from({ length: 12 }, () => body)),
+    );
+    expect(imported.worksheets.items).toHaveLength(12);
+    for (const sheet of imported.worksheets.items) {
+      expect(sheet.getRange("A1:B1").values).toEqual([[1, 2]]);
+    }
+  }, 30_000);
+
+  test("imports a sheet that uses only its last row and column", async () => {
+    const imported = await SpreadsheetFile.importXlsx(
+      await xlsxWithSheets([
+        '<cols><col min="1" max="16384" width="20" customWidth="1"/></cols><sheetData>' +
+          '<row r="2" ht="30" customHeight="1"/>' +
+          '<row r="1048575"><c r="B1048575"><v>4</v></c><c><v>5</v></c></row>' +
+          '<row r="1048576" ht="45" customHeight="1"><c r="A1048576"><v>7</v></c>' +
+          '<c r="XFD1048576"><f>A1048576*2</f><v>14</v></c></row></sheetData>' +
+          '<mergeCells count="1"><mergeCell ref="C1048575:D1048576"/></mergeCells>',
+      ]),
+    );
+    const sheet = imported.worksheets.getItem("Sheet1");
+    expect(sheet.getRange("A1048576").values).toEqual([[7]]);
+    expect(sheet.getRange("B1048575:C1048575").values).toEqual([[4, 5]]);
+    expect(sheet.getRange("XFD1048576").formulas).toEqual([["=A1048576*2"]]);
+    expect([...sheet.cellEntries()]).toHaveLength(4);
+  }, 30_000);
+
+  test("reads only the rows and cells a sheet has", () => {
+    const source = new ExcelJS.Workbook();
+    const sourceSheet = source.addWorksheet("Sparse");
+    sourceSheet.getCell("XFD1048576").value = 3;
+    sourceSheet.mergeCells("B2:C2");
+    const walked = () => {
+      throw new Error("unexpected full iteration");
+    };
+    sourceSheet.eachRow = walked;
+    sourceSheet.getRow(1_048_576).eachCell = walked;
+    Object.defineProperty(sourceSheet, "model", { get: walked });
+
+    const sheet = importWorkbook(source).worksheets.getItem("Sparse");
+    expect(sheet.getRange("XFD1048576").values).toEqual([[3]]);
+    expect(() => sheet.mergeCells("C2:D2")).toThrow(/overlaps an existing merge/i);
+  });
+
+  test("imports every sheet when sheet ids repeat", async () => {
+    const body = (value: number) =>
+      `<sheetData><row r="1"><c r="A1"><v>${value}</v></c></row></sheetData>`;
+    for (const ids of [
+      ["1", "1", "1"],
+      ["7", "3", "7"],
+    ]) {
+      const source = await rewriteXlsx(
+        await xlsxWithSheets([body(1), body(2), body(3)]),
+        "xl/workbook.xml",
+        (xml) => {
+          let index = 0;
+          return xml.replace(/sheetId="\d+"/g, () => `sheetId="${ids[index++]}"`);
+        },
+      );
+      const imported = await SpreadsheetFile.importXlsx(source);
+      expect(
+        imported.worksheets.items.map((sheet) => [sheet.name, sheet.getRange("A1").values]),
+      ).toEqual([
+        ["Sheet1", [[1]]],
+        ["Sheet2", [[2]]],
+        ["Sheet3", [[3]]],
+      ]);
+    }
+  });
+
+  test("accepts names for whole rows, columns and large ranges, but no other formula", async () => {
+    const withName = async (name: string, value: string): Promise<Uint8Array> => {
+      const source = new ExcelJS.Workbook();
+      source.addWorksheet("It's a list").getCell("A1").value = 1;
+      const names = `<definedNames><definedName name="${name}">${value}</definedName></definedNames>`;
+      return editXlsx(new Uint8Array(await source.xlsx.writeBuffer()), {
+        "xl/workbook.xml": (xml) => xml.replace("</sheets>", `</sheets>${names}`),
+      });
+    };
+    for (const [name, value] of [
+      ["_xlnm.Print_Titles", "'It''s a list'!$1:$1"],
+      ["_xlnm.Print_Titles", "'It''s a list'!$A:$B,'It''s a list'!$1:$2"],
+      ["_xlnm._FilterDatabase", "'It''s a list'!$A$1:$H$90000"],
+    ] as const) {
+      const imported = await SpreadsheetFile.importXlsx(await withName(name, value));
+      expect(imported.worksheets.items[0]!.getRange("A1").values).toEqual([[1]]);
+    }
+    for (const value of [
+      "'[1]Sheet1'!$1:$1",
+      "[1]Sheet1!$A:$A",
+      "'app|topic'!$1:$1",
+      "'It''s a list'!$1:$1,WEBSERVICE(&quot;x&quot;)",
+    ]) {
+      await expect(
+        SpreadsheetFile.importXlsx(await withName("_xlnm.Print_Titles", value)),
+      ).rejects.toMatchObject({ code: "active-content" });
+    }
+  });
+
+  test("does not expand the ranges that names cover", async () => {
+    const source = new ExcelJS.Workbook();
+    source.addWorksheet("S").getCell("A1").value = 1;
+    source.definedNames.add("S!$A$1:$B$3", "Block");
+
+    const bytes = new Uint8Array(await source.xlsx.writeBuffer());
+    const { relationships } = await preflightXlsx(bytes, DEFAULT_XLSX_IMPORT_LIMITS);
+    const loaded = await loadExcelWorkbook(bytes, relationships);
+    expect(loaded.definedNames.model).toEqual([]);
+    expect(loaded.getWorksheet("S")?.getCell("A1").value).toBe(1);
+  });
+
+  test("refuses merged ranges that overlap and keeps the others as they are", async () => {
+    const merges = (...references: string[]) =>
+      '<sheetData><row r="1"><c r="A1"><v>1</v></c><c r="C1"><v>3</v></c></row></sheetData>' +
+      `<mergeCells>${references.map((ref) => `<mergeCell ref="${ref}"/>`).join("")}</mergeCells>`;
+    for (const references of [
+      ["A1:B2", "B2:C3"],
+      ["A1:B2", "A1:B2"],
+    ]) {
+      await expect(
+        SpreadsheetFile.importXlsx(await xlsxWithSheets([merges(...references)])),
+      ).rejects.toMatchObject({
+        name: "SpreadsheetSecurityError",
+        code: "invalid-package",
+        message: expect.stringContaining("merged ranges"),
+      });
+    }
+
+    const imported = await SpreadsheetFile.importXlsx(
+      await xlsxWithSheets([merges("C1:D1", "A1:B2", "A3:D3")]),
+    );
+    const sheet = imported.worksheets.getItem("Sheet1");
+    expect(sheet.getRange("A1:D1").values).toEqual([[1, null, 3, null]]);
+    expect([...sheet.mergeRegions()]).toEqual([
+      { row: 0, col: 2, rowCount: 1, colCount: 2 },
+      { row: 0, col: 0, rowCount: 2, colCount: 2 },
+      { row: 2, col: 0, rowCount: 1, colCount: 4 },
+    ]);
+    expect(() => sheet.mergeCells("B2:B3")).toThrow(/overlaps an existing merge/i);
+  });
+
+  test("refuses a picture outside the worksheet and keeps one at its edge", async () => {
+    const source = new ExcelJS.Workbook();
+    const imageId = source.addImage({ base64: ONE_PIXEL_PNG, extension: "png" });
+    source
+      .addWorksheet("S")
+      .addImage(imageId, { tl: { col: 5, row: 1 }, ext: { width: 4, height: 4 } });
+    const bytes = new Uint8Array(await source.xlsx.writeBuffer());
+    const at = (column: number, row: number) =>
+      rewriteXlsx(bytes, "xl/drawings/drawing1.xml", (xml) =>
+        xml
+          .replace("<xdr:col>5</xdr:col>", `<xdr:col>${column}</xdr:col>`)
+          .replace("<xdr:row>1</xdr:row>", `<xdr:row>${row}</xdr:row>`),
+      );
+
+    for (const [column, row] of [
+      [16_384, 0],
+      [0, 1_048_576],
+    ] as const) {
+      await expect(SpreadsheetFile.importXlsx(await at(column, row))).rejects.toMatchObject({
+        name: "SpreadsheetSecurityError",
+        code: "invalid-package",
+        message: expect.stringContaining("outside the worksheet"),
+      });
+    }
+    const imported = await SpreadsheetFile.importXlsx(await at(16_383, 1_048_575));
+    expect(imported.worksheets.getItem("S").images.items[0]?.config.anchor).toMatchObject({
+      from: { row: 1_048_575, col: 16_383 },
+    });
+  });
+
+  test("counts a shared drawing's pictures once for each sheet that shows it", async () => {
+    const source = new ExcelJS.Workbook();
+    const imageId = source.addImage({ base64: ONE_PIXEL_PNG, extension: "png" });
+    const first = source.addWorksheet("S1");
+    for (let row = 0; row < 101; row += 1) {
+      first.addImage(imageId, { tl: { col: 0, row }, ext: { width: 4, height: 4 } });
+    }
+    for (let sheet = 2; sheet <= 100; sheet += 1) source.addWorksheet(`S${sheet}`);
+    const { default: JSZip } = await import("jszip");
+    const sharing = async (sheets: number) => {
+      const zip = await JSZip.loadAsync(await source.xlsx.writeBuffer());
+      const relationships = await zip.file("xl/worksheets/_rels/sheet1.xml.rels")!.async("text");
+      const drawing = /<drawing [^>]*>/.exec(
+        await zip.file("xl/worksheets/sheet1.xml")!.async("text"),
+      )![0];
+      for (let sheet = 2; sheet <= sheets; sheet += 1) {
+        const part = `xl/worksheets/sheet${sheet}.xml`;
+        const xml = await zip.file(part)!.async("text");
+        zip.file(part, xml.replace("</worksheet>", `${drawing}</worksheet>`));
+        zip.file(`xl/worksheets/_rels/sheet${sheet}.xml.rels`, relationships);
+      }
+      return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+    };
+
+    await expect(SpreadsheetFile.importXlsx(await sharing(100))).rejects.toMatchObject({
+      code: "limit-exceeded",
+      message: expect.stringContaining("total picture limit"),
+    });
+    const imported = await SpreadsheetFile.importXlsx(await sharing(3));
+    expect(imported.worksheets.items.slice(0, 4).map((sheet) => sheet.images.items.length)).toEqual(
+      [101, 101, 101, 0],
+    );
+  }, 30_000);
+
+  test("limits the length of style text", async () => {
+    const withFont = async (length: number) =>
+      rewriteXlsx(await plainXlsx(), "xl/styles.xml", (xml) => {
+        const changed = xml.replace(/<name val="[^"]*"/, `<name val="${"F".repeat(length)}"`);
+        expect(changed).not.toBe(xml);
+        return changed;
+      });
+    await expect(SpreadsheetFile.importXlsx(await withFont(256))).rejects.toMatchObject({
+      code: "limit-exceeded",
+      entryName: "xl/styles.xml",
+    });
+    const imported = await SpreadsheetFile.importXlsx(await withFont(255));
+    expect(imported.worksheets.getItem("Sheet1").getRange("A1").values).toEqual([["safe"]]);
+  });
+
   test("imports an ordinary whole-column data validation", async () => {
     const { default: JSZip } = await import("jszip");
     const zip = await JSZip.loadAsync(await plainXlsx());
@@ -957,13 +1728,81 @@ describe("XLSX security preflight", () => {
   });
 });
 
+const ONE_PIXEL_JPEG =
+  "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwCOiiigD//Z";
 const ONE_PIXEL_PNG =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+/** A sheet with a table and a picture, in the layout Excel writes. */
+async function linkedXlsx(): Promise<{ bytes: Uint8Array; relationships: string }> {
+  const source = new ExcelJS.Workbook();
+  const sheet = source.addWorksheet("S");
+  sheet.addTable({
+    name: "T1",
+    ref: "A1",
+    headerRow: true,
+    columns: [{ name: "Item" }, { name: "Cost" }],
+    rows: [["Pen", 3]],
+  });
+  const imageId = source.addImage({ base64: ONE_PIXEL_PNG, extension: "png" });
+  sheet.addImage(imageId, { tl: { col: 5, row: 1 }, ext: { width: 4, height: 4 } });
+  return {
+    bytes: new Uint8Array(await source.xlsx.writeBuffer()),
+    relationships: "xl/worksheets/_rels/sheet1.xml.rels",
+  };
+}
+
+async function editXlsx(
+  bytes: Uint8Array,
+  edits: Record<string, (xml: string) => string>,
+  renames: Record<string, string> = {},
+  added: Record<string, Uint8Array> = {},
+): Promise<Uint8Array> {
+  const { default: JSZip } = await import("jszip");
+  const zip = await JSZip.loadAsync(bytes);
+  for (const [name, edit] of Object.entries(edits)) {
+    zip.file(name, edit(await zip.file(name)!.async("string")));
+  }
+  for (const [from, to] of Object.entries(renames)) {
+    const part = zip.file(from);
+    if (!part) continue;
+    zip.file(to, await part.async("uint8array"));
+    zip.remove(from);
+  }
+  for (const [name, content] of Object.entries(added)) zip.file(name, content);
+  return await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+}
 
 async function plainXlsx(): Promise<Uint8Array> {
   const workbook = Workbook.create();
   workbook.worksheets.add("Sheet1").getRange("A1").values = [["safe"]];
   return new Uint8Array(await (await SpreadsheetFile.exportXlsx(workbook)).arrayBuffer());
+}
+
+/** A workbook whose sheets, named Sheet1 onwards, hold the given parts of the worksheet XML. */
+async function xlsxWithSheets(bodies: readonly string[]): Promise<Uint8Array> {
+  const workbook = new ExcelJS.Workbook();
+  for (const index of bodies.keys()) workbook.addWorksheet(`Sheet${index + 1}`);
+  const { default: JSZip } = await import("jszip");
+  const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
+  for (const [index, body] of bodies.entries()) {
+    zip.file(
+      `xl/worksheets/sheet${index + 1}.xml`,
+      `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${body}</worksheet>`,
+    );
+  }
+  return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+}
+
+async function rewriteXlsx(
+  source: Uint8Array,
+  part: string,
+  rewrite: (xml: string) => string,
+): Promise<Uint8Array> {
+  const { default: JSZip } = await import("jszip");
+  const zip = await JSZip.loadAsync(source);
+  zip.file(part, rewrite(await zip.file(part)!.async("text")));
+  return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
 }
 
 function zipTimestamps(source: Uint8Array): Array<{ time: number; date: number }> {

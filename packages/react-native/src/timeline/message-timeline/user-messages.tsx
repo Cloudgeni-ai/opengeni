@@ -8,6 +8,7 @@ import { FadeIn } from "react-native-reanimated";
 import { AnnotationSourceView, SentAnnotationCards } from "../annotations";
 import { CollapsibleUserText } from "../collapsible-user-text";
 import { Icon } from "../icon";
+import { MessageBody } from "../message-body";
 import { MessageFooter } from "../message-footer";
 import { useNativeTimelineMessages } from "../messages";
 import { useReleaseFollow, withAlpha } from "../primitives";
@@ -15,7 +16,7 @@ import { PROSE_LINE_BREAK } from "../prose-text";
 import { fontStyle, useNativeTimelineTheme } from "../theme";
 import { TEXT_CONTROL_SLOP } from "../touch-target";
 import type { GroupContext } from "./groups";
-import { SEND_ACTION_SLOP, messageTapProps } from "./pressing";
+import { SEND_ACTION_SLOP } from "./pressing";
 
 /**
  * Marks a message the person spoke in a realtime voice call (or the call's
@@ -129,14 +130,26 @@ export function UserMessageRow({
   return (
     <Animated.View entering={FadeIn.duration(180)} style={{ alignItems: "flex-end" }}>
       <View style={{ maxWidth: "85%", alignItems: "flex-end", gap: 6 }}>
+        {item.answersCard ? (
+          <Text
+            numberOfLines={1}
+            style={{
+              ...fontStyle(theme),
+              maxWidth: "100%",
+              paddingHorizontal: 4,
+              fontSize: theme.size.xs,
+              color: theme.colors["fg-subtle"],
+            }}
+          >
+            {t("timeline.decisionCard.answersCard", { title: item.answersCard })}
+          </Text>
+        ) : null}
         {item.resources.some((resource) => resource.kind === "file")
           ? context.renderUserAttachments?.(item)
           : null}
         {text || annotations.length > 0 ? (
-          <Pressable
-            {...messageTapProps(
-              context.screenReader ? undefined : () => setRevealed((open) => !open),
-            )}
+          <MessageBody
+            onTap={context.screenReader ? undefined : () => setRevealed((open) => !open)}
             style={{
               backgroundColor: theme.colors["surface-2"],
               borderWidth: 1,
@@ -186,7 +199,7 @@ export function UserMessageRow({
             {item.presentation ? (
               <UserMessageVoiceContext context={item.presentation.context} />
             ) : null}
-          </Pressable>
+          </MessageBody>
         ) : null}
         {/* Until a message is sent, why it isn't takes the time row's place
             (no copy button or time yet); once sent, the time row returns,

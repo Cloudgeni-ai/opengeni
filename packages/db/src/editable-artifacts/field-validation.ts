@@ -47,6 +47,7 @@ export function validateOriginalImport(
     byteSize: number;
     contentHash: string;
     mimeType: string;
+    leftOut?: readonly string[];
   }>,
   modality: PersistedEditableArtifact["modality"],
 ): Readonly<{
@@ -56,6 +57,7 @@ export function validateOriginalImport(
   byteSize: number;
   contentHash: string;
   mimeType: string;
+  leftOut?: readonly string[];
 }> {
   if (
     typeof input.fileId !== "string" ||
@@ -84,7 +86,19 @@ export function validateOriginalImport(
     ),
     contentHash: validateHash(input.contentHash, "original import content hash"),
     mimeType: expectedMimeType,
+    ...(input.leftOut?.length ? { leftOut: validateImportLeftOut(input.leftOut) } : {}),
   });
+}
+
+export function isImportLeftOutKind(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z][a-z0-9_]{0,63}$/u.test(value);
+}
+
+function validateImportLeftOut(value: readonly string[]): readonly string[] {
+  if (value.length > 32 || !value.every(isImportLeftOutKind)) {
+    throw new TypeError("Import left-out content must be a bounded list of short codes");
+  }
+  return Object.freeze([...value]);
 }
 
 export function validateReplicaId(value: unknown): string {

@@ -427,15 +427,24 @@ export class GoogleCalendarRestMcpServer implements LocalMcpBridgeServer {
   }
 
   /**
-   * Describes the event an update or delete targets, read from Google rather
-   * than from the agent's arguments. Samples only enrich the review card: a
+   * The event a call adds, changes or deletes, for its review card. A new
+   * event reads as create_event will make it; any other is read from Google
+   * rather than from the agent's arguments. The card is only enriched: a
    * missing or unreadable event is left out and the action reports the real
-   * problem when it runs. Authentication and access refusals fail closed.
+   * problem when it runs. Authentication and access refusals fail closed,
+   * except for a new event, which needs nothing read.
    */
   async reviewContext(
     toolName: string,
     args: Record<string, unknown>,
   ): Promise<Partial<import("@opengeni/contracts").ToolReviewContext>> {
+    if (toolName === "create_event") {
+      try {
+        return { event: await this.newEventReview(args) };
+      } catch {
+        return {};
+      }
+    }
     if (toolName !== "update_event" && toolName !== "delete_event") return {};
     const eventId = requiredString(args.eventId, "eventId", 1024);
     const calendarId = calendarIdArg(args.calendarId);
@@ -449,23 +458,62 @@ export class GoogleCalendarRestMcpServer implements LocalMcpBridgeServer {
         return {};
       throw error;
     }
-    const clean = (value: string) =>
-      value
-        .replaceAll("\u0000", "")
-        .replace(/\p{Surrogate}/gu, "\uFFFD")
-        .slice(0, 256);
+    const named = await this.zoneNote(zone, toolName);
+    // What an update changes, from the event just read: no second read.
+    const values =
+      toolName === "update_event" ? eventCurrentValues(event, zone, args, named) : undefined;
+    const guests = guestNames(event);
+    const invited = Array.isArray(args.addAttendees) && args.addAttendees.length > 0;
     return {
-      samples: [
-        {
-          id: clean(event.id ?? eventId),
-          title: clean(event.summary || "(No title)"),
-          subtitle: clean(describeEventTime(event, zone)),
-          provenance: "provider_metadata" as const,
-        },
-      ],
-      // What an update changes, from the event just read: no second read.
-      ...(toolName === "update_event" ? eventCurrentValues(event, zone, args) : {}),
+      event: {
+        title: reviewText(event.summary || "(No title)", 1024),
+        when: eventWhen(event, zone, named),
+        ...(values?.movesTo ? { movesTo: values.movesTo } : {}),
+        ...(event.location ? { where: reviewText(event.location, 1024) } : {}),
+        ...(guests.length > 0 ? { guests } : {}),
+        ...(event.description
+          ? { description: reviewText(event.description, MAX_DESCRIPTION_CHARS) }
+          : {}),
+        ...(event.recurrence?.length
+          ? { repeats: "every" as const }
+          : event.recurringEventId
+            ? { repeats: "one" as const }
+            : {}),
+        ...(guests.length > 0 || invited ? reviewEmails(args.sendUpdates) : {}),
+      },
+      ...(values?.before ? { before: values.before } : {}),
+      ...(values?.after ? { after: values.after } : {}),
     };
+  }
+
+  /** The event create_event makes from these arguments, read the way it reads them. */
+  private async newEventReview(args: Record<string, unknown>) {
+    const zone = await this.zone(args.timeZone, "create_event");
+    const start = parseTime(args.start, "start", zone);
+    const end =
+      args.end === undefined || args.end === ""
+        ? defaultEnd(start, null)
+        : parseTime(args.end, "end", zone);
+    const guests = emailArray(args.attendees, "attendees").map((email) => reviewText(email, 1024));
+    const location = optionalString(args.location, "location", 1024);
+    const description = optionalString(args.description, "description", MAX_DESCRIPTION_CHARS);
+    return {
+      title: reviewText(requiredString(args.title, "title", 1024), 1024),
+      when: eventWhen(
+        eventTimes(start, end, zone),
+        zone,
+        await this.zoneNote(zone, "create_event"),
+      ),
+      ...(location ? { where: reviewText(location, 1024) } : {}),
+      ...(guests.length > 0 ? { guests, ...reviewEmails(args.sendUpdates) } : {}),
+      ...(description ? { description: reviewText(description, MAX_DESCRIPTION_CHARS) } : {}),
+    };
+  }
+
+  /** The zone's name when it isn't the calendar's own, so a time never misleads. */
+  private async zoneNote(zone: string, toolName: string): Promise<string | undefined> {
+    const own = await this.zone(undefined, toolName).catch(() => undefined);
+    return zone === own ? undefined : zone;
   }
 
   async callTool(toolName: string, args: Record<string, unknown> | null): Promise<any> {
@@ -1390,8 +1438,13 @@ function eventCurrentValues(
   event: CalendarEvent,
   zone: string,
   args: Record<string, unknown>,
-): Pick<import("@opengeni/contracts").ToolReviewContext, "before" | "after"> {
+  zoneName: string | undefined,
+): Pick<import("@opengeni/contracts").ToolReviewContext, "before" | "after"> & {
+  /** The time after the change, when it sets one. */
+  movesTo?: string;
+} {
   try {
+    let movesTo: string | undefined;
     const declared: ToolReviewCurrentValueRead = {
       tool: "get_event",
       arguments: {
@@ -1399,7 +1452,12 @@ function eventCurrentValues(
         calendarId: { from: "calendarId", optional: true },
       },
       at: "event",
-      derive: (record, sent) => eventDerived(event, zone, record, sent),
+      derive: (record, sent) => {
+        const derived = eventDerived(event, zone, zoneName, record, sent);
+        const when = derived?.after.when;
+        if (typeof when === "string") movesTo = when;
+        return derived;
+      },
     };
     const plan = toolReviewReadPlan(declared, args);
     if (!plan) return {};
@@ -1407,7 +1465,10 @@ function eventCurrentValues(
     const read = toolReviewCurrentValues(plan, {
       event: descriptionTruncated ? detail : { ...detail, ...(description ? { description } : {}) },
     });
-    return read ? { before: read.before, ...(read.after ? { after: read.after } : {}) } : {};
+    return {
+      ...(read ? { before: read.before, ...(read.after ? { after: read.after } : {}) } : {}),
+      ...(movesTo ? { movesTo } : {}),
+    };
   } catch {
     return {};
   }
@@ -1415,12 +1476,13 @@ function eventCurrentValues(
 
 /**
  * What update_event does to the times and guests, as it does it: moving
- * only the start keeps the event's length; each time reads as get_event
- * shows it. Guests aren't compared when the event has more than are read.
+ * only the start keeps the event's length; the time reads as the card
+ * words it. Guests aren't compared when the event has more than are read.
  */
 function eventDerived(
   event: CalendarEvent,
   zone: string,
+  zoneName: string | undefined,
   record: Record<string, unknown>,
   sent: Record<string, unknown>,
 ): ToolReviewDerived | undefined {
@@ -1441,10 +1503,9 @@ function eventDerived(
         : defaultEnd(start, { start: oldStart, end: oldEnd });
       const startZone = validZone(event.start?.timeZone) ?? zone;
       const times = eventTimes(start, end, startZone, validZone(event.end?.timeZone) ?? startZone);
-      before.start = record.start ?? null;
-      before.end = record.end ?? null;
-      after.start = projectTime(times.start, zone) ?? null;
-      after.end = projectTime(times.end, zone) ?? null;
+      before.when = eventWhen(event, zone, zoneName);
+      after.when = eventWhen(times, zone, zoneName);
+      omit.push("start", "end");
       replaces.push("start", "end", "timeZone");
     } catch {
       // update_event will refuse it and say why; nothing to compare.
@@ -1517,21 +1578,70 @@ function projectEventDetail(event: CalendarEvent, zone: string) {
   };
 }
 
-function describeEventTime(event: CalendarEvent, zone: string): string {
+const MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
+
+/** "Mon 28 Dec 2026" for a YYYY-MM-DD date. */
+function dayText(date: string): string {
+  const [year, month, day] = date.split("-").map(Number) as [number, number, number];
+  return `${dateWeekday(date)} ${day} ${MONTHS[month - 1]} ${year}`;
+}
+
+/**
+ * When an event is, in words: "Mon 28 Dec 2026, 10:00–11:00" or
+ * "Mon 28 Dec 2026, all day". `zoneName` is added to a time that isn't in
+ * the calendar's own zone.
+ */
+function eventWhen(
+  event: Pick<CalendarEvent, "start" | "end">,
+  zone: string,
+  zoneName: string | undefined,
+): string {
   const start = projectTime(event.start, zone);
   const end = projectTime(event.end, zone);
   if (!start) return "";
+  const day = start.slice(0, 10);
   if (event.start?.date) {
+    // An all-day event's end is the day after its last day.
     const last = end ? addDays(end, -1) : start;
-    return last > start ? `${start} to ${last} (all day)` : `${start} (all day)`;
+    return last > start
+      ? `${dayText(start)} – ${dayText(last)}, all day`
+      : `${dayText(day)}, all day`;
   }
-  const startText = `${eventDay(event, zone)} ${start.slice(0, 10)} ${start.slice(11, 16)}`;
-  if (!end) return `${startText} (${zone})`;
-  const endText =
-    end.slice(0, 10) === start.slice(0, 10)
-      ? end.slice(11, 16)
-      : `${end.slice(0, 10)} ${end.slice(11, 16)}`;
-  return `${startText} to ${endText} (${zone})`;
+  const time = (value: string) => value.slice(11, 16);
+  const until = !end
+    ? ""
+    : end.slice(0, 10) === day
+      ? `–${time(end)}`
+      : ` – ${dayText(end.slice(0, 10))}, ${time(end)}`;
+  return `${dayText(day)}, ${time(start)}${until}${zoneName ? ` (${zoneName})` : ""}`;
+}
+
+/** Provider or sent text as a review can hold it. */
+function reviewText(value: string, max: number): string {
+  return value
+    .replaceAll("\u0000", "")
+    .replace(/\p{Surrogate}/gu, "\uFFFD")
+    .slice(0, max);
+}
+
+/** Who the calendar emails; a value the call would be refused for isn't worded. */
+function reviewEmails(value: unknown): { emails?: "none" | "all" | "externalOnly" } {
+  try {
+    return { emails: sendUpdatesArg(value) };
+  } catch {
+    return {};
+  }
+}
+
+/** Everyone else on the event, as the calendar names them. */
+function guestNames(event: CalendarEvent): string[] {
+  return (event.attendees ?? [])
+    .filter((attendee) => !attendee.self && (attendee.email || attendee.displayName))
+    .slice(0, MAX_ATTENDEES)
+    .map((attendee) => {
+      const { displayName: name, email } = attendee;
+      return reviewText(name && email ? `${name} <${email}>` : (name ?? email)!, 1024);
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -1549,7 +1659,7 @@ function calendarIdArg(value: unknown): string {
   return optionalString(value, "calendarId", 320) ?? "primary";
 }
 
-function sendUpdatesArg(value: unknown): string {
+function sendUpdatesArg(value: unknown): "none" | "all" | "externalOnly" {
   if (value === undefined || value === null || value === "") return "none";
   if (value === "none" || value === "all" || value === "externalOnly") return value;
   throw new CalendarInputError('sendUpdates must be "none", "all" or "externalOnly"');

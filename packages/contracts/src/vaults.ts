@@ -436,6 +436,8 @@ export const VaultSummary = /* @__PURE__ */ defineSchema(() =>
     /** Organization and Only-me vaults; null for workspace and task vaults. */
     availability: VaultAvailability.nullable(),
     isDefault: primitives.boolean,
+    /** The connected vault its owner chose for the secrets their agents save. */
+    takesNewSecrets: primitives.boolean.optional(),
     itemCount: z.number().int(),
     canWrite: primitives.boolean,
     canManage: primitives.boolean,
@@ -574,6 +576,8 @@ export const UpdateVaultRequest = /* @__PURE__ */ defineSchema(() =>
       name: VaultName.optional(),
       description: primitives.string.max(VAULT_LIMITS.descriptionMaxChars).nullable().optional(),
       availability: VaultAvailability.optional(),
+      /** Your own writable connected vault: agents save new secrets there instead of Private. */
+      takesNewSecrets: primitives.boolean.optional(),
     })
     .strict(),
 );

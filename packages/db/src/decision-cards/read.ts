@@ -1,4 +1,11 @@
-import type { DecisionCardAnswerKind, DecisionCardKind, SessionAvatar } from "@opengeni/contracts";
+import type {
+  DecisionCardAnswerKind,
+  DecisionCardAssumed,
+  DecisionCardKind,
+  DecisionCardPriority,
+  DecisionCardPriorityReason,
+  SessionAvatar,
+} from "@opengeni/contracts";
 import { DECISION_CARD_SETTLED_HOURS } from "@opengeni/contracts";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import {
@@ -19,7 +26,7 @@ import {
 import { anyOf } from "../sql-arrays";
 import { TURN_ADDITION_TARGET_METADATA_KEY } from "../turn-additions";
 import { namedSubjectLeftWorkspace } from "../workspaces/authority";
-import type { StackScope } from "./order";
+import { type StackScope, stackOrder } from "./order";
 
 export type DecisionCardAnswerRow = {
   id: string;
@@ -30,6 +37,10 @@ export type DecisionCardAnswerRow = {
   choiceId: string | null;
   said: string;
   createdAt: string;
+  /** When the person took back an answer an agent gave for them. */
+  takenBackAt: string | null;
+  /** The turn that last told the chat so, also when it was removed and the answer counts again. */
+  takenBackTurnId: string | null;
 };
 
 /** A card without anyone's place in it. */
@@ -48,9 +59,16 @@ export type DecisionCardRow = {
   title: string;
   content: Record<string, unknown>;
   decideBy: string | null;
+  /** What the agent gave it. */
+  priority: DecisionCardPriority;
+  /** By person: why another chat's agent changed it in their stack. */
+  priorityReasons: Record<string, DecisionCardPriorityReason>;
   revision: number;
   /** `answered` splits by what became of the turn that carries the answer. */
-  state: "waiting" | "with_agent" | "done" | "withdrawn";
+  state: "waiting" | "with_agent" | "done" | "withdrawn" | "assumed";
+  /** What its agent went on with without an answer; kept when one came afterwards. */
+  assumed: DecisionCardAssumed | null;
+  withdrawnBecause: string | null;
   failed: boolean;
   deciders: string[];
   /** Oldest first; only the newest ones when the reader asked for fewer. */
@@ -63,7 +81,13 @@ export type DecisionCardRow = {
 };
 
 /** A card as it stands in one person's stack. */
-export type PlacedDecisionCardRow = DecisionCardRow & { awayUntil: string | null };
+export type PlacedDecisionCardRow = DecisionCardRow & {
+  awayUntil: string | null;
+  /** Whether `priority` is the person's own choice. */
+  priorityByPerson: boolean;
+  /** Why another chat's agent changed the priority in this person's stack. */
+  priorityReason: DecisionCardPriorityReason | null;
+};
 
 type CardRecord = {
   id: string;
@@ -79,8 +103,12 @@ type CardRecord = {
   title: string;
   content: Record<string, unknown>;
   decide_by: string | null;
+  priority: DecisionCardPriority;
+  priority_reasons: Record<string, DecisionCardPriorityReason>;
   revision: number;
-  state: "waiting" | "answered" | "withdrawn";
+  state: "waiting" | "answered" | "withdrawn" | "assumed";
+  assumed: DecisionCardAssumed | null;
+  withdrawn_because: string | null;
   turn_status: string | null;
   deciders: string[];
   answers: DecisionCardAnswerRow[];
@@ -111,6 +139,8 @@ function mapCard(row: CardRecord): DecisionCardRow {
     title: row.title,
     content: row.content,
     decideBy: row.decide_by === null ? null : iso(row.decide_by),
+    priority: row.priority,
+    priorityReasons: row.priority_reasons,
     revision: row.revision,
     state:
       row.state !== "answered"
@@ -118,9 +148,15 @@ function mapCard(row: CardRecord): DecisionCardRow {
         : status !== null && WORKING.has(status)
           ? "with_agent"
           : "done",
+    assumed: row.assumed,
+    withdrawnBecause: row.withdrawn_because,
     failed: row.state === "answered" && status !== null && STOPPED.has(status),
     deciders: row.deciders,
-    answers: row.answers.map((answer) => ({ ...answer, createdAt: iso(answer.createdAt) })),
+    answers: row.answers.map((answer) => ({
+      ...answer,
+      createdAt: iso(answer.createdAt),
+      takenBackAt: answer.takenBackAt === null ? null : iso(answer.takenBackAt),
+    })),
     answersTotal: row.answers_total,
     eventSequence: row.event_sequence,
     createdAt: iso(row.created_at),
@@ -151,8 +187,9 @@ async function readCards(
     sql`select card.id, card.account_id, card.workspace_id, card.session_id,
         session.title as session_title, session.avatar as session_avatar, session.agent_id,
         session.visibility = 'user_private' as session_private,
-        card.card_key, card.kind, card.title, card.content, card.decide_by, card.revision,
-        card.state, card.event_sequence, card.created_at, card.updated_at,
+        card.card_key, card.kind, card.title, card.content, card.decide_by, card.priority,
+        card.priority_reasons,
+        card.revision, card.state, card.assumed, card.withdrawn_because, card.event_sequence, card.created_at, card.updated_at,
         coalesce(joined.status, turn.status) as turn_status,
         (select coalesce(jsonb_agg(place.subject_id order by place.subject_id), '[]'::jsonb)
           from decision_card_places place
@@ -160,7 +197,9 @@ async function readCards(
         (select coalesce(jsonb_agg(jsonb_build_object(
             'id', given.id, 'revision', given.card_revision, 'subjectId', given.subject_id,
             'agentSessionId', given.agent_session_id, 'answer', given.answer,
-            'choiceId', given.choice_id, 'said', given.said, 'createdAt', given.created_at)
+            'choiceId', given.choice_id, 'said', given.said, 'createdAt', given.created_at,
+            'takenBackAt', given.taken_back_at,
+            'takenBackTurnId', given.taken_back_turn_id)
             order by given.created_at, given.id), '[]'::jsonb)
           from (select * from decision_card_answers each
             where each.workspace_id = card.workspace_id and each.card_id = card.id
@@ -204,7 +243,11 @@ export async function getDecisionCard(
     const [card] = await readCards(tx, input.workspaceId, { ids: [input.cardId] });
     if (!card) return null;
     const [place] = await tx
-      .select({ awayUntil: decisionCardPlaces.awayUntil })
+      .select({
+        awayUntil: decisionCardPlaces.awayUntil,
+        priority: decisionCardPlaces.priority,
+        priorityByPerson: decisionCardPlaces.priorityByPerson,
+      })
       .from(decisionCardPlaces)
       .where(
         and(
@@ -213,7 +256,13 @@ export async function getDecisionCard(
           eq(decisionCardPlaces.subjectId, input.subjectId),
         ),
       );
-    return { ...card, awayUntil: place?.awayUntil?.toISOString() ?? null };
+    return {
+      ...card,
+      awayUntil: place?.awayUntil?.toISOString() ?? null,
+      priority: place?.priority ?? card.priority,
+      priorityByPerson: place?.priorityByPerson ?? false,
+      priorityReason: card.priorityReasons[input.subjectId] ?? null,
+    };
   });
 }
 
@@ -245,6 +294,28 @@ export async function decisionCardChatAudience(
     isPrivate = chat.visibility === "user_private";
   }
   return { private: isPrivate, canSee };
+}
+
+/** Which of these chats everyone in the workspace can open. */
+export async function listSharedChats(
+  db: Database,
+  workspaceId: string,
+  sessionIds: readonly string[],
+): Promise<Set<string>> {
+  if (sessionIds.length === 0) return new Set();
+  const chats = await withWorkspaceRls(db, workspaceId, (tx) =>
+    tx
+      .select({ id: sessions.id })
+      .from(sessions)
+      .where(
+        and(
+          eq(sessions.workspaceId, workspaceId),
+          anyOf(sessions.id, sessionIds),
+          eq(sessions.visibility, "workspace_shared"),
+        ),
+      ),
+  );
+  return new Set(chats.map((chat) => chat.id));
 }
 
 /** The card a chat posted under this key; null when it has none. */
@@ -293,9 +364,15 @@ export type DecisionCardPlaceRow = {
   kind: DecisionCardKind;
   open: boolean;
   awayUntil: string | null;
+  priority: DecisionCardPriority;
+  /** Whether `priority` is the person's own choice. */
+  priorityByPerson: boolean;
+  /** The deadline, or when its agent goes on without them, whichever comes first. */
+  decideBy: string | null;
+  createdAt: string;
 };
 
-/** The person's places in stack order: decisions, then FYIs, then what was settled lately. */
+/** The person's places in stack order, then what was settled lately, newest first. */
 export async function listDecisionCardPlaces(
   db: Database,
   scope: StackScope,
@@ -314,11 +391,8 @@ export async function listDecisionCardPlaces(
       )
       .orderBy(
         sql`${decisionCardPlaces.open} desc`,
-        // "decision" sorts before "fyi".
-        sql`${decisionCardPlaces.kind} asc`,
-        sql`case when ${decisionCardPlaces.open} then ${decisionCardPlaces.place} end asc`,
-        sql`${decisionCardPlaces.updatedAt} desc`,
-        sql`${decisionCardPlaces.cardId} asc`,
+        sql`case when not ${decisionCardPlaces.open} then ${decisionCardPlaces.updatedAt} end desc`,
+        ...stackOrder(),
       );
     return rows.map((row) => ({
       cardId: row.cardId,
@@ -326,6 +400,10 @@ export async function listDecisionCardPlaces(
       kind: row.kind,
       open: row.open,
       awayUntil: row.awayUntil?.toISOString() ?? null,
+      priority: row.priority,
+      priorityByPerson: row.priorityByPerson,
+      decideBy: row.decideBy?.toISOString() ?? null,
+      createdAt: row.createdAt.toISOString(),
     }));
   });
 }
@@ -357,11 +435,14 @@ export async function readPlacedDecisionCards(
   }
   return places.flatMap((place) => {
     const card = cards.get(place.cardId);
-    return card ? [{ ...card, awayUntil: place.awayUntil }] : [];
+    if (!card) return [];
+    const { awayUntil, priority, priorityByPerson } = place;
+    const priorityReason = card.priorityReasons[subjectId] ?? null;
+    return [{ ...card, awayUntil, priority, priorityByPerson, priorityReason }];
   });
 }
 
-const cardsTurnedOn = sql`${workspaces.settings} -> 'decisionCardsEnabled' = 'true'::jsonb`;
+export const cardsTurnedOn = sql`${workspaces.settings} -> 'decisionCardsEnabled' = 'true'::jsonb`;
 
 /** The account's workspaces that have decision cards turned on. */
 export async function listWorkspacesWithDecisionCards(
@@ -386,16 +467,19 @@ export type DecisionStackEntry = DecisionCardPlaceRow & {
 };
 
 /**
- * The person's waiting cards from the top, as they themselves see them, and the
- * ids of those they don't: the chat is no longer theirs to open, they left the
- * workspace, or it turned cards off. Such a card keeps its place, but it counts
- * for nothing.
+ * The person's waiting cards from the top, as they themselves see them. A card
+ * whose chat is no longer theirs to open, or whose workspace they left or turned
+ * cards off, keeps its place but isn't among them. With `workspaceId`, only that
+ * workspace's cards.
  */
 export async function readDecisionStack(
   db: Database,
-  scope: StackScope,
-): Promise<{ entries: DecisionStackEntry[]; hidden: Set<string> }> {
-  const places = (await listDecisionCardPlaces(db, scope)).filter((place) => place.open);
+  scope: StackScope & { workspaceId?: string },
+): Promise<DecisionStackEntry[]> {
+  const places = (await listDecisionCardPlaces(db, scope)).filter(
+    (place) =>
+      place.open && (scope.workspaceId === undefined || place.workspaceId === scope.workspaceId),
+  );
   const seen = new Map<string, Pick<DecisionStackEntry, "sessionId" | "key" | "sessionPrivate">>();
   const on = new Set(
     places.length === 0 ? [] : await listWorkspacesWithDecisionCards(db, scope.accountId),
@@ -435,13 +519,10 @@ export async function readDecisionStack(
       seen.set(id, { ...card, sessionPrivate: visibility === "user_private" });
     }
   }
-  return {
-    entries: places.flatMap((place) => {
-      const card = seen.get(place.cardId);
-      return card ? [{ ...place, ...card }] : [];
-    }),
-    hidden: new Set(places.flatMap((place) => (seen.has(place.cardId) ? [] : [place.cardId]))),
-  };
+  return places.flatMap((place) => {
+    const card = seen.get(place.cardId);
+    return card ? [{ ...place, ...card }] : [];
+  });
 }
 
 /**
@@ -481,7 +562,7 @@ export async function decisionCardAlertStands(
 
 export type DecisionCardKeeper = { workspaceId: string; sessionId: string };
 
-/** The chat whose agent keeps the person's whole stack; null when nobody does. */
+/** The chat the person chose as keeper; stored for older clients, it does nothing (2231). */
 export async function getDecisionCardKeeper(
   db: Database,
   scope: StackScope,

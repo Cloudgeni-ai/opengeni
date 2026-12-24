@@ -8,6 +8,7 @@ import {
   orgAgentsEnabledForAccount,
   selectableFirstPartyMcpToolPolicy,
   voiceInputPricingIssues,
+  sessionArchiveMaxIdleDays,
 } from "@opengeni/config";
 import {
   AGENT_CAPABILITY_IDS,
@@ -349,6 +350,7 @@ export function registerClientConfigRoute(
               sessionArchive: {
                 enabled: true as const,
                 idleDays: deps.settings.sessionArchiveIdleDays,
+                maxIdleDays: sessionArchiveMaxIdleDays(deps.settings),
               },
             }
           : {}),

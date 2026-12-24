@@ -21,6 +21,7 @@ import {
   type PersonalGitHubGitBrokerClaims,
 } from "@opengeni/github";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { answerPublicDns } from "@opengeni/testing/public-dns";
 import { testSettings } from "@opengeni/testing/settings";
 import { Hono } from "hono";
 import { execFileSync } from "node:child_process";
@@ -38,6 +39,8 @@ import {
 import { inspectPersonalGitHubPush } from "../src/routes/personal-github-gateway-policy";
 import { createFairQueue } from "../src/fair-queue";
 import { isApiContractProtectedMutation, routeLabel } from "../src/app";
+
+answerPublicDns("github.com");
 
 const routeId = "r".repeat(43);
 const claims: PersonalGitHubGitBrokerClaims = {
@@ -433,7 +436,7 @@ describe("personal GitHub Git broker", () => {
             turn.waiting();
             events.push("waiting");
             try {
-              await inTurn("user", async () => turn.started(), turn.signal);
+              await inTurn("user", async () => undefined, turn.signal);
             } catch (error) {
               events.push("left");
               throw error;
@@ -483,6 +486,95 @@ describe("personal GitHub Git broker", () => {
       server.stop(true);
     }
   }, 20_000);
+
+  const pushRequest = (body: BodyInit) =>
+    new Request(`https://broker.example/v1/git/personal/${routeId}/git-receive-pack`, {
+      method: "POST",
+      headers: {
+        authorization: basic("broker-secret"),
+        "content-type": "application/x-git-receive-pack-request",
+      },
+      body,
+    });
+
+  test("a push whose body still arrives while it waits is not taken for an idle client", async () => {
+    let sent = "";
+    const response = await handlePersonalGitHubGitBrokerRequest(
+      pushRequest(
+        new ReadableStream<Uint8Array>({
+          async start(controller) {
+            for (const part of ["one ", "two ", "three"]) {
+              controller.enqueue(Buffer.from(part));
+              await Bun.sleep(20);
+            }
+            controller.close();
+          },
+        }),
+      ),
+      routeId,
+      "receive_pack",
+      {
+        ...services((async (input: string | URL | Request, init?: RequestInit) => {
+          if (String(input).startsWith("https://api.github.com/")) return liveRepositoryResponse();
+          if (init?.signal?.aborted) throw new Error("aborted");
+          sent = await new Response(init?.body).text();
+          return new Response("done", {
+            headers: { "content-type": "application/x-git-receive-pack-result" },
+          });
+        }) as typeof fetch),
+        idleTimeoutMs: 100,
+        inspectPush: async (_authority, body, _gzip, _branch, turn) => {
+          // Only the start of a very large push is read before the wait.
+          const reader = body!.getReader();
+          const first = (await reader.read()).value!;
+          turn.waiting();
+          await Bun.sleep(300);
+          return {
+            kind: "forward",
+            body: new ReadableStream<Uint8Array>({
+              start: (controller) => controller.enqueue(first),
+              async pull(controller) {
+                const next = await reader.read();
+                if (next.done) controller.close();
+                else controller.enqueue(next.value);
+              },
+            }),
+            requestId: null,
+          };
+        },
+      },
+    );
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("done");
+    expect(sent).toBe("one two three");
+  });
+
+  test("a push whose client stopped before anything was sent is reported as not sent", async () => {
+    let pushed = 0;
+    const outcomes: string[] = [];
+    const response = await handlePersonalGitHubGitBrokerRequest(
+      pushRequest("pack"),
+      routeId,
+      "receive_pack",
+      {
+        ...services((async (input: string | URL | Request) => {
+          if (String(input).startsWith("https://api.github.com/")) return liveRepositoryResponse();
+          pushed += 1;
+          throw new Error("aborted");
+        }) as typeof fetch),
+        idleTimeoutMs: 50,
+        inspectPush: async () => {
+          await Bun.sleep(150);
+          return { kind: "forward", body: Buffer.from("pack"), requestId: "request-1" };
+        },
+        completePush: async (_authority, _requestId, outcome) => void outcomes.push(outcome),
+      },
+    );
+    expect(response.status).toBe(502);
+    expect(await response.text()).toBe("The Git client stopped sending.\n");
+    expect(pushed).toBe(0);
+    expect(outcomes).toEqual(["not_executed"]);
+  });
 
   test("treats every non-successful receive-pack response as outcome unknown", async () => {
     let calls = 0;

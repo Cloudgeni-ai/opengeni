@@ -50,9 +50,11 @@ test("a person's decision cards can't be read or answered as an app action", () 
   for (const name of [
     "listDecisionCards",
     "answerDecisionCard",
+    "takeBackDecisionCardAnswer",
     "updateDecisionCard",
     "GET /v1/decision-cards",
     "POST /v1/workspaces/:workspaceId/decision-cards/:cardId/answers",
+    "POST /v1/workspaces/:workspaceId/decision-cards/:cardId/answers/:answerId/take-back",
     "PATCH /v1/workspaces/:workspaceId/decision-cards/:cardId",
   ]) {
     expect([name, findAppAction(name)]).toEqual([name, undefined]);
@@ -247,6 +249,27 @@ test("the confirmation is a plain question built only from checked values", () =
       here,
     ),
   ).toBe("Update session archive for this chat?");
+  // A kept chat is archived only when the call names it, and the card says so.
+  const archive = (confirmKeepLive: string[], sessionId = "chat-1") =>
+    appActionConfirmationTitle(
+      {
+        id: "updateSessionArchive",
+        pathParameters: { workspaceId: "ws-1", sessionId },
+        body: { archived: true, confirmKeepLive },
+      },
+      here,
+      { sessionId: { kind: "chat", name: "Q3 plan" } },
+    );
+  expect(archive([])).toBe("Update session archive for this chat?");
+  expect(archive(["chat-1"])).toBe(
+    "Archive this chat, although “Never archive automatically” is on for it?",
+  );
+  expect(archive(["chat-9", "a", "b"], "chat-9")).toBe(
+    "Archive chat “Q3 plan”, although “Never archive automatically” is on for it and 2 of its sub-chats?",
+  );
+  expect(archive(["a"])).toBe(
+    "Archive this chat, although “Never archive automatically” is on for one of its sub-chats?",
+  );
   expect(appActionConfirmationTitle({ id: "Delete everything now" }, here)).toBe(
     "Make this change in the app?",
   );

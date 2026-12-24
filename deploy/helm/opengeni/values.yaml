@@ -332,12 +332,17 @@ pgbouncer:
     tag: 1.26.2-trixie
     digest: ""
     pullPolicy: IfNotPresent
+  # One pod carries every pooled transaction. With two, losing a pod or its node
+  # breaks only the transactions it carried, and the other one serves at once.
+  # Each pod has a pool of its own, so two hold up to twice poolSize.
+  replicas: 1
   port: 6432
   metricsPort: 9127
-  # PostgreSQL connections shared by every client. Transactions beyond it wait
-  # for one (opengeni_database_pooler_clients_waiting), and after 3 s get one of
-  # a reserve, an eighth on top. During a rollout two pods exist, so
-  # max_connections needs room for twice both beside the direct connections.
+  # PostgreSQL connections each pod shares between its clients. Transactions
+  # beyond it wait for one (opengeni_database_pooler_clients_waiting), and after
+  # 3 s get one of a reserve, an eighth on top. A rollout runs one pod more than
+  # `replicas`, so max_connections needs room for that many times both beside
+  # the direct connections.
   # The chart refuses less for its own PostgreSQL, whose default is 100.
   poolSize: 96
   # Client connections cost the pooler a few kilobytes each. Keep this above
@@ -355,7 +360,10 @@ pgbouncer:
   serverCaKey: ca.crt
   # Optional kubernetes.io/tls Secret: clients then must use TLS to the pooler.
   clientTlsSecret: ""
-  # A stopping pod moves its clients to the next one within this time.
+  # Within this time a stopping pod waits until another one serves (all but 30 s
+  # of it) and moves its clients there. When the other one comes last, transactions
+  # that still run after the move have about 5 to 10 s to finish. Raise it where a
+  # new pod needs longer.
   terminationGracePeriodSeconds: 90
   priorityClassName: ""
   podSecurityContext:
@@ -1346,6 +1354,10 @@ postgres:
     enabled: true
     size: 20Gi
     storageClassName: ""
+  # Extra volumes and mounts for the server, for example a second disk for a
+  # tablespace (README.md, "A second disk for PostgreSQL").
+  extraVolumes: []
+  extraVolumeMounts: []
   resources:
     requests:
       cpu: 250m
@@ -1763,13 +1775,27 @@ nats:
 
 # Idle-session archive (docs/session-storage-lifecycle.md). On by default.
 # The control worker moves the bulky content of sessions that
-# have been quiet for idleDays to the configured object storage as a verified
+# have been quiet for idleDays (or their workspace's own time) to the configured object storage as a verified
 # bundle and purges it from PostgreSQL. Archived sessions stay readable but are
 # read-only; sessions marked keep-live, waiting on a person, a timer, a queue or
 # a schedule are never archived. Requires object storage; set enabled: false to
 # keep every session in PostgreSQL.
 sessionArchive:
   enabled: true
+  idleDays: 30
+  # The longest idle time a workspace may choose for itself in its settings.
+  # Unset: idleDays, so workspaces can only shorten it. Raising it lets the
+  # database keep more; lowering it takes effect at the next pass, whatever
+  # workspaces have stored. A value below idleDays counts as idleDays.
+  # maxIdleDays: 90
+
+# Removal of agents' unused browsers on Connected Machines
+# (docs/connected-machines.md). Off by default. When on, the control worker
+# removes a browser nobody has used for idleDays, with its tabs and sign-ins,
+# only when no person ever used it and every chat it belongs to is archived or
+# gone.
+browserCleanup:
+  enabled: false
   idleDays: 30
 
 # Self-hosted app runtime: Site SQL, live hints and app server code without

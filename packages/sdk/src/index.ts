@@ -55,6 +55,10 @@ export { parseCustomMcpSetupRequest } from "./prepared-mcp-setup";
 export type * from "./public-types";
 export type {
   ToolActionReview,
+  ToolReviewEditable,
+  ToolReviewEditedFields,
+  ToolReviewEdits,
+  ToolReviewTextPart,
   ToolReviewDetailsPage,
   ToolReviewStatus,
 } from "@opengeni/contracts";
@@ -1138,3 +1142,4 @@ export {
   type SessionActivity,
   type SessionActivityInput,
 } from "./session-list-entries";
+export type { SessionListCounts, SessionListCountsRequest } from "./session-list-counts";

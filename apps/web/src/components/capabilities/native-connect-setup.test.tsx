@@ -508,3 +508,130 @@ test("closing the dialog while a built-in integration finishes setup still compl
     await view.unmount();
   }
 });
+
+const compose = "https://www.googleapis.com/auth/gmail.compose";
+const gmailAccount = {
+  id: "gmail-account",
+  version: 1,
+  providerId: "gmail",
+  ownership: "personal" as const,
+  label: "kari@example.com",
+  status: "auth_needed" as const,
+};
+/** A Gmail reconnect as the server starts it: a details step with nothing to fill in. */
+const started = (id: string, minute: number): ConnectAttempt => ({
+  ...attempt,
+  id,
+  providerId: "gmail",
+  ownership: "personal",
+  state: "credential_input",
+  completionRequirement: "connection",
+  nextAction: { type: "credentials", fields: [] },
+  requestedScopes: [compose],
+  account: gmailAccount,
+  expiresAt: `2030-01-01T00:${String(minute).padStart(2, "0")}:00.000Z`,
+});
+function gmailTransport(pending: ConnectAttempt[]) {
+  const api = transport(pending);
+  api.begin.mockImplementation(async () => started("fresh", 59));
+  api.get.mockImplementation(async (_workspaceId, id) => started(id, 1));
+  api.advance.mockImplementation(async (_workspaceId, id) => ({
+    ...started(id, 1),
+    revision: 2,
+    state: "requires_user_action",
+    nextAction: { type: "authorize", url: "https://accounts.google.com/o/oauth2/v2/auth" },
+  }));
+  return api;
+}
+const buttons = () =>
+  Array.from(document.querySelectorAll("button")).map((node) => node.textContent?.trim());
+
+for (const count of [0, 1, 16])
+  test(`giving an account more access with ${count} leftovers goes straight to the provider's button`, async () => {
+    const api = gmailTransport(
+      Array.from({ length: count }, (_, index) => started(`attempt-${index}`, index)),
+    );
+    const view = await renderComponent(
+      <NativeConnectSetup
+        transport={api}
+        workspaceId="workspace"
+        request={{
+          scope: { workspaceId: "workspace", transport: api },
+          providerId: "gmail",
+          ownership: "personal",
+          reconnectAccountId: gmailAccount.id,
+          requestedScopes: [compose],
+          displayName: gmailAccount.label,
+          returnUrl: "http://localhost/session",
+          idempotencyKey: "more-access",
+        }}
+        onClose={() => {}}
+        onComplete={() => {}}
+      />,
+    );
+    try {
+      await flush(20);
+      expect(api.begin).toHaveBeenCalledTimes(count === 0 ? 1 : 0);
+      // The newest leftover carries on and the others are dropped.
+      const used = count === 0 ? "fresh" : `attempt-${count - 1}`;
+      expect(api.advance).toHaveBeenCalledTimes(1);
+      expect(api.advance.mock.calls[0]?.[1]).toBe(used);
+      expect(api.advance.mock.calls[0]?.[2].action).toEqual({ type: "credentials", values: {} });
+      expect(api.cancel).toHaveBeenCalledTimes(Math.max(0, count - 1));
+      const text = document.body.textContent ?? "";
+      expect(text).toContain("Allow Opengeni to write and send email from your Gmail");
+      expect(text).toContain("This includes writing drafts and sending mail as you.");
+      expect(text).toContain(gmailAccount.label);
+      expect(buttons()).toContain("Allow in Google");
+      for (const wrong of [
+        "Resume",
+        "Start over",
+        "credential input",
+        "different account",
+        "Connect kari",
+        "Enter connection details",
+      ])
+        expect(text).not.toContain(wrong);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+test("identical unfinished connections are one choice, in words a person knows", async () => {
+  const leftover = (id: string): ConnectAttempt => {
+    const { account: _account, requestedScopes: _scopes, ...rest } = started(id, 1);
+    return rest;
+  };
+  const api = gmailTransport([leftover("a"), leftover("b"), leftover("c")]);
+  const view = await renderComponent(
+    <NativeConnectSetup
+      transport={api}
+      workspaceId="workspace"
+      request={{
+        scope: { workspaceId: "workspace", transport: api },
+        providerId: "gmail",
+        ownership: "personal",
+        returnUrl: "http://localhost/plugins",
+        idempotencyKey: "connect",
+        displayName: "Gmail",
+      }}
+      onClose={() => {}}
+      onComplete={() => {}}
+    />,
+  );
+  try {
+    await flush(20);
+    const resume = Array.from(document.querySelectorAll("button")).filter((node) =>
+      node.textContent?.startsWith("Resume"),
+    );
+    expect(resume).toHaveLength(1);
+    expect(document.body.textContent).not.toContain("credential input");
+    await actRun(() => resume[0]!.click());
+    await flush(20);
+    // Nothing to fill in, so the next thing shown is the provider's sign-in.
+    expect(api.advance).toHaveBeenCalledTimes(1);
+    expect(buttons()).not.toContain("Continue");
+  } finally {
+    await view.unmount();
+  }
+});

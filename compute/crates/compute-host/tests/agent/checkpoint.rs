@@ -16,7 +16,7 @@
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use compute_core::HostPolicy;
@@ -27,11 +27,14 @@ use compute_host::protocol::{
     SandboxStatus, SleepConfig,
 };
 use compute_host::{
-    Archive, Claimed, Directory, FetchInto, FetchedMemory, Owned, OwnerEpoch, Receipt, SavedFiles,
-    Stamp, Store,
+    Archive, Chunked, Claimed, Directory, FetchInto, FetchedMemory, JailedFile, Owned, OwnerEpoch,
+    Receipt, SavedFiles, Stamp, Store,
 };
+use compute_storage::store::ChunkStore;
+use object_store::memory::InMemory;
 use tokio::time::{Instant, sleep};
 
+use super::fleet::code;
 use super::{Delays, Lab, NEVER, id, required};
 
 /// Checkpointed every two seconds of running: long enough that a test sees
@@ -187,10 +190,63 @@ async fn checkpointed_since(lab: &Lab, id: Id, after_ms: u64) -> SandboxStatus {
     Lab::sandbox(&status, id).clone()
 }
 
-/// A store whose archives take `delay` longer, as a large upload does.
-struct Slow {
-    inner: Directory,
-    delay: Duration,
+/// A store whose archives take `delay` longer, as a large upload does,
+/// unless cancelled, and which compares disks with images as `compares`
+/// has it, if at all.
+pub(super) struct Slow {
+    pub(super) inner: Directory,
+    pub(super) delay: Duration,
+    pub(super) compares: Option<Stalled>,
+}
+
+/// Compares a disk with its image as the fleet's store does, but stops
+/// where it opens the image, the disk open already, until its [`Release`]
+/// is dropped: the image is a pipe that nothing has open to write.
+pub(super) struct Stalled {
+    store: Chunked,
+    pipe: PathBuf,
+    asked: Arc<AtomicBool>,
+}
+
+/// Lets every comparison go on once dropped, now and later: a runtime waits
+/// for its threads as it ends.
+pub(super) struct Release {
+    pipe: PathBuf,
+    asked: Arc<AtomicBool>,
+}
+
+impl Release {
+    /// Whether a comparison was asked for.
+    pub(super) fn asked(&self) -> bool {
+        self.asked.load(Ordering::Acquire)
+    }
+}
+
+impl Stalled {
+    pub(super) fn new(dir: &Path) -> (Self, Release) {
+        let pipe = dir.join("pipe");
+        let mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
+        rustix::fs::mkfifoat(rustix::fs::CWD, &pipe, mode).unwrap();
+        let chunks = ChunkStore::new(Arc::new(InMemory::new()), "stalled".into());
+        let asked = Arc::<AtomicBool>::default();
+        let release = Release {
+            pipe: pipe.clone(),
+            asked: Arc::clone(&asked),
+        };
+        let store = Chunked::new(chunks);
+        (Self { store, pipe, asked }, release)
+    }
+}
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        let writer = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&self.pipe);
+        // Kept open for what opens the pipe from now on.
+        std::mem::forget(writer);
+    }
 }
 
 impl Store for Slow {
@@ -203,9 +259,24 @@ impl Store for Slow {
     ) -> impl Future<Output = Result<Archive, EngineError>> + Send {
         let (archived, delay) = (self.inner.archive(id, save, files, cancel), self.delay);
         async move {
-            sleep(delay).await;
+            tokio::select! {
+                () = sleep(delay) => {}
+                () = cancel.cancelled() => {}
+            }
             archived.await
         }
+    }
+
+    async fn unchanged_chunks(
+        &self,
+        disk: &JailedFile,
+        _: &Path,
+        hold: impl Send + 'static,
+        cancel: &CancellationToken,
+    ) -> Option<Arc<Vec<Option<[u8; 32]>>>> {
+        let Stalled { store, pipe, asked } = self.compares.as_ref()?;
+        asked.store(true, Ordering::Release);
+        store.unchanged_chunks(disk, pipe, hold, cancel).await
     }
 
     fn verify(
@@ -425,6 +496,7 @@ async fn use_during_a_checkpoint_neither_waits_for_it_nor_cancels_it() {
     let store = Slow {
         inner: Directory::new(root.join("shelf")),
         delay: upload,
+        compares: None,
     };
     let one = Lab::launch(root, Arc::default(), Delays::default(), config, store).await;
     let sandbox = id(2);
@@ -519,6 +591,7 @@ async fn a_checkpoint_of_a_quiet_command_finishes_under_steady_memory_pressure()
     let store = Slow {
         inner: Directory::new(root.join("shelf")),
         delay: super::commands::BUSY_GRACE * 4,
+        compares: None,
     };
     let one = Lab::launch(root, Arc::default(), Delays::default(), config, store).await;
     let sandbox = id(7);
@@ -557,6 +630,7 @@ async fn a_guest_working_through_a_slow_checkpoint_stays_awake_after_it() {
     let store = Slow {
         inner: Directory::new(root.join("shelf")),
         delay: upload,
+        compares: None,
     };
     let one = Lab::launch(root, Arc::default(), Delays::default(), config, store).await;
     let sandbox = id(5);
@@ -653,6 +727,7 @@ async fn a_host_whose_files_share_no_extents_takes_no_checkpoints() {
 
 /// A sandbox in use on a host it is to leave is checkpointed at once, not
 /// at its next interval, so little of it is left to store when it goes.
+/// Told again, as by each wake of it, it is checkpointed for that no more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_sandbox_in_use_that_is_to_leave_is_checkpointed_at_once() {
     let Some(dir) = shared_extents() else {
@@ -670,30 +745,21 @@ async fn a_sandbox_in_use_that_is_to_leave_is_checkpointed_at_once() {
     .await;
     one.run(sandbox, &["set kept"]).await;
     let asked = unix_ms();
-    let refused = one
-        .client
-        .call(&Request::HandOff {
-            id: sandbox,
-            owner_epoch: 1,
-            awake: false,
-            keep_memory: true,
-            leaving: true,
-            once_stored: true,
-        })
-        .await
-        .unwrap();
-    assert!(
-        matches!(
-            &refused,
-            Reply::Error {
-                code: ErrorCode::Busy,
-                ..
-            }
-        ),
-        "{refused:?}"
-    );
+    let refused = super::leaving::leave(&one, sandbox).await;
+    assert_eq!(code(&refused), Some(ErrorCode::Busy), "{refused:?}");
     let copied = checkpointed_since(&one, sandbox, asked).await;
     assert_eq!(copied.level, LevelName::Running, "it ran on");
+
+    one.run(sandbox, &["write on-disk"]).await;
+    let refused = super::leaving::leave(&one, sandbox).await;
+    assert_eq!(code(&refused), Some(ErrorCode::Busy), "{refused:?}");
+    sleep(Duration::from_secs(1)).await;
+    let again = one.current(sandbox).await;
+    assert_eq!(
+        (again.step, again.backed_up_ms),
+        (None, copied.backed_up_ms),
+        "no other checkpoint"
+    );
     one.assert_clean();
 }
 

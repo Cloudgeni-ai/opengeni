@@ -24,8 +24,6 @@ pub struct Arriving {
     pub disk_mib: u64,
     /// Until when it is kept, by the service's clock in milliseconds.
     pub until_ms: u64,
-    /// Which wake asked for it last: only that one gives it up.
-    pub by: u64,
 }
 
 /// Counts `arriving` as taken from what a host reported.
@@ -37,23 +35,29 @@ pub(crate) fn take(capacity: &mut Capacity, arriving: &[Arriving], now_ms: u64) 
             .reclaimable_memory_mib
             .saturating_sub(place.memory_mib - from_free);
         capacity.free_cpu_millis = capacity.free_cpu_millis.saturating_sub(place.cpu_millis);
-        capacity.free_disk_mib = capacity.free_disk_mib.saturating_sub(place.disk_mib);
+        // Kept only in what is free, but the host may have used that since:
+        // the sandbox then ends checkpoints there, as any wake does.
+        let from_free = place.disk_mib.min(capacity.free_disk_mib);
+        capacity.free_disk_mib -= from_free;
+        capacity.checkpoint_disk_mib = capacity
+            .checkpoint_disk_mib
+            .saturating_sub(place.disk_mib - from_free);
     }
 }
 
 impl HostRow {
     /// Keeps a place for `place.sandbox`, which needs `demand`, if the host
     /// takes sandboxes and has room by its last report beside the places it
-    /// keeps already. One it has a place for keeps it, for longer. Says
-    /// whether it has one now.
+    /// keeps already. One it has a place for keeps it, for longer each
+    /// time, also when asked for no longer: who asked last is told the
+    /// latest end ([`Self::give_up_place`]). Says whether it has one now.
     pub(super) fn keep(&mut self, demand: &Demand, place: Arriving, now_ms: u64) -> bool {
         self.arriving.retain(|kept| kept.until_ms > now_ms);
         if self.state != HostState::Live {
             return false;
         }
         if let Some(kept) = (self.arriving.iter_mut()).find(|kept| kept.sandbox == place.sandbox) {
-            kept.until_ms = kept.until_ms.max(place.until_ms);
-            kept.by = place.by;
+            kept.until_ms = place.until_ms.max(kept.until_ms.saturating_add(1));
             return true;
         }
         let need = demand.resources_on(self.info.profile == "nested");
@@ -78,12 +82,12 @@ impl HostRow {
         true
     }
 
-    /// Gives up the place of `sandbox` if the wake `by` was the last to ask
-    /// for it. Says whether that changed anything.
-    pub(super) fn give_up_place(&mut self, sandbox: Id, by: u64) -> bool {
+    /// Gives up the place of `sandbox`, unless it is kept past `until_ms`:
+    /// another wake prolonged it then. Says whether that changed anything.
+    pub(super) fn give_up_place(&mut self, sandbox: Id, until_ms: u64) -> bool {
         let before = self.arriving.len();
         self.arriving
-            .retain(|kept| kept.sandbox != sandbox || kept.by != by);
+            .retain(|kept| kept.sandbox != sandbox || kept.until_ms > until_ms);
         self.arriving.len() != before
     }
 

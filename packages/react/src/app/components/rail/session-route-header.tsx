@@ -3,7 +3,14 @@
 // header is the same. It reads the chat's model, lineage and account itself.
 
 import type { ChatSession as SessionSummary, SessionEvent } from "@opengeni/sdk";
-import { useCallback, useRef, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from "react";
 
 import { findPickerRow } from "../../../model-policy";
 import { sessionDisplayTitle, withLineageAutomationFacts } from "../../../session-list-model";
@@ -25,7 +32,10 @@ import { useNextTurnModel } from "../../lib/next-turn-model";
 import { subscriptionAccountProvider } from "../../lib/subscription-provider";
 import { appViewerKey } from "../../lib/viewer-key";
 import { applySessionArchiveProjection } from "../../lib/session-pagination";
-import { notifySessionListChanged } from "../../lib/session-list-invalidation";
+import {
+  notifySessionListChanged,
+  subscribeToWorkspaceSessionListChanges,
+} from "../../lib/session-list-invalidation";
 import { useSessionUiFeature } from "../../lib/session-ui-features";
 import { useUiEventTarget } from "../../lib/ui-events";
 import type { Session } from "../../types";
@@ -165,6 +175,18 @@ export function SessionRouteHeader({
     [context, updateSession],
   );
   onArchiveRef.current = onArchive;
+  // "Never archive automatically" can change from the sidebar, ⌘K or the
+  // Agent tab: every pane showing the chat follows.
+  useEffect(
+    () =>
+      subscribeToWorkspaceSessionListChanges(session.workspaceId, ({ sessionId, retention }) => {
+        if (!retention || sessionId !== session.id) return;
+        updateSession((current) =>
+          current?.id === sessionId ? { ...current, retention } : current,
+        );
+      }),
+    [session.workspaceId, session.id, updateSession],
+  );
 
   return (
     <SessionHeader

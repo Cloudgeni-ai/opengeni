@@ -86,6 +86,10 @@
       "types": "./src/connection-account-label.ts",
       "default": "./src/connection-account-label.ts"
     },
+    "./external-member-defaults": {
+      "types": "./src/external-member-defaults.ts",
+      "default": "./src/external-member-defaults.ts"
+    },
     "./personal-integration-setup": {
       "types": "./src/personal-integration-setup.ts",
       "default": "./src/personal-integration-setup.ts"
@@ -382,6 +386,10 @@
       "types": "./src/secret-use-approval-question.ts",
       "default": "./src/secret-use-approval-question.ts"
     },
+    "./tool-review-text": {
+      "types": "./src/tool-review-text.ts",
+      "default": "./src/tool-review-text.ts"
+    },
     "./tool-review-presentation": {
       "types": "./src/tool-review-presentation.ts",
       "default": "./src/tool-review-presentation.ts"
@@ -481,6 +489,10 @@
     "./session-list-entries": {
       "types": "./src/session-list-entries.ts",
       "default": "./src/session-list-entries.ts"
+    },
+    "./session-list-counts": {
+      "types": "./src/session-list-counts.ts",
+      "default": "./src/session-list-counts.ts"
     },
     "./workspace-control-event": {
       "types": "./src/workspace-control-event.ts",

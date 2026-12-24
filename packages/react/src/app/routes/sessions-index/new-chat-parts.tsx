@@ -99,7 +99,7 @@ export function useNewChatParts({
     selectedProjectOnlyMe,
     composerAgent,
   } = choices;
-  const { attachments, newSessionDraft } = draftState;
+  const { attachments, newSessionDraft, cannotStart } = draftState;
   const { busy, selectedPolicyRow, creditGap } = readiness;
   const { selectComposerAgent, createComposer } = launchLink;
 
@@ -123,7 +123,7 @@ export function useNewChatParts({
 
   // Where the chat runs and who can see it are chosen beside the project chip,
   // above the message, and only when there is something to choose.
-  const setupDisabled = busy || newSessionDraft.loading;
+  const setupDisabled = busy || newSessionDraft.loading || cannotStart;
   const runsOnSetup: SessionSetupSetting | null = hasRunsOnChoices(runsOnChoices)
     ? {
         label: "Runs on",

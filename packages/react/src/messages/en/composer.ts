@@ -51,6 +51,7 @@ export const composerMessages = {
   "composerMessages.confirmStop": "Confirm stop",
   "composerMessages.downloadName": "Download {name}",
   "composerMessages.dropFilesToAttach": "Drop files to attach",
+  "composerMessages.emptyFile": "File is empty",
   "composerMessages.fileSlice": "File {slice}",
   "composerMessages.hidePauseDetails": "Hide pause details",
   "composerMessages.keepMine": "Keep mine",
@@ -141,6 +142,8 @@ export const composerMessages = {
     "No sound came from the microphone. Try again.",
   "composerTranscriptionControl.noSpeechHeard": "No speech was heard. Try again.",
   "composerTranscriptionControl.pauseAutomaticRetry": "Pause automatic retry",
+  "composerTranscriptionControl.recordingCutShort":
+    "Recording stopped early, so some of it may be missing.",
   "composerTranscriptionControl.recordingIsTooLargeTry":
     "Recording is too large. Try a shorter message.",
   "composerTranscriptionControl.recordingPressEscapeToDiscard": "Recording.",

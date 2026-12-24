@@ -1,0 +1,979 @@
+/*
+ * A person's stack of decision cards without a server, for the labs of the
+ * mobile and web apps and for rendered review. Every agent, name and number
+ * here is invented.
+ */
+import {
+  OpenGeniApiError,
+  toolReviewAction,
+  toolReviewDetails,
+  toolReviewFields,
+  type AnswerDecisionCardRequest,
+  type DecisionCard,
+  type HumanInputQuestion,
+  type OpenGeniClient,
+  type SessionEvent,
+  type SessionHumanInputRequest,
+  type SubmitHumanInputResponseRequest,
+  type ToolActionReview,
+  type UpdateDecisionCardRequest,
+  type ToolReviewEditable,
+} from "@opengeni/sdk";
+import type { DecisionCardsClient } from "../decision-cards-model";
+
+export const DECISION_CARDS_FIXTURE_SCENARIOS = [
+  "stack",
+  "one",
+  // Two choices, and the agent suggests neither.
+  "choose",
+  "long",
+  "empty",
+  "loading",
+  "error",
+  "offline",
+  "answered-elsewhere",
+  // Agents have answered for the person, once since they were asked.
+  "answered-for-you",
+  // As above, but an agent answers anew just before the person takes an answer back.
+  "answered-anew",
+  // Everything that can stand in one stack, from three workspaces.
+  "everything",
+  "question",
+  "confirm",
+  "questions",
+  "secret",
+  "approval",
+  // An email somebody else sends, or whose text changes, while the person has it.
+  "email-elsewhere",
+  "email-edited-elsewhere",
+  "email-changed",
+  // Two in a row, for a press that comes twice.
+  "approvals",
+  "access",
+  "paused",
+  "assumed",
+] as const;
+export type DecisionCardsFixtureScenario = (typeof DECISION_CARDS_FIXTURE_SCENARIOS)[number];
+
+export const DECISION_CARDS_FIXTURE_SUBJECT = "user:reader";
+
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+
+const day = (days: number): string =>
+  new Date(Date.now() + days * DAY).toLocaleDateString("en-GB", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+  });
+
+type Sample = Partial<DecisionCard> & Pick<DecisionCard, "id" | "title" | "sessionTitle">;
+
+let sequence = 0;
+
+/** Tomorrow at this hour, as the texts say it. */
+function tomorrowAt(hour: number): Date {
+  const date = new Date();
+  date.setDate(date.getDate() + 1);
+  date.setHours(hour, 0, 0, 0);
+  return date;
+}
+
+function sample(over: Sample): DecisionCard {
+  const at = new Date(Date.now() - 40 * 60_000).toISOString();
+  return {
+    workspaceId: "fixture",
+    sessionId: `chat-${over.id}`,
+    sessionAvatar: null,
+    agentId: null,
+    kind: "decision",
+    body: "",
+    ifYouWait: null,
+    suggestion: null,
+    facts: [],
+    draft: null,
+    pictures: [],
+    choices: [],
+    suggestedChoiceId: null,
+    link: null,
+    yesLabel: "Yes",
+    noLabel: "No",
+    changed: null,
+    decideBy: null,
+    state: "waiting",
+    revision: 1,
+    awayUntil: null,
+    failed: false,
+    answers: [],
+    eventSequence: ++sequence,
+    createdAt: at,
+    updatedAt: at,
+    ...over,
+  };
+}
+
+const READER = "Ingrid Solberg";
+
+const answered = (said: string, over: Partial<DecisionCard["answers"][number]> = {}) => ({
+  id: `answer-${++sequence}`,
+  revision: 1,
+  by: { subjectId: DECISION_CARDS_FIXTURE_SUBJECT, label: READER },
+  agentSessionId: null,
+  answer: "words" as const,
+  choiceId: null,
+  said,
+  createdAt: new Date(Date.now() - 3 * HOUR).toISOString(),
+  ...over,
+});
+
+function samples(): DecisionCard[] {
+  return [
+    sample({
+      id: "merge",
+      sessionTitle: "Release agent",
+      sessionAvatar: { kind: "icon", icon: "rocket", hue: 255 },
+      title: "Merge the fix for messages that vanish when a phone loses signal?",
+      ifYouWait: "About 40 messages a day keep disappearing.",
+      body: "If the signal drops while you send, the message is gone and nothing tells you. With the fix the phone keeps it and sends it when it is back online.",
+      facts: [
+        { label: "Before", value: "6 of 50 lost" },
+        { label: "After", value: "0 of 50 lost" },
+        { label: "Review", value: "Second agent, nothing open" },
+      ],
+      suggestion: {
+        pick: "Merge now.",
+        downside: "A message sent in a tunnel can arrive minutes late. It is marked as late.",
+      },
+      yesLabel: "Merge",
+      noLabel: "Don't merge",
+    }),
+    sample({
+      id: "usage",
+      sessionTitle: "Design agent",
+      sessionAvatar: { kind: "icon", icon: "pen-tool", hue: 330 },
+      title: "Which Usage page should the phone get?",
+      ifYouWait: "I have nothing else to build. The work stands still.",
+      body: "Both are ready to build and take the same time. Press a picture to see it large.",
+      choices: [
+        {
+          id: "a",
+          label: "What's left",
+          note: "One number",
+          picture: { fileId: "usage-a", shows: "Usage page with one large number, 62% left" },
+        },
+        {
+          id: "b",
+          label: "Day by day",
+          note: "A chart",
+          picture: { fileId: "usage-b", shows: "Usage page with a bar for each day" },
+        },
+      ],
+      suggestedChoiceId: "a",
+      suggestion: {
+        pick: "What's left. People open this page to see if they will run out.",
+        downside: "You can't see which day used the most.",
+      },
+      yesLabel: "Choose it",
+      noLabel: "Neither",
+    }),
+    sample({
+      id: "email",
+      sessionTitle: "Hosting offer",
+      sessionAvatar: { kind: "icon", icon: "mail", hue: 45 },
+      title: "Send this reply to Nordlys Hosting?",
+      ifYouWait: "Their offer ends tomorrow at 17:00.",
+      decideBy: tomorrowAt(17).toISOString(),
+      body: "They dropped the price by 15% if we decide this week. This accepts the price and asks for a shorter notice period.",
+      draft: {
+        to: "Ida Berg, Nordlys Hosting",
+        subject: "Re: Offer for next year",
+        text: "Hi Ida,\n\nThe new price works for us. Could you change the notice period from six months to three? Then we can sign this week.",
+      },
+      suggestion: {
+        pick: "Send it as it is.",
+        downside: "If they say no to three months, we still have to decide on six.",
+      },
+      yesLabel: "Send it",
+      noLabel: "Don't send",
+    }),
+    sample({
+      id: "digest",
+      sessionTitle: "Weekly summary email",
+      sessionAvatar: { kind: "icon", icon: "megaphone", hue: 20 },
+      title: "Stop the weekly email for people who never open it?",
+      ifYouWait: "It goes out again on Monday at 08:00.",
+      revision: 2,
+      answers: [answered("How many is that, and can they get it back?")],
+      changed: "It is 312 of 1,140 people. Each gets one last email with a button to keep it.",
+      body: "Mail services have started putting our email in spam because so many never open it. Stopping it for those people helps it reach the rest.",
+      suggestion: {
+        pick: "Stop it for them.",
+        downside: "Some read it without being counted. The last email catches most of those.",
+      },
+      yesLabel: "Stop it",
+      noLabel: "Keep sending",
+    }),
+    sample({
+      id: "move",
+      sessionTitle: "Database move",
+      sessionAvatar: { kind: "icon", icon: "database", hue: 100 },
+      title: "When can everything be down for four minutes?",
+      ifYouWait: "Nothing breaks. The old database costs $14 a day until we move.",
+      body: "The new database is ready and tested. Nobody can use the product while we switch over.",
+      choices: [
+        { id: "sun", label: `${day(4)} at 06:00`, note: "2 people were online last time" },
+        { id: "night", label: "Tonight at 03:00", note: "About 30 people online" },
+      ],
+      suggestedChoiceId: "sun",
+      suggestion: {
+        pick: "The quiet morning.",
+        downside: "A few more days of paying for both.",
+      },
+      yesLabel: "Take it",
+      noLabel: "Neither",
+    }),
+    sample({
+      id: "terms",
+      sessionTitle: "App releases",
+      sessionAvatar: { kind: "icon", icon: "shield-check", hue: 285 },
+      title: "Accept the app store's new developer terms",
+      ifYouWait: `From ${day(9)} we can't send out app updates.`,
+      decideBy: new Date(Date.now() + 7 * DAY).toISOString(),
+      body: "Only the account holder can do this, and that is you. Sign in, read the notice at the top and press Accept. It takes about a minute.",
+      link: { label: "Open the developer page", url: "https://example.com/account" },
+      yesLabel: "Done",
+      noLabel: "I can't",
+    }),
+    sample({
+      id: "tests",
+      kind: "fyi",
+      sessionTitle: "Test runs",
+      sessionAvatar: { kind: "icon", icon: "flask-conical", hue: 200 },
+      title: "I turned off the long nightly test run",
+      body: "In 60 nights it found nothing that the short run had missed, and it cost $11 a night. The short run still checks every change.",
+      yesLabel: "Got it",
+      noLabel: null,
+    }),
+    sample({
+      id: "search",
+      kind: "fyi",
+      sessionTitle: "Slow search",
+      sessionAvatar: { kind: "icon", icon: "search", hue: 220 },
+      title: "Search was slow this morning and is fine again",
+      body: "From 08:10 to 08:35 a search took about 6 seconds instead of under one. A rebuild ran at the wrong time. It now only runs at night.",
+      yesLabel: "Got it",
+      noLabel: null,
+    }),
+    sample({
+      id: "import",
+      sessionTitle: "Stuck import",
+      sessionAvatar: { kind: "icon", icon: "headset", hue: 150 },
+      title: "Restart the import that has been stuck since this morning?",
+      state: "with_agent",
+      answers: [answered("Restart it and tell the customer how long it takes.")],
+    }),
+    sample({
+      id: "backup",
+      sessionTitle: "Nightly backups",
+      title: "Buy 4 TB more backup space for $96 a year?",
+      ifYouWait: `The disk is full around ${day(11)}. Then backups stop.`,
+      yesLabel: "Buy it",
+      noLabel: "Don't buy",
+      state: "away",
+      awayUntil: new Date(Date.now() + 3 * DAY).toISOString(),
+    }),
+    sample({
+      id: "names",
+      sessionTitle: "Plan names",
+      title: "Call the new plan “Team”?",
+      state: "done",
+      answers: [answered("Yes, Team", { answer: "yes" })],
+    }),
+    sample({
+      id: "copy",
+      sessionTitle: "Help pages",
+      title: "Publish the new help pages?",
+      state: "done",
+      failed: true,
+      answers: [answered("Publish", { answer: "yes" })],
+    }),
+  ];
+}
+
+export const DECISION_CARDS_FIXTURE_WORKSPACES = [
+  { id: "fixture", name: "Nordfjell" },
+  { id: "fixture-home", name: "Home" },
+  { id: "fixture-club", name: "Ski club" },
+] as const;
+
+const ask = (over: Partial<HumanInputQuestion> & Pick<HumanInputQuestion, "id" | "prompt">) => ({
+  kind: "single_select" as const,
+  options: [],
+  required: true,
+  allowOther: true,
+  ...over,
+});
+
+/** The questions behind the cards that are requests, by the card's id. */
+const QUESTIONS: Record<string, { questions: HumanInputQuestion[]; allowSkip?: boolean }> = {
+  question: {
+    questions: [
+      ask({
+        id: "where",
+        prompt: "Which server should the new site run on?",
+        helpText: "Both are ready. You can move it later, which takes about ten minutes.",
+        options: [
+          {
+            id: "small",
+            label: "The small one",
+            description: "$12 a month, and enough for today's visitors",
+            recommended: true,
+          },
+          { id: "large", label: "The large one", description: "$48 a month, with room to grow" },
+        ],
+      }),
+    ],
+  },
+  confirm: {
+    questions: [
+      ask({
+        id: "restart",
+        prompt: "Restart the message service now?",
+        helpText: "12 people are online. They lose the connection for about 20 seconds.",
+        confirm: true,
+        options: [
+          { id: "yes", label: "Restart now" },
+          { id: "no", label: "Not now" },
+        ],
+      }),
+    ],
+  },
+  questions: {
+    allowSkip: true,
+    questions: [
+      ask({
+        id: "when",
+        prompt: "When should the invitation go out?",
+        options: [
+          { id: "today", label: "Today", recommended: true },
+          { id: "monday", label: "On Monday" },
+        ],
+      }),
+      ask({
+        id: "who",
+        kind: "multi_select",
+        prompt: "Who should get it?",
+        options: [
+          { id: "customers", label: "Customers" },
+          { id: "partners", label: "Partners" },
+          { id: "staff", label: "Everyone who works here" },
+        ],
+      }),
+      ask({ id: "words", kind: "text", prompt: "What should the subject line say?" }),
+    ],
+  },
+  secret: {
+    questions: [
+      ask({
+        id: "key",
+        kind: "secret",
+        prompt: "The key for the weather service",
+        helpText: "You find it on their account page, under Keys.",
+        allowOther: false,
+        secret: {
+          item: "Weather service",
+          field: "api key",
+          fieldKind: "concealed",
+          itemType: "api_key",
+          saveTo: "task",
+        } as HumanInputQuestion["secret"],
+      }),
+    ],
+  },
+};
+
+const REPLY = [
+  "Hi Ida,",
+  "",
+  "The new price works for us. Could you change the notice period from six months to three? Then we can sign this week.",
+  "",
+  "Best,",
+  "Ingrid",
+].join("\n");
+
+const REPLY_CONTEXT: NonNullable<Parameters<typeof toolReviewAction>[2]> = {
+  kind: "gmail",
+  accountLabel: "Gmail · ingrid@example.com",
+  email: {
+    from: "ingrid@example.com",
+    to: "ida.berg@example.org",
+    cc: "",
+    bcc: "",
+    subject: "Re: Offer for next year",
+    textBody: REPLY,
+    htmlBody: "",
+    contentSha256: "0".repeat(64),
+    attachments: [{ name: "agreement.pdf", mediaType: "application/pdf", bytes: 248_000 }],
+  },
+};
+const REPLY_ARGUMENTS = { raw: "…", expectedContentSha256: "0".repeat(64) };
+
+const REPLY_EDITABLE: ToolReviewEditable = {
+  kind: "email",
+  to: ["ida.berg@example.org"],
+  cc: [],
+  bcc: [],
+  subject: [{ text: "Re: Offer for next year" }],
+  body: [{ text: REPLY }],
+};
+
+const requestCard = (
+  over: Sample,
+  kind: NonNullable<DecisionCard["request"]>["kind"] = "question",
+): DecisionCard =>
+  sample({
+    priority: 3,
+    request: { kind, sourceKey: `asked-${over.id}`, round: null },
+    ...over,
+  });
+
+const requests: Record<string, () => DecisionCard> = {
+  question: () =>
+    requestCard({
+      id: "question",
+      sessionTitle: "New website",
+      sessionAvatar: { kind: "icon", icon: "globe", hue: 220 },
+      title: "Which server should the new site run on?",
+    }),
+  confirm: () =>
+    requestCard({
+      id: "confirm",
+      sessionTitle: "Release agent",
+      sessionAvatar: { kind: "icon", icon: "rocket", hue: 255 },
+      title: "Restart the message service now?",
+    }),
+  questions: () =>
+    requestCard({
+      id: "questions",
+      workspaceId: "fixture-club",
+      sessionTitle: "Spring race",
+      sessionAvatar: { kind: "icon", icon: "megaphone", hue: 20 },
+      title: "When should the invitation go out?",
+    }),
+  secret: () =>
+    requestCard({
+      id: "secret",
+      workspaceId: "fixture-home",
+      sessionTitle: "Garden watering",
+      sessionAvatar: { kind: "icon", icon: "wrench", hue: 150 },
+      title: "The key for the weather service",
+    }),
+  approval: () =>
+    requestCard(
+      {
+        id: "approval",
+        sessionTitle: "Hosting offer",
+        sessionAvatar: { kind: "icon", icon: "mail", hue: 45 },
+        title: "Send email to ida.berg@example.org",
+        body: "Gmail",
+      },
+      "approval",
+    ),
+  access: () =>
+    requestCard(
+      {
+        id: "access",
+        sessionTitle: "Monthly report",
+        sessionAvatar: { kind: "icon", icon: "chart-line", hue: 200 },
+        title: "Connect Google Drive",
+        body: "The report is in your Drive, and I can't read it without access.",
+      },
+      "access",
+    ),
+  paused: () =>
+    requestCard(
+      {
+        id: "paused",
+        workspaceId: "fixture-home",
+        sessionTitle: "Buy a used car",
+        sessionAvatar: { kind: "icon", icon: "briefcase", hue: 100 },
+        title: "Paused: the seller wants to meet you",
+        body: "He can show the car on Saturday at 11:00 or 13:00. Tell me which one, and I book it and go on.",
+      },
+      "goal_paused",
+    ),
+};
+
+const assumed = (): DecisionCard =>
+  sample({
+    id: "assumed",
+    sessionTitle: "Help pages",
+    sessionAvatar: { kind: "icon", icon: "book-open", hue: 150 },
+    title: "Should the help pages say “chat” or “session”?",
+    body: "Both words are used today, and people write to ask what the difference is.",
+    choices: [
+      { id: "chat", label: "Chat" },
+      { id: "session", label: "Session" },
+    ],
+    suggestedChoiceId: "chat",
+    yesLabel: "Choose it",
+    noLabel: null,
+    assume: { pick: "Chat", at: new Date(Date.now() - HOUR).toISOString() },
+    assumed: {
+      pick: "Chat",
+      choiceId: "chat",
+      at: new Date(Date.now() - HOUR).toISOString(),
+      early: false,
+    },
+    state: "assumed",
+  });
+
+const secondApproval = (): DecisionCard =>
+  requestCard(
+    {
+      id: "approval-2",
+      workspaceId: "fixture-home",
+      sessionTitle: "Offer for the cabin",
+      sessionAvatar: { kind: "icon", icon: "mail", hue: 150 },
+      title: "Send email to ida.berg@example.org",
+      body: "Gmail",
+    },
+    "approval",
+  );
+
+function everything(): DecisionCard[] {
+  const known = new Map(samples().map((card) => [card.id, card]));
+  const at = (id: string, over: Partial<DecisionCard>) => ({ ...known.get(id)!, ...over });
+  return [
+    at("email", {
+      priority: 5,
+      priorityReason: {
+        agentSessionId: "chat-planner",
+        because: "Their offer ends tomorrow, and you asked to be told about deadlines.",
+      },
+    }),
+    at("merge", { priority: 4 }),
+    requests.approval!(),
+    requests.confirm!(),
+    requests.paused!(),
+    requests.question!(),
+    requests.questions!(),
+    requests.access!(),
+    requests.secret!(),
+    at("usage", { priority: 2 }),
+    at("move", { priority: 2, workspaceId: "fixture-home" }),
+    at("tests", { priority: 1 }),
+    at("search", { priority: 1 }),
+    at("import", {}),
+    at("backup", {}),
+    assumed(),
+    at("names", {}),
+  ];
+}
+
+const forYou = (): DecisionCard[] => [
+  sample({
+    id: "domain",
+    sessionTitle: "Renewals",
+    sessionAvatar: { kind: "icon", icon: "globe", hue: 200 },
+    title: "Renew nordfjell.com for two years instead of one?",
+    ifYouWait: `The name lapses on ${day(9)}.`,
+    yesLabel: "Two years",
+    noLabel: "One year",
+    state: "with_agent",
+    answers: [
+      answered("Two years\n\nDo that with all of them", {
+        answer: "yes",
+        agentSessionId: "chat-planner",
+        createdAt: new Date(Date.now() - HOUR / 2).toISOString(),
+      }),
+    ],
+  }),
+  sample({
+    id: "lunch",
+    sessionTitle: "Office",
+    title: "Order lunch for the team on Thursday?",
+    yesLabel: "Order it",
+    noLabel: "Skip it",
+    state: "done",
+    answers: [answered("Skip it", { answer: "no", agentSessionId: "chat-planner" })],
+  }),
+];
+
+const long = (): DecisionCard =>
+  sample({
+    id: "long",
+    sessionTitle: "Moving every customer to the new storage without anyone noticing",
+    title:
+      "Move the last 1,400 customers to the new storage this week, although 12 of them have files we can't check in advance?",
+    ifYouWait:
+      "Both storages keep running, which costs about $310 a week. The old one is switched off for everybody on 31 March.",
+    body: [
+      "The first 9,800 customers have moved. Nothing was lost, and the slowest move took four minutes.",
+      "**What is different about the 12.** Their files were saved by a very old version, so our check can't read them before the move. We can only compare them afterwards.",
+      "- 9 of them have not signed in for a year\n- 2 are test accounts\n- 1 is a real customer with 214 files",
+      "If a file differs, we restore it from the old storage, which takes about a minute. I have tried this on copies of all 12 and every file came out the same.",
+      "The other choice is to ask the 12 first. That holds up the switch-off, because some of them never answer.",
+    ].join("\n\n"),
+    facts: [
+      { label: "Moved so far", value: "9,800 of 11,200 customers" },
+      { label: "Files that differed", value: "None" },
+      { label: "Time without access", value: "Up to four minutes for each customer" },
+    ],
+    suggestion: {
+      pick: "Move all of them, and the real customer last, while I watch it.",
+      downside: "That one customer may have to wait a minute for a file on the first day.",
+    },
+    yesLabel: "Move all of them this week",
+    noLabel: "Leave the 12 out for now",
+  });
+
+const offline = () => new TypeError("Network request failed");
+
+export type DecisionCardsFixture = {
+  client: DecisionCardsClient & {
+    getFile: (workspaceId: string, fileId: string) => Promise<never>;
+    createFileDownloadUrl: (
+      workspaceId: string,
+      fileId: string,
+    ) => Promise<{ url: string; expiresAt: string }>;
+    getToolReviewDetails: OpenGeniClient["getToolReviewDetails"];
+    getAgent: () => Promise<never>;
+    getRetainedArtifact: () => Promise<never>;
+    createRetainedArtifactDownloadUrl: () => Promise<never>;
+  };
+  /** What the server got, oldest first. */
+  answers: AnswerDecisionCardRequest[];
+  /** What the chats got for their questions and approvals, oldest first. */
+  chatAnswers: (
+    | SubmitHumanInputResponseRequest
+    | Parameters<DecisionCardsClient["sendApprovalDecision"]>[2]
+  )[];
+  /** Turns the connection off and on. */
+  setOnline: (online: boolean) => void;
+  /** The agent changes a card, which makes it another version. */
+  change: (id: string, over: Partial<DecisionCard>) => void;
+  /** An agent puts a new card on top, as when one is posted while you read. */
+  postOnTop: () => void;
+  /** Another chat's agent answers yes to a card for the person. */
+  answerForThem: (id: string) => void;
+};
+
+/** What an agent makes of the card on screen while the person is at it. */
+export const DECISION_CARDS_FIXTURE_CHANGE: Partial<DecisionCard> = {
+  title: "Merge the fix and restart the message service tonight?",
+  changed: "It also needs a restart now, which takes about 20 seconds.",
+};
+
+/** A stack that answers, comes back and fails as the API's does. */
+export function createDecisionCardsFixture(options: {
+  scenario?: DecisionCardsFixtureScenario | undefined;
+  /** Addresses of the two sample pictures, by file id. */
+  pictures: Readonly<Record<string, string>>;
+  /** Who reads the stack; {@link DECISION_CARDS_FIXTURE_SUBJECT} when absent. */
+  subjectId?: string | undefined;
+}): DecisionCardsFixture {
+  const reader = {
+    subjectId: options.subjectId ?? DECISION_CARDS_FIXTURE_SUBJECT,
+    label: READER,
+  };
+  const scenario = options.scenario ?? "stack";
+  let online = scenario !== "offline";
+  let cards =
+    scenario === "empty"
+      ? samples().filter((card) => card.state !== "waiting")
+      : scenario === "one"
+        ? samples().slice(0, 1)
+        : scenario === "choose"
+          ? samples().flatMap((card) =>
+              card.id === "move" ? [{ ...card, suggestedChoiceId: null, suggestion: null }] : [],
+            )
+          : scenario === "long"
+            ? [long(), ...samples()]
+            : scenario === "everything"
+              ? everything()
+              : scenario === "answered-for-you" || scenario === "answered-anew"
+                ? [...samples(), ...forYou()]
+                : scenario === "assumed"
+                  ? [...samples().slice(0, 1), assumed()]
+                  : scenario === "approvals"
+                    ? [requests.approval!(), secondApproval(), ...samples().slice(0, 1)]
+                    : scenario.startsWith("email-")
+                      ? [requests.approval!(), ...samples().slice(0, 1)]
+                      : requests[scenario]
+                        ? [requests[scenario](), ...samples().slice(0, 1)]
+                        : samples();
+  cards = cards.map((card) => ({
+    ...card,
+    answers: card.answers.map((answer) =>
+      answer.by.subjectId === DECISION_CARDS_FIXTURE_SUBJECT ? { ...answer, by: reader } : answer,
+    ),
+  }));
+  let firstRead = true;
+  let failures = scenario === "error" ? 1 : 0;
+  const answers: AnswerDecisionCardRequest[] = [];
+  const chatAnswers: DecisionCardsFixture["chatAnswers"] = [];
+
+  const set = (id: string, over: Partial<DecisionCard>): DecisionCard => {
+    cards = cards.map((card) => (card.id === id ? { ...card, ...over } : card));
+    return cards.find((card) => card.id === id)!;
+  };
+  const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const refuse = async (): Promise<never> => {
+    throw new Error("Not in the fixture");
+  };
+
+  /** A question or an approval as its chat has it, until it is answered. */
+  const asked = (sourceKey: string) =>
+    cards.find((card) => card.request?.sourceKey === sourceKey) ?? null;
+  const settle = (sourceKey: string, answer: (typeof chatAnswers)[number]): void => {
+    chatAnswers.push(answer);
+    cards = cards.filter((card) => card.request?.sourceKey !== sourceKey);
+  };
+  const questionOf = (sourceKey: string): SessionHumanInputRequest => {
+    const card = asked(sourceKey);
+    const { questions, allowSkip } = QUESTIONS[sourceKey.slice("asked-".length)]!;
+    return {
+      id: sourceKey,
+      workspaceId: card?.workspaceId ?? "fixture",
+      sessionId: card?.sessionId ?? "chat",
+      turnId: "turn",
+      turnGeneration: 1,
+      creationAttemptId: "attempt",
+      toolCallId: "call",
+      status: card ? "pending" : "cancelled",
+      questions,
+      allowSkip: allowSkip ?? false,
+      response: null,
+      respondedBy: null,
+      respondedAt: null,
+      expiresAt: null,
+      createdAt: new Date(0).toISOString(),
+      updatedAt: new Date(0).toISOString(),
+    };
+  };
+  /** Another one is another version of the email. */
+  let digest = "digest";
+  const event = (clientEventId: string | undefined) => ({ clientEventId }) as SessionEvent;
+  const review = (id: string): ToolActionReview =>
+    ({
+      version: 1,
+      id,
+      actionDigest: digest,
+      revision: "1",
+      status: asked(id) ? "pending" : "approved",
+      ...(!asked(id) && scenario === "email-edited-elsewhere" ? { edited: true } : {}),
+      ...toolReviewAction("send_message", REPLY_ARGUMENTS, REPLY_CONTEXT),
+      accountLabel: REPLY_CONTEXT.accountLabel,
+      samples: [],
+      ...toolReviewFields(REPLY_ARGUMENTS, REPLY_CONTEXT, "send_message"),
+      ...(asked(id) ? { editable: REPLY_EDITABLE } : {}),
+      reason: "",
+      createdAt: new Date(0).toISOString(),
+      updatedAt: new Date(0).toISOString(),
+      availableActions: ["approve", "reject"],
+      detailsAvailable: true,
+    }) as ToolActionReview;
+
+  const client: DecisionCardsFixture["client"] = {
+    getHumanInputRequest: async (_workspaceId, _sessionId, id) => {
+      await wait(250);
+      if (!online) throw offline();
+      return questionOf(id);
+    },
+    submitHumanInputResponse: async (_workspaceId, _sessionId, id, response, given) => {
+      await wait(300);
+      if (!online) throw offline();
+      if (!asked(id)) throw new OpenGeniApiError(409, "{}");
+      settle(id, response);
+      return event(given?.clientEventId);
+    },
+    getToolActionReview: async (_workspaceId, _sessionId, id) => {
+      await wait(250);
+      if (!online) throw offline();
+      return review(id);
+    },
+    getToolReviewDetails: async (_workspaceId, _sessionId, id, { path, offset = 0 }) => ({
+      version: 1,
+      id,
+      actionDigest: "digest",
+      ...toolReviewDetails(REPLY_ARGUMENTS, REPLY_CONTEXT, path ?? "", offset),
+    }),
+    sendApprovalDecision: async (_workspaceId, _sessionId, decision) => {
+      await wait(300);
+      if (!online) throw offline();
+      if (scenario === "email-elsewhere" || scenario === "email-edited-elsewhere") {
+        cards = cards.filter((card) => card.request?.sourceKey !== decision.approvalId);
+      }
+      if (scenario === "email-changed" && digest === "digest") digest = "digest-2";
+      const stale = decision.edits !== undefined && decision.edits.actionDigest !== digest;
+      if (!asked(decision.approvalId) || stale) throw new OpenGeniApiError(409, "{}");
+      settle(decision.approvalId, decision);
+      return event(decision.clientEventId);
+    },
+    listEventPage: (async (_workspaceId: string, sessionId: string) => {
+      await wait(250);
+      if (!online) throw offline();
+      const card = cards.find(
+        (each) => each.sessionId === sessionId && each.request?.kind === "approval",
+      );
+      const waiting = card && {
+        id: "event",
+        sequence: 1,
+        type: "session.requiresAction",
+        payload: {
+          approvals: [
+            {
+              id: card.request!.sourceKey,
+              name: "send_message",
+              arguments: JSON.stringify(REPLY_ARGUMENTS),
+              display: {
+                toolName: "send_message",
+                connector: "Gmail",
+                providerDomain: "gmail.com",
+              },
+            },
+          ],
+        },
+      };
+      return { events: waiting ? [waiting] : [] };
+    }) as unknown as DecisionCardsFixture["client"]["listEventPage"],
+    listDecisionCards: async () => {
+      await wait(250);
+      if (scenario === "loading") return await new Promise<never>(() => undefined);
+      if (failures > 0) {
+        failures -= 1;
+        throw offline();
+      }
+      // The first read works, so there is something to answer without a connection.
+      if (!online && !firstRead) throw offline();
+      firstRead = false;
+      return { enabled: true, cards };
+    },
+    answerDecisionCard: async (target, request) => {
+      await wait(300);
+      if (!online) throw offline();
+      const card = cards.find((each) => each.id === target.id)!;
+      if (card.answers.some((answer) => answer.id === request.answerId)) return card;
+      if (scenario === "answered-elsewhere") {
+        const now = set(card.id, {
+          state: "with_agent",
+          answers: [
+            ...card.answers,
+            answered("Not before Monday", {
+              by: { subjectId: "user:other", label: "Jonas Lie" },
+            }),
+          ],
+        });
+        throw new OpenGeniApiError(409, JSON.stringify({ reason: "answered", card: now }));
+      }
+      answers.push(request);
+      const choice = card.choices.find((each) => each.id === request.choiceId);
+      const button =
+        choice?.label ?? (request.answer === "no" ? (card.noLabel ?? "No") : card.yesLabel);
+      const alone = request.answer === "words" || request.answer === "seen";
+      // As the server writes it: the button, then what they added.
+      const said = [alone ? null : button, request.text].filter(Boolean).join("\n\n");
+      const settled = set(card.id, {
+        state: "with_agent",
+        answers: [
+          ...card.answers,
+          answered(said, {
+            id: request.answerId,
+            by: reader,
+            revision: card.revision,
+            answer: request.answer,
+            choiceId: request.choiceId ?? null,
+            createdAt: new Date().toISOString(),
+          }),
+        ],
+      });
+      setTimeout(() => set(card.id, { state: "done" }), 20_000);
+      return settled;
+    },
+    takeBackDecisionCardAnswer: async (target, answerId) => {
+      await wait(300);
+      if (!online) throw offline();
+      const card = cards.find((each) => each.id === target.id)!;
+      if (scenario === "answered-anew") {
+        const now = set(card.id, {
+          state: "with_agent",
+          answers: [
+            ...card.answers,
+            answered(card.noLabel ?? "No", {
+              by: reader,
+              answer: "no",
+              agentSessionId: "chat-planner",
+              createdAt: new Date().toISOString(),
+            }),
+          ],
+        });
+        throw new OpenGeniApiError(409, JSON.stringify({ reason: "answered", card: now }));
+      }
+      const takenBackAt = new Date().toISOString();
+      return set(card.id, {
+        state: card.assumed ? "assumed" : "waiting",
+        answers: card.answers.map((answer) =>
+          answer.id === answerId ? { ...answer, takenBackAt } : answer,
+        ),
+      });
+    },
+    updateDecisionCard: async (target, request: UpdateDecisionCardRequest) => {
+      await wait(300);
+      if (!online) throw offline();
+      if (request.priority !== undefined) {
+        return set(target.id, { priority: request.priority, priorityReason: null });
+      }
+      const until = request.awayUntil ?? null;
+      return set(target.id, { state: until ? "away" : "waiting", awayUntil: until });
+    },
+    getFile: refuse,
+    getAgent: refuse,
+    getRetainedArtifact: refuse,
+    createRetainedArtifactDownloadUrl: refuse,
+    createFileDownloadUrl: async (_workspaceId, fileId) => {
+      const url = options.pictures[fileId];
+      if (!url) throw new Error(`No picture ${fileId}`);
+      return { url, expiresAt: new Date(Date.now() + DAY).toISOString() };
+    },
+  };
+  return {
+    client,
+    answers,
+    chatAnswers,
+    setOnline: (value) => {
+      online = value;
+    },
+    change: (id, over) => {
+      const card = cards.find((each) => each.id === id)!;
+      set(id, { revision: card.revision + 1, ...over });
+    },
+    answerForThem: (id) => {
+      const card = cards.find((each) => each.id === id)!;
+      const given = answered(card.yesLabel, {
+        by: reader,
+        answer: "yes",
+        revision: card.revision,
+        agentSessionId: "chat-planner",
+        createdAt: new Date().toISOString(),
+      });
+      set(id, { state: "with_agent", answers: [...card.answers, given] });
+    },
+    postOnTop: () => {
+      cards = [
+        sample({
+          id: `new-${++sequence}`,
+          sessionTitle: "Support agent",
+          sessionAvatar: { kind: "icon", icon: "headset", hue: 150 },
+          title: "Give the customer who waited two days their money back?",
+          ifYouWait: "They leave tonight if they hear nothing.",
+          suggestion: { pick: "Pay back this month.", downside: "It is $48." },
+          yesLabel: "Pay it back",
+          noLabel: "Don't",
+          ...(scenario === "everything" ? { priority: 5 as const } : {}),
+        }),
+        ...cards,
+      ];
+    },
+  };
+}

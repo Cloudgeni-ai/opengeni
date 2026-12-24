@@ -51,6 +51,13 @@ function fakeTextProvider(
   };
 }
 
+/** The deployment's own provider, refusing its key without a real request. */
+const signedOutFetch = (async () =>
+  Response.json(
+    { error: { code: "invalid_api_key" } },
+    { status: 401 },
+  )) as unknown as typeof fetch;
+
 describe("speech-to-text deployment", () => {
   test("offers every provider for every use, in the voice input order", () => {
     const deployment = createSpeechToTextDeployment({ settings: testSettings({}) });
@@ -724,6 +731,7 @@ describe("dictation over the shared providers", () => {
       { settings },
       {
         isEuOnly: async () => false,
+        fetch: signedOutFetch,
         providers: [
           fakeTextProvider("first", "workspace_subscription", async () => {
             throw new RecordingTranscriptionError("signed out", "unauthorized", false);
@@ -955,6 +963,7 @@ describe("a provider out of credit", () => {
       { settings },
       {
         isEuOnly: async () => false,
+        fetch: signedOutFetch,
         providers: [
           fakeTextProvider("first", "workspace_subscription", async () => {
             throw new RecordingTranscriptionError("no credit", "quota_exceeded", false);
@@ -1023,6 +1032,7 @@ describe("a provider out of credit", () => {
           { settings },
           {
             isEuOnly: async () => false,
+            fetch: signedOutFetch,
             providers: ids.map((id) => fakeTextProvider(id, "workspace_subscription", heard(id))),
           },
         ),

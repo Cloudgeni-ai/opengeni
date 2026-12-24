@@ -28,6 +28,19 @@ describe("personal integration setup", () => {
     expect(permissionSetCovers(["connections:read"], "connections:personal")).toBe(false);
   });
 
+  test("secrets:write, under any of its names, covers one's own logins, not the reverse", () => {
+    for (const broad of [
+      "secrets:write",
+      "variable-sets:write",
+      "variable-sets:manage",
+      "environments:manage",
+    ])
+      expect(permissionSetCovers([broad], "secrets:personal")).toBe(true);
+    expect(permissionSetCovers(["secrets:personal"], "secrets:write")).toBe(false);
+    for (const other of ["secrets:use", "secrets:read", "secrets:list", "connections:write"])
+      expect(permissionSetCovers([other], "secrets:personal")).toBe(false);
+  });
+
   test("only reviewed, available OAuth MCP integrations are candidates", () => {
     expect(isPersonalIntegrationSetupCandidate(reviewed)).toBe(true);
     expect(isPersonalIntegrationSetupCandidate({ ...reviewed, source: "configured" })).toBe(true);

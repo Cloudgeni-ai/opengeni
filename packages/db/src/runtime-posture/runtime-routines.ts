@@ -83,8 +83,10 @@ export const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * workspace archive retirement: recording a listing page's unreferenced
  * archives in the quarantine ledger, the workspaces with rows due, claiming
  * and settling a deletion, pruning tombstones and the ledger summary (2036),
- * and the control worker's check of allowance balances against the credit
- * ledger, which returns totals and the workspaces that are wrong (2148). Each is
+ * the control worker's check of allowance balances against the credit
+ * ledger, which returns totals and the workspaces that are wrong (2148), and
+ * its list of agents' unused browsers, ids only (2174), and its list of
+ * decision cards whose agent goes on without an answer, ids only (2233). Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
  * DEFERRED_RUNTIME_PRIVATE_ROUTINES.
@@ -93,6 +95,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "list_due_event_trigger_tasks_v1(integer)",
   "list_due_event_trigger_tasks_v2(integer)",
   "sync_decision_card_pushes_v1(uuid)",
+  "list_due_decision_cards_v1(integer)",
   "prune_event_intake_v1(integer, integer, integer)",
   "list_stalled_recording_work_v1(integer)",
   "list_due_mcp_event_subscriptions_v1(integer)",
@@ -157,6 +160,12 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "prune_sandbox_archive_retirements_v1(bigint, integer)",
   "sandbox_archive_retirement_summary_v1(bigint, integer)",
   "check_usage_allowance_balances_v1(integer, integer)",
+  "due_auto_top_up_accounts_v1(boolean, uuid, integer)",
+  "signup_rule_facts_v1(uuid, boolean)",
+  "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)",
+  "unused_agent_browsers_v1(bigint, integer, uuid)",
+  "list_verifying_rig_changes_v1(uuid, integer)",
+  "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)",
 ] as const;
 
 /**
@@ -234,6 +243,19 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * granted, a card alerts no phone.
  * 2148 withholds the allowance balance check; until it is granted, balances
  * are not compared with the ledger and the worker exports none of its gauges.
+ * 2246 withholds the list of organizations automatic top-up has work for;
+ * until it is granted, every organization is checked in turn, as before.
+ * 2163 withholds the facts the signup rules read and the record of what they
+ * found; until both are granted, the SQL rules decide as before.
+ * 2174 withholds the list of agents' unused browsers; until it is granted, the
+ * clean-up removes none, also where it is turned on.
+ * 2188 withholds the listing of sandbox environment changes being verified;
+ * until it is granted, a change whose verification run was lost stays
+ * verifying until someone verifies it again (as before).
+ * 2217 withholds the passkey load that returns nothing when nothing changed;
+ * until it is granted, every browser action loads the person's passkeys.
+ * 2233 withholds the list of decision cards whose agent goes on without an
+ * answer; until it is granted, only the agent itself closes one that way.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -253,6 +275,13 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "list_due_event_trigger_tasks_v2(integer)",
   "sync_decision_card_pushes_v1(uuid)",
   "check_usage_allowance_balances_v1(integer, integer)",
+  "due_auto_top_up_accounts_v1(boolean, uuid, integer)",
+  "signup_rule_facts_v1(uuid, boolean)",
+  "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)",
+  "unused_agent_browsers_v1(bigint, integer, uuid)",
+  "list_verifying_rig_changes_v1(uuid, integer)",
+  "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)",
+  "list_due_decision_cards_v1(integer)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -263,6 +292,23 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
 export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
   Record<(typeof RUNTIME_DEFINER_ROUTINES)[number], readonly string[]>
 > = {
+  "due_auto_top_up_accounts_v1(boolean, uuid, integer)": [
+    "billing_auto_top_up_settings",
+    "billing_auto_top_up_operations",
+    "billing_credit_notifications",
+    "plan_credit_periods",
+    "credit_debit_allocations",
+    "credit_ledger_entries",
+    "credit_ledger_account_totals",
+  ],
+  "unused_agent_browsers_v1(bigint, integer, uuid)": [
+    "browser_sessions",
+    "browser_session_associations",
+    "interaction_operations",
+    "auth_runs",
+    "sessions",
+    "scheduled_tasks",
+  ],
   "account_deletion_user_v1(text, jsonb)": ["account_deletion_requests"],
   "account_deletion_work_v1(text, jsonb)": ["account_deletion_requests"],
   "list_due_event_trigger_tasks_v1(integer)": ["scheduled_task_event_settings"],
@@ -270,6 +316,7 @@ export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "scheduled_task_event_inbox",
     "scheduled_task_event_settings",
   ],
+  "list_due_decision_cards_v1(integer)": ["decision_cards", "sessions"],
   "sync_decision_card_pushes_v1(uuid)": [
     "decision_card_alerts",
     "opengeni_private.native_push_deliveries",
@@ -440,6 +487,9 @@ export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "opengeni_private.insights_usage_dims",
     "opengeni_private.insights_usage_chat_dims",
   ],
+  // It reads the owner-side copy of the change status, whose own owner check is
+  // with the other maintenance probe tables.
+  "list_verifying_rig_changes_v1(uuid, integer)": ["rig_changes"],
   // It also reads the credit ledger, the allowance counters and grants, and
   // workspaces.
   "check_usage_allowance_balances_v1(integer, integer)": [
@@ -447,6 +497,26 @@ export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "opengeni_private.usage_allowance_balance_rounds",
     "opengeni_private.usage_allowance_fold_state",
     "opengeni_private.usage_allowance_pending",
+  ],
+  // Both also read or write the promotion decisions.
+  "signup_rule_facts_v1(uuid, boolean)": [
+    "opengeni_private.signup_rule_evaluations",
+    "opengeni_private.signup_rule_changes",
+    "opengeni_private.signup_owner_email_domains",
+  ],
+  "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)": [
+    "opengeni_private.signup_rule_evaluations",
+    "opengeni_private.signup_rule_changes",
+  ],
+  "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)": [
+    "vaults",
+    "vault_items",
+    "vault_item_fields",
+    "vault_field_versions",
+    "vault_passkey_leases",
+    "secret_approval_rules",
+    "connections",
+    "sessions",
   ],
   "maintain_activity_hours_v1()": [
     "opengeni_private.activity_seed",

@@ -2,6 +2,7 @@ import type {
   ChatLineageNode as LineageNode,
   McpElicitationAnswer,
   SessionRealtimeModel,
+  ToolReviewEdits,
 } from "@opengeni/sdk";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ApprovalSurfaceProps } from "../../../components/approval-surface";
@@ -107,7 +108,11 @@ export type SessionChatPaneProps = {
    * person can't, or for a sub-chat. Resolves whether a restore started.
    */
   onRestoreArchived?: (() => Promise<boolean>) | undefined;
-  onApprove: (approvalId: string, answer?: McpElicitationAnswer) => Promise<void>;
+  onApprove: (
+    approvalId: string,
+    answer?: McpElicitationAnswer,
+    edits?: ToolReviewEdits,
+  ) => Promise<void>;
   onReject: (approvalId: string) => Promise<void>;
   onReconnect: AuthNeededRecoveryHandler;
   /** Asks a provider for access an action's account lacks, before approving it. */

@@ -6,7 +6,6 @@ import {
   type ReasoningEffort,
   ScheduledTaskRunAcceptedExecution,
   SessionGoalSnapshot,
-  SessionSystemUpdatePayload,
   type SessionTurnSurface,
   type SubscriptionPersonalAuthorityV2,
   TurnExecutionPolicyV1,
@@ -34,10 +33,11 @@ import {
   parseConnectionAccountIntent,
 } from "../../mcp-account-bindings";
 import {
-  droppedPersonalGitHubOwner,
   lacksPersonalGitHubForResources,
+  narrowedPersonalGitHubOwner,
   ownPersonalGitHubDelegation,
   projectPersonalGitHubDelegationsOntoResources,
+  withOwnPersonalGitHubDelegation,
 } from "../../personal-github-delegation-projection";
 import { scheduledTaskRunCausalHumanInTransaction } from "../../scheduled-tasks/runs";
 import { serializeEffectiveSessionControl } from "../../session-control/discovery-control";
@@ -614,7 +614,8 @@ async function loadOwnGitHubDelegation({
   sessionId,
   receiverContext,
   internalPersonalConnectionDelegations,
-  droppedGitHubOwner,
+  narrowedGitHubOwner,
+  partialGitHubAccess,
   scheduledTaskRunId,
   initiatingHumanSubjectId,
 }: {
@@ -624,18 +625,19 @@ async function loadOwnGitHubDelegation({
   sessionId: string;
   receiverContext: DeliveredInput["receiverContext"];
   internalPersonalConnectionDelegations: McpPersonalConnectionDelegation[];
-  droppedGitHubOwner: string | null;
+  narrowedGitHubOwner: string | null;
+  partialGitHubAccess: boolean;
   scheduledTaskRunId: string | null;
   initiatingHumanSubjectId: string | null;
 }) {
-  // A sender's Your GitHub that didn't fit, or a sender without one,
-  // would leave this chat's personal repositories without Git access:
-  // keep what the same person gave this chat in their latest message.
+  // A sender's Your GitHub that doesn't cover every repository, or a sender
+  // without one, would leave this chat's personal repositories without Git
+  // access: keep what the same person gave this chat in their latest message.
   // Scheduled runs keep exactly what their schedule admitted.
   const ownGitHubSubjectId =
     receiverContext || scheduledTaskRunId
       ? null
-      : (droppedGitHubOwner ??
+      : (narrowedGitHubOwner ??
         (lacksPersonalGitHubForResources(internalPersonalConnectionDelegations, session.resources)
           ? initiatingHumanSubjectId
           : null));
@@ -646,9 +648,16 @@ async function loadOwnGitHubDelegation({
       sessionId,
       subjectId: ownGitHubSubjectId,
     });
-    const own = ownPersonalGitHubDelegation(history, ownGitHubSubjectId, session.resources);
-    if (own)
-      internalPersonalConnectionDelegations = [...internalPersonalConnectionDelegations, own];
+    const own = ownPersonalGitHubDelegation(
+      history,
+      ownGitHubSubjectId,
+      session.resources,
+      partialGitHubAccess,
+    );
+    internalPersonalConnectionDelegations = withOwnPersonalGitHubDelegation(
+      internalPersonalConnectionDelegations,
+      own,
+    );
   }
   return { internalPersonalConnectionDelegations };
 }
@@ -899,15 +908,17 @@ function deliveredHistoryItem({
   routingGoalUpdate,
   internalTurn,
   frozenGoalSnapshot,
+  interruptsChat,
 }: {
   delivered: DeliveredInput;
   routingGoalUpdate: DeliveredUpdate | undefined;
   internalTurn: typeof schema.sessionTurns.$inferSelect;
   frozenGoalSnapshot: SessionGoalSnapshot;
+  interruptsChat: boolean;
 }) {
   let goalContinuationHistoryItem: Record<string, unknown> | undefined;
   if (routingGoalUpdate) {
-    const continuation = SessionSystemUpdatePayload.parse(routingGoalUpdate.payload);
+    const continuation = mapSessionSystemUpdate(routingGoalUpdate).payload;
     if (continuation.type !== "goal_continuation") {
       throw new Error("Goal-owned turn has no goal continuation payload");
     }
@@ -935,7 +946,11 @@ function deliveredHistoryItem({
       ? sessionSystemUpdateBatchHistoryItem(
           delivered.updates.map((update) => mapSessionSystemUpdate(update)),
           frozenGoalSnapshot,
-          { promoteScheduledOccurrenceToUser: true, deliveredAt: delivered.deliveredAt },
+          {
+            promoteScheduledOccurrenceToUser: true,
+            deliveredAt: delivered.deliveredAt,
+            interruptsChat,
+          },
         )
       : undefined;
   return { goalContinuationHistoryItem, scheduledOccurrenceHistoryItem };
@@ -1004,6 +1019,7 @@ export async function claimMachineInputTurn(
   claimed: {
     earlierMessages: QueuedSessionClaim["before"];
     withdrawnMessages: QueuedSessionClaim["withdrawn"];
+    interruptingRunUpdateId: QueuedSessionClaim["interruptingRunUpdateId"];
   },
 ): Promise<ClaimSessionWorkForAttemptResult> {
   const { tx, workspaceId, input, session, effectiveControl } = scope;
@@ -1066,7 +1082,10 @@ export async function claimMachineInputTurn(
     session.lastSequence + 1,
     now,
     triggerEventId,
-    { commandOnlyMayRun: commandWait.disposition === "held" },
+    {
+      commandOnlyMayRun: commandWait.disposition === "held",
+      firstUpdateId: claimed.interruptingRunUpdateId,
+    },
   );
   if (delivered.count === 0) {
     if (delivered.events.length > 0) {
@@ -1118,6 +1137,7 @@ export async function claimMachineInputTurn(
       `session_system_updates:${workspaceId}:${sessionId}:${authorityUpdate.id}`,
     ),
   );
+  const partialGitHubAccess = input.personalGitHubPartialAccess === true;
   // The receiving context's own authority already fits this session;
   // a sender's (an agent message or steer) is fitted to its repositories.
   let internalPersonalConnectionDelegations = receiverContext
@@ -1125,12 +1145,14 @@ export async function claimMachineInputTurn(
     : projectPersonalGitHubDelegationsOntoResources(
         frozenPersonalConnectionDelegations,
         session.resources,
+        partialGitHubAccess,
       );
-  const droppedGitHubOwner = receiverContext
+  const narrowedGitHubOwner = receiverContext
     ? null
-    : droppedPersonalGitHubOwner(
+    : narrowedPersonalGitHubOwner(
         frozenPersonalConnectionDelegations,
         internalPersonalConnectionDelegations,
+        session.resources,
       );
   const internalXaiAuthority = receiverContext
     ? subscriptionExecutionAuthorityFromTurn(receiverContext, "xai")
@@ -1212,7 +1234,8 @@ export async function claimMachineInputTurn(
     sessionId,
     receiverContext,
     internalPersonalConnectionDelegations,
-    droppedGitHubOwner,
+    narrowedGitHubOwner,
+    partialGitHubAccess,
     scheduledTaskRunId,
     initiatingHumanSubjectId,
   });
@@ -1337,6 +1360,9 @@ export async function claimMachineInputTurn(
     routingGoalUpdate,
     internalTurn,
     frozenGoalSnapshot,
+    interruptsChat:
+      claimed.interruptingRunUpdateId !== null &&
+      delivered.updates.some((update) => update.id === claimed.interruptingRunUpdateId),
   });
   // Refused Steers given before this Agent Steer are read before it.
   await insertPromptHistory(tx, session, await earlierPromptHistory(tx, earlierMessages));

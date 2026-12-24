@@ -23,6 +23,7 @@ import {
   isPlainRecord,
   iso,
   readNativeReceiptBytes,
+  isImportLeftOutKind,
   safeInteger,
   serializedModality,
   validateBoundedText,
@@ -258,6 +259,12 @@ export function committedTransactionFromRow(
   });
 }
 
+function importLeftOut(value: unknown): { importLeftOut?: readonly string[] } {
+  // A notice never keeps its artifact from opening: unreadable codes are skipped.
+  const kinds = Array.isArray(value) ? value.filter(isImportLeftOutKind).slice(0, 32) : [];
+  return kinds.length > 0 ? { importLeftOut: Object.freeze(kinds) } : {};
+}
+
 export function artifactFromRow(row: ArtifactRow): PersistedEditableArtifact {
   if (!["spreadsheet", "presentation", "document"].includes(row.modality)) {
     throw corrupt("Stored artifact modality is invalid");
@@ -280,6 +287,7 @@ export function artifactFromRow(row: ArtifactRow): PersistedEditableArtifact {
     currentSnapshotId: row.current_snapshot_id
       ? validateStableId(row.current_snapshot_id, "current snapshot id")
       : null,
+    ...importLeftOut(row.import_left_out),
     createdAt: iso(row.created_at, "artifact creation time"),
     updatedAt: iso(row.updated_at, "artifact update time"),
   } as const;
