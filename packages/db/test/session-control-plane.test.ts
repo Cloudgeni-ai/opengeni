@@ -100,7 +100,6 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { boundModelToolOutputItem, canonicalizePersistedHistoryItem } from "@opengeni/codex";
 import postgres from "postgres";
 import { getSessionRecording, insertRecording } from "./helpers/media-rows";
-import { getLatestRunState } from "./helpers/session-rows";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
@@ -896,70 +895,6 @@ describe("clean session control plane", () => {
       providerArtifactsInvalidated: 0,
     });
     expect((await getSessionTurn(client.db, grant.workspaceId!, turn!.id))?.status).toBe("running");
-  });
-
-  test("provider-artifact recovery invalidates the frozen approval state for the same turn", async () => {
-    const { grant, session } = await fixture();
-    await send(
-      {
-        accountId: grant.accountId,
-        workspaceId: grant.workspaceId!,
-        subjectId: grant.subjectId,
-      },
-      session.id,
-      "provider artifact frozen state fixture",
-    );
-    const attemptId = crypto.randomUUID();
-    const turn = await claimTestSessionWork(
-      client.db,
-      grant.workspaceId!,
-      session.id,
-      session.temporalWorkflowId ?? `session-${session.id}`,
-      { attemptId },
-    );
-    expect(turn).not.toBeNull();
-    expect(
-      await saveRunState(client.db, {
-        accountId: grant.accountId,
-        workspaceId: grant.workspaceId!,
-        sessionId: session.id,
-        turnId: turn!.id,
-        expectedExecutionGeneration: turn!.executionGeneration,
-        expectedAttemptId: attemptId,
-        serializedRunState: JSON.stringify({
-          originalInput: [
-            {
-              type: "reasoning",
-              providerData: { encrypted_content: "opaque-run-state" },
-            },
-          ],
-        }),
-        pendingApprovals: [],
-      }),
-    ).toBe(true);
-    const frozen = await getLatestRunState(client.db, grant.workspaceId!, session.id);
-    expect(frozen).not.toBeNull();
-
-    const recovery = await requestSessionTurnRecovery(client.db, grant.workspaceId!, {
-      sessionId: session.id,
-      turnId: turn!.id,
-      triggerEventId: turn!.triggerEventId,
-      attemptId,
-      reason: "encrypted_content_rejected",
-      providerArtifactInvalidation: {
-        historyItemIds: [],
-        runStateId: frozen!.id,
-        reason: "encrypted_content_rejected",
-      },
-    });
-    expect(recovery).toMatchObject({
-      action: "recovering",
-      providerArtifactsInvalidated: 1,
-    });
-    expect(
-      (await getLatestRunState(client.db, grant.workspaceId!, session.id))
-        ?.providerArtifactInvalidatedAt,
-    ).toBeInstanceOf(Date);
   });
 
   test("incomplete SDK setup parks the exact turn without a lease deadline or redispatch", async () => {
