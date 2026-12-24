@@ -1276,7 +1276,10 @@ export function NativeMcpCapabilityCard({
     <CapabilityFrame
       name={title}
       logo={logo !== undefined ? logo : bundledConnectionLogos.forItem(item ?? undefined)}
-      subtitle={item?.providerDomain ?? ""}
+      subtitle={
+        (flow.reconnectAccount ? connectionAccountLabel(flow.reconnectAccount, "") : "") ||
+        (item?.providerDomain ?? "")
+      }
       typeLabel={showsMcpServerLabel(item) ? t("sessionMcpCapabilityCard.mcpServer") : ""}
       // While checking, the checking line stands in for the description, as on the web.
       description={
