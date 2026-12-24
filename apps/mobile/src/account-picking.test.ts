@@ -831,3 +831,30 @@ test("signing out still deletes unsent messages, chat titles and app pictures wh
     await view.unmount();
   }
 });
+
+test("the other signed-in accounts can be reached without switching to them", async () => {
+  const old = account("old", { signedOut: true });
+  const { probe, view } = await mount(
+    { accounts: [work, personal, old], activeId: "work" },
+    { work: "ogapp_work", personal: "ogapp_personal", old: "ogapp_old" },
+  );
+  try {
+    const others = await probe.state.otherAccountClients();
+    expect(others.map((each) => (each.client as unknown as { apiKey: string }).apiKey)).toEqual([
+      "ogapp_personal",
+    ]);
+    // One whose sign-in can't be read now is left out, and stays signed in.
+    unreadable = true;
+    expect(await probe.state.otherAccountClients()).toEqual([]);
+    unreadable = false;
+    expect(others[0]?.signedIn()).toBe(true);
+    await act(async () => {
+      await probe.state.signOut("personal");
+      await flush();
+    });
+    expect(others[0]?.signedIn()).toBe(false);
+    expect(probe.state.account?.id).toBe("work");
+  } finally {
+    await view.unmount();
+  }
+});

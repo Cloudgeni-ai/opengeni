@@ -7,12 +7,14 @@ type RecorderError = NonNullable<MeetingRecorder["error"]>;
 /**
  * What went wrong and what to do, in the phone's terms. With
  * `showServerText` false the error's own message, which can name a
- * transcription provider, is never quoted.
+ * transcription provider, is never quoted. `kept` when a recording that ended
+ * by itself has audio from before that.
  */
 export function phoneRecorderErrorText(
   msg: OpenGeniText,
   error: RecorderError,
   showServerText = true,
+  kept = false,
 ): { title: string; body: string } {
   switch (error.code) {
     case "microphone_denied":
@@ -38,7 +40,12 @@ export function phoneRecorderErrorText(
     default:
       return {
         title: msg("meetings.recorderPanel.recordingStopped"),
-        body: showServerText ? error.message : msg("meetings.recorderPanel.startANewRecording"),
+        body:
+          kept && error.code === "capture_failed"
+            ? msg("meetings.recorderPanel.recordedBeforeIsKept")
+            : showServerText
+              ? error.message
+              : msg("meetings.recorderPanel.startANewRecording"),
       };
   }
 }
