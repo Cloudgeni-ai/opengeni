@@ -1497,6 +1497,8 @@ describe("questions and approvals in the stack", () => {
     const [release, asks, buys] = [await agent(), await agent(), await agent()];
     await release.tool({ action: "post", key: "a", card: card("Today?"), priority: 4 });
     await release.tool({ action: "post", key: "b", card: card("Some day?"), priority: 2 });
+    // Older than everything it stands level with, and in no hurry.
+    await release.tool({ action: "post", key: "d", card: card("Whenever?"), priority: 3 });
     const inMinutes = (minutes: number) => new Date(Date.now() + minutes * 60_000);
     // Its agent goes on without them before its own deadline and the question's.
     await release.tool({
@@ -1520,14 +1522,15 @@ describe("questions and approvals in the stack", () => {
     });
     await inboxItem(blocked, ada, { kind: "notification", sourceKey: "done", title: "Done" });
 
-    expect(titles(await stack())).toEqual(["Today?", "Soon?", "Some day?"]);
+    expect(titles(await stack())).toEqual(["Today?", "Soon?", "Whenever?", "Some day?"]);
     const all = await wholeStack();
     // The nearest deadline comes first among equals, then what has one.
-    expect(titles(all).slice(0, 3)).toEqual(["Today?", "Soon?", "Which box?"]);
+    expect(titles(all).slice(0, 4)).toEqual(["Today?", "Soon?", "Which box?", "Whenever?"]);
     expect(all.map((each) => [each.priority, each.request?.kind ?? null])).toEqual([
       [4, null],
       [3, null],
       [3, "question"],
+      [3, null],
       [3, "approval"],
       [3, "access"],
       [2, null],
@@ -1540,7 +1543,7 @@ describe("questions and approvals in the stack", () => {
       request: { kind: "question", sourceKey: questionId, round: null },
       answers: [],
     });
-    expect(all[3]!.request.sourceKey).toBe("call-mail");
+    expect(all[4]!.request.sourceKey).toBe("call-mail");
   });
 
   test("a paused goal is shown unless its chat already asks something", async () => {
