@@ -47,10 +47,10 @@ import {
   steerQueuedTurnInTransaction,
   submitHumanPromptInTransaction,
   WAITED_FOR_MACHINE_OWNER_MODEL_CONTEXT,
+  withSessionRlsActorContext,
   withWorkspaceSubjectSessionActivityRls,
   withWorkspaceSessionActivityRls,
   withRlsContext,
-  withSessionRlsActorContext,
   type DbClient,
 } from "../src/index";
 import { deadlockCount, raceBehindRowLock } from "./helpers/lock-race";
@@ -2404,6 +2404,20 @@ describe("turning a personal machine off in a workspace", () => {
       await completeTurn(f.workspaceId, again, await runs(again));
     }, 120_000);
   }
+
+  test("Allow once for a private chat does not reach its shared sub-chats", async () => {
+    const f = await fixture();
+    const session = await chatOnOwnersMachine(f);
+    await makeVisible(f, session.id, "user_private");
+    await turnOffHere(f, f.enrollmentId);
+    await submitAs(f, session.id, f.owner, "Build it once", "send", "once");
+    const parent = await claimTurn(f.workspaceId, session.id);
+    await use(f, session.id, attemptOf(parent));
+    await makeVisible(f, session.id, "workspace_shared");
+    const child = await subChat(f, session.id, attemptOf(parent), "workspace_shared");
+    await submitWithoutApproval(f, child, "Go on");
+    expect(await rejectedClaimCause(f.workspaceId, child)).toMatchObject(needsPermission);
+  }, 120_000);
 
   test("a message waiting for a machine that is removed starts without it", async () => {
     const f = await fixture();
