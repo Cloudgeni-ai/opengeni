@@ -2,7 +2,7 @@
 
 These scripts built and checked the branches below. They are not part of the product and must not be merged.
 
-They expect this folder at `/work/oq`, with worktrees of the repository beside `tools/` and `tmp/`. Run `bun install` in `tools/` first. Another place works if you replace `/work/oq` and `/tmp/oq-shm` in the files.
+They expect this folder at `/work/oq`, with worktrees of the repository beside `tools/` and `tmp/`; `run-tests.ts` needs one called `base`. Run `bun install` in `tools/` first. Another place works if you replace `/work/oq` and `/tmp/oq-shm` in the files.
 
 ## One home per helper
 
