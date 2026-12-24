@@ -436,6 +436,15 @@ describe("scheduled task run rows", () => {
     );
     expect(scheduledTaskRunSessionAccess(stripped, { canReadSessionIds: true })).toBe("none");
 
+    // A run whose chat was deleted says so, whoever looks.
+    const deleted = scheduledTaskRun({
+      status: "succeeded",
+      sessionId: null,
+      sessionDeleted: true,
+    });
+    expect(scheduledTaskRunSessionAccess(deleted, { canReadSessionIds: true })).toBe("deleted");
+    expect(scheduledTaskRunSessionAccess(deleted, { canReadSessionIds: false })).toBe("deleted");
+
     // A run that never dispatched has nothing to link to either way.
     const skipped = scheduledTaskRun({ status: "skipped", sessionId: null });
     expect(scheduledTaskRunSessionAccess(skipped, { canReadSessionIds: false })).toBe("none");

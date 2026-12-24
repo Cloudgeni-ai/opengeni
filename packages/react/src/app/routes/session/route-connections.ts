@@ -10,7 +10,7 @@ import type { AuthNeededItem } from "../../../session";
 import { userErrorText } from "../../../ui/api-error";
 import type { AppContextValue } from "../../app-context";
 import { completeSessionCapabilityOAuth } from "../../components/capabilities/attach-session-capability";
-import type { NativeConnectRequest } from "../../components/capabilities/native-connect-setup";
+import type { NativeConnectRequest } from "../../lib/native-connect-request";
 import { findConnectRecoveryTarget } from "../../lib/connect-recovery-account";
 import type { CardStepUpOutcome } from "../../lib/connection-step-up";
 import { t } from "../../lib/console-text";
@@ -243,6 +243,27 @@ export function useRouteConnections({
   // calm inline error on the reconnect card.
   const reconnectTransport = useMemo(() => context.client.connectTransport(), [context.client]);
   const [reconnectRequest, setReconnectRequest] = useState<NativeConnectRequest | null>(null);
+  // An approval waiting for the access its open setup asks for: the action
+  // goes through once it is allowed, without another press.
+  const waitingApproval = useRef<{
+    request: NativeConnectRequest;
+    settle: (allowed: boolean) => void;
+  } | null>(null);
+  const settleWaitingApproval = useCallback((request: NativeConnectRequest, allowed: boolean) => {
+    const waiting = waitingApproval.current;
+    if (waiting?.request !== request) return;
+    waitingApproval.current = null;
+    waiting.settle(allowed);
+  }, []);
+  // Setup opened from one chat never stays open over another.
+  useEffect(
+    () => () => {
+      const waiting = waitingApproval.current;
+      if (waiting) settleWaitingApproval(waiting.request, false);
+      setReconnectRequest(null);
+    },
+    [workspaceId, sessionId, reconnectTransport, settleWaitingApproval],
+  );
   // The account whose card in this chat opened each reconnect: once it is
   // done, the agent continues the request that stopped, as after a first
   // setup. Kept per request, since a reconnect can finish after its dialog
@@ -543,9 +564,17 @@ export function useRouteConnections({
       }
       const outcome = await running;
       if (outcome.status === "resume_in_dialog") {
-        // The person finishes it there, then approves.
-        setReconnectRequest(outcome.request);
-        return false;
+        // The person finishes it there; closing it leaves the action waiting.
+        const { request } = outcome;
+        return await new Promise<boolean>((resolve) => {
+          const earlier = waitingApproval.current;
+          if (earlier) settleWaitingApproval(earlier.request, false);
+          waitingApproval.current = { request, settle: resolve };
+          signal?.addEventListener("abort", () => settleWaitingApproval(request, false), {
+            once: true,
+          });
+          setReconnectRequest(request);
+        });
       }
       if (outcome.status === "not_handled") {
         toast.error(t("connectSetup.setupCouldNotContinueTryAgain"));
@@ -553,7 +582,7 @@ export function useRouteConnections({
       }
       return true;
     },
-    [stepUpConnection],
+    [settleWaitingApproval, stepUpConnection],
   );
 
   return {
@@ -564,5 +593,6 @@ export function useRouteConnections({
     connectGitHubApp,
     onReconnect,
     allowAccessForApproval,
+    settleWaitingApproval,
   };
 }

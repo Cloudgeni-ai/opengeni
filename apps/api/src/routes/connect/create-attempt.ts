@@ -595,7 +595,11 @@ export function registerCreateConnectAttemptRoute(app: Hono, deps: ApiRouteDeps)
                       }))
                     : ["slack-personal", "gmail", "google-drive", "google-calendar"].includes(
                           input.providerId,
-                        )
+                        ) ||
+                        // A reconnect goes back to the account's own server:
+                        // nobody is asked for an address Opengeni has.
+                        (input.providerId === "mcp-oauth" &&
+                          typeof existing?.metadata.mcpUrl === "string")
                       ? []
                       : input.providerId === "fiken-token"
                         ? [

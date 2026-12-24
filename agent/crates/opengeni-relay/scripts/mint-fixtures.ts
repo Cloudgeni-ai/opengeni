@@ -37,6 +37,18 @@ const ogs = await signStreamToken(secret, {
   port,
   exp,
 });
+const ogsRenews = await signStreamToken(secret, {
+  workspaceId,
+  sessionId,
+  viewerId,
+  leaseEpoch,
+  mode: "view",
+  port,
+  exp,
+  agentId,
+  channelId: "channel-1",
+  renews: true,
+});
 const ogr = await signRelayToken(secret, { workspaceId, agentId, exp });
 
 // The same claims as the signers produced them before tokens carried a signed
@@ -66,6 +78,8 @@ const body = [
   `port=${port}`,
   `ogs=${ogs}`,
   `ogr=${ogr}`,
+  "# A viewer whose client renews its token on the open connection.",
+  `ogsRenews=${ogsRenews}`,
   "# The same claims without a signed kind (the earlier format).",
   `unlabelledOgs=${unlabelledOgs}`,
   `unlabelledOgr=${unlabelledOgr}`,

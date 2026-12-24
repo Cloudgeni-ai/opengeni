@@ -68,6 +68,7 @@ export default defineConfig({
     "src/machine-request-model.ts",
     "src/approval-review-model.ts",
     "src/interactive-answer-model.ts",
+    "src/written-list-numbers.ts",
     "src/testing/session-scenarios.ts",
     "src/testing/meetings-fixture.ts",
     "src/realtime.ts",

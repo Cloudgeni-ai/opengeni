@@ -12,7 +12,7 @@ registerDom();
 const { MessageTimeline } = await import("../src");
 const { TimelineReadingPlaceContext } =
   await import("../src/components/message-timeline/reading-place");
-const { keepReadingPlace, useRestoredHistory, useSessionReadingPlace } =
+const { RESTORED_HISTORY_WAIT_MS, keepReadingPlace, useRestoredHistory, useSessionReadingPlace } =
   await import("../src/app/lib/reading-place");
 
 const place: TimelineReadingPlace = { key: "row", offset: -30, sequence: 5 };
@@ -93,12 +93,22 @@ test("an older place keeps the window that held it until its history is back", a
     jumpToSequence,
   });
   await view.rerender({ place, current: window(15, 20), ready: true, jumpToSequence });
-  expect(view.result.current).toEqual({ window: left, restoring: true });
+  expect(view.result.current).toEqual({
+    window: left,
+    restoring: true,
+    restore: place,
+    givenUp: false,
+  });
   expect(jumps).toEqual([5]);
   await view.rerender({ place, current: window(2, 9), ready: true, jumpToSequence });
   arrive(true);
   await flush();
-  expect(view.result.current).toEqual({ window: window(2, 9), restoring: false });
+  expect(view.result.current).toEqual({
+    window: window(2, 9),
+    restoring: false,
+    restore: place,
+    givenUp: false,
+  });
   await view.unmount();
 });
 
@@ -110,7 +120,51 @@ test("a place that can't be loaded lets the chat open", async () => {
     jumpToSequence: async () => Promise.reject(new Error("offline")),
   });
   await flush();
-  expect(view.result.current).toEqual({ window: window(15, 20), restoring: false });
+  const opened = { window: window(15, 20), restoring: false, restore: null, givenUp: true };
+  expect(view.result.current).toEqual(opened);
+  await view.unmount();
+});
+
+test("a place whose history never arrives is given up, and the chat opens at the newest", async () => {
+  const signals: (AbortSignal | undefined)[] = [];
+  const view = await renderHook(useRestoredHistory, {
+    place,
+    current: window(15, 20),
+    ready: true,
+    jumpToSequence: (_sequence: number, options?: { signal?: AbortSignal }) => {
+      signals.push(options?.signal);
+      return new Promise<boolean>((resolve) =>
+        options?.signal?.addEventListener("abort", () => resolve(false)),
+      );
+    },
+  });
+  await flush(RESTORED_HISTORY_WAIT_MS.empty - 500);
+  expect(view.result.current.restoring).toBe(true);
+  await flush(700);
+  expect(signals.map((signal) => signal?.aborted)).toEqual([true]);
+  // Without a place to restore, history loaded later never pulls the reader to it.
+  const opened = { window: window(15, 20), restoring: false, restore: null, givenUp: true };
+  expect(view.result.current).toEqual(opened);
+  await view.unmount();
+});
+
+test("a view that still shows the place waits longer for its history", async () => {
+  let given: AbortSignal | undefined;
+  const jumpToSequence = (_sequence: number, options?: { signal?: AbortSignal }) => {
+    given = options?.signal;
+    return new Promise<boolean>(() => undefined);
+  };
+  const left = window(3, 8);
+  const view = await renderHook(useRestoredHistory, {
+    place,
+    current: left,
+    ready: false,
+    jumpToSequence,
+  });
+  await view.rerender({ place, current: window(15, 20), ready: true, jumpToSequence });
+  await flush(RESTORED_HISTORY_WAIT_MS.empty + 300);
+  expect(given?.aborted).toBe(false);
+  expect(view.result.current.window).toEqual(left);
   await view.unmount();
 });
 
@@ -228,6 +282,40 @@ test("the place holds when the page's header arrives right after", async () => {
     await flush(60);
     expect(restored.reader.current?.()).toEqual(third);
     await restored.unmount();
+  } finally {
+    restoreLayout();
+  }
+});
+
+test("a view that held the place moves to the newest message once the place is given up", async () => {
+  const restoreLayout = layOut();
+  const reader = { current: null as (() => TimelineReading | null) | null };
+  const control = (state: { restore: TimelineReadingPlace | null; givenUp: boolean }) =>
+    createElement(
+      TimelineReadingPlaceContext.Provider,
+      { value: { reader, restoring: !state.givenUp, ...state } },
+      <MessageTimeline
+        events={state.givenUp ? events.slice(3) : events}
+        status="idle"
+        turnSummary={{ rolling: true }}
+      />,
+    );
+  try {
+    const first = await timeline(null);
+    const key = [...first.container.querySelectorAll<HTMLElement>("[data-og-group-key]")][1]!
+      .dataset.ogGroupKey!;
+    await first.unmount();
+    const view = await renderComponent(
+      control({ restore: { key, offset: 0, sequence: 2 }, givenUp: false }),
+    );
+    const scroller = view.container.querySelector<HTMLElement>("[data-og-timeline-scroller]")!;
+    expect(scroller.scrollTop).toBe(200);
+    await flush(60);
+    await view.rerender(control({ restore: null, givenUp: true }));
+    expect(scroller.scrollTop).toBe(800);
+    await flush(60);
+    expect(scroller.dataset.ogBottomFollow).toBe("true");
+    await view.unmount();
   } finally {
     restoreLayout();
   }

@@ -123,7 +123,6 @@ test("a between-request call (and the compaction summarizer) reports the task li
         chargesOpenGeniCredits: false,
         countsTowardTokenCap: false,
         initiatingHumanSubjectId: null,
-        serializedRunState: () => "serialized-run-state",
       });
     } catch (caught) {
       error = caught;
@@ -132,7 +131,6 @@ test("a between-request call (and the compaction summarizer) reports the task li
     expect(error).toMatchObject({
       sessionUsageLimit: refusal,
       allowance: null,
-      serializedRunState: "serialized-run-state",
     });
     expect(allowance).toHaveBeenCalled();
   } finally {
