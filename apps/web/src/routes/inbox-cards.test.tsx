@@ -280,7 +280,7 @@ test("cards are the inbox, and what isn't a card stays one click away", async ()
   const view = await open({ items: [question] });
   try {
     expect(current()).toBe(MERGE);
-    expect(view.container.textContent).toContain("1 approval or question is waiting");
+    expect(view.container.textContent).toContain("1 more thing needs you");
     // Six decisions and the approval; what is only good to know isn't counted.
     const { snapshot, cards } = inboxStoreFor(view.context);
     expect(inboxRailBadge(snapshot.data, undefined, cards!.getSnapshot())).toEqual({

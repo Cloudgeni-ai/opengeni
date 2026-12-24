@@ -481,11 +481,11 @@ export class DecisionStackStore {
     if (!changing) this.changingId = null;
     const current = changing ?? reading;
     const counts = new Map<string, number>();
-    // The way back to all of them stays when the last one here is answered.
-    if (this.filter) counts.set(this.filter, 0);
     for (const { workspaceId } of waitingEverywhere) {
       counts.set(workspaceId, (counts.get(workspaceId) ?? 0) + 1);
     }
+    // The way back to all of them stays when the last one here is answered.
+    if (this.filter && !counts.has(this.filter)) counts.set(this.filter, 0);
     return {
       enabled: this.loaded?.enabled ?? this.remembered,
       loaded: this.loaded !== null,

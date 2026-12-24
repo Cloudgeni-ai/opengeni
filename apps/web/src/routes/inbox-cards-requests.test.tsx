@@ -1,0 +1,279 @@
+// Questions and approvals in the stack: the deck with its real store, forms and
+// buttons over the sample server, which settles them as their chats would.
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import type { AppContextValue } from "@opengeni/react/app/app-context";
+import type { DecisionCardsFixtureScenario } from "@opengeni/react/testing/decision-cards";
+import { actRun, registerDom, renderComponent } from "../../../../packages/react/test/render-hook";
+
+registerDom();
+const { createMemoryHistory, createRootRoute, createRouter, RouterProvider } =
+  await import("@tanstack/react-router");
+const { AppContext } = await import("@opengeni/react/app/app-context");
+const { DecisionDeck } = await import("@opengeni/react/app/components/decision-cards/deck");
+const { DecisionStackStore } = await import("@opengeni/react/decision-cards-model");
+const {
+  createDecisionCardsFixture,
+  DECISION_CARDS_FIXTURE_SUBJECT,
+  DECISION_CARDS_FIXTURE_WORKSPACES,
+} = await import("@opengeni/react/testing/decision-cards");
+await import("../navigation-host");
+
+const animate = Element.prototype.animate;
+beforeEach(() => {
+  localStorage.clear();
+  Element.prototype.animate = function () {
+    const play = { onfinish: null as null | (() => void), cancel: () => undefined };
+    queueMicrotask(() => play.onfinish?.());
+    return play as unknown as Animation;
+  };
+});
+let close: (() => Promise<void>) | null = null;
+afterEach(async () => {
+  await close?.();
+  close = null;
+  Element.prototype.animate = animate;
+});
+
+const pass = (ms = 0) => actRun(() => new Promise((resolve) => setTimeout(resolve, ms)));
+
+async function until(what: () => boolean) {
+  for (let tries = 0; tries < 400 && !what(); tries += 1) await pass(25);
+  expect(what()).toBe(true);
+}
+
+const page = () => document.querySelector<HTMLElement>("[data-decision-deck]")!;
+const card = () =>
+  document.querySelector<HTMLElement>('[data-decision-card][data-mode="current"]')!;
+const heading = () => card()?.querySelector("h2, h3")?.textContent ?? null;
+
+const named = (label: string) =>
+  [...document.querySelectorAll<HTMLElement>("button, [role=menuitemradio]")].filter(
+    (each) =>
+      !each.closest("[inert]") &&
+      (each.getAttribute("aria-label") ?? each.textContent?.trim()) === label,
+  );
+/** On screen, and not hidden behind the panel that took its place. */
+const offers = (label: string) =>
+  named(label).some(
+    (each) =>
+      !(card()?.dataset.panel === "true" && each.closest("[data-human-input-request], article")),
+  );
+const press = async (label: string) => {
+  await until(() => named(label).length > 0);
+  await actRun(() => named(label)[0]!.click());
+};
+
+const key = (name: string) =>
+  actRun(() => {
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }),
+    );
+  });
+
+const words = () => document.querySelector<HTMLTextAreaElement>("[data-decision-card] textarea");
+const write = (value: string) =>
+  actRun(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+      words(),
+      value,
+    );
+    words()!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+
+const pick = async (label: string) => {
+  const choice = () =>
+    [...card().querySelectorAll("label")].find((each) => each.textContent?.includes(label));
+  await until(() => choice() !== undefined);
+  await actRun(() => choice()!.querySelector("input")!.click());
+};
+
+async function open(scenario: DecisionCardsFixtureScenario) {
+  const fixture = createDecisionCardsFixture({
+    scenario,
+    pictures: { "usage-a": "a.webp", "usage-b": "b.webp" },
+  });
+  const context = {
+    client: fixture.client,
+    clientConfig: { voiceInput: { available: false }, mcpServers: [] },
+    accessContext: {
+      subjectId: DECISION_CARDS_FIXTURE_SUBJECT,
+      workspaceGrants: [],
+      accountGrants: [],
+    },
+    workspaces: DECISION_CARDS_FIXTURE_WORKSPACES,
+  } as unknown as AppContextValue;
+  const store = new DecisionStackStore({
+    client: fixture.client,
+    subjectId: DECISION_CARDS_FIXTURE_SUBJECT,
+  });
+  const router = createRouter({
+    routeTree: createRootRoute({
+      component: () => <DecisionDeck store={store} subjectId={DECISION_CARDS_FIXTURE_SUBJECT} />,
+    }),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  const view = await renderComponent(
+    // oxlint-disable-next-line react/jsx-no-constructed-context-values -- one stable fixture created outside React rendering
+    <AppContext.Provider value={context}>
+      <RouterProvider router={router} />
+    </AppContext.Provider>,
+  );
+  await actRun(() => store.start());
+  await until(() => card() !== null);
+  close = async () => {
+    store.stop();
+    await view.unmount();
+  };
+  return { ...fixture, store };
+}
+
+const APPROVE = "Send email";
+const MERGE = "Merge the fix for messages that vanish when a phone loses signal?";
+
+test("a question is answered on its card, and its chat gets the answer", async () => {
+  const { chatAnswers, answers } = await open("question");
+  await pick("The small one");
+  await press("Send answer");
+  await until(() => heading() === MERGE);
+  expect(page().textContent).toContain("You: The small one");
+  expect(chatAnswers).toEqual([]);
+  await until(() => chatAnswers.length === 1);
+  expect(chatAnswers[0]).toMatchObject({ outcome: "answered" });
+  expect(answers).toEqual([]);
+});
+
+test("Undo brings the question back as it was, and nothing is sent", async () => {
+  const { chatAnswers, store } = await open("question");
+  await pick("The large one");
+  await press("Send answer");
+  await until(() => heading() === MERGE);
+  await press("Undo");
+  await until(() => heading() !== MERGE);
+  await until(() => named("Send answer").length > 0);
+  expect(store.getSnapshot().undoable).toBeNull();
+  expect(card().querySelector("input:checked")?.closest("label")?.textContent).toContain(
+    "The large one",
+  );
+  expect(chatAnswers).toEqual([]);
+});
+
+test("the agent may decide a question, from under its own buttons", async () => {
+  const { chatAnswers } = await open("question");
+  await press("Let the agent decide");
+  await until(() => chatAnswers.length === 1);
+  expect(chatAnswers[0]).toMatchObject({ outcome: "skipped", agentDecides: true });
+});
+
+test("an approval is given with its button only, never with a key or a swipe", async () => {
+  const { chatAnswers, store } = await open("approval");
+  await until(() => offers(APPROVE));
+  const before = heading();
+  for (const name of ["ArrowRight", "ArrowLeft", "Enter", "y", "1"]) await key(name);
+  const point = (type: string, x: number) =>
+    actRun(() => {
+      card().dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          clientX: x,
+          clientY: 300,
+          isPrimary: true,
+          pointerId: 1,
+          pointerType: "touch",
+        }),
+      );
+    });
+  await point("pointerdown", 40);
+  for (const x of [120, 220, 320]) await point("pointermove", x);
+  await pass(200);
+  await point("pointerup", 320);
+  await pass(50);
+  expect(heading()).toBe(before);
+  expect(store.getSnapshot().undoable).toBeNull();
+
+  await press(APPROVE);
+  await until(() => heading() === MERGE);
+  expect(page().textContent).toContain(`You: ${APPROVE}`);
+  expect(chatAnswers).toEqual([]);
+  await until(() => chatAnswers.length === 1);
+  expect(chatAnswers[0]).toMatchObject({ decision: "approve" });
+});
+
+test("words begun on an approval stand where its buttons were, until sent or thrown away", async () => {
+  const { chatAnswers } = await open("approval");
+  await until(() => offers(APPROVE));
+  await press("Say what to change");
+  await until(() => words() !== null);
+  await write("Ask for three months.");
+  await key("Escape");
+  expect(words()?.value).toBe("Ask for three months.");
+  expect(offers(APPROVE)).toBe(false);
+
+  await press("Discard");
+  await until(() => offers(APPROVE));
+  expect(words()).toBeNull();
+
+  await press("Say what to change");
+  await until(() => words() !== null);
+  await write("Ask for three months.");
+  await press("Send");
+  await until(() => heading() === MERGE);
+  await until(() => chatAnswers.length === 1);
+  expect(chatAnswers[0]).toMatchObject({ decision: "reject", message: "Ask for three months." });
+});
+
+test("one workspace alone, and back to all of them", async () => {
+  const { store } = await open("everything");
+  const all = store.getSnapshot().waiting.length;
+  await actRun(() => store.only(DECISION_CARDS_FIXTURE_WORKSPACES[1]!.id));
+  const { elsewhere, waiting } = store.getSnapshot();
+
+  expect(waiting.length + elsewhere).toBe(all);
+  expect(waiting.length).toBeLessThan(all);
+  const elsewhereButton = () =>
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find((each) =>
+      each.textContent?.includes(String(elsewhere)),
+    );
+  await press(waitingCount(waiting.length));
+  await until(() => elsewhereButton() !== undefined);
+  await actRun(() => elsewhereButton()!.click());
+  expect(store.getSnapshot()).toMatchObject({ only: null, elsewhere: 0 });
+});
+
+test("something pressing is told about without taking the screen", async () => {
+  const { postOnTop, store } = await open("everything");
+  const before = heading();
+  await actRun(async () => {
+    postOnTop();
+    await store.refresh();
+  });
+  const title = "Give the customer who waited two days their money back?";
+  expect(heading()).toBe(before);
+  expect(page().textContent).toContain(title);
+  const line = [...document.querySelectorAll<HTMLElement>("button")].find((each) =>
+    each.textContent?.includes(title),
+  )!;
+  await actRun(() => line.click());
+  await until(() => heading() === title);
+});
+
+test("what an agent went on without can still be changed, or left as it is", async () => {
+  const { answers, store } = await open("assumed");
+  const { settled } = store.getSnapshot();
+  const chosen = settled.find((each) => each.state === "assumed")!;
+  await actRun(() => store.change(chosen));
+  await until(() => heading() === chosen.title);
+  expect(card().textContent).toContain(chosen.assumed!.pick);
+  await press("Leave it");
+  await until(() => heading() === MERGE);
+  expect(answers).toEqual([]);
+
+  await actRun(() => store.change(chosen));
+  await until(() => heading() === chosen.title);
+  await pick("Session");
+  await press("Pick Session");
+  await until(() => heading() === MERGE);
+  await until(() => answers.length === 1);
+  const session = chosen.choices.find((each) => each.label === "Session")!;
+  expect(answers[0]).toMatchObject({ answer: "choice", choiceId: session.id });
+});
