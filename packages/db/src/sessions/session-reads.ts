@@ -155,12 +155,15 @@ function readSessionParts(
 ) {
   const full = presentation === "full";
   return readsTogether(async (tx, start) => {
-    const controlled = start(readSessionControl(tx, workspaceId, sessionId));
-    const [stored, cursors, servers] = await Promise.all([
+    const found = [
       start(readSessionRow(tx, workspaceId, sessionId, full)),
       start(readSessionEventCursors(tx, workspaceId, [sessionId])),
       full ? start(sessionMcpServerMetadataForSessions(tx, workspaceId, [sessionId])) : undefined,
-    ]);
+    ] as const;
+    // After the cursor: whoever follows the chat from there gets every pause
+    // that isn't in this control yet.
+    const controlled = start(readSessionControl(tx, workspaceId, sessionId));
+    const [stored, cursors, servers] = await Promise.all(found);
     if (!stored) return null;
     const row = sessionRowAtCursor(stored, cursors);
     // The control of a chat with a parent or children takes a second question,

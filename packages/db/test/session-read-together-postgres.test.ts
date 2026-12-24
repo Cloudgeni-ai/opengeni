@@ -540,6 +540,19 @@ describe("one chat, read in few waits", () => {
     });
   });
 
+  test("a pause is never older than the event number the chat is followed from", async () => {
+    for (const name of ["a new chat", "a sub-chat"]) {
+      const chat = await chatIn(name);
+      proxy.reset();
+      await getSession(client.db, chat.workspaceId, chat.id);
+      const sent = proxy.statements();
+      const cursor = sent.findIndex((text) => text.includes("session_event_cursors"));
+      const control = sent.findIndex((text) => text.includes("workspace_inference_controls"));
+      expect(cursor).toBeGreaterThan(-1);
+      expect(control).toBeGreaterThan(cursor);
+    }
+  });
+
   test("a refused statement repeats the read, whichever it is", async () => {
     const chat = await chatIn("a running chat on a subscription");
     const expected = JSON.stringify(await stepByStep(chat));
