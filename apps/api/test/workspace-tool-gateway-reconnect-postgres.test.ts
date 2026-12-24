@@ -15,14 +15,21 @@ import {
   encryptEnvironmentValue,
   ensureManagedAccessForUser,
   updateConnection,
+  updateConnectorToolPermissionPolicies,
   type DbClient,
 } from "@opengeni/db";
 import { startTestMcpServer } from "@opengeni/testing/mcp";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
-import { callWorkspaceToolGateway } from "../src/workspace-tool-gateway/call";
+import {
+  approveWorkspaceToolGatewayCall,
+  callWorkspaceToolGateway,
+} from "../src/workspace-tool-gateway/call";
 import { prepareWorkspaceToolGatewayForGrant } from "../src/workspace-tool-gateway/prepare";
-import { invokeWorkspaceToolTarget } from "../src/workspace-tool-target";
+import {
+  approveWorkspaceToolTarget,
+  invokeWorkspaceToolTarget,
+} from "../src/workspace-tool-target";
 
 const CALENDAR_URL = "https://calendarmcp.googleapis.com/mcp/v1";
 const SCOPES = [
@@ -207,6 +214,158 @@ describe("a reconnect while one tool call is running", () => {
           } finally {
             globalThis.fetch = realFetch;
             remote?.close();
+            await deleteWorkspace(db, grant.workspaceId);
+          }
+        }, 60_000);
+});
+
+// The person approves a call, and the connection is reconnected before the
+// approved call runs.
+describe("a reconnect between an approval and its call", () => {
+  for (const route of ["complete", "targeted"] as const)
+    for (const owner of ["workspace", "person"] as const)
+      for (const reconnect of ["another account", "the same account"] as const)
+        test(`${route} gateway, ${owner} connection, ${reconnect}`, async () => {
+          if (!client) return;
+          const db = client.db;
+          const sent: string[] = [];
+          const remote = startTestMcpServer({
+            validateAuthorization: (header) => {
+              if (remote.requests.at(-1)?.jsonRpcMethod === "tools/call")
+                sent.push(header ?? "none");
+              return true;
+            },
+          });
+          const mcpUrl = remote.url;
+          const domain = new URL(mcpUrl).hostname;
+          const key = randomBytes(32);
+          const userId = `gateway-approval-${crypto.randomUUID()}`;
+          const access = await ensureManagedAccessForUser(db, {
+            userId,
+            email: `${userId}@example.test`,
+            name: "Person",
+          });
+          const grant = access.workspaceGrants[0]!;
+          const authorization = accessGrantAuthorizationFromContext(access, grant);
+          authorization.canonicalManagedHumanSession = true;
+          const credential = (token: string) =>
+            encryptEnvironmentValue(
+              key,
+              JSON.stringify({ access_token: token, token_type: "Bearer", mcp_url: mcpUrl }),
+            );
+          const connection = await createConnection(db, {
+            accountId: grant.accountId,
+            workspaceId: grant.workspaceId,
+            subjectId: owner === "person" ? grant.subjectId : null,
+            providerDomain: domain,
+            kind: "oauth2",
+            credentialEncrypted: credential("first-token"),
+            grantedScopes: SCOPES,
+            accountIdentityKey: "1".repeat(64),
+            expiresAt: new Date(Date.now() + 3_600_000),
+            metadata: { mcpUrl },
+            createdBySubjectId: grant.subjectId,
+          });
+          const settings = testSettings({
+            environmentsEncryptionKey: key.toString("base64"),
+            mcpServers: [
+              {
+                id: "documents",
+                url: mcpUrl,
+                cacheToolsList: false,
+                connectionRef: {
+                  providerDomain: domain,
+                  kind: "oauth2",
+                  accountSelection: "all_eligible",
+                },
+              },
+            ],
+          }) as Settings;
+          const deps = { db, settings } as ApiRouteDeps;
+          const identity = {
+            serverId: mcpAccountRouteId("documents", connection.id),
+            toolName: "search_documents",
+          };
+          const live = { reauthorize: async () => undefined };
+          const request = {
+            identity,
+            operationId: crypto.randomUUID(),
+            arguments: { query: "test" },
+          };
+          const withGateway = async <T>(
+            run: (
+              prepared: Awaited<ReturnType<typeof prepareWorkspaceToolGatewayForGrant>>,
+            ) => Promise<T>,
+          ) => {
+            const prepared = await prepareWorkspaceToolGatewayForGrant(deps, grant, [identity]);
+            try {
+              return await run(prepared);
+            } finally {
+              await prepared.close();
+            }
+          };
+          const approve = async () =>
+            route === "targeted"
+              ? await approveWorkspaceToolTarget(deps, authorization, request, live)
+              : await withGateway((prepared) =>
+                  approveWorkspaceToolGatewayCall(prepared, grant, db, {
+                    ...request,
+                    catalogDigest: prepared.toolGatewayCatalog.digest,
+                  }),
+                );
+          const call = async (approvalToken: string) =>
+            route === "targeted"
+              ? await invokeWorkspaceToolTarget(
+                  deps,
+                  authorization,
+                  { ...request, target: { identity }, approvalToken },
+                  live,
+                )
+              : await withGateway((prepared) =>
+                  callWorkspaceToolGateway(
+                    prepared,
+                    grant,
+                    {
+                      ...request,
+                      catalogDigest: prepared.toolGatewayCatalog.digest,
+                      approvalToken,
+                    },
+                    db,
+                  ),
+                );
+          try {
+            await updateConnectorToolPermissionPolicies(db, {
+              ...grant,
+              connectionId: connection.id,
+              serverId: "documents",
+              toolNames: [identity.toolName],
+              policy: "ask",
+            });
+            const { approvalToken } = await approve();
+            await updateConnection(db, {
+              workspaceId: grant.workspaceId,
+              connectionId: connection.id,
+              visibleToSubjectId: grant.subjectId,
+              credentialEncrypted: credential("second-token"),
+              grantedScopes: SCOPES,
+              accountIdentityKey:
+                reconnect === "the same account" ? "1".repeat(64) : "2".repeat(64),
+              updatedBySubjectId: grant.subjectId,
+            });
+            if (reconnect === "the same account") {
+              expect((await call(approvalToken)).result.isError).not.toBe(true);
+              expect(sent).toEqual(["Bearer second-token"]);
+              return;
+            }
+            await expect(call(approvalToken)).rejects.toMatchObject({ status: 409 });
+            expect(sent).toEqual([]);
+            // Approving again, for the new account, works.
+            request.operationId = crypto.randomUUID();
+            const again = await approve();
+            expect((await call(again.approvalToken)).result.isError).not.toBe(true);
+            expect(sent).toEqual(["Bearer second-token"]);
+          } finally {
+            remote.close();
             await deleteWorkspace(db, grant.workspaceId);
           }
         }, 60_000);
