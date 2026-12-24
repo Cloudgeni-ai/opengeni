@@ -835,7 +835,8 @@ export function ApprovalStrip({
                 kind="primary"
                 label={
                   asking
-                    ? t("messageTimeline.waitingForConsent", { consent: asking.consent })
+                    ? // Half a phone wide: the provider's name only fits when read aloud.
+                      t("timeline.toolPresentation.waiting")
                     : settled[key] === "approve"
                       ? messages.approved
                       : answering
@@ -843,6 +844,11 @@ export function ApprovalStrip({
                           ? t("approvalSurface.sendAnswer")
                           : t("approvalSurface.allow")
                         : approveLabel
+                }
+                accessibilityLabel={
+                  asking
+                    ? t("messageTimeline.waitingForConsent", { consent: asking.consent })
+                    : undefined
                 }
                 busy={pending[key] === "approve"}
                 disabled={busy || loading}

@@ -896,7 +896,9 @@ describe("approving an action whose account lacks access", () => {
     });
     expect(h.asked.map((each) => each.scopes)).toEqual([[COMPOSE]]);
     expect(h.decided).toEqual([]);
-    expect(button("Waiting for Google…")!.getAttribute("aria-busy")).toBe("true");
+    // Short enough for the half-width button; the full line is read aloud.
+    expect(button("Waiting…")!.getAttribute("aria-busy")).toBe("true");
+    expect(button("Waiting…")!.getAttribute("aria-label")).toBe("Waiting for Google…");
     await act(async () => h.answers[0]!.allow());
     expect(h.decided).toEqual(["a:approve"]);
   });
