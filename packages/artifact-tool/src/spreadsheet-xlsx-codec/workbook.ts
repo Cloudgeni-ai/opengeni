@@ -75,6 +75,31 @@ export type ImportedLegacyComment = {
   text: string;
 };
 
+type SparseExcelRow = {
+  number: number;
+  height?: number;
+  _cells: Array<ExcelJS.Cell | undefined>;
+};
+
+/** ExcelJS's own storage: arrays by row and column number, with holes for what is absent. */
+type SparseExcelSheet = {
+  _rows: Array<SparseExcelRow | undefined>;
+  _merges: Record<string, { range: string }>;
+};
+
+/**
+ * The filled entries of a sparse array, in order. ExcelJS's own iteration and `model` visit
+ * every index up to the last row or column, however few of them a sheet uses.
+ */
+function presentEntries<T>(entries: ReadonlyArray<T | undefined>): T[] {
+  const present: T[] = [];
+  for (const [index, entry] of Object.entries(entries)) {
+    // Leaves out a row without a number, as ExcelJS's own iteration does.
+    if (entry !== undefined && Number(index) >= 0) present.push(entry);
+  }
+  return present;
+}
+
 export function importWorkbook(
   source: ExcelJS.Workbook,
   legacyComments: readonly ImportedLegacyComment[] = [],
@@ -91,26 +116,24 @@ export function importWorkbook(
         if (view.xSplit) worksheet.freezePanes.freezeColumns(view.xSplit);
       }
 
-      // ExcelJS exposes sparse rows at runtime; its WorksheetModel declaration
-      // omits the field even though RowModel is public.
-      const rowModels = sourceSheet.model as ExcelJS.WorksheetModel & {
-        rows?: readonly ExcelJS.RowModel[];
-      };
-      for (const row of rowModels.rows ?? []) {
+      const sparse = sourceSheet as unknown as SparseExcelSheet;
+      for (const row of presentEntries(sparse._rows)) {
         if (row.height && row.height > 0) {
           worksheet.setRowHeight(row.number - 1, pointsToPixels(row.height));
         }
-      }
-      sourceSheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
-        row.eachCell({ includeEmpty: false }, (cell, columnNumber) => {
+        for (const cell of presentEntries(row._cells)) {
+          // ExcelJS's ValueType.Null: a cell without a value.
+          if (cell.type === (0 as ExcelJS.ValueType)) continue;
+          const rowIndex = row.number - 1;
+          const columnIndex = Number(cell.col) - 1;
           // ExcelJS repeats a merge's value in every cell it covers; only its
           // first cell holds one, or a sum over the area counts it repeatedly.
           const content = cell.isMerged && cell.master !== cell ? null : cell.value;
           const value = importCellValue(content);
           const formula = formulaOf(content);
           worksheet.setCell(
-            rowNumber - 1,
-            columnNumber - 1,
+            rowIndex,
+            columnIndex,
             {
               value: formula ? null : value,
               formula,
@@ -118,15 +141,15 @@ export function importWorkbook(
             },
             "content",
           );
-          importDataValidation(worksheet, rowNumber - 1, columnNumber - 1, cell.dataValidation);
-        });
-      });
+          importDataValidation(worksheet, rowIndex, columnIndex, cell.dataValidation);
+        }
+      }
 
       for (const [column, definition] of (sourceSheet.columns ?? []).entries()) {
         const width = definition?.width;
         if (width && width > 0) worksheet.setColumnWidth(column, excelWidthToPixels(width));
       }
-      for (const merge of sourceSheet.model.merges ?? []) worksheet.mergeCells(merge);
+      for (const merge of Object.values(sparse._merges)) worksheet.mergeCells(merge.range);
       importTables(worksheet, sourceSheet);
       importImages(source, worksheet, sourceSheet);
       importConditionalFormattings(worksheet, sourceSheet);
