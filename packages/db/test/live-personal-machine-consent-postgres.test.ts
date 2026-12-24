@@ -50,6 +50,7 @@ import {
   withWorkspaceSubjectSessionActivityRls,
   withWorkspaceSessionActivityRls,
   withRlsContext,
+  withSessionRlsActorContext,
   type DbClient,
 } from "../src/index";
 import { deadlockCount, raceBehindRowLock } from "./helpers/lock-race";
@@ -2293,6 +2294,116 @@ describe("turning a personal machine off in a workspace", () => {
     await submitRenewal(f, session.id, "Six");
     expect(await rejectedClaimCause(f.workspaceId, session.id)).toMatchObject(needsPermission);
   }, 120_000);
+
+  /** The running turn's agent starts a sub-chat on the machine, as the API does. */
+  async function subChat(
+    f: Fixture,
+    parentSessionId: string,
+    parent: Attempt,
+    visibility: "user_private" | "workspace_shared",
+  ) {
+    const child = await withSessionRlsActorContext(
+      { subjectId: "worker:first-party-mcp", initiatingHumanSubjectId: f.owner },
+      () =>
+        createSession(client.db, {
+          accountId: f.accountId,
+          workspaceId: f.workspaceId,
+          initialMessage: "",
+          resources: [],
+          metadata: {},
+          model: "test-model",
+          reasoningEffort: "medium",
+          latencyMode: "standard",
+          sandboxBackend: "none",
+          visibility,
+          parentSessionId,
+          createdByActor: { type: "agent_attempt", sessionId: parentSessionId, ...parent },
+          subjectId: "worker:first-party-mcp",
+        }),
+    );
+    expect(
+      await setActiveSandbox(client.db, {
+        accountId: f.accountId,
+        workspaceId: f.workspaceId,
+        sessionId: child.id,
+        subjectId: f.owner,
+        expectedEpoch: child.activeEpoch,
+        targetSandboxId: f.sandboxId,
+      }),
+    ).toMatchObject({ swapped: true });
+    return child.id;
+  }
+
+  for (const machine of ["off", "on"] as const) {
+    test(`sub-chats use what their private chat was allowed, also once it is shared (machine ${machine})`, async () => {
+      // Bound by row security, as here, this routine finds no owner and refuses
+      // every private sub-chat. Not what this test is about, so lift it.
+      await shared.admin`alter function open_private_child_session_create_capability(
+        uuid, uuid, uuid, uuid, uuid, uuid, integer) owner to current_user`;
+      const f = await fixture();
+      const session = await chatOnOwnersMachine(f);
+      await makeVisible(f, session.id, "user_private");
+      await turnOffHere(f, f.enrollmentId);
+      if (machine === "on") {
+        await turnOnHere(f, f.enrollmentId, "user_private");
+        await turnOnHere(f, f.enrollmentId, "workspace_shared");
+      }
+      const allowed = await allowChat(f, session.id);
+
+      /** The main chat's agent starts a sub-chat, and the owner writes to it. */
+      const start = async (visibility: "user_private" | "workspace_shared") => {
+        await submitRenewal(f, session.id, "Start a sub-chat");
+        const parent = await claimTurn(f.workspaceId, session.id);
+        await use(f, session.id, attemptOf(parent));
+        const child = await subChat(f, session.id, attemptOf(parent), visibility);
+        await completeTurn(f.workspaceId, session.id, parent);
+        await submitWithoutApproval(f, child, "Build it");
+        return child;
+      };
+      const runs = async (child: string) => {
+        const running = await claimTurn(f.workspaceId, child);
+        expect(await use(f, child, attemptOf(running))).toMatchObject({ id: f.enrollmentId });
+        return running;
+      };
+
+      // Private, the main chat's permission reaches a private sub-chat only.
+      const own = await start("user_private");
+      await completeTurn(f.workspaceId, own, await runs(own));
+      if (machine === "off") {
+        // Sharing only the sub-chat doesn't take the permission along.
+        await makeVisible(f, own, "workspace_shared");
+        await submitWithoutApproval(f, own, "Go on");
+        expect(await rejectedClaimCause(f.workspaceId, own)).toMatchObject(needsPermission);
+      }
+
+      // Shared after Allow: a shared sub-chat gets it too.
+      await makeVisible(f, session.id, "workspace_shared");
+      const shared1 = await start("workspace_shared");
+      const running = await runs(shared1);
+      if (machine === "off") {
+        const [used] = await shared.admin`select grant_id
+          from session_attempt_connected_machine_authorizations
+          where attempt_id = ${running.attemptId}`;
+        expect(used!.grant_id).toBe(allowed.grantId);
+        // Making the main chat private takes it from the sub-chat, also mid-turn.
+        await makeVisible(f, session.id, "user_private");
+        expect(nestedPostgresSqlState(await refusal(use(f, shared1, attemptOf(running))))).toBe(
+          "42501",
+        );
+      }
+      await completeTurn(f.workspaceId, shared1, running);
+      if (machine === "off") {
+        await submitWithoutApproval(f, shared1, "Go on");
+        expect(await rejectedClaimCause(f.workspaceId, shared1)).toMatchObject(needsPermission);
+        await makeVisible(f, session.id, "workspace_shared");
+      }
+
+      // Shared, then allowed again.
+      await allowChat(f, session.id);
+      const again = await start("workspace_shared");
+      await completeTurn(f.workspaceId, again, await runs(again));
+    }, 120_000);
+  }
 
   test("a message waiting for a machine that is removed starts without it", async () => {
     const f = await fixture();
