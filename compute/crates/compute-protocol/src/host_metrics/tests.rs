@@ -300,7 +300,7 @@ fn passed(metrics: &[Json]) -> (Json, Checked) {
 
 #[test]
 fn a_newer_hosts_values_are_counted_together_as_other() {
-    let moved = |kind: &str, bytes: &str, start: &str| {
+    let moved = |kind: &str, bytes: &str, start: &str, at: &str| {
         let mut point = number(
             &[
                 ("compute.step", "save"),
@@ -310,14 +310,15 @@ fn a_newer_hosts_values_are_counted_together_as_other() {
             &json!({"asInt": bytes}),
         );
         point["startTimeUnixNano"] = json!(start);
+        point["timeUnixNano"] = json!(at);
         point
     };
     let (metrics, checked) = passed(&[sum(
         "compute.step.moved",
         &[
-            moved("uploaded", "5", "20"),
-            moved("squeezed", "7", "20"),
-            moved("folded", "11", "10"),
+            moved("uploaded", "5", "20", "30"),
+            moved("squeezed", "7", "20", "30"),
+            moved("folded", "11", "10", "40"),
         ],
     )]);
     let points = &metrics[0]["sum"]["dataPoints"];
@@ -329,6 +330,7 @@ fn a_newer_hosts_values_are_counted_together_as_other() {
     let other = value_of(points, &["save", "idle", "other"]);
     assert_eq!(other["asInt"], "18");
     assert_eq!(other["startTimeUnixNano"], "10");
+    assert_eq!(other["timeUnixNano"], "40");
     assert_eq!(checked.kept, 3);
     assert_eq!(
         unknown(&checked),
@@ -354,20 +356,78 @@ fn a_newer_hosts_histograms_are_added_up() {
     second["attributes"] = attributes(&[("compute.request", "merge")]);
     second["count"] = json!("4");
     second["sum"] = json!(400.0);
+    second["timeUnixNano"] = json!("1700000000000000007");
     second["bucketCounts"][0] = json!("1");
     second["bucketCounts"][BOUNDS.len()] = json!("3");
     points.push(second);
+    let mut without_a_sum = durations.clone();
     let (metrics, checked) = passed(&[durations]);
     let points = &metrics[0]["histogram"]["dataPoints"];
     assert_eq!(points.as_array().unwrap().len(), 1);
     let other = value_of(points, &["other"]);
     assert_eq!(other["count"], "6");
     assert_eq!(other["sum"], 400.0015);
+    assert_eq!(other["timeUnixNano"], "1700000000000000007");
     let mut buckets = vec!["0"; BOUNDS.len() + 1];
     buckets[0] = "3";
     buckets[BOUNDS.len()] = "3";
     assert_eq!(other["bucketCounts"], json!(buckets));
     assert_eq!((checked.kept, checked.unknown), (2, 2));
+
+    // Without the sum of one of them, that of both is not known.
+    without_a_sum["histogram"]["dataPoints"][1]["sum"].take();
+    let (metrics, _) = passed(&[without_a_sum]);
+    let other = value_of(&metrics[0]["histogram"]["dataPoints"], &["other"]);
+    assert_eq!((&other["count"], &other["sum"]), (&json!("6"), &Json::Null));
+}
+
+#[test]
+fn every_metric_is_joined_as_its_meaning_asks() {
+    use Joined::{Added, Largest, Smallest};
+    // A new gauge needs a line here: whether its readings add up is its
+    // own question. Counters and histograms always do.
+    let gauges = [
+        ("compute.step.in_flight", Added),
+        ("compute.step.oldest_age", Largest),
+        ("compute.stream.open", Added),
+        ("compute.canary.last_run", Smallest),
+        ("compute.sample.time", Largest),
+        ("compute.sample.age", Largest),
+        ("compute.sandbox.count", Added),
+        ("compute.sandbox.memory", Added),
+        ("compute.sandbox.unhealthy", Added),
+        ("compute.host.memory.available", Added),
+        ("compute.host.zswap.stored", Added),
+        ("compute.host.zswap.original", Added),
+        ("compute.host.swap.total", Added),
+        ("compute.host.swap.free", Added),
+        ("compute.host.hugepages.free", Added),
+        ("compute.transfer.foreground", Added),
+        ("compute.transfer.background", Added),
+        ("compute.memory.requested", Added),
+        ("compute.memory.borrowed", Added),
+        ("compute.memory.compressed", Added),
+        ("compute.memory.swapped", Added),
+        ("compute.memory.stalled", Added),
+        ("compute.memory.level", Largest),
+        ("compute.memory.held_back", Added),
+        ("compute.memory.shortfall", Added),
+        ("compute.memory.relief", Added),
+        ("compute.memory.over_bound", Added),
+        ("compute.memory.bringing_down", Added),
+        ("process.memory.usage", Added),
+    ];
+    let (listed, others): (Vec<&Metric>, Vec<&Metric>) = METRICS
+        .iter()
+        .partition(|metric| metric.kind == Kind::Gauge);
+    let listed: Vec<(&str, Joined)> = listed
+        .iter()
+        .map(|metric| (metric.name, metric.joined))
+        .collect();
+    assert_eq!(listed, gauges);
+    for metric in others {
+        assert_eq!(metric.joined, Added, "{}", metric.name);
+    }
 }
 
 #[test]
@@ -391,11 +451,21 @@ fn a_newer_hosts_readings_add_up_only_where_that_means_something() {
                 number(&[("compute.activity", activity)], &json!({"asInt": value}))
             }),
         ),
+        gauge(
+            "compute.canary.last_run",
+            &[("clone", 200.5), ("merge", 100.5)].map(|(path, value)| {
+                number(
+                    &[("compute.canary.path", path)],
+                    &json!({"asDouble": value}),
+                )
+            }),
+        ),
     ]);
     let other = |at: usize| value_of(&metrics[at]["gauge"]["dataPoints"], &["other"]);
     assert_eq!(other(0)["asInt"], "3");
     assert_eq!(other(1)["asDouble"], 90.5);
     assert_eq!(other(2)["asInt"], "9");
+    assert_eq!(other(3)["asDouble"], 100.5, "a stuck path shows");
 }
 
 #[test]

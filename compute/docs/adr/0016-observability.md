@@ -140,7 +140,9 @@ for activity ([3](0003-activity-idle-and-sleep-levels.md)).
   unknown label off, and leaves an unknown metric out. Data points that
   become alike are joined into one, since Prometheus takes one per series:
   counts, histograms and amounts are added up, and ages, times and limits
-  keep the largest. Counts that only grow still only grow when added up.
+  keep the largest. `compute.canary.last_run` keeps the smallest, so a
+  path that no longer runs is not hidden behind one that does. Counts that
+  only grow still only grow when added up.
   Passing the host's own text on instead would let a host add any number
   of series.
   An agent told to stop (SIGINT or SIGTERM) sends what is left, each

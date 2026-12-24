@@ -242,8 +242,41 @@ async fn data_points_hosts_do_not_send_are_left_out_and_reported_as_rejected() {
     }
 }
 
+/// The log of this test's thread, on which everything it runs is.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Log {
+    /// Its lines that hold `text`.
+    fn lines(&self, text: &str) -> Vec<String> {
+        let log = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
+        log.lines()
+            .filter(|line| line.contains(text))
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
 #[tokio::test]
 async fn what_a_newer_host_sends_is_not_reported_to_it_as_rejected() {
+    let log = Log::default();
+    let writer = log.clone();
+    let _logging = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
     let (store, url) = metrics_store().await;
     let fleet = Fleet::start_passing_metrics_to(&url).await;
     let host = fleet.host("hosts-a").await;
@@ -290,6 +323,18 @@ async fn what_a_newer_host_sends_is_not_reported_to_it_as_rejected() {
     let (status, _, answer) = host.post_metrics(&export_of("hosts-a", &[metric])).await;
     assert_eq!((status, rejected(&answer)), (200, 0), "{answer}");
     assert_eq!(store.got.lock().unwrap().len(), 1);
+
+    // What was unknown is in the log, once however often it is sent.
+    let told = log.lines("metrics this release does not know");
+    assert_eq!(told.len(), 1, "{told:?}");
+    for part in [
+        "host=\"hosts-a\"",
+        "compute_fleet_host_info",
+        "compute.sandbox.count{compute.level=frozen}",
+        "compute.sandbox.count{compute.tier}",
+    ] {
+        assert!(told[0].contains(part), "{part} is not in {}", told[0]);
+    }
 
     let text = fleet.scrape().await;
     for (series, count) in [

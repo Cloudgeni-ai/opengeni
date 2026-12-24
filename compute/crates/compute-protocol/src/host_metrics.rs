@@ -37,6 +37,9 @@ pub enum Joined {
     /// The largest of them: ages, times and limits, which mean nothing
     /// added up.
     Largest,
+    /// The smallest of them: when something last happened, so one that
+    /// has stopped is not hidden behind one that has not.
+    Smallest,
 }
 
 /// The value a label goes on with when a host sent one that is not listed.
@@ -260,11 +263,12 @@ const fn by(metric: Metric, labels: &'static [Label]) -> Metric {
     Metric { labels, ..metric }
 }
 
+const fn joined(metric: Metric, joined: Joined) -> Metric {
+    Metric { joined, ..metric }
+}
+
 const fn largest(metric: Metric) -> Metric {
-    Metric {
-        joined: Joined::Largest,
-        ..metric
-    }
+    joined(metric, Joined::Largest)
 }
 
 /// Every metric a host exports: its own, and its process's as
@@ -407,11 +411,14 @@ pub const METRICS: [Metric; 47] = [
         &[CANARY_PATH],
     ),
     by(
-        largest(gauge(
-            "compute.canary.last_run",
-            "s",
-            "When each canary path last ran, in Unix time.",
-        )),
+        joined(
+            gauge(
+                "compute.canary.last_run",
+                "s",
+                "When each canary path last ran, in Unix time.",
+            ),
+            Joined::Smallest,
+        ),
         &[CANARY_PATH],
     ),
     by(

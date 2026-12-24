@@ -607,11 +607,17 @@ impl OutNumber {
             (OutValue::AsInt(one), OutValue::AsInt(other), Joined::Largest) => {
                 OutValue::AsInt(one.max(other))
             }
+            (OutValue::AsInt(one), OutValue::AsInt(other), Joined::Smallest) => {
+                OutValue::AsInt(one.min(other))
+            }
             (OutValue::AsDouble(one), OutValue::AsDouble(other), Joined::Added) => {
                 OutValue::AsDouble(plus(one, other)?)
             }
             (OutValue::AsDouble(one), OutValue::AsDouble(other), Joined::Largest) => {
                 OutValue::AsDouble(one.max(other))
+            }
+            (OutValue::AsDouble(one), OutValue::AsDouble(other), Joined::Smallest) => {
+                OutValue::AsDouble(one.min(other))
             }
             _ => return None,
         };
