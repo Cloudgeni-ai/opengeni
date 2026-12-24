@@ -4,6 +4,12 @@ import {
   type AnswerDecisionCardRequest,
   type DecisionCard,
   type DecisionCardAnswer,
+  type DecisionCardPriority,
+  type HumanInputResponse,
+  type SessionEvent,
+  type SessionHumanInputRequest,
+  type SubmitHumanInputResponseRequest,
+  type ToolActionReview,
   type UpdateDecisionCardRequest,
 } from "@opengeni/sdk";
 import {
@@ -19,6 +25,7 @@ import {
   decisionCardLastWords,
   decisionCardMonth,
   decisionCardMoveWords,
+  decisionCardNoticeWords,
   decisionCardSwipeAnswer,
   decisionCardSwipeHint,
   decisionCardsUnsentWords,
@@ -28,6 +35,7 @@ import {
   decisionCardsNeedingYou,
   nextDecisionCard,
 } from "../src/decision-cards-model";
+import { questionMove } from "../src/decision-card-requests";
 import { createOpenGeniText } from "../src/messages/runtime";
 
 const card = (id: string, over: Partial<DecisionCard> = {}): DecisionCard => ({
@@ -76,16 +84,31 @@ function server(cards: DecisionCard[]) {
     enabled: true,
     /** How often the stack was asked for. */
     reads: 0,
+    /** Whether the last read asked for questions and approvals too. */
+    withRequests: false,
     /** The next reads wait for these, one each, and bring what was there when they began. */
     slow: [] as Promise<void>[],
+    /** The chats' own questions and approvals, by id. */
+    questions: new Map<string, SessionHumanInputRequest>(),
+    reviews: new Map<string, ToolActionReview["status"]>(),
+    /** What the chats got, with the id each was sent under. */
+    responses: [] as { response: SubmitHumanInputResponseRequest; id: string | undefined }[],
+    decisions: [] as Record<string, unknown>[],
   };
+  /** The chat settled what a card stands for, so it leaves the list. */
+  const leaves = (sourceKey: string) => {
+    state.cards = state.cards.filter((each) => each.request?.sourceKey !== sourceKey);
+  };
+  const event = (clientEventId: string | undefined) =>
+    ({ clientEventId: clientEventId ?? null }) as unknown as SessionEvent;
   const set = (id: string, over: Partial<DecisionCard>) => {
     state.cards = state.cards.map((each) => (each.id === id ? { ...each, ...over } : each));
     return state.cards.find((each) => each.id === id)!;
   };
   const client = {
-    listDecisionCards: async () => {
+    listDecisionCards: async (options: { requests?: boolean } = {}) => {
       state.reads += 1;
+      state.withRequests = options.requests === true;
       const { enabled, cards: now } = state;
       await state.slow.shift();
       return { enabled, cards: now };
@@ -112,11 +135,49 @@ function server(cards: DecisionCard[]) {
     updateDecisionCard: async (target: { id: string }, request: UpdateDecisionCardRequest) => {
       state.updates.push(request);
       if (state.failures.length > 0) throw state.failures.shift();
+      if (request.priority) return set(target.id, { priority: request.priority });
       const until = request.awayUntil ?? null;
       return set(target.id, { state: until ? "away" : "waiting", awayUntil: until });
     },
+    getHumanInputRequest: async (_w: string, _s: string, id: string) => {
+      const found = state.questions.get(id);
+      if (!found) throw new OpenGeniApiError(404, "{}");
+      return found;
+    },
+    submitHumanInputResponse: async (
+      _w: string,
+      _s: string,
+      id: string,
+      response: SubmitHumanInputResponseRequest,
+      options: { clientEventId?: string } = {},
+    ) => {
+      state.responses.push({ response, id: options.clientEventId });
+      if (state.failures.length > 0) throw state.failures.shift();
+      const found = state.questions.get(id)!;
+      // Someone was first: the chat returns their answer.
+      if (found.status !== "pending") return event("somebody-else");
+      settleQuestion(id, response as HumanInputResponse, "me");
+      return event(options.clientEventId);
+    },
+    getToolActionReview: async (_w: string, _s: string, id: string) =>
+      ({ status: state.reviews.get(id) ?? "unavailable" }) as ToolActionReview,
+    sendApprovalDecision: async (_w: string, _s: string, decision: Record<string, unknown>) => {
+      state.decisions.push(decision);
+      if (state.failures.length > 0) throw state.failures.shift();
+      const id = decision.approvalId as string;
+      if (state.reviews.get(id) !== "pending") throw new OpenGeniApiError(409, "{}");
+      state.reviews.set(id, decision.decision === "approve" ? "approved" : "rejected");
+      leaves(id);
+      return event(decision.clientEventId as string);
+    },
+    listEventPage: async () => ({ events: [] }) as never,
   };
-  return Object.assign(state, { client, set });
+  const settleQuestion = (id: string, response: HumanInputResponse, by: string) => {
+    const found = state.questions.get(id)!;
+    state.questions.set(id, { ...found, status: response.outcome, response, respondedBy: by });
+    leaves(id);
+  };
+  return Object.assign(state, { client, set, leaves, settleQuestion });
 }
 
 function memory(): DecisionCardStorage & { values: Map<string, string> } {
@@ -980,5 +1041,385 @@ describe("what a card says about itself", () => {
     expect(decisionCardSwipeHint(card("a", { kind: "fyi", noLabel: null }), null, t)).toBe(
       "Swipe right for “Got it”",
     );
+  });
+});
+
+const question = (id: string, over: Partial<SessionHumanInputRequest> = {}) =>
+  ({
+    id,
+    status: "pending",
+    questions: [
+      {
+        id: "when",
+        kind: "single_select",
+        prompt: "When?",
+        options: [
+          { id: "now", label: "Now" },
+          { id: "monday", label: "On Monday" },
+        ],
+        required: true,
+        allowOther: true,
+      },
+    ],
+    allowSkip: true,
+    response: null,
+    respondedBy: null,
+    ...over,
+  }) as SessionHumanInputRequest;
+
+const asks = (id: string, over: Partial<DecisionCard> = {}): DecisionCard =>
+  card(id, {
+    ifYouWait: null,
+    priority: 3,
+    request: { kind: "question", sourceKey: `q-${id}`, round: null },
+    ...over,
+  });
+const approval = (id: string, over: Partial<DecisionCard> = {}): DecisionCard =>
+  asks(id, { request: { kind: "approval", sourceKey: `call-${id}`, round: null }, ...over });
+
+const monday: SubmitHumanInputResponseRequest = {
+  outcome: "answered",
+  answers: [{ questionId: "when", values: ["monday"] }],
+};
+const send = { kind: "approval", decision: "approve", said: "Send" } as const;
+
+describe("questions and approvals in the stack", () => {
+  /** A stack with a question, an approval and a card. */
+  const mixed = () => {
+    const api = server([asks("ask"), approval("mail"), card("c")]);
+    api.questions.set("q-ask", question("q-ask"));
+    api.reviews.set("call-mail", "pending");
+    return api;
+  };
+  const answer = (api: ReturnType<typeof server>, response = monday) =>
+    questionMove(api.questions.get("q-ask")!, response, t);
+
+  test("they are asked for, and stand in the order the server gives", async () => {
+    const api = mixed();
+    const store = await open(api);
+    expect(api.withRequests).toBe(true);
+    expect(ids(store.getSnapshot().waiting)).toEqual(["ask", "mail", "c"]);
+  });
+
+  test("a question's answer goes to its chat after the time to undo, once", async () => {
+    const api = mixed();
+    const store = await open(api);
+    store.move(store.getSnapshot().current!, answer(api));
+    const sent = store.sent("ask");
+    expect(store.getSnapshot().current?.id).toBe("mail");
+    await pass(DECISION_CARD_UNDO_MS - 1);
+    expect(api.responses).toEqual([]);
+    await pass(1);
+    expect(api.responses).toEqual([{ response: monday, id: expect.any(String) }]);
+    expect(await sent).toBe(true);
+    // It is behind them, with what they said, though the server no longer lists it.
+    const [last] = store.getSnapshot().settled;
+    expect(decisionCardLastWords(last!, store.getSnapshot(), "me", t)).toBe("You: On Monday");
+    await store.refresh();
+    expect(ids(store.getSnapshot().settled)).toEqual(["ask"]);
+    expect(store.getSnapshot().notice).toBeNull();
+  });
+
+  test("a read from before the answer doesn't bring the question back", async () => {
+    const api = mixed();
+    const store = await open(api);
+    store.move(store.getSnapshot().current!, answer(api));
+    let read!: () => void;
+    api.slow.push(new Promise((resolve) => (read = resolve)));
+    const reading = store.refresh();
+    await pass(DECISION_CARD_UNDO_MS);
+    read();
+    await reading;
+    expect(ids(store.getSnapshot().waiting)).toEqual(["mail", "c"]);
+    // Nor does a list that still names it.
+    api.cards = [asks("ask"), ...api.cards];
+    await store.refresh();
+    expect(ids(store.getSnapshot().waiting)).toEqual(["mail", "c"]);
+    // The next question of the same call is another one.
+    api.cards = [
+      asks("ask", { request: { kind: "question", sourceKey: "q-ask", round: 1 } }),
+      ...api.cards.slice(1),
+    ];
+    await store.refresh();
+    expect(ids(store.getSnapshot().waiting)).toEqual(["ask", "mail", "c"]);
+  });
+
+  test("Undo sends nothing, and tells the form it wasn't sent", async () => {
+    const api = mixed();
+    const store = await open(api);
+    store.move(store.getSnapshot().current!, answer(api));
+    const sent = store.sent("ask");
+    store.undo();
+    expect(await sent).toBe(false);
+    expect(store.getSnapshot().current?.id).toBe("ask");
+    await pass(DECISION_CARD_UNDO_MS * 2);
+    expect(api.responses).toEqual([]);
+  });
+
+  test("offline, a question's answer waits and an approval doesn't", async () => {
+    const api = mixed();
+    const storage = memory();
+    const store = await open(api, storage);
+    api.failures = [
+      new TypeError("offline"),
+      new TypeError("offline"),
+      new TypeError("offline"),
+    ];
+    store.move(store.getSnapshot().current!, answer(api));
+    expect(unsentIn(storage)).toContain("monday");
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(decisionCardsUnsentWords(store.getSnapshot(), t)).toMatch(/not sent yet/);
+
+    store.show("mail");
+    store.move(store.getSnapshot().current!, send);
+    expect(unsentIn(storage)).not.toContain("Send");
+    await pass(DECISION_CARD_UNDO_MS);
+    // It waits again and says so; nothing tries it later on its own.
+    expect(store.getSnapshot().notice?.kind).toBe("not_sent");
+    expect(ids(store.getSnapshot().waiting)).toEqual(["mail", "c"]);
+    await pass(60_000);
+    expect(api.decisions).toHaveLength(1);
+    expect(api.responses).toHaveLength(3);
+    expect(api.responses[0]!.id).toBe(api.responses[1]!.id);
+  });
+
+  test("an approval that did get through before the connection broke isn't asked again", async () => {
+    const api = mixed();
+    const store = await open(api);
+    store.show("mail");
+    api.reviews.set("call-mail", "approved");
+    api.failures = [new TypeError("offline")];
+    store.move(store.getSnapshot().current!, send);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(store.getSnapshot().notice).toBeNull();
+    expect(ids(store.getSnapshot().settled)).toEqual(["mail"]);
+  });
+
+  test("a secret is never written down on the device", async () => {
+    const api = mixed();
+    const storage = memory();
+    const store = await open(api, storage);
+    const secret: SubmitHumanInputResponseRequest = {
+      outcome: "answered",
+      answers: [{ questionId: "when", values: [] }],
+      secretAnswers: [{ questionId: "when", value: "hunter2", saveTo: "user" }] as never,
+    };
+    store.move(store.getSnapshot().current!, answer(api, secret));
+    expect(unsentIn(storage)).toBeNull();
+    expect(JSON.stringify(store.getSnapshot().undoable?.move)).toContain('"said":"');
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(api.responses[0]?.response).toEqual(secret);
+  });
+
+  test("answered in the chat meanwhile: the person hears what was answered", async () => {
+    const api = mixed();
+    const store = await open(api);
+    store.move(store.getSnapshot().current!, answer(api));
+    api.settleQuestion(
+      "q-ask",
+      { outcome: "answered", answers: [{ questionId: "when", values: ["now"] }] },
+      "bea",
+    );
+    await pass(DECISION_CARD_UNDO_MS);
+    const { notice } = store.getSnapshot();
+    expect(decisionCardNoticeWords(notice!, t)).toBe("Already answered: Now");
+    expect(ids(store.getSnapshot().settled)).toEqual([]);
+  });
+
+  test("the one on screen leaves: its chat says why, unless the person did it", async () => {
+    const words = async (settle: (api: ReturnType<typeof server>) => void) => {
+      const api = mixed();
+      const store = await open(api);
+      settle(api);
+      await store.refresh();
+      await pass(0);
+      const { notice } = store.getSnapshot();
+      return notice && decisionCardNoticeWords(notice, t);
+    };
+    const settledBy = (by: string) => (api: ReturnType<typeof server>) =>
+      api.settleQuestion("q-ask", monday as HumanInputResponse, by);
+    expect(await words(settledBy("bea"))).toBe("Already answered: On Monday");
+    expect(await words(settledBy("me"))).toBeNull();
+    const ends = (status: "expired" | "cancelled") => (api: ReturnType<typeof server>) => {
+      api.questions.set("q-ask", question("q-ask", { status }));
+      api.leaves("q-ask");
+    };
+    expect(await words(ends("expired"))).toBe("The agent went on without an answer.");
+    expect(await words(ends("cancelled"))).toBe("No longer needed: Question ask?");
+  });
+
+  test("two devices approve at once: the second hears nothing it didn't ask for", async () => {
+    const api = mixed();
+    const store = await open(api);
+    store.show("mail");
+    store.move(store.getSnapshot().current!, send);
+    api.reviews.set("call-mail", "approved");
+    api.leaves("call-mail");
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(store.getSnapshot().notice).toBeNull();
+    // Declined here, approved there: what counts is said.
+    const other = mixed();
+    const late = await open(other);
+    late.show("mail");
+    late.move(late.getSnapshot().current!, { ...send, decision: "reject", said: "Don't send" });
+    other.reviews.set("call-mail", "approved");
+    other.leaves("call-mail");
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(decisionCardNoticeWords(late.getSnapshot().notice!, t)).toBe(
+      "Already answered: Approved",
+    );
+  });
+
+  test("what an answer says, and which way its card leaves", () => {
+    const confirm = question("q", {
+      questions: [
+        {
+          id: "ok",
+          kind: "single_select",
+          prompt: "Delete it?",
+          confirm: true,
+          options: [
+            { id: "yes", label: "Delete" },
+            { id: "no", label: "Keep it" },
+          ],
+          required: true,
+          allowOther: false,
+        },
+      ],
+    } as Partial<SessionHumanInputRequest>);
+    const picks = (id: string) =>
+      questionMove(
+        confirm,
+        { outcome: "answered", answers: [{ questionId: "ok", values: [id] }] },
+        t,
+      );
+    expect([picks("yes"), picks("no")].map(decisionCardWay)).toEqual(["right", "left"]);
+    expect(decisionCardMoveWords(card("a"), picks("no"), t)).toBe("Keep it");
+    const skip = questionMove(confirm, { outcome: "skipped", agentDecides: true }, t);
+    expect(decisionCardMoveWords(card("a"), skip, t)).toBe("Let the agent decide");
+    expect(decisionCardWay(skip)).toBe("left");
+    expect(decisionCardWay(send)).toBe("right");
+  });
+});
+
+describe("a card the agent goes on without", () => {
+  const assumed = (id: string) =>
+    card(id, {
+      state: "assumed",
+      assumed: { pick: "Plan A", choiceId: null, at: "2026-01-05T08:30:00.000Z", early: false },
+    });
+
+  test("it says what happens otherwise, and what the agent went with", async () => {
+    const waits = card("a", {
+      ifYouWait: null,
+      assume: { pick: "Plan A", at: new Date(Date.now() + 60_000).toISOString() },
+    });
+    expect(decisionCardAdvice(waits, t)[0]?.value).toStartWith("Plan A, ");
+    const api = server([waits, card("b")]);
+    const store = await open(api);
+    api.cards = [card("b"), assumed("a")];
+    await store.refresh();
+    const stack = store.getSnapshot();
+    expect(decisionCardNoticeWords(stack.notice!, t)).toBe("The agent went on with Plan A.");
+    expect(decisionCardLastWords(stack.settled[0]!, stack, "me", t)).toBe("Went with Plan A");
+  });
+
+  test("the person can still change it, take that back, or leave it", async () => {
+    const api = server([card("b"), assumed("a")]);
+    const store = await open(api);
+    store.change(store.getSnapshot().settled[0]!);
+    expect(store.getSnapshot()).toMatchObject({ changing: true, current: { id: "a" } });
+    expect(store.getSnapshot().next?.id).toBe("b");
+    store.leave();
+    expect(store.getSnapshot()).toMatchObject({ changing: false, current: { id: "b" } });
+
+    store.change(store.getSnapshot().settled[0]!);
+    store.move(store.getSnapshot().current!, yes);
+    expect(store.getSnapshot().current?.id).toBe("b");
+    expect(ids(store.getSnapshot().withAgents)).toEqual(["a"]);
+    store.undo();
+    expect(store.getSnapshot()).toMatchObject({ changing: true, current: { id: "a" } });
+    store.move(store.getSnapshot().current!, yes);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(api.answers).toHaveLength(1);
+  });
+});
+
+describe("the order, one workspace, and news", () => {
+  const at = (priority: DecisionCardPriority, over: Partial<DecisionCard> = {}) => ({
+    priority,
+    ...over,
+  });
+
+  test("a card the person moves takes its place at once and stays on screen", async () => {
+    const api = server([
+      card("now", at(5)),
+      card("today", at(4)),
+      card("work", at(3)),
+      card("later", at(2)),
+    ]);
+    const store = await open(api);
+    const moving = store.setPriority(store.getSnapshot().waiting[3]!, 4);
+    // Among equals the older one first; these are as old, so by id.
+    expect(ids(store.getSnapshot().waiting)).toEqual(["now", "later", "today", "work"]);
+    expect(store.getSnapshot().current?.id).toBe("now");
+    await moving;
+    expect(api.updates).toEqual([{ priority: 4 }]);
+
+    api.failures = [new TypeError("offline")];
+    await store.setPriority(store.getSnapshot().current!, 1);
+    expect(store.getSnapshot().notice?.kind).toBe("not_sent");
+    expect(store.getSnapshot().current).toMatchObject({ id: "now", priority: 5 });
+  });
+
+  test("the nearest of the deadline and the agent's own time decides among equals", async () => {
+    const api = server([
+      card("a", at(3, { decideBy: "2026-02-01T10:00:00.000Z" })),
+      card("b", at(3, { assume: { pick: "A", at: "2026-02-03T10:00:00.000Z" } })),
+      card("c", at(1, { decideBy: "2026-02-02T10:00:00.000Z" })),
+    ]);
+    const store = await open(api);
+    void store.setPriority(store.getSnapshot().waiting[2]!, 3);
+    expect(ids(store.getSnapshot().waiting)).toEqual(["a", "c", "b"]);
+  });
+
+  test("one workspace alone: the rest is counted, and still counts on the badge", async () => {
+    const api = server([
+      card("a"),
+      card("b", { workspaceId: "v" }),
+      card("c", { workspaceId: "v", kind: "fyi" }),
+    ]);
+    const store = await open(api);
+    store.only("v");
+    const stack = store.getSnapshot();
+    expect(ids(stack.waiting)).toEqual(["b", "c"]);
+    expect(stack).toMatchObject({ only: "v", elsewhere: 1, current: { id: "b" } });
+    expect(stack.workspaces).toEqual([
+      { id: "w", waiting: 1 },
+      { id: "v", waiting: 2 },
+    ]);
+    expect(decisionCardsNeedingYou(stack)).toBe(2);
+    // A notification's card comes up whatever the filter hides.
+    store.open("a");
+    expect(store.getSnapshot()).toMatchObject({ only: null, current: { id: "a" } });
+  });
+
+  test("something pressing that lands is told about without taking the screen", async () => {
+    const api = server([card("a", at(2)), card("b", at(2))]);
+    const store = await open(api);
+    api.cards = [card("quiet", at(3)), ...api.cards];
+    await store.refresh();
+    expect(store.getSnapshot().news).toBeNull();
+    api.cards = [card("fire", at(5)), ...api.cards];
+    await store.refresh();
+    expect(store.getSnapshot()).toMatchObject({ news: { id: "fire" }, current: { id: "a" } });
+    await store.refresh();
+    expect(store.getSnapshot().news?.id).toBe("fire");
+    store.heard();
+    expect(store.getSnapshot().news).toBeNull();
+    api.cards = [card("flood", at(4)), ...api.cards];
+    await store.refresh();
+    store.show("flood");
+    expect(store.getSnapshot()).toMatchObject({ news: null, current: { id: "flood" } });
   });
 });

@@ -1,0 +1,242 @@
+// Questions and approvals that stand among a person's decision cards
+// (docs/decision-cards.md). Their chat owns them: they are read there, answered
+// through its own routes, and only their place in the stack is the stack's.
+// No DOM and no React Native, so web, desktop and phone behave alike.
+import type {
+  DecisionCard,
+  DecisionCardRequest,
+  HumanInputQuestion,
+  HumanInputResponse,
+  McpElicitationAnswer,
+  OpenGeniClient,
+  SessionHumanInputRequest,
+  SubmitHumanInputResponseRequest,
+  ToolActionReview,
+} from "@opengeni/sdk";
+import { projectPendingApprovals, type PendingApproval } from "./approvals";
+import type { OpenGeniText } from "./messages/runtime";
+import { OPEN_REQUEST_EVENT_LIMIT, OPEN_REQUEST_EVENT_TYPES } from "./request-events";
+
+export type DecisionCardRequestsClient = Pick<
+  OpenGeniClient,
+  | "getHumanInputRequest"
+  | "submitHumanInputResponse"
+  | "getToolActionReview"
+  | "sendApprovalDecision"
+  | "listEventPage"
+>;
+
+/** A card in the stack whose record is a request in its chat. */
+export type RequestCard = DecisionCard & { request: DecisionCardRequest };
+
+export function isRequestCard(card: DecisionCard): card is RequestCard {
+  return Boolean(card.request);
+}
+
+/** What a request asks, as its own chat shows it. */
+export type OpenDecisionCardRequest =
+  | { kind: "question"; request: SessionHumanInputRequest }
+  | { kind: "approval"; approval: PendingApproval };
+
+/** Read a question or approval from its chat; null when it no longer waits. */
+export async function readDecisionCardRequest(
+  client: DecisionCardRequestsClient,
+  card: RequestCard,
+): Promise<OpenDecisionCardRequest | null> {
+  const { workspaceId, sessionId } = card;
+  const { kind, round, sourceKey } = card.request;
+  if (kind === "question") {
+    const request = await client.getHumanInputRequest(workspaceId, sessionId, sourceKey);
+    return request.status === "pending" ? { kind, request } : null;
+  }
+  if (kind !== "approval") return null;
+  const { events } = await client.listEventPage(workspaceId, sessionId, {
+    includeTypes: OPEN_REQUEST_EVENT_TYPES,
+    direction: "before",
+    limit: OPEN_REQUEST_EVENT_LIMIT,
+    payloadMode: "full",
+  });
+  const approval = projectPendingApprovals(
+    [...events].sort((left, right) => left.sequence - right.sequence),
+  ).find((each) => each.id === sourceKey);
+  if (approval) {
+    return round === null || approval.elicitation?.round === round ? { kind, approval } : null;
+  }
+  const review = await client.getToolActionReview(workspaceId, sessionId, sourceKey);
+  return review.status === "pending"
+    ? { kind, approval: { id: sourceKey, name: review.toolName ?? card.title } }
+    : null;
+}
+
+/** How a request ended. */
+export type DecisionCardRequestOutcome =
+  /** `by` is the person who answered it, when their chat says so. */
+  | { kind: "answered"; by: string | null; answer: DecisionCardRequestAnswered }
+  /** Its time ran out, or the agent went on without an answer. */
+  | { kind: "expired" }
+  /** The chat was stopped, or its turn was replaced. */
+  | { kind: "gone" };
+
+/** What was answered, before it is put in words. */
+export type DecisionCardRequestAnswered =
+  | { questions: readonly HumanInputQuestion[]; response: HumanInputResponse }
+  | { decision: "approve" | "reject" };
+
+/** What became of a request; null while it still waits. */
+export async function readDecisionCardRequestOutcome(
+  client: DecisionCardRequestsClient,
+  at: RequestAddress,
+): Promise<DecisionCardRequestOutcome | null> {
+  const { workspaceId, sessionId } = at;
+  const { kind, sourceKey } = at.request;
+  if (kind === "question") {
+    const request = await client.getHumanInputRequest(workspaceId, sessionId, sourceKey);
+    if (request.status === "pending") return null;
+    if (request.status === "expired") return { kind: "expired" };
+    if (request.status === "cancelled" || !request.response) return { kind: "gone" };
+    const { questions, response, respondedBy: by } = request;
+    return { kind: "answered", by, answer: { questions, response } };
+  }
+  if (kind !== "approval") return { kind: "gone" };
+  const { status } = await client.getToolActionReview(workspaceId, sessionId, sourceKey);
+  return approvalOutcome(status);
+}
+
+function approvalOutcome(status: ToolActionReview["status"]): DecisionCardRequestOutcome | null {
+  switch (status) {
+    case "pending":
+      return null;
+    case "approved":
+    case "executing":
+    case "completed":
+    case "partial":
+    case "unknown":
+    case "failed":
+      return { kind: "answered", by: null, answer: { decision: "approve" } };
+    case "rejected":
+      return { kind: "answered", by: null, answer: { decision: "reject" } };
+    case "expired":
+      return { kind: "expired" };
+    default:
+      return { kind: "gone" };
+  }
+}
+
+/** Where a request is answered: enough to send an answer kept from before the app closed. */
+export type RequestAddress = Pick<DecisionCard, "workspaceId" | "sessionId"> & {
+  request: DecisionCardRequest;
+};
+
+/** An answer to a request, and how it reads beside Undo and in the list. */
+export type RequestMove =
+  | {
+      kind: "question";
+      response: SubmitHumanInputResponseRequest;
+      said: string;
+      /** It is a no, or no answer: the card leaves to the left. */
+      no?: boolean | undefined;
+      /** Never kept on the device or tried again: it carries a secret or allows one. */
+      once?: boolean | undefined;
+    }
+  | {
+      kind: "approval";
+      decision: "approve" | "reject";
+      /** What the person filled in, when the tool's server asked for something. */
+      answer?: McpElicitationAnswer | undefined;
+      said: string;
+    };
+
+/** The move for what the person did in a question's form. */
+export function questionMove(
+  request: Pick<SessionHumanInputRequest, "questions" | "origin">,
+  response: SubmitHumanInputResponseRequest,
+  t: OpenGeniText,
+): RequestMove {
+  const [first] = request.questions;
+  const wayOut = first?.confirm ? first.options[1]?.id : undefined;
+  const no =
+    response.outcome !== "answered" ||
+    (wayOut !== undefined && response.answers[0]?.values[0] === wayOut);
+  const secret = response.outcome === "answered" && Boolean(response.secretAnswers?.length);
+  return {
+    kind: "question",
+    response,
+    said: questionAnswerWords(request.questions, response, t),
+    ...(no ? { no } : {}),
+    ...(secret || request.origin === "secret_use_approval" ? { once: true } : {}),
+  };
+}
+
+/** Whether a move lives in memory only and is sent once: what it allows may have changed later. */
+export function sentOnce(move: { kind: string; once?: boolean | undefined }): boolean {
+  return move.kind === "approval" || move.once === true;
+}
+
+/** Answer a request in its chat. False when an answer from elsewhere stands instead. */
+export async function sendRequestMove(
+  client: DecisionCardRequestsClient,
+  at: RequestAddress,
+  move: RequestMove,
+  id: string,
+): Promise<boolean> {
+  const { workspaceId, sessionId } = at;
+  const { sourceKey } = at.request;
+  const event =
+    move.kind === "question"
+      ? await client.submitHumanInputResponse(workspaceId, sessionId, sourceKey, move.response, {
+          clientEventId: id,
+        })
+      : await client.sendApprovalDecision(workspaceId, sessionId, {
+          approvalId: sourceKey,
+          decision: move.decision,
+          ...move.answer,
+          clientEventId: id,
+        });
+  return !event.clientEventId || event.clientEventId === id;
+}
+
+/** Whether this outcome is what the person asked for, so there is nothing to tell them. */
+export function isOwnOutcome(
+  outcome: DecisionCardRequestOutcome,
+  move: RequestMove,
+  subjectId: string,
+): boolean {
+  if (outcome.kind !== "answered") return false;
+  return "decision" in outcome.answer
+    ? move.kind === "approval" && move.decision === outcome.answer.decision
+    : outcome.by === subjectId;
+}
+
+export function requestAnsweredWords(answer: DecisionCardRequestAnswered, t: OpenGeniText): string {
+  if (!("decision" in answer)) return questionAnswerWords(answer.questions, answer.response, t);
+  return t(answer.decision === "approve" ? "decisionCards.approved" : "decisionCards.declined");
+}
+
+/** Longer answers are cut: the line beside Undo and a row in the list have no room for them. */
+const WORDS_MAX = 240;
+
+/** What was answered to a question, in the words of its options. A secret is never repeated. */
+export function questionAnswerWords(
+  questions: readonly HumanInputQuestion[],
+  response: HumanInputResponse | SubmitHumanInputResponseRequest,
+  t: OpenGeniText,
+): string {
+  if (response.outcome !== "answered") {
+    return response.outcome === "skipped" && response.agentDecides
+      ? t("decisionCards.letTheAgentDecide")
+      : t("decisionCards.skipped");
+  }
+  const said = response.answers.flatMap((answer) => {
+    const question = questions.find((each) => each.id === answer.questionId);
+    if (!question) return [];
+    if (question.kind === "secret") return [t("decisionCards.secretGiven")];
+    const picked = answer.values.map(
+      (value) => question.options?.find((option) => option.id === value)?.label ?? value,
+    );
+    const other = answer.other?.trim();
+    const words = [...picked, ...(other ? [other] : [])].join(", ");
+    return words ? [words] : [];
+  });
+  const words = said.join(". ") || t("decisionCards.skipped");
+  return words.length > WORDS_MAX ? `${words.slice(0, WORDS_MAX - 1).trimEnd()}…` : words;
+}

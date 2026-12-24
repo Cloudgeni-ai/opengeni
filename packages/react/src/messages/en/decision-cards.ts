@@ -1,5 +1,18 @@
 /** The person's stack of decision cards, on the web, the desktop and the phone. */
 export const decisionCardsMessages = {
+  "decisionCards.approved": "Approved",
+  "decisionCards.declined": "Declined",
+  "decisionCards.letTheAgentDecide": "Let the agent decide",
+  "decisionCards.skipped": "Skipped",
+  "decisionCards.secretGiven": "Given",
+  "decisionCards.wentWith": "Went with {pick}",
+  "decisionCards.otherwise": "Otherwise",
+  "decisionCards.otherwiseAt": "{pick}, {when}",
+  "decisionCards.noticeWithdrawnBecause": "No longer needed: {title}. {because}",
+  "decisionCards.noticeAssumed": "The agent went on with {pick}.",
+  "decisionCards.noticeSettled": "Already answered: {said}",
+  "decisionCards.noticeExpired": "The agent went on without an answer.",
+  "decisionCards.noticeNotSent": "That didn't get through. Check your connection and try again.",
   "decisionCards.agentStopped": "The agent stopped before it finished. Open the chat.",
   "decisionCards.allCards": "All cards",
   "decisionCards.anotherDay": "Another day",
