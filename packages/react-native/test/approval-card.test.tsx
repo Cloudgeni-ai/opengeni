@@ -1186,6 +1186,8 @@ describe("editing an email before approving it on React Native", () => {
     expect(text()).toContain("Your version of this email wasn't sent");
     expect(text()).toContain("From my laptop");
     expect(text()).not.toContain("Hi Anna");
+    // That one is decided: there is nothing left to approve or decline.
+    expect(text()).not.toContain("decline");
     await press("Copy my version");
     expect(copied).toEqual(["Hi Anna"]);
     expect(button("Copied")).toBeDefined();

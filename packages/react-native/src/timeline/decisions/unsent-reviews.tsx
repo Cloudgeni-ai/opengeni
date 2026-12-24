@@ -81,7 +81,13 @@ function UnsentNotice({
             {line}
           </Text>
           {approved ? (
-            <NativeReviewContent review={approved} edit={null} busy={false} canApprove={false} />
+            <NativeReviewContent
+              review={approved}
+              edit={null}
+              busy={false}
+              canApprove={false}
+              actionable={false}
+            />
           ) : null}
         </ReviewBody>
         <DecisionActions

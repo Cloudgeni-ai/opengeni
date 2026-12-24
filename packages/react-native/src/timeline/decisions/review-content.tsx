@@ -246,11 +246,14 @@ export function NativeReviewContent({
   edit,
   busy,
   canApprove,
+  actionable = true,
 }: {
   review: ToolActionReview;
   edit: ToolReviewEdit | null;
   busy: boolean;
   canApprove: boolean;
+  /** Whether it still waits for an answer; one already decided has nothing to decline. */
+  actionable?: boolean | undefined;
 }) {
   const t = useOpenGeniText();
   const { theme, c, small, body } = useReviewText();
@@ -404,7 +407,7 @@ export function NativeReviewContent({
               reason (no `reasonCode`) stands alone. A coded policy reason
               says why the action asks first, not why it can't be approved,
               so it gets the neutral line, as does a review with no reason. */}
-      {!canApprove ? (
+      {actionable && !canApprove ? (
         <Text style={{ ...body, color: c.fg }}>
           {review.approvedBy === "account_owner"
             ? review.accountOwnerLabel
