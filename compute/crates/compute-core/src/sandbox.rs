@@ -138,6 +138,9 @@ pub(crate) struct Sandbox {
     /// When the state its newest copy in object storage holds was taken,
     /// as far as this core knows: `None` while it has none, or none known.
     pub copied: Option<At>,
+    /// When its next checkpoint was last asked for at once; see
+    /// [`crate::Input::Checkpoint`].
+    pub copy_asked: Option<At>,
     /// When its VM last started running: what a checkpoint counts from.
     pub running_since: At,
     /// The VM process died while a step was in flight.
@@ -224,6 +227,7 @@ impl Sandbox {
             // activity; a running one found has none known, and is
             // checkpointed soon.
             copied: (state.durability == Durability::Remote).then_some(last_activity),
+            copy_asked: None,
             running_since: last_activity,
             process_lost: false,
             retry: None,
@@ -519,7 +523,8 @@ impl Sandbox {
             .or_else(|| self.checkpoint_due(now).then_some(Step::Checkpoint))
     }
 
-    /// When its next checkpoint is due, if it runs and has one coming.
+    /// When its next checkpoint is due, if it runs and has one coming: at
+    /// once while its newest copy is older than one asked for.
     fn checkpoint_at(&self) -> Option<At> {
         if self.state.level != Level::Running {
             return None;
@@ -528,7 +533,11 @@ impl Sandbox {
         let from = self
             .copied
             .map_or(self.running_since, |copied| copied.max(self.running_since));
-        Some(from + after)
+        let due = from + after;
+        let asked = self
+            .copy_asked
+            .filter(|asked| self.copied.is_none_or(|copied| copied < *asked));
+        Some(asked.map_or(due, |asked| due.min(asked)))
     }
 
     fn checkpoint_due(&self, now: At) -> bool {

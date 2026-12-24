@@ -15,6 +15,11 @@ import {
 } from "@opengeni/contracts";
 import { createGitHubAppInstallationTokenWithExpiry, githubAppBotIdentity } from "@opengeni/github";
 import { personalGitHubRepositoryResources } from "../domain/resources";
+import {
+  PersonalGitHubUnavailableError,
+  personalGitUnavailableMessage,
+  personalGitUnavailableTransport,
+} from "./personal-github-unavailable";
 
 /**
  * Run-scoped Git credential minting: the selections a run's repositories
@@ -53,6 +58,12 @@ export type GitCredentialBindingSeed = {
    * box-wide default (a deployment-configured identity, when present).
    */
   identity?: GitCommitIdentity;
+  /**
+   * Set when the person's identity can't be used in this turn: the reason Git
+   * for these repositories stops with. `token` is then empty and the broker
+   * routes never exist, so nothing falls back to another identity.
+   */
+  unavailable?: string;
 };
 export type MintedRunGitCredentials = {
   bindings: GitCredentialBindingSeed[];
@@ -110,6 +121,20 @@ export type RunGitCredentialOptions = {
    * address). Applied to personal GitHub routes before they are validated.
    */
   personalGitBrokerOrigin?: string;
+  /**
+   * How a managed sandbox handles repositories whose person's identity can't
+   * be used: their binding is returned as `unavailable` and the others are
+   * minted as usual. Without it such a mint throws.
+   */
+  personalGitHubUnavailable?: PersonalGitHubUnavailableOptions;
+};
+
+export type PersonalGitHubUnavailableOptions = {
+  /** Origin of the personal Git broker as the sandbox reaches it. */
+  brokerOrigin: string | null;
+  /** Console link where the person connects Your GitHub. */
+  setupUrl: string | null;
+  onUnavailable?: (error: PersonalGitHubUnavailableError) => void;
 };
 
 // User secrets reach a sandbox command only through `{{secret:…}}` references
@@ -232,78 +257,8 @@ export async function mintRunGitTokensWithIdentity(
 }> {
   const bindings: GitCredentialBindingSeed[] = [];
   for (const selection of selections) {
-    let identity: GitCommitIdentity | null = null;
-    let token: string | null = null;
-    let transport: GitCredentialTransport | undefined;
-    let tokenExpiresAt: string | undefined;
-    if (
-      selection.provider === "github" &&
-      selection.installationId > 0 &&
-      selection.repositoryIds.length > 0
-    ) {
-      // This callback belongs immediately next to the side effect. Turn startup
-      // performs its own admission check, but lazy provisioning and proactive
-      // renewal can happen much later in an intentionally unbounded run. Recheck
-      // the current workspace binding before every host-brokered or built-in
-      // GitHub installation-token mint.
-      await options.authorizeGitHubTokenMint?.({
-        credentialBindingId: selection.credentialBindingId,
-        installationId: selection.installationId,
-        repositoryIds: selection.repositoryIds,
-        repositoryRefs: selection.repositoryRefs,
-      });
-    }
-    const gitCredentials = credentialsForSelection(options, selection);
-    assertPersonalGitHubConsumerAvailable(selection, gitCredentials, options.scope);
-    if (gitCredentials && options.scope) {
-      const request = gitCredentialsRequestForSelection(
-        options.scope,
-        requireGitCredentialAuthority(options),
-        selection,
-        "token",
-      );
-      const minted: GitCredentials = await gitCredentials(request);
-      // workspace-scope cross-check: assert the provider scoped the token to THIS run's workspace
-      // before accepting the token for clone seeding.
-      assertWorkspaceEcho("gitCredentials", options.scope, minted.workspaceId);
-      assertGitCredentialBindingEcho(selection, request, minted);
-      if (!minted.token) {
-        throw new Error(
-          "connection-credential provider (gitCredentials) did not return a token for a token request",
-        );
-      }
-      token = minted.token;
-      transport = validatedGitCredentialTransport(
-        selection,
-        selection.personalGitHub && options.personalGitBrokerOrigin
-          ? withGitBrokerOrigin(minted, options.personalGitBrokerOrigin)
-          : minted,
-      );
-      tokenExpiresAt = minted.expiresAt
-        ? validatedGitCredentialExpiry(selection.provider, minted.expiresAt)
-        : undefined;
-      identity = repositoryCommitIdentity(settings, selection, minted.identity ?? null);
-    } else if (selection.provider === "github" && selection.installationId > 0) {
-      const minted = await createGitHubAppInstallationTokenWithExpiry(settings, {
-        installationId: selection.installationId,
-        repositoryIds: selection.repositoryIds,
-      });
-      token = minted.token;
-      tokenExpiresAt = minted.expiresAt
-        ? validatedGitCredentialExpiry("github", minted.expiresAt)
-        : undefined;
-      identity = repositoryCommitIdentity(settings, selection, null);
-    }
-    if (token) {
-      bindings.push({
-        credentialBindingId: selection.credentialBindingId,
-        provider: selection.provider,
-        token,
-        ...(transport ? { transport } : {}),
-        ...(tokenExpiresAt ? { expiresAt: tokenExpiresAt } : {}),
-        ...(identity ? { identity } : {}),
-      });
-    }
+    const binding = await mintGitCredentialBindingOrUnavailable(settings, selection, options);
+    if (binding) bindings.push(binding);
   }
   const gitTokens: GitTokenSeeds = {};
   const expiresAt: GitTokenExpiries = {};
@@ -319,6 +274,114 @@ export async function mintRunGitTokensWithIdentity(
     if (binding.expiresAt) expiresAt[binding.provider] = binding.expiresAt;
   }
   return { bindings, gitTokens, expiresAt };
+}
+
+async function mintGitCredentialBindingOrUnavailable(
+  settings: Settings,
+  selection: GitCredentialSelection,
+  options: RunGitCredentialOptions,
+): Promise<GitCredentialBindingSeed | null> {
+  try {
+    return await mintGitCredentialBinding(settings, selection, options);
+  } catch (error) {
+    const unavailable = options.personalGitHubUnavailable;
+    if (
+      !unavailable ||
+      !selection.personalGitHub ||
+      !(error instanceof PersonalGitHubUnavailableError)
+    ) {
+      throw error;
+    }
+    unavailable.onUnavailable?.(error);
+    return {
+      credentialBindingId: selection.credentialBindingId,
+      provider: selection.provider,
+      token: "",
+      transport: personalGitUnavailableTransport(
+        selection.repositoryRefs.map((ref) => ref.uri),
+        unavailable.brokerOrigin,
+      ),
+      unavailable: personalGitUnavailableMessage(error, unavailable.setupUrl),
+    };
+  }
+}
+
+async function mintGitCredentialBinding(
+  settings: Settings,
+  selection: GitCredentialSelection,
+  options: RunGitCredentialOptions,
+): Promise<GitCredentialBindingSeed | null> {
+  let identity: GitCommitIdentity | null = null;
+  let token: string | null = null;
+  let transport: GitCredentialTransport | undefined;
+  let tokenExpiresAt: string | undefined;
+  if (
+    selection.provider === "github" &&
+    selection.installationId > 0 &&
+    selection.repositoryIds.length > 0
+  ) {
+    // This callback belongs immediately next to the side effect. Turn startup
+    // performs its own admission check, but lazy provisioning and proactive
+    // renewal can happen much later in an intentionally unbounded run. Recheck
+    // the current workspace binding before every host-brokered or built-in
+    // GitHub installation-token mint.
+    await options.authorizeGitHubTokenMint?.({
+      credentialBindingId: selection.credentialBindingId,
+      installationId: selection.installationId,
+      repositoryIds: selection.repositoryIds,
+      repositoryRefs: selection.repositoryRefs,
+    });
+  }
+  const gitCredentials = credentialsForSelection(options, selection);
+  assertPersonalGitHubConsumerAvailable(selection, gitCredentials, options.scope);
+  if (gitCredentials && options.scope) {
+    const request = gitCredentialsRequestForSelection(
+      options.scope,
+      requireGitCredentialAuthority(options),
+      selection,
+      "token",
+    );
+    const minted: GitCredentials = await gitCredentials(request);
+    // workspace-scope cross-check: assert the provider scoped the token to THIS run's workspace
+    // before accepting the token for clone seeding.
+    assertWorkspaceEcho("gitCredentials", options.scope, minted.workspaceId);
+    assertGitCredentialBindingEcho(selection, request, minted);
+    if (!minted.token) {
+      throw new Error(
+        "connection-credential provider (gitCredentials) did not return a token for a token request",
+      );
+    }
+    token = minted.token;
+    transport = validatedGitCredentialTransport(
+      selection,
+      selection.personalGitHub && options.personalGitBrokerOrigin
+        ? withGitBrokerOrigin(minted, options.personalGitBrokerOrigin)
+        : minted,
+    );
+    tokenExpiresAt = minted.expiresAt
+      ? validatedGitCredentialExpiry(selection.provider, minted.expiresAt)
+      : undefined;
+    identity = repositoryCommitIdentity(settings, selection, minted.identity ?? null);
+  } else if (selection.provider === "github" && selection.installationId > 0) {
+    const minted = await createGitHubAppInstallationTokenWithExpiry(settings, {
+      installationId: selection.installationId,
+      repositoryIds: selection.repositoryIds,
+    });
+    token = minted.token;
+    tokenExpiresAt = minted.expiresAt
+      ? validatedGitCredentialExpiry("github", minted.expiresAt)
+      : undefined;
+    identity = repositoryCommitIdentity(settings, selection, null);
+  }
+  if (!token) return null;
+  return {
+    credentialBindingId: selection.credentialBindingId,
+    provider: selection.provider,
+    token,
+    ...(transport ? { transport } : {}),
+    ...(tokenExpiresAt ? { expiresAt: tokenExpiresAt } : {}),
+    ...(identity ? { identity } : {}),
+  };
 }
 
 function validatedGitCredentialExpiry(provider: GitCredentialProvider, value: string): string {
@@ -717,7 +780,9 @@ function assertPersonalGitHubConsumerAvailable(
   scope: ConnectionScope | undefined,
 ): void {
   if (selection.personalGitHub && (!resolver || !scope)) {
-    throw new Error("personal GitHub Git broker is unavailable for this managed sandbox turn");
+    throw new PersonalGitHubUnavailableError(
+      "personal GitHub Git broker is unavailable for this managed sandbox turn",
+    );
   }
 }
 

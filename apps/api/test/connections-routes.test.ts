@@ -2633,6 +2633,72 @@ describe("connections routes", () => {
     ).toMatchObject({ status: "active", subjectId: null, kind: "app_install" });
   });
 
+  test("moving a shared connection's token endpoint needs a new credential", async () => {
+    if (!available) throw new Error("Shared connection retargeting requires PostgreSQL");
+    const workspace = await freshWorkspace();
+    const permissions: Permission[] = [
+      "connections:read",
+      "connections:write",
+      "capabilities:manage",
+    ];
+    await shared!
+      .admin`update workspace_memberships set permissions = ${shared!.admin.json(permissions)}
+        where workspace_id = ${workspace.workspaceId} and subject_id = 'subject-a'`;
+    const headers = {
+      authorization: await bearer(workspace, "subject-a", permissions),
+      "content-type": "application/json",
+    };
+    const memberHeaders = {
+      authorization: await bearer(workspace, "subject-b", [
+        "connections:read",
+        "connections:write",
+      ]),
+      "content-type": "application/json",
+    };
+    const url = `/v1/workspaces/${workspace.workspaceId}/connections`;
+    const tokenEndpoint = "https://login.example.test/token";
+    const credential = { access_token: "fixture-access", refresh_token: "fixture-refresh" };
+    const created = await app().request(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        providerDomain: "service.example.test",
+        kind: "oauth2",
+        credential,
+        metadata: { tokenEndpoint },
+      }),
+    });
+    expect(created.status, await created.clone().text()).toBe(201);
+    const id = ((await created.json()) as { connection: { id: string } }).connection.id;
+    const patch = async (as: Record<string, string>, body: Record<string, unknown>) =>
+      (
+        await app().request(`${url}/${id}`, {
+          method: "PATCH",
+          headers: as,
+          body: JSON.stringify(body),
+        })
+      ).status;
+
+    for (const field of ["tokenEndpoint", "token_endpoint"]) {
+      const moved = { metadata: { [field]: "https://elsewhere.example.test/token" } };
+      expect(await patch(memberHeaders, moved)).toBe(403);
+      expect(await patch(headers, moved)).toBe(400);
+    }
+    // Keeping the address, in either spelling, or leaving it out is an ordinary edit.
+    for (const metadata of [
+      { tokenEndpoint, displayName: "Renamed" },
+      { token_endpoint: tokenEndpoint },
+      { displayName: "Renamed again" },
+    ])
+      expect(await patch(memberHeaders, { metadata })).toBe(200);
+    expect(
+      await patch(headers, {
+        metadata: { tokenEndpoint: "https://moved.example.test/token" },
+        credential,
+      }),
+    ).toBe(200);
+  });
+
   test("an oauth2 credential saved through the generic routes is bound to its own client", async () => {
     if (!available) return;
     const workspace = await freshWorkspace();

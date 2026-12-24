@@ -63,6 +63,8 @@ type State = {
   tools: string[];
   /** Tools whose parameters have a second, optional property (a changed shape). */
   reshaped?: string[];
+  /** Tools a release gave one more optional argument. */
+  extended?: string[];
   goal: string | null;
 };
 
@@ -82,7 +84,7 @@ function skill(index: number, description = `Guidance for area ${index}.`): Skil
   };
 }
 
-function renderTool(name: string, release: number, reshaped = false) {
+function renderTool(name: string, release: number, reshaped = false, extended = false) {
   return {
     type: "function",
     name,
@@ -91,11 +93,12 @@ function renderTool(name: string, release: number, reshaped = false) {
       type: "object",
       properties: {
         input: { type: "string", description: `The ${name} input (release ${release}).` },
-        ...(reshaped
+        ...(reshaped || extended
           ? { limit: { type: "integer", description: `At most (release ${release}).` } }
           : {}),
       },
-      required: ["input"],
+      // A call the earlier definition allowed can now be refused.
+      required: reshaped ? ["input", "limit"] : ["input"],
       additionalProperties: false,
     },
     strict: true,
@@ -274,7 +277,14 @@ function session(options: { promptEpochs: boolean }) {
       modelSettings: {},
       tools: [...state.tools]
         .sort()
-        .map((name) => renderTool(name, state.release, state.reshaped?.includes(name))),
+        .map((name) =>
+          renderTool(
+            name,
+            state.release,
+            state.reshaped?.includes(name),
+            state.extended?.includes(name),
+          ),
+        ),
       outputType: "text",
       handoffs: [],
       tracing: false,
@@ -588,6 +598,11 @@ describe("prompt epochs over a long chat", () => {
         toolsChange: true,
       },
       { label: "another release", change: (s) => ({ ...s, release: 3 }) },
+      {
+        // Every call the earlier definition allowed still runs, so nothing is sent again.
+        label: "a release adds an optional argument to a tool",
+        change: (s) => ({ ...s, extended: ["read_file"] }),
+      },
       {
         // What the running tool accepts changed: the one break no epoch can avoid.
         label: "a tool's parameters change shape",

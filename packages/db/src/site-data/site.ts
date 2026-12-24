@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { type Database, rawRows, withRlsContext } from "../database";
 import { UUID, num } from "./rows";
+import type { WorkspaceArtifactViewer } from "../workspace-artifacts";
 import type { SiteDataSite } from "./types";
 
 /**
@@ -10,7 +11,7 @@ import type { SiteDataSite } from "./types";
 export async function getSiteDataSite(
   db: Database,
   scope: { accountId: string; workspaceId: string },
-  viewer: { subjectId: string | null },
+  viewer: WorkspaceArtifactViewer,
   siteId: string,
 ): Promise<SiteDataSite | null> {
   if (!UUID.test(siteId)) return null;
@@ -27,7 +28,7 @@ export async function getSiteDataSite(
       sql`select id, title, status, visibility, owner_subject_id, created_by_subject_id from workspace_artifacts
         where workspace_id = ${scope.workspaceId} and id = ${siteId}
           and (visibility = 'workspace_shared'
-            ${viewer.subjectId === null ? sql`` : sql`or owner_subject_id = ${viewer.subjectId}`})`,
+            ${viewer.privateSubject === null ? sql`` : sql`or owner_subject_id = ${viewer.privateSubject}`})`,
     );
     return row
       ? {

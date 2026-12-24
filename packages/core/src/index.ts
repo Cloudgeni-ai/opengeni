@@ -9,11 +9,11 @@ export {
   discoverCompatibleModelReasoning,
   organizationAzureEntraSetupToken,
   verifyDirectModelAccess,
-  verifyOrganizationAzureOpenAIDeployment,
   verifyOrganizationDirectModel,
   type DirectModelAccessCredential,
 } from "./domain/direct-model-provider";
 export * from "./domain/skills";
+export * from "./domain/decision-cards";
 export * from "./domain/mcp-account-bindings";
 export * from "./domain/mcp-streamable-http-client";
 export * from "./domain/mcp-account-routes";
@@ -115,6 +115,7 @@ export * from "./sandbox/output-release";
 export * from "./sandbox/fleet";
 export * from "./sandbox/agent-background-commands";
 export * from "./sandbox/routing";
+export { waitingConnectionInstance } from "./sandbox/waiting-connection";
 export * from "./sandbox/runtime-settings";
 
 // Access layer (transport-neutral grant resolution + permission checks).
