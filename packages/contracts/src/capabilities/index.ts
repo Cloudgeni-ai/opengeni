@@ -38,6 +38,9 @@ export {
   RemoveCapabilityInstallationResponse,
   CreateCapabilityCatalogItemRequest,
   EnableCapabilityRequest,
+  ChangeConnectorAddressRequest,
+  ChangeConnectorAddressResponse,
+  ConnectorAddressSignIn,
   CapabilityCatalogResponse,
   DiscoverMcpCapabilitiesResponse,
 } from "./catalog";

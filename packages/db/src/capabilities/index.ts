@@ -29,7 +29,15 @@ export {
   getCapabilityInstallation,
 } from "./installations";
 export {
+  type McpAddressConnection,
+  type WorkspaceMcpAddressState,
+  ConnectorAddressConflictError,
+  moveWorkspaceMcpAddress,
+  readWorkspaceMcpAddress,
+} from "./mcp-address";
+export {
   previousEndpointUrls,
+  endpointUrlsAfterLeaving,
   requireApprovalWithFloor,
   resolveMcpApprovalRecommendation,
   withoutPreviousEndpointUrls,

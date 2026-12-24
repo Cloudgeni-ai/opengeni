@@ -41,6 +41,8 @@ export async function validateMcpCapabilityConnection(
   headers?: Record<string, string>,
   settings?: Settings,
   onServerInfo?: (serverInfo: unknown) => void,
+  /** What didn't happen when the server can't be reached, for the message. */
+  refused = "could not be enabled",
 ): Promise<Record<string, unknown>> {
   if (item.kind !== "mcp") {
     return {};
@@ -69,7 +71,7 @@ export async function validateMcpCapabilityConnection(
     };
   } catch (error) {
     throw new HTTPException(422, {
-      message: `MCP capability "${item.name}" could not be enabled because ${mcpProbeErrorMessage(error, item.endpointUrl)}`,
+      message: `MCP capability "${item.name}" ${refused} because ${mcpProbeErrorMessage(error, item.endpointUrl)}`,
     });
   }
 }

@@ -289,6 +289,58 @@ export const EnableCapabilityRequest = /* @__PURE__ */ defineSchema(() =>
 
 export type EnableCapabilityRequest = z.infer<typeof EnableCapabilityRequest>;
 
+/**
+ * Moves a custom MCP connector to another address in place
+ * (`POST …/capabilities/:capabilityId/address`, and an organization
+ * connector's own `…/connectors/:connectorId/address`). It stays the same
+ * connector: tool names, tool choices and chats are kept.
+ */
+export const ChangeConnectorAddressRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      /** Where it is now, as the caller saw it; a different one is refused (409). */
+      currentEndpointUrl: primitives.nonEmptyString,
+      endpointUrl: z.string().trim().url().max(2048),
+      /**
+       * Send the saved sign-in to the new address. An OAuth sign-in is kept
+       * only when this is true; a key also when only the path changed. A new
+       * host never gets a saved key or sign-in without it.
+       */
+      keepSavedSignIn: primitives.optionalBoolean,
+      /** A new key for the new address, replacing the saved one. Never returned. */
+      headers: secretValue(z.record(primitives.string, primitives.string)).optional(),
+    })
+    .strict()
+    .refine((value) => !(value.keepSavedSignIn && value.headers), {
+      message: "Keep the saved key or send a new one, not both",
+      path: ["headers"],
+    }),
+);
+
+export type ChangeConnectorAddressRequest = z.infer<typeof ChangeConnectorAddressRequest>;
+
+/**
+ * What happened to the connector's sign-in: it has none (`none`), the saved
+ * one works at the new address (`kept`), the new key replaced it
+ * (`replaced`), or the shared account, or each person, signs in once more
+ * (`sign_in_again`).
+ */
+export const ConnectorAddressSignIn = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["none", "kept", "replaced", "sign_in_again"]),
+);
+
+export type ConnectorAddressSignIn = z.infer<typeof ConnectorAddressSignIn>;
+
+export const ChangeConnectorAddressResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    capabilityId: primitives.nonEmptyString,
+    endpointUrl: primitives.nonEmptyString,
+    signIn: ConnectorAddressSignIn,
+  }),
+);
+
+export type ChangeConnectorAddressResponse = z.infer<typeof ChangeConnectorAddressResponse>;
+
 export const CapabilityCatalogResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({
     items: z.array(CapabilityCatalogItem),

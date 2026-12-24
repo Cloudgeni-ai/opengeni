@@ -18,6 +18,7 @@ import {
   type Database,
   deleteWorkspaceCatalogItem,
   getCapabilityCatalogItem,
+  getCapabilityInstallation,
   listCapabilityCatalogItems,
   listCapabilityInstallationInstallers,
   listOrganizationConnectorsReachingWorkspace,
@@ -89,7 +90,9 @@ export async function createCatalogItem(input: {
     if (endpointUrl !== input.payload.endpointUrl)
       input = { ...input, payload: { ...input.payload, endpointUrl } };
   }
-  const id = input.payload.id?.trim() || generatedCapabilityId(input.payload);
+  const id =
+    input.payload.id?.trim() ||
+    (await freeGeneratedCapabilityId(input.db, input.workspaceId, input.payload));
 
   if (id.startsWith("skill:")) {
     throw new HTTPException(422, {
@@ -160,6 +163,8 @@ export async function createCatalogItem(input: {
       throw new HTTPException(409, {
         message: "A connection with this ID already exists. Only an admin can change it.",
       });
+  } else {
+    await assertNoSavedSignInMoves(input, id);
   }
   // A Dynamics environment signs in through its reviewed Microsoft profile,
   // as the person: record that with the entry so every card shows its sign-in
@@ -368,11 +373,55 @@ function connectInputsDeclaringEntry(capabilityId: string): CapabilityCatalogIte
   );
 }
 
-function generatedCapabilityId(payload: CreateCapabilityCatalogItemRequest): string {
+/**
+ * Adding an entry again edits it. An edit may not carry a saved sign-in to
+ * another address: `changeWorkspaceConnectorAddress` does, and asks the admin
+ * first. A key whose scheme, host and port stay goes along as before.
+ */
+async function assertNoSavedSignInMoves(
+  input: { db: Database; workspaceId: string; payload: CreateCapabilityCatalogItemRequest },
+  id: string,
+): Promise<void> {
+  const next = input.payload.endpointUrl;
+  if (input.payload.kind !== "mcp" || !next) return;
+  const existing = await getCapabilityCatalogItem(input.db, input.workspaceId, id);
+  if (existing?.workspaceId !== input.workspaceId || !existing.endpointUrl) return;
+  if (existing.endpointUrl === next) return;
+  const config = (await getCapabilityInstallation(input.db, input.workspaceId, id))?.config ?? {};
+  const keepsKeyHost =
+    URL.canParse(existing.endpointUrl) &&
+    new URL(existing.endpointUrl).origin === new URL(next).origin;
+  if (config.connectionRef || (config.headerNames && !keepsKeyHost))
+    throw new HTTPException(409, {
+      message:
+        "This server has a saved sign-in. Change its address instead, which asks what happens to the sign-in.",
+    });
+}
+
+/**
+ * The generated id of a new entry. A server that moved keeps the id its first
+ * address gave it, so adding another server at that address gets its own.
+ */
+async function freeGeneratedCapabilityId(
+  db: Database,
+  workspaceId: string,
+  payload: CreateCapabilityCatalogItemRequest,
+): Promise<string> {
+  for (let salt = 0; ; salt += 1) {
+    const id = generatedCapabilityId(payload, salt);
+    if (payload.kind !== "mcp" || !payload.endpointUrl) return id;
+    const existing = await getCapabilityCatalogItem(db, workspaceId, id);
+    if (existing?.workspaceId !== workspaceId || existing.endpointUrl === payload.endpointUrl)
+      return id;
+  }
+}
+
+function generatedCapabilityId(payload: CreateCapabilityCatalogItemRequest, salt = 0): string {
   const source = [
     payload.kind,
     payload.name,
     payload.endpointUrl ?? payload.installUrl ?? payload.homepageUrl ?? "",
+    ...(salt ? [salt] : []),
   ].join(":");
   return `${payload.kind}:${slugify(payload.name)}-${shortHash(source)}`;
 }
@@ -382,9 +431,10 @@ function generatedCapabilityId(payload: CreateCapabilityCatalogItemRequest): str
  * so adding the same server again (after removing it) gives the same tool
  * names, and marked as the organization's so it can't take a workspace's id.
  */
-export function organizationCustomCapabilityId(definition: {
-  name: string;
-  endpointUrl: string;
-}): string {
-  return `mcp:organization-${slugify(definition.name)}-${shortHash(`organization:mcp:${definition.name}:${definition.endpointUrl}`)}`;
+export function organizationCustomCapabilityId(
+  definition: { name: string; endpointUrl: string },
+  /** Another server that moved away from this address already has the plain id. */
+  salt = 0,
+): string {
+  return `mcp:organization-${slugify(definition.name)}-${shortHash(`organization:mcp:${definition.name}:${definition.endpointUrl}${salt ? `:${salt}` : ""}`)}`;
 }
