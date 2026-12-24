@@ -34,6 +34,9 @@ import {
   type DecisionCardStorage,
 } from "./decision-cards-enabled";
 import type { OpenGeniText } from "./messages/runtime";
+import { settleEditConflict } from "./tool-review-conflict";
+import { settleToolReviewDraft } from "./tool-review-edit-model";
+import { dismissUnsentToolReview } from "./tool-review-unsent-model";
 
 export {
   DECISION_CARDS_UNSENT_PREFIX,
@@ -364,6 +367,18 @@ function refusal(error: unknown): OpenGeniApiError | null {
     return null;
   }
   return status >= 400 ? error : null;
+}
+
+/** What the server said, without the status and reference that are for support. */
+function refusalWords(error: OpenGeniApiError): string {
+  try {
+    const body = JSON.parse(error.body) as { error?: { message?: unknown }; message?: unknown };
+    const message = body.error?.message ?? body.message;
+    if (typeof message === "string" && message.trim()) return message;
+  } catch {
+    // Not the server's own answer.
+  }
+  return error.message;
 }
 
 function conflictOf(error: OpenGeniApiError): DecisionCardConflict | null {
@@ -836,7 +851,7 @@ export class DecisionStackStore {
       const refused = refusal(error);
       const base = { key: ++this.noticeKey, card };
       this.notice = refused
-        ? { ...base, kind: "refused", message: refused.message }
+        ? { ...base, kind: "refused", message: refusalWords(refused) }
         : { ...base, kind: "not_sent" };
     }
     this.changed();
@@ -1175,20 +1190,85 @@ export class DecisionStackStore {
       // A question's answer waits for the connection. An approval, or a secret, doesn't.
       if (!refusal(error) && !sentOnce(move)) return this.delay(entry.id);
     }
+    if (move.kind === "approval" && move.edits) {
+      const became = await this.versionOf(at, move, entry.id, failure);
+      if (this.stopped) return;
+      if (became === "sent") {
+        this.settle(entry, card, move);
+        return this.changed();
+      }
+      if (became === "told") return await this.letGo(entry);
+    }
     const outcome = await readDecisionCardRequestOutcome(client, at).catch(() => undefined);
     if (this.stopped) return;
-    if (outcome && isOwnOutcome(outcome, move, subjectId)) this.settle(entry, card, move);
-    else {
-      this.lose(entry, insteadOfRequest(outcome, failure, subjectId));
-      // It waits again, with what they wrote.
-      if (!outcome && move.words) this.setDraft(entry.cardId, move.words);
-      // Theirs from another device: that is the answer the agent has.
-      if (outcome?.kind === "answered" && outcome.by === subjectId) {
-        this.settle(entry, card, move, outcome.answer);
-      } else this.forget(entry);
+    if (outcome && !(move.kind === "approval" && move.edits)) {
+      if (isOwnOutcome(outcome, move, subjectId)) {
+        this.settle(entry, card, move);
+        this.changed();
+        return void this.refresh();
+      }
     }
+    // Refused while it waits: what the person changed is no longer what is asked.
+    const changed =
+      outcome === null &&
+      move.kind === "approval" &&
+      move.edits &&
+      refusal(failure)?.status === 409;
+    this.lose(entry, changed ? { kind: "changed" } : insteadOfRequest(outcome, failure, subjectId));
+    // It waits again, with what they wrote.
+    if (!outcome && move.words) this.setDraft(entry.cardId, move.words);
+    // Theirs from another device: that is the answer the agent has.
+    if (outcome?.kind === "answered" && outcome.by === subjectId) {
+      this.settle(entry, card, move, outcome.answer);
+    } else if (outcome) return await this.letGo(entry);
+    else this.forget(entry);
     this.changed();
     void this.refresh();
+  }
+
+  /** The card was settled by somebody else: it doesn't come back for the moment until a read says so. */
+  private async letGo(entry: UnsentDecisionCardMove): Promise<void> {
+    this.changed();
+    await this.refresh();
+    this.forget(entry);
+    this.changed();
+  }
+
+  /**
+   * What became of the person's own version of an email that didn't get through.
+   * "told" where the notice about unsent versions says it, with what was sent
+   * instead; null where the card still waits, or nobody could say.
+   */
+  private async versionOf(
+    at: RequestAddress,
+    move: Extract<RequestMove, { kind: "approval" }>,
+    id: string,
+    failure: unknown,
+  ): Promise<"sent" | "told" | null> {
+    const { client } = this.options;
+    const { sessionId, workspaceId } = at;
+    const { sourceKey } = at.request;
+    let cause: unknown = failure ?? new OpenGeniApiError(409, "{}");
+    if (!refusal(cause)) {
+      // The connection went, perhaps after it was taken. Approved alone wouldn't say whose
+      // version it was; the server knows this very answer again.
+      try {
+        if (await sendRequestMove(client, at, move, id)) return "sent";
+        cause = new OpenGeniApiError(409, "{}");
+      } catch (error) {
+        cause = error;
+      }
+    }
+    const told = await settleEditConflict({
+      id: sourceKey,
+      scope: sessionId,
+      cause,
+      loadReview: () => client.getToolActionReview(workspaceId, sessionId, sourceKey),
+    });
+    if (told) return "told";
+    // The stack tells it itself, so it isn't told twice.
+    dismissUnsentToolReview(sourceKey);
+    return null;
   }
 
   /** The chat has the answer: the card is behind them, and no late read brings it back. */
@@ -1201,6 +1281,10 @@ export class DecisionStackStore {
   ): void {
     this.forget(entry, !given);
     this.reads += 1;
+    // Their version is not offered again, also where the card is gone from the screen.
+    if (move.kind === "approval" && entry.request) {
+      settleToolReviewDraft(entry.request.request.sourceKey);
+    }
     if (!card || !isRequestCard(card)) return;
     const now = new Date().toISOString();
     const by = { subjectId: this.options.subjectId, label: "" };
@@ -1315,7 +1399,7 @@ export class DecisionStackStore {
     if (conflict?.reason === "withdrawn" || error.status === 404) {
       return { kind: "withdrawn", because: card?.withdrawnBecause ?? null };
     }
-    return { kind: "refused", message: error.message };
+    return { kind: "refused", message: refusalWords(error) };
   }
 
   /** Say once why a card wasn't put away. */
@@ -1338,7 +1422,7 @@ export class DecisionStackStore {
     // Gone, or its chat is: nothing waits for an answer any more.
     else if (conflict?.reason === "withdrawn" || error.status === 404) {
       this.notice = { ...base, kind: "withdrawn" };
-    } else this.notice = { ...base, kind: "refused", message: error.message };
+    } else this.notice = { ...base, kind: "refused", message: refusalWords(error) };
   }
 
   private delay(id: string): void {
@@ -1366,7 +1450,7 @@ function insteadOfRequest(
   if (outcome?.kind === "gone" || refused?.status === 404) {
     return { kind: "withdrawn", because: null };
   }
-  return refused ? { kind: "refused", message: refused.message } : { kind: "not_sent" };
+  return refused ? { kind: "refused", message: refusalWords(refused) } : { kind: "not_sent" };
 }
 
 /** The calendar days between two moments, in the person's own time zone. */
@@ -1656,7 +1740,8 @@ export function decisionCardLostWords(
   words: string;
 } {
   const typed = move.kind === "question" ? move.typed : undefined;
-  const words = typed?.words ?? wordsOf(move);
+  const words =
+    typed?.words ?? ((move.kind === "approval" ? move.typed : undefined) || wordsOf(move));
   // Their own words stand by themselves, below what they pressed.
   const button =
     move.kind === "answer" && move.answer !== "words" ? { ...move, text: undefined } : move;

@@ -98,6 +98,12 @@ describe("mcpOAuthCallbackFailureMessage", () => {
     }
   });
 
+  test("a permission left unticked is named, not called a failure to finish", () => {
+    expect(mcpOAuthCallbackFailureMessage("token_exchange", "insufficient_scope")).toBe(
+      "Not every permission was allowed on the sign-in page, so nothing was connected. Try again and tick them all.",
+    );
+  });
+
   test("tells an expired link apart from an invalid or reused one, with a retry step", () => {
     expect(mcpOAuthCallbackFailureMessage("state_verify", "state_expired")).toBe(
       "This connection link expired. Links last 10 minutes. Select Connect to try again.",

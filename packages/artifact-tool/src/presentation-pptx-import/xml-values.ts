@@ -143,7 +143,7 @@ export function optionalNumber(value: string | undefined): number | undefined {
 export function optionalInteger(value: string | undefined, partName: string): number | undefined {
   if (value === undefined) return undefined;
   const parsed = Number(value);
-  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > 0xffff_ffff) {
     throw pptxSecurity("OOXML integer is invalid", "invalid-package", partName);
   }
   return parsed;

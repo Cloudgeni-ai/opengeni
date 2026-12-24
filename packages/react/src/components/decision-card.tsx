@@ -109,7 +109,10 @@ export function DecisionActions({
         {lead ? (
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">{lead}</div>
         ) : null}
-        <div className="flex min-w-0 gap-2.5 [&>button]:min-w-0 [&>button]:flex-1">{children}</div>
+        {/* Two share the row evenly; of three, each takes the room its name needs. */}
+        <div className="flex min-w-0 gap-2.5 [&>button]:min-w-0 [&>button]:flex-1 [&:has(>button:nth-child(3))>button]:w-auto [&:has(>button:nth-child(3))>button]:flex-auto [&:has(>button:nth-child(3))>button]:px-2.5">
+          {children}
+        </div>
       </div>
     );
   if (inline)

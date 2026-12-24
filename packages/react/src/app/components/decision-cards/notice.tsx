@@ -2,7 +2,15 @@
 // undo it, what became of a card while they were looking, and what came.
 import type { DecisionCard } from "@opengeni/sdk";
 import { MessageCircleXIcon, XIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { DecisionActions, DecisionButton } from "../../../components/decision-card";
 import {
@@ -19,7 +27,13 @@ import { copyTextToClipboard } from "../../../lib/clipboard";
 import { inertProps } from "../../../lib/inert";
 import { useOpenGeniText } from "../../../messages";
 import { cn } from "../../lib/utils";
+import type { ToolReviewUnsent } from "../../../tool-review-unsent-model";
 import { useOnceItStood } from "./in-place";
+
+/** Shows a whole email: only who changed one needs it. */
+const UnsentNotice = lazy(async () => ({
+  default: (await import("../../../components/tool-review-unsent")).UnsentNotice,
+}));
 
 const RING = 2 * Math.PI * 8;
 
@@ -225,6 +239,18 @@ export function LostAnswer(props: { lost: DecisionCardLost; onDismiss: () => voi
         </DecisionButton>
       </DecisionActions>
     </section>
+  );
+}
+
+/** The person's own version of an email wasn't sent, as its chat says it. */
+export function UnsentEmail(props: { entry: ToolReviewUnsent; onDismiss: () => void }) {
+  const onceItStood = useOnceItStood();
+  return (
+    <div data-lost-answer={props.entry.id}>
+      <Suspense fallback={null}>
+        <UnsentNotice entry={props.entry} onDismiss={onceItStood(props.onDismiss)} />
+      </Suspense>
+    </div>
   );
 }
 

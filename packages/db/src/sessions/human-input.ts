@@ -26,6 +26,7 @@ import {
 } from "../database";
 import {
   type PreparedSecretAnswer,
+  type SavedSecretAnswer,
   applyPreparedSecretAnswersInTransaction,
 } from "../human-input-secret-answers";
 import { turnHuman } from "../inbox-execution-context";
@@ -114,6 +115,61 @@ export async function getSessionHumanInputRequest(
       )
       .limit(1);
     return row ? mapSessionHumanInputRequest(row) : null;
+  });
+}
+
+type AnswerSave = {
+  accountId: string;
+  workspaceId: string;
+  sessionId: string;
+  requestId: string;
+  /** Names this save, so that only its owner renews or ends it. */
+  saveId: string;
+};
+
+/**
+ * Starts or renews the one save of an answer in a connected vault that may run
+ * for a pending question. False while another one runs, or when the question is
+ * settled. A save whose process stopped counts for two minutes.
+ */
+export async function startHumanInputAnswerSave(db: Database, input: AnswerSave): Promise<boolean> {
+  const request = schema.sessionHumanInputRequests;
+  return await withSessionActivityRlsContext(db, input, async (scopedDb) => {
+    const rows = await scopedDb
+      .update(request)
+      .set({
+        savingAnswerId: input.saveId,
+        savingAnswerUntil: sql`clock_timestamp() + interval '2 minutes'`,
+      })
+      .where(
+        and(
+          eq(request.workspaceId, input.workspaceId),
+          eq(request.sessionId, input.sessionId),
+          eq(request.id, input.requestId),
+          eq(request.status, "pending"),
+          sql`(${request.savingAnswerId} = ${input.saveId}::uuid
+            or ${request.savingAnswerUntil} is null
+            or ${request.savingAnswerUntil} <= clock_timestamp())`,
+        ),
+      )
+      .returning({ id: request.id });
+    return rows.length === 1;
+  });
+}
+
+export async function endHumanInputAnswerSave(db: Database, input: AnswerSave): Promise<void> {
+  const request = schema.sessionHumanInputRequests;
+  await withSessionActivityRlsContext(db, input, async (scopedDb) => {
+    await scopedDb
+      .update(request)
+      .set({ savingAnswerId: null, savingAnswerUntil: null })
+      .where(
+        and(
+          eq(request.workspaceId, input.workspaceId),
+          eq(request.id, input.requestId),
+          eq(request.savingAnswerId, input.saveId),
+        ),
+      );
   });
 }
 
@@ -938,10 +994,11 @@ export async function acceptSessionHumanInputResponse(
     mcpCredentialUpdates?: UpdateSessionMcpServerCredentialsInput[];
     /**
      * Secret ask-card answers, already generated and encrypted by the caller.
-     * They are written to vaults in this transaction; the stored response and
-     * event carry only the resulting references.
+     * They are written to vaults in this transaction, except those already
+     * saved in the person's chosen vault; the stored response and event carry
+     * only the resulting references.
      */
-    secretAnswers?: readonly PreparedSecretAnswer[];
+    secretAnswers?: readonly (PreparedSecretAnswer | SavedSecretAnswer)[];
     /** Whose authority writes `secretAnswers` (the responding person or attempt). */
     secretWriteContext?: VaultDbContext;
   },

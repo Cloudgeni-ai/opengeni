@@ -149,6 +149,10 @@
       "import": "./src/model-policy.ts",
       "default": "./src/model-policy.ts"
     },
+    "./subscription-account-model": {
+      "types": "./src/subscription-account-model.ts",
+      "default": "./src/subscription-account-model.ts"
+    },
     "./realtime": {
       "types": "./src/realtime.ts",
       "default": "./src/realtime.ts"

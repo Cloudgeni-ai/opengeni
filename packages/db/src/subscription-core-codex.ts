@@ -234,8 +234,11 @@ export function buildSubscriptionCoreCodexTokenResolver(
     load: () => loadCredential(db, settings, identity, lease),
     embeddedExpiry: (credential) =>
       SUBSCRIPTION_CORE_CODEX.adapter.credential.expiry(credential.tokens),
-    refresh: (credential) =>
-      refreshCredential(db, settings, identity, lease, credential.refreshGeneration, deps),
+    refresh: (credential, wait) =>
+      refreshCredential(db, settings, identity, lease, credential.refreshGeneration, {
+        ...deps,
+        wait,
+      }),
     snapshot,
     refreshedSnapshot: (outcome, credential) => ({
       accessToken: outcome.accessToken,

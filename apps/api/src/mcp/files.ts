@@ -29,7 +29,11 @@ export function buildFilesMcpServer(
     { name: "opengeni-files", version: "1.0.0" },
     deps.observability,
     grant.workspaceId,
-    () => turnPersonToolRefusal(withheldFromTurnPerson(grant, "files:read") ? "files:read" : null),
+    () =>
+      turnPersonToolRefusal(
+        grant,
+        withheldFromTurnPerson(grant, "files:read") ? "files:read" : null,
+      ),
   );
 
   if (!hasPermission(grant.permissions, "files:read")) {

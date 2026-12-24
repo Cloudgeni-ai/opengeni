@@ -11,11 +11,17 @@ import {
   type SessionHumanInputRequest,
   type SubmitHumanInputResponseRequest,
 } from "@opengeni/sdk";
-import { accessNeededWording, approvalAccessMissing } from "@opengeni/react/approval-review-model";
+import {
+  accessNeededWording,
+  approvalAccessMissing,
+  settleToolReviewDraft,
+  toolReviewDraftEdits,
+} from "@opengeni/react/approval-review-model";
 import { HumanInputForm, OpenGeniLinkProvider } from "@opengeni/react/session-ui";
 import {
   notificationPlainText,
   parseNotificationText,
+  secretAnswerRefusalText,
   type NotificationSpan,
 } from "@opengeni/react/timeline-model";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -78,6 +84,7 @@ import {
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
 import { cn } from "@opengeni/react/app/lib/utils";
 import { BillingInboxRow, BillingInboxSection } from "../components/billing-inbox";
+import { InboxApprovalRow } from "../components/inbox-approval-row";
 import { InboxList, InboxRow, KindIcon } from "../components/inbox-row";
 import { INBOX_SETTINGS_ANCHOR } from "../components/settings/inbox-settings-sections";
 
@@ -527,6 +534,14 @@ function RowsInbox({
 
   const decide = (item: InboxEntry, decision: "approve" | "reject") =>
     void run(item, decision, async () => {
+      // The row shows the agent's email. A version the person changed is read and sent in its chat.
+      if (decision === "approve") {
+        const version = toolReviewDraftEdits(item.sourceKey);
+        if (!version.ok || version.edits) {
+          openSession(item);
+          return;
+        }
+      }
       const sessionId = inboxItemSessionId(item);
       if (decision === "approve" && !item.serverQuestion) {
         const missing = await approvalAccessMissing(context.client, {
@@ -549,6 +564,7 @@ function RowsInbox({
           ? { elicitationRound: item.serverQuestion.round }
           : {}),
       });
+      settleToolReviewDraft(item.sourceKey);
       leave(item);
       toast.success(
         decision === "reject" ? "Denied" : item.serverQuestion ? "Allowed" : "Approved",
@@ -718,20 +734,6 @@ function RowsInbox({
         </>
       );
     }
-    if (item.kind === "approval") {
-      return (
-        <>
-          <RowButton disabled={Boolean(pending)} onClick={() => decide(item, "reject")}>
-            <XIcon />
-            {pending === "reject" ? "Denying…" : "Deny"}
-          </RowButton>
-          <RowButton disabled={Boolean(pending)} onClick={() => decide(item, "approve")}>
-            <CheckIcon />
-            {pending === "approve" ? "Approving…" : "Approve"}
-          </RowButton>
-        </>
-      );
-    }
     if (item.kind === "question") {
       if (item.choices.length > 0) {
         return item.choices.map((choice) => (
@@ -793,13 +795,70 @@ function RowsInbox({
     if ([...earlier.values()].some((value) => value >= 1000)) rowMeta.unshift("1000+ notes");
     else if (count > 1) rowMeta.unshift(`${count} notes`);
     const pending = notes.some((each) => Boolean(busy[each.id]));
+    const shared = {
+      icon: <KindIcon item={item} />,
+      unread: (item.kind === "notification" || item.kind === "reply") && unread,
+      title: item.title,
+      subtitle: item.subtitle || undefined,
+      meta: rowMeta,
+      when: item.updatedAt,
+      onOpen: () => openSession(item),
+      canOpen: item.sessionAvailable !== false || (item.sessionId === null && !!item.link),
+      menu: (
+        <>
+          {item.sessionAvailable !== false ? (
+            <>
+              <DropdownMenuItem onSelect={() => openSession(item)}>Open session</DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </>
+          ) : null}
+          {/* While a row's notes are being snoozed or dismissed, nothing else may race them. */}
+          {isSnoozed(item, now) ? (
+            <DropdownMenuItem disabled={pending} onSelect={() => snoozeNotes(notes, null)}>
+              Unsnooze
+            </DropdownMenuItem>
+          ) : (
+            <>
+              <DropdownMenuItem
+                disabled={pending}
+                onSelect={() => snoozeNotes(notes, new Date(Date.now() + 3_600_000))}
+              >
+                Snooze for 1 hour
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={pending}
+                onSelect={() => snoozeNotes(notes, tomorrowMorning())}
+              >
+                Snooze until tomorrow
+              </DropdownMenuItem>
+            </>
+          )}
+          <DropdownMenuItem disabled={pending} onSelect={() => dismissNotes(notes)}>
+            {item.kind === "notification" || item.kind === "reply"
+              ? grouped
+                ? `Dismiss all ${notes.length}`
+                : "Dismiss"
+              : "Remove from inbox"}
+          </DropdownMenuItem>
+        </>
+      ),
+    };
+    if (item.kind === "approval" && !item.serverQuestion) {
+      return (
+        <InboxApprovalRow
+          key={item.id}
+          {...shared}
+          client={context.client}
+          item={item}
+          pending={busy[item.id]}
+          onDecide={(decision) => decide(item, decision)}
+        />
+      );
+    }
     return (
       <InboxRow
         key={item.id}
-        icon={<KindIcon item={item} />}
-        unread={(item.kind === "notification" || item.kind === "reply") && unread}
-        title={item.title}
-        subtitle={item.subtitle || undefined}
+        {...shared}
         body={description(item)}
         full={
           item.kind === "notification" || item.kind === "reply"
@@ -811,11 +870,7 @@ function RowsInbox({
               }
             : undefined
         }
-        meta={rowMeta}
-        when={item.updatedAt}
         actions={control(item)}
-        onOpen={() => openSession(item)}
-        canOpen={item.sessionAvailable !== false || (item.sessionId === null && !!item.link)}
         dismiss={
           item.kind === "notification" || item.kind === "reply"
             ? {
@@ -824,44 +879,6 @@ function RowsInbox({
                 onDismiss: () => dismissNotes(notes),
               }
             : undefined
-        }
-        menu={
-          <>
-            {item.sessionAvailable !== false ? (
-              <>
-                <DropdownMenuItem onSelect={() => openSession(item)}>Open session</DropdownMenuItem>
-                <DropdownMenuSeparator />
-              </>
-            ) : null}
-            {/* While a row's notes are being snoozed or dismissed, nothing else may race them. */}
-            {isSnoozed(item, now) ? (
-              <DropdownMenuItem disabled={pending} onSelect={() => snoozeNotes(notes, null)}>
-                Unsnooze
-              </DropdownMenuItem>
-            ) : (
-              <>
-                <DropdownMenuItem
-                  disabled={pending}
-                  onSelect={() => snoozeNotes(notes, new Date(Date.now() + 3_600_000))}
-                >
-                  Snooze for 1 hour
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={pending}
-                  onSelect={() => snoozeNotes(notes, tomorrowMorning())}
-                >
-                  Snooze until tomorrow
-                </DropdownMenuItem>
-              </>
-            )}
-            <DropdownMenuItem disabled={pending} onSelect={() => dismissNotes(notes)}>
-              {item.kind === "notification" || item.kind === "reply"
-                ? grouped
-                  ? `Dismiss all ${notes.length}`
-                  : "Dismiss"
-                : "Remove from inbox"}
-            </DropdownMenuItem>
-          </>
         }
       />
     );
@@ -1204,7 +1221,9 @@ function AnswerDialog({
         description: item.sessionTitle ?? undefined,
       });
     } catch (error) {
-      const message = userErrorText(error, "Couldn't send your answer. Try again.");
+      const message =
+        secretAnswerRefusalText(error) ??
+        userErrorText(error, "Couldn't send your answer. Try again.");
       setSubmitError(message);
       if (!mounted.current) {
         toast.error(message, { description: item.sessionTitle ?? undefined });

@@ -6,6 +6,7 @@ import {
   type OpenGeniClient,
   type SessionEvent,
 } from "@opengeni/sdk";
+import type { PendingApproval } from "../approvals";
 import type { ChatClient } from "@opengeni/sdk";
 import {
   lazy,
@@ -40,6 +41,7 @@ import {
   createWorkspaceRetainedArtifactLoader,
   createWorkspaceRetainedVideoLoader,
 } from "../timeline/retained-loaders";
+import { secretAnswerRefusalText } from "../human-input-model";
 import { useRealtimeVoiceModels } from "../hooks/use-realtime-voice-models";
 import type { SessionRealtimeControl } from "../realtime/realtime-control";
 import { EMBEDDED_GENIE_LOADING, type GenieLoadingOptions } from "../timeline/genie-loading";
@@ -103,6 +105,9 @@ import {
 import { SingleSendWording, useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { ClientPaymentPageActivity } from "../timeline/payment-page-activity";
 import { ThisComputerCard, type ThisComputerCardProps } from "./this-computer/this-computer-card";
+
+/** One empty list, so a chat with nothing waiting never re-renders for it. */
+const NO_APPROVALS: PendingApproval[] = [];
 
 /** What a host may set on the composer's model control. */
 export type SessionModelPickerProps = Pick<
@@ -349,7 +354,7 @@ export type SessionConversationProps = ClientOverride<ChatClient> &
      */
     approvalProps?: Omit<
       ComponentProps<typeof ApprovalSurface>,
-      "approvals" | "onApprove" | "onReject" | "responding" | "error"
+      "approvals" | "onApprove" | "onApproveEdited" | "onReject" | "responding" | "error"
     >;
   };
 
@@ -942,29 +947,36 @@ function ConversationView({
               className="relative z-20 flex min-h-0 flex-col overflow-y-auto empty:hidden"
               data-og-conversation-inputs=""
             >
-              {approvals.length > 0 && !terminal ? (
-                <ApprovalSurface
-                  className="mx-auto max-w-3xl"
-                  {...approvalProps}
-                  {...reviewLoaders}
-                  approvals={approvals}
-                  // A refusal rejects, so the card (or Approve all) names it
-                  // and keeps the action waiting.
-                  onApprove={async (approval, answer) => {
-                    await control.approve(approval.id, undefined, answer, { throwOnError: true });
-                  }}
-                  onReject={async (approval) => {
-                    await control.reject(approval.id, undefined, { throwOnError: true });
-                  }}
-                  responding={control.responding}
-                  // A 409 means it was already decided: nothing to show.
-                  error={
-                    control.error instanceof OpenGeniApiError && control.error.status === 409
-                      ? null
-                      : control.error
-                  }
-                />
-              ) : null}
+              {/* Also with nothing waiting: it says when a version of the
+                  person's own wasn't sent. */}
+              <ApprovalSurface
+                className="mx-auto max-w-3xl"
+                unsentEditsScope={sessionId ?? undefined}
+                {...approvalProps}
+                {...reviewLoaders}
+                approvals={terminal ? NO_APPROVALS : approvals}
+                // A refusal rejects, so the card (or Approve all) names it
+                // and keeps the action waiting.
+                onApprove={async (approval, answer) => {
+                  await control.approve(approval.id, undefined, answer, { throwOnError: true });
+                }}
+                onApproveEdited={async (approval, edits) => {
+                  await control.approve(approval.id, undefined, undefined, {
+                    throwOnError: true,
+                    edits,
+                  });
+                }}
+                onReject={async (approval) => {
+                  await control.reject(approval.id, undefined, { throwOnError: true });
+                }}
+                responding={control.responding}
+                // A 409 means it was already decided: nothing to show.
+                error={
+                  control.error instanceof OpenGeniApiError && control.error.status === 409
+                    ? null
+                    : control.error
+                }
+              />
               <ProviderRecoveryNotice
                 className="mx-auto w-full max-w-3xl px-1"
                 recovery={providerRecovery}
@@ -998,7 +1010,12 @@ function ConversationView({
                     }
                   }}
                   respondingRequestId={human.respondingRequestId}
-                  error={lateAnswers.cardError ? formatError(lateAnswers.cardError) : null}
+                  error={
+                    lateAnswers.cardError
+                      ? (secretAnswerRefusalText(lateAnswers.cardError) ??
+                        formatError(lateAnswers.cardError))
+                      : null
+                  }
                 />
               </OpenGeniLinkProvider>
               <ConversationChrome

@@ -1,6 +1,7 @@
 // The middle and the buttons of a question or an approval in the stack: the
 // same components as in its chat, so the two never say different things.
 import {
+  editedApprovalMove,
   questionMove,
   useOpenRequest,
   type OpenDecisionCardRequest,
@@ -143,7 +144,7 @@ function Open(props: {
 }) {
   const { card, onMove, open, said } = props;
   const t = useOpenGeniText();
-  const { client, markdownFor } = useDecisionCardHost();
+  const { client, markdownFor, onOpenChat } = useDecisionCardHost();
   const { sessionId, workspaceId } = card;
   const loadReview = useCallback(
     (asked: { id: string }) => client.getToolActionReview(workspaceId, sessionId, asked.id),
@@ -177,7 +178,16 @@ function Open(props: {
       ) : (
         <ApprovalStrip
           approvals={asked.approvals}
+          unsentEditsScope={sessionId}
+          onApproveEdited={(id, edits) =>
+            onMove(editedApprovalMove(id, edits, said(t("decisionCards.approved")), t))
+          }
           loadReview={loadReview}
+          // Asking the account's provider for more is the chat's to do.
+          onAllowAccess={async () => {
+            onOpenChat(card);
+            return false;
+          }}
           onDecide={(_id, decision, answer) =>
             onMove({
               kind: "approval",

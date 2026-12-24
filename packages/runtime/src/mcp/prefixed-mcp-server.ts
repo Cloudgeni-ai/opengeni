@@ -6,6 +6,7 @@ import {
   AttemptToolResult,
   type AttemptToolResult as AttemptToolResultValue,
   type McpAccountRouteLabel,
+  mcpAccountRouteReviewLabel,
   type ToolAuthNeededPayload,
   type ToolDisplayMetadata,
   prefixedMcpToolName as sharedPrefixedMcpToolName,
@@ -138,6 +139,7 @@ import {
   mcpContentAsResult,
   mcpThrownToolCallOutcome,
   mcpToolOutcomeUncertainContent,
+  markMcpCallNotRun,
   mcpToolUnavailableContent,
   recoverableIntegrationFailure,
   stripFirstPartyArgumentRejection,
@@ -1051,16 +1053,23 @@ export class PrefixedMcpServer implements MCPServer {
       }
       this.unavailableSink?.set(
         this.registryId,
-        tooLarge
-          ? "connected, but its tool list is larger than one turn can hold, so its tools are unavailable this turn."
-          : mcpUnavailableReason(error, "list", this.setupAuthNeededReasons?.get(this.registryId), {
-              ...(this.destinationPolicyFailure?.reason
-                ? { destinationPolicyReason: this.destinationPolicyFailure.reason }
-                : {}),
-              unreachable:
-                !this.setupAuthNeededReasons?.has(this.registryId) &&
-                isMcpServerUnreachableError(error),
-            }),
+        this.namingAccount(
+          tooLarge
+            ? "connected, but its tool list is larger than one turn can hold, so its tools are unavailable this turn."
+            : mcpUnavailableReason(
+                error,
+                "list",
+                this.setupAuthNeededReasons?.get(this.registryId),
+                {
+                  ...(this.destinationPolicyFailure?.reason
+                    ? { destinationPolicyReason: this.destinationPolicyFailure.reason }
+                    : {}),
+                  unreachable:
+                    !this.setupAuthNeededReasons?.has(this.registryId) &&
+                    isMcpServerUnreachableError(error),
+                },
+              ),
+        ),
       );
       if (
         !tooLarge &&
@@ -1071,6 +1080,16 @@ export class PrefixedMcpServer implements MCPServer {
       this.releaseAggregateBudget();
       return [];
     }
+  }
+
+  /**
+   * Why this server has no tools, led by the connector and account when it
+   * runs as one: an account route's id says neither to the model.
+   */
+  namingAccount(reason: string): string {
+    return this.accountLabel
+      ? `${mcpAccountRouteReviewLabel(this.accountLabel)}: ${reason}`
+      : reason;
   }
 
   /**
@@ -1401,6 +1420,7 @@ export class PrefixedMcpServer implements MCPServer {
       return result;
     } catch (error) {
       this.evictCachedToolList();
+      if (toolCallObservation?.didNotRun(error)) markMcpCallNotRun(error);
       // Not a provider failure: the choice text is the result, never "unavailable".
       if (isMcpAccountParameterChoiceError(error)) throw error;
       if (isRunMcpCredentialError(error)) {

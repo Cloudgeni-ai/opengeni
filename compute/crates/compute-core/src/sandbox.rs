@@ -17,9 +17,38 @@ pub(crate) struct InFlight {
     pub op: OpId,
     pub step: Step,
     pub cancel_sent: bool,
+    /// Whether it, a checkpoint, was told to end for the disk it books.
+    pub gives_way: bool,
     /// Whether it still counts against its kind's concurrency limit; see
     /// [`crate::Input::Unthrottled`].
     pub throttled: bool,
+}
+
+impl InFlight {
+    /// Whether it is a checkpoint on its way to end early.
+    pub fn yields(self) -> bool {
+        self.step == Step::Checkpoint && (self.gives_way || self.cancel_sent)
+    }
+}
+
+/// What a checkpoint gave its local disk to; see [`Notice::CheckpointLate`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GaveWay {
+    /// A wake, or other work only this host could do.
+    Wake,
+    /// A new sandbox, or the image it is copied from.
+    Create,
+}
+
+/// What became of a sandbox's checkpoints since the last one done.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Yielded {
+    /// How many gave way.
+    pub times: u32,
+    /// What the last gave way to.
+    pub to: Option<GaveWay>,
+    /// How many had, when [`Notice::CheckpointLate`] was last told.
+    pub told: Option<u32>,
 }
 
 /// Backoff state after consecutive transient failures.
@@ -138,6 +167,8 @@ pub(crate) struct Sandbox {
     /// When the state its newest copy in object storage holds was taken,
     /// as far as this core knows: `None` while it has none, or none known.
     pub copied: Option<At>,
+    /// Its checkpoints that gave way since then.
+    pub yielded: Yielded,
     /// When its next checkpoint was last asked for at once; see
     /// [`crate::Input::Checkpoint`].
     pub copy_asked: Option<At>,
@@ -227,6 +258,7 @@ impl Sandbox {
             // activity; a running one found has none known, and is
             // checkpointed soon.
             copied: (state.durability == Durability::Remote).then_some(last_activity),
+            yielded: Yielded::default(),
             copy_asked: None,
             running_since: last_activity,
             process_lost: false,
@@ -286,6 +318,7 @@ impl Sandbox {
                 }
                 if matches!(step, Step::Archive | Step::Checkpoint) {
                     self.copied = Some(now);
+                    self.yielded = Yielded::default();
                 }
                 self.retry = None;
             }
@@ -525,7 +558,24 @@ impl Sandbox {
 
     /// When its next checkpoint is due, if it runs and has one coming: at
     /// once while its newest copy is older than one asked for.
-    fn checkpoint_at(&self) -> Option<At> {
+    pub fn checkpoint_at(&self) -> Option<At> {
+        let due = self.checkpoint_due_by_rules()?;
+        let asked = self
+            .copy_asked
+            .filter(|asked| self.copied.is_none_or(|copied| copied < *asked));
+        Some(asked.map_or(due, |asked| due.min(asked)))
+    }
+
+    /// When its next checkpoint is due by its rules alone: what counts for
+    /// how late it is, since one asked for sooner makes nobody lose more.
+    pub fn checkpoint_due_by_rules(&self) -> Option<At> {
+        self.checkpoint_times().map(|(due, _)| due)
+    }
+
+    /// When its next checkpoint is due by its rules, and how long it took
+    /// to come due: its interval, or until its first copy the shorter time
+    /// to that.
+    fn checkpoint_times(&self) -> Option<(At, Duration)> {
         if self.state.level != Level::Running {
             return None;
         }
@@ -533,11 +583,49 @@ impl Sandbox {
         let from = self
             .copied
             .map_or(self.running_since, |copied| copied.max(self.running_since));
-        let due = from + after;
-        let asked = self
-            .copy_asked
-            .filter(|asked| self.copied.is_none_or(|copied| copied < *asked));
-        Some(asked.map_or(due, |asked| due.min(asked)))
+        Some((from + after, after))
+    }
+
+    /// Whether its checkpoint has been due for as long as it took to come
+    /// due: losing the host then costs what its guest did in twice the
+    /// time its rules accept, or, with no copy yet, the sandbox itself
+    /// after twice the time it should stay without one. Counted so, the
+    /// limit follows the rules of each sandbox.
+    pub fn starves(&self, now: At) -> bool {
+        self.checkpoint_times()
+            .is_some_and(|(due, after)| due + after <= now)
+    }
+
+    /// Whether three of its intervals passed without a new copy: its
+    /// checkpoint then gives way to wakes no more, which bounds what losing
+    /// the host costs it on a host whose wakes never stop.
+    pub fn holds_from_wakes(&self, now: At) -> bool {
+        self.checkpoint_times()
+            .is_some_and(|(due, after)| due + after * 2 <= now)
+    }
+
+    /// Has its running checkpoint end, to give its disk `to` something
+    /// else.
+    pub fn yield_checkpoint(&mut self, to: GaveWay) {
+        if let Some(flight) = &mut self.in_flight {
+            flight.gives_way = true;
+            self.yielded.times = self.yielded.times.saturating_add(1);
+            self.yielded.to = Some(to);
+        }
+    }
+
+    /// What to tell of its checkpoint once it starves, and again each time
+    /// it gives way after.
+    pub fn checkpoint_late(&mut self, now: At) -> Option<Notice> {
+        if !self.starves(now) || self.yielded.told == Some(self.yielded.times) {
+            return None;
+        }
+        self.yielded.told = Some(self.yielded.times);
+        Some(Notice::CheckpointLate {
+            overdue: now.saturating_since(self.checkpoint_due_by_rules()?),
+            gave_way: self.yielded.times,
+            to: self.yielded.to,
+        })
     }
 
     fn checkpoint_due(&self, now: At) -> bool {
@@ -555,8 +643,10 @@ impl Sandbox {
         (wanted && Step::Archive.can_start(self.state)).then_some(Step::Archive)
     }
 
-    /// Queue position for `step`: wakes by urgency then age, sleep steps
-    /// driven by memory pressure first, then the longest idle.
+    /// Queue position for `step`: wakes by urgency then age, checkpoints
+    /// of sandboxes with no copy first, then the longest due, so each gets
+    /// its turn; sleep steps driven by memory pressure first, then the
+    /// longest idle.
     pub fn queue_key(&self, id: SandboxId, step: Step, now: At) -> QueueKey {
         if step.wakes() {
             let wake = self.wake.unwrap_or(Wake {
@@ -566,6 +656,12 @@ impl Sandbox {
             QueueKey {
                 rank: wake.priority as u8,
                 since: wake.since,
+                sandbox: id,
+            }
+        } else if step == Step::Checkpoint {
+            QueueKey {
+                rank: u8::from(self.copied.is_some()),
+                since: self.checkpoint_at().unwrap_or(now),
                 sandbox: id,
             }
         } else {
@@ -592,11 +688,20 @@ impl Sandbox {
         };
         let balloon = self.balloon_retry.map(|(at, _)| at);
         let checkpoint = self.checkpoint_at();
-        [retry, lease, idle, balloon, checkpoint, self.fresh_until]
-            .into_iter()
-            .flatten()
-            .filter(|at| *at > now)
-            .min()
+        let starves = self.checkpoint_times().map(|(due, after)| due + after);
+        [
+            retry,
+            lease,
+            idle,
+            balloon,
+            checkpoint,
+            starves,
+            self.fresh_until,
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|at| *at > now)
+        .min()
     }
 
     /// Bytes expected to be freed by moving from `from` to `to`, given the

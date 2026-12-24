@@ -355,6 +355,37 @@ describe("schedule requests", () => {
     expect(moved.overlapPolicy).toBeUndefined();
   });
 
+  test("Interrupt is sent only where runs steer a chat, and only when it changed", () => {
+    const chat: ScheduleDraft = {
+      ...base(),
+      runMode: "existing_session",
+      targetSessionId: "chat",
+      steersAnyTurn: true,
+    };
+    const options = { now: NOW, learningScope: "workspace" as const };
+    expect(createRequestFromDraft(chat, options)).toMatchObject({ steersAnyTurn: true });
+    for (const draft of [
+      { ...chat, steersAnyTurn: false },
+      { ...chat, overlapPolicy: "skip" as const },
+      { ...chat, runMode: "new_session_per_run" as const, targetSessionId: "" },
+    ])
+      expect(createRequestFromDraft(draft, options)).not.toHaveProperty("steersAnyTurn");
+    const stored = task({
+      runMode: "existing_session",
+      targetSessionId: "chat",
+      overlapPolicy: "steer",
+      steersAnyTurn: true,
+    });
+    const change = (draft: ScheduleDraft) =>
+      updateRequestFromDraft(stored, chat, draft, { now: NOW });
+    expect(change({ ...chat, name: "Renamed" })).not.toHaveProperty("steersAnyTurn");
+    expect(change({ ...chat, steersAnyTurn: false }).steersAnyTurn).toBe(false);
+    expect(change({ ...chat, overlapPolicy: "skip" })).toMatchObject({
+      overlapPolicy: "skip",
+      steersAnyTurn: false,
+    });
+  });
+
   test("a change of agent is sent: with the config, or as a patch for an existing chat", () => {
     const agentId = "00000000-0000-4000-8000-0000000000c1";
     const nextAgentId = "00000000-0000-4000-8000-0000000000c2";

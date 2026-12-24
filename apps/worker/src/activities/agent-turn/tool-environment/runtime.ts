@@ -53,6 +53,7 @@ import {
   namedSubjectHasLiveWorkspaceAuthority,
   persistAttemptToolCatalog,
   prepareConnectorActionApproval,
+  readApprovedConnectorActionEdits,
   previewConnectorActionApproval,
   readPreparedBotMessage,
   type PrivateSubjectId,
@@ -727,6 +728,8 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
         }
         return await prepareConnectorActionApproval(db, connectorActionIdentity, call);
       },
+      approvedEdits: async (call) =>
+        await readApprovedConnectorActionEdits(db, connectorActionIdentity, call),
       begin: async (call) =>
         await beginConnectorActionExecution(
           db,

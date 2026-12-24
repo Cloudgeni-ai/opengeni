@@ -87,6 +87,7 @@ const CHANGE_LABELS: Readonly<Record<string, string>> = {
   editAccess: "Who can edit it",
   runMode: "Where it runs",
   overlapPolicy: "If the last run is still going",
+  steersAnyTurn: "Interrupt whoever started the turn",
   "agentConfig.prompt": "Prompt",
   "agentConfigPatch.prompt": "Prompt",
   layout: "Sidebar",
@@ -220,7 +221,8 @@ function itemText(value: unknown, key = ""): string {
 }
 
 function changeText(value: unknown, key: string): { text: string | null; list: boolean } {
-  if (value === null || value === undefined) return { text: null, list: false };
+  // An emptied text is no value, like one never set.
+  if (value === null || value === undefined || value === "") return { text: null, list: false };
   // A schedule reads as when it runs ("Mondays at 08:00 (Europe/Oslo)").
   const schedule = key === "schedule" ? scheduleSummary(value) : undefined;
   if (schedule) return { text: schedule, list: false };

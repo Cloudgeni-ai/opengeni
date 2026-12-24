@@ -17,6 +17,7 @@ import {
   type SubmitHumanInputResponseRequest,
   type ToolActionReview,
   type UpdateDecisionCardRequest,
+  type ToolReviewEditable,
 } from "@opengeni/sdk";
 import type { DecisionCardsClient } from "../decision-cards-model";
 
@@ -38,6 +39,9 @@ export const DECISION_CARDS_FIXTURE_SCENARIOS = [
   "questions",
   "secret",
   "approval",
+  // An email somebody else sends, or whose text changes, while the person has it.
+  "email-elsewhere",
+  "email-changed",
   // Two in a row, for a press that comes twice.
   "approvals",
   "access",
@@ -407,6 +411,15 @@ const REPLY_CONTEXT: NonNullable<Parameters<typeof toolReviewAction>[2]> = {
 };
 const REPLY_ARGUMENTS = { raw: "…", expectedContentSha256: "0".repeat(64) };
 
+const REPLY_EDITABLE: ToolReviewEditable = {
+  kind: "email",
+  to: ["ida.berg@example.org"],
+  cc: [],
+  bcc: [],
+  subject: [{ text: "Re: Offer for next year" }],
+  body: [{ text: REPLY }],
+};
+
 const requestCard = (
   over: Sample,
   kind: NonNullable<DecisionCard["request"]>["kind"] = "question",
@@ -639,9 +652,11 @@ export function createDecisionCardsFixture(options: {
                 ? [...samples().slice(0, 1), assumed()]
                 : scenario === "approvals"
                   ? [requests.approval!(), secondApproval(), ...samples().slice(0, 1)]
-                  : requests[scenario]
-                    ? [requests[scenario](), ...samples().slice(0, 1)]
-                    : samples();
+                  : scenario.startsWith("email-")
+                    ? [requests.approval!(), ...samples().slice(0, 1)]
+                    : requests[scenario]
+                      ? [requests[scenario](), ...samples().slice(0, 1)]
+                      : samples();
   let firstRead = true;
   let failures = scenario === "error" ? 1 : 0;
   const answers: AnswerDecisionCardRequest[] = [];
@@ -685,18 +700,21 @@ export function createDecisionCardsFixture(options: {
       updatedAt: new Date(0).toISOString(),
     };
   };
+  /** Another one is another version of the email. */
+  let digest = "digest";
   const event = (clientEventId: string | undefined) => ({ clientEventId }) as SessionEvent;
   const review = (id: string): ToolActionReview =>
     ({
       version: 1,
       id,
-      actionDigest: "digest",
+      actionDigest: digest,
       revision: "1",
       status: asked(id) ? "pending" : "approved",
       ...toolReviewAction("send_message", REPLY_ARGUMENTS, REPLY_CONTEXT),
       accountLabel: REPLY_CONTEXT.accountLabel,
       samples: [],
       ...toolReviewFields(REPLY_ARGUMENTS, REPLY_CONTEXT, "send_message"),
+      ...(asked(id) ? { editable: REPLY_EDITABLE } : {}),
       reason: "",
       createdAt: new Date(0).toISOString(),
       updatedAt: new Date(0).toISOString(),
@@ -731,7 +749,12 @@ export function createDecisionCardsFixture(options: {
     sendApprovalDecision: async (_workspaceId, _sessionId, decision) => {
       await wait(300);
       if (!online) throw offline();
-      if (!asked(decision.approvalId)) throw new OpenGeniApiError(409, "{}");
+      if (scenario === "email-elsewhere") {
+        cards = cards.filter((card) => card.request?.sourceKey !== decision.approvalId);
+      }
+      if (scenario === "email-changed" && digest === "digest") digest = "digest-2";
+      const stale = decision.edits !== undefined && decision.edits.actionDigest !== digest;
+      if (!asked(decision.approvalId) || stale) throw new OpenGeniApiError(409, "{}");
       settle(decision.approvalId, decision);
       return event(decision.clientEventId);
     },

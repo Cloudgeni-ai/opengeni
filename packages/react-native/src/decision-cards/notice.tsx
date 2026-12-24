@@ -39,6 +39,8 @@ import {
 } from "../timeline/decision-card";
 import { Icon } from "../timeline/icon";
 import { BAR_MAX_FONT_SCALE, fontStyle, useNativeTimelineTheme } from "../timeline/theme";
+import type { ToolReviewUnsent } from "@opengeni/react/approval-review-model";
+import { UnsentNotice } from "../timeline/decisions/unsent-reviews";
 import { useOnceItStood } from "./in-place";
 
 const RING = 2 * Math.PI * 8;
@@ -344,6 +346,22 @@ export function LostAnswer(props: {
         />
       </View>
     </NoticeCard>
+  );
+}
+
+/** The person's own version of an email wasn't sent, as its chat says it. */
+export function UnsentEmail(props: {
+  entry: ToolReviewUnsent;
+  onDismiss: () => void;
+  onCopy?: ((text: string) => void) | undefined;
+}) {
+  const onceItStood = useOnceItStood();
+  return (
+    <UnsentNotice
+      entry={props.entry}
+      onCopy={props.onCopy}
+      onDismiss={onceItStood(props.onDismiss)}
+    />
   );
 }
 

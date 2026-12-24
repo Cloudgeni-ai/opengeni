@@ -37,7 +37,7 @@ import {
   nextDecisionCard,
   entriesBesideCards,
 } from "../src/decision-cards-model";
-import { questionMove } from "../src/decision-card-requests";
+import { questionMove, type RequestMove } from "../src/decision-card-requests";
 import { createOpenGeniText } from "../src/messages/runtime";
 
 const card = (id: string, over: Partial<DecisionCard> = {}): DecisionCard => ({
@@ -1304,6 +1304,57 @@ describe("questions and approvals in the stack", () => {
     await pass(DECISION_CARD_UNDO_MS);
     expect(store.getSnapshot().notice).toBeNull();
     expect(ids(store.getSnapshot().settled)).toEqual(["mail"]);
+  });
+
+  const edits = { actionDigest: "digest", fields: { body: [{ text: "Three months, please." }] } };
+  const sendMine: RequestMove = { ...send, edits, typed: "Three months, please." };
+
+  test("the person's version that was taken as the connection broke is sent once", async () => {
+    const api = mixed();
+    const storage = memory();
+    const store = await open(api, storage);
+    store.show("mail");
+    api.failures = [new TypeError("offline")];
+    store.move(store.getSnapshot().current!, sendMine);
+    // The email is not written down here: closed within the time to undo, nothing is sent.
+    expect(unsentIn(storage) ?? "").not.toContain("Three months");
+    await pass(DECISION_CARD_UNDO_MS);
+    // Asked again as the same answer, which the server knows.
+    expect(api.decisions).toHaveLength(2);
+    expect(api.decisions[0]).toEqual(api.decisions[1]!);
+    expect(api.decisions[1]).toMatchObject({ edits });
+    expect(lostIn(store)).toEqual([]);
+    expect(ids(store.getSnapshot().settled)).toEqual(["mail"]);
+  });
+
+  test("without a connection the person's version comes back with its words", async () => {
+    const api = mixed();
+    const store = await open(api);
+    store.show("mail");
+    api.failures = [new TypeError("offline"), new TypeError("offline"), new TypeError("offline")];
+    store.move(store.getSnapshot().current!, sendMine);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(lostIn(store)).toEqual([
+      [
+        "Question mail?",
+        "Send",
+        "It didn't get through. The card waits for you again.",
+        "Three months, please.",
+      ],
+    ]);
+    expect(ids(store.getSnapshot().waiting)).toContain("mail");
+    await pass(60_000);
+    expect(api.reviews.get("call-mail")).toBe("pending");
+  });
+
+  test("a refusal is told in the server's own words, without its number", async () => {
+    const api = mixed();
+    const store = await open(api);
+    const why = "The secret wasn't saved: the vault is read-only.";
+    api.failures = [new OpenGeniApiError(422, JSON.stringify({ message: why, requestId: "abc" }))];
+    store.move(store.getSnapshot().current!, answer(api));
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(lostIn(store)[0]![2]).toBe(`It was refused: ${why}`);
   });
 
   test("a secret is never written down on the device", async () => {

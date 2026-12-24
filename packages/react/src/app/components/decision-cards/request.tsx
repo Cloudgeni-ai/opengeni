@@ -10,6 +10,7 @@ import { DecisionFrameProvider, type DecisionFrame } from "../../../components/d
 import { HumanInputForm } from "../../../components/human-input-form";
 import type { ToolReviewDetailsLoader } from "../../../components/tool-action-review";
 import {
+  editedApprovalMove,
   questionMove,
   type OpenDecisionCardRequest,
   type RequestMove,
@@ -35,7 +36,7 @@ const frame = (wide: boolean): DecisionFrame => {
     title: cn("m-0 outline-hidden", CARD_TITLE),
     // The card's own panel (later, or a few words) takes the place of these buttons.
     footer: cn(
-      "sticky bottom-0 z-[1] mt-auto shrink-0 border-t border-transparent bg-og-surface-1 pt-3 transition-colors duration-[120ms]",
+      "sticky bottom-0 z-[1] mt-auto shrink-0 border-t border-transparent bg-og-surface-1 pt-3 pb-1.5 transition-colors duration-[120ms]",
       "group-data-[more=true]/request:border-og-border group-data-[panel=true]/card:hidden",
       // In line with the card's own buttons below them.
       wide ? pad : "px-4",
@@ -144,6 +145,9 @@ function Approval({ approval, card, onMove }: RequestBodyProps & { approval: Pen
     >
       <ApprovalSurface
         approvals={approvals}
+        // What became of their own version of an email is told above the card.
+        unsentEditsScope={sessionId}
+        showUnsentEdits={false}
         loadReview={loadReview}
         loadDetails={loadDetails}
         onApprove={(_approval, answer) =>
@@ -153,6 +157,9 @@ function Approval({ approval, card, onMove }: RequestBodyProps & { approval: Pen
             answer,
             said: said(t("decisionCards.approved")),
           })
+        }
+        onApproveEdited={(asked, edits) =>
+          onMove(editedApprovalMove(asked.id, edits, said(t("decisionCards.approved")), t))
         }
         onReject={() =>
           onMove({ kind: "approval", decision: "reject", said: said(t("decisionCards.declined")) })

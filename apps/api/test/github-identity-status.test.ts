@@ -199,7 +199,7 @@ describe("personal GitHub identity status for the agent", () => {
     expect(connected).toMatchObject({ connected: true, repositoryCount: 2, manageUrl: null });
     const loadConnection = mock(async () => connection("active"));
     const blind = await read({
-      person: { subjectId: "person-a", permissions: ["github:use"] },
+      person: { subjectId: "person-a", permissions: ["github:use"], left: false },
       loadConnection,
     });
     expect(blind).toMatchObject({ connected: null, status: "unknown", connectUrl: null });

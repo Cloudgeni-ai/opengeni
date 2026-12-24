@@ -205,6 +205,11 @@ dates. Screens only draw it.
 - An agent's question, an approval, access it needs and a paused chat stand in the
   stack in their chat's own form, with that form's buttons. An answer in either
   place settles both. Approvals take buttons only, never a swipe or a key.
+- An email that waits for approval can be edited on its card. The person's version
+  goes out exactly as written, when the five seconds to undo are over. Until then
+  it is only in that window: closed before, nothing is sent and the card still
+  waits. If somebody else decided first, or the agent changed the email, the
+  person is told and keeps their words.
 - What isn't a card (finished replies, billing, notifications) stays one tap away
   and says so above the cards. Nothing counts twice.
 

@@ -20,10 +20,16 @@ const {
   DECISION_CARDS_FIXTURE_WORKSPACES,
 } = await import("@opengeni/react/testing/decision-cards");
 await import("../navigation-host");
+const { clearToolReviewDrafts } =
+  await import("../../../../packages/react/src/tool-review-edit-model");
+const { clearUnsentToolReviews } =
+  await import("../../../../packages/react/src/tool-review-unsent-model");
 
 const animate = Element.prototype.animate;
 beforeEach(() => {
   localStorage.clear();
+  clearToolReviewDrafts();
+  clearUnsentToolReviews();
   Element.prototype.animate = function () {
     const play = { onfinish: null as null | (() => void), cancel: () => undefined };
     queueMicrotask(() => play.onfinish?.());
@@ -227,6 +233,98 @@ test("words begun on an approval stand where its buttons were, until sent or thr
   await until(() => heading() === MERGE);
   await until(() => chatAnswers.length === 1);
   expect(chatAnswers[0]).toMatchObject({ decision: "reject", message: "Ask for three months." });
+});
+
+/** The email's own text, open to be changed. */
+const message = () => [...card().querySelectorAll("textarea")].at(-1)!;
+const rewrite = (value: string) =>
+  actRun(() => {
+    message().focus();
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+      message(),
+      value,
+    );
+    message().dispatchEvent(new KeyboardEvent("keyup", { bubbles: true }));
+  });
+/** Changed in the card, and Send pressed. */
+const sendChanged = async (value: string) => {
+  await until(() => offers("Edit"));
+  await press("Edit");
+  await until(() => offers("Done"));
+  await rewrite(value);
+  await press(APPROVE);
+};
+const MINE = "Hi Ida,\n\nThree months, please. {{secret:Example/token}}\n\nIngrid ";
+
+test("an email changed on its card goes out as the person wrote it, after the time to undo", async () => {
+  const { chatAnswers } = await open("approval");
+  await sendChanged(MINE);
+  await until(() => heading() === MERGE);
+  expect(chatAnswers).toEqual([]);
+  await press("Undo");
+  // It waits again with their version, which nobody has sent.
+  await until(() => offers(APPROVE));
+  await until(() => card().textContent!.includes("You changed this email"));
+  expect(card().textContent).toContain("Three months, please.");
+
+  await press(APPROVE);
+  await until(() => chatAnswers.length === 1);
+  expect(chatAnswers[0]).toMatchObject({
+    decision: "approve",
+    edits: { actionDigest: "digest", fields: { body: [{ text: MINE }] } },
+  });
+  await pass(600);
+  expect(chatAnswers).toHaveLength(1);
+  expect(page().textContent).not.toContain("wasn't sent");
+});
+
+test("a key, another card and a read leave what the person is changing alone", async () => {
+  const { store } = await open("approval");
+  await until(() => offers("Edit"));
+  await press("Edit");
+  await until(() => offers("Done"));
+  await rewrite(MINE);
+  await actRun(() => {
+    message().dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+  });
+  const mail = store.getSnapshot().current!.id;
+  await actRun(() => store.refresh());
+  await actRun(() => store.show("merge"));
+  await until(() => heading() === MERGE);
+  await actRun(() => store.show(mail));
+  await until(() => card().textContent!.includes("You changed this email"));
+  expect(card().textContent + (message()?.value ?? "")).toContain("Three months, please.");
+});
+
+test("approved elsewhere first: the person hears once that their version wasn't sent", async () => {
+  await open("email-elsewhere");
+  await sendChanged(MINE);
+  await until(() => page().textContent!.includes("Your version of this email wasn't sent"));
+  expect(page().textContent).toContain("The agent's version was approved first.");
+  expect(page().textContent).not.toContain("Your answer wasn't used");
+  expect(heading()).toBe(MERGE);
+  await press("Dismiss");
+  await until(() => named("Dismiss").length === 0);
+});
+
+test("the agent changed the email first: it waits again and offers the person's version", async () => {
+  const { chatAnswers, store } = await open("email-changed");
+  const mail = store.getSnapshot().current!.id;
+  await sendChanged(MINE);
+  await until(() => page().textContent!.includes("Your answer wasn't used"));
+  expect(page().textContent).toContain("Three months, please.");
+  expect(chatAnswers).toEqual([]);
+  await actRun(() => store.show(mail));
+  await until(() => card().textContent!.includes("You changed an earlier version of this email"));
+  await press("Use my changes");
+  await until(() => card().textContent!.includes("Three months, please."));
+  await press(APPROVE);
+  await until(() => chatAnswers.length === 1);
+  expect(chatAnswers[0]).toMatchObject({
+    edits: { actionDigest: "digest-2", fields: { body: [{ text: MINE }] } },
+  });
 });
 
 test("one workspace alone, and back to all of them", async () => {

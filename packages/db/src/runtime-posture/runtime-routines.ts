@@ -164,6 +164,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)",
   "unused_agent_browsers_v1(bigint, integer, uuid)",
   "list_verifying_rig_changes_v1(uuid, integer)",
+  "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)",
 ] as const;
 
 /**
@@ -248,6 +249,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * 2188 withholds the listing of sandbox environment changes being verified;
  * until it is granted, a change whose verification run was lost stays
  * verifying until someone verifies it again (as before).
+ * 2217 withholds the passkey load that returns nothing when nothing changed;
+ * until it is granted, every browser action loads the person's passkeys.
  * 2233 withholds the list of decision cards whose agent goes on without an
  * answer; until it is granted, only the agent itself closes one that way.
  */
@@ -273,6 +276,7 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)",
   "unused_agent_browsers_v1(bigint, integer, uuid)",
   "list_verifying_rig_changes_v1(uuid, integer)",
+  "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)",
   "list_due_decision_cards_v1(integer)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
@@ -490,6 +494,16 @@ export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
   "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)": [
     "opengeni_private.signup_rule_evaluations",
     "opengeni_private.signup_rule_changes",
+  ],
+  "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)": [
+    "vaults",
+    "vault_items",
+    "vault_item_fields",
+    "vault_field_versions",
+    "vault_passkey_leases",
+    "secret_approval_rules",
+    "connections",
+    "sessions",
   ],
   "maintain_activity_hours_v1()": [
     "opengeni_private.activity_seed",

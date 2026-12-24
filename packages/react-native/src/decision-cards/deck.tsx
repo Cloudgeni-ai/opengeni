@@ -24,6 +24,11 @@ import {
   type DecisionCardWay,
   type DecisionStackStore,
 } from "@opengeni/react/decision-cards-model";
+import {
+  dismissUnsentToolReview,
+  unsentToolReviewText,
+  useUnsentToolReviews,
+} from "@opengeni/react/approval-review-model";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import type { DecisionCard, DecisionCardPicture, DecisionCardPriority } from "@opengeni/sdk";
 import {
@@ -75,7 +80,15 @@ import {
 } from "./card";
 import { DecisionCardFooter, type DecisionCardPanel, type DecisionCardVoice } from "./footer";
 import { DecisionCardList } from "./list";
-import { LineSlot, LostAnswer, LostLine, NewsLine, NoticeLine, UndoBar } from "./notice";
+import {
+  LineSlot,
+  LostAnswer,
+  LostLine,
+  NewsLine,
+  NoticeLine,
+  UndoBar,
+  UnsentEmail,
+} from "./notice";
 import { PickSheet } from "./pick-sheet";
 import { useDecisionStack } from "./stack";
 
@@ -349,6 +362,14 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
   // this card is told, in a line.
   const roomy = !useKeyboardUp() && panel === "none";
   const lost = roomy ? stack.lost[0] : undefined;
+  // One thing at a time. What became of an email they changed is told in its chat too.
+  const asking = useMemo(
+    () => waiting.flatMap(({ request }) => (request ? [request.sourceKey] : [])),
+    [waiting],
+  );
+  const emails = useUnsentToolReviews({ waiting: asking });
+  const email = roomy && !lost ? emails[0] : undefined;
+  const above = lost?.id ?? email?.id;
   const lostHere = roomy
     ? undefined
     : stack.lost.filter((each) => each.cardId === currentId).at(-1);
@@ -358,7 +379,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
   const [room, setRoom] = useState(Number.POSITIVE_INFINITY);
   const [lostHeight, setLostHeight] = useState(0);
   const cardHeight = Math.min(room, DECISION_CARD_MIN_HEIGHT * Math.max(1, fontScale));
-  const short = lost !== undefined && room - lostHeight < cardHeight;
+  const short = above !== undefined && room - lostHeight < cardHeight;
   const paged = useLingering(short, SLOT_CLOSES_MS);
   scrolls.current = short;
   /** The page is at its end, so all of the card is on screen. */
@@ -367,7 +388,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
     // The notice is read first; without one the card is back in its place.
     page.current?.scrollTo({ y: 0 });
     setWhole(false);
-  }, [lost?.id, paged]);
+  }, [above, paged]);
   const lostToTell = lost ?? lostHere;
   useEffect(() => {
     if (!lostToTell) return;
@@ -377,6 +398,13 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
     // Once for each answer.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [lostToTell?.id]);
+  useEffect(() => {
+    if (!email) return;
+    const notice = unsentToolReviewText(t, email);
+    AccessibilityInfo.announceForAccessibility(`${notice.title}. ${notice.line}`);
+    // Once for each email.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [email?.id]);
   const { notice } = stack;
   useEffect(() => {
     if (notice) {
@@ -642,6 +670,13 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
                   onCopy={props.onCopy}
                   onDismiss={() => store.dismissLost(lost.id)}
                 />
+              ) : email ? (
+                <UnsentEmail
+                  key={email.id}
+                  entry={email}
+                  onCopy={props.onCopy}
+                  onDismiss={() => dismissUnsentToolReview(email.id)}
+                />
               ) : null}
             </LineSlot>
             <View style={{ flex: 1, minHeight: paged ? cardHeight : 0 }}>
@@ -708,7 +743,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
                     key={card.id}
                     card={card}
                     mode={mode}
-                    below={short ? lost.id : null}
+                    below={short ? above : null}
                     scrolls={!paged || whole}
                     way={way}
                     enter={entering?.id === card.id ? entering.way : null}

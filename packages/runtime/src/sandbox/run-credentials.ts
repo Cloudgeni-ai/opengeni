@@ -12,6 +12,10 @@ import type {
   SandboxSessionState,
 } from "@openai/agents/sandbox";
 import { withSandboxOperationPurpose } from "./operation-purpose";
+import {
+  isModalShellStartFailureMessage,
+  sanitizeModalShellStartFailureMessage,
+} from "./providers/modal-process-start";
 import { runWithSecretCarryForRewrittenCommand } from "./secret-delivery";
 import { isRecord } from "@opengeni/contracts/values";
 import {
@@ -508,6 +512,14 @@ function outputOf(result: unknown): string {
     .join("\n");
 }
 
+/**
+ * The sandbox answered, but the credential command did not succeed. No answer
+ * (or a machine that cannot start programs) is never this error.
+ */
+export class RunCredentialCommandFailedError extends Error {
+  override readonly name = "RunCredentialCommandFailedError";
+}
+
 const BOX_DISK_FAILURE = /no space left on device|disk quota exceeded|read-only file system/i;
 
 async function runCredentialCommand(
@@ -519,13 +531,15 @@ async function runCredentialCommand(
    * `timeout` runs nothing and the command fails.
    */
   deadlineSeconds?: number,
+  /** For a POSIX script that must also run on an image without `bash`. */
+  posixShell = false,
 ): Promise<string> {
   const marked = `set +x\nset -eu\n${cmd}\nprintf '\\n${COMMAND_OK_MARKER}\\n'`;
   const shell = 'env -u BASH_ENV bash --noprofile --norc -c "$_opengeni_command"';
   const args: ExecCommandArgs = {
     cmd:
       deadlineSeconds === undefined
-        ? `set +x\nenv -u BASH_ENV bash --noprofile --norc -c ${shellQuote(marked)}`
+        ? `set +x\n${posixShell ? "sh" : "env -u BASH_ENV bash --noprofile --norc"} -c ${shellQuote(marked)}`
         : [
             "set +x",
             `_opengeni_command=${shellQuote(marked)}`,
@@ -543,17 +557,25 @@ async function runCredentialCommand(
         ? await session.execCommand(args)
         : undefined;
   const output = outputOf(result);
-  if (!output.includes(COMMAND_OK_MARKER)) {
+  // On a line of its own: a failure can repeat the command, marker included.
+  if (!output.split(/\r?\n/u).includes(COMMAND_OK_MARKER)) {
     // The output can hold credential text, so only known phrases are kept:
     // the refusal below, or a disk failure, so setup can tell a full box
     // (which the model can fix) from other failures.
     if (output.split(/\r?\n/u).includes(RUN_CREDENTIALS_DIRECTORY_REFUSAL)) {
-      throw new Error(
+      throw new RunCredentialCommandFailedError(
         `run credentials were not written: ${RUN_CREDENTIALS_DIRECTORY_REFUSAL}. Remove it, or run Opengeni as the user who owns it`,
       );
     }
+    // Modal's answer when the box cannot start a shell, without the command it
+    // repeats: setup replaces such a box (sandbox-setup-agent-failure.ts).
+    if (isModalShellStartFailureMessage(output)) {
+      throw new Error("run credential materialization command failed", {
+        cause: new Error(sanitizeModalShellStartFailureMessage(output)),
+      });
+    }
     const disk = BOX_DISK_FAILURE.exec(output);
-    throw new Error(
+    throw new RunCredentialCommandFailedError(
       "run credential materialization command failed",
       disk ? { cause: new Error(disk[0]) } : undefined,
     );
@@ -1106,6 +1128,58 @@ async function materializeRunCredentialsUnscoped(
   );
 }
 
+const NONE_REMAIN_MARKER = "__OPENGENI_RUN_CREDENTIALS_NONE_REMAIN__";
+
+/**
+ * Give this user back the folders a clear must open. A command could have
+ * taken its own access away, which would hide the files from the check and
+ * make every later removal fail. Another user's folder stays as it is.
+ */
+function reopenCredentialFolders(root: string): string[] {
+  return [
+    `if [ -O ${RUN_CREDENTIALS_DIRECTORY} ] && [ ! -x ${RUN_CREDENTIALS_DIRECTORY} ]; then chmod u+rwx ${RUN_CREDENTIALS_DIRECTORY}; fi`,
+    `if [ -d ${shellQuote(root)} ]; then find ${shellQuote(root)} -type d ! -perm -700 -exec chmod u+rwx {} \\; 2>/dev/null || :; fi`,
+  ];
+}
+
+/**
+ * Whether any attempt's credential files, or an Azure CLI sign-in made with
+ * them, are in this session's folder. Read-only and without the pointer lock.
+ * A folder that can't be opened or listed counts as holding some, and so does
+ * any answer that doesn't say none remain. The CLI wrappers and pointers hold no
+ * credential and don't count. Runs on an image without `bash`.
+ */
+export async function runCredentialFilesRemain(
+  session: RunCredentialCommandSession,
+  sessionId: string,
+  commandRunner?: RunCredentialCommandRunner,
+): Promise<boolean> {
+  const root = runCredentialRoot(sessionId);
+  const folder = shellQuote(root);
+  const versions = shellQuote(`${root}/versions`);
+  const output = await withSandboxOperationPurpose("run_credentials", () =>
+    runCredentialCommand(
+      session,
+      [
+        "remain=",
+        // A parent that belongs to another user never held files of ours.
+        `if [ -O ${RUN_CREDENTIALS_DIRECTORY} ] && [ ! -x ${RUN_CREDENTIALS_DIRECTORY} ]; then remain=1; fi`,
+        `if [ -d ${folder} ] && [ ! -x ${folder} ]; then remain=1; fi`,
+        `if [ -d ${versions} ]; then`,
+        `  entries=$(ls -A -- ${versions} 2>/dev/null) || remain=1`,
+        '  [ -z "$entries" ] || remain=1',
+        "fi",
+        `[ ! -e ${shellQuote(azureCliConfigDirectory(root))} ] || remain=1`,
+        `[ -n "$remain" ] || printf '\\n%s\\n' ${NONE_REMAIN_MARKER}`,
+      ].join("\n"),
+      commandRunner,
+      undefined,
+      true,
+    ),
+  );
+  return !output.split(/\r?\n/u).includes(NONE_REMAIN_MARKER);
+}
+
 export async function clearRunCredentials(
   session: RunCredentialCommandSession,
   sessionId: string,
@@ -1115,10 +1189,68 @@ export async function clearRunCredentials(
   await runCredentialCommand(
     session,
     [
+      ...reopenCredentialFolders(root),
       `if [ -d ${shellQuote(root)} ]; then`,
       ...pointerLockAcquireCommands(root).map((line) => `  ${line}`),
       `  rm -f -- ${shellQuote(`${root}/current`)} ${shellQuote(`${root}/.next`)} ${shellQuote(`${root}/live`)} ${shellQuote(`${root}/.live-next`)}`,
       `  rm -rf -- ${shellQuote(`${root}/versions`)} ${shellQuote(runCredentialCommandDirectory(root))} ${shellQuote(azureCliConfigDirectory(root))} ${runCredentialHomeCommandDirectory(sessionId)}`,
+      ...pointerLockReleaseCommands().map((line) => `  ${line}`),
+      "fi",
+    ].join("\n"),
+    commandRunner,
+  );
+}
+
+/**
+ * Like {@link clearRunCredentials}, but for a session whose background command
+ * still runs: keeps only what a normal turn end hands over to such a command,
+ * which is the Azure and GCP sign-in files with an expiry in the generation
+ * `live` names, and the Azure CLI sign-in. Environment values, all other files
+ * and every other attempt's generations go, and so does `current`. The kept
+ * attempt's staged generations are reduced the same way, not removed: its
+ * background renewal stages without the lock and must not publish a partly
+ * deleted copy. With no such file in `live`, everything goes.
+ */
+export async function clearRunCredentialsExceptLive(
+  session: RunCredentialCommandSession,
+  sessionId: string,
+  commandRunner?: RunCredentialCommandRunner,
+): Promise<void> {
+  const root = runCredentialRoot(sessionId);
+  await runCredentialCommand(
+    session,
+    [
+      ...reopenCredentialFolders(root),
+      `if [ -d ${shellQuote(root)} ]; then`,
+      `  root=${shellQuote(root)}`,
+      `  expiry_file=${RUN_CREDENTIAL_EXPIRY_FILE}`,
+      ...pointerLockAcquireCommands(root).map((line) => `  ${line}`),
+      '  live=$(readlink -- "$root/live" 2>/dev/null || :)',
+      "  live=${live#versions/}",
+      // `<attempt>-<generation>-<nonce>`, where the nonce is a UUID.
+      '  prefix="${live%-????????-????-????-????-????????????}-"',
+      '  case "$live" in ""|*[!A-Za-z0-9_-]*) live= ;; esac',
+      "  signin=",
+      '  for expiry in "$root/versions/$live/files/azure/"*"/$expiry_file" "$root/versions/$live/files/gcp/"*"/$expiry_file"; do',
+      '    [ ! -f "$expiry" ] || signin=1',
+      "  done",
+      '  if [ -n "$live" ] && [ "$prefix" != "$live-" ] && [ -n "$signin" ]; then',
+      '    rm -f -- "$root/current" "$root/.next"',
+      '    find "$root/versions" -mindepth 1 -maxdepth 1 ! -name "$live" ! -name ".stage-$prefix*" -exec rm -rf -- {} +',
+      '    for version in "$root/versions/$live" "$root/versions/.stage-$prefix"*; do',
+      '      [ -d "$version" ] || continue',
+      '      rm -f -- "$version/env"',
+      '      [ -d "$version/files" ] || continue',
+      '      find "$version/files" -mindepth 1 -maxdepth 1 ! -name azure ! -name gcp -exec rm -rf -- {} +',
+      "    done",
+      // A staged sign-in may not have its expiry file yet.
+      '    for signin in "$root/versions/$live/files/azure/"* "$root/versions/$live/files/gcp/"*; do',
+      '      [ -f "$signin/$expiry_file" ] || rm -rf -- "$signin"',
+      "    done",
+      "  else",
+      '    rm -f -- "$root/current" "$root/.next" "$root/live" "$root/.live-next"',
+      `    rm -rf -- "$root/versions" ${shellQuote(runCredentialCommandDirectory(root))} ${shellQuote(azureCliConfigDirectory(root))} ${runCredentialHomeCommandDirectory(sessionId)}`,
+      "  fi",
       ...pointerLockReleaseCommands().map((line) => `  ${line}`),
       "fi",
     ].join("\n"),

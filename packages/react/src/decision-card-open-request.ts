@@ -13,6 +13,7 @@ import {
 } from "./decision-card-requests";
 
 export {
+  editedApprovalMove,
   isRequestCard,
   questionMove,
   requestWordsMove,

@@ -123,14 +123,12 @@ export async function prepareAttemptToolEnvironment(
             ) => {
               const prior = await lifecycle?.prepare(input);
               return {
+                ...prior,
                 begin: async () => {
                   await options.authorizeAttemptExecution!();
-                  await prior?.begin?.();
+                  // Carries the version a person approved instead of the call's own.
+                  return await prior?.begin?.();
                 },
-                ...(prior?.waitingForApproval
-                  ? { waitingForApproval: prior.waitingForApproval }
-                  : {}),
-                ...(prior?.complete ? { complete: prior.complete } : {}),
               };
             },
           },
