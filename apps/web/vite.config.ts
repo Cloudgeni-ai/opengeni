@@ -66,12 +66,12 @@ const config = defineConfig({
             },
             {
               // Pure contract tables startup reads at module load: Site sign-in
-              // parses hostnames, and the contracts index builds tool-name and
-              // analytics schemas from the analytics tables. Keep them in one
+              // parses hostnames, and the contracts index builds tool-name,
+              // analytics and recording schemas from them. Keep them in one
               // leaf so they never share an entry-aware subgroup with
               // session-only code or with modules that import the index.
               name: "startup-contract-tables",
-              test: /packages[\\/]contracts[\\/]src[\\/](?:site-publishing|product-analytics)\.tsx?$/,
+              test: /packages[\\/]contracts[\\/]src[\\/](?:site-publishing|product-analytics|recordings)\.tsx?$/,
               includeDependenciesRecursively: false,
               priority: 22,
             },

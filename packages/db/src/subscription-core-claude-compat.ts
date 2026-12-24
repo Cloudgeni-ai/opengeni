@@ -23,6 +23,7 @@ import {
   type SubscriptionCoreConnectResult,
   type SubscriptionCoreConnectScope,
 } from "./subscription-core/connections";
+import type { SubscriptionAdministration } from "./subscription-core/account-administrator";
 import { SUBSCRIPTION_CORE_CLAUDE } from "./subscription-core-claude-adapter";
 import { type SubscriptionCoreClaudeCredential } from "./subscription-core-claude-quota";
 import { projectSubscriptionCoreClaudeUsage } from "./subscription-core-claude-usage";
@@ -269,6 +270,8 @@ export async function connectSubscriptionCoreClaudeConnection(
       expectedVersion: number;
       providerAccountId: string | null;
     };
+    /** Resolved by a caller that connects inside its own transaction. */
+    administration?: SubscriptionAdministration | undefined;
   },
 ): Promise<SubscriptionCoreClaudeConnectResult> {
   const { adapter } = SUBSCRIPTION_CORE_CLAUDE;
@@ -312,5 +315,6 @@ export async function connectSubscriptionCoreClaudeConnection(
     accountEmail: input.accountEmail,
     label: input.label,
     connectedBySubjectId: input.connectedBySubjectId,
+    administration: input.administration,
   });
 }

@@ -1,9 +1,16 @@
 import {
-  OrganizationAccessPolicy,
-  Permission,
+  type OrganizationAccessPolicy,
+  organizationAccessPolicyToStore,
+  type Permission,
+  readStoredOrganizationAccessPolicy,
   ToolGatewayIdentity,
   type AccessGrant,
 } from "@opengeni/contracts";
+import {
+  permissionSetCovers,
+  withIncludedPermissions,
+  withoutIncludedPermissions,
+} from "@opengeni/contracts/personal-integration-setup";
 import { sql } from "drizzle-orm";
 import { canonicalSecretPermissions } from "./canonical-secret-permissions";
 import { rawRows, type Database, withRlsContext, withWorkspaceSubjectRls } from "./database";
@@ -15,6 +22,7 @@ import {
 } from "./disconnect-audit";
 import { nestedPostgresSqlState } from "./persistence-errors";
 import { subjectHasLiveWorkspaceAuthorityInScope } from "./workspace-authority";
+import { normalizeWorkspaceMembershipPermissions } from "./workspace-membership-permissions";
 
 export class McpOAuthClientRegistrationRateLimitError extends Error {
   readonly name = "McpOAuthClientRegistrationRateLimitError";
@@ -187,8 +195,8 @@ export async function createMcpOAuthAuthorizationRequest(
   ) values (
     ${input.requestHash}, ${input.clientId}, ${input.accountId}, ${input.workspaceId},
     ${input.subjectId}, ${input.resource}, ${input.redirectUri}, ${input.codeChallenge},
-    ${input.state}, ${JSON.stringify(canonicalMcpOAuthPermissions(input.permissions))}::jsonb,
-    ${JSON.stringify(input.toolIdentities)}::jsonb, ${jsonOrNull(input.organizationAccess)}::jsonb,
+    ${input.state}, ${JSON.stringify(mcpOAuthPermissionsToStore(input.permissions))}::jsonb,
+    ${JSON.stringify(input.toolIdentities)}::jsonb, ${input.organizationAccess ? organizationAccessJson(input.organizationAccess) : null}::jsonb,
     ${input.expiresAt.toISOString()}::timestamptz
   )`);
 }
@@ -251,7 +259,7 @@ export async function rebindMcpOAuthAuthorizationRequest(
     sql`update mcp_oauth_authorization_requests
       set account_id = ${input.accountId},
           workspace_id = ${input.workspaceId},
-          permissions = ${JSON.stringify(canonicalMcpOAuthPermissions(input.permissions))}::jsonb,
+          permissions = ${JSON.stringify(mcpOAuthPermissionsToStore(input.permissions))}::jsonb,
           tool_identities = ${JSON.stringify(input.toolIdentities)}::jsonb
       where request_hash = ${input.requestHash}
         and subject_id = ${input.subjectId}
@@ -297,7 +305,7 @@ export async function consumeMcpOAuthAuthorizationRequest(
     ) values (
       ${input.codeHash}, ${row.client_id}, ${row.account_id}, ${row.workspace_id},
       ${row.subject_id}, ${row.resource}, ${row.redirect_uri}, ${row.code_challenge},
-      ${JSON.stringify(canonicalMcpOAuthPermissions(row.permissions))}::jsonb, ${JSON.stringify(row.tool_identities)}::jsonb, ${jsonOrNull(row.organization_access)}::jsonb,
+      ${JSON.stringify(mcpOAuthPermissionsToStore(row.permissions))}::jsonb, ${JSON.stringify(row.tool_identities)}::jsonb, ${jsonOrNull(row.organization_access)}::jsonb,
       ${input.codeExpiresAt.toISOString()}::timestamptz
     )`);
     return {
@@ -342,7 +350,7 @@ export async function exchangeMcpOAuthAuthorizationCode(
     if (!row) return null;
     await extendMcpOAuthClientRetention(tx, row.client_id);
     const familyId = crypto.randomUUID();
-    const permissions = canonicalMcpOAuthPermissions(row.permissions);
+    const permissions = mcpOAuthPermissionsToStore(row.permissions);
     if (input.refreshTokenHash) {
       await tx.execute(sql`insert into mcp_oauth_refresh_tokens (
         token_hash, family_id, generation, client_id, account_id, workspace_id,
@@ -432,7 +440,7 @@ export async function rotateMcpOAuthRefreshToken(
       set revoked_at = clock_timestamp()
       where token_hash = ${input.refreshTokenHash}`);
     const generation = Number(row.generation) + 1;
-    const permissions = canonicalMcpOAuthPermissions(row.permissions);
+    const permissions = mcpOAuthPermissionsToStore(row.permissions);
     await tx.execute(sql`insert into mcp_oauth_refresh_tokens (
       token_hash, family_id, generation, client_id, account_id, workspace_id,
       subject_id, resource, permissions, tool_identities, organization_access, connected_at, expires_at
@@ -532,12 +540,14 @@ export async function resolveLiveMcpOAuthGrant(
     );
     if (membership && membership.account_id !== access.accountId) return null;
     const livePermissions = membership
-      ? Permission.array().parse(membership.permissions)
+      ? normalizeWorkspaceMembershipPermissions(membership.permissions)
       : access.permissions;
-    const liveSet = new Set(canonicalMcpOAuthPermissions(livePermissions));
-    const permissions = canonicalMcpOAuthPermissions(access.permissions).filter((permission) =>
-      liveSet.has(permission),
-    );
+    const live = canonicalMcpOAuthPermissions(livePermissions);
+    // The narrow names are added back first: someone who may now change only
+    // their own things keeps that part of what this connection was given.
+    const permissions = withIncludedPermissions(
+      canonicalMcpOAuthPermissions(access.permissions),
+    ).filter((permission) => permissionSetCovers(live, permission));
     if (!permissions.includes("workspace:read")) return null;
     return {
       accountId: access.accountId,
@@ -570,7 +580,7 @@ export async function setMcpOAuthRequestOrganizationAccess(
     db,
     sql`update mcp_oauth_authorization_requests
       set account_id = ${input.accountId},
-          organization_access = ${JSON.stringify(input.organizationAccess)}::jsonb
+          organization_access = ${organizationAccessJson(input.organizationAccess)}::jsonb
       where request_hash = ${input.requestHash}
         and subject_id = ${input.subjectId}
         and workspace_id is null
@@ -664,7 +674,7 @@ export async function listOrganizationMcpConnections(
     clientId: row.client_id,
     clientName: row.client_name,
     redirectUris: stringArray(row.redirect_uris),
-    organizationAccess: OrganizationAccessPolicy.parse(row.organization_access),
+    organizationAccess: readStoredOrganizationAccessPolicy(row.organization_access),
     connectedAt: new Date(row.connected_at ?? row.created_at),
     lastUsedAt: row.last_used_at === null ? null : new Date(row.last_used_at),
     expiresAt: new Date(row.expires_at),
@@ -692,7 +702,7 @@ export async function updateOrganizationMcpConnectionAccess(
         hashtextextended(${`mcp-oauth-refresh-family:${input.connectionId}`}, 0)
       )`,
     );
-    const access = JSON.stringify(input.organizationAccess);
+    const access = organizationAccessJson(input.organizationAccess);
     const updated = await rawRows<{ token_hash: string }>(
       tx,
       sql`update mcp_oauth_refresh_tokens
@@ -791,7 +801,12 @@ function mapClient(row: ClientRow): McpOAuthClient {
  * Existing token and accepted-execution records retain their original bytes.
  */
 function canonicalMcpOAuthPermissions(value: unknown): Permission[] {
-  return canonicalSecretPermissions(Permission.array().parse(value));
+  return canonicalSecretPermissions(normalizeWorkspaceMembershipPermissions(value));
+}
+
+/** As with `organizationAccessPolicyToStore`: an older release reads these rows too. */
+function mcpOAuthPermissionsToStore(value: unknown): Permission[] {
+  return withoutIncludedPermissions(canonicalMcpOAuthPermissions(value));
 }
 
 function mapGrant(row: GrantRow): McpOAuthGrantSnapshot {
@@ -800,13 +815,18 @@ function mapGrant(row: GrantRow): McpOAuthGrantSnapshot {
     workspaceId: row.workspace_id,
     subjectId: row.subject_id,
     resource: row.resource,
-    permissions: Permission.array().parse(row.permissions),
+    permissions: normalizeWorkspaceMembershipPermissions(row.permissions),
     toolIdentities: ToolGatewayIdentity.array().parse(row.tool_identities),
     organizationAccess:
       row.organization_access === null || row.organization_access === undefined
         ? null
-        : OrganizationAccessPolicy.parse(row.organization_access),
+        : readStoredOrganizationAccessPolicy(row.organization_access),
   };
+}
+
+/** The column's text for an organization connection's access. */
+export function organizationAccessJson(policy: OrganizationAccessPolicy): string {
+  return JSON.stringify(organizationAccessPolicyToStore(policy));
 }
 
 function jsonOrNull(value: unknown): string | null {

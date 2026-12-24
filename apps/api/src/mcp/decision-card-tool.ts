@@ -68,6 +68,9 @@ const place = z.union([
   z.object({ after: z.string().uuid() }).strict(),
 ]);
 
+/** How many calls at the same moment with one key are waited out. */
+const AT_ONCE = 16;
+
 export function registerDecisionCardTool(input: {
   server: McpServer;
   deps: ApiRouteDeps;
@@ -264,10 +267,12 @@ export function registerDecisionCardTool(input: {
       }
       try {
         switch (args.action) {
-          case "post":
-            return json(await post(owner.subjectId, args));
+          case "post": {
+            const read: AnswersRead = {};
+            return json(await asItIsNow(() => post(owner.subjectId, args, read)));
+          }
           case "withdraw":
-            return json(await withdraw(args.key));
+            return json(await asItIsNow(() => withdraw(args.key)));
           case "list":
             return json(await list(owner.subjectId));
           case "move":
@@ -294,6 +299,18 @@ export function registerDecisionCardTool(input: {
       }
     },
   );
+
+  /** Calls at the same moment with one key take turns, each on the card as the last one left it. */
+  async function asItIsNow<T>(run: () => Promise<T>): Promise<T> {
+    for (let left = AT_ONCE; ; left -= 1) {
+      try {
+        return await run();
+      } catch (error) {
+        const again = error instanceof DecisionCardConflictError && error.reason === "changed";
+        if (!again || left <= 1) throw error;
+      }
+    }
+  }
 
   type Args = {
     key?: string | undefined;
@@ -335,10 +352,24 @@ export function registerDecisionCardTool(input: {
     }
   };
 
-  const post = async (subjectId: string, args: Args) => {
+  /** How many answers the card had when a call first read it. */
+  type AnswersRead = { answers?: number };
+
+  const post = async (subjectId: string, args: Args, read: AnswersRead) => {
     const { key, card: draft } = args;
     if (!key || !draft) throw new ToolArgumentError("post needs key and card");
     const previous = await ownCard(key);
+    if (previous && !args.deciders && !previous.deciders.includes(subjectId)) {
+      throw new ToolArgumentError(
+        `${key} is a card for someone else in this chat, not for the person you work for now. Post this under another key. Naming people in deciders here moves that card to them and away from the people it asks now.`,
+      );
+    }
+    // One given since then the agent can't know of, whatever it wrote in card.changed.
+    const answers = previous?.answersTotal ?? 0;
+    read.answers ??= answers;
+    if (previous && answers > read.answers) {
+      throw new DecisionCardConflictError("answered", previous.id);
+    }
     const deciders = args.deciders
       ? (await Promise.all(args.deciders.map((each) => requireMember(deps, grant, each)))).map(
           (member) => member.subjectId,
@@ -424,6 +455,7 @@ export function registerDecisionCardTool(input: {
           deciders,
           placement: args.place ? { subjectId, place: args.place } : undefined,
           replaces: previous?.revision ?? null,
+          replacesState: previous?.state,
           hidden,
           eventSequence,
         });
@@ -456,9 +488,13 @@ export function registerDecisionCardTool(input: {
       },
       (tx) => withdrawDecisionCardInTransaction(tx, { accountId, workspaceId, cardId: card.id }),
     );
-    // Only the person's answer can have come first.
-    if (!withdrawn) throw new DecisionCardConflictError("answered", card.id);
-    return { ok: true, key, withdrawn };
+    if (withdrawn) return { ok: true, key, withdrawn };
+    // Something came first: another call that took it back, or an answer.
+    const now = await ownCard(key);
+    if (now?.state === "withdrawn") return { ok: true, key, state: now.state, withdrawn };
+    const answered = now?.state === "with_agent" || now?.state === "done";
+    // Otherwise it was posted again since, and that one is still to withdraw.
+    throw new DecisionCardConflictError(answered ? "answered" : "changed", card.id);
   };
 
   const list = async (subjectId: string) => {

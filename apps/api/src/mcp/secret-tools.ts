@@ -174,7 +174,8 @@ export function registerSecretTools(
     },
     (input) =>
       run(
-        (principal, service) => service.saveForAgent(principal, SecretSaveInput.parse(input)),
+        (principal, service) =>
+          service.saveForAgent(principal, SecretSaveInput.parse(input), grant),
         "write",
       ),
   );
@@ -203,7 +204,8 @@ export function registerSecretTools(
     },
     (input) =>
       run(
-        (principal, service) => service.moveForAgent(principal, SecretMoveInput.parse(input)),
+        (principal, service) =>
+          service.moveForAgent(principal, SecretMoveInput.parse(input), grant),
         "write",
       ),
   );
@@ -216,7 +218,8 @@ export function registerSecretTools(
     },
     (input) =>
       run(
-        (principal, service) => service.deleteForAgent(principal, SecretDeleteInput.parse(input)),
+        (principal, service) =>
+          service.deleteForAgent(principal, SecretDeleteInput.parse(input), grant),
         "write",
       ),
   );

@@ -1,5 +1,6 @@
 import { errorMessage } from "@opengeni/contracts/values";
 import { z } from "zod";
+import { namingSetting } from "../settings/env-values";
 import { memoizedSettingsJson } from "../settings/json-cache";
 
 export type ModelPricing = {
@@ -81,7 +82,9 @@ function parseModelPricingJsonOnce(
     if (!model.trim()) {
       throw new Error("OPENGENI_MODEL_PRICING_JSON contains an empty model name");
     }
-    out[model] = z.union([ModelPricingSchema, ModelPricingScheduleSchema]).parse(value);
+    out[model] = namingSetting("OPENGENI_MODEL_PRICING_JSON", () =>
+      z.union([ModelPricingSchema, ModelPricingScheduleSchema]).parse(value),
+    );
   }
   return out;
 }

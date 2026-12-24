@@ -38,6 +38,7 @@ function live(actor: { initiatingHumanSubjectId: string | null }, personLeft = f
     accountId,
     workspaceId,
     actor,
+    person: null,
     privateSubject: personLeft ? null : actor.initiatingHumanSubjectId,
     personLeft,
   } as never;
@@ -265,7 +266,7 @@ describe("access-grant session RLS context", () => {
   test.each(["caller_stale", "revoked", "forbidden", "not_found"] as const)(
     "the lightweight attempt gate preserves the typed %s refusal and only explains stale attempts",
     async (reason) => {
-      spyOn(core, "requireLiveAgentAttemptAuthorization").mockRejectedValue(
+      spyOn(core, "requireLiveAgentAttempt").mockRejectedValue(
         new core.SessionAuthorizationDeniedError(reason),
       );
       const error = await requireLiveAgentAttemptGrant(
@@ -575,9 +576,18 @@ describe("MCP route RLS discipline", () => {
     test(`${route} enters the grant RLS context for OAuth and ordinary grants`, () => {
       const source = readFileSync(resolve(here, "..", "src", "routes", filename), "utf8");
       const handler = routeHandler(source, route);
-      expect(handler.match(/withAccessGrantSessionRlsContext\(/g)).toHaveLength(2);
       expect(handler).toContain("withAccessGrantSessionRlsContext(deps, oauthAccess.grant");
-      expect(handler).toContain("withAccessGrantSessionRlsContext(deps, grant");
+      expect(handler).toContain("withAgentToolSurfaceContext(deps, grant");
+      expect(
+        handler.match(/with(?:AccessGrantSessionRls|AgentToolSurface)Context\(/g),
+      ).toHaveLength(2);
+      // The list is built first, then the turn's person limits the calls.
+      expect(handler.indexOf("limitToTurnPerson();")).toBeGreaterThan(
+        handler.indexOf("const server = build"),
+      );
+      expect(handler.indexOf("limitToTurnPerson();")).toBeLessThan(
+        handler.lastIndexOf("server.connect("),
+      );
     });
   }
 });

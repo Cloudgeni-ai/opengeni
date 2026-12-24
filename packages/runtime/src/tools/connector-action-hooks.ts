@@ -120,6 +120,21 @@ export class ConnectorActionExecutionError extends Error {
   }
 }
 
+const uncertainFailures = new WeakSet<object>();
+
+/**
+ * Remembers that a connector action may have taken effect although its call
+ * failed with this error, and that no record says so.
+ */
+export function markConnectorActionUncertain(error: unknown): void {
+  if (typeof error === "object" && error !== null) uncertainFailures.add(error);
+}
+
+/** Whether an error was marked by `markConnectorActionUncertain`. */
+export function isUncertainConnectorActionError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && uncertainFailures.has(error);
+}
+
 /**
  * Exact private binding for one attempt-local model tool backed by a connector
  * action, keyed by the tool's stable identity rather than its model name.

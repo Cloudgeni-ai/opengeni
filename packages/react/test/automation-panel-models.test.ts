@@ -99,6 +99,24 @@ describe("automation schedules", () => {
     expect(automationNextRun(finished, NOW)).toBeNull();
   });
 
+  test("a stored time zone this runtime doesn't know doesn't break the row or the form", () => {
+    const runAt = "2026-10-22T06:00:00.000Z";
+    const once = task({ schedule: { type: "once", runAt, timeZone: "Nope/X" } });
+    // A one-time run is an instant: it shows in the viewer's zone.
+    expect(automationNextRun(once, NOW)?.toISOString()).toBe(runAt);
+    expect(automationCadence(once.schedule, "Europe/Oslo")).toEqual(
+      automationCadence({ type: "once", runAt, timeZone: "Europe/Oslo" }),
+    );
+    expect(automationWhenWords(t, once, [], NOW)).toBeTruthy();
+    expect(automationDraftFrom(once).cadence).not.toBeNull();
+    // Hours of the day can't be placed without the zone.
+    const calendar = task({
+      schedule: { type: "calendar", timeZone: "Nope/X", hour: 9, minute: 0 },
+    });
+    expect(automationNextRun(calendar, NOW)).toBeNull();
+    expect(sortAutomations([calendar, once], NOW)).toHaveLength(2);
+  });
+
   test("scheduled ones sort by next run, then listeners, then the rest by name", () => {
     const listening = task({
       id: "listening",
@@ -157,6 +175,13 @@ describe("automation words", () => {
   test("a run's recorded reason reads as a sentence, never as its code", () => {
     expect(automationRunErrorText(t, "scheduled_turn_failed")).toBe(
       t("automations.run.error.turnFailed"),
+    );
+    // Nobody is sent to a chat that is gone; other reasons read the same.
+    expect(automationRunErrorText(t, "scheduled_turn_failed", { chatDeleted: true })).toBe(
+      t("automations.run.error.turnFailedChatDeleted"),
+    );
+    expect(automationRunErrorText(t, "scheduled_turn_cancelled", { chatDeleted: true })).toBe(
+      t("automations.run.error.turnStopped"),
     );
     expect(automationRunErrorText(t, " scheduled_session_not_idle ")).toBe(
       t("automations.run.error.chatBusy"),

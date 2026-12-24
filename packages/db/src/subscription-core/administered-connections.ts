@@ -56,7 +56,10 @@ import { sql } from "drizzle-orm";
 import type { Settings } from "@opengeni/config";
 import type { SubscriptionCoreConnectionRead, SubscriptionQuota } from "@opengeni/subscriptions";
 import { rawRows, withRlsContext, type Database } from "../database";
-import { setSubscriptionAdministrationSubject } from "./account-administrator";
+import {
+  resolveSubscriptionAdministration,
+  setSubscriptionAdministrationSubject,
+} from "./account-administrator";
 import { nestedPostgresSqlState } from "../persistence-errors";
 import { persistSubscriptionCoreAdministratorRefresh } from "../subscription-core-repository";
 import {
@@ -204,6 +207,7 @@ export const subscriptionCoreAdministeredConnections = memoByProvider(
       return {
         async scoped(db, use) {
           try {
+            const administration = await resolveSubscriptionAdministration(scope);
             return await withRlsContext(
               db,
               { accountId: scope.accountId, workspaceId: null },
@@ -225,7 +229,7 @@ export const subscriptionCoreAdministeredConnections = memoByProvider(
                   if (nestedPostgresSqlState(error) === "55P03") throw new NotVisible();
                   throw error;
                 }
-                await setSubscriptionAdministrationSubject(tx, scope);
+                await setSubscriptionAdministrationSubject(tx, administration);
                 const [admin] = await rawRows<{ admin: boolean }>(
                   tx,
                   sql`select opengeni_private.subscription_organization_admin(${scope.accountId}::uuid) as admin`,
@@ -347,12 +351,13 @@ export const subscriptionCoreAdministeredConnections = memoByProvider(
         ${connectionId}::uuid`;
       return {
         async scoped(db, use) {
+          const administration = await resolveSubscriptionAdministration(scope);
           return {
             value: await withRlsContext(
               db,
               { accountId: scope.accountId, workspaceId: scope.workspaceId },
               async (tx) => {
-                await setSubscriptionAdministrationSubject(tx, scope);
+                await setSubscriptionAdministrationSubject(tx, administration);
                 return await use(tx);
               },
             ),
