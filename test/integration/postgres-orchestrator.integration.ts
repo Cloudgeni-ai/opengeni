@@ -807,9 +807,13 @@ describe("Postgres orchestrator", () => {
         // polls alone make about 13 claims here and leave the median timer
         // 200 ms late; with wake claims there are over 100, and the median is
         // below 40 ms. The least accepted is what one process makes alone,
-        // held up by this run's slowest stall before every claim.
-        expect(inWindow).toBeGreaterThan((lastAt - firstAt) / (75 + slowest));
-        expect(p50).toBeLessThan(120 + slowest);
+        // held up by this run's slowest stall before every claim. On a machine
+        // that stalls longer than this, both limits also let the polls alone
+        // through, so they would only fail at random.
+        if (slowest < 80) {
+          expect(inWindow).toBeGreaterThan((lastAt - firstAt) / (75 + slowest));
+          expect(p50).toBeLessThan(120 + slowest);
+        }
       } finally {
         await stalls?.stop();
         for (const worker of workers) worker.shutdown();
@@ -1135,9 +1139,11 @@ describe("Postgres orchestrator", () => {
       const db = database.db;
       const taskQueue = `pg-orch-${crypto.randomUUID()}`;
       const turnQueue = `${taskQueue}-turns`;
-      // 400 live loops (leased, still due: a claimed row keeps next_wake_at)
-      // and 400 running turns of one worker.
-      const live = 400;
+      // Live loops (leased, still due: a claimed row keeps next_wake_at) and
+      // running turns of one worker. Enough of them that reading the whole
+      // table is clearly dearer than the index: with 400 the two were a tie,
+      // decided by how much the tests before this one had grown the index.
+      const live = 4_000;
       await rawRows(
         db,
         sql`insert into orchestrator_sessions (session_id, account_id, workspace_id, workflow_id,
