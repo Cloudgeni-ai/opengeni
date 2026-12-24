@@ -1,3 +1,4 @@
+import { ownPrivateSubject } from "../src/private-subject";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
@@ -2620,7 +2621,10 @@ describe("Opengeni's own events (migration 1105)", () => {
     const history = mixed.summaries;
     const owner = space.subjectId;
     expect(
-      eventSummariesForReader(history, { ownerSubjectId: owner, readerSubjectId: bob }),
+      eventSummariesForReader(history, {
+        ownerSubjectId: owner,
+        readerSubjectId: ownPrivateSubject(bob),
+      }),
     ).toEqual([
       expect.objectContaining({
         type: "recording.transcript.ready",
@@ -2633,9 +2637,10 @@ describe("Opengeni's own events (migration 1105)", () => {
       expect.objectContaining({ subject: "Standup", summary: "Transcript ready: Standup" }),
     ]);
     expect(
-      eventSummariesForReader(history, { ownerSubjectId: owner, readerSubjectId: owner }).map(
-        (summary) => summary.subject,
-      ),
+      eventSummariesForReader(history, {
+        ownerSubjectId: owner,
+        readerSubjectId: ownPrivateSubject(owner),
+      }).map((summary) => summary.subject),
     ).toEqual(["Salary talk", "Standup"]);
     // A key or service reading the history is not the owner either.
     expect(
@@ -2645,14 +2650,16 @@ describe("Opengeni's own events (migration 1105)", () => {
     // History stored before ownerOnly was stated keeps This workspace events from others.
     const legacy = history.map(({ ownerOnly: _, ...rest }) => rest);
     expect(
-      eventSummariesForReader(legacy, { ownerSubjectId: owner, readerSubjectId: bob }).map(
-        (summary) => summary.subject,
-      ),
+      eventSummariesForReader(legacy, {
+        ownerSubjectId: owner,
+        readerSubjectId: ownPrivateSubject(bob),
+      }).map((summary) => summary.subject),
     ).toEqual([null, null]);
     expect(
-      eventSummariesForReader(legacy, { ownerSubjectId: owner, readerSubjectId: owner }).map(
-        (summary) => summary.subject,
-      ),
+      eventSummariesForReader(legacy, {
+        ownerSubjectId: owner,
+        readerSubjectId: ownPrivateSubject(owner),
+      }).map((summary) => summary.subject),
     ).toEqual(["Salary talk", "Standup"]);
 
     const sharedOnly = await occurrenceOf([transcriptReady("Retro", "workspace", 1)]);

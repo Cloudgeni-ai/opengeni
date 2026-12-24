@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
+import { mutations as failoverMutations } from "../subscription-failover-mutations";
+import { servingPolicyMutations } from "../subscription-serving-policy-mutations";
 import {
   E2E_SHARD_DEADLINE_SECONDS,
   PR_E2E_BUDGET_SECONDS,
@@ -776,6 +778,9 @@ test("tests that read the source tree run when a file they read changes", () => 
   expect(pinned("apps/web/src/a-new-file.tsx")).toContain(
     "apps/web/test/theme-class-guard.test.ts",
   );
+  for (const { file, testFile } of [...failoverMutations, ...servingPolicyMutations])
+    for (const path of [file, testFile])
+      expect(pinned(path)).toContain("test/subscription-mutations.test.ts");
   expect(pinned("docs/a-new-file.md")).toEqual([]);
 });
 

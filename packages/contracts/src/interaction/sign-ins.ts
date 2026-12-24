@@ -143,7 +143,13 @@ function validateSiteAuthConfiguration(
     })),
   ];
   for (const checked of checkedUrls) {
-    if (!allowedOrigins.has(new URL(checked.value).origin)) {
+    let origin: string;
+    try {
+      origin = new URL(checked.value).origin;
+    } catch {
+      continue; // `boundedHttpUrl` already reports a malformed URL.
+    }
+    if (!allowedOrigins.has(origin)) {
       context.addIssue({
         code: "custom",
         path: checked.path,

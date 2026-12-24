@@ -22,7 +22,6 @@ import {
   ComputerSupervisor,
   LatestBrowserFrameSubscription,
   decodeBrowserFrameMessage,
-  decodeBrowserFrameMetadataHeader,
   type BrowserImageFrame,
   type BrowserStateUploadAuthority,
   type BrowserSupervisorDriver,
@@ -30,6 +29,7 @@ import {
   type BrowserSupervisorOptions,
   type ControllerFailureContext,
 } from "../src";
+import { decodeBrowserFrameMetadataHeader } from "./frame-metadata-header";
 
 const adminToken = `admin.${"a".repeat(48)}`;
 const controlToken = `control.${"c".repeat(48)}`;

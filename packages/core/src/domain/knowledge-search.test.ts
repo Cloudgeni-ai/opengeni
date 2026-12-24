@@ -22,6 +22,7 @@ const list = mock(
     return { entries: [], nextCursor: null };
   },
 );
+let accountLocksHeld = 0;
 let balance = 0;
 let usedChunks = 0;
 let queryRateBytes = 0;
@@ -67,7 +68,14 @@ mock.module("@opengeni/db", () => ({
     _account: unknown,
     _workspace: unknown,
     fn: (db: unknown) => Promise<unknown>,
-  ) => fn(_db),
+  ) => {
+    accountLocksHeld++;
+    try {
+      return await fn(_db);
+    } finally {
+      accountLocksHeld--;
+    }
+  },
   isCodexBilledTurn: async () => false,
   // Knowledge queries run in the app unless an outer scope says otherwise.
   chargeBillingOrigin: (origin?: "app" | "api" | null) => origin ?? "app",
@@ -591,6 +599,45 @@ test("paid query rate ceiling falls back for hybrid and rejects vector without u
       ),
     ).rejects.toThrow("rate limit reached");
     expect(embedded).toBe(0);
+  } finally {
+    queryRateBytes = 0;
+  }
+});
+
+test("concurrent paid queries hold no account lock while embedding and share the rate ceiling", async () => {
+  balance = 1_000_000;
+  const text = "a".repeat(1_000);
+  // Room for two of these queries, not three.
+  queryRateBytes = 64 * 1024 - 2_500;
+  let answer!: () => void;
+  const answered = new Promise<void>((resolve) => (answer = resolve));
+  const heldWhileEmbedding: number[] = [];
+  const provider = () =>
+    ({
+      model: "test",
+      dimensions: 3,
+      embedQuery: async () => {
+        await answered;
+        heldWhileEmbedding.push(accountLocksHeld);
+        return [1, 0, 0];
+      },
+    }) as never;
+  const settings = {
+    documentEmbeddingProvider: "openai",
+    documentEmbeddingBillingMode: "credits",
+    documentEmbeddingRateMicrosPerMillionBytes: 1_000,
+  } as Settings;
+  const search = () =>
+    searchKnowledgeEntries({} as never, serviceContext, { query: text }, provider, settings);
+  try {
+    const running = [search(), search(), search()];
+    await Bun.sleep(20);
+    answer();
+    const modes = (await Promise.all(running)).map((result) => result.searchMode);
+    expect(modes.sort()).toEqual(["hybrid", "hybrid", "keyword"]);
+    expect(heldWhileEmbedding).toEqual([0, 0]);
+    // Settled queries give their reservation back.
+    expect((await search()).searchMode).toBe("hybrid");
   } finally {
     queryRateBytes = 0;
   }

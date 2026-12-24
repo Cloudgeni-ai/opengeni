@@ -461,20 +461,6 @@ export function collectGeneratedImageReceipts(
   return target;
 }
 
-export function collectGeneratedImageArtifactReceipts(
-  history: ReadonlyArray<Record<string, unknown>>,
-  target: Map<string, GeneratedImageReceipt> = new Map(),
-): Map<string, GeneratedImageReceipt> {
-  for (const item of history) {
-    const candidates = Array.isArray(item.output) ? item.output : [item.output];
-    for (const candidate of candidates) {
-      const receipt = generatedImageReceiptFromUnknown(candidate);
-      if (receipt) target.set(receipt.artifact.artifactId, receipt);
-    }
-  }
-  return target;
-}
-
 /**
  * Project native image calls to one provider-neutral, cache-stable model fact.
  * The canonical hosted-tool item remains available to the UI, but its provider

@@ -294,6 +294,13 @@ export function createSessionAdminReach(input: {
               workspaceScope: { kind: "selected", workspaceIds: [grant.workspaceId] },
             }),
     },
+    // A change the person confirms here may be about another workspace, and so
+    // may what organization administration reads. A credential limited to
+    // selected workspaces never passed that on (see turnAppActionGrant).
+    ...(acting.kind === "confirm" ||
+    (acting.kind === "read_only" && acting.permissions.includes("account:admin"))
+      ? { personInChat: true }
+      : {}),
     // The agent of this exact session turn acts for the person.
     auditProvenance: {
       source: "agent",

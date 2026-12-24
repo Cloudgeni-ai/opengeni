@@ -12,6 +12,7 @@ import {
   readInsightsUsage,
   readInsightsSiteUsage,
   type Database,
+  type PrivateSubjectId,
 } from "@opengeni/db";
 
 export async function getInsightsSiteUsage(
@@ -20,7 +21,7 @@ export async function getInsightsSiteUsage(
     accountId: string;
     workspaceId: string;
     query: InsightsSiteUsageQuery;
-    viewerSubjectId: string | null;
+    viewerSubjectId: PrivateSubjectId | null;
     now?: Date;
   },
 ) {

@@ -1,4 +1,5 @@
 import { and, eq, sql } from "drizzle-orm";
+import { setDecisionCardsArchivedInTransaction } from "../decision-cards/write";
 import * as schema from "../schema";
 import {
   type Database,
@@ -171,6 +172,11 @@ export async function restoreArchivedSessionContent(
           counts[table] = await restoreTableRows(tx, scope, table, input.rows(table));
         }
         await copyRestoredUpdateAuthority(tx, scope);
+        await setDecisionCardsArchivedInTransaction(tx, {
+          workspaceId: scope.workspaceId,
+          sessionIds: [scope.sessionId],
+          archived: false,
+        });
         return { status: "restored" as const, rows: counts };
       }),
   );

@@ -18,7 +18,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Notify;
 use tokio::time::{Instant, sleep_until};
 
-use crate::agent::{Handle, HostError, Lease};
+use crate::agent::{Going, Handle, HostError, Lease};
 use crate::observe::served::{Ended, Served};
 use crate::protocol::{ErrorCode, Id, Reply, Request, step_name};
 use crate::rootfs::{PrepareError, Progress};
@@ -548,12 +548,23 @@ async fn hand_off(handle: &Handle, request: Request) -> Result<(), HostError> {
         owner_epoch,
         awake,
         keep_memory,
+        leaving,
+        once_stored,
     } = request
     else {
         return Err(HostError::Invalid("not a hand-off".into()));
     };
     handle
-        .hand_off_keeping(id, OwnerEpoch(owner_epoch), awake, keep_memory)
+        .hand_off_as(
+            id,
+            OwnerEpoch(owner_epoch),
+            Going {
+                awake,
+                keep_memory,
+                leaving,
+                once_stored,
+            },
+        )
         .await
 }
 
@@ -610,6 +621,7 @@ fn error_reply(error: &HostError) -> Reply {
             HostError::Exists(_) => ErrorCode::Exists,
             HostError::Busy(_)
             | HostError::Awake(_)
+            | HostError::NotStored(_)
             | HostError::HandingOff(_)
             | HostError::HandOffCancelled(_) => ErrorCode::Busy,
             HostError::Broken(_) => ErrorCode::Broken,

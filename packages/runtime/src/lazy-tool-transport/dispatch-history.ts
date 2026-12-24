@@ -129,7 +129,7 @@ function transformGenericDispatchCall(
   preparedSearch?: GenericSearchMarker,
 ): unknown[] {
   if (!isRecord(candidate) || candidate.type !== "function_call") return [candidate];
-  if (candidate.name === TOOL_SEARCH_NAME && typeof candidate.arguments === "string") {
+  if (preparedSearch) {
     const providerData = isRecord(candidate.providerData) ? candidate.providerData : {};
     if (SEARCH_MARKER_KEY in providerData) {
       throw new Error("Provider function call collided with lazy-search metadata");
@@ -140,13 +140,8 @@ function transformGenericDispatchCall(
         providerData: {
           ...providerData,
           [SEARCH_MARKER_KEY]: {
-            ...(preparedSearch ??
-              ({
-                version: 2,
-                output: runtime.genericSearchOutput(candidate.arguments),
-                tools: structuredClone(runtime.searchDisclosure(candidate.arguments)),
-              } satisfies GenericSearchMarker)),
-            ...(runtime.transport === "generic_dispatch" ? { invokeOnly: true as const } : {}),
+            ...preparedSearch,
+            invokeOnly: true,
           } satisfies GenericSearchMarker,
         },
       },
@@ -261,18 +256,6 @@ export function restoreDirectDeferredCallArgumentTypes(
   if (!tool || !isFunctionTool(tool)) return candidate;
   const restored = restoreDeferredToolArgumentTypes(candidate.arguments, tool.parameters);
   return restored === null ? candidate : { ...candidate, arguments: restored };
-}
-
-export function transformGenericDispatchResponse(
-  response: ModelResponse,
-  runtime: LazyToolRuntime,
-): ModelResponse {
-  return {
-    ...response,
-    output: response.output.flatMap((item) =>
-      transformGenericDispatchCall(item, runtime),
-    ) as ModelResponse["output"],
-  };
 }
 
 /** Apply the transport's response rewrites to one model output item. */

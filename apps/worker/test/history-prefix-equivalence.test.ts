@@ -2,7 +2,12 @@ import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
 import { normalizeProtocolJsonValue, sanitizeHistoryItemsForModel } from "@opengeni/runtime";
-import { HistoryPrefixGuard, sameCanonicalJson } from "../src/activities/agent-turn/history-prefix";
+import { historyRowsToAppend } from "../src/activities/agent-turn/history";
+import {
+  HistoryPrefixGuard,
+  type HistoryPrefixKey,
+  sameCanonicalJson,
+} from "../src/activities/agent-turn/history-prefix";
 
 /**
  * The guard compares canonical item trees instead of hashing their JSON. This
@@ -233,7 +238,7 @@ test("canonical comparison decides exactly as the SHA-256 identity on randomized
       history =
         rng.next() < 0.6 ? mutate(rng, history) : [...history, historyItem(rng, history.length)];
       let legacyKeys: string[] = [];
-      let currentKeys: unknown[] = [];
+      let currentKeys: HistoryPrefixKey[] = [];
       const expected = outcome(() => (legacyKeys = legacy.verify(history, truncation)));
       expect(outcome(() => (currentKeys = current.verify(history, truncation)))).toBe(expected);
       if (expected !== "ok") {
@@ -252,6 +257,189 @@ test("canonical comparison decides exactly as the SHA-256 identity on randomized
   // Both branches are exercised in volume.
   expect(rejected).toBeGreaterThan(200);
   expect(accepted).toBeGreaterThan(200);
+});
+
+type Mutation = [name: string, change: (item: any) => void];
+
+/** Changes made to the live item object itself, the case the in-place check meets. */
+const IN_PLACE: Mutation[] = [
+  ["nothing", () => undefined],
+  ["same value written again", (item) => (item.providerData.list[1].deep = "v")],
+  ["nested text", (item) => (item.providerData.list[1].deep = "w")],
+  ["nested number", (item) => (item.providerData.n = 2)],
+  ["number becomes text", (item) => (item.providerData.n = "1")],
+  ["zero becomes minus zero", (item) => (item.providerData.zero = -0)],
+  ["null becomes undefined", (item) => (item.providerData.none = undefined)],
+  ["number becomes NaN", (item) => (item.providerData.n = Number.NaN)],
+  ["null becomes NaN", (item) => (item.providerData.none = Number.NaN)],
+  ["field added", (item) => (item.added = 1)],
+  ["nested field added", (item) => (item.providerData.added = null)],
+  ["undefined field added", (item) => (item.added = undefined)],
+  ["symbol field added", (item) => (item[Symbol("request-mark")] = "local")],
+  ["inherited name added", (item) => (item.providerData.constructor = "x")],
+  ["field removed", (item) => delete item.providerData.n],
+  [
+    "field renamed",
+    (item) => {
+      delete item.providerData.n;
+      item.providerData.m = 1;
+    },
+  ],
+  [
+    "field replaced by an own field named like the prototype",
+    (item) => {
+      delete item.providerData.n;
+      Object.defineProperty(item.providerData, "__proto__", { enumerable: true, value: {} });
+    },
+  ],
+  [
+    "object gets its own hidden JSON form",
+    (item) => Object.defineProperty(item.providerData, "toJSON", { value: () => ({ n: 9 }) }),
+  ],
+  ["list grows", (item) => item.providerData.list.push(1)],
+  ["list shrinks", (item) => item.providerData.list.pop()],
+  ["list reordered", (item) => item.providerData.list.reverse()],
+  ["list entry becomes a hole", (item) => delete item.providerData.list[2]],
+  ["list becomes an object", (item) => (item.providerData.list = { 0: "x" })],
+  ["empty object becomes a list", (item) => (item.providerData.empty = [])],
+  ["empty object becomes a map", (item) => (item.providerData.empty = new Map([[1, 2]]))],
+  ["text becomes a date", (item) => (item.providerData.date = new Date(0))],
+  ["text becomes another date", (item) => (item.providerData.date = new Date(1))],
+  ["object gets its own JSON form", (item) => (item.providerData.toJSON = () => ({ n: 9 }))],
+  ["list gets its own JSON form", (item) => (item.providerData.list.toJSON = () => "short")],
+  [
+    "accessor with another value",
+    (item) => Object.defineProperty(item.providerData, "n", { enumerable: true, get: () => 7 }),
+  ],
+  [
+    "accessor that throws",
+    (item) =>
+      Object.defineProperty(item.providerData, "n", {
+        enumerable: true,
+        get: () => {
+          throw new Error("unreadable");
+        },
+      }),
+  ],
+  [
+    "hidden field",
+    (item) => Object.defineProperty(item.providerData, "n", { enumerable: false, value: 1 }),
+  ],
+  ["long output changes at the start", (item) => (item.output.text = `!${item.output.text}`)],
+  [
+    "long output changes only where it is cut",
+    (item) => {
+      const long = item.output.text as string;
+      item.output.text = `${long.slice(0, 10_000)}!${long.slice(10_001)}`;
+    },
+  ],
+];
+
+function mutableHistory(): Array<Record<string, unknown>> {
+  const providerData = () => ({
+    n: 1,
+    zero: 0,
+    none: null,
+    empty: {},
+    date: "1970-01-01T00:00:00.000Z",
+    list: ["x", { deep: "v" }, null],
+  });
+  return [
+    {
+      type: "message",
+      role: "user",
+      content: "hi",
+      output: { text: "" },
+      providerData: providerData(),
+    },
+    { type: "function_call", callId: "c", name: "lookup", arguments: "{}" },
+    {
+      type: "function_call_result",
+      callId: "c",
+      name: "lookup",
+      status: "completed",
+      output: { type: "text", text: "0123456789".repeat(2_000) },
+      providerData: providerData(),
+    },
+  ];
+}
+
+test.each(IN_PLACE)("an item changed in place is decided as before: %s", (_name, change) => {
+  for (const position of [0, 2]) {
+    for (const truncation of [undefined, 32]) {
+      for (const verifiedFirst of [false, true]) {
+        const history = mutableHistory();
+        const legacy = new LegacyHistoryPrefixGuard();
+        const current = new HistoryPrefixGuard();
+        legacy.seed(history, history.length, truncation);
+        current.seed(history, history.length, truncation);
+        if (verifiedFirst) {
+          legacy.acknowledge(legacy.verify(history, truncation), history.length);
+          current.acknowledge(current.verify(history, truncation), history.length);
+        }
+        change(history[position]);
+        expect(outcome(() => current.verify(history, truncation))).toBe(
+          outcome(() => legacy.verify(history, truncation)),
+        );
+      }
+    }
+  }
+});
+
+test("another output limit is decided as before for the same item objects", () => {
+  for (const [first, second] of [
+    [32, 4_000],
+    [4_000, 32],
+    [undefined, 32],
+    [32, undefined],
+    [32, 32],
+  ]) {
+    const history = mutableHistory();
+    const legacy = new LegacyHistoryPrefixGuard();
+    const current = new HistoryPrefixGuard();
+    legacy.seed(history, history.length, first);
+    current.seed(history, history.length, first);
+    expect(outcome(() => current.verify(history, second))).toBe(
+      outcome(() => legacy.verify(history, second)),
+    );
+  }
+});
+
+test("an unchanged item object keeps its retained identity, any other is built again", () => {
+  const history = mutableHistory();
+  // What JSON leaves out does not cost an item its retained identity.
+  Object.assign(history[0]!, { unset: undefined, [Symbol("request-mark")]: "local" });
+  const guard = new HistoryPrefixGuard();
+  guard.seed(history, history.length, 32);
+  const first = guard.verify(history, 32);
+  guard.acknowledge(first, history.length);
+  const next = [...history, { type: "message", role: "user", content: "more" }];
+  const second = guard.verify(next, 32);
+  expect(second.slice(0, 3).every((key, index) => key === first[index])).toBe(true);
+  const copied = [structuredClone(history[0]!), ...history.slice(1)];
+  const third = guard.verify(copied, 32);
+  expect(third[0]).not.toBe(first[0]);
+  expect(third[0]).toEqual(first[0]);
+  expect(third[1]).toBe(first[1]);
+});
+
+test("only unsaved items are bounded, with the rows and cursors of the whole history", () => {
+  for (let seed = 1; seed <= 300; seed++) {
+    const rng = random(seed);
+    const truncation = rng.pick([undefined, 32, 4_000]);
+    const history = Array.from({ length: rng.int(30) }, (_, index) => historyItem(rng, index));
+    const whole = sanitizeHistoryItemsForModel(history, truncation);
+    const persisted = rng.int(whole.length + 3);
+    const rows = whole.slice(persisted).map((item, offset) => ({
+      position: 7 + offset,
+      item: normalizeProtocolJsonValue(item, "$", MARKS_OMITTED),
+    }));
+    expect(historyRowsToAppend(history, persisted, 7, truncation)).toEqual({
+      rows,
+      nextWatermark: Math.max(whole.length, persisted),
+      nextPosition: 7 + rows.length,
+    });
+  }
 });
 
 test("a tampered, shortened or reordered durable prefix is still rejected at the same item", () => {
