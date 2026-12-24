@@ -239,10 +239,11 @@ describe("meeting photo queue", () => {
       const wait = async () => {
         const before = tries;
         let seconds = 0;
-        while (tries === before && seconds < 1_000) {
+        while (seconds < 1_000) {
           jest.advanceTimersByTime(10_000);
           seconds += 10;
           await settle();
+          if (tries !== before) break;
         }
         waits.push(seconds);
       };
