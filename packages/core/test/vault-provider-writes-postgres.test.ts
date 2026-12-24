@@ -16,6 +16,8 @@ import {
   createProviderCallBudget,
   createVaultProviderRegistry,
   sshPublicKeyFromPrivateKey,
+  type ProviderWriteItem,
+  type VaultProvider,
 } from "@opengeni/vaults";
 import { createFakeVaultProvider } from "@opengeni/vaults/testing/fake-provider";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
@@ -791,6 +793,104 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       await update("k", "Key (2)");
       expect(await listed()).toEqual({ k: "Key (2)", a: "pin", b: "pin" });
       expect((await stored()).k!.name).toBe("Key (2)");
+      // A change of case only is a rename too, and shows here.
+      await update("a", "PIN");
+      expect(await listed()).toEqual({ k: "Key (2)", a: "PIN", b: "pin" });
+      expect((await stored()).a!.name).toBe("PIN");
+    });
+
+    test("a save says what a connected vault can't keep, and tells the provider what stayed", async () => {
+      if (!client || !shared) return;
+      const db = client.db;
+      const userId = `vault-provider-kept-${crypto.randomUUID()}`;
+      const access = await ensureManagedAccessForUser(db, {
+        userId,
+        email: `${userId}@example.test`,
+        name: "Provider kept",
+      });
+      const grant = access.workspaceGrants[0]!;
+      const context: VaultDbContext = {
+        kind: "subject",
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId,
+        subjectId: `user:${userId}`,
+      };
+      const fake = createFakeVaultProvider({
+        vaults: [{ externalVaultId: "host-rw", name: "Host RW", items: [] }],
+      });
+      const written: ProviderWriteItem[] = [];
+      const host: VaultProvider = {
+        ...fake,
+        writeItem: async (ctx, vaultRef, item) => {
+          written.push(item);
+          return await fake.writeItem(ctx, vaultRef, item);
+        },
+      };
+      const providers = createVaultProviderRegistry({ host: async () => host });
+      const service = createVaultService({ db, encryptionKey: null, providers });
+      const vault = await linkProviderVault(db, context, {
+        ownerKind: "workspace",
+        name: "Host RW",
+        source: "host",
+        providerVaultRef: "host-rw",
+        mode: "read_write",
+      });
+      await syncLinkedProviderVault({ db, context, vaultId: vault.id, providers, force: true });
+      const actor = { grant, viaApiKey: false } as Parameters<typeof service.updateItem>[0];
+      const refusal = async (work: Promise<unknown>) => {
+        const error = await work.then(
+          () => null,
+          (thrown: unknown) => thrown,
+        );
+        if (!isVaultError(error)) throw new Error("the save was not refused");
+        return [error.code, error.details?.operation];
+      };
+      const login = {
+        type: "login" as const,
+        name: "Site",
+        websites: ["https://site.example.test"],
+        fields: [
+          { name: "username", value: "u" },
+          { name: "password", value: "p" },
+          { name: "pin", value: "1" },
+        ],
+      };
+      const expiresAt = "2031-01-01T00:00:00.000Z";
+      const create = (extra: object) =>
+        service.createItem(actor, grant.workspaceId, vault.id, { ...login, ...extra });
+      const expiry = ["vault_operation_unsupported", "expiresAt"];
+      const primary = ["vault_operation_unsupported", "primaryFieldName"];
+      expect(await refusal(create({ expiresAt }))).toEqual(expiry);
+      expect(await refusal(create({ primaryFieldName: "pin" }))).toEqual(primary);
+      expect(written).toEqual([]);
+
+      // What the vault does anyway is no reason to refuse.
+      const item = await create({ expiresAt: null, primaryFieldName: "Password" });
+      expect(item.primaryFieldId).toBe(item.fields.find(({ name }) => name === "password")!.id);
+      expect(written.splice(0)[0]).not.toHaveProperty("unchanged");
+      let expectedGeneration = item.generation;
+      const update = async (change: object) => {
+        const saved = await service.updateItem(actor, grant.workspaceId, item.id, {
+          expectedGeneration,
+          ...change,
+        });
+        expectedGeneration = saved.generation;
+        return saved;
+      };
+      expect(await refusal(update({ expiresAt }))).toEqual(expiry);
+      expect(await refusal(update({ primaryFieldName: "pin" }))).toEqual(primary);
+      expect(await refusal(update({ primaryFieldName: "missing" }))).toEqual(primary);
+      expect(written).toEqual([]);
+      await update({ expiresAt: null, primaryFieldName: "password", websites: login.websites });
+      expect(written.splice(0)[0]!.unchanged).toEqual({ name: true, websites: true });
+      await update({ name: "Site two", websites: [] });
+      expect(written.splice(0)[0]!.unchanged).toEqual({});
+      // The primary is judged as the save leaves the item.
+      const password = item.fields.find(({ name }) => name === "password")!;
+      const removal = { fields: [{ fieldId: password.id, name: "password", remove: true }] };
+      expect(await refusal(update({ ...removal, primaryFieldName: "password" }))).toEqual(primary);
+      const left = await update({ ...removal, primaryFieldName: "pin" });
+      expect(left.primaryFieldId).toBe(left.fields.find(({ name }) => name === "pin")!.id);
     });
   },
 );

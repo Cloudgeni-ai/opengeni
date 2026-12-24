@@ -378,6 +378,26 @@ A built-in place keeps its own kind. Removing a username, or notes in
 Bitwarden, and adding the same name back as `concealed` or `totp` puts the
 value back there, where it is readable `text`. Give a secret a name of its own.
 
+A save to a connected vault stores every change or refuses all of them before
+anything is written. With `provider_conflict`:
+
+- A new name together with a new value is stored for a 1Password field and for
+  a custom field in Keeper or Bitwarden. A built-in place (a login's username
+  or password, a card's number, the notes) has the password manager's own
+  name, so renaming it is refused; changing only letter case is accepted and
+  keeps that name. Keeper and Bitwarden know a custom field by its name, so it
+  gets a new id when renamed.
+- Keeper stores a card's expiry as one date. A month that is not 1 to 12, or a
+  year that is not two or four digits, is refused.
+- Every URL field of a Keeper record is one of its websites. Taking a website
+  off the list is refused when a URL field with a name of its own holds it;
+  change or remove that field instead.
+- `opengeni.type` is reserved (see [Item types](#item-types)).
+
+With `vault_operation_unsupported`, and `details.operation` naming the part:
+an expiry date (`expiresAt`), and a `primaryFieldName` other than the field a
+reference without a field already reads. Only Opengeni vaults store these.
+
 PostgreSQL cannot store the NUL character or half of an emoji. Where a
 provider sends one, the mirrored name, website or passkey user name shows `�`
 instead, and names are never cut through an emoji. An item or field whose

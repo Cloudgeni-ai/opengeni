@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   generatePassword,
   isValidTotpInput,
@@ -38,6 +39,7 @@ import {
 } from "./mapping";
 import { vaultErrorCodeForProvider } from "./provider-registry";
 import {
+  providerPrimaryFieldId,
   storableProviderRef,
   storableVersion,
   syncLinkedProviderVault,
@@ -209,6 +211,62 @@ function refuse(
   throw new VaultError(code, message, { vaultId: vault.id, operation, ...details });
 }
 
+/**
+ * Refuses the parts of an item only an Opengeni vault stores, before anything
+ * is written: an expiry date, and a primary field other than the one the
+ * mirror picks. Values the item already has pass, so sending them back works.
+ */
+export function refuseHostedOnlyChanges(
+  vault: VaultRow,
+  change: Pick<ProviderItemChange, "type" | "fields"> & {
+    expiresAt?: string | null | undefined;
+    primaryFieldName?: string | undefined;
+  },
+  existing: {
+    type: VaultItemType;
+    expiresAt: string | null;
+    fields: readonly VaultFieldRow[];
+  } | null,
+): void {
+  if (
+    change.expiresAt &&
+    (!existing?.expiresAt || Date.parse(change.expiresAt) !== Date.parse(existing.expiresAt))
+  ) {
+    throw new VaultError(
+      "vault_operation_unsupported",
+      `${vault.name} is a connected password manager, which has no place for an expiry date. Nothing was saved: leave the date out, or save the secret in an Opengeni vault instead.`,
+      { operation: "expiresAt", vaultId: vault.id },
+    );
+  }
+  if (change.primaryFieldName === undefined) return;
+  const type = change.type ?? existing?.type ?? "login";
+  const fields = new Map(
+    (existing?.fields ?? []).map(({ id, name, kind }) => [id, { name, kind }]),
+  );
+  matchFieldChanges(change.fields ?? [], existing?.fields ?? []).forEach(
+    ({ input, current }, index) => {
+      const key = current?.id ?? `new:${index}`;
+      if (input.remove) fields.delete(key);
+      else {
+        const kind = input.kind ?? current?.kind ?? defaultKind(type, input.name);
+        fields.set(key, { name: input.name, kind });
+      }
+    },
+  );
+  const primary = providerPrimaryFieldId({
+    type,
+    fields: [...fields].map(([externalFieldId, field]) => ({ externalFieldId, ...field })),
+  });
+  const name = primary === null ? undefined : fields.get(primary)?.name;
+  if (name === undefined || secretNameKey(name) !== secretNameKey(change.primaryFieldName)) {
+    throw new VaultError(
+      "vault_operation_unsupported",
+      `${vault.name} is a connected password manager, so the item's primary field can't be chosen${name === undefined ? "" : `: it is ${name}`}. Nothing was saved: leave the primary field out, and name the field in the reference instead.`,
+      { operation: "primaryFieldName", vaultId: vault.id },
+    );
+  }
+}
+
 /** Refuses a provider operation Opengeni never performs, with the reason. */
 export function refuseProviderOperation(
   vault: VaultRow,
@@ -277,7 +335,9 @@ function planFieldWrites(
       ...(current?.providerFieldRef ? { externalFieldId: current.providerFieldRef } : {}),
       // A removal names the field as the mirror does, whatever the caller sent.
       name: input.remove && current ? current.name : input.name,
-      ...(byId && !named ? { renamed: true as const } : {}),
+      ...(byId && current && !input.remove && input.name.trim() !== current.name
+        ? { renamed: true as const }
+        : {}),
       kind,
     };
     if (input.restoreVersion !== undefined) {
@@ -598,6 +658,11 @@ export async function writeProviderVaultItemOutcome(
   const fields = await providerFieldValues(planned, deps.resolveReference, input.generated ?? []);
   const name = change.name ?? existing?.name ?? "";
   const category = change.category !== undefined ? change.category : (existing?.category ?? null);
+  const websites = change.websites ?? existing?.websites ?? [];
+  const unchanged = existing && {
+    ...(name === existing.name ? { name: true as const } : {}),
+    ...(isDeepStrictEqual(websites, existing.websites) ? { websites: true as const } : {}),
+  };
   let written;
   try {
     written = await provider.writeItem(mutationContext(deps, vault), vault.providerVaultRef ?? "", {
@@ -605,7 +670,8 @@ export async function writeProviderVaultItemOutcome(
       name,
       type,
       ...(category ? { category } : {}),
-      websites: change.websites ?? existing?.websites ?? [],
+      websites,
+      ...(unchanged ? { unchanged } : {}),
       fields,
     });
   } catch (error) {

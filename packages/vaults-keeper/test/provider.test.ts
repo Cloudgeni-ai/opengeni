@@ -1210,6 +1210,282 @@ describe("writes", () => {
     }
   });
 
+  type RawEntry = { type: string; label?: string; value: unknown[] } & Record<string, unknown>;
+  /** Saves changes to fields known by their listed name; the rest is sent back as listed. */
+  function saver({ fake, provider, rw }: World, id: string) {
+    const listed = async () =>
+      (await provider.listItems(ctx({ forceRefresh: true }), rw)).find(
+        (item) => item.externalItemId === id,
+      )!;
+    return {
+      listed,
+      data: () => fake.records.get(id)!.data as { fields: RawEntry[]; custom: RawEntry[] },
+      raw: () => JSON.stringify(fake.records.get(id)!.data),
+      read: async (name: string) => {
+        const { externalFieldId } = (await listed()).fields.find((field) => field.name === name)!;
+        const [value] = await provider.readFields(ctx({ forceRefresh: true }), rw, id, [
+          externalFieldId,
+        ]);
+        return (value!.material as { value: string }).value;
+      },
+      save: async (
+        changes: Array<{
+          from?: string;
+          name?: string;
+          value?: string;
+          kind?: "text" | "concealed";
+        }>,
+        item: Partial<ProviderWriteItem> = {},
+      ) => {
+        const before = await listed();
+        return provider.writeItem(ctx(), rw, {
+          externalItemId: id,
+          name: before.name,
+          type: before.type,
+          websites: before.websites,
+          ...item,
+          fields: changes.map(({ from, name = from!, value, kind }) => {
+            const field = before.fields.find((candidate) => candidate.name === from);
+            if (from && !field) throw new Error(`no field ${from}`);
+            return {
+              ...(field ? { externalFieldId: field.externalFieldId } : {}),
+              ...(field && name !== from ? { renamed: true as const } : {}),
+              name,
+              kind: kind ?? field?.kind ?? "text",
+              ...(value === undefined ? { remove: true as const } : { value }),
+            } as ProviderWriteItem["fields"][number];
+          }),
+        });
+      },
+    };
+  }
+
+  test("a custom field is renamed in place with its new value", async () => {
+    const w = await world();
+    const { data, save, read } = saver(w, w.login);
+    data().custom.push(
+      { type: "text", label: "spare", value: ["s"] },
+      { type: "secret", label: "api key", value: ["old"], required: true },
+    );
+    const others = structuredClone([data().fields, data().custom.slice(0, -1)]);
+    const saved = await save([{ from: "api key", name: "deploy key", value: "new" }]);
+    expect(saved.fields.map((field) => field.name)).toContain("deploy key");
+    expect(saved.fields.map((field) => field.name)).not.toContain("api key");
+    expect(await read("deploy key")).toBe("new");
+    expect(data().custom.at(-1)).toEqual({
+      type: "secret",
+      label: "deploy key",
+      value: ["new"],
+      required: true,
+    });
+    expect([data().fields, data().custom.slice(0, -1)]).toEqual(others);
+    // Only the case differs, and a removed field's name can be taken.
+    await save([{ from: "deploy key", name: "Deploy Key", value: "newer" }]);
+    expect(data().custom.at(-1)!.label).toBe("Deploy Key");
+    await save([{ from: "spare" }, { from: "Deploy Key", name: "spare", value: "newest" }]);
+    expect(data().custom.at(-1)).toMatchObject({ label: "spare", value: ["newest"] });
+  });
+
+  test("a rename Keeper can't store is refused with nothing saved", async () => {
+    const w = await world();
+    const { data, raw, save } = saver(w, w.login);
+    data().custom.push(
+      { type: "secret", label: "one", value: ["1"] },
+      { type: "secret", label: "two", value: ["2"] },
+      { type: "text", label: "spare", value: ["s"] },
+    );
+    const secret = "private-new-value";
+    for (const changes of [
+      [{ from: "username", name: "account", value: secret }],
+      [{ from: "password", name: "passphrase", value: secret }],
+      [{ from: "notes", name: "memo", value: secret }],
+      [{ from: "one", name: "two", value: secret }],
+      [{ from: "one", name: "password", value: secret }],
+      [{ from: "one", name: "opengeni.type", value: secret }],
+      [{ name: "opengeni.type", value: secret }],
+      // The second one's id would become the first one's.
+      [{ from: "recovery", name: "backup", value: secret }],
+      [
+        { from: "one", name: "two", value: secret },
+        { from: "two", name: "one", value: secret },
+      ],
+      [
+        { from: "one", name: "three", value: secret },
+        { name: "one", value: secret },
+      ],
+    ]) {
+      const before = raw();
+      const error = await errorOf(save([{ from: "spare", value: "also" }, ...changes]));
+      expect(error.code).toBe("provider_conflict");
+      expect(error.message).not.toContain(secret);
+      expect(raw()).toBe(before);
+    }
+  });
+
+  test("a custom field takes the kind it is saved with", async () => {
+    const w = await world();
+    const { data, save, read, listed } = saver(w, w.login);
+    data().custom.push(
+      { type: "text", label: "pin", value: ["1"] },
+      { type: "text", value: ["2"] },
+    );
+    await save([
+      { from: "pin", value: "3", kind: "concealed" },
+      { from: "text", value: "4", kind: "concealed" },
+    ]);
+    expect(data().custom.slice(-2)).toEqual([
+      { type: "secret", label: "pin", value: ["3"] },
+      { type: "secret", label: "text", value: ["4"] },
+    ]);
+    const kinds = Object.fromEntries((await listed()).fields.map(({ name, kind }) => [name, kind]));
+    expect(kinds).toMatchObject({ pin: "concealed", text: "concealed" });
+    expect(await read("text")).toBe("4");
+  });
+
+  test("a card's expiry month and year are stored readably or refused", async () => {
+    const w = await world();
+    const { externalItemId } = await w.provider.writeItem(ctx(), w.rw, {
+      name: "Card",
+      type: "card",
+      websites: [],
+      fields: [
+        { name: "number", kind: "concealed", value: "4111111111111111" },
+        { name: "expiry month", kind: "text", value: "6" },
+        { name: "expiry year", kind: "text", value: "2030" },
+      ],
+    });
+    const { data, raw, save, read } = saver(w, externalItemId);
+    const stored = () => data().fields[0]!.value[0] as Record<string, unknown>;
+    const month = "expiry month";
+    const year = "expiry year";
+    for (const change of [
+      { from: month, value: "December" },
+      { from: month, value: "123" },
+      { from: year, value: "next year" },
+      { from: year, value: "20301" },
+    ]) {
+      const before = raw();
+      const error = await errorOf(save([change, { from: "number", value: "5555" }]));
+      expect(error.code).toBe("provider_conflict");
+      expect(error.message).toContain(change.from);
+      expect(error.message).not.toContain(change.value);
+      expect(raw()).toBe(before);
+    }
+    await save([
+      { from: month, value: "12" },
+      { from: year, value: "31" },
+    ]);
+    expect(stored().cardExpirationDate).toBe("12/31");
+    expect([await read(month), await read(year)]).toEqual(["12", "2031"]);
+    // A date typed as words in Keeper: one part alone would lose the other.
+    stored().cardExpirationDate = "end of 2031";
+    const id = (part: string) => `f:paymentCard.cardExpirationDate:${part}`;
+    const write = (fields: ProviderWriteItem["fields"]) =>
+      w.provider.writeItem(ctx({ forceRefresh: true }), w.rw, {
+        externalItemId,
+        name: "Card",
+        type: "card",
+        websites: [],
+        fields,
+      });
+    const both = [
+      { externalFieldId: id("month"), name: month, kind: "text", value: "7" },
+      { externalFieldId: id("year"), name: year, kind: "text", value: "2032" },
+    ] as const;
+    expect((await errorOf(write([both[0]]))).message).toContain(
+      "save the expiry month and year together",
+    );
+    expect(stored().cardExpirationDate).toBe("end of 2031");
+    await write([...both]);
+    expect(stored().cardExpirationDate).toBe("07/2032");
+    // A new card is refused the same way.
+    const count = w.fake.records.size;
+    const created = await errorOf(
+      w.provider.writeItem(ctx(), w.rw, {
+        name: "New",
+        type: "card",
+        websites: [],
+        fields: [{ name: month, kind: "text", value: "December" }],
+      }),
+    );
+    expect(created.code).toBe("provider_conflict");
+    expect(w.fake.records.size).toBe(count);
+  });
+
+  test("a website kept in a field with another name is never silently left", async () => {
+    const w = await world();
+    const { data, raw, save, listed } = saver(w, w.login);
+    const docs = "https://docs.example.test";
+    const [site, extra] = ["https://login.example.test", "https://extra.example.test"];
+    data().custom.push(
+      { type: "url", label: "docs", value: [docs] },
+      { type: "url", label: "website", value: [extra], required: false },
+    );
+    expect((await listed()).websites).toEqual([site, docs, extra]);
+    const before = raw();
+    const error = await errorOf(save([], { websites: [site, extra] }));
+    expect(error.code).toBe("provider_conflict");
+    expect(error.message).toContain('"docs"');
+    expect(error.message).not.toContain(docs);
+    expect(raw()).toBe(before);
+    // The site's own fields change freely beside it, and it is not copied.
+    const added = "https://new.example.test";
+    await save([], { websites: [docs, extra, added] });
+    expect([...(await listed()).websites].sort()).toEqual([docs, added, extra].sort());
+    const kept = data().custom.filter((entry) => entry.type === "url");
+    expect(kept).toContainEqual({ type: "url", label: "docs", value: [docs] });
+    // Removing the field itself takes the website with it.
+    await save([{ from: "docs" }], { websites: [extra, added] });
+    expect([...(await listed()).websites].sort()).toEqual([added, extra].sort());
+  });
+
+  test("a new login or note keeps every field's name, and a note its websites", async () => {
+    const w = await world();
+    const create = (item: Pick<ProviderWriteItem, "type" | "fields" | "websites">) =>
+      w.provider.writeItem(ctx(), w.rw, { name: "New", ...item });
+    const names = (item: { fields: { name: string }[] }) => item.fields.map((field) => field.name);
+    const login = await create({
+      type: "login",
+      websites: [],
+      fields: [
+        { name: "username", kind: "text", value: "u" },
+        { name: "pin", kind: "concealed", value: "1234" },
+      ],
+    });
+    expect(names(login)).toContain("pin");
+    expect(names(login)).not.toContain("password");
+    expect(await saver(w, login.externalItemId).read("pin")).toBe("1234");
+    const note = await create({
+      type: "note",
+      websites: ["https://wiki.example.test"],
+      fields: [
+        { name: "host", kind: "text", value: "db" },
+        { name: "note", kind: "text", value: "text" },
+      ],
+    });
+    expect(note.websites).toEqual(["https://wiki.example.test"]);
+    expect(await saver(w, note.externalItemId).read("host")).toBe("db");
+    expect(await saver(w, note.externalItemId).read("note")).toBe("text");
+    const only = await create({
+      type: "note",
+      websites: [],
+      fields: [{ name: "host", kind: "text", value: "db" }],
+    });
+    expect(names(only)).toContain("host");
+  });
+
+  test("a title the caller left alone stays as Keeper has it", async () => {
+    const w = await world();
+    const { save, listed } = saver(w, w.login);
+    const data = w.fake.records.get(w.login)!.data;
+    data.title = "Team/Site";
+    expect((await listed()).name).not.toBe("Team/Site");
+    await save([{ from: "username", value: "x" }], { unchanged: { name: true } });
+    expect(w.fake.records.get(w.login)!.data.title).toBe("Team/Site");
+    await save([], { name: "Renamed" });
+    expect(w.fake.records.get(w.login)!.data.title).toBe("Renamed");
+  });
+
   test("updates by field patch with revision checks", async () => {
     const { fake, provider, rw, login } = await world();
     const before = (await provider.listItems(ctx(), rw)).find(

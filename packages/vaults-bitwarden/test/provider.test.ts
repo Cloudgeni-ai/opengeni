@@ -1381,6 +1381,154 @@ describe("Bitwarden adapter beyond the contract", () => {
     expect(fake.ciphers.get(id)!.attachments).toEqual([]);
   });
 
+  test("a replaced attachment keeps its file name; a renamed one takes the new name", async () => {
+    const fake = await FakeBitwarden.create();
+    const id = fake.addCipher(fake.login("Files", { username: "u" }));
+    const bytes = (text: string) => new TextEncoder().encode(text);
+    // Opengeni lists a name without the slash.
+    fake.addAttachment(id, "keys/deploy.pem", bytes("one"), fake.userKey);
+    fake.addAttachment(id, "other.pem", bytes("other"), fake.userKey);
+    const { provider } = await connect(fake);
+    const files = async () =>
+      (await provider.listItems(context(), PERSONAL_VAULT_ID))[0]!.fields.filter(
+        (field) => field.kind === "file",
+      );
+    const names = () =>
+      fake.ciphers
+        .get(id)!
+        .attachments.map((file: { fileName: string }) => decryptString(file.fileName, fake.userKey))
+        .sort();
+    const replace = async (from: string, name: string, renamed: boolean) =>
+      provider.writeItem(context(), PERSONAL_VAULT_ID, {
+        externalItemId: id,
+        name: "Files",
+        type: "login",
+        websites: [],
+        fields: [
+          {
+            externalFieldId: (await files()).find((field) => field.name === from)!.externalFieldId,
+            name,
+            ...(renamed ? { renamed: true as const } : {}),
+            kind: "file",
+            file: { name, bytes: bytes("two") },
+          },
+        ],
+      });
+    const mirrored = (await files()).find((field) => field.name !== "other.pem")!.name;
+    expect(mirrored).not.toContain("/");
+    await replace(mirrored, mirrored, false);
+    expect(names()).toEqual(["keys/deploy.pem", "other.pem"]);
+    await refusal(replace(mirrored, "other.pem", true), "provider_conflict");
+    expect(names()).toEqual(["keys/deploy.pem", "other.pem"]);
+    await replace(mirrored, "release.pem", true);
+    expect(names()).toEqual(["other.pem", "release.pem"]);
+  });
+
+  test("renaming a built-in field or the notes is refused with nothing saved", async () => {
+    const fake = await FakeBitwarden.create();
+    const login = fake.addCipher({
+      ...fake.login("Site", { username: "u", password: "p" }),
+      notes: encryptString("remember", fake.userKey),
+    });
+    const card = fake.addCipher(typedCipher(fake, 3, "Card", { number: "4111", expMonth: "1" }));
+    const { provider } = await connect(fake);
+    const items = await provider.listItems(context(), PERSONAL_VAULT_ID);
+    for (const [id, from, to] of [
+      [login, "username", "account"],
+      [login, "password", "passphrase"],
+      [login, "notes", "memo"],
+      [card, "number", "card"],
+    ] as const) {
+      const item = items.find((candidate) => candidate.externalItemId === id)!;
+      const { externalFieldId, kind } = item.fields.find((field) => field.name === from)!;
+      const save = (name: string) =>
+        provider.writeItem(context(), PERSONAL_VAULT_ID, {
+          externalItemId: id,
+          name: item.name,
+          type: item.type,
+          websites: item.websites,
+          fields: [{ externalFieldId, name, renamed: true, kind, value: "private-new-value" }],
+        });
+      const before = structuredClone(fake.ciphers.get(id)!);
+      const error = await refusal(save(to), "provider_conflict");
+      expect(error.message).toContain(`can't rename the field "${from}"`);
+      expect(error.message).not.toContain("private-new-value");
+      expect(fake.ciphers.get(id)).toEqual(before);
+      // Another case is the same name.
+      await save(from.toUpperCase());
+      const [value] = await provider.readFields(context(), PERSONAL_VAULT_ID, id, [
+        externalFieldId,
+      ]);
+      expect(value!.material).toEqual({ type: "text", value: "private-new-value" });
+    }
+  });
+
+  test("a new website list keeps each address's own entry and the ones it never listed", async () => {
+    const fake = await FakeBitwarden.create();
+    const enc = (value: string) => encryptString(value, fake.userKey);
+    const entry = (uri: string | null, match: number) => ({
+      uri: uri === null ? null : enc(uri),
+      uriChecksum: null,
+      match,
+    });
+    const { provider } = await connect(fake);
+    const a = "https://a.example.test";
+    const b = "https://b.example.test";
+    const uris = [
+      entry(a, 1),
+      entry(a, 3),
+      entry(`${b} `, 4),
+      entry("https://x\u0001", 5),
+      entry(null, 0),
+    ];
+    const body = fake.login("Sites", { username: "u" });
+    const id = fake.addCipher({ ...body, login: { ...body.login, uris } });
+    const save = (websites: string[], unchanged?: { websites: true }) =>
+      provider.writeItem(context(), PERSONAL_VAULT_ID, {
+        externalItemId: id,
+        name: "Sites",
+        type: "login",
+        websites,
+        ...(unchanged ? { unchanged } : {}),
+        fields: [],
+      });
+    const stored = () => fake.ciphers.get(id)!.login.uris;
+    // The same list, trimmed or marked as unchanged, touches nothing.
+    await save([a, a, b]);
+    expect(stored()).toEqual(uris);
+    await save(["https://shortened"], { websites: true });
+    expect(stored()).toEqual(uris);
+    const added = "https://new.example.test";
+    const saved = await save([b, a, added, a]);
+    expect(saved.websites.map((uri) => uri.trim())).toEqual([b, a, added, a]);
+    const [first, second, third, ...rest] = stored();
+    expect([first, second]).toEqual([uris[2], uris[0]]);
+    expect(decryptString(third.uri, fake.userKey)).toBe(added);
+    expect(rest).toEqual([uris[1], uris[3], uris[4]]);
+  });
+
+  test("a name the caller left alone stays as Bitwarden has it", async () => {
+    const fake = await FakeBitwarden.create();
+    const id = fake.addCipher(fake.login("Team/Site", { username: "u" }));
+    const { provider } = await connect(fake);
+    const [item] = await provider.listItems(context(), PERSONAL_VAULT_ID);
+    expect(item!.name).not.toBe("Team/Site");
+    const save = (name: string, unchanged: { name?: true }) =>
+      provider.writeItem(context(), PERSONAL_VAULT_ID, {
+        externalItemId: id,
+        name,
+        type: "login",
+        websites: [],
+        unchanged,
+        fields: [],
+      });
+    const stored = () => decryptString(fake.ciphers.get(id)!.name, fake.userKey);
+    await save(item!.name, { name: true });
+    expect(stored()).toBe("Team/Site");
+    await save("Renamed", {});
+    expect(stored()).toBe("Renamed");
+  });
+
   test("logs in once and reuses the token across attempts; a revoked token is replaced once", async () => {
     const fake = await FakeBitwarden.create();
     fake.addCipher(fake.login("Mine", { password: "p" }));

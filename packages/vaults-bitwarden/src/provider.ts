@@ -902,9 +902,11 @@ export function createBitwardenVaultProvider(
   function attachmentPlan(
     fields: readonly ProviderWriteField[],
     existing: readonly MappedField[],
+    fileName: (attachment: Json) => string | null,
   ): { add: Array<{ name: string; bytes: Uint8Array }>; remove: string[] } {
     const add: Array<{ name: string; bytes: Uint8Array }> = [];
     const remove: string[] = [];
+    const replaced: string[] = [];
     const removedNames = new Set<string>();
     const key = (name: string) => name.normalize("NFC").trim().toLowerCase();
     for (const field of fields) {
@@ -922,12 +924,25 @@ export function createBitwardenVaultProvider(
       }
       remove.push(String(current.source.attachment.id));
       removedNames.add(key(current.name));
-      // An attachment is named by its file name, so it keeps the field's name.
-      if (field.file) add.push({ name: field.name, bytes: field.file.bytes });
+      if (!field.file) continue;
+      // An attachment is named by its file name. The mirrored name can differ
+      // from that, so it is only used when the caller renamed the field.
+      const name = field.renamed ? field.name : (fileName(current.source.attachment) ?? field.name);
+      add.push({ name, bytes: field.file.bytes });
+      replaced.push(field.renamed ? field.name : current.name);
     }
     const taken = new Set(
       existing.map((field) => key(field.name)).filter((name) => !removedNames.has(name)),
     );
+    for (const name of replaced) {
+      if (taken.has(key(name))) {
+        throw new VaultProviderError(
+          "provider_conflict",
+          `The item already has a field named "${name}"`,
+        );
+      }
+      taken.add(key(name));
+    }
     for (const field of fields) {
       if (field.externalFieldId !== undefined || field.kind !== "file") continue;
       if (!field.file) {
@@ -1298,7 +1313,7 @@ export function createBitwardenVaultProvider(
           key = ownerKey(snap.keys, { organizationId: orgId });
         }
         ownerKeyValue = key;
-        files = attachmentPlan(item.fields, []);
+        files = attachmentPlan(item.fields, [], () => null);
         let body: Json;
         try {
           body = createRequest(item, key, orgId, (await account(ctx)).userId);
@@ -1336,7 +1351,10 @@ export function createBitwardenVaultProvider(
         const key = await keyFor(ctx, cipher);
         ownerKeyValue = key;
         try {
-          files = attachmentPlan(item.fields, mapCipher(cipher, key).fields);
+          const holder = itemKey(cipher, key);
+          files = attachmentPlan(item.fields, mapCipher(cipher, key).fields, (attachment) =>
+            decryptOptional(attachment.fileName, holder),
+          );
         } catch (error) {
           if (error instanceof BitwardenCryptoError) cryptoFailure(error, "This Bitwarden item");
           throw error;
