@@ -12,6 +12,10 @@ import type {
   SandboxSessionState,
 } from "@openai/agents/sandbox";
 import { withSandboxOperationPurpose } from "./operation-purpose";
+import {
+  isModalShellStartFailureMessage,
+  sanitizeModalShellStartFailureMessage,
+} from "./providers/modal-process-start";
 import { runWithSecretCarryForRewrittenCommand } from "./secret-delivery";
 import { isRecord } from "@opengeni/contracts/values";
 import {
@@ -508,6 +512,14 @@ function outputOf(result: unknown): string {
     .join("\n");
 }
 
+/**
+ * The sandbox answered, but the credential command did not succeed. No answer
+ * (or a machine that cannot start programs) is never this error.
+ */
+export class RunCredentialCommandFailedError extends Error {
+  override readonly name = "RunCredentialCommandFailedError";
+}
+
 const BOX_DISK_FAILURE = /no space left on device|disk quota exceeded|read-only file system/i;
 
 async function runCredentialCommand(
@@ -548,12 +560,19 @@ async function runCredentialCommand(
     // the refusal below, or a disk failure, so setup can tell a full box
     // (which the model can fix) from other failures.
     if (output.split(/\r?\n/u).includes(RUN_CREDENTIALS_DIRECTORY_REFUSAL)) {
-      throw new Error(
+      throw new RunCredentialCommandFailedError(
         `run credentials were not written: ${RUN_CREDENTIALS_DIRECTORY_REFUSAL}. Remove it, or run Opengeni as the user who owns it`,
       );
     }
+    // Modal's answer when the box cannot start a shell, without the command it
+    // repeats: setup replaces such a box (sandbox-setup-agent-failure.ts).
+    if (isModalShellStartFailureMessage(output)) {
+      throw new Error("run credential materialization command failed", {
+        cause: new Error(sanitizeModalShellStartFailureMessage(output)),
+      });
+    }
     const disk = BOX_DISK_FAILURE.exec(output);
-    throw new Error(
+    throw new RunCredentialCommandFailedError(
       "run credential materialization command failed",
       disk ? { cause: new Error(disk[0]) } : undefined,
     );
@@ -1150,6 +1169,46 @@ export async function clearRunCredentials(
       ...pointerLockAcquireCommands(root).map((line) => `  ${line}`),
       `  rm -f -- ${shellQuote(`${root}/current`)} ${shellQuote(`${root}/.next`)} ${shellQuote(`${root}/live`)} ${shellQuote(`${root}/.live-next`)}`,
       `  rm -rf -- ${shellQuote(`${root}/versions`)} ${shellQuote(runCredentialCommandDirectory(root))} ${shellQuote(azureCliConfigDirectory(root))} ${runCredentialHomeCommandDirectory(sessionId)}`,
+      ...pointerLockReleaseCommands().map((line) => `  ${line}`),
+      "fi",
+    ].join("\n"),
+    commandRunner,
+  );
+}
+
+/**
+ * Like {@link clearRunCredentials}, but for a session whose background command
+ * still runs: keeps what such a command has after a normal turn end, which is
+ * the generation `live` names (its renewed files are read through
+ * `live/files`) and the Azure CLI sign-in. Every other generation goes, and so
+ * do `current` and the kept generation's `env`, which only new commands read.
+ * That attempt's staged generations stay too: its background renewal stages
+ * without the lock. With no usable `live`, everything goes.
+ */
+export async function clearRunCredentialsExceptLive(
+  session: RunCredentialCommandSession,
+  sessionId: string,
+  commandRunner?: RunCredentialCommandRunner,
+): Promise<void> {
+  const root = runCredentialRoot(sessionId);
+  await runCredentialCommand(
+    session,
+    [
+      `if [ -d ${shellQuote(root)} ]; then`,
+      `  root=${shellQuote(root)}`,
+      ...pointerLockAcquireCommands(root).map((line) => `  ${line}`),
+      '  live=$(readlink -- "$root/live" 2>/dev/null || :)',
+      "  live=${live#versions/}",
+      // `<attempt>-<generation>-<nonce>`, where the nonce is a UUID.
+      '  prefix="${live%-????????-????-????-????-????????????}-"',
+      '  case "$live" in ""|*[!A-Za-z0-9_-]*) live= ;; esac',
+      '  if [ -n "$live" ] && [ "$prefix" != "$live-" ] && [ -d "$root/versions/$live" ]; then',
+      '    rm -f -- "$root/current" "$root/.next" "$root/versions/$live/env"',
+      '    find "$root/versions" -mindepth 1 -maxdepth 1 ! -name "$live" ! -name ".stage-$prefix*" -exec rm -rf -- {} +',
+      "  else",
+      '    rm -f -- "$root/current" "$root/.next" "$root/live" "$root/.live-next"',
+      `    rm -rf -- "$root/versions" ${shellQuote(runCredentialCommandDirectory(root))} ${shellQuote(azureCliConfigDirectory(root))} ${runCredentialHomeCommandDirectory(sessionId)}`,
+      "  fi",
       ...pointerLockReleaseCommands().map((line) => `  ${line}`),
       "fi",
     ].join("\n"),

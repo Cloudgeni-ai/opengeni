@@ -957,6 +957,19 @@ async function prepareRunCredentialsObserved(
       sandboxGroupId: () => sandboxState.sandboxGroupId,
       keepForRunningCommands: !withdrawEarlierCloudFiles,
       runWorkspaceMutation: runWorkspaceMutationForSandbox,
+      onOutcome: (outcome) => {
+        observability.incrementCounter({
+          name: "opengeni_run_credential_leftover_removals_total",
+          help: "Credential files an earlier turn left in a sandbox, by what the next turn did with them.",
+          labels: { outcome },
+        });
+        if (outcome === "refused") {
+          observability.warn("Credential files of an earlier turn could not be removed", {
+            sessionId: input.sessionId,
+            turnId: attempt.turnId,
+          });
+        }
+      },
       commandRunner: () => {
         const fence = eventing.toolCancellationFenceRef.current;
         return fence ? fence.runSandboxCommand.bind(fence) : undefined;

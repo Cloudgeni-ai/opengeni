@@ -8,6 +8,7 @@ import {
   RUN_CREDENTIAL_FILES_DIRECTORY,
   RunCredentialValidationError,
   clearRunCredentials,
+  clearRunCredentialsExceptLive,
   clearRunCredentialsForAttempt,
   materializeBackgroundRunCredentials,
   materializeRunCredentials,
@@ -420,6 +421,50 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     expect(await remain()).toBe(true);
     await clearRunCredentials(session as never, sessionId);
     expect(await remain()).toBe(false);
+  });
+
+  test("clearing for a running command keeps only what `live` names", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    const root = runCredentialRoot(sessionId);
+    const material = normalizeRunCredentialsResolution(resolution(), expected);
+    const older = { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 1 };
+    const kept = { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 2 };
+    const write = async (attempt: typeof older) =>
+      await materializeRunCredentials(session as never, material, attempt);
+    const list = async (path: string) =>
+      (await session.exec({ cmd: `ls -A ${root}/${path} 2>/dev/null || true` })).stdout
+        .split("\n")
+        .filter(Boolean)
+        .sort();
+    await write(older);
+    await write(kept);
+    const ownStage = `.stage-${kept.attemptId}-2-${crypto.randomUUID()}`;
+    const otherStage = `.stage-${older.attemptId}-1-${crypto.randomUUID()}`;
+    await session.exec({
+      cmd: `mkdir ${root}/versions/${ownStage} ${root}/versions/${otherStage}`,
+    });
+    const live = (await session.exec({ cmd: `readlink ${root}/live` })).stdout
+      .trim()
+      .replace("versions/", "");
+
+    await clearRunCredentialsExceptLive(session as never, sessionId);
+    expect(await list("versions")).toEqual([ownStage, live].sort());
+    expect(await list("live/")).toEqual(["files"]);
+    const environment = await session.exec({
+      cmd: withRunCredentialEnvironment('printf %s "${AWS_SECRET_ACCESS_KEY:-unset}"', sessionId),
+    });
+    expect(environment.stdout).toBe("unset");
+
+    // With no usable `live`, nothing is known to be in use.
+    for (const target of [null, "versions/missing", "../elsewhere", `versions/${ownStage}`]) {
+      await write(older);
+      await session.exec({
+        cmd: `rm -f ${root}/live; ${target ? `ln -s ${target} ${root}/live` : ":"}`,
+      });
+      await clearRunCredentialsExceptLive(session as never, sessionId);
+      expect(await runCredentialFilesRemain(session as never, sessionId)).toBe(false);
+    }
   });
 
   test("credentials load only from a directory that belongs to the command's user", () => {

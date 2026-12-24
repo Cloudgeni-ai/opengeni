@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { ToolCallError } from "@openai/agents";
 import {
   clearRunCredentials,
+  materializeBackgroundRunCredentials,
   materializeRunCredentials,
   normalizeRunCredentialsResolution,
   runCredentialFilesRemain,
+  withRunCredentialEnvironment,
 } from "@opengeni/runtime";
 import {
   closeLiveBoxes,
@@ -11,31 +14,55 @@ import {
   type LiveLocalSession,
 } from "../../../packages/runtime/test/run-credentials-fixture";
 import { createEarlierRunCredentialWithdrawal } from "../src/activities/agent-turn/earlier-run-credentials";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
+import { isSandboxProcessStartFailure } from "../src/activities/agent-turn/sandbox-setup-agent-failure";
 
 const ACCOUNT = "11111111-1111-4111-8111-111111111111";
 const WORKSPACE = "22222222-2222-4222-8222-2222222222d4";
 const GROUP = "33333333-3333-4333-8333-333333333333";
 const EARLIER_ATTEMPT = "44444444-4444-4444-8444-44444444d111";
+const OLDER_ATTEMPT = "44444444-4444-4444-8444-44444444d000";
 
 afterEach(closeLiveBoxes);
 
-async function leaveFiles(box: LiveLocalSession, sessionId: string) {
-  await materializeRunCredentials(
-    box as never,
-    normalizeRunCredentialsResolution(
-      {
-        status: "ok",
-        accountId: ACCOUNT,
-        workspaceId: WORKSPACE,
-        sessionId,
-        environment: { AWS_SECRET_ACCESS_KEY: "secret" },
-        expiresAt: new Date(Date.now() + 60_000).toISOString(),
-      },
-      { accountId: ACCOUNT, workspaceId: WORKSPACE, sessionId },
-    ),
-    { sessionId, attemptId: EARLIER_ATTEMPT, executionGeneration: 1 },
-  );
+const materialFor = (sessionId: string, token = "earlier-token") =>
+  normalizeRunCredentialsResolution(
+    {
+      status: "ok",
+      accountId: ACCOUNT,
+      workspaceId: WORKSPACE,
+      sessionId,
+      environment: { AWS_SECRET_ACCESS_KEY: "secret" },
+      files: [{ path: "cloud/token", content: token, mode: "0400", renewable: true }],
+      fileEnvironment: { AWS_WEB_IDENTITY_TOKEN_FILE: "cloud/token" },
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    },
+    { accountId: ACCOUNT, workspaceId: WORKSPACE, sessionId },
+  )!;
+
+async function leaveFiles(box: LiveLocalSession, sessionId: string, attemptId = EARLIER_ATTEMPT) {
+  await materializeRunCredentials(box as never, materialFor(sessionId), {
+    sessionId,
+    attemptId,
+    executionGeneration: 1,
+  });
 }
+
+const liveToken = async (box: LiveLocalSession, sessionId: string) =>
+  (
+    await box.exec({
+      cmd: `cat /tmp/opengeni-run-credentials/${sessionId}/live/files/cloud/token 2>/dev/null || echo gone`,
+    })
+  ).stdout.trim();
+
+const versionsOf = async (box: LiveLocalSession, sessionId: string) =>
+  (
+    await box.exec({
+      cmd: `ls -A /tmp/opengeni-run-credentials/${sessionId}/versions 2>/dev/null || true`,
+    })
+  ).stdout
+    .split("\n")
+    .filter(Boolean);
 
 function withdrawal(
   sessionId: string,
@@ -47,6 +74,7 @@ function withdrawal(
 ) {
   const queries: unknown[] = [];
   const mutations: string[] = [];
+  const outcomes: string[] = [];
   const withdraw = createEarlierRunCredentialWithdrawal({
     db: {} as never,
     accountId: ACCOUNT,
@@ -60,13 +88,16 @@ function withdrawal(
       await mutation();
     },
     commandRunner: () => undefined,
+    onOutcome: (outcome) => {
+      outcomes.push(outcome);
+    },
     hasRunningCommand: async (_db, query) => {
       queries.push(query);
       if (options.running instanceof Error) throw options.running;
       return options.running ?? false;
     },
   });
-  return { withdraw, queries, mutations };
+  return { withdraw, queries, mutations, outcomes };
 }
 
 const sandboxOf = (session: unknown, instanceId = "box-1", backendId = "modal", leaseEpoch = 1) =>
@@ -105,14 +136,47 @@ describe("withdrawing the credential files an earlier turn left", () => {
     expect(mutations).toEqual(["runCredentialClear"]);
   });
 
-  test("keeps them while a background command of the chat may use them", async () => {
+  test("keeps only what a running background command of the chat reads", async () => {
+    const sessionId = crypto.randomUUID();
+    const box = await makeBox();
+    await leaveFiles(box, sessionId, OLDER_ATTEMPT);
+    await leaveFiles(box, sessionId);
+    expect(await versionsOf(box, sessionId)).toHaveLength(2);
+    const { withdraw, mutations, outcomes } = withdrawal(sessionId, { running: true });
+    await withdraw(box as never, sandboxOf(box));
+    const kept = await versionsOf(box, sessionId);
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toStartWith(`${EARLIER_ATTEMPT}-1-`);
+    expect(await liveToken(box, sessionId)).toBe("earlier-token");
+    expect(mutations).toEqual(["runCredentialClear"]);
+    expect(outcomes).toEqual(["kept_for_command"]);
+
+    // The renewal that keeps the command's files fresh goes on.
+    const renewed = await materializeBackgroundRunCredentials(
+      box as never,
+      materialFor(sessionId, "renewed-token"),
+      { sessionId, attemptId: EARLIER_ATTEMPT, executionGeneration: 1 },
+    );
+    expect(renewed).toBe("written");
+    expect(await liveToken(box, sessionId)).toBe("renewed-token");
+
+    // Once the command has ended, the next turn removes the rest.
+    await withdrawal(sessionId).withdraw(box as never, sandboxOf(box));
+    expect(await runCredentialFilesRemain(box as never, sessionId)).toBe(false);
+  });
+
+  test("a renewal of the earlier attempt cannot bring its files back", async () => {
     const sessionId = crypto.randomUUID();
     const box = await makeBox();
     await leaveFiles(box, sessionId);
-    const { withdraw, mutations } = withdrawal(sessionId, { running: true });
-    await withdraw(box as never, sandboxOf(box));
-    expect(await runCredentialFilesRemain(box as never, sessionId)).toBe(true);
-    expect(mutations).toEqual([]);
+    await withdrawal(sessionId).withdraw(box as never, sandboxOf(box));
+    const renewed = await materializeBackgroundRunCredentials(
+      box as never,
+      materialFor(sessionId, "renewed-token"),
+      { sessionId, attemptId: EARLIER_ATTEMPT, executionGeneration: 1 },
+    );
+    expect(renewed).toBe("superseded");
+    expect(await runCredentialFilesRemain(box as never, sessionId)).toBe(false);
   });
 
   test("removes them despite a running command once their identity is withdrawn", async () => {
@@ -150,16 +214,84 @@ describe("withdrawing the credential files an earlier turn left", () => {
     expect(commands.length).toBe(before + 1);
   });
 
-  test("leaves another chat's files in a shared sandbox alone", async () => {
+  for (const running of [false, true]) {
+    test(`leaves another chat's files in a shared sandbox alone (own command running: ${running})`, async () => {
+      const sessionId = crypto.randomUUID();
+      const otherSessionId = crypto.randomUUID();
+      const box = await makeBox();
+      await leaveFiles(box, sessionId);
+      await leaveFiles(box, otherSessionId);
+      // A command of the other chat, running across this turn's removal.
+      const go = `/tmp/opengeni-test-go-${otherSessionId}`;
+      const command = box.exec({
+        cmd: withRunCredentialEnvironment(
+          `for i in $(seq 200); do [ -e ${go} ] && break; sleep 0.05; done; rm -f ${go}; printf '%s|' "$AWS_SECRET_ACCESS_KEY"; cat "$AWS_WEB_IDENTITY_TOKEN_FILE"`,
+          otherSessionId,
+        ),
+      });
+      const before = await versionsOf(box, otherSessionId);
+      await withdrawal(sessionId, { running }).withdraw(box as never, sandboxOf(box));
+      expect(await versionsOf(box, otherSessionId)).toEqual(before);
+      await box.exec({ cmd: `touch ${go}` });
+      expect((await command).stdout).toContain("secret|earlier-token");
+      // Its next command still starts with its credentials.
+      const next = await box.exec({
+        cmd: withRunCredentialEnvironment('printf %s "$AWS_SECRET_ACCESS_KEY"', otherSessionId),
+      });
+      expect(next.stdout).toBe("secret");
+      await clearRunCredentials(box as never, otherSessionId);
+      await clearRunCredentials(box as never, sessionId);
+    });
+  }
+
+  test("a refused removal stops the turn with its own error, and the next turn recovers", async () => {
     const sessionId = crypto.randomUUID();
-    const otherSessionId = crypto.randomUUID();
     const box = await makeBox();
     await leaveFiles(box, sessionId);
-    await leaveFiles(box, otherSessionId);
-    await withdrawal(sessionId).withdraw(box as never, sandboxOf(box));
+    const refusing = {
+      exec: async (args: { cmd: string }) =>
+        args.cmd.includes("rm -rf")
+          ? { exitCode: 1, output: "rm: cannot remove 'env': Read-only file system" }
+          : await box.exec(args),
+    } as never;
+    const refused = withdrawal(sessionId);
+    const error = await refused.withdraw(refusing, sandboxOf(refusing)).then(
+      () => null,
+      (thrown: unknown) => thrown,
+    );
+    expect(error).toMatchObject({ name: "RunCredentialFilesNotRemovedError" });
+    expect(refused.outcomes).toEqual(["refused"]);
+    const failure = agentRunFailurePayload(
+      new ToolCallError("Failed to run function tools", error as Error),
+    );
+    expect(failure).toEqual({
+      error:
+        "Sign-in files from an earlier turn couldn't be removed from the workspace machine, so this turn stopped. Retry, or start a new chat if it keeps failing.",
+      code: "run_credential_files_not_removed",
+      retryable: false,
+    });
+
+    const next = withdrawal(sessionId);
+    await next.withdraw(box as never, sandboxOf(box));
+    expect(next.outcomes).toEqual(["removed"]);
     expect(await runCredentialFilesRemain(box as never, sessionId)).toBe(false);
-    expect(await runCredentialFilesRemain(box as never, otherSessionId)).toBe(true);
-    await clearRunCredentials(box as never, otherSessionId);
+  });
+
+  test("a Modal box that cannot start a shell keeps its own recovery", async () => {
+    const broken = {
+      exec: async () => ({
+        exitCode: 128,
+        output:
+          "Modal could not start the sandbox shell: failed to load /bin/sh: no such file or directory.\nThis command did not run.",
+      }),
+    } as never;
+    const check = withdrawal(crypto.randomUUID());
+    const error = await check.withdraw(broken, sandboxOf(broken)).then(
+      () => null,
+      (thrown: unknown) => thrown,
+    );
+    expect(isSandboxProcessStartFailure(error)).toBe(true);
+    expect(check.outcomes).toEqual([]);
   });
 
   test("throws every failure and tries again on the next call", async () => {
@@ -169,7 +301,8 @@ describe("withdrawing the credential files an earlier turn left", () => {
     const failure = new Error("no answer");
     const silent = { exec: async () => Promise.reject(failure) } as never;
     const check = withdrawal(sessionId);
-    await expect(check.withdraw(silent, sandboxOf(silent))).rejects.toThrow();
+    await expect(check.withdraw(silent, sandboxOf(silent))).rejects.toBe(failure);
+    expect(check.outcomes).toEqual([]);
     await check.withdraw(box as never, sandboxOf(box));
     expect(await runCredentialFilesRemain(box as never, sessionId)).toBe(false);
 

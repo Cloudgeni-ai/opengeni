@@ -12,6 +12,10 @@ import {
   isRoutingMutationOutputRejectedError,
 } from "@opengeni/runtime";
 import { ComputeControlError, isSandboxProviderCapacityError } from "@opengeni/runtime/sandbox";
+import {
+  RUN_CREDENTIAL_FILES_NOT_REMOVED_CODE,
+  RunCredentialFilesNotRemovedError,
+} from "../earlier-run-credentials";
 import { SandboxCapabilitiesChangedError } from "../provider-dispatch-barrier";
 import {
   SANDBOX_MACHINE_RESTARTING_CODE,
@@ -488,6 +492,18 @@ export function sandboxProcessStartFailure(
     };
   }
   return null;
+}
+
+/** An earlier turn's credential files are still in the sandbox (see
+ * RunCredentialFilesNotRemovedError): the turn stops with its own copy. */
+export function runCredentialFilesNotRemovedFailure(
+  error: unknown,
+): ReturnType<typeof baseAgentRunFailurePayload> | null {
+  const graph = structuredRecoveryCauseGraph(error);
+  const nodes = graph ? [...graph.keys()] : [error];
+  const failed = nodes.find((node) => node instanceof RunCredentialFilesNotRemovedError);
+  if (!(failed instanceof RunCredentialFilesNotRemovedError)) return null;
+  return { error: failed.message, code: RUN_CREDENTIAL_FILES_NOT_REMOVED_CODE, retryable: false };
 }
 
 /**

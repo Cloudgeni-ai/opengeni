@@ -381,12 +381,17 @@ credentials the first time it uses the sandbox, before sandbox setup and any
 other command (`earlier-run-credentials.ts` in
 `apps/worker/src/activities/agent-turn/`). That turn sends one read-only
 command to look for files and writes only when it finds some; a turn that uses
-no sandbox starts none for this. When files are there and can't be removed, or
-the sandbox doesn't answer the check, the turn's sandbox setup fails instead of
-running commands next to them. Limits that remain:
+no sandbox starts none for this. When files are there and the sandbox refuses to
+remove them, the turn stops before it runs any command, with
+`run_credential_files_not_removed`; the next message tries again, and a new chat
+gets its own sandbox by default. A sandbox that doesn't answer keeps its
+ordinary recovery. `opengeni_run_credential_leftover_removals_total` counts the
+outcomes (`removed`, `kept_for_command`, `refused`). Limits that remain:
 
-- The files stay while a background command of the same chat runs on that box,
-  because the command may be using them.
+- While a background command of the same chat runs on that box, the files of the
+  attempt that `live` names stay, because the command may be reading them. After
+  a failed cleanup these can include files that are never renewed. Environment
+  values and every other attempt's files go.
 - Chats that share a sandbox clean up only their own files.
 - Files in a sandbox that no turn uses again stay until the sandbox goes.
 - With `OPENGENI_SANDBOX_OWNERSHIP_ENABLED=false`, a turn without credentials
