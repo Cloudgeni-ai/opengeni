@@ -29,5 +29,6 @@ export function documentIndexDelayMs(round: number, random: number): number {
 
 /** One id per request and round, so a repeated attempt never starts a round twice. */
 export function documentIndexRoundWorkflowId(workflowId: string, round: number): string {
-  return `${workflowId.replace(/:round-\d+$/, "")}:round-${round}`;
+  const first = workflowId.replace(/:round-\d+$/, "");
+  return round > 0 ? `${first}:round-${round}` : first;
 }

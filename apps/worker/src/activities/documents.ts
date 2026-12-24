@@ -33,20 +33,29 @@ const ROUND_START_RETRIES_MS = [1_000, 5_000, 15_000];
 
 /**
  * The same id for the same attempt of one request's round, so the round's last
- * attempt can tell its own reads from those of a newer request. Version 8, never
- * the version 4 of a random id.
+ * attempt can tell its own reads from those of a newer request. Each round has
+ * its own workflow id. The previous release derives the same id, so either one
+ * recognizes the other's reads. Version 8, never the version 4 of a random id.
  */
 function documentIndexRunId(
   request: { workflowId: string; runId: string },
-  round: number,
   attempt: number,
 ): string {
   const hex = createHash("sha256")
-    .update(
-      JSON.stringify([request.workflowId, request.runId, attempt, ...(round > 0 ? [round] : [])]),
-    )
+    .update(JSON.stringify([request.workflowId, request.runId, attempt]))
     .digest("hex");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+/**
+ * Written when a round puts its document back in line. The "b" sets it apart
+ * from the id of a read, so a queued document tells who will read it next.
+ */
+function documentInLineRunId(workflowId: string): string {
+  const hex = createHash("sha256")
+    .update(JSON.stringify([workflowId, "in line"]))
+    .digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-b${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
 export function createDocumentActivities(
@@ -73,9 +82,13 @@ export function createDocumentActivities(
       const round = wait?.round ?? 0;
       const lostReads = (wait?.reads ?? 0) + attempt - 1;
       const runIdOf = (number: number) =>
-        request ? documentIndexRunId(request, round, number) : randomUUID();
-      // Written when this round puts the document back in line; no attempt is number 0.
-      const inLineRunId = runIdOf(0);
+        request ? documentIndexRunId(request, number) : randomUUID();
+      const inLineRunId = request && documentInLineRunId(request.workflowId);
+      // The round before this one left the document in line for this one.
+      const inLineForThisRound =
+        request && round > 0
+          ? documentInLineRunId(documentIndexRoundWorkflowId(request.workflowId, round - 1))
+          : undefined;
       const [
         {
           DocumentReadWaitingError,
@@ -161,6 +174,7 @@ export function createDocumentActivities(
             readRunIds: Array.from({ length: DOCUMENT_INDEX_READ_ATTEMPTS }, (_, index) =>
               runIdOf(index + 1),
             ),
+            inLineRunIds: [inLineRunId, inLineForThisRound].filter((id) => id !== undefined),
             runId: runIdOf(attempt),
           },
           access,
@@ -199,6 +213,14 @@ export function createDocumentActivities(
           }
           return claimed;
         }
+        // A later round, or a newer request, put it in line and will read it.
+        if (
+          state?.status === "queued" &&
+          state.runId?.[19] === "b" &&
+          state.runId !== inLineRunId &&
+          state.runId !== inLineForThisRound
+        )
+          return claimed;
         // The next round, or a newer request, is reading it.
         const ownRead = Array.from({ length: attempt - 1 }, (_, index) => runIdOf(index + 1));
         if (

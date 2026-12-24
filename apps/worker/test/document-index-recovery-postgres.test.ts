@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
 import { createDb, type DbClient } from "@opengeni/db";
@@ -517,6 +518,45 @@ test("a round that could not be started is started by the next attempt", async (
   await taken.finish();
 }, 60_000);
 
+test("a repeated attempt leaves a document that a later round put in line", async () => {
+  if (skip()) return;
+  const taken = await bothPlacesTaken();
+  const { input, fileId, status } = await pdf();
+  const runId = async () =>
+    (
+      await shared!.admin`SELECT indexing_run_id AS id FROM documents WHERE id=${input.documentId}`
+    )[0]!.id as string;
+  await attempt(taken.activities, input, 1);
+  await attempt(taken.activities, nextRound(input).input, 1);
+  const secondRound = await runId();
+  for (const number of [2, 4]) {
+    await attempt(taken.activities, input, number);
+    expect(await runId()).toBe(secondRound);
+  }
+  expect(roundsOf(input)).toHaveLength(2);
+  await taken.finish();
+  taken.finishFile(fileId);
+  await attempt(taken.activities, nextRound(input).input, 1);
+  expect(taken.started.filter((id) => id === fileId)).toHaveLength(1);
+  expect(await status()).toEqual({ status: "ready", error: null });
+}, 60_000);
+
+test("a last attempt ends its own waiting document, never another request's", async () => {
+  if (skip()) return;
+  const taken = await bothPlacesTaken();
+  const other = await pdf();
+  await attempt(taken.activities, other.input, 1, "second");
+  await attempt(taken.activities, other.input, 4);
+  expect(await other.status()).toEqual(queued);
+
+  // The next round was lost every time before it took the document.
+  const own = await pdf();
+  await attempt(taken.activities, own.input, 1);
+  await attempt(taken.activities, nextRound(own.input).input, 4);
+  expect(await own.status()).toEqual(couldNotBeRead);
+  await taken.finish();
+}, 60_000);
+
 test("a host that can't start another run lets the document wait for its turn", async () => {
   if (skip()) return;
   const taken = await bothPlacesTaken();
@@ -600,5 +640,64 @@ test("a file whose reading process was ended is read again, and the last time sa
   expect(await always.status()).toEqual({
     status: "failed",
     error: "Reading this file stopped unexpectedly. Try again.",
+  });
+});
+
+/** The id the previous release gives an attempt's read; both releases must keep to it. */
+function previousReleaseRunId(documentId: string, round: number, number: number): string {
+  const first = `document-index-${documentId}-first`;
+  const workflowId = round > 0 ? documentIndexRoundWorkflowId(first, round) : first;
+  const hex = createHash("sha256")
+    .update(JSON.stringify([workflowId, `pg:first:${round}`, number]))
+    .digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+test("a read the previous release lost is recognized in every round", async () => {
+  if (skip()) return;
+  for (const round of [0, 1, 2]) {
+    const readByPrevious = async (number: number) => {
+      const document = await queuedDocument();
+      await shared!.admin`UPDATE documents SET status='indexing',
+        indexing_run_id=${previousReleaseRunId(document.input.documentId, round, number)}
+        WHERE id=${document.input.documentId}`;
+      return document;
+    };
+    const { activities, reads } = documentActivities();
+    const lostOnce = await readByPrevious(1);
+    await attempt(activities, inLine(lostOnce.input, { round }), 2);
+    expect(await lostOnce.status()).toEqual({ status: "ready", error: null });
+    expect(reads.count).toBe(1);
+
+    const lostEvery = await readByPrevious(3);
+    await attempt(activities, inLine(lostEvery.input, { round }), 4);
+    expect(await lostEvery.status()).toEqual(couldNotBeRead);
+    expect(reads.count).toBe(1);
+  }
+});
+
+test("the previous release can tell which reads of a later round were this one's", async () => {
+  if (skip()) return;
+  const { input } = await queuedDocument();
+  let runId: string | null = null;
+  const { activities } = documentActivities(async () => {
+    const [row] = await shared!
+      .admin`SELECT indexing_run_id AS id FROM documents WHERE id=${input.documentId}`;
+    runId = row!.id as string;
+  });
+  await attempt(activities, inLine(input, { round: 1 }), 1);
+  expect(runId).toBe(previousReleaseRunId(input.documentId, 1, 1));
+});
+
+test("a document whose original goes away while it is read says so in plain words", async () => {
+  if (skip()) return;
+  const { input, fileId, status } = await queuedDocument();
+  const { activities } = documentActivities(async () => {
+    await shared!.admin`UPDATE files SET status='failed' WHERE id=${fileId}`;
+  });
+  await attempt(activities, input, 1);
+  expect(await status()).toEqual({
+    status: "failed",
+    error: "The original file is no longer available, or access to it was removed.",
   });
 });

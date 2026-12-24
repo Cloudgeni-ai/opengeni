@@ -49,14 +49,22 @@ export function isKnowledgeDocumentPreparationSuperseded(error: unknown): boolea
   );
 }
 
+const ORIGINAL_UNAVAILABLE = new Set([
+  "Document original changed or is unavailable",
+  "Document original unavailable",
+  "Document original is no longer authorized",
+  "Document source was withdrawn during processing",
+]);
+
 /** What to tell a person when the database refused or lost a preparation; null for other errors. */
 export function knowledgeDocumentPreparationFailure(error: unknown): string | null {
   const reason = nestedPostgresMessage(error);
   if (reason === "Document preparation lease expired")
     return "Reading this file took too long. Try again.";
-  if (reason) return reason;
-  // The query itself says nothing to a person.
-  return error instanceof Error && error.message.startsWith("Failed query:")
+  if (reason && ORIGINAL_UNAVAILABLE.has(reason))
+    return "The original file is no longer available, or access to it was removed.";
+  // The database's own words, and the query itself, say nothing to a person.
+  return reason || (error instanceof Error && error.message.startsWith("Failed query:"))
     ? "The file's text could not be saved. Try again."
     : null;
 }

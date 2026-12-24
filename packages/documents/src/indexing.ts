@@ -245,6 +245,8 @@ export async function failUnfinishedDocument(
   request: {
     /** The ids of the reads this request made. */
     readRunIds: readonly string[];
+    /** The ids this request put the document in line with. */
+    inLineRunIds?: readonly string[];
     /** Recorded as the run that ended the document. */
     runId: string;
   },
@@ -253,6 +255,7 @@ export async function failUnfinishedDocument(
   await withDocumentRls(db, workspaceId, access, async (scopedDb) => {
     const runId = schema.documents.indexingRunId;
     const ownRead = inArray(runId, [...request.readRunIds]);
+    const ownInLine = inArray(runId, [...(request.inLineRunIds ?? [])]);
     await scopedDb
       .update(schema.documents)
       .set({ status: "failed", error, indexingRunId: request.runId, updatedAt: new Date() })
@@ -268,7 +271,16 @@ export async function failUnfinishedDocument(
               or(isNull(runId), ownRead, sql`substr(${runId}::text, 15, 1) = '4'`),
             ),
             // Queued again after this request read it: that is a newer request.
-            and(eq(schema.documents.status, "queued"), or(isNull(runId), not(ownRead))),
+            // A "b" says another request, or a later run of this one, put it in
+            // line and will read it.
+            and(
+              eq(schema.documents.status, "queued"),
+              or(
+                isNull(runId),
+                ownInLine,
+                and(not(ownRead), sql`substr(${runId}::text, 20, 1) <> 'b'`),
+              ),
+            ),
           ),
         ),
       );
