@@ -162,6 +162,15 @@ export function projectMore(
   return recentTruncated ? { reveal: undefined } : null;
 }
 
+/** Whether a project offers Retry: its Show more failed, or, before any, its newest chats did. */
+export function projectReadFailed(
+  key: string,
+  page: ProjectPage | undefined,
+  unread: ReadonlySet<string>,
+): boolean {
+  return page ? page.failed : unread.has(key);
+}
+
 /** A section as the menu shows it: its newest chats up to its window. */
 type ProjectChatWindow = ProjectChatSection & {
   /** Rows still being read, held open so nothing below them moves when they land. */
@@ -279,6 +288,9 @@ export async function readProjectWindow(
   return { sessions, nextCursor: cursor };
 }
 
+/** Projects one `listProjectChats` request answers for. */
+const PROJECTS_PER_REQUEST = 40;
+
 /** The client calls the menu reads projects with. */
 export type ProjectChatsClient = {
   listSessionSummaryPage: (
@@ -293,8 +305,9 @@ export type ProjectChatsClient = {
 
 /**
  * The newest few chats of several projects, in the order asked for; null for
- * one that couldn't be read. All projects come in one request, except from a
- * server that has none for it (`available: false`), where each is read alone.
+ * one that couldn't be read. Forty projects come in one request, so a failed
+ * one leaves the others' chats; a server that has none for it
+ * (`available: false`) is read project by project.
  * Default (`null`) isn't a project there and has its own read.
  */
 export async function readProjectPreviews(
@@ -310,21 +323,22 @@ export async function readProjectPreviews(
       PROJECT_PREVIEW,
     ).catch(() => null);
   const projectIds = channelIds.filter((id) => id !== null);
-  // One failure isn't asked again project by project: the next refresh retries it.
-  const together =
-    projectIds.length === 0
-      ? null
-      : client
-          .listProjectChats(workspaceId, {
-            channelIds: projectIds,
-            limit: PROJECT_PREVIEW,
-            ...(signal ? { signal } : {}),
-          })
-          .catch(() => null);
+  // One failure isn't asked again project by project: Retry or the next refresh asks.
+  const requests: Promise<SessionProjectChatsResponse | null>[] = [];
+  for (let start = 0; start < projectIds.length; start += PROJECTS_PER_REQUEST)
+    requests.push(
+      client
+        .listProjectChats(workspaceId, {
+          channelIds: projectIds.slice(start, start + PROJECTS_PER_REQUEST),
+          limit: PROJECT_PREVIEW,
+          ...(signal ? { signal } : {}),
+        })
+        .catch(() => null),
+    );
   return Promise.all(
     channelIds.map(async (channelId) => {
       if (channelId === null) return readAlone(null);
-      const read = await together;
+      const read = await requests[Math.floor(projectIds.indexOf(channelId) / PROJECTS_PER_REQUEST)];
       if (!read) return null;
       if (!read.available) return readAlone(channelId);
       return read.projects.find((project) => project.channelId === channelId.toLowerCase()) ?? null;

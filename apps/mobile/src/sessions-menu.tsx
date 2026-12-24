@@ -45,6 +45,7 @@ import {
   projectChatSections,
   projectKeyOf,
   projectMore,
+  projectReadFailed,
   projectsToPreview,
   projectWindow,
   readProjectPreviews,
@@ -177,6 +178,8 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
   const projectPagesRef = useRef(projectPages);
   // What the last refresh read of projects it previewed: Show more goes on from there.
   const previewsRef = useRef<ReadonlyMap<string, ProjectRead>>(new Map());
+  // Projects whose newest chats the last refresh couldn't read: they offer Retry.
+  const [unread, setUnread] = useState<ReadonlySet<string>>(new Set());
   const workspaceRef = useRef(workspaceId);
   workspaceRef.current = workspaceId;
   // Projects whose end recheck hasn't succeeded yet, per workspace.
@@ -349,6 +352,7 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
         return preview ? [[section.key, preview] as const] : [];
       }),
     );
+    setUnread(new Set(previews.flatMap(({ key }, index) => (previewed[index] ? [] : [key]))));
     show(next);
     return true;
   }, [client, recheckingIn, updatePages, workspaceId, cachedLists, rememberLists]);
@@ -433,6 +437,7 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
     projectPagesRef.current = restoredPages(cachedProjectPages(workspaceId));
     setProjectPages(projectPagesRef.current);
     previewsRef.current = new Map();
+    setUnread(new Set());
     if (!workspaceId) return;
     // A chat open above this screen keeps its row here current, so coming back
     // shows the list already in order instead of reordering under a tap.
@@ -800,7 +805,7 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
                   what={`chats in ${section.name}`}
                   reveal={more.reveal}
                   loading={page?.loading === true}
-                  failed={page?.failed === true}
+                  failed={projectReadFailed(section.key, page, unread)}
                   onPress={() => void showMore(section)}
                 />
               ) : null}

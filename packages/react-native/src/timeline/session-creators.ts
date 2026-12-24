@@ -25,7 +25,8 @@ function creatorOfRow(session: CreatedRow): CreatorRef | null {
  * Who started each chat of a list, by the web sidebar's rule: top-level chats
  * only, a person frozen without a name filled in from the signed-in person or
  * the workspace's members. Members are read once per workspace, and only when
- * a chat on the list needs them.
+ * a chat on the list needs them; a read that failed is tried again when the
+ * list changes, at most once a minute.
  */
 export function useSessionCreators(input: {
   client: MembersClient;
@@ -49,12 +50,17 @@ export function useSessionCreators(input: {
     if (!needed || !workspaceId) return;
     let live = true;
     void memberLabels(client, workspaceId).then((labels) => {
-      if (live) setLoaded({ workspaceId, labels });
+      if (!live) return;
+      setLoaded((current) =>
+        current?.workspaceId === workspaceId && current.labels === labels
+          ? current
+          : { workspaceId, labels },
+      );
     });
     return () => {
       live = false;
     };
-  }, [client, needed, workspaceId]);
+  }, [client, needed, sessions, workspaceId]);
   return useCallback(
     (session: CreatedRow) =>
       resolveCreatorLabel(

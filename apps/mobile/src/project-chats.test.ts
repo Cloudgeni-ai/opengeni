@@ -19,6 +19,7 @@ import {
   projectChatsQuery,
   projectKeyOf,
   projectMore,
+  projectReadFailed,
   projectsToPreview,
   projectWindow,
   readAfterShowMore,
@@ -1033,6 +1034,44 @@ test("a server without the one call reads each project alone; a failed call read
     null,
   ]);
   expect(failing.calls).toEqual(["together:2:4"]);
+});
+
+test("one failed request leaves the other projects' chats, and its own offer Retry", async () => {
+  const ids = Array.from({ length: 45 }, (_, index) => `project-${index}`);
+  const signals: (AbortSignal | undefined)[] = [];
+  const { client } = previewClient(async () => ({ available: false, projects: [] }));
+  const { signal } = new AbortController();
+  const read = await readProjectPreviews(
+    {
+      ...client,
+      listProjectChats: async (_workspaceId, options) => {
+        signals.push(options.signal);
+        if (options.channelIds.includes("project-44")) throw new Error("offline");
+        return {
+          available: true,
+          projects: options.channelIds.map((channelId) => ({
+            channelId,
+            sessions: [],
+            nextCursor: null,
+          })),
+        };
+      },
+    },
+    "work",
+    ids,
+    signal,
+  );
+  expect(read.map((each) => each !== null)).toEqual(ids.map((_, index) => index < 40));
+  // Closing the menu ends every one of them.
+  expect(signals).toEqual([signal, signal]);
+
+  const unread = new Set(["project-44"]);
+  expect(projectReadFailed("project-44", undefined, unread)).toBe(true);
+  expect(projectReadFailed("project-0", undefined, unread)).toBe(false);
+  // Its own Show more says more than the preview did.
+  const page = { cursor: null, read: 29, loading: false, failed: false };
+  expect(projectReadFailed("project-44", page, unread)).toBe(false);
+  expect(projectReadFailed("project-0", { ...page, failed: true }, unread)).toBe(true);
 });
 
 test("many projects cost one request per forty, not one each", async () => {

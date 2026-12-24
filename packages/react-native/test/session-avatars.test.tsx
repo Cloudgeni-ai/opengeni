@@ -58,7 +58,13 @@ mock.module("react-native", () => ({
   Pressable: (props: HostProps & { children?: unknown }) =>
     createElement(
       "button",
-      { "aria-label": props.accessibilityLabel },
+      {
+        "aria-label": props.accessibilityLabel,
+        "data-min-height":
+          typeof props.style === "function"
+            ? props.style({ pressed: false }).minHeight
+            : (props.style as { minHeight?: number } | undefined)?.minHeight,
+      },
       typeof props.children === "function"
         ? (props.children as (state: { pressed: boolean }) => ReactNode)({ pressed: false })
         : (props.children as ReactNode),
@@ -114,6 +120,7 @@ const { SessionAvatar: NativeAvatar, useNativeSessionIdentity } =
   await import("../src/timeline/session-avatar");
 const { SessionHeaderTitle, SessionRow, SessionRowList } =
   await import("../src/timeline/session-list");
+const { forgetCreatorLabels } = await import("@opengeni/react/app/lib/creator-names");
 const { useSessionCreators } = await import("../src/timeline/session-creators");
 
 const WORKSPACE_ID = "11111111-1111-4111-8111-111111111111";
@@ -413,6 +420,20 @@ test("a list separates its rows with hairlines unless its rows are plain", async
   expect(await hairlines("plain")).toBe(0);
 });
 
+test("a plain row keeps a full touch target", async () => {
+  const view = await renderComponent(
+    createElement(SessionRowList, {
+      sessions: [session()],
+      models: [],
+      onOpen: () => {},
+      variant: "plain",
+    }),
+  );
+  const row = view.container.querySelector("button");
+  expect(Number(row?.getAttribute("data-min-height"))).toBeGreaterThanOrEqual(44);
+  await view.unmount();
+});
+
 const person = (label?: string, subjectId = "user:maya") =>
   ({ kind: "subject", subjectId, ...(label ? { label } : {}) }) as const;
 
@@ -486,4 +507,55 @@ test("people without a stored name get theirs from the account or one read of th
     text: "-",
     reads: 0,
   });
+});
+
+test("a name belongs to the workspace it was read in, and a failed read is tried again", async () => {
+  const OTHER = "99999999-9999-4999-8999-999999999999";
+  let reads = 0;
+  const reader = (answers: boolean) => ({
+    listWorkspaceMembers: async () => {
+      reads += 1;
+      if (!answers) throw new Error("offline");
+      return [{ subjectId: "user:omar", subjectLabel: "Omar Haddad" }] as never;
+    },
+  });
+  const chats = () =>
+    [WORKSPACE_ID, OTHER].map((workspaceId) =>
+      session({
+        id: workspaceId,
+        workspaceId,
+        parentSessionId: null,
+        createdBy: person(undefined, "user:omar"),
+      } as never),
+    );
+  type ListProps = { client: ReturnType<typeof reader>; sessions: Session[] };
+  function List({ client, sessions }: ListProps) {
+    const creatorOf = useSessionCreators({
+      client,
+      workspaceId: WORKSPACE_ID,
+      self: null,
+      sessions,
+    });
+    return createElement("p", null, sessions.map((each) => creatorOf(each)?.label ?? "-").join());
+  }
+  const working = await renderComponent(
+    createElement(List, { client: reader(true), sessions: chats() }),
+  );
+  await flush();
+  expect(working.container.textContent).toBe("Omar Haddad,-");
+  await working.unmount();
+
+  reads = 0;
+  let answers = false;
+  const client = { listWorkspaceMembers: () => reader(answers).listWorkspaceMembers() };
+  const view = await renderComponent(createElement(List, { client, sessions: chats() }));
+  await flush();
+  expect([view.container.textContent, reads]).toEqual(["-,-", 1]);
+  // The shared answer lapses after a minute; the next refresh of the list asks again.
+  forgetCreatorLabels();
+  answers = true;
+  await view.rerender(createElement(List, { client, sessions: chats() }));
+  await flush();
+  expect([view.container.textContent, reads]).toEqual(["Omar Haddad,-", 2]);
+  await view.unmount();
 });
