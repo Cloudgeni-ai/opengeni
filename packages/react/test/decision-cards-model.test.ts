@@ -838,7 +838,18 @@ describe("an answer that doesn't count", () => {
     expect(lostIn(store)).toEqual([]);
   });
 
-  test("read again before the refusal arrives, it is still told", async () => {
+  test("a teammate's agent answered first: the teammate is named", async () => {
+    const api = server([card("a"), card("b")]);
+    const store = await open(api);
+    store.move(store.getSnapshot().current!, { kind: "answer", answer: "no" });
+    // A teammate's agent answered for the teammate, never "for you".
+    const kari = given({ subjectId: "kari", label: "Kari" }, { agentSessionId: "chat" });
+    api.failures = [conflict("answered", api.set("a", { state: "with_agent", answers: [kari] }))];
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(lostIn(store)).toEqual([["Question a?", "No", "Kari answered it first: “Yes”", ""]]);
+  });
+
+  test("a refusal that arrives after the card was read again is still told", async () => {
     const api = server([card("a"), card("b")]);
     const store = await open(api);
     store.move(store.getSnapshot().current!, { kind: "answer", answer: "no" });

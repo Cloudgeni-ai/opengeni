@@ -1940,6 +1940,9 @@
 :where(.og-root).max-h-\[80\%\],:where(.og-root) .max-h-\[80\%\] {
     max-height: 80%;
   }
+:where(.og-root).max-h-\[84px\],:where(.og-root) .max-h-\[84px\] {
+    max-height: 84px;
+  }
 :where(.og-root).max-h-\[85dvh\],:where(.og-root) .max-h-\[85dvh\] {
     max-height: 85dvh;
   }
@@ -5243,6 +5246,9 @@
   }
 :where(.og-root).text-\[15px\],:where(.og-root) .text-\[15px\] {
     font-size: 15px;
+  }
+:where(.og-root).text-\[16px\],:where(.og-root) .text-\[16px\] {
+    font-size: 16px;
   }
 :where(.og-root).text-\[17px\],:where(.og-root) .text-\[17px\] {
     font-size: 17px;
