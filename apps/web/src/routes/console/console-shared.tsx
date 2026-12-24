@@ -626,21 +626,6 @@ export function endUserDisplay(endUser: ConsoleEndUser | null | undefined): EndU
   };
 }
 
-/** One line: the end user's name, else email, else the product's id. */
-export function endUserLabel(endUser: ConsoleEndUser | null | undefined): string {
-  return endUserDisplay(endUser)?.primary ?? "—";
-}
-
-/** Matches a search against the end user's name, email and id (client-side lists). */
-export function endUserMatches(endUser: ConsoleEndUser | null | undefined, query: string): boolean {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return true;
-  if (!endUser) return false;
-  return [endUser.displayName, endUser.email, endUser.externalId, endUser.subjectId].some(
-    (value) => value?.toLowerCase().includes(needle) ?? false,
-  );
-}
-
 /**
  * The end user in a table cell or detail row: name and email, wrapping
  * instead of cutting off, with the product's id on hover. `copyable` adds the

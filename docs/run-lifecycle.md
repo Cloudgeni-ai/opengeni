@@ -286,7 +286,9 @@ the force time plus a margin, about two minutes by default) whatever its drain
 does. A worker-death closure (`lease_lost_recoverable`, or `failed` with
 `worker_death_redispatch_exhausted`) is recorded only after Temporal's
 heartbeat timeout, so the worker had already stopped heartbeating for that
-long. A closed attempt admits nothing new, and every request a worker sends
+long. An attempt whose activity returned without settling its turn (the same
+`lease_lost_recoverable`, or `failed` with `attempt_returned_exhausted`) had
+ended its code before the closure. A closed attempt admits nothing new, and every request a worker sends
 to a provider ends with its own request timeout well inside that window. So
 `reconcileSessionAttemptQuiescence`, before it evaluates the attempt, settles
 every one of the attempt's own requests `rejected`
@@ -295,7 +297,8 @@ every one of the attempt's own requests `rejected`
 - the caller proved through Temporal that the attempt's exact activity is
   settled;
 - the attempt closed `interrupted_recoverable` through its own
-  `worker_shutdown` recovery request, or by worker death, with no Pause/Steer
+  `worker_shutdown` recovery request, by worker death, or by returning without
+  settling its turn, with no Pause/Steer
   interruption row, at least the turn worker's process-exit deadline ago (the
   control worker passes `workerProcessExitDeadlineMs` from the turn shutdown
   timing; without it nothing is settled);
@@ -3390,6 +3393,38 @@ statement trigger and rejects any non-contiguous batch. This is a rolling
 dual-write/parity phase, not the allocator cutover: writers must keep locking
 and updating `sessions.lastSequence` until Pause/Steer admission and every event
 writer share the narrow cursor lock.
+
+The cursor row also carries `project_list_key` (migrations 2175 to 2180): the
+project list that shows the chat, so an index can hold each project's chats in
+activity order for `view=project_chats`. Triggers write it with every change of
+the session, in the same transaction; nothing else may. It only narrows what is
+read. Access and filters are still decided on the `sessions` row, so a wrong key
+can hide a chat from the preview but never show one the caller may not see. A
+key can differ from its session only if triggers were bypassed (for example a
+restore with `session_replication_role = replica`). The next change of the
+session's project, archive state or visibility repairs its key. To repair all
+keys, run this as a role that bypasses row-level security; it reports how many
+were wrong, and it can be repeated:
+
+```sql
+WITH chat AS MATERIALIZED (
+  SELECT id, CASE
+      WHEN channel_id IS NULL OR parent_session_id IS NOT NULL OR archived_at IS NOT NULL
+        OR content_archive_state IS NOT NULL OR site_access_root_id IS NOT NULL THEN NULL
+      WHEN visibility = 'workspace_shared' THEN channel_id::text
+      ELSE channel_id::text || ':' || owner_organization_membership_id::text || ':' || owner_subject_id
+    END AS list_key
+  FROM sessions ORDER BY id FOR SHARE
+)
+UPDATE session_event_cursors cursor SET project_list_key = chat.list_key
+FROM chat
+WHERE cursor.session_id = chat.id
+  AND cursor.project_list_key IS DISTINCT FROM chat.list_key;
+```
+
+That statement holds every session until it commits, so on a large installation
+run it per workspace (`WHERE workspace_id = …` in `chat`).
+
 Generic appends and operation-keyed Agent Message/Steer commands retry PostgreSQL
 `40P01`/`40001` only around their bounded, idempotent persistence transaction.
 The pre-inference turn claim follows the same rule around its complete
@@ -4923,10 +4958,12 @@ also accepts `commandIds` (up to eight) with `waitFor: "all"` (default) or
 `"any"`, and an optional cursor per command; the output budget is split across
 them. A wait ends when the commands settle, at its deadline, on a pending Steer
 for the caller's turn, or on abort, never on new output alone; finish events are
-live hints rather than command-state authority, and waits recheck durable
-command state (reauthorizing) when the bus recovers from a gap, a second after
-they start and then every five seconds; without working live events they recheck
-every second. The output is read once at the end, on fresh authorization. For a command of the turn's own sandbox, the worker first
+live hints rather than command-state authority. While they arrive, a wait
+rechecks durable command state (reauthorizing) after one second and then every
+ten, and at once when the event bus reports a gap in its delivery; without live
+events it rechecks once a second. So every path that settles a command must
+publish its committed finish event, those for a lost sandbox included. The
+output is read once at the end, after another authorization. For a command of the turn's own sandbox, the worker first
 reads it (which authorizes), refreshes it from the sandbox, then holds one API
 request for the whole wait and refreshes the command once a second beside it
 (`packages/runtime/src/command-read-refresh.ts`). A refresh that fails closed
@@ -5946,6 +5983,19 @@ A per-turn redispatch counter persisted on the turn row (ceiling 3) breaks
 crash loops: the transaction that exceeds the ceiling appends the failure
 events and fails the exact turn/session, and the workflow performs no second
 split failure settlement.
+
+**An attempt that returns without settling its turn is not a worker death.**
+Losing a settlement race, or a wait that could not be armed, ends the activity
+normally with status `cancelled` while its attempt row may still be open. The
+result names the exit (`exitReason`) and the worker logs one line, "Turn
+attempt ended without settling its turn". The workflow passes it on as
+`returned` to `recoverDispatch`, which closes the exact attempt and requests
+recovery with reason `attempt_returned`. The turn is tried again after one
+second, doubling to a minute with every such end in a row
+(`metadata.returnedAttempts`); the tenth in a row fails the turn with
+`attempt_returned_exhausted` and the last exit. Any other end in between starts
+that count again, and the worker-death ceiling is never touched. If the attempt
+was settled meanwhile, the recovery is a stale no-op.
 
 **Try again retains the failed logical turn.** `POST
 /v1/workspaces/:workspaceId/sessions/:sessionId/retry` and SDK

@@ -977,6 +977,8 @@ read-write) or create a managed vault with
   `provider_conflict`.
 - `DELETE /connections/:connectionId/1password` unlinks every vault linked
   through the connection, then revokes it. Nothing is deleted in 1Password.
+  Removing an organization's connection needs organization administration, also
+  through `DELETE /connections/:connectionId`.
 - Opengeni mirrors item metadata, including a username display hint when the
   provider already has it in its inventory. This hint is encrypted with the
   existing vault envelope key, bounded to 1,024 characters (empty or longer hints are

@@ -224,7 +224,10 @@ The same list serves a person's own logins, model subscriptions and machines:
 `GET /v1/workspaces/:workspaceId/own-resources/reach?resourceKind=&resourceId=`
 returns each workspace with `on`, `alwaysOn` and `canChange`, Personal first,
 and `PUT` on the same path with `{ resourceKind, resourceId, on }` turns it on
-or off in the path's workspace. `resourceKind` is `connection`,
+or off in the path's workspace. For a machine that is on, `GET` also gives
+`chatsUsingIt: { count, working }`: the caller's chats there that lose it when
+it is turned off, and how many are working on it now. It is absent when they
+can't be counted. `resourceKind` is `connection`,
 `subscription_connection` or `connected_machine` (the machine's enrollment id).
 Anything that isn't the caller's own answers `404`; turning a login or plan off
 in its owner's Personal workspace answers `422`.
@@ -356,7 +359,7 @@ integration).
   when both have one, else the email), at most 100. One token's refusal
   doesn't prove the grant ended (a password change, the per-client token cap
   or an unused token's expiry ends only that token), so the broker then
-  refreshes each one with its own token under its own refresh lock and
+  refreshes each one with its own token under its own refresh lease and
   version check, detached from the failing request. Only a connection whose
   own refresh is refused moves to `needs_reauth`, through the normal path
   (provider adapter, or the generic transition with
@@ -581,7 +584,7 @@ the server-written `connections.oauth_client` column
   secret, or to a `tokenEndpoint` written into metadata, and the next release
   that knows the binding refreshes it normally. A new sign-in carries no
   client ID or token endpoint over from the connection's metadata. Every refresh reads the app's current
-  secret and auth method under the refresh lock, so an administrator's
+  secret and auth method under the refresh lease, so an administrator's
   rotation takes effect without a new sign-in. Refresh fails closed, before
   any request, once the app is removed (even if it is set up again, which
   gives it a new generation) or names a different client ID or token

@@ -51,6 +51,9 @@ export const KNOWLEDGE_INDEX_ACTIVITY_TIMEOUT_MS = 5 * MINUTE;
 export const KNOWLEDGE_INDEX_HARD_STOP_MS = KNOWLEDGE_INDEX_ACTIVITY_TIMEOUT_MS - 30 * SECOND;
 export const KNOWLEDGE_INDEX_PASS_BUDGET_LIMIT_MS = KNOWLEDGE_INDEX_HARD_STOP_MS - 30 * SECOND;
 
+/** The engine gives up a session turn whose worker sent no heartbeat for this long. */
+export const TURN_ACTIVITY_HEARTBEAT_TIMEOUT_MS = 2 * MINUTE;
+
 // The sandbox reaper's timing contract (apps/worker/src/sandbox-reaper-contract.ts re-exports it).
 export const SANDBOX_REAPER_SCAN_ACTIVITY_TIMEOUT_MS = 5 * MINUTE;
 export const SANDBOX_DRAIN_FAST_ACTIVITY_TIMEOUT_MS = 5 * MINUTE;

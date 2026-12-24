@@ -195,6 +195,27 @@ A file whose row is also still there, such as another member's private file, was
 kept on purpose. If the query or the listing shows anything else, keep both
 results and contact the maintainers; there is no repair command yet.
 
+## Stored files of deleted workspaces (2172)
+
+The migration is rolling and needs no configuration. Deleting a workspace now
+also removes its uploaded and generated files, recordings, app pages, captures,
+browser state and feedback screenshots from object storage. Until now only app
+package files and Site Data files went. It works from the moment the migration
+has run, also for a workspace the previous release deletes.
+
+The API removes the files after the deletion, at most 64 a second per replica.
+A workspace with 100,000 files therefore takes about half an hour or more, and
+its deletion takes a few seconds longer. Rows in
+`workspace_deletion_cleanup_outbox` show what is left, and `last_error` why
+something failed. A person's private files are not the workspace's and stay.
+
+Files of workspaces deleted earlier are still in the bucket, and no row names
+them any more. To find them, list the workspace ids under `workspaces/`,
+`workspace-captures/` and `feedback/<account_id>/`, and compare them with the
+`workspaces` table. Keep any object that `files.object_key` or
+`editable_artifact_blob_refs.object_reference` still names. There is no command
+for this yet.
+
 ## Azure AI Foundry connections and endpoint request options (2080)
 
 The migration is rolling: it adds two nullable columns (`compatible_auth_header`,
@@ -1741,6 +1762,49 @@ and a turn worker, steady state):
 
 Set server parameters through `postgres.parameters` for the chart's Postgres
 or your provider's server parameters for managed Postgres.
+
+#### Parallel upgrades
+
+Only one upgrade of a database runs at a time. A second one prints
+`[migrate] Waiting for another upgrade of this database to finish.` and starts
+when the first ends. After 30 minutes it fails without changing anything, and
+the migration Job's retries try again. A wait does not block the running
+application.
+
+Helm usually times out before that. The Job keeps waiting and may still upgrade
+the database later, even after `--atomic` has rolled the release back. Check
+`kubectl logs job/<release>-migrate` (`job/<release>-opengeni-migrate` when the
+release name does not contain `opengeni`), or run `helm upgrade` again to
+replace the Job.
+
+An upgrade from a release without this message can still deadlock while it waits
+behind a newer one, and one of the two fails with `deadlock detected` (40P01).
+When upgrading an existing database that is usually the older release's job; on
+a fresh install it is usually the newer one. Run the failed one again: it
+continues where it stopped and rebuilds an index left invalid.
+
+Point `OPENGENI_MIGRATIONS_DATABASE_URL` directly at PostgreSQL, not at a
+transaction-mode pooler such as PgBouncer. Such a pooler can move the upgrade to
+a server session without the lock, which stops it, and can keep the lock on a
+pooled session after the upgrade has ended.
+
+If the upgrade fails with `CONNECTION_ENDED` or `CONNECTION_CLOSED`, it lost its
+database connection. Check the database, then run the upgrade again.
+
+If an upgrade waits while no other one is running, find the session that holds
+the lock with this query, run in that database:
+
+```sql
+SELECT a.pid, a.usename, a.application_name, a.client_addr, a.state, a.query_start, a.query
+FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+WHERE l.locktype = 'advisory' AND l.classid = 0 AND l.objid = 727458
+  AND l.objsubid = 1 AND l.granted
+  AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database());
+```
+
+A Job that was killed keeps the lock until its last statement ends. If the
+session is left over, end it with `SELECT pg_terminate_backend(<pid>);`.
+Ending another role's session may need a database administrator.
 
 ### Database identities and runtime posture
 
@@ -6112,9 +6176,22 @@ plus the callout account/user names. The relay process itself listens on
 `OPENGENI_RELAY_BIND`, and serves `GET /metrics` only on
 `OPENGENI_RELAY_METRICS_BIND` when that is set (see Service endpoints below).
 The relay's non-secret tuning
-knobs are `OPENGENI_RELAY_RING_FRAMES`, `OPENGENI_RELAY_SPLICE_BUFFER`,
+knobs are `OPENGENI_RELAY_RING_FRAMES`, `OPENGENI_RELAY_RING_BYTES`,
+`OPENGENI_RELAY_SPLICE_BUFFER`, `OPENGENI_RELAY_SPLICE_BUFFER_BYTES`,
+`OPENGENI_RELAY_STALL_TIMEOUT_SECS`,
 `OPENGENI_RELAY_RATE_BURST_BYTES`, `OPENGENI_RELAY_RATE_BYTES_PER_SEC`, and
-`OPENGENI_RELAY_PAIR_TIMEOUT_SECS`. A missing token secret makes the relay reject
+`OPENGENI_RELAY_PAIR_TIMEOUT_SECS`. The two ring settings bound what each channel
+direction keeps for replay after a reconnect: the most recent 1024 frames or
+16 MiB of frame data, whichever is reached first. The two splice settings bound
+what waits to be written to one connection (256 messages or 4 MiB). At that bound
+a picture stream drops its oldest waiting frames and keeps the newest; terminal
+output and all input are never dropped, and the relay stops reading from the
+sender until there is room. A connection that takes nothing for the stall timeout
+(10 seconds) while terminal data or input waits is disconnected, so its sender
+continues, and resumes from the replay buffer when it reconnects. A slow connection
+that keeps reading stays connected: the relay sends it regular WebSocket pings, and
+each answer counts as taking data. A proxy in front of the relay must pass pings and
+their answers through, or answer them itself. A missing token secret makes the relay reject
 every connection (fail-closed).
 
 ### Agent binary distribution

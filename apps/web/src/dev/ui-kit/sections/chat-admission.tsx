@@ -123,6 +123,28 @@ const STATES: {
     allow: true,
   },
   {
+    part: "machine-off-owner",
+    label: "Your machine is turned off in this workspace",
+    session: blocked("personal_resource_grant_required"),
+    access: access({
+      queuedTurnNotApprovedHere: false,
+      queuedTurnApprovedMachines: [],
+      turnedOffHere: true,
+    }),
+    allow: true,
+  },
+  {
+    part: "machine-off-member",
+    label: "Someone else's machine is turned off in this workspace",
+    session: blocked("personal_resource_grant_required"),
+    access: access({
+      isOwner: false,
+      queuedTurnNotApprovedHere: false,
+      queuedTurnApprovedMachines: [],
+      turnedOffHere: true,
+    }),
+  },
+  {
     part: "machine-access-owner-paused",
     label: "Your machine isn't allowed, and the chat is paused",
     session: paused(blocked("personal_resource_grant_required")),

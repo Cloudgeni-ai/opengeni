@@ -9,11 +9,9 @@ use std::str::FromStr as _;
 use std::time::Duration;
 
 use compute_fleet::{AnsweredAt, HostEpoch, HostId, HostState, OwnerEpoch, Ownership, Sends};
-use compute_protocol::fleet::{
-    Capacity, HostInfo, Register, Renew, Report, Ruling, Verdict as Wire,
-};
+use compute_protocol::fleet::{Capacity, Register, Renew, Report, Ruling, Verdict as Wire};
 use compute_protocol::host::{Id, ImageId};
-use deadpool_postgres::{ClientWrapper, Manager, ManagerConfig, Pool, RecyclingMethod, Runtime};
+use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod, Runtime};
 use serde_json::Value;
 use tokio_postgres::Row;
 use tokio_postgres::types::{Json, ToSql};
@@ -24,8 +22,10 @@ use super::{
     Spec, Store, StoreError, TEMPLATE_PREFIX, TemplateRow, Write, admits, rule,
 };
 
+mod arriving;
 mod connect;
 mod drains;
+mod hosts;
 mod images;
 mod leadership;
 mod lifecycles;
@@ -36,6 +36,8 @@ mod schema;
 mod templates;
 
 use connect::{OPEN_WITHIN, bounded};
+use hosts::{HOST_COLUMNS, host_row, state_of};
+pub use leadership::{PostgresDrain, PostgresLead};
 
 /// The advisory lock the leader holds for as long as its connection lives.
 const LEADER_LOCK: i64 = 7_231_402;
@@ -49,13 +51,6 @@ const SANDBOX_READ: &str = "id, team, spec, metadata, owner, epoch, taken, \
      unanswered_epoch, unanswered_stamp, landed_epoch, landed_host_epoch, landed_seq, \
      class, created_ms, version, whole_epoch, lost";
 
-/// A host's row as read, with when the leader drained it while it does
-/// ([`HostRow::leader_drained_ms`]), and when it took it back as too slow
-/// to drain ([`HostRow::taken_back_ms`]; `drains.rs` writes it).
-const HOST_COLUMNS: &str = "id, info, epoch, state, renewals, seq, capacity, run, restarts, \
-     changed, case when state = 'draining' and drained_by = 'leader' then drained_at end \
-     as leader_drained, case when drained_by = 'taken_back' then drained_at end as taken_back";
-
 /// Whether the owner a sandbox write names, its parameter `param`, is
 /// lost: given up on, or not a host the store has (one given up on and
 /// since forgotten). The live row is locked against giving up on it: a
@@ -63,13 +58,16 @@ const HOST_COLUMNS: &str = "id, info, epoch, state, renewals, seq, capacity, run
 /// give-up waits for the write and then clears the owner it wrote. A write
 /// naming no owner is never refused. A draining host counts as lost to a
 /// write that would give it a sandbox: to an insert, and to a replace of
-/// sandbox `sandbox` (its id's parameter) that it does not own as stored.
-/// The lock orders the write with the drain, as with a give-up.
-fn owner_lost(param: u8, sandbox: Option<u8>) -> String {
-    let kept = sandbox.map_or_else(String::new, |sandbox| {
+/// sandbox `kept.0` (its id's parameter) that it does not own as stored, or
+/// that it owns but is given anew, taken under another epoch than the
+/// stored one (`kept.1`, that epoch's parameter). The lock orders the write
+/// with the drain, as with a give-up.
+fn owner_lost(param: u8, kept: Option<(u8, u8)>) -> String {
+    let kept = kept.map_or_else(String::new, |(sandbox, taken)| {
         format!(
             " or (state = 'draining' and exists (select 1 from compute_sandboxes \
-             where id = ${sandbox}::text and owner = ${param}::bigint))"
+             where id = ${sandbox}::text and owner = ${param}::bigint \
+             and taken = ${taken}::bigint))"
         )
     });
     format!(
@@ -98,11 +96,6 @@ fn write_of(row: &Row) -> Write {
 pub struct PostgresStore {
     pool: Pool,
 }
-
-/// The leader's own connection, which holds the advisory lock; dropping it
-/// closes the connection and so releases the lock.
-#[derive(Debug)]
-pub struct PostgresLead(ClientWrapper);
 
 /// A database error, with its causes: what Postgres said is the source of
 /// the client's error.
@@ -183,42 +176,6 @@ fn nonce(attempt: u64) -> i64 {
 /// A stored attempt back as the nonce it was.
 fn nonce_of(stored: i64) -> u64 {
     u64::from_ne_bytes(stored.to_ne_bytes())
-}
-
-fn state_name(state: HostState) -> &'static str {
-    match state {
-        HostState::Live => "live",
-        HostState::Draining => "draining",
-        HostState::Lost => "lost",
-    }
-}
-
-fn state_of(name: &str) -> Result<HostState> {
-    match name {
-        "live" => Ok(HostState::Live),
-        "draining" => Ok(HostState::Draining),
-        "lost" => Ok(HostState::Lost),
-        other => Err(corrupt(format!("host state {other}"))),
-    }
-}
-
-fn host_row(row: &Row) -> Result<HostRow> {
-    let Json(info): Json<HostInfo> = row.try_get("info").map_err(corrupt)?;
-    let Json(capacity): Json<Capacity> = row.try_get("capacity").map_err(corrupt)?;
-    Ok(HostRow {
-        id: HostId(small(row.try_get("id").map_err(corrupt)?)?),
-        info,
-        epoch: HostEpoch(small(row.try_get("epoch").map_err(corrupt)?)?),
-        state: state_of(row.try_get("state").map_err(corrupt)?)?,
-        renewals: small(row.try_get("renewals").map_err(corrupt)?)?,
-        seq: small(row.try_get("seq").map_err(corrupt)?)?,
-        capacity,
-        run: optional(row, "run")?,
-        restarts: small(row.try_get("restarts").map_err(corrupt)?)?,
-        changed: small(row.try_get("changed").map_err(corrupt)?)?,
-        leader_drained_ms: optional(row, "leader_drained")?,
-        taken_back_ms: optional(row, "taken_back")?,
-    })
 }
 
 fn optional(row: &Row, column: &str) -> Result<Option<u64>> {
@@ -592,6 +549,7 @@ impl PostgresStore {
 
 impl Store for PostgresStore {
     type Lead = PostgresLead;
+    type Drain = PostgresDrain;
 
     async fn register(&self, register: &Register) -> Result<Admission> {
         let mut client = self.client().await?;
@@ -731,6 +689,10 @@ impl Store for PostgresStore {
         self.try_lead_now().await
     }
 
+    async fn try_drain(&self, host: HostId) -> Result<Option<PostgresDrain>> {
+        self.try_drain_now(host).await
+    }
+
     async fn leads(&self, lead: &mut PostgresLead) -> bool {
         !lead.0.is_closed() && lead.0.simple_query("select 1").await.is_ok()
     }
@@ -798,7 +760,7 @@ impl Store for PostgresStore {
                      landed_epoch = $8, landed_host_epoch = $9, landed_seq = $10, class = $11, \
                      whole_epoch = $13, {}, version = version + 1 where id = $1 and version = $12 \
                      and not exists (select 1 from owner where lost) returning 1) {WRITTEN}",
-                    owner_lost(3, Some(1)),
+                    owner_lost(3, Some((1, 5))),
                     lost::left(3, 4)
                 ),
                 &[

@@ -4,13 +4,15 @@ import { rawRows, withRlsContext, type Database } from "./database";
 /**
  * Objects outside Postgres that a deleted workspace still owns (migration
  * 1908, docs/site-data.md "Workspace deletion"): its Site SQL databases in
- * Durable Objects and its stored app package and Site Data files. The
- * deletion transaction records one row per object next to the cascade,
- * pre-claimed by the request that deletes the workspace; the row is deleted
- * once its object is gone, and released with a backoff when removing it
- * fails. Rows are read and written under their own workspace's row-level
- * security, except `listDueWorkspaceDeletionCleanups`, which lists due rows
- * across workspaces through a read-only policy outside any workspace context.
+ * Durable Objects and its stored files. The deletion transaction records one
+ * row per object next to the cascade. The Site SQL databases, app package and
+ * Site Data files are pre-claimed by the request that deletes the workspace;
+ * `complete_workspace_temporal_connector_cleanups` records the rest unclaimed,
+ * as the owner (migration 2172). The row is deleted once its object is gone,
+ * and released with a backoff when removing it fails. Rows are read and written
+ * under their own workspace's row-level security, except
+ * `listDueWorkspaceDeletionCleanups`, which lists due rows across workspaces
+ * through a read-only policy outside any workspace context.
  */
 
 export type WorkspaceDeletionCleanupKind = "site_sql" | "object";
@@ -63,10 +65,12 @@ function claimFrom(row: CleanupRow, claimId: string): WorkspaceDeletionCleanupCl
 
 /**
  * Inside the workspace deletion transaction, after the workspace row is
- * locked against new children and before the cascade: record every external
- * object of the workspace, claimed by `claimId`. Stored files are recorded
- * even while object storage is not configured (`objectBucket` null): their
- * rows are the only record of them, and the cascade deletes those.
+ * locked against new children and before the cascade: record the external
+ * objects that the request removes itself, claimed by `claimId`. The database
+ * records the others (`complete_workspace_temporal_connector_cleanups`). Stored
+ * files are recorded even while object storage is not configured
+ * (`objectBucket` null): their rows are the only record of them, and the
+ * cascade deletes those.
  */
 export async function recordWorkspaceDeletionCleanups(
   tx: Database,

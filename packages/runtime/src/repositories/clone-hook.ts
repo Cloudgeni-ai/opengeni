@@ -11,6 +11,7 @@ import {
 import {
   gitTokenSeedExportPrefix,
   runtimeGitHttpBrokerRouteDescriptors,
+  unavailableRepositories,
 } from "../git/credential-bindings";
 import type { GitTokenSeeds } from "../git/credential-seeds";
 import { personalGitHubGatewayDescriptor } from "../git/personal-github";
@@ -44,6 +45,8 @@ import {
   repositoryRecoveryNoticeToken,
 } from "./recovered-folders";
 
+const GH_GATEWAY_KIT_SEED_ENV = "OPENGENI_GH_GATEWAY_KIT_SEED";
+
 /**
  * The optional repositories the clone script reported as skipped, as their
  * workspace-relative mount paths. Only this hook's own optional resources
@@ -69,6 +72,24 @@ function skippedOptionalRepositoryPaths(
     }
   }
   return [...skipped].sort();
+}
+
+/** Tells the model which repositories this turn has no Git access to, and why. */
+function unavailableRepositoriesNote(
+  unavailable: ReadonlyMap<Extract<ResourceRef, { kind: "repository" }>, string>,
+): string {
+  const byReason = new Map<string, string[]>();
+  for (const [resource, reason] of unavailable) {
+    const folders = byReason.get(reason) ?? [];
+    folders.push(`/workspace/${resourceMountPath(resource)}`);
+    byReason.set(reason, folders);
+  }
+  return [...byReason]
+    .map(
+      ([reason, folders]) =>
+        `Not cloned or updated in this turn: ${folders.sort().join(", ")}. ${reason}`,
+    )
+    .join("\n");
 }
 
 export async function runRepositoryCloneHook(
@@ -123,9 +144,21 @@ export async function runRepositoryCloneHook(
           : {}),
       },
     );
+    const unavailable = unavailableRepositories(resources, gitCredentialBindings);
+    if (unavailable.size > 0) {
+      console.warn("[sandbox] repositories without Your GitHub access were not cloned or updated", {
+        unavailableCount: unavailable.size,
+        repositoryCount: resources.length,
+      });
+      context.onSetupNotice?.(unavailableRepositoriesNote(unavailable));
+    }
     // Per run, inline with the seeds, so the staged program stays reusable.
     const noticeToken = repositoryRecoveryNoticeToken();
+    // With no broker seed to name, the program is reusable: only the kit's
+    // random path changes per run, so it goes inline too.
+    const kitSeedInline = stagedBrokerSeeds.staged.length === 0 && stagedBrokerSeeds.ghGatewayKit;
     const seedPrefix = [
+      ...(kitSeedInline ? [`export ${GH_GATEWAY_KIT_SEED_ENV}=${shellQuote(kitSeedInline)}`] : []),
       gitTokenSeedExportPrefix(gitTokenSeeds),
       gitCredentialBindingSeedExportPrefix(gitCredentialBindings),
       `export OPENGENI_REPOSITORY_NOTICE_TOKEN=${noticeToken}`,
@@ -138,7 +171,12 @@ export async function runRepositoryCloneHook(
       resources,
       gitCredentialBindings,
       stagedBrokerSeeds.staged,
-      { ...options, ghGatewayKitSeed: stagedBrokerSeeds.ghGatewayKit },
+      {
+        ...options,
+        ghGatewayKitSeed: kitSeedInline
+          ? { env: GH_GATEWAY_KIT_SEED_ENV }
+          : stagedBrokerSeeds.ghGatewayKit,
+      },
     );
     const runClone = (cmd: string) =>
       runSandboxLifecycleCommand(

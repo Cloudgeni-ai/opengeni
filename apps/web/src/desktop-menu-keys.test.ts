@@ -11,13 +11,22 @@ import {
   chordAccelerator,
 } from "../../../packages/react/src/app/lib/actions/chords";
 import {
+  canChangeShortcut,
+  removeShortcut,
+  resolveShortcuts,
+  setShortcut,
+  shortcutsFor,
+} from "../../../packages/react/src/app/lib/actions/custom-shortcuts";
+import { shortcutRefusal } from "../../../packages/react/src/app/lib/actions/key-owners";
+import {
   appActions,
   menuChord,
   menuOwnedChord,
 } from "../../../packages/react/src/app/lib/actions/registry";
 
 mock.module("electron", () => ({ ...electronStub, app: { isPackaged: false } }));
-const { applicationMenuTemplate } = await import("../../../packages/desktop/src/main/menu");
+const { applicationMenuTemplate, readMenuActions } =
+  await import("../../../packages/desktop/src/main/menu");
 
 type Platform = "darwin" | "linux" | "win32";
 
@@ -107,7 +116,11 @@ function menuAccelerators(
   });
 }
 
-function menuKeys(platform: Platform): Map<string, string> {
+function menuKeys(
+  platform: Platform,
+  /** False: the menu bar's own items only, without the page's keys. */
+  pageKeys = true,
+): Map<string, string> {
   const chordPlatform = platform === "darwin" ? "mac" : "other";
   const template = applicationMenuTemplate({
     productName: "Opengeni",
@@ -129,7 +142,7 @@ function menuKeys(platform: Platform): Map<string, string> {
         id: action.id,
         label: action.id,
         section: action.desktopMenu!,
-        accelerator: menuChord(action, chordPlatform),
+        accelerator: pageKeys ? menuChord(action, chordPlatform) : null,
         enabled: true,
       })),
     updates: { state: { kind: "idle" }, run: () => undefined },
@@ -147,6 +160,16 @@ function menuKeys(platform: Platform): Map<string, string> {
   }
   return keys;
 }
+
+/** Every key a keyboard has that could be part of a shortcut. */
+const CODES = [
+  ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").map((letter) => `Key${letter}`),
+  ..."0123456789".split("").map((digit) => `Digit${digit}`),
+  ...Array.from({ length: 24 }, (_, index) => `F${index + 1}`),
+  ..."Up Down Left Right".split(" ").map((side) => `Arrow${side}`),
+  ..."PageUp PageDown Home End Space Enter Delete Comma Period Slash Backslash".split(" "),
+  ..."BracketLeft BracketRight Semicolon Quote Minus Equal Backquote IntlBackslash".split(" "),
+];
 
 const realPlatform = process.platform;
 function onPlatform(platform: NodeJS.Platform) {
@@ -180,4 +203,56 @@ describe("desktop menu bar and page shortcuts", () => {
       }
     });
   }
+
+  for (const platform of ["darwin", "linux", "win32"] as const) {
+    test(`on ${platform}, nobody can choose a menu bar key, and the menu bar takes every key they can`, () => {
+      onPlatform(platform);
+      try {
+        const chordPlatform = platform === "darwin" ? "mac" : "other";
+        const keys = menuKeys(platform, false);
+        // Only development builds have it.
+        keys.delete(normalize("Alt+Cmd+I", platform));
+        const newChat = appActions().find((action) => action.id === "chat.new")!;
+        const wrong: string[] = [];
+        let chosen = 0;
+        for (const code of CODES) {
+          for (let bits = 0; bits < 16; bits++) {
+            const key = {
+              code,
+              ...(bits & 1 ? { mod: true } : {}),
+              ...(bits & 2 ? { shift: true } : {}),
+              ...(bits & 4 ? { alt: true } : {}),
+              ...(bits & 8 ? { control: true } : {}),
+            };
+            if (key.control && chordPlatform !== "mac") continue;
+            if (shortcutRefusal(key, "desktop", chordPlatform)) continue;
+            chosen++;
+            const owner = keys.get(normalize(chordAccelerator(key), platform));
+            if (owner) wrong.push(`can choose ${owner}`);
+            const changes = setShortcut({}, newChat, key, chordPlatform);
+            const chords = shortcutsFor(
+              resolveShortcuts(changes, "desktop", chordPlatform),
+              newChat.id,
+            );
+            const accelerator = menuChord(newChat, chordPlatform, chords);
+            // The menu bar drops every item over one key it can't read.
+            const item = { id: newChat.id, label: "New chat", section: "file", accelerator };
+            if (!readMenuActions([{ ...item, enabled: true }])) wrong.push(`menu: ${accelerator}`);
+          }
+        }
+        expect(chosen).toBeGreaterThan(100);
+        expect(wrong).toEqual([]);
+      } finally {
+        onPlatform(realPlatform);
+      }
+    });
+  }
+
+  test("an action without its key has none in the menu bar", () => {
+    for (const action of appActions()) {
+      if (!action.desktopMenu || !canChangeShortcut(action)) continue;
+      const shortcuts = resolveShortcuts(removeShortcut({}, action), "desktop", "mac");
+      expect(menuChord(action, "mac", shortcutsFor(shortcuts, action.id))).toBeNull();
+    }
+  });
 });

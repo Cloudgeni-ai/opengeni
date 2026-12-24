@@ -466,6 +466,14 @@ pub enum Input {
         /// its process ended unsaved.
         keep: bool,
     },
+    /// The sandbox is to leave this host soon: its next checkpoint is due
+    /// at once, while it runs or as soon as it does, if its rules checkpoint
+    /// it ([`crate::SleepRules::checkpoint_every`]), so little is left to
+    /// copy when it goes. Its later ones follow its rules again.
+    Checkpoint {
+        /// The sandbox.
+        sandbox: SandboxId,
+    },
     /// Boot the sandbox afresh from its disk where it is: any step under
     /// way that would keep or bring back its running programs is
     /// cancelled, its VM, if it has one, ends without being saved
@@ -1036,6 +1044,12 @@ impl Host {
                 level,
                 keep,
             } => self.asked_to_sleep(sandbox, level, keep),
+            Input::Checkpoint { sandbox } => {
+                if let Some(slot) = self.sandboxes.get_mut(&sandbox) {
+                    slot.copy_asked = Some(now);
+                    self.mark(sandbox);
+                }
+            }
             Input::Restart { sandbox } => self.restart(sandbox),
             Input::Tick => {}
         }

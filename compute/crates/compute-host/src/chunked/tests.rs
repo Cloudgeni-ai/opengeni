@@ -15,6 +15,7 @@ use futures::TryStreamExt as _;
 
 mod over_image;
 mod packs;
+mod same_blocks;
 
 /// The key `chunk` is stored under by an archive of `store` this hour.
 fn stored_key(store: &Chunked, chunk: &EncodedChunk) -> String {
@@ -53,6 +54,7 @@ fn files(dir: &Path, memory: bool) -> SavedFiles {
         }),
         profile: None,
         image: None,
+        disk_chunks: None,
     }
 }
 
@@ -1276,6 +1278,7 @@ fn made_from(
         memory: None,
         profile: None,
         image: Some(image),
+        disk_chunks: None,
     }
 }
 

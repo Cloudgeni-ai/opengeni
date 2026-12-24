@@ -4,7 +4,6 @@ import { z } from "zod";
 export { HostMcpCreateSelections, type HostMcpCreateSelection } from "./sessions/creation";
 import { McpServerConnectionRef } from "./connections/mcp-accounts";
 import { SessionTenancyVisibility, ManagedUserResourceGrantMode } from "./access/user-resources";
-import { stableJson } from "./sessions/resource-merging";
 import { ConnectionUseAuthoritySnapshot } from "./connection-authority";
 import { ExternalIdentity } from "./external-identities";
 export const HostMcpOwnerSubject = /* @__PURE__ */ defineSchema(() =>
@@ -27,8 +26,13 @@ export const HostMcpBindingDefinition = /* @__PURE__ */ defineSchema(() =>
         .url()
         .max(4096)
         .refine((value) => {
-          const url = new URL(value);
-          return url.protocol === "https:" && !url.username && !url.password && !url.hash;
+          // Zod runs this check even when `.url()` already refused the value.
+          try {
+            const url = new URL(value);
+            return url.protocol === "https:" && !url.username && !url.password && !url.hash;
+          } catch {
+            return false;
+          }
         }, "Host binding requires an HTTPS destination without userinfo or fragment")
         .transform((value) => new URL(value).toString()),
       connectionRef: McpServerConnectionRef,
@@ -52,46 +56,6 @@ export const HostMcpBindingDefinition = /* @__PURE__ */ defineSchema(() =>
     }),
 );
 export type HostMcpBindingDefinition = z.infer<typeof HostMcpBindingDefinition>;
-
-/** Configuration ceiling, never execution authority. The complete destination
- * and provider/scope/resource selection stay exact; only the account identifier
- * is chosen by a captured owner grant in explicit accepted-turn mode. */
-export type HostMcpBindingSelection = {
-  serverId: string;
-  destinationUrl: string;
-  connectionRef: McpServerConnectionRef;
-};
-
-export function hostMcpBindingMatchesSelection(
-  binding: { id: string; generation: number; definition: HostMcpBindingDefinition },
-  selection: HostMcpBindingSelection,
-): boolean {
-  const parsed = McpServerConnectionRef.safeParse(selection.connectionRef);
-  if (!parsed.success || !parsed.data.hostBinding) return false;
-  const { hostBinding, ...configuredRef } = parsed.data;
-  const definition = HostMcpBindingDefinition.safeParse(binding.definition);
-  if (!definition.success) return false;
-  let destinationUrl: string;
-  try {
-    destinationUrl = new URL(selection.destinationUrl).toString();
-  } catch {
-    return false;
-  }
-  if (
-    selection.serverId !== definition.data.serverId ||
-    destinationUrl !== definition.data.destinationUrl
-  )
-    return false;
-  if ("selection" in hostBinding) {
-    const { connectionId: _connectionId, ...selectedRef } = definition.data.connectionRef;
-    return stableJson(configuredRef) === stableJson(selectedRef);
-  }
-  return (
-    binding.id === hostBinding.bindingId &&
-    binding.generation === hostBinding.generation &&
-    stableJson(configuredRef) === stableJson(definition.data.connectionRef)
-  );
-}
 
 export const CreateHostMcpBindingRequest = /* @__PURE__ */ defineSchema(() =>
   z

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect } from "react";
+import { useContext, useEffect, useLayoutEffect } from "react";
 import type { OlderHistoryLoader } from "../../older-history";
 import { timelineAnchorCorrection, timelineHasSelection } from "../timeline-anchor";
 import { animateTimelineSettlement } from "../timeline-settlement";
@@ -6,6 +6,7 @@ import type { TimelineFollow } from "./follow";
 import type { LiveFolds } from "./live-folds";
 import type { TimelinePin } from "./pin";
 import type { ReaderInput } from "./reader-input";
+import { TimelineReadingPlaceContext } from "./reading-place";
 import type { ReadingState } from "./reading-state";
 import {
   OLDER_PREFETCH_MARGIN_PX,
@@ -124,7 +125,7 @@ export function useTimelineLayout({
     stopFollow,
   } = pin;
   const { snapToBottom } = input;
-  const { requestOlderIfUnderfilled, scheduleQuestionNav, driveFollow } = follow;
+  const { requestOlderIfUnderfilled, scheduleQuestionNav, driveFollow, placeHeldRef } = follow;
 
   // The single post-commit scroll authority. Runs after EVERY commit (no dep
   // list): any commit may change content height, and the decision is cheap.
@@ -228,6 +229,8 @@ export function useTimelineLayout({
         applyPinned(true);
         snapToBottom(node);
       }
+    } else if (placeHeldRef.current && !pinnedRef.current) {
+      // Just reopened where its reader was: that place is already set above.
     } else if (committedZeroOverlapOlderReplacement) {
       // An oldest-directed bounded page can replace every previously mounted
       // row. Its receipt is the only causal proof that this is backward
@@ -406,8 +409,11 @@ export function useTimelineLayout({
   // First paint / session remount: keep the scroller hidden, snap to tip for
   // two animation frames (late sync layout), then reveal. Does not change the
   // live tip-follow law used once `revealed` is true.
+  // A timeline reopened where its reader was shows nothing else first: it is
+  // revealed at that place, or here once the place turns out to be gone.
+  const restoring = useContext(TimelineReadingPlaceContext)?.restoring === true;
   useLayoutEffect(() => {
-    if (revealed || !allGroups.length) {
+    if (revealed || restoring || !allGroups.length) {
       return;
     }
     let cancelled = false;
@@ -446,6 +452,7 @@ export function useTimelineLayout({
     };
   }, [
     revealed,
+    restoring,
     allGroups.length,
     autoFollow,
     snapToBottom,

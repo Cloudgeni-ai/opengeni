@@ -14,7 +14,6 @@ export {
   organizationApiKeyAccess,
 } from "./api-key";
 export {
-  requireVerifiedDelegatedHumanContext,
   requireAccessContext,
   requestAuthenticatedAsAgentAttempt,
   managedHumanSubjectForRequest,
@@ -26,7 +25,6 @@ export {
   inboxSubjectForContext,
 } from "./context";
 export {
-  type VerifiedDelegatedHumanContext,
   stampDelegatedHumanAuthorization,
   stampSiteViewerSessionAuthorization,
   stampWorkspacePersonAuthorization,
@@ -71,6 +69,14 @@ export {
   isVerifiedOrganizationServiceAuthorization,
   organizationPermissionRefusal,
 } from "./organization-permissions";
+export {
+  authorizationWorkspaceLimit,
+  credentialWorkspaceLimit,
+  delegatedHumanWorkspaceLimit,
+  requireAvailabilityWithinLimit,
+  requireReachWithinLimit,
+  requireWorkspaceWithinLimit,
+} from "./workspace-limit";
 export {
   type OutsideAgentReach,
   OUTSIDE_AGENT_GRANT_METADATA_KEY,
