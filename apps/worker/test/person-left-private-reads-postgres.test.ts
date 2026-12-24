@@ -54,6 +54,7 @@ import {
   prepareRunCredentials,
   type PrepareRunCredentialsDeps,
 } from "../src/activities/agent-turn/run-credentials";
+import { resolveImageGenerationReferences } from "../src/activities/image-generation-references";
 import { createTurnContext } from "../src/activities/agent-turn/turn-context";
 import {
   turnPersonWhoLeft,
@@ -187,35 +188,36 @@ async function organization(
     await change("reactivate");
     await addToWorkspace(person.subjectId, "member");
   };
-  const saveSkill = async (name: string, options: { personal: boolean; body?: string }) =>
-    expect(
-      await applySkillLifecycle(
-        client.db,
-        {
-          ...scope,
-          actor: { kind: "human", subjectId: person.subjectId, principalKind: "human_session" },
-        },
-        {
-          operation: "save",
-          operationId: crypto.randomUUID(),
-          skillId: crypto.randomUUID(),
-          expectedRevisionId: null,
-          expectedScopeVersion: 1,
-          scope: options.personal ? "user" : "workspace",
-          stableKey: name,
-          title: name,
-          description: `Use for ${name}`,
-          files: [
-            {
-              path: "SKILL.md",
-              content: `---\nname: ${name}\ndescription: Use for ${name}\n---\n${options.body ?? `BODY_OF_${name}`}`,
-            },
-          ],
-          reason: "Test",
-        },
-      ),
-    ).toMatchObject({ outcome: "applied" });
-  await saveSkill("private-notes", { personal: true, body: privateNotes });
+  const saveSkill = async (name: string, options: { personal: boolean; body?: string }) => {
+    const receipt = await applySkillLifecycle(
+      client.db,
+      {
+        ...scope,
+        actor: { kind: "human", subjectId: person.subjectId, principalKind: "human_session" },
+      },
+      {
+        operation: "save",
+        operationId: crypto.randomUUID(),
+        skillId: crypto.randomUUID(),
+        expectedRevisionId: null,
+        expectedScopeVersion: 1,
+        scope: options.personal ? "user" : "workspace",
+        stableKey: name,
+        title: name,
+        description: `Use for ${name}`,
+        files: [
+          {
+            path: "SKILL.md",
+            content: `---\nname: ${name}\ndescription: Use for ${name}\n---\n${options.body ?? `BODY_OF_${name}`}`,
+          },
+        ],
+        reason: "Test",
+      },
+    );
+    expect(receipt).toMatchObject({ outcome: "applied" });
+    return receipt;
+  };
+  const privateSkill = await saveSkill("private-notes", { personal: true, body: privateNotes });
   await saveSkill("shared-checklist", { personal: false });
   await savePersonalInstructions(client.db, {
     ...scope,
@@ -225,7 +227,7 @@ async function organization(
     source: "human",
     status: "applied",
   });
-  return { ...scope, colleague, person, change, comeBack, saveSkill };
+  return { ...scope, colleague, person, change, comeBack, privateSkill };
 }
 
 type Organization = Awaited<ReturnType<typeof organization>>;
@@ -252,6 +254,8 @@ async function openChat(
       kind: "subject",
       subjectId: whose === "their own" ? person.subjectId : o.colleague.subjectId,
     },
+    // Their own chat learns for them, so it may change their personal Skills.
+    ...(whose === "their own" ? { memoryScope: "user" as const } : {}),
     initialMessage: "FIRST_QUESTION",
     resources: [],
     tools: mcpServers.map(({ id }) => ({ kind: "mcp" as const, id })),
@@ -558,19 +562,24 @@ async function preparedCredentials(
   return { credentials, renewGit, stop };
 }
 
-async function uploadedFile(scope: Scope, ownerSubjectId: string) {
+async function uploadedFile(
+  scope: Scope,
+  ownerSubjectId: string,
+  given: { bytes?: Uint8Array; shared?: true } = {},
+) {
+  const bytes = given.bytes ?? attachedBytes;
   return await withSessionRlsActorContext(
     { subjectId: ownerSubjectId, privateFileOwnerSubjectId: ownerSubjectId },
     async () => {
       const uploaded = await createFileUpload(client.db, {
         ...scope,
         fileId: crypto.randomUUID(),
-        privateOwnerSubjectId: ownerSubjectId,
+        ...(given.shared ? {} : { privateOwnerSubjectId: ownerSubjectId }),
         filename: "attached.txt",
         safeFilename: "attached.txt",
         contentType: "text/plain",
-        sizeBytes: attachedBytes.length,
-        sha256: createHash("sha256").update(attachedBytes).digest("hex"),
+        sizeBytes: bytes.length,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
         bucket: "test",
         objectKey: `uploads/${crypto.randomUUID()}`,
         expiresAt: new Date(Date.now() + 60_000),
@@ -653,6 +662,43 @@ describe("work that is left after the person lost access", () => {
     expect(tail).not.toContain("shared-checklist");
   });
 
+  test("their own chat can't remove a Skill of theirs it knows the exact revision of", async () => {
+    const o = await organization();
+    const { skillId, revisionId } = o.privateSkill;
+    const stored = async () =>
+      await shared.admin<{ version: number }[]>`select scope_version::int as version
+        from preference_registry_preferences where id = ${skillId}`;
+    const [{ version }] = (await stored()) as [{ version: number }];
+    const remove = () =>
+      functionCall(
+        "skill_remove",
+        {
+          operationId: crypto.randomUUID(),
+          skillId,
+          expectedRevisionId: revisionId,
+          expectedScopeVersion: version,
+          reason: "No longer needed",
+        },
+        crypto.randomUUID(),
+      );
+    const c = await chat(o, "their own", [
+      { output: [remove()] },
+      { output: [assistantMessage("third done")] },
+      { output: [remove()] },
+      { output: [assistantMessage("fourth done")] },
+    ]);
+    await o.change("suspend");
+    await c.leftover("child result");
+    const [start, refused] = await c.run();
+    expect(appended(start!, refused!)).toContain("Nothing was saved: this Skill revision");
+    expect(await stored()).toHaveLength(1);
+    await o.comeBack();
+    await c.leftover("child result");
+    const [back, removed] = await c.run();
+    expect(appended(back!, removed!)).toContain('\\"outcome\\":\\"applied\\"');
+    expect(await stored()).toHaveLength(0);
+  });
+
   test("a new chat in their name starts without anything private", async () => {
     const o = await organization();
     await o.change("suspend");
@@ -707,6 +753,42 @@ describe("work that is left after the person lost access", () => {
     expect(lost).toContain("BODY_OF_shared-checklist");
     // Readable again: the first read is still in the chat, so it is pointed to.
     expect(appended(after!, again!)).toContain("Already in context: SKILL.md of");
+  });
+
+  test("a new image can't be made from a private file of theirs, only from a shared one", async () => {
+    const o = await organization();
+    const bytes = Uint8Array.from(
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+        "base64",
+      ),
+    );
+    const { subjectId } = o.person;
+    const files = {
+      theirs: await uploadedFile(o, subjectId, { bytes }),
+      shared: await uploadedFile(o, subjectId, { bytes, shared: true }),
+    };
+    const from = async (fileId: string) =>
+      // The turn's own actor: it keeps the owner of the files it makes.
+      await withSessionRlsActorContext({ subjectId, privateFileOwnerSubjectId: subjectId }, () =>
+        resolveImageGenerationReferences({
+          db: client.db,
+          objectStorage: { getFileBytes: async () => bytes } as unknown as ObjectStorage,
+          accountId: o.accountId,
+          workspaceId: o.workspaceId,
+          subjectId,
+          references: [{ kind: "file", fileId }],
+        }).then(
+          (references) => references.length,
+          (error: { code?: string }) => error.code,
+        ),
+      );
+    expect([await from(files.theirs), await from(files.shared)]).toEqual([1, 1]);
+    await o.change("suspend");
+    expect([await from(files.theirs), await from(files.shared)]).toEqual([
+      "reference_unavailable",
+      1,
+    ]);
   });
 
   test("everything private is there again once the person is back", async () => {
