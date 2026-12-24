@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import type { AccessContext } from "@opengeni/react/app/types";
-import { canShareSlackBotWithOrganization } from "./slack-bot-access-section";
+import { canManageIntegrationReach } from "./integration-reach-section";
 
 const managed = { productAccessMode: "managed", auth: { mode: "managedSession" } } as const;
 const connection = { accountId: "acme", workspaceId: "ws-eng" };
@@ -31,17 +31,17 @@ function context(
 }
 
 function can(accessContext: AccessContext): boolean {
-  return canShareSlackBotWithOrganization({
+  return canManageIntegrationReach({
     accessContext,
     clientConfig: managed as never,
-    connection,
+    ...connection,
   });
 }
 
-describe("sharing a workspace's Slack bot with the organization", () => {
+describe("changing where a workspace's chat bot works in the organization", () => {
   test("organization owners and admins who manage the workspace's integrations can", () => {
     expect(can(context("owner", ["account:read", "account:admin"], ADMIN_WORKSPACE))).toBe(true);
-    // Admins don't hold account:admin (owner only), but the server lets them share it.
+    // Admins don't hold account:admin (owner only), but the server lets them change it.
     expect(can(context("admin", ["account:read", "members:manage"], ADMIN_WORKSPACE))).toBe(true);
   });
 

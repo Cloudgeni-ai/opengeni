@@ -85,7 +85,7 @@ const RESERVED_MACHINE_SUBJECT_NAMESPACES = [
   "worker",
   // packages/runtime/src/sandbox/codemode-authority.ts
   "sandbox",
-  // apps/worker/src/activities/scheduled-tasks.ts
+  // apps/worker/src/activities/scheduled-tasks/
   "scheduled_task",
   // packages/db/src/session-queue-commands.ts
   "attempt",
