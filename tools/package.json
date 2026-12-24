@@ -1,1 +1,10 @@
-{"name":"split-tools","private":true,"type":"module","dependencies":{"@typescript-eslint/scope-manager":"^8","@typescript-eslint/visitor-keys":"^8"}}
+{
+  "name": "split-tools",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@typescript-eslint/scope-manager": "^8",
+    "@typescript-eslint/visitor-keys": "^8",
+    "oxc-parser": "0.142.0"
+  }
+}

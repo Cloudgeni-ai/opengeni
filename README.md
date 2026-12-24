@@ -2,11 +2,11 @@
 
 These scripts built and checked the branches below. They are not part of the product and must not be merged.
 
-They expect this folder at `/work/oq`, with worktrees of the repository beside `tools/` and `tmp/`; `run-tests.ts` needs one called `base`. Run `bun install` in `tools/` first. Another place works if you replace `/work/oq` and `/tmp/oq-shm` in the files.
+They expect this folder at `/work/oq`; another place works if you replace `/work/oq` and `/tmp/oq-shm` in all files first. Run `bun install` in `tools/`. Worktrees of the repository go beside `tools/` and `tmp/`, each with `bun install --frozen-lockfile`; `run-tests.ts` needs one called `base`.
 
 ## One home per helper
 
-- `tools/dedupe-next/build-helpers.sh <root> <branch> <base>` rebuilds the whole branch from any commit of main. `plan.txt` and `plan2.txt` say which copies move where.
+- `tools/dedupe-next/build-helpers.sh <root> <branch> <base>` rebuilds the whole branch from any commit of main. It takes about 12 minutes and ends with `BUILT`. Tried from a fresh copy of this folder on main `874944bd06` on 24 December. `plan.txt` and `plan2.txt` say which copies move where.
 - `tools/dedupe-next/same.ts` and `output.ts` compare each old copy with its shared replacement, by reading and by running it. `output.ts` writes into both roots, so reset them afterwards. `canonicalJsonText` is a false match.
 - `tools/leave-out.py` is what this pull request used and a rebuild on a quiet main doesn't need. It puts back the ten files in `tmp/ten` that other pull requests changed at the same time. The branch `helpers-rest` changes them after all.
 - `tools/land-in-order.sh <main> <branch> <PR numbers>` lands queued pull requests on a copy of main, one squash commit each, and says whether the branch still merges.

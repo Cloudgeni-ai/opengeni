@@ -1,5 +1,5 @@
 // topics.ts <root>: cut packages/contracts/src/values.ts into one small file per topic behind the same entry
-import { mkdirSync, readFileSync as r, writeFileSync as w } from "fs"; const { parseSync } = await import("/work/oq/t/node_modules/oxc-parser/src-js/index.js");
+import { mkdirSync, readFileSync as r, writeFileSync as w } from "fs"; const { parseSync } = await import("oxc-parser");
 const root = process.argv[2]!; const dir = `${root}/packages/contracts/src`; const file = `${dir}/values.ts`; const s = r(file, "utf8");
 const topics: Record<string, [string, string]> = {
   records: ["Plain objects of unknown shape.", "isRecord recordOrNull recordOrEmpty recordOrUndefined recordList isObject isPlainRecord"],

@@ -1,5 +1,5 @@
 // prune-lint.ts <root>: removes the top-level names lint reports as never used, until lint reports none
-import { readFileSync as r, writeFileSync as w, unlinkSync } from "fs"; import { spawnSync } from "child_process"; const { parseSync } = await import("/work/oq/t/node_modules/oxc-parser/src-js/index.js"); const root = process.argv[2]!;
+import { readFileSync as r, writeFileSync as w, unlinkSync } from "fs"; import { spawnSync } from "child_process"; const { parseSync } = await import("oxc-parser"); const root = process.argv[2]!;
 for (let round = 0; round < 6; round++) { const out = spawnSync("bun", ["lint", "--no-script", "--max-warnings=0", "."], { cwd: root, encoding: "utf8", maxBuffer: 1e8 }); const text = out.stdout + out.stderr; const by = new Map<string, Set<string>>();
   for (const m of text.matchAll(/error: \w+ '([\w$]+)' is (?:imported|declared) but never used[^\n]*\n\s+at ([^:\n]+):/g)) (by.get(m[2]!) ?? by.set(m[2]!, new Set()).get(m[2]!)!).add(m[1]!);
   if (!by.size) { console.log("clean after", round); break; }

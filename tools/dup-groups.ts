@@ -1,5 +1,5 @@
 // dup-groups.ts <root> [out.json]: functions that exist word for word in several files, per body, with the outer names each copy uses
-import { readTree } from "/work/oq/tools/guard.ts"; const { parseSync } = await import("/work/oq/t/node_modules/oxc-parser/src-js/index.js"); const [root, out] = process.argv.slice(2) as [string, string];
+import { readTree } from "/work/oq/tools/guard.ts"; const { parseSync } = await import("oxc-parser"); const [root, out] = process.argv.slice(2) as [string, string];
 const { sources } = readTree(root); const pattern = /^(?:export )?((?:async )?function\*? ([A-Za-z_$][\w$]*)[\s\S]*?\n\})$/gm; const groups = new Map<string, { name: string; text: string; files: Set<string> }>();
 for (const [path, text] of sources) for (const m of text.matchAll(pattern)) { const body = m[1]!.replace(/^\s*\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, ""); if (body.length < 60) continue; const g = groups.get(body) ?? { name: m[2]!, text: m[1]!, files: new Set() }; g.files.add(path); groups.set(body, g); }
 export function freeNames(text: string): Set<string> { const free = new Set<string>(); const walk = (n: any, scopes: Set<string>[]): void => { if (!n || typeof n !== "object") return; if (Array.isArray(n)) { for (const x of n) walk(x, scopes); return; }

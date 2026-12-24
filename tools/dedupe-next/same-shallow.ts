@@ -1,6 +1,6 @@
 // same.ts <root> <plan>: compares every copy of a planned helper by meaning: syntax tree without types and comments, local names numbered, and every module-level name replaced by the tree of its own definition (followed through imports).
 import { existsSync, readFileSync as r } from "fs"; import { createHash } from "crypto"; import { dirname, join } from "path"; import { readTree } from "/work/oq/tools/guard.ts"; import { bodyId } from "/work/oq/tools/dup-ids.ts";
-const { parseSync } = await import("/work/oq/t/node_modules/oxc-parser/src-js/index.js");
+const { parseSync } = await import("oxc-parser");
 const [root, plan] = process.argv.slice(2) as [string, string]; const { sources } = readTree(root);
 const sha = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 8);
 const pkgOf = (f: string) => /^(packages|apps|compute|sites|examples)\//.test(f) ? f.split("/").slice(0, 2).join("/") : f.split("/")[0]!;

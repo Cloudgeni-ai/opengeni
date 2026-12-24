@@ -1,6 +1,6 @@
 // rmdecl.ts <file> <name...>: delete top-level declarations with their doc comment
 import { readFileSync, writeFileSync } from "fs";
-const { parseSync } = await import("/work/oq/t/node_modules/oxc-parser/src-js/index.js");
+const { parseSync } = await import("oxc-parser");
 const [file, ...names] = process.argv.slice(2) as string[];
 let s = readFileSync(file!, "utf8");
 for (const name of names) {
