@@ -241,6 +241,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/scheduled-tasks/rows.ts",
   "packages/db/src/scheduled-tasks/runs.ts",
   "packages/db/src/scheduled-tasks/session-targets.ts",
+  "packages/db/src/scheduled-tasks/steer-outcome.ts",
   "packages/db/src/scheduled-tasks/tasks.ts",
   "packages/db/src/scheduled-tasks/temporal-cleanups.ts",
   "packages/db/src/scheduled-tasks/waiting-runs.ts",

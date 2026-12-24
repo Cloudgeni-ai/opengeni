@@ -50,6 +50,7 @@ export {
   ScheduledTaskRunMode,
   ScheduledTaskRunAs,
   ScheduledTaskOverlapPolicy,
+  ScheduledTaskRunSteerOutcome,
   ScheduledTaskTriggerType,
   ScheduledTaskActionKind,
   KnowledgeSourceSyncLimits,

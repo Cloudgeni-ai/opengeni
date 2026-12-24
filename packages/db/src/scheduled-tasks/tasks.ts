@@ -94,6 +94,8 @@ export type CreateScheduledTaskInput = {
   visibility?: "user_private" | "workspace_shared";
   /** Only the frozen creator principal may change, run or delete it; never an agent attempt. */
   creatorLocked?: boolean;
+  /** With `overlapPolicy: "steer"`: runs interrupt the chat whoever started its turn. */
+  steersAnyTurn?: boolean;
   /** Trusted database-only admission seam. Throwing rolls the task creation back. */
   beforeCreateCommit?: (tx: Database) => Promise<void>;
 
@@ -110,6 +112,7 @@ export type UpdateScheduledTaskInput = Partial<{
   schedule: ScheduledTaskScheduleSpec;
   runMode: ScheduledTaskRunMode;
   overlapPolicy: ScheduledTaskOverlapPolicy;
+  steersAnyTurn: boolean;
   action: ScheduledTaskAction;
   agentConfig: ScheduledTaskAgentConfig;
   reusableSessionId: string | null;
@@ -259,6 +262,7 @@ export async function createScheduledTask(
           rigId: input.rigId ?? null,
           metadata: input.metadata,
           ...(input.creatorLocked ? { creatorLocked: true } : {}),
+          ...(input.steersAnyTurn ? { steersAnyTurn: true } : {}),
         })
         .returning();
       if (!row) {
@@ -442,6 +446,16 @@ export async function updateScheduledTask(
         ...(input.schedule !== undefined ? { schedule: input.schedule } : {}),
         ...(input.runMode !== undefined ? { runMode: input.runMode } : {}),
         ...(input.overlapPolicy !== undefined ? { overlapPolicy: input.overlapPolicy } : {}),
+        ...(input.steersAnyTurn !== undefined
+          ? { steersAnyTurn: input.steersAnyTurn }
+          : input.overlapPolicy !== undefined || input.runMode !== undefined
+            ? {
+                // A flag an older release left on where it means nothing stays off.
+                steersAnyTurn: sql`${schema.scheduledTasks.steersAnyTurn}
+                  and ${schema.scheduledTasks.overlapPolicy} = 'steer'
+                  and ${schema.scheduledTasks.runMode} <> 'new_session_per_run'`,
+              }
+            : {}),
         ...(input.action !== undefined ? { action: input.action } : {}),
         ...(input.agentConfig !== undefined ? { agentConfig: input.agentConfig } : {}),
         ...(input.targetSessionId !== undefined

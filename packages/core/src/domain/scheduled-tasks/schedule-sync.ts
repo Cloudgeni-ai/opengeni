@@ -71,6 +71,7 @@ export async function restoreScheduledTask(
     schedule: task.schedule,
     runMode: task.runMode,
     overlapPolicy: task.overlapPolicy,
+    steersAnyTurn: task.steersAnyTurn === true,
     action: task.action,
     agentConfig: task.agentConfig,
     ...(task.runMode === "existing_session"
