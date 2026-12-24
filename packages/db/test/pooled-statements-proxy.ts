@@ -11,15 +11,22 @@ import { createConnection, createServer, type Socket } from "node:net";
  * One server connection, one client at a time. The first client logs in
  * through the proxy; later clients are handed the logged-in connection.
  */
-export async function startPooledStatementsProxy(databaseUrl: string) {
+export async function startPooledStatementsProxy(
+  databaseUrl: string,
+  /** What of a text tells it apart from others; everything, for PgBouncer. */
+  identity: (text: string) => string = (text) => text,
+) {
   const target = new URL(databaseUrl);
   const parsed = new Set<string>();
   let client: Socket | undefined;
+  const clients = new Set<Socket>();
   let greeting = Buffer.alloc(0);
   let ready = false;
   let inbound = Buffer.alloc(0);
-  // Statements whose Parse the server has not answered yet, oldest first. A
-  // refused Parse, and every one behind it up to the next Sync, prepared nothing.
+  // Statements whose Parse the server has not answered yet, oldest first, and
+  // SYNC for everything the server answers with ReadyForQuery. A refused Parse,
+  // and every one behind it up to the next Sync, prepared nothing.
+  const SYNC = "sync";
   const parsing: string[] = [];
 
   const upstream = createConnection({ host: target.hostname, port: Number(target.port || 5432) });
@@ -32,7 +39,12 @@ export async function startPooledStatementsProxy(databaseUrl: string) {
       inbound = inbound.subarray(message.length);
       const type = String.fromCharCode(message[0]!);
       if (type === "1") parsing.shift();
-      if (type === "E") for (const name of parsing.splice(0)) parsed.delete(name);
+      if (type === "E") {
+        const synced = parsing.indexOf(SYNC);
+        for (const name of parsing.splice(0, synced < 0 ? parsing.length : synced))
+          parsed.delete(name);
+      }
+      if (type === "Z" && parsing[0] === SYNC) parsing.shift();
       if (ready) continue;
       // A later client is told it is logged in: AuthenticationOk, then the
       // same parameters, key data and ReadyForQuery the first client got.
@@ -57,6 +69,8 @@ export async function startPooledStatementsProxy(databaseUrl: string) {
 
   const server = createServer((socket) => {
     client = socket;
+    clients.add(socket);
+    socket.on("close", () => clients.delete(socket));
     const names = new Map<string, string>();
     let buffered = Buffer.alloc(0);
     let started = false;
@@ -80,7 +94,10 @@ export async function startPooledStatementsProxy(databaseUrl: string) {
         if (type === "P") {
           const name = cString(body, 0);
           if (name.text) {
-            const shared = `shared_${createHash("sha256").update(body.subarray(name.next)).digest("hex").slice(0, 32)}`;
+            const shared = `shared_${createHash("sha256")
+              .update(identity(body.toString("latin1", name.next)))
+              .digest("hex")
+              .slice(0, 32)}`;
             names.set(name.text, shared);
             if (parsed.has(shared)) continue;
             parsed.add(shared);
@@ -90,6 +107,7 @@ export async function startPooledStatementsProxy(databaseUrl: string) {
           }
         }
         if (type === "P") parsing.push(""); // Unnamed: only its answer is counted.
+        if (type === "S" || type === "Q") parsing.push(SYNC);
         if (type === "B") {
           const portal = cString(body, 0);
           const name = cString(body, portal.next);
@@ -121,7 +139,7 @@ export async function startPooledStatementsProxy(databaseUrl: string) {
   return {
     url: url.toString(),
     close: async () => {
-      client?.destroy();
+      for (const open of clients) open.destroy();
       upstream.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },

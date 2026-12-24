@@ -4,6 +4,7 @@ import { z } from "zod";
 import { knowledgeOriginalFileAsset } from "./knowledge-entries";
 import { rawRows, withWorkspaceRls, type Database } from "./database";
 import { toPostgresLosslessJson, toPostgresLosslessText } from "./lossless-json";
+import { nestedPostgresMessage, nestedPostgresSqlState } from "./persistence-errors";
 
 const Identity = z.object({
   accountId: z.uuid(),
@@ -38,6 +39,14 @@ async function prepare(
     );
     return row?.result;
   });
+}
+
+/** Another run of the same document has claimed its preparation since. */
+export function isKnowledgeDocumentPreparationSuperseded(error: unknown): boolean {
+  return (
+    nestedPostgresSqlState(error) === "40001" &&
+    nestedPostgresMessage(error) === "Document preparation lease changed"
+  );
 }
 
 /** Internal adapter for an existing, authorized Document indexing obligation.

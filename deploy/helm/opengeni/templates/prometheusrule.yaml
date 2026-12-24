@@ -845,6 +845,20 @@ spec:
             next_step: 'Find the turn.failed event with code worker_death_redispatch_exhausted and the worker crash cause; fix the crash before it hits more users.'
             description: One logical turn lost four workers and was durably failed after three re-dispatches. Inspect the turn-worker fatal boundary and the correlated turn.failed event with code worker_death_redispatch_exhausted.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
+        - alert: OpenGeniTurnReturnedAttemptsExhausted
+          expr: |
+            sum(increase(opengeni_turn_returned_attempt_recoveries_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome="exhausted"}[15m])) > 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'An agent turn failed because its attempts kept ending without finishing it.'
+            headline: 'Agent turn failed after attempts that ended early'
+            value: '{{ "{{ printf `%.0f` $value }}" }} turn(s) failed (15 min)'
+            user_impact: 'At least one user''s agent turn ended in an error although no worker died and no provider refused it.'
+            next_step: 'Find the turn.failed event with code attempt_returned_exhausted; its exitReason names where the attempts ended.'
+            description: Ten attempts in a row of one logical turn returned without settling it, each after a longer pause. The worker logs "Turn attempt ended without settling its turn" with the exit reason for every one.
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         - alert: OpenGeniModelCallFailureRatioHigh
           expr: |
             (

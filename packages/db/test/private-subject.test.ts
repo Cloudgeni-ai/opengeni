@@ -58,9 +58,12 @@ test("only the routes of a signed-in person claim their own private things", () 
   // These act on the subject of the request's own credential. An agent's is
   // never a person, so the same routes show an agent no private things.
   expect(using(/\bownPrivateSubject\(/)).toEqual([
+    "apps/api/src/agent-delegation.ts",
     "apps/api/src/routes/personal-instructions.ts",
     "apps/api/src/routes/skill-content.ts",
+    "packages/core/src/domain/scheduled-task-audience.ts",
     "packages/core/src/domain/session-tool-policy.ts",
+    "packages/db/src/scheduled-tasks/authority.ts",
   ]);
   for (const { path, text } of sources) {
     const claimed = [...text.matchAll(/\bownPrivateSubject\(([^)]*)\)/g)].map(([, id]) => id);
@@ -73,4 +76,10 @@ test("only a statement that resolved the person types its column", () => {
   const typed = using(/\bprivateSubjectFromRow\(/);
   expect(typed).toEqual(using(/\bprivateSubjectSql\(/));
   expect(typed.every((path) => path.startsWith("packages/db/src/"))).toBe(true);
+});
+
+test("no reader takes a viewer that carries only the raw id", () => {
+  // `SiteViewer` fits such a parameter, so the type check would not object.
+  const raw = /\bviewer\??: \{ subjectId: string \| null \}/;
+  expect(using(raw).filter((path) => path.startsWith("packages/db/src/"))).toEqual([]);
 });

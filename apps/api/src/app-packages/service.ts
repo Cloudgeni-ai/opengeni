@@ -494,9 +494,15 @@ async function exportDemoData(
           maxBytes: Math.max(1, Math.min(budget, 4 * 1024 * 1024)),
         });
         const parsed = JSON.parse(exported.content) as {
-          tables: Record<string, { rows: unknown[] }>;
+          tables: Record<
+            string,
+            { generatedColumns?: string[]; rows: Array<Record<string, unknown>> }
+          >;
         };
         const rows = parsed.tables[name]?.rows ?? [];
+        // The installed app's database computes these again and refuses them in an INSERT.
+        for (const column of parsed.tables[name]?.generatedColumns ?? [])
+          for (const row of rows) delete row[column];
         const kept: AppPackageSqlRow[] = [];
         let invalid = false;
         for (const row of rows) {

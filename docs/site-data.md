@@ -456,6 +456,8 @@ lands between every patch's admission and its check, and about 9 s in
 practice.
 Data paths (filters, sorts, keys, increments, indexes, CSV headers) refuse
 `__proto__`, `prototype` and `constructor`.
+Values PostgreSQL cannot store (a NUL character, half of a surrogate pair, a
+number out of range, an impossible date) are refused with a validation error.
 
 ## Surfaces
 
@@ -620,7 +622,12 @@ The Postgres rows cascade with their workspace. The Durable Objects do not,
 and neither do stored files (Site Data files and app package files in object
 storage). The deletion transaction therefore records each of them in
 `workspace_deletion_cleanup_outbox` (migration 1908) before the cascade, in
-the same commit, claimed for the request deleting the workspace. Stored files
+the same commit, claimed for the request deleting the workspace. The
+workspace's other stored files (uploads, recordings, app pages, captures,
+browser state and feedback screenshots) are recorded by
+`complete_workspace_temporal_connector_cleanups` (migration 2172), which runs as
+the owner and lists them with `workspace_stored_objects_v1`. A workspace can
+have very many, so the request leaves them to the retry pass below. Stored files
 are recorded even while object storage is not configured (with no bucket:
 they are in the deployment's bucket once it is configured again), since the
 cascade deletes their only addresses. Right after the commit that request
@@ -644,8 +651,8 @@ fails. Stopping the API stops the pump at once: removals in flight are
 abandoned (each is idempotent) and every record the pass holds is released,
 so shutdown waits only for that settlement. Records carry only the deleted
 workspace's object addresses; inside a workspace context a query sees only
-that workspace's records. An account closure keeps its own inventory of these
-objects and does not use the outbox.
+that workspace's records. An account closure also
+keeps an inventory of its own; an object that is already gone counts as removed.
 
 ### Statements
 
@@ -880,7 +887,9 @@ cannot load back yet, so SQL is the lossless round trip); CSV turns every
 value into text (an empty cell imports as NULL) and blobs into base64. SQL
 dumps write up to 500 rows per INSERT and
 keep each statement under the Durable Object's 100 KB statement limit; a
-single row larger than that needs a JSON export and import.
+single row larger than that needs a JSON export and import. SQL dumps leave
+generated columns out of the INSERTs, since SQLite computes them; CSV and JSON
+exports include their values, and JSON names them in `generatedColumns`.
 
 An export is not a point-in-time snapshot: each piece reads the database as
 it is then, so writes between pieces can show up in later pieces only. For a

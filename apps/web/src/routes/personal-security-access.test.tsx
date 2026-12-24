@@ -26,6 +26,7 @@ mock.module("@opengeni/react/accounts", () => ({
 const actualApi = await import("@/api");
 mock.module("@/api", () => ({ ...actualApi, apiBaseUrl: "https://app.example.com" }));
 const { PersonalSecurityRoute } = await import("./personal-security");
+const { rememberPageBeforeSettings } = await import("@/lib/settings-return");
 const originalFetch = globalThis.fetch;
 let host: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
@@ -138,4 +139,60 @@ test("root keeps personal Security after managed authentication and before works
     "browserAccountsConfigured && !browserAccountsEnabled",
   );
   expect(source.slice(workspaceError)).toContain("<BrowserAccountsRuntime");
+});
+
+test("Account's back link returns to the page settings were opened from", async () => {
+  window.location.href = "https://app.example.com:8443/settings/security";
+  const backLink = async () => {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    const rootRoute = createRootRoute({
+      component: () => (
+        <PersonalSecurityProvider
+          value={
+            {
+              clientConfig: {
+                auth: { mode: "managedSession", session: "cookie" },
+                managedAuthSessionSetMode: "legacy",
+              },
+              authSession: { user: { id: "human", name: "Human", email: "human@example.com" } },
+              accessKeyVersion: 1,
+              async handleManagedSignOut() {},
+              revalidatePrincipalAccess() {},
+            } as unknown as PersonalSecurityContextValue
+          }
+        >
+          <Outlet />
+        </PersonalSecurityProvider>
+      ),
+    });
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([
+        createRoute({
+          getParentRoute: () => rootRoute,
+          path: "/settings/security",
+          component: PersonalSecurityRoute,
+        }),
+      ]),
+      history: createMemoryHistory({ initialEntries: ["/settings/security"] }),
+    });
+    await router.load();
+    await act(async () => root.render(<RouterProvider router={router} />));
+    const link = [...host.querySelectorAll("a")].find((each) =>
+      each.textContent?.startsWith("Back"),
+    );
+    const found = [link?.textContent, link?.getAttribute("href")];
+    await act(async () => root.unmount());
+    host.remove();
+    return found;
+  };
+  window.sessionStorage.clear();
+  expect(await backLink()).toEqual(["Back to Opengeni", "/"]);
+  rememberPageBeforeSettings(
+    "user:human",
+    { pathname: "/workspaces/w1/sessions/s1", searchStr: "" },
+    { pathname: "/settings/security", searchStr: "" },
+  );
+  expect(await backLink()).toEqual(["Back to sessions", "/workspaces/w1/sessions/s1"]);
 });

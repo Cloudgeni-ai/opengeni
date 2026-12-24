@@ -94,6 +94,18 @@ pub struct HostConfig {
     /// copy, its newest. The control service waits longer than this for a
     /// hand-off.
     pub hand_off_unwakeable: Duration,
+    /// How long a hand-off that takes its sandbox off a host on its way out
+    /// even while it is awake refuses wakes of it
+    /// ([`crate::protocol::Request::HandOff`]'s `leaving` with `awake`). Far
+    /// longer, since a wake that cancels it keeps the sandbox on a host
+    /// that is to go, where the next hand-off starts over; still bounded,
+    /// so a store that takes nothing keeps no sandbox asleep for good.
+    pub leaving_unwakeable: Duration,
+    /// How long after it was first told that a sandbox is to leave it the
+    /// host lets a wake move it with something left to store
+    /// ([`crate::protocol::Request::HandOff`]'s `once_stored`), and how long
+    /// it waits before it lets another, if a wake cancelled that.
+    pub leaves_within: Duration,
     /// What the host runs, as status reports it. The runtime is the
     /// engine's; whatever is set here is replaced.
     pub about: About,
@@ -140,6 +152,11 @@ impl HostConfig {
     pub const STREAM_IDLE: Duration = Duration::from_secs(10 * 60);
     /// The default for [`HostConfig::hand_off_unwakeable`].
     pub const HAND_OFF_UNWAKEABLE: Duration = Duration::from_secs(120);
+    /// The default for [`HostConfig::leaving_unwakeable`]: a memory image
+    /// of 16 GiB gets there at 28 MB/s.
+    pub const LEAVING_UNWAKEABLE: Duration = Duration::from_secs(600);
+    /// The default for [`HostConfig::leaves_within`].
+    pub const LEAVES_WITHIN: Duration = Duration::from_secs(30 * 60);
     /// The default for [`HostConfig::summary_every`].
     pub const SUMMARY_EVERY: Duration = Duration::from_secs(3600);
     /// The default for [`HostConfig::recovery_retry`].

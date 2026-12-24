@@ -187,8 +187,11 @@ See [Connected Machines](connected-machines.md#control-transport-recovery).
 API replicas share the `opengeni-agent-state-ingestion` Core NATS queue group
 for machine heartbeat/event and Hello persistence. One member handles each
 delivery; other machine-event subscribers remain broadcast. Queue delivery is
-not durable or globally ordered: exact-runner database fences remain authoritative,
-and heartbeat renewal commits before optional inventory or telemetry work.
+not durable or globally ordered: exact-runner database fences remain authoritative.
+The regular heartbeat renews the connection, marks an unchanged inventory without
+profiles as seen and stores the metrics in one transaction. Anything else, or a
+failure there, renews by itself first, so optional inventory or telemetry work
+never costs a machine its connection.
 Attached-browser inventory liveness is stored once per enrollment; unchanged
 profiles are neither rewritten nor row-locked. Connected-profile reads derive
 their last-seen time from that inventory observation, and disconnects freeze it.
@@ -1926,6 +1929,10 @@ active organization's billing notices that need them). Unread updates (notes,
 replies, notices, and on the rail other unread billing notices) show as a dot
 on the Inbox, with no number, on the web rail and the phone's tab bar; the
 Dock and the phone's app icon show the number only.
+
+A workspace that turns on decision cards also gives each person one ordered
+stack that agents post to and that answers into the chat as a message. Canonical:
+[`decision-cards.md`](decision-cards.md).
 
 Conversational schedules default to the signed calling session. Existing-session
 messages inherit the destination's execution settings at admission and run on its
@@ -3793,6 +3800,7 @@ Topics: [`README.md`](README.md). Rules for each area, short and required readin
 | Turn claim, execution, settlement, or recovery | `apps/worker/src/activities/agent-turn/`, `packages/runtime/src/provider-quota.ts` | [`run-lifecycle.md`](run-lifecycle.md) |
 | Session Debug model-visible context | `packages/runtime/src/model-request-capture.ts`, `packages/runtime/src/model-provider-client.ts`, `packages/runtime/src/model-context-inspector.ts`, `packages/react/src/app/components/session/model-context-inspector.tsx`, `packages/react/src/app/components/session/context-text-reader.tsx` | [`run-lifecycle.md`](run-lifecycle.md#debug-context-capture) |
 | Goals and continuations | `apps/worker/src/activities/goals.ts`, `packages/db/src/` | [`goals.md`](goals.md) |
+| Decision cards | `packages/db/src/decision-cards/`, `packages/core/src/domain/decision-cards.ts`, `apps/api/src/mcp/decision-card-tool.ts`, `apps/api/src/routes/decision-cards.ts` | [`decision-cards.md`](decision-cards.md) |
 | Approval or structured human input | `apps/worker/src/activities/agent-turn/stream-attempt/open-waits.ts`, `apps/api/src/routes/sessions/` | [`human-input.md`](human-input.md) |
 | Schedules | `packages/core/src/domain/scheduled-tasks/`, `apps/api/src/temporal-schedule-sync.ts`, `apps/worker/src/activities/scheduled-tasks/` | [`reliability-fixes.md`](reliability-fixes.md), [`scheduled-task-access.md`](scheduled-task-access.md), [`slack-bot.md`](slack-bot.md) |
 | Event-triggered automations | `packages/core/src/domain/event-triggers/` | [`automations-and-events.md`](design/automations-and-events.md) |

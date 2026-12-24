@@ -24,6 +24,8 @@ export const SESSION_EVENT_TYPES = [
   "session.notification.withdrawn",
   "session.agentCall.ringing",
   "session.agentCall.settled",
+  "session.card.posted",
+  "session.card.withdrawn",
   "session.context.compaction.requested",
   "session.context.compaction.started",
   "session.context.compacted",

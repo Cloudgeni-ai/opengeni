@@ -133,7 +133,7 @@ describe("personal Connection owner principal", () => {
       "worker:first-party-mcp",
       // packages/runtime/src/sandbox/codemode-authority.ts
       `sandbox:${id("a")}`,
-      // apps/worker/src/activities/scheduled-tasks.ts
+      // apps/worker/src/activities/scheduled-tasks/
       `scheduled_task:${id("b")}`,
       // packages/db/src/session-queue-commands.ts
       `attempt:${id("c")}`,

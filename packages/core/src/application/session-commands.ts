@@ -25,9 +25,9 @@ import {
   checkWorkspaceAllowance,
   deleteSessionQueueItemInTransaction,
   editQueuedTurnInTransaction,
-  effectiveSessionPolicyQuery,
   getComposerDraftInTransaction,
   getSession,
+  readEffectiveSessionPolicies,
   requireSessionArchivePersonalWorkspaceOwner,
   retireArchivedChatWaits,
   requestSessionArchive,
@@ -454,7 +454,13 @@ export async function sendAgentSessionMessage(
     sessionAuthorization?: SessionAuthorizationPort | null;
   } & SessionCommandPostCommitDeps,
   context: AgentSessionCommandContext,
-  input: { targetSessionId: string; text: string; idempotencyKey: string },
+  input: {
+    targetSessionId: string;
+    text: string;
+    idempotencyKey: string;
+    /** Trusted write that commits or rolls back with the message; not called for a replay. */
+    withMessage?: (tx: Database) => Promise<void>;
+  },
 ) {
   await authorizeAgentSessionCommand(deps, context, input.targetSessionId, "session.append");
   const result = await runSessionCommandPersistenceTransaction(
@@ -471,8 +477,10 @@ export async function sendAgentSessionMessage(
           actor: agentActor(context),
           operationKey: input.idempotencyKey,
           text: input.text,
-          assertFreshAdmission: (scoped) =>
-            assertFreshAgentCommandAllowance(scoped, deps, context, input.targetSessionId),
+          assertFreshAdmission: async (scoped) => {
+            await assertFreshAgentCommandAllowance(scoped, deps, context, input.targetSessionId);
+            await input.withMessage?.(scoped as unknown as Database);
+          },
           controlLockTimeoutMs: workspaceControlRequestLockTimeoutMs(),
         }),
     },
@@ -1342,7 +1350,7 @@ async function replaceWaitingScheduledRunInTransaction(
     actor: { type: "service", subjectId: "scheduler" },
     operationKey: `scheduled-run-replaced:${waiting.runId}`,
     expectOnlyReply: true,
-    keepCapacityWaitNotice: true,
+    replacedByNewerRun: true,
   });
 }
 
@@ -1541,7 +1549,7 @@ export async function getHumanComposerDraft(
       if (mapped) return mapped;
       // No stored draft: only the effective composer policy is needed, not
       // the full session, MCP metadata, cursor and control-tree projection.
-      const [policy] = await effectiveSessionPolicyQuery(scoped, context.workspaceId, [
+      const [policy] = await readEffectiveSessionPolicies(scoped, context.workspaceId, [
         context.sessionId,
       ]);
       if (!policy) throw new Error(`Session not found: ${context.sessionId}`);

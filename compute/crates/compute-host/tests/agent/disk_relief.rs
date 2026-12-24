@@ -228,13 +228,20 @@ async fn a_create_that_does_not_fit_beside_its_image_fetches_nothing() {
             .count()
     };
 
-    // Room for the image and a copy of it, not for what its guest may write.
+    // Room for the image and a copy of it, where that takes any, not for
+    // what its guest may write.
+    let clones = host.handle.status().await.unwrap().about.checkpoints;
+    let (short, enough) = if clones {
+        (48 * MIB, 68 * MIB)
+    } else {
+        (80 * MIB, 100 * MIB)
+    };
     host.gauge.give(DiskSpace {
-        bytes: 80 * MIB,
+        bytes: short,
         inodes: PLENTY,
     });
     host.wait_until("the reading", |status| {
-        status.disk.is_some_and(|disk| disk.free == 80 * MIB)
+        status.disk.is_some_and(|disk| disk.free == short)
     })
     .await;
     let refused = host.create(id(1), 1, Some(host.image)).await.unwrap();
@@ -246,11 +253,11 @@ async fn a_create_that_does_not_fit_beside_its_image_fetches_nothing() {
     assert_eq!(host.disk().await.booked, 0, "nothing stays booked");
 
     host.gauge.give(DiskSpace {
-        bytes: 100 * MIB,
+        bytes: enough,
         inodes: PLENTY,
     });
     host.wait_until("the reading", |status| {
-        status.disk.is_some_and(|disk| disk.free == 100 * MIB)
+        status.disk.is_some_and(|disk| disk.free == enough)
     })
     .await;
     host.create(id(1), 1, Some(host.image))

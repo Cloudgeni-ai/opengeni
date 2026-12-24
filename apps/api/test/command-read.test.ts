@@ -110,12 +110,12 @@ describe("shared command read/wait backend", () => {
     expect(result).toMatchObject({ terminal: true, liveFanout: false, timedOut: false });
     expect(result.waitedMs).toBeLessThan(3_000);
   });
-  test("a quiet wait with working live events rechecks once early, then every five seconds", async () => {
+  test("a quiet wait with working live events rechecks once early, then every ten seconds", async () => {
     const started = Date.now();
     const checks: number[] = [];
     const result = await readCommandWithWait({
       commandId,
-      waitSeconds: 7,
+      waitSeconds: 12,
       isTerminal: async () => {
         checks.push(Math.round((Date.now() - started) / 1_000));
         return false;
@@ -126,8 +126,8 @@ describe("shared command read/wait backend", () => {
     });
     expect(result).toMatchObject({ timedOut: true, liveFanout: true });
     // The start, the early recheck, the safety recheck and the deadline.
-    expect(checks).toEqual([0, 1, 6, 7]);
-  }, 15_000);
+    expect(checks).toEqual([0, 1, 11, 12]);
+  }, 20_000);
   test("a bus without a recovery notice is rechecked every second", async () => {
     let checks = 0;
     await readCommandWithWait({
@@ -218,6 +218,79 @@ describe("shared command read/wait backend", () => {
     expect(result.yielded).toBeUndefined();
     expect(result.waitedMs).toBeLessThan(1_000);
     expect(released).toBe(true);
+  });
+  describe("durable rechecks", () => {
+    /** A wait on a running command that records its checks and exposes its hints. */
+    const watchedWait = (waitSeconds: number) => {
+      const state = {
+        finished: false,
+        steer: false,
+        checks: 0,
+        steerChecks: 0,
+        recoveryReleased: false,
+        onEvents: (_events: SessionEvent[]) => {},
+        onTerminated: () => {},
+      };
+      const result = readCommandWithWait({
+        commandId,
+        waitSeconds,
+        isTerminal: async () => {
+          state.checks++;
+          return state.finished;
+        },
+        read: async () => ({ terminal: state.finished, chunks: [] }),
+        subscribe: async (listener, onTerminated) => {
+          state.onEvents = listener;
+          state.onTerminated = onTerminated;
+          return () => {};
+        },
+        subscribeRecovery: () => () => {
+          state.recoveryReleased = true;
+        },
+        yieldTo: async () => {
+          state.steerChecks++;
+          return state.steer;
+        },
+      });
+      return { state, result };
+    };
+
+    test("live events replace the check every second", async () => {
+      const { state, result } = watchedWait(4);
+      expect(await result).toMatchObject({ timedOut: true, liveFanout: true });
+      // At the start, once after a second, and at the deadline.
+      expect(state.checks).toBe(3);
+      expect(state.steerChecks).toBe(1);
+      expect(state.recoveryReleased).toBe(true);
+    });
+    test("a finish missed while subscribing is found a second later", async () => {
+      const { state, result } = watchedWait(20);
+      await Bun.sleep(20);
+      state.finished = true;
+      const read = await result;
+      expect(read).toMatchObject({ terminal: true, liveFanout: true });
+      expect(read.waitedMs).toBeLessThan(2_500);
+    });
+    test("an automation's next run taking over is noticed as it arrives", async () => {
+      const { state, result } = watchedWait(20);
+      await Bun.sleep(20);
+      state.steer = true;
+      state.onEvents([{ type: "system.update.pending", payload: {} } as SessionEvent]);
+      const read = await result;
+      expect(read).toMatchObject({ yielded: true, terminal: false });
+      expect(read.waitedMs).toBeLessThan(1_000);
+    });
+    test("a wait whose live events stop goes back to checking every second", async () => {
+      const { state, result } = watchedWait(20);
+      await Bun.sleep(1_500);
+      state.onTerminated();
+      await Bun.sleep(100);
+      expect(state.checks).toBe(3);
+      state.finished = true;
+      const read = await result;
+      expect(read).toMatchObject({ terminal: true, liveFanout: false });
+      expect(read.waitedMs).toBeLessThan(4_000);
+    });
   });
   test("abort releases the wait; bounds reject before reading", async () => {
     const abort = new AbortController();

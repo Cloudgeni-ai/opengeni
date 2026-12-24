@@ -153,18 +153,6 @@ export function compactRetainedScreenshotRunState(
   return changed ? JSON.stringify(parsed) : serialized;
 }
 
-export function collectRetainedScreenshotRunStateReceipts(
-  serialized: string,
-  target: Map<string, RetainedImageReceipts> = new Map(),
-): Map<string, RetainedImageReceipts> {
-  const parsed = parseSerializedRunState(serialized);
-  if (!parsed) return target;
-  visitSerializedRunStateItemArrays(parsed, (items) => {
-    collectRetainedScreenshotReceipts(items, target);
-  });
-  return target;
-}
-
 function parseSerializedRunState(serialized: string): Record<string, unknown> | null {
   try {
     const parsed: unknown = JSON.parse(serialized);

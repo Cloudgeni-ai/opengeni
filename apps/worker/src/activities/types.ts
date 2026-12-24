@@ -228,8 +228,6 @@ export type CodexCapacityWaitRef = {
   wakeRevision: number;
 };
 
-export type XaiCapacityWaitRef = CodexCapacityWaitRef & { provider: "xai" };
-
 export type GetCodexCapacityWaitInput = {
   workspaceId: string;
   sessionId: string;
@@ -251,8 +249,6 @@ export type ReconcileCodexCapacityWaitResult =
   | { action: "resumed" | "paused" | "superseded" | "stale" };
 
 export type ActivityDependencies = Partial<ActivityServices>;
-export type ControlActivityDependencies = Partial<ControlActivityServices>;
-export type TurnActivityDependencies = Partial<TurnActivityServices>;
 
 export type RunAgentTurnInput = {
   accountId: string;
@@ -439,6 +435,12 @@ export type RecoverDispatchInput = {
   sessionId: string;
   attemptId: string;
   timeoutType: "HEARTBEAT" | "SCHEDULE_TO_START";
+  /**
+   * Set when the activity returned "cancelled" instead of timing out: no worker
+   * died. `timeoutType` still says HEARTBEAT then, for the control workers of
+   * an earlier release, which know only that recovery.
+   */
+  returned?: { exitReason: string };
 };
 
 export type RecoverDispatchResult =
@@ -668,6 +670,9 @@ type ClaimedRunAgentTurnResult = {
   status: "idle" | "requires_action" | "failed" | "cancelled" | "recovering" | "waiting_capacity";
   turnId: string;
   attemptId: string;
+  // Where a "cancelled" attempt ended without settling its turn. Results of
+  // workers of an earlier release carry none.
+  exitReason?: string;
   // Provider backpressure pacing: when set on an idle or recovering result, the
   // session workflow holds the loop this long before admitting the next attempt.
   continueDelayMs?: number;
@@ -696,3 +701,10 @@ export type RunAgentTurnResult =
       status: "unclaimed";
       reason: "gate-closed" | "no-work" | "stale-approval" | "control-pending" | "dispatch-expired";
     };
+
+/** How an attempt ends once its turn is claimed; a "cancelled" end always says where. */
+export type ClaimedTurnEnd =
+  | (Omit<ClaimedRunAgentTurnResult, "turnId" | "attemptId" | "status" | "exitReason"> & {
+      status: Exclude<ClaimedRunAgentTurnResult["status"], "cancelled">;
+    })
+  | { status: "cancelled"; exitReason: string };

@@ -21,6 +21,7 @@ export type FirstPartyMcpToolName =
   | "notification_withdraw"
   | "inbox_tidy"
   | "call_user"
+  | "decision_card"
   | "goal_set"
   | "goal_update"
   | "goal_progress"

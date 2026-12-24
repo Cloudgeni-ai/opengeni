@@ -118,13 +118,17 @@ impl<E: Engine, S: Store> Job<E, S> {
         if self.cancel.is_cancelled() {
             return Outcome::Cancelled;
         }
+        let disk = JailedFile::new(disk);
+        let disk_chunks = self.unchanged_chunks(&disk).await;
+        notes::phase("map");
         let files = SavedFiles {
-            disk: JailedFile::new(disk),
+            disk,
             memory: None,
             // The order its memory's pages are wanted in: nothing without
             // a memory image.
             profile: None,
             image: self.record.config.image,
+            disk_chunks,
         };
         if let Err(outcome) = self.archive_files(&files).await {
             return outcome;

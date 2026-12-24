@@ -566,6 +566,7 @@ export const APP_ACTION_SAME_PATH_READS: ReadonlySet<string> = new Set<string>([
   "grantSessionAdminAccess",
   "saveOrganizationInstructionPolicy",
   "setAgentCallHostPhones",
+  "setDecisionCardSettings",
   "setMyDefaultExecutionTarget",
   "setOpenGeniSlackAgentUpdateSettings",
   "setOpenGeniSlackBotOrganizationAccess",

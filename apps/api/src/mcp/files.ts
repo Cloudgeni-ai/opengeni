@@ -27,6 +27,7 @@ export function buildFilesMcpServer(
   const server = new FirstPartyMcpServer(
     { name: "opengeni-files", version: "1.0.0" },
     deps.observability,
+    grant.workspaceId,
   );
 
   if (!hasPermission(grant.permissions, "files:read")) {

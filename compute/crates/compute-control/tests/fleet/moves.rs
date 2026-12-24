@@ -1,12 +1,19 @@
 //! Moving sandboxes between hosts: to a named host, off a host for the
 //! next wake to place, and off a draining host.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use compute_protocol::host::{ErrorCode, Reply, Request};
+use compute_control::service::Service;
+use compute_control::store::{Arriving, MemoryStore, Store as _};
+use compute_protocol::fleet::Capacity;
+use compute_protocol::host::{ErrorCode, PriorityName, Reply, Request};
 use serde_json::{Value, json};
 
-use super::support::{Act, Fleet, OPERATOR_KEY, counted, given_up, id, until};
+use super::support::{
+    Act, FakeHost, Fleet, OPERATOR_KEY, TEAM, counted, given_up, id, roomy, until,
+};
 
 async fn operator(fleet: &Fleet, method: reqwest::Method, path: &str) -> (u16, Value) {
     fleet.call(method, path, Some(OPERATOR_KEY), None).await
@@ -493,4 +500,494 @@ async fn a_drain_asked_to_moves_the_sandboxes_that_stay_awake_too() {
     assert!(b.holds(id(&watched)).is_some());
     let (status, refused) = drain(Some(json!({ "awake": "yes" }))).await;
     assert_eq!(status, 422, "{refused}");
+}
+
+/// Waits until the view has host `name` draining.
+async fn seen_draining(fleet: &Fleet, name: &str) {
+    until(
+        Duration::from_secs(5),
+        "the view sees it draining",
+        async || {
+            let (_, hosts) = operator(fleet, reqwest::Method::GET, "/v1/hosts").await;
+            hosts
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|host| host["name"] == name && host["state"] == "draining")
+        },
+    )
+    .await;
+}
+
+fn count(host: &FakeHost, op: &str) -> usize {
+    host.ops().iter().filter(|seen| **seen == op).count()
+}
+
+/// A wake that arrives while a draining host hands its sandbox off joins
+/// the hand-off and runs on another host. The old host is not asked to
+/// wake it and is given no new ownership of it, and the copy counts as
+/// whole whichever of the two hears of the hand-off first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wake_during_a_drains_hand_off_joins_it_and_runs_elsewhere() {
+    let fleet = Fleet::start().await;
+    let a = fleet.host("host-a.example").await;
+    let sandbox = fleet.create(json!({})).await;
+    let b = fleet.host("host-b.example").await;
+    // Each answers once the copy is stored, the drain's and the wake's.
+    a.behave(|envelope| match envelope.request {
+        Request::HandOff { .. } => Act::After(Duration::from_secs(2)),
+        _ => Act::Ordinary,
+    });
+    let drain = operator(
+        &fleet,
+        reqwest::Method::POST,
+        "/v1/hosts/host-a.example/drain",
+    );
+    let wake = async {
+        until(
+            Duration::from_secs(5),
+            "the drain asks for it",
+            async || count(&a, "hand_off") == 1,
+        )
+        .await;
+        seen_draining(&fleet, "host-a.example").await;
+        fleet
+            .post(&format!("/v1/sandboxes/{sandbox}/wake"), json!({}))
+            .await
+    };
+    let ((status, drained), (answered, woken)) = tokio::join!(drain, wake);
+    assert_eq!((status, drained), (200, json!({ "moved": 1, "left": 0 })));
+    assert_eq!((answered, &woken["host"]), (200, &json!("host-b.example")));
+    assert_eq!(a.holds(id(&sandbox)), None);
+    assert!(b.holds(id(&sandbox)).is_some());
+    assert_eq!((count(&a, "wake"), count(&a, "adopt")), (0, 0));
+    assert_eq!(b.adopts(id(&sandbox)), [false], "adopted once, as whole");
+    let left: Vec<bool> = a
+        .seen()
+        .iter()
+        .filter_map(|seen| match seen.envelope.request {
+            Request::HandOff { leaving, .. } => Some(leaving),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(left, [true, true], "both say the host is on its way out");
+}
+
+/// A sandbox in use whenever a drain looks stays, but leaves at a wake once
+/// its host has it all stored: no drain has to catch it asleep, and it does
+/// not come back. Until then each wake has it where it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_woken_again_and_again_leaves_a_draining_host() {
+    let fleet = Fleet::start().await;
+    let a = fleet.host("host-a.example").await;
+    let sandbox = fleet.create(json!({})).await;
+    let b = fleet.host("host-b.example").await;
+    // As a host that finds it in use, or not all stored.
+    let stored = Arc::new(AtomicBool::new(false));
+    let all = Arc::clone(&stored);
+    a.behave(move |envelope| match envelope.request {
+        Request::HandOff { .. } if all.load(Ordering::SeqCst) => Act::Ordinary,
+        Request::HandOff { .. } => Act::Reply(Reply::Error {
+            code: ErrorCode::Busy,
+            message: "not now".into(),
+        }),
+        _ => Act::Ordinary,
+    });
+    let wake = async || {
+        let (status, woken) = fleet
+            .post(&format!("/v1/sandboxes/{sandbox}/wake"), json!({}))
+            .await;
+        assert_eq!(status, 200, "{woken}");
+        woken["host"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(wake().await, "host-a.example");
+    let (status, drained) = operator(
+        &fleet,
+        reqwest::Method::POST,
+        "/v1/hosts/host-a.example/drain",
+    )
+    .await;
+    assert_eq!((status, drained), (200, json!({ "moved": 0, "left": 1 })));
+    seen_draining(&fleet, "host-a.example").await;
+    for _ in 0..3 {
+        assert_eq!(wake().await, "host-a.example", "not all stored");
+    }
+    stored.store(true, Ordering::SeqCst);
+    for _ in 0..3 {
+        assert_eq!(wake().await, "host-b.example");
+    }
+    assert_eq!(a.holds(id(&sandbox)), None);
+    assert!(b.holds(id(&sandbox)).is_some());
+    assert_eq!(count(&a, "adopt"), 0);
+    let asked: Vec<(bool, bool, bool)> = a
+        .seen()
+        .iter()
+        .filter_map(|seen| match seen.envelope.request {
+            Request::HandOff {
+                leaving,
+                once_stored,
+                keep_memory,
+                ..
+            } => Some((leaving, once_stored, keep_memory)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked[0], (true, false, false), "the drain's");
+    assert_eq!(
+        asked[1..],
+        [(true, true, true); 4],
+        "a wake asks for it only once nothing is left to store"
+    );
+}
+
+/// With no other host to go to, a sandbox a drain left wakes where it is,
+/// unasked to leave. A drain asked for those in use too empties the host
+/// all the same: each is stored, awake or not, and waits in the store for a
+/// host that can take it. It is not given back to the draining one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_drain_asked_to_empties_a_host_with_no_other_to_go_to() {
+    let fleet = Fleet::start().await;
+    let a = fleet.host("host-a.example").await;
+    let sandbox = fleet.create(json!({})).await;
+    a.behave(|envelope| match envelope.request {
+        Request::HandOff { awake: false, .. } => Act::Reply(Reply::Error {
+            code: ErrorCode::Busy,
+            message: "awake".into(),
+        }),
+        _ => Act::Ordinary,
+    });
+    let drain = |body: Value| {
+        fleet.call(
+            reqwest::Method::POST,
+            "/v1/hosts/host-a.example/drain",
+            Some(OPERATOR_KEY),
+            Some(body),
+        )
+    };
+    assert_eq!(
+        drain(json!({})).await,
+        (200, json!({ "moved": 0, "left": 1 }))
+    );
+    seen_draining(&fleet, "host-a.example").await;
+    let path = format!("/v1/sandboxes/{sandbox}/wake");
+    let (status, woken) = fleet.post(&path, json!({})).await;
+    assert_eq!((status, &woken["host"]), (200, &json!("host-a.example")));
+    assert_eq!(count(&a, "hand_off"), 1, "the drain's alone");
+
+    assert_eq!(
+        drain(json!({ "awake": true })).await,
+        (200, json!({ "moved": 1, "left": 0 }))
+    );
+    assert_eq!(a.holds(id(&sandbox)), None);
+    let room = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        fleet.host("host-b.example").await
+    };
+    let ((status, woken), b) = tokio::join!(fleet.post(&path, json!({})), room);
+    assert_eq!((status, &woken["host"]), (200, &json!("host-b.example")));
+    assert_eq!(b.adopts(id(&sandbox)), [false], "from a whole copy");
+    assert_eq!(count(&a, "adopt"), 0);
+}
+
+/// A draining owner that holds nothing of its sandbox any more is not
+/// given it back from the archive, also while no other host can take it: it
+/// is taken off that owner at once, and the wake waits for a host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_draining_owner_that_lost_its_sandbox_is_not_given_it_again() {
+    let fleet = Fleet::start().await;
+    let a = fleet.host("host-a.example").await;
+    let sandbox = fleet.create(json!({})).await;
+    a.archive(id(&sandbox), 1).await;
+    // The drain finds it in use.
+    a.behave(|envelope| match envelope.request {
+        Request::HandOff { .. } => Act::Reply(Reply::Error {
+            code: ErrorCode::Busy,
+            message: "awake".into(),
+        }),
+        _ => Act::Ordinary,
+    });
+    let (_, drained) = operator(
+        &fleet,
+        reqwest::Method::POST,
+        "/v1/hosts/host-a.example/drain",
+    )
+    .await;
+    assert_eq!(drained, json!({ "moved": 0, "left": 1 }));
+    seen_draining(&fleet, "host-a.example").await;
+    a.behave(|envelope| match envelope.request {
+        Request::HandOff { .. } | Request::Wake { .. } => Act::Reply(Reply::Error {
+            code: ErrorCode::NotFound,
+            message: "no such sandbox".into(),
+        }),
+        _ => Act::Ordinary,
+    });
+    let path = format!("/v1/sandboxes/{sandbox}/wake");
+    let wake = fleet.post(&path, json!({}));
+    let room = async {
+        until(Duration::from_secs(5), "it to have no owner", async || {
+            let row = fleet.store.sandbox(id(&sandbox)).await.unwrap().unwrap();
+            row.ownership.owner.is_none()
+        })
+        .await;
+        fleet.host("host-b.example").await
+    };
+    let ((status, woken), b) = tokio::join!(wake, room);
+    assert_eq!((status, &woken["host"]), (200, &json!("host-b.example")));
+    assert!(b.holds(id(&sandbox)).is_some());
+    assert_eq!(count(&a, "adopt"), 0);
+}
+
+/// A second drain of a host is refused as busy while one runs, and goes
+/// ahead once that is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_drain_of_a_host_is_refused_while_one_runs() {
+    let fleet = Fleet::start().await;
+    let a = fleet.host("host-a.example").await;
+    fleet.create(json!({})).await;
+    a.behave(|envelope| match envelope.request {
+        Request::HandOff { .. } => Act::After(Duration::from_secs(1)),
+        _ => Act::Ordinary,
+    });
+    let drain = || {
+        operator(
+            &fleet,
+            reqwest::Method::POST,
+            "/v1/hosts/host-a.example/drain",
+        )
+    };
+    let second = async {
+        until(
+            Duration::from_secs(5),
+            "the first asks for the sandbox",
+            async || count(&a, "hand_off") == 1,
+        )
+        .await;
+        drain().await
+    };
+    let ((status, drained), (refused, why)) = tokio::join!(drain(), second);
+    assert_eq!((status, drained), (200, json!({ "moved": 1, "left": 0 })));
+    assert_eq!((refused, &why["code"]), (409, &json!("busy")), "{why}");
+    assert!(
+        why.to_string().contains("already being drained"),
+        "says why: {why}"
+    );
+    assert_eq!(count(&a, "hand_off"), 1, "it asked for nothing");
+    assert_eq!(drain().await, (200, json!({ "moved": 0, "left": 0 })));
+}
+
+/// A hand-off its host answers as done after someone else who asked for it
+/// cleared the owner is done; one after which the same host took the
+/// sandbox up again says so, rather than that done was unexpected.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hand_off_done_while_the_row_moved_on_says_what_became_of_it() {
+    let fleet = Fleet::start().await;
+    let a = fleet.host("host-a.example").await;
+    for taken_up_again in [false, true] {
+        let sandbox = fleet.create(json!({})).await;
+        // The second to ask hears it is done well after the first.
+        let asked = AtomicUsize::new(0);
+        a.behave(move |envelope| match envelope.request {
+            Request::HandOff { .. } if asked.fetch_add(1, Ordering::SeqCst) == 1 => {
+                Act::ReplyAfter(Duration::from_secs(4), Reply::Done)
+            }
+            Request::HandOff { .. } => Act::After(Duration::from_millis(500)),
+            _ => Act::Ordinary,
+        });
+        let before = count(&a, "hand_off");
+        let path = format!("/v1/sandboxes/{sandbox}/move");
+        let first = async {
+            let moved = fleet.post(&path, json!({})).await;
+            if taken_up_again {
+                let (status, woken) = fleet
+                    .post(&format!("/v1/sandboxes/{sandbox}/wake"), json!({}))
+                    .await;
+                assert_eq!(
+                    (status, &woken["host"]),
+                    (200, &json!("host-a.example")),
+                    "{woken}"
+                );
+            }
+            moved
+        };
+        let second = async {
+            until(
+                Duration::from_secs(5),
+                "the first asks for the sandbox",
+                async || count(&a, "hand_off") == before + 1,
+            )
+            .await;
+            fleet.post(&path, json!({})).await
+        };
+        let ((status, moved), (late, answered)) = tokio::join!(first, second);
+        assert_eq!(status, 200, "{moved}");
+        if taken_up_again {
+            assert_eq!(
+                (late, &answered["code"]),
+                (503, &json!("unavailable")),
+                "{answered}"
+            );
+            assert!(
+                answered.to_string().contains("took it up again"),
+                "{answered}"
+            );
+        } else {
+            assert_eq!((late, &answered["host"]), (200, &Value::Null), "{answered}");
+        }
+    }
+}
+
+/// A fleet whose `host-a.example` drains with these four sandboxes, each in
+/// use when the drain looked and ready to go since, and whose
+/// `host-b.example` has room for one of them and refuses more.
+async fn room_for_one_of_four() -> (Fleet, FakeHost, FakeHost, Vec<String>) {
+    let fleet = Fleet::start().await;
+    let a = fleet.host("host-a.example").await;
+    let mut sandboxes = Vec::new();
+    for _ in 0..4 {
+        sandboxes.push(fleet.create(json!({})).await);
+    }
+    a.behave(|envelope| match envelope.request {
+        Request::HandOff { .. } => Act::Reply(Reply::Error {
+            code: ErrorCode::Busy,
+            message: "awake".into(),
+        }),
+        _ => Act::Ordinary,
+    });
+    let b = fleet.host("host-b.example").await;
+    let first = fleet.store.sandbox(id(&sandboxes[0])).await.unwrap();
+    let needs = u64::from(first.unwrap().spec.config.memory_mib);
+    b.set_capacity(Capacity {
+        memory_free_mib: needs,
+        ..roomy()
+    });
+    let adopted = AtomicUsize::new(0);
+    b.behave(move |envelope| match envelope.request {
+        Request::Adopt { .. } if adopted.fetch_add(1, Ordering::SeqCst) > 0 => {
+            Act::Reply(Reply::Error {
+                code: ErrorCode::HostFull,
+                message: "no room".into(),
+            })
+        }
+        _ => Act::Ordinary,
+    });
+    let drain = "/v1/hosts/host-a.example/drain";
+    let (_, drained) = operator(&fleet, reqwest::Method::POST, drain).await;
+    assert_eq!(drained, json!({ "moved": 0, "left": 4 }));
+    ready(&fleet.running.service, needs).await;
+    // Each takes a while, so that all are under way at once.
+    a.behave(|envelope| match envelope.request {
+        Request::HandOff { .. } => Act::After(Duration::from_millis(500)),
+        _ => Act::Ordinary,
+    });
+    (fleet, a, b, sandboxes)
+}
+
+/// Waits until `service` sees `host-a.example` drain and that
+/// `host-b.example` has `free` MiB.
+async fn ready(service: &Service<MemoryStore>, free: u64) {
+    until(Duration::from_secs(5), "the view to follow", async || {
+        let view = service.view();
+        view.named("host-a.example")
+            .is_some_and(|known| view.draining(known.target.host))
+            && view
+                .named("host-b.example")
+                .is_some_and(|known| known.capacity.memory_free_mib == free)
+    })
+    .await;
+}
+
+/// Wakes `sandboxes` at once, in turn through each of `services`; the hosts
+/// they run on.
+async fn woken_at(services: &[&Service<MemoryStore>], sandboxes: &[String]) -> Vec<u64> {
+    let wakes = sandboxes.iter().enumerate().map(|(at, sandbox)| {
+        services[at % services.len()].wake(TEAM, id(sandbox), PriorityName::Interactive)
+    });
+    let mut hosts: Vec<u64> = futures::future::join_all(wakes)
+        .await
+        .into_iter()
+        .map(|woken| woken.expect("each runs somewhere").row)
+        .map(|row| row.ownership.owner.expect("it is owned").0)
+        .collect();
+    hosts.sort_unstable();
+    hosts
+}
+
+async fn places(fleet: &Fleet) -> Vec<Arriving> {
+    let rows = fleet.store.hosts_changed(0).await.unwrap();
+    rows.into_iter().flat_map(|row| row.arriving).collect()
+}
+
+/// Of four sandboxes woken at once on a draining host, with room for one
+/// elsewhere, one goes and the rest wake where they are, each with its
+/// programs. Handed off without a place, three had nowhere to run: the
+/// draining host is given nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_more_sandboxes_leave_a_draining_host_than_others_have_room_for() {
+    let (fleet, a, b, sandboxes) = room_for_one_of_four().await;
+    let hosts = woken_at(&[&fleet.running.service], &sandboxes).await;
+    assert_eq!(hosts, [a.id(), a.id(), a.id(), b.id()]);
+    let moved: Vec<bool> = (sandboxes.iter())
+        .flat_map(|sandbox| b.adopts(id(sandbox)))
+        .collect();
+    assert_eq!(moved, [false], "one, and not from its files alone");
+    assert_eq!((count(&a, "adopt"), count(&a, "restart")), (0, 0));
+}
+
+/// The same with the wakes at two replicas, neither of which has read what
+/// the other keeps.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_replicas_together_let_no_more_leave_than_others_have_room_for() {
+    let (fleet, a, b, sandboxes) = room_for_one_of_four().await;
+    let other = fleet.replica().await;
+    let free = |known: compute_control::view::Known| known.capacity.memory_free_mib;
+    let needs = fleet.running.service.view().named(b.name()).map(free);
+    ready(&other.service, needs.unwrap()).await;
+    let hosts = woken_at(&[&fleet.running.service, &other.service], &sandboxes).await;
+    assert_eq!(hosts, [a.id(), a.id(), a.id(), b.id()]);
+    assert_eq!(count(&b, "adopt"), 1);
+}
+
+/// A place kept for a sandbox that stays after all is given up at once, and
+/// the next has it: one its host refuses to let go, or whose hand-off is
+/// cancelled. One that went keeps its place only until its host counts it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_place_kept_for_a_sandbox_that_stays_is_given_up() {
+    let (fleet, a, b, sandboxes) = room_for_one_of_four().await;
+    let service = &fleet.running.service;
+    a.behave(|envelope| match envelope.request {
+        Request::HandOff { .. } => Act::ReplyAfter(
+            Duration::from_millis(500),
+            Reply::Error {
+                code: ErrorCode::Busy,
+                message: "the hand-off was cancelled".into(),
+            },
+        ),
+        _ => Act::Ordinary,
+    });
+    let kept = async {
+        until(Duration::from_secs(5), "a place to be kept", async || {
+            places(&fleet).await.len() == 1
+        })
+        .await;
+    };
+    let services: [&Service<MemoryStore>; 1] = [service];
+    let (hosts, ()) = tokio::join!(woken_at(&services, &sandboxes[..1]), kept);
+    assert_eq!(hosts, [a.id()], "it stays");
+    assert_eq!(places(&fleet).await, []);
+    until(Duration::from_secs(5), "the view to follow", async || {
+        service.view().kept(id(&sandboxes[0])).is_none()
+    })
+    .await;
+
+    a.behave(|_| Act::Ordinary);
+    assert_eq!(woken_at(&[service], &sandboxes[1..2]).await, [b.id()]);
+    let soon = std::time::SystemTime::now() + Duration::from_secs(5);
+    let soon = soon
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    assert!(
+        (places(&fleet).await.iter()).all(|place| u128::from(place.until_ms) < soon),
+        "it is no longer kept for minutes"
+    );
 }

@@ -63,6 +63,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 stale,
                 left,
             } => self.prepared(id, ordinal, result, reply, stale.as_ref(), left),
+            Event::Unshared(create) => self.unshared(*create),
             Event::CopyClaimed {
                 record,
                 claimed,
@@ -923,6 +924,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         } else {
             self.settle(id);
             self.continue_hand_off(id);
+            self.make_ready(id);
         }
     }
 

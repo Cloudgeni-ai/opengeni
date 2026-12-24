@@ -138,15 +138,21 @@ export function sessionEventsToSseResponse(
 
 /**
  * Read the resume cursor a reconnecting SSE client sent: the `after` query
- * parameter, or the standard `Last-Event-ID` header. Re-emitted streams set
+ * parameter or the standard `Last-Event-ID` header, whichever is further. An
+ * `EventSource` reconnects with its original URL plus the last id it saw, so a
+ * fixed `?after=` never replays what it already read. Re-emitted streams set
  * `id:` to the event sequence for ordinary events and the covered high-water
  * sequence for compact events. Returns 0 (full replay) when absent.
  */
 export function resumeSequenceFromRequest(request: Request): number {
-  const url = new URL(request.url);
-  const raw = url.searchParams.get("after") ?? request.headers.get("Last-Event-ID");
-  const parsed = raw === null ? 0 : Number(raw);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+  const sequence = (raw: string | null) => {
+    const parsed = Number(raw ?? 0);
+    return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+  };
+  return Math.max(
+    sequence(new URL(request.url).searchParams.get("after")),
+    sequence(request.headers.get("Last-Event-ID")),
+  );
 }
 
 export type ProxySessionEventStreamOptions = Omit<StreamSessionEventsOptions, "after"> & {

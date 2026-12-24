@@ -37,6 +37,15 @@ use crate::config::RelayConfig;
 use crate::metrics::RelayMetrics;
 use crate::registry::ChannelRegistry;
 
+/// The largest message a connection may send. It is held in memory whole, so it is
+/// part of what bounds one connection.
+const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+
+/// A ping follows each this much data to a connection. The peer answers it once it has
+/// read that far, so its answers show that it is still taking data even while buffers
+/// between the relay and the peer (the system's, a proxy's) hold megabytes.
+const PING_EVERY_BYTES: usize = 32 * 1024;
+
 /// The shared server state every handler reads.
 #[derive(Clone)]
 pub struct RelayState {
@@ -278,7 +287,9 @@ async fn stream_upgrade(
     Query(query): Query<DialQuery>,
     State(state): State<RelayState>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| conn::run(socket, query, state))
+    ws.max_message_size(MAX_MESSAGE_BYTES)
+        .max_frame_size(MAX_MESSAGE_BYTES)
+        .on_upgrade(move |socket| conn::run(socket, query, state))
 }
 
 /// The per-connection handshake + splice driver.
@@ -291,12 +302,9 @@ pub(crate) mod conn {
     use opengeni_agent_stream::codec::RelayMessage;
     use opengeni_agent_stream::{ChannelKey, DESKTOP_STREAM_PORT, PTY_STREAM_PORT};
 
+    use crate::outbox::{self, OutboxReceiver};
     use crate::registry::{AttachError, Role, ViewerEpochs};
     use crate::token::{self, TokenError};
-
-    /// The bound on the per-connection outbound queue (the peer-sink). A slow socket
-    /// fills this; the registry then sheds toward this side (backpressure point).
-    const OUTBOUND_QUEUE: usize = 256;
 
     /// Run one relay connection: handshake (read open + authorize + attach + ack +
     /// replay) then splice until the socket closes.
@@ -316,8 +324,8 @@ pub(crate) mod conn {
         state.registry.detach(&key, role, conn_gen);
     }
 
-    /// A successfully-attached connection's identity + its outbound (peer→this side)
-    /// receiver, carried into the splice loop.
+    /// A successfully-attached connection's identity, the buffered frames to replay to
+    /// it and its send queue (peer→this side), carried into the splice loop.
     struct Established {
         key: ChannelKey,
         role: Role,
@@ -325,11 +333,12 @@ pub(crate) mod conn {
         /// Whether the verified viewer token granted input (`mode: "control"`).
         /// Always false for the agent side, whose sends are never viewer input.
         input_granted: bool,
-        peer_rx: tokio::sync::mpsc::Receiver<RelayMessage>,
+        replay: Vec<v1::StreamFrame>,
+        peer_rx: OutboxReceiver,
     }
 
-    /// Steps 1-3: read the StreamOpen, authorize it, attach to the registry, ack, and
-    /// replay the buffered tail. Returns `None` (having ack'd the rejection) on any
+    /// Steps 1-3: read the StreamOpen, authorize it, attach to the registry, and
+    /// ack. Returns `None` (having ack'd the rejection) on any
     /// failure so [`run`] can simply drop the connection.
     async fn handshake(
         ws_tx: &mut futures_util::stream::SplitSink<WebSocket, WsMessage>,
@@ -392,7 +401,8 @@ pub(crate) mod conn {
             }
         }
         let now = Instant::now();
-        let (peer_tx, peer_rx) = tokio::sync::mpsc::channel::<RelayMessage>(OUTBOUND_QUEUE);
+        let (peer_tx, peer_rx) =
+            outbox::channel(state.config.splice_buffer, state.config.splice_buffer_bytes);
         let attached =
             match state
                 .registry
@@ -430,63 +440,95 @@ pub(crate) mod conn {
             state.registry.detach(&key, role, conn_gen);
             return None;
         }
-        // Replay the buffered tail toward this side (resume-from-seq).
-        for frame in attached.replay {
-            if write_msg(ws_tx, &RelayMessage::Frame(frame)).await.is_err() {
-                state.registry.detach(&key, role, conn_gen);
-                return None;
-            }
-        }
         Some(Established {
             key,
             role,
             conn_gen,
             input_granted,
+            replay: attached.replay,
             peer_rx,
         })
     }
 
-    /// Step 4: splice until the socket closes — outbound (peer → this side) drained
-    /// from the registry sink, inbound (this side → peer) forwarded to the registry.
-    /// Takes `est` by value so it owns the `peer_rx` receiver for the loop's life.
+    /// Step 4: splice until the socket closes. Outbound (the replayed tail, then peer →
+    /// this side) and inbound (this side → peer) run independently, so a side that has
+    /// to wait before it may send more still receives.
     async fn splice(
         ws_tx: &mut futures_util::stream::SplitSink<WebSocket, WsMessage>,
         ws_rx: &mut futures_util::stream::SplitStream<WebSocket>,
-        mut est: Established,
+        est: Established,
         state: &RelayState,
     ) {
-        // Warn once per connection on the first unauthorized message; the rest are
-        // counted in `opengeni_relay_unauthorized_drops_total` only.
-        let mut warned_unauthorized = false;
-        loop {
-            tokio::select! {
-                outbound = est.peer_rx.recv() => {
-                    match outbound {
-                        Some(msg) => {
-                            if write_msg(ws_tx, &msg).await.is_err() {
-                                break;
-                            }
-                            if matches!(msg, RelayMessage::Close(_)) {
-                                break; // a close forwarded to us ends this side too.
-                            }
-                        }
-                        None => break, // the registry dropped our sink (channel closed).
-                    }
+        let Established {
+            key,
+            role,
+            conn_gen,
+            input_granted,
+            replay,
+            mut peer_rx,
+        } = est;
+        let sender = Sender {
+            key,
+            role,
+            conn_gen,
+            input_granted,
+        };
+        let aborted = peer_rx.aborted();
+        let answered = peer_rx.reporter();
+        let outbound = async {
+            let mut unpinged = 0;
+            for frame in replay {
+                if write_pinged(ws_tx, &RelayMessage::Frame(frame), &mut unpinged)
+                    .await
+                    .is_err()
+                {
+                    return;
                 }
-                inbound = ws_rx.next() => {
-                    if !handle_inbound(inbound, &est, state, &mut warned_unauthorized) {
-                        break;
-                    }
+                peer_rx.progressed();
+            }
+            // Ends when the registry dropped our queue (channel closed or replaced).
+            while let Some(msg) = peer_rx.recv().await {
+                if write_pinged(ws_tx, &msg, &mut unpinged).await.is_err() {
+                    return;
+                }
+                if matches!(msg, RelayMessage::Close(_)) {
+                    return; // a close forwarded to us ends this side too.
                 }
             }
+        };
+        let inbound = async {
+            // Warn once per connection on the first unauthorized message; the rest are
+            // counted in `opengeni_relay_unauthorized_drops_total` only.
+            let mut warned_unauthorized = false;
+            loop {
+                let item = ws_rx.next().await;
+                if matches!(item, Some(Ok(WsMessage::Pong(_)))) {
+                    answered.progressed();
+                } else if !handle_inbound(item, &sender, state, &mut warned_unauthorized).await {
+                    return;
+                }
+            }
+        };
+        tokio::select! {
+            () = outbound => {}
+            () = inbound => {}
+            () = aborted => {}
         }
+    }
+
+    /// The identity one connection forwards as.
+    struct Sender {
+        key: ChannelKey,
+        role: Role,
+        conn_gen: crate::registry::ConnGen,
+        input_granted: bool,
     }
 
     /// Process one inbound socket item. Returns `false` when the splice loop should
     /// end (socket closed/errored or the channel was torn down by a Close).
-    fn handle_inbound(
+    async fn handle_inbound(
         inbound: Option<Result<WsMessage, axum::Error>>,
-        est: &Established,
+        est: &Sender,
         state: &RelayState,
         warned_unauthorized: &mut bool,
     ) -> bool {
@@ -508,17 +550,11 @@ pub(crate) mod conn {
                     }
                     true
                 }
-                Ok(RelayMessage::Frame(frame)) => {
+                Ok(msg @ (RelayMessage::Frame(_) | RelayMessage::DesktopInput(_))) => {
                     state
                         .registry
-                        .forward(&est.key, est.role, est.conn_gen, frame, Instant::now());
-                    true
-                }
-                Ok(msg @ RelayMessage::DesktopInput(_)) => {
-                    // Typed computer-use input → forward verbatim.
-                    state
-                        .registry
-                        .forward_message(&est.key, est.role, est.conn_gen, msg);
+                        .forward(&est.key, est.role, est.conn_gen, msg)
+                        .await;
                     true
                 }
                 Ok(close @ RelayMessage::Close(_)) => {
@@ -683,7 +719,7 @@ pub(crate) mod conn {
     /// typed desktop input needs a `control` token on the desktop port. A `view`
     /// token can only watch and close its own non-PTY stream. The agent still
     /// applies its own screen-control consent to desktop input.
-    fn may_forward(est: &Established, message: &RelayMessage) -> bool {
+    fn may_forward(est: &Sender, message: &RelayMessage) -> bool {
         may_forward_message(
             &est.key.channel_id,
             est.key.port,
@@ -826,23 +862,48 @@ pub(crate) mod conn {
         if ws_tx.send(WsMessage::Binary(bytes)).await.is_err() || !ack.accepted {
             return;
         }
-        loop {
-            tokio::select! {
-                inbound = ws_rx.next() => match inbound {
-                    Some(Ok(WsMessage::Binary(bytes))) => {
-                        if peer_tx.send(Message::Binary(bytes)).await.is_err() { break; }
+        // The two directions run independently: one that has to wait never holds up
+        // the other.
+        let inbound = async {
+            while let Some(Ok(message)) = ws_rx.next().await {
+                match message {
+                    WsMessage::Binary(bytes) => {
+                        if peer_tx.send(Message::Binary(bytes)).await.is_err() {
+                            break;
+                        }
                     }
-                    Some(Ok(WsMessage::Close(_)) | Err(_)) | None => break,
-                    _ => {}
-                },
-                outbound = peer_rx.next() => match outbound {
-                    Some(Ok(Message::Binary(bytes))) => {
-                        if ws_tx.send(WsMessage::Binary(bytes)).await.is_err() { break; }
+                    // The peer's answers tell the owner that it is still reading.
+                    WsMessage::Pong(payload) => {
+                        if peer_tx.send(Message::Pong(payload)).await.is_err() {
+                            break;
+                        }
                     }
-                    Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                    WsMessage::Close(_) => break,
                     _ => {}
-                },
+                }
             }
+        };
+        let outbound = async {
+            while let Some(Ok(message)) = peer_rx.next().await {
+                match message {
+                    Message::Binary(bytes) => {
+                        if ws_tx.send(WsMessage::Binary(bytes)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Message::Ping(payload) => {
+                        if ws_tx.send(WsMessage::Ping(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+        };
+        tokio::select! {
+            () = inbound => {}
+            () = outbound => {}
         }
         let _ = peer_tx.close().await;
     }
@@ -854,6 +915,24 @@ pub(crate) mod conn {
     ) -> Result<(), ()> {
         ws_tx
             .send(WsMessage::Binary(msg.encode()))
+            .await
+            .map_err(|_| ())
+    }
+
+    /// [`write_msg`], followed by a ping after each [`PING_EVERY_BYTES`](super::PING_EVERY_BYTES).
+    async fn write_pinged(
+        ws_tx: &mut futures_util::stream::SplitSink<WebSocket, WsMessage>,
+        msg: &RelayMessage,
+        unpinged: &mut usize,
+    ) -> Result<(), ()> {
+        write_msg(ws_tx, msg).await?;
+        *unpinged += outbox::message_len(msg);
+        if *unpinged < super::PING_EVERY_BYTES {
+            return Ok(());
+        }
+        *unpinged = 0;
+        ws_tx
+            .send(WsMessage::Ping(Vec::new()))
             .await
             .map_err(|_| ())
     }
