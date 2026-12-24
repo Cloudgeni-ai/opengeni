@@ -970,12 +970,12 @@ describe("approving from the phone's inbox", () => {
     createdAt: "2026-11-17T10:00:00.000Z",
     updatedAt: "2026-11-17T10:00:00.000Z",
   };
-  async function approveWith(accessNeeded: typeof NEEDS_GMAIL | undefined) {
+  async function listed(overrides: Partial<ToolActionReview>) {
     const { NativeInboxList } = await import("../src/timeline/inbox");
     const seen = { decisions: [] as unknown[], notices: [] as string[], opened: [] as string[] };
     const client = {
       getToolActionReview: async (_workspaceId: string, _sessionId: string, id: string) =>
-        review(id, { accessNeeded }),
+        review(id, overrides),
       sendApprovalDecision: async (_workspaceId: string, _sessionId: string, input: unknown) => {
         seen.decisions.push(input);
       },
@@ -996,10 +996,48 @@ describe("approving from the phone's inbox", () => {
       } as never),
     );
     await flush();
+    return seen;
+  }
+  async function approveWith(accessNeeded: typeof NEEDS_GMAIL | undefined) {
+    const seen = await listed({ accessNeeded });
     await act(async () => button("Approve")!.click());
     await flush();
     return seen;
   }
+
+  test("a waiting email says who gets it and what it says beside its Approve button", async () => {
+    const field = (path: string, label: string, preview: string) => ({
+      path,
+      label,
+      preview,
+      truncated: false,
+    });
+    await listed({
+      effects: [],
+      fields: [
+        field("/to", "To", "kari@example.com"),
+        field("/subject", "Subject", "Offer"),
+        field("/body", "Message", "The offer comes tomorrow."),
+      ],
+    });
+    expect(button("Approve")).toBeDefined();
+    expect(text()).toContain("To: kari@example.com");
+    expect(text()).toContain("Subject: Offer");
+    expect(text()).toContain("Message: The offer comes tomorrow.");
+    // The row is one element to a screen reader, which hears only its label.
+    const spoken = buttons().map((each) => each.getAttribute("aria-label"));
+    expect(spoken[0]).toEndWith(
+      ". To: kari@example.com. Subject: Offer. Message: The offer comes tomorrow.",
+    );
+  });
+
+  test("an approval that no longer waits shows no details of an earlier one", async () => {
+    await listed({
+      status: "approved",
+      fields: [{ path: "/to", label: "To", preview: "ola@example.com", truncated: false }],
+    });
+    expect(text()).not.toContain("ola@example.com");
+  });
 
   test("an account without the access opens the chat and keeps the approval", async () => {
     const seen = await approveWith(NEEDS_GMAIL);

@@ -429,6 +429,11 @@ export function NativeInboxList({
     [items],
   );
   const reviews = useListedApprovalReviews(client, approvals);
+  // A long action is read whole in its chat, one tap away.
+  const summary = (item: InboxEntry) => {
+    const review = item.kind === "approval" ? reviews[item.id] : undefined;
+    return review ? approvalSummary(t, review).slice(0, 8) : [];
+  };
   const awake = items.filter((item) => !snoozedNow(item, now));
   // Most important first: what waits on the person, then agents' notes, then replies.
   // A connection card the agent waits on needs the person, as an approval does.
@@ -770,7 +775,10 @@ export function NativeInboxList({
         >
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={inboxRowSpokenLabel(t, item, meta(item), inboxRowWhen(t, item))}
+            accessibilityLabel={[
+              inboxRowSpokenLabel(t, item, meta(item), inboxRowWhen(t, item)),
+              ...summary(item).map(({ label, value }) => (label ? `${label}: ${value}` : value)),
+            ].join(". ")}
             accessibilityHint={t("native.timeline.inbox.opensTheSession")}
             accessibilityActions={[
               {
@@ -887,28 +895,25 @@ export function NativeInboxList({
                   {notificationPlainText(item.body)}
                 </Text>
               ) : null}
-              {item.kind === "approval" && reviews[item.id] ? (
+              {summary(item).length > 0 ? (
                 <View style={{ marginTop: 2, gap: 2 }}>
-                  {/* A long action is read whole in its chat, one tap away. */}
-                  {approvalSummary(t, reviews[item.id]!)
-                    .slice(0, 8)
-                    .map((line) => (
-                      <Text
-                        key={`${line.label}:${line.value}`}
-                        numberOfLines={6}
-                        style={{
-                          ...fontStyle(theme),
-                          fontSize: 14,
-                          lineHeight: 20,
-                          color: c["fg-muted"],
-                        }}
-                      >
-                        {line.label ? (
-                          <Text style={{ color: c["fg-subtle"] }}>{line.label}: </Text>
-                        ) : null}
-                        {line.value}
-                      </Text>
-                    ))}
+                  {summary(item).map((line) => (
+                    <Text
+                      key={`${line.label}:${line.value}`}
+                      numberOfLines={6}
+                      style={{
+                        ...fontStyle(theme),
+                        fontSize: 14,
+                        lineHeight: 20,
+                        color: c["fg-muted"],
+                      }}
+                    >
+                      {line.label ? (
+                        <Text style={{ color: c["fg-subtle"] }}>{line.label}: </Text>
+                      ) : null}
+                      {line.value}
+                    </Text>
+                  ))}
                 </View>
               ) : null}
               {meta(item) ? (
