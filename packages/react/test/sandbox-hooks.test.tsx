@@ -2728,6 +2728,26 @@ describe("useSessionCapabilities stream renewal", () => {
       });
     });
 
+    test("opens a new stream soon after one went silent just before a heartbeat", async () => {
+      await withDesktop(async ({ attaches, advance }) => {
+        await advance(HEARTBEAT_MS - 5_000, true);
+        await advance(14_000, false);
+        expect(attaches()).toBe(1);
+        await advance(8_000, false);
+        expect(attaches()).toBe(2);
+      });
+    });
+
+    test("keeps a stream that was only silent for a moment around a heartbeat", async () => {
+      await withDesktop(async ({ sockets, attaches, advance }) => {
+        await advance(HEARTBEAT_MS - 5_000, true);
+        await advance(14_000, false);
+        await advance(2 * HEARTBEAT_MS, true);
+        expect(attaches()).toBe(1);
+        expect(sockets).toHaveLength(1);
+      });
+    });
+
     test("still rests once the person has been away for the idle window", async () => {
       await withDesktop(async ({ attaches, advance }) => {
         await advance(IDLE_MS + HEARTBEAT_MS, true);

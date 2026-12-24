@@ -16,6 +16,9 @@ use clap::Parser;
 /// top of how long before its expiry a token is replaced.
 const EXPIRED_BACKLOG_LIMIT: Duration = Duration::from_secs(5 * 60);
 
+/// Half of the memory the chart gives a relay pod. The rest is for what is being sent.
+const REPLAY_BUDGET_BYTES: usize = 256 * 1024 * 1024;
+
 /// The relay edge configuration.
 #[derive(Debug, Clone, Parser)]
 #[command(
@@ -101,6 +104,12 @@ pub struct RelayConfig {
     /// operator setting; tests shorten it.
     #[arg(skip = EXPIRED_BACKLOG_LIMIT)]
     pub expired_backlog_limit: Duration,
+
+    /// How much frame data all replay rings may hold together before the terminals
+    /// that have been unwatched the longest give up theirs. Not an operator setting;
+    /// tests shrink it.
+    #[arg(skip = REPLAY_BUDGET_BYTES)]
+    pub replay_budget_bytes: usize,
 }
 
 impl RelayConfig {
@@ -151,6 +160,7 @@ impl RelayConfig {
             rate_bytes_per_sec: 1024 * 1024,
             pair_timeout_secs: 5,
             expired_backlog_limit: EXPIRED_BACKLOG_LIMIT,
+            replay_budget_bytes: REPLAY_BUDGET_BYTES,
         }
     }
 }
