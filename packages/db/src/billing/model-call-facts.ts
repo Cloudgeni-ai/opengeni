@@ -14,7 +14,8 @@ import {
 } from "@opengeni/contracts";
 import { and, asc, desc, eq, gt, inArray, lt, ne, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, withRlsContext } from "../database";
+import { type Database, isTransactionHandle, withRlsContext } from "../database";
+import { sent } from "../sent-together";
 import {
   type ModelCallTiming,
   modelCallTimingColumns,
@@ -318,26 +319,33 @@ export async function recordModelCallFact(
       "recordModelCallFact: responseStatus must be failed, incomplete, interrupted or null",
     );
   }
-  return await withRlsContext(
+  const occurredAt = input.occurredAt ?? new Date();
+  const current: PromptCacheCallSample | undefined =
+    input.promptCache === undefined
+      ? undefined
+      : {
+          sourceKey: input.sourceKey,
+          inputTokens: input.inputTokens ?? null,
+          cachedTokens: input.cachedTokens ?? null,
+          connectionId: input.connectionId ?? null,
+          occurredAt,
+          observation: parsePromptCacheObservation(input.promptCache),
+        };
+  const earlierCalls = current && earlierMeasuredCalls({ ...input, current });
+  const readFirst = (tx: Database) => ({
+    turn: sent(turnOfModelCall(tx, input)),
+    previous: earlierCalls && sent(lastMeasuredCall(tx, earlierCalls)),
+  });
+  // Both reads leave with BEGIN and the fact with COMMIT, so recording a call
+  // usually waits on the database twice.
+  let asked: ReturnType<typeof readFirst> | undefined;
+  let storing: Promise<(typeof schema.modelCallFacts.$inferSelect)[]> | undefined;
+  const read = await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (scopedDb) => {
-      const [turn] = await scopedDb
-        .select({
-          source: schema.sessionTurns.source,
-          surface: schema.sessionTurns.surface,
-          initiatorKind: schema.sessionTurns.initiatorKind,
-          initiatorSubjectId: schema.sessionTurns.initiatorSubjectId,
-          initiatorContext: schema.sessionTurns.initiatorContext,
-        })
-        .from(schema.sessionTurns)
-        .where(
-          and(
-            eq(schema.sessionTurns.workspaceId, input.workspaceId),
-            eq(schema.sessionTurns.id, input.turnId),
-          ),
-        )
-        .limit(1);
+      const { turn: turnRead, previous } = asked ?? readFirst(scopedDb);
+      const [turn] = await turnRead;
       const scheduledTaskId = turn
         ? await resolveScheduledTaskIdForTurn(scopedDb, {
             workspaceId: input.workspaceId,
@@ -345,105 +353,164 @@ export async function recordModelCallFact(
             initiatorContext: turn.initiatorContext,
           })
         : null;
-      const occurredAt = input.occurredAt ?? new Date();
       const { diagnostics: promptCacheDiagnostics, accountChange } =
-        input.promptCache === undefined
-          ? { diagnostics: null, accountChange: null }
-          : await comparisonWithPreviousCall(scopedDb, {
+        current && earlierCalls && previous
+          ? await comparisonWithPreviousCall(scopedDb, {
               workspaceId: input.workspaceId,
               sessionId: input.sessionId,
-              model: input.model,
-              current: {
-                sourceKey: input.sourceKey,
-                inputTokens: input.inputTokens ?? null,
-                cachedTokens: input.cachedTokens ?? null,
-                connectionId: input.connectionId ?? null,
-                occurredAt,
-                observation: parsePromptCacheObservation(input.promptCache),
-              },
-            });
-      const [row] = await scopedDb
-        .insert(schema.modelCallFacts)
-        .values({
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          turnId: input.turnId,
-          turnAttemptId: input.turnAttemptId ?? null,
-          sourceKey: input.sourceKey,
-          provider: input.provider,
-          providerApi: input.providerApi,
-          model: input.model,
-          billingPath: input.billingPath,
-          turnSource: turn?.source ?? null,
-          initiatorKind: turn?.initiatorKind ?? null,
-          initiatorSubjectId: turn?.initiatorSubjectId ?? null,
-          scheduledTaskId,
-          inputTokens: input.inputTokens ?? null,
-          outputTokens: input.outputTokens ?? null,
-          cachedTokens: input.cachedTokens ?? null,
-          cacheWriteTokens: input.cacheWriteTokens ?? null,
-          reasoningTokens: input.reasoningTokens ?? null,
-          totalTokens: input.totalTokens ?? null,
-          pricedCostMicros: input.pricedCostMicros,
-          estimatedProviderCostMicros: input.estimatedProviderCostMicros ?? null,
-          equivalentCreditCostMicros: input.equivalentCreditCostMicros ?? null,
-          pricingSource: input.pricingSource ?? null,
-          listUncachedInputCostMicros: classes?.uncachedInput ?? null,
-          listCacheReadCostMicros: classes?.cacheRead ?? null,
-          listCacheWriteCostMicros: classes?.cacheWrite ?? null,
-          listOutputCostMicros: classes?.output ?? null,
-          listCostIsApprox: classes == null ? null : (input.listByClassApprox ?? false),
-          contextContributions,
-          contextSummary,
-          connectionId: input.connectionId ?? null,
-          ...modelCallTimingColumns(timing),
-          promptCacheDiagnostics,
-          processingResidency:
-            parseModelCallProcessingResidency(input.processingResidency) ??
-            modelCallProcessingResidency(null),
-          responseStatus: input.responseStatus ?? null,
-          usageEstimated: input.usageEstimated === true ? true : null,
-          occurredAt,
-        })
-        .onConflictDoUpdate({
-          target: [
-            schema.modelCallFacts.workspaceId,
-            schema.modelCallFacts.turnId,
-            schema.modelCallFacts.sourceKey,
-          ],
-          set: {
-            turnAttemptId: sql`coalesce(${schema.modelCallFacts.turnAttemptId}, excluded.turn_attempt_id)`,
-            scheduledTaskId: sql`coalesce(${schema.modelCallFacts.scheduledTaskId}, excluded.scheduled_task_id)`,
-            initiatorKind: sql`coalesce(${schema.modelCallFacts.initiatorKind}, excluded.initiator_kind)`,
-            initiatorSubjectId: sql`coalesce(${schema.modelCallFacts.initiatorSubjectId}, excluded.initiator_subject_id)`,
-            turnSource: sql`coalesce(${schema.modelCallFacts.turnSource}, excluded.turn_source)`,
-            estimatedProviderCostMicros: sql`coalesce(${schema.modelCallFacts.estimatedProviderCostMicros}, excluded.estimated_provider_cost_micros)`,
-            equivalentCreditCostMicros: sql`coalesce(${schema.modelCallFacts.equivalentCreditCostMicros}, excluded.equivalent_credit_cost_micros)`,
-            pricingSource: sql`coalesce(${schema.modelCallFacts.pricingSource}, excluded.pricing_source)`,
-            listUncachedInputCostMicros: sql`coalesce(${schema.modelCallFacts.listUncachedInputCostMicros}, excluded.list_uncached_input_cost_micros)`,
-            listCacheReadCostMicros: sql`coalesce(${schema.modelCallFacts.listCacheReadCostMicros}, excluded.list_cache_read_cost_micros)`,
-            listCacheWriteCostMicros: sql`coalesce(${schema.modelCallFacts.listCacheWriteCostMicros}, excluded.list_cache_write_cost_micros)`,
-            listOutputCostMicros: sql`coalesce(${schema.modelCallFacts.listOutputCostMicros}, excluded.list_output_cost_micros)`,
-            listCostIsApprox: sql`coalesce(${schema.modelCallFacts.listCostIsApprox}, excluded.list_cost_is_approx)`,
-            contextContributions: sql`coalesce(${schema.modelCallFacts.contextContributions}, excluded.context_contributions)`,
-            contextSummary: sql`coalesce(${schema.modelCallFacts.contextSummary}, excluded.context_summary)`,
-            connectionId: sql`coalesce(${schema.modelCallFacts.connectionId}, excluded.connection_id)`,
-            preDispatchMs: sql`coalesce(${schema.modelCallFacts.preDispatchMs}, excluded.pre_dispatch_ms)`,
-            timeToFirstTokenMs: sql`coalesce(${schema.modelCallFacts.timeToFirstTokenMs}, excluded.time_to_first_token_ms)`,
-            timeToFirstTextMs: sql`coalesce(${schema.modelCallFacts.timeToFirstTextMs}, excluded.time_to_first_text_ms)`,
-            durationMs: sql`coalesce(${schema.modelCallFacts.durationMs}, excluded.duration_ms)`,
-            promptCacheDiagnostics: sql`coalesce(${schema.modelCallFacts.promptCacheDiagnostics}, excluded.prompt_cache_diagnostics)`,
-            processingResidency: sql`coalesce(${schema.modelCallFacts.processingResidency}, excluded.processing_residency)`,
-          },
-        })
-        .returning();
-      if (!row) {
-        throw new Error("Failed to record model call fact");
-      }
-      return { ...mapModelCallFact(row), turnSurface: turn?.surface ?? null, accountChange };
+              earlierCalls,
+              previous: (await previous)[0],
+              current,
+            })
+          : { diagnostics: null, accountChange: null };
+      storing = sent(
+        scopedDb
+          .insert(schema.modelCallFacts)
+          .values({
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            turnId: input.turnId,
+            turnAttemptId: input.turnAttemptId ?? null,
+            sourceKey: input.sourceKey,
+            provider: input.provider,
+            providerApi: input.providerApi,
+            model: input.model,
+            billingPath: input.billingPath,
+            turnSource: turn?.source ?? null,
+            initiatorKind: turn?.initiatorKind ?? null,
+            initiatorSubjectId: turn?.initiatorSubjectId ?? null,
+            scheduledTaskId,
+            inputTokens: input.inputTokens ?? null,
+            outputTokens: input.outputTokens ?? null,
+            cachedTokens: input.cachedTokens ?? null,
+            cacheWriteTokens: input.cacheWriteTokens ?? null,
+            reasoningTokens: input.reasoningTokens ?? null,
+            totalTokens: input.totalTokens ?? null,
+            pricedCostMicros: input.pricedCostMicros,
+            estimatedProviderCostMicros: input.estimatedProviderCostMicros ?? null,
+            equivalentCreditCostMicros: input.equivalentCreditCostMicros ?? null,
+            pricingSource: input.pricingSource ?? null,
+            listUncachedInputCostMicros: classes?.uncachedInput ?? null,
+            listCacheReadCostMicros: classes?.cacheRead ?? null,
+            listCacheWriteCostMicros: classes?.cacheWrite ?? null,
+            listOutputCostMicros: classes?.output ?? null,
+            listCostIsApprox: classes == null ? null : (input.listByClassApprox ?? false),
+            contextContributions,
+            contextSummary,
+            connectionId: input.connectionId ?? null,
+            ...modelCallTimingColumns(timing),
+            promptCacheDiagnostics,
+            processingResidency:
+              parseModelCallProcessingResidency(input.processingResidency) ??
+              modelCallProcessingResidency(null),
+            responseStatus: input.responseStatus ?? null,
+            usageEstimated: input.usageEstimated === true ? true : null,
+            occurredAt,
+          })
+          .onConflictDoUpdate({
+            target: [
+              schema.modelCallFacts.workspaceId,
+              schema.modelCallFacts.turnId,
+              schema.modelCallFacts.sourceKey,
+            ],
+            set: {
+              turnAttemptId: sql`coalesce(${schema.modelCallFacts.turnAttemptId}, excluded.turn_attempt_id)`,
+              scheduledTaskId: sql`coalesce(${schema.modelCallFacts.scheduledTaskId}, excluded.scheduled_task_id)`,
+              initiatorKind: sql`coalesce(${schema.modelCallFacts.initiatorKind}, excluded.initiator_kind)`,
+              initiatorSubjectId: sql`coalesce(${schema.modelCallFacts.initiatorSubjectId}, excluded.initiator_subject_id)`,
+              turnSource: sql`coalesce(${schema.modelCallFacts.turnSource}, excluded.turn_source)`,
+              estimatedProviderCostMicros: sql`coalesce(${schema.modelCallFacts.estimatedProviderCostMicros}, excluded.estimated_provider_cost_micros)`,
+              equivalentCreditCostMicros: sql`coalesce(${schema.modelCallFacts.equivalentCreditCostMicros}, excluded.equivalent_credit_cost_micros)`,
+              pricingSource: sql`coalesce(${schema.modelCallFacts.pricingSource}, excluded.pricing_source)`,
+              listUncachedInputCostMicros: sql`coalesce(${schema.modelCallFacts.listUncachedInputCostMicros}, excluded.list_uncached_input_cost_micros)`,
+              listCacheReadCostMicros: sql`coalesce(${schema.modelCallFacts.listCacheReadCostMicros}, excluded.list_cache_read_cost_micros)`,
+              listCacheWriteCostMicros: sql`coalesce(${schema.modelCallFacts.listCacheWriteCostMicros}, excluded.list_cache_write_cost_micros)`,
+              listOutputCostMicros: sql`coalesce(${schema.modelCallFacts.listOutputCostMicros}, excluded.list_output_cost_micros)`,
+              listCostIsApprox: sql`coalesce(${schema.modelCallFacts.listCostIsApprox}, excluded.list_cost_is_approx)`,
+              contextContributions: sql`coalesce(${schema.modelCallFacts.contextContributions}, excluded.context_contributions)`,
+              contextSummary: sql`coalesce(${schema.modelCallFacts.contextSummary}, excluded.context_summary)`,
+              connectionId: sql`coalesce(${schema.modelCallFacts.connectionId}, excluded.connection_id)`,
+              preDispatchMs: sql`coalesce(${schema.modelCallFacts.preDispatchMs}, excluded.pre_dispatch_ms)`,
+              timeToFirstTokenMs: sql`coalesce(${schema.modelCallFacts.timeToFirstTokenMs}, excluded.time_to_first_token_ms)`,
+              timeToFirstTextMs: sql`coalesce(${schema.modelCallFacts.timeToFirstTextMs}, excluded.time_to_first_text_ms)`,
+              durationMs: sql`coalesce(${schema.modelCallFacts.durationMs}, excluded.duration_ms)`,
+              promptCacheDiagnostics: sql`coalesce(${schema.modelCallFacts.promptCacheDiagnostics}, excluded.prompt_cache_diagnostics)`,
+              processingResidency: sql`coalesce(${schema.modelCallFacts.processingResidency}, excluded.processing_residency)`,
+            },
+          })
+          .returning(),
+      );
+      // A savepoint has no COMMIT to send along, and its scope is restored next.
+      if (isTransactionHandle(db)) await storing;
+      return { turnSurface: turn?.surface ?? null, accountChange };
+    },
+    {
+      sendFirst: (opening) => {
+        asked = readFirst(opening);
+      },
     },
   );
+  // Sent with COMMIT; had it failed, the transaction would have thrown that.
+  const [row] = (await storing) ?? [];
+  if (!row) {
+    throw new Error("Failed to record model call fact");
+  }
+  return { ...mapModelCallFact(row), ...read };
+}
+
+function turnOfModelCall(scopedDb: Database, input: { workspaceId: string; turnId: string }) {
+  return scopedDb
+    .select({
+      source: schema.sessionTurns.source,
+      surface: schema.sessionTurns.surface,
+      initiatorKind: schema.sessionTurns.initiatorKind,
+      initiatorSubjectId: schema.sessionTurns.initiatorSubjectId,
+      initiatorContext: schema.sessionTurns.initiatorContext,
+    })
+    .from(schema.sessionTurns)
+    .where(
+      and(
+        eq(schema.sessionTurns.workspaceId, input.workspaceId),
+        eq(schema.sessionTurns.id, input.turnId),
+      ),
+    )
+    .limit(1);
+}
+
+/** The measured calls of the same model in the same session before this one. */
+function earlierMeasuredCalls(input: {
+  workspaceId: string;
+  sessionId: string;
+  model: string;
+  current: PromptCacheCallSample;
+}) {
+  return and(
+    eq(schema.modelCallFacts.workspaceId, input.workspaceId),
+    eq(schema.modelCallFacts.sessionId, input.sessionId),
+    eq(schema.modelCallFacts.model, input.model),
+    gt(schema.modelCallFacts.inputTokens, 0),
+    lt(schema.modelCallFacts.occurredAt, input.current.occurredAt),
+    ne(schema.modelCallFacts.sourceKey, input.current.sourceKey),
+  );
+}
+
+type EarlierMeasuredCalls = ReturnType<typeof earlierMeasuredCalls>;
+
+function lastMeasuredCall(scopedDb: Database, earlierCalls: EarlierMeasuredCalls) {
+  return scopedDb
+    .select({
+      sourceKey: schema.modelCallFacts.sourceKey,
+      inputTokens: schema.modelCallFacts.inputTokens,
+      cachedTokens: schema.modelCallFacts.cachedTokens,
+      connectionId: schema.modelCallFacts.connectionId,
+      occurredAt: schema.modelCallFacts.occurredAt,
+      promptCacheDiagnostics: schema.modelCallFacts.promptCacheDiagnostics,
+    })
+    .from(schema.modelCallFacts)
+    .where(earlierCalls)
+    .orderBy(desc(schema.modelCallFacts.occurredAt))
+    .limit(1);
 }
 
 /**
@@ -459,34 +526,15 @@ async function comparisonWithPreviousCall(
   input: {
     workspaceId: string;
     sessionId: string;
-    model: string;
+    earlierCalls: EarlierMeasuredCalls;
+    previous: Awaited<ReturnType<typeof lastMeasuredCall>>[number] | undefined;
     current: PromptCacheCallSample;
   },
 ): Promise<{
   diagnostics: PromptCacheDiagnostics | null;
   accountChange: ModelCallAccountChange | null;
 }> {
-  const earlierMeasuredCalls = and(
-    eq(schema.modelCallFacts.workspaceId, input.workspaceId),
-    eq(schema.modelCallFacts.sessionId, input.sessionId),
-    eq(schema.modelCallFacts.model, input.model),
-    gt(schema.modelCallFacts.inputTokens, 0),
-    lt(schema.modelCallFacts.occurredAt, input.current.occurredAt),
-    ne(schema.modelCallFacts.sourceKey, input.current.sourceKey),
-  );
-  const [previous] = await scopedDb
-    .select({
-      sourceKey: schema.modelCallFacts.sourceKey,
-      inputTokens: schema.modelCallFacts.inputTokens,
-      cachedTokens: schema.modelCallFacts.cachedTokens,
-      connectionId: schema.modelCallFacts.connectionId,
-      occurredAt: schema.modelCallFacts.occurredAt,
-      promptCacheDiagnostics: schema.modelCallFacts.promptCacheDiagnostics,
-    })
-    .from(schema.modelCallFacts)
-    .where(earlierMeasuredCalls)
-    .orderBy(desc(schema.modelCallFacts.occurredAt))
-    .limit(1);
+  const { previous } = input;
   const previousSample: PromptCacheCallSample | null = previous
     ? {
         sourceKey: previous.sourceKey,
@@ -506,7 +554,7 @@ async function comparisonWithPreviousCall(
     const [firstCall] = await scopedDb
       .select({ cachedTokens: schema.modelCallFacts.cachedTokens })
       .from(schema.modelCallFacts)
-      .where(earlierMeasuredCalls)
+      .where(input.earlierCalls)
       .orderBy(asc(schema.modelCallFacts.occurredAt))
       .limit(1);
     warmMiss = classifyPromptCacheWarmMiss(previousSample, input.current, {

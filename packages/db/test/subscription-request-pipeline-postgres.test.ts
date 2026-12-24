@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, mock, setDefaultTimeout, test } from "bun:test";
 import { type PgWireProxy, startPgWireProxy } from "@opengeni/testing/pg-wire-proxy";
+import { testSettings } from "@opengeni/testing/settings";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { sql } from "drizzle-orm";
 
@@ -31,9 +32,11 @@ for (const [specifier, factory] of testSubscriptionCoreProviderModules(home))
 const { failoverFixture } = await import("./helpers/subscription-core-failover-fixture");
 const { placeSubscriptionCoreTurnWithFailover } = await import("../src/subscription-core/failover");
 const { subscriptionCoreRequests } = await import("../src/subscription-core/requests");
-const { subscriptionCoreTurnActor } = await import("../src/subscription-core/turns");
+const { subscriptionCoreTurnActor, subscriptionCoreTurns } =
+  await import("../src/subscription-core/turns");
 const { askSubscriptionCoreAcceptedTurn } =
   await import("../src/subscription-core-placement-world");
+const { encryptEnvironmentValue } = await import("../src/environment-crypto");
 const { createDb, rawRows, withRlsContext, withSessionRlsActorContext } =
   await import("../src/database");
 
@@ -96,11 +99,16 @@ const steps: [name: string, statement: RegExp][] = [
   ["fence earlier requests", /as unresolved where /],
   ["lock the binding", /from subscription_session_bindings[\s\S]*for update$/],
   ["lock the source", /pg_advisory_xact_lock_shared/],
-  ["read the source", /from subscription_connections/],
   ["hold the lease", /for key share of lease/],
   ["reserve", /^insert into subscription_operation_leases/],
   ["settle", /^update subscription_operation_leases/],
   ["advance the cache clock", /^update subscription_session_bindings/],
+  ["check the lease", /^select exists \([\s\S]*from subscription_leases/],
+  ["read the credential", /credential_encrypted/],
+  ["keep the usage reading", /append_subscription_usage_reading/],
+  ["lock the quota", /from subscription_connection_quota[\s\S]*for update$/],
+  ["store the quota", /^insert into subscription_connection_quota/],
+  ["read the source", /from subscription_connections/],
   ["commit", /^commit/i],
 ];
 const order = () =>
@@ -159,7 +167,8 @@ test("a request is reserved and settled in few waits and in lock order", async (
     "settle",
     "commit",
   ]);
-  expect(settling.flights).toBeLessThanOrEqual(5);
+  // Its checks, what it settles, and COMMIT.
+  expect(settling.flights).toBe(3);
 });
 
 test("a statement refused as stale repeats the reservation or settlement as a whole", async () => {
@@ -356,4 +365,222 @@ test("a turn without access reads and locks nothing", async () => {
     select 1 from subscription_operation_leases
     where turn_id = ${work.identity.turnId} and request_id is not null`;
   expect(rows).toHaveLength(0);
+});
+
+test("a leased connection's credential is loaded in two waits, and leaves the database only with its lease", async () => {
+  const { work, lease } = await placedTurn();
+  const key = Buffer.alloc(32, 7);
+  const settings = testSettings({ environmentsEncryptionKey: key.toString("base64") });
+  const credential = { apiKey: `key-${crypto.randomUUID()}` };
+  const encrypted = encryptEnvironmentValue(key, home.adapter.credential.encode(credential));
+  await shared.admin`
+    update subscription_connections set credential_encrypted = ${encrypted}
+    where id = ${lease.connectionId}`;
+  const load = async (identity = work.identity, ref = lease) => {
+    proxy.reset();
+    const loaded = await subscriptionCoreTurns(home).loadSubscriptionCoreCredential(
+      client.db,
+      settings,
+      identity,
+      ref,
+    );
+    return { loaded, left: proxy.answered().includes(encrypted) };
+  };
+  await load();
+  expect(await load()).toMatchObject({
+    loaded: { kind: "loaded", credential: { credential } },
+    left: true,
+  });
+  expect(order()).toEqual([
+    "begin",
+    "scope",
+    "authorize the session",
+    "read the turn",
+    "check the lease",
+    "read the credential",
+    "commit",
+  ]);
+  expect(proxy.flights()).toBe(2);
+
+  const stranger = { ...work.identity, initiatingHumanSubjectId: "user:stranger" };
+  expect(await load(stranger)).toEqual({ loaded: { kind: "not_visible" }, left: false });
+  const lost = { loaded: { kind: "lease_lost" as const }, left: false };
+  expect(await load(work.identity, { ...lease, generation: 99 })).toEqual(lost);
+  await shared.admin`
+    update subscription_leases set leased_until = clock_timestamp() - interval '1 second'
+    where turn_id = ${work.identity.turnId}`;
+  expect(await load()).toEqual(lost);
+  expect(order()).toContain("read the credential");
+
+  await shared.admin`
+    update subscription_leases set leased_until = clock_timestamp() + interval '1 hour'
+    where turn_id = ${work.identity.turnId}`;
+  await refuseEachStatementOnce(
+    proxy,
+    async () => async () =>
+      expect(
+        await subscriptionCoreTurns(home).loadSubscriptionCoreCredential(
+          client.db,
+          settings,
+          work.identity,
+          lease,
+        ),
+      ).toMatchObject({ kind: "loaded", credential: { credential } }),
+  );
+});
+
+test("a lease that ends between its check and the read of the credential is lost, not access", async () => {
+  const { work, lease } = await placedTurn();
+  const settings = testSettings({
+    environmentsEncryptionKey: Buffer.alloc(32, 7).toString("base64"),
+  });
+  let loading!: Promise<unknown>;
+  await shared.admin.begin(async (holder) => {
+    // The lease was found current; the read of the connection waits for this.
+    await holder`lock table subscription_connections in access exclusive mode`;
+    loading = subscriptionCoreTurns(home).loadSubscriptionCoreCredential(
+      client.db,
+      settings,
+      work.identity,
+      lease,
+    );
+    const reading = async () =>
+      (
+        await shared.admin`
+          select 1 from pg_stat_activity
+          where datname = current_database() and wait_event_type = 'Lock'
+            and query like '%credential_encrypted%'`
+      ).length > 0;
+    for (const deadline = Date.now() + 10_000; !(await reading()); await Bun.sleep(5))
+      expect(Date.now()).toBeLessThan(deadline);
+    await holder`
+      update subscription_leases set leased_until = clock_timestamp() - interval '1 second'
+      where turn_id = ${work.identity.turnId}`;
+  });
+  expect(await loading).toEqual({ kind: "lease_lost" });
+});
+
+test("personal use is asked for only with access and a live lease, and its failure is reported", async () => {
+  const { work, lease } = await placedTurn();
+  const settings = testSettings({
+    environmentsEncryptionKey: Buffer.alloc(32, 7).toString("base64"),
+  });
+  const ownerMembershipId = work.identity.sessionOwnerMembershipId!;
+  const identity = {
+    ...work.identity,
+    acceptedAuthorityV2: {
+      version: 2 as const,
+      personal: [
+        { provider: home.adapter.provider as "xai", ownerMembershipId, authorityGeneration: 1 },
+      ],
+    },
+  };
+  const load = (by = identity, ref = lease) =>
+    subscriptionCoreTurns(home).loadSubscriptionCoreCredential(client.db, settings, by, ref);
+  const [{ signature }] = (await shared.admin`
+    select oid::regprocedure::text as signature from pg_proc
+    where proname = 'authorize_subscription_personal_placement_access'`) as unknown as [
+    { signature: string },
+  ];
+  const name = "opengeni_private.authorize_subscription_personal_placement_access";
+  expect(signature).toStartWith(name);
+  await shared.admin.unsafe(`
+    alter function ${signature} rename to personal_access_aside;
+    create function ${signature} returns boolean language plpgsql volatile as
+      $$ begin raise exception 'personal access asked' using errcode = '22000'; end $$;
+    grant execute on function ${signature} to public`);
+  try {
+    await expect(load()).rejects.toMatchObject({ cause: { code: "22000" } });
+    expect(await load(identity, { ...lease, generation: 99 })).toEqual({ kind: "lease_lost" });
+    expect(await load({ ...identity, initiatingHumanSubjectId: "user:stranger" })).toEqual({
+      kind: "not_visible",
+    });
+  } finally {
+    await shared.admin.unsafe(`
+      drop function ${signature};
+      alter function ${signature.replace(/authorize_\w+/, "personal_access_aside")}
+        rename to authorize_subscription_personal_placement_access`);
+  }
+});
+
+test("a usage reading is kept and applied in four waits", async () => {
+  const { work, lease } = await placedTurn();
+  const turns = subscriptionCoreTurns(home);
+  const observe = async (usedPercent: number, ref = lease) => {
+    const observedAt = Date.now();
+    proxy.reset();
+    return await turns.applySubscriptionCoreQuotaObservation(client.db, work.identity, ref, {
+      windows: [{ id: "weekly", usedPercent, resetsAt: observedAt + 86_400_000, status: "ok" }],
+      modelCooldowns: {},
+      exhaustedUntil: null,
+      exhaustedKind: null,
+      revision: 0,
+      observedAt,
+      observedRefreshGeneration: 1,
+      source: "response_headers",
+    });
+  };
+  const stored = async () =>
+    await shared.admin`
+      select quota -> 'windows' as windows from subscription_connection_quota
+      where connection_id = ${lease.connectionId}`;
+  expect(await observe(10)).toEqual({ applied: true, recovered: false });
+  expect(await observe(20)).toEqual({ applied: true, recovered: false });
+  expect(order()).toEqual([
+    "begin",
+    "scope",
+    "authorize the session",
+    "read the turn",
+    "check the lease",
+    "read the source",
+    "keep the usage reading",
+    "lock the quota",
+    "store the quota",
+    "commit",
+  ]);
+  expect(proxy.flights()).toBe(4);
+  const kept = await stored();
+  expect(kept).toHaveLength(1);
+  expect(await observe(90, { ...lease, holderId: "someone-else" })).toEqual({
+    applied: false,
+    recovered: false,
+  });
+  expect(await stored()).toEqual(kept);
+
+  // Repeated because a statement was refused as stale, it is kept once.
+  const readings = async () =>
+    (
+      await shared.admin<{ readings: number }[]>`
+        select count(*)::int as readings from opengeni_private.subscription_usage_readings
+        where connection_id = ${lease.connectionId}`
+    )[0]!.readings;
+  let usedPercent = 20;
+  const before = await readings();
+  const runs = await refuseEachStatementOnce(proxy, async () => async () => {
+    usedPercent += 1;
+    expect(await observe(usedPercent)).toEqual({ applied: true, recovered: false });
+    expect(await stored()).toMatchObject([{ windows: [{ usedPercent }] }]);
+  });
+  expect(await readings()).toBe(before + runs);
+
+  // A reading that can't be kept says why, and nothing of it is applied.
+  const applied = await stored();
+  await shared.admin.unsafe(`
+    create function public.refuse_reading() returns trigger language plpgsql
+      as $$ begin raise exception 'this reading is refused'; end $$;
+    create trigger refuse_reading before insert on opengeni_private.subscription_usage_readings
+      for each row execute function public.refuse_reading()`);
+  try {
+    const refused = await observe(95).then(
+      () => null,
+      (error: unknown) => error as Error & { cause?: Error },
+    );
+    expect(`${refused?.message} ${refused?.cause?.message}`).toContain("this reading is refused");
+  } finally {
+    await shared.admin.unsafe(
+      "drop trigger refuse_reading on opengeni_private.subscription_usage_readings; drop function public.refuse_reading()",
+    );
+  }
+  expect(await stored()).toEqual(applied);
+  expect(await readings()).toBe(before + runs);
 });

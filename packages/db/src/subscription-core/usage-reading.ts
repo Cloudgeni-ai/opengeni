@@ -1,6 +1,6 @@
 import type { StoredQuotaDocument, SubscriptionQuota } from "@opengeni/subscriptions";
 import { sql } from "drizzle-orm";
-import type { Database } from "../database";
+import { type Database, rawRows } from "../database";
 
 /** The caller must already hold the connection's existing read scope. */
 export async function recordSubscriptionUsageReading(
@@ -11,8 +11,11 @@ export async function recordSubscriptionUsageReading(
   reading: { observedAt: number | null; windows: SubscriptionQuota["windows"] },
 ) {
   if (reading.observedAt === null) return;
-  await tx.execute(sql`select opengeni_private.append_subscription_usage_reading(${accountId}::uuid,
-    ${connectionId}::uuid, ${provider}, ${JSON.stringify(reading)}::jsonb)`);
+  await rawRows(
+    tx,
+    sql`select opengeni_private.append_subscription_usage_reading(${accountId}::uuid,
+    ${connectionId}::uuid, ${provider}, ${JSON.stringify(reading)}::jsonb)`,
+  );
 }
 
 /** Preserve the fetched observation separately from retained/merged windows. */

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { startPgWireProxy } from "@opengeni/testing/pg-wire-proxy";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import type { PromptCacheRequestFingerprint } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
@@ -9,7 +10,8 @@ import {
   ensureManagedAccessForUser,
   recordModelCallFact,
 } from "../src/index";
-import { withWorkspaceSubjectRls } from "../src/database";
+import { withRlsContext, withWorkspaceSubjectRls } from "../src/database";
+import { refuseEachStatementOnce } from "./helpers/refuse-each-statement";
 import {
   type SubscriptionSessionBinding,
   writeSubscriptionSessionBinding,
@@ -77,8 +79,9 @@ const call = (
     connectionId?: string;
     model?: string;
   },
+  db = client.db,
 ) =>
-  recordModelCallFact(client.db, {
+  recordModelCallFact(db, {
     ...base,
     turnId: crypto.randomUUID(),
     sourceKey: crypto.randomUUID(),
@@ -384,3 +387,59 @@ for (const visibility of ["workspace_shared", "user_private"] as const)
     // A call without a subscription account changes nothing.
     expect((await call(base, { ...measured, at: start + 7_200_000 })).accountChange).toBeNull();
   }, 180_000);
+
+test("recording a call waits on the database twice", async () => {
+  const base = await scope();
+  const proxy = await startPgWireProxy(shared.appUrl, { trace: true });
+  const proxied = createDb(proxy.url, { max: 1 });
+  try {
+    const at = Date.UTC(2026, 0, 1);
+    const input = (index: number) => ({
+      at: at + index * 30_000,
+      inputTokens: 1000 + index,
+      cachedTokens: 900 + index,
+      promptCache: { request: fingerprint("b") },
+    });
+    await call(base, input(0), proxied.db);
+    await call(base, input(1), proxied.db);
+    proxy.reset();
+    const recorded = await call(base, input(2), proxied.db);
+    expect(recorded.inputTokens).toBe(1002);
+    expect(proxy.flights()).toBe(2);
+    expect(
+      proxy
+        .statements()
+        .map(
+          (text) =>
+            /^(?:begin|commit|with parent)|(?:into|from) "?(\w+)/i.exec(text.trim())![1] ?? "",
+        ),
+    ).toEqual(["", "", "session_turns", "model_call_facts", "model_call_facts", ""]);
+
+    // One that cannot be stored says why.
+    await expect(
+      call(base, { ...input(3), connectionId: crypto.randomUUID() }, proxied.db),
+    ).rejects.toMatchObject({ cause: { code: "23503" } });
+    // Also inside another transaction, which goes on without it.
+    await withRlsContext(proxied.db, base, async (tx) => {
+      await expect(
+        call(base, { ...input(3), connectionId: crypto.randomUUID() }, tx),
+      ).rejects.toMatchObject({ cause: { code: "23503" } });
+      expect((await call(base, input(4), tx)).inputTokens).toBe(1004);
+    });
+    const [stored] = await shared.admin<{ calls: number }[]>`
+      select count(*)::int as calls from model_call_facts where session_id = ${base.sessionId}`;
+    expect(stored!.calls).toBe(4);
+
+    let index = 4;
+    const runs = await refuseEachStatementOnce(proxy, async () => async () => {
+      index += 1;
+      expect((await call(base, input(index), proxied.db)).inputTokens).toBe(1000 + index);
+    });
+    const [repeated] = await shared.admin<{ calls: number }[]>`
+      select count(*)::int as calls from model_call_facts where session_id = ${base.sessionId}`;
+    expect(repeated!.calls).toBe(4 + runs);
+  } finally {
+    await proxied.close();
+    await proxy.close();
+  }
+}, 180_000);

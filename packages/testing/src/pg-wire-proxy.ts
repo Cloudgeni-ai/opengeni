@@ -8,8 +8,8 @@ import { createConnection, createServer, type Server, type Socket } from "node:n
  *
  * It reads only frontend message framing. A round trip is one `Sync` (the end
  * of an extended-protocol batch) or one simple `Query`; a statement is one
- * `Execute` or simple `Query`. Statement texts are kept only while `trace` is
- * on, so ordinary counting holds no SQL.
+ * `Execute` or simple `Query`. Statement texts and answers are kept only while
+ * `trace` is on, so ordinary counting holds no SQL and no rows.
  *
  * A pipelined client sends several `Sync` batches without waiting for their
  * replies, so `roundTrips` counts them separately. `flights` counts the times
@@ -37,6 +37,8 @@ export type PgWireProxy = {
   serialWaits(): number;
   /** Statement texts since the last `reset`, in order (only while tracing). */
   statements(): string[];
+  /** The bytes the server answered with since the last `reset` (only while tracing). */
+  answered(): Buffer;
   reset(): void;
   /**
    * The server refuses the statement at `position` from now (0 is the next one),
@@ -74,6 +76,7 @@ export async function startPgWireProxy(
   let counts: PgWireCounts = { roundTrips: 0, statements: 0 };
   let flights = 0;
   let texts: string[] = [];
+  let answers: Buffer[] = [];
   let answeredDepth = 0;
   let depth = 0;
   let epoch = 0;
@@ -189,6 +192,7 @@ export async function startPgWireProxy(
         if (write.epoch === epoch) answeredDepth = Math.max(answeredDepth, write.depth);
       }
       forwarded = 0;
+      if (trace) answers.push(chunk);
       if (!client.destroyed) client.write(chunk);
     });
     client.on("close", close);
@@ -211,10 +215,12 @@ export async function startPgWireProxy(
     flights: () => flights,
     serialWaits: () => depth,
     statements: () => [...texts],
+    answered: () => Buffer.concat(answers),
     reset: () => {
       counts = { roundTrips: 0, statements: 0 };
       flights = 0;
       texts = [];
+      answers = [];
       answeredDepth = 0;
       depth = 0;
       epoch += 1;

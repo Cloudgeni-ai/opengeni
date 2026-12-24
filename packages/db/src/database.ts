@@ -11,7 +11,14 @@ export {
   currentSessionRlsActorInitiatingHumanSubjectId,
   withSessionRlsActorContext,
 } from "./database/actor-context";
-export { type Answer, askThenWrite } from "./database/ask-then-write";
+export {
+  type Answer,
+  type Answers,
+  askThenWrite,
+  askTogether,
+  type Questions,
+  throwUnanswered,
+} from "./database/ask-then-write";
 export * from "./database/client";
 export * from "./database/prepared-statements";
 export {
