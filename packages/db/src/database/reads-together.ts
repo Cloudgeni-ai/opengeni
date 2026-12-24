@@ -22,8 +22,8 @@ export type StartRead = <T>(read: PromiseLike<T>) => Promise<T>;
  *   returns or throws only once every started read has finished.
  *
  * Reads only, and none that changes a setting of the transaction for a while:
- * the others would run under it. `readOutsideViewerVisibility` shows how a read
- * that must do so keeps the others out.
+ * the others would run under it. `readOutsideViewerVisibility` is the exception:
+ * it sends its change, its one query and the restore in a single step.
  */
 export function readsTogether<T>(
   callback: (db: Database, start: StartRead) => Promise<T>,

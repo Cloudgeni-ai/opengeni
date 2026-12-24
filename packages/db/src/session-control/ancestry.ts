@@ -1,6 +1,6 @@
-import { Param, sql } from "drizzle-orm";
+import { Param, sql, type SQL } from "drizzle-orm";
 import * as schema from "../schema";
-import type { Database } from "../database";
+import { rawRows, type Database } from "../database";
 import { SessionControlInvariantError, SessionMissingFromWorkspaceError } from "./errors";
 import {
   type AncestryRow,
@@ -49,38 +49,37 @@ export function targetSessions(workspaceId: string) {
 export const HIDDEN_ANCESTOR_DISPLAY_NAME = "An ancestor session";
 
 /**
- * Re-run a read outside the active viewer's session visibility, then restore
+ * Run one query outside the active viewer's session visibility, then restore
  * it. Null when no viewer is set: a gap is then a genuine invariant failure.
  *
- * Other reads may be in flight on the same transaction (`readsTogether`), and
- * none of them may run while the visibility is lifted. So the three statements
- * are started in one go: they reach PostgreSQL back to back, with no point at
- * which another read could be sent between them. `read` must therefore start
- * exactly one statement, right when it is called.
+ * Other reads may be in flight on the same transaction, and one that ran while
+ * the visibility is lifted would return rows its caller may not see. So this
+ * takes the query instead of a function that reads, and sends all three
+ * statements itself: the same way, in one synchronous step. They reach
+ * PostgreSQL back to back, whatever is started before, during or after.
  */
-export async function readOutsideViewerVisibility<T>(
+export async function readOutsideViewerVisibility<Row extends Record<string, unknown>>(
   db: Database,
-  read: () => Promise<T>,
-): Promise<T | null> {
-  const [row] = await db.execute<{ subjectId: string | null }>(
+  query: SQL,
+): Promise<Row[] | null> {
+  const [active] = await rawRows<{ subjectId: string | null }>(
+    db,
     sql`select nullif(current_setting('opengeni.subject_id', true), '') as "subjectId"`,
   );
-  const viewer = row?.subjectId ?? null;
+  const viewer = active?.subjectId ?? null;
   if (!viewer) return null;
-  // Awaited like the statement inside `read`, so all three take the same steps
-  // before they are sent and keep this order.
-  const setViewer = async (subjectId: string) =>
-    await db.execute(sql`select set_config('opengeni.subject_id', ${subjectId}, true)`);
-  const [lifted, value, restored] = await Promise.allSettled([
-    setViewer(""),
-    // A read that throws before it starts must not leave the visibility lifted.
-    (async () => await read())(),
-    setViewer(viewer),
-  ]);
+  const setViewer = (subjectId: string) =>
+    rawRows(db, sql`select set_config('opengeni.subject_id', ${subjectId}, true)`);
+  // Nothing may come between these three calls, and none may be sent another
+  // way: an `await` or a different kind of query takes more steps to leave.
+  const lift = setViewer("");
+  const read = rawRows<Row>(db, query);
+  const restore = setViewer(viewer);
+  const [lifted, rows, restored] = await Promise.allSettled([lift, read, restore]);
   if (lifted.status === "rejected") throw lifted.reason;
-  if (value.status === "rejected") throw value.reason;
+  if (rows.status === "rejected") throw rows.reason;
   if (restored.status === "rejected") throw restored.reason;
-  return value.value;
+  return rows.value;
 }
 
 export async function sessionsHiddenFromViewer(
@@ -132,11 +131,10 @@ export async function loadTargetAncestryRows(
   workspaceId: string,
   sessionIds: string[],
 ): Promise<AncestryRow[]> {
-  const visible = await queryTargetAncestryRows(db, workspaceId, sessionIds);
+  const query = targetAncestryQuery(workspaceId, sessionIds);
+  const visible = await rawRows<AncestryRow>(db, query);
   if (!ancestryStopsShort(visible)) return visible;
-  const complete = await readOutsideViewerVisibility(db, () =>
-    queryTargetAncestryRows(db, workspaceId, sessionIds),
-  );
+  const complete = await readOutsideViewerVisibility<AncestryRow>(db, query);
   if (!complete) return visible;
   const visibleIds = new Set(visible.map((row) => row.sessionId));
   return complete.map((row) => (visibleIds.has(row.sessionId) ? row : redactHiddenAncestor(row)));
@@ -147,15 +145,15 @@ export async function loadAncestryNodes(
   workspaceId: string,
   sessionIds: string[],
 ): Promise<Map<string, AncestryNode>> {
-  const visible = await queryAncestryNodes(db, workspaceId, sessionIds);
+  const query = ancestryNodesQuery(workspaceId, sessionIds);
+  const visible = nodesById(await rawRows<AncestryNode>(db, query));
   const stopsShort = [...visible.values()].some(
     (node) => node.parentSessionId !== null && !visible.has(node.parentSessionId),
   );
   if (!stopsShort) return visible;
-  const complete = await readOutsideViewerVisibility(db, () =>
-    queryAncestryNodes(db, workspaceId, sessionIds),
-  );
-  if (!complete) return visible;
+  const rows = await readOutsideViewerVisibility<AncestryNode>(db, query);
+  if (!rows) return visible;
+  const complete = nodesById(rows);
   for (const [sessionId, node] of complete) {
     if (!visible.has(sessionId)) complete.set(sessionId, redactHiddenAncestor(node));
   }
@@ -164,12 +162,8 @@ export async function loadAncestryNodes(
 
 export const TARGET_PATH_PROJECTION_LIMIT = 128;
 
-async function queryTargetAncestryRows(
-  db: Database,
-  workspaceId: string,
-  sessionIds: string[],
-): Promise<AncestryRow[]> {
-  return await db.execute<AncestryRow>(sql`
+function targetAncestryQuery(workspaceId: string, sessionIds: string[]): SQL {
+  return sql`
     with recursive targets(id) as (${targetRows(sessionIds)}),
     ancestry as (
       select
@@ -227,15 +221,15 @@ async function queryTargetAncestryRows(
       cycle
     from ancestry
     order by target_id, depth
-  `);
+  `;
 }
 
-async function queryAncestryNodes(
-  db: Database,
-  workspaceId: string,
-  sessionIds: string[],
-): Promise<Map<string, AncestryNode>> {
-  const rows = await db.execute<AncestryNode>(sql`
+function nodesById(rows: AncestryNode[]): Map<string, AncestryNode> {
+  return new Map(rows.map((row) => [row.sessionId, row]));
+}
+
+function ancestryNodesQuery(workspaceId: string, sessionIds: string[]): SQL {
+  return sql`
     with recursive targets(id) as (${targetRows(sessionIds)}),
     ancestry_ids(id) as (
       select session.id
@@ -269,8 +263,7 @@ async function queryAncestryNodes(
       select * from ${schema.sessions} session
       where session.workspace_id = ${workspaceId} and session.id = ancestry.id offset 0
     ) session
-  `);
-  return new Map(rows.map((row: AncestryNode) => [row.sessionId, row]));
+  `;
 }
 
 export function ancestryRowsForTarget(
