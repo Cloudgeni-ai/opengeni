@@ -577,15 +577,20 @@ impl ChannelRegistry {
     ///
     /// A desktop nobody watches is reaped although its machine keeps sending: the
     /// machine is told to close it, which ends the capture. A viewer that comes back
-    /// within the timeout finds the same stream. A terminal is never ended this way,
-    /// since the command running in it must outlive its viewer.
+    /// within the timeout finds the same stream. A terminal is kept for as long as its
+    /// machine is connected, however quiet it is: the command running in it must outlive
+    /// its viewer, and its replay ring is what a reopened terminal shows.
     pub fn reap_half_open(&self, now: Instant) -> usize {
         let mut channels = self.channels();
         let timeout = self.pair_timeout;
         let stale: Vec<ChannelKey> = channels
             .iter()
             .filter(|(key, c)| {
-                let half_open = c.agent.is_none() || c.client.is_none();
+                let half_open = if key.port == PTY_STREAM_PORT {
+                    c.agent.is_none()
+                } else {
+                    c.agent.is_none() || c.client.is_none()
+                };
                 let since = if key.port == DESKTOP_STREAM_PORT && c.client.is_none() {
                     c.unwatched_since
                 } else {

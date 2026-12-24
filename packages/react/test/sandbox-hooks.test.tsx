@@ -6,6 +6,7 @@ import type { ChatClient } from "@opengeni/sdk";
    -------------------------------------------------------------------------- */
 import { describe, expect, jest, test } from "bun:test";
 import { OpenGeniApiError, type AttachViewerRequest, type SessionEvent } from "@opengeni/sdk";
+import { StreamFrame, StreamOpenAck } from "@opengeni/agent-proto";
 import { actRun, registerDom, renderHook, flush, withVirtualClock } from "./render-hook";
 import { fakeClient, SESSION_ID, WORKSPACE_ID } from "./fake-client";
 import {
@@ -20,6 +21,10 @@ import { useSandboxFiles } from "../src/hooks/use-sandbox-files";
 import { useSandboxGit } from "../src/hooks/use-sandbox-git";
 import { useSandboxTerminal } from "../src/hooks/use-sandbox-terminal";
 import { useSessionCapabilities } from "../src/hooks/use-session-capabilities";
+import {
+  useRelayFrameStream,
+  type DesktopWebSocketLike,
+} from "../src/hooks/use-relay-frame-stream";
 import type { SessionClientLike } from "../src/client";
 
 registerDom();
@@ -2557,5 +2562,161 @@ describe("useSessionCapabilities stream renewal", () => {
     expect(request).toBeDefined();
     expect(request).not.toHaveProperty("renewsStreamTokens");
     await hook.unmount();
+  });
+
+  // The server keeps no viewer holder for a connected machine, so its heartbeat
+  // always answers alive:false.
+  describe("the desktop of a connected machine", () => {
+    const HEARTBEAT_MS = 45_000;
+    const IDLE_MS = 10 * 60_000;
+    type Listener = Parameters<DesktopWebSocketLike["addEventListener"]>[1];
+
+    class Socket implements DesktopWebSocketLike {
+      binaryType = "blob";
+      private readonly listeners = new Map<string, Set<Listener>>();
+      addEventListener(type: string, listener: Listener) {
+        const set = this.listeners.get(type) ?? new Set();
+        this.listeners.set(type, set.add(listener));
+      }
+      removeEventListener(type: string, listener: Listener) {
+        this.listeners.get(type)?.delete(listener);
+      }
+      send() {}
+      close() {}
+      emit(type: string, data?: ArrayBuffer) {
+        for (const listener of [...(this.listeners.get(type) ?? [])]) listener({ data });
+      }
+      message(tag: number, body: Uint8Array) {
+        this.emit("message", Uint8Array.from([tag, ...body]).buffer);
+      }
+    }
+
+    async function withDesktop(
+      body: (view: {
+        sockets: Socket[];
+        attaches: () => number;
+        /** Lets time pass, with a frame each second on the newest stream if asked. */
+        advance: (ms: number, frames: boolean) => Promise<void>;
+      }) => Promise<void>,
+    ) {
+      await withVirtualClock(async () => {
+        const sockets: Socket[] = [];
+        let attaches = 0;
+        const client = fakeClient({
+          getStreamCapabilities: async () =>
+            fakeCapabilities({ viewerHeartbeatIntervalMs: HEARTBEAT_MS }),
+          attachViewer: async () => {
+            attaches += 1;
+            return fakeAttachResponse({
+              transport: "relay-frames",
+              client: "frames",
+              dataPlaneUrl: `wss://relay.example/stream?port=6080&channel=C${attaches}`,
+              streamToken: "desktop",
+              streamExpiresAt: at(LIFETIME_MS),
+              viewerIdleDrainMs: IDLE_MS,
+            });
+          },
+          renewViewerStreams: async () => ({
+            streamToken: "desktop",
+            streamExpiresAt: at(LIFETIME_MS),
+            terminalToken: null,
+            terminalExpiresAt: null,
+          }),
+          heartbeatViewer: async () => ({ alive: false }),
+          detachViewer: async () => {},
+        });
+        const containerRef = { current: document.createElement("div") };
+        const hook = await renderHook(() => {
+          const { capabilities } = useSessionCapabilities(SESSION_ID, {
+            ...ctx,
+            client,
+            attachDesktop: true,
+          });
+          useRelayFrameStream({
+            capability: capabilities?.DesktopStream ?? null,
+            containerRef,
+            webSocketFactory: () => {
+              const socket = new Socket();
+              sockets.push(socket);
+              return socket;
+            },
+          });
+        }, undefined);
+        const opened = new Set<Socket>();
+        const advance = async (ms: number, frames: boolean) => {
+          for (let left = ms; left > 0; left -= 1_000) {
+            await actRun(async () => {
+              const socket = sockets.at(-1);
+              if (frames && socket) {
+                if (!opened.has(socket)) {
+                  opened.add(socket);
+                  socket.emit("open");
+                  socket.message(
+                    2,
+                    StreamOpenAck.encode(StreamOpenAck.fromPartial({ accepted: true })).finish(),
+                  );
+                }
+                socket.message(
+                  3,
+                  StreamFrame.encode(
+                    StreamFrame.fromPartial({ data: new Uint8Array([1]) }),
+                  ).finish(),
+                );
+              }
+              jest.advanceTimersByTime(Math.min(left, 1_000));
+              for (let i = 0; i < 10; i += 1) await Promise.resolve();
+            });
+          }
+        };
+        await actRun(() => {
+          window.dispatchEvent(new Event("keydown"));
+        });
+        await advance(1_000, false);
+        try {
+          expect(sockets).toHaveLength(1);
+          await body({ sockets, attaches: () => attaches, advance });
+        } finally {
+          await hook.unmount();
+        }
+      });
+    }
+
+    test("keeps its stream while frames arrive", async () => {
+      await withDesktop(async ({ sockets, attaches, advance }) => {
+        await advance(5 * HEARTBEAT_MS, true);
+        expect(attaches()).toBe(1);
+        expect(sockets).toHaveLength(1);
+      });
+    });
+
+    test("opens a new stream after its connection closed", async () => {
+      await withDesktop(async ({ sockets, attaches, advance }) => {
+        await advance(HEARTBEAT_MS - 5_000, true);
+        await actRun(() => sockets[0]!.emit("close"));
+        await advance(6_000, false);
+        expect(attaches()).toBe(2);
+        expect(sockets).toHaveLength(2);
+      });
+    });
+
+    test("opens a new stream when an open connection has gone silent", async () => {
+      await withDesktop(async ({ attaches, advance }) => {
+        await advance(10_000, true);
+        await advance(HEARTBEAT_MS - 5_000, false);
+        expect(attaches()).toBe(2);
+      });
+    });
+
+    test("still rests once the person has been away for the idle window", async () => {
+      await withDesktop(async ({ attaches, advance }) => {
+        await advance(IDLE_MS + HEARTBEAT_MS, true);
+        expect(attaches()).toBe(1);
+        await actRun(() => {
+          window.dispatchEvent(new Event("keydown"));
+        });
+        await advance(2_000, true);
+        expect(attaches()).toBe(2);
+      });
+    });
   });
 });

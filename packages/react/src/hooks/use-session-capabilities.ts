@@ -12,6 +12,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useOpenGeni, type ClientOverride } from "../provider";
 import { sandboxAcceptsLiveIo } from "../lib/sandbox-liveness";
+import { desktopStreamIsLive } from "../lib/live-desktop-streams";
 import { terminalCanAcquirePty } from "../lib/terminal-capability";
 import { normalizeError } from "../lib/error-message";
 import { usePageLiveActivity } from "./internal";
@@ -383,6 +384,8 @@ export function useSessionCapabilities(
     let requestedViewerId: string | null = null;
     // The held id this run's attach re-attaches, if any.
     let reusedViewerId: string | null = null;
+    // The attached desktop stream of a connected machine, when its token can renew.
+    let desktopStreamUrl: string | null = null;
     const requestAbort = new AbortController();
     const startedAt = Date.now();
 
@@ -405,9 +408,11 @@ export function useSessionCapabilities(
     // When the person has been away at least the server's idle window, the
     // server released it on purpose: stop beating and re-attach on their next
     // interaction. Otherwise re-negotiate now.
+    const personIsAway = () =>
+      idleDrainMs !== null && Date.now() - lastInteractionRef.current >= idleDrainMs;
     const reacquire = () => {
       if (cancelled) return;
-      if (idleDrainMs !== null && Date.now() - lastInteractionRef.current >= idleDrainMs) {
+      if (personIsAway()) {
         localViewerId = null;
         viewerIdRef.current = null;
         setViewerId(null);
@@ -417,6 +422,12 @@ export function useSessionCapabilities(
       }
       renegotiate();
     };
+
+    // The server keeps no holder for a connected machine, so its heartbeat always
+    // answers alive:false. Attaching again would replace a running desktop stream
+    // with a new one; its token renewal reports when it has to be opened again.
+    const desktopStillRunning = () =>
+      desktopStreamUrl !== null && !personIsAway() && desktopStreamIsLive(desktopStreamUrl);
 
     const startHeartbeat = (caps: SessionCapabilities) => {
       if (!localViewerId || heartbeatTimer !== null) return;
@@ -435,7 +446,7 @@ export function useSessionCapabilities(
             .then((res) => {
               // alive:false ⇒ the holder was reaped or the epoch moved under us;
               // re-negotiate to re-acquire against the new owner.
-              if (!res.alive && !cancelled) {
+              if (!res.alive && !cancelled && !desktopStillRunning()) {
                 reacquire();
               }
             })
@@ -689,6 +700,10 @@ export function useSessionCapabilities(
             setViewerId(holder.viewerId);
             epochRef.current = holder.leaseEpoch;
             startStreamRenewals(holder);
+            desktopStreamUrl =
+              client.renewViewerStreams && holder.transport === "relay-frames"
+                ? holder.dataPlaneUrl
+                : null;
             // Fold the freshly-minted live address(es) into the doc the components
             // read. Desktop fields fold only when a desktop attach was wanted;
             // terminal fields fold the minted ttyd pty-ws url+token when present.
