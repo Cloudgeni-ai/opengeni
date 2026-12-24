@@ -2,6 +2,9 @@ import { describe, expect, test } from "bun:test";
 import ExcelJS from "exceljs";
 
 import { leftOutOnImport } from "../src/office-left-out";
+import { inspectXml } from "../src/spreadsheet-xlsx-codec/inspect-xml";
+import { detectOpaqueXmlFeature } from "../src/spreadsheet-xlsx-codec/opaque-features";
+import { DEFAULT_XLSX_IMPORT_LIMITS } from "../src/spreadsheet-xlsx-codec/options";
 import {
   SpreadsheetFidelityError,
   SpreadsheetFile,
@@ -868,6 +871,142 @@ describe("XLSX codec", () => {
 });
 
 describe("XLSX security preflight", () => {
+  // The names are written out here on purpose: a name dropped from the source must fail.
+  test("refuses every active or externally connected element", () => {
+    const inspect = (path: string, xml: string) => () =>
+      inspectXml(xml, path, DEFAULT_XLSX_IMPORT_LIMITS, new Map([[path, path]]));
+    const sheet = "xl/worksheets/sheet1.xml";
+    for (const name of [
+      "oleObject",
+      "oleObjects",
+      "controls",
+      "control",
+      "activeX",
+      "externalLink",
+      "externalData",
+      "connection",
+      "connections",
+      "queryTable",
+      "webExtension",
+    ])
+      expect(inspect(sheet, `<x><${name}/></x>`)).toThrow(
+        "Active or externally connected OOXML is unsupported",
+      );
+    expect(inspect(sheet, "<x><sheetData/></x>")).not.toThrow();
+
+    const vml = "xl/drawings/vmlDrawing1.vml";
+    for (const element of ["<imagedata/>", "<OLEObject/>", '<shape href="a"/>', '<shape src="a"/>'])
+      expect(inspect(vml, `<x>${element}</x>`)).toThrow(
+        "Active or linked VML content is unsupported",
+      );
+    expect(inspect(vml, '<x><shape id="a"/></x>')).not.toThrow();
+  });
+
+  test("names every feature an edited export would lose", () => {
+    const detect = (
+      path: string,
+      name: string,
+      attributes: Record<string, string> = {},
+      parents: string[] = [],
+    ) => {
+      const features = new Set<string>();
+      detectOpaqueXmlFeature(
+        path,
+        name,
+        new Map(Object.entries(attributes)),
+        [...parents, name],
+        features,
+      );
+      return [...features];
+    };
+    const sheet = "xl/worksheets/sheet1.xml";
+    const styles = "xl/styles.xml";
+    const table = "xl/tables/table1.xml";
+    const drawing = "xl/drawings/drawing1.xml";
+    const theme = "xl/theme/theme1.xml";
+
+    for (const name of [
+      "hyperlinks",
+      "hyperlink",
+      "sheetProtection",
+      "protectedRanges",
+      "autoFilter",
+      "sortState",
+      "printOptions",
+      "headerFooter",
+      "rowBreaks",
+      "colBreaks",
+      "selection",
+    ])
+      expect(detect(sheet, name)).toEqual([`worksheet-${name}`]);
+    for (const name of ["hidden", "outlineLevel", "collapsed", "s", "customFormat"])
+      expect(detect(sheet, "row", { [name]: "1" })).toEqual(["row-metadata"]);
+    for (const name of ["hidden", "outlineLevel", "collapsed", "style", "bestFit"])
+      expect(detect(sheet, "col", { [name]: "1" })).toEqual(["column-metadata"]);
+    expect(detect(sheet, "sheetView", { zoomScale: "80" })).toEqual(["worksheet-view-state"]);
+    expect(detect(sheet, "pane", { state: "split" })).toEqual(["worksheet-pane-state"]);
+    expect(detect(sheet, "pane", { activePane: "topRight" })).toEqual(["worksheet-pane-state"]);
+    for (const name of [
+      "gradientFill",
+      "protection",
+      "vertical",
+      "horizontal",
+      "strike",
+      "outline",
+      "shadow",
+      "condense",
+      "extend",
+      "vertAlign",
+    ])
+      expect(detect(styles, name)).toEqual(["advanced-cell-styles"]);
+    for (const name of [
+      "indexed",
+      "auto",
+      "textRotation",
+      "indent",
+      "shrinkToFit",
+      "readingOrder",
+      "justifyLastLine",
+      "relativeIndent",
+      "diagonalUp",
+      "diagonalDown",
+      "theme",
+    ])
+      expect(detect(styles, "xf", { [name]: "2" })).toEqual(["advanced-cell-styles"]);
+    for (const name of ["calculatedColumnFormula", "totalsRowFormula", "sortState", "filterColumn"])
+      expect(detect(table, name)).toEqual(["advanced-table-semantics"]);
+    for (const name of ["sp", "grpSp", "cxnSp", "graphicFrame", "absoluteAnchor", "twoCellAnchor"])
+      expect(detect(drawing, name)).toEqual(["drawing-objects"]);
+
+    const officeColors = {
+      dk1: "000000",
+      lt1: "FFFFFF",
+      dk2: "1F497D",
+      lt2: "EEECE1",
+      accent1: "4F81BD",
+      accent2: "C0504D",
+      accent3: "9BBB59",
+      accent4: "8064A2",
+      accent5: "4BACC6",
+      accent6: "F79646",
+      hlink: "0000FF",
+      folHlink: "800080",
+    };
+    for (const [role, color] of Object.entries(officeColors)) {
+      expect(detect(theme, "srgbClr", { val: color }, ["clrScheme", role])).toEqual([]);
+      expect(detect(theme, "srgbClr", { val: "123456" }, ["clrScheme", role])).toEqual([
+        "workbook-theme",
+      ]);
+    }
+
+    expect(detect(sheet, "c", { r: "A1" })).toEqual([]);
+    expect(detect(sheet, "row", { r: "1", ht: "20" })).toEqual([]);
+    expect(detect(sheet, "sheetView", { workbookViewId: "0", showGridLines: "0" })).toEqual([]);
+    expect(detect(sheet, "pane", { xSplit: "1", ySplit: "1", state: "frozen" })).toEqual([]);
+    expect(detect(styles, "color", { theme: "1" })).toEqual([]);
+    expect(detect(drawing, "oneCellAnchor")).toEqual([]);
+  });
+
   test("rejects active content, OLE embeddings, and external relationships before ExcelJS", async () => {
     const plain = await plainXlsx();
     const macro = appendStoredZipEntry(plain, "xl/vbaProject.bin", new Uint8Array([1, 2, 3]));
