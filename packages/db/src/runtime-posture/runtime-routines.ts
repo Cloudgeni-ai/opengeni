@@ -226,8 +226,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * granted them.
  * 2036 withheld the workspace archive retirement definers and 2081 granted
  * them (retirement itself stays off by default).
- * 2111 withholds the check of which subscription pools may run out and the
- * notice about one; until both are granted, nobody is told.
+ * 2111 withheld the check of which subscription pools may run out and the
+ * notice about one, and 2219 granted both.
  * 2127 withholds the due list that also names automations with a held event;
  * until it is granted, the dispatcher uses the first version.
  * 2143 withholds queueing phone alerts about decision cards; until it is
@@ -244,8 +244,6 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "end_agent_call_rings_v1(uuid)",
   "discard_refused_session_create_v1(uuid, uuid)",
   "sync_subscription_relogin_notice_v1(uuid)",
-  "claim_subscription_pool_notice_sweep_v1(integer)",
-  "sync_subscription_pool_notice_v1(uuid, text, text, uuid, uuid[], text, timestamp with time zone, timestamp with time zone, text, text, text, jsonb)",
   "deliver_app_notification_v1(uuid)",
   "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
   "summarize_automation_inventory_v1()",

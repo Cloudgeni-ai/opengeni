@@ -16,9 +16,11 @@ import {
 } from "@opengeni/testing/shared-pg";
 import {
   createDb,
+  createSession,
   ensureManagedAccessForUser,
   listInboxEntries,
   listInboxItems,
+  maintainActivityHours,
   readSubscriptionUsagePool,
   subscriptionPoolNoticesAvailable,
   sweepSubscriptionPoolNotices,
@@ -143,10 +145,19 @@ async function personalWorkspace(org: Org, subjectId: string): Promise<string> {
 }
 
 function connectClaude(org: Org, workspaceId: string | null, email: string) {
+  return connect(org, workspaceId, email, "claude");
+}
+
+function connect(
+  org: Org,
+  workspaceId: string | null,
+  email: string,
+  provider: "claude" | "codex",
+) {
   return withSessionRlsActorContext({ subjectId: org.owner.subjectId }, async () => {
     const connected = await connectSubscriptionCoreConnection(
       client.db,
-      subscriptionCoreProvider("claude"),
+      subscriptionCoreProvider(provider),
       {
         accountId: org.accountId,
         workspaceId,
@@ -156,9 +167,9 @@ function connectClaude(org: Org, workspaceId: string | null, email: string) {
           key,
           JSON.stringify({ access_token: `a-${crypto.randomUUID()}`, refresh_token: "r" }),
         ),
-        providerAccountId: `upstream-claude-${email}`,
-        providerSubjectId: `upstream-claude-${email}`,
-        planType: "max",
+        providerAccountId: `upstream-${provider}-${email}`,
+        providerSubjectId: `upstream-${provider}-${email}`,
+        planType: provider === "claude" ? "max" : "pro",
         expiresAt: new Date(Date.now() + 3_600_000),
         lastRefreshAt: new Date(),
         accountEmail: email,
@@ -172,12 +183,21 @@ function connectClaude(org: Org, workspaceId: string | null, email: string) {
 }
 
 const HOUR = 3_600_000;
-const CLAIM = "opengeni_private.claim_subscription_pool_notice_sweep_v1(integer)";
-const SYNC =
-  "opengeni_private.sync_subscription_pool_notice_v1(uuid,text,text,uuid,uuid[],text,timestamptz,timestamptz,text,text,text,jsonb)";
+const ROUTINES = [
+  "opengeni_private.claim_subscription_pool_notice_sweep_v1(integer)",
+  "opengeni_private.sync_subscription_pool_notice_v1(uuid,text,text,uuid,uuid[],text,timestamptz,timestamptz,text,text,text,jsonb)",
+] as const;
+const WEEK_WINDOW = { claude: "seven_day", codex: "secondary" } as const;
 
 /** Weekly readings: `points` in each of the last hours after four calm days. */
-async function weekly(org: Org, id: string, used: number, points: number[], resetsAt: Date) {
+async function weekly(
+  org: Org,
+  id: string,
+  used: number,
+  points: number[],
+  resetsAt: Date,
+  provider: "claude" | "codex" = "claude",
+) {
   const now = Date.now() - 1_000;
   const total = points.reduce((sum, value) => sum + value, 0);
   const calm = 96 - points.length;
@@ -193,14 +213,22 @@ async function weekly(org: Org, id: string, used: number, points: number[], rese
   }
   await shared.admin`
     delete from opengeni_private.subscription_usage_readings where connection_id = ${id}::uuid`;
-  for (const reading of readings) await observe(org, id, reading.used, resetsAt, reading.at);
+  for (const reading of readings)
+    await observe(org, id, reading.used, resetsAt, reading.at, provider);
 }
 
-async function observe(org: Org, id: string, used: number, resetsAt: Date, at = Date.now()) {
+async function observe(
+  org: Org,
+  id: string,
+  used: number,
+  resetsAt: Date,
+  at = Date.now(),
+  provider: "claude" | "codex" = "claude",
+) {
   await shared.admin`
     insert into opengeni_private.subscription_usage_readings
       (account_id, connection_id, window_id, observed_at, used_percent, resets_at)
-    values (${org.accountId}::uuid, ${id}::uuid, 'seven_day', ${new Date(at)}, ${used}, ${resetsAt})`;
+    values (${org.accountId}::uuid, ${id}::uuid, ${WEEK_WINDOW[provider]}, ${new Date(at)}, ${used}, ${resetsAt})`;
 }
 
 /** The workspace used its Claude accounts within the hour. */
@@ -258,7 +286,7 @@ async function pushes(authSessionId: string) {
 const sameTime = (at: string | null | undefined) => new Date(at!).toISOString().slice(11, 14);
 
 describe.skipIf(!realDb)("a subscription pool that is running out", () => {
-  test("nobody checks until the runtime may, and row security binds every role", async () => {
+  test("the runtime may check, needs both routines, and row security binds every role", async () => {
     const roles = await shared.admin<{ rolsuper: boolean; rolbypassrls: boolean }[]>`
       select rolsuper, rolbypassrls from pg_roles
       where rolname in (${shared.ownerRole}, 'opengeni_app')`;
@@ -266,9 +294,55 @@ describe.skipIf(!realDb)("a subscription pool that is running out", () => {
       { rolsuper: false, rolbypassrls: false },
       { rolsuper: false, rolbypassrls: false },
     ]);
-    expect(await subscriptionPoolNoticesAvailable(client.db)).toBe(false);
-    await shared.admin.unsafe(`grant execute on function ${CLAIM}, ${SYNC} to opengeni_app`);
     expect(await subscriptionPoolNoticesAvailable(client.db)).toBe(true);
+    // An earlier release's provisioning may withhold them again.
+    for (const routine of ROUTINES) {
+      await shared.admin.unsafe(`revoke execute on function ${routine} from opengeni_app`);
+      expect(await subscriptionPoolNoticesAvailable(client.db)).toBe(false);
+      await shared.admin.unsafe(`grant execute on function ${routine} to opengeni_app`);
+    }
+    expect(await subscriptionPoolNoticesAvailable(client.db)).toBe(true);
+  });
+
+  test("a ChatGPT pool is found from the calls it served, and its first check tells only how it is now", async () => {
+    const org = await organization();
+    const id = await connect(org, null, `calls-${crypto.randomUUID()}@example.test`, "codex");
+    const chat = await createSession(client.db, {
+      accountId: org.accountId,
+      workspaceId: org.sharedWorkspaceId,
+      initialMessage: "Work",
+      resources: [],
+      metadata: {},
+      tools: [],
+      model: "model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+      createdBy: { kind: "subject", subjectId: org.owner.subjectId },
+    });
+    await shared.admin`
+      insert into model_call_facts (
+        account_id, workspace_id, session_id, turn_id, source_key, provider, provider_api, model,
+        billing_path, input_tokens, output_tokens, cached_tokens, total_tokens,
+        priced_cost_micros, estimated_provider_cost_micros, pricing_source, occurred_at
+      ) values (
+        ${org.accountId}, ${org.sharedWorkspaceId}, ${chat.id}, ${crypto.randomUUID()}, ${crypto.randomUUID()},
+        'codex-subscription', 'responses', 'model', 'external', 90, 10, 0, 100,
+        0, 0, 'configured_list_price', ${new Date(Date.now() - 2 * HOUR)}
+      )`;
+    await maintainActivityHours(client.db, 30_000);
+
+    // It ran out in the week before: that is over, and nobody hears of it.
+    await weekly(org, id, 100, [9, 9, 9], new Date(Date.now() - HOUR), "codex");
+    expect(await sweep()).toMatchObject({ opened: 0 });
+    // It is empty now: one notice, once.
+    await weekly(org, id, 100, [9, 9, 9], new Date(Date.now() + 70 * HOUR), "codex");
+    expect(await sweep()).toMatchObject({ opened: 1 });
+    expect(await sweep()).toMatchObject({ opened: 0 });
+    expect(await items(org)).toMatchObject([
+      { recipient: org.owner.subjectId, status: "open", title: "ChatGPT has run out" },
+    ]);
+    expect(await pushes(org.owner.authSessionId)).toHaveLength(1);
   });
 
   test("is told once, follows the forecast, says when it is dry, and closes at the refill", async () => {

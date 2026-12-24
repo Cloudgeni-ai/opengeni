@@ -378,7 +378,7 @@ export async function internalMaintenanceCadences(input: {
     });
   }
   if (jobs.has("subscription-pool-notices")) {
-    // Until a release grants the routines (DEFERRED_RUNTIME_PRIVATE_ROUTINES),
+    // Where an earlier release's provisioning has withheld the routines again,
     // there is nothing this process can do.
     let available = false;
     cadences.push({

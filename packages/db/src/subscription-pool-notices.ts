@@ -35,8 +35,8 @@ const SWEEP_SUBJECT = "system:subscription-pool-notices";
 const SERVICE = { claude: "Claude", codex: "ChatGPT" } as const;
 
 /**
- * Whether this role may run both routines. False while their runtime EXECUTE is
- * withheld (DEFERRED_RUNTIME_PRIVATE_ROUTINES) or before they exist.
+ * Whether this role may run both routines. Migration 2219 grants them; false
+ * where an earlier release's provisioning has withheld them again.
  */
 export async function subscriptionPoolNoticesAvailable(db: Database): Promise<boolean> {
   const [grant] = await rawRows<{ granted: boolean | null }>(
