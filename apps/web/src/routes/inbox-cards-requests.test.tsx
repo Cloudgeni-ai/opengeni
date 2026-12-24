@@ -70,6 +70,9 @@ const key = (name: string) =>
     );
   });
 
+/** A number and its word never part at the end of a line. */
+const waitingCount = (count: number) => `${count}\u00a0cards are waiting. Show all cards`;
+
 const words = () => document.querySelector<HTMLTextAreaElement>("[data-decision-card] textarea");
 const write = (value: string) =>
   actRun(() => {
@@ -77,7 +80,8 @@ const write = (value: string) =>
       words(),
       value,
     );
-    words()!.dispatchEvent(new Event("input", { bubbles: true }));
+    // React loaded before this page existed, so it reads the field at a key.
+    words()!.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true }));
   });
 
 const pick = async (label: string) => {

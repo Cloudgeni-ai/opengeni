@@ -34,6 +34,7 @@ import {
   decisionCardYes,
   decisionCardsNeedingYou,
   nextDecisionCard,
+  entriesBesideCards,
 } from "../src/decision-cards-model";
 import { questionMove } from "../src/decision-card-requests";
 import { createOpenGeniText } from "../src/messages/runtime";
@@ -1144,6 +1145,26 @@ describe("questions and approvals in the stack", () => {
     expect(ids(store.getSnapshot().waiting)).toEqual(["ask", "mail", "c"]);
   });
 
+  test("the inbox beside them leaves a request out, also just after it was answered", async () => {
+    const api = mixed();
+    const store = await open(api);
+    const inbox = [{ id: "ask" }, { id: "mail" }, { id: "note" }];
+    const beside = () => ids(entriesBesideCards(inbox, store.getSnapshot()) as DecisionCard[]);
+    expect(beside()).toEqual(["note"]);
+    // Answered in its chat: gone from the stack, while an older inbox still lists it.
+    api.cards = api.cards.filter((each) => each.id !== "ask");
+    await store.refresh();
+    expect(ids(store.getSnapshot().waiting)).toEqual(["mail", "c"]);
+    expect(beside()).toEqual(["note"]);
+    // One that is still listed long after is something else the person should see.
+    await pass(60_001);
+    await store.refresh();
+    expect(beside()).toEqual(["ask", "note"]);
+    // Without cards, the inbox is the only place they are.
+    expect(entriesBesideCards(inbox, null)).toBe(inbox);
+    expect(entriesBesideCards(inbox, { ...store.getSnapshot(), enabled: false })).toBe(inbox);
+  });
+
   test("Undo sends nothing, and tells the form it wasn't sent", async () => {
     const api = mixed();
     const store = await open(api);
@@ -1160,11 +1181,7 @@ describe("questions and approvals in the stack", () => {
     const api = mixed();
     const storage = memory();
     const store = await open(api, storage);
-    api.failures = [
-      new TypeError("offline"),
-      new TypeError("offline"),
-      new TypeError("offline"),
-    ];
+    api.failures = [new TypeError("offline"), new TypeError("offline"), new TypeError("offline")];
     store.move(store.getSnapshot().current!, answer(api));
     expect(unsentIn(storage)).toContain("monday");
     await pass(DECISION_CARD_UNDO_MS);
