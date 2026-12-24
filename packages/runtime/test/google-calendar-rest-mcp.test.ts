@@ -944,5 +944,35 @@ describe("Google Calendar REST bridge", () => {
       });
       expect(Date.now() - started).toBeLessThan(6_000);
     }, 10_000);
+
+    test("an update never overwrites a place or description the person didn't see", async () => {
+      const confirm = async (args: Record<string, unknown>, change: Record<string, unknown>) => {
+        let event: unknown = meeting();
+        const { instance } = server({ fetchImpl: () => Response.json(event) });
+        const call = { eventId: "evt_1", ...args };
+        const reviewed = {
+          kind: "generic" as const,
+          ...(await instance.reviewContext("update_event", call)),
+        };
+        event = meeting(change);
+        return await instance.confirmReviewed("update_event", call, reviewed);
+      };
+      expect(await confirm({ location: "Room 3" }, { location: "Room 2" })).toBe("changed");
+      expect(await confirm({ description: "New" }, { description: "Ann's" })).toBe("changed");
+      // A call that leaves them alone overwrites nothing.
+      expect(await confirm({ title: "Plan" }, { location: "Room 2" })).toBe("unchanged");
+      expect(await confirm({ location: "Room 3" }, { description: "Ann's" })).toBe("unchanged");
+    });
+
+    test("a guest list Google left people out of is not compared as if complete", async () => {
+      const { instance } = server({
+        fetchImpl: () => Response.json(meeting({ attendeesOmitted: true })),
+      });
+      const review = await instance.reviewContext("update_event", {
+        eventId: "evt_1",
+        addAttendees: ["new@example.com"],
+      });
+      expect(JSON.stringify([review.before, review.after])).not.toContain("ann@example.com");
+    });
   });
 });

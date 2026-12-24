@@ -1564,7 +1564,8 @@ function eventDerived(
   if (sent.addAttendees !== undefined || sent.removeAttendees !== undefined) {
     const add = stringList(sent.addAttendees);
     const remove = stringList(sent.removeAttendees);
-    const capped = (event.attendees?.length ?? 0) > MAX_ATTENDEES;
+    const capped =
+      event.attendeesOmitted === true || (event.attendees?.length ?? 0) > MAX_ATTENDEES;
     if (
       !capped &&
       (sent.addAttendees === undefined || add) &&
@@ -1671,10 +1672,11 @@ function eventAffected(
         guests: guests
           .map((guest) => (guest.email ?? guest.displayName ?? "").toLowerCase())
           .sort(),
-        // Only a deletion's card shows where the event is and what it says.
-        ...(changes
+        // An update that leaves the place or description alone keeps whatever it is by then.
+        ...(changes && args.location === undefined ? {} : { where: event.location ?? null }),
+        ...(changes && args.description === undefined
           ? {}
-          : { where: event.location ?? null, description: event.description ?? null }),
+          : { description: event.description ?? null }),
       }),
     ),
   };
