@@ -65,6 +65,9 @@ const without = (...removed: Permission[]) => MEMBER.filter((held) => !removed.i
 const refusal = (action: string) =>
   `The person this turn works for doesn't have permission to ${action} in this workspace, so nothing was done. A workspace admin can change that. Don't retry it in this turn.`;
 
+const PERSON_LEFT =
+  "The person this turn works for no longer has access to this workspace, so nothing was done. Someone who has access must send a message in this chat to continue the work. Don't retry it in this turn.";
+
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
 let pooled: ReturnType<typeof postgres>;
@@ -790,14 +793,15 @@ describe("somebody who left the workspace", () => {
       values (${accountId}, ${workspaceId}, ${subjectId}, 'custom', ${shared.admin.json(MEMBER)})
       on conflict (subject_id, workspace_id) do update set permissions = excluded.permissions`;
     /**
-     * A goal goes on for whoever wrote last, here `person`. An accepted turn's
-     * person never changes, so its trigger is put aside.
+     * A goal goes on for whoever wrote last, here `person`, and a child chat's
+     * result for whoever started it. An accepted turn's person never changes,
+     * so its trigger is put aside.
      */
-    const worksFor = async (person: string) => {
+    const worksFor = async (person: string, source: "goal" | "system" = "goal") => {
       await shared.admin.begin(async (tx) => {
         await tx`set local session_replication_role = replica`;
         await tx`update session_turns
-          set initiator_kind = 'service', initiator_subject_id = 'goal',
+          set source = ${source}, initiator_kind = 'service', initiator_subject_id = 'goal',
             initiating_human_subject_id = ${person}
           where id = ${turn.attempt.turnId}`;
       });
@@ -848,7 +852,7 @@ describe("somebody who left the workspace", () => {
     return {
       turn,
       leave,
-      worksForMember: () => worksFor(subjectId),
+      worksForMember: (source?: "goal" | "system") => worksFor(subjectId, source),
       worksForOwner: () => worksFor(owner),
     };
   }
@@ -871,7 +875,7 @@ describe("somebody who left the workspace", () => {
       await worksForOwner();
       await leave[how]();
       await worksForMember();
-      expect((await turn.call("scheduled_tasks_list")).text).toBe(refusal("manage schedules"));
+      expect((await turn.call("scheduled_tasks_list")).text).toBe(PERSON_LEFT);
       expect((await turn.send("GET", "sessions")).status).toBe(403);
       // The chat can still stop cleanly, and was shown the same tools.
       expect(await turn.call("goal_pause", { rationale: "Nobody to work for" })).toMatchObject({
@@ -879,6 +883,42 @@ describe("somebody who left the workspace", () => {
       });
       expect(await turn.list()).toBe(list);
     });
+
+  // The chat's own work goes on without them (packages/db/test/
+  // membership-commands-owner-posture.test.ts), but starts nothing in their name:
+  // a child chat's first message would wait for access they no longer have.
+  for (const [work, source] of [
+    ["a goal", "goal"],
+    ["a child chat's late result", "system"],
+  ] as const)
+    for (const how of ["was suspended", "was offboarded"] as const)
+      test(`${work} of a person who ${how} starts no child chat`, async () => {
+        const { turn, leave, worksForMember, worksForOwner } = await chatAndMember();
+        const start = () =>
+          turn.call("session_create", { initialMessage: "Look into this", sandboxBackend: "none" });
+        const children = async () =>
+          Number(
+            (
+              await shared.admin`
+                select count(*) as n from sessions where parent_session_id = ${turn.sessionId}`
+            )[0]!.n,
+          );
+        await worksForMember(source);
+        expect((await start()).isError).toBe(false);
+        expect(await children()).toBe(1);
+        await worksForOwner();
+        await leave[how]();
+        await worksForMember(source);
+        expect(await start()).toEqual({ isError: true, text: PERSON_LEFT });
+        const direct = await turn.send("POST", "sessions", { initialMessage: "Look into this" });
+        expect(direct.status).toBe(403);
+        expect(await direct.text()).toContain(PERSON_LEFT);
+        expect(await children()).toBe(1);
+        // Somebody who still has access writes, and the work goes on for them.
+        await worksForOwner();
+        expect((await start()).isError).toBe(false);
+        expect(await children()).toBe(2);
+      });
 
   test("an external person who is not in the workspace holds nothing", async () => {
     const place = await hostWorkspace(crypto.randomUUID());
@@ -892,7 +932,7 @@ describe("somebody who left the workspace", () => {
     expect((await turn.call("scheduled_tasks_list")).isError).toBe(false);
     await shared.admin`
       delete from workspace_memberships where subject_id = ${identity.subjectId}`;
-    expect((await turn.call("scheduled_tasks_list")).text).toBe(refusal("manage schedules"));
+    expect((await turn.call("scheduled_tasks_list")).text).toBe(PERSON_LEFT);
   });
 
   test("an external person in their own Personal workspace has no row and keeps their access", async () => {

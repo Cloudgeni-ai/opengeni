@@ -39,6 +39,22 @@ export async function underOwnerPosture<T>(
   }
 }
 
+/**
+ * The accesses a routine left open. Each access is a row of its backend and
+ * transaction, so one that was not closed is still there after the commit.
+ */
+export async function accessesLeftOpen(admin: postgres.Sql): Promise<string[]> {
+  const rows = await admin<{ name: string }[]>`
+    select relname::text as name from pg_class
+    where relnamespace = 'opengeni_private'::regnamespace and relkind = 'r'
+      and relname ~ '_capabilities$'
+      and (xpath('/row/n/text()', query_to_xml(
+        format('select count(*) as n from opengeni_private.%I', relname),
+        false, true, '')))[1]::text::int > 0
+    order by 1`;
+  return rows.map(({ name }) => name);
+}
+
 /** Every row of the account, by table, with this run's own values replaced. */
 export type AccountState = Record<string, string[]>;
 

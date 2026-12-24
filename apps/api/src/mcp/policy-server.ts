@@ -45,6 +45,7 @@ export class PolicyMcpServer extends FirstPartyMcpServer {
     super({ name: "opengeni", version: "1.0.0" }, failureLog, grant.workspaceId, (name) =>
       FIRST_PARTY_MCP_TOOL_NAME_SET.has(name)
         ? turnPersonToolRefusal(
+            grant,
             toolPermissionWithheldFromTurnPerson(grant, name as FirstPartyMcpToolName),
           )
         : null,
