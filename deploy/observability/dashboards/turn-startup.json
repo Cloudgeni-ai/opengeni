@@ -351,21 +351,21 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(increase(opengeni_turn_startup_milestone_duration_seconds_count{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\",milestone=\"queue\",outcome=\"completed\",provider=~\"$provider\",backend=~\"$backend\"}[$__range])) - sum(increase(opengeni_turn_startup_milestone_duration_seconds_bucket{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\",milestone=\"queue\",outcome=\"completed\",le=\"5\",provider=~\"$provider\",backend=~\"$backend\"}[$__range]))",
+          "expr": "sum(increase(opengeni_turn_startup_milestone_duration_seconds_count{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\",milestone=\"queue\",outcome=\"completed\",provider=~\"$provider\",backend=~\"$backend\"}[$__range])) - sum(increase(opengeni_turn_startup_milestone_duration_seconds_bucket{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\",milestone=\"queue\",outcome=\"completed\",le=~\"5(\\\\.0)?\",provider=~\"$provider\",backend=~\"$backend\"}[$__range]))",
           "legendFormat": "queue >5s (incl. behind active turn)",
           "editorMode": "code",
           "range": true
         },
         {
           "refId": "B",
-          "expr": "sum(increase(opengeni_turn_startup_since_attempt_start_seconds_count{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\",milestone=\"provider_dispatch\",outcome=\"completed\",provider=~\"$provider\",backend=~\"$backend\"}[$__range])) - sum(increase(opengeni_turn_startup_since_attempt_start_seconds_bucket{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\",milestone=\"provider_dispatch\",outcome=\"completed\",le=\"60\",provider=~\"$provider\",backend=~\"$backend\"}[$__range]))",
+          "expr": "sum(increase(opengeni_turn_startup_since_attempt_start_seconds_count{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\",milestone=\"provider_dispatch\",outcome=\"completed\",provider=~\"$provider\",backend=~\"$backend\"}[$__range])) - sum(increase(opengeni_turn_startup_since_attempt_start_seconds_bucket{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\",milestone=\"provider_dispatch\",outcome=\"completed\",le=~\"60(\\\\.0)?\",provider=~\"$provider\",backend=~\"$backend\"}[$__range]))",
           "legendFormat": "dispatch >60s",
           "editorMode": "code",
           "range": true
         },
         {
           "refId": "C",
-          "expr": "sum(increase(opengeni_turn_startup_since_attempt_start_seconds_count{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\",milestone=\"first_byte\",outcome=\"completed\",provider=~\"$provider\",backend=~\"$backend\"}[$__range])) - sum(increase(opengeni_turn_startup_since_attempt_start_seconds_bucket{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\",milestone=\"first_byte\",outcome=\"completed\",le=\"120\",provider=~\"$provider\",backend=~\"$backend\"}[$__range]))",
+          "expr": "sum(increase(opengeni_turn_startup_since_attempt_start_seconds_count{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\",milestone=\"first_byte\",outcome=\"completed\",provider=~\"$provider\",backend=~\"$backend\"}[$__range])) - sum(increase(opengeni_turn_startup_since_attempt_start_seconds_bucket{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\",milestone=\"first_byte\",outcome=\"completed\",le=~\"120(\\\\.0)?\",provider=~\"$provider\",backend=~\"$backend\"}[$__range]))",
           "legendFormat": "first byte >120s",
           "editorMode": "code",
           "range": true

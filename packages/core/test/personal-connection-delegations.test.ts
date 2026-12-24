@@ -1608,6 +1608,56 @@ describe("personal MCP connection delegation", () => {
     ).toBe(false);
   });
 
+  test("a lapsed frozen account keeps its reason and names itself for the rest of the turn", async () => {
+    const connectionId = "11111111-1111-4111-8111-111111111111";
+    const outcomes = [
+      // Refused before the account was found to have lapsed: nothing to name.
+      { reason: "personal_authority_unavailable", connectionId },
+      // Another account's failure is never reported as this one's.
+      { reason: "refresh_failed", connectionId: "22222222-2222-4222-8222-222222222222" },
+      { reason: "refresh_failed", connectionId },
+      // The lapse advanced the account's generation, so it no longer matches.
+      { reason: "personal_authority_unavailable", connectionId },
+    ] as const;
+    let call = 0;
+    const resolver = withFrozenPersonalConnectionDelegations({
+      settings: { mcpServers: [personalServer] },
+      personalConnectionDelegations: [
+        {
+          serverId: "linear",
+          connectionId,
+          ownerSubjectId: "user:owner",
+          providerDomain: "linear.app",
+          kind: "oauth2",
+        },
+      ],
+      ownerHasWorkspaceMembership: async () => true,
+      resolveCredential: async () => ({
+        status: "auth_needed",
+        providerDomain: "linear.app",
+        ...outcomes[call++]!,
+      }),
+    });
+    const resolve = () =>
+      resolver({
+        workspaceId: "workspace-1",
+        subjectId: "user:owner",
+        serverId: "linear",
+        destinationUrl: "https://mcp.linear.app/mcp",
+        connectionRef: personalServer.connectionRef,
+      });
+    const generic = {
+      status: "auth_needed",
+      reason: "personal_authority_unavailable",
+      providerDomain: "linear.app",
+    } as const;
+    const lapse = { ...generic, reason: "refresh_failed", connectionId } as const;
+    expect(await resolve()).toEqual(generic);
+    expect(await resolve()).toEqual(generic);
+    expect(await resolve()).toEqual(lapse);
+    expect(await resolve()).toEqual(lapse);
+  });
+
   test("resolves the private Google Drive publication server only through its frozen UUID", async () => {
     const frozenConnectionId = "11111111-1111-4111-8111-111111111111";
     const received: ResolveConnectionCredentialInput[] = [];

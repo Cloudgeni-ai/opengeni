@@ -142,6 +142,11 @@ export class BrowserPasskeyManager {
   private readonly signCounts = new Map<string, number>();
   /** Who the loaded set belongs to, as the last replacing sync named it. */
   private loadedOwner: string | null = null;
+  /** The caller's tag of the loaded set, kept only while every tab holds
+   *  exactly that set. A caller that finds its tag here need not load again. */
+  private loadedTag: string | null = null;
+  /** Some tab lacks a passkey of the loaded set since the last full load. */
+  private tabLacksPasskey = false;
   private events: BrowserPasskeyEvent[] = [];
   private queue: Promise<void> = Promise.resolve();
 
@@ -218,7 +223,10 @@ export class BrowserPasskeyManager {
             (event) => {
               const id = event.params.credentialId;
               if (event.params.authenticatorId !== authenticator.authenticatorId) return;
-              if (typeof id === "string") authenticator.installed.delete(credentialKey(id));
+              // Noted at once, not in turn: a load that runs meanwhile must
+              // not mark the set as held, and one that waits reinstalls it.
+              if (typeof id === "string" && authenticator.installed.delete(credentialKey(id)))
+                this.missInstalled();
             },
             sessionId,
           ),
@@ -302,6 +310,8 @@ export class BrowserPasskeyManager {
    * returned, oldest first. A caller that names an owner (even null) gets each
    * registration stamped with the owner of the set loaded when the page made
    * it; older callers, which parse events strictly, get the previous shape.
+   * The answer carries the tag of the set every tab holds, so a caller whose
+   * set is unchanged can leave it in place.
    */
   async sync(input: BrowserPasskeySyncRequestValue): Promise<BrowserPasskeySyncResponseValue> {
     const request = BrowserPasskeySyncRequest.parse(input);
@@ -324,8 +334,15 @@ export class BrowserPasskeyManager {
       this.events = this.events.filter((event) => !acknowledged.has(event.eventId));
       if (request.credentials !== null) {
         const owner = request.owner ?? null;
+        this.loadedTag = null;
+        this.tabLacksPasskey = false;
         await this.replaceDesired(request.credentials, owner === this.loadedOwner);
         this.loadedOwner = owner;
+        // A registration not yet saved is in the tabs beside the set.
+        const exact =
+          !this.tabLacksPasskey &&
+          ![...this.desired.values()].some((entry) => entry.unacknowledgedRegistration);
+        this.loadedTag = exact ? (request.credentialsTag ?? null) : null;
       }
       const ownerAware = request.owner !== undefined;
       return BrowserPasskeySyncResponse.parse({
@@ -338,6 +355,7 @@ export class BrowserPasskeyManager {
           return unowned;
         }),
         ...(ownerAware ? { supportsOwners: true } : {}),
+        ...(this.loadedTag !== null ? { credentialsTag: this.loadedTag } : {}),
       });
     });
   }
@@ -431,6 +449,7 @@ export class BrowserPasskeyManager {
       signCount: credential.signCount,
       ...backupFlags(credential),
     };
+    this.loadedTag = null;
     const entry: DesiredCredential = { material, itemId: null, unacknowledgedRegistration: true };
     this.desired.set(key, entry);
     this.events.push({
@@ -455,6 +474,8 @@ export class BrowserPasskeyManager {
     const credential = cdpCredential(params.credential);
     if (!credential) return;
     const key = credentialKey(credential.credentialId);
+    // A used passkey counts on, in this browser and in every other.
+    this.loadedTag = null;
     source.installed.set(key, credential.signCount);
     this.noteSignCount(key, credential.signCount);
     const entry = this.desired.get(key);
@@ -527,8 +548,16 @@ export class BrowserPasskeyManager {
       );
       authenticator.installed.set(key, material.signCount);
     } catch {
-      // A closing tab loses its copy with it. Other tabs are unaffected.
+      // A closing tab loses its copy with it. Other tabs are unaffected. One
+      // that stays open is short of a passkey until the next full load.
+      this.missInstalled();
     }
+  }
+
+  /** An open tab is short of a passkey until the next full load. */
+  private missInstalled(): void {
+    this.tabLacksPasskey = true;
+    this.loadedTag = null;
   }
 
   private async uninstall(authenticator: Authenticator, key: string): Promise<void> {

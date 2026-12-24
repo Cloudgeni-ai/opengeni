@@ -175,8 +175,13 @@ function liveInboxClient() {
 
 test("a live inbox hint re-reads at once, and the stream stops with the hook", async () => {
   const live = liveInboxClient();
+  const heard: boolean[] = [];
   const hook = await renderHook(
-    () => useNativeInbox(live.client, { liveWorkspaceId: "w1" }),
+    () =>
+      useNativeInbox(live.client, {
+        liveWorkspaceId: "w1",
+        onRead: (hinted) => void heard.push(hinted),
+      }),
     undefined,
   );
   await act(async () => {
@@ -188,6 +193,9 @@ test("a live inbox hint re-reads at once, and the stream stops with the hook", a
     await Bun.sleep(10);
   });
   expect(live.reads()).toBe(2);
+  // What is read beside it learns which read the server asked for.
+  await act(async () => void hook.result.current.refresh());
+  expect(heard).toEqual([false, true, false]);
   await hook.unmount();
   expect(live.aborted()).toBe(true);
 });

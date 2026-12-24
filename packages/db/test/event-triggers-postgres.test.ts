@@ -1520,8 +1520,8 @@ describe("concurrent deliveries to one source", () => {
     const space = await workspace();
     const { source, automation } = await armed(space);
     await deliver(space, source.id, [event("first")]);
-    // A claim locks the settings row, then its occurrence's foreign key locks
-    // the task row (as claimEventTriggerDispatch does).
+    // The previous release's claim locks the settings row, then its
+    // occurrence's foreign key locks the task row.
     let release!: () => void;
     const released = new Promise<void>((resolve) => (release = resolve));
     let locked!: () => void;
@@ -1727,6 +1727,105 @@ describe("concurrent deliveries to one source", () => {
       }
       expect(await billingOrigin(other, elsewhere.automation.id)).toBeNull();
     });
+  });
+
+  /** Until this many of the test's transactions wait for a lock. */
+  async function lockWaits(wanted: number) {
+    let waiting = 0;
+    for (let waited = 0; waited < 5_000 && waiting < wanted; waited += 25) {
+      await Bun.sleep(25);
+      const [row] = await shared!.admin<{ count: number }[]>`
+        select count(*)::int as count from pg_stat_activity
+        where datname = current_database() and wait_event_type = 'Lock'`;
+      waiting = row!.count;
+    }
+    expect(waiting).toBe(wanted);
+  }
+
+  const lockingEdits: Array<
+    [
+      string,
+      (tx: typeof client.db, space: Space, taskId: string, sourceId: string) => Promise<unknown>,
+    ]
+  > = [
+    [
+      "an edit that saves its triggers",
+      (tx, space, taskId, sourceId) =>
+        setScheduledTaskEvents(tx, { ...space, taskId, triggers: [{ sourceId, ...everything }] }),
+    ],
+    [
+      "an edit that resumes it",
+      (tx, space, taskId) => rearmScheduledTaskEvents(tx, space.workspaceId, taskId),
+    ],
+  ];
+  for (const [name, change] of lockingEdits) {
+    test(`a claim doesn't deadlock with ${name}`, async () => {
+      const space = await workspace();
+      const { source, automation } = await armed(space);
+      await deliver(space, source.id, [event("first")]);
+      // The edit holds the task row, then writes the settings row.
+      let claim!: ReturnType<typeof claimEventTriggerDispatch>;
+      const edit = updateScheduledTask(client.db, space.workspaceId, automation.id, {
+        name: "Renamed",
+        beforeUpdateCommit: async (tx) => {
+          claim = claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+          claim.catch(() => {});
+          await Promise.race([claim, lockWaits(1)]);
+          await change(tx, space, automation.id, source.id);
+        },
+      });
+      expect((await edit).name).toBe("Renamed");
+      // The claim left the automation due, and one after the edit starts it.
+      expect(await claim).toMatchObject({ start: [], taskHeld: true });
+      const after = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+      expect(after.start.length).toBe(1);
+      expect(after.taskHeld).toBeUndefined();
+      expect(await inboxStatuses(space, automation.id)).toEqual(["batched"]);
+    });
+  }
+
+  test("a claim that refuses an event doesn't deadlock with a delivery", async () => {
+    const space = await workspace();
+    const { source, automation } = await armed(space);
+    await deliver(space, source.id, [event("first")]);
+    // Hold the queued event, so the claim stops just before it records the refusal.
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const inboxHeld = new Promise<void>((resolve) => (locked = resolve));
+    const holder = withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+      scoped.transaction(async (tx) => {
+        await tx.execute(
+          sql`select id from scheduled_task_event_inbox where task_id = ${automation.id} for update`,
+        );
+        locked();
+        await released;
+      }),
+    );
+    await inboxHeld;
+    const claim = claimEventTriggerDispatch(client.db, space.workspaceId, automation.id, 0);
+    claim.catch(() => {});
+    let delivery: ReturnType<typeof deliver> | undefined;
+    try {
+      await lockWaits(1);
+      // It queues its event, which refers to the task row, then waits for the settings row.
+      delivery = deliver(space, source.id, [event("during", { subject: "deploy-2" })]);
+      delivery.catch(() => {});
+      await lockWaits(2);
+    } finally {
+      release();
+    }
+    await holder;
+    await delivery;
+    expect((await claim).start).toEqual([]);
+    expect(await inboxStatuses(space, automation.id)).toEqual(["skipped", "pending"]);
+    const refused = await withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+      rawRows<{ error: string }>(
+        scoped,
+        sql`select error from scheduled_task_runs where task_id = ${automation.id}::uuid`,
+      ),
+    );
+    expect(refused.map((row) => row.error)).toEqual(["chain_limit"]);
   });
 
   test("an earlier release's delivery and this one lock a source's rows in the same order", async () => {
