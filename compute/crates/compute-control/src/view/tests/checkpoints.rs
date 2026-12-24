@@ -55,3 +55,28 @@ fn a_place_is_kept_only_in_disk_that_is_free() {
     view.apply(&[short]);
     assert!(!view.has_room_now(&demand(), &[], &none));
 }
+
+/// A kept place takes what is free first, and of the checkpoints' disk only
+/// what it lacks, so nobody else is offered the room it has.
+#[test]
+fn a_kept_place_takes_free_disk_before_the_checkpoints() {
+    let mut left = Capacity {
+        free_disk_mib: 1024,
+        checkpoint_disk_mib: 2048,
+        ..Capacity::default()
+    };
+    let place = Arriving {
+        sandbox: Id(compute_fleet::SandboxId(7)),
+        memory_mib: 0,
+        cpu_millis: 0,
+        disk_mib: 768,
+        until_ms: 2,
+        by: 1,
+    };
+    let mut takes = || {
+        crate::store::take(&mut left, &[place], 1);
+        (left.free_disk_mib, left.checkpoint_disk_mib)
+    };
+    assert_eq!(takes(), (256, 2048));
+    assert_eq!(takes(), (0, 1536));
+}

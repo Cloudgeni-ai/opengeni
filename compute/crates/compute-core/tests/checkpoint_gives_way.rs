@@ -404,17 +404,18 @@ fn a_checkpoint_that_can_never_fit_keeps_no_room() {
 }
 
 /// One asked for ahead of its rules is due then, yet starves no sooner for
-/// it, nor comes before one its rules have had due for longer.
+/// it, nor holds its room from wakes sooner, nor comes before one its rules
+/// have had due for longer.
 #[test]
 fn a_checkpoint_asked_for_early_starves_no_sooner() {
-    let ask = |rig: &mut Rig| {
+    let ask = |rig: &mut Rig, id| {
         rig.send(Input::Checkpoint {
-            sandbox: SandboxId(2),
+            sandbox: SandboxId(id),
         })
     };
     let mut rig = Rig::new(2, 5 * GIB);
     rig.at(300);
-    assert_eq!(started(&ask(&mut rig)), [], "6 GiB do not fit in 5");
+    assert_eq!(started(&ask(&mut rig, 2)), [], "6 GiB do not fit in 5");
     let due = rig.host.sandbox(SandboxId(2)).unwrap().checkpoint_due;
     assert_eq!(due, Some(At::from_duration(EVERY)), "not when asked for");
     assert_eq!(late(&rig.at(1199)), []);
@@ -427,7 +428,15 @@ fn a_checkpoint_asked_for_early_starves_no_sooner() {
 
     let mut rig = Rig::new(2, 7 * GIB);
     rig.at(300);
-    assert_eq!(started(&ask(&mut rig)).len(), 1, "with room it starts");
+    assert_eq!(started(&ask(&mut rig, 2)).len(), 1, "with room it starts");
+
+    let mut rig = Rig::new(2, 5 * GIB);
+    rig.at(300);
+    assert_eq!(started(&ask(&mut rig, 1)), []);
+    rig.at(1799);
+    let actions = rig.add(3, 5 * GIB);
+    assert_eq!(refused(&actions, 3), None);
+    assert_eq!(started(&actions)[0].0, 3, "a wake has the room until 1800");
 }
 
 /// Work that waits for nothing ends no checkpoint, however short what a
