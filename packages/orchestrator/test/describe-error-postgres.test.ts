@@ -42,7 +42,7 @@ describe("describeOrchestratorError", () => {
   test("a failed query is described by its cause, without the statement or its parameters", async () => {
     if (!client) return;
     const error = await failedQuery();
-    expect(String((error as Error).message)).toContain("SECRET-PROMPT-TEXT");
+    expect((error as Error).message).toContain("Failed query");
     for (const described of [
       describeOrchestratorError(error),
       // pg-boss emits plain copies of errors on its `error` event.
@@ -53,6 +53,24 @@ describe("describeOrchestratorError", () => {
       expect(described).not.toContain("params");
     }
     expect(describeOrchestratorError(error)).toBe("division by zero (SQLSTATE 22012)");
+  });
+
+  test("the query error itself names the statement and keeps its values out of printed text", async () => {
+    if (!client) return;
+    const error = (await failedQuery()) as Error & { query: string; params: unknown[] };
+    for (const printed of [
+      error.message,
+      String(error.stack),
+      Bun.inspect(error),
+      JSON.stringify(error),
+      JSON.stringify({ ...error }),
+    ]) {
+      expect(printed).not.toContain("SECRET-PROMPT-TEXT");
+    }
+    expect(error.message).toStartWith("Failed query: select $1::text as failure");
+    // Code that classifies or retries a failed query still reads both.
+    expect(error.query).toContain("as failure");
+    expect(error.params).toEqual([SECRET]);
   });
 
   test("a query error without a cause never shows its statement", () => {

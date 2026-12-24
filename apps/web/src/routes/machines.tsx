@@ -15,7 +15,6 @@ import {
   type MetricSample,
   type MetricWindow,
 } from "@opengeni/react/machines";
-import { copyTextToClipboard } from "@opengeni/react/clipboard";
 import { usePageLiveActivity } from "@opengeni/react";
 import { LaptopIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -60,17 +59,6 @@ import { useSettingsPlaceTabs } from "@/components/settings/settings-places";
 
 /** While the connect dialog waits for the new machine, look for it sooner. */
 const CONNECT_WATCH_POLL_MS = 3_000;
-
-/** Copy to the clipboard and toast the outcome. The shared helper falls back to
- *  a temporary textarea when private HTTP origins cannot use navigator.clipboard. */
-export async function copyToClipboard(text: string, successMessage: string) {
-  if (await copyTextToClipboard(text)) {
-    toast.success(successMessage);
-    return true;
-  }
-  toast.error("Couldn't copy to the clipboard", { description: "Copy it manually instead." });
-  return false;
-}
 
 export function MachinesRoute({ workspaceId }: { workspaceId: string }) {
   const { client, workspaces, accessContext, clientConfig, managedSelfContext } = useAppContext();

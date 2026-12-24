@@ -3135,6 +3135,40 @@ describe("makeActiveBackendResolver — heterogeneous default/modal/selfhosted d
     }
   });
 
+  test("a request that waits on the routed machine asks its shared connection check", async () => {
+    const responder = new MockAgentResponder();
+    const asked: string[] = [];
+    const answers: unknown[] = [];
+    const resolve = makeActiveBackendResolver({
+      workspaceId: WS,
+      defaultBackend: new FakeBackend("group-modal"),
+      defaultKind: "modal",
+      getSandbox: async (id) => sandboxes[id] ?? null,
+      resolveSelfhostedConnection,
+      waitingSelfhostedConnectionInstance: async (sandbox) => {
+        asked.push(sandbox.id);
+        return "another-instance";
+      },
+      controlRpcFactory: () => ({
+        request: async (subject, request, options) => {
+          answers.push(await options.connectionCurrent?.({ waiting: true }));
+          answers.push(await options.connectionCurrent?.());
+          return await responder.request(subject, request, options);
+        },
+      }),
+      relay: RELAY,
+    });
+    const r = await resolve({ activeSandboxId: "sbx-self", activeEpoch: 1 });
+    asked.length = answers.length = 0;
+    await (r.session as SandboxSessionLike)
+      .readFile({ path: "/home/user/project/x" })
+      .catch(() => undefined);
+    // The waiting check saw a successor; the direct one still reads its own.
+    expect(answers.slice(0, 2)).toEqual([false, true]);
+    expect(asked.length).toBeGreaterThan(0);
+    expect(new Set(asked)).toEqual(new Set(["sbx-self"]));
+  });
+
   test("null pointer after a home repair uses the current durable backend, not the stale default handle", async () => {
     const original = new FakeBackend("group-before-repair");
     const replacement = new FakeBackend("group-after-repair");

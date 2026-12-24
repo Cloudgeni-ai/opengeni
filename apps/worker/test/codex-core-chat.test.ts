@@ -53,10 +53,8 @@ import {
 } from "../src/activities/agent-turn/credential-leases";
 import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement/settle";
 import { CodexIncludedUsageExhaustedError } from "../src/activities/agent-turn/codex-credit-policy";
-import {
-  coreCodexFailoverDisposition,
-  SUBSCRIPTION_CORE_CODEX_TURN_REFUSAL_LIMIT,
-} from "../src/activities/agent-turn/codex-core-failover";
+import { SUBSCRIPTION_CORE_CODEX_TURN_REFUSAL_LIMIT } from "../src/activities/agent-turn/codex-core-failover";
+import { coreFailoverDisposition } from "../src/activities/agent-turn/subscription-core-failover";
 import type { CodexSubscriptionCoreTurn } from "../src/activities/agent-turn/turn-context";
 import { createCoreCodexRequests } from "../src/activities/agent-turn/codex-core-requests";
 import { startParallelSessionTitleGeneration } from "../src/activities/agent-turn/session-title";
@@ -670,7 +668,11 @@ describe("Codex capacity on the shared core", () => {
     spy(db, "placeSubscriptionCoreCodexTurn").mockResolvedValue({ kind: "attempt_fenced" });
     const deps = capacityDeps();
     expect(await selectCodexTurnCapacity(deps)).toEqual({
-      exit: { status: "cancelled", turnId: "turn-1" },
+      exit: {
+        status: "cancelled",
+        exitReason: "placement_attempt_fenced",
+        turnId: "turn-1",
+      },
     });
     expect(deps.acknowledged()).toBe(1);
   });
@@ -2195,6 +2197,10 @@ describe("core Codex failure settlement", () => {
   ] as const)(
     "%s records against the core connection and re-places the same turn",
     async (label, makeError) => {
+      spy(db, "settleSubscriptionTurnCapacityRefusal").mockResolvedValue({
+        heldBack: true,
+        repeats: 1,
+      });
       const quota = spy(db, "recordSubscriptionCoreCodexQuotaObservation").mockResolvedValue(true);
       const failure = spy(db, "recordSubscriptionCoreCodexTurnFailure").mockResolvedValue(true);
       spy(db, "countSubscriptionCoreCodexTurnRefusals").mockResolvedValue(1);
@@ -2231,8 +2237,6 @@ describe("core Codex failure settlement", () => {
             provider: "codex-subscription",
             credentialId: "connection-core",
             failureKind: "quota",
-            failoverCount: 1,
-            maxFailovers: SUBSCRIPTION_CORE_CODEX_TURN_REFUSAL_LIMIT - 1,
           },
         }),
       );
@@ -2288,7 +2292,25 @@ describe("core Codex failure settlement", () => {
     const parent = spy(parentWake, "deliverFailedChildTurnToParent").mockResolvedValue(
       undefined as never,
     );
-    const { deps, settle } = failureDeps(usageCap(), core);
+    const forbidden = Object.assign(new Error("403 forbidden"), {
+      status: 403,
+      headers: new Headers({ [CODEX_TRANSPORT_ERROR_HEADER]: "1" }),
+    });
+    spy(db, "quarantineSubscriptionCoreCodexConnection").mockResolvedValue(true);
+    // The same count never fails a turn whose account is only out of capacity.
+    spy(db, "settleSubscriptionTurnCapacityRefusal").mockResolvedValue({
+      heldBack: true,
+      repeats: 1,
+    });
+    recovery.mockResolvedValue({ action: "recovering", events: [] } as never);
+    spy(events, "publishDurableSessionEvents").mockResolvedValue(undefined as never);
+    const exhausted = failureDeps(usageCap(), core);
+    expect(await settleTurnFailure(exhausted.deps as never)).toMatchObject({
+      status: "recovering",
+    });
+    expect(exhausted.settle).not.toHaveBeenCalled();
+    recovery.mockClear();
+    const { deps, settle } = failureDeps(forbidden, core);
     expect(await settleTurnFailure(deps as never)).toMatchObject({ status: "idle" });
     expect(recovery).not.toHaveBeenCalled();
     expect(settle.mock.calls[0]![0]).toMatchObject({
@@ -2746,13 +2768,15 @@ describe("a turn records Codex response completion", () => {
 describe("core Codex in-turn failover bound", () => {
   test("fails over below the bound, stops at it, and never replays an unread count", () => {
     expect(SUBSCRIPTION_CORE_CODEX_TURN_REFUSAL_LIMIT).toBe(4);
-    expect(coreCodexFailoverDisposition(1)).toBe("failover");
-    expect(coreCodexFailoverDisposition(3)).toBe("failover");
-    expect(coreCodexFailoverDisposition(4)).toBe("exhausted");
-    expect(coreCodexFailoverDisposition(9)).toBe("exhausted");
-    expect(coreCodexFailoverDisposition(null)).toBe("unrecorded");
-    expect(coreCodexFailoverDisposition(0)).toBe("unrecorded");
-    expect(coreCodexFailoverDisposition(Number.NaN)).toBe("unrecorded");
+    const disposition = (refusals: number | null) =>
+      coreFailoverDisposition(refusals, SUBSCRIPTION_CORE_CODEX_TURN_REFUSAL_LIMIT);
+    expect(disposition(1)).toBe("failover");
+    expect(disposition(3)).toBe("failover");
+    expect(disposition(4)).toBe("exhausted");
+    expect(disposition(9)).toBe("exhausted");
+    expect(disposition(null)).toBe("unrecorded");
+    expect(disposition(0)).toBe("unrecorded");
+    expect(disposition(Number.NaN)).toBe("unrecorded");
   });
 });
 

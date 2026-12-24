@@ -15,6 +15,7 @@ import {
   UserResourceGrantRevocationResponse,
 } from "@opengeni/contracts";
 import {
+  countOwnMachineChatsHere,
   getOwnResourceHere,
   issueManagedHumanUserResourceGrant,
   listManagedHumanUserResourceAuthorities,
@@ -93,6 +94,7 @@ function reachEntry(
   workspace: { id: string; name: string },
   here: OwnResourceHere,
   currentWorkspaceId: string,
+  chatsUsingIt?: OwnResourceReachWorkspace["chatsUsingIt"] | null,
 ): OwnResourceReachWorkspace {
   return {
     workspaceId: workspace.id,
@@ -103,6 +105,7 @@ function reachEntry(
     alwaysOn: here.alwaysOn,
     canChange: here.canChange,
     ...(here.connectorOff ? { connectorOff: true } : {}),
+    ...(chatsUsingIt ? { chatsUsingIt } : {}),
   };
 }
 
@@ -239,13 +242,24 @@ function registerOwnResourceReachRoutes(app: Hono, deps: ApiRouteDeps): void {
       context,
       deps,
       workspaceId,
-      (authorization, at) => getOwnResourceHere(deps, authorization, at, query),
+      async (authorization, at) => {
+        const here = await getOwnResourceHere(deps, authorization, at, query);
+        if (!here) return null;
+        // Turning a machine off stops the chats using it: say how many.
+        const chats =
+          query.resourceKind === "connected_machine" && here.on
+            ? await countOwnMachineChatsHere(deps, authorization, at, query.resourceId)
+            : null;
+        return { here, chats };
+      },
     );
     if (!reads.some(({ workspace, value }) => workspace.id === workspaceId && value)) {
       return lifecycleError(new OwnResourceNotFoundError());
     }
     const workspaces = reads
-      .flatMap(({ workspace, value }) => (value ? [reachEntry(workspace, value, workspaceId)] : []))
+      .flatMap(({ workspace, value }) =>
+        value ? [reachEntry(workspace, value.here, workspaceId, value.chats)] : [],
+      )
       .sort(byPersonalThenName);
     return context.json(OwnResourceReachResponse.parse({ ...query, workspaces }));
   });

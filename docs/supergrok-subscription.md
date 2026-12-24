@@ -181,7 +181,9 @@ are intercepted before the OpenAI Agents SDK: the transport does not enqueue
 them, throws a typed error whose message is the exact bounded provider
 diagnostic, and the worker persists that text on `turn.failed` unless the
 diagnostic is a rate-limit/capacity refusal. Those refusals are marked 429 and
-enter the durable same-turn capacity waiter instead of failing the turn. Request
+enter the durable same-turn capacity waiter instead of failing the turn. A
+stream that closes without any terminal throws `xai_stream_interrupted` and is
+recovered like any interrupted response. Request
 lifecycle audit records request identity, attempt, headers, first event, event
 count/type, last-progress duration, and terminal outcome, but never request
 bodies, credentials, output, or the provider error text. Worker stdout/OTEL

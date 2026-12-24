@@ -2,11 +2,11 @@ import { createHash } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import type { RetainedArtifactMetadata } from "@opengeni/contracts";
 import {
-  collectRetainedScreenshotRunStateReceipts,
   compactRetainedScreenshotHistory,
   compactRetainedScreenshotRunState,
   collectRetainedScreenshotReceipts,
 } from "../src/activities/retained-screenshots/run-state";
+import { collectRetainedScreenshotRunStateReceipts } from "./retained-screenshot-receipts";
 import {
   historyImagesToOmit,
   historyImagesToOmitForTurn,

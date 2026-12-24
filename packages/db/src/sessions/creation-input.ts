@@ -49,6 +49,7 @@ export async function frozenSessionCreatorForInsert(
     createdByContext?: TurnInitiatorContext;
     createdByActor?: AgentSessionCreationActor | null;
   },
+  read: { privateSubject?: true } = {},
 ): Promise<FrozenTurnInitiator> {
   if (!input.createdByActor) {
     return {
@@ -67,7 +68,13 @@ export async function frozenSessionCreatorForInsert(
     targetSessionId: input.createdByActor.sessionId,
     action: "message",
   });
-  return await frozenInitiatorForCommandActor(tx, input.workspaceId, input.createdByActor);
+  return await frozenInitiatorForCommandActor(
+    tx,
+    input.workspaceId,
+    input.createdByActor,
+    undefined,
+    read,
+  );
 }
 
 export type SessionCreateInput = {

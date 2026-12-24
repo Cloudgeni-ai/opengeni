@@ -131,29 +131,36 @@ export class AttemptToolEnvironment {
 export function createAttemptToolEnvironment(
   input: CreateAttemptToolEnvironmentInput,
 ): AttemptToolEnvironment {
+  // The environment's closures outlive this function by a whole turn. They use
+  // these, never `input`, which would keep every definition alive with them.
+  const { scope, onWarnings, confirmModelApproval, authorize } = input;
   const createdAt = (input.createdAt ?? new Date()).toISOString();
   const prepared = prepareToolGatewayDefinitions(
-    input.definitions.map((definition): ToolGatewayDefinition => ({
-      ...definition,
-      execute: async (argumentsValue, context) =>
-        await definition.execute(argumentsValue, {
-          ...context,
-          caller: AttemptToolCaller.parse(context.caller),
-        }),
-    })),
+    input.definitions.map((definition): ToolGatewayDefinition => {
+      // The closure holds the executor alone, not a second copy of the definition.
+      const { execute } = definition;
+      return {
+        ...definition,
+        execute: async (argumentsValue, context) =>
+          await execute(argumentsValue, {
+            ...context,
+            caller: AttemptToolCaller.parse(context.caller),
+          }),
+      };
+    }),
     {
       onWarnings: (warnings) => {
         console.warn("[codemode] attempt tool catalog built without some tools as listed", {
           event: "tool_catalog_degraded",
-          workspaceId: input.scope.workspaceId,
-          sessionId: input.scope.sessionId,
-          turnId: input.scope.turnId,
-          attemptId: input.scope.attemptId,
+          workspaceId: scope.workspaceId,
+          sessionId: scope.sessionId,
+          turnId: scope.turnId,
+          attemptId: scope.attemptId,
           count: warnings.length,
           warnings: warnings.slice(0, 32),
         });
         try {
-          input.onWarnings?.(warnings);
+          onWarnings?.(warnings);
         } catch {
           // Reporting must never fail the catalog build.
         }
@@ -162,7 +169,7 @@ export function createAttemptToolEnvironment(
   );
   const unsigned = {
     version: ATTEMPT_TOOL_CATALOG_VERSION,
-    ...input.scope,
+    ...scope,
     generation: input.generation,
     createdAt,
     ...(input.firstPartyMcpPermissions !== undefined
@@ -176,19 +183,19 @@ export function createAttemptToolEnvironment(
     prepared.create({
       catalogDigest: catalog.digest,
       requireApproval: (entry, caller) => caller.kind === "codemode" && entry.approval === "human",
-      ...(input.confirmModelApproval
+      ...(confirmModelApproval
         ? {
             confirmModelApproval: ({ entry, subjectId }) =>
-              input.confirmModelApproval!({
+              confirmModelApproval({
                 modelName: entry.modelName,
                 subjectId,
               }),
           }
         : {}),
-      ...(input.authorize
+      ...(authorize
         ? {
             authorize: async ({ call, entry }) =>
-              await input.authorize!({
+              await authorize({
                 call: AttemptToolCall.parse(call),
                 entry,
               }),

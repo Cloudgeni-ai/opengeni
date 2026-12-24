@@ -52,6 +52,10 @@ export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason:
     reason: "product API for session defaults; agents keep using session_set_model",
   },
   {
+    pattern: /^\/v1\/me\/keyboard-shortcuts$/,
+    reason: "the keys a person records in the shortcut overview; agents get no action for them",
+  },
+  {
     pattern: /^\/v1\/workspaces\/:workspaceId\/decisions$/,
     reason: "stateless product inference API; agents use the internal configured decision model",
   },
@@ -134,6 +138,11 @@ export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason:
       /^\/v1\/workspaces\/:workspaceId\/(recordings|recording-people|recording-models|upcoming-meetings)(\/|$)/,
     reason:
       "meeting recordings reach agents through the meetings_search, meeting_read, meeting_notes_save and meeting_update tools",
+  },
+  {
+    pattern: /^\/v1\/(workspaces\/:workspaceId\/)?decision-cards(\/|$)/,
+    reason:
+      "the person's own stack of decision cards; agents use the decision_card tool, which records an answer an agent gave for the person as the agent's",
   },
   {
     pattern:
@@ -700,9 +709,10 @@ const GENERIC_SDK_NAMES = new Set([
 /**
  * SDK methods that read a route through an opt-in query variant. The route's
  * plain method names the action: `findGoal` is `getGoal` with `?absent=null`,
- * and `listWorkspacesPage` is one page of `listWorkspaces`.
+ * `listWorkspacesPage` is one page of `listWorkspaces`, and `listProjectChats`
+ * is `listSessionPage` with `?view=project_chats`.
  */
-const QUERY_VARIANT_SDK_NAMES = new Set(["findGoal", "listWorkspacesPage"]);
+const QUERY_VARIANT_SDK_NAMES = new Set(["findGoal", "listWorkspacesPage", "listProjectChats"]);
 
 type ManifestRoute = {
   method: string;

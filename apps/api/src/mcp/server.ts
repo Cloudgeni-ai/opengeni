@@ -13,7 +13,7 @@ import {
 import {
   type ApiRouteDeps,
   hasPermission,
-  scheduledTaskViewerForGrant,
+  privateSubjectForGrant,
   siteViewerForGrant,
 } from "@opengeni/core";
 import { listWorkspaceArtifacts } from "@opengeni/db";
@@ -35,6 +35,7 @@ import { registerFikenTools } from "./fiken-tools";
 import { registerGitHubConnectTool, registerGitHubRepositoryTools } from "./github-tools";
 import { registerGoalTools } from "./goal-tools";
 import { registerKnowledgeEntryTools } from "./knowledge-entries";
+import { registerDecisionCardTool } from "./decision-card-tool";
 import { registerConnectedMachineTools, registerFleetTools } from "./machine-tools";
 import { registerMeetingTools } from "./meeting-tools";
 import { registerNotificationTools } from "./notification-tools";
@@ -278,7 +279,8 @@ export function buildOpenGeniMcpServer(
       wake: () => sessionLinkWake,
       wakeTarget: async (link) =>
         await sessionLinkGitHubWakeTarget(deps, grant.workspaceId, link, async () => {
-          const { subjectId } = await scheduledTaskViewerForGrant(deps.db, grant, deps.settings);
+          // A personal GitHub connection is its owner's alone.
+          const subjectId = await privateSubjectForGrant(deps.db, grant);
           return subjectId ? { accountId: grant.accountId, subjectId } : null;
         }),
       json,
@@ -316,6 +318,22 @@ export function buildOpenGeniMcpServer(
     });
     // Calling the person: their phones ring (see agent-call-tools.ts).
     registerAgentCallTools({
+      server,
+      deps,
+      grant,
+      sessionId,
+      authorize: async () => {
+        await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
+      },
+      attempt: () => exactAgentCommandContext(grant, sessionId),
+      json,
+    });
+  }
+
+  // What the agent needs its person for, in their decision stack
+  // (decision-card-tool.ts); only where the workspace has it on.
+  if (sessionId !== null && attemptClaims !== null && options.decisionCards === true) {
+    registerDecisionCardTool({
       server,
       deps,
       grant,
@@ -513,9 +531,9 @@ export function buildOpenGeniMcpServer(
   // Only where an Opengeni Slack bot is installed or shared: elsewhere the
   // tools can only fail, and listing them hides the Slack Connect card.
   if (options.slackBotAvailable !== false)
-    registerSlackBotTools(server, deps, grant, sessionId, json);
+    registerSlackBotTools(server, deps, grant, sessionId, json, options.onAccountUse);
 
-  registerFikenTools(server, deps, grant, sessionId, json);
+  registerFikenTools(server, deps, grant, sessionId, json, options.onAccountUse);
 
   // Orchestration, secret, and GitHub status tools are permission-gated
   // at registration: a grant without the permission does not see the tool.

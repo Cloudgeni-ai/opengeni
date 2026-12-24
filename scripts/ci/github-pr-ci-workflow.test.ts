@@ -154,6 +154,22 @@ test("PR shared-module tests run the plan's shards through the fast checks' unit
   const checkout = (j: any) => j.steps.find((s: any) => s.uses?.startsWith("actions/checkout@"));
   expect(checkout(job).with).toEqual(checkout(jobs.fast).with);
   expect(checkout(job).with["fetch-depth"]).toBe(0);
+  // Complete history without old file contents, which no job may lack silently:
+  // scripts/ci/git-blobs.ts fetches the ones that are read.
+  for (const j of [jobs.plan, jobs.fast, job]) {
+    expect(checkout(j).with["fetch-depth"]).toBe(0);
+    expect(checkout(j).with.filter).toBe("blob:none");
+    // This workflow also runs heads older than git-blobs.ts, whose planners
+    // select less when a read fails: they get the same checkout unfiltered.
+    const older = "${{ hashFiles('scripts/ci/git-blobs.ts') == '' }}";
+    const at = j.steps.indexOf(checkout(j));
+    const [discard, full] = j.steps.slice(at + 1, at + 3);
+    expect(discard).toMatchObject({ if: older, run: "rm -rf .git" });
+    expect(full.if).toBe(older);
+    expect(full.uses).toBe(checkout(j).uses);
+    const { filter: _, ...unfiltered } = checkout(j).with;
+    expect(full.with).toEqual(unfiltered);
+  }
   expect(readFileSync("scripts/ci/pr-fast-plan.ts", "utf8")).toContain(
     "prSharedUnitTests: shared.unitTests",
   );

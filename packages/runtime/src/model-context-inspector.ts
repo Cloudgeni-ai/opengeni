@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ModelRequest, SerializedTool } from "@openai/agents";
 import type {
   ModelContextInstructionLayer,
@@ -14,10 +15,11 @@ import {
   readSkillCatalogContext,
   SKILL_CATALOG_CONTEXT_PREFIX,
 } from "@opengeni/contracts";
-import { estimateTextTokens } from "./compaction/json-size";
+import { countTextUnits, estimateTextTokens, textUnitTokens } from "./compaction/json-size";
 import { lazyToolRuntimeForAgent } from "./lazy-tool-transport";
 import { TOOL_SEARCH_NAME } from "./lazy-tool-transport/constants";
 import { isToolDisclosureText } from "./provider-history-adapter";
+import { compactJsonMembers } from "./provider-request-text";
 import type { EffectiveSkillSelection } from "./runtime-skills";
 
 export type PersistentAgentInstructionLayerDraft = {
@@ -33,17 +35,18 @@ export type PersistentAgentInstructionLayerDraft = {
   joinBefore?: string;
 };
 
+function containsNonText(part: unknown): boolean {
+  if (Array.isArray(part)) return part.some(containsNonText);
+  if (!part || typeof part !== "object") return false;
+  const record = part as Record<string, unknown>;
+  if (typeof record.encrypted_content === "string") return true;
+  const type = String(record.type);
+  if (IMAGE_PART_TYPES.has(type) || DOCUMENT_PART_TYPES.has(type) || type === "compaction")
+    return true;
+  return Object.values(record).some(containsNonText);
+}
+
 function contextTextEstimate(value: unknown, serialized?: string): number | null {
-  const containsNonText = (part: unknown): boolean => {
-    if (Array.isArray(part)) return part.some(containsNonText);
-    if (!part || typeof part !== "object") return false;
-    const record = part as Record<string, unknown>;
-    if (typeof record.encrypted_content === "string") return true;
-    const type = String(record.type);
-    if (IMAGE_PART_TYPES.has(type) || DOCUMENT_PART_TYPES.has(type) || type === "compaction")
-      return true;
-    return Object.values(record).some(containsNonText);
-  };
   if (containsNonText(value)) return null;
   // Provider parts are parsed JSON. Reuse the representation already needed
   // for byte accounting rather than traversing that tree again for its length
@@ -67,7 +70,43 @@ type ProviderRequestSnapshotInput = {
    */
   persistentLayers?: readonly PersistentAgentInstructionLayerDraft[];
   genesisTitleDirective?: string;
+  /** Kept by the caller between the requests of one conversation; see `ProviderRequestItemMemo`. */
+  itemMemo?: ProviderRequestItemMemo;
 };
+
+/**
+ * What the breakdown needs of one conversation item: sizes, its kind and call
+ * ids, none of its content. Depends on the item's own text only.
+ */
+type ContextItemFacts = {
+  estimatedTokens: number | null;
+  /** A size for an item without a text estimate (see `nominalContextTokens`). */
+  nominalTokens: number;
+  asciiUnits: number;
+  nonAsciiUnits: number;
+  utf8Bytes: number;
+  /** Its part wherever it stands and whatever the other items are. */
+  part: SessionContextPartId;
+  /** A leading one of these carries the instructions (Chat Completions). */
+  systemMessage: boolean;
+  userMessage: boolean;
+  reasoning: boolean;
+  /** Generic tool searches it calls. */
+  searchCallIds: readonly string[];
+  /** The call whose result it carries. */
+  resultCallId: string | null;
+};
+
+/**
+ * The facts of the previous request's conversation items by the digest of
+ * their text. Each request of a conversation repeats the items of the one
+ * before it, so only its new items are parsed and measured. Holds no text.
+ */
+export type ProviderRequestItemMemo = { items: ReadonlyMap<string, ContextItemFacts> };
+
+export function createProviderRequestItemMemo(): ProviderRequestItemMemo {
+  return { items: new Map() };
+}
 
 /** Estimated parts of one provider request; see `ModelContextUsageSummary`. */
 export type ModelContextParts = EstimatedContextPart[];
@@ -84,9 +123,123 @@ export function buildProviderRequestSnapshot(
   return buildProviderRequestCapture(input).snapshot;
 }
 
+type MeasuredProviderRequest = {
+  /** Its members, except the conversation items below. */
+  payload: Record<string, unknown>;
+  parts: {
+    key: string;
+    estimatedTokens: number | null;
+    utf8Bytes: number;
+    itemEstimatedTokens?: (number | null)[];
+  }[];
+  items: ReadonlyMap<string, readonly ContextItemFacts[]>;
+  /** Chat Completions: the first message, when it carries the instructions. */
+  systemMessage: Record<string, unknown> | null;
+};
+
+const CONVERSATION_KEYS = new Set(["input", "messages"]);
+
+function measureValue(
+  key: string,
+  value: unknown,
+  text: string,
+): MeasuredProviderRequest["parts"][0] {
+  return {
+    key,
+    estimatedTokens: contextTextEstimate(value, text),
+    utf8Bytes: Buffer.byteLength(text, "utf8"),
+    ...(Array.isArray(value)
+      ? { itemEstimatedTokens: value.map((item) => contextTextEstimate(item)) }
+      : {}),
+  };
+}
+
+/** The sums of an array's items are the array's own: its text is theirs, commas and brackets. */
+function measureItems(
+  key: string,
+  items: readonly ContextItemFacts[],
+): MeasuredProviderRequest["parts"][0] {
+  const punctuation = 2 + Math.max(0, items.length - 1);
+  let ascii = punctuation;
+  let nonAscii = 0;
+  let utf8Bytes = punctuation;
+  let text = true;
+  for (const item of items) {
+    ascii += item.asciiUnits;
+    nonAscii += item.nonAsciiUnits;
+    utf8Bytes += item.utf8Bytes;
+    if (item.estimatedTokens === null) text = false;
+  }
+  return {
+    key,
+    estimatedTokens: text ? textUnitTokens(ascii, nonAscii) : null,
+    utf8Bytes,
+    itemEstimatedTokens: items.map((item) => item.estimatedTokens),
+  };
+}
+
+/** Parse and measure a request body; throws when it is not a JSON object. */
+function measureProviderRequest(
+  body: string,
+  memo: ProviderRequestItemMemo | undefined,
+): MeasuredProviderRequest {
+  const payload: Record<string, unknown> = {};
+  const parts: MeasuredProviderRequest["parts"] = [];
+  const items = new Map<string, readonly ContextItemFacts[]>();
+  let systemMessage: Record<string, unknown> | null = null;
+  const addItems = (key: string, facts: readonly ContextItemFacts[], first: () => unknown) => {
+    items.set(key, facts);
+    parts.push(measureItems(key, facts));
+    if (key === "messages" && facts[0]?.systemMessage)
+      systemMessage = first() as Record<string, unknown>;
+  };
+  // A request is as large as its chat, and parsing all of it copies all of its
+  // text. The clients' bodies are compact JSON, so each member and item is read
+  // from its own piece of the text, and a known item is not parsed at all.
+  const members = compactJsonMembers(body, CONVERSATION_KEYS);
+  if (members) {
+    const seen = new Map<string, ContextItemFacts>();
+    for (const { key, start, end, items: ranges } of members) {
+      if (ranges) {
+        const read = ([from, to]: readonly [number, number]) => body.slice(from, to);
+        const facts = ranges.map((range) => {
+          const text = read(range);
+          const digest = createHash("sha256").update(text, "utf8").digest("base64");
+          const known =
+            seen.get(digest) ??
+            memo?.items.get(digest) ??
+            contextItemFacts(JSON.parse(text) as unknown, text);
+          seen.set(digest, known);
+          return known;
+        });
+        addItems(key, facts, () => JSON.parse(read(ranges[0]!)) as unknown);
+      } else {
+        const text = body.slice(start, end);
+        payload[key] = JSON.parse(text) as unknown;
+        parts.push(measureValue(key, payload[key], text));
+      }
+    }
+    if (memo) memo.items = seen;
+    return { payload, parts, items, systemMessage };
+  }
+  const parsed: unknown = JSON.parse(body);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+    throw new TypeError("The provider body is not a JSON object.");
+  for (const [key, value] of Object.entries(parsed)) {
+    if (CONVERSATION_KEYS.has(key) && Array.isArray(value)) {
+      const facts = value.map((item: unknown) => contextItemFacts(item, JSON.stringify(item)));
+      addItems(key, facts, () => value[0]);
+    } else {
+      payload[key] = value;
+      parts.push(measureValue(key, value, JSON.stringify(value)));
+    }
+  }
+  return { payload, parts, items, systemMessage };
+}
+
 /**
  * The snapshot of one provider request and the content-free breakdown of its
- * context, both from the one parse of the body.
+ * context, both from the one reading of the body.
  */
 export function buildProviderRequestCapture(input: ProviderRequestSnapshotInput): {
   snapshot: ModelContextSnapshot;
@@ -94,28 +247,15 @@ export function buildProviderRequestCapture(input: ProviderRequestSnapshotInput)
 } {
   let body = input.body;
   let unavailableReason = input.unavailableReason;
-  let payload: Record<string, unknown> = {};
+  let request: MeasuredProviderRequest | null = null;
   try {
-    if (body !== null) {
-      const parsed: unknown = JSON.parse(body);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
-      payload = parsed as Record<string, unknown>;
-    }
+    if (body !== null) request = measureProviderRequest(body, input.itemMemo);
   } catch {
     body = null;
     unavailableReason = "The provider body is not a JSON object.";
   }
-  const parts = Object.entries(payload).map(([key, value]) => {
-    const serialized = JSON.stringify(value);
-    return {
-      key,
-      estimatedTokens: contextTextEstimate(value, serialized),
-      utf8Bytes: Buffer.byteLength(serialized, "utf8"),
-      ...(Array.isArray(value)
-        ? { itemEstimatedTokens: value.map((item) => contextTextEstimate(item)) }
-        : {}),
-    };
-  });
+  const payload = request?.payload ?? {};
+  const parts = request?.parts ?? [];
   // Native Anthropic Messages bodies carry the instructions as `system` text
   // blocks and the tools with `input_schema`; Responses bodies use
   // `instructions` and do not repeat their contents here (the body owns them).
@@ -165,12 +305,13 @@ export function buildProviderRequestCapture(input: ProviderRequestSnapshotInput)
   let contextParts: ModelContextParts | null = null;
   try {
     contextParts =
-      body === null
+      request === null
         ? null
         : providerRequestContextParts({
             payload,
             parts,
-            layers: wireInstructions ? layers : chatSystemLayers(payload, input),
+            items: request.items,
+            layers: wireInstructions ? layers : chatSystemLayers(request.systemMessage, input),
             anthropicInstructionsTokens: anthropic ? instructionsTokens : null,
           });
   } catch {
@@ -185,14 +326,11 @@ export function buildProviderRequestCapture(input: ProviderRequestSnapshotInput)
  * the snapshot's layers are unchanged.
  */
 function chatSystemLayers(
-  payload: Record<string, unknown>,
+  systemMessage: Record<string, unknown> | null,
   input: Pick<ProviderRequestSnapshotInput, "persistentLayers" | "genesisTitleDirective">,
 ): ModelContextInstructionLayer[] {
-  const first = Array.isArray(payload.messages) ? payload.messages[0] : undefined;
-  if (!first || typeof first !== "object" || !input.persistentLayers?.length) return [];
-  const record = first as Record<string, unknown>;
-  if (record.role !== "system" && record.role !== "developer") return [];
-  const text = messageText(record);
+  if (!systemMessage || !input.persistentLayers?.length) return [];
+  const text = messageText(systemMessage);
   if (!text) return [];
   const layers = splitCapturedInstructions({
     persistentLayers: input.persistentLayers,
@@ -310,56 +448,64 @@ function messageText(record: Record<string, unknown>): string {
 }
 
 /** Call ids of the generic tool search, whose results carry tool definitions. */
-function toolSearchCallIds(items: readonly unknown[]): Set<string> {
-  const ids = new Set<string>();
-  for (const item of items) {
-    if (!item || typeof item !== "object") continue;
-    const record = item as Record<string, unknown>;
-    // Responses
-    if (
-      record.type === "function_call" &&
-      record.name === TOOL_SEARCH_NAME &&
-      typeof record.call_id === "string"
-    )
-      ids.add(record.call_id);
-    // Chat Completions
-    if (Array.isArray(record.tool_calls))
-      for (const call of record.tool_calls as { id?: unknown; function?: { name?: unknown } }[])
-        if (call?.function?.name === TOOL_SEARCH_NAME && typeof call.id === "string")
-          ids.add(call.id);
-  }
+function toolSearchCallIds(record: Record<string, unknown>): string[] {
+  const ids: string[] = [];
+  // Responses
+  if (
+    record.type === "function_call" &&
+    record.name === TOOL_SEARCH_NAME &&
+    typeof record.call_id === "string"
+  )
+    ids.push(record.call_id);
+  // Chat Completions
+  if (Array.isArray(record.tool_calls))
+    for (const call of record.tool_calls as { id?: unknown; function?: { name?: unknown } }[])
+      if (call?.function?.name === TOOL_SEARCH_NAME && typeof call.id === "string")
+        ids.push(call.id);
   return ids;
 }
 
-/** Items that load tool definitions into the conversation, rather than a tool's result. */
-function isToolLoadItem(record: Record<string, unknown>, searchCallIds: Set<string>): boolean {
-  if (record.type === "tool_search_output") return true;
-  if (
-    (record.type === "function_call_output" && searchCallIds.has(String(record.call_id))) ||
-    (record.role === "tool" && searchCallIds.has(String(record.tool_call_id)))
-  )
-    return true;
-  return (
-    (record.role === "developer" || record.role === "system") &&
-    isToolDisclosureText(messageText(record))
-  );
-}
-
-function historyItemPart(
-  item: unknown,
-  index: number,
-  searchCallIds: Set<string>,
-): SessionContextPartId {
-  if (!item || typeof item !== "object" || Array.isArray(item)) return "conversation";
-  const record = item as Record<string, unknown>;
+/** The part of an item that is no tool search's result and doesn't lead a chat as its instructions. */
+function historyItemPart(record: Record<string, unknown>): SessionContextPartId {
   if (readSkillCatalogContext(record) !== null) return "skills";
-  if (isToolLoadItem(record, searchCallIds)) return "tools";
+  // Items that load tool definitions into the conversation, rather than a tool's result.
+  if (
+    record.type === "tool_search_output" ||
+    ((record.role === "developer" || record.role === "system") &&
+      isToolDisclosureText(messageText(record)))
+  )
+    return "tools";
   if (isToolResultItem(record)) return "tool_results";
-  // Chat Completions carry the instructions as the leading system message.
-  if (index === 0 && (record.role === "system" || record.role === "developer"))
-    return "instructions";
   if (containsFilePart(record)) return "files";
   return "conversation";
+}
+
+function contextItemFacts(item: unknown, text: string): ContextItemFacts {
+  const record =
+    item && typeof item === "object" && !Array.isArray(item)
+      ? (item as Record<string, unknown>)
+      : null;
+  const estimatedTokens = contextTextEstimate(item, text);
+  const [asciiUnits, nonAsciiUnits] = countTextUnits(text);
+  return {
+    estimatedTokens,
+    nominalTokens: estimatedTokens === null ? nominalContextTokens(item) : estimatedTokens,
+    asciiUnits,
+    nonAsciiUnits,
+    utf8Bytes: Buffer.byteLength(text, "utf8"),
+    part: record ? historyItemPart(record) : "conversation",
+    systemMessage: record?.role === "system" || record?.role === "developer",
+    userMessage:
+      record?.role === "user" && (record.type === undefined || record.type === "message"),
+    reasoning: record?.type === "reasoning",
+    searchCallIds: record ? toolSearchCallIds(record) : [],
+    resultCallId:
+      record?.type === "function_call_output"
+        ? String(record.call_id)
+        : record?.role === "tool"
+          ? String(record.tool_call_id)
+          : null,
+  };
 }
 
 /**
@@ -376,20 +522,6 @@ function dropsEarlierTurnReasoning(payload: Record<string, unknown>): boolean {
   return /^(?:o\d+|gpt-5(?:\.[0-5])?)(?:-|$)/i.test(model.slice(model.lastIndexOf("/") + 1));
 }
 
-function lastUserMessageIndex(items: readonly unknown[]): number {
-  for (let index = items.length - 1; index >= 0; index -= 1) {
-    const record = items[index] as Record<string, unknown> | null;
-    if (
-      record &&
-      typeof record === "object" &&
-      record.role === "user" &&
-      (record.type === undefined || record.type === "message")
-    )
-      return index;
-  }
-  return -1;
-}
-
 /**
  * Break one provider request down by what its context is spent on, from the
  * estimates the snapshot already holds. Content-free; null when the request
@@ -403,6 +535,8 @@ export function providerRequestContextParts(input: {
     estimatedTokens: number | null;
     itemEstimatedTokens?: readonly (number | null)[];
   }[];
+  /** The items of `input` or `messages`; read from `payload` when not given. */
+  items?: ReadonlyMap<string, readonly ContextItemFacts[]>;
   layers: readonly Pick<ModelContextInstructionLayer, "id" | "estimatedTokens">[];
   /** Estimated tokens of an Anthropic `system`'s agent instructions, when the body is one. */
   anthropicInstructionsTokens: number | null;
@@ -454,20 +588,30 @@ export function providerRequestContextParts(input: {
         add("conversation", total - instructions - catalog, null);
     } else if (part.key === "tools") {
       add("tools", part.estimatedTokens, value);
-    } else if ((part.key === "input" || part.key === "messages") && Array.isArray(value)) {
-      const searchCallIds = toolSearchCallIds(value);
+    } else if (
+      CONVERSATION_KEYS.has(part.key) &&
+      (input.items?.has(part.key) || Array.isArray(value))
+    ) {
+      const items =
+        input.items?.get(part.key) ??
+        (value as unknown[]).map((item) => contextItemFacts(item, JSON.stringify(item)));
+      const searchCallIds = new Set(items.flatMap((item) => item.searchCallIds));
       const currentTurnStart =
         part.key === "input" && dropsEarlierTurnReasoning(payload)
-          ? lastUserMessageIndex(value)
+          ? items.map((item) => item.userMessage).lastIndexOf(true)
           : -1;
-      value.forEach((item, index) => {
-        if (index < currentTurnStart && (item as { type?: unknown } | null)?.type === "reasoning")
-          return;
-        const id = historyItemPart(item, index, searchCallIds);
-        const tokens = part.itemEstimatedTokens?.[index] ?? null;
-        // Chat Completions: the leading system message holds the skill catalog layers too.
-        if (id === "instructions") splitInstructions(tokens ?? nominalContextTokens(item));
-        else add(id, tokens, item);
+      items.forEach((item, index) => {
+        if (index < currentTurnStart && item.reasoning) return;
+        const tokens = part.itemEstimatedTokens?.[index] ?? item.nominalTokens;
+        if (item.part === "skills") add("skills", tokens, null);
+        else if (item.resultCallId !== null && searchCallIds.has(item.resultCallId))
+          add("tools", tokens, null);
+        else if (item.part === "tools" || item.part === "tool_results")
+          add(item.part, tokens, null);
+        // Chat Completions carry the instructions as the leading system message;
+        // it holds the skill catalog layers too.
+        else if (index === 0 && item.systemMessage) splitInstructions(tokens);
+        else add(item.part, tokens, null);
       });
     } else if (part.key === "input" && typeof value === "string") {
       add("conversation", part.estimatedTokens, value);

@@ -4501,6 +4501,32 @@ describe("P4.4 SandboxChannelAService — Git (real local box)", () => {
     });
   });
 
+  test("git reads refuse a ref that Git would take as an option", async () => {
+    const { svc } = await makeRepoWithStagedChange();
+    const ref = "--stat";
+    const diff = {
+      path: "",
+      staged: false,
+      includeUntracked: false,
+      mergeBase: false,
+      pathspec: [],
+      contextLines: 3,
+      maxBytesPerFile: 512 * 1024,
+    };
+    const show = { path: "", ref, encoding: "utf8" as const, maxBytesPerFile: 512 * 1024 };
+    for (const read of [
+      () => svc.gitLog({ path: "", ref, maxCount: 1, skip: 0, pathspec: [] }),
+      () => svc.gitDiff({ ...diff, fromRef: ref }),
+      () => svc.gitDiff({ ...diff, fromRef: "HEAD", toRef: ref }),
+      () => svc.gitDiff({ ...diff, fromRef: ref, mergeBase: true }),
+      () => svc.gitDiff({ ...diff, fromRef: "HEAD", toRef: ref, mergeBase: true }),
+      () => svc.gitShow(show),
+      () => svc.gitShow({ ...show, filePath: "file.txt" }),
+    ]) {
+      await expect(read()).rejects.toThrow(ChannelAValidationError);
+    }
+  });
+
   test("git log returns the commit chain", async () => {
     const { svc } = await makeRepoWithStagedChange();
     await svc.terminalExec({
@@ -4514,6 +4540,31 @@ describe("P4.4 SandboxChannelAService — Git (real local box)", () => {
     expect(log.commits[0]!.subject).toBe("second");
     expect(log.commits[1]!.subject).toBe("baseline");
     expect(log.commits[0]!.author.name).toBe("t");
+  });
+
+  test("git reads never take a ref as a file path", async () => {
+    const { svc } = await makeRepoWithStagedChange();
+    const outside = mkdtempSync(join(tmpdir(), "opengeni-git-ref-"));
+    try {
+      writeFileSync(join(outside, "a"), "same");
+      writeFileSync(join(outside, "b"), "same");
+      // Identical files used to answer with an empty diff.
+      await expect(
+        svc.gitDiff({
+          path: "",
+          staged: false,
+          includeUntracked: false,
+          mergeBase: false,
+          pathspec: [],
+          contextLines: 3,
+          maxBytesPerFile: 512 * 1024,
+          fromRef: join(outside, "a"),
+          toRef: join(outside, "b"),
+        }),
+      ).rejects.toThrow();
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 });
 

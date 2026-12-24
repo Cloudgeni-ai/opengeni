@@ -28,6 +28,10 @@ export const SessionEventType = /* @__PURE__ */ defineSchema(() =>
     // An agent ringing the person's phones (call_user), and how the ring ended.
     "session.agentCall.ringing",
     "session.agentCall.settled",
+    // A decision card an agent posted (or updated) in its chat, and its
+    // withdrawal. An answer is an ordinary `user.message`.
+    "session.card.posted",
+    "session.card.withdrawn",
     "session.context.compaction.requested",
     "session.context.compaction.started",
     "session.context.compacted",

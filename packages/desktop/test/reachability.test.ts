@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { MainFrameLoad, retryDelayMs } from "../src/main/reachability";
+import { CrashReloads, MainFrameLoad, retryDelayMs } from "../src/main/reachability";
 
 describe("main frame load", () => {
   test("a page that commits and finishes is loaded", () => {
@@ -49,5 +49,22 @@ describe("retry delay", () => {
       3_000, 6_000, 12_000, 30_000, 30_000, 30_000,
     ]);
     expect(retryDelayMs(-1)).toBe(3_000);
+  });
+});
+
+describe("reloading a crashed page", () => {
+  test("at once the first time, later and later while it keeps crashing", () => {
+    const reloads = new CrashReloads();
+    let now = 1_000;
+    expect(reloads.delayMs(now)).toBe(0);
+    const delays = [1, 2, 3, 4, 5].map(() => reloads.delayMs((now += 31_000)));
+    expect(delays).toEqual([3_000, 6_000, 12_000, 30_000, 30_000]);
+  });
+
+  test("a crash long after the last one reloads at once again", () => {
+    const reloads = new CrashReloads();
+    reloads.delayMs(0);
+    expect(reloads.delayMs(1_000)).toBe(3_000);
+    expect(reloads.delayMs(3_600_000)).toBe(0);
   });
 });
