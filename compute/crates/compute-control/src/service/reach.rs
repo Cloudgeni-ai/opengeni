@@ -382,7 +382,8 @@ impl<S: Store> Service<S> {
     async fn anothers_turn(&self, id: Id, waited_on: &mut WaitedOn) {
         if let Ok(Some(row)) = self.store.sandbox(id).await {
             let epoch = row.ownership.epoch;
-            let unowned = (row.ownership.owner).is_none_or(|host| self.held_nothing(id, host, epoch));
+            let unowned =
+                (row.ownership.owner).is_none_or(|host| self.held_nothing(id, host, epoch));
             let (demand, reach) = (self.placing(&row), &row.spec.config.reach);
             if unowned && !self.view.has_room_now(&demand, reach, &HashSet::new()) {
                 waited_on.room("no host has room for it, as another caller waits for");
