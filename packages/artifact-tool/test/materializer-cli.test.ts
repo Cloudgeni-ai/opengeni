@@ -294,6 +294,16 @@ describe("compiled native artifact materializer", () => {
       );
     });
     const output = await materializeXlsx(source.fixture);
+    // The hash is made in parts, and must stay the hash of the whole JSON.
+    const cells = Array.from({ length: 90_000 }, (_, row) => ({
+      row,
+      column: 0,
+      formula: null,
+      value: { kind: "number", value: row },
+    }));
+    expect(output.metadata.semanticHash).toBe(
+      sha256(text(JSON.stringify({ version: 1, sheets: [{ name: "Long", cells }] }))),
+    );
     await expect(SpreadsheetXlsxCodec.importXlsx(output.payload)).rejects.toMatchObject({
       code: "limit-exceeded",
     });
