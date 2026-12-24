@@ -16,6 +16,7 @@ mod chunked;
 pub mod client;
 pub mod cpu_share;
 mod disk_growth;
+mod extent_map;
 pub mod fleet;
 pub mod guest_ports;
 pub mod host_memory;

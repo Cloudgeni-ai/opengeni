@@ -97,7 +97,9 @@ for activity ([3](0003-activity-idle-and-sleep-levels.md)).
   `written` here and those left `shared` with the image it was fetched
   over, and its event says what the disk started as
   (`compute.disk.start`): `image`, `image_copy` where the file system
-  shares no extents, or why there was no image to start from. Pages
+  shares no extents, or why there was no image to start from. A
+  save's or checkpoint's copy counts what it `read` of the local files to
+  find what changed, apart from what it `reread` to pack anew. Pages
   fetched in the background after a wake are not counted on any step.
 - **Pressure per sandbox.** Exported as the stall time and major faults
   since the sandbox's previous step or summary event, from cumulative

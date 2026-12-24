@@ -1662,6 +1662,13 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   whole disk. `compute.step.moved` counts the last two by kind (`written`,
   `shared`); many `missing` fetches beside many `relief` removals of kind
   `image` say the host gives up images its wakes need.
+- **What a copy reads** ([ADR 34](adr/0034-a-checkpoint-copies-the-disk-alone.md)):
+  `compute.step.moved` counts what checkpoints and archives read of the
+  host's own files, `read` to find what changed and `reread` to store
+  chunks out of sparse packs again. Chunks that still lie in the image's
+  blocks are not read, so `read` far above `uploaded` means disks that hold
+  much in blocks of their own: files written since, or a disk fetched
+  without its image (`missing` above).
 - **Find a slow sandbox** by querying `compute.step` and `compute.request`
   events for its `compute.sandbox.id`. Steps carry time per phase, bytes,
   cause and the host-side pressure the sandbox saw since its previous
