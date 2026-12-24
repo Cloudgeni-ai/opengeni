@@ -290,18 +290,7 @@ export async function openSuffixApprovedCallIds(input: {
   trigger: OpenSuffixResumeTrigger;
 }): Promise<string[]> {
   const ids: string[] = [];
-  if (
-    input.trigger.type !== "user.approvalDecision" &&
-    input.trigger.type !== "user.humanInputResponse"
-  ) {
-    return ids;
-  }
-  const rows = await listTurnOpenSuffixToolCalls(
-    input.db,
-    input.workspaceId,
-    input.sessionId,
-    input.turnId,
-  );
+  let rows: OpenSuffixPendingToolCall[] | undefined;
   const payload = input.trigger.payload as {
     approvalId?: unknown;
     decision?: unknown;
@@ -314,10 +303,16 @@ export async function openSuffixApprovedCallIds(input: {
     typeof payload.approvalId === "string"
   ) {
     // A programmatic approval has no open call of its own here.
+    rows = await listTurnOpenSuffixToolCalls(
+      input.db,
+      input.workspaceId,
+      input.sessionId,
+      input.turnId,
+    );
     const row = resolveOpenSuffixResumeTarget(rows, payload.approvalId);
     if (!row || decisionAnswersRow(row, payload)) ids.push(payload.approvalId);
   }
-  for (const sibling of await openSuffixSiblingDecisions({ ...input, rows })) {
+  for (const sibling of await openSuffixSiblingDecisions({ ...input, ...(rows ? { rows } : {}) })) {
     if (sibling.payload.decision === "approve") ids.push(sibling.row.callId);
   }
   return ids;
