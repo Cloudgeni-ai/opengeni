@@ -88,6 +88,7 @@ class WireScriptedModel extends ScriptedModel {
     steps: ConstructorParameters<typeof ScriptedModel>[0],
     /** The Responses adapter also passes on the provider's own terminal event. */
     private readonly wireFormat: "chat" | "responses" = "chat",
+    private readonly terminalResponse: Record<string, unknown> = {},
   ) {
     super(steps);
   }
@@ -100,11 +101,21 @@ class WireScriptedModel extends ScriptedModel {
     if (modelMs > 0) await Bun.sleep(modelMs);
     yield* super.getStreamedResponse(request);
     if (this.wireFormat === "responses")
-      yield { type: "model", event: { type: "response.completed", response: {} } } as StreamEvent;
+      yield {
+        type: "model",
+        event: { type: "response.completed", response: this.terminalResponse },
+        providerData: { rawModelEventSource: "openai-responses" },
+      } as StreamEvent;
   }
 }
 
-async function startSession(ctx: Ctx) {
+async function startSession(
+  ctx: Ctx,
+  asked: { model: string; latencyMode: "standard" | "fast" } = {
+    model: "scripted-model",
+    latencyMode: "standard",
+  },
+) {
   const session = await createSession(app.db, {
     accountId: ctx.accountId,
     workspaceId: ctx.workspaceId,
@@ -113,9 +124,8 @@ async function startSession(ctx: Ctx) {
     resources: [],
     tools: [],
     metadata: {},
-    model: "scripted-model",
+    ...asked,
     reasoningEffort: "medium",
-    latencyMode: "standard",
     sandboxBackend: "none",
   });
   await initializeSessionStartAtomically(app.db, {
@@ -247,6 +257,62 @@ test("bench: response end to next dispatch over a multi-step local turn", async 
 
 test("bench: the same turn with the provider's own terminal event in the stream", async () => {
   await benchLocalTurn("responses");
+});
+
+/** Runs a turn in fast mode whose provider reports the standard tier in its terminal event only. */
+async function turnAnsweredInStandardMode(providerId?: string) {
+  const ctx = await fixture();
+  const model = "gpt-5.6-sol";
+  const session = await startSession(ctx, { model, latencyMode: "fast" });
+  const scripted = new WireScriptedModel(
+    [{ output: [functionCall("local_fixture", {}, "call")] }, { outputText: "done" }],
+    "responses",
+    { service_tier: "default" },
+  );
+  let executions = 0;
+  const runtime = scriptedRuntime(scripted, async () => `run ${++executions}`);
+  const resolveTurnModel = runtime.resolveTurnModel;
+  runtime.resolveTurnModel = (...args) => {
+    const resolved = resolveTurnModel(...args)!;
+    return { ...resolved, provider: { ...resolved.provider, id: providerId ?? "test-chat" } };
+  };
+  const settings = testSettings({
+    databaseUrl: shared.appUrl,
+    openaiModel: model,
+    sandboxBackend: "none",
+  });
+  const { status } = await createActivityTestHarness({
+    settings,
+    db: app.db,
+    bus: new MemoryEventBus(),
+    runtime,
+    observability: recordingObservability(settings).observability,
+  }).runAgentTurn({
+    accountId: ctx.accountId,
+    workspaceId: ctx.workspaceId,
+    sessionId: session.id,
+    workflowId: `session-${session.id}`,
+    workflowRunId: crypto.randomUUID(),
+    attemptId: crypto.randomUUID(),
+    trigger: { kind: "next" },
+  });
+  return { status, modelCalls: scripted.calls, executions };
+}
+
+test("a provider that didn't answer in fast mode fails the turn before the reply's tool runs", async () => {
+  expect(await turnAnsweredInStandardMode()).toEqual({
+    status: "failed",
+    modelCalls: 1,
+    executions: 0,
+  });
+});
+
+test("a Codex subscription isn't held to the tier it reports", async () => {
+  expect(await turnAnsweredInStandardMode("codex-subscription")).toEqual({
+    status: "idle",
+    modelCalls: 2,
+    executions: 1,
+  });
 });
 
 test("a failed function batch keeps the completed peer when a command cannot start", async () => {

@@ -26,9 +26,7 @@ export function repeatsTerminalResponse(event: { type: string; data?: unknown })
     type?: unknown;
     event?: { type?: unknown };
   };
-  return (
-    type === "model" && (raw?.type === "response.completed" || raw?.type === "response.incomplete")
-  );
+  return type === "model" && (raw?.type === "response.completed" || raw?.type === "response.done");
 }
 
 // The items the SDK streams from a model response before any of its tools
