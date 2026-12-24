@@ -670,7 +670,11 @@ describe("Codex capacity on the shared core", () => {
     spy(db, "placeSubscriptionCoreCodexTurn").mockResolvedValue({ kind: "attempt_fenced" });
     const deps = capacityDeps();
     expect(await selectCodexTurnCapacity(deps)).toEqual({
-      exit: { status: "cancelled", turnId: "turn-1" },
+      exit: {
+        status: "cancelled",
+        exitReason: "placement_attempt_fenced",
+        turnId: "turn-1",
+      },
     });
     expect(deps.acknowledged()).toBe(1);
   });
@@ -2195,6 +2199,10 @@ describe("core Codex failure settlement", () => {
   ] as const)(
     "%s records against the core connection and re-places the same turn",
     async (label, makeError) => {
+      spy(db, "settleSubscriptionTurnCapacityRefusal").mockResolvedValue({
+        heldBack: true,
+        repeats: 1,
+      });
       const quota = spy(db, "recordSubscriptionCoreCodexQuotaObservation").mockResolvedValue(true);
       const failure = spy(db, "recordSubscriptionCoreCodexTurnFailure").mockResolvedValue(true);
       spy(db, "countSubscriptionCoreCodexTurnRefusals").mockResolvedValue(1);
@@ -2231,8 +2239,6 @@ describe("core Codex failure settlement", () => {
             provider: "codex-subscription",
             credentialId: "connection-core",
             failureKind: "quota",
-            failoverCount: 1,
-            maxFailovers: SUBSCRIPTION_CORE_CODEX_TURN_REFUSAL_LIMIT - 1,
           },
         }),
       );
@@ -2288,7 +2294,25 @@ describe("core Codex failure settlement", () => {
     const parent = spy(parentWake, "deliverFailedChildTurnToParent").mockResolvedValue(
       undefined as never,
     );
-    const { deps, settle } = failureDeps(usageCap(), core);
+    const forbidden = Object.assign(new Error("403 forbidden"), {
+      status: 403,
+      headers: new Headers({ [CODEX_TRANSPORT_ERROR_HEADER]: "1" }),
+    });
+    spy(db, "quarantineSubscriptionCoreCodexConnection").mockResolvedValue(true);
+    // The same count never fails a turn whose account is only out of capacity.
+    spy(db, "settleSubscriptionTurnCapacityRefusal").mockResolvedValue({
+      heldBack: true,
+      repeats: 1,
+    });
+    recovery.mockResolvedValue({ action: "recovering", events: [] } as never);
+    spy(events, "publishDurableSessionEvents").mockResolvedValue(undefined as never);
+    const exhausted = failureDeps(usageCap(), core);
+    expect(await settleTurnFailure(exhausted.deps as never)).toMatchObject({
+      status: "recovering",
+    });
+    expect(exhausted.settle).not.toHaveBeenCalled();
+    recovery.mockClear();
+    const { deps, settle } = failureDeps(forbidden, core);
     expect(await settleTurnFailure(deps as never)).toMatchObject({ status: "idle" });
     expect(recovery).not.toHaveBeenCalled();
     expect(settle.mock.calls[0]![0]).toMatchObject({

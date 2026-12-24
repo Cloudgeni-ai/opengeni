@@ -133,6 +133,12 @@ worker-stamped configuration, never by inheriting ambient image helpers. Keep
 explicit native connection isolation and renewable host path selection intact;
 see `docs/workspace-integrations.md` and the real-shell provider clone tests.
 
+Missing Your GitHub access never fails a managed-sandbox turn: mint through
+`personalGitHubUnavailable` (`RunGitCredentialOptions`), which returns that
+binding as `unavailable` with the reason. Never drop the binding or fall back
+to another identity for its repositories, and keep other mint errors fatal
+(see `docs/personal-github.md`).
+
 When the `azure` sandbox preparation profile is enabled and ARM/AZURE service-principal variables are allowed into the sandbox, the worker pre-authenticates normal Azure CLI inside the sandbox with `az login --service-principal` before the agent starts. There is no custom `opengeni-azure-login` helper. That sign-in (the Azure CLI's plain-text service principal secret and token cache) is kept outside the workspace, in `/tmp/opengeni-azure-cli` on the box (`packages/runtime/src/sandbox/azure-cli-config.ts`): a managed sandbox's HOME is its workspace, so the CLI's default `$HOME/.azure` would be saved in every workspace archive and restored into later boxes. `AZURE_CONFIG_DIR` is not a manifest variable (a live box rejects a changed manifest environment); the hook sets it for itself, each agent command selects the directory when the hook created it on that box, and an already set `AZURE_CONFIG_DIR` outside the workspace wins (one inside it is refused). A refusal is a soft setup failure whose notice tells the agent not to run `az login` itself; keep its exit codes (`AZURE_CLI_SIGN_IN_REFUSAL`) and that notice in step. Never sign the platform's service principal in under `$HOME`, and never run or select any of this on a Connected Machine.
 
 Sandbox preparation is controlled by:

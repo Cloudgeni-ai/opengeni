@@ -305,7 +305,7 @@ export function registerEventTools(
           source = await addReadyEventSource(network, {
             accountId: grant.accountId,
             workspaceId: grant.workspaceId,
-            ownerSubjectId: reader.subjectId,
+            ownerSubjectId: reader.privateSubject,
             createdBySubjectId: grant.subjectId,
             key: sourceId,
           }).catch((error: unknown) => {
@@ -368,7 +368,7 @@ export function registerEventTools(
         });
       }
       const [sources, ready] = await Promise.all([
-        listEventSources(deps.db, grant.workspaceId, reader.subjectId)
+        listEventSources(deps.db, grant.workspaceId, reader.privateSubject)
           .then((all) =>
             withSlackSourceSharing(
               deps.db,
@@ -386,7 +386,7 @@ export function registerEventTools(
           ? listReadyEventSources(network, {
               accountId: grant.accountId,
               workspaceId: grant.workspaceId,
-              ownerSubjectId: reader.subjectId,
+              ownerSubjectId: reader.privateSubject,
             })
           : Promise.resolve([]),
       ]);
@@ -439,7 +439,7 @@ export function registerEventTools(
       const start = offset ?? 0;
       const events = eventSummariesForReader(
         run.occurrence.events.slice(start, start + RUN_EVENTS_PAGE_SIZE),
-        { ownerSubjectId: task.ownerSubjectId, readerSubjectId: (await viewer()).subjectId },
+        { ownerSubjectId: task.ownerSubjectId, readerSubjectId: (await viewer()).privateSubject },
       );
       const next = start + events.length;
       return json({

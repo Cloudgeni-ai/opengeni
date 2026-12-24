@@ -293,6 +293,61 @@ export const TOOL_DISCOVERY_CARD_META_KEY = "opengeni/toolDiscoveryCard";
  */
 export const FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY = "opengeni/argumentRejected";
 
+/**
+ * Result `_meta` key a first-party tool server sets when a call carried
+ * arguments the tool does not have: `{ names, more }`, never a value. The tool
+ * ran without them. The model reads them as one more text block at the end of
+ * the result (`ignoredToolArgumentsNote`); a Codemode client prints the same
+ * sentence as a warning and gets the result as if nothing were marked.
+ */
+export const FIRST_PARTY_TOOL_IGNORED_ARGUMENTS_META_KEY = "opengeni/ignoredArguments";
+
+/**
+ * Response header that carries `ignoredToolArgumentsNote` to a Codemode client,
+ * as one ASCII JSON string, so the operation it reads stays unchanged.
+ */
+export const CODEMODE_IGNORED_ARGUMENTS_HEADER = "x-opengeni-ignored-arguments";
+
+export type IgnoredToolArguments = { names: string[]; more: number };
+
+const IGNORED_ARGUMENT_NAMES_MAX = 5;
+const IGNORED_ARGUMENT_NAME_MAX_CHARACTERS = 40;
+const IGNORED_ARGUMENTS_NOTE_PREFIX = "Ignored, not arguments of this tool: ";
+
+/** The first few names, each shortened, on one line, without control characters. */
+export function boundedIgnoredToolArguments(names: readonly string[]): IgnoredToolArguments {
+  return {
+    names: names.slice(0, IGNORED_ARGUMENT_NAMES_MAX).map((name) => {
+      const characters = [...name.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "")];
+      return characters.length > IGNORED_ARGUMENT_NAME_MAX_CHARACTERS
+        ? `${characters.slice(0, IGNORED_ARGUMENT_NAME_MAX_CHARACTERS).join("")}…`
+        : characters.join("") || "(unnamed)";
+    }),
+    more: Math.max(0, names.length - IGNORED_ARGUMENT_NAMES_MAX),
+  };
+}
+
+/** The sentence for a result's `_meta`, or null when no argument was ignored. */
+export function ignoredToolArgumentsNote(
+  meta: Readonly<Record<string, unknown>> | null | undefined,
+): string | null {
+  const mark = meta?.[FIRST_PARTY_TOOL_IGNORED_ARGUMENTS_META_KEY] as
+    | Partial<IgnoredToolArguments>
+    | null
+    | undefined;
+  if (!Array.isArray(mark?.names) || !mark.names.every((name) => typeof name === "string"))
+    return null;
+  const { names } = boundedIgnoredToolArguments(mark.names);
+  if (names.length === 0) return null;
+  const more = Number.isSafeInteger(mark.more) && mark.more! > 0 ? ` and ${mark.more} more` : "";
+  return `${IGNORED_ARGUMENTS_NOTE_PREFIX}${names.join(", ")}${more}.`;
+}
+
+/** Whether a result's text block is that sentence and not part of the tool's answer. */
+export function isIgnoredToolArgumentsNote(text: unknown): boolean {
+  return typeof text === "string" && text.startsWith(IGNORED_ARGUMENTS_NOTE_PREFIX);
+}
+
 const attemptToolCatalogOf = (entry: z.ZodType<AttemptToolCatalogEntry>) =>
   z
     .object({

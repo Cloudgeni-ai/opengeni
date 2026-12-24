@@ -4438,6 +4438,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "sandbox_session_envelopes",
     "retired_session_sandbox_groups",
     "audit_events",
+    "decision_card_alerts",
     "session_events",
     "session_attempt_model_context_snapshots",
     "session_attempt_tool_catalogs",
@@ -4595,6 +4596,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     expect(runtimePosture.RUNTIME_DEFINER_ROUTINES).toEqual([
       "list_due_event_trigger_tasks_v1(integer)",
       "list_due_event_trigger_tasks_v2(integer)",
+      "sync_decision_card_pushes_v1(uuid)",
       "prune_event_intake_v1(integer, integer, integer)",
       "list_stalled_recording_work_v1(integer)",
       "list_due_mcp_event_subscriptions_v1(integer)",
@@ -4678,6 +4680,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "summarize_automation_inventory_v1()",
       "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
       "list_due_event_trigger_tasks_v2(integer)",
+      "sync_decision_card_pushes_v1(uuid)",
       "check_usage_allowance_balances_v1(integer, integer)",
       "signup_rule_facts_v1(uuid, boolean)",
       "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)",
@@ -4785,6 +4788,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint)",
       "prune_sandbox_archive_retirements_v1(bigint, integer)",
       "sandbox_archive_retirement_summary_v1(bigint, integer)",
+      "sync_decision_card_pushes_v1(uuid)",
     ]) {
       const posture = eventPosture(false);
       posture.privateRoutines = posture.privateRoutines.filter((entry) => entry.name !== name);
@@ -4801,7 +4805,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
         entry.name !== "ring_agent_call_v1(uuid, boolean)" &&
         entry.name !== "end_agent_call_rings_v1(uuid)" &&
         entry.name !== "sync_subscription_relogin_notice_v1(uuid)" &&
-        entry.name !== "deliver_app_notification_v1(uuid)",
+        entry.name !== "deliver_app_notification_v1(uuid)" &&
+        entry.name !== "sync_decision_card_pushes_v1(uuid)",
     );
     expect(eventViolations(beforeOutbox)).toEqual([]);
     const beforeRecordings = eventPosture(false);

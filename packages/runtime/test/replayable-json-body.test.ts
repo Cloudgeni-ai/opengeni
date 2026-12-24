@@ -216,6 +216,8 @@ describe("replayable JSON model requests", () => {
 
   test("converts values the native serializer refuses instead of failing the request", async () => {
     const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+    // The same warning is logged once a minute; another test file may have logged it.
+    const clock = spyOn(Date, "now").mockReturnValue(Date.now() + 120_000);
     try {
       const cyclic: Record<string, unknown> = { id: "c" };
       cyclic.self = cyclic;
@@ -230,6 +232,7 @@ describe("replayable JSON model requests", () => {
       expect(warn).toHaveBeenCalled();
       expect(JSON.stringify(warn.mock.calls)).not.toContain("1180591620717411303424");
     } finally {
+      clock.mockRestore();
       warn.mockRestore();
     }
 

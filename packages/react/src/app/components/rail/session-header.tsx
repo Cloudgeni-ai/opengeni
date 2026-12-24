@@ -412,6 +412,7 @@ export function SessionHeader({
   const findKeys = useActionShortcut("chat.find");
   const copyLinkKeys = useActionShortcut("chat.copyLink");
   const pinKeys = useActionShortcut("chat.pin");
+  const renameKeys = useActionShortcut("chat.rename");
   const archiveKeys = useActionShortcut("chat.archive");
   const panelKeys = useActionShortcut("view.workspacePanel");
   const hasCrumb =
@@ -988,12 +989,14 @@ export function SessionHeader({
               {findKeys ? <DropdownMenuShortcut>{findKeys.label}</DropdownMenuShortcut> : null}
             </DropdownMenuItem>
             <DropdownMenuItem
+              aria-keyshortcuts={renameKeys?.ariaKeys}
               onSelect={() => {
                 afterMenuClose.current = rename.startEditing;
               }}
             >
               <PencilIcon />
               Rename
+              {renameKeys ? <DropdownMenuShortcut>{renameKeys.label}</DropdownMenuShortcut> : null}
             </DropdownMenuItem>
             {canEditProfile ? (
               <DropdownMenuItem

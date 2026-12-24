@@ -92,6 +92,7 @@ export const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
 export const RUNTIME_DEFINER_ROUTINES = [
   "list_due_event_trigger_tasks_v1(integer)",
   "list_due_event_trigger_tasks_v2(integer)",
+  "sync_decision_card_pushes_v1(uuid)",
   "prune_event_intake_v1(integer, integer, integer)",
   "list_stalled_recording_work_v1(integer)",
   "list_due_mcp_event_subscriptions_v1(integer)",
@@ -231,6 +232,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * notice about one; until both are granted, nobody is told.
  * 2127 withholds the due list that also names automations with a held event;
  * until it is granted, the dispatcher uses the first version.
+ * 2143 withholds queueing phone alerts about decision cards; until it is
+ * granted, a card alerts no phone.
  * 2148 withholds the allowance balance check; until it is granted, balances
  * are not compared with the ledger and the worker exports none of its gauges.
  * 2163 withholds the facts the signup rules read and the record of what they
@@ -252,6 +255,7 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "summarize_automation_inventory_v1()",
   "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
   "list_due_event_trigger_tasks_v2(integer)",
+  "sync_decision_card_pushes_v1(uuid)",
   "check_usage_allowance_balances_v1(integer, integer)",
   "signup_rule_facts_v1(uuid, boolean)",
   "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)",
@@ -271,6 +275,11 @@ export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
   "list_due_event_trigger_tasks_v2(integer)": [
     "scheduled_task_event_inbox",
     "scheduled_task_event_settings",
+  ],
+  "sync_decision_card_pushes_v1(uuid)": [
+    "decision_card_alerts",
+    "opengeni_private.native_push_deliveries",
+    "opengeni_private.native_push_devices",
   ],
   "prune_event_intake_v1(integer, integer, integer)": ["event_deliveries", "inbound_events"],
   "list_stalled_recording_work_v1(integer)": ["recording_transcript_versions", "recordings"],

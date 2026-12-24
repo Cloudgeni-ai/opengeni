@@ -334,7 +334,10 @@ export async function recoverByCompacting(
           : {}),
       }))
     ) {
-      return claimedResult({ status: "cancelled" });
+      return claimedResult({
+        status: "cancelled",
+        exitReason: "compaction_failure_settlement_refused",
+      });
     }
     control.turnMetricOutcome = "failed";
     control.activityStatus = "idle";
@@ -369,7 +372,8 @@ export async function recoverByCompacting(
       sessionStatus: "idle",
       activeTurnId: null,
     });
-    if (!settled) return claimedResult({ status: "cancelled" });
+    if (!settled)
+      return claimedResult({ status: "cancelled", exitReason: "compaction_settlement_refused" });
     control.turnMetricOutcome = "completed";
     control.activityStatus = "idle";
     return claimedResult({ status: "idle" });
