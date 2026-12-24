@@ -15,6 +15,49 @@ const attemptId = "55555555-5555-4555-8555-555555555555";
 const artifactId = "a".repeat(32);
 
 describe("editable artifact MCP surface", () => {
+  test("tells the agent what an import left out, only when something was", async () => {
+    const importWith = async (importLeftOut?: readonly string[]) => {
+      const server = new McpServer({ name: "artifact-import-left-out", version: "1" });
+      registerEditableArtifactAgentTools({
+        server,
+        deps: {
+          editableArtifactAgent: {
+            async import() {
+              return { ...metadata("spreadsheet"), ...(importLeftOut ? { importLeftOut } : {}) };
+            },
+          },
+        } as never,
+        grant: grant(),
+        sessionId,
+        async authorize() {},
+      });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: "artifact-import-left-out", version: "1" });
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      try {
+        return await client.callTool({
+          name: "editable_artifact_import",
+          arguments: { fileId: accountId, modality: "spreadsheet", title: "Plan" },
+        });
+      } finally {
+        await Promise.all([client.close(), server.close()]);
+      }
+    };
+    const plain = await importWith();
+    const noticed = await importWith(["frozen_panes", "charts"]);
+    expect(plain.isError).toBeFalsy();
+    expect(plain.content).toHaveLength(1);
+    expect(noticed.structuredContent).toEqual(plain.structuredContent);
+    expect(noticed.content).toEqual([
+      ...(plain.content as unknown[]),
+      {
+        type: "text",
+        text: "Left out on import: frozen panes, charts. The source file still has them.",
+      },
+    ]);
+  });
+
   test("tells the agent what in an Office file was refused", async () => {
     const server = new McpServer({ name: "artifact-import-refusal", version: "1" });
     registerEditableArtifactAgentTools({

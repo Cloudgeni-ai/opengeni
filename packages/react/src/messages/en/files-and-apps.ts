@@ -1,5 +1,20 @@
 /** Files, documents, diffs, apps and the panels that show them. */
 export const artifactsMessages = {
+  "artifacts.importLeftOut.line": "Left out on import: {kinds}",
+  "artifacts.importLeftOut.tables": "tables",
+  "artifacts.importLeftOut.comments": "comments",
+  "artifacts.importLeftOut.charts": "charts",
+  "artifacts.importLeftOut.pictures": "pictures",
+  "artifacts.importLeftOut.shapes": "shapes and text boxes",
+  "artifacts.importLeftOut.formatting": "cell formatting",
+  "artifacts.importLeftOut.mergedCells": "merged cells",
+  "artifacts.importLeftOut.frozenPanes": "frozen panes",
+  "artifacts.importLeftOut.inputRules": "input rules",
+  "artifacts.importLeftOut.hiddenItems": "hidden rows, columns and sheets",
+  "artifacts.importLeftOut.formulas": "filled-down formulas",
+  "artifacts.importLeftOut.typography": "kerning and ligatures",
+  "artifacts.importLeftOut.language": "proofing language",
+  "artifacts.importLeftOut.eastAsianFonts": "East Asian fonts",
   "artifacts.artifactChrome.artifact": "Artifact",
   "artifacts.artifactChrome.artifactViewingIsnTEnabled": "Artifact viewing isn't enabled",
   "artifacts.artifactChrome.aTemporaryProblemPreventedThis":

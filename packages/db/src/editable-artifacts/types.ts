@@ -60,6 +60,8 @@ type PersistedEditableArtifactCommon = Readonly<{
   headSequence: number;
   stateHash: string;
   currentSnapshotId: string | null;
+  /** Kinds of content the Office import left out of this copy; absent when none. */
+  importLeftOut?: readonly string[];
   createdAt: string;
   updatedAt: string;
 }>;

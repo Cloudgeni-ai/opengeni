@@ -620,6 +620,7 @@ describe("editable artifact agent application", () => {
               byteSize: 100,
               contentHash: editableArtifactContentHash(`sha256:${"a".repeat(64)}`),
               mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+              leftOut: ["comments", "charts"],
             },
             snapshot: importSnapshot,
           };
@@ -646,7 +647,7 @@ describe("editable artifact agent application", () => {
       modality: "document",
       title: "Plan",
     });
-    const imported = await application.import({
+    const { importLeftOut, ...imported } = await application.import({
       scope,
       actor: agentActor,
       sessionId,
@@ -655,6 +656,8 @@ describe("editable artifact agent application", () => {
       modality: "spreadsheet",
       title: "Forecast",
     });
+    // Only the import itself says what it left out; later reads stay as they were.
+    expect(importLeftOut).toEqual(["comments", "charts"]);
     await expect(
       application.get({
         scope,

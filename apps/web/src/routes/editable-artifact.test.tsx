@@ -14,6 +14,7 @@ import { createRoot } from "react-dom/client";
 let state = "ready";
 let modality = "document";
 let exportFormats: string[] | undefined;
+let importLeftOut: string[] | undefined;
 let loadError: unknown = new Error("Fixture unavailable");
 const workspaceId = "5d929faa-c755-4146-9d60-e55f42251f0d";
 const fromSession = "cf39f8d3-673f-43c0-9f98-c2787fdcf84e";
@@ -35,7 +36,12 @@ mock.module("@/lib/editable-artifact-client", () => ({
     getEditableArtifact: async () => {
       if (state === "loading") return new Promise(() => {});
       if (state === "error") throw loadError;
-      return { modality, title: `Native ${modality}`, ...(exportFormats ? { exportFormats } : {}) };
+      return {
+        modality,
+        title: `Native ${modality}`,
+        ...(exportFormats ? { exportFormats } : {}),
+        ...(importLeftOut ? { importLeftOut } : {}),
+      };
     },
   },
 }));
@@ -226,6 +232,48 @@ for (const [artifactExport, downloads] of [
       expect(container.querySelector("h1")!.getAttribute("data-pdf")).toBe("no,no");
     } finally {
       context.clientConfig = {};
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+}
+
+// A newer server can name kinds this console has no words for; those are skipped.
+for (const [codes, line] of [
+  [
+    ["comments", "charts", "merged_cells"],
+    "Left out on import: comments, charts, and merged cells",
+  ],
+  [["charts", "from_a_newer_server"], "Left out on import: charts"],
+  [["from_a_newer_server"], null],
+  [undefined, null],
+] as const) {
+  test(`an imported file ${codes ? `without ${codes.join(", ")}` : "that kept everything"} says ${line ?? "nothing"}`, async () => {
+    modality = "spreadsheet";
+    state = "ready";
+    importLeftOut = codes ? [...codes] : undefined;
+    const { EditableArtifactRoute } = await import("./editable-artifact");
+    const route = createRootRoute({
+      component: () => (
+        <EditableArtifactRoute workspaceId={workspaceId} artifactId={artifactId} embedded />
+      ),
+    });
+    const router = createRouter({
+      routeTree: route,
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+    });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        await router.load();
+        root.render(<RouterProvider router={router} />);
+      });
+      expect(container.querySelector("h1")).not.toBeNull();
+      expect(container.querySelector("p")?.textContent ?? null).toBe(line);
+    } finally {
+      importLeftOut = undefined;
       await act(async () => root.unmount());
       container.remove();
     }

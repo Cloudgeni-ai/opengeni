@@ -238,18 +238,29 @@ export function registerEditableArtifactAgentTools(
     },
     async ({ fileId, modality, title }, extra) => {
       const invocation = context("editable_artifact_import", extra);
-      return await execute(
-        async () =>
-          await application().import({
-            ...invocation,
-            idempotencyKey: editableArtifactClientTransactionId(invocation.operationKey),
-            fileId,
-            modality,
-            title,
-            resolveAudience: resolveAudience(),
-            signal: extra.signal,
-          }),
-      );
+      await input.authorize();
+      const { importLeftOut, ...artifact } = await application().import({
+        ...invocation,
+        idempotencyKey: editableArtifactClientTransactionId(invocation.operationKey),
+        fileId,
+        modality,
+        title,
+        resolveAudience: resolveAudience(),
+        signal: extra.signal,
+      });
+      const result = jsonResult(artifact);
+      if (!importLeftOut) return result;
+      const kinds = importLeftOut.map((kind) => kind.replaceAll("_", " ")).join(", ");
+      return {
+        ...result,
+        content: [
+          ...result.content,
+          {
+            type: "text" as const,
+            text: `Left out on import: ${kinds}. The source file still has them.`,
+          },
+        ],
+      };
     },
   );
 

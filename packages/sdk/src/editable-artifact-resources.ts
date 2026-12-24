@@ -23,6 +23,12 @@ export type EditableArtifactResource = Readonly<{
    * downloaded; absent from older servers (only spreadsheets as XLSX worked there).
    */
   exportFormats?: EditableArtifactMaterializationFormat[];
+  /**
+   * Kinds of content the Office file held that this copy does not, such as
+   * `charts` or `comments`. Newer servers can name kinds this version does not
+   * know. Absent when nothing was left out and from older servers.
+   */
+  importLeftOut?: readonly string[];
 }>;
 
 export type EditableArtifactListResource = Readonly<{
