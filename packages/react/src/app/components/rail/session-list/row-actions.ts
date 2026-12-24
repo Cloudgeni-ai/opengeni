@@ -89,12 +89,12 @@ export function useRailRowActions({
               }
             : current,
         );
-        await refreshSessionPages();
+        await refreshSessionPages(null, [session.id]);
       } catch (attentionError) {
         toast.error("Couldn't update the session status.", {
           description: userErrorText(attentionError),
         });
-        await refreshSessionPages();
+        await refreshSessionPages(null, [session.id]);
       }
     },
     [context, rail.workspaceId, refreshSessionPages],
@@ -168,13 +168,13 @@ export function useRailRowActions({
         // Recent chats drop it now too, not on a later read.
         rememberChats(context.accessContext.subjectId, [updated]);
         archivedResult = updated;
-        await refreshSessionPages();
+        await refreshSessionPages(null, [session.id]);
       } catch (archiveError) {
         if (!context.ownsWorkspaceInvocation(session.workspaceId, acceptedTransition)) return;
         toast.error(archived ? "Couldn't archive the chat." : "Couldn't undo the archive.", {
           description: userErrorText(archiveError),
         });
-        await refreshSessionPages();
+        await refreshSessionPages(null, [session.id]);
       } finally {
         if (archived && !archivedResult) preserveArchiveWindow(session.id, false);
         archiving.current.delete(session.id);

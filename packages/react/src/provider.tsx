@@ -18,6 +18,7 @@ import { OpenGeniContext } from "./session-context";
 import type { ErrorMessageFormatter } from "./lib/error-message-context";
 import { joinClientConfigRead } from "./lib/client-config-read";
 import { MOUNT_READ_REUSE_MS } from "./lib/mount-read-reuse";
+import { withPendingSessionListHint } from "./lib/session-list-hint";
 import { createLiveReconnectTracker, LIVE_RECONNECT_REREAD_JITTER_MS } from "./live-reconnect";
 import {
   OpenGeniMessagesProvider,
@@ -126,6 +127,13 @@ export function OpenGeniProvider({
     useState<WorkspaceInteractionRevisionEvent | null>(null);
   const [workspaceSessionListEvent, setWorkspaceSessionListEvent] =
     useState<WorkspaceSessionListEvent | null>(null);
+  // As for the drafts below: a burst handled in one batch names every changed chat.
+  const pendingSessionListEventRef = useRef<WorkspaceSessionListEvent | null>(null);
+  useEffect(() => {
+    // One that arrived since this render is still to come.
+    if (pendingSessionListEventRef.current === workspaceSessionListEvent)
+      pendingSessionListEventRef.current = null;
+  }, [workspaceSessionListEvent]);
   // Counts "an app badge you see may have changed" hints; readers re-read on change.
   const [workspaceAppBadgesRevision, setWorkspaceAppBadgesRevision] = useState(0);
   // Counts "your inbox changed" hints; the inbox re-reads on change.
@@ -136,7 +144,8 @@ export function OpenGeniProvider({
   // batch still names every changed draft.
   const pendingDraftsEventRef = useRef<WorkspaceDraftsChangedEvent | null>(null);
   useEffect(() => {
-    pendingDraftsEventRef.current = null;
+    if (pendingDraftsEventRef.current === workspaceDraftsEvent)
+      pendingDraftsEventRef.current = null;
   }, [workspaceDraftsEvent]);
   const [workspaceInteractionConnectionState, setWorkspaceInteractionConnectionState] = useState<
     StreamConnectionState | "idle" | "error"
@@ -318,7 +327,9 @@ export function OpenGeniProvider({
               setWorkspaceDraftsEvent(next);
             }
           } else if (event.workspaceId === workspaceId) {
-            setWorkspaceSessionListEvent(event);
+            const next = withPendingSessionListHint(pendingSessionListEventRef.current, event);
+            pendingSessionListEventRef.current = next;
+            setWorkspaceSessionListEvent(next);
           }
         }
       } catch (error) {

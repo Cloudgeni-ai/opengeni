@@ -1138,3 +1138,4 @@ export {
   type SessionActivity,
   type SessionActivityInput,
 } from "./session-list-entries";
+export type { SessionListCounts, SessionListCountsRequest } from "./session-list-counts";

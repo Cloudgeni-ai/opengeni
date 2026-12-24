@@ -33969,6 +33969,54 @@
         "$.links[]": "ref(SessionLinkWithStatus)"
       }
     },
+    "SessionListChatCount": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.activeWork": "const?=[\"true\"]",
+        "$.attentionSince": "string?",
+        "$.failed": "const?=[\"true\"]",
+        "$.id": "string!",
+        "$.needsPerson": "const?=[\"true\"]",
+        "$.pauseRevision": "number? null",
+        "$.pausedWork": "const?=[\"true\"]",
+        "$.pinned": "const?=[\"true\"]",
+        "$.queued": "const?=[\"true\"]",
+        "$.running": "const?=[\"true\"]",
+        "$.unread": "const?=[\"true\"]",
+        "$.waiting": "const?=[\"true\"]"
+      }
+    },
+    "SessionListCounts": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.after": "string!",
+        "$.changed": "array!",
+        "$.changed[]": "object",
+        "$.changed[].chat": "ref(SessionListChatCount)!",
+        "$.changed[].direct": "const?=[\"true\"]",
+        "$.changed[].parent": "const?=[\"true\"]",
+        "$.changed[].recent": "const?=[\"true\"]",
+        "$.changed[].rootId": "string!",
+        "$.changed[].top": "object?",
+        "$.changed[].top.channelId": "string! null",
+        "$.changed[].top.needsYou": "const?=[\"true\"]",
+        "$.changed[].top.scheduledTaskId": "string?",
+        "$.changed[].top.siteId": "string?",
+        "$.gone": "array!",
+        "$.gone[]": "object",
+        "$.gone[].id": "string!",
+        "$.gone[].rootId": "string! null",
+        "$.hiddenSites": "string!",
+        "$.trees": "array!",
+        "$.trees[]": "ref(SessionListTreeCount)"
+      }
+    },
     "SessionListEntry": {
       "io": [
         "output"
@@ -34056,6 +34104,7 @@
         "$": "object",
         "$.archiveStatus": "enum?=[\"\\\"active\\\"\",\"\\\"all\\\"\",\"\\\"archived\\\"\"]",
         "$.contentArchivedOnly": "const?=[\"true\"]",
+        "$.counts": "ref(SessionListCounts)?",
         "$.filtersApplied": "const?=[\"true\"]",
         "$.mineOnly": "const?=[\"true\"]",
         "$.needsYouOnly": "const?=[\"true\"]",
@@ -34098,6 +34147,7 @@
         "$": "object",
         "$.archiveStatus": "enum?=[\"\\\"active\\\"\",\"\\\"all\\\"\",\"\\\"archived\\\"\"]",
         "$.contentArchivedOnly": "const?=[\"true\"]",
+        "$.counts": "ref(SessionListCounts)?",
         "$.filtersApplied": "const?=[\"true\"]",
         "$.mineOnly": "const?=[\"true\"]",
         "$.needsYouOnly": "const?=[\"true\"]",
@@ -34140,6 +34190,25 @@
         "$.groups[].unread": "integer!",
         "$.groups[].waiting": "integer?",
         "$.needsYouCount": "integer!"
+      }
+    },
+    "SessionListTreeCount": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.channelId": "string! null",
+        "$.chats": "array!",
+        "$.chats[]": "ref(SessionListChatCount)",
+        "$.children": "integer!",
+        "$.descendants": "integer!",
+        "$.needsYou": "const?=[\"true\"]",
+        "$.recent": "array!",
+        "$.recent[]": "string",
+        "$.root": "ref(SessionListChatCount)!",
+        "$.scheduledTaskId": "string?",
+        "$.siteId": "string?"
       }
     },
     "SessionMachineAccess": {
@@ -43804,6 +43873,8 @@
       "SessionLinkProvider": "type",
       "SessionLinksResponse": "type",
       "SessionLinkWithStatus": "type",
+      "SessionListCounts": "type",
+      "SessionListCountsRequest": "type",
       "sessionListEntry": "value",
       "SessionListEntry": "type",
       "SessionListEntryResponse": "type",
@@ -45668,6 +45739,16 @@
       "ImportArchivedSessionResponse": "type",
       "importExternalWorkspaceArchivedSession": "value",
       "SessionImportedArchive": "type"
+    },
+    "@opengeni/sdk/session-list-counts": {
+      "SESSION_LIST_COUNTS_MAX_IDS": "value",
+      "SessionListChatCount": "type",
+      "SessionListCounts": "type",
+      "SessionListCountsRequest": "type",
+      "SessionListCountState": "value",
+      "SessionListStatusCounts": "type",
+      "SessionListTreeCount": "type",
+      "siteGroupsWithCounts": "value"
     },
     "@opengeni/sdk/session-list-entries": {
       "sessionActivity": "value",

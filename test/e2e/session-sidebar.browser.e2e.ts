@@ -634,6 +634,21 @@ test("an off-page project's first-read error exposes retry and recovers only fou
   expect(calls.map((call) => call.options.cursor)).toEqual([undefined, undefined, "4"]);
 }, 30_000);
 
+test("chats are counted here only while hints name the ones that change", async () => {
+  const counts = async () =>
+    (await listCalls())
+      .filter((call) => call.options.includeTotals)
+      .map((call) => call.options.counts);
+  await openActive();
+  expect(new Set(await counts())).toEqual(new Set([undefined]));
+  // The first hint says the stream is up.
+  await openActive("?hints=1");
+  await page.waitForFunction(() =>
+    window.sessionSidebarQa.listCalls.some((call) => call.options.counts === "all"),
+  );
+  expect((await counts()).at(-1)).toBe("all");
+}, 30_000);
+
 test("a commit hint while Retry is shown rereads the loaded window once Retry succeeds", async () => {
   await openActive("?hints=1");
   const bugfixes = group("Bugfixes");

@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { act } from "react";
+import { act, useEffect, useLayoutEffect } from "react";
 import {
   OPENGENI_API_CONTRACT_REVISION,
   type StreamConnectionState,
   type WorkspaceDraftsChangedEvent,
   type WorkspaceLiveEvent,
+  type WorkspaceSessionListEvent,
 } from "@opengeni/sdk";
 import { useOpenGeni } from "../src/session-context";
 import { useClientConfigFlags } from "../src/hooks/use-client-config-flags";
@@ -62,6 +63,132 @@ describe("OpenGeniProvider deployment contract", () => {
       });
       await flush(20);
       expect(seen.at(-1)).toEqual(drafts(["chat-c"], false));
+    } finally {
+      await rendered.unmount();
+    }
+  });
+
+  test.each(["workspaceSessionListEvent", "workspaceDraftsEvent"] as const)(
+    "%s: a hint that arrives between a render and its effects isn't lost",
+    async (name) => {
+      const hint = (id: string): WorkspaceLiveEvent =>
+        name === "workspaceDraftsEvent"
+          ? {
+              type: "workspace.drafts.changed",
+              workspaceId: WORKSPACE_ID,
+              sessionIds: [id],
+              newSession: false,
+            }
+          : {
+              type: "workspace.sessions.changed",
+              workspaceId: WORKSPACE_ID,
+              available: true,
+              sessionIds: [id],
+            };
+      let deliver: ((event: WorkspaceLiveEvent | null) => void) | undefined;
+      const seen: string[][] = [];
+      function Observe() {
+        const event = useOpenGeni()[name];
+        const first = event?.sessionIds?.[0] === "a";
+        useLayoutEffect(() => {
+          if (first) deliver?.(hint("b"));
+        }, [first]);
+        useEffect(() => {
+          if (event?.sessionIds) seen.push(event.sessionIds);
+          if (!first) return;
+          // Long enough for React to let the next hint in before it renders this one.
+          const until = performance.now() + 20;
+          while (performance.now() < until);
+          deliver?.(hint("c"));
+        }, [event, first]);
+        return null;
+      }
+      const client = fakeClient({
+        getWorkspace: async () => ({ inferenceControl: { revision: 0 } }) as never,
+        streamWorkspaceLiveEvents: (_workspaceId, options) =>
+          (async function* () {
+            while (!options?.signal?.aborted) {
+              const event = await new Promise<WorkspaceLiveEvent | null>((resolve) => {
+                deliver = resolve;
+                options?.signal?.addEventListener("abort", () => resolve(null), { once: true });
+              });
+              if (event) yield event;
+            }
+          })(),
+      });
+      const rendered = await renderComponent(
+        <OpenGeniProvider client={client} workspaceId={WORKSPACE_ID}>
+          <Observe />
+        </OpenGeniProvider>,
+      );
+      const environment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean | undefined };
+      const before = environment.IS_REACT_ACT_ENVIRONMENT;
+      try {
+        await flush(20);
+        // `act` runs effects with their render; a browser lets events in between.
+        environment.IS_REACT_ACT_ENVIRONMENT = false;
+        deliver?.(hint("a"));
+        for (let wait = 0; wait < 100 && !seen.flat().includes("c"); wait += 1) await Bun.sleep(10);
+        expect(seen).toEqual([["a"], ["a", "b", "c"]]);
+      } finally {
+        environment.IS_REACT_ACT_ENVIRONMENT = before;
+        await rendered.unmount();
+      }
+    },
+  );
+
+  test("commit hints that arrive together name every chat, and a later one stands alone", async () => {
+    let deliver: ((events: WorkspaceLiveEvent[]) => void) | undefined;
+    let observed: ReturnType<typeof useOpenGeni>["workspaceSessionListEvent"];
+    function Observe() {
+      observed = useOpenGeni().workspaceSessionListEvent;
+      return null;
+    }
+    const hint = (
+      sessionIds: string[] | null,
+      siteSessionIds?: string[],
+    ): WorkspaceSessionListEvent => ({
+      type: "workspace.sessions.changed",
+      workspaceId: WORKSPACE_ID,
+      available: true,
+      sessionIds,
+      ...(siteSessionIds ? { siteSessionIds } : {}),
+    });
+    const client = fakeClient({
+      getWorkspace: async () => ({ inferenceControl: { revision: 0 } }) as never,
+      streamWorkspaceLiveEvents: (_workspaceId, options) =>
+        (async function* () {
+          options?.onStateChange?.("live");
+          while (!options?.signal?.aborted) {
+            yield* await new Promise<WorkspaceLiveEvent[]>((resolve) => {
+              deliver = resolve;
+              options?.signal?.addEventListener("abort", () => resolve([]), { once: true });
+            });
+          }
+        })(),
+    });
+    const rendered = await renderComponent(
+      <OpenGeniProvider client={client} workspaceId={WORKSPACE_ID}>
+        <Observe />
+      </OpenGeniProvider>,
+    );
+    const together = async (...events: WorkspaceLiveEvent[]) => {
+      await act(async () => deliver?.(events));
+      await flush(20);
+      return observed;
+    };
+    try {
+      await flush(20);
+      expect(await together(hint(["a"]), hint(["b"], ["site-a"]), hint(["a"], ["site-b"]))).toEqual(
+        hint(["a", "b"], ["site-a", "site-b"]),
+      );
+      expect(await together(hint(["c"]))).toEqual(hint(["c"]));
+      // A change that can't be named stays one, wherever in the burst it came.
+      expect(await together(hint(null), hint(["d"]), hint(["e"]))).toEqual(hint(null));
+      expect(await together(hint(["f"]), hint(null))).toEqual(hint(null));
+      expect(await together(hint(["g"]), hint(["h"]))).toEqual(hint(["g", "h"]));
+      const gone = { ...hint(null), available: false };
+      expect(await together(hint(["i"]), gone)).toEqual(gone);
     } finally {
       await rendered.unmount();
     }

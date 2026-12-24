@@ -87,6 +87,7 @@ export default defineConfig({
     "src/session-titles.ts",
     "src/session-activity.ts",
     "src/session-list-entries.ts",
+    "src/session-list-counts.ts",
     "src/organization-model-usage.ts",
     "src/insights-usage.ts",
     "src/console.ts",

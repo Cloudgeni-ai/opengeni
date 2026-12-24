@@ -546,6 +546,8 @@ export function registerSessionCollectionRoutes(app: Hono, deps: SessionRouteDep
           ...(query.search ? { search: query.search } : {}),
           ...(query.pinsOnly ? { pinsOnly: true } : {}),
           ...(query.includeTotals ? { includeTotals: true } : {}),
+          ...(query.counts ? { counts: query.counts } : {}),
+          ...(query.treeStats ? { treeStats: query.treeStats } : {}),
           ...(query.needsYouOnly ? { needsYouOnly: true } : {}),
           ...(query.contentArchivedOnly ? { contentArchivedOnly: true } : {}),
           ...(query.mineOnly ? { mineOnly: true } : {}),

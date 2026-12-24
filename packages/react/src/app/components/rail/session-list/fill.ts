@@ -74,7 +74,6 @@ export function useGroupPagination({
   merged,
   tree,
   branches,
-  rail,
   context,
   listHintsAvailable,
   dirtyScopes,
@@ -87,7 +86,6 @@ export function useGroupPagination({
   merged: RailSessions;
   tree: RailTree;
   branches: RailBranches;
-  rail: RailContextValue;
   context: AppContextValue;
   listHintsAvailable: boolean;
   dirtyScopes: SessionListDirtyScopes;
@@ -107,6 +105,7 @@ export function useGroupPagination({
   const {
     channelsQuery,
     refreshChannels,
+    listReader,
     nextCursor,
     error,
     rootReadRevision,
@@ -230,7 +229,7 @@ export function useGroupPagination({
         const readGeneration = context.sessionChannelProjectionAuthority.beginRead();
         const archiveStatus =
           group.kind === "archived" ? "archived" : browseStatus === "all" ? "active" : browseStatus;
-        const page = await context.client.listSessionSummaryPage(rail.workspaceId, {
+        const page = await listReader.readPage({
           // Server-filtered projects fetch only the displayed step. Client-only
           // discovery groups retain larger pages to avoid empty-match reads.
           limit,
@@ -496,14 +495,13 @@ export function useGroupPagination({
       }
     },
     [
-      context.client,
+      listReader,
       context.sessionChannelProjectionAuthority,
       hierarchyMode,
       pageGeneration,
       paginationBrowseFilter,
       needsYouOnly,
       mineOnly,
-      rail.workspaceId,
       search,
       browseSortBy,
       browseStatus,
