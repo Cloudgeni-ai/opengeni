@@ -308,14 +308,14 @@ test("a custom diff command without headers does not add its lines to another fi
   }
 }, 60_000);
 
-test("a small file keeps its lines after a large one shown by a custom diff command", async () => {
+test("a small file keeps its lines before a large one shown by a custom diff command", async () => {
   const files = (content: string) => [
     ...Array.from({ length: 110 }, (_, index) => ({
       path: `a${String(index).padStart(3, "0")}.txt`,
       content: `${content} ${index}\n`,
     })),
-    { path: "k.txt", content: lines(5_000, content) },
-    { path: "l.lock", content: `${content} lock\n` },
+    { path: "k.txt", content: `${content} small\n` },
+    { path: "l.lock", content: lines(5_000, content) },
     { path: "m.txt", content: `${content} last\n` },
   ];
   const repo = repository(files("old"), files("new"));
@@ -328,8 +328,8 @@ test("a small file keeps its lines after a large one shown by a custom diff comm
   const texts = shown.map((file) =>
     file.hunks.flatMap((hunk) => hunk.lines.map((line) => line.text)),
   );
-  expect(shown.map((file) => file.truncated)).toEqual([true, false, false]);
-  expect(texts).toEqual([[], ["old lock", "new lock"], ["old last", "new last"]]);
+  expect(shown.map((file) => file.truncated)).toEqual([false, true, false]);
+  expect(texts).toEqual([["old small", "new small"], [], ["old last", "new last"]]);
 }, 60_000);
 
 test("a submodule does not get the lines of a file that became a symlink", async () => {
