@@ -787,7 +787,9 @@ The managed-human API surface is:
   also waits for work in private chats the administrator can't open; and
 - `GET|PATCH /v1/organizations/:organizationId/retention-policy`.
 
-Workspace deletion is a hard delete, not an archive or retirement command.
+Workspace deletion is a hard delete, not an archive or retirement command. The
+workspace's stored files go with it, shortly after the commit; a person's
+private files stay ([Site Data](site-data.md#workspace-deletion)).
 Both workspace DELETE routes return `409` when retained audit or other linked
 records prevent deletion; the transaction rolls back and no external schedule
 cleanup runs. Keep that workspace and use the existing key-revocation,

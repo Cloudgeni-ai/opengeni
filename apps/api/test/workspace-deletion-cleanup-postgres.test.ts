@@ -119,6 +119,45 @@ function deps(objectStorage: { bucket: string; deleteObject: (key: string) => Pr
 }
 
 describe("workspace deletion cleanup outbox", () => {
+  test("a deleted workspace's uploaded files leave object storage with a later pass", async () => {
+    if (!client) return;
+    const f = await fixture();
+    const file = async (workspaceId: string) => {
+      const key = `workspaces/${workspaceId}/files/${crypto.randomUUID()}`;
+      await shared!.admin`insert into files (account_id, workspace_id, filename, safe_filename,
+          content_type, size_bytes, bucket, object_key, status)
+        values (${f.accountId}, ${workspaceId}, 'a', 'a', 'text/plain', 1, ${BUCKET}, ${key}, 'ready')`;
+      return key;
+    };
+    const [uploaded, kept] = [await file(f.doomed.id), await file(f.home.id)];
+    const removed: string[] = [];
+    const storage = {
+      bucket: BUCKET,
+      deleteObject: async (key: string) => {
+        removed.push(key);
+      },
+    };
+    await deleteWorkspaceForRequest(deps(storage), {
+      accountId: f.accountId,
+      workspaceId: f.doomed.id,
+    });
+    // The request doesn't wait for them: a workspace can hold very many.
+    expect(removed).not.toContain(uploaded);
+    expect(await outbox(f.doomed.id)).toContainEqual({
+      kind: "object",
+      target_key: uploaded!,
+      bucket: BUCKET,
+      claim_id: null,
+      attempt_count: 0,
+      last_error: null,
+      due: true,
+    });
+    await drainWorkspaceDeletionCleanups({ db: client.db, objectStorage: storage });
+    expect(removed).toContain(uploaded);
+    expect(removed).not.toContain(kept);
+    expect((await outbox(f.doomed.id)).filter((row) => row.kind === "object")).toEqual([]);
+  }, 60_000);
+
   test("objects whose removal fails at deletion stay recorded and are removed by a later pass", async () => {
     if (!client) return;
     const f = await fixture();
