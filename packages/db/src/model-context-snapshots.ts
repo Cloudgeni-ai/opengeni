@@ -7,14 +7,14 @@ import {
 } from "@opengeni/contracts";
 import { and, desc, eq, sql } from "drizzle-orm";
 import type { Database } from "./database";
-import { withRlsContext } from "./database";
+import { askThenWrite, withRlsContext } from "./database";
 import * as schema from "./schema";
 import {
   encodeModelContextSnapshotContent,
   hydrateStoredModelContextSnapshot,
   lockSessionContentShared,
   modelContextSnapshotJsonUtf8Bytes,
-  writeSessionContentBlobs,
+  sessionContentBlobWrites,
   type ModelContextSnapshotContentCache,
 } from "./session-content-blobs";
 
@@ -51,76 +51,62 @@ export async function persistModelContextSnapshot(
   ) {
     throw new RangeError("Model context snapshot exceeds the 16 MiB persist limit");
   }
-  await withRlsContext(
+  const encoded = encodeModelContextSnapshotContent(snapshot, input.contentCache);
+  const { accountId, workspaceId, sessionId } = input;
+  const content = sessionContentBlobWrites(
     db,
-    { accountId: input.accountId, workspaceId: input.workspaceId },
-    async (scopedDb) =>
-      await scopedDb.transaction(async (tx) => {
-        const [attempt] = await tx
-          .select({
-            accountId: schema.sessionTurnAttempts.accountId,
-            workspaceId: schema.sessionTurnAttempts.workspaceId,
-            sessionId: schema.sessionTurnAttempts.sessionId,
-            turnId: schema.sessionTurnAttempts.turnId,
-            executionGeneration: schema.sessionTurnAttempts.executionGeneration,
-          })
-          .from(schema.sessionTurnAttempts)
-          .where(
-            and(
-              eq(schema.sessionTurnAttempts.workspaceId, input.workspaceId),
-              eq(schema.sessionTurnAttempts.id, input.attemptId),
-            ),
-          )
-          .limit(1);
-        if (
-          !attempt ||
-          attempt.accountId !== input.accountId ||
-          attempt.sessionId !== input.sessionId ||
-          attempt.turnId !== input.turnId ||
-          attempt.executionGeneration !== input.executionGeneration
-        ) {
-          throw new ModelContextSnapshotAuthorityError();
-        }
-
-        const now = new Date(snapshot.capturedAt);
-        const encoded = encodeModelContextSnapshotContent(snapshot, input.contentCache);
-        await writeSessionContentBlobs(
-          tx,
-          {
-            accountId: input.accountId,
-            workspaceId: input.workspaceId,
-            sessionId: input.sessionId,
-          },
-          encoded.blobs,
-        );
-        await tx
-          .insert(schema.sessionAttemptModelContextSnapshots)
-          .values({
-            attemptId: input.attemptId,
-            accountId: input.accountId,
-            workspaceId: input.workspaceId,
-            sessionId: input.sessionId,
-            turnId: input.turnId,
-            executionGeneration: input.executionGeneration,
-            requestIndex: snapshot.requestIndex,
-            capturedAt: now,
-            snapshot: encoded.stored,
-            contentRefs: encoded.refs,
-            createdAt: now,
-            updatedAt: now,
-          })
-          .onConflictDoUpdate({
-            target: schema.sessionAttemptModelContextSnapshots.attemptId,
-            set: {
-              requestIndex: snapshot.requestIndex,
-              capturedAt: now,
-              snapshot: encoded.stored,
-              contentRefs: encoded.refs,
-              updatedAt: now,
-            },
-            setWhere: sql`${schema.sessionAttemptModelContextSnapshots.requestIndex} <= ${snapshot.requestIndex}`,
-          });
-      }),
+    { accountId, workspaceId, sessionId },
+    encoded.blobs,
+  );
+  const attempts = schema.sessionTurnAttempts;
+  const capturedAt = new Date(snapshot.capturedAt);
+  const latest = {
+    requestIndex: snapshot.requestIndex,
+    capturedAt,
+    snapshot: encoded.stored,
+    contentRefs: encoded.refs,
+    updatedAt: capturedAt,
+  };
+  await askThenWrite(
+    db,
+    { accountId, workspaceId },
+    {
+      ask: {
+        attempt: sql`select 1 from ${attempts} where ${and(
+          eq(attempts.workspaceId, workspaceId),
+          eq(attempts.id, input.attemptId),
+          eq(attempts.accountId, accountId),
+          eq(attempts.sessionId, sessionId),
+          eq(attempts.turnId, input.turnId),
+          eq(attempts.executionGeneration, input.executionGeneration),
+        )}`,
+        ...content.ask,
+      },
+      write: (answers) => {
+        if (answers.attempt().length === 0) throw new ModelContextSnapshotAuthorityError();
+        return [
+          ...content.write(answers),
+          db
+            .insert(schema.sessionAttemptModelContextSnapshots)
+            .values({
+              attemptId: input.attemptId,
+              accountId,
+              workspaceId,
+              sessionId,
+              turnId: input.turnId,
+              executionGeneration: input.executionGeneration,
+              ...latest,
+              createdAt: capturedAt,
+            })
+            .onConflictDoUpdate({
+              target: schema.sessionAttemptModelContextSnapshots.attemptId,
+              set: latest,
+              setWhere: sql`${schema.sessionAttemptModelContextSnapshots.requestIndex} <= ${snapshot.requestIndex}`,
+            })
+            .getSQL(),
+        ];
+      },
+    },
   );
 }
 
