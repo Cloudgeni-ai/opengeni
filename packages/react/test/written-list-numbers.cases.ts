@@ -100,6 +100,38 @@ export const WRITTEN_LIST_CASES: readonly {
     shown: ["• 2. etasje", "  • four windows"],
   },
   {
+    name: "a second paragraph under a date after a bullet stays its own",
+    source: "- 3. november\n\n     More text",
+    shown: ["• 3. november", "  More text"],
+  },
+  {
+    name: "a second paragraph under the bullet stays its own",
+    source: "- 3. november\n\n  More text",
+    shown: ["• 3. november", "  More text"],
+  },
+  {
+    name: "text on the line after the number",
+    source: "- 3.\n     november",
+    shown: ["• 3. november"],
+  },
+  {
+    name: "several numbers in a row keep their order",
+    source: "- 3. 2. 1. Go",
+    shown: ["• 3. 2. 1. Go"],
+  },
+  {
+    name: "numbers in a row with their text in a paragraph below",
+    source: "- 2. 1.\n\n     npm",
+    shown: ["• 2. 1.", "  npm"],
+  },
+  { name: "a parenthesis after the number", source: "- 3) november", shown: ["• 3) november"] },
+  { name: "a tab after the number", source: "- 3.\tnovember", shown: ["• 3. november"] },
+  {
+    name: "a list that starts below its bullet stays a list",
+    source: "-\n  3. november",
+    shown: ["•", "  3. november"],
+  },
+  {
     name: "a list inside a quote",
     source: "> 3. november\n> 10. november",
     shown: ["3. november", "10. november"],

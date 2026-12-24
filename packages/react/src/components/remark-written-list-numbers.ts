@@ -18,6 +18,7 @@ type MdNode = {
   type: string;
   value?: string | undefined;
   ordered?: boolean | null | undefined;
+  spread?: boolean | null | undefined;
   position?: { start: MdPoint; end: MdPoint } | undefined;
   data?: { hProperties?: Record<string, unknown> } | undefined;
   children?: MdNode[] | undefined;
@@ -45,6 +46,9 @@ function walk(node: MdNode, source: string): void {
       node.position?.start.line === child.position?.start.line;
     const numbers = writtenListNumbers(markers, { afterMarker });
     if (numbers === null) {
+      // The blank line between the item's blocks now lies in the item that
+      // holds it; without it they would run together on one line.
+      if (items.some((item) => item.spread)) node.spread = true;
       node.children.splice(
         index,
         1,
@@ -73,19 +77,21 @@ function asText(item: MdNode, marker: WrittenListMarker, source: string): MdNode
   const [first, ...rest] = item.children ?? [];
   const paragraph = first?.type === "paragraph" ? first : undefined;
   const start = item.position!.start;
+  const sameLine = paragraph?.position?.start.line === start.line;
   // The space between the marker and its text belongs to the text again. The
   // source position lets streamed text fade in like the text around it.
-  const end =
-    paragraph?.position?.start.line === start.line
-      ? paragraph.position.start
-      : {
-          line: start.line,
-          column: start.column + marker.marker.length,
-          offset: start.offset! + marker.marker.length,
-        };
+  const end = sameLine
+    ? paragraph!.position!.start
+    : {
+        line: start.line,
+        column: start.column + marker.marker.length,
+        offset: start.offset! + marker.marker.length,
+      };
+  // Text that starts on a later line still needs a space after the marker.
+  const space = paragraph && !sameLine ? " " : "";
   const lead: MdNode = {
     type: "text",
-    value: source.slice(start.offset, end.offset),
+    value: source.slice(start.offset, end.offset) + space,
     position: { start, end },
   };
   if (!paragraph) {

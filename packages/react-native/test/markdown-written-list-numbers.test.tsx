@@ -110,6 +110,26 @@ describe("native Markdown shows the numbers a list was written with", () => {
     });
   }
 
+  test("a message with math shows the written numbers too", async () => {
+    expect(await shown("10. november\n3. november\n\nThen $$x^2$$.")).toEqual(
+      expect.arrayContaining(["10. november", "3. november"]),
+    );
+    expect(await shown("- 3. november\n\nThen $$x^2$$.")).toContain("• 3. november");
+  });
+
+  test("a number before a code block stays above it", async () => {
+    const renderer = createWebMarkdownRenderer();
+    const r = await renderComponent(
+      <NativeTimelineThemeProvider scheme="light">
+        {renderer("- 3.\n     ```\n     npm\n     ```", { tone: "body" } as Parameters<
+          typeof renderer
+        >[1])}
+      </NativeTimelineThemeProvider>,
+    );
+    expect(r.container.textContent).toMatch(/^3\..*npm/s);
+    await r.unmount();
+  });
+
   test("a date after a bullet never becomes a list while it streams in", async () => {
     const source = "- 3. november: 2,5 timer\n- 10. november: 3,5 timer";
     for (let end = 3; end <= source.length; end += 1) {

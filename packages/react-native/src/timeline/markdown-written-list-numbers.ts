@@ -69,7 +69,14 @@ export function markdownItWrittenListNumbers(md: Parser): void {
         removed.add(item.open).add(item.close);
         const { marker } = markers[index]!;
         let first = item.open + 1;
-        while (removed.has(first)) first += 1;
+        // Only inside this item: what follows an empty one is not its text.
+        while (first < item.close && removed.has(first) && !inserted.has(first)) first += 1;
+        // The number of a list inside this one, already put back on its own.
+        const number = inserted.get(first)?.[1];
+        if (number) {
+          number.content = `${marker} ${number.content}`;
+          return;
+        }
         const inline = state.tokens[first + 1];
         if (state.tokens[first]?.type === "paragraph_open" && inline?.type === "inline") {
           inline.content = `${marker} ${inline.content}`;
