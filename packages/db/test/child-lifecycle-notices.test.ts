@@ -48,6 +48,7 @@ import {
   withWorkspaceSessionActivityRls,
   type SessionSystemUpdateOutboxDelivery,
 } from "../src/index";
+import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
@@ -2675,9 +2676,14 @@ describe("child lifecycle notices", () => {
 describe("a worker that can't start", () => {
   type Reason = Parameters<typeof blockSessionWorkBeforeAttemptClaim>[2]["reason"];
   /** What the workflow does when a claim is refused for good. */
-  async function refuse(grant: Grant, sessionId: string, reason: Reason) {
+  async function refuse(
+    grant: Grant,
+    sessionId: string,
+    reason: Reason = "initiator_membership_required",
+    turnIds?: string[],
+  ) {
     const peek = await peekSessionWork(client.db, grant.workspaceId, sessionId, true);
-    if (peek.kind !== "runnable" || !peek.admissionFence) throw new Error("nothing to claim");
+    if (!("admissionFence" in peek) || !peek.admissionFence) throw new Error("nothing to claim");
     const blocked = await blockSessionWorkBeforeAttemptClaim(client.db, grant.workspaceId, {
       accountId: grant.accountId,
       sessionId,
@@ -2686,8 +2692,33 @@ describe("a worker that can't start", () => {
       fence: peek.admissionFence,
       reason,
       sqlState: "42501",
+      ...(turnIds ? { turnIds } : {}),
     });
     expect(blocked.action).toBe("blocked");
+    return blocked.parentNoticeKey ?? null;
+  }
+  const accessBack = (grant: Grant) =>
+    releaseSessionAdmissionBlocksAfterAccessChange(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      change: "membership",
+    });
+  async function claim(grant: Grant, session: Started["session"]): Promise<Started> {
+    const peek = await peekSessionWork(client.db, grant.workspaceId, session.id);
+    const attemptId = crypto.randomUUID();
+    const claimed = await claimSessionWorkForAttempt(client.db, grant.workspaceId, {
+      sessionId: session.id,
+      workflowId: `session-${session.id}`,
+      workflowRunId: crypto.randomUUID(),
+      attemptId,
+      dispatchId: crypto.randomUUID(),
+      trigger:
+        peek.kind === "approval-pending"
+          ? { kind: "approval", triggerEventId: peek.triggerEventId }
+          : { kind: "next" },
+    });
+    if (claimed.action !== "claimed") throw new Error("turn was not claimed");
+    return { session, turn: claimed.turn, attemptId };
   }
   const notices = async (sessionId: string) => [
     ...(await shared.admin<{ dedupe_key: string; summary: string }[]>`
@@ -2732,9 +2763,10 @@ describe("a worker that can't start", () => {
       "runnable",
     );
 
-    await refuse(grant, child.id, reason);
+    const key = await refuse(grant, child.id, reason);
     const [notice, ...more] = await notices(child.id);
     expect(more).toEqual([]);
+    expect(notice!.dedupe_key).toBe(key!);
     expect(notice!.summary).toBe(
       `Worker ${child.id} can't start: ${why} No result comes until then.`,
     );
@@ -2757,22 +2789,117 @@ describe("a worker that can't start", () => {
 
     // An access change lets it try again, and it is refused again: no news.
     if (reason !== "initiator_membership_required") return;
-    const released = await releaseSessionAdmissionBlocksAfterAccessChange(client.db, {
-      accountId: grant.accountId,
-      workspaceId: grant.workspaceId,
-      change: "membership",
-    });
-    expect(released.released.map(({ sessionId }) => sessionId)).toEqual([child.id]);
-    await refuse(grant, child.id, reason);
+    const { released } = await accessBack(grant);
+    expect(released.map(({ sessionId }) => sessionId)).toEqual([child.id]);
+    expect(await refuse(grant, child.id, reason)).toBeNull();
     expect(await notices(child.id)).toHaveLength(1);
     // Another cause is.
-    await releaseSessionAdmissionBlocksAfterAccessChange(client.db, {
-      accountId: grant.accountId,
-      workspaceId: grant.workspaceId,
-      change: "membership",
-    });
+    await accessBack(grant);
     await refuse(grant, child.id, "personal_resource_grant_required");
     expect(await notices(child.id)).toHaveLength(2);
+  });
+
+  test("a follow-up refused after its first message ran is news again", async () => {
+    const grant = await workspace();
+    const parent = await startSession(grant, { message: "lead" });
+    const child = await queueSession(grant, { parent, message: "work" });
+    const first = await refuse(grant, child.id);
+    await accessBack(grant);
+    await settleIdle(grant, await claim(grant, child));
+
+    // The follow-up has no message of its own yet, so the block is on the last one.
+    const added = await addSessionSystemUpdate(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: child.id,
+      kind: "agent_message",
+      classification: "info",
+      sourceId: parent.session.id,
+      dedupeKey: crypto.randomUUID(),
+      summary: "One more thing",
+      claudeProviderAccountAuthoritySnapshot:
+        WORKSPACE_CLAUDE_PROVIDER_ACCOUNT_AUTHORITY_SNAPSHOT_V1,
+      payload: { type: "agent_message", text: "One more thing", operationId: crypto.randomUUID() },
+    });
+    expect(added.added).toBe(true);
+    const second = await refuse(grant, child.id);
+    expect(second).not.toBeNull();
+    expect(second).not.toBe(first);
+    // Tried again in vain before it starts: still one.
+    await accessBack(grant);
+    expect(await refuse(grant, child.id)).toBeNull();
+  });
+
+  test("an answered question whose answer can't go on is told, and so is the message after it", async () => {
+    const grant = await workspace();
+    const parent = await startSession(grant, { message: "lead" });
+    const child = await startSession(grant, { parent, message: "work" });
+    const { requestId } = await freezeChild(grant, child);
+    const waiting = await enqueueSessionTurnForTest(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: child.session.id,
+      triggerEventId: crypto.randomUUID(),
+      temporalWorkflowId: `session-${child.session.id}`,
+      source: "user",
+      prompt: "and this",
+      resources: [],
+      tools: [],
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      sandboxBackend: "none",
+      metadata: {},
+      initiator: { kind: "subject", subjectId: grant.subjectId },
+    });
+    const answered = await acceptSessionHumanInputResponse(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: child.session.id,
+      requestId,
+      response: {
+        outcome: "answered",
+        answers: [{ questionId: "environment", values: ["staging"] }],
+      },
+      respondedBy: grant.subjectId,
+    });
+    expect(answered.action).toBe("accepted");
+
+    const key = (await refuse(grant, child.session.id))!;
+    const blocked = (await outbox(grant, key))!;
+    expect(blocked.payload).toMatchObject({ childTurnId: child.turn.id });
+    // The answer reaches the parent after the block: it settles the question alone.
+    const question = (await outbox(
+      grant,
+      childRequiresActionDedupeKey({
+        childSessionId: child.session.id,
+        turnId: child.turn.id,
+        turnGeneration: child.turn.executionGeneration,
+      }),
+    ))!;
+    const resolved = (await outbox(
+      grant,
+      childRequiresActionResolvedDedupeKey({
+        childSessionId: child.session.id,
+        turnId: child.turn.id,
+        turnGeneration: child.turn.executionGeneration,
+        requestId,
+        approvalId: null,
+      }),
+    ))!;
+    for (const row of [question, blocked, resolved]) await deliver(row);
+    const states = await shared.admin<{ dedupe_key: string; state: string }[]>`
+      select dedupe_key, state from session_system_updates
+      where session_id = ${parent.session.id}`;
+    expect(Object.fromEntries(states.map((row) => [row.dedupe_key, row.state]))).toEqual({
+      [question.dedupeKey]: "superseded",
+      [blocked.dedupeKey]: "pending",
+      [resolved.dedupeKey]: "pending",
+    });
+
+    await accessBack(grant);
+    await settleIdle(grant, await claim(grant, child.session));
+    const later = (await refuse(grant, child.session.id, undefined, [waiting.id]))!;
+    expect((await outbox(grant, later))!.payload).toMatchObject({ childTurnId: waiting.id });
   });
 
   test("a chat nobody started from another has nobody to tell", async () => {

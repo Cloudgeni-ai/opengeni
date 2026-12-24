@@ -82,15 +82,24 @@ export function childRequiresActionDedupeKey(input: {
 }
 
 /**
- * One notice per message and cause: a block that an access change releases and
- * the next start puts back is not news to the parent.
+ * One notice for each time a message can't go on, and cause: a block that an
+ * access change releases and the next start puts back is not news to the
+ * parent. Once the message has run, a later block is.
  */
 export function childAdmissionBlockedDedupeKey(input: {
   childSessionId: string;
   turnId: string;
+  turnGeneration: number;
   reason: StoredSessionAdmissionBlock["reason"];
 }): string {
-  return `${CHILD_LIFECYCLE_DEDUPE_PREFIX.requiresAction}:${input.childSessionId}:${input.turnId}:admission:${input.reason}`;
+  return `${CHILD_LIFECYCLE_DEDUPE_PREFIX.requiresAction}:${input.childSessionId}:${input.turnId}:admission:${input.reason}:${input.turnGeneration}`;
+}
+
+/** A `child_requires_action` of a child that can't start: there is nothing to answer. */
+export function isChildAdmissionBlockedNotice(
+  payload: Pick<ChildRequiresActionPayload, "requests" | "truncated">,
+): boolean {
+  return payload.requests.length === 0 && !payload.truncated;
 }
 
 export function childRequiresActionResolvedDedupeKey(input: {

@@ -858,7 +858,8 @@ export async function enqueueChildRequiresActionOutboxTx(
  * A child whose next message can't start (`admission-blocks.ts`) has no turn
  * that could report, so its parent would wait for a result that never comes.
  * It is the same kind of notice as an open question, with nothing to answer: a
- * person removes the cause, and the message then starts by itself.
+ * person removes the cause, and the message then starts by itself. Returns the
+ * key of a new notice, so that the caller can deliver it at once.
  */
 export async function enqueueChildAdmissionBlockedOutboxTx(
   tx: Database,
@@ -869,19 +870,16 @@ export async function enqueueChildAdmissionBlockedOutboxTx(
     turnGeneration: number;
     reason: StoredSessionAdmissionBlock["reason"];
   },
-): Promise<boolean> {
-  if (!session.parentSessionId || !childLifecycleNoticesEnabled()) return false;
+): Promise<string | null> {
+  if (!session.parentSessionId || !childLifecycleNoticesEnabled()) return null;
   const route = await childRequiresActionRouteTx(tx, workspaceId, {
     ...session,
     parentSessionId: session.parentSessionId,
   });
   const summary = childAdmissionBlockedSummary(session.id, input.reason);
-  return await enqueueChildLifecycleNoticeOutboxTx(tx, workspaceId, session, {
-    dedupeKey: childAdmissionBlockedDedupeKey({
-      childSessionId: session.id,
-      turnId: input.turnId,
-      reason: input.reason,
-    }),
+  const dedupeKey = childAdmissionBlockedDedupeKey({ childSessionId: session.id, ...input });
+  const enqueued = await enqueueChildLifecycleNoticeOutboxTx(tx, workspaceId, session, {
+    dedupeKey,
     kind: "child_requires_action",
     classification: "action_required",
     summary: route.escalatedFromSessionId
@@ -899,6 +897,7 @@ export async function enqueueChildAdmissionBlockedOutboxTx(
     lineage: { turnId: input.turnId },
     route,
   });
+  return enqueued ? dedupeKey : null;
 }
 
 export async function enqueueChildRequiresActionResolvedOutboxTx(

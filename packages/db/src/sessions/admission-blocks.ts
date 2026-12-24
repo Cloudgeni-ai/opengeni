@@ -23,11 +23,14 @@ import {
 import { mapEvent } from "./event-rows";
 import { markSteersRefused, selectQueuedSessionClaimBatch } from "./system-update-batches";
 
-/** The message a block holds back: the refused one, else the chat's next or newest. */
+/**
+ * The message a block holds back: the refused one, else the one that was about
+ * to go on after an answer, else the chat's next or newest.
+ */
 async function blockedTurn(
   tx: Database,
   workspaceId: string,
-  sessionId: string,
+  session: { id: string; activeTurnId: string | null },
   turnIds: readonly string[] | undefined,
 ) {
   const turns = schema.sessionTurns;
@@ -37,11 +40,12 @@ async function blockedTurn(
     .where(
       and(
         eq(turns.workspaceId, workspaceId),
-        eq(turns.sessionId, sessionId),
+        eq(turns.sessionId, session.id),
         turnIds?.length ? inArray(turns.id, [...turnIds]) : undefined,
       ),
     )
     .orderBy(
+      ...(session.activeTurnId ? [desc(eq(turns.id, session.activeTurnId))] : []),
       desc(sql`${turns.status} = 'queued'`),
       sql`case when ${turns.status} = 'queued' then ${turns.position} end`,
       desc(turns.createdAt),
@@ -74,7 +78,12 @@ export async function blockSessionWorkBeforeAttemptClaim(
      * release: then no Steer is marked refused and the chat is parked. */
     turnIds?: readonly string[];
   },
-): Promise<{ action: "blocked" | "stale" | "terminal"; events: SessionEvent[] }> {
+): Promise<{
+  action: "blocked" | "stale" | "terminal";
+  events: SessionEvent[];
+  /** The notice to the parent chat that this block wrote, to deliver at once. */
+  parentNoticeKey?: string;
+}> {
   return retrySessionActivityRls(
     db,
     workspaceId,
@@ -216,17 +225,27 @@ export async function blockSessionWorkBeforeAttemptClaim(
               eq(schema.sessions.id, input.sessionId),
             ),
           );
+        let parentNoticeKey: string | null = null;
         if (session.parentSessionId) {
           const txDb = tx as unknown as Database;
-          const turn = await blockedTurn(txDb, workspaceId, session.id, input.turnIds);
+          const turn = await blockedTurn(txDb, workspaceId, session, input.turnIds);
           if (turn)
-            await enqueueChildAdmissionBlockedOutboxTx(txDb, workspaceId, session, {
-              turnId: turn.id,
-              turnGeneration: turn.executionGeneration,
-              reason: input.reason,
-            });
+            parentNoticeKey = await enqueueChildAdmissionBlockedOutboxTx(
+              txDb,
+              workspaceId,
+              session,
+              {
+                turnId: turn.id,
+                turnGeneration: turn.executionGeneration,
+                reason: input.reason,
+              },
+            );
         }
-        return { action: "blocked", events: [mapEvent(event!)] };
+        return {
+          action: "blocked",
+          events: [mapEvent(event!)],
+          ...(parentNoticeKey ? { parentNoticeKey } : {}),
+        };
       }),
   );
 }
