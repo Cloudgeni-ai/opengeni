@@ -27,6 +27,7 @@ import {
   addExternalWorkspaceMemberForRequest,
   controlHumanWorkspace,
   controlHumanWorkspaceTimer,
+  credentialWorkspaceLimit,
   getManagedAuthRequestActorEpoch,
   hasPermission,
   isDeveloperSetupApiKeyContext,
@@ -41,6 +42,7 @@ import {
   requireLimit,
   requireWorkspaceContributorGrant,
   requireWorkspaceSettingsGrant,
+  requireWorkspaceWithinLimit,
   resolveMemberExecutionDefault,
 } from "@opengeni/core";
 import {
@@ -272,13 +274,7 @@ function registerWorkspaceCollectionRoutes(app: Hono, deps: ApiRouteDeps): void 
         if (existing.accountId !== payload.accountId || existing.kind !== "shared") {
           throw new WorkspaceExternalIdentityConflictError();
         }
-        const authority = accountScopedApiKeyWorkspaceAuthority(context);
-        if (authority && !organizationWorkspaceInScope(authority.workspaceScope, existing.id))
-          throw new ClassifiedRefusal(
-            403,
-            "workspace is outside organization key scope",
-            "organization_key_workspace_out_of_scope",
-          );
+        requireExistingWorkspaceInScope(context, existing.id);
         return c.json(
           EnsureWorkspaceResponse.parse({
             workspace: existing,
@@ -307,18 +303,9 @@ function registerWorkspaceCollectionRoutes(app: Hono, deps: ApiRouteDeps): void 
       const response = EnsureWorkspaceResponse.parse(result);
       if (result.created) {
         await markProductManagedWorkspace(deps, context, payload.accountId, result.workspace.id);
+      } else {
+        requireExistingWorkspaceInScope(context, result.workspace.id);
       }
-      const authority = accountScopedApiKeyWorkspaceAuthority(context);
-      if (
-        !result.created &&
-        authority &&
-        !organizationWorkspaceInScope(authority.workspaceScope, result.workspace.id)
-      )
-        throw new ClassifiedRefusal(
-          403,
-          "workspace is outside organization key scope",
-          "organization_key_workspace_out_of_scope",
-        );
       return result.created ? c.json(response, 201) : c.json(response);
     } catch (error) {
       if (error instanceof WorkspaceExternalIdentityConflictError) {
@@ -771,6 +758,18 @@ function refusePersonalWorkspaceIdentity(externalSource: string | null | undefin
 // A persona override that is null or trims to empty collapses to null (use the
 // deployment default). Otherwise the template is stored verbatim so the runtime
 // can substitute the non-bypassable CORE at its {{core}} marker.
+/** An external ID finds any workspace in the organization; a limited credential gets only its own. */
+function requireExistingWorkspaceInScope(context: AccessContext, workspaceId: string): void {
+  const key = accountScopedApiKeyWorkspaceAuthority(context);
+  if (key && !organizationWorkspaceInScope(key.workspaceScope, workspaceId))
+    throw new ClassifiedRefusal(
+      403,
+      "workspace is outside organization key scope",
+      "organization_key_workspace_out_of_scope",
+    );
+  requireWorkspaceWithinLimit(credentialWorkspaceLimit(context), workspaceId);
+}
+
 function normalizeAgentInstructions(value: string | null): string | null {
   if (value === null) {
     return null;
