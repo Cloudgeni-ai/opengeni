@@ -6,6 +6,7 @@ import {
   buildOpenGeniAgent,
   prepareAgentTools,
 } from "../src/index";
+import { McpToolCallObservation, mcpStreamableHttpClientOptions } from "../src/mcp-client";
 
 // A connector action that failed after it was sent may still have happened. The
 // agent then reads that the outcome is uncertain, over the real MCP transport;
@@ -19,8 +20,8 @@ const json = (body: unknown, status = 200) =>
     headers: { "content-type": "application/json" },
   });
 const result = (id: number, value: unknown) => json({ jsonrpc: "2.0", id, result: value });
-const error = (id: number, code: number, data?: unknown) =>
-  json({ jsonrpc: "2.0", id, error: { code, message: "refused by the test", data } });
+const error = (id: number, code: number, data?: unknown, message = "refused by the test") =>
+  json({ jsonrpc: "2.0", id, error: { code, message, data } });
 
 function startServer(server: Server) {
   let calls = 0;
@@ -51,6 +52,7 @@ function startServer(server: Server) {
               description: "Finds a mail.",
               annotations: { readOnlyHint: true },
             },
+            { ...tool, name: "task", execution: { taskSupport: "required" } },
           ],
         });
       }
@@ -65,7 +67,7 @@ function startServer(server: Server) {
 
 async function read(
   server: Server,
-  options: { tool?: "send" | "find"; managed?: boolean; stopFirst?: boolean } = {},
+  options: { tool?: "send" | "find" | "task"; managed?: boolean; stopFirst?: boolean } = {},
 ) {
   const provider = startServer(server);
   const settled: string[] = [];
@@ -129,14 +131,44 @@ const mayHaveRun: Record<string, Server> = {
   "an internal error, whatever its details say": {
     call: ({ id }) => error(id, -32_603, { status: 404, code: -32_602 }),
   },
+  // Servers built with older versions of the official SDK check the answer themselves.
+  "an answer the server finds incomplete": {
+    call: ({ id }) =>
+      error(
+        id,
+        -32_602,
+        undefined,
+        "MCP error -32602: Tool send has an output schema but no structured content was provided",
+      ),
+  },
+  "an answer the server's own schema refuses": {
+    call: ({ id }) =>
+      error(id, -32_602, undefined, "Invalid structured content for tool send: Expected number"),
+  },
   "an answer its schema refuses": {
     call: ({ id }) => result(id, { content: [], structuredContent: { id: "17" } }),
   },
+  "an answer without what its schema promises": {
+    call: ({ id }) => result(id, { content: [{ type: "text", text: "Sent." }] }),
+  },
+  "a status that refuses nothing": { call: () => new Response(null, { status: 304 }) },
 };
 
 const didNotRun: Record<string, Server> = {
   "arguments the server refuses": { call: ({ id }) => error(id, -32_602) },
   "a tool the server does not have": { call: ({ id }) => error(id, -32_601) },
+  "a message the server can't read": { call: ({ id }) => error(id, -32_700) },
+  "an invalid request": { call: ({ id }) => error(id, -32_600) },
+  "a capability the client lacks": { call: ({ id }) => error(id, -32_021) },
+  "a protocol version the server doesn't know": { call: ({ id }) => error(id, -32_022) },
+  "a page the person must open first": { call: ({ id }) => error(id, -32_042) },
+  "a permission the sign-in lacks": {
+    call: () =>
+      new Response("forbidden", {
+        status: 403,
+        headers: { "www-authenticate": 'Bearer error="insufficient_scope"' },
+      }),
+  },
   "a request the server refuses": { call: () => new Response("bad request", { status: 400 }) },
   "too many requests": { call: () => new Response("slow down", { status: 429 }) },
 };
@@ -168,6 +200,32 @@ describe("a connector action that failed", () => {
     expect(text).toContain(TRY_AGAIN);
     expect(text).not.toContain(UNCERTAIN);
     expect(calls).toBe(0);
+  });
+
+  test("a tool the client can't run may be called again, and was never sent", async () => {
+    const { text, calls } = await read({ call: never }, { tool: "task" });
+    expect(text).toContain("requires task-based execution");
+    expect(text).toContain(TRY_AGAIN);
+    expect(text).not.toContain(UNCERTAIN);
+    expect(calls).toBe(0);
+  });
+
+  test("only the last of a call's requests decides whether it was refused", async () => {
+    const statuses = [404, 502, 404, 202];
+    const { url, http } = startServer({
+      call: () => new Response("no", { status: statuses.shift()! }),
+    });
+    const sdk = await mcpStreamableHttpClientOptions({ firstParty: false }).mcpClientModule!();
+    const transport = new sdk.StreamableHTTPClientTransport(new URL(url));
+    const observation = new McpToolCallObservation();
+    const send = async (id: number) => {
+      const request = { jsonrpc: "2.0" as const, id, method: "tools/call", params: {} };
+      await observation.run(() => transport.send(request)).catch(() => {});
+      return observation.refused;
+    };
+    const refused = [await send(1), await send(2), await send(3), await send(4)];
+    expect(refused).toEqual([true, false, true, false]);
+    await http.stop(true);
   });
 
   test("a tool that only reads may be called again", async () => {

@@ -131,19 +131,19 @@ export function recoverableIntegrationFailure(
   }
 }
 
-const refusedMcpCalls = new WeakSet<object>();
+const mcpCallsNotRun = new WeakSet<object>();
 
-/** Remembers that the server answered this failed call without running it. */
-export function markMcpCallRefused(error: unknown): void {
-  if (typeof error === "object" && error !== null) refusedMcpCalls.add(error);
+/** Remembers that this failed call was refused without running the tool. */
+export function markMcpCallNotRun(error: unknown): void {
+  if (typeof error === "object" && error !== null) mcpCallsNotRun.add(error);
 }
 
 /**
  * Whether a tool may have run although its call failed with this error. Only a
- * request that never left and a call the server refused are known not to have.
+ * request that never left and a call that was refused are known not to have.
  */
 export function mcpCallMayHaveRun(error: unknown): boolean {
-  if (typeof error === "object" && error !== null && refusedMcpCalls.has(error)) return false;
+  if (typeof error === "object" && error !== null && mcpCallsNotRun.has(error)) return false;
   return !isMcpRequestNotSentError(error);
 }
 

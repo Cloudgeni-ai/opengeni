@@ -299,8 +299,7 @@ function connectorActionGatewayLifecycle(input: {
           requestId = admission.managed ? admission.requestId : null;
         },
         complete: async (settlement) => {
-          const asking = modelInvocation?.mcpInput;
-          if (settlement.outcome === "failed" && !asking?.requested) {
+          if (settlement.outcome === "failed") {
             const { error } = settlement;
             const outcome = connectorActionOutcome(error);
             if (outcome === "uncertain" && !input.saysOnlyReads && mcpCallMayHaveRun(error)) {
@@ -308,6 +307,7 @@ function connectorActionGatewayLifecycle(input: {
             }
           }
           if (!requestId) return;
+          const asking = modelInvocation?.mcpInput;
           if (asking?.requested) {
             try {
               await input.connectorActionPolicy!.complete({ requestId, outcome: "input_required" });

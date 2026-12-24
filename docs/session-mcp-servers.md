@@ -415,6 +415,10 @@ own schema refuses. The agent reads that the outcome is uncertain and is told
 not to retry. It is asked to try again only when the tool is known not to have
 run (the request never left, or the server refused it with a protocol error or a
 4xx status other than 408), or when the server lists the tool as only reading.
+Two refusals still read as uncertain, to be on the safe side: a protocol error
+the MCP specification doesn't define for a request that wasn't run, also when it
+comes with a 400, and Invalid params about the tool's own output, which servers
+built with older SDKs send after the tool has run.
 
 Child inheritance is a create-time snapshot, not a live credential link. A
 static encrypted header map is copied as ciphertext and starts at credential

@@ -2,14 +2,18 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import type { MCPServerStreamableHttp } from "@openai/agents";
 import { McpToolListRepair } from "./mcp-list-repair";
-import { inspectMcpTransportError } from "./mcp/transport-errors";
 
 type MCPServerStreamableHttpOptions = ConstructorParameters<typeof MCPServerStreamableHttp>[0];
 
 const toolCallObservations = new AsyncLocalStorage<McpToolCallObservation>();
 
+/** JSON-RPC's Invalid request. */
+const INVALID_REQUEST = -32_600;
+
 export class McpToolCallObservation {
   wireInvalidParams = false;
+  /** The call was handed to the network at least once. */
+  sent = false;
   /** The server answered that it did not run the call. */
   refused = false;
   readonly cleanups: Array<() => void> = [];
@@ -18,20 +22,28 @@ export class McpToolCallObservation {
     return toolCallObservations.run(this, call);
   }
 
+  /** Whether the tool is known not to have run although its call failed with this error. */
+  didNotRun(error: unknown): boolean {
+    if (this.sent) return this.refused;
+    // The client refuses a tool that only runs as a task before it sends anything.
+    try {
+      return (error as { code?: unknown } | null)?.code === INVALID_REQUEST;
+    } catch {
+      return false; // An error's own getter may throw.
+    }
+  }
+
   close(): void {
     for (const cleanup of this.cleanups.splice(0)) cleanup();
   }
 }
 
-/** An HTTP answer that refuses the request; a 408 can also come from work that took too long. */
-function refusedByHttpStatus(error: unknown): boolean {
-  const { complete, httpStatuses } = inspectMcpTransportError(error);
-  return (
-    complete &&
-    httpStatuses.length > 0 &&
-    httpStatuses.every((status) => status >= 400 && status < 500 && status !== 408)
-  );
-}
+/**
+ * Servers built with the official TypeScript SDK before 1.21 check a tool's
+ * answer after the tool has run, and refuse it with Invalid params, the code
+ * they also use for wrong arguments. Only the text tells the two apart.
+ */
+const OUTPUT_REFUSED = /structured content/i;
 
 /**
  * MCP client protocol selection for streamable HTTP servers.
@@ -77,9 +89,12 @@ function loadMcpClientModule(): Promise<McpClientModule> {
         const observation = this.toolCalls.get(message.id);
         if (!observation) return;
         this.toolCalls.delete(message.id);
-        observation.wireInvalidParams =
-          "error" in message && message.error.code === sdk.ProtocolErrorCode.InvalidParams;
-        observation.refused = "error" in message && refusals.has(message.error.code);
+        const refusal =
+          "error" in message && !OUTPUT_REFUSED.test(message.error.message)
+            ? message.error.code
+            : undefined;
+        observation.wireInvalidParams = refusal === sdk.ProtocolErrorCode.InvalidParams;
+        observation.refused = refusal !== undefined && refusals.has(refusal);
       };
 
       override async send(...args: Parameters<StreamableHTTPClientTransport["send"]>) {
@@ -97,6 +112,7 @@ function loadMcpClientModule(): Promise<McpClientModule> {
         const { id } = message;
         scope.wireInvalidParams = false;
         scope.refused = false;
+        scope.sent = true;
         this.toolCalls.set(id, scope);
         scope.cleanups.push(() => {
           if (this.toolCalls.get(id) === scope) this.toolCalls.delete(id);
@@ -104,7 +120,13 @@ function loadMcpClientModule(): Promise<McpClientModule> {
         try {
           await super.send(...args);
         } catch (error) {
-          scope.refused = refusedByHttpStatus(error);
+          // A 408 can also come from work that took too long.
+          scope.refused =
+            error instanceof sdk.InsufficientScopeError ||
+            (error instanceof sdk.SdkHttpError &&
+              error.status >= 400 &&
+              error.status < 500 &&
+              error.status !== 408);
           throw error;
         }
       }
