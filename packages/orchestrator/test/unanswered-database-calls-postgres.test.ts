@@ -277,4 +277,37 @@ describe("a turn worker whose pickup is never answered", () => {
       await runner.shutdown();
     }
   }, 60_000);
+
+  test("does not stay unready once admission has no slot to ask with", async () => {
+    if (!client) return;
+    const queue = "unanswered-no-slot";
+    const silent = silentDatabase(PICKUP, 1);
+    const slots = fixedTurnAdmission(1);
+    let refused = false;
+    const runner = new PostgresTurnRunner({
+      db: silent.db,
+      taskQueue: queue,
+      activities: { run: async () => {} },
+      turn: { activityType: "run", workflowType: "session" },
+      admission: {
+        tryReserveSlot: (context) => (refused ? null : slots.tryReserveSlot(context)),
+        releaseSlot: (context) => slots.releaseSlot(context),
+        markSlotUsed: (context) => slots.markSlotUsed(context),
+      },
+      leaseMs: LEASE_MS,
+      renewEveryMs: 300,
+      pollMs: 100,
+    });
+    runner.start();
+    try {
+      await until(() => silent.held() > 0);
+      // Memory runs short while the pickup hangs: no later pickup can answer.
+      refused = true;
+      await until(() => !runner.health().ok);
+      await until(() => runner.health().ok);
+    } finally {
+      silent.answer();
+      await runner.shutdown();
+    }
+  }, 60_000);
 });

@@ -172,7 +172,7 @@ export class PostgresTurnRunner {
   private cancelling = false;
   private stopped = false;
   private lastError: { atMs: number; message: string } | null = null;
-  /** The last pickup got no answer: unready until one answers again. */
+  /** The last pickup got no answer: unready until one answers, or no slot is left to ask for. */
   private pickupUnanswered: string | null = null;
 
   constructor(private readonly config: PostgresTurnRunnerOptions) {
@@ -388,7 +388,10 @@ export class PostgresTurnRunner {
               permits.push(permit);
             }
             this.admissionFull = permits.length === 0;
-            if (permits.length === 0) break;
+            if (permits.length === 0) {
+              this.pickupUnanswered = null;
+              break;
+            }
             let rows: OrchestratorTurnDispatchRow[] = [];
             const requestedAtMs = performance.now();
             try {
