@@ -798,9 +798,11 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
   const title = item.name;
   const marker = markerForPatch(data, item);
   const { fields: mapped, meta } = mapRecord(record);
-  const websitesBefore = meta.websites;
   const websites = item.websites.filter((url) => url.trim().length > 0);
-  const websitesChanged = JSON.stringify(websites) !== JSON.stringify(websitesBefore);
+  // Callers send the list back as the mirror stored it, often trimmed.
+  const listed = (url: string) => storableText(url).trim();
+  const websitesChanged =
+    JSON.stringify(websites.map(listed)) !== JSON.stringify(meta.websites.map(listed));
   const removals = new Set<number>();
   const filled = new Set<string>();
   // Per field this write names by its id: whether its last change removes it.
@@ -891,8 +893,8 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
     // The website list and a website field are the same places in Keeper. A
     // new list wins, so it must hold the field's new value too.
     if (entry.type === "url" && websitesChanged) {
-      const value = textValue(field);
-      if (value.trim() && !websites.includes(value)) {
+      const value = listed(textValue(field));
+      if (value && !websites.some((url) => listed(url) === value)) {
         throw new VaultProviderError(
           "provider_conflict",
           `The save changes both the item's websites and "${target.name}"; change only one of them`,

@@ -244,7 +244,26 @@ test.each(["opengeni", "host"])(
     const db = client.db;
     const { grant, context, principal } = await person(db);
     const encryptionKey = new Uint8Array(32).fill(7);
-    const host = createFakeVaultProvider({ vaults: [{ externalVaultId: "host", name: "Host" }] });
+    const host = createFakeVaultProvider({
+      vaults: [{ externalVaultId: "host", name: "Host" }],
+      capabilities: {
+        operations: {
+          createItemTypes: ["login"],
+          updateItem: true,
+          removeField: true,
+          archiveItem: true,
+          archiveKind: "archive",
+          deleteItem: false,
+          restoreItem: false,
+          readFiles: true,
+          writeFiles: true,
+          createTotp: true,
+          updateTotp: true,
+          createVault: false,
+          restoreFieldHistory: false,
+        },
+      },
+    });
     const providers = createVaultProviderRegistry({ host: async () => host });
     const service = createVaultService({ db, encryptionKey, providers });
     const resolver = createSecretResolver({ db, encryptionKey, providers }, principal, {
@@ -405,6 +424,46 @@ test.each(["opengeni", "host"])(
       });
       expect(saved.fields.map(({ name, kind }) => [name, kind])).toEqual([["site", "text"]]);
       expect(await read(resolver, "Team/Kinds/site")).toBe("new");
+
+      // The provider gets a removed field's own name, whatever name came with its id.
+      const sent: Array<Array<[string, boolean]>> = [];
+      const write = host.writeItem!.bind(host);
+      host.writeItem = async (ctx, ref, input) => {
+        sent.push(input.fields.map((field) => [field.name, field.remove === true]));
+        return await write(ctx, ref, input);
+      };
+      await service.updateItem(actor, grant.workspaceId, item.id, {
+        expectedGeneration: saved.generation,
+        fields: [
+          { fieldId: saved.fields[0]!.id, name: "door", remove: true },
+          { name: "door", value: "opened" },
+        ],
+      });
+      host.writeItem = write;
+      expect(sent).toEqual([
+        [
+          ["site", true],
+          ["door", false],
+        ],
+      ]);
+      expect(await read(resolver, "Team/Kinds/door")).toBe("opened");
+
+      // Text under a removed file's name is not taken for a file.
+      const files = await service.createItem(actor, grant.workspaceId, vault.id, {
+        name: "Files",
+        type: "login",
+        websites: [],
+        fields: [{ name: "doc", kind: "file", fileBase64: btoa("file"), fileName: "doc.txt" }],
+      } as Parameters<typeof service.createItem>[3]);
+      const replaced = await service.updateItem(actor, grant.workspaceId, files.id, {
+        expectedGeneration: files.generation,
+        fields: [
+          { fieldId: files.fields[0]!.id, name: "doc", remove: true },
+          { name: "doc", value: "words" },
+        ],
+      });
+      expect(replaced.fields.map(({ name, kind }) => [name, kind])).toEqual([["doc", "concealed"]]);
+      expect(await read(resolver, "Team/Files/doc")).toBe("words");
     }
   },
 );

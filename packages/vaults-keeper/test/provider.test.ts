@@ -1122,6 +1122,9 @@ describe("writes", () => {
     // Other websites stay, and a new list still wins.
     const other = "https://other.example.test";
     expect(await save([old, other], [change])).toEqual({ error: null, websites: [next, other] });
+    // The list comes back trimmed, or as the mirror could store it.
+    for (const raw of [`${old} `, `${old}/\u0000`])
+      expect(await save([raw], [change], [raw.replace("\u0000", "\ufffd").trim()])).toEqual(saved);
     expect(await save([old], [], [other])).toEqual({ error: null, websites: [other] });
     expect(await save([old], [removal], [other])).toEqual({ error: null, websites: [other] });
     expect(await save([old], [change], [next, other])).toEqual({
