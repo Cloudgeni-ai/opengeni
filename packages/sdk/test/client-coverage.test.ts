@@ -668,6 +668,9 @@ describe("OpenGeniClient access + workspaces", () => {
           defaultWorkspaceId: null,
         });
       }
+      if (request.method === "GET" && new URL(request.url).pathname === "/v1/workspaces") {
+        return jsonResponse({ workspaces: [], nextCursor: null });
+      }
       return jsonResponse({ id: WORKSPACE_ID, name: "Ops" });
     });
     await client.getAccessContext();
@@ -699,7 +702,7 @@ describe("OpenGeniClient access + workspaces", () => {
     });
   });
 
-  test("listWorkspacesPage reads one page, and listWorkspaces still reads the whole list at once", async () => {
+  test("listWorkspacesPage reads one page, also from an older API", async () => {
     const workspace = (id: string) => ({ id, name: id }) as unknown as Workspace;
     const paged = makeClient(() =>
       jsonResponse({ workspaces: [workspace("c")], nextCursor: "c2" }),
@@ -724,12 +727,6 @@ describe("OpenGeniClient access + workspaces", () => {
     await expect(older.client.listWorkspacesPage({ cursor: "c1" })).rejects.toThrow(
       "does not support workspace pages",
     );
-
-    // One request for the complete list, without page parameters.
-    const whole = makeClient(() => jsonResponse([workspace("a"), workspace("b")]));
-    expect((await whole.client.listWorkspaces()).map((item) => item.id)).toEqual(["a", "b"]);
-    expect(whole.requests).toHaveLength(1);
-    expect(new URL(whole.requests[0]!.url).search).toBe("");
   });
 
   test("getClientConfig fetches the public bootstrap endpoint and returns the provider-grouped models", async () => {

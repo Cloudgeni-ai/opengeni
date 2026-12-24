@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { afterEach, describe, expect, test } from "bun:test";
 import { tool } from "@openai/agents";
 import sharp from "sharp";
@@ -555,7 +556,10 @@ describe("prompt-cache prefix stability across consecutive requests", () => {
     const firstTurn = await run([user("Check the totals")]);
     expect(bodies).toHaveLength(3);
     // The next turn loads the stored rows through the Chat projection.
-    const stored = sanitizeHistoryItemsForModel(firstTurn);
+    const stored = sanitizeHistoryItemsForModel(
+      firstTurn,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     await run([...projectHistoryForProvider(stored, "chat"), user("Now the averages")]);
     expect(bodies).toHaveLength(4);
     for (let index = 1; index < bodies.length; index += 1)

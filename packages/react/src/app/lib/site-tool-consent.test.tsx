@@ -10,7 +10,8 @@ import type { SiteToolConsentHost } from "./site-tool-consent";
 registerDom();
 // Radix chooses its layout effect when it is imported: import after the DOM.
 const { SiteToolConsentProvider, useSiteToolConsentHost } = await import("./site-tool-consent");
-const { CONFIRM_ARM_MS, siteToolConsentSummary } = await import("./site-tool-consent-dialog");
+const { CONFIRM_ARM_MS } = await import("./confirm-arm");
+const { siteToolConsentSummary } = await import("./site-tool-consent-dialog");
 
 const work = { serverId: "account-work", toolName: "send_message" };
 const home = { serverId: "account-home", toolName: "send_message" };

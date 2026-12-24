@@ -9,6 +9,7 @@ import { and, eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, rawRows, withWorkspaceRls, readInWorkspace } from "../database";
 import { anyOf } from "../sql-arrays";
+import { othersPrivateSlackChatSql } from "./private-slack";
 import { withRequiresActionSince } from "./list-filters";
 import { sessionMcpServerMetadataForSessions } from "./mcp-servers";
 import type { SessionSkillsRead, SessionWithoutSkills } from "./row-types";
@@ -117,6 +118,8 @@ export async function getAnySessionInGroup(
   db: Database,
   workspaceId: string,
   sandboxGroupId: string,
+  /** Who asks: somebody else's private Slack chat is no member they can join. */
+  viewer?: { subjectId: string | null; rootSessionId?: string | null },
 ): Promise<Session | null> {
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
     const [row] = await scopedDb
@@ -126,6 +129,15 @@ export async function getAnySessionInGroup(
         and(
           eq(schema.sessions.workspaceId, workspaceId),
           eq(schema.sessions.sandboxGroupId, sandboxGroupId),
+          viewer
+            ? sql`not ${othersPrivateSlackChatSql(
+                {
+                  workspaceId: sql`${schema.sessions.workspaceId}`,
+                  rootSessionId: sql`${schema.sessions.rootSessionId}`,
+                },
+                viewer,
+              )}`
+            : undefined,
         ),
       )
       .limit(1);

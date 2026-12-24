@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { describe, expect, spyOn, test } from "bun:test";
 import { hostedSearchFixture } from "./fixtures/hosted-search";
 
@@ -71,6 +72,7 @@ import {
   azureOpenAIDefaultQuery,
   buildAgentCapabilities,
   buildOpenGeniAgent,
+  invokePreparedAgentTool,
   restoreInterruptedRunState,
   withMcpToolDisplayMetadata,
   HUMAN_INPUT_AGENT_DECIDES_NOTE,
@@ -3554,18 +3556,20 @@ describe("runtime event normalization", () => {
     });
 
     test.each([undefined, "codex_native", "generic_dispatch"] as const)(
-      "former names: a live call names the current tool; pending approval binds only its own account (%s)",
+      "former names: a live call names the current tool; an approved call runs only on its own account (%s)",
       async (lazyToolTransport) => {
         const serverId = `account-${"a".repeat(64)}`;
         const fixture = await connectorPolicyFixture({
           connectorDecision: "ask",
           serverId,
           lazyToolTransport,
+          approvedToolCallIds: ["pending-call"],
         });
         const other = await connectorPolicyFixture({
           connectorDecision: "ask",
           serverId: `account-${"b".repeat(64)}`,
           lazyToolTransport,
+          approvedToolCallIds: ["pending-call"],
         });
         try {
           const current = mcpToolWireName(serverId, "search_documents");
@@ -3595,42 +3599,19 @@ describe("runtime event normalization", () => {
             );
             expect(fixture.mcp.calls).toHaveLength(0);
 
-            // A call awaiting approval when the names changed still binds to
-            // its own tool, and only on its own account.
-            const model = new ScriptedModel([
-              {
-                output: [scriptedFunctionCall(current, { query: "example" }, "pending-call")],
-              },
-            ]);
-            const result = await runAgentStream(
-              fixture.agent.clone({ model }),
-              "Search documents",
-              fixture.settings,
-            );
-            for await (const _event of result.toStream()) {
-              /* drain to approval */
-            }
-            await result.completed;
-            expect(result.interruptions).toHaveLength(1);
-            // The state an earlier release stored: every value naming the tool
-            // carries the former name.
-            const renamed = (value: unknown): unknown =>
-              value === current
-                ? former
-                : value === JSON.stringify(["bare", current])
-                  ? JSON.stringify(["bare", former])
-                  : Array.isArray(value)
-                    ? value.map(renamed)
-                    : value && typeof value === "object"
-                      ? Object.fromEntries(
-                          Object.entries(value).map(([key, entry]) => [key, renamed(entry)]),
-                        )
-                      : value;
-            const stored = JSON.stringify(renamed(JSON.parse(result.state.toString())));
-            expect(stored).toContain(former);
-            const restored = await restoreInterruptedRunState(fixture.agent, stored);
-            expect(restored.getInterruptions()).toHaveLength(1);
-            await expect(restoreInterruptedRunState(other.agent, stored)).rejects.toThrow();
+            // A call that awaited approval when the names changed runs its own
+            // tool once approved, and only on its own account.
+            const approved = {
+              toolName: former,
+              argumentsJson: JSON.stringify({ query: "example" }),
+              callId: "pending-call",
+            };
+            await expect(
+              invokePreparedAgentTool({ agent: other.agent, ...approved }),
+            ).rejects.toThrow(`Open suffix cannot invoke missing tool ${former}`);
+            const { output } = await invokePreparedAgentTool({ agent: fixture.agent, ...approved });
+            expect(JSON.stringify(output)).toContain("example");
+            expect(fixture.mcp.calls.splice(0)).toHaveLength(1);
             expect(other.mcp.calls).toHaveLength(0);
           }
         } finally {
@@ -5836,6 +5817,7 @@ describe("runtime event normalization", () => {
     const prepared = await prepareRunInput(
       buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), []),
       {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
         kind: "message",
         text: "hello",
       },
@@ -5850,6 +5832,7 @@ describe("runtime event normalization", () => {
     const prepared = await prepareRunInput(
       buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), []),
       {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
         kind: "message",
         historyItems,
       },
@@ -5879,7 +5862,11 @@ describe("runtime event normalization", () => {
     ] as any;
     const first = await prepareRunInput(
       buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), []),
-      { kind: "message", historyItems: firstHistory },
+      {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+        kind: "message",
+        historyItems: firstHistory,
+      },
     );
     const secondHistory = [
       ...firstHistory,
@@ -5898,7 +5885,11 @@ describe("runtime event normalization", () => {
     ] as any;
     const second = await prepareRunInput(
       buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), []),
-      { kind: "message", historyItems: secondHistory },
+      {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+        kind: "message",
+        historyItems: secondHistory,
+      },
     );
 
     expect(Array.isArray(first.input)).toBe(true);
@@ -5913,6 +5904,7 @@ describe("runtime event normalization", () => {
     const prepared = await prepareRunInput(
       buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), []),
       {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
         kind: "message",
         internalContext: "Continue the same inference after recovery.",
       },
@@ -5934,6 +5926,7 @@ describe("runtime event normalization", () => {
     const prepared = await prepareRunInput(
       buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), []),
       {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
         kind: "message",
         text: "continue",
         historyItems: [
@@ -5988,6 +5981,7 @@ describe("runtime event normalization", () => {
         [],
       ),
       {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
         kind: "message",
         text: "continue",
         historyItems: [
@@ -6059,6 +6053,7 @@ describe("runtime event normalization", () => {
     const prepared = await prepareRunInput(
       buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), []),
       {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
         kind: "message",
         text: "continue",
         historyItems: [
@@ -6088,6 +6083,7 @@ describe("runtime event normalization", () => {
     const prepared = await prepareRunInput(
       buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), []),
       {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
         kind: "message",
         text: "continue",
         historyItems: [

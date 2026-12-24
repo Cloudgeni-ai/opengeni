@@ -6,6 +6,7 @@ import { parseSync, type Node } from "oxc-parser";
 import { InitialModelWireDispatchClock } from "../src/activities/agent-turn/model-wire-dispatch";
 import { assertProviderOverloadRecoveryActive } from "../src/activities/agent-turn/errors/provider-recovery";
 import {
+  publishFallbackProviderRequestStart,
   recordFallbackProviderDispatchAtWire,
   settleFallbackProviderCompletion,
   settleFallbackProviderFirstByte,
@@ -84,6 +85,7 @@ function fallbackModelStream(options: {
     fallbackProviderRequestLifecycleStartedAt: null,
     fallbackProviderFirstByteAt: null,
     fallbackProviderRequestIsStartup: true,
+    fallbackProviderRequestStart: [],
   } as unknown as StreamAttempt;
 }
 
@@ -211,6 +213,39 @@ describe("attempt-local initial wire dispatch clock", () => {
     expect(published.filter((event) => event.type === "turn.startup.phase.completed")).toHaveLength(
       1,
     );
+  });
+
+  test("a follow-up request's start receipt waits for its dispatch and keeps its own time", async () => {
+    const published: Array<{ occurredAt: Date; payload: Record<string, unknown> }> = [];
+    const modelStream = fallbackModelStream({
+      provider: "claude",
+      attempt: { executionGeneration: 1 },
+      eventing: {
+        firstModelRequestPreparationRecorded: false,
+        firstModelRequestPreparationStartedAt: performance.now(),
+        initialModelWireDispatch: new InitialModelWireDispatchClock(),
+        publish: async (events: typeof published) => void published.push(...events),
+        publishInBackground: (events: typeof published) => void published.push(...events),
+      },
+    });
+    const phases = () => published.flatMap(({ payload }) => payload.phase);
+    // The first request's receipt is durable before the request leaves.
+    await recordFallbackProviderDispatchAtWire(modelStream);
+    expect(phases()).toEqual(["model_preparation", "started"]);
+    publishFallbackProviderRequestStart(modelStream);
+    published.length = 0;
+
+    const startedAt = Date.parse("2026-01-01T00:00:00Z");
+    setSystemTime(new Date(startedAt));
+    await recordFallbackProviderDispatchAtWire(modelStream);
+    expect(published).toEqual([]);
+    setSystemTime(new Date(startedAt + 40));
+    publishFallbackProviderRequestStart(modelStream);
+    publishFallbackProviderRequestStart(modelStream);
+    expect(phases()).toEqual(["started"]);
+    expect(published[0]!.occurredAt.getTime()).toBe(startedAt);
+    await settleFallbackProviderFirstByte(modelStream);
+    expect(phases()).toEqual(["started", "first_byte"]);
   });
 
   test("the real pre-fetch publisher refuses overload recovery when its audit outlasts the window", async () => {
