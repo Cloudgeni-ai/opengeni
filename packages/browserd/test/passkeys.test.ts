@@ -649,3 +649,28 @@ test("a used, registered or deleted passkey and a failed install end the tag", a
   const newer = [{ ...credential, signCount: 9 }];
   expect((await sync(newer, { credentialsTag: "set-7" })).credentialsTag).toBeUndefined();
 });
+
+test("a passkey a page deletes while a set loads is missed, and back with the next load", async () => {
+  const { cdp, manager, sync, tag } = taggedSetup();
+  await manager.attachTarget(cdp, { targetId: "tab-a", sessionId: "a" });
+  await manager.attachTarget(cdp, { targetId: "tab-b", sessionId: "b" });
+  const send = cdp.send.bind(cdp);
+  let deleting = true;
+  cdp.send = async (method, params, options) => {
+    if (deleting && method === "WebAuthn.addCredential" && options?.sessionId === "b") {
+      // Tab a already has its copy of the new set.
+      deleting = false;
+      const target = { authenticatorId: "authenticator-a", credentialId: STANDARD_ID };
+      await send("WebAuthn.removeCredential", target, { sessionId: "a" });
+      cdp.emit("a", "WebAuthn.credentialDeleted", target);
+    }
+    return await send(method, params, options);
+  };
+  const credential = vaultCredential();
+  expect((await sync([credential], { credentialsTag: "set-1" })).credentialsTag).toBeUndefined();
+  expect(cdp.installed("a")).toEqual({});
+  expect(await tag()).toBeUndefined();
+  expect((await sync([credential], { credentialsTag: "set-1" })).credentialsTag).toBe("set-1");
+  expect(cdp.installed("a")).toEqual({ [STANDARD_ID]: 4 });
+  expect(cdp.installed("b")).toEqual({ [STANDARD_ID]: 4 });
+});

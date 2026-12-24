@@ -145,7 +145,8 @@ export class BrowserPasskeyManager {
   /** The caller's tag of the loaded set, kept only while every tab holds
    *  exactly that set. A caller that finds its tag here need not load again. */
   private loadedTag: string | null = null;
-  private installFailed = false;
+  /** Some tab lacks a passkey of the loaded set since the last full load. */
+  private tabLacksPasskey = false;
   private events: BrowserPasskeyEvent[] = [];
   private queue: Promise<void> = Promise.resolve();
 
@@ -222,8 +223,10 @@ export class BrowserPasskeyManager {
             (event) => {
               const id = event.params.credentialId;
               if (event.params.authenticatorId !== authenticator.authenticatorId) return;
+              // Noted at once, not in turn: a load that runs meanwhile must
+              // not mark the set as held, and one that waits reinstalls it.
               if (typeof id === "string" && authenticator.installed.delete(credentialKey(id)))
-                this.loadedTag = null;
+                this.missInstalled();
             },
             sessionId,
           ),
@@ -332,12 +335,12 @@ export class BrowserPasskeyManager {
       if (request.credentials !== null) {
         const owner = request.owner ?? null;
         this.loadedTag = null;
-        this.installFailed = false;
+        this.tabLacksPasskey = false;
         await this.replaceDesired(request.credentials, owner === this.loadedOwner);
         this.loadedOwner = owner;
         // A registration not yet saved is in the tabs beside the set.
         const exact =
-          !this.installFailed &&
+          !this.tabLacksPasskey &&
           ![...this.desired.values()].some((entry) => entry.unacknowledgedRegistration);
         this.loadedTag = exact ? (request.credentialsTag ?? null) : null;
       }
@@ -547,9 +550,14 @@ export class BrowserPasskeyManager {
     } catch {
       // A closing tab loses its copy with it. Other tabs are unaffected. One
       // that stays open is short of a passkey until the next full load.
-      this.installFailed = true;
-      this.loadedTag = null;
+      this.missInstalled();
     }
+  }
+
+  /** An open tab is short of a passkey until the next full load. */
+  private missInstalled(): void {
+    this.tabLacksPasskey = true;
+    this.loadedTag = null;
   }
 
   private async uninstall(authenticator: Authenticator, key: string): Promise<void> {

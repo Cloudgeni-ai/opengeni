@@ -65,7 +65,14 @@ BEGIN
     SELECT vault FROM vaults vault WHERE vault.id IN (SELECT allowed.vault_id FROM allowed)
   ), settings AS MATERIALIZED (
     SELECT coalesce((
-      SELECT session_value.agent_config #>> '{capabilities,secrets}' FROM sessions session_value
+      SELECT CASE
+        -- Frozen before secrets became a capability: on only when everything
+        -- was, as withStoredLaterCapabilities (contracts) reads it.
+        WHEN pg_catalog.jsonb_typeof(session_value.agent_config -> 'capabilities') = 'object'
+          AND NOT (session_value.agent_config -> 'capabilities') ? 'secrets'
+        THEN (session_value.agent_config ->> 'from' IS NOT DISTINCT FROM 'all')::text
+        ELSE session_value.agent_config #>> '{capabilities,secrets}' END
+      FROM sessions session_value
       WHERE session_value.id = (context ->> 'sessionId')::uuid
         AND session_value.workspace_id = (context ->> 'workspaceId')::uuid
     ), 'true') <> 'false' AS secrets_enabled

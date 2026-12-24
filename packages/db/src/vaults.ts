@@ -27,6 +27,7 @@ import {
   withRlsContext,
   type Database,
 } from "./database";
+import { nestedPostgresSqlState } from "./persistence-errors";
 
 export type VaultDbContext =
   | { kind: "subject"; accountId: string; workspaceId: string; subjectId: string }
@@ -1051,7 +1052,8 @@ const WITHHELD_RECHECK_MS = 60_000;
 const passkeyLoadGrants = new WeakMap<Database, { granted: boolean; at: number }>();
 
 /** False while the routine's runtime EXECUTE is withheld
- * (DEFERRED_RUNTIME_PRIVATE_ROUTINES) or it does not exist yet. */
+ * (DEFERRED_RUNTIME_PRIVATE_ROUTINES) or it does not exist yet. A withheld
+ * grant is asked about again after a minute, a given one once a call fails. */
 async function vaultPasskeyLoadAvailable(db: Database): Promise<boolean> {
   const known = passkeyLoadGrants.get(db);
   if (known && (known.granted || Date.now() - known.at < WITHHELD_RECHECK_MS)) return known.granted;
@@ -1104,14 +1106,24 @@ export async function loadVaultPasskeys(
   },
 ): Promise<VaultPasskeyLoad | null> {
   if (!(await vaultPasskeyLoadAvailable(db))) return null;
-  return await inVaultContext(db, context, (scoped, principal) =>
-    one<VaultPasskeyLoad>(
-      scoped,
-      sql`select opengeni_private.load_vault_passkeys_v1(${principal}::jsonb, ${input.holder},
+  try {
+    return await inVaultContext(db, context, (scoped, principal) =>
+      one<VaultPasskeyLoad>(
+        scoped,
+        sql`select opengeni_private.load_vault_passkeys_v1(${principal}::jsonb, ${input.holder},
         ${input.ttlSeconds}::integer, ${input.held?.fingerprint ?? null},
         ${input.held?.readAtMs ?? null}::bigint, ${input.connectedMaxAgeMs}::integer) as value`,
-    ),
-  );
+      ),
+    );
+  } catch (error) {
+    // The vault's own refusals (also 42501) stand. Otherwise the grant may have
+    // been withdrawn, or the routine dropped, since it was last seen.
+    if (error instanceof VaultError) throw error;
+    if (!["42501", "42883"].includes(nestedPostgresSqlState(error) ?? "")) throw error;
+    passkeyLoadGrants.delete(db);
+    if (await vaultPasskeyLoadAvailable(db)) throw error;
+    return null;
+  }
 }
 
 export async function releaseVaultPasskeyLeases(

@@ -71,6 +71,8 @@ export type PasskeyLeaseSkipReason =
   | "approval_required"
   /** Secrets are turned off for this chat. */
   | "secrets_disabled"
+  /** Withdrawn, archived or put under approval while a password manager was read. */
+  | "no_longer_allowed"
   /** No connected password manager is reachable from here. */
   | "provider_unavailable"
   /** The item's password manager cannot read passkeys. */
@@ -124,6 +126,9 @@ type PasskeySource = {
   /** Marks the set these rows make; null when nothing vouches for it. */
   tag: string | null;
   secretsEnabled(): Promise<boolean>;
+  /** The items the principal may still use, worked out afresh, and whether
+   * anything this load is made of changed meanwhile. */
+  usableNow(): Promise<{ itemIds: ReadonlySet<string>; changed: boolean }>;
   registry(): Promise<VaultProviderRegistry | null>;
   /** The vault a connected item is read from; undefined to look it up. */
   vaultTarget(row: VaultItemRow): PasskeyVaultTarget | undefined;
@@ -390,13 +395,12 @@ export function createVaultInteractionSecretsPort(deps: {
     deps.log("browser.passkey.leased", fields);
   }
 
-  /** The items a load reads one by one, as before the database offers them in
-   * one call with their fingerprint. */
-  async function separatePasskeySource(
+  /** Leases the passkeys the principal may use, with their approval rules. */
+  async function leasePasskeyItems(
     principal: AttemptSecretPrincipal,
     holder: string,
     ttlSeconds: number,
-  ): Promise<PasskeySource> {
+  ): Promise<{ itemIds: string[]; ruleFieldKeys: Map<string, string[]> }> {
     const itemIds = await leaseVaultPasskeys(deps.db, context(principal), { holder, ttlSeconds });
     const ruleFieldKeys = new Map<string, string[]>();
     for (const rule of await listSecretApprovalRules(
@@ -408,6 +412,17 @@ export function createVaultInteractionSecretsPort(deps: {
       if (group) group.push(rule.fieldKey);
       else ruleFieldKeys.set(rule.itemId, [rule.fieldKey]);
     }
+    return { itemIds, ruleFieldKeys };
+  }
+
+  /** The items a load reads one by one, as before the database offers them in
+   * one call with their fingerprint. */
+  async function separatePasskeySource(
+    principal: AttemptSecretPrincipal,
+    holder: string,
+    ttlSeconds: number,
+  ): Promise<PasskeySource> {
+    const { itemIds, ruleFieldKeys } = await leasePasskeyItems(principal, holder, ttlSeconds);
     const rows = await getVaultItems(deps.db, context(principal), { itemIds });
     const usable = usablePasskeyRows(rows, ruleFieldKeys);
     return {
@@ -415,6 +430,12 @@ export function createVaultInteractionSecretsPort(deps: {
       ruleFieldKeys,
       tag: null,
       secretsEnabled: () => secretsEnabled(principal),
+      usableNow: async () => {
+        const now = await leasePasskeyItems(principal, holder, ttlSeconds);
+        const allowed = rows.filter(({ id }) => now.itemIds.includes(id));
+        const usableIds = usablePasskeyRows(allowed, now.ruleFieldKeys).map(({ id }) => id);
+        return { itemIds: new Set(usableIds), changed: true };
+      },
       registry: () => providerRegistry(principal),
       vaultTarget: () => undefined,
       itemRef: providerItemRefs(principal, usable.filter(isConnectedPasskeyItem)),
@@ -428,23 +449,41 @@ export function createVaultInteractionSecretsPort(deps: {
     ttlSeconds: number,
     held: string | null,
   ): Promise<PasskeySource | null> {
-    const loaded = await loadVaultPasskeys(deps.db, context(principal), {
-      holder,
-      ttlSeconds,
-      held: parsePasskeySetTag(held),
-      connectedMaxAgeMs: CONNECTED_PASSKEY_MAX_AGE_MS,
-    });
+    const loadUnless = (mark: VaultPasskeyLoadMark | null) =>
+      loadVaultPasskeys(deps.db, context(principal), {
+        holder,
+        ttlSeconds,
+        held: mark,
+        connectedMaxAgeMs: CONNECTED_PASSKEY_MAX_AGE_MS,
+      });
+    const loaded = await loadUnless(parsePasskeySetTag(held));
     if (loaded === null) return await separatePasskeySource(principal, holder, ttlSeconds);
-    if (loaded.items === null) return null;
-    const byItem = new Map(loaded.items.map((entry) => [entry.item.id, entry]));
+    const { items } = loaded;
+    if (items === null) return null;
+    const byItem = new Map(items.map((entry) => [entry.item.id, entry]));
+    const rulesOf = (entries: typeof items) =>
+      new Map(entries.map(({ item, approvalFieldKeys }) => [item.id, approvalFieldKeys]));
     return {
-      rows: loaded.items.map(({ item }) => item),
-      ruleFieldKeys: new Map(
-        loaded.items.map(({ item, approvalFieldKeys }) => [item.id, approvalFieldKeys]),
-      ),
+      rows: items.map(({ item }) => item),
+      ruleFieldKeys: rulesOf(items),
       tag: passkeySetTag(loaded),
       // Everything below comes from the statement the fingerprint stands for.
       secretsEnabled: async () => loaded.secretsEnabled,
+      // Except this: the same statement again, later.
+      usableNow: async () => {
+        const now = await loadUnless(loaded);
+        if (now === null) {
+          return await (await separatePasskeySource(principal, holder, ttlSeconds)).usableNow();
+        }
+        if (now.items === null) return { itemIds: new Set(now.itemIds), changed: false };
+        const itemIds = usablePasskeyRows(
+          now.items.map(({ item }) => item),
+          rulesOf(now.items),
+        )
+          .filter((row) => now.secretsEnabled || !isConnectedPasskeyItem(row))
+          .map(({ id }) => id);
+        return { itemIds: new Set(itemIds), changed: true };
+      },
       registry: () => providerRegistry(principal, loaded),
       vaultTarget: (row) => {
         const entry = byItem.get(row.id)!;
@@ -484,7 +523,7 @@ export function createVaultInteractionSecretsPort(deps: {
       principal,
       usable.filter((row) => !isConnectedPasskeyItem(row)),
     );
-    const credentials: BrowserPasskeyCredential[] = [];
+    let credentials: BrowserPasskeyCredential[] = [];
     const skipped: Array<{ itemId: string; reason: PasskeyLeaseSkipReason }> = [];
     // A set that is short of a passkey because something failed, or that holds
     // a newer value than its tag stands for, is loaded again next time.
@@ -540,6 +579,17 @@ export function createVaultInteractionSecretsPort(deps: {
       const credential = credentialFromItem(row, stored.values);
       if (credential) credentials.push(credential);
       else skip(itemId, "incomplete_passkey");
+    }
+    // Password managers can be slow. What was withdrawn while they were read
+    // is not loaded, and a set that changed meanwhile is loaded again next time.
+    if (registry) {
+      const now = await source.usableNow();
+      if (now.changed) complete = false;
+      const withdrawn = new Set(
+        credentials.map(({ itemId }) => itemId).filter((itemId) => !now.itemIds.has(itemId)),
+      );
+      for (const itemId of withdrawn) skip(itemId, "no_longer_allowed");
+      credentials = credentials.filter(({ itemId }) => !withdrawn.has(itemId));
     }
     logLease(holder, credentials, skipped);
     return { credentials, tag: complete ? source.tag : null };

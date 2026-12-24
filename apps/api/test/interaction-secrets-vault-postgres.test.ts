@@ -6,6 +6,7 @@
 // from the provider, and its sign count is written back where allowed.
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
+  allAgentCapabilities,
   type BrowserPasskeyCredentialMaterial,
   parseSecretReference,
   referenceKey,
@@ -152,6 +153,122 @@ const credential: BrowserPasskeyCredentialMaterial = {
   privateKey: "TUlHSEFnRUFNQk1HQnlxR1NNNDlBZ0VHQ0NxR1NNNDlBd0VIQkcwd2F3SUJBUVFn",
   signCount: 1,
 };
+
+/** An attempt with one hosted passkey and one in a connected password manager. */
+async function browserUser() {
+  const db = client!.db;
+  const { principal, subjectId } = await agentAttempt();
+  const scope = { accountId: principal.accountId, workspaceId: principal.workspaceId };
+  const context = { kind: "subject" as const, ...scope, subjectId };
+  const host = createFakeVaultProvider({
+    capabilities: { passkeys: true },
+    vaults: [
+      {
+        externalVaultId: "logins",
+        name: "Logins",
+        items: [
+          {
+            name: "Connected",
+            type: "login",
+            websites: ["https://example.com"],
+            fields: [{ name: "username", value: "carol" }],
+            passkeys: [
+              {
+                credentialId: "Y29ubmVjdGVk",
+                rpId: "example.com",
+                userHandle: "dXNlci1oYW5kbGU",
+                userName: "carol",
+                userDisplayName: "Carol",
+                privateKey: "connected-key",
+                signCount: 1,
+                backupEligibility: false,
+                backupState: false,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  const readPasskeys = host.readPasskeys!.bind(host);
+  const provider = {
+    reads: 0,
+    reachable: true,
+    /** Happens once, while the next passkey is being read. */
+    meanwhile: null as (() => Promise<void>) | null,
+    connection: null as string | null,
+    context: null as Parameters<typeof readPasskeys>[0] | null,
+  };
+  host.readPasskeys = async (...args) => {
+    provider.reads += 1;
+    provider.context = args[0];
+    const { meanwhile } = provider;
+    provider.meanwhile = null;
+    await meanwhile?.();
+    if (!provider.reachable) throw new VaultProviderError("provider_unavailable", "no answer");
+    return await readPasskeys(...args);
+  };
+  const providers = createVaultProviderRegistry({
+    host: async () => host,
+    external: async (connectionId) => {
+      provider.connection = connectionId;
+      return host;
+    },
+  });
+  /** Who the password managers were opened for. */
+  const openedFor: Array<string | null> = [];
+  const withPort = (offersProviders = true) =>
+    createVaultInteractionSecretsPort({
+      db,
+      encryptionKey: key,
+      ...(offersProviders
+        ? {
+            providersFor: (_workspaceId, onBehalfOf) => {
+              openedFor.push(onBehalfOf);
+              return providers;
+            },
+          }
+        : {}),
+    });
+  const store = withPort().passkeys!;
+  const hosted = await store.saveRegistered(principal, { credential, origin: null });
+  const connect = async () => {
+    const vault = await linkProviderVault(db, context, {
+      ownerKind: "workspace",
+      name: "Logins",
+      source: "host",
+      providerVaultRef: "logins",
+      mode: "read_write",
+    });
+    await syncLinkedProviderVault({ db, context, vaultId: vault.id, providers, force: true });
+    const { items } = await listVaultItems(db, context, { vaultId: vault.id });
+    return { vaultId: vault.id, itemId: items[0]!.id };
+  };
+  /** What an action finds, given the tag its browser confirmed. */
+  const lease = async (held: string | null, holder = "browser-a", who = principal) => {
+    provider.reads = 0;
+    const { credentials, tag } = await store.leaseUnlessHeld!(who, holder, 600, held);
+    return {
+      users: credentials?.map(({ userName }) => userName).sort() ?? null,
+      tag,
+      reads: provider.reads,
+    };
+  };
+  return {
+    db,
+    principal,
+    subjectId,
+    scope,
+    context,
+    store,
+    withPort,
+    openedFor,
+    hosted,
+    provider,
+    connect,
+    lease,
+  };
+}
 
 const withoutDatabase =
   !process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIRE_REAL_DB !== "1";
@@ -648,7 +765,37 @@ describe.skipIf(withoutDatabase).each(["item by item", "in one call"])(
         fieldKeys: [],
         subjectId,
       });
+      // One that needs approval from before its first load: nothing reads its
+      // stored values, so the chat that made it may still erase it for good.
+      const unread = await register("grace");
+      const unreadRow = await getVaultItem(db, context, { itemId: unread.itemId });
+      await setSecretApprovalRules(db, scope, {
+        itemId: unread.itemId,
+        vaultId: unreadRow.vaultId,
+        item: true,
+        fieldKeys: [],
+        subjectId,
+      });
+      await shared.admin`
+        insert into vault_item_chat_origins
+          (item_id, account_id, vault_id, session_id, created_via, item_generation)
+        values (${unread.itemId}, ${principal.accountId}, ${unreadRow.vaultId},
+          ${principal.sessionId}, 'secret_save', ${unreadRow.generation})`;
+      const secretReads = async () => {
+        const [row] = await shared!.admin`
+          select count(*)::int as reads from audit_events
+          where account_id = ${principal.accountId} and action = 'vault.secret.read'`;
+        return row!["reads"] as number;
+      };
+      const readsBefore = await secretReads();
       const mixed = await lease();
+      expect(await secretReads()).toBe(readsBefore);
+      const origins = await shared.admin`
+        select item_id from vault_item_chat_origins where item_id = ${unread.itemId}`;
+      expect(origins).toHaveLength(1);
+      // Three connected logins: who the attempt acts for, their vault and their
+      // references, each read once, and afterwards which may still be used.
+      expect(mixed.transactions).toBe(hosted.transactions + (way === "in one call" ? 1 : 6));
       expect(mixed.credentials.map(({ userName }) => userName).sort()).toEqual([
         "alice",
         "carol",
@@ -663,20 +810,16 @@ describe.skipIf(withoutDatabase).each(["item by item", "in one call"])(
           privateKey: `key-of-${name}`,
         });
       }
-      expect(logs.at(-1)![1]).toMatchObject({
-        skipped: [{ itemId: guarded.itemId, reason: "approval_required" }],
-      });
+      const { skipped } = logs.at(-1)![1] as { skipped: Array<{ itemId: string }> };
+      expect(skipped).toHaveLength(2);
+      for (const { itemId } of [guarded, unread])
+        expect(skipped).toContainEqual({ itemId, reason: "approval_required" });
 
       // An item that goes away while the vault opens costs only its own passkey.
       const gone = items.find(({ name }) => name === "dave")!;
       onOpen = async () => {
         await shared!.admin`delete from vault_items where id = ${gone.id}`;
       };
-      if (way === "in one call") {
-        // The rows came together, so this load still has it. The next one,
-        // before the next action, does not.
-        expect((await lease()).credentials.map(({ userName }) => userName)).toContain("dave");
-      }
       const without = await lease();
       expect(without.credentials.map(({ userName }) => userName).sort()).toEqual([
         "alice",
@@ -684,12 +827,73 @@ describe.skipIf(withoutDatabase).each(["item by item", "in one call"])(
         "erin",
         "frank",
       ]);
-      if (way === "item by item") {
-        expect(logs.at(-1)![1]).toMatchObject({
-          skipped: expect.arrayContaining([{ itemId: gone.id, reason: "provider_read_failed" }]),
-        });
-      }
+      const gonesReason = way === "in one call" ? "no_longer_allowed" : "provider_read_failed";
+      expect(logs.at(-1)![1]).toMatchObject({
+        skipped: expect.arrayContaining([{ itemId: gone.id, reason: gonesReason }]),
+      });
+
+      // So does one withdrawn meanwhile, though its value was already read.
+      const [alice] = hosted.credentials.filter(({ userName }) => userName === "alice");
+      onOpen = async () => {
+        await shared!.admin`update vault_items set archived_at = now() where id = ${alice!.itemId}`;
+      };
+      expect((await lease()).credentials.map(({ userName }) => userName).sort()).toEqual([
+        "carol",
+        "erin",
+        "frank",
+      ]);
+      expect(logs.at(-1)![1]).toMatchObject({
+        skipped: expect.arrayContaining([{ itemId: alice!.itemId, reason: "no_longer_allowed" }]),
+      });
+      // And one a person must approve from now on, connected or not.
+      const erin = items.find(({ name }) => name === "erin")!;
+      const frank = hosted.credentials.find(({ userName }) => userName === "frank")!;
+      onOpen = async () => {
+        for (const itemId of [erin.id, frank.itemId]) {
+          const { vaultId } = await getVaultItem(db, context, { itemId });
+          const rule = { itemId, vaultId, item: true, fieldKeys: [], subjectId };
+          await setSecretApprovalRules(db, scope, rule);
+        }
+      };
+      expect((await lease()).credentials.map(({ userName }) => userName)).toEqual(["carol"]);
       await store.release("browser-many");
+    });
+
+    test("whether a chat uses connected passkeys follows its secrets setting, older ones included", async () => {
+      if (!client || !shared) return;
+      const { principal, withPort, connect } = await browserUser();
+      await connect();
+      const config = (from: "all" | "none", secrets?: boolean) => {
+        const capabilities: Record<string, unknown> = { ...allAgentCapabilities() };
+        delete capabilities["secrets"];
+        return {
+          version: 1,
+          from,
+          capabilities: { ...capabilities, ...(secrets === undefined ? {} : { secrets }) },
+          unavailable: [],
+          identity: null,
+          renderer: "opengeni",
+          source: "request",
+        };
+      };
+      for (const [stored, users] of [
+        [null, ["alice", "carol"]],
+        // Frozen before secrets became a capability.
+        [config("all"), ["alice", "carol"]],
+        [config("none"), ["alice"]],
+        [config("all", false), ["alice"]],
+        [config("none", true), ["alice", "carol"]],
+        // Not readable as a configuration at all.
+        [{ from: "none" }, ["alice", "carol"]],
+      ] as const) {
+        await shared.admin`
+          update sessions set agent_config = ${stored === null ? null : shared.admin.json(stored)}
+          where id = ${principal.sessionId}`;
+        // A new port, as one remembers the setting for half a minute.
+        const { passkeys } = withPort();
+        const leased = await passkeys!.lease(principal, "browser-a", 600);
+        expect(leased.map(({ userName }) => userName).sort()).toEqual([...users]);
+      }
     });
 
     test("references in actions resolve through the real resolver, TOTP included", async () => {
@@ -798,81 +1002,6 @@ function changedValue(column: string, type: string): string {
 describe.skipIf(withoutDatabase)("passkeys loaded again only when something changed", () => {
   beforeAll(() => offerPasskeyLoad(true));
 
-  /** An attempt with one hosted passkey and one in a connected password manager. */
-  async function browserUser() {
-    const db = client!.db;
-    const { principal, subjectId } = await agentAttempt();
-    const scope = { accountId: principal.accountId, workspaceId: principal.workspaceId };
-    const context = { kind: "subject" as const, ...scope, subjectId };
-    const host = createFakeVaultProvider({
-      capabilities: { passkeys: true },
-      vaults: [
-        {
-          externalVaultId: "logins",
-          name: "Logins",
-          items: [
-            {
-              name: "Connected",
-              type: "login",
-              websites: ["https://example.com"],
-              fields: [{ name: "username", value: "carol" }],
-              passkeys: [
-                {
-                  credentialId: "Y29ubmVjdGVk",
-                  rpId: "example.com",
-                  userHandle: "dXNlci1oYW5kbGU",
-                  userName: "carol",
-                  userDisplayName: "Carol",
-                  privateKey: "connected-key",
-                  signCount: 1,
-                  backupEligibility: false,
-                  backupState: false,
-                },
-              ],
-            },
-          ],
-        },
-      ],
-    });
-    const readPasskeys = host.readPasskeys!.bind(host);
-    const provider = { reads: 0, reachable: true };
-    host.readPasskeys = async (...args) => {
-      provider.reads += 1;
-      if (!provider.reachable) throw new VaultProviderError("provider_unavailable", "no answer");
-      return await readPasskeys(...args);
-    };
-    const providers = createVaultProviderRegistry({ host: async () => host });
-    const store = createVaultInteractionSecretsPort({
-      db,
-      encryptionKey: key,
-      providersFor: () => providers,
-    }).passkeys!;
-    const hosted = await store.saveRegistered(principal, { credential, origin: null });
-    const connect = async () => {
-      const vault = await linkProviderVault(db, context, {
-        ownerKind: "workspace",
-        name: "Logins",
-        source: "host",
-        providerVaultRef: "logins",
-        mode: "read_write",
-      });
-      await syncLinkedProviderVault({ db, context, vaultId: vault.id, providers, force: true });
-      const { items } = await listVaultItems(db, context, { vaultId: vault.id });
-      return { vaultId: vault.id, itemId: items[0]!.id };
-    };
-    /** What an action finds, given the tag its browser confirmed. */
-    const lease = async (held: string | null, holder = "browser-a", who = principal) => {
-      provider.reads = 0;
-      const { credentials, tag } = await store.leaseUnlessHeld!(who, holder, 600, held);
-      return {
-        users: credentials?.map(({ userName }) => userName).sort() ?? null,
-        tag,
-        reads: provider.reads,
-      };
-    };
-    return { db, principal, subjectId, scope, context, store, hosted, provider, connect, lease };
-  }
-
   const older = (tag: string, ms: number) => {
     const [version, readAt, fingerprint] = tag.split(".");
     return `${version}.${Number(readAt) - ms}.${fingerprint}`;
@@ -890,12 +1019,13 @@ describe.skipIf(withoutDatabase)("passkeys loaded again only when something chan
     try {
       expect(await lease(first.tag)).toEqual({ users: null, tag: first.tag, reads: 0 });
       expect(transaction.mock.calls).toHaveLength(1);
-      // A load reads the database twice: the rows with their fingerprint, and
-      // the stored values those rows name by version. Whatever else a load
-      // comes to read must be in the fingerprint (migration 2217).
+      // A load reads the database three times: the rows with their fingerprint,
+      // the stored values those rows name by version, and, once the password
+      // manager has answered, what may still be used. Whatever else a load comes
+      // to read must be in the fingerprint (migration 2217).
       transaction.mockClear();
       expect((await lease(null)).users).toEqual(["alice", "carol"]);
-      expect(transaction.mock.calls).toHaveLength(2);
+      expect(transaction.mock.calls).toHaveLength(3);
     } finally {
       transaction.mockRestore();
     }
@@ -916,7 +1046,7 @@ describe.skipIf(withoutDatabase)("passkeys loaded again only when something chan
 
   test("a connected password manager is read again a minute after it was read", async () => {
     if (!client) return;
-    const { connect, lease, provider, store, principal, hosted } = await browserUser();
+    const { connect, lease, provider, store, withPort, principal, hosted } = await browserUser();
     // Hosted passkeys change only here, so they have no age.
     const alone = await lease(null);
     expect((await lease(older(alone.tag!, 24 * 3_600_000))).users).toBeNull();
@@ -937,6 +1067,11 @@ describe.skipIf(withoutDatabase)("passkeys loaded again only when something chan
     provider.reachable = false;
     expect(await lease(null)).toMatchObject({ users: ["alice"], tag: null });
     provider.reachable = true;
+    // Nor one from a process that reaches no password managers.
+    const { passkeys: withoutProviders } = withPort(false);
+    const short = await withoutProviders!.leaseUnlessHeld!(principal, "browser-a", 600, null);
+    expect(short.credentials?.map(({ userName }) => userName)).toEqual(["alice"]);
+    expect(short.tag).toBeNull();
 
     // A used passkey ends the set in every browser that holds it.
     for (const [used, credentialId] of [
@@ -983,6 +1118,16 @@ describe.skipIf(withoutDatabase)("passkeys loaded again only when something chan
     await secrets(true);
     await expectLoad(["alice", "carol"]);
 
+    // Archived, and taken back.
+    const archive = async (archived: boolean) =>
+      await shared!.admin`
+        update vault_items set archived_at = ${archived ? new Date() : null}
+        where id = ${user.hosted.itemId}`;
+    await archive(true);
+    await expectLoad(["carol"]);
+    await archive(false);
+    await expectLoad(["alice", "carol"]);
+
     // An organization vault that stops working in this workspace.
     const organization = await createVault(db, context, {
       name: "Shared logins",
@@ -1013,6 +1158,100 @@ describe.skipIf(withoutDatabase)("passkeys loaded again only when something chan
     // Another attempt of the same person never takes over a set.
     const other = await startAttempt({ ...scope, subjectId });
     expect((await lease(tag, "browser-a", other)).users).toEqual(["carol"]);
+  });
+
+  test("a password manager is opened for the person, with its vault's connection and epoch", async () => {
+    if (!client || !shared) return;
+    const { principal, subjectId, connect, lease, openedFor, provider } = await browserUser();
+    const { vaultId } = await connect();
+    const [connection] = await shared.admin`
+      insert into connections (account_id, workspace_id, provider_domain, kind, status,
+        credential_encrypted, authority_scope, origin_workspace_id)
+      values (${principal.accountId}, ${principal.workspaceId}, 'example.com', 'api_key',
+        'active', 'sealed', 'workspace', ${principal.workspaceId})
+      returning id`;
+    const connectionId = connection!["id"] as string;
+    await shared.admin`
+      update vaults set source = 'external', provider_connection_id = ${connectionId},
+        provider_cache_epoch = 7
+      where id = ${vaultId}`;
+    expect(await lease(null)).toMatchObject({ users: ["alice", "carol"], reads: 1 });
+    expect(openedFor).toEqual([subjectId]);
+    expect(provider.connection).toBe(connectionId);
+    expect(provider.context).toMatchObject({ connectionId, cacheEpoch: "7" });
+  });
+
+  test("a set that changed while a password manager was read is not marked as held", async () => {
+    if (!client || !shared) return;
+    const { connect, hosted, lease, provider } = await browserUser();
+    await connect();
+    provider.meanwhile = async () => {
+      await shared!.admin`
+        update vault_items set passkey_sign_count = 5 where id = ${hosted.itemId}`;
+    };
+    expect(await lease(null)).toMatchObject({ users: ["alice", "carol"], tag: null });
+    // Nothing changes this time.
+    expect((await lease(null)).tag).not.toBeNull();
+  });
+
+  test("without the grant or the routine every action loads as before, until it is back", async () => {
+    if (!client || !shared) return;
+    const { db, principal, connect, lease, store } = await browserUser();
+    await connect();
+    const now = spyOn(Date, "now");
+    const both = ["alice", "carol"];
+    const later = (ms: number) =>
+      now.mockReturnValue(performance.timeOrigin + performance.now() + ms);
+    const routine = "function opengeni_private.load_vault_passkeys_v1";
+    const signature = LOAD_VAULT_PASSKEYS.slice(LOAD_VAULT_PASSKEYS.indexOf("("));
+    const [open] = await shared.admin`
+      select has_function_privilege('public', ${LOAD_VAULT_PASSKEYS}, 'execute') as everyone`;
+    expect(open!["everyone"]).toBe(false);
+    try {
+      let elapsed = 0;
+      for (const [withdraw, restore] of [
+        [
+          `revoke execute on ${routine}${signature} from opengeni_app`,
+          `grant execute on ${routine}${signature} to opengeni_app`,
+        ],
+        [
+          `alter ${routine}${signature} rename to load_vault_passkeys_gone`,
+          `alter function opengeni_private.load_vault_passkeys_gone${signature}
+            rename to load_vault_passkeys_v1`,
+        ],
+      ] as const) {
+        const { tag } = await lease(null);
+        expect((await lease(tag)).users).toBeNull();
+        await shared.admin.unsafe(withdraw);
+        try {
+          // The call that finds out loads the old way itself.
+          expect(await lease(tag)).toMatchObject({ users: both, tag: null });
+          expect(await lease(tag)).toMatchObject({ users: both, tag: null });
+        } finally {
+          await shared.admin.unsafe(restore);
+        }
+        // Asked about once a minute, not at every action.
+        expect(await lease(tag)).toMatchObject({ users: both, tag: null });
+        elapsed += 61_000;
+        later(elapsed);
+        expect((await lease(null)).tag).not.toBeNull();
+      }
+    } finally {
+      now.mockRestore();
+    }
+
+    // A refusal by the vault itself is an answer, not a missing grant.
+    const transaction = spyOn(db, "transaction");
+    try {
+      const refused = store.leaseUnlessHeld!(principal, "browser-a", 0, null);
+      expect(await refused.catch((error: unknown) => error)).toMatchObject({
+        name: "VaultError",
+        code: "vault_permission_denied",
+      });
+      expect(transaction.mock.calls).toHaveLength(1);
+    } finally {
+      transaction.mockRestore();
+    }
   });
 
   test("a value that changed after the rows were read is not marked as theirs", async () => {
