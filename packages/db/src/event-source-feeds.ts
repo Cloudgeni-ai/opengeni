@@ -376,6 +376,22 @@ function readPositionSql(
   return sql`${since} and (${writer} >= ${position.afterXact}::bigint${legacy})`;
 }
 
+/**
+ * Whether the source has yet to store this fact, by one lookup per fact on the
+ * unique index. As `not exists` the planner makes it a join, and reads every
+ * event all sources ever stored to answer for a handful of facts. The id is made
+ * text in a query of its own (`offset 0` keeps it one): PostgreSQL 16 doesn't
+ * use the index under row security when the comparison itself holds the cast.
+ */
+function notStoredBySource(sourceId: string, factId: ReturnType<typeof sql.raw>) {
+  return sql`(
+            select true from (select ${factId}::text as external_id offset 0) fact_id
+            join inbound_events stored
+              on stored.source_id = ${sourceId}::uuid and stored.stream_key = ''
+                and stored.external_id = fact_id.external_id
+            limit 1) is null`;
+}
+
 async function readFeedMark(tx: Database): Promise<{ readAt: Date; snapshotXmin: string }> {
   const [mark] = await rawRows<{ now: Date | string; xmin: string }>(
     tx,
@@ -472,10 +488,7 @@ export async function listWorkspaceRecordingEventsForSource(
           on recording.workspace_id = event.workspace_id and recording.id = event.recording_id
         where event.workspace_id = ${input.workspaceId}
           and ${readPositionSql(sql.raw("event.occurred_at"), sql.raw("event.writer_xact_id"), input.position)}
-          and not exists (
-            select 1 from inbound_events stored
-            where stored.source_id = ${input.sourceId}::uuid and stored.stream_key = ''
-              and stored.external_id = event.id::text)
+          and ${notStoredBySource(input.sourceId, sql.raw("event.id"))}
         order by event.writer_xact_id nulls first, event.occurred_at, event.id
         limit ${limit}`,
     );
@@ -607,10 +620,7 @@ export async function listWorkspaceActivityEventsForSource(
           on app.workspace_id = fact.workspace_id and app.id = fact.site_id
         where fact.workspace_id = ${input.workspaceId}
           and ${readPositionSql(sql.raw("fact.created_at"), sql.raw("fact.writer_xact_id"), input.position)}
-          and not exists (
-            select 1 from inbound_events stored
-            where stored.source_id = ${input.sourceId}::uuid and stored.stream_key = ''
-              and stored.external_id = fact.id::text)
+          and ${notStoredBySource(input.sourceId, sql.raw("fact.id"))}
           -- Someone else's private Slack thread is theirs alone, as in chat history.
           and not exists (
             select 1 from slack_interactions private_slack
