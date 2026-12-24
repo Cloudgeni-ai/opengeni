@@ -74,6 +74,7 @@ export type { ModelPickerSheetProps } from "./model-picker";
 export type { ModelLevel, ModelLevelControlProps, ModelLevelFeedback } from "./model-level-control";
 export type { ComposerCall, SessionComposerProps } from "./composer";
 export { ApprovalStrip } from "./decisions";
+export { type NativeToolReviewParts, useToolReviewParts } from "./decisions/tool-review-parts";
 export { defaultApprovalStripMessages } from "./decisions/messages";
 export { HumanInputCard } from "./decisions/question-card";
 export { useApprovalStripCollapse } from "./decisions/strip-parts";

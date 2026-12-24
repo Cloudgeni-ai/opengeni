@@ -1,0 +1,374 @@
+import {
+  REVIEW_CLAMP_LINES,
+  type ToolReviewEdit,
+  type ToolReviewEmailField,
+  editedToolReview,
+  reviewConsequenceIcon,
+  reviewFacts,
+  reviewFieldLines,
+  toolReviewEmailLabel,
+  toolReviewPartsText,
+  toolReviewProblemField,
+  toolReviewProblemText,
+} from "@opengeni/react/approval-review-model";
+import { useOpenGeniText } from "@opengeni/react/messages";
+import type { ToolActionReview } from "@opengeni/sdk";
+import { useEffect, useRef, useState } from "react";
+import { Text, TextInput, type TextStyle, View } from "react-native";
+import { ClampedText, DecisionLink } from "../decision-card";
+import { Icon } from "../icon";
+import { LabelText } from "../label-text";
+import { withAlpha } from "../primitives";
+import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "../theme";
+import { CONSEQUENCE_ICONS, SAMPLE_ICONS } from "./strip-parts";
+
+function useReviewText() {
+  const theme = useNativeTimelineTheme();
+  return {
+    theme,
+    c: theme.colors,
+    small: { ...fontStyle(theme), fontSize: theme.size.sm, lineHeight: 18 },
+    body: { ...fontStyle(theme), fontSize: theme.size.base, lineHeight: 20 },
+  };
+}
+
+/** The email's own fields, in the order a mail app has them. */
+function NativeEmailEditor({
+  review,
+  edit,
+  disabled,
+}: {
+  review: ToolActionReview;
+  edit: ToolReviewEdit;
+  disabled: boolean;
+}) {
+  const t = useOpenGeniText();
+  const { theme, c, small } = useReviewText();
+  const selection = useTextFieldSelectionColors();
+  const inputs = useRef<Partial<Record<ToolReviewEmailField, { focus(): void } | null>>>({});
+  const [copies, setCopies] = useState(false);
+  const showCopies = copies || edit.draft.cc.trim() !== "" || edit.draft.bcc.trim() !== "";
+  const problemField = edit.problem ? toolReviewProblemField(edit.problem) : null;
+  useEffect(() => {
+    if (problemField) inputs.current[problemField]?.focus();
+  }, [edit.problem, problemField]);
+  const row = (field: ToolReviewEmailField) => {
+    const label = toolReviewEmailLabel(t, review, field);
+    const text = field === "subject" || field === "body";
+    const invalid = problemField === field;
+    return (
+      <View key={field} style={{ gap: 4 }}>
+        <Text style={{ ...small, color: c["fg-muted"] }}>{label}</Text>
+        <TextInput
+          {...selection}
+          ref={(node) => {
+            inputs.current[field] = node;
+          }}
+          accessibilityLabel={label}
+          testID={`og-review-edit-${field}`}
+          editable={!disabled}
+          value={text ? toolReviewPartsText(edit.draft[field]) : edit.draft[field]}
+          onChangeText={(value) =>
+            edit.set(
+              field,
+              field === "body" ? value : value.replace(/[\r\n]+/gu, text ? " " : ", "),
+            )
+          }
+          // As tall as its text: the card's own scrolling is the only one.
+          multiline
+          scrollEnabled={false}
+          submitBehavior={field === "body" ? "newline" : "blurAndSubmit"}
+          returnKeyType={field === "body" ? "default" : "done"}
+          autoCapitalize={text ? "sentences" : "none"}
+          autoCorrect={text}
+          {...(text ? {} : { spellCheck: false })}
+          keyboardType={text ? "default" : "email-address"}
+          style={{
+            ...fontStyle(theme),
+            fontSize: theme.size.base,
+            color: c.fg,
+            minHeight: field === "body" ? 128 : 44,
+            paddingHorizontal: 12,
+            paddingTop: 11,
+            paddingBottom: 11,
+            borderRadius: theme.radius.md,
+            borderWidth: 1,
+            borderColor: invalid ? c["status-failed"] : c.border,
+            backgroundColor: c["surface-1"],
+            textAlignVertical: "top",
+          }}
+        />
+        {invalid && edit.problem ? (
+          <Text accessibilityRole="alert" style={{ ...small, color: c["status-failed"] }}>
+            {toolReviewProblemText(t, edit.problem)}
+          </Text>
+        ) : null}
+      </View>
+    );
+  };
+  return (
+    <View testID="og-review-editor" style={{ gap: 12 }}>
+      {row("to")}
+      {showCopies ? (
+        <>
+          {row("cc")}
+          {row("bcc")}
+        </>
+      ) : (
+        <View style={{ flexDirection: "row", marginTop: -8 }}>
+          <DecisionLink
+            label={t("toolActionReview.edit.addCcBcc")}
+            disabled={disabled}
+            onPress={() => setCopies(true)}
+          />
+        </View>
+      )}
+      {row("subject")}
+      {row("body")}
+      {edit.references.length > 0 ? (
+        <Text style={{ ...small, color: c["fg-muted"] }}>
+          {t("toolActionReview.edit.keepsReference")} {[...new Set(edit.references)].join(", ")}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+/** What the person's version means for what goes out, and the way back. */
+function NativeEditNotes({ edit, disabled }: { edit: ToolReviewEdit; disabled: boolean }) {
+  const t = useOpenGeniText();
+  const { theme, c, small, body } = useReviewText();
+  if (edit.earlier)
+    return (
+      <View
+        testID="og-review-earlier"
+        style={{
+          paddingHorizontal: 12,
+          paddingVertical: 8,
+          borderRadius: theme.radius.md,
+          backgroundColor: withAlpha(c.fg, 0.035),
+        }}
+      >
+        <Text accessibilityRole="alert" style={{ ...body, color: c.fg }}>
+          {t("toolActionReview.edit.earlier")}
+        </Text>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 16 }}>
+          <DecisionLink
+            label={t("toolActionReview.edit.useMine")}
+            disabled={disabled}
+            onPress={edit.earlier.use}
+          />
+          <DecisionLink
+            label={t("toolActionReview.edit.dismiss")}
+            disabled={disabled}
+            onPress={edit.earlier.dismiss}
+          />
+        </View>
+      </View>
+    );
+  if (edit.changed.length === 0) return null;
+  const warning = (text: string) => (
+    <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
+      <View style={{ paddingTop: 2 }}>
+        <Icon scaleWithText name="circle-alert" size={14} color={c["status-waiting"]} />
+      </View>
+      <Text style={{ ...small, flex: 1, color: c.fg }}>{text}</Text>
+    </View>
+  );
+  return (
+    <View testID="og-review-edited" style={{ gap: 4 }}>
+      <Text style={{ ...small, color: c["fg-muted"] }}>{t("toolActionReview.edit.changed")}</Text>
+      {edit.losesFormatting ? warning(t("toolActionReview.edit.losesFormatting")) : null}
+      {edit.plainReference ? warning(t("toolActionReview.edit.plainReference")) : null}
+      <View style={{ flexDirection: "row" }}>
+        <DecisionLink
+          label={t("toolActionReview.edit.undo")}
+          disabled={disabled}
+          onPress={edit.undo}
+        />
+      </View>
+    </View>
+  );
+}
+
+/**
+ * Everything of a review between its title and its buttons, with the fields to
+ * edit it in while the person does. No frame and no scrolling of its own.
+ */
+export function NativeReviewContent({
+  review: saved,
+  edit,
+  busy,
+  canApprove,
+}: {
+  review: ToolActionReview;
+  edit: ToolReviewEdit | null;
+  busy: boolean;
+  canApprove: boolean;
+}) {
+  const t = useOpenGeniText();
+  const { theme, c, small, body } = useReviewText();
+  const { review, parts } = editedToolReview(t, saved, edit);
+  const facts = reviewFacts(review);
+  const consequence = review.consequence?.trim() || undefined;
+  const consequenceIcon = reviewConsequenceIcon(review);
+  const clamp = (text: string, style: TextStyle, lines = REVIEW_CLAMP_LINES) => (
+    <ClampedText
+      text={text}
+      lines={lines}
+      style={style}
+      showAll={t("toolActionReview.showAll")}
+      showLess={t("toolActionReview.showLess")}
+    />
+  );
+  return (
+    <>
+      {canApprove && review.approvedBy === "you" ? (
+        <Text style={{ ...body, color: c.fg }}>{t("toolActionReview.onlyYouCanApprove")}</Text>
+      ) : null}
+      {edit ? <NativeEditNotes edit={edit} disabled={busy} /> : null}
+      {edit?.editing ? <NativeEmailEditor review={saved} edit={edit} disabled={busy} /> : null}
+      {facts.samples.length > 0 ? (
+        <View style={{ gap: 6 }}>
+          {/* The named records sit together in one quiet box, one row
+                  each, each led by a small icon tile. */}
+          <View
+            accessibilityLabel={t("toolActionReview.includes")}
+            testID="og-review-samples"
+            style={{
+              overflow: "hidden",
+              borderRadius: theme.radius.md,
+              backgroundColor: withAlpha(c.fg, 0.035),
+            }}
+          >
+            {facts.samples.map((sample, index) => (
+              <View
+                key={sample.id}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 12,
+                  paddingHorizontal: 12,
+                  paddingVertical: 10,
+                  borderTopWidth: index === 0 ? 0 : 1,
+                  borderTopColor: c.border,
+                }}
+              >
+                <View
+                  accessibilityElementsHidden
+                  importantForAccessibility="no-hide-descendants"
+                  style={{
+                    minWidth: 36,
+                    minHeight: 36,
+                    padding: 9,
+                    alignItems: "center",
+                    justifyContent: "center",
+                    borderRadius: theme.radius.sm,
+                    borderWidth: 1,
+                    borderColor: c.border,
+                    backgroundColor: c["surface-1"],
+                  }}
+                >
+                  <Icon
+                    scaleWithText
+                    name={SAMPLE_ICONS[facts.sampleIcon]}
+                    size={16}
+                    color={c["fg-muted"]}
+                  />
+                </View>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <LabelText style={{ ...fontStyle(theme, 500), ...body, color: c.fg }}>
+                    {sample.title}
+                  </LabelText>
+                  {sample.subtitle ? (
+                    <LabelText style={{ ...small, color: c["fg-muted"] }}>
+                      {sample.subtitle}
+                    </LabelText>
+                  ) : null}
+                </View>
+              </View>
+            ))}
+          </View>
+          {facts.moreSamples > 0 ? (
+            <Text style={{ ...small, color: c["fg-muted"] }}>
+              {t("toolActionReview.and")} {facts.moreSamples.toLocaleString(t.locale)}{" "}
+              {t("toolActionReview.more")}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+      {consequence ? (
+        <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
+          <View style={{ paddingTop: 2 }}>
+            <Icon
+              scaleWithText
+              name={CONSEQUENCE_ICONS[consequenceIcon]}
+              size={16}
+              color={consequenceIcon === "note" ? c["fg-subtle"] : c["status-waiting"]}
+            />
+          </View>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            {clamp(consequence, { ...body, color: c.fg })}
+          </View>
+        </View>
+      ) : null}
+      {facts.effects.length > 0 ? (
+        <View accessibilityLabel={t("toolActionReview.alsoChanges")} style={{ gap: 2 }}>
+          {facts.effects.map((effect) => (
+            <Text key={effect} style={{ ...body, color: c.fg }}>
+              {"\u2022 "}
+              {effect}
+            </Text>
+          ))}
+        </View>
+      ) : null}
+      {facts.shown.length > 0 ? (
+        <View style={{ gap: 12 }}>
+          {facts.shown.map((field) => (
+            <View key={field.path} style={{ gap: 1 }}>
+              <Text style={{ ...small, color: c["fg-muted"] }}>{field.label}</Text>
+              {/* A long value shows its first lines, the rest one tap away. */}
+              {field.protected ? (
+                <Text style={{ ...body, color: c["fg-muted"] }}>
+                  {t("toolActionReview.hidden")}
+                </Text>
+              ) : (
+                clamp(
+                  parts[field.path] ? toolReviewPartsText(parts[field.path]!) : field.preview,
+                  { ...body, color: c.fg },
+                  reviewFieldLines(field),
+                )
+              )}
+            </View>
+          ))}
+          {facts.hiddenFields > 0 ? (
+            <Text style={{ ...small, color: c["fg-muted"] }}>
+              {facts.hiddenFields === 1
+                ? t("toolActionReview.n1MoreValue")
+                : t("toolActionReview.hiddenfieldsMoreValues", {
+                    hiddenFields: facts.hiddenFields,
+                  })}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+      {/* Why only Decline is offered, from what the review states, as on
+              the web. Offering just Decline says nothing about the action's
+              age. `approvedBy` names the account owner; a host's own plain
+              reason (no `reasonCode`) stands alone. A coded policy reason
+              says why the action asks first, not why it can't be approved,
+              so it gets the neutral line, as does a review with no reason. */}
+      {!canApprove ? (
+        <Text style={{ ...body, color: c.fg }}>
+          {review.approvedBy === "account_owner"
+            ? review.accountOwnerLabel
+              ? t("toolActionReview.onlyNameCanApprove", {
+                  name: review.accountOwnerLabel,
+                })
+              : t("toolActionReview.onlyTheAccountOwnerCanApprove")
+            : (!review.reasonCode && review.reason.trim()) || t("toolActionReview.declineOnly")}
+        </Text>
+      ) : null}
+    </>
+  );
+}

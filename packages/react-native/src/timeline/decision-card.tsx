@@ -221,12 +221,15 @@ export function DecisionButton({
  */
 export function DecisionActions({
   primary,
+  middle,
   secondary,
   lead,
   style,
   pair = false,
 }: {
   primary?: ReactNode;
+  /** Between the two of a `pair`, such as Edit. */
+  middle?: ReactNode;
   secondary?: ReactNode;
   lead?: ReactNode;
   style?: ViewStyle | undefined;
@@ -268,6 +271,7 @@ export function DecisionActions({
             {wide ? <View style={{ flex: 1 }} /> : null}
             <View style={{ flexDirection: "row", alignItems: "stretch", gap: 8 }}>
               {secondary}
+              {middle}
               {primary}
             </View>
           </View>

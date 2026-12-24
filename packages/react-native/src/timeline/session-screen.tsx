@@ -794,6 +794,12 @@ function SessionScreenBody({
                   showArgumentsWhileLoading={showArgumentsWhileLoading}
                   allowApproveAll={allowApproveAll}
                   onAllowAccess={allowsAccess ? allowAccess : undefined}
+                  onApproveEdited={async (id, edits) => {
+                    await control.approve(id, undefined, undefined, {
+                      throwOnError: true,
+                      edits,
+                    });
+                  }}
                   onDecide={(id, decision, answer) =>
                     (decision === "approve"
                       ? control.approve(id, undefined, answer)

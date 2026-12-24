@@ -3,6 +3,7 @@ import { formatApprovalToolName } from "@opengeni/react/approval-review-model";
 import { type OpenGeniText, createOpenGeniText } from "@opengeni/react/messages";
 import type { ApprovalAccessNeeded } from "@opengeni/react/approval-review-model";
 import type { PendingApproval } from "@opengeni/react/session";
+import type { ToolReviewEdits } from "@opengeni/sdk";
 import {
   type HumanInputFormMessages,
   defaultHumanInputFormMessages,
@@ -115,6 +116,12 @@ export interface ApprovalStripProps {
     decision: "approve" | "reject",
     answer?: McpElicitationAnswer,
   ) => void | Promise<void>;
+  /**
+   * Approve the person's own version of an email: send `edits` with the
+   * decision, and reject when it doesn't get through. The card offers Edit
+   * only when this is given and the server allows it (`review.editable`).
+   */
+  onApproveEdited?: ((approvalId: string, edits: ToolReviewEdits) => Promise<void>) | undefined;
   /**
    * Approving an action whose account lacks access (`review.accessNeeded`)
    * asks its provider for it first, as on the web. Resolve `true` once the

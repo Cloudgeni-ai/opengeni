@@ -1,0 +1,436 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { act, createElement } from "react";
+import type { ToolActionReview, ToolReviewEdits } from "@opengeni/sdk";
+import { ApprovalSurface, useToolReviewParts, type ToolReviewPartsOptions } from "../src";
+import type { PendingApproval } from "../src/approvals";
+import { clearToolReviewDrafts, toolReviewDraftEdits } from "../src/tool-review-edit-model";
+import { registerDom, renderComponent, type RenderedComponent } from "./render-hook";
+
+/*
+ * A person edits an email on the card that approves it: exactly their version
+ * goes with the approval, and nothing they wrote is ever lost or replaced
+ * without a word.
+ */
+registerDom();
+
+let mounted: RenderedComponent | null = null;
+afterEach(async () => {
+  const current = mounted;
+  mounted = null;
+  await current?.unmount();
+  clearToolReviewDrafts();
+});
+
+const reference = (name: string) => `{{${"secret"}:${name}}}`;
+const approval = (id: string): PendingApproval => ({
+  id,
+  name: "gmail.send_message",
+  arguments: { to: "anna@example.com", subject: "Offer", body: "Hello Anna" },
+});
+
+function email(id: string, overrides: Partial<ToolActionReview> = {}): ToolActionReview {
+  return {
+    version: 1,
+    id,
+    actionDigest: `digest-${id}`,
+    revision: "1",
+    status: "pending",
+    title: "Send an email",
+    toolName: "send_message",
+    accountLabel: "me@example.com",
+    effects: [],
+    fields: [
+      { path: "/$email/to", key: "to", label: "To", preview: "anna@example.com", truncated: false },
+      {
+        path: "/$email/subject",
+        key: "subject",
+        label: "Subject",
+        preview: "Offer",
+        truncated: false,
+      },
+      {
+        path: "/$email/textBody",
+        key: "textBody",
+        label: "Message",
+        preview: "Hello Anna",
+        truncated: false,
+      },
+      {
+        path: "/$email/attachments",
+        key: "attachments",
+        label: "Attachments",
+        preview: "offer.pdf (12 KB)",
+        truncated: false,
+      },
+    ],
+    editable: {
+      kind: "email",
+      to: ["anna@example.com"],
+      cc: [],
+      bcc: [],
+      subject: [{ text: "Offer" }],
+      body: [{ text: "Hello Anna" }],
+    },
+    moreFields: 0,
+    reason: "",
+    createdAt: "2026-12-24T10:00:00Z",
+    updatedAt: "2026-12-24T10:00:00Z",
+    approveLabel: "Send email",
+    availableActions: ["approve", "reject"],
+    detailsAvailable: true,
+    ...overrides,
+  };
+}
+
+const root = () => mounted!.container;
+const settle = async () => {
+  for (let index = 0; index < 6; index++) await act(async () => await Promise.resolve());
+};
+const button = (label: string) =>
+  [...root().querySelectorAll("button")].find((entry) => entry.textContent === label);
+const press = async (label: string) => {
+  const target = button(label);
+  if (!target) throw new Error(`No "${label}" in: ${root().textContent}`);
+  await act(async () => target.click());
+  await settle();
+};
+const input = (name: string) =>
+  root().querySelector<HTMLTextAreaElement | HTMLInputElement>(`[data-og-review-edit="${name}"]`);
+const type = async (name: string, value: string) => {
+  const node = input(name)!;
+  const props = Object.keys(node).find((key) => key.startsWith("__reactProps$"))!;
+  await act(async () =>
+    (node as unknown as Record<string, { onChange: (event: unknown) => void }>)[props]!.onChange({
+      target: { value },
+    }),
+  );
+};
+
+type Sent = { how: "approve" | "edited" | "reject"; id: string; edits?: ToolReviewEdits };
+async function surface(
+  reviews: ToolActionReview[],
+  options: { edits?: boolean; send?: () => Promise<void>; allow?: () => Promise<boolean> } = {},
+) {
+  const sent: Sent[] = [];
+  const send = options.send ?? (async () => undefined);
+  const byId = new Map(reviews.map((review) => [review.id, review]));
+  const loadReview = async (waiting: PendingApproval) => byId.get(waiting.id)!;
+  const element = (ids: string[]) =>
+    createElement(ApprovalSurface, {
+      approvals: ids.map(approval),
+      loadReview,
+      onApprove: async (waiting) => {
+        await send();
+        sent.push({ how: "approve", id: waiting.id });
+      },
+      ...(options.edits === false
+        ? {}
+        : {
+            onApproveEdited: async (waiting: PendingApproval, edits: ToolReviewEdits) => {
+              await send();
+              sent.push({ how: "edited", id: waiting.id, edits });
+            },
+          }),
+      onReject: async (waiting) => void sent.push({ how: "reject", id: waiting.id }),
+      ...(options.allow ? { onAllowAccess: options.allow } : {}),
+    });
+  const show = async (ids: string[]) => {
+    if (mounted) await mounted.rerender(element(ids));
+    else mounted = await renderComponent(element(ids));
+    await settle();
+  };
+  return { sent, show };
+}
+
+describe("editing an email before approving it", () => {
+  test("sends exactly the changed fields, tied to the review that was read", async () => {
+    const { sent, show } = await surface([email("a")]);
+    await show(["a"]);
+    await press("Edit");
+    await type("body", "Hello Anna,\nsee you Friday");
+    await type("to", "anna@example.com, Bo Berg <bo@example.com>");
+    // What can't be edited stays in view meanwhile.
+    expect(root().textContent).toContain("offer.pdf (12 KB)");
+    await press("Done");
+    expect(root().textContent).toContain("see you Friday");
+    expect(root().textContent).toContain("Bo Berg <bo@example.com>");
+    expect(root().textContent).toContain("You changed this email.");
+    await press("Send email");
+    expect(sent).toEqual([
+      {
+        how: "edited",
+        id: "a",
+        edits: {
+          actionDigest: "digest-a",
+          fields: {
+            to: ["anna@example.com", "Bo Berg <bo@example.com>"],
+            body: [{ text: "Hello Anna,\nsee you Friday" }],
+          },
+        },
+      },
+    ]);
+  });
+
+  test("approving straight from the fields sends the edited version", async () => {
+    const { sent, show } = await surface([email("a")]);
+    await show(["a"]);
+    await press("Edit");
+    await type("subject", "New offer");
+    await press("Send email");
+    expect(sent[0]?.edits?.fields).toEqual({ subject: [{ text: "New offer" }] });
+  });
+
+  test("text typed back to what it was is no edit", async () => {
+    const { sent, show } = await surface([email("a")]);
+    await show(["a"]);
+    await press("Edit");
+    await type("subject", "New offer");
+    await type("subject", "Offer");
+    await press("Send email");
+    expect(sent).toEqual([{ how: "approve", id: "a" }]);
+  });
+
+  test("nothing about editing shows without the server's or the host's part", async () => {
+    const { editable: _off, ...plain } = email("a");
+    const off = await surface([plain]);
+    await off.show(["a"]);
+    const html = root().innerHTML;
+    expect(button("Edit")).toBeUndefined();
+    await mounted!.unmount();
+    mounted = null;
+    const oldHost = await surface([email("a")], { edits: false });
+    await oldHost.show(["a"]);
+    expect(button("Edit")).toBeUndefined();
+    // Ids differ per render; everything else is the same card.
+    const same = (value: string) => value.replace(/(id|aria-labelledby)="[^"]*"/gu, "");
+    expect(same(root().innerHTML)).toBe(same(html));
+  });
+
+  test("a recipient that isn't an address is named, and nothing is sent", async () => {
+    const { sent, show } = await surface([email("a")]);
+    await show(["a"]);
+    await press("Edit");
+    await type("to", "anna@example.com, bo");
+    await press("Send email");
+    expect(sent).toEqual([]);
+    expect(root().querySelector('[role="alert"]')?.textContent).toBe(
+      "“bo” isn't an email address.",
+    );
+    expect(input("to")!.getAttribute("aria-invalid")).toBe("true");
+    await type("to", "");
+    await press("Done");
+    expect(root().querySelector('[role="alert"]')?.textContent).toBe("Add at least one recipient.");
+  });
+
+  test("a decision that fails keeps the text, and Try again sends what the card shows now", async () => {
+    let fail = true;
+    const { sent, show } = await surface([email("a")], {
+      send: async () => {
+        if (fail) throw new Error("offline");
+      },
+    });
+    await show(["a"]);
+    await press("Edit");
+    await type("body", "First version");
+    await press("Send email");
+    expect(root().textContent).toContain("Couldn't approve");
+    expect(input("body")!.value).toBe("First version");
+    await type("body", "Second version");
+    fail = false;
+    await press("Try again");
+    expect(sent.map((entry) => entry.edits?.fields.body)).toEqual([[{ text: "Second version" }]]);
+  });
+
+  test("the text survives paging to another email and is never offered there", async () => {
+    const { show } = await surface([email("a"), email("b")]);
+    await show(["a", "b"]);
+    await press("Edit");
+    await type("body", "Mine");
+    await act(async () =>
+      root().querySelector<HTMLButtonElement>('[data-og-pager="next"]')!.click(),
+    );
+    await settle();
+    expect(root().textContent).toContain("Hello Anna");
+    expect(root().querySelector("[data-og-review-earlier]")).toBeNull();
+    await act(async () =>
+      root().querySelector<HTMLButtonElement>('[data-og-pager="previous"]')!.click(),
+    );
+    await settle();
+    expect(input("body")!.value).toBe("Mine");
+  });
+
+  test("a new draft from the agent never replaces the person's text in silence", async () => {
+    const next = email("b", {
+      editable: { ...email("b").editable!, body: [{ text: "Hello Anna, version two" }] },
+    });
+    const { sent, show } = await surface([email("a"), next]);
+    await show(["a"]);
+    await press("Edit");
+    await type("subject", "My subject");
+    await type("body", "My words");
+    await show(["b"]);
+    expect(root().querySelector("[data-og-review-earlier]")).not.toBeNull();
+    await press("Use my changes");
+    expect(root().textContent).toContain("My words");
+    await press("Send email");
+    expect(sent[0]).toEqual({
+      how: "edited",
+      id: "b",
+      edits: {
+        actionDigest: "digest-b",
+        fields: { subject: [{ text: "My subject" }], body: [{ text: "My words" }] },
+      },
+    });
+  });
+
+  test("what was sent from here is not offered on the next email", async () => {
+    const { show } = await surface([email("a"), email("b")]);
+    await show(["a"]);
+    await press("Edit");
+    await type("body", "Mine");
+    await press("Send email");
+    await show(["b"]);
+    expect(root().querySelector("[data-og-review-earlier]")).toBeNull();
+  });
+
+  test("the edited version goes along when access is asked for first", async () => {
+    const { sent, show } = await surface(
+      [
+        email("a", {
+          accessNeeded: {
+            connectionId: "c1",
+            providerDomain: "gmail.com",
+            scopes: ["compose"],
+          } as unknown as NonNullable<ToolActionReview["accessNeeded"]>,
+        }),
+      ],
+      { allow: async () => true },
+    );
+    await show(["a"]);
+    await press("Edit");
+    await type("body", "Mine");
+    await press("Send email");
+    expect(sent.map((entry) => entry.edits?.fields.body)).toEqual([[{ text: "Mine" }]]);
+  });
+
+  test("the agent's reference stays one; the same characters typed are text", async () => {
+    const key = reference("Door/code");
+    const { sent, show } = await surface([
+      email("a", {
+        editable: {
+          ...email("a").editable!,
+          body: [{ text: "Code: " }, { reference: key }, { text: "." }],
+        },
+      }),
+    ]);
+    await show(["a"]);
+    await press("Edit");
+    await type("body", `Code: ${key}. Also ${key}`);
+    expect(root().textContent).toContain("sent as you see it, not filled in");
+    await press("Send email");
+    expect(sent[0]?.edits?.fields.body).toEqual([
+      { text: "Code: " },
+      { reference: key },
+      { text: `. Also ${key}` },
+    ]);
+  });
+
+  test("a place that approves without the card gets the person's version", async () => {
+    const { show } = await surface([email("a")]);
+    await show(["a"]);
+    expect(toolReviewDraftEdits("a")).toEqual({ ok: true, edits: null });
+    await press("Edit");
+    await type("subject", "Mine");
+    expect(toolReviewDraftEdits("a")).toEqual({
+      ok: true,
+      edits: { actionDigest: "digest-a", fields: { subject: [{ text: "Mine" }] } },
+    });
+  });
+});
+
+describe("useToolReviewParts", () => {
+  function Host(props: ToolReviewPartsOptions) {
+    const parts = useToolReviewParts(props);
+    return createElement(
+      "section",
+      { "data-editing": String(parts.editing) },
+      createElement("h2", null, parts.title),
+      parts.content,
+      parts.actions.map((action) =>
+        createElement(
+          "button",
+          { key: action.id, disabled: !action.allowed, onClick: action.run },
+          action.label,
+        ),
+      ),
+    );
+  }
+  const render = async (props: ToolReviewPartsOptions) => {
+    mounted = await renderComponent(createElement(Host, props));
+    await settle();
+  };
+
+  test("gives the buttons and content apart, and the edits to the decision", async () => {
+    const decided: unknown[] = [];
+    await render({
+      review: email("a"),
+      onDecide: async (...decision) => void decided.push(decision),
+    });
+    expect(
+      [...root().querySelectorAll("section > button")].map((node) => node.textContent),
+    ).toEqual(["Decline", "Edit", "Send email"]);
+    await press("Edit");
+    expect(root().querySelector("section")!.dataset.editing).toBe("true");
+    await type("subject", "Mine");
+    await press("Send email");
+    expect(decided).toEqual([
+      ["approve", { actionDigest: "digest-a", fields: { subject: [{ text: "Mine" }] } }],
+    ]);
+  });
+
+  test("an Undo leaves the card waiting with the text and no message", async () => {
+    await render({
+      review: email("a"),
+      onDecide: async () => {
+        throw new DOMException("Undone", "AbortError");
+      },
+    });
+    await press("Edit");
+    await type("body", "Mine");
+    await press("Send email");
+    expect(root().querySelector('[role="alert"]')).toBeNull();
+    expect(input("body")!.value).toBe("Mine");
+    expect(button("Send email")!.disabled).toBe(false);
+  });
+
+  test("a failure that comes after the card was put away shows when it is back", async () => {
+    let refuse!: (cause: Error) => void;
+    const options: ToolReviewPartsOptions = {
+      review: email("a"),
+      onDecide: () => new Promise((_resolve, reject) => (refuse = reject)),
+    };
+    await render(options);
+    await press("Send email");
+    await mounted!.unmount();
+    await act(async () => refuse(new Error("offline")));
+    await render(options);
+    expect(root().querySelector('[role="alert"]')?.textContent).toContain("Couldn't approve");
+  });
+
+  test("one press is one decision", async () => {
+    let calls = 0;
+    await render({
+      review: email("a"),
+      onDecide: () => {
+        calls += 1;
+        return new Promise(() => undefined);
+      },
+    });
+    const send = button("Send email")!;
+    await act(async () => {
+      send.click();
+      send.click();
+    });
+    expect(calls).toBe(1);
+  });
+});

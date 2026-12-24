@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { act, createElement, useEffect, type ReactNode } from "react";
-import type { ToolActionReview } from "@opengeni/sdk";
+import type { ToolActionReview, ToolReviewEdits } from "@opengeni/sdk";
 import type { PendingApproval } from "@opengeni/react/session";
 import {
   flush,
@@ -65,6 +65,8 @@ function HostText(props: HostProps) {
   );
 }
 
+/** The text fields drawn last, by their test id. */
+const typedFields = new Map<string, { value: string; onChangeText: (text: string) => void }>();
 mock.module("react-native", () => {
   function Pressable(props: {
     children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
@@ -97,7 +99,14 @@ mock.module("react-native", () => {
     ScrollView: hostElement("div"),
     ActivityIndicator: () => createElement("i", { "data-spinner": "" }),
     Pressable,
-    TextInput: hostElement("input"),
+    TextInput: (props: { testID?: string; value?: string }) => {
+      if (props.testID) typedFields.set(props.testID, props as never);
+      return createElement("input", {
+        "data-testid": props.testID,
+        value: props.value,
+        readOnly: true,
+      });
+    },
     Platform: { OS: "ios", select: (options: Record<string, unknown>) => options.ios },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     Modal: hostElement("div"),
@@ -1014,5 +1023,96 @@ describe("approving from the phone's inbox", () => {
     const seen = await approveWith(undefined);
     expect(seen.decisions).toEqual([{ approvalId: "approval-1", decision: "approve" }]);
     expect(seen.opened).toEqual([]);
+  });
+});
+
+describe("editing an email before approving it on React Native", () => {
+  const email: Partial<ToolActionReview> = {
+    actionDigest: "digest",
+    title: "Send an email",
+    toolName: "send_message",
+    accountLabel: "me@example.com",
+    selectionCount: undefined,
+    samples: [],
+    approveLabel: "Send email",
+    fields: [
+      { path: "/$email/to", key: "to", label: "To", preview: "anna@example.com", truncated: false },
+      {
+        path: "/$email/textBody",
+        key: "textBody",
+        label: "Message",
+        preview: "Hi",
+        truncated: false,
+      },
+    ],
+    editable: {
+      kind: "email",
+      to: ["anna@example.com"],
+      cc: [],
+      bcc: [],
+      subject: [],
+      body: [{ text: "Hi" }],
+    },
+  };
+  const press = async (label: string) => {
+    await act(async () => button(label)!.click());
+    await flush();
+  };
+  const type = async (field: string, value: string) => {
+    await act(async () => typedFields.get(`og-review-edit-${field}`)!.onChangeText(value));
+    await flush();
+  };
+  const show = async (
+    id: string,
+    send: (edits: ToolReviewEdits) => Promise<void>,
+    edits = true,
+  ) => {
+    mounted = await renderComponent(
+      createElement(ApprovalStrip, {
+        approvals: [item(id)],
+        loadReview: async (approval: PendingApproval) => review(approval.id, email),
+        onDecide: async () => {
+          throw new Error("the agent's version was sent");
+        },
+        ...(edits ? { onApproveEdited: async (_id: string, version) => await send(version) } : {}),
+      }),
+    );
+    await flush();
+  };
+
+  test("sends exactly the person's version, also after a failure", async () => {
+    const sent: ToolReviewEdits[] = [];
+    let fail = true;
+    await show("edit-1", async (edits) => {
+      if (fail) throw new Error("offline");
+      sent.push(edits);
+    });
+    await press("Edit");
+    await type("body", "Hi Anna");
+    await press("Send email");
+    expect(text()).toContain("offline");
+    expect(typedFields.get("og-review-edit-body")!.value).toBe("Hi Anna");
+    await type("body", "Hi Anna,\nBo");
+    fail = false;
+    await press("Try again");
+    expect(sent).toEqual([
+      { actionDigest: "digest", fields: { body: [{ text: "Hi Anna,\nBo" }] } },
+    ]);
+  });
+
+  test("an address that isn't one stops the send and says so", async () => {
+    const sent: ToolReviewEdits[] = [];
+    await show("edit-2", async (edits) => void sent.push(edits));
+    await press("Edit");
+    await type("to", "anna");
+    await press("Send email");
+    expect(sent).toEqual([]);
+    expect(text()).toContain("“anna” isn't an email address.");
+  });
+
+  test("a host that can't send edits offers no Edit", async () => {
+    await show("edit-3", async () => undefined, false);
+    expect(button("Edit")).toBeUndefined();
+    expect(button("Send email")).toBeDefined();
   });
 });
