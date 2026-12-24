@@ -87,6 +87,7 @@ export async function freezeSessionRealtimeConnectionAccounts(input: {
       resources: session.resources,
       source,
       targetSessionId: sessionId,
+      unusablePersonalRepositories: "omit",
     });
   if (!staged) return await freeze();
   // The picks resolve exactly as on the creator's follow-up turn: a pick for a
@@ -223,6 +224,8 @@ export async function resolveContinuedConnectionAccounts(input: {
         // A pick that stopped working is left out exactly as on a new message:
         // its connector keeps only the other picks that still work.
         unusableSelections: "omit",
+        // The chat keeps the repository; this turn's Git for it stops.
+        unusablePersonalRepositories: "omit",
       });
       return {
         mcpAccountBindings: resolved.mcpAccountBindings,

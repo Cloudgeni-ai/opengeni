@@ -1,0 +1,100 @@
+import type { ResourceRef } from "@opengeni/contracts";
+import { shellQuote } from "../sandbox-setup/shell-quote";
+import { gitCredentialBindingKey, runtimeGitBindingDescriptors } from "./credential-bindings";
+import type { GitCredentialBindingSeed } from "./credential-seeds";
+
+/** Long `gh` flags without a value: a repository may follow them directly. */
+const GH_FLAGS_WITHOUT_VALUE = [
+  "--approve",
+  "--auto",
+  "--comments",
+  "--delete-branch",
+  "--include",
+  "--merge",
+  "--paginate",
+  "--rebase",
+  "--silent",
+  "--squash",
+  "--watch",
+  "--web",
+  "--yes",
+].join("|");
+
+/**
+ * Shell lines of the chat's CLI wrapper that set `named_origin` to the
+ * attached repository a `gh` command names (`-R`, `--repo`, a URL, `gh repo
+ * view OWNER/REPO`, `gh api repos/OWNER/REPO`, or GH_REPO). The wrapper then
+ * picks the credential of that repository instead of the current folder's.
+ *
+ * A name that isn't attached to the chat, or has no credential of its own,
+ * leaves `named_origin` empty, so the folder decides. So does a word that may
+ * be the value of a flag, such as `--body https://github.com/...`.
+ */
+export function ghNamedRepositoryCommandLines(
+  resources: Extract<ResourceRef, { kind: "repository" }>[],
+  bindings: GitCredentialBindingSeed[],
+): string[] {
+  const delivered = new Set(
+    bindings.map((binding) =>
+      gitCredentialBindingKey(binding.provider, binding.credentialBindingId),
+    ),
+  );
+  const cases = new Map<string, string>();
+  const credentials = new Set<string>();
+  for (const descriptor of runtimeGitBindingDescriptors(resources)) {
+    const { provider, credentialBindingId, host, path, uri } = descriptor;
+    const credential = gitCredentialBindingKey(provider, credentialBindingId);
+    if (provider !== "github" || !delivered.has(credential)) continue;
+    credentials.add(credential);
+    const name = `${host}/${path}`.toLowerCase().replace(/\.git$/u, "");
+    cases.set(name, `    ${shellQuote(name)}) printf '%s\\n' ${shellQuote(uri)} ;;`);
+  }
+  // With one credential the name changes nothing, so setup stays as small.
+  if (credentials.size < 2) return [];
+  return [
+    // Runs in a command substitution, so its variables stay there.
+    "named_repository_origin() {",
+    "  flag_name= word_name= command= after_flag=",
+    '  while [ "$#" -gt 0 ]; do',
+    '    case "$1" in',
+    "      --) break ;;",
+    '      -R|--repo) [ "$#" -gt 1 ] || break; shift; flag_name="$1"; after_flag= ;;',
+    '      --repo=*) flag_name="${1#--repo=}"; after_flag= ;;',
+    '      -R*) flag_name="${1#-R}"; flag_name="${flag_name#=}"; after_flag= ;;',
+    `      --*=*|${GH_FLAGS_WITHOUT_VALUE}) after_flag= ;;`,
+    "      -*) after_flag=1 ;;",
+    "      *)",
+    '        if [ -n "$after_flag" ]; then after_flag=',
+    '        elif [ -z "$command" ]; then command="$1"',
+    '        elif [ -z "$word_name" ]; then',
+    '          case "$command $1" in',
+    // Their argument is another repository than the one they act on.
+    '            "issue transfer"|"label clone") command=- ;;',
+    '            "- "*) ;;',
+    // gh fills {owner}/{repo} from GH_REPO or the folder.
+    '            "api "*"{"*) ;;',
+    '            *" http://"*|*" https://"*|"repo "*/*) word_name="$1" ;;',
+    '            "api repos/"*|"api /repos/"*) word_name="${GH_HOST:-github.com}/${1#*repos/}" ;;',
+    "          esac",
+    "        fi ;;",
+    "    esac",
+    "    shift",
+    "  done",
+    '  name="${flag_name:-${word_name:-${GH_REPO:-}}}"',
+    '  [ -n "$name" ] || return 0',
+    // To host/owner/repo in lowercase; GitHub ignores letter case.
+    `  name="$(printf '%s\\n' "$name" | tr '[:upper:]' '[:lower:]' | sed -E -e 's#^([^/:]+):([^/])#\\1/\\2#' -e 's#^[a-z+]+://##' -e 's#^[^/@]*@##' -e 's#^www\\.##' -e 's#^api\\.github\\.com/repos/#github.com/#' -e 's#[?\\#].*$##' -e 's#/+$##' -e 's#^([^/]+/[^/]+/[^/]+)/.*$#\\1#' -e 's#\\.git$##' 2>/dev/null || true)"`,
+    '  case "$name" in',
+    "    */*/*) ;;",
+    `    *) name="$(printf '%s\\n' "\${GH_HOST:-github.com}/$name" | tr '[:upper:]' '[:lower:]')" ;;`,
+    "  esac",
+    '  case "$name" in',
+    ...cases.values(),
+    "  esac",
+    "}",
+    "named_origin=",
+    'if [ "$provider" = github ] && [ -z "${OPENGENI_GIT_BINDING:-}" ]; then',
+    '  named_origin="$(named_repository_origin "$@")"',
+    "fi",
+  ];
+}
