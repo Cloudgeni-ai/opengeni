@@ -8,7 +8,7 @@ import {
   toolReviewFields,
   type ToolActionReview,
 } from "@opengeni/sdk";
-import type { ToolReviewContext } from "@opengeni/contracts";
+import type { ToolReviewContext, ToolReviewEditable } from "@opengeni/contracts";
 
 import { webSecretsUi } from "@opengeni/react/app/lib/secrets-ui";
 import DescendantRequests, {
@@ -39,6 +39,8 @@ function scene(
     display?: PendingApproval["display"];
     reason?: string;
     legacy?: boolean;
+    /** What the person may change before approving. */
+    editable?: ToolReviewEditable;
   } = {},
 ): Scene {
   const approval: PendingApproval = {
@@ -66,6 +68,7 @@ function scene(
     updatedAt: "2026-09-26T11:48:00Z",
     availableActions: ["approve", "reject"],
     detailsAvailable: true,
+    ...(options.editable ? { editable: options.editable } : {}),
   } as ToolActionReview;
   return { approval, review, ...(options.context ? { context: options.context } : {}) };
 }
@@ -107,6 +110,103 @@ const SEND_EMAIL = scene(
     },
   },
 );
+
+/** An email the person can change on its card before it goes out. */
+function editableEmail(
+  id: string,
+  email: {
+    to: string[];
+    cc?: string[];
+    subject: string;
+    body: ToolReviewEditable["body"];
+    formatted?: boolean;
+    attachments?: { name: string; mediaType: string; bytes: number }[];
+  },
+): Scene {
+  const text = email.body.map((part) => ("text" in part ? part.text : part.reference)).join("");
+  return scene(
+    id,
+    "send_message",
+    { raw: "…", expectedContentSha256: "0".repeat(64) },
+    {
+      display: { toolName: "send_message", connector: "Gmail", providerDomain: "gmail.com" },
+      context: {
+        kind: "gmail",
+        accountLabel: "Gmail · alex.morgan@example.com",
+        email: {
+          from: "alex@example.com",
+          to: email.to.join(", "),
+          cc: (email.cc ?? []).join(", "),
+          bcc: "",
+          subject: email.subject,
+          textBody: text,
+          htmlBody: "",
+          contentSha256: "0".repeat(64),
+          attachments: email.attachments ?? [],
+        },
+      },
+      editable: {
+        kind: "email",
+        to: email.to,
+        cc: email.cc ?? [],
+        bcc: [],
+        subject: [{ text: email.subject }],
+        body: email.body,
+        ...(email.formatted ? { bodyLosesFormatting: true } : {}),
+      },
+    },
+  );
+}
+
+const EDIT_EMAIL = editableEmail("edit-email", {
+  to: ["sam@example.org"],
+  subject: "Summary of today's call",
+  body: [{ text: EMAIL_BODY }],
+  attachments: [{ name: "launch-plan.pdf", mediaType: "application/pdf", bytes: 248_000 }],
+});
+
+const LONG_EMAIL_BODY = [
+  "Hi all,",
+  "",
+  ...Array.from({ length: 14 }, (_, index) =>
+    [
+      `${index + 1}. Week ${index + 45}: the draft for this part is ready for you to read, and the`,
+      "photographer needs an answer by Thursday about which of the two rooms we use.",
+    ].join(" "),
+  ).flatMap((line) => [line, ""]),
+  "Talk soon,",
+  "Alex",
+].join("\n");
+
+const EDIT_LONG_EMAIL = editableEmail("edit-long", {
+  to: ["sam@example.org", "Kim Berg <kim.berg@example.com>"],
+  cc: ["robin@example.net", "launch-team@example.com"],
+  subject: "Plan for the launch, week by week",
+  body: [{ text: LONG_EMAIL_BODY }],
+  formatted: true,
+});
+
+const EDIT_REFERENCE_EMAIL = editableEmail("edit-reference", {
+  to: ["kim@example.com"],
+  subject: "Code for the front door",
+  body: [
+    { text: "Hi Kim,\n\nThe code for the front door is " },
+    { reference: `{{${"secret"}:Office/door code}}` },
+    { text: ". It changes on Monday.\n\nAlex" },
+  ],
+});
+
+// The agent replaced its email while the person was changing the first one.
+const EDIT_FIRST_VERSION = editableEmail("edit-version-1", {
+  to: ["robin@example.net"],
+  subject: "Friday's delivery",
+  body: [{ text: "Hi Robin,\n\nCan you take the delivery at 10 on Friday?\n\nAlex" }],
+});
+const EDIT_SECOND_VERSION = editableEmail("edit-version-2", {
+  to: ["robin@example.net"],
+  subject: "Friday's delivery",
+  body: [{ text: "Hi Robin,\n\nCan you take the delivery at 11 on Friday instead?\n\nAlex" }],
+});
 
 const TRASH = scene(
   "trash",
@@ -249,6 +349,11 @@ const OWNER_ONLY = (() => {
 
 const SCENES = [
   SEND_EMAIL,
+  EDIT_EMAIL,
+  EDIT_LONG_EMAIL,
+  EDIT_REFERENCE_EMAIL,
+  EDIT_FIRST_VERSION,
+  EDIT_SECOND_VERSION,
   TRASH,
   PULL_REQUEST,
   DELETE_BRANCH,
@@ -410,6 +515,7 @@ function Surface({
       error={error ?? null}
       allowApproveAll={allowApproveAll}
       onApprove={async () => wait(900)}
+      onApproveEdited={async () => wait(900)}
       onReject={async () => wait(900)}
     />
   );
@@ -443,12 +549,30 @@ function DecidingSurface({
       loadDetails={loadDetails}
       onViewDetails={() => undefined}
       onApprove={decide}
+      onApproveEdited={decide}
       onReject={decide}
     />
   ) : (
     <button type="button" className="text-sm underline" onClick={() => setDecided(new Set())}>
       Reset
     </button>
+  );
+}
+
+/** The same email, written again by the agent: changes to the first are offered on the second. */
+function ReplacedEmail() {
+  const [replaced, setReplaced] = useState(false);
+  return (
+    <div className="flex flex-col gap-3">
+      <button
+        type="button"
+        className="self-start text-sm underline"
+        onClick={() => setReplaced((current) => !current)}
+      >
+        {replaced ? "Back to the first version" : "Let the agent write it again"}
+      </button>
+      <Surface scenes={[replaced ? EDIT_SECOND_VERSION : EDIT_FIRST_VERSION]} />
+    </div>
   );
 }
 
@@ -674,6 +798,22 @@ export default function ChatApprovalsSection() {
             </StateCell>
             <StateCell label="Move 37 emails to Trash" align="stretch">
               <Surface scenes={[TRASH]} />
+            </StateCell>
+          </StatesGrid>
+        ) : null}
+        {showPart("edit-email") ? (
+          <StatesGrid title="Change an email before it goes out" columns={2}>
+            <StateCell label="Press Edit; exactly your version is sent" align="stretch">
+              <DecidingSurface scenes={[EDIT_EMAIL]} />
+            </StateCell>
+            <StateCell label="Long, with formatting that a change removes" align="stretch">
+              <DecidingSurface scenes={[EDIT_LONG_EMAIL]} />
+            </StateCell>
+            <StateCell label="With a reference to a saved secret" align="stretch">
+              <DecidingSurface scenes={[EDIT_REFERENCE_EMAIL]} />
+            </StateCell>
+            <StateCell label="Changed while the agent writes a new version" align="stretch">
+              <ReplacedEmail />
             </StateCell>
           </StatesGrid>
         ) : null}

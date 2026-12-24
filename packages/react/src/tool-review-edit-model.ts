@@ -401,9 +401,15 @@ const EDITED_PATHS: Readonly<Record<string, ToolReviewEmailField>> = {
   "/$email/htmlBody": "body",
 };
 
+/** What stands above the fields of the form: who sends it, and what it answers. */
+const BEFORE_FORM = new Set(["/$email/from", "/$email/inReplyTo"]);
+export function toolReviewEmailHeader(review: ToolActionReview): ToolActionReview["fields"] {
+  return review.fields.filter((field) => BEFORE_FORM.has(field.path) && !field.protected);
+}
+
 /**
  * The review as its card shows it with the person's changes. While they edit,
- * the fields they can change are left to the form. `parts` holds the text of a
+ * the form has the email's header and the fields they can change. `parts` holds the text of a
  * changed field, where only `reference` parts are references.
  */
 export function editedToolReview(
@@ -414,7 +420,12 @@ export function editedToolReview(
   if (!edit || (!edit.editing && edit.changed.length === 0)) return { review, parts: {} };
   if (edit.editing)
     return {
-      review: { ...review, fields: review.fields.filter((field) => !EDITED_PATHS[field.path]) },
+      review: {
+        ...review,
+        fields: review.fields.filter(
+          (field) => !EDITED_PATHS[field.path] && (field.protected || !BEFORE_FORM.has(field.path)),
+        ),
+      },
       parts: {},
     };
   const parts: Record<string, TextParts> = {};

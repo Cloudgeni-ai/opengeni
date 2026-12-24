@@ -11,6 +11,7 @@ import type { ToolActionReview } from "@opengeni/sdk";
 import { cn } from "../lib/cn";
 import { useOpenGeniText } from "../messages/runtime";
 import {
+  toolReviewEmailHeader,
   toolReviewEmailLabel,
   toolReviewPartsText,
   toolReviewProblemField,
@@ -173,6 +174,12 @@ export function EmailEditor({
   };
   return (
     <div ref={root} className="mb-3 flex min-w-0 flex-col gap-3 last:mb-0" data-og-review-editor="">
+      {toolReviewEmailHeader(review).map((entry) => (
+        <div key={entry.path} className="min-w-0">
+          <p className="m-0 text-og-xs text-og-fg-muted">{entry.label}</p>
+          <p className="m-0 mt-0.5 text-og-fg [overflow-wrap:anywhere]">{entry.preview}</p>
+        </div>
+      ))}
       {row("to")}
       {showCopies ? (
         <>

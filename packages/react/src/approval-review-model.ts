@@ -17,6 +17,7 @@ export {
   settleToolReviewDraft,
   showToolReviewProblem,
   toolReviewDraftEdits,
+  toolReviewEmailHeader,
   toolReviewEmailLabel,
   toolReviewPartsText,
   toolReviewProblemField,

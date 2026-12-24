@@ -6,6 +6,7 @@ import {
   reviewConsequenceIcon,
   reviewFacts,
   reviewFieldLines,
+  toolReviewEmailHeader,
   toolReviewEmailLabel,
   toolReviewPartsText,
   toolReviewProblemField,
@@ -43,7 +44,7 @@ function NativeEmailEditor({
   disabled: boolean;
 }) {
   const t = useOpenGeniText();
-  const { theme, c, small } = useReviewText();
+  const { theme, c, small, body } = useReviewText();
   const selection = useTextFieldSelectionColors();
   const inputs = useRef<Partial<Record<ToolReviewEmailField, { focus(): void } | null>>>({});
   const [copies, setCopies] = useState(false);
@@ -108,6 +109,12 @@ function NativeEmailEditor({
   };
   return (
     <View testID="og-review-editor" style={{ gap: 12 }}>
+      {toolReviewEmailHeader(review).map((entry) => (
+        <View key={entry.path} style={{ gap: 1 }}>
+          <Text style={{ ...small, color: c["fg-muted"] }}>{entry.label}</Text>
+          <Text style={{ ...body, color: c.fg }}>{entry.preview}</Text>
+        </View>
+      ))}
       {row("to")}
       {showCopies ? (
         <>
