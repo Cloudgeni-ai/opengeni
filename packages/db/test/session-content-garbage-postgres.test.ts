@@ -1580,6 +1580,89 @@ describe("snapshots no reader can choose", () => {
     expect(await blobDigests(scope)).toEqual(await referencedDigests(scope));
   });
 
+  test("only a long session's older snapshots and the blobs they alone named go; every other row stays", async () => {
+    if (!shared) return;
+    await grantDeferredRuntimeAccess(shared.admin);
+    /** Every row of every table, except what the collector may touch. */
+    const otherTables = async () => {
+      const tables = await shared!.admin<{ name: string }[]>`
+        select format('%I.%I', schemaname, tablename) as name from pg_tables
+        where schemaname not in ('pg_catalog', 'information_schema')
+          and tablename not in ('session_attempt_model_context_snapshots',
+            'session_content_blobs', 'session_content_collections')
+        order by 1`;
+      expect(tables.length).toBeGreaterThan(100);
+      const contents: Record<string, string> = {};
+      for (const { name } of tables) {
+        const [row] = await shared!.admin.unsafe(
+          `select count(*) || ':' || coalesce(md5(string_agg(value, '' order by value)), '') as value
+           from (select t::text as value from ${name} t) rows`,
+        );
+        contents[name] = row!.value;
+      }
+      return contents;
+    };
+    const rows = async (table: string, scope?: Scope) =>
+      (
+        await shared!.admin.unsafe(
+          `select t::text as value from ${table} t
+           where ($1::uuid is null or session_id = $1::uuid) order by 1`,
+          [scope?.sessionId ?? null],
+        )
+      ).map((row) => row.value as string);
+    const snapshots = "session_attempt_model_context_snapshots";
+    const blobs = "session_content_blobs";
+
+    // One session just below the limit, which a pass must leave as it is.
+    const short = await fixture();
+    await persistOnePerAttempt(short, [short.attemptId, ...(await copyAttempts(short, 30))]);
+    await age(short, "1 hour");
+    for (const count of [32, 33, 47, 64]) {
+      const scope = await fixture();
+      await persistCatalog(scope);
+      const attempts = [scope.attemptId, ...(await copyAttempts(scope, count - 1))];
+      // Captured in another order than the attempts were made.
+      const second = (index: number) => (index * 7) % count;
+      await persistOnePerAttempt(scope, attempts, second);
+      await age(scope, "1 hour");
+      const latest = attempts
+        .map((id, index) => ({ id, second: second(index) }))
+        .sort((left, right) => left.second - right.second)
+        .slice(-16)
+        .map(({ id }) => id);
+      const before = {
+        other: await otherTables(),
+        snapshots: await rows(snapshots),
+        ownSnapshots: await rows(snapshots, scope),
+        blobs: await rows(blobs),
+        ownBlobs: await rows(blobs, scope),
+        latest: await getLatestSessionModelContext(client.db, scope),
+      };
+      expect(before.ownSnapshots).toHaveLength(count);
+
+      const deleted = await collectSessionContentGarbage(client.db, scope, 10_000);
+      expect(deleted).toBeGreaterThan(0);
+      expect(await collectSessionContentGarbage(client.db, short, 10_000)).toBe(0);
+
+      expect(await snapshotAttempts(scope)).toEqual(latest);
+      expect(await getLatestSessionModelContext(client.db, scope)).toEqual(before.latest);
+      expect(await blobDigests(scope)).toEqual(await referencedDigests(scope));
+      // What is left is unchanged, and what went belonged to this session.
+      const gone = (from: string[], left: string[]) => {
+        const kept = new Set(left);
+        expect(left.filter((row) => !from.includes(row))).toEqual([]);
+        return from.filter((row) => !kept.has(row));
+      };
+      const goneSnapshots = gone(before.snapshots, await rows(snapshots));
+      expect(goneSnapshots).toHaveLength(count - 16);
+      expect(goneSnapshots.filter((row) => !before.ownSnapshots.includes(row))).toEqual([]);
+      const goneBlobs = gone(before.blobs, await rows(blobs));
+      expect(goneBlobs).toHaveLength(deleted);
+      expect(goneBlobs.filter((row) => !before.ownBlobs.includes(row))).toEqual([]);
+      expect(await otherTables()).toEqual(before.other);
+    }
+  });
+
   test("a pass that can't take the content lock leaves the session due, and a later one finds the blobs", async () => {
     if (!shared) return;
     await grantDeferredRuntimeAccess(shared.admin);
