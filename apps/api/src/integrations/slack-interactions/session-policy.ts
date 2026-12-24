@@ -5,7 +5,6 @@ import {
 } from "@opengeni/config";
 import {
   type FirstPartyMcpToolName,
-  NO_REPLY_SENTINEL,
   isNoReplyText,
   resolveWorkspaceSessionToolDefaults,
 } from "@opengeni/contracts";
@@ -64,14 +63,6 @@ export const SLACK_SESSION_INSTRUCTIONS = [
   "Slack replies are short by default: lead with the answer in a few sentences, without headers or long lists unless the person asks for detail. Keep user-visible output bounded and safe to send back to Slack.",
   "Not every message needs a reply. When nothing useful remains to say (for example the message is meant for someone else, only acknowledges you, or asks you to stop or stay quiet), make your entire final response exactly NO_REPLY and nothing is posted to Slack.",
 ].join(" ");
-
-/**
- * The final response that ends a Slack task's turn without posting. A model
- * cannot reliably end with blank output, and blank output already means "no
- * result yet" to the delivery pump, so silence is an explicit token. It is the
- * same token that keeps a quiet automation run out of a chat.
- */
-export const SLACK_NO_REPLY_SENTINEL = NO_REPLY_SENTINEL;
 
 /** Whether model text is the no-reply token, tolerating Markdown wrapping. */
 export const isSlackNoReplyText = isNoReplyText;

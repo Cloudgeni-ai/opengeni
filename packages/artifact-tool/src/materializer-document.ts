@@ -172,7 +172,9 @@ function serializeNativeDocument(session: NativeDocumentSession): SerializedDocu
     return {
       id: sectionId,
       startBlockIndex: section.startBlockIndex,
-      ...(section.titlePage ? { titlePage: true } : {}),
+      // Always explicit: the reference model derives a missing setting from the
+      // stories, which would switch a disabled first-page header back on.
+      titlePage: section.titlePage,
       page: pageGeometry(section.page),
       headers: { default: story("header", 0), first: story("header", 1), even: story("header", 2) },
       footers: { default: story("footer", 0), first: story("footer", 1), even: story("footer", 2) },
@@ -232,8 +234,8 @@ function serializeNativeDocument(session: NativeDocumentSession): SerializedDocu
     revision: Number(
       summaryItem.revision > BigInt(Number.MAX_SAFE_INTEGER) ? 0n : summaryItem.revision,
     ),
-    ...(summaryItem.evenAndOddHeaders ? { evenAndOddHeaders: true } : {}),
-    ...(summaryItem.trackRevisions ? { trackRevisions: true } : {}),
+    evenAndOddHeaders: summaryItem.evenAndOddHeaders,
+    trackRevisions: summaryItem.trackRevisions,
     page: pageGeometry(summaryItem.page),
     blocks,
     sections,
@@ -394,12 +396,13 @@ export function documentSemanticHash(document: Document): string {
   const blocks = json.blocks.map((block, index) => blockSemantics(block, `body:${index}`));
   const sections = json.sections.map((section, sectionIndex) => {
     const stories = (kind: "header" | "footer") =>
-      STORY_VARIANTS.map((variant) =>
-        (kind === "header" ? section.headers : section.footers)[variant].blocks.map(
-          (block, blockIndex) =>
-            blockSemantics(block, `${kind}:${sectionIndex}:${variant}:${blockIndex}`),
-        ),
-      );
+      STORY_VARIANTS.map((variant) => {
+        const story = (kind === "header" ? section.headers : section.footers)[variant].blocks;
+        const semantics = story.map((block, blockIndex) =>
+          blockSemantics(block, `${kind}:${sectionIndex}:${variant}:${blockIndex}`),
+        );
+        return story.length === 1 && isEmptyParagraph(story[0]!) ? [] : semantics;
+      });
     return [
       section.startBlockIndex,
       section.titlePage === true,
@@ -434,6 +437,19 @@ export function documentSemanticHash(document: Document): string {
   );
   const semantic = [1, json.evenAndOddHeaders === true, blocks, sections, comments, changes];
   return `sha256:${createHash("sha256").update(JSON.stringify(semantic)).digest("hex")}`;
+}
+
+/**
+ * Word requires a paragraph in every header and footer, so readers take a
+ * story with one empty paragraph for an empty story.
+ */
+function isEmptyParagraph(block: SerializedDocument["blocks"][number]): boolean {
+  return (
+    block.kind === "paragraph" &&
+    runsText(block.runs) === "" &&
+    !block.style.headingLevel &&
+    !block.style.list
+  );
 }
 
 function sortedEntries(entries: readonly unknown[]): readonly unknown[] {

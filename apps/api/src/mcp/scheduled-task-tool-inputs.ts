@@ -113,6 +113,30 @@ export function scheduleTimeZoneReceiptFacts(
   return facts ? { facts } : {};
 }
 
+/**
+ * Say when an active schedule was saved after its last possible run: a one-time
+ * run or an interval end in the past. The scheduler counts from the save
+ * (updatedAt), so such a schedule never starts a run by itself.
+ */
+export function pastScheduleWarnings(
+  task: Pick<ScheduledTask, "status" | "schedule" | "updatedAt">,
+): string[] {
+  const { schedule } = task;
+  if (task.status !== "active") return [];
+  const passed = (time: string) => Date.parse(time) <= Date.parse(task.updatedAt);
+  if (schedule.type === "once" && passed(schedule.runAt)) {
+    return [
+      `The one-time run time ${schedule.runAt} had already passed when this was saved, so the schedule starts no run. Set a future runAt, or run it now with scheduled_tasks_trigger.`,
+    ];
+  }
+  if (schedule.type === "interval" && schedule.endAt && passed(schedule.endAt)) {
+    return [
+      `The interval's endAt ${schedule.endAt} had already passed when this was saved, so the schedule starts no run. Set a later endAt or remove it.`,
+    ];
+  }
+  return [];
+}
+
 export function scheduledTaskReceipt(
   operation: string,
   task: ScheduledTask,
