@@ -492,6 +492,11 @@ controls. A reconnect refuses an unexpected upstream account change.
 Disconnecting removes local links and revokes stored access. It never deletes
 a password-manager vault, account or item.
 
+A connection belongs to the workspace it was added in. Deleting that workspace
+removes the connection, every vault linked through it, including Only-me vaults,
+and Opengeni's copy of their item lists. Nothing changes in the password
+manager. To use the vault again, connect it from another workspace.
+
 ## Freshness: three different things
 
 1. **Opengeni's inventory:** names and fields mirrored for search and browsing.
