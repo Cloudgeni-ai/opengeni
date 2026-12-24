@@ -1,6 +1,6 @@
 -- deployment-mode: rolling
 -- online-safety-exception: constraint-validation: decision_cards holds a few rows per deployment, since decision cards are off by default, so the check scans next to nothing
--- online-safety-exception: index-build: the same few rows, and the partial index starts empty
+-- online-safety-exception: nonconcurrent-index: the same few rows, and the partial index starts empty
 -- A decision card may say what its agent goes on with if nobody answers
 -- (docs/decision-cards.md), and from when. Then the card closes as `assumed`
 -- and the agent is told; the person can still change it, and their answer
