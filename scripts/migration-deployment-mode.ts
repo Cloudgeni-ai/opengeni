@@ -369,7 +369,7 @@ export function analyzeMigrationDeploymentMode(
         file,
         kind: "maintenance-concurrent-index",
         detail:
-          "a `-- opengeni:concurrent-index` migration builds its index online and cannot carry a justification; declare it `-- deployment-mode: rolling`",
+          "a `-- opengeni:concurrent-index` migration builds or drops its index online and cannot carry a justification; declare it `-- deployment-mode: rolling`",
       });
       return findings;
     }
