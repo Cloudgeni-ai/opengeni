@@ -61,6 +61,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/connections/github-repository-selections.ts",
   "packages/db/src/connections/oauth-clients.ts",
   "packages/db/src/connections/oauth-connections.ts",
+  "packages/db/src/connections/readable-email-names.ts",
   "packages/db/src/connections/workspace-model-keys.ts",
   "packages/db/src/database/actor-context.ts",
   "packages/db/src/database/client.ts",
