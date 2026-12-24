@@ -9,6 +9,8 @@ import {
   createDb,
   createSession,
   initializeSessionStartAtomically,
+  recoverSessionDispatch,
+  recordUsageEvent,
   type AppendEventInput,
 } from "@opengeni/db";
 import { createObservability } from "@opengeni/observability";
@@ -52,7 +54,19 @@ async function claimedTurn() {
     subjectId: `subject-${suffix}`,
   });
   const grant = access.workspaceGrants[0]!;
-  const workspaceId = grant.workspaceId!;
+  return await claimedSession({
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId!,
+    subjectId: grant.subjectId,
+  });
+}
+
+async function claimedSession(grant: {
+  accountId: string;
+  workspaceId: string;
+  subjectId: string;
+}) {
+  const { workspaceId } = grant;
   const session = await createSession(client.db, {
     accountId: grant.accountId,
     workspaceId,
@@ -74,10 +88,20 @@ async function claimedTurn() {
     reasoningEffortFallback: "low",
     createdEventPayload: {},
   });
+  const turn = await claimAttempt({
+    accountId: grant.accountId,
+    workspaceId,
+    sessionId: session.id,
+  });
+  return { ...turn, subjectId: grant.subjectId };
+}
+
+async function claimAttempt(ids: { accountId: string; workspaceId: string; sessionId: string }) {
+  const { workspaceId, sessionId } = ids;
   const attemptId = crypto.randomUUID();
   const claimed = await claimSessionWorkForAttempt(client.db, workspaceId, {
-    sessionId: session.id,
-    workflowId: `session-${session.id}`,
+    sessionId,
+    workflowId: `session-${sessionId}`,
     workflowRunId: crypto.randomUUID(),
     attemptId,
     dispatchId: crypto.randomUUID(),
@@ -88,7 +112,7 @@ async function claimedTurn() {
     await appendSessionEventsForTurnAttempt(
       client.db,
       workspaceId,
-      session.id,
+      sessionId,
       claimed.turn.id,
       claimed.turn.executionGeneration,
       attemptId,
@@ -102,14 +126,23 @@ async function claimedTurn() {
           }
         : undefined,
     );
-  return {
-    accountId: grant.accountId,
-    workspaceId,
-    sessionId: session.id,
-    turnId: claimed.turn.id,
-    attemptId,
-    publish,
-  };
+  return { ...ids, turnId: claimed.turn.id, attemptId, publish };
+}
+
+/** The turn's next attempt, after its worker died. */
+async function recoveredAttempt(turn: Awaited<ReturnType<typeof claimAttempt>>) {
+  const recovered = await recoverSessionDispatch(client.db, turn.workspaceId, {
+    sessionId: turn.sessionId,
+    attemptId: turn.attemptId,
+    timeoutType: "HEARTBEAT",
+    maxRedispatches: 5,
+  });
+  expect(recovered.action).toBe("recovering");
+  const { accountId, workspaceId, sessionId } = turn;
+  const next = await claimAttempt({ accountId, workspaceId, sessionId });
+  expect(next.turnId).toBe(turn.turnId);
+  expect(next.attemptId).not.toBe(turn.attemptId);
+  return next;
 }
 
 const billed = testSettings({
@@ -134,7 +167,7 @@ const ownKey = withOrganizationAzureOpenAICredential(billed, "azure-org-key", {
 async function respond(
   turn: Awaited<ReturnType<typeof claimedTurn>>,
   route: { settings: Settings; model: string; externallyBilled: boolean },
-  response: { id: string; inputTokens: number; outputTokens: number },
+  response: { id: string; inputTokens: number; outputTokens: number; searches?: number },
 ) {
   const { inputTokens, outputTokens } = response;
   return await processModelResponseTerminalEvent({
@@ -153,6 +186,9 @@ async function respond(
           outputTokens,
           totalTokens: inputTokens + outputTokens,
         },
+        ...(response.searches
+          ? { providerData: { anthropic: { webSearchRequests: response.searches } } }
+          : {}),
       },
     } as StreamEvent),
     state: createModelResponseEventState(),
@@ -207,8 +243,58 @@ for (const { name, route, type } of routes) {
     ).toMatchObject({ status: "processed", authoritative: false });
     expect(await debits(turn.turnId)).toEqual(charged);
 
+    // The same two cases from a later attempt of the turn.
+    const second = await recoveredAttempt(turn);
+    expect(await respond(second, route, first)).toMatchObject({ status: "processed" });
+    const third = await recoveredAttempt(second);
+    expect(
+      await respond(third, route, { ...first, inputTokens: 120_000, outputTokens: 5_000 }),
+    ).toMatchObject({ status: "processed", authoritative: false });
+    expect(await debits(turn.turnId)).toEqual(charged);
+    const events = await shared.admin<Array<{ attempt: string }>>`
+      SELECT DISTINCT turn_attempt_id::text AS attempt FROM usage_events
+      WHERE source_resource_id = ${`${turn.turnId}:resp_repeated`}`;
+    expect(events.map((row) => row.attempt)).toEqual([turn.attemptId]);
+    // Only the attempt may differ: another session's turn can't take the event over.
+    const other = await claimedSession(turn);
+    await expect(
+      recordUsageEvent(client.db, {
+        accountId: other.accountId,
+        workspaceId: other.workspaceId,
+        sessionId: other.sessionId,
+        turnId: other.turnId,
+        turnAttemptId: other.attemptId,
+        eventType: "model.cost",
+        quantity: 1,
+        unit: "usd_micros",
+        idempotencyKey: `usage:model.cost:${turn.turnId}:resp_repeated`,
+        keepFirstAttempt: true,
+      }),
+    ).rejects.toThrow("idempotency key resolved to a different");
+
     // A response with its own id is charged as usual.
-    await respond(turn, route, { ...first, id: "resp_other" });
+    await respond(third, route, { ...first, id: "resp_other" });
     expect(await debits(turn.turnId)).toEqual([...charged, ...charged]);
   });
 }
+
+test("hosted web searches of a repeated response id are charged once across attempts", async () => {
+  const turn = await claimedTurn();
+  const route = routes[0]!.route;
+  const first = { id: "resp_search", inputTokens: 1_000, outputTokens: 100, searches: 2 };
+  const searchDebits = async () => {
+    const rows = await shared.admin<Array<{ amount: string }>>`
+      SELECT amount_micros::text AS amount FROM credit_ledger_entries
+      WHERE source_id LIKE ${`hosted:${turn.turnId}:%`}`;
+    return rows.map((row) => Number(row.amount));
+  };
+  await respond(turn, route, first);
+  expect(await searchDebits()).toEqual([-21_000]);
+  const second = await recoveredAttempt(turn);
+  await respond(second, route, first);
+  const third = await recoveredAttempt(second);
+  await respond(third, route, { ...first, searches: 3 });
+  expect(await searchDebits()).toEqual([-21_000]);
+  await respond(third, route, { ...first, id: "resp_other" });
+  expect(await searchDebits()).toEqual([-21_000, -21_000]);
+});

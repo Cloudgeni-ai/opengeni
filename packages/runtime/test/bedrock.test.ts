@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { setTracingDisabled, type ModelRequest } from "@openai/agents";
 import {
   bedrockClaudeBaseModelId,
@@ -328,6 +328,19 @@ describe("Amazon Bedrock Messages transport", () => {
     expect(large.seen.bytes).toBeLessThan(128 * 1024);
   });
 
+  test("an oversized error is returned although cancelling its body never settles", async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start: (controller) => controller.enqueue(new Uint8Array(128 * 1024)),
+      cancel: () => new Promise<void>(() => {}),
+    });
+    const fetch = (async () =>
+      new Response(body, { status: 503 })) as unknown as typeof globalThis.fetch;
+    const error: any = await discoverBedrockModels({ bedrockRegion: "eu-west-1" }, fetch).catch(
+      (caught) => caught,
+    );
+    expect(error.message).toContain("HTTP 503");
+  });
+
   test("other refusals are not retried", async () => {
     const { calls, fetch } = recorder(() =>
       json({ message: "Operation not allowed" }, 400, {
@@ -575,6 +588,7 @@ describe("per-user cost attribution", () => {
     const ask = () => withBedrockCaller("user_erin", () => model.getResponse(request()));
     const signer = () => calls.at(-1)!.headers.get("authorization");
     const start = Date.now();
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
     try {
       await ask();
       await ask();
@@ -583,11 +597,15 @@ describe("per-user cost attribution", () => {
       await ask();
       expect(calls).toHaveLength(5);
       expect(signer()).toContain("Credential=AKIDSTILLVALID/");
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(warn.mock.calls)).toContain("could not reach STS");
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/\d{12}/u);
       setSystemTime(start + 30_000);
       await ask();
       expect(calls).toHaveLength(7);
       expect(signer()).toContain("Credential=AKIDRENEWED/");
     } finally {
+      warn.mockRestore();
       setSystemTime();
     }
   });

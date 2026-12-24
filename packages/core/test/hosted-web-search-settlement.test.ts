@@ -147,7 +147,10 @@ describe("hosted web search settlement", () => {
         throw new opengeniDb.CreditDebitAmountConflictError(input.type, input.sourceId, 1, 2);
       },
     );
-    await settleModelUsage(billed(), db, settlement());
+    // This response charged nothing, so none of it is reported as priced.
+    expect(await settleModelUsage(billed(), db, settlement())).toMatchObject({
+      pricedCostMicros: 0,
+    });
     expect(conflicts).toEqual(["model_usage_debit", WEB_SEARCH_DEBIT_TYPE]);
     // Any other failure still reaches the caller.
     debit.mockImplementation(async () => {

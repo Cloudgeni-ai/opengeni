@@ -515,6 +515,7 @@ async function recordModelCost(
     sourceResourceId: input.sourceId,
     ...context,
     idempotencyKey: `usage:model.cost:${input.sourceId}`,
+    keepFirstAttempt: true,
   });
 }
 
@@ -891,6 +892,7 @@ export async function settleModelUsage(
       sourceResourceId: input.sourceId,
       ...usageContext,
       idempotencyKey: `usage:model.tokens:${input.sourceId}`,
+      keepFirstAttempt: true,
     });
   }
   if (!chargesOpenGeniCredits) {
@@ -909,6 +911,7 @@ export async function settleModelUsage(
         sourceResourceId: input.sourceId,
         ...usageContext,
         idempotencyKey: `usage:${eventType}:${input.sourceId}`,
+        keepFirstAttempt: true,
       });
     }
     await recordModelCost(db, input, 0, pricing.record);
@@ -977,6 +980,7 @@ export async function settleModelUsage(
     throw new Error(`Missing model pricing for ${input.model}`);
   }
   const costMicros = charges.creditCostMicros;
+  let pricedCostMicros = costMicros;
   await recordModelCost(db, input, costMicros, pricing.record);
   if (costMicros > 0) {
     const result = await keepingFirstCharge(() =>
@@ -1010,6 +1014,8 @@ export async function settleModelUsage(
         },
       }),
     );
+    // An earlier charge under this response id stands; this one charged nothing.
+    if (result === null) pricedCostMicros = 0;
     try {
       if (result) input.onCreditsDebited?.(result);
     } catch {
@@ -1019,7 +1025,7 @@ export async function settleModelUsage(
   await settleHostedWebSearch();
   return {
     billingPath: "opengeni_credits",
-    pricedCostMicros: costMicros,
+    pricedCostMicros,
     estimatedProviderCostMicros,
     equivalentCreditCostMicros,
     pricingSource,

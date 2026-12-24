@@ -114,7 +114,8 @@ export async function boundedAwsText(response: Response): Promise<string> {
     chunks.push(value);
     size += value.byteLength;
   }
-  await reader.cancel().catch(() => undefined);
+  // Not awaited: a transport whose cancel never settles must not hold the request.
+  void reader.cancel().catch(() => undefined);
   return new TextDecoder().decode(Buffer.concat(chunks).subarray(0, MAX_STS_RESPONSE_BYTES));
 }
 

@@ -278,6 +278,7 @@ export async function settleHostedWebSearchUsage(
     quantity: input.requests,
     unit: "request",
     idempotencyKey: `usage:web_search.search_requests:${shared.sourceResourceId}`,
+    keepFirstAttempt: true,
   });
   if (charge.creditMicros <= 0) return { creditMicros: 0 };
   const attribution = await creditDebitAttributionForTurn(db, input);
@@ -294,6 +295,7 @@ export async function settleHostedWebSearchUsage(
           quantity: charge.creditMicros,
           unit: "usd_micros",
           idempotencyKey: `usage:web_search.cost:${shared.sourceResourceId}`,
+          keepFirstAttempt: true,
           initiator: { kind: "service", subjectId: WEB_SEARCH_BILLING_INITIATOR },
           initiatorContext: { creditDebitAttribution: attribution },
         });

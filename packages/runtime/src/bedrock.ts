@@ -191,6 +191,9 @@ async function requestCredentials(
       delete current.pending;
       if (current.credentials && validFor(current.credentials) > 0) {
         current.retryAt = Date.now() + REFRESH_RETRY_MS;
+        console.warn("[bedrock] role session renewal failed; using the current session", {
+          error: redactAccountIds(error instanceof Error ? error.message : "unknown error"),
+        });
         return current.credentials;
       }
       throw error;
