@@ -6,8 +6,9 @@ import {
 import {
   builtInIntegrationDuplicatedByEndpoint,
   builtInIntegrationTurnedOffMessage,
+  listOwnConnectionMetadata,
 } from "@opengeni/core";
-import type { Database } from "@opengeni/db";
+import { canonicalHttpUrl, type Database, listMcpAddressesMovedTo } from "@opengeni/db";
 import { withOrganizationIntegrationAcquisition } from "@opengeni/db/organization-integration-policy";
 import { HTTPException } from "hono/http-exception";
 
@@ -71,6 +72,60 @@ export function mcpOAuthReconnectConnection<
   if (input.profileProviderDomain && connection.providerDomain !== input.profileProviderDomain)
     return null;
   return connection;
+}
+
+/**
+ * The person's own login that a sign-in at `mcpUrl` renews because the
+ * connector it was made for moved there (an admin changed its address): the
+ * same connection continues, so tool choices, bindings and tool names stay.
+ * Its old credential is never sent to the new address; the new sign-in
+ * replaces it. Null when they already have a login there, or when more than
+ * one could be meant.
+ */
+export async function ownLoginMovedTo(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    subjectId: string;
+    mcpUrl: string;
+    /** Reconnect named this exact login. */
+    connectionId?: string | undefined;
+  },
+): Promise<ConnectionMetadata | null> {
+  const left = await listMcpAddressesMovedTo(db, input.workspaceId, input.mcpUrl);
+  if (!left.length) return null;
+  const urlOf = (connection: ConnectionMetadata) =>
+    typeof connection.metadata.mcpUrl === "string"
+      ? canonicalHttpUrl(connection.metadata.mcpUrl)
+      : null;
+  const own = (
+    await listOwnConnectionMetadata(db, { ...input, reach: "anywhere", includeInactive: true })
+  ).filter((connection) => connection.kind === "oauth2" && connection.status !== "revoked");
+  if (own.some((connection) => urlOf(connection) === canonicalHttpUrl(input.mcpUrl))) return null;
+  const moved = own.filter(
+    (connection) =>
+      connection.workspaceId === input.workspaceId &&
+      (!input.connectionId || connection.id === input.connectionId) &&
+      left.includes(urlOf(connection) ?? ""),
+  );
+  return moved.length === 1 ? moved[0]! : null;
+}
+
+/** A moved login as the account decision reads it: already at the new address. */
+export function loginAtNewAddress(
+  connection: ConnectionMetadata,
+  at: { providerDomain: string; mcpUrl: string; issuer: string },
+): ConnectionMetadata {
+  return {
+    ...connection,
+    providerDomain: at.providerDomain,
+    metadata: {
+      ...connection.metadata,
+      mcpUrl: at.mcpUrl,
+      authorizationServerIssuer: at.issuer,
+    },
+  };
 }
 
 export function ownershipForConnection(

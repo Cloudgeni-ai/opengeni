@@ -7,7 +7,8 @@ import {
   destinationHostMatchesProvider,
 } from "../connection-token-resolver/destinations";
 import { type UpdateConnectionInput, updateConnectionInScope } from "../connections/connections";
-import { type Database, withRlsContext } from "../database";
+import { type Database, withRlsContext, withWorkspaceRls } from "../database";
+import { listOrganizationConnectorsReachingWorkspace } from "../organization-connectors";
 import * as schema from "../schema";
 import {
   connectionRefConfig,
@@ -257,6 +258,55 @@ export async function moveWorkspaceMcpAddress(
   for (const connection of change.connections)
     if (!(await updateConnectionInScope(tx, { ...connection, workspaceId: scope.workspaceId })))
       throw new ConnectorAddressConflictError();
+}
+
+/**
+ * The addresses connectors in this workspace have left for `endpointUrl`,
+ * canonical: a person's sign-in bound to one of them belongs to the connector
+ * now served there. An address another connector here still uses is left out,
+ * since a sign-in at it is still in use.
+ */
+export async function listMcpAddressesMovedTo(
+  db: Database,
+  workspaceId: string,
+  endpointUrl: string,
+): Promise<string[]> {
+  const target = canonicalHttpUrl(endpointUrl);
+  if (!target) return [];
+  const items = await withWorkspaceRls(db, workspaceId, async (tx) =>
+    tx
+      .select({
+        endpointUrl: schema.capabilityCatalogItems.endpointUrl,
+        metadata: schema.capabilityCatalogItems.metadata,
+      })
+      .from(schema.capabilityCatalogItems)
+      .where(
+        and(
+          eq(schema.capabilityCatalogItems.workspaceId, workspaceId),
+          eq(schema.capabilityCatalogItems.kind, "mcp"),
+        ),
+      ),
+  );
+  const servers = [
+    ...items.map((item) => ({ url: item.endpointUrl, previous: item.metadata })),
+    ...(await listOrganizationConnectorsReachingWorkspace(db, workspaceId)).map((connector) => ({
+      url: connector.customDefinition
+        ? (connector.customDefinition as schema.OrganizationMcpServerDefinition).endpointUrl
+        : null,
+      previous: connector.customDefinition,
+    })),
+  ].map((server) => ({
+    url: server.url ? canonicalHttpUrl(server.url) : null,
+    previous: previousEndpointUrls(server.previous),
+  }));
+  const inUse = new Set(servers.map((server) => server.url));
+  return [
+    ...new Set(
+      servers
+        .filter((server) => server.url === target)
+        .flatMap((server) => server.previous.map(canonicalHttpUrl)),
+    ),
+  ].filter((url): url is string => url !== null && !inUse.has(url));
 }
 
 function catalogRow(scope: { workspaceId: string; capabilityId: string }) {

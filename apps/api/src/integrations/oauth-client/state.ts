@@ -405,6 +405,7 @@ function readOAuthState(state: string, settings: Settings): OAuthStatePayload {
       : {}),
     ...(connectionId ? { connectionId } : {}),
     ...(connectionVersion !== undefined ? { connectionVersion } : {}),
+    ...(connectionId && payload.connectorMoved === true ? { connectorMoved: true } : {}),
   };
 }
 

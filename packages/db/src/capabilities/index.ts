@@ -29,12 +29,14 @@ export {
   getCapabilityInstallation,
 } from "./installations";
 export {
+  listMcpAddressesMovedTo,
   type McpAddressConnection,
   type WorkspaceMcpAddressState,
   ConnectorAddressConflictError,
   moveWorkspaceMcpAddress,
   readWorkspaceMcpAddress,
 } from "./mcp-address";
+export { canonicalHttpUrl } from "../connection-token-resolver/destinations";
 export {
   previousEndpointUrls,
   endpointUrlsAfterLeaving,

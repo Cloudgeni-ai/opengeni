@@ -125,6 +125,7 @@ async function fixture(kind: "gmail" | "opaque" | "oidc") {
   const base = attemptsPath(identity.personalWorkspaceId);
   let email = "mailbox@example.test";
   let exchanges = 0;
+  const sentTo: { host: string; authorization: string }[] = [];
   const transport = spyOn(network, "pinnedFetch").mockImplementation(async (input, init) => {
     const url = String(input);
     if (url === tokenUrl)
@@ -164,7 +165,12 @@ async function fixture(kind: "gmail" | "opaque" | "oidc") {
       const resource = new URL(url).searchParams.get("resource")!;
       return Response.json({ resource, authorization_servers: [issuer], scopes_supported: scopes });
     }
-    if (url.startsWith("https://connector.example.test/")) {
+    if (
+      url.startsWith("https://connector.example.test/") ||
+      url.startsWith("https://moved.example.test/")
+    ) {
+      const sent = new Headers(init?.headers).get("authorization");
+      if (sent) sentTo.push({ host: new URL(url).host, authorization: sent });
       if (!new Headers(init?.headers).has("authorization"))
         return new Response(null, {
           status: 401,
@@ -261,6 +267,17 @@ async function fixture(kind: "gmail" | "opaque" | "oidc") {
           ${JSON.stringify(["workspace:read", "connections:read", "connections:write"])}::jsonb)
         on conflict do nothing`;
     },
+    sentTo,
+    /** A connector that was at the fixture's address and is now at `endpointUrl`. */
+    moveConnector: async (endpointUrl: string, stillThere = false) => {
+      const add = (id: string, url: string, previousEndpointUrls: string[]) => database.admin`
+        insert into capability_catalog_items
+          (id, account_id, workspace_id, kind, source, name, endpoint_url, metadata)
+        values (${id}, ${identity.accountId}, ${identity.personalWorkspaceId}, 'mcp', 'custom',
+          'Fixture', ${url}, ${database.admin.json({ previousEndpointUrls })})`;
+      await add("mcp:custom:moved", endpointUrl, [endpoint]);
+      if (stillThere) await add("mcp:custom:other", endpoint, []);
+    },
     setEmail: (value: string) => {
       email = value;
     },
@@ -333,6 +350,76 @@ describe("OAuth account deduplication across connector profiles", () => {
           (connection) => connection.subjectId !== null,
         ),
       ).toEqual([]);
+    } finally {
+      provider.restore();
+    }
+  }, 60_000);
+
+  const MOVED = "https://moved.example.test/mcp";
+
+  test.each(["oidc", "opaque"] as const)(
+    "signing in at a connector that moved renews the person's own login (%s)",
+    async (kind) => {
+      const provider = await fixture(kind);
+      try {
+        const first = await provider.callback(await provider.begin());
+        expect(first.state).toBe("complete");
+        const before = (await provider.connection(first.account.id))!;
+        await provider.moveConnector(MOVED);
+        const again = await provider.callback(await provider.begin({ mcpUrl: MOVED }));
+        expect(again.state).toBe("complete");
+        expect(again.account.id).toBe(first.account.id);
+        expect(await provider.connections()).toHaveLength(1);
+        const after = (await provider.connection(first.account.id))!;
+        expect(after).toMatchObject({
+          status: "active",
+          providerDomain: "moved.example.test",
+          authorityId: before.authorityId,
+          metadata: { mcpUrl: MOVED },
+        });
+        // The new address only ever saw the new sign-in's token.
+        const old = provider.sentTo.filter((sent) => sent.host === "connector.example.test");
+        const moved = provider.sentTo.filter((sent) => sent.host === "moved.example.test");
+        expect(moved.length).toBeGreaterThan(0);
+        for (const sent of moved)
+          expect(old.map((earlier) => earlier.authorization)).not.toContain(sent.authorization);
+      } finally {
+        provider.restore();
+      }
+    },
+    60_000,
+  );
+
+  test("another account at a connector that moved is a new login", async () => {
+    const provider = await fixture("oidc");
+    try {
+      const first = await provider.callback(await provider.begin());
+      const before = await provider.connection(first.account.id);
+      await provider.moveConnector(MOVED);
+      provider.setEmail("another@example.test");
+      const second = await provider.callback(await provider.begin({ mcpUrl: MOVED }));
+      expect(second.state).toBe("complete");
+      expect(second.account.id).not.toBe(first.account.id);
+      expect(await provider.connection(first.account.id)).toEqual(before);
+    } finally {
+      provider.restore();
+    }
+  }, 60_000);
+
+  test("a login another connector still uses, or an unrelated address, is never moved", async () => {
+    const provider = await fixture("oidc");
+    try {
+      const first = await provider.callback(await provider.begin());
+      const before = await provider.connection(first.account.id);
+      const unrelated = await provider.callback(
+        await provider.begin({ mcpUrl: "https://moved.example.test/unrelated" }),
+      );
+      expect(unrelated.account.id).not.toBe(first.account.id);
+      await provider.moveConnector(MOVED, true);
+      const second = await provider.callback(await provider.begin({ mcpUrl: MOVED }));
+      expect(second.state).toBe("complete");
+      expect(second.account.id).not.toBe(first.account.id);
+      expect(await provider.connection(first.account.id)).toEqual(before);
     } finally {
       provider.restore();
     }
