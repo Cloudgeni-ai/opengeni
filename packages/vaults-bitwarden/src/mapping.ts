@@ -937,12 +937,14 @@ export function updateRequest(
 
   // A custom field's id is its label and its place among those with the same
   // label. A field given a label that another one keeps would swap ids with it,
-  // and a reference to one would read the other.
-  const before = [...custom.values()].map((field) => field.name);
+  // and a reference to one would read the other. Blank and linked fields are
+  // not listed, so nothing refers to them.
+  const before = [...custom.values()];
   const labels = fields.map((field) => decryptOptional(field.name, key) ?? "");
   labels.forEach((label, index) => {
-    if (removed.has(index) || label === before[index]) return;
-    if (labels.some((other, at) => at !== index && other === label && !removed.has(at))) {
+    if (removed.has(index) || label === before[index]?.name) return;
+    const keeps = (at: number) => !removed.has(at) && (!before[at] || byId.has(before[at].id));
+    if (labels.some((other, at) => at !== index && other === label && keeps(at))) {
       throw new WriteRefused(
         "provider_conflict",
         `The item has another field labelled "${label}" in Bitwarden; use another name`,

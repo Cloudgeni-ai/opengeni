@@ -1083,6 +1083,58 @@ describe("Bitwarden adapter beyond the contract", () => {
     }
   });
 
+  test("a label held only by a blank or linked field, which is not listed, can be used", async () => {
+    const fake = await FakeBitwarden.create();
+    const { provider } = await connect(fake);
+    const code = {
+      name: encryptString("code", fake.userKey),
+      value: encryptString("C", fake.userKey),
+      type: 1,
+      linkedId: null,
+    };
+    for (const unlisted of [
+      { value: null, type: 0, linkedId: null },
+      { value: null, type: 3, linkedId: 100 },
+    ]) {
+      for (const rename of [false, true]) {
+        const id = fake.addCipher({
+          ...fake.login("Door", {}),
+          fields: [{ name: encryptString("autofill", fake.userKey), ...unlisted }, code],
+        });
+        const listed = async () =>
+          (await provider.listItems(context(), PERSONAL_VAULT_ID)).find(
+            (item) => item.externalItemId === id,
+          )!.fields;
+        const before = await listed();
+        expect(before.map((field) => field.name)).toEqual(["code"]);
+        await provider.writeItem(context(), PERSONAL_VAULT_ID, {
+          externalItemId: id,
+          name: "Door",
+          type: "login",
+          websites: [],
+          fields: [
+            {
+              ...(rename
+                ? { externalFieldId: before[0]!.externalFieldId, renamed: true as const }
+                : {}),
+              name: "autofill",
+              kind: "concealed",
+              value: "new",
+            },
+          ],
+        });
+        const after = await listed();
+        expect(after.map((field) => field.name)).toEqual(
+          rename ? ["autofill"] : ["code", "autofill"],
+        );
+        const [stored] = await provider.readFields(context(), PERSONAL_VAULT_ID, id, [
+          after.at(-1)!.externalFieldId,
+        ]);
+        expect(stored!.material).toMatchObject({ value: "new" });
+      }
+    }
+  });
+
   test("attachments are added, replaced and removed", async () => {
     const fake = await FakeBitwarden.create();
     const id = fake.addCipher(fake.login("With file", { username: "u", password: "p" }));
