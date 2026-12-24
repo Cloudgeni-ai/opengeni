@@ -1292,10 +1292,14 @@ describe("restoring an archived chat from long-term storage", () => {
           root_session_id = ${parent.sessionId}
         where workspace_id = ${child.workspaceId} and id = ${child.sessionId}`;
     });
+    // How the history's images are sent is part of the row, too.
+    await shared.admin`update session_history_items set image_note = 'older'
+      where session_id = ${parent.sessionId}`;
     const before = {
       parent: await restorableRows(parent),
       child: await restorableRows(child),
     };
+    expect(before.parent.session_history_items![0]).toMatchObject({ image_note: "older" });
     expect(before.parent.session_history_items!.length).toBeGreaterThan(0);
     expect(before.parent.session_attempt_model_context_snapshots!.length).toBeGreaterThan(0);
     // One person's Archive of the chat took the sub-chat with it.

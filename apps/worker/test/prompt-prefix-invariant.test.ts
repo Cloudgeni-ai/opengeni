@@ -1159,10 +1159,16 @@ for (const wire of WIRES) {
       expect(await next()).not.toEqual([]);
       screenshots("third", 2);
       expect(await next()).toEqual([]);
-      // A later turn, also after an idle gap, leaves the stored notes alone.
       chat.wait(60_000);
       await chat.turn(INITIAL_STATE, MESSAGE);
       expect(prefixBreaks(chat.requests.at(-2)!, chat.requests.at(-1)!)).toEqual([]);
+      // After an idle gap the turn's own rule may omit more, but a stored note stays.
+      const noted = () =>
+        chat.requests.at(-1)!.prefix.items.filter((item) => item.includes("An earlier image was"));
+      const stored = noted();
+      chat.wait(10 * 60_000);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(noted().slice(0, stored.length)).toEqual(stored);
     }, 60_000);
     // A compaction checkpoint is withheld in place of the next ordinary
     // request and sent on that request's prefix: it must extend the previous

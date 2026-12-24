@@ -51,3 +51,28 @@ export async function noteHistoryImages(
       }),
   );
 }
+
+/**
+ * Give a fork the image notes of the history it copied. The fork routine
+ * copies rows at their position without this column, and the fork must send
+ * what its source sent. Runs in the fork's transaction.
+ */
+export async function copyHistoryImageNotes(
+  tx: Database,
+  input: { accountId: string; workspaceId: string; fromSessionId: string; toSessionId: string },
+): Promise<void> {
+  if (input.fromSessionId === input.toSessionId) return;
+  await tx.execute(sql`
+    update session_history_items copied
+    set image_note = source.image_note
+    from session_history_items source
+    where source.account_id = ${input.accountId}::uuid
+      and source.workspace_id = ${input.workspaceId}::uuid
+      and source.session_id = ${input.fromSessionId}::uuid
+      and source.image_note is not null
+      and copied.account_id = source.account_id
+      and copied.workspace_id = source.workspace_id
+      and copied.session_id = ${input.toSessionId}::uuid
+      and copied.position = source.position
+      and copied.image_note is null`);
+}

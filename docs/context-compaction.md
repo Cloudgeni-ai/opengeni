@@ -327,8 +327,10 @@ new turn is created.
 Notes are stored on the rows (`session_history_items.image_note`: `older` or
 `too_large`) under the exact turn-attempt fence. The stored item keeps its
 image. Every later request, also after a restart or on another worker, reads the
-same rows, so the prefix changes once per swap and only grows after it. A note
-is never taken back, so a recovery that repeats always ends. A tool result with
+same rows, so the prefix changes once per swap and only grows after it. A
+checkpoint that keeps a step, a fork, and an archived chat that is restored
+carry the notes with the rows. A note is never taken back, also when a turn's
+own rule would show the image, so a recovery that repeats always ends. A tool result with
 several images is noted whole or not at all. A release from before the column
 ignores it and sends the images.
 
