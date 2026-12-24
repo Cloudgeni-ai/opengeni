@@ -152,7 +152,7 @@ describe("agents' unused browsers", () => {
       where id = ${persons.browserSessionId}`;
     expect(await listed(unrecorded.browserSessionId)).toBe(true);
     const source = await Bun.file(
-      new URL("../drizzle/2176_unused_agent_browsers_runtime_grant.sql", import.meta.url),
+      new URL("../drizzle/2188_unused_agent_browsers_runtime_grant.sql", import.meta.url),
     ).text();
     // As the real migration owner: no superuser and bound by row security.
     const [owner] = await shared.admin<{ name: string; bypass: boolean }[]>`

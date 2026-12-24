@@ -2698,7 +2698,7 @@ ends a browser that nobody has used for that many days, if all of this holds:
 - an agent opened it, and nobody but agents ever used, watched, stopped or
   answered for it. An app or API key counts as a person, because its purpose is
   unknown. `browser_sessions.person_last_used_at` records this; browsers from
-  before migration 2176 count as a person's and are never removed;
+  before migration 2188 count as a person's and are never removed;
 - it does not work from a saved identity, and no sign-in run was made in it
   (cookies from signing in by hand are not seen, so they do not keep it);
 - every chat it belongs to is archived or gone, private chats included;

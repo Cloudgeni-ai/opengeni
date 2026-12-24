@@ -643,8 +643,8 @@ export const browserSessions = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     lastUsedAt: timestamp("last_used_at", { withTimezone: true }).notNull().defaultNow(),
     /** When someone other than an agent last used or watched this browser.
-     * NULL: only agents did. Rows from before migration 2176 can carry
-     * the time of 2174 or 2176: "unknown, so treated as a person". */
+     * NULL: only agents did. Rows from before migration 2188 can carry
+     * the time of 2174 or 2188: "unknown, so treated as a person". */
     personLastUsedAt: timestamp("person_last_used_at", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
