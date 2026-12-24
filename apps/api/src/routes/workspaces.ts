@@ -755,9 +755,6 @@ function refusePersonalWorkspaceIdentity(externalSource: string | null | undefin
   }
 }
 
-// A persona override that is null or trims to empty collapses to null (use the
-// deployment default). Otherwise the template is stored verbatim so the runtime
-// can substitute the non-bypassable CORE at its {{core}} marker.
 /** An external ID finds any workspace in the organization; a limited credential gets only its own. */
 function requireExistingWorkspaceInScope(context: AccessContext, workspaceId: string): void {
   const key = accountScopedApiKeyWorkspaceAuthority(context);
@@ -770,6 +767,9 @@ function requireExistingWorkspaceInScope(context: AccessContext, workspaceId: st
   requireWorkspaceWithinLimit(credentialWorkspaceLimit(context), workspaceId);
 }
 
+// A persona override that is null or trims to empty collapses to null (use the
+// deployment default). Otherwise the template is stored verbatim so the runtime
+// can substitute the non-bypassable CORE at its {{core}} marker.
 function normalizeAgentInstructions(value: string | null): string | null {
   if (value === null) {
     return null;
