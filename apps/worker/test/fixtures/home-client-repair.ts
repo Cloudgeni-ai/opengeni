@@ -32,6 +32,9 @@ const established = (session: unknown, instanceId: string, backendId = "modal") 
 }) as unknown as EstablishedSandboxSession;
 const old = established(rawOld, "old-instance");
 const replacement = established(rawNew, "new-instance");
+if (scenario === "rewrite" || scenario === "rewrite-failure") {
+  Object.assign(replacement.sessionState as object, { workspacePersistence: "snapshot_filesystem" });
+}
 let admissionIdentity: Record<string, unknown> | undefined;
 let resumeCount = 0;
 let resolveHome!: () => Promise<unknown>;
@@ -148,7 +151,18 @@ if (scenario.startsWith("routing-")) {
   const state = {
     resolvedSandbox: current, setupBoxSession: rawOld,
     sandboxGroupId: "group", sandboxHolderId: "holder",
-    ...(scenario.startsWith("withdrawal") ? {
+    ...(scenario.startsWith("rewrite") ? {
+      rewriteRunFilesOnReplacement: async (sandbox: typeof current, publish: () => void) => {
+        assert.equal(sandbox.established, replacement);
+        assert.equal(sandbox.leaseEpoch, 19);
+        assert.equal(state.setupBoxSession, rawOld);
+        events.push("rewrite");
+        if (scenario === "rewrite-failure") throw failure;
+        publish();
+        events.push("published");
+      },
+    } : {}),
+    ...(scenario.startsWith("withdrawal") || scenario === "rewrite" ? {
       withdrawEarlierRunCredentials: async (session: unknown, sandbox: typeof current) => {
         assert.equal(session, rawNew);
         assert.equal(sandbox.established, replacement);
@@ -201,7 +215,7 @@ if (scenario.startsWith("routing-")) {
       await prepared.promise;
       unchangedState();
       assert.deepEqual(events, [
-        ...(scenario === "withdrawal" ? ["withdrawal"] : []),
+        ...(scenario === "withdrawal" || scenario === "rewrite" ? ["withdrawal"] : []),
         "admission", "command", "preparation",
       ]);
       allowPreparation.resolve();
@@ -220,6 +234,9 @@ if (scenario.startsWith("routing-")) {
     } else {
       assert.equal(outcome.error, undefined);
       assert.equal(hookCount, 1);
+      // Only a box restored whole gets the turn's files again, last of all.
+      assert.deepEqual(events.slice(events.indexOf("settlement") + 1),
+        scenario === "rewrite" ? ["rewrite", "published"] : []);
     }
   }
   if (!scenario.endsWith("failure")) {

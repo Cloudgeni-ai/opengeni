@@ -16,17 +16,22 @@ import {
   setSessionVaultPolicy,
   type DbClient,
   type VaultDbContext,
+  type VaultFieldRow,
+  type VaultRow,
 } from "@opengeni/db";
 import {
   createProviderCallBudget,
   createVaultProviderRegistry,
   sshPublicKeyFromPrivateKey,
+  type ProviderWriteItem,
+  type VaultProvider,
   VaultProviderError,
 } from "@opengeni/vaults";
 import { createFakeVaultProvider } from "@opengeni/vaults/testing/fake-provider";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { createSecretResolver, createVaultService, isVaultError } from "../src/domain/vaults";
 import { syncLinkedProviderVault } from "../src/domain/vaults/provider-sync";
+import { refuseHostedOnlyChanges } from "../src/domain/vaults/provider-writes";
 
 setDefaultTimeout(180_000);
 
@@ -1062,6 +1067,248 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       await update("k", "Key (2)");
       expect(await listed()).toEqual({ k: "Key (2)", a: "pin", b: "pin" });
       expect((await stored()).k!.name).toBe("Key (2)");
+      // A change of case only is a rename too, and shows here.
+      await update("a", "PIN");
+      expect(await listed()).toEqual({ k: "Key (2)", a: "PIN", b: "pin" });
+      expect((await stored()).a!.name).toBe("PIN");
+    });
+
+    test("a save says what a connected vault can't keep, and tells the provider what stayed", async () => {
+      if (!client || !shared) return;
+      const db = client.db;
+      const userId = `vault-provider-kept-${crypto.randomUUID()}`;
+      const access = await ensureManagedAccessForUser(db, {
+        userId,
+        email: `${userId}@example.test`,
+        name: "Provider kept",
+      });
+      const grant = access.workspaceGrants[0]!;
+      const context: VaultDbContext = {
+        kind: "subject",
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId,
+        subjectId: `user:${userId}`,
+      };
+      const fake = createFakeVaultProvider({
+        vaults: [
+          {
+            externalVaultId: "host-rw",
+            name: "Host RW",
+            items: [
+              {
+                name: "Twins",
+                fields: ["first", "second"].map((value) => ({
+                  externalFieldId: value,
+                  name: "pin",
+                  value,
+                })),
+              },
+            ],
+          },
+        ],
+      });
+      const written: ProviderWriteItem[] = [];
+      let reordered = false;
+      const host: VaultProvider = {
+        ...fake,
+        listItems: async (ctx, vaultRef) => {
+          const items = await fake.listItems(ctx, vaultRef);
+          if (!reordered) return items;
+          return items.map((item) => ({ ...item, fields: [...item.fields].reverse() }));
+        },
+        writeItem: async (ctx, vaultRef, item) => {
+          written.push(item);
+          return await fake.writeItem(ctx, vaultRef, item);
+        },
+      };
+      const providers = createVaultProviderRegistry({ host: async () => host });
+      const service = createVaultService({ db, encryptionKey: null, providers });
+      const vault = await linkProviderVault(db, context, {
+        ownerKind: "workspace",
+        name: "Host RW",
+        source: "host",
+        providerVaultRef: "host-rw",
+        mode: "read_write",
+      });
+      await syncLinkedProviderVault({ db, context, vaultId: vault.id, providers, force: true });
+      const actor = { grant, viaApiKey: false } as Parameters<typeof service.updateItem>[0];
+      const refusal = async (work: Promise<unknown>) => {
+        const error = await work.then(
+          () => null,
+          (thrown: unknown) => thrown,
+        );
+        if (!isVaultError(error)) throw new Error("the save was not refused");
+        return [error.code, error.details?.operation];
+      };
+      const login = {
+        type: "login" as const,
+        name: "Site",
+        websites: ["https://site.example.test"],
+        fields: [
+          { name: "username", value: "u" },
+          { name: "password", value: "p" },
+          { name: "pin", value: "1" },
+        ],
+      };
+      const expiresAt = "2031-01-01T00:00:00.000Z";
+      const create = (extra: object) =>
+        service.createItem(actor, grant.workspaceId, vault.id, { ...login, ...extra });
+      const expiry = ["vault_operation_unsupported", "expiresAt"];
+      const primary = ["vault_operation_unsupported", "primaryFieldName"];
+      expect(await refusal(create({ expiresAt }))).toEqual(expiry);
+      expect(await refusal(create({ primaryFieldName: "pin" }))).toEqual(primary);
+      expect(written).toEqual([]);
+
+      // What the vault does anyway is no reason to refuse.
+      const item = await create({ expiresAt: null, primaryFieldName: "Password" });
+      expect(item.primaryFieldId).toBe(item.fields.find(({ name }) => name === "password")!.id);
+      expect(written.splice(0)[0]).not.toHaveProperty("unchanged");
+      let expectedGeneration = item.generation;
+      const update = async (change: object) => {
+        const saved = await service.updateItem(actor, grant.workspaceId, item.id, {
+          expectedGeneration,
+          ...change,
+        });
+        expectedGeneration = saved.generation;
+        return saved;
+      };
+      expect(await refusal(update({ expiresAt }))).toEqual(expiry);
+      expect(await refusal(update({ primaryFieldName: "pin" }))).toEqual(primary);
+      expect(await refusal(update({ primaryFieldName: "missing" }))).toEqual(primary);
+      expect(written).toEqual([]);
+      await update({ expiresAt: null, primaryFieldName: "password", websites: login.websites });
+      expect(written.splice(0)[0]!.unchanged).toEqual({ name: true, websites: true });
+      await update({ name: "Site two", websites: [] });
+      expect(written.splice(0)[0]!.unchanged).toEqual({});
+      // Without its primary field, the item gets the one the listing picks.
+      const password = item.fields.find(({ name }) => name === "password")!;
+      const removal = { fields: [{ fieldId: password.id, name: "password", remove: true }] };
+      const left = await update({ ...removal, primaryFieldName: "pin" });
+      expect(left.primaryFieldId).toBe(left.fields.find(({ name }) => name === "pin")!.id);
+
+      // Several changes to one field reach the provider as the last one.
+      written.length = 0;
+      const fieldId = left.fields.find(({ name }) => name === "pin")!.id;
+      const sent = async (...fields: object[]) => {
+        await update({ fields: fields.map((field) => ({ fieldId, ...field })) });
+        return written.splice(0)[0]!.fields.map(({ externalFieldId: _, ...field }) => field);
+      };
+      expect(await sent({ name: "x", value: "2" }, { name: "pin", value: "3" })).toEqual([
+        { name: "pin", kind: "concealed", value: "3" },
+      ]);
+      expect(
+        await sent({ name: "pin", kind: "text", value: "4" }, { name: "pin", value: "5" }),
+      ).toEqual([{ name: "pin", kind: "text", value: "5" }]);
+      expect(await sent({ name: "x", value: "6" }, { name: "y", value: "7" })).toEqual([
+        { name: "y", renamed: true, kind: "text", value: "7" },
+      ]);
+      const now = await service.getItem(actor, grant.workspaceId, item.id);
+      const { name } = now.fields.find((field) => field.id === fieldId)!;
+      expect(await sent({ name: "x", value: "8" }, { name, remove: true })).toEqual([
+        { name, kind: "text", remove: true },
+      ]);
+
+      // The primary field stays its own when same-named fields are reordered.
+      const [{ id: twinsId }] = await shared.admin<[{ id: string }]>`
+        select id from vault_items where vault_id = ${vault.id} and name = 'Twins'`;
+      reordered = true;
+      await syncLinkedProviderVault({ db, context, vaultId: vault.id, providers, force: true });
+      const twins = await service.getItem(actor, grant.workspaceId, twinsId);
+      expect(twins.fields.map((field) => field.name)).toEqual(["pin (2)", "pin"]);
+      expect(twins.primaryFieldId).toBe(twins.fields[1]!.id);
+      const twin = (primaryFieldName: string, fields: object[] = []) =>
+        service.updateItem(actor, grant.workspaceId, twinsId, {
+          expectedGeneration: twins.generation,
+          fields: fields as never,
+          primaryFieldName,
+        });
+      expect(await refusal(twin("pin (2)"))).toEqual(primary);
+      const added = { name: "password", kind: "concealed", value: "p" };
+      expect(await refusal(twin("pin", [added]))).toEqual(primary);
+      await twin("pin");
+    });
+
+    test("a primary field is refused only when a connected item certainly keeps another", async () => {
+      const field = (id: string, name: string, kind: "text" | "concealed" | "totp") =>
+        ({ id, name, kind }) as VaultFieldRow;
+      type Existing = NonNullable<Parameters<typeof refuseHostedOnlyChanges>[2]>;
+      type Change = Parameters<typeof refuseHostedOnlyChanges>[1];
+      const item = (primaryFieldId: string | null, ...fields: VaultFieldRow[]): Existing => ({
+        type: "login",
+        expiresAt: null,
+        fields,
+        primaryFieldId,
+      });
+      const refused = (existing: Existing | null, asked: string, change: Change = {}) => {
+        try {
+          const vault = { id: "v", name: "V" } as VaultRow;
+          refuseHostedOnlyChanges(vault, { ...change, primaryFieldName: asked }, existing);
+          return false;
+        } catch (error) {
+          if (!isVaultError(error)) throw error;
+          expect(error.details?.operation).toBe("primaryFieldName");
+          return true;
+        }
+      };
+      const value = "v";
+      const pin = { name: "pin", value };
+      const password = { name: "Password", value };
+
+      // A new item with the type's usual field has that one.
+      expect(refused(null, "pin", { type: "login", fields: [password, pin] })).toBe(true);
+      expect(refused(null, "password", { type: "login", fields: [password, pin] })).toBe(false);
+      // Without it, the provider's listing decides, also about fields it adds itself.
+      expect(refused(null, "docs", { type: "card", fields: [{ name: "docs", value }] })).toBe(
+        false,
+      );
+      const code = { name: "password", kind: "totp" as const, value };
+      expect(refused(null, "pin", { type: "login", fields: [code, pin] })).toBe(false);
+
+      // An item whose fields stay the same keeps its primary field.
+      const usual = item("1", field("1", "password", "concealed"), field("2", "pin", "concealed"));
+      const other = item("2", field("1", "zed", "concealed"), field("2", "pin", "concealed"));
+      const values = { fields: [{ fieldId: "1", name: "zed", value }] };
+      expect(refused(other, "zed", values)).toBe(true);
+      expect(refused(other, "pin", values)).toBe(false);
+      expect(refused(other, "missing")).toBe(true);
+      expect(refused(item(null, ...other.fields), "zed")).toBe(false);
+      // So does one that has the usual field, whatever happens to the others.
+      const more = { fields: [{ name: "code", value }] };
+      expect(refused(usual, "code", more)).toBe(true);
+      expect(refused(usual, "password", more)).toBe(false);
+      expect(refused(usual, "pin", { fields: [{ fieldId: "2", ...pin, kind: "text" }] })).toBe(
+        true,
+      );
+      // A usual field the save adds takes over.
+      expect(refused(other, "pin", { fields: [password] })).toBe(true);
+      expect(refused(other, "password", { fields: [password] })).toBe(false);
+      // Not from a primary field that has the same name with a number.
+      const numbered = item("1", field("1", "password (2)", "concealed"));
+      expect(refused(numbered, "password (2)", { fields: [password] })).toBe(false);
+      // Nor from a one-time password with that name, new value or not.
+      const totp = field("1", "password", "totp");
+      const besideTotp = item("2", totp, field("2", "pin", "concealed"));
+      const newCode = { fields: [{ fieldId: "1", name: "password", value }] };
+      expect(refused(besideTotp, "pin", newCode)).toBe(false);
+      expect(refused(item("1", totp), "pin", { fields: [pin] })).toBe(false);
+
+      // Otherwise the listing decides: the primary field or its rivals change.
+      expect(refused(other, "code", more)).toBe(false);
+      expect(refused(other, "zed", { type: "card" })).toBe(false);
+      for (const existing of [usual, other]) {
+        const { id: fieldId, name } = existing.fields.find(
+          ({ id }) => id === existing.primaryFieldId,
+        )!;
+        const rival = existing.fields.find(({ id }) => id !== fieldId)!.name;
+        const changes = [
+          { fieldId, name, remove: true },
+          { fieldId, name: "renamed", value },
+          { fieldId, name, kind: "text" as const, value },
+        ];
+        for (const change of changes) {
+          expect(refused(existing, rival, { fields: [change] })).toBe(false);
+        }
+      }
     });
   },
 );

@@ -9,7 +9,13 @@ import { DocxImportError, type ImportedParagraphStyle, type ImportedRunStyle } f
 import { type DocxTheme, assertThemeColorIsResolved, parseScriptFonts } from "./theme";
 import { assertAllowedAttributes, assertAllowedPropertyChildren } from "./unsupported";
 import { stripUndefined, twipsToPt } from "./values";
-import { type XmlElement, assertUniqueChildNames, attribute, firstChild } from "./xml";
+import {
+  type XmlElement,
+  assertUniqueChildNames,
+  attribute,
+  firstChild,
+  prefixedAttribute,
+} from "./xml";
 
 export function parseParagraphProperties(element: XmlElement | undefined): ImportedParagraphStyle {
   assertAllowedPropertyChildren(
@@ -26,10 +32,12 @@ export function parseParagraphProperties(element: XmlElement | undefined): Impor
       "bidi",
       "numPr",
       "sectPr",
+      "rPr",
     ]),
     "paragraph properties",
   );
   assertUniqueChildNames(element, "paragraph properties");
+  assertInvisibleMarkProperties(firstChild(element, "rPr"));
   const spacing = firstChild(element, "spacing");
   const indent = firstChild(element, "ind");
   const numProperties = firstChild(element, "numPr");
@@ -114,6 +122,19 @@ export function parseParagraphProperties(element: XmlElement | undefined): Impor
   });
 }
 
+/**
+ * Formatting of the paragraph mark itself. The mark is not drawn, so these
+ * settings change nothing; others would change the height of an empty line.
+ */
+function assertInvisibleMarkProperties(element: XmlElement | undefined): void {
+  assertAllowedPropertyChildren(
+    element,
+    new Set(["lang", "kern", "ligatures"]),
+    "paragraph mark properties",
+  );
+  parseRunProperties(element, undefined);
+}
+
 export function parseRunProperties(
   element: XmlElement | undefined,
   theme: DocxTheme | undefined,
@@ -135,13 +156,15 @@ export function parseRunProperties(
       "highlight",
       "vertAlign",
       "lang",
+      "kern",
+      "ligatures",
     ]),
     "run properties",
   );
   assertUniqueChildNames(element, "run properties");
   const fonts = firstChild(element, "rFonts");
   const color = firstChild(element, "color");
-  const { fonts: scriptFonts, themed } = parseScriptFonts(fonts, theme);
+  const { fonts: scriptFonts, themed, eastAsiaTheme } = parseScriptFonts(fonts, theme);
   assertThemeColorIsResolved(color, theme);
   assertAllowedAttributes(
     fonts,
@@ -175,10 +198,26 @@ export function parseRunProperties(
     "strike",
     "highlight",
     "vertAlign",
-    "lang",
+    "kern",
   ] as const) {
     assertAllowedAttributes(firstChild(element, name), new Set(["val"]), `run ${name}`);
   }
+  const language = firstChild(element, "lang");
+  assertAllowedAttributes(language, new Set(["val", "eastAsia", "bidi"]), "run lang");
+  const ligatures = firstChild(element, "ligatures");
+  if (ligatures && ligatures.name !== "w14:ligatures") {
+    throw new DocxImportError(
+      "unsupported_feature",
+      `Unsupported run properties: ${ligatures.name}`,
+      "run properties",
+    );
+  }
+  assertAllowedAttributes(ligatures, new Set(["w14:val"]), "run ligatures");
+  const dropped = stripUndefined({
+    kerning: numberValue(firstChild(element, "kern")),
+    ligatures: prefixedAttribute(ligatures, "w14", "val"),
+    eastAsiaTheme: eastAsiaTheme || undefined,
+  });
   const underline = valueOf(underlineElement);
   if (underline !== undefined && underline !== "single" && underline !== "none") {
     throw new DocxImportError(
@@ -212,6 +251,8 @@ export function parseRunProperties(
     strike: optionalBoolean(firstChild(element, "strike")),
     highlight: valueOf(firstChild(element, "highlight")),
     verticalAlign: valueOf(firstChild(element, "vertAlign")),
-    language: attribute(firstChild(element, "lang"), "val"),
+    language:
+      attribute(language, "val") ?? attribute(language, "eastAsia") ?? attribute(language, "bidi"),
+    dropped: Object.keys(dropped).length > 0 ? dropped : undefined,
   });
 }

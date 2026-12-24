@@ -30,7 +30,7 @@ import {
   rejectUnsupportedContent,
   unsupportedElement,
 } from "./unsupported";
-import { stripUndefined, twipsToPt } from "./values";
+import { hasRunFormatting, stripUndefined, twipsToPt } from "./values";
 import {
   type XmlElement,
   assertUniqueChildNames,
@@ -241,7 +241,7 @@ function parseRun(
   const properties = singletonChild(element, "rPr", "run");
   const styleId = valueOf(firstChild(properties, "rStyle"));
   const style = parseRunProperties(properties, context.theme);
-  const styled = styleId !== undefined || Object.keys(style).length > 0;
+  const styled = styleId !== undefined || hasRunFormatting(style);
   const inlines: ImportedInline[] = [];
   let text = "";
   let emittedTextLength = 0;

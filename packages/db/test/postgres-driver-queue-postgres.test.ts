@@ -655,6 +655,89 @@ describe.each(variants)("%s driver over %s", (_build, transport, postgres) => {
   }, 10_000);
 });
 
+describe.each([
+  ["esm", esm],
+  ["cjs", cjs],
+] as [string, typeof esm][])("ending a pool of the %s driver", (_build, postgres) => {
+  /** One connection whose server answers can be held back, and a count of those opened. */
+  function withheldPool() {
+    const url = new URL(shared.adminUrl);
+    const held: (() => void)[] = [];
+    const state = { opened: 0, holding: false };
+    const sql = postgres(url.href, {
+      max: 1,
+      max_pipeline: 1,
+      fetch_types: false,
+      idle_timeout: 1,
+      onnotice() {},
+      async socket() {
+        state.opened += 1;
+        const socket = net.connect(Number(url.port), url.hostname);
+        await new Promise((resolve, reject) => {
+          socket.once("connect", resolve);
+          socket.once("error", reject);
+        });
+        const emit = socket.emit.bind(socket) as (...event: unknown[]) => boolean;
+        socket.emit = ((...event: unknown[]) => {
+          if (!state.holding || event[0] !== "data") return emit(...event);
+          held.push(() => emit(...event));
+          return true;
+        }) as typeof socket.emit;
+        return socket;
+      },
+    } as never);
+    return {
+      sql,
+      state,
+      held,
+      release() {
+        state.holding = false;
+        for (const deliver of held.splice(0)) deliver();
+      },
+    };
+  }
+
+  /** Two statements whose answers are held back, and one waiting because both fill the pipeline. */
+  async function answeredWithOneWaiting() {
+    const pool = withheldPool();
+    await pool.sql`select 1`;
+    pool.state.holding = true;
+    const answered = Promise.all([
+      settled(pool.sql.unsafe("select 2")),
+      settled(pool.sql.unsafe("select 3")),
+    ]);
+    const waiting = settled(pool.sql.unsafe("select 4"));
+    while (pool.held.length === 0) await pause(5);
+    await sent();
+    return { ...pool, answered, waiting };
+  }
+
+  test("ending it at once opens no new connection for a waiting statement", async () => {
+    const { sql, state, release, answered, waiting } = await answeredWithOneWaiting();
+    const ended = sql.end({ timeout: 0 });
+    // The pool is ending, and its last answer arrives before the timer runs.
+    for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+    release();
+    await ended;
+    expect(await answered).toEqual([{ value: 2 }, { value: 3 }]);
+    expect(await waiting).toEqual({ code: "CONNECTION_DESTROYED" });
+    await pause(100);
+    expect(state.opened).toBe(1);
+  }, 10_000);
+
+  test("ending it without a timeout still runs a waiting statement", async () => {
+    const { sql, state, release, answered, waiting } = await answeredWithOneWaiting();
+    const ended = sql.end();
+    for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+    release();
+    await ended;
+    expect(await answered).toEqual([{ value: 2 }, { value: 3 }]);
+    expect(await waiting).toEqual({ value: 4 });
+    // It waited until the first connection closed, so this is the reconnect.
+    expect(state.opened).toBe(2);
+  }, 10_000);
+});
+
 test("a caller that gave up gets its own reason, also when its cancel was never sent", async () => {
   const proxy = await startDriverProxy(shared.appUrl, "tls", credentials);
   const url = new URL(shared.appUrl);

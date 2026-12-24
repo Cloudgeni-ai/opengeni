@@ -33,6 +33,9 @@ export type XmlInspection = {
   cellStyles: number;
   styleRecords: number;
   workbookSheets: WorkbookSheetBinding[];
+  /** Whether the workbook names ranges, and whether it sets what to print. */
+  namedRanges: boolean;
+  printNames: boolean;
   comments: LegacyCommentRecord[];
   relationships: InspectedRelationship[];
   contentTypes: ContentTypeDeclaration[];

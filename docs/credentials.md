@@ -389,6 +389,16 @@ new chat gets its own sandbox by default. A sandbox that doesn't answer keeps
 its ordinary recovery. `opengeni_run_credential_leftover_removals_total` counts
 the outcomes (`removed`, `kept_for_command`, `refused`, `check_failed`).
 
+A sandbox can also be replaced during a turn. When the provider restores the
+whole machine from an image, the image brings its own copies of these files.
+Before the turn uses the replacement, it removes this chat's Git and run
+credential files and writes the newest Git, Codemode and run credentials it
+holds. A Git token about to expire is renewed first, and renewals continue there
+(`replaced-sandbox-run-files.ts`, same directory). If a step fails, the
+replacement is not used: that operation fails, and the next one tries again.
+Backends that restore only the workspace skip this step. E2B set to `snapshot`
+takes it too, which is harmless: Opengeni restores only the workspace there.
+
 With lazy sandbox start, a first use by the patch or image tool gets the error
 as its result; the turn stops at its first shell command. Nothing runs in the
 sandbox in between.

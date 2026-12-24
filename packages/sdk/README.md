@@ -1271,7 +1271,9 @@ selected MCP provider may still require its own `tools/list`. Symbolic paths
 use the canonical registry projection and reject ambiguity before connecting.
 Cold calls use the current definition. `$resolve({ identity })` returns one
 entry and a `definitionDigest`; pass it as `expectedDefinitionDigest` to require
-that complete public definition before execution. Digests never grant access.
+that complete public definition before execution. For a tool that runs on a
+connected account the digest also covers that account, so the pin goes stale when
+a different account is connected. Digests never grant access.
 Returned executed metadata preserves structured-output unwrapping without a
 catalog load.
 
@@ -1294,7 +1296,10 @@ available. Stale-named transport errors without that proof use
 Pins are not silently advanced. An approved call uses the server's executable-effect and
 private-authority binding, not an implicit full-public-entry pin; supply
 `expectedDefinitionDigest` when that additional precondition is wanted.
-Changed executable effect or private authority requires reapproval. Operation IDs are correlation
+Changed executable effect or private authority requires reapproval.
+`$approveTarget` also fails as stale if a different account was connected after
+the tool was resolved; the next attempt resolves the tool again, so show it to the
+person again before retrying. Operation IDs are correlation
 keys, not general idempotency for unapproved calls.
 
 ```ts

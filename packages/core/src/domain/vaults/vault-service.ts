@@ -123,7 +123,9 @@ import {
   archiveProviderVaultItem,
   assertProviderVaultAccepts,
   assertProviderVaultReleases,
+  assertProviderVaultWritable,
   observeProviderItemVersion,
+  refuseHostedOnlyChanges,
   refuseProviderOperation,
   savedNotListedError,
   writeProviderVaultItem,
@@ -1319,6 +1321,8 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       const vault = await getVault(deps.db, context, { vaultId });
       if (vault.source !== "opengeni") {
         if (req.useOnly) refuseUseOnlyInProvider(vault);
+        assertProviderVaultWritable(vault);
+        refuseHostedOnlyChanges(vault, req, null);
         // W5: connected read-write vaults change through their provider.
         const itemId = await writeProviderVaultItem(providerWriteDeps(actor, workspaceId), {
           vault,
@@ -1360,6 +1364,8 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       if (existing.vaultSource !== "opengeni") {
         const vault = await getVault(deps.db, context, { vaultId: existing.vaultId });
         if (useOnly) refuseUseOnlyInProvider(vault);
+        assertProviderVaultWritable(vault);
+        refuseHostedOnlyChanges(vault, changes, existing);
         const updatedId = await writeProviderVaultItem(providerWriteDeps(actor, workspaceId), {
           vault,
           existing: {

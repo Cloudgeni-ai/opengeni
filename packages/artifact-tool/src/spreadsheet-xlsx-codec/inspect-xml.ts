@@ -71,6 +71,8 @@ export function inspectXml(
     cellStyles: 0,
     styleRecords: 0,
     workbookSheets: [],
+    namedRanges: false,
+    printNames: false,
     comments: [],
     relationships: [],
     contentTypes: [],
@@ -180,6 +182,11 @@ export function inspectXml(
         );
       }
       result.workbookSheets.push({ name, relationshipId });
+    }
+    if (/^xl\/workbook\.xml$/i.test(entryName) && localName === "definedName") {
+      const name = attributes.get("name") ?? "";
+      if (/^_xlnm\.Print_/i.test(name)) result.printNames = true;
+      else if (!/^_xlnm\./i.test(name)) result.namedRanges = true;
     }
     if (/^xl\/comments(?:\/[^/]+|[^/]*)\.xml$/i.test(entryName) && localName === "comment") {
       if (activeComment) {
@@ -505,26 +512,26 @@ function chargeWorksheetRangeArea(
   return total;
 }
 
+const ACTIVE_ELEMENTS: ReadonlySet<string> = new Set([
+  "oleObject",
+  "oleObjects",
+  "controls",
+  "control",
+  "activeX",
+  "externalLink",
+  "externalData",
+  "connection",
+  "connections",
+  "queryTable",
+  "webExtension",
+]);
+
 function rejectActiveXmlElement(
   entryName: string,
   localName: string,
   attributes: ReadonlyMap<string, string>,
 ): void {
-  if (
-    new Set([
-      "oleObject",
-      "oleObjects",
-      "controls",
-      "control",
-      "activeX",
-      "externalLink",
-      "externalData",
-      "connection",
-      "connections",
-      "queryTable",
-      "webExtension",
-    ]).has(localName)
-  ) {
+  if (ACTIVE_ELEMENTS.has(localName)) {
     throw securityError(
       "Active or externally connected OOXML is unsupported",
       "active-content",

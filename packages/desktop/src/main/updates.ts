@@ -54,6 +54,7 @@ export class AppUpdates {
   private percent: number | null = null;
   /** The person asked to update: restart once the download is done. */
   private restartWhenReady = false;
+  private restartTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly needsPassword = updateNeedsPassword();
 
   constructor(
@@ -67,6 +68,8 @@ export class AppUpdates {
      * window on close has to know the quit is real.
      */
     private readonly beforeRestart: () => void,
+    /** The app is still running a while after `beforeRestart`, so it isn't quitting after all. */
+    private readonly restartFailed: () => void = () => undefined,
   ) {}
 
   start(): void {
@@ -254,12 +257,16 @@ export class AppUpdates {
     this.beforeRestart();
     this.updater.quitAndInstall();
     // Still running a while later: the restart didn't happen, so the button
-    // offers it again instead of saying "Restarting…" forever.
-    setTimeout(() => {
+    // offers it again instead of saying "Restarting…" forever, and closing the
+    // window or quitting works as before.
+    if (this.restartTimer) clearTimeout(this.restartTimer);
+    this.restartTimer = setTimeout(() => {
+      this.restartFailed();
       if (!this.restartWhenReady) return;
       this.restartWhenReady = false;
       this.onChange();
-    }, RESTART_GRACE_MS).unref();
+    }, RESTART_GRACE_MS);
+    this.restartTimer.unref();
   }
 
   /** Read through a call: events change the state while a check awaits. */

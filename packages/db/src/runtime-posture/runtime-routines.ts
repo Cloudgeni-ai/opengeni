@@ -160,6 +160,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "prune_sandbox_archive_retirements_v1(bigint, integer)",
   "sandbox_archive_retirement_summary_v1(bigint, integer)",
   "check_usage_allowance_balances_v1(integer, integer)",
+  "due_auto_top_up_accounts_v1(boolean, uuid, integer)",
   "signup_rule_facts_v1(uuid, boolean)",
   "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)",
   "unused_agent_browsers_v1(bigint, integer, uuid)",
@@ -242,6 +243,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * granted, a card alerts no phone.
  * 2148 withholds the allowance balance check; until it is granted, balances
  * are not compared with the ledger and the worker exports none of its gauges.
+ * 2246 withholds the list of organizations automatic top-up has work for;
+ * until it is granted, every organization is checked in turn, as before.
  * 2163 withholds the facts the signup rules read and the record of what they
  * found; until both are granted, the SQL rules decide as before.
  * 2174 withholds the list of agents' unused browsers; until it is granted, the
@@ -272,6 +275,7 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "list_due_event_trigger_tasks_v2(integer)",
   "sync_decision_card_pushes_v1(uuid)",
   "check_usage_allowance_balances_v1(integer, integer)",
+  "due_auto_top_up_accounts_v1(boolean, uuid, integer)",
   "signup_rule_facts_v1(uuid, boolean)",
   "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)",
   "unused_agent_browsers_v1(bigint, integer, uuid)",
@@ -288,6 +292,15 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
 export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
   Record<(typeof RUNTIME_DEFINER_ROUTINES)[number], readonly string[]>
 > = {
+  "due_auto_top_up_accounts_v1(boolean, uuid, integer)": [
+    "billing_auto_top_up_settings",
+    "billing_auto_top_up_operations",
+    "billing_credit_notifications",
+    "plan_credit_periods",
+    "credit_debit_allocations",
+    "credit_ledger_entries",
+    "credit_ledger_account_totals",
+  ],
   "unused_agent_browsers_v1(bigint, integer, uuid)": [
     "browser_sessions",
     "browser_session_associations",

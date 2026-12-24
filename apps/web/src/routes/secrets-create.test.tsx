@@ -337,3 +337,14 @@ async function type(label: string, value: string) {
     target.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
+
+test("only an Opengeni vault asks for an expiry date", async () => {
+  await renderEditor();
+  expect(host.textContent).toContain("Add field");
+  expect(host.querySelector('input[type="date"]')).toBeNull();
+  await act(async () => root.unmount());
+  host.remove();
+  shownVault = { ...vault, source: "opengeni" };
+  await renderEditor();
+  expect(host.querySelector('input[type="date"]')).not.toBeNull();
+});

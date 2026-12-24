@@ -1,6 +1,7 @@
 import JSZip from "jszip";
 
 const WORD = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+const WORD_2010 = `xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"`;
 const OFFICE_RELATIONSHIPS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const WORD_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml";
 
@@ -45,7 +46,7 @@ export async function docxFixture(input: DocxFixture = {}): Promise<Uint8Array> 
       "styles.xml",
       "styles",
       `${WORD_CONTENT_TYPE}.styles+xml`,
-      `<w:styles xmlns:w="${WORD}">${input.styles}</w:styles>`,
+      `<w:styles xmlns:w="${WORD}" ${WORD_2010}>${input.styles}</w:styles>`,
     );
   if (input.numbering !== undefined)
     addPart(
@@ -64,7 +65,7 @@ export async function docxFixture(input: DocxFixture = {}): Promise<Uint8Array> 
   for (const [name, content] of Object.entries(input.parts ?? {})) zip.file(name, content);
   zip.file(
     "word/document.xml",
-    `<w:document xmlns:w="${WORD}"><w:body>${input.body ?? "<w:p><w:r><w:t>Text</w:t></w:r></w:p>"}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>${input.section ?? ""}</w:sectPr></w:body></w:document>`,
+    `<w:document xmlns:w="${WORD}" ${WORD_2010}><w:body>${input.body ?? "<w:p><w:r><w:t>Text</w:t></w:r></w:p>"}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>${input.section ?? ""}</w:sectPr></w:body></w:document>`,
   );
   zip.file(
     "[Content_Types].xml",

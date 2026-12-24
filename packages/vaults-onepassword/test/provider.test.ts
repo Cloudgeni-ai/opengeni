@@ -451,6 +451,26 @@ describe("1Password adapter", () => {
     expect(stored.fields.find((f) => f.id === "password")!.value).toBe("rotated");
   });
 
+  test("create: a secure note given both note and notes keeps both", async () => {
+    const { provider, ctx, fake } = world();
+    for (const names of [
+      ["note", "notes"],
+      ["notes", "note"],
+    ]) {
+      const saved = await provider.writeItem(ctx(), RW, {
+        name: names.join(),
+        type: "note",
+        websites: [],
+        fields: names.map((name) => ({ name, kind: "concealed" as const, value: `${name}!` })),
+      });
+      const stored = fake.vaults.get(RW)!.items.get(saved.externalItemId)!;
+      expect(stored.notes).toBe("note!");
+      expect(stored.fields.map(({ title, value }) => [title, value])).toEqual([
+        ["notes", "notes!"],
+      ]);
+    }
+  });
+
   test("field removal and notes updates", async () => {
     const { provider, ctx, fake } = world();
     await provider.writeItem(ctx(), RW, {
@@ -516,18 +536,187 @@ describe("1Password adapter", () => {
       ]);
     });
 
-    test("a name freed in the same write is saved for the new field or refused, never lost", async () => {
-      const { stored, write } = setup();
+    test("a name freed in the same write is saved for the new field", async () => {
       const added = { name: "pin", kind: "concealed", value: "new" } as const;
+      const code = {
+        externalFieldId: "fb",
+        name: "code",
+        renamed: true,
+        kind: "concealed",
+        value: "b2",
+      } as const;
+      for (const fields of [
+        [code, added],
+        [added, code],
+      ]) {
+        const { stored, write } = setup();
+        await write(fields);
+        expect(stored().fields.map(({ title, value }) => [title, value])).toEqual([
+          ["code", "b2"],
+          ["pin", "new"],
+        ]);
+      }
+      const { stored, write } = setup();
+      await write([{ externalFieldId: "fb", name: "pin", kind: "concealed", remove: true }, added]);
+      expect(stored().fields.map(({ title, value }) => [title, value])).toEqual([["pin", "new"]]);
+    });
+
+    test("a rename is saved with the value, in place", async () => {
+      const { stored, write } = setup({
+        fields: [
+          { id: "fb", title: "pin", sectionId: "s", fieldType: "Concealed", value: "b" },
+          { id: "fc", title: "Token", fieldType: "Concealed", value: "c" },
+        ],
+      });
+      const [, other] = structuredClone(stored().fields);
+      const saved = await write([
+        { externalFieldId: "fb", name: "door code", renamed: true, kind: "concealed", value: "b2" },
+      ]);
+      expect(stored().fields).toEqual([
+        { id: "fb", title: "door code", sectionId: "s", fieldType: "Concealed", value: "b2" },
+        other,
+      ] as never);
+      expect(saved.fields.map(({ externalFieldId, name }) => [externalFieldId, name])).toEqual([
+        ["fb", "door code"],
+        ["fc", "Token"],
+      ]);
+      // Two fields can swap names; letter case alone is a rename too.
+      await write([
+        { externalFieldId: "fb", name: "token", renamed: true, kind: "concealed", value: "1" },
+        { externalFieldId: "fc", name: "Door code", renamed: true, kind: "concealed", value: "2" },
+      ]);
+      expect(stored().fields.map(({ id, title, value }) => [id, title, value])).toEqual([
+        ["fb", "token", "1"],
+        ["fc", "Door code", "2"],
+      ]);
+    });
+
+    test("a rename that cannot be saved is refused before anything is sent", async () => {
+      const { stored, write } = setup({
+        notes: "keep",
+        fields: [
+          { id: "fb", title: "pin", fieldType: "Concealed", value: "b" },
+          { id: "fc", title: "token", fieldType: "Concealed", value: "c" },
+          {
+            id: "k",
+            title: "deploy",
+            fieldType: "SshKey",
+            value: "key",
+            details: { type: "SshKey", content: { fingerprint: "SHA256:x" } },
+          },
+        ],
+      });
+      const before = structuredClone(stored());
+      const rename = (externalFieldId: string, name: string) =>
+        ({ externalFieldId, name, renamed: true, kind: "concealed", value: "SHA256:x" }) as const;
+      for (const fields of [
+        [rename("fb", "Token")],
+        [rename("fb", "notes")],
+        [rename("fb", "code"), rename("fc", "CODE")],
+        [rename("fb", "opengeni.type")],
+        [rename("@notes", "remarks")],
+        [rename("k#fingerprint", "print")],
+      ]) {
+        const error = await write(fields).then(
+          () => null,
+          (thrown: Error & { code?: string }) => thrown,
+        );
+        expect(error).toMatchObject({ code: "provider_conflict" });
+        expect(error!.message).not.toContain("SHA256:x");
+        expect(stored()).toEqual(before);
+      }
+      // Letter case is not another name for a field 1Password names itself.
+      await write([rename("@notes", "Notes")]);
+      expect(stored().notes).toBe("SHA256:x");
+    });
+
+    test("a removed field's name can be taken, and a failed upload keeps the old file", async () => {
+      const { fake, stored, write } = setup({
+        fields: [
+          { id: "fb", title: "a", fieldType: "Concealed", value: "1" },
+          { id: "fc", title: "b", fieldType: "Concealed", value: "2" },
+        ],
+      });
+      await write([
+        { externalFieldId: "fc", name: "b", kind: "concealed", remove: true },
+        { externalFieldId: "fb", name: "b", renamed: true, kind: "concealed", value: "3" },
+      ]);
+      expect(stored().fields.map(({ id, title, value }) => [id, title, value])).toEqual([
+        ["fb", "b", "3"],
+      ]);
+      const file = (byte: number) => ({ name: "cert", bytes: new Uint8Array([byte]) });
+      await write([{ name: "cert", kind: "file", file: file(1) }]);
+      const files = structuredClone(stored().files);
+      const externalFieldId = `@file:${stored().files![0]!.attributes.id}`;
+      fake.failNext("items.files.attach", () => new Error("connection reset by peer"));
+      await expect(
+        write([{ externalFieldId, name: "cert", kind: "file", file: file(2) }]),
+      ).rejects.toBeInstanceOf(Error);
+      expect(stored().files).toEqual(files);
+    });
+
+    test("a title 1Password does not keep is reported", async () => {
+      const { fake, stored, write } = setup();
+      fake.titles.kept = true;
       await expect(
         write([
           { externalFieldId: "fb", name: "code", renamed: true, kind: "concealed", value: "b2" },
-          added,
+        ]),
+      ).rejects.toMatchObject({ code: "provider_outcome_unknown" });
+      expect(stored().fields[0]).toMatchObject({ title: "pin", value: "b2" });
+    });
+
+    test("a replaced file keeps its own name, or gets the new one", async () => {
+      const { stored, write } = setup();
+      const file = (name: string, byte: number) => ({ name, bytes: new Uint8Array([byte]) });
+      await write([{ name: "cert", kind: "file", file: file("cert", 1) }]);
+      const id = () => `@file:${stored().files![0]!.attributes.id}`;
+      await write([
+        { externalFieldId: id(), name: "cert (2)", kind: "file", file: file("cert", 2) },
+      ]);
+      expect(stored().files!.map((entry) => entry.attributes.name)).toEqual(["cert"]);
+      await expect(
+        write([
+          { externalFieldId: id(), name: "pin", renamed: true, kind: "file", file: file("x", 3) },
         ]),
       ).rejects.toMatchObject({ code: "provider_conflict" });
-      expect(stored().fields.map(({ id, value }) => [id, value])).toEqual([["fb", "b"]]);
-      await write([{ externalFieldId: "fb", name: "pin", kind: "concealed", remove: true }, added]);
-      expect(stored().fields.map(({ title, value }) => [title, value])).toEqual([["pin", "new"]]);
+      await write([
+        { externalFieldId: id(), name: "key", renamed: true, kind: "file", file: file("x", 3) },
+      ]);
+      expect(stored().files!.map((entry) => entry.attributes.name)).toEqual(["key"]);
+    });
+
+    test("the item's own title and websites stay unless the save changes them", async () => {
+      const long = "x".repeat(130);
+      const site = (url: string, label: string, autofillBehavior: string) => ({
+        url,
+        label,
+        autofillBehavior,
+      });
+      const websites = [
+        site("https://a.test ", "first", "Never"),
+        site("https://b.test", "one", "ExactDomain"),
+        site("https://b.test", "two", "Never"),
+      ];
+      const { provider, ctx, stored } = setup({ title: long, websites });
+      const save = (urls: string[], unchanged?: { name?: true; websites?: true }) =>
+        provider.writeItem(ctx(), RW, {
+          externalItemId: door,
+          name: "x".repeat(120),
+          type: "login",
+          websites: urls,
+          ...(unchanged ? { unchanged } : {}),
+          fields: [],
+        });
+      await save([], { name: true, websites: true });
+      expect([stored().title, stored().websites]).toEqual([long, websites] as never);
+      await save(["https://a.test", "https://b.test", "https://b.test"], { name: true });
+      expect(stored().websites).toEqual(websites as never);
+      await save(["https://b.test", "https://b.test", "https://c.test"]);
+      expect([stored().title, stored().websites]).toEqual([
+        "x".repeat(120),
+        [websites[1], websites[2], site("https://c.test", "website", "AnywhereOnWebsite")],
+      ] as never);
     });
 
     test("an id the item no longer has is not found, also when the name is listed", async () => {

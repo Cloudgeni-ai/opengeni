@@ -93,6 +93,7 @@ export {
   type ImportedComment,
   type ImportedTrackedChange,
 } from "./document-docx-import/contract";
+export { hasDefaultFormatting, hasRunFormatting } from "./document-docx-import/values";
 
 /**
  * Imports the fidelity-bearing, editable WordprocessingML subset into a neutral

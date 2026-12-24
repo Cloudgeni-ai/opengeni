@@ -192,6 +192,18 @@ export type ImportedRunStyle = {
   highlight?: string;
   verticalAlign?: string;
   language?: string;
+  /** Settings the document model cannot hold and that are left out on import. */
+  dropped?: ImportedDroppedRunSettings;
+};
+
+export type ImportedDroppedRunSettings = {
+  /** Font size in half-points from which letter pairs are kerned; 0 turns it off. */
+  kerning?: number;
+  ligatures?: string;
+  /** The proofing language of the document defaults. */
+  language?: string;
+  /** The font for East Asian text comes from the theme. */
+  eastAsiaTheme?: boolean;
 };
 
 export type ImportedStyle = {

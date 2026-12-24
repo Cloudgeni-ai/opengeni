@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readdir, readFile, readlink, rm, stat, writeFile } from "node:fs/promises";
+import { type AddressInfo, createServer } from "node:net";
 import { basename, join } from "node:path";
 import type {
   BrowserActionCommand,
@@ -1178,6 +1179,100 @@ recoveryE2e(
         await cleanup(browserPid);
       }
     });
+  },
+  90_000,
+);
+
+e2e(
+  "a download whose connection breaks off settles, and one that stalls holds back no other",
+  async () => {
+    const directory = await mkdtemp("/tmp/ogb-stalled-download-e2e-");
+    const rootDirectory = join(directory, "state");
+    const file = Buffer.alloc(100_000, 65);
+    const headers = (name: string, length: string) =>
+      `HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\ncontent-disposition: attachment; filename="${name}"\r\n${length}\r\n\r\n`;
+    const server = createServer((socket) => {
+      socket.on("error", () => undefined);
+      socket.once("data", (request) => {
+        const path = request.toString().split(" ")[1];
+        if (path === "/cut" || path === "/stall") {
+          // Bytes of a file whose size the server does not say, then either
+          // the connection breaks off or nothing more comes.
+          socket.write(headers("part.bin", "transfer-encoding: chunked"));
+          socket.write(`${file.length.toString(16)}\r\n`);
+          socket.write(file);
+          socket.write("\r\n");
+          if (path === "/cut") setTimeout(() => socket.destroy(), 1_500);
+        } else if (path === "/whole") {
+          socket.end(
+            Buffer.concat([
+              Buffer.from(headers("whole.bin", `content-length: ${file.length}`)),
+              file,
+            ]),
+          );
+        } else {
+          const page = `<!doctype html><script>setTimeout(()=>{location.href="${path?.slice("/page".length)}"},50)</script>`;
+          socket.end(
+            `HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: ${page.length}\r\nconnection: close\r\n\r\n${page}`,
+          );
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const options = {
+      ...reference(),
+      headed: false,
+      ...(process.env.OPENGENI_BROWSER_EXECUTABLE
+        ? { browserExecutablePath: process.env.OPENGENI_BROWSER_EXECUTABLE }
+        : {}),
+      workingRuntimeAuthority: {
+        tokenGeneration: 1,
+        placementDigest: "a".repeat(64),
+        controlDigest: "b".repeat(64),
+        viewDigest: "c".repeat(64),
+      },
+    };
+    const supervisor = await openManagedRecoverySupervisor(rootDirectory, {});
+    // The newest download, once it is one of `count` and `done` accepts it.
+    const newest = async (
+      count: number,
+      done: (download: { status: string; receivedBytes: number }) => boolean,
+    ) => {
+      for (let attempt = 0; ; attempt++) {
+        const downloads = await supervisor.listDownloads(options);
+        if ((downloads.length === count && done(downloads[0]!)) || attempt === 100)
+          return downloads[0];
+        await Bun.sleep(100);
+      }
+    };
+    try {
+      await supervisor.createSession(options);
+      await supervisor.openTarget(options, `http://127.0.0.1:${port}/page/cut`);
+      expect(await newest(1, ({ status }) => status !== "in_progress")).toMatchObject({
+        status: "cancelled",
+        receivedBytes: file.length,
+      });
+      await supervisor.openTarget(options, `http://127.0.0.1:${port}/page/stall`);
+      expect(await newest(2, ({ receivedBytes }) => receivedBytes > 0)).toMatchObject({
+        status: "in_progress",
+      });
+      await supervisor.openTarget(options, `http://127.0.0.1:${port}/page/whole`);
+      expect(await newest(3, ({ status }) => status !== "in_progress")).toMatchObject({
+        status: "completed",
+        receivedBytes: file.length,
+      });
+      expect((await supervisor.listDownloads(options)).map(({ status }) => status)).toEqual([
+        "completed",
+        "in_progress",
+        "cancelled",
+      ]);
+      await supervisor.endSession(options, { removeState: true });
+    } finally {
+      await supervisor.close().catch(() => undefined);
+      server.close();
+      await rm(directory, { recursive: true, force: true });
+    }
   },
   90_000,
 );

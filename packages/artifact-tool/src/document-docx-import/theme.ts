@@ -79,7 +79,7 @@ const FONT_SLOTS: ReadonlyArray<readonly [ImportedFontSlot, string]> = [
 export function parseScriptFonts(
   fonts: XmlElement | undefined,
   theme: DocxTheme | undefined,
-): { fonts: ImportedScriptFonts; themed: boolean } {
+): { fonts: ImportedScriptFonts; themed: boolean; eastAsiaTheme: boolean } {
   const result: ImportedScriptFonts = {};
   let themed = false;
   for (const [slot, themeAttribute] of FONT_SLOTS) {
@@ -92,7 +92,11 @@ export function parseScriptFonts(
     const literal = attribute(fonts, slot);
     if (literal !== undefined) result[slot] = literal;
   }
-  return { fonts: result, themed };
+  return {
+    fonts: result,
+    themed,
+    eastAsiaTheme: attribute(fonts, "eastAsiaTheme") !== undefined,
+  };
 }
 
 /** `null` when the theme leaves the choice for that script to the application. */
