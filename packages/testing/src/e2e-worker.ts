@@ -85,6 +85,7 @@ const { worker, connection } = await createOpenGeniWorker({
     startSandboxReaperWorkflow: workflowSignaler.startSandboxReaperWorkflow,
     startVideoGenerationWorkflow: workflowSignaler.startVideoGenerationWorkflow,
     startRecordingWorkflow: workflowSignaler.startRecordingWorkflow,
+    startDocumentIndexRound: workflowSignaler.startDocumentIndexRound,
   },
 });
 

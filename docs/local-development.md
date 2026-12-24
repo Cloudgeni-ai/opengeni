@@ -412,7 +412,14 @@ FFprobe from the worker's FFmpeg package.
 Native source runs and embedded API compositions using the inline indexing
 fallback require LibreOffice and OCR data on the host that parses documents.
 The parser uses built-in image conversion and native Tesseract OCR, not the
-Tesseract CLI. Missing converters or OCR data persist an explicit indexing
+Tesseract CLI. It runs in a separate process of the host's Bun or Node executable,
+with limits on time, memory, disk and text and a private temporary directory
+that is removed afterwards (`packages/documents/src/file-text.ts`). Two files are
+read at once, at most one per workspace. An API that reads files itself reads one
+at a time and asks the others to try again. Memory is limited on Linux only. A file
+over a limit fails with a message that says to split it. A compiled host has no
+such executable, so it reads files in its own process, without these limits.
+Missing converters or OCR data persist an explicit indexing
 failure rather than a ready document with empty text. Failed documents can be
 retried from the UI after the dependency issue is fixed. See
 [`knowledge.md`](knowledge.md) for how indexed content is retrieved.

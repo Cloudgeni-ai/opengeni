@@ -20499,6 +20499,7 @@
         "$|1.runMode": "enum?=[\"\\\"existing_session\\\"\",\"\\\"new_session_per_run\\\"\",\"\\\"reusable_session\\\"\"]",
         "$|1.schedule": "ref(ScheduledTaskScheduleSpec)!",
         "$|1.status": "enum?=[\"\\\"active\\\"\",\"\\\"paused\\\"\"]",
+        "$|1.steersAnyTurn": "boolean?",
         "$|1.targetSessionId": "string? null",
         "$|1.vaultPolicy": "ref(VaultPolicy)?",
         "$|1.visibility": "ref(SessionVisibility)?",
@@ -20746,6 +20747,7 @@
         "$.runMode": "const?=[\"\\\"existing_session\\\"\"]",
         "$.schedule": "ref(ScheduledTaskScheduleSpec)!",
         "$.status": "enum?=[\"\\\"active\\\"\",\"\\\"paused\\\"\"]",
+        "$.steersAnyTurn": "boolean?",
         "$.targetSessionId": "string!",
         "$.visibility": "ref(SessionVisibility)?"
       }
@@ -32619,6 +32621,7 @@
         "$.runSummary": "ref(ScheduledTaskRunSummary)? null",
         "$.schedule": "ref(ScheduledTaskScheduleSpec)!",
         "$.status": "ref(ScheduledTaskStatus)!",
+        "$.steersAnyTurn": "const?=[\"true\"]",
         "$.targetSessionId": "string! null",
         "$.temporalScheduleId": "string!",
         "$.updatedAt": "string!",
@@ -32964,6 +32967,7 @@
         "$.sessionDeleted": "const?=[\"true\"]",
         "$.sessionId": "string! null",
         "$.status": "ref(ScheduledTaskRunStatus)!",
+        "$.steerOutcome": "ref(ScheduledTaskRunSteerOutcome)?",
         "$.syncSummary": "ref(AppSyncRunSummary)? null",
         "$.taskAuthorityRevision": "integer! null",
         "$.taskExecutionDigest": "string! null",
@@ -33034,6 +33038,14 @@
       ],
       "shape": {
         "$": "enum=[\"\\\"dispatched\\\"\",\"\\\"failed\\\"\",\"\\\"queued\\\"\",\"\\\"skipped\\\"\",\"\\\"succeeded\\\"\"]"
+      }
+    },
+    "ScheduledTaskRunSteerOutcome": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"interrupts\\\"\",\"\\\"waits_no_access\\\"\",\"\\\"waits_own_event\\\"\",\"\\\"waits_personal_machine\\\"\"]"
       }
     },
     "ScheduledTaskRunSummary": {
@@ -38981,6 +38993,7 @@
         "$.runMode": "ref(ScheduledTaskRunMode)?",
         "$.schedule": "ref(ScheduledTaskScheduleSpec)?",
         "$.status": "ref(ScheduledTaskStatus)?",
+        "$.steersAnyTurn": "boolean?",
         "$.targetSessionId": "string? null",
         "$.vaultPolicy": "ref(VaultPolicy)?",
         "$.visibility": "ref(SessionVisibility)?"
@@ -43807,6 +43820,7 @@
       "ScheduledTaskRunEventOccurrence": "type",
       "ScheduledTaskRunMode": "type",
       "ScheduledTaskRunStatus": "type",
+      "ScheduledTaskRunSteerOutcome": "type",
       "ScheduledTaskRunSummary": "type",
       "ScheduledTaskRunSummaryRun": "type",
       "ScheduledTaskScheduleSpec": "type",
@@ -47111,6 +47125,9 @@
       "ApprovalAccessNeeded": "type",
       "approvalAnswerLabels": "value",
       "approvalArgumentsText": "value",
+      "approvalReach": "value",
+      "ApprovalReachFact": "type",
+      "approvalReviewOutcome": "value",
       "ApprovalReviewOutcome": "type",
       "approvalToolName": "value",
       "approveAllOffered": "value",
@@ -47124,6 +47141,8 @@
       "reviewFieldLines": "value",
       "reviewSampleIcon": "value",
       "ReviewSampleIcon": "type",
+      "reviewUndecidable": "value",
+      "splitRecipients": "value",
       "unchangedApproval": "value",
       "VISIBLE_REVIEW_FIELDS": "value",
       "VISIBLE_REVIEW_SAMPLES": "value"
@@ -47829,16 +47848,21 @@
       "AuthNeededPresentation": "type",
       "canFinishPreparedMcpSetup": "value",
       "capabilityReconnectConnectionId": "value",
+      "CardStepUpOutcome": "type",
       "ConnectAttempt": "type",
       "ConnectAttemptHints": "type",
       "ConnectController": "type",
       "connectionCardSubtitle": "value",
+      "ConnectionStepUpNotFinishedError": "value",
       "ConnectNavigation": "type",
+      "ConnectPopupClosedError": "value",
       "ConnectSetupFlow": "type",
       "ConnectSetupFlowOptions": "type",
       "connectSetupStatus": "value",
       "ConnectView": "type",
       "ConnectWindowHost": "type",
+      "findConnectRecoveryAccount": "value",
+      "findConnectRecoveryTarget": "value",
       "inChatConnectDecision": "value",
       "InChatConnectDecision": "type",
       "InChatConnectSource": "type",
@@ -47855,6 +47879,7 @@
       "providerLabel": "value",
       "reconnectCandidate": "value",
       "showsMcpServerLabel": "value",
+      "stepUpFromCard": "value",
       "useChatConnectionsAllowed": "value",
       "useConnect": "value",
       "useConnectSetupFlow": "value",
@@ -49028,6 +49053,7 @@
       "formatExactTime": "value",
       "formatRelativeTime": "value",
       "formatShortTime": "value",
+      "formatWrittenTime": "value",
       "inSentence": "value",
       "MINUTE": "value",
       "RELATIVE_DAYS_LIMIT": "value",
@@ -49456,6 +49482,9 @@
       "copyText": "value",
       "truncateMiddle": "value",
       "useCopyToClipboard": "value"
+    },
+    "@opengeni/react/ui/decision-row-button": {
+      "DecisionRowButton": "value"
     },
     "@opengeni/react/ui/detail-page": {
       "BackLink": "value",

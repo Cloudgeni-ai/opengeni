@@ -1,5 +1,6 @@
 import {
   getSessionEvent,
+  resolveCurrentWaitingSteer,
   resolveWaitingSteer,
   retryDatabaseConnectionLoss,
   type Database,
@@ -26,6 +27,22 @@ export async function handOverWaitToSteer(
   // The handover is committed; telling live viewers about it is best effort.
   if (bus) await publishHandover(db, bus, input, resolved.eventIds).catch(() => undefined);
   return true;
+}
+
+/**
+ * The same for whichever turn is the chat's current one, for a caller that
+ * delivered the steering input itself. Returns the wake that starts it, or null
+ * when no turn was waiting.
+ */
+export async function handOverCurrentWaitToSteer(
+  db: Database,
+  bus: EventBus | null | undefined,
+  input: { accountId: string; workspaceId: string; sessionId: string },
+): Promise<number | null> {
+  const resolved = await retryDatabaseConnectionLoss(() => resolveCurrentWaitingSteer(db, input));
+  if (!resolved) return null;
+  if (bus) await publishHandover(db, bus, input, resolved.eventIds).catch(() => undefined);
+  return resolved.wakeRevision;
 }
 
 async function publishHandover(

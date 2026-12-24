@@ -17,6 +17,17 @@ struct Knowing {
     rootfs: Arc<Cache>,
     image: ImageId,
     seen: Seen,
+    asked: When,
+}
+
+/// What happens while it is asked.
+#[derive(Clone, Copy, PartialEq)]
+enum When {
+    Tells,
+    /// The step is cancelled.
+    Cancelled,
+    /// The disk becomes something that no file can be removed at.
+    Stuck,
 }
 
 #[derive(Debug, PartialEq)]
@@ -37,8 +48,20 @@ impl Store for Knowing {
         disk: &JailedFile,
         image: &Path,
         hold: impl Send + 'static,
-        _: &CancellationToken,
+        cancel: &CancellationToken,
     ) -> Option<DiskChunks> {
+        match self.asked {
+            When::Tells => {}
+            When::Cancelled => {
+                cancel.cancel();
+                return None;
+            }
+            When::Stuck => {
+                fs::remove_file(disk.path()).unwrap();
+                fs::create_dir(disk.path()).unwrap();
+                return None;
+            }
+        }
         assert!(!self.rootfs.remove(self.image).await, "the image is held");
         self.seen.lock().unwrap().push(Asked::Unchanged {
             disk: disk.path().to_owned(),
@@ -55,6 +78,9 @@ impl Store for Knowing {
         files: &SavedFiles,
         cancel: &CancellationToken,
     ) -> Result<Archive, EngineError> {
+        if self.asked != When::Tells {
+            return Ok(Archive::Cancelled);
+        }
         self.seen.lock().unwrap().push(Asked::Archived {
             disk: files.disk.path().to_owned(),
             told: files.disk_chunks.as_deref().map(Vec::as_slice) == Some(&TOLD),
@@ -88,17 +114,24 @@ impl Store for Knowing {
     }
 }
 
+fn shares_extents(sandbox: &Sandbox) -> bool {
+    let shares = crate::layout::shares_extents(sandbox.root.path()).unwrap();
+    if !shares {
+        eprintln!("skipped: the temporary directory cannot share extents");
+    }
+    shares
+}
+
 /// Both compare the disk they copy with the image it started as, which is
 /// held only meanwhile, and hand the archive what they learn.
 #[tokio::test]
 async fn a_copy_takes_what_is_known_of_the_disk_from_its_image() {
     for step in [Step::Archive, Step::Checkpoint] {
         let sandbox = Sandbox::new().await;
-        let root = sandbox.root.path();
-        if step == Step::Checkpoint && !crate::layout::shares_extents(root).unwrap() {
-            eprintln!("skipped: the temporary directory cannot share extents");
+        if step == Step::Checkpoint && !shares_extents(&sandbox) {
             continue;
         }
+        let root = sandbox.root.path();
         let store = root.join("store");
         let built = root.join("built");
         fs::write(&built, "an image").unwrap();
@@ -116,6 +149,7 @@ async fn a_copy_takes_what_is_known_of_the_disk_from_its_image() {
             rootfs: Arc::clone(&rootfs),
             image,
             seen: Arc::clone(&seen),
+            asked: When::Tells,
         };
         let mut job = sandbox.job(knowing, record, step == Step::Checkpoint);
         job.rootfs = rootfs;
@@ -124,6 +158,8 @@ async fn a_copy_takes_what_is_known_of_the_disk_from_its_image() {
             Some(live) => job.checkpoint(live).await.0,
         };
         assert_eq!(outcome, Outcome::Done, "{step:?}");
+        // The clone is gone, and nothing has it open.
+        assert_eq!(job.unshared, step == Step::Checkpoint);
         let disk = if step == Step::Archive {
             sandbox.paths.disk.clone()
         } else {
@@ -135,5 +171,43 @@ async fn a_copy_takes_what_is_known_of_the_disk_from_its_image() {
         };
         let archived = Asked::Archived { disk, told: true };
         assert_eq!(*seen.lock().unwrap(), [compared, archived], "{step:?}");
+    }
+}
+
+/// A checkpoint cancelled while its clone is compared leaves that going on,
+/// with the clone open: only one that empties it says that the disk shares
+/// no blocks any more, and none that could not remove it.
+#[tokio::test]
+async fn a_clone_that_may_still_be_open_counts_as_shared() {
+    for (asked, gives_way) in [
+        (When::Cancelled, false),
+        (When::Cancelled, true),
+        (When::Stuck, false),
+        (When::Stuck, true),
+    ] {
+        let sandbox = Sandbox::new().await;
+        if !shares_extents(&sandbox) {
+            return;
+        }
+        let record = sandbox.record(Change::new()).await;
+        let rootfs = Cache::open(
+            sandbox.root.path().join("images"),
+            Duration::MAX,
+            Ownership::detached(),
+        );
+        let knowing = Knowing {
+            inner: Directory::new(sandbox.root.path().join("store")),
+            rootfs: Arc::new(rootfs.unwrap()),
+            image: ImageId([0; 32]),
+            seen: Seen::default(),
+            asked,
+        };
+        let job = sandbox.job(knowing, record, true);
+        job.gives_way.store(gives_way, Ordering::Release);
+        let ran = job.run(Step::Checkpoint).await;
+        assert_eq!(ran.outcome, Outcome::Cancelled);
+        let removed = asked == When::Cancelled;
+        assert_eq!(!checkpoint_disk(&sandbox.paths).exists(), removed);
+        assert_eq!(ran.report.unshared, gives_way && removed);
     }
 }

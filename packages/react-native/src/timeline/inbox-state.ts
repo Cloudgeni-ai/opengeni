@@ -13,7 +13,9 @@ export type NativeInboxClient = Pick<
   | "sendApprovalDecision"
   | "getHumanInputRequest"
   | "submitHumanInputResponse"
->;
+> &
+  // Says whether an action's account lacks access before it is approved here.
+  Partial<Pick<ChatClient<OpenGeniClient>, "getToolActionReview">>;
 
 /** A client that can follow a workspace's live stream (older SDKs can't). */
 type NativeInboxLiveClient = {

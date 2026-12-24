@@ -30,12 +30,13 @@ const agentGrant = (
 const limited = (
   agent: Permission[],
   person: Permission[],
-  options: { mode?: AccessGrant["permissionMode"]; subjectId?: string } = {},
+  options: { mode?: AccessGrant["permissionMode"]; subjectId?: string; left?: boolean } = {},
 ) => {
   const grant = agentGrant(agent, options.mode);
   limitGrantToTurnPerson(grant, {
     subjectId: options.subjectId ?? "user:member",
     permissions: person,
+    left: options.left ?? false,
   });
   return grant;
 };
@@ -139,7 +140,11 @@ describe("an agent's grant limited to the person its turn works for", () => {
     const fresh = agentGrant(["goals:manage", "files:read"]);
     carryTurnPersonLimit(grant, fresh);
     expect(fresh.permissions).toEqual(["files:read"]);
-    limitGrantToTurnPerson(fresh, { subjectId: "user:member", permissions: ["goals:manage"] });
+    limitGrantToTurnPerson(fresh, {
+      subjectId: "user:member",
+      permissions: ["goals:manage"],
+      left: false,
+    });
     expect(fresh.permissions).toEqual(["goals:manage"]);
   });
 });
@@ -152,6 +157,12 @@ describe("the refusal", () => {
     );
     expect(() => requirePermission(grant, "files:read")).toThrow(
       "You don't have permission to open files.",
+    );
+    // No permission helps somebody who left: another person has to go on.
+    expect(() =>
+      requirePermission(limited(["goals:manage"], [], { left: true }), "goals:manage"),
+    ).toThrow(
+      "The person this turn works for no longer has access to this workspace, so nothing was done. Someone who has access must send a message in this chat to continue the work. Don't retry it in this turn.",
     );
   });
 

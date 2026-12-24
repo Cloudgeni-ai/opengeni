@@ -26,6 +26,7 @@ fn view() -> SandboxView {
         save: 0,
         borrowed: 0,
         failures: 0,
+        checkpoint_due: None,
     }
 }
 

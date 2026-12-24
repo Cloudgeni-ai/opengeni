@@ -20,6 +20,7 @@ import {
 } from "@opengeni/react/session";
 import { formatClock } from "@opengeni/react/recordings";
 import { machineDisplayName } from "@opengeni/react/sandbox-label-model";
+import { accessNeededWording } from "@opengeni/react/approval-review-model";
 import { resolveAgentSignals, type AgentSignals } from "@opengeni/react/session-agents-model";
 import {
   Component,
@@ -61,6 +62,7 @@ import { useLiquidGlass } from "./scroll-edge";
 import { KeyboardLiftColumn, useNativeKeyboardFrame } from "./keyboard-frame";
 import { TurnFeedbackButtons, useTurnRatings, type TurnFeedbackTarget } from "./feedback";
 import { Button } from "./controls";
+import { allowMoreAccess } from "./allow-more-access";
 import { ApprovalStrip } from "./decisions";
 import { HumanInputCard, type HumanInputCardProps } from "./decisions/question-card";
 import { useApprovalStripCollapse } from "./decisions/strip-parts";
@@ -459,6 +461,25 @@ function SessionScreenBody({
     chat: machineChat,
     onChatMoved: chatMoved,
   });
+  // Approving an action whose account lacks access asks its provider first, in
+  // the sign-in browser; without one, the card only says the access is missing.
+  const allowsAccess = Boolean(client && inChatConnect);
+  const allowAccess = useCallback<NonNullable<ApprovalStripProps["onAllowAccess"]>>(
+    async (access, _approval, signal) => {
+      await allowMoreAccess({
+        t,
+        client: client!,
+        workspaceId: reviewWorkspaceId,
+        connectionId: access.connectionId,
+        scopes: access.scopes,
+        consent: accessNeededWording(t, access).consent,
+        options: inChatConnect!,
+        signal,
+      });
+      return true;
+    },
+    [client, inChatConnect, reviewWorkspaceId, t],
+  );
   const hostAuthNeeded = timelineProps.renderAuthNeeded;
   const renderAuthNeeded = useCallback(
     (item: AuthNeededItem) => hostAuthNeeded?.(item) ?? stockAuthNeeded?.(item),
@@ -772,6 +793,7 @@ function SessionScreenBody({
                   loadReview={approvalReviews}
                   showArgumentsWhileLoading={showArgumentsWhileLoading}
                   allowApproveAll={allowApproveAll}
+                  onAllowAccess={allowsAccess ? allowAccess : undefined}
                   onDecide={(id, decision, answer) =>
                     (decision === "approve"
                       ? control.approve(id, undefined, answer)
