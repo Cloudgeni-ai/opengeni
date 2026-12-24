@@ -10,7 +10,8 @@ import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
 
 // Migration 2231: cards that already wait take their place by priority, and a
-// release from before it can still write its cards.
+// release from before it can still write its cards. Migration 2232, which lets
+// a card close with its agent's own assumption, leaves every one as it was.
 
 const MIGRATION = "2231_decision_card_priority.sql";
 
@@ -91,11 +92,43 @@ test("waiting cards get their kind's priority, their deadline and their age", as
       where card.id = any(${ids}::uuid[]) order by card.kind`),
   ];
   const before = [await card("ship", "decision", decideBy), await card("note", "fyi", null)];
+  const settled = [await card("answered", "decision", null), await card("back", "decision", null)];
+  await admin`
+    update decision_cards set state = 'answered', answer_id = ${crypto.randomUUID()},
+      settled_at = now() where id = ${settled[0]!}`;
+  await admin`
+    update decision_cards set state = 'withdrawn', settled_at = now() where id = ${settled[1]!}`;
   await migrate(owned.ownerUrl);
   expect(await places(before)).toEqual([
     { priority: 2, theirs: false, due: decideBy, since: createdAt, given: 2 },
     { priority: 1, theirs: false, due: null, since: createdAt, given: 1 },
   ]);
+  expect([
+    ...(await admin`
+      select card_key, state, assume_at, assumed, withdrawn_because from decision_cards
+      where id = any(${[...before, ...settled]}::uuid[]) order by card_key`),
+  ]).toEqual(
+    [
+      ["answered", "answered"],
+      ["back", "withdrawn"],
+      ["note", "waiting"],
+      ["ship", "waiting"],
+    ].map(([card_key, state]) => ({
+      card_key,
+      state,
+      assume_at: null,
+      assumed: null,
+      withdrawn_because: null,
+    })),
+  );
+  const assumed = admin.json({ pick: "A", choiceId: null, at: "", early: false });
+  await expect(
+    admin`update decision_cards set assumed = ${assumed} where id = ${before[0]!}`,
+  ).rejects.toThrow("decision_cards_assumed_check");
+  await expect(
+    admin`update decision_cards set state = 'assumed', settled_at = now()
+      where id = ${before[0]!}`,
+  ).rejects.toThrow("decision_cards_assumed_check");
   const after = await card("from the old release", "decision", decideBy);
   expect(await places([after])).toMatchObject([{ priority: 2, theirs: false, given: 2 }]);
   const forced = await admin`

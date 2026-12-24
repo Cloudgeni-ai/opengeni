@@ -1134,6 +1134,7 @@ export async function createOpenGeniWorkerService(
           const internal = workerOwnsInternalSchedules(options.role, options.internalSchedules)
             ? await jobs.startInternalSchedules({
                 observability,
+                bus: options.activityDependencies.bus,
                 ...(options.activityDependencies.documentServices
                   ? { documentServices: options.activityDependencies.documentServices }
                   : {}),
@@ -1200,6 +1201,7 @@ export async function createOpenGeniWorkerService(
       schedules.push(
         await postgresJobs.startInternalSchedules({
           observability,
+          bus: options.activityDependencies.bus,
           ...(options.activityDependencies.documentServices
             ? { documentServices: options.activityDependencies.documentServices }
             : {}),
@@ -1233,6 +1235,7 @@ export async function createOpenGeniWorkerService(
               settings,
               observability,
               db: options.activityDependencies.db,
+              bus: options.activityDependencies.bus,
               ...(options.activityDependencies.documentServices
                 ? { documentServices: options.activityDependencies.documentServices }
                 : {}),

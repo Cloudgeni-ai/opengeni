@@ -24,8 +24,15 @@ export {
   setDecisionCardKeeper,
 } from "./read";
 export {
+  type DueDecisionCard,
+  decisionCardAssumptionsAvailable,
+  listDueDecisionCards,
+  settleDueDecisionCard,
+} from "./assume";
+export {
   type PostDecisionCardInput,
   type SettleDecisionCardInput,
+  assumeDecisionCardInTransaction,
   postDecisionCardInTransaction,
   reopenDecisionCardForRemovedTurn,
   setDecisionCardPriorityForPersonInTransaction,

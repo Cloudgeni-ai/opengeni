@@ -1,5 +1,6 @@
 import type {
   DecisionCardAnswerKind,
+  DecisionCardAssumed,
   DecisionCardDraft,
   DecisionCardPriority,
   DecisionCardPriorityReason,
@@ -17,6 +18,7 @@ import {
   DecisionCardAnswerIdError,
   DecisionCardConflictError,
   DecisionCardNotFoundError,
+  settledConflict,
 } from "./errors";
 import {
   decisionCardAlerts as alertsPhones,
@@ -140,6 +142,8 @@ export type PostDecisionCardInput = DecisionCardScope & {
   /** How the card stood when the update read it. One settled since is not replaced unseen. */
   replacesState?: DecisionCardRow["state"] | undefined;
   eventSequence: number;
+  /** The turn that posts it: what the agent wakes as when its own assumption comes into force. */
+  turnId?: string | null | undefined;
   now?: Date;
 };
 
@@ -161,11 +165,15 @@ export async function postDecisionCardInTransaction(
   const now = input.now ?? new Date();
   const deciders = [...new Set(input.deciders)].sort();
   const { kind, title, decideBy, ...content } = input.draft;
+  const assumeAt = content.assume?.at === undefined ? null : new Date(content.assume.at);
+  const deadline = decideBy === null ? null : new Date(decideBy);
   const values = {
     kind,
     title,
     content,
-    decideBy: decideBy === null ? null : new Date(decideBy),
+    decideBy: deadline,
+    assumeAt,
+    postedTurnId: input.turnId ?? null,
     eventSequence: input.eventSequence,
     updatedAt: now,
   };
@@ -201,6 +209,8 @@ export async function postDecisionCardInTransaction(
         state: "waiting",
         answerId: null,
         settledAt: null,
+        assumed: null,
+        withdrawnBecause: null,
       })
       .where(cardIs(input, input.cardId));
     const asked = await lockStacksOf(tx, input, [input.cardId], deciders);
@@ -269,7 +279,8 @@ export async function postDecisionCardInTransaction(
       kind,
       open: true,
       priority: theirs,
-      decideBy: values.decideBy,
+      // The stack goes by whichever comes first.
+      decideBy: assumeAt && (!deadline || assumeAt < deadline) ? assumeAt : deadline,
       createdAt: previous?.createdAt ?? now,
       awayUntil: away,
       // Changed even when only its text did: the person's open apps read it again.
@@ -312,8 +323,13 @@ export async function postDecisionCardInTransaction(
   return { revision, alerted: await syncPushes(tx, [input.cardId]) };
 }
 
-const alertBody = (content: { ifYouWait?: unknown }): string =>
-  typeof content.ifYouWait === "string" ? `If you wait: ${content.ifYouWait}` : "";
+type AlertContent = { ifYouWait?: unknown; assume?: unknown };
+
+const alertBody = ({ ifYouWait, assume }: AlertContent): string => {
+  if (typeof ifYouWait === "string") return `If you wait: ${ifYouWait}`;
+  const pick = (assume as { pick?: unknown } | null | undefined)?.pick;
+  return typeof pick === "string" ? `Otherwise: ${pick}` : "";
+};
 
 /** The person chose when the card returns, so it alerts then wherever it stands. */
 async function alertReturn(
@@ -323,7 +339,7 @@ async function alertReturn(
     sessionId: string;
     cardId: string;
     title: string;
-    content: { ifYouWait?: unknown };
+    content: AlertContent;
     eventSequence: number | null;
   },
   subjectId: string,
@@ -346,20 +362,61 @@ async function alertReturn(
     .onConflictDoNothing();
 }
 
-/** Take a waiting card back. False when it was answered or withdrawn already. */
+/** Take a waiting card back. False when it no longer waits. */
 export async function withdrawDecisionCardInTransaction(
   tx: Database,
-  input: DecisionCardScope & { cardId: string; now?: Date },
+  input: DecisionCardScope & { cardId: string; because?: string | undefined; now?: Date },
 ): Promise<boolean> {
   const now = input.now ?? new Date();
   const card = await lockCard(tx, input, input.cardId);
   if (card?.state !== "waiting") return false;
   await tx
     .update(decisionCards)
-    .set({ state: "withdrawn", settledAt: now, updatedAt: now })
+    .set({
+      state: "withdrawn",
+      withdrawnBecause: input.because ?? null,
+      settledAt: now,
+      updatedAt: now,
+    })
     .where(cardIs(input, input.cardId));
   await closePlaces(tx, input, input.cardId, now);
   return true;
+}
+
+/**
+ * Close a waiting card with what its agent goes on with instead of an answer.
+ * With `pick`, the agent does so itself. Without, the time the card named has
+ * come, and it goes with what the card said. Null when the card no longer
+ * waits, changed, or its time hasn't come. The person can still answer it.
+ */
+export async function assumeDecisionCardInTransaction(
+  tx: Database,
+  input: DecisionCardScope & {
+    cardId: string;
+    revision: number;
+    pick?: { pick: string; choiceId?: string | undefined } | undefined;
+    now?: Date;
+  },
+): Promise<{ card: typeof decisionCards.$inferSelect; assumed: DecisionCardAssumed } | null> {
+  const now = input.now ?? new Date();
+  const card = await lockCard(tx, input, input.cardId);
+  if (card?.state !== "waiting" || card.revision !== input.revision) return null;
+  const due = card.assumeAt !== null && card.assumeAt <= now;
+  const said = (card.content as { assume?: DecisionCardDraft["assume"] }).assume;
+  const goesWith = input.pick ?? (due ? said : null);
+  if (!goesWith) return null;
+  const assumed: DecisionCardAssumed = {
+    pick: goesWith.pick,
+    choiceId: goesWith.choiceId ?? null,
+    at: now.toISOString(),
+    early: !due,
+  };
+  await tx
+    .update(decisionCards)
+    .set({ state: "assumed", assumed, settledAt: now, updatedAt: now })
+    .where(cardIs(input, input.cardId));
+  await closePlaces(tx, input, input.cardId, now);
+  return { card, assumed };
 }
 
 async function closePlaces(
@@ -394,7 +451,8 @@ export type SettleDecisionCardInput = DecisionCardScope & {
 };
 
 /**
- * Record a decider's answer. The first one wins: anything else throws
+ * Record a decider's answer. The first one wins, also over what the agent went
+ * on with when nobody had answered: anything else throws
  * {@link DecisionCardConflictError}, which rolls the caller's message back. So
  * does an answer id that is taken ({@link DecisionCardAnswerIdError}).
  */
@@ -410,7 +468,9 @@ export async function settleDecisionCardInTransaction(
     .from(decisionCardPlaces)
     .where(and(placesOf(input, input.cardId), eq(decisionCardPlaces.subjectId, input.subjectId)));
   if (!decider) throw new DecisionCardNotFoundError();
-  if (card.state !== "waiting") throw new DecisionCardConflictError(card.state, input.cardId);
+  if (card.state !== "waiting" && card.state !== "assumed") {
+    throw new DecisionCardConflictError(card.state, input.cardId);
+  }
   if (card.revision !== input.revision) {
     throw new DecisionCardConflictError("changed", input.cardId);
   }
@@ -443,8 +503,9 @@ export async function settleDecisionCardInTransaction(
 
 /**
  * The person took back a queued message before the agent read it. When it
- * carried an answer, its card waits for them again, where it stood. A card
- * the agent changed meanwhile waits already; only the answer goes.
+ * carried an answer, its card waits for them again, where it stood, or is back
+ * at what the agent had gone on with. A card the agent changed meanwhile waits
+ * already; only the answer goes.
  */
 export async function reopenDecisionCardForRemovedTurn(
   tx: Database,
@@ -468,15 +529,21 @@ export async function reopenDecisionCardForRemovedTurn(
     await tx.delete(decisionCardAnswers).where(eq(decisionCardAnswers.id, answer.id));
     return;
   }
+  const { assumed } = card;
   await tx
     .update(decisionCards)
-    .set({ state: "waiting", answerId: null, settledAt: null, updatedAt: now })
+    .set({
+      state: assumed ? "assumed" : "waiting",
+      answerId: null,
+      settledAt: assumed ? new Date(assumed.at) : null,
+      updatedAt: now,
+    })
     .where(cardIs(input, answer.cardId));
   await tx.delete(decisionCardAnswers).where(eq(decisionCardAnswers.id, answer.id));
   await lockStacksOf(tx, input, [answer.cardId]);
   await tx
     .update(decisionCardPlaces)
-    .set({ open: true, updatedAt: now })
+    .set({ open: !assumed, updatedAt: now })
     .where(placesOf(input, answer.cardId));
 }
 
@@ -497,7 +564,9 @@ export async function updateDecisionCardPlaceInTransaction(
   const now = input.now ?? new Date();
   const card = await lockCard(tx, input, input.cardId);
   if (!card) throw new DecisionCardNotFoundError();
-  if (card.state !== "waiting") throw new DecisionCardConflictError(card.state, input.cardId);
+  if (card.state !== "waiting") {
+    throw new DecisionCardConflictError(settledConflict(card.state), input.cardId);
+  }
   await lockDecisionStacks(tx, input.accountId, [input.subjectId]);
   const mine = and(
     placesOf(input, input.cardId),
@@ -572,7 +641,9 @@ export async function setDecisionCardPriorityForPersonInTransaction(
 ): Promise<void> {
   const card = await lockCard(tx, input, input.cardId);
   if (!card) throw new DecisionCardNotFoundError();
-  if (card.state !== "waiting") throw new DecisionCardConflictError(card.state, input.cardId);
+  if (card.state !== "waiting") {
+    throw new DecisionCardConflictError(settledConflict(card.state), input.cardId);
+  }
   await lockDecisionStacks(tx, input.accountId, [input.subjectId]);
   const changed = await tx
     .update(decisionCardPlaces)
@@ -605,7 +676,9 @@ export async function setDecisionCardPriorityInTransaction(
   const { priority } = input;
   const card = await lockCard(tx, input, input.cardId);
   if (!card) throw new DecisionCardNotFoundError();
-  if (card.state !== "waiting") throw new DecisionCardConflictError(card.state, input.cardId);
+  if (card.state !== "waiting") {
+    throw new DecisionCardConflictError(settledConflict(card.state), input.cardId);
+  }
   // Repeating its own number doesn't undo what another agent agreed with them.
   if (card.priority === priority) return;
   await tx
