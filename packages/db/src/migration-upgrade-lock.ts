@@ -9,7 +9,8 @@ const UPGRADE_LOCK_POLL_MS = 1_000;
 const UPGRADE_LOCK_WAIT_MS = 30 * 60_000;
 
 /**
- * Take the upgrade lock, waiting for another upgrade to finish.
+ * Take the upgrade lock, waiting for another upgrade or role provisioning run
+ * to finish.
  *
  * The wait polls. A blocking `pg_advisory_lock` keeps its statement's snapshot
  * open, the lock holder's CREATE INDEX CONCURRENTLY waits for that snapshot, and
@@ -20,7 +21,7 @@ const UPGRADE_LOCK_WAIT_MS = 30 * 60_000;
  */
 export async function acquireUpgradeLock(
   sql: postgres.Sql,
-  waitMs = UPGRADE_LOCK_WAIT_MS,
+  { waitMs = UPGRADE_LOCK_WAIT_MS, label = "migrate" }: { waitMs?: number; label?: string } = {},
 ): Promise<void> {
   let expired = false;
   const poll = async (): Promise<void> => {
@@ -31,7 +32,7 @@ export async function acquireUpgradeLock(
       if (row?.held) return;
       if (!announced) {
         // stderr only: release tooling reads stdout receipts.
-        console.warn("[migrate] Waiting for another upgrade of this database to finish.");
+        console.warn(`[${label}] Waiting for another upgrade of this database to finish.`);
         announced = true;
       }
       await new Promise((resolve) => setTimeout(resolve, UPGRADE_LOCK_POLL_MS));

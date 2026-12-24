@@ -57,6 +57,7 @@ import type {
 import { SessionChrome } from "./session-chrome";
 import { type SessionChromeProps } from "./session-chrome/types";
 import { HumanInputSurface, type HumanInputSurfaceProps } from "./human-input-surface";
+import { useLateAnswers } from "./answer-not-used-notice";
 import { AuthNeededRow } from "./auth-needed-row";
 import { capabilityReconnectConnectionId } from "../auth-needed-presentation";
 import { MessageTimeline } from "./message-timeline";
@@ -523,6 +524,7 @@ function ConversationView({
     loadFailed,
   } = conversation;
   const context = conversation;
+  const lateAnswers = useLateAnswers(sessionId, human);
   // A dropped event stream shows the composer's one connection line while it
   // reconnects; it says "updating" only when Opengeni signals an update.
   const answerStore = useMemo(() => browserInteractiveAnswerStore(), []);
@@ -967,6 +969,10 @@ function ConversationView({
                 className="mx-auto w-full max-w-3xl px-1"
                 recovery={providerRecovery}
               />
+              {/* The question is gone by now, so this can't sit on its card. */}
+              {lateAnswers.notices ? (
+                <div className="flex shrink-0 flex-col gap-2">{lateAnswers.notices}</div>
+              ) : null}
               {/* Links in agent questions resolve like links in its replies. */}
               <OpenGeniLinkProvider
                 resolveLink={links}
@@ -992,7 +998,7 @@ function ConversationView({
                     }
                   }}
                   respondingRequestId={human.respondingRequestId}
-                  error={human.mutationError ? formatError(human.mutationError) : null}
+                  error={lateAnswers.cardError ? formatError(lateAnswers.cardError) : null}
                 />
               </OpenGeniLinkProvider>
               <ConversationChrome

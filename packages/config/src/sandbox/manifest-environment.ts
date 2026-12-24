@@ -54,7 +54,7 @@ export function sandboxEnvironmentVariableNames(settings: Settings): string[] {
     names.push(...sandboxPreparationProfiles[profile]!.env);
   }
   names.push(...splitCsv(settings.sandboxEnvAllowlist));
-  return uniqueEnvNames(names, "sandbox env");
+  return uniqueEnvNames(names, "OPENGENI_SANDBOX_ENV_ALLOWLIST");
 }
 
 export function sandboxLifecycleHookIds(settings: Settings): string[] {
@@ -79,7 +79,7 @@ function sandboxPreparationProfileNames(settings: Settings): string[] {
   }
   for (const profile of profiles) {
     if (!sandboxPreparationProfiles[profile]) {
-      throw new Error(`Unknown sandbox preparation profile ${profile}`);
+      throw new Error(`OPENGENI_SANDBOX_PREPARATION_PROFILES has an unknown profile ${profile}`);
     }
   }
   return profiles;

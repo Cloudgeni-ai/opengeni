@@ -1749,6 +1749,65 @@ describe("Temporal workflow integration", () => {
   );
 
   test(
+    "an attempt that returns without settling its turn is recovered as returned, with its exit",
+    async () => {
+      const taskQueue = `workflow-test-${crypto.randomUUID()}`;
+      const workflowId = `wf-${crypto.randomUUID()}`;
+      const attempts: string[] = [];
+      const recoveries: unknown[] = [];
+      const admission = createTurnAdmission([queuedTurn("event-1")], async (input) => {
+        attempts.push(input.attemptId);
+        return attempts.length === 1
+          ? {
+              status: "cancelled",
+              attemptId: input.attemptId,
+              exitReason: "capacity_wait_lease_lost",
+            }
+          : { status: "idle" };
+      });
+      const worker = await testWorker(nativeConnection, taskQueue, {
+        ...admission.activities,
+        markSessionIdle: async () => undefined,
+        failSessionAttempt: async () => undefined,
+        settleSessionInterruptions: async () => ({ action: "continue" as const }),
+        recoverDispatch: async (input: unknown) => {
+          recoveries.push(input);
+          admission.recover();
+          return { action: "recovering", turnId: "turn-1", redispatches: 1 };
+        },
+      });
+      const run = worker.run();
+      try {
+        const handle = await sessionClient(connection).workflow.start("sessionWorkflow", {
+          taskQueue,
+          workflowId,
+          args: [{ ...workflowScope(), sessionId: crypto.randomUUID() }],
+        });
+        await handle.result();
+        expect(attempts).toHaveLength(2);
+        expect(recoveries).toEqual([
+          expect.objectContaining({
+            attemptId: attempts[0],
+            returned: { exitReason: "capacity_wait_lease_lost" },
+          }),
+        ]);
+        // The Postgres orchestrator keeps no workflow history to inspect or replay.
+        if (backend === "temporal") {
+          await Worker.runReplayHistory(
+            { workflowsPath: workflowDefinitionsPath },
+            await handle.fetchHistory(),
+            workflowId,
+          );
+        }
+      } finally {
+        worker.shutdown();
+        await run;
+      }
+    },
+    temporalWorkflowTestTimeoutMs,
+  );
+
+  test(
     "re-dispatches a synthesized goal turn whose worker died instead of duplicating it",
     async () => {
       const taskQueue = `workflow-test-${crypto.randomUUID()}`;
@@ -3373,12 +3432,13 @@ describe("Temporal workflow integration", () => {
         "applyRecordingRetention",
         "reconcileRecentModelCallFacts",
       ];
-      // The turn timing and Nango connection sweeps are patched steps after
-      // the existing ones.
+      // The turn timing, Nango connection and environment verification sweeps
+      // are patched steps after the existing ones.
       const currentExpected = [
         ...legacyExpected,
         "recordRecentTurnTimingProfiles",
         "sweepUnusedNangoConnections",
+        "settleEndedRigVerifications",
       ];
       const execute = async (workflowsPath: string, expected: string[]) => {
         const taskQueue = `reaper-retirement-${crypto.randomUUID()}`;
@@ -3463,6 +3523,7 @@ describe("Temporal workflow integration", () => {
             "reconcileRecentModelCallFacts",
             "recordRecentTurnTimingProfiles",
             "sweepUnusedNangoConnections",
+            "settleEndedRigVerifications",
           ],
         },
         {
@@ -5994,6 +6055,8 @@ function createTurnAdmission(
           currentState = "approval";
         } else if (result.status === "recovering") {
           currentState = "recovering";
+        } else if (result.status === "cancelled") {
+          // Returned without settling: the turn stays this attempt's until recovery closes it.
         } else if (result.capacityWait) {
           currentAttemptId = null;
           currentState = "capacity";

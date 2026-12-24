@@ -13,9 +13,9 @@ import {
   warnRetainedProcessProofFailure,
   warnRetainedProcessObservationFailure,
   warnRetainedProcessSettlementFailure,
-  sandboxDrainErrorClass,
   warnSandboxDrainFailure,
 } from "../src/retained-process-diagnostics";
+import { errorClassName } from "../src/error-class-name";
 
 const process = {
   id: "00000000-0000-4000-8000-000000000001",
@@ -278,7 +278,7 @@ test("drain failures name the thrown error's class even when it is not a public 
     undefined,
   ]);
   expect(JSON.stringify(warnings)).not.toContain("private detail");
-  expect(sandboxDrainErrorClass({ name: "has spaces in it" })).toBeUndefined();
+  expect(errorClassName({ name: "has spaces in it" })).toBeUndefined();
 });
 
 test("reaper failure diagnostics cannot change settlement or drain behavior", () => {

@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { verifyDelegatedAccessToken } from "@opengeni/contracts";
 import { startTestMcpServer } from "@opengeni/testing/mcp";
 import { testSettings } from "@opengeni/testing/settings";
-import { createFirstPartyAttemptClient } from "../src/first-party-client";
 import { prepareAgentTools } from "../src/index";
 import { createFirstPartyInteractionAttemptToolDefinitions } from "../src/interaction-tools/first-party";
 import { mintSandboxCodemodeToken } from "../src/sandbox/codemode-authority";
@@ -59,7 +58,7 @@ describe.each([undefined, "developer_setup"] as const)(
       }
     });
 
-    test("internal first-party client and interaction tools retain the same signed ceiling", async () => {
+    test("interaction tools retain the signed ceiling", async () => {
       const seen: Awaited<ReturnType<typeof verifyDelegatedAccessToken>>[] = [];
       const fetch = (async (_request, init) => {
         const authorization = new Headers(init?.headers).get("authorization")!;
@@ -82,14 +81,12 @@ describe.each([undefined, "developer_setup"] as const)(
         ...(credentialRestriction ? { credentialRestriction } : {}),
         fetch,
       };
-      const client = createFirstPartyAttemptClient(input);
-      await client.getSession(scope.workspaceId, scope.sessionId);
       const [interaction] = createFirstPartyInteractionAttemptToolDefinitions(input);
       await interaction!.execute(
         { browserSessionId: scope.sessionId },
         { operationId: crypto.randomUUID(), caller: { kind: "model", subjectId: "fixture" } },
       );
-      expect(seen).toHaveLength(2);
+      expect(seen).toHaveLength(1);
       for (const payload of seen) {
         expect(payload).toMatchObject({
           ...scope,

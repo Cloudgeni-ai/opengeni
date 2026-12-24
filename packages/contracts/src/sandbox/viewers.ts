@@ -28,6 +28,11 @@ export const AttachViewerRequest = /* @__PURE__ */ /* @__PURE__ */ defineSchema(
     // warmed again by an attach that reports interaction since then (or after
     // the session is used). Optional; older clients omit it.
     lastInteractionAgeMs: z.number().finite().nonnegative().optional(),
+    // The client renews its relay streams: before a stream token expires it asks for
+    // a new one (POST .../renew-streams) and presents it on the open connection. The
+    // relay then ends a connection whose token was not renewed.
+    // Optional; older clients omit it and older servers ignore it.
+    renewsStreamTokens: primitives.optionalBoolean,
   }),
 );
 
@@ -74,6 +79,36 @@ export const AttachViewerResponse = /* @__PURE__ */ /* @__PURE__ */ defineSchema
 );
 
 export type AttachViewerResponse = z.infer<typeof AttachViewerResponse>;
+
+// POST .../viewers/:viewerId/renew-streams — new tokens for the relay streams this
+// viewer has open. The request carries the tokens it holds, still valid, and the
+// response the new ones for the same channels, after the same access check as opening
+// a stream. 409 ⇒ attach again; 503 ⇒ the machine is briefly away, retry.
+const heldStreamToken = /* @__PURE__ */ defineSchema(() => z.string().min(1).max(8192).optional());
+
+export const RenewViewerStreamsRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      // The desktop stream's token.
+      streamToken: heldStreamToken,
+      terminalToken: heldStreamToken,
+    })
+    .refine((held) => held.streamToken !== undefined || held.terminalToken !== undefined),
+);
+
+export type RenewViewerStreamsRequest = z.infer<typeof RenewViewerStreamsRequest>;
+
+/** Null for a stream the request did not name. */
+export const RenewViewerStreamsResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    streamToken: primitives.nullableString,
+    streamExpiresAt: primitives.nullableString,
+    terminalToken: primitives.nullableString,
+    terminalExpiresAt: primitives.nullableString,
+  }),
+);
+
+export type RenewViewerStreamsResponse = z.infer<typeof RenewViewerStreamsResponse>;
 
 // POST .../stream-capabilities/acknowledge — record the calling principal's
 // acknowledgment of the un-redacted pixel plane. Reuses the acknowledgment

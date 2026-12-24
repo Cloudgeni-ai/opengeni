@@ -6,6 +6,7 @@
  */
 import {
   ArchiveIcon,
+  ArchiveXIcon,
   ArrowDownIcon,
   ArrowLeftIcon,
   ArrowRightIcon,
@@ -460,6 +461,21 @@ export function appActions(): readonly AppAction[] {
         !chat.archived &&
         (env.ops.archiveLabel ? env.ops.archiveLabel(chat) !== null : true),
       run: (env, chat) => (chat ? env.ops.setArchived(chat, true) : undefined),
+    },
+    {
+      id: "chat.neverArchive",
+      title: (env, chat) =>
+        chat && env.ops.neverArchive?.(chat)
+          ? "Turn off “Never archive automatically”"
+          : "Never archive automatically",
+      group: "chat",
+      icon: ArchiveXIcon,
+      keywords: ["archive", "keep", "active", "idle", "storage"],
+      forChat: true,
+      desktopMenu: "chat",
+      available: (env, chat) => chat !== null && (env.ops.neverArchive?.(chat) ?? null) !== null,
+      run: (env, chat) =>
+        chat ? env.ops.setNeverArchive?.(chat, !env.ops.neverArchive?.(chat)) : undefined,
     },
     {
       id: "chat.find",

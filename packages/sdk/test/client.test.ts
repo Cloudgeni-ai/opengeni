@@ -2574,6 +2574,49 @@ describe("OpenGeniClient", () => {
     expect(requests).toHaveLength(1);
   });
 
+  test("reads the newest chats of many projects and says when the server cannot", async () => {
+    const ids = Array.from({ length: 41 }, () => crypto.randomUUID());
+    const { client, requests } = makeClient((request) =>
+      jsonResponse({
+        available: true,
+        projects: new URL(request.url).searchParams
+          .get("channelIds")!
+          .split(",")
+          .map((channelId) => ({ channelId, sessions: [], nextCursor: null })),
+      }),
+    );
+    const read = await client.listProjectChats(WORKSPACE_ID, {
+      channelIds: [...ids, ids[0]!, ids[1]!.toUpperCase()],
+      limit: 4,
+    });
+    expect(read.available).toBe(true);
+    expect(read.projects.map((project) => project.channelId)).toEqual(ids);
+    expect(
+      requests.map((request) => {
+        const { pathname, searchParams } = new URL(request.url);
+        return [pathname, searchParams.get("view"), searchParams.get("limit")];
+      }),
+    ).toEqual([
+      [`/v1/workspaces/${WORKSPACE_ID}/sessions`, "project_chats", "4"],
+      [`/v1/workspaces/${WORKSPACE_ID}/sessions`, "project_chats", "4"],
+    ]);
+    // Asking for no projects needs no request.
+    expect(await client.listProjectChats(WORKSPACE_ID, { channelIds: [] })).toEqual({
+      available: true,
+      projects: [],
+    });
+    expect(requests).toHaveLength(2);
+    // An older server returns its plain list; a newer one may not be ready yet.
+    for (const reply of [[{ id: ids[0] }], { available: false, projects: [] }]) {
+      const other = makeClient(() => jsonResponse(reply));
+      expect(await other.client.listProjectChats(WORKSPACE_ID, { channelIds: ids })).toEqual({
+        available: false,
+        projects: [],
+      });
+      expect(other.requests).toHaveLength(1);
+    }
+  });
+
   test("compact session pages retain cursors and filters across a rolling API upgrade", async () => {
     const { client, requests } = makeClient(() =>
       jsonResponse({

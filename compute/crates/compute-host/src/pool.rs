@@ -79,8 +79,8 @@ use tokio::time::{Instant, sleep, timeout};
 
 use crate::image::{CHUNK_BYTES, Depth, Images, Made, Parts, Suspect, Verified, ZERO};
 use crate::layout::{
-    Machine, Paths, copy_size, copy_sparse, link_kernel, remove_if_present, sync_parent,
-    templates_dir, write_atomic,
+    Copying, Machine, Paths, copy_size, copy_sparse, is_unshared, link_kernel, remove_if_present,
+    sync_parent, templates_dir, write_atomic,
 };
 use crate::net::Isolated;
 use crate::protocol::{ImageId, MAX_MEMORY_MIB, MAX_VCPUS, TemplateState, TemplateStatus};
@@ -340,13 +340,15 @@ impl Template {
 
     /// Gives the new sandbox at `paths` this template's disk and memory
     /// image. Blocks.
-    fn copy_to(&self, paths: &Paths, images: &Images) -> Result<(), CopyFailure> {
+    fn copy_to(&self, paths: &Paths, images: &Images, copying: Copying) -> Result<(), CopyFailure> {
         let source = self.images();
         let image = source
             .current_verified()
             .map_err(CopyFailure::from)?
             .ok_or_else(|| CopyFailure::Unusable("the template has no image".into()))?;
-        copy_sparse(&self.dir.join(DISK), &paths.disk).map_err(CopyFailure::from)?;
+        copying
+            .copy(&self.dir.join(DISK), &paths.disk)
+            .map_err(CopyFailure::from)?;
         // A clone is made by whatever made its template, and from the
         // same machine and disk.
         images
@@ -410,19 +412,23 @@ pub(crate) enum Start {
 
 /// Gives the new sandbox at `paths` its first files: from `template` when
 /// it still fits today's `sources`, otherwise a copy of `image`, the image
-/// its shape starts as. `images` is the sandbox's own image directory.
+/// its shape starts as, its disk made as `copying` says. `images` is the
+/// sandbox's own image directory.
 /// Blocks.
 pub(crate) fn first_files(
     paths: &Paths,
     images: &Images,
     image: &Path,
     template: Option<(&Template, &Sources)>,
+    copying: Copying,
 ) -> io::Result<Start> {
     let mut start = Start::Cold;
     if let Some((template, sources)) = template {
         match sources.inputs(template.inputs.shape) {
-            Ok(now) if now == template.inputs => match template.copy_to(paths, images) {
+            Ok(now) if now == template.inputs => match template.copy_to(paths, images, copying) {
                 Ok(()) => return Ok(Start::Template),
+                // Started over with room for a copy, not cold.
+                Err(CopyFailure::Io(error)) if is_unshared(&error) => return Err(error),
                 Err(error) => {
                     // Removed by a rebuild meanwhile, damaged, or the host's
                     // disk failed: boot cold. Only a template proven
@@ -439,7 +445,7 @@ pub(crate) fn first_files(
             Err(error) => tracing::warn!(%error, "could not check the template's inputs"),
         }
     }
-    copy_sparse(image, &paths.disk)?;
+    copying.copy(image, &paths.disk)?;
     Ok(start)
 }
 

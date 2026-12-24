@@ -121,6 +121,19 @@ export function positiveEmu(value: string, partName: string): number {
   return parsed;
 }
 
+/**
+ * Extent of a shape, frame or group. PowerPoint stores a horizontal or vertical
+ * line with a zero height or width; the model needs a positive one, so zero
+ * becomes the smallest extent OOXML can express.
+ */
+export function extentEmu(value: string, partName: string): number {
+  const parsed = emuNumber(value, partName);
+  if (parsed < 0) {
+    throw pptxSecurity("Presentation extent must not be negative", "invalid-package", partName);
+  }
+  return parsed === 0 ? 1 / EMU_PER_PIXEL : parsed;
+}
+
 export function optionalNumber(value: string | undefined): number | undefined {
   if (value === undefined) return undefined;
   const parsed = Number(value);

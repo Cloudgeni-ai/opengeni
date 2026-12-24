@@ -573,6 +573,42 @@ describe("S3 streams (SDK stubs, no provider)", () => {
     expect(commands.at(-1)).toBe("AbortMultipartUploadCommand");
     expect(commands).not.toContain("CompleteMultipartUploadCommand");
   });
+
+  test("a part that fails while the source is still producing only fails its upload", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      spies.push(
+        spyOn(S3Client.prototype, "send").mockImplementation((async (command: unknown) => {
+          if (command instanceof CreateMultipartUploadCommand) return { UploadId: "stream-3" };
+          if (command instanceof UploadPartCommand) throw new Error("the part was refused");
+          return {};
+        }) as never),
+      );
+      const storage = s3Storage({
+        streamMultipartThresholdBytes: 6 * MiB,
+        multipartPartSizeBytes: 5 * MiB,
+      });
+      async function* slowSource() {
+        for await (const chunk of stream(12 * MiB, MiB)) {
+          yield chunk;
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+      }
+      await expect(
+        storage.putObjectStream!({
+          key: "files/refused.bin",
+          contentType: "application/octet-stream",
+          chunks: slowSource(),
+          byteSize: 12 * MiB,
+        }),
+      ).rejects.toThrow("the part was refused");
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
 });
 
 describe("the largest object each backend stores", () => {

@@ -950,7 +950,12 @@ polls).
 `orchestrator`, and `temporal` only where the process uses Temporal; without
 it the output is unchanged. A control worker is unready while its
 process-wide paths (claims, renewals, sweeps, wake outbox) failed within the
-last lease interval; one session's failure is logged and counted only.
+last lease interval; one session's failure is logged and counted only. A claim
+or turn pickup that gets no answer for a lease (a dropped connection without a
+reset) counts as failed: the worker tries again on another connection, gives
+back whatever a late answer brings, and stays unready until one succeeds. A turn
+worker with no free slot has no pickup to try, so an earlier one no longer
+counts.
 
 **Connections.** One LISTEN connection per process
 (`application_name` `<service>:orchestrator-listen`, runs only `LISTEN`), and

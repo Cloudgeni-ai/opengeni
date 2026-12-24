@@ -293,6 +293,119 @@ test("a daily schedule already told about failures pauses once a run says no pla
   ).toMatchObject({ state: "paused", reason: "subscription_plan_excludes_model" });
 });
 
+/** Runs settled one after another, written without the admission triggers. */
+async function settleRuns(task: ScheduledTask, ...errors: string[]) {
+  await shared.admin.begin(async (sql) => {
+    await sql`set local session_replication_role = replica`;
+    for (const error of errors) {
+      await sql`
+        insert into scheduled_task_runs (id, account_id, workspace_id, task_id, status,
+          trigger_type, action_kind, fired_at, completed_at, created_at, error)
+        values (${crypto.randomUUID()}, ${task.accountId}, ${task.workspaceId}, ${task.id},
+          ${error === FAILED ? "failed" : "skipped"}, 'scheduled', 'agent_turn', now(), now(),
+          clock_timestamp(), ${error})`;
+    }
+  });
+}
+const FAILED = "scheduled_turn_failed";
+const REPLACED = "scheduled_replaced_by_newer_run";
+
+/**
+ * How an API from before the replacement existed reviews a schedule: it sees
+ * the replaced runs as ordinary skipped ones and counts them.
+ */
+async function reviewAsEarlierApi(task: ScheduledTask) {
+  await reviewScheduledTaskBlockers(client.db, workspace.workspaceId, task.id, (facts) =>
+    decideScheduledTaskBlocker({
+      ...facts,
+      runs: facts.runs.map((run) =>
+        run.error === REPLACED ? { ...run, error: "scheduled_session_not_idle" } : run,
+      ),
+    }),
+  );
+  await deliverScheduledTaskBlockerNotice({ db: client.db, bus }, workspace.workspaceId, task.id);
+}
+
+async function reviewRow(task: ScheduledTask) {
+  const [row] = await shared.admin`
+    select review.state, review.reason, review.message, review.blocked_run_id, review.blocked_since,
+      review.notice_session_id, review.notice_key, review.notice_pending, review.notice_payload,
+      review.reviewed_run_id = (select id from scheduled_task_runs run
+        where run.task_id = review.task_id order by created_at desc, id desc limit 1) as latest
+    from scheduled_task_blocker_reviews review where review.task_id = ${task.id}`;
+  return row;
+}
+const CLEAR = {
+  state: "clear",
+  reason: null,
+  message: null,
+  blocked_run_id: null,
+  blocked_since: null,
+  notice_session_id: null,
+  notice_key: null,
+  notice_pending: null,
+  notice_payload: null,
+  latest: true,
+};
+
+test("an earlier API doesn't tell the owner about runs that newer ones replaced", async () => {
+  const { task, sessionId } = await scheduleInChat(hourly);
+  // After an API rollback: two runs replaced earlier, then one real failure.
+  await settleRuns(task, REPLACED, REPLACED, FAILED);
+  await reviewAsEarlierApi(task);
+  expect(await reviewRow(task)).toEqual(CLEAR);
+  // The review row now exists: the same holds for an update of it.
+  await settleRuns(task, REPLACED, FAILED, REPLACED);
+  await reviewAsEarlierApi(task);
+  expect(await reviewRow(task)).toEqual(CLEAR);
+  expect(await notices(sessionId)).toEqual([]);
+  // The third real failure among them tells the owner.
+  await settleRuns(task, FAILED);
+  await reviewAsEarlierApi(task);
+  expect(await notices(sessionId)).toHaveLength(1);
+  expect(await reviewRow(task)).toMatchObject({ state: "notified", latest: true });
+  // More replaced runs leave the open notice as it is.
+  await settleRuns(task, REPLACED);
+  await reviewAsEarlierApi(task);
+  expect(await notices(sessionId)).toHaveLength(1);
+  expect(await reviewRow(task)).toMatchObject({ state: "notified", latest: true });
+});
+
+test("an earlier API still tells a daily schedule's owner of its first real failure", async () => {
+  for (const schedule of [
+    undefined,
+    // Hourly, but this was its last run.
+    { ...hourly, endAt: new Date(Date.now() + 60_000).toISOString() },
+  ]) {
+    const { task, sessionId } = await scheduleInChat(schedule);
+    await settleRuns(task, REPLACED);
+    await reviewAsEarlierApi(task);
+    expect(await reviewRow(task)).toEqual(CLEAR);
+    expect(await notices(sessionId)).toEqual([]);
+    await settleRuns(task, FAILED);
+    await reviewAsEarlierApi(task);
+    expect(await notices(sessionId)).toHaveLength(1);
+    expect(await reviewRow(task)).toMatchObject({ state: "notified", latest: true });
+  }
+});
+
+test("replaced runs between real failures don't change when this API tells the owner", async () => {
+  const { task, sessionId } = await scheduleInChat(hourly);
+  await settleRuns(task, FAILED, REPLACED, FAILED, REPLACED);
+  await review();
+  expect(await notices(sessionId)).toEqual([]);
+  await settleRuns(task, FAILED);
+  await review();
+  const posted = await notices(sessionId);
+  expect(posted).toHaveLength(1);
+  expect(String(posted[0]?.payload.body)).toContain("The last 3 scheduled runs");
+  // A paused previous run is told at once, whatever was replaced before it.
+  const paused = await scheduleInChat(hourly);
+  await settleRuns(paused.task, REPLACED, "scheduled_previous_run_paused");
+  await reviewAsEarlierApi(paused.task);
+  expect(await notices(paused.sessionId)).toHaveLength(1);
+});
+
 test("a one-time schedule whose only run fails tells its owner before it retires", async () => {
   const { task, sessionId } = await scheduleInChat({
     type: "once",
@@ -646,4 +759,85 @@ test("an automation that left its Only me chat tells its owner when it pauses", 
       title: "Automation paused itself",
     },
   ]);
+});
+
+test("moving the automation into an Only me chat withdraws its notice in a shared chat", async () => {
+  const { sessionId } = await scheduleInChat();
+  const task = await scheduleAfterRunIn(sessionId, false);
+  await refuse(task, "scheduled_model_unavailable", false);
+  await review();
+  expect(await noticeTypes(sessionId)).toEqual([POSTED]);
+  // It paused itself, so no later run or review would withdraw it.
+  await updateScheduledTask(client.db, workspace.workspaceId, task.id, {
+    runMode: "reusable_session",
+    reusableSessionId: await onlyMeChat(workspace.subjectId),
+  });
+  await review();
+  expect(await noticeTypes(sessionId)).toEqual([POSTED, WITHDRAWN]);
+});
+
+test("a notice in a shared chat goes before a new one is posted in another chat", async () => {
+  const moves: Record<string, (task: ScheduledTask) => Promise<string>> = {
+    "moved to a shared chat that then became Only me": async (task) => {
+      const { sessionId } = await scheduleInChat();
+      await updateScheduledTask(client.db, workspace.workspaceId, task.id, {
+        runMode: "reusable_session",
+        reusableSessionId: sessionId,
+      });
+      await makeOnlyMe(sessionId, workspace.subjectId);
+      return sessionId;
+    },
+    "saved as Only me in the owner's chat, its withdrawal not delivered yet": async (task) => {
+      const sessionId = await onlyMeChat(workspace.subjectId);
+      await updateScheduledTask(client.db, workspace.workspaceId, task.id, {
+        runMode: "reusable_session",
+        reusableSessionId: sessionId,
+        visibility: "user_private",
+      });
+      return sessionId;
+    },
+    // The first chat may carry a notice again, but this one is on its way out.
+    "saved as Only me and then shared again in another chat": async (task) => {
+      const { sessionId } = await scheduleInChat();
+      await updateScheduledTask(client.db, workspace.workspaceId, task.id, {
+        visibility: "user_private",
+      });
+      await updateScheduledTask(client.db, workspace.workspaceId, task.id, {
+        runMode: "reusable_session",
+        reusableSessionId: sessionId,
+        visibility: "workspace_shared",
+      });
+      return sessionId;
+    },
+    // Its save leaves the notice alone.
+    "saved so by an API of the previous release": async (task) => {
+      const sessionId = await onlyMeChat(workspace.subjectId);
+      await shared.admin`update scheduled_tasks set run_mode = 'reusable_session',
+          reusable_session_id = ${sessionId}, visibility = 'user_private' where id = ${task.id}`;
+      return sessionId;
+    },
+  };
+  for (const [name, move] of Object.entries(moves)) {
+    const { sessionId: sharedChat } = await scheduleInChat();
+    const task = await scheduleAfterRunIn(sharedChat, false);
+    await refuse(task, "insufficient_credits", true);
+    await review();
+    expect([name, await noticeTypes(sharedChat)]).toEqual([name, [POSTED]]);
+    const newChat = await move(task);
+    const moved = (await getScheduledTask(client.db, workspace.workspaceId, task.id))!;
+    await refuse(moved, "scheduled_model_unavailable", false);
+    await review();
+    expect([name, await noticeTypes(sharedChat)]).toEqual([name, [POSTED, WITHDRAWN]]);
+    // The next pass reviews the run.
+    await review();
+    expect([name, await noticeTypes(sharedChat)]).toEqual([name, [POSTED, WITHDRAWN]]);
+    expect([name, await notices(newChat)]).toMatchObject([
+      name,
+      [{ type: POSTED, payload: { title: "Schedule paused itself" } }],
+    ]);
+    expect(await getScheduledTask(client.db, workspace.workspaceId, task.id)).toMatchObject({
+      status: "paused",
+    });
+    expect((await ownerInbox(task.id)).filter((item) => item.status === "open")).toEqual([]);
+  }
 });

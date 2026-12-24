@@ -1435,7 +1435,7 @@ describe("first-party MCP tool visibility policy", () => {
       deps(),
       grant([...Permission.options], ["remember_confirm"]),
     );
-    expect(registeredToolNames(recovery)).toEqual(["remember_confirm"]);
+    expect(registeredToolNames(recovery)).toEqual([]);
   });
 
   test("the download URL tool exists only on the dedicated files MCP server", () => {

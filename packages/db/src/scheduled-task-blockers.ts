@@ -350,6 +350,18 @@ export async function reviewScheduledTaskBlockers(
       }
 
       const notice = decision.notice;
+      // A review holds one notice. One in another chat that has to go is withdrawn
+      // first, or this one would replace the only record of it; the run is then
+      // reviewed, and the automation paused if need be, at the next pass.
+      if (
+        notice !== null &&
+        review?.noticeSessionId != null &&
+        review.noticeSessionId !== notice.sessionId &&
+        (review.noticePending === "withdraw" || barred.includes(review.noticeSessionId))
+      ) {
+        await withdrawBarredScheduledTaskNotice(exec, workspaceId, taskId);
+        return { paused: false, noticePending: true };
+      }
       // Without a chat for this notice the owner is told in the inbox, which
       // the trigger does once no chat carries an earlier one.
       const withdrawEarlier = notice === null && review?.noticeSessionId != null;

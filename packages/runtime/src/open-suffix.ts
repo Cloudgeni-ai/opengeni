@@ -45,46 +45,17 @@ export function protocolItemsFromGeneratedItems(generatedItems: unknown): Histor
   return items;
 }
 
-export function extractOpenSuffixFromSerializedRunState(serialized: string): OpenSuffixMember[] {
-  try {
-    const parsed = JSON.parse(serialized) as {
-      generatedItems?: unknown;
-      _generatedItems?: unknown;
-    };
-    return extractOpenSuffixMembers(
-      protocolItemsFromGeneratedItems(parsed.generatedItems ?? parsed._generatedItems),
-    );
-  } catch {
-    return [];
-  }
-}
-
+/** The open calls of a live run, which holds its own items in `_generatedItems`. */
 export function extractOpenSuffixFromRunState(state: unknown): OpenSuffixMember[] {
   if (!state || typeof state !== "object") {
     return [];
   }
-  const record = state as {
-    generatedItems?: unknown;
-    _generatedItems?: unknown;
-    history?: unknown;
-    toString?: () => string;
-  };
-  const generatedItems = record.generatedItems ?? record._generatedItems;
-  if (Array.isArray(generatedItems)) {
-    // A programmatic approval can pause with every SDK call already paired.
-    // An empty suffix is complete evidence, not a reason to serialize history.
-    return extractOpenSuffixMembers(protocolItemsFromGeneratedItems(generatedItems));
-  }
-  if (Array.isArray(record.history)) {
-    return extractOpenSuffixMembers(record.history as HistoryItem[]);
-  }
-  if (typeof record.toString === "function") {
-    const serialized = record.toString();
-    if (serialized !== "[object Object]") {
-      return extractOpenSuffixFromSerializedRunState(serialized);
-    }
-  }
-  return [];
+  const record = state as { generatedItems?: unknown; _generatedItems?: unknown };
+  // A programmatic approval can pause with every SDK call already paired: an
+  // empty suffix is complete evidence.
+  return extractOpenSuffixMembers(
+    protocolItemsFromGeneratedItems(record.generatedItems ?? record._generatedItems),
+  );
 }
 
 export function interruptionKindForCallItem(
@@ -183,9 +154,7 @@ export type PreparedAgentToolResult = {
   eventOutput: unknown;
 };
 
-export async function invokePreparedAgentTool(input: {
-  agent: Agent<any, any>;
-  toolName: string;
+export type PreparedAgentToolCall = {
   argumentsJson: string;
   callId: string;
   /**
@@ -194,7 +163,27 @@ export async function invokePreparedAgentTool(input: {
    * (`mcpInputRequestOf`) when the server asks again.
    */
   mcpInputAnswer?: McpInputAnswer;
-}): Promise<PreparedAgentToolResult> {
+};
+
+/** Find the tool, then run it: `prepareAgentToolInvocation` and its call in one step. */
+export async function invokePreparedAgentTool(
+  input: { agent: Agent<any, any>; toolName: string } & PreparedAgentToolCall,
+): Promise<PreparedAgentToolResult> {
+  const { agent, toolName, ...call } = input;
+  return await (
+    await prepareAgentToolInvocation({ agent, toolName })
+  )(call);
+}
+
+/**
+ * Find the agent's tool, listing its MCP servers' tools, and return the
+ * function that runs it. Nothing takes effect until that function is called,
+ * so a caller can record the call's start in between.
+ */
+export async function prepareAgentToolInvocation(input: {
+  agent: Agent<any, any>;
+  toolName: string;
+}): Promise<(call: PreparedAgentToolCall) => Promise<PreparedAgentToolResult>> {
   const hosted = input.agent.tools.find(
     (tool) => tool.type === "function" && tool.name === input.toolName,
   );
@@ -231,19 +220,21 @@ export async function invokePreparedAgentTool(input: {
       `Open suffix cannot invoke missing tool ${input.toolName}`,
     );
   }
-  const invoke = async () =>
-    await tool.invoke(new RunContext(), input.argumentsJson, {
-      toolCall: {
-        type: "function_call",
-        callId: input.callId,
-        name: input.toolName,
-        arguments: input.argumentsJson,
-      },
-    });
-  const output: unknown = input.mcpInputAnswer
-    ? await runWithMcpInputAnswer({ callId: input.callId, answer: input.mcpInputAnswer }, invoke)
-    : await invoke();
-  return { output, eventOutput: failed ? failedToolCallEventOutput(output) : output };
+  return async (call) => {
+    const invoke = async () =>
+      await tool.invoke(new RunContext(), call.argumentsJson, {
+        toolCall: {
+          type: "function_call",
+          callId: call.callId,
+          name: input.toolName,
+          arguments: call.argumentsJson,
+        },
+      });
+    const output: unknown = call.mcpInputAnswer
+      ? await runWithMcpInputAnswer({ callId: call.callId, answer: call.mcpInputAnswer }, invoke)
+      : await invoke();
+    return { output, eventOutput: failed ? failedToolCallEventOutput(output) : output };
+  };
 }
 
 /**

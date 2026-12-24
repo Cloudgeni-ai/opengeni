@@ -32,11 +32,15 @@ export {
 } from "./session-defaults";
 export {
   WorkspaceDefaultSandboxImage,
+  SESSION_ARCHIVE_IDLE_DAYS_MAX,
+  WorkspaceSessionArchiveIdleDays,
+  SessionArchivePreview,
+  workspaceOwnSessionArchiveIdleDays,
+  resolveWorkspaceSessionArchiveIdleDays,
   WorkspaceSettingsSchema,
   type WorkspaceSettings,
   workspaceSettingsAllowCreditModels,
   resolveWorkspaceAgentDefaults,
-  resolveWorkspaceDefaultAgentIdentity,
   resolveWorkspaceDefaultSandboxImage,
   resolveWorkspaceSessionDefaults,
   resolveWorkspaceSessionToolDefaults,

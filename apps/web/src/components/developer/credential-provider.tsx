@@ -45,6 +45,7 @@ import { SettingRow, SettingRowSkeleton } from "@opengeni/react/ui/setting-row";
 import { Skeleton } from "@opengeni/react/ui/skeleton";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
 import { userErrorText } from "@opengeni/react/ui/api-error";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 
 import type {
   DeveloperIntegrationsApi,
@@ -340,13 +341,7 @@ export function CredentialProviderPage({
               ? userErrorText(state.error, "Try again.")
               : "Ask an admin for access."
           }
-          action={
-            state.kind === "failed" ? (
-              <Button type="button" variant="outline" onClick={() => void reload()}>
-                Try again
-              </Button>
-            ) : undefined
-          }
+          action={state.kind === "failed" ? <RetryButton onRetry={() => reload()} /> : undefined}
         />
       </DetailPage>
     );

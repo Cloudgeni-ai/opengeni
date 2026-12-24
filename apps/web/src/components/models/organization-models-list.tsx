@@ -100,6 +100,7 @@ import { Section, SectionStack } from "@opengeni/react/ui/section";
 import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { SettingNavRow, SettingRow, SettingRowGroup } from "@opengeni/react/ui/setting-row";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 import { SubscriptionUsageCell } from "@opengeni/react/app/components/models/subscription-usage";
 import { billingClassForModel } from "@opengeni/react/app/lib/model-policy";
 import {
@@ -720,7 +721,7 @@ export function OrganizationModelsList({
     title: string,
     loading: boolean,
     loadError: string | null,
-    retry: () => void,
+    retry: () => Promise<unknown>,
     pool?: { pool: SubscriptionUsagePool | null; loading: boolean },
     after?: ReactNode,
   ) =>
@@ -737,7 +738,7 @@ export function OrganizationModelsList({
             <ErrorMessage
               variant="inline"
               title={`Couldn't load the organization's ${title} accounts.`}
-              action={<RowButton onClick={retry}>Try again</RowButton>}
+              action={<RetryButton onRetry={retry} />}
             >
               {loadError}
             </ErrorMessage>
@@ -801,7 +802,7 @@ export function OrganizationModelsList({
               "Codex",
               administrator && orgCodex.loading,
               administrator ? orgCodex.loadError : null,
-              () => void orgCodex.refresh(),
+              () => orgCodex.refresh(),
               administrator ? codexPool : undefined,
               administrator && orgCodex.pending ? (
                 <ListRow
@@ -818,7 +819,7 @@ export function OrganizationModelsList({
               "Claude",
               administrator && orgClaude.loading,
               administrator ? orgClaude.loadError : null,
-              () => void orgClaude.refresh(),
+              () => orgClaude.refresh(),
               administrator ? claudePool : undefined,
             )}
             {group(
@@ -826,7 +827,7 @@ export function OrganizationModelsList({
               "SuperGrok",
               administrator && !orgGrok.unavailable && orgGrok.loading,
               administrator && !orgGrok.unavailable ? orgGrok.loadError : null,
-              () => void orgGrok.refresh(),
+              () => orgGrok.refresh(),
             )}
             {personalGoogleRows ? (
               <>
@@ -1058,7 +1059,7 @@ function OrganizationDefaultsSection({
       {defaults.error ? (
         <ErrorMessage
           title={`Couldn't load ${possessive(organizationName)} defaults.`}
-          action={<RowButton onClick={() => void defaults.reload()}>Try again</RowButton>}
+          action={<RetryButton onRetry={() => defaults.reload()} />}
         >
           Nothing was changed.
         </ErrorMessage>

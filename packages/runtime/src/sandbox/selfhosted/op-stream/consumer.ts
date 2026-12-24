@@ -39,6 +39,7 @@ import {
   OP_STREAM_RECONNECT_HOLD_MS,
   OP_STREAM_SILENCE_TIMEOUT_MS,
   OP_STREAM_STASH_WINDOW_MULTIPLIER,
+  OP_STREAM_TICK_ACK_SHARE,
 } from "./constants";
 import {
   OpTombstonedError,
@@ -50,6 +51,7 @@ import {
   startedOpError,
   withoutNeverSent,
 } from "./errors";
+import type { OpReadCheckpoint } from "./read-checkpoints";
 import {
   OP_STREAM_EARLY_YIELD_GRACE_MS,
   type OpStreamExecClientDeps,
@@ -72,17 +74,9 @@ const OP_CHANNEL_NAMES: Partial<Record<OpChannel, "stdout" | "stderr">> = {
   [OpChannel.OP_CHANNEL_STDERR]: "stderr",
 };
 
-/** In-memory only: never licenses runner GC or substitutes for durable output. */
 /** What a client knows of an op an agent has acknowledged, and how a
  *  consumer records a new acknowledgement. */
 export type OpAcknowledgement = { known: boolean; record: () => void };
-
-export type OpReadCheckpoint = {
-  lastApplied: bigint;
-  hashes: { stdout: ReturnType<typeof blake3.create>; stderr: ReturnType<typeof blake3.create> };
-  totals: { stdout: bigint; stderr: bigint };
-  decoders: { stdout: TextDecoder; stderr: TextDecoder };
-};
 
 /** Internal per-op consumer: subscription, reassembly, flow, liveness. */
 export class OpConsumer {
@@ -115,6 +109,10 @@ export class OpConsumer {
   private captureOnly = false;
   private receivedPayloadBytes = 0n;
   private creditAtLastAck = 0n;
+  private lastAckAt = Number.NEGATIVE_INFINITY;
+  /** This consumer attached again to heal a gap. Such an attach grants no
+   *  window and can overtake an ack, so every tick is answered from then on. */
+  private reattached = false;
   private exit: OpExit | undefined;
   private exitSeq: bigint | undefined;
   /** The last seq the runner had retained when this consumer attached. */
@@ -790,8 +788,8 @@ export class OpConsumer {
       {
         timeoutMs: this.deps.controlTimeoutMs,
         // A start the op's wall abandoned stops retrying in the background.
-        connectionCurrent: async () =>
-          !this.startAbandoned && ((await this.deps.connectionCurrent?.()) ?? true),
+        connectionCurrent: async (options) =>
+          !this.startAbandoned && ((await this.deps.connectionCurrent?.(options)) ?? true),
       },
     );
     if (res.error || !res.result) {
@@ -810,6 +808,7 @@ export class OpConsumer {
   /** OpAttach from the contiguous frontier. `windowBytes` sizes the fresh
    *  replay window; 0 = reuse the OpStart grant (the gap-heal path). */
   private async attach(windowBytes: number): Promise<OpStatus> {
+    if (windowBytes === 0) this.reattached = true;
     const result = await this.controlOp({
       $case: "opAttach",
       opAttach: {
@@ -951,8 +950,14 @@ export class OpConsumer {
         break;
       }
       case "progress":
-        // A liveness tick; echo our cumulative ack (M1's on-progress leg).
-        void this.sendAck();
+        // A liveness tick; echo our cumulative ack (M1's on-progress leg). A
+        // replay hands over every tick since the op began at once: one ack
+        // says as much as thousands, and the periodic leg still repeats it.
+        if (
+          this.reattached ||
+          performance.now() - this.lastAckAt >= this.ackIntervalMs / OP_STREAM_TICK_ACK_SHARE
+        )
+          void this.sendAck();
         break;
       case "exit":
         if (this.keepOutputFrames) {
@@ -1006,6 +1011,7 @@ export class OpConsumer {
       return;
     }
     this.creditAtLastAck = this.receivedPayloadBytes;
+    this.lastAckAt = performance.now();
     const ack = OpAck.encode({
       opId: this.opId,
       ackedSeq: "0",

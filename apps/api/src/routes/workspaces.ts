@@ -6,6 +6,8 @@ import {
   EnsureWorkspaceResponse,
   MemberDefaultExecutionTarget,
   type Permission,
+  SESSION_ARCHIVE_IDLE_DAYS_MAX,
+  SessionArchivePreview,
   SetWorkspaceDefaultRigRequest,
   UpdateMemberDefaultExecutionTargetRequest,
   UpdateWorkspaceRequest,
@@ -15,6 +17,7 @@ import {
   WorkspaceInferenceControlRequest,
   WorkspaceListPage,
   WorkspacePauseTimerRequest,
+  WorkspaceSessionArchiveIdleDays,
   machineCanBeWorkspaceDefault,
   resolveWorkspaceRecordingSettings,
   workspaceControlUtf8Bytes,
@@ -57,6 +60,7 @@ import {
   clearWorkspaceMemberExecutionDefault,
   createWorkspace,
   ensureWorkspaceByExternalIdentity,
+  countSessionsIdleFor,
   findWorkspaceByExternalIdentity,
   forgetWorkspaceRecordingVoices,
   getEnrollment,
@@ -88,7 +92,9 @@ import { liveStreamSignal } from "../http/server-drain";
 import { browserSseDeliveryOptions, sseWorkspaceControlStream } from "../http/sse";
 import { workspaceControlEventVisibility } from "../workspace-control-visibility";
 import { deleteWorkspaceForRequest } from "../workspace-deletion";
+import { requireAllowedSessionArchiveIdleDays } from "../workspace-session-archive";
 import { requireAiProcessingConsent } from "./ai-processing-consent";
+import { commandConflictResponse } from "./sessions/http-responses";
 import { registerCustomModelRoutes } from "./workspaces/custom-models";
 import { registerWorkspaceMemberRoutes } from "./workspaces/members";
 import {
@@ -465,6 +471,7 @@ function registerWorkspaceSettingsRoutes(app: Hono, deps: ApiRouteDeps): void {
       status: 400,
       message: "invalid workspace settings patch",
     });
+    requireAllowedSessionArchiveIdleDays(deps.settings, parsed);
     const requestedImage = parsed.defaultSandboxImage;
     if (requestedImage && !sandboxImageAllowlist(deps.settings).includes(requestedImage)) {
       throw new HTTPException(422, {
@@ -532,6 +539,26 @@ function registerWorkspaceSettingsRoutes(app: Hono, deps: ApiRouteDeps): void {
       }
       throw error;
     }
+  });
+
+  // How many chats a shorter idle time would archive soon, for the settings
+  // page to say before it is saved. Only for people who may change it.
+  app.get("/v1/workspaces/:workspaceId/session-archive-preview", async (c) => {
+    const workspaceId = c.req.param("workspaceId");
+    const grant = await requireWorkspaceSettingsGrant(c, deps, workspaceId);
+    const requested = WorkspaceSessionArchiveIdleDays.safeParse(Number(c.req.query("idleDays")));
+    if (!requested.success) {
+      throw new HTTPException(400, {
+        message: `idleDays must be a whole number of days from 1 to ${SESSION_ARCHIVE_IDLE_DAYS_MAX}`,
+      });
+    }
+    const idleDays = requested.data;
+    const counted = await countSessionsIdleFor(
+      deps.db,
+      { accountId: grant.accountId, workspaceId },
+      idleDays * 24 * 60 * 60,
+    );
+    return c.json(SessionArchivePreview.parse({ idleDays, ...counted }));
   });
 
   // "Your default machine": the caller's own placement for the new chats they
@@ -623,20 +650,24 @@ function registerWorkspaceControlRoutes(app: Hono, deps: ApiRouteDeps): void {
       { status: 400, message: "invalid workspace inference-control request" },
     );
     if (parsed.action === "resume") await requireAiProcessingConsent(c, deps);
-    return c.json(
-      await controlHumanWorkspace(
-        {
-          db: deps.db,
-          bus: deps.bus,
-          workflowClient: deps.workflowClient,
-          ...(deps.schedulePromptPostCommit
-            ? { schedulePromptPostCommit: deps.schedulePromptPostCommit }
-            : {}),
-        },
-        { accountId: grant.accountId, workspaceId, subjectId: grant.subjectId },
-        parsed,
-      ),
-    );
+    try {
+      return c.json(
+        await controlHumanWorkspace(
+          {
+            db: deps.db,
+            bus: deps.bus,
+            workflowClient: deps.workflowClient,
+            ...(deps.schedulePromptPostCommit
+              ? { schedulePromptPostCommit: deps.schedulePromptPostCommit }
+              : {}),
+          },
+          { accountId: grant.accountId, workspaceId, subjectId: grant.subjectId },
+          parsed,
+        ),
+      );
+    } catch (error) {
+      return commandConflictResponse(c, error);
+    }
   });
 
   app.get("/v1/workspaces/:workspaceId/control-events", async (c) => {

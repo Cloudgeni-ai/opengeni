@@ -32,6 +32,8 @@ import type { ConnectionKind, ConnectionStatus } from "@opengeni/contracts";
 import type { DnsLookup, FetchLike } from "@opengeni/network";
 import type { ConnectionOAuthClient } from "../connection-oauth-client";
 
+export const REFRESH_WINDOW_MS = 60_000;
+
 export class ConnectionRefreshHttpError extends Error {
   readonly httpStatus: number;
   readonly oauthErrorCode: string | null;
@@ -215,10 +217,9 @@ export async function refreshOAuthConnectionCredential(
     throw new ConnectionRefreshHttpError(response.status);
   }
   if (!response.ok) {
-    throw new ConnectionRefreshHttpError(
-      response.status,
-      await readOAuthRefreshErrorCode(response),
-    );
+    throw refreshRefusal(response.status, await readOAuthRefreshErrorCode(response), {
+      deploymentClient: personalGitHub || client?.deploymentClient === true,
+    });
   }
   const payload = await readOAuthTokenResponse(response);
   const accessToken = stringValue(payload.access_token);
@@ -243,19 +244,16 @@ export async function refreshOAuthConnectionCredential(
   ) {
     returnedScopes.push("offline_access");
   }
-  const refreshTokenExpiresIn =
-    typeof payload.refresh_token_expires_in === "number"
-      ? payload.refresh_token_expires_in
-      : undefined;
+  const refreshTokenExpiresIn = positiveSeconds(payload.refresh_token_expires_in);
   const refreshTokenExpiresAt =
-    personalGitHub && refreshTokenExpiresIn && refreshTokenExpiresIn > 0
+    personalGitHub && refreshTokenExpiresIn
       ? new Date(Date.now() + refreshTokenExpiresIn * 1000).toISOString()
       : null;
   if (personalGitHub && scopeText && !personalGitHubTokenScopesAccepted(returnedScopes)) {
     throw new ConnectionRefreshHttpError(401, "scope_changed");
   }
   const nextCredential = {
-    ...cred.credential,
+    ...withoutExpiresAt(cred.credential),
     access_token: accessToken,
     refresh_token: stringValue(payload.refresh_token) ?? refreshToken,
     token_type:
@@ -329,15 +327,41 @@ async function readOAuthTokenResponse(response: Response): Promise<Record<string
   return payload;
 }
 
+/** OAuth error codes that say the provider is busy, whatever status carries them. */
+const BUSY_OAUTH_REFRESH_ERRORS = new Set(["slow_down", "temporarily_unavailable", "server_error"]);
+/** Codes that say our client's ID or secret is wrong, not the person's grant. */
+const CLIENT_OAUTH_REFRESH_ERRORS = new Set(["incorrect_client_credentials", "invalid_client"]);
+
+/**
+ * A 4xx answer whose OAuth code says the grant itself was not refused. A busy
+ * provider answers again later. A deployment client's wrong or expired secret
+ * is fixed by the operator for every connection at once, and reconnecting
+ * would use the same secret. A connection's own registered client is
+ * different: when it is refused, only a new sign-in helps.
+ */
+export function refreshRefusal(
+  httpStatus: number,
+  code: string | null,
+  options: { deploymentClient: boolean },
+  message?: string,
+): ConnectionRefreshHttpError {
+  const transient =
+    code !== null &&
+    (BUSY_OAUTH_REFRESH_ERRORS.has(code) ||
+      (options.deploymentClient && CLIENT_OAUTH_REFRESH_ERRORS.has(code)));
+  return new ConnectionRefreshHttpError(
+    transient && httpStatus >= 400 && httpStatus < 500 ? 503 : httpStatus,
+    code,
+    message ?? `connection refresh failed with HTTP ${httpStatus}`,
+  );
+}
+
 // OAuth error codes in a 200 answer that do not mean the person's grant is
 // gone: the provider is busy, or our own client credentials are wrong (a
 // deployment fault that reconnecting cannot fix). They stay transient.
 const TRANSIENT_OAUTH_REFRESH_ERRORS = new Set([
-  "slow_down",
-  "temporarily_unavailable",
-  "server_error",
-  "incorrect_client_credentials",
-  "invalid_client",
+  ...BUSY_OAUTH_REFRESH_ERRORS,
+  ...CLIENT_OAUTH_REFRESH_ERRORS,
 ]);
 
 /**
@@ -379,13 +403,33 @@ function expiresAtFromTokenResponse(
   const expiresAt = stringValue(payload.expires_at);
   if (expiresAt) {
     const parsed = new Date(expiresAt);
-    return Number.isNaN(parsed.getTime()) ? fallback : parsed;
+    if (!Number.isNaN(parsed.getTime())) return parsed;
   }
-  const expiresIn = typeof payload.expires_in === "number" ? payload.expires_in : undefined;
-  if (expiresIn && Number.isFinite(expiresIn) && expiresIn > 0) {
-    return new Date(Date.now() + expiresIn * 1000);
-  }
-  return fallback;
+  const expiresIn = positiveSeconds(payload.expires_in);
+  if (expiresIn) return new Date(Date.now() + expiresIn * 1000);
+  // `expires_in` is optional (RFC 6749 section 5.1). The replaced token's
+  // expiry says nothing about the new one once it has passed: keeping it
+  // would refresh again before every use. Unknown is what a sign-in without
+  // `expires_in` records too; a rejected token then forces the refresh.
+  return fallback && fallback.getTime() > Date.now() + REFRESH_WINDOW_MS ? fallback : null;
+}
+
+/** Longest lifetime recorded: past what a date can hold, a refresh would throw
+ * after the provider had already replaced the refresh token. */
+const MAX_LIFETIME_SECONDS = 100 * 365 * 24 * 60 * 60;
+
+/** Seconds as a number, or as the numeric string some providers send. */
+export function positiveSeconds(value: unknown): number | undefined {
+  const seconds =
+    typeof value === "string" && /^\s*\d+(?:\.\d+)?\s*$/.test(value) ? Number(value) : value;
+  return typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0
+    ? Math.min(seconds, MAX_LIFETIME_SECONDS)
+    : undefined;
+}
+
+function withoutExpiresAt(credential: Record<string, unknown>): Record<string, unknown> {
+  const { expires_at: _replaced, ...rest } = credential;
+  return rest;
 }
 
 export function stringRecord(value: unknown): Record<string, string> | null {
@@ -411,6 +455,8 @@ type RefreshClient = {
   formEncodedBasic?: boolean;
   /** The workspace's custom API sign-in app (`custom_api_app`). */
   customApiApp?: true;
+  /** The deployment's own client; its secret comes from settings. */
+  deploymentClient?: true;
 };
 
 /**
@@ -524,6 +570,7 @@ function refreshClient(
     ...(client.clientSecret ? { clientSecret: client.clientSecret } : {}),
     authMethod: client.tokenEndpointAuthMethod,
     tokenEndpoint: binding.tokenEndpoint,
+    deploymentClient: true,
   };
 }
 

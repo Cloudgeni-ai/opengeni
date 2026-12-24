@@ -7,11 +7,15 @@ and builds the release images; releases deploy only a SHA whose full run passed.
 ## PR CI
 
 `pr-ci.yml` gives each PR one required result, **PR CI**, which the batcher
-needs on the exact head. Beside the fast checks (lint, guards, affected types,
-a capped unit sample and the web bundle), it runs part of the browser and E2E
-coverage that batches run, so a PR's own deterministic browser failure shows on
-the PR instead of failing a batch of PRs:
+needs on the exact head. Beside the fast checks (lint, guards, affected types
+with the declarations of published packages, a capped unit sample and the web
+bundle), it runs part of the browser and E2E coverage that batches run, so a
+PR's own deterministic browser failure shows on the PR instead of failing a
+batch of PRs:
 
+- It runs when a PR opens or gets a new head, drafts included. Marking a draft
+  ready starts no second run. A stacked PR that moves to `main` needs a new head,
+  or to be closed and reopened.
 - The jobs are Batch's own: `ci-e2e-shards.yml` and `ci-browser-acceptance.yml`
   are reusable workflows that `ci.yml` and `pr-ci.yml` both call.
 - Real-service tests on the Postgres orchestrator: the PR's impacted
