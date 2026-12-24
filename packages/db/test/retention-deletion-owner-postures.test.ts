@@ -7,71 +7,54 @@ import { sql } from "drizzle-orm";
 import type postgres from "postgres";
 import {
   changePreferenceRegistryScope,
-  claimOrganizationRetentionDeletion,
   completeOrganizationRetentionDeletion,
-  createSession,
   failOrganizationRetentionDeletion,
   finalizeOrganizationRetentionDeletion,
   listOrganizationRetentionDeletionObjects,
-  previewOrganizationRetentionDeletions,
-  recordOrganizationRetentionObjectDeleted,
   supersedePreferenceRegistry,
   withRlsContext,
-  type DbClient,
 } from "../src";
-import { provisionMemberOrganization, memberTeardowns } from "./helpers/member-organization";
 import { insertStoredObjects } from "./helpers/stored-objects";
 import {
   acquireOwnerPostureDatabase,
-  documentedCheck,
   ownerPostures,
   readAccountState,
   stateDifference,
   underOwnerPosture,
   type OwnerPostureDatabase,
 } from "./helpers/owner-posture";
+import {
+  uuid,
+  hexId,
+  bucket,
+  type Fixture,
+  type Row,
+  provision,
+  seed,
+  exists,
+  objectKey,
+  insertFile,
+  insertEditableArtifact,
+  insertSchedule,
+  chatOf,
+  offboard,
+  preview,
+  claim,
+  eraseObjects,
+  deleteAll,
+  documentedLeftovers,
+  failure,
+  useRetentionDatabase,
+} from "./helpers/retention-deletion";
 
 let database: OwnerPostureDatabase;
 beforeAll(async () => {
   database = await acquireOwnerPostureDatabase("retention-owner-postures");
+  useRetentionDatabase(database);
 }, 300_000);
 afterAll(async () => await database?.release(), 180_000);
 
-const uuid = () => crypto.randomUUID();
-const hexId = () => uuid().replaceAll("-", "");
-const bucket = "retention-bucket";
-
-type Fixture = Awaited<ReturnType<typeof provision>>;
-type Row = readonly [table: string, id: string];
 type StoredFile = Awaited<ReturnType<typeof insertFile>>;
-
-async function provision(client: DbClient) {
-  const org = await provisionMemberOrganization(client, database.admin);
-  const [membership] = await database.admin<{ personal: string }[]>`
-    select personal_workspace_id as personal from organization_memberships where id = ${org.member.id}`;
-  return {
-    client,
-    org,
-    account: org.organizationId,
-    shared: org.workspaceId,
-    personal: membership!.personal,
-    membership: org.member.id,
-    member: org.targetSubject,
-    colleague: org.ownerSubject,
-  };
-}
-
-/** Seed as the superuser without triggers: only the rows matter here. */
-const seed = async (body: (tx: postgres.TransactionSql) => Promise<void>) =>
-  await database.admin.begin(async (tx) => {
-    await tx`set local session_replication_role = replica`;
-    await body(tx);
-  });
-
-const exists = async ([table, id]: Row) =>
-  (await database.admin.unsafe(`select 1 from ${table} where id = $1::uuid`, [id])).length === 1;
-
-const objectKey = (workspace: string, name: string) => `workspaces/${workspace}/${name}/${uuid()}`;
 
 async function insertAuthority(
   tx: postgres.TransactionSql,
@@ -84,23 +67,6 @@ async function insertAuthority(
       organization_membership_id, resource_kind, resource_id, origin_workspace_id, status)
     values (${id}, ${on.account}, ${on.membership}, ${kind}, ${resource}, ${on.shared}, 'active')`;
   return id;
-}
-
-async function insertFile(
-  tx: postgres.TransactionSql,
-  on: Fixture,
-  workspace: string,
-  input: { owner?: string; private?: boolean; throughChat?: string } = {},
-) {
-  const id = uuid();
-  const key = objectKey(workspace, "files");
-  await tx`insert into files (id, account_id, workspace_id, filename,
-      safe_filename, content_type, size_bytes, bucket, object_key, owner_subject_id,
-      private_owner_subject_ids, read_through_session_id, status)
-    values (${id}, ${on.account}, ${workspace}, 'a', 'a',
-      'text/plain', 1, ${bucket}, ${key}, ${input.owner ?? null},
-      ${input.private ? [input.owner!] : null}, ${input.throughChat ?? null}, 'ready')`;
-  return { id, key };
 }
 
 async function insertDocument(
@@ -170,23 +136,6 @@ async function insertRig(tx: postgres.TransactionSql, on: Fixture, mine: boolean
   return id;
 }
 
-async function insertEditableArtifact(
-  tx: postgres.TransactionSql,
-  on: Fixture,
-  workspace: string,
-  key: string,
-) {
-  const id = hexId();
-  await tx`insert into editable_artifacts (account_id, workspace_id, id, modality, title,
-      authorization_revision, state_hash, created_by_subject_id)
-    values (${on.account}, ${workspace}, ${id}, 'document', 'Draft', 1, ${`sha256:${"a".repeat(64)}`},
-      ${on.member})`;
-  await tx`insert into editable_artifact_blob_refs (account_id, workspace_id, artifact_id, id,
-      kind, object_reference, byte_size, content_hash, mime_type)
-    values (${on.account}, ${workspace}, ${id}, ${hexId()}, 'snapshot', ${key}, 1,
-      ${`sha256:${"b".repeat(64)}`}, 'application/json')`;
-}
-
 /** Rows other than documents that keep a shared workspace's file, by what they are. */
 const fileUses: Record<
   string,
@@ -246,15 +195,6 @@ const fileUses: Record<
         prepared_file_id)
       values (${on.account}, ${on.shared}, 'workspace', ${on.shared}, ${file})`,
 };
-
-async function insertSchedule(tx: postgres.TransactionSql, on: Fixture, config: object) {
-  const id = uuid();
-  await tx`insert into scheduled_tasks (id, name, schedule, temporal_schedule_id, agent_config,
-      account_id, workspace_id, execution_digest)
-    values (${id}, 'Report', '{}', ${id}, ${tx.json(config as never)}, ${on.account}, ${on.shared},
-      ${"9".repeat(64)})`;
-  return id;
-}
 
 async function insertKnowledge(
   tx: postgres.TransactionSql,
@@ -562,44 +502,6 @@ async function insertTurnWithConnection(
       1)`;
 }
 
-const chatOf = async (
-  on: Fixture,
-  subject: string,
-  workspaceId: string,
-  visibility: "user_private" | "workspace_shared",
-) =>
-  (
-    await createSession(on.client.db, {
-      accountId: on.account,
-      workspaceId,
-      initialMessage: "Hello",
-      resources: [],
-      metadata: {},
-      createdBy: { kind: "subject", subjectId: subject },
-      subjectId: subject,
-      model: "m",
-      reasoningEffort: "medium",
-      latencyMode: "standard",
-      sandboxBackend: "none",
-      visibility,
-    } as Parameters<typeof createSession>[1])
-  ).id;
-
-/** Offboard the member and let the retention period pass. */
-async function offboard(on: Fixture) {
-  await memberTeardowns.offboarding(on.client, on.org);
-  await database.admin`update organization_memberships
-    set personal_retention_until = now() - interval '1 day' where id = ${on.membership}`;
-}
-
-const preview = async (on: Fixture) =>
-  (
-    await previewOrganizationRetentionDeletions(on.client.db, {
-      organizationId: on.account,
-      limit: 10,
-    })
-  )[0];
-
 // What an earlier release that runs beside this one does: it has no idea that
 // some files are readable only through a chat, so its transactions don't see them.
 const previewByEarlierRelease = async (on: Fixture) =>
@@ -617,57 +519,6 @@ const previewByEarlierRelease = async (on: Fixture) =>
     },
   );
 
-async function claim(on: Fixture) {
-  const operationId = uuid();
-  const claimed = await claimOrganizationRetentionDeletion(on.client.db, {
-    organizationId: on.account,
-    operationId,
-  });
-  return {
-    claimed: claimed!,
-    scope: {
-      organizationId: on.account,
-      membershipId: on.membership,
-      operationId,
-      objectBucket: bucket,
-    },
-  };
-}
-type Scope = Awaited<ReturnType<typeof claim>>["scope"];
-
-async function eraseObjects(on: Fixture, scope: Scope) {
-  const erased: string[] = [];
-  for (;;) {
-    const objects = await listOrganizationRetentionDeletionObjects(on.client.db, scope);
-    if (objects.length === 0) return erased;
-    for (const object of objects) {
-      erased.push(object.objectKey);
-      await recordOrganizationRetentionObjectDeleted(on.client.db, { ...scope, ...object });
-    }
-  }
-}
-
-async function deleteAll(on: Fixture) {
-  const { claimed, scope } = await claim(on);
-  const finalized = await finalizeOrganizationRetentionDeletion(on.client.db, scope);
-  // Asked again, for example after a lost answer, it says the same.
-  expect(await finalizeOrganizationRetentionDeletion(on.client.db, scope)).toEqual(finalized);
-  const erased = await eraseObjects(on, scope);
-  const completed = await completeOrganizationRetentionDeletion(on.client.db, scope);
-  return { claimed, finalized, erased, completed, scope };
-}
-
-/** The check in docs/deployment.md, as an operator would run it. */
-async function documentedLeftovers(on: Fixture) {
-  const rows = await documentedCheck(database.admin, "Deletion after the retention period");
-  return rows.filter((row) => row.membership_id === on.membership);
-}
-
-const rootCause = (error: unknown): Error & { constraint_name?: string } => {
-  let current = error as Error;
-  while (current.cause instanceof Error) current = current.cause;
-  return current;
-};
 type SkillPlace = { workspace: string } | { person: string } | "organization";
 
 /** An active Skill in one place, with a file, as the commands require. */
@@ -692,12 +543,6 @@ async function insertSkill(tx: postgres.TransactionSql, on: Fixture, place: Skil
     values (${on.account}, ${skill}, 'activated', 1, ${text}, ${on.colleague}, 'Saved')`;
   return { skill, text };
 }
-
-const failure = async (run: Promise<unknown>) =>
-  await run.then(
-    () => undefined,
-    (error) => rootCause(error),
-  );
 
 for (const posture of ownerPostures)
   describe(`owner with ${posture}`, () => {
@@ -1198,7 +1043,7 @@ for (const posture of ownerPostures)
             waiting = blocked.length;
           }
         });
-        expect((await finalizing).deletedResources).toMatchObject({ documents: 4, files: 1 });
+        expect(await finalizing).toMatchObject({ deletedResources: { documents: 4, files: 1 } });
         expect(await eraseObjects(on, scope)).toEqual([unused.key]);
         expect((await completeOrganizationRetentionDeletion(client.db, scope)).outcome).toBe(
           "completed",
@@ -1621,7 +1466,9 @@ for (const posture of ownerPostures)
           const { scope } = await claim(on);
           await finalizeOrganizationRetentionDeletion(client.db, scope);
           // Stored again by the other workspace before the object was erased.
-          await seed(async (tx) => await insertEditableArtifact(tx, other, other.shared, later!));
+          await seed(async (tx) => {
+            await insertEditableArtifact(tx, other, other.shared, later!);
+          });
           expect(await eraseObjects(on, scope)).toEqual([mine!]);
           expect((await completeOrganizationRetentionDeletion(client.db, scope)).outcome).toBe(
             "completed",

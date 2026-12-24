@@ -610,6 +610,27 @@ export type OrganizationRetentionDatabaseFinalization = z.infer<
   typeof OrganizationRetentionDatabaseFinalization
 >;
 
+/** One step of a deletion took a part, and more is left. Counts are by kind. */
+export const OrganizationRetentionDatabaseProgress = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    organizationId: primitives.uuid,
+    membershipId: primitives.uuid,
+    operationId: primitives.uuid,
+    outcome: z.literal("in_progress"),
+    taken: z.record(primitives.string, primitives.nonnegativeInteger),
+    left: primitives.nonnegativeInteger,
+    /** What still runs, or is locked. The next step tries it again. */
+    busy: z.record(primitives.string, primitives.nonnegativeInteger),
+    /** Sandboxes that keep a chat from going. */
+    busyGroups: z.array(
+      z.object({ workspaceId: primitives.uuid, sandboxGroupId: primitives.uuid }),
+    ),
+  }),
+);
+export type OrganizationRetentionDatabaseProgress = z.infer<
+  typeof OrganizationRetentionDatabaseProgress
+>;
+
 export const OrganizationRetentionDeletionResult = /* @__PURE__ */ defineSchema(() =>
   z.object({
     organizationId: primitives.uuid,
@@ -631,6 +652,18 @@ export const OrganizationRetentionDeletionPreview = /* @__PURE__ */ defineSchema
     personalWorkspaceId: primitives.nullableUuid,
     resourceCount: primitives.nonnegativeInteger,
     objectCount: primitives.nonnegativeInteger,
+    /** What goes, by kind. A chat counts once, with its sub-chats. */
+    resources: z.record(primitives.string, primitives.nonnegativeInteger).optional(),
+    /** The member's Only me content that stays, because somebody else can use it. */
+    kept: z
+      .array(
+        z.object({
+          kind: primitives.string,
+          reason: primitives.string,
+          count: primitives.nonnegativeInteger,
+        }),
+      )
+      .optional(),
   }),
 );
 export type OrganizationRetentionDeletionPreview = z.infer<

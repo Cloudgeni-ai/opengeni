@@ -137,11 +137,22 @@ No rows means there is nothing to do. Otherwise, by `status`:
 - `revoked`: no command reaches these chats. Don't give the owner `BYPASSRLS`;
   report the result to the maintainers.
 
-## Deletion after the retention period (2124, 2125, 2171)
+## Deletion after the retention period (2124, 2125, 2171, 2221)
 
 The migrations are rolling and need no configuration. `2124` builds an index
-concurrently; `2125` and `2171` replace the retention routines. The previous
-release can run the sweep on the new schema.
+concurrently; `2125`, `2171` and `2221` replace the retention routines. The
+previous release can run the sweep on the new schema.
+
+From 2221 the deletion also takes the member's Only me chats, recordings,
+spreadsheets, presentations, documents and apps in shared workspaces. Run
+`bun run db:sweep-organization-retention` with `--dry-run` first: `resources`
+counts what goes, by kind, and `kept` counts what stays and why (see
+[organization tenancy](organization-tenancy.md)). The sweep of this release
+deletes in steps of a few seconds. The previous release's sweep takes everything
+in one transaction and fails if one of the chats still runs, so prefer this
+release's sweep for a member with many chats. A sweep that ends with
+`retention_content_in_use` took everything else; `detail` counts what still ran,
+and the next run continues.
 
 Before 2125, `bun run db:sweep-organization-retention` could report a deletion
 as completed and leave rows and stored files behind, mainly when the database
@@ -157,6 +168,12 @@ select member.account_id, member.id as membership_id, workspace.id as personal_w
      select resource_kind as kind, count(*) as amount
      from opengeni_private.retention_owned_resources_v1(
        member.account_id, member.id, member.subject_id)
+     group by resource_kind
+     union all
+     select resource_kind, count(*)
+     from opengeni_private.retention_own_content_v1(
+       member.account_id, member.id, member.subject_id)
+     where kept_because is null
      group by resource_kind
      union all
      select 'personalWorkspaces', count(*) from workspaces
@@ -190,7 +207,9 @@ rollback;
 
 `left_behind` is empty when no rows are left. A deletion completed before 2171
 left `knowledge`, `skills`, `instructions` and `learningSettings`: what only the
-member could read, which nobody else can open. `onlyMeFilesElsewhere` are the
+member could read, which nobody else can open. One completed before 2221 left
+`chats`, `recordings`, `editableArtifacts` and `apps` in the same way.
+`onlyMeFilesElsewhere` are the
 member's Only me files outside their Personal workspace. Later deletions keep
 only those that a chat or something else still uses. For stored files, list these
 prefixes in the configured bucket for each `personal_workspace_id`; all of them

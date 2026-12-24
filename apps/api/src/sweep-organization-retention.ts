@@ -3,6 +3,7 @@ import {
   claimOrganizationRetentionDeletion,
   completeOrganizationRetentionDeletion,
   createDb,
+  endOrganizationRetentionSandboxes,
   failOrganizationRetentionDeletion,
   finalizeOrganizationRetentionDeletion,
   listOrganizationRetentionDeletionObjects,
@@ -15,6 +16,7 @@ import {
 import type {
   OrganizationRetentionDeletionClaim,
   OrganizationRetentionDatabaseFinalization,
+  OrganizationRetentionDatabaseProgress,
   OrganizationRetentionDeletionObject,
   OrganizationRetentionDeletionPreview,
   OrganizationRetentionDeletionResult,
@@ -56,7 +58,12 @@ export type OrganizationRetentionSweepPorts = Readonly<{
     membershipId: string;
     operationId: string;
     objectBucket: string;
-  }) => Promise<OrganizationRetentionDatabaseFinalization>;
+  }) => Promise<OrganizationRetentionDatabaseFinalization | OrganizationRetentionDatabaseProgress>;
+  endSandboxes: (input: {
+    organizationId: string;
+    groups: OrganizationRetentionDatabaseProgress["busyGroups"];
+  }) => Promise<void>;
+  pause: (milliseconds: number) => Promise<void>;
   complete: (input: {
     organizationId: string;
     membershipId: string;
@@ -78,6 +85,44 @@ export type OrganizationRetentionSweepFailure = {
   reasonCode: string;
   detail?: string;
 };
+
+/** Between two steps, so that the organization's own work gets through. */
+const STEP_PAUSE_MS = 250;
+/** How often, and how many times, to look again when only what runs is left. */
+const BUSY_PAUSE_MS = 5_000;
+const BUSY_TRIES = 24;
+
+class RetentionContentInUse extends Error {}
+
+/** Takes the rows step by step. Every step is a short transaction of its own. */
+async function finalizeInSteps(
+  input: {
+    organizationId: string;
+    membershipId: string;
+    operationId: string;
+    objectBucket: string;
+  },
+  ports: Pick<OrganizationRetentionSweepPorts, "finalizeDatabase" | "endSandboxes" | "pause">,
+): Promise<void> {
+  let idle = 0;
+  for (;;) {
+    const step = await ports.finalizeDatabase(input);
+    if (step.outcome === "cleanup_pending") return;
+    if (step.busyGroups.length > 0) {
+      await ports.endSandboxes({ organizationId: input.organizationId, groups: step.busyGroups });
+    }
+    if (Object.values(step.taken).some((count) => count > 0)) {
+      idle = 0;
+      await ports.pause(STEP_PAUSE_MS);
+      continue;
+    }
+    idle += 1;
+    if (idle >= BUSY_TRIES) {
+      throw new RetentionContentInUse(`still in use: ${JSON.stringify(step.busy)}`);
+    }
+    await ports.pause(BUSY_PAUSE_MS);
+  }
+}
 
 export async function runOrganizationRetentionSweep(
   input: { organizationId: string; limit: number; dryRun: boolean; objectBucket?: string },
@@ -118,12 +163,15 @@ export async function runOrganizationRetentionSweep(
     attemptedMembershipIds.push(claim.membershipId);
     let reasonCode = "operator_execution_failed";
     try {
-      await ports.finalizeDatabase({
-        organizationId: input.organizationId,
-        membershipId: claim.membershipId,
-        operationId,
-        objectBucket: input.objectBucket,
-      });
+      await finalizeInSteps(
+        {
+          organizationId: input.organizationId,
+          membershipId: claim.membershipId,
+          operationId,
+          objectBucket: input.objectBucket,
+        },
+        ports,
+      );
       for (;;) {
         const objects = await ports.listObjects({
           organizationId: input.organizationId,
@@ -176,11 +224,15 @@ export async function runOrganizationRetentionSweep(
         .find((name): name is string => typeof name === "string" && /^\w{1,63}$/.test(name));
       const incomplete = constraint === "retention_deletion_incomplete";
       if (incomplete) reasonCode = "retention_deletion_incomplete";
-      const detail = incomplete
-        ? nestedPostgresMessage(error)
-        : constraint
-          ? `database constraint: ${constraint}`
-          : null;
+      const inUse = error instanceof RetentionContentInUse;
+      if (inUse) reasonCode = "retention_content_in_use";
+      const detail = inUse
+        ? error.message
+        : incomplete
+          ? nestedPostgresMessage(error)
+          : constraint
+            ? `database constraint: ${constraint}`
+            : null;
       await ports
         .fail({
           organizationId: input.organizationId,
@@ -262,6 +314,9 @@ async function main(): Promise<void> {
         },
         finalizeDatabase: async (request) =>
           await finalizeOrganizationRetentionDeletion(client.db, request),
+        endSandboxes: async (request) =>
+          await endOrganizationRetentionSandboxes(client.db, request),
+        pause: async (milliseconds) => await Bun.sleep(milliseconds),
         complete: async (request) =>
           await completeOrganizationRetentionDeletion(client.db, request),
         fail: async (request) => await failOrganizationRetentionDeletion(client.db, request),

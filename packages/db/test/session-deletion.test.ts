@@ -124,6 +124,41 @@ test("application-role deletion proof distinguishes tenant/actor invisibility an
   ).resolves.toBeUndefined();
 }, 60_000);
 
+test("a chat that saved memories can be deleted; those of the workspace stay", async () => {
+  const { grant, workspaceId, session } = await fixture();
+  const memory = crypto.randomUUID();
+  const ownMemory = crypto.randomUUID();
+  // New rows are refused since Knowledge replaced memories, so these are seeded.
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`insert into knowledge_memories (id, account_id, workspace_id, text, created_by_session_id)
+      values (${memory}, ${grant.accountId}, ${workspaceId}, 'Example', ${session.id})`;
+    await tx`insert into knowledge_memories (id, account_id, workspace_id, text, scope_type, scope_session_id)
+      values (${ownMemory}, ${grant.accountId}, ${workspaceId}, 'Example', 'session', ${session.id})`;
+  });
+  const memories = async () =>
+    await shared.admin`select id, text, created_by_session_id from knowledge_memories
+      where id in (${memory}, ${ownMemory})`;
+  // They are read-only for everything else.
+  for (const statement of [
+    shared.admin`update knowledge_memories set created_by_session_id = null where id = ${memory}`,
+    shared.admin`update knowledge_memories set text = 'Changed' where id = ${memory}`,
+    shared.admin`delete from knowledge_memories where id = ${ownMemory}`,
+  ])
+    await expect(statement.execute()).rejects.toThrow();
+  expect(await memories()).toHaveLength(2);
+  expect(
+    await deleteSessionTreeIfQuiescent(client.db, {
+      workspaceId,
+      sessionId: session.id,
+      subjectId: grant.subjectId,
+    }),
+  ).toMatchObject({ status: "deleted" });
+  expect([...(await memories())]).toEqual([
+    { id: memory, text: "Example", created_by_session_id: null },
+  ]);
+});
+
 test("the batched deletion proof agrees with the single-session proof", async () => {
   const { grant, workspaceId, session } = await fixture();
   const other = await fixture();

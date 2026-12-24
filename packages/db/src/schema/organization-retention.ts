@@ -77,6 +77,8 @@ export const organizationUserRetentionDeletions = pgTable(
     result: jsonb("result").$type<Record<string, unknown>>(),
     completedAt: timestamp("completed_at", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    /** What the steps of an unfinished deletion have taken so far, by kind. */
+    ownContentTaken: jsonb("own_content_taken").$type<Record<string, number>>(),
   },
   (table) => ({
     identity: primaryKey({ columns: [table.accountId, table.membershipId] }),

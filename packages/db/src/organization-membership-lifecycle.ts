@@ -13,6 +13,7 @@ import {
   OrganizationMember,
   OrganizationRetentionDeletionClaim,
   OrganizationRetentionDatabaseFinalization,
+  OrganizationRetentionDatabaseProgress,
   OrganizationRetentionDeletionObject,
   OrganizationRetentionDeletionPreview,
   OrganizationRetentionDeletionResult,
@@ -30,6 +31,7 @@ import {
   type OrganizationMembershipRole,
   type OrganizationRetentionDeletionClaim as OrganizationRetentionDeletionClaimType,
   type OrganizationRetentionDatabaseFinalization as OrganizationRetentionDatabaseFinalizationType,
+  type OrganizationRetentionDatabaseProgress as OrganizationRetentionDatabaseProgressType,
   type OrganizationRetentionDeletionObject as OrganizationRetentionDeletionObjectType,
   type OrganizationRetentionDeletionPreview as OrganizationRetentionDeletionPreviewType,
   type OrganizationRetentionDeletionResult as OrganizationRetentionDeletionResultType,
@@ -57,6 +59,7 @@ import {
 } from "./database";
 import { nestedPostgresSqlState } from "./persistence-errors";
 import { getOrganizationAdministrationWorkspace } from "./organization-administration-directory";
+import { requestComputeGroupEndTx } from "./sandbox/compute-groups";
 
 export * from "./organization-administration-directory";
 import {
@@ -1448,6 +1451,14 @@ export async function failOrganizationRetentionDeletion(
   });
 }
 
+/** How many chats, recordings, editable artifacts and apps one step takes. */
+export const ORGANIZATION_RETENTION_STEP_LIMIT = 200;
+
+/**
+ * One step of deleting the rows of a member whose retention period has ended.
+ * A member can have thousands of chats: each step takes a part and commits,
+ * and says `in_progress` until the last one.
+ */
 export async function finalizeOrganizationRetentionDeletion(
   db: Database,
   input: {
@@ -1455,9 +1466,16 @@ export async function finalizeOrganizationRetentionDeletion(
     membershipId: string;
     operationId: string;
     objectBucket: string;
+    stepLimit?: number;
   },
-): Promise<OrganizationRetentionDatabaseFinalizationType> {
+): Promise<
+  OrganizationRetentionDatabaseFinalizationType | OrganizationRetentionDatabaseProgressType
+> {
+  const stepLimit = input.stepLimit ?? ORGANIZATION_RETENTION_STEP_LIMIT;
   return await runRetentionCapability(db, input.organizationId, async (scopedDb) => {
+    await scopedDb.execute(
+      sql`select set_config('opengeni.retention_step_limit', ${String(stepLimit)}, true)`,
+    );
     const [row] = await rawRows<{ result: unknown }>(
       scopedDb,
       sql`select finalize_organization_retention_deletion(
@@ -1467,8 +1485,41 @@ export async function finalizeOrganizationRetentionDeletion(
         ${input.objectBucket}
       ) as result`,
     );
-    return OrganizationRetentionDatabaseFinalization.parse(row?.result);
+    const progress = OrganizationRetentionDatabaseProgress.safeParse(row?.result);
+    return progress.success
+      ? progress.data
+      : OrganizationRetentionDatabaseFinalization.parse(row?.result);
   });
+}
+
+/**
+ * Asks the sandboxes that keep a leaver's chats from going to shut down, as
+ * deleting such a chat does. One that somebody still works in is left alone.
+ */
+export async function endOrganizationRetentionSandboxes(
+  db: Database,
+  input: {
+    organizationId: string;
+    groups: OrganizationRetentionDatabaseProgressType["busyGroups"];
+  },
+): Promise<void> {
+  for (const workspaceId of new Set(input.groups.map((group) => group.workspaceId))) {
+    const groupIds = input.groups
+      .filter((group) => group.workspaceId === workspaceId)
+      .map((group) => group.sandboxGroupId);
+    await withRlsContext(db, { accountId: input.organizationId, workspaceId }, async (scopedDb) => {
+      await scopedDb.execute(sql`
+        select lease.id from sandbox_leases lease
+        where lease.workspace_id = ${workspaceId}::uuid
+          and lease.sandbox_group_id in (${sql.join(
+            groupIds.map((id) => sql`${id}::uuid`),
+            sql`, `,
+          )})
+        order by lease.id for update
+      `);
+      await requestComputeGroupEndTx(scopedDb, { workspaceId, sandboxGroupIds: groupIds });
+    });
+  }
 }
 
 export async function completeOrganizationRetentionDeletion(

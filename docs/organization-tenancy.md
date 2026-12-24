@@ -2064,22 +2064,54 @@ the deleted Skill is emptied. It revokes and clears their machines, and empties
 their subscriptions the way a disconnect does: the row stays, because usage,
 limits and turns of the whole organization refer to it. A file in a shared
 workspace goes when it is the member's Only me file, or they uploaded it and it
-belongs to one of their documents, and only when nothing else in the workspace
-that stores it refers to it: no attachment, message, draft, schedule, avatar or
-Knowledge source. An Only me file that the member also used in another workspace
+belongs to one of their documents, and only when nothing that stays in the
+workspace that stores it refers to it: no attachment, message, draft, schedule,
+avatar or Knowledge source. An Only me file that the member also used in another workspace
 goes too, because nobody else could open it there. A shared file
 without a recorded uploader stays, and so does one that somebody starts to use
 while the deletion waits for it. An unsent draft counts when its author is a
 member, or has a chat or a file in that workspace. An editable-document object
 that another workspace stored under the same content key stays. Turns, usage and
-billing records are not changed. The member's Only me chats, meetings,
-spreadsheets, presentations, editable documents and apps in shared workspaces
-stay too, with the files they use, and nobody else can open them.
+billing records are not changed.
+
+The deletion also takes the member's Only me chats, meetings and other
+recordings, spreadsheets, presentations, editable documents and apps in shared
+workspaces, with the files and stored objects only they use. Sub-chats go with
+their chat, and count with it as one. What somebody else could be using stays,
+and the preview says how much and why (`kept`):
+
+| Reason | It stays because |
+| --- | --- |
+| `shared` | somebody else can open it or a part of it, such as a shared sub-chat |
+| `share_link` | a share link to the chat still works |
+| `published`, `installed` | the app is published, or was installed from a package |
+| `shared_use` | a shared chat, schedule or agent, or somebody else's, uses it or names it, or another chat's record depends on it: a claim, a goal change or an external sign-in link it made, or something the workspace learned from it |
+| `slack` | the chat is a Slack thread other people take part in |
+| `app` | the chat made, or belongs to, an app that stays |
+| `recording` | the chat belongs to a recording that stays |
+| `copied` | a chat that stays was copied from it |
+| `shared_sandbox` | it shares a sandbox with a chat that stays |
+
+Something that was shared earlier and is Only me again goes. Only me schedules,
+event triggers, agents and projects stay; a schedule that continued a deleted
+chat loses the link to it. A message that a deleted chat sent to a chat that
+stays remains there, without the link to its sender. A chat's turns go with it,
+but its usage and charges stay, as when a person deletes a chat. What a deleted
+recording taught a voiceprint is taken out of it.
+
+A member can have thousands of chats, so the deletion works in steps. Each takes
+at most 200 items or a few seconds, commits, and answers `in_progress`; the files
+follow in steps of 20,000, and the last step takes the rest as before. An item
+that still runs, or that somebody has locked, is tried again in the next step.
+When only such items are left, the sweep waits for up to two minutes and then
+fails with `retention_content_in_use`. What was taken stays taken, and the next
+run continues. A member who is let back in while a deletion is under way keeps
+what was not taken yet.
 
 The preview, the claim, the deletion and the check afterwards read the same
 lists, with access to every row they name whether or not the database owner has
 `BYPASSRLS`. After deleting, the lists are read again. If anything is left,
-finalization is undone and fails with constraint `retention_deletion_incomplete`,
+that last step is undone and fails with constraint `retention_deletion_incomplete`,
 and the sweep reports the kinds and numbers; fix the cause and run it again. A
 deletion that an earlier release finalized is checked the same way before it
 completes, and a new run continues it.

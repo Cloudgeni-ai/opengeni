@@ -4,14 +4,19 @@ import {
   accountDeletionWork,
   cancelClosedOrganizationWorkspaceSession,
   completeOrganizationRetentionDeletion,
+  endOrganizationRetentionSandboxes,
   listOrganizationRetentionDeletionObjects,
+  ORGANIZATION_RETENTION_STEP_LIMIT,
   QUEUE_DUE_WAKE_TRIGGERS,
   queueEarliestDueInMs,
   recordOrganizationRetentionObjectDeleted,
   safeDatabaseErrorFacts,
   sessionListChangesFor,
 } from "@opengeni/db";
-import { OrganizationRetentionDeletionClaim } from "@opengeni/contracts";
+import {
+  OrganizationRetentionDatabaseProgress,
+  OrganizationRetentionDeletionClaim,
+} from "@opengeni/contracts";
 import type {
   ApiRouteDeps,
   ManagedEmailDeliveryResult,
@@ -215,12 +220,31 @@ export async function runAccountDeletionStep(
       );
       if (!claim) throw new DeletionBlocked("retention_claim_unavailable");
       const target = { ...scope, operationId: claim.operationId, objectBucket };
-      await accountDeletionWork(
+      const rows = await accountDeletionWork(
         deps.db,
         "finalize_retention",
-        { ...handle, ...scope, operationId: claim.operationId, bucket: objectBucket },
-        z.null(),
+        {
+          ...handle,
+          ...scope,
+          operationId: claim.operationId,
+          bucket: objectBucket,
+          stepLimit: String(ORGANIZATION_RETENTION_STEP_LIMIT),
+        },
+        OrganizationRetentionDatabaseProgress.nullable(),
       );
+      if (rows) {
+        if (rows.busyGroups.length > 0) {
+          await endOrganizationRetentionSandboxes(deps.db, {
+            organizationId: due.organizationId,
+            groups: rows.busyGroups,
+          });
+        }
+        if (Object.values(rows.taken).some((count) => count > 0)) {
+          return { done: false, waitMs: 0 };
+        }
+        // Only what still runs is left. A later step tries it again.
+        throw new DeletionBlocked("retention_content_in_use");
+      }
       const objects = await listOrganizationRetentionDeletionObjects(deps.db, {
         ...target,
         limit: 10,

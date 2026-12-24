@@ -13,6 +13,7 @@ import {
   createSession,
   completeSelfServiceOrganizationSetup,
   ensureWorkspaceByExternalIdentity,
+  endOrganizationRetentionSandboxes,
   failOrganizationRetentionDeletion,
   finalizeOrganizationRetentionDeletion,
   listOrganizationRetentionDeletionObjects,
@@ -841,6 +842,8 @@ test("ordinary Postgres retention records Site SQL only after a confirmed gatewa
         preview: (input) => previewOrganizationRetentionDeletions(client.db, input),
         claim: (input) => claimOrganizationRetentionDeletion(client.db, input),
         finalizeDatabase: (input) => finalizeOrganizationRetentionDeletion(client.db, input),
+        endSandboxes: (input) => endOrganizationRetentionSandboxes(client.db, input),
+        pause: async () => {},
         listObjects: (input) => listOrganizationRetentionDeletionObjects(client.db, input),
         deleteObject: async ({ objectKey }) => {
           expect(objectKey).toBe("retained-image-key");
@@ -1017,6 +1020,40 @@ test("last owner must transfer ownership; an ordinary member can leave without c
     role: "member",
     expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
   });
+  // Chats of the member in the organization's own workspace.
+  const {
+    workspace: { id: workspaceId },
+  } = await ensureWorkspaceByExternalIdentity(client.db, {
+    accountId: owner.organizationId,
+    externalSource: "test:account-leave",
+    externalId: crypto.randomUUID(),
+    name: "Team",
+  });
+  const chats: string[] = [];
+  for (const visibility of ["user_private", "user_private", "workspace_shared"]) {
+    const chat = await createSession(client.db, {
+      accountId: owner.organizationId,
+      workspaceId,
+      initialMessage: "Example",
+      resources: [],
+      model: "test-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update sessions set visibility=${visibility}, owner_subject_id=${`user:${member.userId}`},
+        owner_organization_membership_id=(select id from organization_memberships
+          where account_id=${owner.organizationId} and subject_id=${`user:${member.userId}`}) where id=${chat.id}`;
+    });
+    chats.push(chat.id);
+  }
+  const chatsLeft = async () =>
+    (
+      await shared.admin`select id from sessions where id = any(${chats})
+        order by array_position(${chats}::uuid[], id)`
+    ).map((row) => row.id);
   const started = await request(rt, { cookie: member.cookie }, crypto.randomUUID());
   expect(started.status).toBe(202);
   const { request: receipt } = StartAccountDeletionResponse.parse(await started.json());
@@ -1029,15 +1066,39 @@ test("last owner must transfer ownership; an ordinary member can leave without c
     { requestId: receipt.id },
     z.uuid(),
   );
-  let done = false;
-  for (let step = 0; step < 16 && !done; step++) {
+  const step = async () => {
     const response = await rt.app.request(`/_og/internal/account-deletion/${receipt.id}`, {
       method: "POST",
       headers: { authorization: `Bearer ${ticket}` },
     });
     expect(response.status).toBe(200);
-    done = ((await response.json()) as { done: boolean }).done;
-  }
+    return (await response.json()) as { done: boolean; waitMs: number };
+  };
+  const status = async () =>
+    (
+      await shared.admin`select status, blocked_reason, terminal_failure, progress ? 'identity' as anonymous
+        from account_deletion_requests where id=${receipt.id}`
+    )[0];
+  for (let index = 0; index < 4 && !(await status())?.anonymous; index++) await step();
+  // The organization keeps the content for a while; that time has passed.
+  await shared.admin`update organization_memberships set personal_retention_until=now()-interval '1 day'
+    where account_id=${owner.organizationId} and subject_id=${`user:${member.userId}`}`;
+  // One of the chats is in use. The other goes, and the deletion tries again later.
+  await shared.admin.begin(async (tx) => {
+    await tx`select id from sessions where id = ${chats[1]!} for update`;
+    expect(await step()).toEqual({ done: false, waitMs: 0 });
+    expect(await chatsLeft()).toEqual(chats.slice(1));
+    expect(await step()).toEqual({ done: false, waitMs: 60_000 });
+    expect(await status()).toMatchObject({
+      status: "blocked",
+      blocked_reason: "retention_content_in_use",
+      terminal_failure: false,
+    });
+  });
+  let done = false;
+  for (let index = 0; index < 16 && !done; index++) done = (await step()).done;
+  // The shared chat stays, for those who can open it.
+  expect(await chatsLeft()).toEqual(chats.slice(2));
   expect(done).toBe(true);
   const [redacted] =
     await shared.admin`select target_name, target_email, target_subject_id from organization_membership_invitations where id=${invitation.id}`;
