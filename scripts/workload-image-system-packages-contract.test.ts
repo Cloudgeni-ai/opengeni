@@ -88,7 +88,13 @@ describe("workload image system package contract", () => {
     expect(stage(dockerfile, "server-runtime-base")).not.toMatch(/^RUN\s/mu);
     expect(runtime).not.toMatch(/^RUN\s/mu);
     expect(runtime).not.toContain("node_modules");
-    expect(runtime).toContain("/app/apps/web/dist ./apps/web/dist");
+    // The console and /office/ builds share many identical files. They are
+    // linked once built and copied without --chown, which would split the
+    // links, so the image carries each of them once.
+    expect(builder).toMatch(
+      /USER bun\nRUN bun run --cwd apps\/web build \\\n\s+&& bun scripts\/link-identical-files\.ts apps\/web\/dist /u,
+    );
+    expect(runtime).toContain("COPY --from=web-build /app/apps/web/dist ./apps/web/dist");
     expect(runtime).toContain("/app/web-server/server.ts ./apps/web/src/server.ts");
     expect(runtime).toContain("USER bun");
     const ci = await readFile(resolve(root, ".github/workflows/ci.yml"), "utf8");
