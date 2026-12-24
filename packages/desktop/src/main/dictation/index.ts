@@ -413,7 +413,7 @@ export class Dictation {
         });
         return;
       case "done":
-        void this.deliver(active, report.text, report.audio ?? null);
+        void this.deliver(active, report.text, report.audio ?? null, report.notice ?? null);
         return;
       case "failed":
         this.fail(report.message, report.retryable, report.fix === "settings");
@@ -752,6 +752,7 @@ export class Dictation {
     active: Active,
     raw: string,
     audio: DesktopDictationAudio | null,
+    notice: string | null,
   ): Promise<void> {
     const text = raw.trim();
     const paste = active.paste;
@@ -793,7 +794,8 @@ export class Dictation {
         .writeText(text)
         .catch((caught: unknown) => this.deps.log?.("dictation copy failed", caught));
       if (output === "copy") {
-        this.notice("success", this.words().copiedOnly);
+        if (notice) this.notice("info", notice);
+        else this.notice("success", this.words().copiedOnly);
         this.tellActivity({ phase: "done" });
         return;
       }
@@ -821,7 +823,9 @@ export class Dictation {
       );
       return;
     }
-    this.show({ kind: "hidden" });
+    // Such as that the recording stopped early; never over a newer dictation.
+    if (notice && !this.active) this.notice("info", notice);
+    else this.show({ kind: "hidden" });
     this.tellActivity({ phase: "done" });
     if (previous !== null) {
       // Put the person's clipboard back once the app has read the text, unless

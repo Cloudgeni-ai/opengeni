@@ -1,6 +1,8 @@
 import { describe, expect, mock, test } from "bun:test";
 import { act, createElement, type ReactNode } from "react";
 import { registerDom, renderComponent } from "../../react/test/render-hook";
+import type { PendingMeetingPhoto } from "../src/meetings/meeting-photo-queue";
+import type { MeetingRecorder } from "../src/meetings/recorder";
 
 /*
  * The meetings list's empty and error states, with and without the host's own.
@@ -9,8 +11,8 @@ import { registerDom, renderComponent } from "../../react/test/render-hook";
  * ones, over a client whose list answers or fails as each test says.
  */
 function host(tag: string) {
-  return function Host(props: { children?: ReactNode }) {
-    return createElement(tag, {}, props.children);
+  return function Host(props: { children?: ReactNode; accessibilityLabel?: string }) {
+    return createElement(tag, { "aria-label": props.accessibilityLabel }, props.children);
   };
 }
 
@@ -23,17 +25,20 @@ class AnimatedValue {
 }
 const idle = () => ({ start: () => {}, stop: () => {} });
 
-// Photos from the camera are not what these tests are about.
+// The photos this phone still holds; the camera and the upload are stood in for.
+let phonePhotos: PendingMeetingPhoto[] = [];
+const asked: string[] = [];
+const alerts: { title: string; buttons?: { text: string; onPress?: () => void }[] }[] = [];
 mock.module(new URL("../src/meetings/meeting-photos.ts", import.meta.url).pathname, () => ({
   meetingPhotoQueue: () => ({
-    photos: () => [],
+    photos: () => phonePhotos,
     subscribe: () => () => undefined,
     add: async () => {
       throw new Error("no camera in tests");
     },
     send: async () => true,
-    retry: () => undefined,
-    remove: () => undefined,
+    retry: (imageId: string) => void asked.push(`retry ${imageId}`),
+    remove: (imageId: string) => void asked.push(`remove ${imageId}`),
   }),
   meetingPhotoSender: () => null,
   forgetMeetingPhotos: () => undefined,
@@ -43,15 +48,26 @@ mock.module("react-native", () => ({
   View: host("div"),
   Text: host("span"),
   ScrollView: host("div"),
+  Image: host("img"),
   Modal: host("div"),
   KeyboardAvoidingView: host("div"),
   RefreshControl: () => null,
   ActivityIndicator: () => createElement("progress"),
   Switch: () => null,
-  Pressable(props: { children?: ReactNode | ((state: { pressed: boolean }) => ReactNode) }) {
+  Pressable(props: {
+    children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
+    onPress?: () => void;
+    disabled?: boolean;
+    accessibilityLabel?: string;
+  }) {
     return createElement(
       "button",
-      { type: "button" },
+      {
+        type: "button",
+        disabled: props.disabled,
+        onClick: () => props.onPress?.(),
+        "aria-label": props.accessibilityLabel,
+      },
       typeof props.children === "function" ? props.children({ pressed: false }) : props.children,
     );
   },
@@ -77,7 +93,10 @@ mock.module("react-native", () => ({
     cubic: (value: number) => value,
   },
   PanResponder: { create: () => ({ panHandlers: {} }) },
-  Alert: { alert: () => {} },
+  Alert: {
+    alert: (title: string, _message?: string, buttons?: { text: string; onPress?: () => void }[]) =>
+      void alerts.push({ title, ...(buttons ? { buttons } : {}) }),
+  },
   Linking: { openURL: async () => {} },
   AccessibilityInfo: {
     isReduceMotionEnabled: async () => true,
@@ -107,8 +126,13 @@ mock.module("expo-file-system", () => ({
   Paths: {},
 }));
 // Recording on the phone is not what these tests are about.
+const recorderPlatform = {
+  supported: false,
+  systemAudioSupported: false,
+  createStore: () => ({ listRecordings: async () => [] }),
+};
 mock.module(new URL("../src/recordings/index.ts", import.meta.url).pathname, () => ({
-  useNativeRecorderPlatform: () => ({}),
+  useNativeRecorderPlatform: () => recorderPlatform,
 }));
 // The list needs a few timeline pieces, not the whole session timeline.
 const timeline = {
@@ -122,6 +146,8 @@ mock.module(new URL("../src/timeline/index.ts", import.meta.url).pathname, () =>
 registerDom();
 
 const { MeetingsList } = await import("../src/meetings/meetings-list");
+const { MeetingRecorderProvider } = await import("../src/meetings/recorder");
+const { LiveRecorderCard } = await import("../src/meetings/recorder-controls");
 
 /**
  * A client whose meetings list answers from `answers`, one per read, the last
@@ -288,5 +314,138 @@ describe("MeetingsList empty and error states", () => {
     } finally {
       await view.unmount();
     }
+  });
+});
+
+function phonePhoto(imageId: string, more: Partial<PendingMeetingPhoto> = {}): PendingMeetingPhoto {
+  return {
+    imageId,
+    workspaceId: "ws-1",
+    recordingId: "deleted-elsewhere",
+    positionMilliseconds: 60_000,
+    capturedAt: "2025-12-08T09:01:00Z",
+    mimeType: "image/jpeg",
+    width: 4032,
+    height: 3024,
+    uri: `file:///${imageId}.jpg`,
+    ...more,
+  };
+}
+
+describe("photos that couldn't be uploaded", () => {
+  const HEADING = "Photos that couldn't be uploaded";
+  async function renderPhotos(photos: PendingMeetingPhoto[], props: Record<string, unknown> = {}) {
+    phonePhotos = photos;
+    asked.length = 0;
+    alerts.length = 0;
+    const sdk = client(["one"]);
+    const view = await renderComponent(
+      <MeetingRecorderProvider client={sdk} workspaceId="ws-1" storeScope="account">
+        {list(sdk, props)}
+      </MeetingRecorderProvider>,
+    );
+    const text = () => view.container.textContent ?? "";
+    await waitFor(() => text().includes("Weekly planning"));
+    const labels = () =>
+      [...view.container.querySelectorAll("[aria-label]")].map((each) =>
+        each.getAttribute("aria-label"),
+      );
+    const tap = async (label: string) =>
+      await act(async () =>
+        view.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click(),
+      );
+    return { view, text, labels, tap };
+  }
+
+  test("one of a meeting deleted elsewhere can be sent again or removed", async () => {
+    const { view, text, labels, tap } = await renderPhotos([
+      phonePhoto("a", { failed: true }),
+      phonePhoto("b"),
+    ]);
+    try {
+      expect(text()).toContain(HEADING);
+      expect(labels()).toContain("Photo from Dec 8, 2025. Upload failed");
+      expect(text()).not.toContain("Uploading");
+      await tap("Retry: Photo from Dec 8, 2025");
+      expect(asked).toEqual(["retry a"]);
+      await tap("Remove: Photo from Dec 8, 2025");
+      // Nothing is deleted before the person confirms.
+      expect(asked).toEqual(["retry a"]);
+      expect(alerts.at(-1)!.title).toBe("Remove this photo?");
+      alerts.at(-1)!.buttons![1]!.onPress!();
+      expect(asked).toEqual(["retry a", "remove a"]);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("one whose details can't be read can only be removed", async () => {
+    const { view, labels } = await renderPhotos([
+      phonePhoto("a", { failed: true, unreadable: true, workspaceId: "", recordingId: "" }),
+    ]);
+    try {
+      expect(labels()).toContain("Remove: Photo from Dec 8, 2025");
+      expect(labels()).not.toContain("Retry: Photo from Dec 8, 2025");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("they show where recording is turned off, and not when none failed", async () => {
+    const off = await renderPhotos([phonePhoto("a", { failed: true })], {
+      recordingOff: <span>Recording is off</span>,
+    });
+    expect(off.text()).toContain(HEADING);
+    await off.view.unmount();
+    const none = await renderPhotos([phonePhoto("a")]);
+    expect(none.text()).not.toContain(HEADING);
+    await none.view.unmount();
+  });
+});
+
+describe("the recorder card's photos", () => {
+  /** A recorder an app builds itself: Retry and Remove came later, so it has neither. */
+  function hostRecorder(photos: PendingMeetingPhoto[]): MeetingRecorder {
+    const nothing = async () => undefined;
+    const recorder = {
+      state: "paused",
+      supported: true,
+      recordingId: "rec",
+      elapsedMilliseconds: 60_000,
+      error: null,
+      upload: null,
+      uploads: {},
+      recovered: [],
+      live: null,
+      tracks: [],
+      start: nothing,
+      pause: nothing,
+      resume: nothing,
+      stop: nothing,
+      discard: nothing,
+      importAudio: async () => "rec",
+    } as unknown as Omit<
+      MeetingRecorder,
+      "finished" | "photos" | "takePhoto" | "retryPhoto" | "removePhoto"
+    >;
+    return { ...recorder, finished: [], photos, takePhoto: null };
+  }
+
+  async function cardText(photos: PendingMeetingPhoto[]) {
+    const view = await renderComponent(<LiveRecorderCard recorder={hostRecorder(photos)} />);
+    const text = (view.container.textContent ?? "").replace(/\s/gu, " ");
+    await view.unmount();
+    return text;
+  }
+  const here = (imageId: string, failed = false) =>
+    phonePhoto(imageId, { recordingId: "rec", failed });
+
+  test("counts the ones that failed, without saying they are on their way", async () => {
+    expect(await cardText([here("a"), here("b")])).toContain("2 photos are waiting to upload.");
+    expect(await cardText([here("a"), here("b", true)])).toContain(
+      "2 photos haven't been uploaded.",
+    );
+    expect(await cardText([here("a", true)])).toContain("A photo hasn't been uploaded.");
+    expect(await cardText([phonePhoto("a", { failed: true })])).not.toContain("photo");
   });
 });

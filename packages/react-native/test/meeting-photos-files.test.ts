@@ -58,6 +58,9 @@ class Entry {
   }
 }
 class File extends Entry {
+  get modificationTime() {
+    return statSync(this.path).mtimeMs;
+  }
   private content() {
     if (locked.has(this.name)) throw new Error("can't be read now");
     return readFileSync(this.path);
@@ -256,8 +259,20 @@ test("a photo's details are complete once it is kept, also where writing takes a
 test("files that can't be read for a moment are kept", async () => {
   savedPhoto("a", "picture a");
   locked.add("a.json");
-  expect((await launch()).photos()).toEqual([]);
+  const early = await launch();
+  expect(early.photos()).toMatchObject([{ imageId: "a", failed: true, unreadable: true }]);
+  const none = async () => {
+    throw new Error("not sent without its details");
+  };
+  expect(await early.send(none)).toBe(true);
+  expect(kept()).toEqual(["a.jpg", "a.json"]);
+  // Its details can be read again: it is sent without opening the app anew.
   locked.clear();
+  const late: unknown[] = [];
+  expect(await early.send(async (photo) => void late.push(photo.recordingId))).toBe(true);
+  expect(late).toEqual(["rec"]);
+  expect(kept()).toEqual([]);
+  savedPhoto("a", "picture a");
 
   locked.add("a.jpg");
   const queue = await launch();
@@ -275,6 +290,49 @@ test("details whose picture is gone are cleaned up", async () => {
   rmSync(join(container, "Documents", "opengeni-meeting-images", "account", "a.jpg"));
   expect((await launch()).photos()).toEqual([]);
   expect(kept()).toEqual([]);
+});
+
+const folder = () => join(container, "Documents", "opengeni-meeting-images", "account");
+
+for (const [damage, details] of [
+  ["cut short", "{ half"],
+  ["empty", "{}"],
+  ["not an object", "null"],
+  ["another photo's", JSON.stringify({ imageId: "z", mimeType: "image/jpeg" })],
+  ["missing", null],
+] as const) {
+  test(`a photo whose details are ${damage} is listed, kept, and removed only when asked`, async () => {
+    savedPhoto("a", "picture a");
+    savedPhoto("b", "picture b", "image/png");
+    if (details === null) rmSync(join(folder(), "a.json"));
+    else writeFileSync(join(folder(), "a.json"), details);
+    const queue = await launch();
+    const listed = queue.photos().find((photo) => photo.imageId === "a")!;
+    expect(listed).toMatchObject({ failed: true, unreadable: true, mimeType: "image/jpeg" });
+    expect(existsSync(pathOf(listed))).toBe(true);
+    expect(Number.isNaN(Date.parse(listed.capturedAt))).toBe(false);
+
+    const sent: string[] = [];
+    const send = async (photo: { imageId: string }) => void sent.push(photo.imageId);
+    queue.retry("a");
+    expect(await queue.send(send)).toBe(true);
+    expect(sent).toEqual(["b"]);
+    expect(kept()).toContain("a.jpg");
+
+    queue.remove("a");
+    expect(queue.photos()).toEqual([]);
+    expect(kept()).toEqual([]);
+  });
+}
+
+test("a photo being saved while others are sent is added once, with its details", async () => {
+  savedPhoto("a", "picture a");
+  writeFileSync(join(folder(), "a.json"), "{ half");
+  const queue = await launch();
+  // Its picture is there before its details.
+  writeFileSync(join(folder(), "c.jpg"), "picture c");
+  await queue.send(async () => undefined);
+  expect(queue.photos().map((photo) => photo.imageId)).toEqual(["a"]);
 });
 
 test("a photo saved again while the app is closed keeps its earlier details", async () => {

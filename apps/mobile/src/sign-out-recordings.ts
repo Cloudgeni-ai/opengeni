@@ -10,13 +10,25 @@ import {
 import {
   expoRecordingChunkStore,
   forgetRecordingStore,
+  type FileRecordingChunkStore,
   unsentMeetingPhotos,
 } from "@opengeni/react-native/recordings";
 
-/** What an account still has only on this phone; `photos` is null when they can't be counted. */
-type Unsent = { recordings: number; photos: number | null };
+/** What an account still has only on this phone; null when it can't be counted. */
+type Unsent = { recordings: number | null; photos: number | null };
 
 function question({ recordings, photos }: Unsent): [title: string, message: string] {
+  if (recordings === null) {
+    return photos === 0
+      ? [
+          "Recordings may not have been uploaded",
+          "Recordings on this device can't be checked right now. Signing out now deletes any that haven't been uploaded.",
+        ]
+      : [
+          "Recordings and photos may not have been uploaded",
+          "Some recordings or meeting photos on this device can't be checked right now. Signing out now deletes any that haven't been uploaded.",
+        ];
+  }
   if (photos === 0) {
     return [
       "Recordings are still uploading",
@@ -47,7 +59,8 @@ function question({ recordings, photos }: Unsent): [title: string, message: stri
 
 /**
  * The question, as the system alert: stay signed in, or discard and sign out.
- * Waiting is only promised for recordings: the server may have refused a photo.
+ * Waiting is only promised for recordings that can be read: the server may have
+ * refused a photo.
  */
 export function askAboutUnsent(unsent: Unsent): Promise<SignOutRecordingsChoice> {
   return new Promise((resolve) => {
@@ -57,7 +70,10 @@ export function askAboutUnsent(unsent: Unsent): Promise<SignOutRecordingsChoice>
       message,
       [
         {
-          text: unsent.photos === 0 ? "Wait for upload" : "Stay signed in",
+          text:
+            unsent.photos === 0 && unsent.recordings !== null
+              ? "Wait for upload"
+              : "Stay signed in",
           style: "cancel",
           onPress: () => resolve("wait"),
         },
@@ -81,6 +97,15 @@ function photosOf(accountId: string): number | null {
   }
 }
 
+/** Whether some recordings can't be read, so signing out would delete audio nobody was asked about. */
+async function hasUnreadableRecordings(store: FileRecordingChunkStore): Promise<boolean> {
+  try {
+    return ((await store.unreadableRecordings?.()) ?? 0) > 0;
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Before an account signs out: true to go ahead (nothing unsent, or the
  * person discarded it), false when they chose to wait for the upload. Asked
@@ -94,16 +119,17 @@ export async function prepareAccountRecordingsForSignOut(
   const store = expoRecordingChunkStore(accountId);
   if (!ask) return await prepareRecordingsForSignOut(accountId, { store, ask: false });
   const photos = photosOf(accountId);
+  const damaged = await hasUnreadableRecordings(store);
   let asked = false;
   const goAhead = await prepareRecordingsForSignOut(accountId, {
     store,
-    prompt: ({ recordings }) => {
+    prompt: ({ recordings, unreadable }) => {
       asked = true;
-      return askAboutUnsent({ recordings, photos });
+      return askAboutUnsent({ recordings: unreadable || damaged ? null : recordings, photos });
     },
   });
-  if (!goAhead || asked || photos === 0) return goAhead;
-  return (await askAboutUnsent({ recordings: 0, photos })) === "discard";
+  if (!goAhead || asked || (photos === 0 && !damaged)) return goAhead;
+  return (await askAboutUnsent({ recordings: damaged ? null : 0, photos })) === "discard";
 }
 
 /** After an account signed out: delete its recordings and photos, half-written files included. */

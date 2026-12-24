@@ -25,6 +25,7 @@ import * as DocumentPicker from "expo-document-picker";
 import { importAudioFile, showAudioImportError } from "./audio-import";
 import { liveCostHint, meetingDateLabel, phoneUploadLine } from "./phone-text";
 import { isCapturing, useMeetingRecorder, type MeetingRecorder } from "./recorder";
+import { MeetingImageRow } from "./meeting-view-images";
 import { LabelText } from "../timeline/label-text";
 import { LiveRecorderCard, RecorderErrorNote } from "./recorder-controls";
 
@@ -222,22 +223,11 @@ export function MeetingsList({
           }
         />
       ) : null}
+      {recorder ? <FailedPhotos recorder={recorder} /> : null}
       {/* The heading names a list, so it shows only over meetings: never over the
           loading spinner, an empty or failed list, or the host's own states. */}
       {list.recordings.length > 0 ? (
-        <Text
-          accessibilityRole="header"
-          style={{
-            ...fontStyle(theme, 600),
-            fontSize: 12,
-            color: c["fg-muted"],
-            marginTop: 24,
-            marginBottom: 4,
-            paddingHorizontal: 4,
-          }}
-        >
-          {msg("native.meetings.meetingsList.recent")}
-        </Text>
+        <ListHeading>{msg("native.meetings.meetingsList.recent")}</ListHeading>
       ) : null}
       {list.loading && list.recordings.length === 0 ? (
         <ActivityIndicator style={{ marginTop: 24 }} color={c["fg-muted"]} />
@@ -316,6 +306,55 @@ export function MeetingsList({
         />
       ) : null}
     </ScrollView>
+  );
+}
+
+function ListHeading({ children }: { children: string }) {
+  const theme = useNativeTimelineTheme();
+  return (
+    <Text
+      accessibilityRole="header"
+      style={{
+        ...fontStyle(theme, 600),
+        fontSize: 12,
+        color: theme.colors["fg-muted"],
+        marginTop: 24,
+        marginBottom: 4,
+        paddingHorizontal: 4,
+      }}
+    >
+      {children}
+    </Text>
+  );
+}
+
+/* Every photo on this phone that couldn't be uploaded, to send again or
+   remove. A meeting shows its own too, but it may have been deleted since, and
+   a photo with damaged details belongs to none. */
+function FailedPhotos({ recorder }: { recorder: MeetingRecorder }) {
+  const msg = useOpenGeniText();
+  const failed = recorder.photos.filter((photo) => photo.failed);
+  if (failed.length === 0) return null;
+  return (
+    <View>
+      <ListHeading>{msg("native.meetings.photos.couldntBeUploaded")}</ListHeading>
+      <View style={{ paddingHorizontal: 4 }}>
+        {failed.map((photo) => {
+          const date = meetingDateLabel(msg, photo.capturedAt);
+          return (
+            <MeetingImageRow
+              key={photo.imageId}
+              entry={{ kind: "photo", photo, positionMilliseconds: photo.positionMilliseconds }}
+              label={msg("native.meetings.photos.photoFrom", { date })}
+              heading={date}
+              onOpen={null}
+              onRetry={recorder.retryPhoto}
+              onRemove={recorder.removePhoto}
+            />
+          );
+        })}
+      </View>
+    </View>
   );
 }
 

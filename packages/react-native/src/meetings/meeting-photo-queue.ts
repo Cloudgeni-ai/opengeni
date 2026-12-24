@@ -27,10 +27,15 @@ export type PendingMeetingPhoto = {
    * saved: opening the app again tries it once more.
    */
   failed?: boolean;
+  /**
+   * Its details can't be read, so which meeting it belongs to isn't known and
+   * it can't be sent. Always `failed` too; it can only be removed.
+   */
+  unreadable?: boolean;
 };
 
 export type MeetingPhotoStorage = {
-  /** Every photo still waiting, as saved. */
+  /** Every photo still waiting, as saved, and any whose details can't be read. */
   list: () => PendingMeetingPhoto[];
   /** Keep the picture at `from` with its details; returns where it is now. */
   save: (photo: Omit<PendingMeetingPhoto, "uri">, from: string) => Promise<PendingMeetingPhoto>;
@@ -51,7 +56,7 @@ export type MeetingPhotoQueue = {
    * false when one waits for a retry. A call while one is running joins it.
    */
   send: (send: MeetingPhotoSend) => Promise<boolean>;
-  /** Let a failed photo be sent again. */
+  /** Let a failed photo be sent again, unless its details can't be read. */
   retry: (imageId: string) => void;
   /** Delete a photo from the phone because the person asked to. */
   remove: (imageId: string) => void;
@@ -107,10 +112,28 @@ export function createMeetingPhotoQueue(storage: MeetingPhotoStorage): MeetingPh
   };
   const setFailed = (imageId: string, failed: boolean) =>
     publish(photos.map((photo) => (photo.imageId === imageId ? { ...photo, failed } : photo)));
+  /** Details that couldn't be read before may be readable by now. */
+  const readAgain = () => {
+    if (!photos.some((photo) => photo.unreadable)) return;
+    let saved: PendingMeetingPhoto[];
+    try {
+      saved = storage.list();
+    } catch {
+      return;
+    }
+    const readable = new Map(
+      saved.filter((photo) => !photo.unreadable).map((photo) => [photo.imageId, photo]),
+    );
+    if (!photos.some((photo) => photo.unreadable && readable.has(photo.imageId))) return;
+    publish(
+      sorted(photos.map((photo) => (photo.unreadable && readable.get(photo.imageId)) || photo)),
+    );
+  };
   let tried = new Set<string>();
   // One pass sends each photo once, including any taken while it runs.
   const drain = async (send: MeetingPhotoSend): Promise<boolean> => {
     tried = new Set();
+    readAgain();
     let waiting = false;
     for (;;) {
       const photo = photos.find((candidate) => !candidate.failed && !tried.has(candidate.imageId));
@@ -164,6 +187,7 @@ export function createMeetingPhotoQueue(storage: MeetingPhotoStorage): MeetingPh
       return running;
     },
     retry: (imageId) => {
+      if (photos.some((photo) => photo.imageId === imageId && photo.unreadable)) return;
       tried.delete(imageId);
       setFailed(imageId, false);
     },

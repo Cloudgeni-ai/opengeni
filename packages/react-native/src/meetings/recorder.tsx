@@ -63,13 +63,16 @@ export type MeetingRecorder = UseRecorderResult & {
    * when nothing is recording or the server can't keep meeting images.
    */
   takePhoto: (() => Promise<MeetingPhotoResult>) | null;
-  /** Send a failed photo again. */
-  retryPhoto: (imageId: string) => void;
-  /** Delete a photo that its meeting doesn't have yet from the phone. */
-  removePhoto: (imageId: string) => void;
+  /** Send a failed photo again. Absent when the app built this object without it. */
+  retryPhoto?: (imageId: string) => void;
+  /**
+   * Delete a photo that its meeting doesn't have yet from the phone. Absent
+   * when the app built this object without it.
+   */
+  removePhoto?: (imageId: string) => void;
 };
 
-type PhotoActions = Pick<MeetingRecorder, "retryPhoto" | "removePhoto">;
+type PhotoActions = Required<Pick<MeetingRecorder, "retryPhoto" | "removePhoto">>;
 
 type RecorderStore = {
   get: () => MeetingRecorder | null;

@@ -721,6 +721,56 @@ describe("dictation", () => {
     h.dictation.stop();
   });
 
+  test("a recording that stopped early says so once its text is typed or copied", async () => {
+    const notice = "Recording stopped early.";
+    for (const output of ["paste", "copy"] as const) {
+      const h = harness({ settings: { output } });
+      h.dictation.start();
+      await tick();
+      h.dictation.listen(h.target, true);
+      tap(h.keys);
+      h.dictation.report(h.target, { dictationId: "d1", phase: "transcribing" });
+      h.dictation.report(h.target, { dictationId: "d1", phase: "done", text: "Hei", notice });
+      await wait(10);
+      expect(h.board.text).toBe("Hei");
+      expect(h.paste.pasted).toBe(output === "paste" ? 1 : 0);
+      expect(h.last()).toMatchObject({ kind: "notice", tone: "info", message: notice });
+      h.dictation.stop();
+    }
+  });
+
+  test("a recording that stopped early doesn't cover the next dictation, or why typing failed", async () => {
+    const notice = "Recording stopped early.";
+    const newer = harness();
+    newer.dictation.start();
+    await tick();
+    newer.dictation.listen(newer.target, true);
+    tap(newer.keys);
+    newer.dictation.report(newer.target, { dictationId: "d1", phase: "transcribing" });
+    newer.dictation.report(newer.target, { dictationId: "d1", phase: "done", text: "Hei", notice });
+    tap(newer.keys);
+    await wait(10);
+    expect(newer.shown.filter((state) => state.kind === "notice")).toEqual([]);
+    newer.dictation.stop();
+
+    const refused = harness();
+    refused.paste.fail = new Error("no");
+    refused.dictation.start();
+    await tick();
+    refused.dictation.listen(refused.target, true);
+    tap(refused.keys);
+    refused.dictation.report(refused.target, { dictationId: "d1", phase: "transcribing" });
+    refused.dictation.report(refused.target, {
+      dictationId: "d1",
+      phase: "done",
+      text: "Hei",
+      notice,
+    });
+    await wait(10);
+    expect(refused.last()).toMatchObject({ kind: "notice", tone: "error" });
+    refused.dictation.stop();
+  });
+
   test("nothing heard says so, and types nothing", async () => {
     const h = harness();
     h.dictation.start();
@@ -1501,6 +1551,17 @@ describe("dictation platforms", () => {
         text: "hi",
         audio: { mimeType: "text/html", bytes, durationMilliseconds: 1 },
       }),
+    ).toEqual({ dictationId: "d1", phase: "done", text: "hi" });
+    expect(
+      parseDictationReport({
+        dictationId: "d1",
+        phase: "done",
+        text: "hi",
+        notice: "z".repeat(400),
+      }),
+    ).toEqual({ dictationId: "d1", phase: "done", text: "hi", notice: "z".repeat(300) });
+    expect(
+      parseDictationReport({ dictationId: "d1", phase: "done", text: "hi", notice: 3 }),
     ).toEqual({ dictationId: "d1", phase: "done", text: "hi" });
   });
 
