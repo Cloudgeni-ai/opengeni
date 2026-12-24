@@ -267,7 +267,7 @@ describe("retained conversation views", () => {
   });
 
   test("a command kept from an earlier conversation is not judged by the one open now", async () => {
-    const OTHER_SESSION_ID = "00000000-0000-4000-8000-0000000000bb";
+    const OTHER_SESSION_ID: string = "00000000-0000-4000-8000-0000000000bb";
     const goals: Record<string, SessionGoal> = {
       [SESSION_ID]: fakeGoal({ text: "First conversation" }),
       [OTHER_SESSION_ID]: fakeGoal({ text: "Second conversation" }),
