@@ -886,7 +886,6 @@ mod tests {
             cpu_millis: 1000,
             disk_mib: 1024,
             until_ms: now_ms() + 60_000,
-            by: 1,
         }];
         view.apply(&[keeps.clone()]);
         assert_eq!(view.kept(sandbox), Some(HostId(1)));
