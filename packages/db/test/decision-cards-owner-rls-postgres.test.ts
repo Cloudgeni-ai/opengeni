@@ -219,18 +219,14 @@ test("the idle archive leaves a chat alone while a card in it waits, a private o
 const SYNC = "opengeni_private.sync_decision_card_pushes_v1(uuid)";
 
 describe("the phone alert", () => {
-  test("stays silent, and says so, while the runtime may not queue it", async () => {
+  test("waits for the grant a later release brings", async () => {
     const ada = await signedInOnPhone();
     const { chat, post } = await decisionCardFixture(app.db, owned!.admin, { ada });
     const session = await chat();
-    await owned!.admin.unsafe(`revoke execute on function ${SYNC} from opengeni_app`);
-    try {
-      const { cardId, alerted } = await post(session.id, "Ship 2.4 now?", { priority: 4 });
-      expect(alerted).toEqual([]);
-      expect(await pushes(cardId)).toEqual([]);
-    } finally {
-      await owned!.admin.unsafe(`grant execute on function ${SYNC} to opengeni_app`);
-    }
+    const { cardId, alerted } = await post(session.id, "Ship 2.4 now?", { priority: 4 });
+    expect(alerted).toEqual([]);
+    expect(await pushes(cardId)).toEqual([]);
+    await owned!.admin.unsafe(`grant execute on function ${SYNC} to opengeni_app`);
   });
 
   test("is never queued or dropped by someone who can't see the chat", async () => {

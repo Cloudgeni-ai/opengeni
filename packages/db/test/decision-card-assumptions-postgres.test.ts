@@ -94,13 +94,12 @@ async function setup() {
 }
 
 describe("the list of due cards", () => {
-  test("says so where the database withholds it", async () => {
+  test("waits for the grant a later release brings", async () => {
     const { chat, ask, passes } = await setup();
     const session = await chat();
     const { cardId } = await ask(session.id, "Which box?", minutes(5));
     await passes(cardId);
     const { admin } = shared!;
-    await admin.unsafe(`revoke execute on function ${LIST} from opengeni_app`);
     expect(await decisionCardAssumptionsAvailable(client.db)).toBe(false);
     expect(await listDueDecisionCards(client.db, 10).catch(() => "refused")).toBe("refused");
     await admin.unsafe(`grant execute on function ${LIST} to opengeni_app`);
@@ -112,6 +111,7 @@ describe("the list of due cards", () => {
 
   test("holds only cards that wait, in chats that are open, once their time has come", async () => {
     const { chat, ask, passes, scope, ada, asAda, due, settle } = await setup();
+    await shared!.admin.unsafe(`grant execute on function ${LIST} to opengeni_app`);
     const [open, secret, archived] = [
       await chat(),
       await chat("user_private"),
@@ -287,6 +287,7 @@ describe("in a workspace that turned cards off", () => {
 
   async function turnedOff() {
     const rig = await setup();
+    await shared!.admin.unsafe(`grant execute on function ${LIST} to opengeni_app`);
     const turn = async (settings: Record<string, boolean>) =>
       void (await shared!.admin`
         update workspaces set settings = ${shared!.admin.json(settings)}

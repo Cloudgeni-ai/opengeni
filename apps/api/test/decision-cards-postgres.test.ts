@@ -39,7 +39,7 @@ import { registerDecisionCardTool } from "../src/mcp/decision-card-tool";
 const PERSON: Permission[] = ["workspace:read", "sessions:read", "sessions:control"];
 setDefaultTimeout(60_000);
 
-/** Lists the cards whose time has come. */
+/** Lists the cards whose time has come; a later release grants it (2233). */
 const LIST = "opengeni_private.list_due_decision_cards_v1(integer)";
 
 let shared: SharedTestDatabase | null = null;
@@ -63,6 +63,7 @@ const workflowClient: SessionWorkflowClient = {
 beforeAll(async () => {
   shared = await acquireSharedTestDatabase("api-decision-cards");
   if (!shared) throw new Error("Real PostgreSQL is required");
+  await shared.admin.unsafe(`grant execute on function ${LIST} to opengeni_app`);
   client = createDb(shared.appUrl, { max: 8 });
   deps = {
     settings: testSettings({
@@ -1458,21 +1459,22 @@ describe("what the tool returns and refuses", () => {
     const release = await agent();
     const { admin } = shared!;
     const sync = "opengeni_private.sync_decision_card_pushes_v1(uuid)";
-    // Where the database withholds it, no alert goes out, and none is claimed.
-    await admin.unsafe(`revoke execute on function ${sync} from opengeni_app`);
+    // Until a later release grants it, no alert goes out, and none is claimed.
+    expect(await release.tool({ action: "post", key: "a", card: card("A?") })).toMatchObject({
+      position: 1,
+      phoneAlerted: false,
+    });
+    await admin.unsafe(`grant execute on function ${sync} to opengeni_app`);
     try {
       expect(
-        await release.tool({ action: "post", key: "a", card: card("A?"), priority: 4 }),
+        await release.tool({ action: "post", key: "b", card: card("B?"), priority: 3 }),
       ).toMatchObject({ position: 1, phoneAlerted: false });
+      expect(
+        await release.tool({ action: "post", key: "c", card: card("C?"), priority: 4 }),
+      ).toMatchObject({ position: 1, phoneAlerted: true });
     } finally {
-      await admin.unsafe(`grant execute on function ${sync} to opengeni_app`);
+      await admin.unsafe(`revoke execute on function ${sync} from opengeni_app`);
     }
-    expect(
-      await release.tool({ action: "post", key: "b", card: card("B?"), priority: 3 }),
-    ).toMatchObject({ phoneAlerted: false });
-    expect(
-      await release.tool({ action: "post", key: "c", card: card("C?"), priority: 4 }),
-    ).toMatchObject({ phoneAlerted: true });
   });
 });
 

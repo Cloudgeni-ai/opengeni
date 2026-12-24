@@ -80,11 +80,10 @@ test("cards close at their time once the list is granted, and one bad card holds
     create trigger refuse_broken_card before update on decision_cards for each row
       when (new.title = 'Broken' and new.state = 'assumed') execute function refuse_broken_card()`);
 
-  // Where the database withholds the list, the job has nothing to do.
-  const list = "opengeni_private.list_due_decision_cards_v1(integer)";
-  await admin.unsafe(`revoke execute on function ${list} from opengeni_app`);
   expect(await (await job()).hasWork()).toBe(false);
-  await admin.unsafe(`grant execute on function ${list} to opengeni_app`);
+  await admin.unsafe(
+    "grant execute on function opengeni_private.list_due_decision_cards_v1(integer) to opengeni_app",
+  );
   const worker = await job();
   expect(await worker.hasWork()).toBe(true);
   await worker.start();

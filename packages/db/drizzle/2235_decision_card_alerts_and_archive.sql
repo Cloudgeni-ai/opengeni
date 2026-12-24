@@ -1,20 +1,15 @@
 -- deployment-mode: rolling
 -- online-safety-exception: nonconcurrent-index: decision_cards holds a few rows per deployment, since decision cards are off by default, and the partial index holds only decisions that still wait
--- What decision cards needed from a release that knows them everywhere:
+-- Decision cards that wait where nobody can answer them, and chats that wait
+-- for a decision:
 --
--- 1. The runtime role may call sync_decision_card_pushes_v1, which 2143 created
---    withheld, so a decision that lands first in a person's stack alerts their
---    phone. It may also call list_due_decision_cards_v1, which 2233 created
---    withheld, so a card closes with what its agent said it would go on with
---    when that time comes. The previous release already accepts both granted or
---    withheld and checks before each use, so they start with this grant too.
---
--- 2. list_due_decision_cards_v1 also lists every decision that still waits in a
+-- 1. list_due_decision_cards_v1 also lists every decision that still waits in a
 --    workspace that turned cards off, whatever its time: nobody can see, answer
 --    or withdraw it there, so the worker takes it back and tells its agent. The
 --    previous release reads such a card and leaves it, unless its time has come.
+--    The runtime still may not call the list (2233), and nothing here grants it.
 --
--- 3. A chat with a decision its person hasn't answered is no longer archived for
+-- 2. A chat with a decision its person hasn't answered is no longer archived for
 --    being idle, like a chat with a pending question. Until now the card left
 --    the stack with its chat, without a word to anyone. The routine is 2156's,
 --    with that one condition added. Where cards are turned off nobody can
@@ -26,29 +21,6 @@
 -- candidates. CREATE OR REPLACE keeps the owner, ACL and signature and takes
 -- no table lock. The one new index holds up writes to decision_cards while it is
 -- built, over a few rows. Rerunning changes nothing.
-
-DO $decision_card_runtime_grant$
-DECLARE
-  application_role text;
-  routine text;
-BEGIN
-  FOR application_role IN
-    SELECT role_value.rolname
-    FROM pg_catalog.jsonb_array_elements_text(
-      coalesce(nullif(current_setting('opengeni.migration_application_roles', true), ''), '[]')::jsonb
-    ) configured(value)
-    JOIN pg_catalog.pg_roles role_value ON role_value.rolname = configured.value
-    UNION SELECT 'opengeni_app'
-      WHERE EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'opengeni_app')
-  LOOP
-    FOREACH routine IN ARRAY ARRAY[
-      'sync_decision_card_pushes_v1(uuid)', 'list_due_decision_cards_v1(integer)'
-    ] LOOP
-      EXECUTE pg_catalog.format(
-        'GRANT EXECUTE ON FUNCTION opengeni_private.%s TO %I', routine, application_role);
-    END LOOP;
-  END LOOP;
-END $decision_card_runtime_grant$;
 
 SET LOCAL lock_timeout = '5s';
 
