@@ -10,6 +10,7 @@ import {
   type EmbeddedHumanInputClientOverride,
 } from "../session-context";
 import { isActionableHumanInputRequest } from "../human-input";
+import { AnswerNotUsedError, answerNotUsedReason, typedAnswerText } from "../answer-not-used";
 import { forgetSessionHumanInputDrafts, pruneHumanInputDrafts } from "../human-input-draft-store";
 import { deniesRetainedView, useRetainedSessionView } from "./session-view-cache";
 import {
@@ -98,11 +99,26 @@ export function useHumanInputRequests(
   const [respondingRequestId, setRespondingRequestId] = useState<string | null>(null);
   const [deadlineVersion, setDeadlineVersion] = useState(0);
   const respondingRequestRef = useRef<string | null>(null);
+  // The last send that failed without a reply. It may have been saved, so the
+  // same answer again keeps its id. It can hold a secret: drop it when done.
+  const unconfirmedRef = useRef<{ requestId: string; content: string; id: string } | null>(null);
 
   useEffect(() => {
     respondingRequestRef.current = null;
+    unconfirmedRef.current = null;
     setRespondingRequestId(null);
   }, [sessionId, workspaceId]);
+  useEffect(() => {
+    const unconfirmed = unconfirmedRef.current;
+    if (
+      unconfirmed &&
+      loadedRequests &&
+      respondingRequestRef.current === null &&
+      !loadedRequests.some((request) => request.id === unconfirmed.requestId)
+    ) {
+      unconfirmedRef.current = null;
+    }
+  }, [loadedRequests]);
   useEffect(() => {
     if (!sessionId || !enabled) return;
     return registerSessionReconciler(sessionId, "human-input", state.refresh);
@@ -153,13 +169,35 @@ export function useHumanInputRequests(
       if (!sessionId || respondingRequestRef.current !== null) return null;
       respondingRequestRef.current = requestId;
       setRespondingRequestId(requestId);
+      const content = JSON.stringify(response);
+      const previous = unconfirmedRef.current;
+      const attempt =
+        previous?.requestId === requestId && previous.content === content
+          ? previous
+          : { requestId, content, id: globalThis.crypto.randomUUID() };
+      unconfirmedRef.current = attempt;
+      let settled = false;
       try {
-        const event = await mutation.run(() =>
-          client.submitHumanInputResponse(workspaceId, sessionId, requestId, response, {
-            clientEventId: globalThis.crypto.randomUUID(),
-          }),
-        );
-        if (event) await state.refresh();
+        const event = await mutation.run(async () => {
+          const accepted = await client.submitHumanInputResponse(
+            workspaceId,
+            sessionId,
+            requestId,
+            response,
+            { clientEventId: attempt.id },
+          );
+          settled = true;
+          if (unconfirmedRef.current === attempt) unconfirmedRef.current = null;
+          const reason = answerNotUsedReason(accepted, response, attempt.id);
+          if (reason) {
+            const request = (loadedRequests ?? retainedRequests)?.find(
+              (each) => each.id === requestId,
+            );
+            throw new AnswerNotUsedError(reason, typedAnswerText(request, response));
+          }
+          return accepted;
+        });
+        if (event || settled) await state.refresh();
         return event;
       } finally {
         if (respondingRequestRef.current === requestId) {
@@ -168,7 +206,7 @@ export function useHumanInputRequests(
         }
       }
     },
-    [client, mutation, sessionId, state, workspaceId],
+    [client, loadedRequests, mutation, retainedRequests, sessionId, state, workspaceId],
   );
 
   const now = Date.now();

@@ -24,9 +24,11 @@ export class JoinedReads<T> {
     joined.next = new Promise<void>((resolve) => setTimeout(resolve, wait)).then(async () => {
       // Closed before it is sent: whoever asks from here on gets a later read.
       joined.next = null;
-      joined.startedAt = performance.now();
+      const startedAt = performance.now();
+      joined.startedAt = startedAt;
       const forget = setTimeout(() => {
-        if (!joined.next && this.entries.get(key) === joined) this.entries.delete(key);
+        // A later read keeps the key: the one after it has to keep its distance.
+        if (!joined.next && joined.startedAt === startedAt) this.entries.delete(key);
       }, this.spacingMs);
       (forget as { unref?: () => void }).unref?.();
       return await load();

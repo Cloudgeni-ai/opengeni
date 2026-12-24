@@ -24,7 +24,7 @@ use opengeni_agent_proto::v1::{self, StreamChannel, StreamOpen, StreamRole};
 
 use crate::activity::ActivityStamp;
 use crate::codec::RelayMessage;
-use crate::credential::RelayCredential;
+use crate::credential::{RelayCredential, RelayEndpoint};
 use crate::error::{StreamError, StreamResult};
 use crate::transport::{self, RelayTransport};
 
@@ -102,6 +102,8 @@ impl ChannelConfig {
 pub struct RelayChannel {
     config: ChannelConfig,
     transport: Box<dyn RelayTransport>,
+    /// The credential last presented on `transport`.
+    presented: RelayEndpoint,
     /// The next sequence the agent will stamp on an outbound frame.
     send_next_seq: u64,
     /// The next peer frame sequence the agent has not processed yet. This is the
@@ -167,7 +169,7 @@ impl RelayChannel {
             let transport = dial(config.dial_url(&url)).await?;
             let endpoint = config.credential.current().await?;
             if endpoint.url == url {
-                return Self::open_on(transport, config, endpoint.token, resume_from_seq).await;
+                return Self::open_on(transport, config, endpoint, resume_from_seq).await;
             }
             url = endpoint.url;
         }
@@ -181,15 +183,10 @@ impl RelayChannel {
     async fn open_on(
         mut transport: Box<dyn RelayTransport>,
         mut config: ChannelConfig,
-        token: String,
+        presented: RelayEndpoint,
         resume_from_seq: u64,
     ) -> StreamResult<Self> {
-        let open = RelayMessage::Open(StreamOpen {
-            channel: Some(config.channel.clone()),
-            token,
-            role: StreamRole::Agent as i32,
-            resume_from_seq,
-        });
+        let open = stream_open(&config.channel, &presented.token, resume_from_seq);
         transport.send(&open).await?;
 
         // Await the relay's ack (the first inbound message).
@@ -200,6 +197,7 @@ impl RelayChannel {
                 Ok(Self {
                     config,
                     transport,
+                    presented,
                     send_next_seq: 0,
                     recv_next_seq: ack.resume_from_seq.max(resume_from_seq),
                     descriptor,
@@ -246,8 +244,8 @@ impl RelayChannel {
         config: ChannelConfig,
         resume_from_seq: u64,
     ) -> StreamResult<Self> {
-        let token = config.credential.current().await?.token;
-        Self::open_on(transport, config, token, resume_from_seq).await
+        let endpoint = config.credential.current().await?;
+        Self::open_on(transport, config, endpoint, resume_from_seq).await
     }
 
     /// Re-establishes the channel after a transport drop, asking the relay to replay
@@ -283,6 +281,7 @@ impl RelayChannel {
         self.descriptor
             .send_replace(Some(self.config.channel.clone()));
         self.transport = resumed.transport;
+        self.presented = resumed.presented;
         // The ack is the peer replay cursor, never the agent's outbound sequence.
         self.recv_next_seq = resumed.recv_next_seq.max(self.recv_next_seq);
         Ok(())
@@ -297,13 +296,14 @@ impl RelayChannel {
     #[cfg(any(test, feature = "test-support"))]
     pub async fn reconnect_on(&mut self, transport: Box<dyn RelayTransport>) -> StreamResult<()> {
         self.descriptor.send_replace(None);
-        let token = self.config.credential.current().await?.token;
+        let endpoint = self.config.credential.current().await?;
         let resumed =
-            Self::open_on(transport, self.config.clone(), token, self.recv_next_seq).await?;
+            Self::open_on(transport, self.config.clone(), endpoint, self.recv_next_seq).await?;
         self.config.channel = resumed.config.channel;
         self.descriptor
             .send_replace(Some(self.config.channel.clone()));
         self.transport = resumed.transport;
+        self.presented = resumed.presented;
         self.recv_next_seq = resumed.recv_next_seq.max(self.recv_next_seq);
         Ok(())
     }
@@ -378,13 +378,27 @@ impl RelayChannel {
     /// Receives the next inbound relay message (a client→agent frame or input).
     /// `Ok(None)` on a clean close.
     ///
+    /// While waiting it also renews the connection: when the credential was
+    /// replaced it presents the new token, so the relay does not end the
+    /// connection when the earlier token expires. A relay without renewal ignores
+    /// that message. Cancelling this and calling it again is safe.
+    ///
     /// # Errors
     ///
     /// [`StreamError::Transport`] on a drop, [`StreamError::Protocol`] on a bad
     /// datagram.
     pub async fn recv(&mut self) -> StreamResult<Option<RelayMessage>> {
         loop {
-            let message = self.transport.recv().await?;
+            let presented = &self.presented;
+            let message = tokio::select! {
+                message = self.transport.recv() => message?,
+                token = self.config.credential.replacement(&presented.url, &presented.token) => {
+                    let open = stream_open(&self.config.channel, &token, self.recv_next_seq);
+                    self.transport.send(&open).await?;
+                    self.presented.token = token;
+                    continue;
+                }
+            };
             match message {
                 Some(RelayMessage::Frame(frame)) if frame.seq < self.recv_next_seq => {
                     // A reconnect replay can overlap the last delivered frame. Never
@@ -417,19 +431,38 @@ impl RelayChannel {
 
     /// Replaces the transport (test seam: inject a [`MockTransport`] without a real
     /// relay dial).
+    ///
+    /// # Panics
+    ///
+    /// When `config` has no credential yet.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn with_transport(config: ChannelConfig, transport: Box<dyn RelayTransport>) -> Self {
         let (descriptor, _) = tokio::sync::watch::channel(Some(config.channel.clone()));
+        let presented = config
+            .credential
+            .latest()
+            .expect("the test channel has a credential");
         Self {
             config,
             transport,
+            presented,
             send_next_seq: 0,
             recv_next_seq: 0,
             descriptor,
             reconnect_transports: std::collections::VecDeque::new(),
         }
     }
+}
+
+/// The agent's `StreamOpen`: the first message of a connection, and its renewal.
+fn stream_open(channel: &StreamChannel, token: &str, resume_from_seq: u64) -> RelayMessage {
+    RelayMessage::Open(StreamOpen {
+        channel: Some(channel.clone()),
+        token: token.to_string(),
+        role: StreamRole::Agent as i32,
+        resume_from_seq,
+    })
 }
 
 /// Current unix-epoch milliseconds, saturated.
@@ -877,5 +910,52 @@ mod tests {
             drop(stamp);
             assert_eq!(activity.moving(SILENCE), 0, "{kind:?} closed");
         }
+    }
+
+    #[tokio::test]
+    async fn an_open_stream_presents_each_replaced_credential_once() {
+        let (agent_side, relay_side) = MockTransport::pair();
+        let relay = tokio::spawn(relay_double(relay_side, true));
+        let config = config();
+        let credential = config.credential.clone();
+        let url = "wss://relay.example/stream";
+        let mut channel = RelayChannel::register_on(Box::new(agent_side), config, 0)
+            .await
+            .expect("register");
+        let mut relay = relay.await.expect("join").expect("open").relay_side;
+
+        for token in ["ogr_second", "ogr_third"] {
+            credential.set(relay_endpoint(url, token, None));
+            // The pumps poll `recv` in a select, so it is dropped and called again.
+            for _ in 0..3 {
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(20), channel.recv())
+                        .await
+                        .is_err(),
+                    "a renewal is not a message"
+                );
+            }
+            let renewal = tokio::time::timeout(Duration::from_secs(5), relay.recv())
+                .await
+                .expect("the replaced credential is presented");
+            match renewal.expect("relay side") {
+                Some(RelayMessage::Open(open)) => {
+                    assert_eq!(open.token, token);
+                    assert_eq!(open.role, StreamRole::Agent as i32);
+                    assert_eq!(open.channel.expect("channel").channel_id, "ch-1");
+                }
+                other => panic!("expected the renewal, got {other:?}"),
+            }
+        }
+
+        // A credential for another relay address is for the next connection.
+        credential.set(relay_endpoint("wss://other.example", "ogr_fourth", None));
+        let _ = tokio::time::timeout(Duration::from_millis(20), channel.recv()).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), relay.recv())
+                .await
+                .is_err(),
+            "each token is presented once, and only to its own relay"
+        );
     }
 }

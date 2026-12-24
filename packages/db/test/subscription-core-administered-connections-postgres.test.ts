@@ -1069,7 +1069,7 @@ describe("refresh writers and request custody of both scopes", () => {
   test("an organization administrator's refresh writes through the shared refresh writer with the plan, under the organization's own authority", async () => {
     const { persistSubscriptionCoreAdministratorRefresh } =
       await import("../src/subscription-core-repository");
-    const { setSubscriptionAdministrationSubject } =
+    const { resolveSubscriptionAdministration, setSubscriptionAdministrationSubject } =
       await import("../src/subscription-core/account-administrator");
     const org = await organization();
     const sharedId = await sharedConnection(org, "org-plan");
@@ -1081,20 +1081,29 @@ describe("refresh writers and request custody of both scopes", () => {
       values (${org.accountId}::uuid, ${sharedId}::uuid,
         ${shared.admin.json({ modelCooldowns: { "pro-model": { until: "2999-01-01T00:00:00Z" } } })},
         1, 1)`;
-    const refresh = (subjectId: string, generation: number, plan: string | null) =>
-      withRlsContext(client.db, { accountId: org.accountId, workspaceId: null }, async (tx) => {
-        await setSubscriptionAdministrationSubject(tx, { accountId: org.accountId, subjectId });
-        return await persistSubscriptionCoreAdministratorRefresh(tx, {
-          provider: FAKE_API_KEY_PROVIDER,
-          accountId: org.accountId,
-          connectionId: sharedId,
-          expectedRefreshGeneration: generation,
-          credentialEncrypted: credential("sk-org-plan-2"),
-          expiresAt: null,
-          lastRefreshAt: new Date(),
-          planType: plan,
-        });
+    const refresh = async (subjectId: string, generation: number, plan: string | null) => {
+      const administration = await resolveSubscriptionAdministration({
+        accountId: org.accountId,
+        subjectId,
       });
+      return withRlsContext(
+        client.db,
+        { accountId: org.accountId, workspaceId: null },
+        async (tx) => {
+          await setSubscriptionAdministrationSubject(tx, administration);
+          return await persistSubscriptionCoreAdministratorRefresh(tx, {
+            provider: FAKE_API_KEY_PROVIDER,
+            accountId: org.accountId,
+            connectionId: sharedId,
+            expectedRefreshGeneration: generation,
+            credentialEncrypted: credential("sk-org-plan-2"),
+            expiresAt: null,
+            lastRefreshAt: new Date(),
+            planType: plan,
+          });
+        },
+      );
+    };
     const stored = async () => {
       const [row] = await shared.admin<
         { plan_type: string | null; generation: number; cooldowns: unknown }[]

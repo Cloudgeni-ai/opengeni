@@ -57,7 +57,7 @@ import {
   type ChatReasoning,
 } from "./chat-reasoning";
 import { anthropicMessagesFetch, instrumentedModelFetch } from "./model-provider-client";
-import { modelRouteReporter } from "./model-request-capture";
+import { modelRouteReporter } from "./model-call-lifecycle";
 import { RouteFallbackModel, type ModelRouteFallback } from "./model-route-fallback";
 import { CODEX_MODEL_ID_PREFIX, classifyEncryptedArtifactRejection } from "@opengeni/codex";
 import { XAI_SUBSCRIPTION_MODEL_ID_PREFIX } from "@opengeni/xai-subscription";
