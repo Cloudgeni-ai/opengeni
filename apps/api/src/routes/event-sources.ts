@@ -107,7 +107,7 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
       await withSlackSourceSharing(
         db,
         { accountId: grant.accountId, workspaceId },
-        await listEventSources(db, workspaceId, viewer.subjectId),
+        await listEventSources(db, workspaceId, viewer.privateSubject),
       ),
     );
     return c.json(
@@ -155,7 +155,7 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
         settings: deps.settings,
         ...(deps.eventSourceFetch ? { fetch: deps.eventSourceFetch } : {}),
       },
-      { accountId: grant.accountId, workspaceId, ownerSubjectId: viewer.subjectId },
+      { accountId: grant.accountId, workspaceId, ownerSubjectId: viewer.privateSubject },
     );
     c.header("cache-control", "private, no-store");
     return c.json(ListReadyEventSourcesResponse.parse({ sources }));

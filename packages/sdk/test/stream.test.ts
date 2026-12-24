@@ -142,6 +142,34 @@ describe("streamSessionEvents", () => {
     expect(sequences(recovered)).toEqual([1]);
     expect(recoveredTransport.openedAfter).toEqual([0, 0]);
   });
+  test("a failed reconciliation closes its connection before the stream reconnects", async () => {
+    const cancelled: number[] = [];
+    let opens = 0;
+    let reconciliations = 0;
+    const working = scriptedTransport([{ events: [makeEvent(1)] }]);
+    for await (const event of streamSessionEvents(
+      {
+        ...working,
+        openStream: async (after, signal) => {
+          const attempt = ++opens;
+          if (attempt === 2) return await working.openStream(after, signal);
+          return new ReadableStream<Uint8Array>({ cancel: () => void cancelled.push(attempt) });
+        },
+      },
+      {
+        ...FAST,
+        beforeLive: () => {
+          reconciliations += 1;
+          if (reconciliations === 1) throw new TypeError("fetch failed");
+        },
+      },
+    )) {
+      expect(event.sequence).toBe(1);
+      break;
+    }
+    expect(opens).toBe(2);
+    expect(cancelled).toEqual([1]);
+  });
   test("reconnects when an established stream stops delivering heartbeat bytes", async () => {
     const controller = new AbortController();
     const transport = scriptedTransport([

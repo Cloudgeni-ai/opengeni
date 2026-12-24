@@ -25,6 +25,7 @@ import {
   resolveAgentToolFamilies,
   resolveAgentMediaToolSurface,
   resolveWorkspaceAgentHumanInputEnabled,
+  resolveWorkspaceDecisionCardsEnabled,
   resolveWorkspaceSessionToolDefaults,
   workspaceSettingsAllowCreditModels,
   type AgentFunctionToolName,
@@ -476,6 +477,21 @@ function sessionHasSkills(session: Session, context: SessionEffectiveToolsContex
 
 const HARNESS_CONTROL_TOOLS: ReadonlySet<string> = new Set(HARNESS_CONTROL_FIRST_PARTY_TOOLS);
 
+/**
+ * Whether a chat's agent has `decision_card`: its workspace has decision cards
+ * on, and no other agent started the chat (such a chat reports to that agent,
+ * which posts the card). The API's tool list and the projection both ask here.
+ */
+export function sessionListsDecisionCards(session: {
+  parentSessionId: string | null;
+  workspaceSettings: unknown;
+}): boolean {
+  return (
+    session.parentSessionId === null &&
+    resolveWorkspaceDecisionCardsEnabled(session.workspaceSettings)
+  );
+}
+
 /** The server can prove attachment policy, not successful future provider calls. */
 export function sessionEffectiveToolProjectionInput(
   session: Session & { agent: NonNullable<Session["agent"]> },
@@ -575,6 +591,14 @@ export function sessionEffectiveToolProjectionInput(
         })
           .firstPartyTools(selectedFirstPartyMcpTools)
           .filter((name) => name !== "set_session_title" || !needsTitle)
+          .filter(
+            (name) =>
+              name !== "decision_card" ||
+              sessionListsDecisionCards({
+                parentSessionId: session.parentSessionId,
+                workspaceSettings: context.workspaceSettings,
+              }),
+          )
       : [];
   const interactionNames = new Set<string>(FIRST_PARTY_IN_PROCESS_TOOL_NAMES);
   const firstPartyModelNames = new Map<FirstPartyMcpToolName, string>();

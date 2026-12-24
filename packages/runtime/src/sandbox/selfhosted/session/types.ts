@@ -191,11 +191,16 @@ export interface SelfhostedSessionDeps {
     noWake?: boolean;
   }) => Promise<SelfhostedOperationAdmission | null>;
   /** The connection instance the agent is live on now, or null when that is
-   * unknown (no live connection). Asked only after a request fails, to tell
-   * an agent connection that was replaced (a new instance) from one briefly
-   * unreachable.
+   * unknown (no live connection). Asked after a request fails, and while one
+   * waits, to tell an agent connection that was replaced (a new instance) from
+   * one briefly unreachable.
    * Without it, the instance resolveOperationAdmission reports is used. */
   liveConnectionInstance?: () => Promise<string | null>;
+  /** The same answer for a request that still waits for its reply, asked every
+   * second. It may share one read among all requests waiting on the machine,
+   * but only a read that starts after it was asked.
+   * Without it, liveConnectionInstance is asked. */
+  waitingConnectionInstance?: () => Promise<string | null>;
   /** Durable session ownership transfer for model-facing exec that outlives its
    * bounded wait. Omitted for direct/Channel-A callers, which remain terminal. */
   adoptBackgroundCommand?: (

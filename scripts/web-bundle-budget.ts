@@ -166,7 +166,10 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     ],
     // 14 Dec 2026: as chat opened directly, plus the featured agent cards (#8916).
     // 22 Dec 2026: as chat opened directly, the named hooks.
-    measured: { raw: 5_832_826, gzip: 1_712_238, files: 173 },
+    // 23 Dec 2026: a person's own shortcuts. Their code joins chunks this page
+    // already had, but shifts how entry-aware splitting groups the transcript's
+    // Markdown and motion code: two files more than main's 176, bytes unchanged.
+    measured: { raw: 5_813_111, gzip: 1_707_708, files: 178 },
   },
   {
     name: "sign-in page",

@@ -147,13 +147,28 @@ describe("proxy re-streaming", () => {
     expect(text).toContain('"sequence":2');
   });
 
-  test("resumeSequenceFromRequest reads after param, then Last-Event-ID", () => {
+  test("resumeSequenceFromRequest resumes from the further of after and Last-Event-ID", () => {
     expect(resumeSequenceFromRequest(new Request("https://app.test/stream?after=42"))).toBe(42);
     expect(
       resumeSequenceFromRequest(
         new Request("https://app.test/stream", { headers: { "Last-Event-ID": "17" } }),
       ),
     ).toBe(17);
+    // An EventSource reconnects with its original URL plus the last id it saw.
+    for (const [after, seen, resume] of [
+      ["5", "17", 17],
+      ["42", "17", 42],
+      ["5", "junk", 5],
+      ["junk", "17", 17],
+    ] as const) {
+      expect(
+        resumeSequenceFromRequest(
+          new Request(`https://app.test/stream?after=${after}`, {
+            headers: { "Last-Event-ID": seen },
+          }),
+        ),
+      ).toBe(resume);
+    }
     expect(resumeSequenceFromRequest(new Request("https://app.test/stream?after=junk"))).toBe(0);
     expect(resumeSequenceFromRequest(new Request("https://app.test/stream?after=-3"))).toBe(0);
     expect(resumeSequenceFromRequest(new Request("https://app.test/stream"))).toBe(0);

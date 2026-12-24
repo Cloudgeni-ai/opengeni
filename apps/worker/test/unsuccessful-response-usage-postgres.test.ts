@@ -235,3 +235,72 @@ test("an interrupted response records an estimate of what the provider bills, ma
     SELECT count(*)::text AS count FROM credit_ledger_entries WHERE account_id=${scope.accountId}`;
   expect(Number(ledger!.count)).toBe(0);
 });
+
+test("an interrupted response keeps the input the provider reported and adds its streamed output", async () => {
+  const scope = await workspace();
+  const turn = await session(scope);
+  const entry = (inputTokens: number, outputTokens: number) => ({
+    inputTokens,
+    outputTokens,
+    totalTokens: inputTokens + outputTokens,
+    inputTokensDetails: { cached_tokens: 1_000 },
+  });
+  const base = { status: "interrupted" as const, responseId: "msg_1" };
+  const response = {
+    id: "msg_1",
+    usage: {
+      ...entry(3_000, 41),
+      inputTokensDetails: { cached_tokens: 2_000 },
+      requestUsageEntries: [entry(1_400, 40), entry(1_600, 1)],
+    },
+  };
+  const calibration = {
+    calibration: { lastInputTokens: 9_999, partsScale: 3 },
+    contextParts: [9_999],
+  };
+  expect(await record(scope, turn, { ...base, streamedText: "", response }, calibration)).toBe(
+    true,
+  );
+  expect(
+    await record(
+      scope,
+      turn,
+      {
+        ...base,
+        responseId: "msg_2",
+        streamedText: "Half of an answer that the cancellation cut",
+        response: { ...response, id: "msg_2" },
+      },
+      calibration,
+    ),
+  ).toBe(true);
+  const [exact, estimated] = await shared.admin<
+    Array<{
+      source_key: string;
+      usage_estimated: boolean;
+      input_tokens: string;
+      cached_tokens: string;
+      output_tokens: string;
+      priced_cost_micros: string;
+      estimated_provider_cost_micros: string;
+    }>
+  >`SELECT source_key, usage_estimated, input_tokens, cached_tokens, output_tokens,
+       priced_cost_micros, estimated_provider_cost_micros
+     FROM model_call_facts WHERE workspace_id=${scope.workspaceId} ORDER BY source_key`;
+  expect(exact).toMatchObject({
+    source_key: "msg_1",
+    usage_estimated: true,
+    input_tokens: "3000",
+    cached_tokens: "2000",
+    output_tokens: "41",
+    priced_cost_micros: "0",
+  });
+  const added = Number(estimated!.output_tokens) - 41;
+  expect(added).toBeGreaterThan(0);
+  expect(estimated).toMatchObject({ source_key: "msg_2", input_tokens: "3000" });
+  // The added output is priced too, at $20/M.
+  expect(
+    Number(estimated!.estimated_provider_cost_micros) -
+      Number(exact!.estimated_provider_cost_micros),
+  ).toBe(added * 20);
+});
