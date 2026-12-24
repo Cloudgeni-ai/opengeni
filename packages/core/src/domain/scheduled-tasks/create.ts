@@ -52,6 +52,7 @@ import {
 import { prepareExternalLinkTaskAdmission } from "../../application/external-link-work-admission";
 import { requirePersonalWorkspaceOpenToNewWork } from "../../application/organization-privacy";
 import { resolveTurnBillingOrigin } from "../../billing-origin";
+import { assertReasoningEffortOffered } from "../../default-session-model";
 import type { ObjectStorageDependency } from "../../dependencies";
 import { currentSiteSessionOrigin, withSiteOriginMetadata } from "../../site-session-origin";
 import { settingsWithEnabledCapabilityMcpServers } from "../capabilities/runtime-servers";
@@ -236,6 +237,13 @@ export async function createValidatedScheduledTask(input: {
     workspaceId: input.grant.workspaceId,
     workspaceRun,
   });
+  // Without a model the run resolves one, and its effort is fitted then.
+  if (validatedAgentConfig.model)
+    assertReasoningEffortOffered(
+      input.settings,
+      validatedAgentConfig.model,
+      validatedAgentConfig.reasoningEffort,
+    );
   // Nobody starts a new schedule in a Personal workspace the organization
   // turned off; schedules made before keep running. Checked after the
   // model allow-list guard, which must reject a curated-out model first.

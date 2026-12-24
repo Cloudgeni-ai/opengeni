@@ -82,6 +82,7 @@ import { resolveTurnBillingOrigin } from "../../billing-origin";
 import { requireLimit } from "../../billing/limits";
 import {
   admissibleWorkspaceModel,
+  assertReasoningEffortOffered,
   fitInheritedReasoningEffort,
   resolveCallerWorkspaceModelSelections,
   resolveDefaultSessionModel,
@@ -1212,6 +1213,9 @@ async function createSessionForRequestInFileScope(
       }
     }
   });
+  // A keyed repair keeps what its shell already accepted.
+  if (retainedKeyedShellModel === null)
+    assertReasoningEffortOffered(settings, model, payload.reasoningEffort);
   // An inherited effort belongs to another model (the parent's) or to no model
   // (the deployment default), so fit it to the model this session runs.
   const inheritedReasoningEffort = fitInheritedReasoningEffort(

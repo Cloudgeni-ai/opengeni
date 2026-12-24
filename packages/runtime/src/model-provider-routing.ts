@@ -15,6 +15,7 @@ import {
   configuredProviders,
   modelRouteMeetsResidencyRequirement,
   organizationCompatibleConnectionIdOf,
+  providerSendsDeclaredReasoning,
   resolveModelProvider,
 } from "@opengeni/config";
 import {
@@ -826,11 +827,7 @@ function declaredReasoningFor(
   provider: ResolvedModelProvider,
   configured: ConfiguredModel,
 ): DeclaredModelReasoning | undefined {
-  return provider.kind === "direct-compatible-workspace" ||
-    provider.kind === "direct-compatible-organization" ||
-    (provider.bedrock && provider.api === "chat")
-    ? configured.capabilities.reasoning
-    : undefined;
+  return providerSendsDeclaredReasoning(provider) ? configured.capabilities.reasoning : undefined;
 }
 
 /**
