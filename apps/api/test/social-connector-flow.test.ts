@@ -500,6 +500,60 @@ describe("social connector end-to-end flow", () => {
         );
       });
 
+  for (const meanwhile of ["another account", "disconnect"] as const)
+    test(`x: ${meanwhile} while a request is refused with 401 stays in place`, async () => {
+      if (!available) return;
+      const workspace = await freshWorkspace();
+      const key = environmentsEncryptionKeyBytes(settings)!;
+      const store = async (account: string) =>
+        await upsertSocialOAuthConnection(client.db, {
+          ...workspace,
+          subjectId: "operator",
+          provider: "x",
+          accountHandle: account,
+          externalAccountId: `id-${account}`,
+          scopes: ["tweet.read"],
+          credentialEncrypted: encryptEnvironmentValue(
+            key,
+            JSON.stringify({
+              provider: "x",
+              accessToken: `${account}-access`,
+              tokenType: "Bearer",
+            }),
+          ),
+        });
+      const connection = await store("first");
+      const ref = {
+        workspaceId: workspace.workspaceId,
+        connectionId: connection.id,
+        subjectId: "operator",
+      };
+      const providerFetch: SocialProviderFetch = async () => {
+        if (meanwhile === "another account") expect((await store("second")).id).toBe(connection.id);
+        else
+          await updateSocialConnectionCredential(client.db, {
+            ...ref,
+            credentialEncrypted: null,
+            status: "disabled",
+          });
+        return Response.json({ title: "Unauthorized" }, { status: 401 });
+      };
+      await expect(
+        socialSearchLive({ db: client.db, settings, providerFetch }, ref, { query: "anything" }),
+      ).rejects.toThrow("reconnect the social connection");
+      const after = await loadSocialConnectionCredential(
+        client.db,
+        ref.workspaceId,
+        ref.connectionId,
+        ref.subjectId,
+      );
+      expect(after!.connection).toMatchObject(
+        meanwhile === "disconnect"
+          ? { status: "disabled" }
+          : { status: "connected", accountHandle: "second" },
+      );
+    });
+
   test("x: search, mentions, and reply run the full loop", async () => {
     if (!available) return;
     const workspace = await freshWorkspace();

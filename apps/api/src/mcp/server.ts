@@ -513,7 +513,7 @@ export function buildOpenGeniMcpServer(
   // Only where an Opengeni Slack bot is installed or shared: elsewhere the
   // tools can only fail, and listing them hides the Slack Connect card.
   if (options.slackBotAvailable !== false)
-    registerSlackBotTools(server, deps, grant, sessionId, json);
+    registerSlackBotTools(server, deps, grant, sessionId, json, options.onAccountUse);
 
   registerFikenTools(server, deps, grant, sessionId, json, options.onAccountUse);
 

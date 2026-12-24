@@ -580,6 +580,13 @@ async function completeSocialConnect(
   return { redirectTo: stored.returnUrl, exactReturn: true };
 }
 
+export type SocialAccess = {
+  connection: SocialConnection;
+  bundle: SocialCredentialBundle;
+  /** The stored form of `bundle`, to tell whether the connection still holds it. */
+  credentialEncrypted: string;
+};
+
 /**
  * Resolves a usable access token for a social connection, refreshing (and
  * persisting the rotated bundle) when the stored token is near expiry. Marks
@@ -589,7 +596,7 @@ async function completeSocialConnect(
 export async function freshSocialAccessToken(
   deps: SocialOAuthDeps,
   ref: { workspaceId: string; connectionId: string; subjectId?: string | null },
-): Promise<{ connection: SocialConnection; bundle: SocialCredentialBundle }> {
+): Promise<SocialAccess> {
   const { db, settings } = deps;
   const loaded = await loadSocialConnectionCredential(
     db,
@@ -614,7 +621,11 @@ export async function freshSocialAccessToken(
     decryptEnvironmentValue(key, loaded.credentialEncrypted),
   );
   if (!socialTokenNeedsRefresh(bundle, new Date())) {
-    return { connection: loaded.connection, bundle };
+    return {
+      connection: loaded.connection,
+      bundle,
+      credentialEncrypted: loaded.credentialEncrypted,
+    };
   }
   if (!bundle.refreshToken) {
     await markNeedsReauth(deps, ref, loaded.credentialEncrypted);
@@ -659,7 +670,11 @@ export async function freshSocialAccessToken(
       );
       if (!socialTokenNeedsRefresh(winner, new Date())) {
         deps.onAccountUse?.(socialAccountKey(reloaded.connection));
-        return { connection: reloaded.connection, bundle: winner };
+        return {
+          connection: reloaded.connection,
+          bundle: winner,
+          credentialEncrypted: reloaded.credentialEncrypted,
+        };
       }
     }
     await markNeedsReauth(deps, ref, loaded.credentialEncrypted);
@@ -678,6 +693,7 @@ export async function freshSocialAccessToken(
     ...(token.expiresAt ? { expiresAt: token.expiresAt } : {}),
     ...(token.scope ? { scope: token.scope } : bundle.scope ? { scope: bundle.scope } : {}),
   };
+  const credentialEncrypted = encryptEnvironmentValue(key, JSON.stringify(refreshed));
   const connection =
     (await updateSocialConnectionCredential(db, {
       workspaceId: ref.workspaceId,
@@ -685,11 +701,11 @@ export async function freshSocialAccessToken(
       ...(ref.subjectId !== undefined ? { subjectId: ref.subjectId } : {}),
       // A reconnect or disconnect that finished meanwhile stays as it is.
       expectedCredentialEncrypted: loaded.credentialEncrypted,
-      credentialEncrypted: encryptEnvironmentValue(key, JSON.stringify(refreshed)),
+      credentialEncrypted,
       status: "connected",
       tokenMetadata: publicTokenMetadata(refreshed),
     })) ?? loaded.connection;
-  return { connection, bundle: refreshed };
+  return { connection, bundle: refreshed, credentialEncrypted };
 }
 
 // A person's X or Reddit row is reused when they connect another account.
@@ -700,13 +716,13 @@ function socialAccountKey(connection: SocialConnection): string {
 export async function markNeedsReauth(
   deps: SocialOAuthDeps,
   ref: { workspaceId: string; connectionId: string; subjectId?: string | null },
-  expectedCredentialEncrypted?: string,
+  expectedCredentialEncrypted: string,
 ): Promise<void> {
   await updateSocialConnectionCredential(deps.db, {
     workspaceId: ref.workspaceId,
     connectionId: ref.connectionId,
     ...(ref.subjectId !== undefined ? { subjectId: ref.subjectId } : {}),
-    ...(expectedCredentialEncrypted !== undefined ? { expectedCredentialEncrypted } : {}),
+    expectedCredentialEncrypted,
     status: "needs_reauth",
   });
 }

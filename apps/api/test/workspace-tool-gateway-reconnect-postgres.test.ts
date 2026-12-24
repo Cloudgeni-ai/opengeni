@@ -7,6 +7,9 @@ import {
   FIKEN_CREDENTIAL_LABEL,
   FIKEN_CREDENTIAL_ROLE,
   FIKEN_PROVIDER_DOMAIN,
+  OPENGENI_SLACK_BOT_CREDENTIAL_LABEL,
+  OPENGENI_SLACK_BOT_CREDENTIAL_ROLE,
+  OPENGENI_SLACK_BOT_REQUIRED_SCOPES,
 } from "@opengeni/contracts";
 import {
   accessGrantAuthorizationFromContext,
@@ -23,6 +26,7 @@ import {
   designateSubscriptionCoreCodexApps,
   encryptEnvironmentValue,
   ensureManagedAccessForUser,
+  revokeConnection,
   updateConnection,
   updateConnectorToolPermissionPolicies,
   upsertSocialOAuthConnection,
@@ -497,6 +501,7 @@ describe("a built-in tool's account changes between two pages of an app's data s
     const url = "https://api.opengeni.test/mcp";
     const settings = testSettings({
       environmentsEncryptionKey: key.toString("base64"),
+      slackClientId: "test-client",
       mcpServers: [{ id: "opengeni", url, cacheToolsList: false }],
     }) as Settings;
     return {
@@ -607,6 +612,74 @@ describe("a built-in tool's account changes between two pages of an app's data s
           expect((await page({}, args)).isError).not.toBe(true);
         }
         expect(sent).toEqual(["Bearer first", "Bearer second"]);
+      } finally {
+        await deleteWorkspace(db, grant.workspaceId);
+      }
+    }, 60_000);
+
+  for (const change of ["another team", "the same bot again", "nothing"] as const)
+    test(`Slack bot, ${change}`, async () => {
+      if (!client) return;
+      const sent: string[] = [];
+      const { db, grant, encrypt, page } = await syncFixture("slack_bot_list_users", {
+        slackFetch: async (_input: unknown, init?: RequestInit) => {
+          sent.push(new Headers(init?.headers).get("authorization") ?? "none");
+          return Response.json({ ok: true, members: [], response_metadata: { next_cursor: "" } });
+        },
+      });
+      const teams = { first: crypto.randomUUID(), second: crypto.randomUUID() };
+      const install = async (team: "first" | "second", token: string) => {
+        const suffix = teams[team].slice(0, 8).toUpperCase();
+        return await createConnection(db, {
+          accountId: grant.accountId,
+          workspaceId: grant.workspaceId,
+          subjectId: null,
+          providerDomain: "slack.com",
+          kind: "app_install",
+          credentialEncrypted: encrypt({ headers: { authorization: `Bearer ${token}` } }),
+          grantedScopes: [...OPENGENI_SLACK_BOT_REQUIRED_SCOPES],
+          verifiedInstallAt: new Date(),
+          verifiedInstallVersion: 1,
+          metadata: {
+            credentialRole: OPENGENI_SLACK_BOT_CREDENTIAL_ROLE,
+            credentialLabel: OPENGENI_SLACK_BOT_CREDENTIAL_LABEL,
+            slackTeamId: `T${suffix}`,
+            slackTeamName: team,
+            botId: `B${suffix}`,
+            botUserId: `U${suffix}`,
+            botDisplayName: "Opengeni",
+            verifiedAt: new Date().toISOString(),
+          },
+        });
+      };
+      try {
+        const bot = await install("first", "first");
+        const run: AppSyncRunAccount = {};
+        expect((await page(run, {})).isError).not.toBe(true);
+        if (change === "another team") {
+          await revokeConnection(db, grant.workspaceId, bot.id, grant.subjectId);
+          await install("second", "second");
+        }
+        if (change === "the same bot again")
+          await updateConnection(db, {
+            workspaceId: grant.workspaceId,
+            connectionId: bot.id,
+            visibleToSubjectId: grant.subjectId,
+            credentialEncrypted: encrypt({ headers: { authorization: "Bearer second" } }),
+            verifiedInstallAt: new Date(),
+            verifiedInstallVersion: bot.version + 1,
+            updatedBySubjectId: grant.subjectId,
+          });
+        if (change === "another team") {
+          await expect(page(run, {})).rejects.toThrow("The connected account changed");
+          expect(sent).toEqual(["Bearer first"]);
+          // The next run uses the new account.
+          expect((await page({}, {})).isError).not.toBe(true);
+        } else expect((await page(run, {})).isError).not.toBe(true);
+        expect(sent).toEqual([
+          "Bearer first",
+          change === "nothing" ? "Bearer first" : "Bearer second",
+        ]);
       } finally {
         await deleteWorkspace(db, grant.workspaceId);
       }
