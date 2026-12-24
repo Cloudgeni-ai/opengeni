@@ -755,6 +755,28 @@ export const SCENARIOS: readonly Scenario[] = [
         },
       }),
     },
+    // The pause before the next try ends with the person: no request is made for the old one.
+    ...(["stopped", "steered"] as const).map((person): Scenario => ({
+      name: `${name}, ${person} before the next try`,
+      apis: every,
+      script: (chat) => ({
+        replies: [
+          { calls: [{ id: "c1", name: "step" }] },
+          { text: ["Half an ans"], end, whileStreaming: () => chat.stored(delta) },
+          { text: ["Status: fine."] },
+        ],
+        tools: { step },
+        play: async () => {
+          await chat.turn();
+          if (person === "stopped") {
+            await chat.stop();
+            await chat.turn();
+            await chat.send("What is the status?");
+          } else await chat.send("What is the status?", "steer");
+          await chat.turn();
+        },
+      }),
+    })),
     {
       // The call was written in full, but its answer never finished: it must not run.
       name: `${name}, after a tool call`,
