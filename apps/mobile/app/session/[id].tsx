@@ -371,7 +371,7 @@ function LiveSession(props: {
           Alert.alert(
             t("markdown.openArtifact"),
             (error as { status?: unknown } | null)?.status === 404
-              ? t("native.timeline.previews.artifactGone")
+              ? "It was deleted, or it isn't shared with you."
               : error instanceof Error
                 ? error.message
                 : String(error),

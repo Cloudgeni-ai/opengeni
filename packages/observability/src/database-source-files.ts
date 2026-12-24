@@ -100,6 +100,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/event-triggers/subscriptions.ts",
   "packages/db/src/event-triggers/trigger-health.ts",
   "packages/db/src/files/access.ts",
+  "packages/db/src/files/delete.ts",
   "packages/db/src/files/files.ts",
   "packages/db/src/files/retained-screenshots.ts",
   "packages/db/src/files/uploads.ts",
