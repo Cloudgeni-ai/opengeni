@@ -6344,6 +6344,18 @@
       --og-diff-separator: color-mix(in oklch,var(--og-color-fg) 4%,transparent);
     }
   }
+:where(.og-root).\[--og-font-size-sm\:15px\],:where(.og-root) .\[--og-font-size-sm\:15px\] {
+    --og-font-size-sm: 15px;
+  }
+:where(.og-root).\[--og-font-size-xs\:13px\],:where(.og-root) .\[--og-font-size-xs\:13px\] {
+    --og-font-size-xs: 13px;
+  }
+:where(.og-root).\[--og-line-height-sm\:22px\],:where(.og-root) .\[--og-line-height-sm\:22px\] {
+    --og-line-height-sm: 22px;
+  }
+:where(.og-root).\[--og-line-height-xs\:18px\],:where(.og-root) .\[--og-line-height-xs\:18px\] {
+    --og-line-height-xs: 18px;
+  }
 :where(.og-root).\[--og-modal-exit-duration\:200ms\],:where(.og-root) .\[--og-modal-exit-duration\:200ms\] {
     --og-modal-exit-duration: 200ms;
   }
@@ -12336,6 +12348,11 @@
       min-height: calc(var(--spacing) * 11);
     }
   }
+:where(.og-root).pointer-coarse\:min-h-12,:where(.og-root) .pointer-coarse\:min-h-12 {
+    @media (pointer: coarse) {
+      min-height: calc(var(--spacing) * 12);
+    }
+  }
 :where(.og-root).pointer-coarse\:min-h-14,:where(.og-root) .pointer-coarse\:min-h-14 {
     @media (pointer: coarse) {
       min-height: calc(var(--spacing) * 14);
@@ -13596,6 +13613,11 @@
 :where(.og-root).\[\&\>code\]\:text-inherit,:where(.og-root) .\[\&\>code\]\:text-inherit {
     &>code {
       color: inherit;
+    }
+  }
+:where(.og-root).\[\&\>dd\]\:mt-0,:where(.og-root) .\[\&\>dd\]\:mt-0 {
+    &>dd {
+      margin-top: calc(var(--spacing) * 0);
     }
   }
 :where(.og-root).\[\&\>div\]\:py-0,:where(.og-root) .\[\&\>div\]\:py-0 {

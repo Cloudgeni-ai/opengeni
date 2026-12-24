@@ -26,7 +26,6 @@ import {
   ChevronRightIcon,
   InboxIcon,
   SettingsIcon,
-  ShieldCheckIcon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -58,12 +57,14 @@ import { secretSaveTargets } from "@opengeni/react/app/lib/secrets-ui";
 import { DecisionDeck } from "@opengeni/react/app/components/decision-cards/deck";
 import {
   hasInbox,
+  inboxBesideCards,
   inboxItemSessionId,
   inboxLinkAppPath,
   inboxRailBadge,
   useDecisionCards,
   useInbox,
 } from "@opengeni/react/app/lib/inbox";
+import { entriesBesideCards } from "@opengeni/react/decision-cards-model";
 import { inboxEntryNeedsYou } from "@opengeni/sdk";
 import { groupInboxNotes } from "@opengeni/react/app/lib/inbox-groups";
 import {
@@ -246,7 +247,7 @@ export function InboxRoute({ workspaceId, card, view }: InboxSearch & { workspac
   return cards && view !== "more" ? (
     <CardsInbox workspaceId={workspaceId} store={store} askedCardId={card} />
   ) : (
-    <RowsInbox workspaceId={workspaceId} besideCards={cards} />
+    <RowsInbox workspaceId={workspaceId} besideCards={cards ? stack : null} />
   );
 }
 
@@ -257,7 +258,9 @@ function CardsInbox(props: {
 }) {
   const { workspaceId } = props;
   const { accessContext, workspaces } = useAppContext();
-  const { data } = useInbox({ pollMs: 10_000, workspaceId });
+  const inbox = useInbox({ pollMs: 10_000, workspaceId });
+  const { stack } = useDecisionCards();
+  const data = inbox.data && inboxBesideCards(inbox.data, stack);
   const showPurchasePrompts = useShowPurchasePrompts();
   const navigate = useNavigate();
   const { count, updates } = inboxRailBadge(data, (group) =>
@@ -283,11 +286,10 @@ function CardsInbox(props: {
   );
 }
 
-/** Approvals, questions and notes that are not cards; nothing shows when there are none. */
+/** What waits or is new outside the stack; nothing shows when there is none. */
 function MoreInInbox(props: { workspaceId: string; count: number; updates: number }) {
   const { count, updates } = props;
   if (count === 0 && updates === 0) return null;
-  const Icon = count > 0 ? ShieldCheckIcon : BellIcon;
   return (
     <Link
       to="/workspaces/$workspaceId/inbox"
@@ -298,13 +300,13 @@ function MoreInInbox(props: { workspaceId: string; count: number; updates: numbe
         count > 0 ? "font-medium text-fg" : "text-fg-muted",
       )}
     >
-      <Icon aria-hidden="true" className="size-4 shrink-0" />
+      <BellIcon aria-hidden="true" className="size-4 shrink-0" />
       <span className="min-w-0 flex-1">
         {count === 0
           ? "New updates"
           : count === 1
-            ? "1 approval or question is waiting"
-            : `${count} approvals and questions are waiting`}
+            ? "1 more thing needs you"
+            : `${count} more things need you`}
       </span>
       <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-fg-muted" />
     </Link>
@@ -334,7 +336,14 @@ function InboxSettingsButton({ workspaceId }: { workspaceId: string }) {
   );
 }
 
-function RowsInbox({ workspaceId, besideCards }: { workspaceId: string; besideCards: boolean }) {
+function RowsInbox({
+  workspaceId,
+  besideCards,
+}: {
+  workspaceId: string;
+  /** The person's stack of cards, when this shows what isn't in it. */
+  besideCards: ReturnType<typeof useDecisionCards>["stack"];
+}) {
   const context = useAppContext();
   const navigate = useNavigate();
   const inbox = useInbox({ pollMs: 10_000, workspaceId });
@@ -346,7 +355,10 @@ function RowsInbox({ workspaceId, besideCards }: { workspaceId: string; besideCa
   const now = Date.now();
 
   const listed = inbox.data?.items;
-  const items = useMemo(() => listed ?? [], [listed]);
+  const items = useMemo(
+    () => [...entriesBesideCards<InboxEntry>(listed ?? [], besideCards)],
+    [listed, besideCards],
+  );
   const { patchItems } = inbox;
   const workspaceNames = useMemo(
     () => new Map(context.workspaces.map((workspace) => [workspace.id, workspace.name])),

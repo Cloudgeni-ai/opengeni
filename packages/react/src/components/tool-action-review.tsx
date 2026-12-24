@@ -455,6 +455,7 @@ function ReviewFacts({
   showStatusDetail: boolean;
 }) {
   const t = useOpenGeniText();
+  const framed = useDecisionFrame() !== null;
   const canOpen = Boolean(onViewDetails && review.detailsAvailable);
   const { selection, samples, moreSamples, sampleIcon, shown, hiddenFields, effects } = reviewFacts(
     canOpen ? review : { ...review, detailsAvailable: false },
@@ -564,7 +565,16 @@ function ReviewFacts({
       {shown.length > 0 ? (
         <dl className="m-0 min-w-0 space-y-3">
           {shown.map((field) => (
-            <div key={field.path} className="min-w-0" data-og-review-field="">
+            <div
+              key={field.path}
+              className={cn(
+                "min-w-0",
+                framed &&
+                  besideLabel(field) &&
+                  "grid grid-cols-[82px_minmax(0,1fr)] items-baseline gap-3 [&>dd]:mt-0",
+              )}
+              data-og-review-field=""
+            >
               <dt className="m-0 break-words text-og-xs text-og-fg-muted">{field.label}</dt>
               <dd className="m-0 mt-0.5 min-w-0 whitespace-pre-wrap break-words text-og-fg [overflow-wrap:anywhere]">
                 {field.protected ? (
@@ -612,6 +622,10 @@ function ReviewFacts({
     </div>
   );
 }
+
+/** Fits on its label's line, as a sender or a subject does and a message doesn't. */
+const besideLabel = (field: { label: string; preview: string }) =>
+  field.label.length <= 14 && field.preview.length <= 120 && !field.preview.includes("\n");
 
 /** "+6 −2 lines", "+1 item", "−3 lines": how much a field's text changes. */
 const CHANGE_COUNT = /^(\+[\d,]+)?(?: ?(−[\d,]+))? (lines?|items?)$/u;

@@ -141,7 +141,7 @@ export type DecisionStackSnapshot = {
   elsewhere: number;
   /** What an answer is needed for, in every workspace. */
   needsYou: number;
-  /** The questions, approvals and other requests that stand here, so nothing else lists them too. */
+  /** The questions, approvals and other requests that stand or just stood here, so nothing else lists them too. */
   requestIds: ReadonlySet<string>;
   /** Something pressing that came while another card was on screen. */
   news: DecisionCard | null;
@@ -166,6 +166,8 @@ export type DecisionCardPick = { revision: number; choiceId: string };
 
 /** From here a new card is told about while another is being read. */
 const NEWS_PRIORITY = 4;
+/** So that an inbox read a moment before a request left the stack doesn't list it as something new. */
+const REQUEST_REMEMBERED_MS = 60_000;
 /** What the person answered in chats, remembered until the app starts again. */
 const ANSWERED_MAX = 50;
 
@@ -223,6 +225,18 @@ export function decisionCardsNeedingYou(
   stack: Pick<DecisionStackSnapshot, "enabled" | "needsYou"> | null,
 ): number {
   return stack?.enabled ? stack.needsYou : 0;
+}
+
+/**
+ * The entries of an inbox that aren't in the stack too. A question or an
+ * approval that is a card there is shown and counted once, as a card.
+ */
+export function entriesBesideCards<Entry extends { id: string }>(
+  entries: readonly Entry[],
+  stack: Pick<DecisionStackSnapshot, "enabled" | "requestIds"> | null,
+): readonly Entry[] {
+  if (!stack?.enabled || stack.requestIds.size === 0) return entries;
+  return entries.filter((entry) => !stack.requestIds.has(entry.id));
 }
 
 /** What is selected on a card: the person's pick on this version of it, else what the agent suggests. */
@@ -354,6 +368,8 @@ export class DecisionStackStore {
   private filter: string | null = null;
   /** Something pressing that came while another card was on screen. */
   private newsId: string | null = null;
+  /** The requests in the stack, and those that left it lately, with when they were last read. */
+  private readonly requestsSeen = new Map<string, number>();
   /** The card whose answer the person changes after its agent went on without one. */
   private changingId: string | null = null;
   /** Priorities the person chose that the server hasn't confirmed. */
@@ -486,11 +502,7 @@ export class DecisionStackStore {
       workspaces: [...counts].map(([id, count]) => ({ id, waiting: count })),
       elsewhere: waitingEverywhere.length - waiting.length,
       needsYou: waitingEverywhere.filter((card) => card.kind === "decision").length,
-      requestIds: new Set(
-        [...(this.loaded?.cards ?? []), ...this.answered.values()]
-          .filter(isRequestCard)
-          .map((card) => card.id),
-      ),
+      requestIds: new Set(this.requestsSeen.keys()),
       news:
         waitingEverywhere.find((card) => card.id === this.newsId && card.id !== current?.id) ??
         null,
@@ -607,6 +619,7 @@ export class DecisionStackStore {
       this.loaded = { enabled: enabled === true, cards: Array.isArray(cards) ? cards : [] };
       this.remember(this.loaded.enabled);
       this.error = null;
+      this.noteRequests(this.loaded.cards);
       this.forgetOldDrafts();
       if (before) this.noteNews(before.cards, shown);
       if (shown) this.tellWhatBecameOf(shown);
@@ -689,6 +702,14 @@ export class DecisionStackStore {
     this.newsId = null;
     this.changed();
   };
+
+  private noteRequests(cards: readonly DecisionCard[]): void {
+    const now = Date.now();
+    for (const card of cards) if (isRequestCard(card)) this.requestsSeen.set(card.id, now);
+    for (const [id, at] of this.requestsSeen) {
+      if (now - at > REQUEST_REMEMBERED_MS) this.requestsSeen.delete(id);
+    }
+  }
 
   private noteNews(before: readonly DecisionCard[], shown: DecisionCard | null): void {
     const waited = new Set(

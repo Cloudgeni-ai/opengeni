@@ -815,7 +815,12 @@ function HumanInputRequestForm({
             {resolvedTitle}
           </h2>
           {resolvedDescription ? (
-            <div className="mt-0.5 text-og-sm leading-relaxed text-og-fg-muted [overflow-wrap:anywhere]">
+            <div
+              className={cn(
+                "mt-0.5 text-og-sm leading-relaxed text-og-fg-muted [overflow-wrap:anywhere]",
+                frame && "mt-2 text-og-fg-label",
+              )}
+            >
               {resolvedDescription}
             </div>
           ) : null}

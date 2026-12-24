@@ -26,19 +26,26 @@ import { useMoreBelow } from "./more-below";
 const frame = (wide: boolean): DecisionFrame => {
   const pad = wide ? "px-7" : "px-5";
   return {
-    surface:
+    surface: cn(
       "@container/decision box-border min-h-0 w-full min-w-0 flex-1 overflow-y-auto overscroll-contain text-og-fg",
+      // The card's own sizes: 15 px to read, 13 px for labels.
+      "[--og-font-size-sm:15px] [--og-line-height-sm:22px] [--og-font-size-xs:13px] [--og-line-height-xs:18px]",
+    ),
     pad,
     title: cn("m-0 outline-hidden", CARD_TITLE),
     // The card's own panel (later, or a few words) takes the place of these buttons.
     footer: cn(
       "sticky bottom-0 z-[1] mt-auto shrink-0 border-t border-transparent bg-og-surface-1 pt-3 transition-colors duration-[120ms]",
       "group-data-[more=true]/request:border-og-border group-data-[panel=true]/card:hidden",
-      pad,
+      // In line with the card's own buttons below them.
+      wide ? pad : "px-4",
     ),
+    lead: wide ? "" : "px-1",
     button: cn(
       "h-auto min-w-0 rounded-[12px] px-4 py-2 text-[15px] leading-5 whitespace-normal active:scale-[0.985] @md/decision:w-full",
-      wide ? "min-h-11 @md/decision:min-h-11" : "min-h-12 @md/decision:min-h-12",
+      wide
+        ? "min-h-11 @md/decision:min-h-11"
+        : "min-h-12 @md/decision:min-h-12 pointer-coarse:min-h-12",
     ),
   };
 };

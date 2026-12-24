@@ -39,6 +39,8 @@ export type DecisionFrame = {
   pad: string;
   title: string;
   footer: string;
+  /** The line above the buttons, in line with the text. */
+  lead: string;
   button: string;
 };
 const Frame = createContext<DecisionFrame | null>(null);
@@ -102,11 +104,14 @@ export function DecisionActions({
   pair?: boolean | undefined;
   inline?: boolean | undefined;
 }) {
-  if (useDecisionFrame())
+  const frame = useDecisionFrame();
+  if (frame)
     return (
       <div className={cn("flex min-w-0 flex-col gap-3", className)}>
         {lead ? (
-          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">{lead}</div>
+          <div className={cn("flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1", frame.lead)}>
+            {lead}
+          </div>
         ) : null}
         <div className="flex min-w-0 gap-2.5 [&>button]:min-w-0 [&>button]:flex-1">{children}</div>
       </div>
@@ -247,6 +252,8 @@ export function ClampedText({
   const refocusToggle = useRef(false);
   const [open, setOpen] = useState(false);
   const [overflows, setOverflows] = useState(false);
+  // The card around it scrolls, so what the person answers is there in full.
+  const whole = useDecisionFrame() !== null;
   useLayoutEffect(() => {
     if (!refocusToggle.current) return;
     refocusToggle.current = false;
@@ -282,6 +289,7 @@ export function ClampedText({
     node.scrollTop = 0;
     setOpen(true);
   };
+  if (whole) return <span className={cn("block min-w-0", className)}>{children}</span>;
   if (inline) {
     const toggle = (
       <button

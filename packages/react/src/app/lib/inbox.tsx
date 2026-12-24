@@ -21,6 +21,7 @@ import { useAppContext, type AppContextValue } from "../app-context";
 import {
   DecisionStackStore,
   decisionCardsNeedingYou,
+  entriesBesideCards,
   type DecisionStackSnapshot,
 } from "../../decision-cards-model";
 import { OpenGeniContext } from "../../session-context";
@@ -121,6 +122,7 @@ export class InboxStore {
 
   /** When the person's decision cards were last read (epoch ms). */
   private cardsReadAt: number | null = null;
+  private cardsRead: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly client: InboxClient,
@@ -186,6 +188,7 @@ export class InboxStore {
     const path = currentPath();
     const read: Promise<readonly InboxEntry[] | null> = this.client
       .listInbox()
+      .then((data) => this.afterCards(data))
       .then((data): readonly InboxEntry[] | null => {
         if (request !== this.generation) return null;
         // A body without an item list is not an inbox (a proxy or stub answered);
@@ -228,7 +231,19 @@ export class InboxStore {
       if (Date.now() - this.cardsReadAt < MOUNT_READ_REUSE_MS) return;
     }
     this.cardsReadAt = Date.now();
-    void (first ? cards.start() : hinted ? cards.refresh() : cards.poll());
+    this.cardsRead = first ? cards.start() : hinted ? cards.refresh() : cards.poll();
+  }
+
+  /**
+   * With cards on, the stack read at the same moment goes first: a new question
+   * is a card there, and would otherwise show here too until the stack has it.
+   */
+  private afterCards<Data>(data: Data): Data | Promise<Data> {
+    if (!this.cards?.getSnapshot().enabled) return data;
+    return Promise.race([
+      this.cardsRead,
+      new Promise((resolve) => setTimeout(resolve, CARDS_FIRST_MS)),
+    ]).then(() => data);
   }
 
   /** The first read of the cards, where no inbox is on screen to make it (Settings). */
@@ -399,6 +414,9 @@ export class InboxStore {
     this.set({ data: withCounts(data, items, now) });
   }
 }
+
+/** How long the inbox waits for the stack that was read with it. */
+const CARDS_FIRST_MS = 3_000;
 
 /** How long an item this app marked read stays read while the server catches up. */
 const LOCAL_SEEN_MS = 60_000;
@@ -604,6 +622,15 @@ export function inboxLinkAppPath(url: string, origin: string): string | null {
   }
 }
 
+/** An inbox without what is a card in the person's stack. */
+export function inboxBesideCards<Data extends InboxView | ListInboxResponse>(
+  data: Data,
+  stack: Pick<DecisionStackSnapshot, "enabled" | "requestIds"> | null,
+): Data {
+  const items = entriesBesideCards<InboxEntry>(data.items, stack);
+  return items === data.items ? data : { ...data, items: [...items] };
+}
+
 /**
  * The rail's Inbox badge, over the listed items and notices (the API's
  * `attention`) plus the billing notices this view shows (the active
@@ -626,7 +653,7 @@ export function inboxRailBadge(
 ): { count: number; updates: number } {
   const cards = decisionCardsNeedingYou(stack);
   if (!data) return { count: cards, updates: 0 };
-  const attention = inboxResponseAttention(data);
+  const attention = inboxResponseAttention(inboxBesideCards(data, stack));
   let count = inboxBadgeCount(attention) + cards;
   let updates = attention.updates;
   for (const group of groupBillingNotices(data.billingNotifications ?? [])) {

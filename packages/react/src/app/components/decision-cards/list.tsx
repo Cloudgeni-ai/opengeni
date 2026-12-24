@@ -137,7 +137,7 @@ export function DecisionCardList(props: {
   return (
     <div className="flex flex-col gap-5">
       {stack.waiting.length === 0 && props.moreWaiting ? null : (
-        <section>
+        <section className="flex flex-col gap-1.5">
           <SectionTitle title={t("decisionCards.waitingOnYou")} count={stack.waiting.length} />
           {levels.length === 0 ? (
             <p className="px-2 py-1 text-[14px] leading-5 text-og-fg-muted">
