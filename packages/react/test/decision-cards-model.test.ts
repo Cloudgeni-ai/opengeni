@@ -518,6 +518,73 @@ describe("words that haven't been sent", () => {
     expect(other.draft("a")).toBe("");
   });
 
+  test("only sending or erasing them takes them off a card", async () => {
+    const storage = memory();
+    const api = server([card("a"), card("b")]);
+    const store = await open(api, storage);
+    const words = "Not before Mon";
+    store.setDraft("a", words);
+    // Put away, undone, and put away for good.
+    const until = "2026-01-05T20:00:00.000Z";
+    store.move(store.getSnapshot().current!, { kind: "away", until });
+    expect(store.draft("a")).toBe(words);
+    store.undo();
+    expect(store.draft("a")).toBe(words);
+    store.move(store.getSnapshot().current!, { kind: "away", until });
+    await pass(5_000);
+    await store.bringBack(store.getSnapshot().away[0]!);
+    expect(store.getSnapshot().current?.id).toBe("a");
+    expect(store.draft("a")).toBe(words);
+    // Answered with a button, which sends no words, and undone.
+    for (const answer of ["yes", "no"] as const) {
+      store.move(store.getSnapshot().current!, { kind: "answer", answer });
+      expect(store.undo()?.id).toBe("a");
+      expect(store.draft("a")).toBe(words);
+    }
+    store.move(store.getSnapshot().current!, yes);
+    await pass(5_000);
+    expect(api.answers).toHaveLength(1);
+    expect(api.answers[0]).not.toHaveProperty("text");
+    // The agent comes back with the card, and an app that opens now has them.
+    api.set("a", { state: "waiting", revision: 2 });
+    store.stop();
+    const next = await open(api, storage);
+    expect(next.draft("a")).toBe(words);
+    next.move(next.getSnapshot().current!, { kind: "answer", answer: "words", text: words });
+    expect(draftsIn(storage)).toEqual({});
+  });
+
+  test("they stay on a card somebody else answered while the agent has it", async () => {
+    const storage = memory();
+    const api = server([card("a"), card("b")]);
+    const store = await open(api, storage);
+    store.setDraft("a", "Wait for Kari");
+    api.set("a", { state: "with_agent" });
+    await store.refresh();
+    expect(store.getSnapshot().current?.id).toBe("b");
+    expect(draftsIn(storage)).toEqual({ a: "Wait for Kari" });
+    api.set("a", { state: "waiting", revision: 2 });
+    await store.refresh();
+    expect(store.draft("a")).toBe("Wait for Kari");
+    api.set("a", { state: "done" });
+    await store.refresh();
+    expect(draftsIn(storage)).toEqual({});
+  });
+
+  test("signing out counts a card once that has an unsent answer and words", async () => {
+    const api = server([card("a"), card("b")]);
+    const store = await open(api, memory());
+    store.setDraft("a", "And tell Kari");
+    api.failures.push(new Error("offline"));
+    store.move(store.getSnapshot().current!, yes);
+    await pass(5_000);
+    expect(store.getSnapshot().unsent.get("a")?.delayed).toBe(true);
+    expect(store.draft("a")).toBe("And tell Kari");
+    expect(store.unsentCount()).toBe(1);
+    store.setDraft("b", "Ask Kari");
+    expect(store.unsentCount()).toBe(2);
+  });
+
   test("a card that is finished takes its words along; turning cards off doesn't", async () => {
     const storage = memory();
     const api = server([card("a"), card("b")]);
@@ -559,6 +626,21 @@ describe("a card an address names", () => {
     api.cards = [card("a"), card("new")];
     store.open("new");
     expect(store.getSnapshot().current?.id).toBe("a");
+    await settle();
+    expect(store.getSnapshot().current?.id).toBe("new");
+  });
+
+  test("one asked for while a read is on its way comes with the next read", async () => {
+    const api = server([card("a")]);
+    const store = await open(api);
+    let arrive = () => {};
+    api.slow.push(new Promise((resolve) => (arrive = resolve)));
+    // It left the server before the card was posted.
+    const read = store.refresh();
+    api.cards = [card("a"), card("new")];
+    store.open("new");
+    arrive();
+    await read;
     await settle();
     expect(store.getSnapshot().current?.id).toBe("new");
   });

@@ -510,11 +510,16 @@ describe("the stack of decision cards on a phone", () => {
     await act(async () => {
       pan().onBegin({ absoluteX: 200, velocityX: 0 });
       pan().onStart({ absoluteX: 230, velocityX: 0 });
+      pan().onUpdate({ absoluteX: 330, velocityX: 0 });
     });
     await change("merge", { title: DELETE });
     await act(async () => pan().onEnd({ absoluteX: 330, velocityX: 0 }, true));
     expect(topCard().textContent).toContain(DELETE);
     expect(text()).toContain(CHANGED);
+    await flush(6_000);
+    expect(fixture.answers).toEqual([]);
+    // The card is back in its place, so a short drag from there says nothing.
+    expect(await drag(60)).toBe(true);
     await flush(6_000);
     expect(fixture.answers).toEqual([]);
     // Taken hold of as it is now, it answers.
@@ -744,6 +749,39 @@ describe("the stack of decision cards on a phone", () => {
     await flush(6_000);
     expect(fixture.answers).toEqual([]);
     expect(button("7 cards are waiting. Show all cards")).toBeDefined();
+  });
+
+  test("words that were begun are still there after Later, a button and Undo", async () => {
+    await open();
+    const field = () => mounted.container.querySelector("textarea")!.value;
+    const begin = async () => {
+      await tap("Say what you want");
+      await actRun(() => typed!("Not before Mon"));
+      await tap("Close");
+    };
+    await begin();
+    await tap("Merge");
+    await tap("Undo");
+    expect(topCard().textContent).toContain(MERGE);
+    await tap("Say what you want");
+    expect(field()).toBe("Not before Mon");
+    await tap("Close");
+    await tap("Later");
+    await actRun(() =>
+      buttons()
+        .find((each) => each.textContent?.startsWith("In a week"))!
+        .click(),
+    );
+    expect(text()).toContain(USAGE);
+    // The next card's field is its own.
+    await tap("Say what you want");
+    expect(field()).toBe("");
+    await tap("Close");
+    await tap("Undo");
+    await tap("Say what you want");
+    expect(field()).toBe("Not before Mon");
+    await flush(6_000);
+    expect(fixture.answers).toEqual([]);
   });
 
   test("an answer given without a connection is kept and sent once it is back", async () => {
