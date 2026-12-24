@@ -52,6 +52,7 @@ test("the Dock counts what needs the person with the shared rule, connection car
     accounts: () => [{ id: "a", label: null }],
     client: async () => ({ listInbox: async () => inbox }) as unknown as OpenGeniClient,
     open: () => undefined,
+    openCard: () => undefined,
     unauthorized: () => undefined,
     setBadge: (count) => badges.push(count),
   });
@@ -94,6 +95,7 @@ test("a change during a read is read again, so the Dock never keeps the older co
         },
       }) as unknown as OpenGeniClient,
     open: () => undefined,
+    openCard: () => undefined,
     unauthorized: () => undefined,
     setBadge: (count) => badges.push(count),
   });
@@ -128,6 +130,7 @@ test("a read that never answers is given up, so later polls read again", async (
         },
       }) as unknown as OpenGeniClient,
     open: () => undefined,
+    openCard: () => undefined,
     unauthorized: () => undefined,
     setBadge: (count) => badges.push(count),
     readTimeoutMs: 20,
@@ -149,6 +152,7 @@ test("an account whose client can't be made doesn't stop the others", async () =
       return { listInbox: async () => question } as unknown as OpenGeniClient;
     },
     open: () => undefined,
+    openCard: () => undefined,
     unauthorized: () => undefined,
     setBadge: (count) => badges.push(count),
   });
@@ -172,6 +176,7 @@ function slowAccount(answer: () => ListInboxResponse) {
     accounts: () => (state.signedIn ? [{ id: "a", label: null }] : []),
     client: async () => (state.signedIn ? state.client : null),
     open: () => undefined,
+    openCard: () => undefined,
     unauthorized: () => (state.signedOut += 1),
     setBadge: (count) => state.badges.push(count),
   });

@@ -1,6 +1,8 @@
 import { LoaderCircleIcon } from "lucide-react";
 import {
+  createContext,
   forwardRef,
+  useContext,
   useLayoutEffect,
   useRef,
   useState,
@@ -24,6 +26,25 @@ export const decisionCardClass =
 
 /** Padding for the card's own sections. */
 export const decisionCardPad = "px-4 @md/decision:px-5";
+
+/**
+ * How a question or an approval looks inside something that is itself the card
+ * (the stack of decision cards): that card's surface, padding, type and button
+ * sizes. It then fills the room it is given, and what it asks scrolls above its
+ * buttons. The card around it also shows that an answer is on its way, and
+ * offers what isn't an answer.
+ */
+export type DecisionFrame = {
+  surface: string;
+  pad: string;
+  title: string;
+  footer: string;
+  button: string;
+};
+const Frame = createContext<DecisionFrame | null>(null);
+export const DecisionFrameProvider = Frame.Provider;
+/** Null everywhere else: these cards then draw their own surface. */
+export const useDecisionFrame = (): DecisionFrame | null => useContext(Frame);
 
 /** The small square beside the heading: an app logo or an icon. */
 export function DecisionMark({
@@ -81,6 +102,19 @@ export function DecisionActions({
   pair?: boolean | undefined;
   inline?: boolean | undefined;
 }) {
+  const frame = useDecisionFrame();
+  if (frame)
+    return (
+      <div className={cn("flex min-w-0 flex-col gap-3", className)}>
+        {lead ? (
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">{lead}</div>
+        ) : null}
+        {/* Two share the row evenly; of three, each takes the room its name needs. */}
+        <div className="flex min-w-0 gap-2.5 [&>button]:min-w-0 [&>button]:flex-1 [&:has(>button:nth-child(3))>button]:w-auto [&:has(>button:nth-child(3))>button]:flex-auto [&:has(>button:nth-child(3))>button]:px-2.5">
+          {children}
+        </div>
+      </div>
+    );
   if (inline)
     return (
       <div
@@ -166,13 +200,14 @@ export const DecisionButton = forwardRef<HTMLButtonElement, DecisionButtonProps>
     { kind = "secondary", busy = false, className, children, type = "button", ...rest },
     ref,
   ) {
+    const frame = useDecisionFrame();
     return (
       <button
         ref={ref}
         // oxlint-disable-next-line react/button-has-type -- forwarded, defaults to "button"
         type={type}
         aria-busy={busy || undefined}
-        className={decisionButtonClass(kind, className)}
+        className={decisionButtonClass(kind, cn(frame?.button, className))}
         {...rest}
       >
         {busy ? (
@@ -216,6 +251,8 @@ export function ClampedText({
   const refocusToggle = useRef(false);
   const [open, setOpen] = useState(false);
   const [overflows, setOverflows] = useState(false);
+  // The card around it scrolls, so what the person answers is there in full.
+  const whole = useDecisionFrame() !== null;
   useLayoutEffect(() => {
     if (!refocusToggle.current) return;
     refocusToggle.current = false;
@@ -251,6 +288,7 @@ export function ClampedText({
     node.scrollTop = 0;
     setOpen(true);
   };
+  if (whole) return <span className={cn("block min-w-0", className)}>{children}</span>;
   if (inline) {
     const toggle = (
       <button

@@ -18,6 +18,7 @@ import {
 } from "./document";
 import { DOCUMENT_LOSS_PRESERVATION } from "./document-docx-state";
 import { NativeDocumentSession, NativePresentationSession } from "./native";
+import { leftOutOnImport } from "./office-left-out";
 import {
   Presentation as ReferencePresentation,
   PresentationChart,
@@ -314,7 +315,8 @@ export class SpreadsheetFile {
   ): Promise<Workbook> {
     requireConfiguredRuntime();
     const workbook = await ReferenceSpreadsheetFile.importXlsx(...args);
-    return attachWorkbook(workbook, randomNamespace());
+    const { attachImported } = await import("./office-attach");
+    return attachImported("workbook", () => attachWorkbook(workbook, randomNamespace()));
   }
 
   static async exportXlsx(
@@ -362,7 +364,10 @@ export class DocumentFile {
   ): Promise<Document> {
     requireConfiguredRuntime();
     const document = await ReferenceDocumentFile.importDocx(...args);
-    return attachDocument(document, BigInt(`0x${document.idNamespace}`));
+    const { attachImported } = await import("./office-attach");
+    return attachImported("document", () =>
+      attachDocument(document, BigInt(`0x${document.idNamespace}`)),
+    );
   }
 
   static async exportDocx(document: ReferenceDocument): Promise<FileBlob> {
@@ -377,7 +382,10 @@ export class PresentationFile {
   ): Promise<Presentation> {
     requireConfiguredRuntime();
     const presentation = await ReferencePresentationFile.importPptx(...args);
-    return attachPresentation(presentation, randomNamespace());
+    const { attachImported } = await import("./office-attach");
+    return attachImported("presentation", () =>
+      attachPresentation(presentation, randomNamespace()),
+    );
   }
 
   static async exportPptx(
@@ -444,6 +452,13 @@ export function getArtifactCompositeDiagnostics(
     nativeSnapshot: state.native.snapshot().slice(),
     hostProjection: structuredClone(hostProjection),
   });
+}
+
+/** What importing this artifact left out of its editable copy; empty when nothing was. */
+export function officeImportLeftOut(
+  artifact: ReferenceWorkbook | ReferenceDocument | ReferencePresentation,
+): readonly string[] {
+  return leftOutOnImport(requireCompositeState(artifact).rawRoot());
 }
 
 /** Idempotently closes the exact native session owned by a facade artifact. */

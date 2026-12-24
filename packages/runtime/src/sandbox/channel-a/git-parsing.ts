@@ -274,14 +274,20 @@ export function parseCombinedUntrackedSnapshots(bytes: Buffer): CombinedUntracke
 }
 
 /** Split Git's ordinary multi-file patch at structural file headers. A hunk
- * payload cannot collide: content lines always begin with ` `, `+`, or `-`. */
+ * payload cannot collide: content lines always begin with ` `, `+`, or `-`,
+ * and only a line feed ends a line (a file may contain other separators).
+ * With diff.submodule set, a submodule's text is not part of the file before
+ * it, and is left out. */
 export function splitUnifiedPatchFiles(patch: string): string[] {
   const starts: number[] = [];
-  const pattern = /^diff --git /gm;
+  const pattern = /(?:^|\n)(?=diff --git |Submodule )/g;
   for (let match = pattern.exec(patch); match; match = pattern.exec(patch)) {
-    starts.push(match.index);
+    starts.push(match.index + match[0].length);
+    if (match[0] === "") pattern.lastIndex += 1;
   }
-  return starts.map((start, index) => patch.slice(start, starts[index + 1] ?? patch.length));
+  return starts
+    .map((start, index) => patch.slice(start, starts[index + 1] ?? patch.length))
+    .filter((section) => section.startsWith("diff --git "));
 }
 
 // ── unified-diff parser -> GitDiffHunk[] (the Pierre-diff shape) ─────────────

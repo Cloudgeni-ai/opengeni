@@ -25,12 +25,17 @@ export type XmlInspection = {
   worksheetMergeCells: number;
   /** Addresses covered by data-validation ranges, which ExcelJS expands into map entries. */
   worksheetValidationAddresses: number;
+  /** Columns up to the last one the sheet uses, each of which ExcelJS materializes. */
+  worksheetColumns: number;
   formulas: number;
   formulaBytes: number;
   sharedStrings: number;
   cellStyles: number;
   styleRecords: number;
   workbookSheets: WorkbookSheetBinding[];
+  /** Whether the workbook names ranges, and whether it sets what to print. */
+  namedRanges: boolean;
+  printNames: boolean;
   comments: LegacyCommentRecord[];
   relationships: InspectedRelationship[];
   contentTypes: ContentTypeDeclaration[];

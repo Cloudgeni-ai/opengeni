@@ -2934,10 +2934,16 @@ describe("Postgres editable artifact authority", () => {
         byteSize: 4_096,
         contentHash: hash("a"),
         mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        leftOut: ["comments", "charts"],
       },
     });
     if (imported.kind !== "result") throw new Error("scope-authorized import was fenced");
     expect(imported.value.creationReceipt.operationKind).toBe("import");
+    expect(imported.value.artifact.importLeftOut).toEqual(["comments", "charts"]);
+    expect((await store.getArtifact(scope, artifactId))?.importLeftOut).toEqual([
+      "comments",
+      "charts",
+    ]);
     expect(spreadsheetArtifact(imported.value.artifact).causalFrontier).toEqual(frontier);
     expect(imported.value.genesisSnapshot).toMatchObject({
       coveredHeadSequence: 0,
@@ -2985,6 +2991,17 @@ describe("Postgres editable artifact authority", () => {
       }),
     );
     expect(createWithSameKey.kind).toBe("result");
+    expect(await store.getArtifact(scope, createArtifactId)).not.toHaveProperty("importLeftOut");
+
+    // Whatever a newer server stored there, the artifact still opens.
+    await shared.admin`
+      update editable_artifacts set import_left_out = '[{"kind":"charts"},"tables",7]'::jsonb
+      where id = ${artifactId}`;
+    expect((await store.getArtifact(scope, artifactId))?.importLeftOut).toEqual(["tables"]);
+    await shared.admin`
+      update editable_artifacts set import_left_out = '{"charts":true}'::jsonb
+      where id = ${artifactId}`;
+    expect(await store.getArtifact(scope, artifactId)).not.toHaveProperty("importLeftOut");
   }, 30_000);
 });
 

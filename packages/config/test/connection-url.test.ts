@@ -47,6 +47,7 @@ describe("assertDatabaseUrl", () => {
     const error = refusal(() => assertDatabaseUrl(url, NAME));
     const printed = `${error.stack} ${inspect(error, { depth: 9, showHidden: true })} ${JSON.stringify(error)}`;
     expect(error.message).toStartWith(`${NAME} is not a valid postgres:// URL`);
+    expect(error.message).toContain("A database name containing @ can also cause this");
     expect(error).toMatchObject({ code: `INVALID_${NAME}` });
     expect(error.cause).toBeUndefined();
     expect(isInvalidConnectionSetting(error)).toBe(true);

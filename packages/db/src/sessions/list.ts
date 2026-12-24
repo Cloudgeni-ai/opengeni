@@ -33,6 +33,7 @@ import {
 import { fromPostgresLosslessText, toPostgresLosslessText } from "../lossless-json";
 import { membershipOutsidePersonalWorkspace } from "../personal-workspace-membership";
 import { encodeActivityXid, isActivityXidToken } from "../session-activity-xid";
+import { readsTogether } from "../database/reads-together";
 import { withSessionListModelPolicy } from "../session-execution-policy";
 import {
   projectSessionTextPrefix,
@@ -68,6 +69,11 @@ import {
   withoutPinnedSessions,
 } from "./list-filters";
 import type { ListSessionsOptions } from "./list-options";
+import {
+  sessionListCountsApply,
+  sessionListCountsInScope,
+  sessionListSiteRowsInScope,
+} from "./list-counts";
 import { sessionListTotalsInScope } from "./list-totals";
 import { sessionMcpServerMetadataForSessions } from "./mcp-servers";
 import {
@@ -176,19 +182,26 @@ export async function requireSessionListReadAuthorityInScope(
   workspaceId: string,
   options: SessionListReadAuthority,
 ): Promise<void> {
-  // READ COMMITTED observes a removal that held the exclusive fence first.
-  await lockSessionPersonalStateShared(tx, workspaceId, options.subjectId);
-  const [membership] = await tx
-    .select({ id: schema.workspaceMemberships.id })
-    .from(schema.workspaceMemberships)
-    .where(
-      and(
-        eq(schema.workspaceMemberships.workspaceId, workspaceId),
-        eq(schema.workspaceMemberships.subjectId, options.subjectId),
-        membershipOutsidePersonalWorkspace(),
-      ),
-    )
-    .limit(1);
+  // READ COMMITTED observes a removal that held the exclusive fence first. The
+  // membership read is sent with the lock and runs after it, on a new snapshot.
+  const membership = await readsTogether(async (scoped, start) => {
+    const lock = start(lockSessionPersonalStateShared(scoped, workspaceId, options.subjectId));
+    const rows = start(
+      scoped
+        .select({ id: schema.workspaceMemberships.id })
+        .from(schema.workspaceMemberships)
+        .where(
+          and(
+            eq(schema.workspaceMemberships.workspaceId, workspaceId),
+            eq(schema.workspaceMemberships.subjectId, options.subjectId),
+            membershipOutsidePersonalWorkspace(),
+          ),
+        )
+        .limit(1),
+    );
+    await lock;
+    return (await rows)[0];
+  })(tx);
   // Non-user credentials legitimately have no membership. Managed personal
   // owners require the route's verified provenance AND current canonical grant.
   if (
@@ -282,6 +295,8 @@ const PLAN_FAMILY_OPTIONS: ReadonlySet<string> = new Set<keyof ListSessionsForSu
   "pinsOnly",
   "includePinned",
   "includeTotals",
+  "counts",
+  "treeStats",
   "parentSessionId",
   "channelId",
   "siteConversations",
@@ -315,7 +330,7 @@ async function readSessionListForSubject(
       db,
       workspaceId,
       options.subjectId,
-      async (tx) => {
+      readsTogether(async (tx, start) => {
         await requireSessionListReadAuthorityInScope(tx, workspaceId, options);
         const searchWords = sessionSearchWords(options.search);
         const openingCandidate = sessionOpeningSearchCandidate(searchWords);
@@ -341,24 +356,30 @@ async function readSessionListForSubject(
           throw new SessionListCursorError("App rows require an ordinary, non-archived root page");
         // Site rows are a complete section like pins: read once, with page one.
         const siteGroupsRequested = groupSites && !options.cursor;
-        const completeTotals =
-          options.includeTotals || siteGroupsRequested
-            ? await sessionListTotalsInScope(
-                tx,
-                workspaceId,
-                options.pinsOnly
-                  ? { ...options, archiveStatus: "active", parentSessionId: null }
-                  : options,
-                siteGroupsRequested,
-                openingSearch,
+        const countsRequested =
+          options.counts && sessionListCountsApply(options) ? options.counts : undefined;
+        // Sent first; the page below doesn't wait for it.
+        const countsRead = countsRequested
+          ? start(sessionListCountsInScope(tx, workspaceId, options, countsRequested))
+          : undefined;
+        const siteRowsRead =
+          countsRequested && siteGroupsRequested
+            ? start(sessionListSiteRowsInScope(tx, workspaceId, options))
+            : undefined;
+        const completeTotalsRead =
+          !countsRequested && (options.includeTotals || siteGroupsRequested)
+            ? start(
+                sessionListTotalsInScope(
+                  tx,
+                  workspaceId,
+                  options.pinsOnly
+                    ? { ...options, archiveStatus: "active", parentSessionId: null }
+                    : options,
+                  siteGroupsRequested,
+                  openingSearch,
+                ),
               )
             : undefined;
-        const totals =
-          options.includeTotals && completeTotals
-            ? { needsYouCount: completeTotals.needsYouCount, groups: completeTotals.groups }
-            : undefined;
-        const siteGroups = siteGroupsRequested ? (completeTotals?.sites ?? []) : undefined;
-        const siteGroupsTruncated = siteGroupsRequested && completeTotals?.sitesTruncated === true;
         const filters = [
           eq(schema.sessions.workspaceId, workspaceId),
           ...sessionFilters(options, openingSearch),
@@ -645,6 +666,31 @@ async function readSessionListForSubject(
             .orderBy(...ordinaryOrder)
             .limit(pageSize);
         };
+        const readPinnedRows = () =>
+          start(
+            tx
+              .select({ session: listColumns, pin: schema.sessionPins })
+              .from(schema.sessionPins)
+              .innerJoin(schema.sessions, eq(schema.sessions.id, schema.sessionPins.sessionId))
+              .where(
+                and(
+                  eq(schema.sessionPins.workspaceId, workspaceId),
+                  eq(schema.sessionPins.subjectId, options.subjectId),
+                  eq(schema.sessionPins.pinned, true),
+                  ...pinnedFilters,
+                ),
+              )
+              .orderBy(desc(schema.sessionPins.pinnedAt), desc(schema.sessions.id))
+              .limit(SESSION_LIST_MAX_PINNED + 1),
+          );
+        const withPinned = archiveMode !== "archived" && options.includePinned !== false;
+        let pinnedRead: ReturnType<typeof readPinnedRows> | undefined;
+        // The pinned rows are read right behind the page, without waiting for it.
+        const readOrdinaryPage = async (pageSize: number, boundary?: SQL) => {
+          const page = start(readOrdinaryRows(pageSize, boundary));
+          if (withPinned) pinnedRead = readPinnedRows();
+          return await page;
+        };
         let pageIds: string[];
         // Keep each selected row in the same MVCC statement as its filters and
         // keyset boundary. A second READ COMMITTED hydration can observe a move
@@ -755,7 +801,7 @@ async function readSessionListForSubject(
             });
           }
         } else if (options.materializeSnapshot === false) {
-          const ordinaryIdRows = await readOrdinaryRows(limit);
+          const ordinaryIdRows = await readOrdinaryPage(limit);
           pageIds = ordinaryIdRows.map((row) => row.id);
           selectedOrdinaryRows = ordinaryIdRows;
           if (sortBy === "updatedAt" || sortBy === "createdAt") {
@@ -804,7 +850,7 @@ async function readSessionListForSubject(
               ? sql`(${schema.sessionEventCursors.activityXid}, ${schema.sessionEventCursors.activityAt}, ${schema.sessionEventCursors.sessionId})
                 < (${cursor.sortXid ?? "0"}::xid8, ${cursor.sortAt}::timestamptz, ${cursor.id}::uuid)`
               : timestampCursorPredicate;
-          const ordinaryIdRows = await readOrdinaryRows(limit + 1, cursorPredicate);
+          const ordinaryIdRows = await readOrdinaryPage(limit + 1, cursorPredicate);
           const hasMore = ordinaryIdRows.length > limit;
           const page = ordinaryIdRows.slice(0, limit);
           pageIds = page.map((row) => row.id);
@@ -831,23 +877,7 @@ async function readSessionListForSubject(
             });
           }
         }
-        const pinnedLookaheadRows =
-          archiveMode === "archived" || options.includePinned === false
-            ? []
-            : await tx
-                .select({ session: listColumns, pin: schema.sessionPins })
-                .from(schema.sessionPins)
-                .innerJoin(schema.sessions, eq(schema.sessions.id, schema.sessionPins.sessionId))
-                .where(
-                  and(
-                    eq(schema.sessionPins.workspaceId, workspaceId),
-                    eq(schema.sessionPins.subjectId, options.subjectId),
-                    eq(schema.sessionPins.pinned, true),
-                    ...pinnedFilters,
-                  ),
-                )
-                .orderBy(desc(schema.sessionPins.pinnedAt), desc(schema.sessions.id))
-                .limit(SESSION_LIST_MAX_PINNED + 1);
+        const pinnedLookaheadRows = withPinned ? await (pinnedRead ?? readPinnedRows()) : [];
         const pinnedTruncated = pinnedLookaheadRows.length > SESSION_LIST_MAX_PINNED;
         const pinnedRows = pinnedLookaheadRows.slice(0, SESSION_LIST_MAX_PINNED);
         const ordinaryRows =
@@ -873,74 +903,113 @@ async function readSessionListForSubject(
           const row = ordinaryById.get(id);
           return row ? [row] : [];
         });
-        // Pins are never folded; only an ordinary row stands for its runs.
-        const scheduledRunsBySessionId = new Map<string, { count: number; truncated?: true }>();
-        if (foldRuns) {
-          const taskIdByRow = new Map<string, string>();
-          for (const row of pageRows) {
-            const taskId = row.session.scheduledTaskId;
-            if (taskId) taskIdByRow.set(row.session.id, taskId);
-          }
-          const counts = await scheduledRunCounts(tx, {
-            workspaceId,
-            matching: foldMatching,
-            taskIds: [...taskIdByRow.values()],
-            activityWindow: and(
-              options.updatedFrom
-                ? gte(schema.sessionEventCursors.activityAt, options.updatedFrom)
-                : undefined,
-              options.updatedBefore
-                ? lt(schema.sessionEventCursors.activityAt, options.updatedBefore)
-                : undefined,
-            ),
-          });
-          for (const [sessionId, taskId] of taskIdByRow)
-            scheduledRunsBySessionId.set(sessionId, counts.get(taskId) ?? { count: 1 });
-        }
         const ids = [
           ...pinnedRows.map((row) => row.session.id),
           ...pageRows.map((row) => row.session.id),
         ];
-        const canonicalRows = await canonicalSessionRowsFromEventCursors(
-          tx,
-          workspaceId,
-          [...pinnedRows, ...pageRows].map((row) => row.session),
-          false,
+        // Facts about the selected rows; none needs another's result.
+        const rowSessions = [...pinnedRows, ...pageRows].map((row) => row.session);
+        // A page whose counts can't be given keeps them, as from an older server.
+        const withoutTreeStats = new Set(
+          options.treeStats === "children" && (!options.counts || countsRequested)
+            ? rowSessions.filter((session) => !session.parentSessionId).map((session) => session.id)
+            : [],
         );
-        // Every list page names each row's model with two fixed index probes
-        // per row. The effective-policy walk can scan back over every turn
-        // started since the last settings write, which took seconds on long
-        // sessions; a single-session read still uses it.
-        const canonicalSessions = await withSessionListModelPolicy(tx, workspaceId, canonicalRows);
+        const taskIdByRow = new Map<string, string>();
+        if (foldRuns) {
+          for (const row of pageRows) {
+            const taskId = row.session.scheduledTaskId;
+            if (taskId) taskIdByRow.set(row.session.id, taskId);
+          }
+        }
+        const rootRelatedRead = start(
+          sessionIdsCoveredByAuthorizationRoots(tx, workspaceId, ids, options.authorizationScope),
+        );
+        const [
+          canonicalRows,
+          rowsWithModel,
+          mcpServers,
+          rootRelatedIds,
+          requiresActionSince,
+          controls,
+          latestTurns,
+          treeStats,
+          runCounts,
+          completeTotals,
+          counts,
+          siteRows,
+        ] = await Promise.all([
+          start(canonicalSessionRowsFromEventCursors(tx, workspaceId, rowSessions, false)),
+          // Every list page names each row's model with two fixed index probes
+          // per row. The effective-policy walk can scan back over every turn
+          // started since the last settings write, which took seconds on long
+          // sessions; a single-session read still uses it.
+          start(withSessionListModelPolicy(tx, workspaceId, rowSessions)),
+          summary
+            ? new Map<string, SessionMcpServerMetadata[]>()
+            : start(sessionMcpServerMetadataForSessions(tx, workspaceId, ids)),
+          rootRelatedRead,
+          start(
+            sessionRequiresActionSinceForSessions(
+              tx,
+              workspaceId,
+              rowSessions
+                .filter((session) => session.status === "requires_action")
+                .map((session) => session.id),
+            ),
+          ),
+          start(sessionControlProjections(tx, workspaceId, ids)),
+          summary
+            ? start(sessionLatestTurnsForSessions(tx, workspaceId, ids))
+            : new Map<string, SessionListLatestTurn>(),
+          start(
+            rootRelatedRead.then((covered) =>
+              sessionTreeStatsForSessions(
+                tx,
+                workspaceId,
+                [...covered].filter((id) => !withoutTreeStats.has(id)),
+                options.subjectId,
+              ),
+            ),
+          ),
+          foldRuns
+            ? start(
+                scheduledRunCounts(tx, {
+                  workspaceId,
+                  matching: foldMatching,
+                  taskIds: [...taskIdByRow.values()],
+                  activityWindow: and(
+                    options.updatedFrom
+                      ? gte(schema.sessionEventCursors.activityAt, options.updatedFrom)
+                      : undefined,
+                    options.updatedBefore
+                      ? lt(schema.sessionEventCursors.activityAt, options.updatedBefore)
+                      : undefined,
+                  ),
+                }),
+              )
+            : undefined,
+          completeTotalsRead,
+          countsRead,
+          siteRowsRead,
+        ]);
+        const totals =
+          options.includeTotals && completeTotals
+            ? { needsYouCount: completeTotals.needsYouCount, groups: completeTotals.groups }
+            : undefined;
+        const listedSites = siteRows ?? completeTotals;
+        const siteGroups = siteGroupsRequested ? (listedSites?.sites ?? []) : undefined;
+        const siteGroupsTruncated = siteGroupsRequested && listedSites?.sitesTruncated === true;
+        // Pins are never folded; only an ordinary row stands for its runs.
+        const scheduledRunsBySessionId = new Map<string, { count: number; truncated?: true }>();
+        for (const [sessionId, taskId] of taskIdByRow)
+          scheduledRunsBySessionId.set(sessionId, runCounts?.get(taskId) ?? { count: 1 });
         const canonicalSessionById = new Map(
-          canonicalSessions.map((session) => [session.id, session]),
+          canonicalRows.map((row, index) => {
+            const { model, reasoningEffort, latencyMode } = rowsWithModel[index]!;
+            return [row.id, { ...row, model, reasoningEffort, latencyMode }];
+          }),
         );
-        const mcpServers = summary
-          ? new Map<string, SessionMcpServerMetadata[]>()
-          : await sessionMcpServerMetadataForSessions(tx, workspaceId, ids);
-        const rootRelatedIds = await sessionIdsCoveredByAuthorizationRoots(
-          tx,
-          workspaceId,
-          ids,
-          options.authorizationScope,
-        );
-        const treeStats = await sessionTreeStatsForSessions(
-          tx,
-          workspaceId,
-          [...rootRelatedIds],
-          options.subjectId,
-        );
-        const requiresActionSince = await sessionRequiresActionSinceForSessions(
-          tx,
-          workspaceId,
-          [...pinnedRows, ...pageRows]
-            .filter((row) => row.session.status === "requires_action")
-            .map((row) => row.session.id),
-        );
-        const controls = await sessionControlProjections(tx, workspaceId, ids);
-        const latestTurns = summary
-          ? await sessionLatestTurnsForSessions(tx, workspaceId, ids)
-          : new Map<string, SessionListLatestTurn>();
         const mapListSession = (
           row: (typeof pinnedRows)[number] | (typeof pageRows)[number],
         ): Session => {
@@ -982,7 +1051,9 @@ async function readSessionListForSubject(
                 ...(sortBy === "createdAt" && exactOrdinaryTimestamps.has(session.id)
                   ? { createdAt: exactOrdinaryTimestamps.get(session.id)! }
                   : {}),
-                treeStats: treeStats.get(session.id) ?? EMPTY_SESSION_TREE_STATS,
+                ...(withoutTreeStats.has(session.id)
+                  ? {}
+                  : { treeStats: treeStats.get(session.id) ?? EMPTY_SESSION_TREE_STATS }),
                 ...(scheduledRunsBySessionId.has(session.id)
                   ? { scheduledRuns: scheduledRunsBySessionId.get(session.id)! }
                   : {}),
@@ -1003,6 +1074,7 @@ async function readSessionListForSubject(
           return {
             projection: "summary",
             ...(totals ? { totals } : {}),
+            ...(counts ? { counts } : {}),
             ...(options.needsYouOnly ? { needsYouOnly: true as const } : {}),
             ...(options.contentArchivedOnly ? { contentArchivedOnly: true as const } : {}),
             ...(options.mineOnly ? { mineOnly: true as const } : {}),
@@ -1020,6 +1092,7 @@ async function readSessionListForSubject(
           };
         return {
           ...(totals ? { totals } : {}),
+          ...(counts ? { counts } : {}),
           ...(options.needsYouOnly ? { needsYouOnly: true as const } : {}),
           ...(options.contentArchivedOnly ? { contentArchivedOnly: true as const } : {}),
           ...(options.mineOnly ? { mineOnly: true as const } : {}),
@@ -1035,7 +1108,7 @@ async function readSessionListForSubject(
           sortBy,
           archiveStatus: archiveMode,
         };
-      },
+      }),
       {
         isolationLevel: "read committed",
         ...(readsInPlanFamily(options) ? { planFamily: "session-list" as const } : {}),

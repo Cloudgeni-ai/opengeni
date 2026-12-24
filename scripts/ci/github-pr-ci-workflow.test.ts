@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { GENERATED_ARTIFACT_CHECKS } from "./check-generated-artifacts";
+import { PR_PATCH_SHARDS, PR_SHARED_SHARD_CAP } from "./pr-fast-plan";
 
 const workflow = (name: string) =>
   Bun.YAML.parse(readFileSync(`.github/workflows/${name}.yml`, "utf8")) as any;
@@ -136,7 +137,16 @@ test("PR shared-module tests run the plan's shards through the fast checks' unit
   expect(job.if).toBe(
     "${{ needs.plan.outputs.docs_only != 'true' && needs.plan.outputs.shared_count != '0' }}",
   );
-  expect(job["timeout-minutes"]).toBe(15);
+  // Only a dependency-patch PR has more shards than the ordinary cap; those
+  // are Batch's unit shards and get its limits.
+  expect(PR_PATCH_SHARDS).toBeGreaterThan(PR_SHARED_SHARD_CAP);
+  expect(job["timeout-minutes"]).toBe(workflow("ci").jobs["unit-shards"]["timeout-minutes"]);
+  const shard = job.steps.find((s: any) => s.name === "Test the shared modules' direct unit files");
+  expect(shard.env.SHARD_SECONDS).toBe(
+    `\${{ matrix.total > ${PR_SHARED_SHARD_CAP} && 1200 || 840 }}`,
+  );
+  expect(shard.run).toContain('--timeout-seconds "$SHARD_SECONDS" --');
+  expect(shard.run).toContain('exit "$code"');
   expect(job.strategy["fail-fast"]).toBe(false);
   expect(job.strategy.matrix.include).toBe("${{ fromJSON(needs.plan.outputs.shared_matrix) }}");
   const plan = jobs.plan.steps.find((step: any) => step.id === "plan").run as string;

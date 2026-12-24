@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import * as schema from "../schema";
-import type { Database } from "../database";
+import { rawRows, type Database } from "../database";
 import {
   HIDDEN_ANCESTOR_DISPLAY_NAME,
   readOutsideViewerVisibility,
@@ -108,8 +108,7 @@ export async function evaluateSessionDiscoveryControls(
     throw new SessionControlInvariantError("Paused workspace is missing its pause revision");
   }
 
-  const readRows = async () => [
-    ...(await db.execute<SessionDiscoveryControlRow>(sql`
+  const query = sql`
     with recursive targets(id) as (${targetRows(uniqueIds)}),
     ancestry as (
       select
@@ -228,16 +227,17 @@ export async function evaluateSessionDiscoveryControls(
     left join blocker_counts counts on counts.target_id = target.id
     left join primary_blockers primary_blocker on primary_blocker.target_id = target.id
     order by target.id
-  `)),
-  ];
-  let rows = await readRows();
+  `;
+  let rows = await rawRows<SessionDiscoveryControlRow>(db, query);
   const stopsShort = rows.some(
     (row) =>
       !row.reachedRoot &&
       Number(row.ancestryCount) > 0 &&
       (row.maxDepth === null || Number(row.maxDepth) < SESSION_ANCESTRY_LIMIT),
   );
-  const complete = stopsShort ? await readOutsideViewerVisibility(db, readRows) : null;
+  const complete = stopsShort
+    ? await readOutsideViewerVisibility<SessionDiscoveryControlRow>(db, query)
+    : null;
   if (complete) {
     const hiddenBlockers = await sessionsHiddenFromViewer(
       db,

@@ -2,6 +2,8 @@
 // approvals, goals paused on them) and what agents chose to tell them. It is a
 // to-do surface, not an archive: an item leaves once it is answered, resolved,
 // withdrawn or dismissed, and it always stays in its session's timeline.
+// Where a person has decision cards, the Inbox is their stack of cards, and
+// what isn't a card yet is one click away (`view=more`).
 import {
   openGeniConsolePath,
   type BillingCreditNotification,
@@ -9,18 +11,26 @@ import {
   type SessionHumanInputRequest,
   type SubmitHumanInputResponseRequest,
 } from "@opengeni/sdk";
-import { accessNeededWording, approvalAccessMissing } from "@opengeni/react/approval-review-model";
+import {
+  accessNeededWording,
+  approvalAccessMissing,
+  settleToolReviewDraft,
+  toolReviewDraftEdits,
+} from "@opengeni/react/approval-review-model";
 import { HumanInputForm, OpenGeniLinkProvider } from "@opengeni/react/session-ui";
 import {
   notificationPlainText,
   parseNotificationText,
+  secretAnswerRefusalText,
   type NotificationSpan,
 } from "@opengeni/react/timeline-model";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import {
   ArrowRightIcon,
   ArrowUpRightIcon,
+  BellIcon,
   CheckIcon,
+  ChevronRightIcon,
   InboxIcon,
   SettingsIcon,
   XIcon,
@@ -31,6 +41,7 @@ import { toast } from "sonner";
 import { t } from "@opengeni/react/app/lib/console-text";
 import { Button } from "@opengeni/react/ui/button";
 import { ContentPage } from "@opengeni/react/ui/content-layout";
+import { BackLink } from "@opengeni/react/ui/detail-page";
 import {
   Dialog,
   DialogContent,
@@ -52,12 +63,17 @@ import { useAppContext, type AppContextValue } from "@opengeni/react/app/app-con
 import { apiErrorFacts, userErrorText, userFacingError } from "@opengeni/react/ui/api-error";
 import { RetryButton } from "@opengeni/react/ui/retry-button";
 import { secretSaveTargets } from "@opengeni/react/app/lib/secrets-ui";
+import { DecisionDeck } from "@opengeni/react/app/components/decision-cards/deck";
 import {
   hasInbox,
+  inboxBesideCards,
   inboxItemSessionId,
   inboxLinkAppPath,
+  inboxRailBadge,
+  useDecisionCards,
   useInbox,
 } from "@opengeni/react/app/lib/inbox";
+import { DecisionStackStore, entriesBesideCards } from "@opengeni/react/decision-cards-model";
 import { inboxEntryNeedsYou } from "@opengeni/sdk";
 import { groupInboxNotes } from "@opengeni/react/app/lib/inbox-groups";
 import {
@@ -66,7 +82,9 @@ import {
   type BillingNoticeGroup,
 } from "@opengeni/react/app/lib/inbox-billing";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
+import { cn } from "@opengeni/react/app/lib/utils";
 import { BillingInboxRow, BillingInboxSection } from "../components/billing-inbox";
+import { InboxApprovalRow } from "../components/inbox-approval-row";
 import { InboxList, InboxRow, KindIcon } from "../components/inbox-row";
 import { INBOX_SETTINGS_ANCHOR } from "../components/settings/inbox-settings-sections";
 
@@ -229,7 +247,116 @@ function InboxSkeleton() {
   );
 }
 
-export function InboxRoute({ workspaceId }: { workspaceId: string }) {
+export type InboxSearch = {
+  /** A decision card to bring on screen. */
+  card?: string;
+  /** What waits beside the decision cards. */
+  view?: "more";
+};
+
+export function InboxRoute({ workspaceId, card, view }: InboxSearch & { workspaceId: string }) {
+  const { stack, store } = useDecisionCards(DecisionStackStore);
+  const cards = store !== null && stack?.enabled === true;
+  return cards && view !== "more" ? (
+    <CardsInbox workspaceId={workspaceId} store={store} askedCardId={card} />
+  ) : (
+    <RowsInbox workspaceId={workspaceId} besideCards={cards ? stack : null} />
+  );
+}
+
+function CardsInbox(props: {
+  workspaceId: string;
+  store: NonNullable<ReturnType<typeof useDecisionCards>["store"]>;
+  askedCardId: string | undefined;
+}) {
+  const { workspaceId } = props;
+  const { accessContext, workspaces } = useAppContext();
+  const inbox = useInbox({ pollMs: 10_000, workspaceId });
+  const { stack } = useDecisionCards();
+  const data = inbox.data && inboxBesideCards(inbox.data, stack);
+  const showPurchasePrompts = useShowPurchasePrompts();
+  const navigate = useNavigate();
+  const { count, updates } = inboxRailBadge(data, (group) =>
+    billingGroupNeedsYou(group, { showPurchasePrompts, workspaces }),
+  );
+  return (
+    <DecisionDeck
+      store={props.store}
+      subjectId={accessContext.subjectId}
+      askedCardId={props.askedCardId}
+      onAsked={() =>
+        void navigate({
+          to: "/workspaces/$workspaceId/inbox",
+          params: { workspaceId },
+          search: {},
+          replace: true,
+        })
+      }
+      actions={<InboxSettingsButton workspaceId={workspaceId} />}
+      above={<MoreInInbox workspaceId={workspaceId} count={count} updates={updates} />}
+      moreWaiting={count > 0}
+    />
+  );
+}
+
+/** What waits or is new outside the stack; nothing shows when there is none. */
+function MoreInInbox(props: { workspaceId: string; count: number; updates: number }) {
+  const { count, updates } = props;
+  if (count === 0 && updates === 0) return null;
+  return (
+    <Link
+      to="/workspaces/$workspaceId/inbox"
+      params={{ workspaceId: props.workspaceId }}
+      search={{ view: "more" }}
+      className={cn(
+        "mb-2.5 flex min-h-11 items-center gap-2.5 rounded-[14px] bg-surface-2 px-3.5 py-2 text-[14px] leading-[19px] no-underline transition-colors duration-[120ms] hover:bg-surface-3",
+        count > 0 ? "font-medium text-fg" : "text-fg-muted",
+      )}
+    >
+      <BellIcon aria-hidden="true" className="size-4 shrink-0" />
+      <span className="min-w-0 flex-1">
+        {count === 0
+          ? "New updates"
+          : count === 1
+            ? "1 more thing needs you"
+            : `${count} more things need you`}
+      </span>
+      <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-fg-muted" />
+    </Link>
+  );
+}
+
+function InboxSettingsButton({ workspaceId }: { workspaceId: string }) {
+  const navigate = useNavigate();
+  return (
+    <Button
+      type="button"
+      size="icon"
+      variant="ghost"
+      aria-label="Inbox settings"
+      title="Inbox settings"
+      onClick={() =>
+        void navigate({
+          to: "/workspaces/$workspaceId/settings",
+          params: { workspaceId },
+          search: { section: "preferences" },
+          hash: INBOX_SETTINGS_ANCHOR,
+        })
+      }
+    >
+      <SettingsIcon />
+    </Button>
+  );
+}
+
+function RowsInbox({
+  workspaceId,
+  besideCards,
+}: {
+  workspaceId: string;
+  /** The person's stack of cards, when this shows what isn't in it. */
+  besideCards: ReturnType<typeof useDecisionCards>["stack"];
+}) {
   const context = useAppContext();
   const navigate = useNavigate();
   const inbox = useInbox({ pollMs: 10_000, workspaceId });
@@ -242,7 +369,10 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
   const now = Date.now();
 
   const listed = inbox.data?.items;
-  const items = useMemo(() => listed ?? [], [listed]);
+  const items = useMemo(
+    () => [...entriesBesideCards<InboxEntry>(listed ?? [], besideCards)],
+    [listed, besideCards],
+  );
   const { patchItems } = inbox;
   const workspaceNames = useMemo(
     () => new Map(context.workspaces.map((workspace) => [workspace.id, workspace.name])),
@@ -404,6 +534,14 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
 
   const decide = (item: InboxEntry, decision: "approve" | "reject") =>
     void run(item, decision, async () => {
+      // The row shows the agent's email. A version the person changed is read and sent in its chat.
+      if (decision === "approve") {
+        const version = toolReviewDraftEdits(item.sourceKey);
+        if (!version.ok || version.edits) {
+          openSession(item);
+          return;
+        }
+      }
       const sessionId = inboxItemSessionId(item);
       if (decision === "approve" && !item.serverQuestion) {
         const missing = await approvalAccessMissing(context.client, {
@@ -426,6 +564,7 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
           ? { elicitationRound: item.serverQuestion.round }
           : {}),
       });
+      settleToolReviewDraft(item.sourceKey);
       leave(item);
       toast.success(
         decision === "reject" ? "Denied" : item.serverQuestion ? "Allowed" : "Approved",
@@ -595,20 +734,6 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
         </>
       );
     }
-    if (item.kind === "approval") {
-      return (
-        <>
-          <RowButton disabled={Boolean(pending)} onClick={() => decide(item, "reject")}>
-            <XIcon />
-            {pending === "reject" ? "Denying…" : "Deny"}
-          </RowButton>
-          <RowButton disabled={Boolean(pending)} onClick={() => decide(item, "approve")}>
-            <CheckIcon />
-            {pending === "approve" ? "Approving…" : "Approve"}
-          </RowButton>
-        </>
-      );
-    }
     if (item.kind === "question") {
       if (item.choices.length > 0) {
         return item.choices.map((choice) => (
@@ -670,13 +795,70 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
     if ([...earlier.values()].some((value) => value >= 1000)) rowMeta.unshift("1000+ notes");
     else if (count > 1) rowMeta.unshift(`${count} notes`);
     const pending = notes.some((each) => Boolean(busy[each.id]));
+    const shared = {
+      icon: <KindIcon item={item} />,
+      unread: (item.kind === "notification" || item.kind === "reply") && unread,
+      title: item.title,
+      subtitle: item.subtitle || undefined,
+      meta: rowMeta,
+      when: item.updatedAt,
+      onOpen: () => openSession(item),
+      canOpen: item.sessionAvailable !== false || (item.sessionId === null && !!item.link),
+      menu: (
+        <>
+          {item.sessionAvailable !== false ? (
+            <>
+              <DropdownMenuItem onSelect={() => openSession(item)}>Open session</DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </>
+          ) : null}
+          {/* While a row's notes are being snoozed or dismissed, nothing else may race them. */}
+          {isSnoozed(item, now) ? (
+            <DropdownMenuItem disabled={pending} onSelect={() => snoozeNotes(notes, null)}>
+              Unsnooze
+            </DropdownMenuItem>
+          ) : (
+            <>
+              <DropdownMenuItem
+                disabled={pending}
+                onSelect={() => snoozeNotes(notes, new Date(Date.now() + 3_600_000))}
+              >
+                Snooze for 1 hour
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={pending}
+                onSelect={() => snoozeNotes(notes, tomorrowMorning())}
+              >
+                Snooze until tomorrow
+              </DropdownMenuItem>
+            </>
+          )}
+          <DropdownMenuItem disabled={pending} onSelect={() => dismissNotes(notes)}>
+            {item.kind === "notification" || item.kind === "reply"
+              ? grouped
+                ? `Dismiss all ${notes.length}`
+                : "Dismiss"
+              : "Remove from inbox"}
+          </DropdownMenuItem>
+        </>
+      ),
+    };
+    if (item.kind === "approval" && !item.serverQuestion) {
+      return (
+        <InboxApprovalRow
+          key={item.id}
+          {...shared}
+          client={context.client}
+          item={item}
+          pending={busy[item.id]}
+          onDecide={(decision) => decide(item, decision)}
+        />
+      );
+    }
     return (
       <InboxRow
         key={item.id}
-        icon={<KindIcon item={item} />}
-        unread={(item.kind === "notification" || item.kind === "reply") && unread}
-        title={item.title}
-        subtitle={item.subtitle || undefined}
+        {...shared}
         body={description(item)}
         full={
           item.kind === "notification" || item.kind === "reply"
@@ -688,11 +870,7 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
               }
             : undefined
         }
-        meta={rowMeta}
-        when={item.updatedAt}
         actions={control(item)}
-        onOpen={() => openSession(item)}
-        canOpen={item.sessionAvailable !== false || (item.sessionId === null && !!item.link)}
         dismiss={
           item.kind === "notification" || item.kind === "reply"
             ? {
@@ -701,44 +879,6 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
                 onDismiss: () => dismissNotes(notes),
               }
             : undefined
-        }
-        menu={
-          <>
-            {item.sessionAvailable !== false ? (
-              <>
-                <DropdownMenuItem onSelect={() => openSession(item)}>Open session</DropdownMenuItem>
-                <DropdownMenuSeparator />
-              </>
-            ) : null}
-            {/* While a row's notes are being snoozed or dismissed, nothing else may race them. */}
-            {isSnoozed(item, now) ? (
-              <DropdownMenuItem disabled={pending} onSelect={() => snoozeNotes(notes, null)}>
-                Unsnooze
-              </DropdownMenuItem>
-            ) : (
-              <>
-                <DropdownMenuItem
-                  disabled={pending}
-                  onSelect={() => snoozeNotes(notes, new Date(Date.now() + 3_600_000))}
-                >
-                  Snooze for 1 hour
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={pending}
-                  onSelect={() => snoozeNotes(notes, tomorrowMorning())}
-                >
-                  Snooze until tomorrow
-                </DropdownMenuItem>
-              </>
-            )}
-            <DropdownMenuItem disabled={pending} onSelect={() => dismissNotes(notes)}>
-              {item.kind === "notification" || item.kind === "reply"
-                ? grouped
-                  ? `Dismiss all ${notes.length}`
-                  : "Dismiss"
-                : "Remove from inbox"}
-            </DropdownMenuItem>
-          </>
         }
       />
     );
@@ -831,31 +971,24 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
   return (
     <ContentPage width="standard">
       <div className="min-w-0 pb-7">
+        {besideCards ? (
+          <BackLink
+            back={{
+              label: "Inbox",
+              onClick: () =>
+                void navigate({
+                  to: "/workspaces/$workspaceId/inbox",
+                  params: { workspaceId },
+                  search: {},
+                }),
+            }}
+          />
+        ) : null}
         <PageHeader
           icon={<InboxIcon />}
-          title="Inbox"
+          title={besideCards ? "Also in your inbox" : "Inbox"}
           actionsInline
-          actions={
-            personal ? (
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                aria-label="Inbox settings"
-                title="Inbox settings"
-                onClick={() =>
-                  void navigate({
-                    to: "/workspaces/$workspaceId/settings",
-                    params: { workspaceId },
-                    search: { section: "preferences" },
-                    hash: INBOX_SETTINGS_ANCHOR,
-                  })
-                }
-              >
-                <SettingsIcon />
-              </Button>
-            ) : null
-          }
+          actions={personal ? <InboxSettingsButton workspaceId={workspaceId} /> : null}
         />
         <div className="flex min-w-0 flex-col gap-4 pt-6">
           {showScope ? (
@@ -1088,7 +1221,9 @@ function AnswerDialog({
         description: item.sessionTitle ?? undefined,
       });
     } catch (error) {
-      const message = userErrorText(error, "Couldn't send your answer. Try again.");
+      const message =
+        secretAnswerRefusalText(error) ??
+        userErrorText(error, "Couldn't send your answer. Try again.");
       setSubmitError(message);
       if (!mounted.current) {
         toast.error(message, { description: item.sessionTitle ?? undefined });

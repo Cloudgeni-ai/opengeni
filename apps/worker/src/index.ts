@@ -27,6 +27,7 @@ import {
   type ReadinessPool,
   type RuntimeDatabaseDegradedListener,
   type RuntimeDatabasePostureOptions,
+  settleSubscriptionRefreshes,
 } from "@opengeni/db";
 import {
   createNatsEventBus,
@@ -72,6 +73,7 @@ import type {
   StartSandboxReaperWorkflow,
   StartVideoGenerationWorkflow,
   StartRecordingWorkflow,
+  StartDocumentIndexRound,
   StartRigProviderImageRefresh,
   StartSessionTitleWorkflow,
   StartBackgroundCommandCredentialRenewal,
@@ -143,6 +145,7 @@ import {
 import {
   armWorkerProcessExitDeadline,
   closeWithinBudget,
+  SUBSCRIPTION_REFRESH_SETTLE_MS,
   resolveWorkerShutdownTiming,
   runWorkerProcessEntrypoint,
   temporalWorkerShutdownOptions,
@@ -574,6 +577,7 @@ export async function createWorkerWorkflowSignaler(
   startSessionTitleWorkflow: StartSessionTitleWorkflow;
   startRecordingWorkflow: StartRecordingWorkflow;
   startRigProviderImageRefresh: StartRigProviderImageRefresh;
+  startDocumentIndexRound: StartDocumentIndexRound;
   /** The client's `workflow`, for starts routed by workspace (orchestrator/jobs/worker-jobs.ts). */
   temporalWorkflow?: WorkflowClient;
   startBackgroundCommandCredentialRenewal?: StartBackgroundCommandCredentialRenewal;
@@ -1079,6 +1083,12 @@ export async function createOpenGeniWorkerService(
       jobStarts?.startRigProviderImageRefresh ??
       workspaceStarts?.startRigProviderImageRefresh ??
       null;
+    // Optional: without it, documents wait for their turn in the worker.
+    const startDocumentIndexRound =
+      options.activityDependencies.startDocumentIndexRound ??
+      jobStarts?.startDocumentIndexRound ??
+      workspaceStarts?.startDocumentIndexRound ??
+      null;
     // Optional: a host that cannot ask every engine leaves lost verifications
     // as they are.
     const inspectRigVerificationRun =
@@ -1117,6 +1127,7 @@ export async function createOpenGeniWorkerService(
       startSessionTitleWorkflow,
       startRecordingWorkflow,
       startRigProviderImageRefresh,
+      startDocumentIndexRound,
       inspectRigVerificationRun,
       startBackgroundCommandCredentialRenewal,
       requestWorkerDrain: () => {
@@ -1164,6 +1175,7 @@ export async function createOpenGeniWorkerService(
           const internal = workerOwnsInternalSchedules(options.role, options.internalSchedules)
             ? await jobs.startInternalSchedules({
                 observability,
+                bus: options.activityDependencies.bus,
                 ...(options.activityDependencies.documentServices
                   ? { documentServices: options.activityDependencies.documentServices }
                   : {}),
@@ -1230,6 +1242,7 @@ export async function createOpenGeniWorkerService(
       schedules.push(
         await postgresJobs.startInternalSchedules({
           observability,
+          bus: options.activityDependencies.bus,
           ...(options.activityDependencies.documentServices
             ? { documentServices: options.activityDependencies.documentServices }
             : {}),
@@ -1263,6 +1276,7 @@ export async function createOpenGeniWorkerService(
               settings,
               observability,
               db: options.activityDependencies.db,
+              bus: options.activityDependencies.bus,
               ...(options.activityDependencies.documentServices
                 ? { documentServices: options.activityDependencies.documentServices }
                 : {}),
@@ -1380,7 +1394,12 @@ export async function createOpenGeniWorkerService(
           () => activeSignaler?.close(),
           () => activeOrchestrator?.close(),
           ...schedules.map((schedule) => () => schedule.close()),
-        ].map((close) => closeWithinBudget(close)),
+        ]
+          .map((close) => closeWithinBudget(close))
+          // A subscription token refresh outlives the turn that started it, and
+          // only this process holds the new token until it is stored. The
+          // host closes the database after this.
+          .concat(closeWithinBudget(settleSubscriptionRefreshes, SUBSCRIPTION_REFRESH_SETTLE_MS)),
       );
     },
     onReady: () => {

@@ -461,6 +461,13 @@ fixed for the occurrence and its retries. Delivery copies the exact accepted
 receipt even if a shared account has since lapsed. Credential resolution and
 provider requests still reject an inactive or different account generation;
 the stale receipt cannot block later inputs or authorize a replacement account.
+
+**Risk:** a turn without a binding set (absent or null, from before bindings were
+recorded, and work that continues such a turn) has no fixed account. Each call
+uses whichever eligible account is connected when it runs, so connecting a
+different account changes the account that turn's remaining calls use. Send a new
+message after changing accounts to get a turn with fixed ones.
+
 Only a person can pin accounts
 (`pinnedAccounts`) on a schedule that starts its own session; a pin narrows
 only its own connector. Removing an MCP tool also removes its pins. Pins for
@@ -480,7 +487,8 @@ Tool search and tool listing report the same connectors in
 `unavailableSources`, beside connectors that fail to connect or list at run
 time; a setup refused a credential there says why (for example an expired
 sign-in or a personal sign-in not usable in this workspace) instead of a bare
-HTTP 401. A setup whose address gave no answer says which way (this deployment
+HTTP 401, for remote and built-in connectors alike. An account's entry starts
+with its connector and account name, since its route id says neither. A setup whose address gave no answer says which way (this deployment
 could not find the address, its network rules do not allow it, or the
 connection was refused or timed out), that it is not a sign-in problem, and
 that every turn tries the address again; a server that answered keeps its HTTP

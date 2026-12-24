@@ -138,6 +138,8 @@ export {
   HumanInputQuestionKind,
   HumanInputSecretSpec,
   HumanInputSecretAnswer,
+  HumanInputNewSecretsVault,
+  SECRET_ANSWER_NOT_SAVED_CODE,
   HumanInputSecretAnswerResult,
   HumanInputOption,
   type HumanInputQuestionFeatures,
@@ -155,6 +157,12 @@ export {
   withPublicApprovalFields,
 } from "./human-input";
 export { SessionTurnStatus, SessionTurnSource, SessionControlState } from "./lifecycle";
+export {
+  SessionListChatCount,
+  SessionListCounts,
+  type SessionListCountsRequest,
+  SessionListTreeCount,
+} from "./list-counts";
 export {
   type SessionSummary,
   SessionListTotals,
@@ -225,6 +233,7 @@ export {
   renderSessionSystemUpdateBatch,
   SCHEDULED_OCCURRENCE_TASK_LABEL,
   SCHEDULED_OCCURRENCE_BLOCKER_GUIDANCE,
+  SCHEDULED_OCCURRENCE_INTERRUPTS_GUIDANCE,
   SCHEDULED_OCCURRENCE_QUIET_GUIDANCE,
   EVENTS_GET_MODEL_TOOL_NAME,
   sessionSystemUpdateBatchHistoryItem,

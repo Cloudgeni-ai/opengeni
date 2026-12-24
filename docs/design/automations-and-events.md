@@ -956,8 +956,10 @@ the thread delivery from the wake; recurring ones don't. See [../session-status-
   back by the storm guard or a blocker its owner was told about, then the
   oldest). An automation left with none of the delivery's events records a
   skipped run with reason `duplicate_agent_run` (migration 1565), once per
-  streak. Automations of different agents or owners, and ones without an
-  agent, each run.
+  streak. A delivery never waits to record one: if another transaction holds
+  the automation, a later delivery in the streak records it, if there is one.
+  Automations of different agents or owners, and ones without an agent, each
+  run.
   Event sources have a page with their endpoint, status and delivery log. Chats
   show what they are waiting for: the chat row's mark and hover card, the
   command menu and the chat header name the event and its source ("Waiting

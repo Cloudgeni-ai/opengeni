@@ -112,6 +112,7 @@ export interface ProviderWriteField {
    * refuse with `provider_conflict` when the item lists a field of that name.
    * Never match by name instead; the name can belong to another field, as a
    * mirrored field keeps its name when same-named fields come and go.
+   * Opengeni sends at most one change per existing field.
    */
   externalFieldId?: string;
   /**
@@ -121,8 +122,10 @@ export interface ProviderWriteField {
    */
   name: string;
   /**
-   * The caller gave an existing field another name than its mirrored one. Not
-   * sent to HTTP vault hosts, whose released versions refuse unknown keys.
+   * The caller gave an existing field another name than its mirrored one:
+   * save the name as well as the value, or refuse with `provider_conflict`
+   * before writing anything. Not sent to HTTP vault hosts, whose released
+   * versions refuse unknown keys.
    */
   renamed?: true;
   kind: VaultFieldKind;
@@ -145,6 +148,13 @@ export interface ProviderWriteItem {
    */
   category?: string | null;
   websites: string[];
+  /**
+   * On an update, the parts the caller left alone. `name` and `websites` then
+   * hold the mirrored form, which can differ from the provider's own (a
+   * cleaned or shortened name), so keep what the provider has. Not sent to
+   * HTTP vault hosts, whose released versions refuse unknown keys.
+   */
+  unchanged?: { name?: true; websites?: true };
   fields: ProviderWriteField[];
 }
 export type ProviderCallOperation = "list" | "read" | "write" | "admin";

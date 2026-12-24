@@ -10,7 +10,9 @@ import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
 
 // Migration 2231: cards that already wait take their place by priority, and a
-// release from before it can still write its cards.
+// release from before it can still write its cards. Migration 2233, which lets
+// a card close with its agent's own assumption, leaves every one as it was, and
+// 2234 adds the table that holds the priority of a request.
 
 const MIGRATION = "2231_decision_card_priority.sql";
 
@@ -91,18 +93,78 @@ test("waiting cards get their kind's priority, their deadline and their age", as
       where card.id = any(${ids}::uuid[]) order by card.kind`),
   ];
   const before = [await card("ship", "decision", decideBy), await card("note", "fyi", null)];
+  const settled = [await card("answered", "decision", null), await card("back", "decision", null)];
+  await admin`
+    update decision_cards set state = 'answered', answer_id = ${crypto.randomUUID()},
+      settled_at = now() where id = ${settled[0]!}`;
+  await admin`
+    update decision_cards set state = 'withdrawn', settled_at = now() where id = ${settled[1]!}`;
   await migrate(owned.ownerUrl);
   expect(await places(before)).toEqual([
     { priority: 2, theirs: false, due: decideBy, since: createdAt, given: 2 },
     { priority: 1, theirs: false, due: null, since: createdAt, given: 1 },
   ]);
+  expect([
+    ...(await admin`
+      select card_key, state, assume_at, assumed, withdrawn_because from decision_cards
+      where id = any(${[...before, ...settled]}::uuid[]) order by card_key`),
+  ]).toEqual(
+    [
+      ["answered", "answered"],
+      ["back", "withdrawn"],
+      ["note", "waiting"],
+      ["ship", "waiting"],
+    ].map(([card_key, state]) => ({
+      card_key,
+      state,
+      assume_at: null,
+      assumed: null,
+      withdrawn_because: null,
+    })),
+  );
+  const assumed = admin.json({ pick: "A", choiceId: null, at: "", early: false });
+  await expect(
+    admin`update decision_cards set assumed = ${assumed} where id = ${before[0]!}`,
+  ).rejects.toThrow("decision_cards_assumed_check");
+  await expect(
+    admin`update decision_cards set state = 'assumed', settled_at = now()
+      where id = ${before[0]!}`,
+  ).rejects.toThrow("decision_cards_assumed_check");
   const after = await card("from the old release", "decision", decideBy);
   expect(await places([after])).toMatchObject([{ priority: 2, theirs: false, given: 2 }]);
+  /** A question's number, the agent's for everyone or one person's own. */
+  const rate = async (change: Record<string, unknown> = {}) =>
+    await admin`insert into decision_request_priorities ${admin({
+      account_id: scope.account,
+      workspace_id: scope.workspace,
+      session_id: scope.session,
+      request_kind: "question",
+      source_key: crypto.randomUUID(),
+      subject_id: "",
+      priority: 4,
+      ...change,
+    })}`;
+  const because = { because: "The site is down", agent_session_id: scope.session };
+  await rate(because);
+  await rate({ subject_id: "user:ada", by_person: true });
+  for (const refused of [
+    { priority: 6 },
+    { request_kind: "reply" },
+    { because: "No agent said it" },
+    { by_person: true },
+    { ...because, subject_id: "user:ada", by_person: true },
+  ]) {
+    await expect(rate(refused)).rejects.toThrow("decision_request_priorities_values_check");
+  }
   const forced = await admin`
     select relname, relforcerowsecurity as forced from pg_class
-    where relname in ('decision_cards', 'decision_card_places') order by relname`;
+    where relname in ('decision_cards', 'decision_card_places', 'decision_request_priorities')
+    order by relname`;
   expect([...forced]).toEqual([
     { relname: "decision_card_places", forced: true },
     { relname: "decision_cards", forced: true },
+    { relname: "decision_request_priorities", forced: true },
   ]);
+  await admin`delete from sessions where id = ${scope.session}`;
+  expect([...(await admin`select 1 from decision_request_priorities`)]).toEqual([]);
 });

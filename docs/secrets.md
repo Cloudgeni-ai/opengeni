@@ -53,7 +53,10 @@ each hosted field keeps encrypted **versions**.
   exception is an agent asking to erase an item its own chat created; see
   [Deleting items](#deleting-items).
 - An Only-me vault lives in its owner's personal workspace when they have one,
-  so deleting another workspace does not delete it.
+  so deleting another workspace does not delete it. The exception is an Only-me
+  vault linked from a password manager: it goes with the workspace its
+  connection was added in. See
+  [External vaults](external-vaults.md#connection-lifecycle).
 - Items have a **primary field**, used when a reference names no field:
   `password` for logins, `value` for API keys, `note` for notes, `file` for
   files. Passkeys have none.
@@ -227,7 +230,7 @@ implementation: `packages/contracts/src/secret-references.ts`,
 | Opengeni tools that need a value | Only `excel_run` (runs code in the person's open workbook) and `admin_action_call` when the call fills a request field the action marks as a credential, such as a password manager's API key or an MCP server's headers: only that field resolves, and the rest of the body (a chat's first message, a note) stays reference text. Creating or updating a vault item resolves its body, which the vault keeps. Other `admin_action_call` calls, including actions that return a secret and `tools/invoke`, are hand-off. `event_sources_create_webhook` and `event_sources_update` resolve only `signingSecret`, which the webhook source keeps encrypted; a name or format next to it stays reference text. These resolve like connectors. The `secret_*` tools take references as names and never resolve them. The list and the reason for each entry live in `secretArgumentMode` (`packages/runtime/src/secret-argument-resolution.ts`). |
 | Sites | Tool calls from a Site resolve with the viewer's authority (no task vault) and audit the Site. Hand-off tools keep reference text for Sites too. |
 | Browser and desktop | `fill`, `type`, clipboard writes and key presses resolve for agent callers. Receipts keep the reference. `type` with `mode: "keys"` handles split one-time-code boxes. Resolved values are never pasted on the desktop. |
-| Passkeys | Registering a passkey in the managed browser saves a `passkey` item; later logins use it from the vault and write the sign count back. A login in a connected password manager that holds a passkey (Bitwarden, Vaultwarden, Keeper, Proton Pass) shows `hasPasskey`, matches a `passkey` search and signs in the same way; its key is read live from the provider and never stored. See [external vaults](external-vaults.md). The browser holds a person's passkeys only while their agent's turn acts in it: a person or another turn driving the same browser finds none, and a passkey the page registers is saved only for the turn whose passkeys were loaded at the time. |
+| Passkeys | Registering a passkey in the managed browser saves a `passkey` item; later logins use it from the vault and write the sign count back. A login in a connected password manager that holds a passkey (Bitwarden, Vaultwarden, Keeper, Proton Pass) shows `hasPasskey`, matches a `passkey` search and signs in the same way; its key is read live from the provider and never stored. See [external vaults](external-vaults.md). The browser holds a person's passkeys only while their agent's turn acts in it: a person or another turn driving the same browser finds none, and a passkey the page registers is saved only for the turn whose passkeys were loaded at the time. Which passkeys a turn may use is worked out before every action; they are loaded again only when something changed, and passkeys from a connected password manager when they were read there a minute ago or longer. |
 
 Exec caps: 256 KiB of env per command and 100 KiB per value. Larger or binary
 values return `too_large` or `binary_value` with a `secretfile` hint.
@@ -756,7 +759,21 @@ vault name.
   item name that already exists in the chosen vault saves a new version of
   that item (the old value stays as `#previous`); a chat limited to its own
   answers gets a new, suffixed item instead.
-- Only hosted vaults can be the target. Saving to Only me needs a signed-in
+- An Only me answer follows the person's choice of vault for new secrets (see
+  "Where new secrets go" below). The card names that vault, and
+  says before anything is typed when it can't be used. The value is written
+  there before the answer is accepted, since a connected vault takes no part in
+  Opengeni's transaction. The vault's items are listed again first, so an item
+  with that name is updated, also one added there a moment ago, and the
+  reference names the item that was written. Answers to the same question are
+  saved one at a time. When the vault refuses the value, that answer is saved
+  nowhere, the question stays open, and the card keeps what was typed next to
+  the reason. The answer can still be refused after the save, for example
+  because another answer on the card can't be saved: the value then stays in the
+  chosen vault, the card says so, and answering again updates that item. An
+  item the person's Private vault already has is updated there. Without a
+  choice, the answer goes to Private.
+- Other answers go to Opengeni's own vaults. Saving to Only me needs a signed-in
   human answering for their own turn. A verified external person using an
   embedding host's `asUser()` can do the same with `secrets:personal` (which
   `secrets:write` includes). This saves
@@ -881,6 +898,25 @@ With the `secrets` capability on, agents get:
 | `secret_delete` | Archive an item; with `erase: true`, erase for good an item this chat created and nothing else touched ([Deleting items](#deleting-items)). | `secrets:write`, or `secrets:personal` for the acting person's own logins |
 | `secret_profile_get` | Show the [credential profile](#credential-profiles): this chat's additions and what its commands receive (`scope: "session"`, the default), or the workspace profile. Names and references only. | `secrets:list` |
 | `secret_profile_set` | Replace this chat's profile (inherited by the chats it starts) or, with `scope: "workspace"`, the workspace profile. References are stored as written, never resolved. | `secrets:write`, plus `sessions:control` (chat) or `workspace:admin` (workspace) |
+
+**Where new secrets go.** `secret_save` without a named vault saves in the
+person's **Private** vault. On the page of one of your own writable connected
+vaults (Bitwarden, 1Password and similar), **Save new secrets here** makes your
+agents save there instead, in every workspace. An agent that may change your
+settings can make the same choice for you:
+
+- It is one choice per person, for connected Only me vaults. Saving to the task
+  vault, the workspace or a named vault is unchanged.
+- An item Private already has is still updated there, so a name never means two
+  items.
+- When the chosen vault can't take the save (unreachable, read-only, not
+  available in this workspace, or it can't hold that type of item), the save is
+  refused with the reason and what you can do about it. It never goes to
+  another vault instead.
+- Unlinking the vault ends the choice: new secrets go to Private again.
+- An answer to a secret question that goes to Only me is saved there too.
+- Passkeys registered in an agent's browser are saved in Opengeni's own vaults
+  as before.
 
 With `secrets:personal` alone, `secret_save` also stores a value in the task
 vault, and changes there only what the same person saved. A save that has no

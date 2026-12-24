@@ -4,7 +4,12 @@ import { InboxIcon } from "lucide-react";
 import { CountBadge, countBadgeAriaLabel } from "@opengeni/react/app/components/rail/count-badge";
 import { useRail } from "@opengeni/react/app/components/rail/rail-context";
 import { useAppContext } from "@opengeni/react/app/app-context";
-import { hasInbox, inboxRailBadge, useInbox } from "@opengeni/react/app/lib/inbox";
+import {
+  hasInbox,
+  inboxRailBadge,
+  useDecisionCards,
+  useInbox,
+} from "@opengeni/react/app/lib/inbox";
 import { billingGroupNeedsYou } from "@opengeni/react/app/lib/inbox-billing";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
 import { cn } from "@opengeni/react/app/lib/utils";
@@ -28,8 +33,11 @@ function PersonInboxLink({ hiddenUnlessNeeded }: { hiddenUnlessNeeded: boolean }
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const active = pathname === `/workspaces/${rail.workspaceId}/inbox`;
   const { data } = useInbox({ workspaceId: rail.workspaceId });
-  const { count, updates } = inboxRailBadge(data, (group) =>
-    billingGroupNeedsYou(group, { showPurchasePrompts, workspaces }),
+  const { stack } = useDecisionCards();
+  const { count, updates } = inboxRailBadge(
+    data,
+    (group) => billingGroupNeedsYou(group, { showPurchasePrompts, workspaces }),
+    stack,
   );
   const dot = updates > 0;
   const label = countBadgeAriaLabel("Inbox", count, dot);

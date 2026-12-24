@@ -1,5 +1,9 @@
 import { shellQuote } from "../sandbox-setup/shell-quote";
-import { gitBindingSeedEnv, gitCredentialBindingHash } from "./credential-bindings";
+import {
+  closedGitCredentialBindingHash,
+  gitBindingSeedEnv,
+  gitCredentialBindingHash,
+} from "./credential-bindings";
 import type { GitCredentialBindingSeed, StagedGitCredentialBindingSeed } from "./credential-seeds";
 
 /**
@@ -59,6 +63,12 @@ export function gitCredentialTokenWriterCommandLines(
           ? `write_git_binding_token_file ${shellQuote(hash)} ${shellQuote(stagedPath)}`
           : `write_git_binding_token ${shellQuote(hash)} "\${${seedEnv}:-}"`,
     ];
+    if (binding.closed) {
+      const closedHash = closedGitCredentialBindingHash(binding.credentialBindingId);
+      lines.push(
+        `token_file="$git_session_dir/${closedHash}-token-missing"; printf '%s\\n' ${shellQuote(binding.closed.message)} > "$token_file.tmp.$$"; mv -f "$token_file.tmp.$$" "$token_file"`,
+      );
+    }
     if (count === 1 && binding.transport?.kind !== "http_broker") {
       lines.push(`write_git_provider_token ${shellQuote(provider)} "\${${seedEnv}:-}"`);
     } else {

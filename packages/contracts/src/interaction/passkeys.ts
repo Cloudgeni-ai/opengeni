@@ -87,13 +87,18 @@ export const BROWSER_MAX_PASSKEY_CREDENTIALS = 256;
 
 export const BROWSER_MAX_PASSKEY_EVENTS = 256;
 
+/** The caller's own mark of the set it loads. Opaque to the controller, which
+ * keeps it only while it holds exactly that set. */
+const credentialsTag = /* @__PURE__ */ defineSchema(() => z.string().min(1).max(256));
+
 /** Controller-private. `credentials` replaces the loaded set (null keeps it).
  * Events stay pending in browserd until a later sync acknowledges them.
  * `owner` names the agent attempt the caller syncs for. It travels as the
  * `owner` query parameter, which controllers that predate it ignore; a
  * controller that knows it records the owner of each replacement set, stamps
  * registrations with it, and never carries one owner's unacknowledged
- * registrations into another owner's set. */
+ * registrations into another owner's set. `credentialsTag` marks the
+ * replacement set; it is sent only to a controller that reports tags. */
 export const BrowserPasskeySyncRequest = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -106,6 +111,7 @@ export const BrowserPasskeySyncRequest = /* @__PURE__ */ defineSchema(() =>
         .nullable(),
       acknowledgeEventIds: z.array(primitives.uuid).max(BROWSER_MAX_PASSKEY_EVENTS),
       owner: primitives.nullableUuid.optional(),
+      credentialsTag: credentialsTag.optional(),
     })
     .strict(),
 );
@@ -124,6 +130,9 @@ export const BrowserPasskeySyncResponse = /* @__PURE__ */ defineSchema(() =>
       supportsBackupFlags: z.literal(true).optional(),
       /** Sent only when the caller names an owner: registrations carry theirs. */
       supportsOwners: z.literal(true).optional(),
+      /** The tag of the set the browser holds, or null when it holds none that
+       * was tagged or the set has changed since. Sent only when the caller asks. */
+      credentialsTag: credentialsTag.nullable().optional(),
     })
     .strict(),
 );

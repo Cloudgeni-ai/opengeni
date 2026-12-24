@@ -4,6 +4,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { McpAccountRouteLabel } from "@opengeni/contracts";
+import { sharedJson } from "@opengeni/tool-gateway";
 import { estimateSerializedValueTokens } from "../src/compaction/token-estimates";
 import {
   type McpAccountParameter,
@@ -127,11 +128,14 @@ test("each account's tools name that account, and share their schemas with the o
       source.description,
     ),
   });
+  // Nothing else keeps the listed tool between listings; the process may drop it.
+  const listed = sharedJson(definition("find"));
   const [ann] = await expectOnePerProcess({ account: account("ann") }, described(account("ann")));
   const [bob] = await expectOnePerProcess({ account: account("bob") }, described(account("bob")));
   expect(ann!.description).toContain("ann");
   expect(bob!.description).toContain("bob");
-  expect(bob!.inputSchema).toBe(ann!.inputSchema);
+  expect(ann!.inputSchema).toBe(listed.inputSchema);
+  expect(bob!.inputSchema).toBe(listed.inputSchema);
 });
 
 test("the same server and account name on two connectors never share a tool", async () => {
@@ -207,11 +211,16 @@ test("listing known tools again writes none of them out", async () => {
 });
 
 test("the same tool on two servers keeps its own name", async () => {
-  const inner = listing(() => [definition("find")]);
+  // A tool no other test lists: what one of them made of "find" for "docs" can
+  // outlive the listed tool it came from, and then holds that one's schemas.
+  const inner = listing(() => [definition("rename")]);
+  // Nothing else keeps the listed tool between listings; the process may drop it.
+  const listed = sharedJson(definition("rename"));
   const [docs] = await prefixed(inner, "docs").listTools();
   const [files] = await prefixed(inner, "files").listTools();
   expect(docs!.name).not.toBe(files!.name);
-  expect(docs!.inputSchema).toBe(files!.inputSchema);
+  expect(docs!.inputSchema).toBe(listed.inputSchema);
+  expect(files!.inputSchema).toBe(listed.inputSchema);
 });
 
 test("a refresh that finds the same tools leaves the cached list's tools in place", () => {

@@ -351,7 +351,7 @@ are left before their token expires (an `expires-at` file next to them holds
 that time; the box's clock decides), and hands them over again at its own turn
 end. A later turn whose selection has no usable Azure or GCP
 identity (for example the agent switched to a paused one) removes them when it
-sets up the box: a chat holds one identity per cloud at a time, and a command
+sets up the box, even while a command still runs: a chat holds one identity per cloud at a time, and a command
 never switches to another. Nothing on the box is written or removed while it is
 being captured or rotated. Each write or removal holds the box's lease row
 shared (`withSandboxLeaseWriteFence`), so a capture or rotation can't start
@@ -373,6 +373,41 @@ longer refresh its Azure or GCP sign-in. Do cloud work that needs the identity
 inside the turn.
 AWS keys are not renewed after the turn: a background process keeps the keys it
 started with until they expire.
+
+A turn removes its own credential files when it ends. If that fails, because
+the sandbox did not answer or the worker was lost, the chat's next turn
+removes them: a turn with credentials with its first write, and a turn without
+credentials the first time it uses the sandbox, before sandbox setup and any
+other command (`earlier-run-credentials.ts` in
+`apps/worker/src/activities/agent-turn/`). That turn sends one read-only
+command to look for files and writes only when it finds some; a turn that uses
+no sandbox starts none for this. When files are there and the sandbox refuses to
+remove them after three tries, the turn runs no command and stops with
+`run_credential_files_not_removed`. When the check itself keeps failing, the
+code is `run_credential_files_not_checked`. The next message tries again, and a
+new chat gets its own sandbox by default. A sandbox that doesn't answer keeps
+its ordinary recovery. `opengeni_run_credential_leftover_removals_total` counts
+the outcomes (`removed`, `kept_for_command`, `refused`, `check_failed`).
+
+A sandbox can also be replaced during a turn. When the provider restores the
+whole machine from an image, the image brings its own copies of these files.
+Before the turn uses the replacement, it removes this chat's Git and run
+credential files and writes the newest Git, Codemode and run credentials it
+holds. A Git token about to expire is renewed first, and renewals continue there
+(`replaced-sandbox-run-files.ts`, same directory). If a step fails, the
+replacement is not used: that operation fails, and the next one tries again.
+Backends that restore only the workspace skip this step. E2B set to `snapshot`
+takes it too, which is harmless: Opengeni restores only the workspace there.
+
+With lazy sandbox start, a first use by the patch or image tool gets the error
+as its result; the turn stops at its first shell command. Nothing runs in the
+sandbox in between.
+
+While a command of the chat still runs in the sandbox, the turn keeps only what
+a normal turn end hands over to it, and checks again each time it prepares the
+sandbox. A command on Opengeni compute keeps no files after its turn, here as at
+a normal turn end. Chats that share a sandbox clean up only their own files. The
+check needs `OPENGENI_SANDBOX_OWNERSHIP_ENABLED`.
 
 ### AWS
 

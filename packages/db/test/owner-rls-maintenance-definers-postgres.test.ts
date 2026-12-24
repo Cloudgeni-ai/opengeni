@@ -7,7 +7,7 @@ import {
 import postgres from "postgres";
 import { bootstrapWorkspace, createDb, createSession, type DbClient } from "../src";
 
-// Twenty-three SECURITY DEFINER routines read (and the claimers update) every
+// Twenty-four SECURITY DEFINER routines read (and the claimers update) every
 // tenant's rows without opening a capability, or without one that admits
 // every table they read. Under the owner posture docs/deployment.md describes
 // (NOSUPERUSER NOBYPASSRLS, FORCE RLS) they found nothing: Slack events were
@@ -60,6 +60,8 @@ const SEEDED = [
   "retained_screenshot_artifacts",
   "credit_ledger_account_totals",
   "credit_ledger_entries",
+  "billing_auto_top_up_settings",
+  "billing_auto_top_up_operations",
 ];
 
 beforeAll(async () => {
@@ -79,7 +81,8 @@ beforeAll(async () => {
   }
   // Granted to the runtime by a later release (DEFERRED_RUNTIME_PRIVATE_ROUTINES).
   await shared.admin.unsafe(`grant execute on function
-    opengeni_private.workspace_content_garbage_candidates_v1(integer) to opengeni_app`);
+    opengeni_private.workspace_content_garbage_candidates_v1(integer),
+    opengeni_private.due_auto_top_up_accounts_v1(boolean, uuid, integer) to opengeni_app`);
 }, 300_000);
 
 afterAll(async () => {
@@ -514,6 +517,20 @@ async function tenant(name: string) {
       type: "grant",
       idempotency_key: `grant-${suffix}`,
     });
+
+    // Automatic top-up with a card, and a payment whose notice is still owed.
+    await seed(tx, "billing_auto_top_up_settings", {
+      account_id: accountId,
+      enabled: true,
+      payment_method_id: `pm_${suffix}`,
+    });
+    await seed(tx, "billing_auto_top_up_operations", {
+      account_id: accountId,
+      state: "succeeded",
+      payment_intent_id: `pi_${suffix}`,
+      charged_at: past(),
+      completed_at: past(),
+    });
   });
   return t;
 }
@@ -684,6 +701,12 @@ function calls({ a, b }: { a: Tenant; b: Tenant }): Call[] {
         from opengeni_private.workspace_content_garbage_candidates_v1(1000)
         where ${workspaces} order by 1`,
     },
+    ...[true, false].map((unfinished) => ({
+      routine: "due_auto_top_up_accounts_v1",
+      sql: `select account_id::text
+        from opengeni_private.due_auto_top_up_accounts_v1(${unfinished}, null, 100)
+        where account_id in (${ids([a.accountId, b.accountId])}) order by 1`,
+    })),
   ];
 }
 
@@ -802,6 +825,12 @@ test("every fixed routine finds the same rows under either owner posture", async
     "22 workspace_content_garbage_candidates_v1": sorted([a.workspaceId, b.workspaceId]).map(
       (workspace_id) => ({ workspace_id }),
     ),
+    "23 due_auto_top_up_accounts_v1": sorted([a.accountId, b.accountId]).map((account_id) => ({
+      account_id,
+    })),
+    "24 due_auto_top_up_accounts_v1": sorted([a.accountId, b.accountId]).map((account_id) => ({
+      account_id,
+    })),
   });
   // Both tenants' first turns are still queued.
   expect((rows["18 count_queued_turns"]![0] as { count: number }).count).toBeGreaterThanOrEqual(2);

@@ -53,6 +53,7 @@ import {
   type SubscriptionCoreWake,
 } from "./administration";
 import { organizationAdministeredConnection } from "./access";
+import { knowsSubscriptionRefreshLeases } from "./refresh-lease";
 import {
   subscriptionCoreConnectionKind,
   subscriptionCoreProviderId,
@@ -367,7 +368,8 @@ async function connectShared(
       return { kind: "refused", reason: "managed_elsewhere" };
     }
     await tx.execute(
-      sql`select pg_advisory_xact_lock(hashtextextended(${`subscription-refresh:${existing.id}`}, 0))`,
+      sql`select ${knowsSubscriptionRefreshLeases},
+        pg_advisory_xact_lock(hashtextextended(${`subscription-refresh:${existing.id}`}, 0))`,
     );
     // Disconnect may have scrubbed the identity while this caller waited.
     // The connect key still serializes replacement creation; never reactivate

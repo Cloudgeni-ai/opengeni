@@ -9,6 +9,7 @@ import {
   type RoleRelationshipCatalogRow,
 } from "./role-relationships";
 import { grantAppRoleIfSchemaExists } from "./provision-roles/app-role";
+import { retrySharedCatalogConflicts } from "./provision-roles/shared-catalog-conflicts";
 import { identifier, literal } from "./provision-roles/sql-text";
 
 export type ProvisionResult = {
@@ -168,41 +169,42 @@ export async function provisionRoles(
       // attributes and direct grants, however, are deterministic and are
       // converged below on every run. PostgreSQL 16+'s exact non-runtime-bearing
       // creator-management edge is classified separately.
-      await assertAppRoleSafeToNormalize(sql, appRole);
       await ensureRestrictedAppLoginRole(sql, appRole, appPassword);
       provisionedAppRole = appRole;
     }
 
     let provisionedArtifactOutboxDispatcherRole: string | null = null;
     if (artifactOutboxDispatcherPassword) {
-      await assertAppRoleSafeToNormalize(sql, artifactOutboxDispatcherRole);
       await ensureRestrictedAppLoginRole(
         sql,
         artifactOutboxDispatcherRole,
         artifactOutboxDispatcherPassword,
       );
-      await grantArtifactCapabilityRoleIfSchemaExists(
-        sql,
-        artifactOutboxDispatcherRole,
-        schema,
-        "outbox",
+      await retrySharedCatalogConflicts(() =>
+        grantArtifactCapabilityRoleIfSchemaExists(
+          sql,
+          artifactOutboxDispatcherRole,
+          schema,
+          "outbox",
+        ),
       );
       provisionedArtifactOutboxDispatcherRole = artifactOutboxDispatcherRole;
     }
 
     let provisionedArtifactMaterializerRole: string | null = null;
     if (artifactMaterializerPassword) {
-      await assertAppRoleSafeToNormalize(sql, artifactMaterializerRole);
       await ensureRestrictedAppLoginRole(
         sql,
         artifactMaterializerRole,
         artifactMaterializerPassword,
       );
-      await grantArtifactCapabilityRoleIfSchemaExists(
-        sql,
-        artifactMaterializerRole,
-        schema,
-        "materializer",
+      await retrySharedCatalogConflicts(() =>
+        grantArtifactCapabilityRoleIfSchemaExists(
+          sql,
+          artifactMaterializerRole,
+          schema,
+          "materializer",
+        ),
       );
       provisionedArtifactMaterializerRole = artifactMaterializerRole;
     }
@@ -210,18 +212,20 @@ export async function provisionRoles(
     if (temporalPassword) {
       await ensureLoginRole(sql, temporalRole, temporalPassword);
       for (const database of temporalDatabases) {
-        await ensureDatabase(sql, database, temporalRole);
+        await retrySharedCatalogConflicts(() => ensureDatabase(sql, database, temporalRole));
         await grantTemporalRoleInDatabase(adminConnection, database, temporalRole);
       }
     }
 
     if (hostExportPassword) {
       await ensureLoginRole(sql, hostExportRole, hostExportPassword);
-      await grantHostExportRoleIfSchemaExists(sql, hostExportRole);
+      await retrySharedCatalogConflicts(() =>
+        grantHostExportRoleIfSchemaExists(sql, hostExportRole),
+      );
     }
 
     if (rlsStrategy === "force") {
-      await grantAppRoleIfSchemaExists(sql, appRole, schema);
+      await retrySharedCatalogConflicts(() => grantAppRoleIfSchemaExists(sql, appRole, schema));
     }
 
     return {
@@ -375,24 +379,7 @@ BEGIN
   END IF;
 END $opengeni_login_role$;
 `,
-  );
-}
-
-const ROLE_CONVERGENCE_MAX_ATTEMPTS = 20;
-
-function isRetryableConcurrentRoleMutation(error: unknown): boolean {
-  const details = error as {
-    code?: unknown;
-    message?: unknown;
-    routine?: unknown;
-  };
-  return (
-    (details.code === "XX000" &&
-      details.message === "tuple concurrently updated" &&
-      details.routine === "simple_heap_update") ||
-    (details.code === "42710" &&
-      typeof details.message === "string" &&
-      /^role ".+" already exists$/u.test(details.message))
+    () => assertAppRoleSafeToNormalize(sql, role),
   );
 }
 
@@ -411,22 +398,19 @@ function withoutStatement(error: unknown): unknown {
   });
 }
 
-async function executeRoleConvergence(sql: postgres.Sql, statement: string): Promise<void> {
-  // Roles live in a cluster-global catalog. Two otherwise independent
-  // databases can therefore race an identical CREATE/ALTER during parallel
-  // deployment or test setup. PostgreSQL exposes no cross-database advisory
-  // lock, so retry only its exact concurrent-catalog outcomes and keep every
-  // other provisioning failure immediate.
-  for (let attempt = 1; attempt <= ROLE_CONVERGENCE_MAX_ATTEMPTS; attempt += 1) {
-    try {
+async function executeRoleConvergence(
+  sql: postgres.Sql,
+  statement: string,
+  assertSafe?: () => Promise<void>,
+): Promise<void> {
+  try {
+    await retrySharedCatalogConflicts(async () => {
+      // Every attempt, because a conflict can mean the role was just created.
+      await assertSafe?.();
       await sql.unsafe(statement);
-      return;
-    } catch (error) {
-      if (!isRetryableConcurrentRoleMutation(error) || attempt === ROLE_CONVERGENCE_MAX_ATTEMPTS) {
-        throw withoutStatement(error);
-      }
-      await new Promise((resolve) => setTimeout(resolve, Math.min(25 * attempt, 250)));
-    }
+    });
+  } catch (error) {
+    throw withoutStatement(error);
   }
 }
 
@@ -549,7 +533,9 @@ async function grantTemporalRoleInDatabase(
   const databaseUrl = databaseUrlFor(adminConnection, database);
   const databaseSql = postgres(databaseUrl, { max: 1, ...databaseBootConnectOptions(databaseUrl) });
   try {
-    await databaseSql.unsafe(`GRANT USAGE, CREATE ON SCHEMA public TO ${identifier(role)}`);
+    await retrySharedCatalogConflicts(() =>
+      databaseSql.unsafe(`GRANT USAGE, CREATE ON SCHEMA public TO ${identifier(role)}`),
+    );
   } finally {
     await databaseSql.end();
   }

@@ -2,16 +2,19 @@
 // with FORCE RLS: the tables' owner runs the migration and queues phone
 // alerts without superuser or BYPASSRLS, and still sees no private chat's card.
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import type { DecisionCardRequestKind, SessionEventType } from "@opengeni/contracts";
 import {
   acquireOwnerMigratedTestDatabase,
   type OwnerMigratedTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { sql } from "drizzle-orm";
 import {
+  appendSessionEvents,
   claimNativePushDeliveries,
   createDb,
   type DbClient,
   registerNativePushDevice,
+  setStackRequestPriorityInTransaction,
   updateDecisionCardPlace,
   withWorkspaceSubjectRls,
 } from "../src";
@@ -120,6 +123,64 @@ describe("row security also binds the tables' owner", () => {
           (select count(*)::int from decision_card_places) as places`,
       );
       expect(unscoped).toEqual([{ cards: 0, places: 0 }]);
+    }
+  });
+});
+
+describe("a priority chosen for a request", () => {
+  test("ends with the request, so the next one of the same name starts afresh", async () => {
+    const { scope, ada, chat } = await decisionCardFixture(app.db, owned!.admin);
+    await owned!.admin`insert into opengeni_private.inbox_settings
+      (account_id, subject_id, paused_goals) values (${scope.accountId}, ${ada}, true)`;
+    for (const visibility of ["workspace_shared", "user_private"] as const) {
+      const { id: sessionId } = await chat(visibility);
+      const happens = async (type: SessionEventType, payload: Record<string, unknown> = {}) =>
+        void (await appendSessionEvents(app.db, scope.workspaceId, sessionId, [{ type, payload }]));
+      const choose = async (kind: DecisionCardRequestKind, sourceKey: string) => {
+        for (const subjectId of [null, ada]) {
+          await withWorkspaceSubjectRls(app.db, scope.workspaceId, ada, (tx) =>
+            setStackRequestPriorityInTransaction(
+              tx,
+              { ...scope, sessionId, kind, sourceKey },
+              { subjectId, priority: 1, byPerson: subjectId !== null, reason: null },
+            ),
+          );
+        }
+      };
+      const chosen = async () =>
+        (
+          await owned!.admin<{ key: string }[]>`
+            select distinct source_key as key from decision_request_priorities
+            where session_id = ${sessionId} order by 1`
+        ).map((row) => row.key);
+      const pause = { actor: "agent", rationale: "Which font?" };
+      const access = {
+        key: "connection-card:1",
+        title: "Connect Gmail",
+        body: "",
+        urgency: "normal",
+      };
+
+      await happens("goal.paused", pause);
+      await happens("session.requiresAction", { approvals: [{ id: "call_0", name: "send" }] });
+      await happens("session.notification.posted", access);
+      await choose("goal_paused", "goal");
+      await choose("approval", "call_0");
+      await choose("access", access.key);
+      expect(await chosen()).toEqual(["call_0", access.key, "goal"]);
+
+      await happens("user.approvalDecision", { approvalId: "call_0", decision: "approve" });
+      expect(await chosen()).toEqual([access.key, "goal"]);
+      await happens("goal.resumed");
+      await happens("goal.paused", pause);
+      expect(await chosen()).toEqual([access.key]);
+
+      // A new turn takes the card back and posts it again: it is the same request.
+      await happens("turn.started");
+      await happens("session.notification.posted", access);
+      expect(await chosen()).toEqual([access.key]);
+      await happens("session.notification.withdrawn", { key: access.key });
+      expect(await chosen()).toEqual([]);
     }
   });
 });

@@ -1,5 +1,6 @@
 import type { BoundedZipEntry } from "../bounded-zip";
 import { DocxImportError, type DocxImportLimits, type ImportedTrackedChange } from "./contract";
+import type { DocxTheme } from "./theme";
 
 export type ZipEntry = BoundedZipEntry;
 
@@ -19,12 +20,14 @@ export type ImportBudget = {
   blocks: number;
   textCharacters: number;
   nextBlockId: number;
+  hasTabCharacter: boolean;
 };
 
 export type ParseContext = {
   budget: ImportBudget;
   trackedChanges: ImportedTrackedChange[];
   idPrefix: string;
+  theme: DocxTheme | undefined;
 };
 
 export function limitError(message: string, partName?: string): DocxImportError {

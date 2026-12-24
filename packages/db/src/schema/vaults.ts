@@ -53,6 +53,7 @@ export const vaults = pgTable(
     allowedWorkspaceIds: uuid("allowed_workspace_ids").array(),
     allowPersonalWorkspaces: boolean("allow_personal_workspaces").notNull().default(true),
     isDefault: boolean("is_default").notNull().default(false),
+    takesNewSecrets: boolean("takes_new_secrets").notNull().default(false),
     generation: bigint("generation", { mode: "number" }).notNull().default(1),
     createdBySubjectId: text("created_by_subject_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

@@ -27,6 +27,7 @@ export type DeliveredNotification = {
         thread?: string;
         /** Where it stands among its thread's alerts, as the server queued them. */
         threadOrder?: number;
+        cardId?: string;
       }
     | undefined;
 };
@@ -119,12 +120,19 @@ export function closedNotifications(
   items: readonly InboxEntry[],
   activeSubjectId: string | null,
   readStartedAt: number,
+  /** The decision cards that wait on the person; null while they are not known. */
+  waitingCards: ReadonlySet<string> | null = null,
 ): string[] {
   const closed: string[] = [];
   for (const { identifier, date, data } of delivered) {
     if (!(date < readStartedAt)) continue;
     if (!data?.sessionId) continue;
     if (data.subjectId && activeSubjectId && data.subjectId !== activeSubjectId) continue;
+    // A decision card's alert goes once the card no longer waits.
+    if (data.cardId) {
+      if (waitingCards && !waitingCards.has(data.cardId)) closed.push(identifier);
+      continue;
+    }
     const thread = data.thread;
     const order = data.threadOrder;
     const replaced =

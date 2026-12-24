@@ -64,6 +64,8 @@ export const GitShowResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({
     commit: GitCommit.nullable(), // null when fetching a raw blob
     files: z.array(GitFileDiff), // commit diff vs first parent
+    // True when the commit changed more files than `files` lists.
+    filesTruncated: primitives.boolean.optional(),
     blob: z
       .object({
         content: primitives.string,

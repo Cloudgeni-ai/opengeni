@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { act, createElement, useEffect, type ReactNode } from "react";
-import type { ToolActionReview } from "@opengeni/sdk";
+import { OpenGeniApiError, type ToolActionReview, type ToolReviewEdits } from "@opengeni/sdk";
 import type { PendingApproval } from "@opengeni/react/session";
 import {
   flush,
@@ -65,6 +65,16 @@ function HostText(props: HostProps) {
   );
 }
 
+/** Where scrolling areas were sent, in order. */
+const scrolledTo: number[] = [];
+function HostScroll({ ref, ...props }: HostProps & { ref?: { current: unknown } }) {
+  if (ref) ref.current = { scrollTo: ({ y }: { y: number }) => scrolledTo.push(y) };
+  return hostScroll(props);
+}
+const hostScroll = hostElement("div");
+
+/** The text fields drawn last, by their test id. */
+const typedFields = new Map<string, { value: string; onChangeText: (text: string) => void }>();
 mock.module("react-native", () => {
   function Pressable(props: {
     children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
@@ -79,7 +89,11 @@ mock.module("react-native", () => {
       {
         type: "button",
         disabled: props.disabled,
-        onClick: () => props.onPress?.(),
+        // The innermost control takes a press here, never the row behind it too.
+        onClick: (event: { stopPropagation: () => void }) => {
+          event.stopPropagation();
+          props.onPress?.();
+        },
         "aria-label": props.accessibilityLabel,
         "aria-busy": props.accessibilityState?.busy ? "true" : undefined,
         "data-role": props.accessibilityRole,
@@ -90,17 +104,28 @@ mock.module("react-native", () => {
   return {
     View: hostElement("div"),
     Text: HostText,
-    ScrollView: hostElement("div"),
+    ScrollView: HostScroll,
     ActivityIndicator: () => createElement("i", { "data-spinner": "" }),
     Pressable,
-    TextInput: hostElement("input"),
+    TextInput: (props: { testID?: string; value?: string }) => {
+      if (props.testID) typedFields.set(props.testID, props as never);
+      return createElement("input", {
+        "data-testid": props.testID,
+        value: props.value,
+        readOnly: true,
+      });
+    },
     Platform: { OS: "ios", select: (options: Record<string, unknown>) => options.ios },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     Modal: hostElement("div"),
     KeyboardAvoidingView: hostElement("div"),
     Animated: {
       View: hostElement("div"),
-      Value: function AnimatedValue() {},
+      Value: class AnimatedValue {
+        interpolate() {
+          return 0;
+        }
+      },
       timing: () => ({ start: () => {} }),
     },
     Easing: { out: () => (value: number) => value, cubic: (value: number) => value },
@@ -162,6 +187,7 @@ registerDom();
 
 const { iconNodes } = await import("../src/timeline/icon-nodes.generated");
 const { ApprovalStrip } = await import("../src/timeline/decisions");
+const { offsetShowingLine } = await import("../src/timeline/decisions/caret-in-view");
 
 let mounted: RenderedComponent | null = null;
 afterEach(async () => {
@@ -833,5 +859,382 @@ describe("the standard approval card on React Native", () => {
     expect(text()).not.toContain("row 0.");
     await act(async () => button("Show changes")!.click());
     expect(text()).toContain("row 0.");
+  });
+});
+
+const COMPOSE = "https://www.googleapis.com/auth/gmail.compose";
+const NEEDS_GMAIL = {
+  connectionId: "conn-1",
+  providerDomain: "gmailmcp.googleapis.com",
+  scopes: [COMPOSE],
+};
+
+describe("approving an action whose account lacks access", () => {
+  /** A strip whose provider page answers when the test says so. */
+  function asking(approvals: PendingApproval[] = [item("a")]) {
+    const asked: { scopes: readonly string[]; signal: AbortSignal }[] = [];
+    const decided: string[] = [];
+    const answers: { allow: () => void; refuse: (message: string) => void }[] = [];
+    const element = (waiting = approvals) =>
+      createElement(ApprovalStrip, {
+        approvals: waiting,
+        loadReview: async (approval: PendingApproval) =>
+          review(approval.id, {
+            title: `Send email (${approval.id})`,
+            approveLabel: "Send email",
+            accessNeeded: NEEDS_GMAIL,
+          }),
+        onAllowAccess: (access, _approval, signal) => {
+          asked.push({ scopes: access.scopes, signal });
+          return new Promise<boolean>((resolve, reject) =>
+            answers.push({
+              allow: () => resolve(true),
+              refuse: (message) => reject(new Error(message)),
+            }),
+          );
+        },
+        onDecide: async (id, decision) => {
+          decided.push(`${id}:${decision}`);
+        },
+      });
+    return { asked, decided, answers, element };
+  }
+
+  test("one press asks the provider, and the approval goes through once it is allowed", async () => {
+    const h = asking();
+    mounted = await renderComponent(h.element());
+    await flush();
+    expect(text()).toContain(
+      "Google will ask you to allow Opengeni to write and send email from your Gmail (one time).",
+    );
+    await act(async () => {
+      const send = button("Send email")!;
+      send.click();
+      send.click();
+    });
+    expect(h.asked.map((each) => each.scopes)).toEqual([[COMPOSE]]);
+    expect(h.decided).toEqual([]);
+    // Short enough for the half-width button; the full line is read aloud.
+    expect(button("Waiting…")!.getAttribute("aria-busy")).toBe("true");
+    expect(button("Waiting…")!.getAttribute("aria-label")).toBe("Waiting for Google…");
+    await act(async () => h.answers[0]!.allow());
+    expect(h.decided).toEqual(["a:approve"]);
+  });
+
+  test("a refused consent says so, approves nothing, and can be tried again", async () => {
+    const h = asking();
+    mounted = await renderComponent(h.element());
+    await flush();
+    await act(async () => button("Send email")!.click());
+    await act(async () => h.answers[0]!.refuse("Google didn't give Opengeni the access."));
+    expect(h.decided).toEqual([]);
+    expect(text()).toContain("Google didn't give Opengeni the access.");
+    expect(text()).not.toContain("Couldn't send");
+    await act(async () => button("Try again")!.click());
+    await act(async () => h.answers[1]!.allow());
+    expect(h.decided).toEqual(["a:approve"]);
+  });
+
+  test("Decline ends the wait for the provider and declines", async () => {
+    const h = asking();
+    mounted = await renderComponent(h.element());
+    await flush();
+    await act(async () => button("Send email")!.click());
+    await act(async () => button("Decline")!.click());
+    expect(h.asked[0]!.signal.aborted).toBe(true);
+    // The provider's late answer changes nothing.
+    await act(async () => h.answers[0]!.allow());
+    expect(h.decided).toEqual(["a:reject"]);
+  });
+
+  test("an action decided elsewhere stops its wait", async () => {
+    const h = asking([item("a"), item("b")]);
+    mounted = await renderComponent(h.element());
+    await flush();
+    await act(async () => button("Send email")!.click());
+    await mounted.rerender(h.element([item("b")]));
+    expect(h.asked[0]!.signal.aborted).toBe(true);
+    await act(async () => h.answers[0]!.allow());
+    expect(h.decided).toEqual([]);
+  });
+
+  test("one consent covers the other waiting actions on the same account", async () => {
+    const h = asking([item("a"), item("b")]);
+    mounted = await renderComponent(h.element());
+    await flush();
+    await act(async () => button("Send email")!.click());
+    await act(async () => h.answers[0]!.allow());
+    await mounted.rerender(h.element([item("b")]));
+    await flush();
+    expect(text()).not.toContain("Google will ask you");
+    await act(async () => button("Send email")!.click());
+    expect(h.asked).toHaveLength(1);
+    expect(h.decided).toEqual(["a:approve", "b:approve"]);
+  });
+});
+
+describe("approving from the phone's inbox", () => {
+  const entry = {
+    id: "entry-1",
+    kind: "approval",
+    title: "Send email",
+    body: "",
+    sessionId: "session-1",
+    workspaceId: "workspace-1",
+    sourceKey: "approval-1",
+    needsYou: true,
+    unread: false,
+    snoozedUntil: null,
+    createdAt: "2026-11-17T10:00:00.000Z",
+    updatedAt: "2026-11-17T10:00:00.000Z",
+  };
+  async function approveWith(accessNeeded: typeof NEEDS_GMAIL | undefined) {
+    const { NativeInboxList } = await import("../src/timeline/inbox");
+    const seen = { decisions: [] as unknown[], notices: [] as string[], opened: [] as string[] };
+    const client = {
+      getToolActionReview: async (_workspaceId: string, _sessionId: string, id: string) =>
+        review(id, { accessNeeded }),
+      sendApprovalDecision: async (_workspaceId: string, _sessionId: string, input: unknown) => {
+        seen.decisions.push(input);
+      },
+      updateInboxItem: async () => undefined,
+    };
+    mounted = await renderComponent(
+      createElement(NativeInboxList, {
+        client: client as never,
+        inbox: {
+          data: { items: [entry] },
+          loading: false,
+          error: null,
+          refresh: async () => undefined,
+          patch: () => undefined,
+        } as never,
+        onNotice: (notice: string) => seen.notices.push(notice),
+        onOpenSession: (opened: { id: string }) => seen.opened.push(opened.id),
+      } as never),
+    );
+    await flush();
+    await act(async () => button("Approve")!.click());
+    await flush();
+    return seen;
+  }
+
+  test("an account without the access opens the chat and keeps the approval", async () => {
+    const seen = await approveWith(NEEDS_GMAIL);
+    expect(seen.decisions).toEqual([]);
+    expect(seen.opened).toEqual(["entry-1"]);
+    expect(seen.notices).toEqual([
+      "Gmail hasn't given Opengeni access for this yet; you'll be asked to allow it.",
+    ]);
+  });
+
+  test("an email the person already changed is sent from its chat, not from the inbox", async () => {
+    mounted = await renderComponent(
+      createElement(ApprovalStrip, {
+        approvals: [item("approval-1")],
+        loadReview: async (approval: PendingApproval) =>
+          review(approval.id, {
+            actionDigest: "digest",
+            toolName: "send_message",
+            editable: {
+              kind: "email",
+              to: ["anna@example.com"],
+              cc: [],
+              bcc: [],
+              subject: [],
+              body: [{ text: "Hi" }],
+            },
+          }),
+        onDecide: async () => undefined,
+        onApproveEdited: async () => undefined,
+      }),
+    );
+    await flush();
+    await act(async () => button("Edit")!.click());
+    await act(async () => typedFields.get("og-review-edit-body")!.onChangeText("Hi Anna"));
+    await flush();
+    await mounted.unmount();
+    const seen = await approveWith(undefined);
+    expect(seen.decisions).toEqual([]);
+    expect(seen.opened).toEqual(["entry-1"]);
+    const { settleToolReviewDraft } = await import("@opengeni/react/approval-review-model");
+    settleToolReviewDraft("approval-1");
+  });
+
+  test("an account with the access is approved in place", async () => {
+    const seen = await approveWith(undefined);
+    expect(seen.decisions).toEqual([{ approvalId: "approval-1", decision: "approve" }]);
+    expect(seen.opened).toEqual([]);
+  });
+});
+
+describe("editing an email before approving it on React Native", () => {
+  const email: Partial<ToolActionReview> = {
+    actionDigest: "digest",
+    title: "Send an email",
+    toolName: "send_message",
+    accountLabel: "me@example.com",
+    selectionCount: undefined,
+    samples: [],
+    approveLabel: "Send email",
+    fields: [
+      { path: "/$email/to", key: "to", label: "To", preview: "anna@example.com", truncated: false },
+      {
+        path: "/$email/textBody",
+        key: "textBody",
+        label: "Message",
+        preview: "Hi",
+        truncated: false,
+      },
+    ],
+    editable: {
+      kind: "email",
+      to: ["anna@example.com"],
+      cc: [],
+      bcc: [],
+      subject: [],
+      body: [{ text: "Hi" }],
+    },
+  };
+  const press = async (label: string) => {
+    await act(async () => button(label)!.click());
+    await flush();
+  };
+  const type = async (field: string, value: string) => {
+    await act(async () => typedFields.get(`og-review-edit-${field}`)!.onChangeText(value));
+    await flush();
+  };
+  const show = async (
+    id: string,
+    send: (edits: ToolReviewEdits) => Promise<void>,
+    edits = true,
+  ) => {
+    mounted = await renderComponent(
+      createElement(ApprovalStrip, {
+        approvals: [item(id)],
+        loadReview: async (approval: PendingApproval) => review(approval.id, email),
+        onDecide: async () => {
+          throw new Error("the agent's version was sent");
+        },
+        ...(edits
+          ? {
+              onApproveEdited: async (_id: string, version: ToolReviewEdits) => await send(version),
+            }
+          : {}),
+      }),
+    );
+    await flush();
+  };
+
+  test("sends exactly the person's version, also after a failure", async () => {
+    const sent: ToolReviewEdits[] = [];
+    let fail = true;
+    await show("edit-1", async (edits) => {
+      if (fail) throw new Error("offline");
+      sent.push(edits);
+    });
+    await press("Edit");
+    await type("body", "Hi Anna");
+    await press("Send email");
+    expect(text()).toContain("offline");
+    expect(typedFields.get("og-review-edit-body")!.value).toBe("Hi Anna");
+    await type("body", "Hi Anna,\nBo");
+    fail = false;
+    await press("Try again");
+    expect(sent).toEqual([
+      { actionDigest: "digest", fields: { body: [{ text: "Hi Anna,\nBo" }] } },
+    ]);
+  });
+
+  test("a version that wasn't sent because another was approved first says so, and shows that one", async () => {
+    const copied: string[] = [];
+    let decided = false;
+    const shown = (waiting: PendingApproval[]) =>
+      createElement(ApprovalStrip, {
+        approvals: waiting,
+        unsentEditsScope: "chat",
+        onCopy: (copy: string) => void copied.push(copy),
+        loadReview: async (approval: PendingApproval) =>
+          review(
+            approval.id,
+            decided
+              ? {
+                  ...email,
+                  status: "completed",
+                  edited: true,
+                  editable: undefined,
+                  availableActions: [],
+                  fields: [{ ...email.fields![1]!, preview: "From my laptop" }],
+                }
+              : email,
+          ),
+        onDecide: async () => {
+          throw new Error("the agent's version was sent");
+        },
+        onApproveEdited: async () => {
+          decided = true;
+          throw new OpenGeniApiError(409, "This action was already decided");
+        },
+      });
+    mounted = await renderComponent(shown([item("edit-first")]));
+    await flush();
+    await press("Edit");
+    await type("body", "Hi Anna");
+    await press("Send email");
+    await mounted.rerender(shown([]));
+    await flush();
+    expect(text()).toContain("Your version of this email wasn't sent");
+    expect(text()).toContain("From my laptop");
+    expect(text()).not.toContain("Hi Anna");
+    // That one is decided: there is nothing left to approve or decline.
+    expect(text()).not.toContain("decline");
+    await press("Copy my version");
+    expect(copied).toEqual(["Hi Anna"]);
+    expect(button("Copied")).toBeDefined();
+    await press("Dismiss");
+    expect(text()).toBe("");
+  });
+
+  test("an address that isn't one stops the send and says so", async () => {
+    const sent: ToolReviewEdits[] = [];
+    await show("edit-2", async (edits) => void sent.push(edits));
+    await press("Edit");
+    await type("to", "anna");
+    await press("Send email");
+    expect(sent).toEqual([]);
+    expect(text()).toContain("“anna” isn't an email address.");
+  });
+
+  test("editing opens and closes at the start of the email, with the room given to the text", async () => {
+    await show("edit-4", async () => undefined);
+    scrolledTo.length = 0;
+    expect(button("Details")).toBeDefined();
+    await press("Edit");
+    expect(scrolledTo).toEqual([0]);
+    expect(button("Details")).toBeUndefined();
+    await type("body", "Hi Anna");
+    expect(scrolledTo).toEqual([0]);
+    await press("Done");
+    expect(scrolledTo).toEqual([0, 0]);
+    expect(button("Details")).toBeDefined();
+  });
+
+  test("the line being typed is scrolled to only when it doesn't show", () => {
+    // The card shows 200 points of the email, scrolled 100 down.
+    const shown = { offset: 100, frame: 200 };
+    expect(offsetShowingLine({ top: 150, bottom: 170, ...shown })).toBeNull();
+    // The keyboard came up over it: it ends just above the buttons.
+    expect(offsetShowingLine({ top: 390, bottom: 410, ...shown })).toBe(218);
+    // Scrolled away above, then typed in again.
+    expect(offsetShowingLine({ top: 40, bottom: 60, ...shown })).toBe(32);
+    expect(offsetShowingLine({ top: 4, bottom: 24, ...shown })).toBe(0);
+    // Nothing is laid out yet.
+    expect(offsetShowingLine({ top: 390, bottom: 410, offset: 0, frame: 0 })).toBeNull();
+  });
+
+  test("a host that can't send edits offers no Edit", async () => {
+    await show("edit-3", async () => undefined, false);
+    expect(button("Edit")).toBeUndefined();
+    expect(button("Send email")).toBeDefined();
   });
 });

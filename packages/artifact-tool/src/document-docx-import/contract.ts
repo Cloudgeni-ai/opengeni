@@ -23,7 +23,7 @@ export type DocxImportLimits = {
   maxStyles: number;
   maxStyleInheritanceDepth: number;
   maxNumberingDefinitions: number;
-  /** Characters of all lists together, each counted with the levels it shares. */
+  /** Characters of the levels copied into all lists together. */
   maxProjectedNumberingCharacters: number;
   maxComments: number;
   maxProjectedCommentWork: number;
@@ -57,6 +57,8 @@ export type ImportedDocument = {
   blocks: ImportedBlock[];
   sections: ImportedSection[];
   styles: ImportedStyle[];
+  /** Present only when the document sets formatting its styles build on. */
+  docDefaults?: ImportedStyleDefaults;
   lists: ImportedListDefinition[];
   headers: ImportedHeaderFooter[];
   footers: ImportedHeaderFooter[];
@@ -167,8 +169,17 @@ export type ImportedParagraphStyle = {
   list?: { numId: string; level: number };
 };
 
+export type ImportedFontSlot = "ascii" | "hAnsi" | "eastAsia" | "cs";
+
+/** Font per script; `null` means the document leaves the choice to the application. */
+export type ImportedScriptFonts = Partial<Record<ImportedFontSlot, string | null>>;
+
 export type ImportedRunStyle = {
   fontFamily?: string;
+  /** Set when the fonts do not cover every script with the one `fontFamily`. */
+  scriptFonts?: ImportedScriptFonts;
+  /** The font must be chosen from `scriptFonts` for the characters of the text. */
+  strictFonts?: true;
   fontSizePt?: number;
   fontSizeComplexScriptPt?: number;
   color?: string;
@@ -181,6 +192,18 @@ export type ImportedRunStyle = {
   highlight?: string;
   verticalAlign?: string;
   language?: string;
+  /** Settings the document model cannot hold and that are left out on import. */
+  dropped?: ImportedDroppedRunSettings;
+};
+
+export type ImportedDroppedRunSettings = {
+  /** Font size in half-points from which letter pairs are kerned; 0 turns it off. */
+  kerning?: number;
+  ligatures?: string;
+  /** The proofing language of the document defaults. */
+  language?: string;
+  /** The font for East Asian text comes from the theme. */
+  eastAsiaTheme?: boolean;
 };
 
 export type ImportedStyle = {
@@ -190,6 +213,14 @@ export type ImportedStyle = {
   basedOn?: string;
   next?: string;
   isDefault: boolean;
+  paragraph: ImportedParagraphStyle;
+  run: ImportedRunStyle;
+  /** Why content using this style cannot be imported. */
+  unsupported?: string;
+};
+
+/** Formatting every paragraph starts from, before its style applies. */
+export type ImportedStyleDefaults = {
   paragraph: ImportedParagraphStyle;
   run: ImportedRunStyle;
 };
@@ -213,6 +244,8 @@ export type ImportedListDefinition = {
   abstractNumId: string;
   levels: ImportedListLevel[];
   overrides: Array<{ level: number; start?: number; definition?: ImportedListLevel }>;
+  /** Why content using this list cannot be imported. */
+  unsupported?: string;
 };
 
 export type ImportedSection = {

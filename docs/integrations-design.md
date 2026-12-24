@@ -183,6 +183,11 @@ agent connect attempts keep their own exact returns and finish there.
   server, which decides which of its users finishes the consent. Someone who
   holds their own workspace API key therefore can still send its consent link
   to another person; that workspace-owned case is a product decision.
+  **Risk:** whoever opens such a link and signs in at the provider finishes the
+  connection, and their account lands in the workspace the key belongs to.
+  Opengeni does not check who that is. Treat these links like a password: give
+  each one only to the person whose account should be connected, and have your
+  own server check who is asking before it hands one out.
   Personal-only connectors such as Gmail need a signed-in person, so they never
   take this lane.
 
@@ -311,7 +316,7 @@ STEP-UP    runtime 403 error="insufficient_scope" → tool.auth_needed → re-AU
 
 MCP OAuth always sends a short signed reference in the provider-facing `state` parameter. The full signed callback context is encrypted under the variable-sets key and stored in `integration_oauth_pending_states` for ten minutes. It includes the actor and ownership decision, PKCE verifier, client registration, resource, exact discovery provenance, scopes, and return destination. The reference carries only its random row id and account/workspace scope, so provider state-length limits do not reject the grant. The callback verifies the reference, loads the pending context under workspace RLS, checks that the two scopes match, and then validates the full signed state. Existing full signed states remain readable for their normal ten-minute lifetime during rolling deployment. Expired pending rows are removed in bounded batches on later starts in the same workspace.
 
-Providers limit `state` length (Stripe rejects more than 1024 characters; Resend has its own limit) and the full context exceeds those limits, so there is no full-state issuance mode. The former rollout switch `OPENGENI_INTEGRATIONS_OAUTH_SHORT_STATE_ENABLED` is retired: the API ignores it with a one-time startup warning.
+Providers limit `state` length (Stripe rejects more than 1024 characters; Resend has its own limit) and the full context exceeds those limits, so there is no full-state issuance mode. The former rollout switch `OPENGENI_INTEGRATIONS_OAUTH_SHORT_STATE_ENABLED` is retired and ignored.
 
 The PKCE verifier remains encrypted inside the full signed context, which is encrypted again at rest in the pending row. Single-use is still enforced by inserting the context nonce into `integration_oauth_state_nonces`; its primary key makes replay fail across API instances. `integrationsStateSecret` and the variable-sets encryption key must be shared across API instances.
 

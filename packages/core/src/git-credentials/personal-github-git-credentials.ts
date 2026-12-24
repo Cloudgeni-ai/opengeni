@@ -195,6 +195,7 @@ export function buildPersonalGitHubGitCredentials(
     }
     // The shared Your GitHub allowlist decision (All my repositories or the
     // saved list). The Git broker also asks GitHub on every Git request.
+    const refusedUris: string[] = [];
     for (const repository of repositories) {
       const decision = personalGitHubRepositoryAuthority({
         current: currentSelection,
@@ -210,8 +211,14 @@ export function buildPersonalGitHubGitCredentials(
             decision.selected.canonicalUrl !== repository.canonicalUrl ||
             decision.selected.selectionGeneration !== repository.selectionGeneration))
       ) {
-        throw new PersonalGitHubUnavailableError("personal GitHub repository authority changed");
+        refusedUris.push(repository.canonicalUrl);
       }
+    }
+    if (refusedUris.length > 0) {
+      throw new PersonalGitHubUnavailableError(
+        "personal GitHub repository authority changed",
+        refusedUris,
+      );
     }
 
     const identity = {
@@ -366,7 +373,9 @@ function exactPersonalGitHubDelegation(
  * The requested repositories, each exactly as the turn accepted it. A request
  * may name fewer than the accepted set: a repository removed from the chat
  * since the turn started is left out, and the others keep working (the
- * broker also checks live chat membership on every Git request).
+ * broker also checks live chat membership on every Git request). A request
+ * beyond the accepted set is refused with every repository it isn't accepted
+ * for, so the caller can ask again for the others.
  */
 export function acceptedRequestedRepositories(
   refs: GitCredentialRepositoryRef[],
@@ -375,7 +384,7 @@ export function acceptedRequestedRepositories(
     McpPersonalConnectionDelegation["personalGitHubRepositorySelection"]
   >["repositories"],
 ): Array<Omit<PersonalGitHubGitBrokerRepositoryClaim, "routeId">> {
-  if (refs.length === 0 || refs.length > snapshots.length) {
+  if (refs.length === 0) {
     throw new PersonalGitHubUnavailableError(
       "personal GitHub Git request does not match the accepted repository set",
     );
@@ -384,7 +393,8 @@ export function acceptedRequestedRepositories(
     snapshots.map((repository) => [repository.canonicalUrl, repository]),
   );
   const seen = new Set<string>();
-  return refs.map((ref) => {
+  const refusedUris = new Set<string>();
+  const accepted = refs.flatMap((ref) => {
     const snapshot = byCanonicalUrl.get(ref.uri);
     if (
       !snapshot ||
@@ -397,11 +407,17 @@ export function acceptedRequestedRepositories(
       ref.ref !== snapshot.ref ||
       ref.access !== snapshot.access
     ) {
-      throw new PersonalGitHubUnavailableError(
-        "personal GitHub Git request exceeds the accepted repository authority",
-      );
+      refusedUris.add(ref.uri);
+      return [];
     }
     seen.add(ref.uri);
-    return snapshot;
+    return [snapshot];
   });
+  if (refusedUris.size > 0) {
+    throw new PersonalGitHubUnavailableError(
+      "personal GitHub Git request exceeds the accepted repository authority",
+      [...refusedUris],
+    );
+  }
+  return accepted;
 }

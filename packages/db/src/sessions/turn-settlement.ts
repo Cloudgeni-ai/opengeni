@@ -1,6 +1,7 @@
 import {
   CONTINUATION_FAILED_GOAL_PAUSED_REASON,
   CONTINUATION_FAILURE_LIMIT_GOAL_PAUSED_REASON,
+  type DecisionCardPriority,
   GOAL_CONTINUATION_FAILURE_LIMIT,
   GOAL_CONTINUATION_FAILURE_LIMIT_RATIONALE,
   type HumanInputQuestion,
@@ -27,6 +28,7 @@ import { settleSessionMaintenanceInTransaction } from "../browser-auth/maintenan
 import { capacityWaitNoticeWithdrawal } from "../capacity-wait-attention";
 import { childLifecycleNoticesEnabled } from "../child-lifecycle-notices";
 import { type Database, retrySessionActivityRls } from "../database";
+import { setStackRequestPriorityInTransaction } from "../decision-cards/requests";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import { runnableQueuedTurnExists } from "../machine-owner-wait";
 import { type SessionTurnAttemptOutcome } from "../session-control/command-receipts";
@@ -146,6 +148,8 @@ export type ApplySessionTurnSettlementInput = {
       questions: HumanInputQuestion[];
       allowSkip: boolean;
       expiresAt?: Date | null;
+      /** Where a new one stands in the person's stack of decision cards; 3 when omitted. */
+      priority?: { level: DecisionCardPriority; because: string } | null;
     }>;
     interactionInterventionRequests?: Array<{
       id: string;
@@ -682,7 +686,27 @@ export async function applySessionTurnSettlement(
                 `Human-input request ${request.id} changed contract or settled before re-freeze`,
               );
             }
-            if (persistedRequest.inserted) newHumanInputRequestIds.push(persistedRequest.id);
+            if (persistedRequest.inserted) {
+              newHumanInputRequestIds.push(persistedRequest.id);
+              if (request.priority) {
+                await setStackRequestPriorityInTransaction(
+                  tx as unknown as Database,
+                  {
+                    accountId: session.accountId,
+                    workspaceId,
+                    sessionId: input.sessionId,
+                    kind: "question",
+                    sourceKey: persistedRequest.id,
+                  },
+                  {
+                    subjectId: null,
+                    priority: request.priority.level,
+                    byPerson: false,
+                    reason: { agentSessionId: input.sessionId, because: request.priority.because },
+                  },
+                );
+              }
+            }
           }
         }
         // A resume that settled only some of the step's calls pauses again
