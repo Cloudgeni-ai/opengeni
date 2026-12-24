@@ -4,7 +4,7 @@ import {
   approvalReviewOutcome,
   reviewRetryDelay,
   type ApprovalReviewOutcome,
-} from "./approval-review-model";
+} from "./approval-review-outcome";
 
 /** An approval listed outside its chat: the listed row's id and where its review is. */
 export type ListedApproval = {

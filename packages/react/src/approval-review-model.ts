@@ -7,11 +7,18 @@ import { decodeReviewArguments } from "@opengeni/contracts/tool-review-presentat
 import { dequal } from "dequal";
 import type { PendingApproval } from "./approvals";
 import type { OpenGeniText } from "./messages/runtime";
+import type { ApprovalReviewOutcome } from "./approval-review-outcome";
 import { toolDisplayName } from "./timeline/tool-display-name";
 import { builtInToolStep } from "./timeline/tool-steps";
 import { toolActionTitle, wordedToolActionReview } from "./tool-action-wording";
 
 export { accessNeededWording } from "./auth-needed-presentation";
+export {
+  approvalReviewOutcome,
+  reviewRetryDelay,
+  reviewUndecidable,
+  type ApprovalReviewOutcome,
+} from "./approval-review-outcome";
 export { useListedApprovalOutcomes, type ListedApproval } from "./listed-approval-outcomes";
 
 /** The tool a settings-through-chat action calls; its card asks a plain question. */
@@ -121,39 +128,6 @@ export function reviewFacts(review: ToolActionReview) {
       (effect) => effect !== review.approveLabel && !review.title.startsWith(effect),
     ),
   };
-}
-
-/** What one read of an approval's review settled to, as its card shows it. */
-export type ApprovalReviewOutcome =
-  | { kind: "review"; review: ToolActionReview }
-  | { kind: "legacy" }
-  | { kind: "denied" }
-  | { kind: "failed" };
-
-/** What reading an approval's review came to: the review, or the status it failed with. */
-export function approvalReviewOutcome(
-  approvalId: string,
-  settled: { review: ToolActionReview | null | undefined } | { status: number | undefined },
-): ApprovalReviewOutcome {
-  if ("status" in settled) {
-    if (settled.status === 404) return { kind: "legacy" };
-    if (settled.status === 401 || settled.status === 403) return { kind: "denied" };
-    return { kind: "failed" };
-  }
-  const { review } = settled;
-  if (review === null || review === undefined) return { kind: "legacy" };
-  return review.id === approvalId ? { kind: "review", review } : { kind: "failed" };
-}
-
-/** Still waiting, but its review offers no decision yet: worth reading again. */
-export function reviewUndecidable(
-  review: ToolActionReview | undefined,
-): review is ToolActionReview {
-  return (
-    review?.status === "pending" &&
-    !review.availableActions.includes("approve") &&
-    !review.availableActions.includes("reject")
-  );
 }
 
 const PERSON_SUFFIX = "(e?mails?|address(es)?|e?mailaddress(es)?|recipients?|list|ids?|userids?)?";
@@ -541,20 +515,6 @@ export function shortRecipients(values: string[]): { shown: string[]; more: numb
   return values.length > VISIBLE_RECIPIENTS + 1
     ? { shown: values.slice(0, VISIBLE_RECIPIENTS), more: values.length - VISIBLE_RECIPIENTS }
     : { shown: values, more: 0 };
-}
-
-/** Quiet re-reads of a review that couldn't be loaded, or offers no decision yet. */
-const REVIEW_RETRY_DELAYS_MS = [3_000, 10_000, 30_000];
-
-/** How long until a listed approval's review is read again; undefined when it is settled. */
-export function reviewRetryDelay(
-  outcome: ApprovalReviewOutcome,
-  attempt: number,
-): number | undefined {
-  return outcome.kind === "failed" ||
-    (outcome.kind === "review" && reviewUndecidable(outcome.review))
-    ? REVIEW_RETRY_DELAYS_MS[attempt]
-    : undefined;
 }
 
 /**
