@@ -5,7 +5,7 @@ import type {
   DecisionCardPriority,
   DecisionCardPriorityReason,
 } from "@opengeni/contracts";
-import { and, eq, inArray, notInArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, notInArray, or, sql } from "drizzle-orm";
 import { type Database, rawRows, withWorkspaceSubjectRls } from "../database";
 import { lockTurnAttemptAdmissionFenceTx } from "../session-attempt-fence";
 import {
@@ -13,6 +13,7 @@ import {
   decisionCardAnswers,
   decisionCardPlaces,
   decisionCards,
+  sessionTurns,
 } from "../schema";
 import {
   DecisionCardAnswerIdError,
@@ -33,6 +34,9 @@ import type { DecisionCardRow } from "./read";
 // write touches (`lockDecisionStacks`), then places.
 
 export type DecisionCardScope = { accountId: string; workspaceId: string };
+
+/** What a queued message becomes when it is deleted, or taken out to be edited. */
+const REMOVED_TURNS: ReadonlySet<string> = new Set(["cancelled", "withdrawn_for_edit"]);
 
 /** Lock one card; null when it does not exist or its chat is not visible here. */
 async function lockCard(tx: Database, scope: DecisionCardScope, cardId: string) {
@@ -534,7 +538,7 @@ export async function settleDecisionCardInTransaction(
  * carried an answer, its card waits for them again, where it stood, or is back
  * at what the agent had gone on with. A card the agent changed meanwhile waits
  * already; only the answer goes. When it took back an answer, that answer
- * counts again.
+ * counts again, also when their own answer after it is removed last.
  */
 export async function reopenDecisionCardForRemovedTurn(
   tx: Database,
@@ -567,6 +571,33 @@ export async function reopenDecisionCardForRemovedTurn(
   }
   await reopenAnswered(tx, card, { now, overdue: false });
   await tx.delete(decisionCardAnswers).where(eq(decisionCardAnswers.id, answer.id));
+  const unheard = await takenBackUnheard(tx, card);
+  if (unheard) await countAnswerAgain(tx, input, unheard, now);
+}
+
+/** The answer taken back last, when the message about it was removed before the agent read it. */
+async function takenBackUnheard(tx: Database, card: typeof decisionCards.$inferSelect) {
+  const [last] = await tx
+    .select({ answer: decisionCardAnswers, turn: sessionTurns })
+    .from(decisionCardAnswers)
+    .leftJoin(
+      sessionTurns,
+      and(
+        eq(sessionTurns.workspaceId, decisionCardAnswers.workspaceId),
+        eq(sessionTurns.id, decisionCardAnswers.takenBackTurnId),
+      ),
+    )
+    .where(
+      and(
+        eq(decisionCardAnswers.workspaceId, card.workspaceId),
+        eq(decisionCardAnswers.cardId, card.id),
+        isNotNull(decisionCardAnswers.takenBackAt),
+      ),
+    )
+    .orderBy(desc(decisionCardAnswers.takenBackAt))
+    .limit(1);
+  const removed = last?.turn && !last.turn.startedAt && REMOVED_TURNS.has(last.turn.status);
+  return removed ? last.answer : null;
 }
 
 /**
