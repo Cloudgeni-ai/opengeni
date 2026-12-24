@@ -23,7 +23,7 @@ export type SubscriptionShortageTold = {
 export type SubscriptionShortagePlan = {
   /** Keys of open shortages that are over, or that another one took in. */
   close: string[];
-  /** Shortages to tell or update. `key` null: a new one. `absorbed`: the open ones it takes in. */
+  /** Shortages to tell or update. `key` null: a new one. `absorbed`: others whose accounts it shares, and so what they told. */
   tell: Array<{ key: string | null; pools: SubscriptionShortagePools; absorbed: string[] }>;
 };
 
@@ -99,7 +99,7 @@ export function planSubscriptionShortages(
   const closed = told
     .filter((shortage) => !shortage.open && shortage.endsAt > now)
     .sort((left, right) => right.startedAt - left.startedAt);
-  for (const { shortages, pools } of groups) {
+  for (const { connections, shortages, pools } of groups) {
     const keys = Object.keys(pools);
     const [first, ...others] = shortages.sort((left, right) => left.startedAt - right.startedAt);
     if (keys.length === 0) {
@@ -108,15 +108,26 @@ export function planSubscriptionShortages(
     }
     const absorbed = others.map(({ key }) => key);
     plan.close.push(...absorbed);
+    // Closed ones told their workspaces too, until their end.
+    const known = [
+      ...absorbed,
+      ...closed
+        .filter((shortage) =>
+          Object.values(shortage.pools).some((pool) =>
+            pool.connectionIds.some((id) => connections.has(id)),
+          ),
+        )
+        .map(({ key }) => key),
+    ];
     if (first) {
       if (absorbed.length > 0 || shortageChanged(first.pools, pools, now)) {
-        plan.tell.push({ key: first.key, pools, absorbed });
+        plan.tell.push({ key: first.key, pools, absorbed: known });
       }
       continue;
     }
     const again = closed.findIndex((shortage) => keys.some((key) => key in shortage.pools));
     const [reopened] = again === -1 ? [] : closed.splice(again, 1);
-    plan.tell.push({ key: reopened?.key ?? null, pools, absorbed });
+    plan.tell.push({ key: reopened?.key ?? null, pools, absorbed: known });
   }
   return plan;
 }
