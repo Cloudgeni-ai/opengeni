@@ -5,6 +5,7 @@ import {
   type TurnAttemptEventFenceResult,
   lockTurnAttemptWriteFenceTx,
 } from "../session-attempt-fence";
+import { type LaterAnswers, sent } from "../sent-together";
 
 /** Persist socket refusal before HTTP dispatch, under the current attempt fence.
  * Every recovery path and worker replacement then inherits the same turn policy. */
@@ -80,14 +81,20 @@ export async function setSessionLastInputTokensInTransaction(
   tx: Database,
   fence: Extract<TurnAttemptEventFenceResult, { allowed: true }>,
   lastInputTokens: number | null,
+  /** Without it, the answer is read before this returns. */
+  later?: LaterAnswers,
 ): Promise<void> {
-  await tx
-    .update(schema.sessions)
-    .set({ lastInputTokens })
-    .where(
-      and(
-        eq(schema.sessions.workspaceId, fence.workspace.id),
-        eq(schema.sessions.id, fence.session.id),
+  const setting = sent(
+    tx
+      .update(schema.sessions)
+      .set({ lastInputTokens })
+      .where(
+        and(
+          eq(schema.sessions.workspaceId, fence.workspace.id),
+          eq(schema.sessions.id, fence.session.id),
+        ),
       ),
-    );
+  );
+  if (later) later.unchecked(setting);
+  else await setting;
 }

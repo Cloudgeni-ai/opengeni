@@ -424,13 +424,13 @@ export async function processModelResponseTerminalEvent(input: {
               : {}),
             ...(input.checkpoint
               ? {
-                  project: async (tx, fence, events) => {
+                  project: async (tx, fence, events, later) => {
                     signalsCommitted = false;
                     // A replayed provider response cannot replace context signals.
                     if (!fence.allowed || !isCanonicalModelUsage(events, sourceKey)) return;
                     if (input.leaseLost()) return;
-                    await setSessionLastInputTokensInTransaction(tx, fence, lastInputTokens);
-                    if (history) await history(tx, fence);
+                    await setSessionLastInputTokensInTransaction(tx, fence, lastInputTokens, later);
+                    if (history) await history(tx, fence, later);
                     signalsCommitted = true;
                   },
                 }

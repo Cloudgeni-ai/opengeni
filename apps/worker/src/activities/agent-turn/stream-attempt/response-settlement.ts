@@ -1,6 +1,6 @@
 import type { RunStreamEvent } from "@openai/agents-core";
 import type { SessionEventType } from "@opengeni/contracts";
-import type { SessionEventMutation } from "@opengeni/db";
+import { type SessionEventMutation, sessionEventMutationsInOrder } from "@opengeni/db";
 import { normalizeModelCallUsage } from "@opengeni/runtime";
 import { recordModelInputTokens } from "../../../observability-metrics/model-usage";
 import { recordModelStepPhase } from "../../../observability-metrics/streaming";
@@ -180,12 +180,7 @@ export async function settleModelResponse(
               events: [...items.events],
               ...(mutations.length > 0
                 ? {
-                    mutate: async (tx, fence) => {
-                      for (const mutate of mutations) {
-                        if (!(await mutate(tx, fence))) return false;
-                      }
-                      return true;
-                    },
+                    mutate: sessionEventMutationsInOrder(mutations),
                   }
                 : {}),
               // Its receipts and created events are committed: the

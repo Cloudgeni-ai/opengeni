@@ -299,7 +299,7 @@ export class TurnHistorySink {
             let appended: boolean;
             if (options.persist) {
               persistenceAttempted = true;
-              appended = await options.persist(async (tx, fence) => {
+              appended = await options.persist(async (tx, fence, later) => {
                 delta = null;
                 historyFailure = undefined;
                 if (!fence.allowed)
@@ -312,7 +312,7 @@ export class TurnHistorySink {
                   delta =
                     input.items.length || input.completedToolCallIds?.length
                       ? await tx.transaction((historyTx) =>
-                          appendSessionHistoryItemsInTransaction(historyTx, input, fence),
+                          appendSessionHistoryItemsInTransaction(historyTx, input, fence, later),
                         )
                       : { jsonBytes: 0, rows: 0, jsonNodes: 0, jsonProperties: 0 };
                 } catch (error) {

@@ -322,7 +322,7 @@ const expectedWriters: Record<string, ExpectedWriter> = {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/sessions/event-append.ts#persist": {
+  "packages/db/src/sessions/event-append.ts#appendTogether": {
     inserts: 1,
     contract: "turn_attempt_fence",
   },

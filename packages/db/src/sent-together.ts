@@ -28,3 +28,18 @@ export function sent<T>(statement: PromiseLike<T>): Promise<T> {
   answer.catch(() => undefined);
   return answer;
 }
+
+/**
+ * Where a step of a transaction leaves the answers it does not wait for, so
+ * that the step after it can send its own statements at once. The transaction
+ * reads them in the order they were left here, before it reports success.
+ */
+export type LaterAnswers = {
+  /** What it finds may have to stop the transaction: read before COMMIT. */
+  checked(answer: Promise<unknown>): void;
+  /**
+   * Only a failure of the statement itself matters. COMMIT then rolls back and
+   * the transaction throws that failure, so nothing has to wait for the answer.
+   */
+  unchecked(answer: Promise<unknown>): void;
+};

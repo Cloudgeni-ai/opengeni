@@ -33,12 +33,13 @@ import {
   withWorkspaceRls,
   withWorkspaceSessionActivityRls,
 } from "../database";
+import { proveTenant, throwTenantRefusal } from "../database/tenant-proof";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import {
   type IdempotentPersistenceTransactionOptions,
+  nestedPostgresSqlState,
   runIdempotentPersistenceTransaction,
 } from "../persistence-errors";
-import type { RlsTransactionConfig } from "../plan-affinity";
 import { PROVIDER_RECOVERY_SUSPENDED_AT } from "../provider-recovery-clock";
 import type { SessionEventProjection } from "../scheduled-tasks/authority";
 import { type SecretUseApprovalRow, secretUseApprovalView } from "../secret-use-approvals";
@@ -49,10 +50,13 @@ import {
   lockTurnAttemptWriteFenceTx,
   sendTurnAttemptWriteFence,
 } from "../session-attempt-fence";
-import { sent } from "../sent-together";
+import { type LaterAnswers, sent } from "../sent-together";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { withBoundSessionEventPayloads } from "../session-event-write-bounds";
-import { projectSessionRealtimeDelegationProgressInTransaction } from "../session-realtime-ledger/outbound";
+import {
+  projectSessionRealtimeDelegationProgressInTransaction,
+  sessionRealtimeProgressAudience,
+} from "../session-realtime-ledger/outbound";
 import { collectSessionSkillSets, storeSessionSkills } from "../session-skill-sets";
 import { withoutRepeatedTurnFinalAnswersTx } from "../session-turn-final-answer";
 import { mapSessionTurn } from "../session-turn-mapping";
@@ -84,10 +88,41 @@ import {
   canonicalTurnStartupMilestonesForInsertedEvents,
 } from "./turn-startup-milestones";
 
-export type SessionEventMutation<Projection extends "full" | "event" = "full"> = (
-  tx: Database,
-  fence: Projection extends "event" ? TurnAttemptEventFenceResult : TurnAttemptFenceResult,
-) => Promise<boolean>;
+/** What PostgreSQL answers every statement behind the one that failed. */
+const IN_FAILED_TRANSACTION = "25P02";
+
+export type SessionEventMutation<Projection extends "full" | "event" = "full"> = {
+  (
+    tx: Database,
+    fence: Projection extends "event" ? TurnAttemptEventFenceResult : TurnAttemptFenceResult,
+    /** For answers the mutation need not wait for itself. */
+    later: LaterAnswers,
+  ): Promise<boolean>;
+  /**
+   * Sends the locks and reads the mutation starts with right behind the fence,
+   * so that all of them are one wait. It is called anew for every try of the
+   * transaction, and not at all where nothing can leave early. It reads what
+   * was there before any mutation of this append: a call and its own result
+   * never share one.
+   */
+  sendFirst?: ((opening: Database) => void) | undefined;
+};
+
+/** Several mutations as one: in this order, up to the first that does not apply. */
+export function sessionEventMutationsInOrder<Projection extends "full" | "event">(
+  mutations: ReadonlyArray<SessionEventMutation<Projection>>,
+): SessionEventMutation<Projection> {
+  const inOrder: SessionEventMutation<Projection> = async (tx, fence, later) => {
+    for (const mutate of mutations) {
+      if (!(await mutate(tx, fence, later))) return false;
+    }
+    return true;
+  };
+  inOrder.sendFirst = (opening) => {
+    for (const mutate of mutations) mutate.sendFirst?.(opening);
+  };
+  return inOrder;
+}
 
 /** Plain callbacks retain full rows; checkpoints may explicitly request only fence fields. */
 export type SessionEventMutationInput =
@@ -157,11 +192,10 @@ export async function withWorkspaceSessionEventActivityRls<T>(
   workspaceId: string,
   advancesActivity: boolean,
   fn: (db: Database) => Promise<T>,
-  transactionConfig?: RlsTransactionConfig,
 ): Promise<T> {
   return advancesActivity
-    ? await withWorkspaceSessionActivityRls(db, workspaceId, fn, transactionConfig)
-    : await withWorkspaceRls(db, workspaceId, fn, transactionConfig);
+    ? await withWorkspaceSessionActivityRls(db, workspaceId, fn)
+    : await withWorkspaceRls(db, workspaceId, fn);
 }
 
 export async function retryWorkspaceSessionEventActivityPersistence<T>(
@@ -417,13 +451,36 @@ export async function postSecretUseApprovalCard(
   return { asked: existingId !== null, requestId: existingId, events: [] };
 }
 
-/** Storing one of these is followed by statements that depend on what the ones before found. */
-const EVENTS_WITH_MORE_WORK: ReadonlySet<string> = new Set([
-  // The turn's queue milestone (turn-startup-milestones.ts).
-  "turn.started",
-  // Progress for a voice call (session-realtime-ledger/outbound.ts).
-  "agent.message.completed",
-]);
+function modelUsageSourceKey(input: { type: string; payload?: unknown }): string | null {
+  if (input.type !== "agent.model.usage" || !input.payload || typeof input.payload !== "object") {
+    return null;
+  }
+  const value = (input.payload as Record<string, unknown>).sourceKey;
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+/** The turn's stored usage events with one of these source keys. */
+function currentUsageEvents(
+  db: Database,
+  scope: { workspaceId: string; sessionId: string; turnId: string },
+  sourceKeys: string[],
+) {
+  return db
+    .select({ id: schema.sessionEvents.id, payload: schema.sessionEvents.payload })
+    .from(schema.sessionEvents)
+    .where(
+      and(
+        eq(schema.sessionEvents.workspaceId, scope.workspaceId),
+        eq(schema.sessionEvents.turnId, scope.turnId),
+        // session_events_usage_source_key_idx: a plain
+        // column stays indexable under row-level security.
+        inArray(schema.sessionEvents.usageSourceKey, sourceKeys),
+        eq(schema.sessionEvents.sessionId, scope.sessionId),
+        eq(schema.sessionEvents.type, "agent.model.usage"),
+        eq(schema.sessionEvents.turnAssociation, "current"),
+      ),
+    );
+}
 
 export type SessionEventAppendPhase =
   | "transaction"
@@ -538,6 +595,13 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
   };
   const initiallyAdvancesActivity = sessionEventTypesAdvanceActivity(inputs);
   const rawLaneEnabled = sessionEventRawLaneEnabled();
+  const scope = { workspaceId, sessionId, turnId };
+  const usageKeys = [
+    ...new Set(inputs.map(modelUsageSourceKey).filter((value): value is string => value !== null)),
+  ];
+  const hasMessage = inputs.some((input) => input.type === "agent.message.completed");
+  const mutation = typeof mutate === "function" ? mutate : mutate?.mutate;
+  const project = typeof mutate === "function" ? undefined : mutate?.project;
   const persistence = {
     stage: "session_events.append_for_turn_attempt",
     eventTypes,
@@ -562,216 +626,191 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
     try {
       const result = await runIdempotentPersistenceTransaction(persistence, async () => {
         let sentFence: SentTurnAttemptWriteFence | undefined;
+        let asked:
+          | {
+              usage: ReturnType<typeof readUsage> | undefined;
+              audience: Promise<boolean> | undefined;
+            }
+          | undefined;
+        const readUsage = (from: Database) => sent(currentUsageEvents(from, scope, usageKeys));
+        // Every answer the transaction does not wait for, in the order sent.
+        let answers: Array<{ answer: Promise<unknown>; checked: boolean }> = [];
+        const later: LaterAnswers = {
+          checked: (answer) => void answers.push({ answer: sent(answer), checked: true }),
+          unchecked: (answer) => void answers.push({ answer: sent(answer), checked: false }),
+        };
         let storing: Promise<AttemptAppendResult> | undefined;
-        try {
-          const settled = await withWorkspaceSessionEventActivityRls(
-            db,
-            workspaceId,
-            // The activity scope proves after a callback that it left the
-            // tenant alone. An append without one runs nothing of a caller.
-            semanticActivity && mutate !== undefined,
-            async (tx): Promise<AttemptAppendResult | undefined> => {
-              // Canonical prefix BEFORE the caller's mutation. The mutation
-              // locks a session-owned row (the Codemode journal row on
-              // terminal settlement); taking it first and the session prefix
-              // second inverted the order of every prefix holder that then
-              // locks the same row (a Codemode re-submit or claim), which
-              // deadlocked POST /codemode/calls in production (40P01).
-              const admission = await runSessionEventAppendPhase(
-                observer,
-                { ...phaseInput, phase: "turn_attempt_fence" },
-                async () => {
-                  if (typeof mutate === "function") {
-                    const fence = await lockTurnAttemptWriteFenceTx(
-                      tx,
-                      { ...fenceInput, rowProjection: "full" },
-                      sentFence,
-                    );
-                    return { fence, applyMutation: () => mutate(tx, fence) };
-                  }
-                  const fence = await lockTurnAttemptWriteFenceTx(
-                    tx,
-                    { ...fenceInput, rowProjection: "event" },
-                    sentFence,
-                  );
-                  return {
-                    fence,
-                    applyMutation: () =>
-                      mutate ? mutate.mutate(tx, fence) : Promise.resolve(true),
-                  };
-                },
-                ({ fence }) => (fence.allowed ? "ok" : "rejected"),
+        let proving: Promise<void> | undefined;
+        let accountId: string | undefined;
+        const appendTogether = async (
+          tx: Database,
+        ): Promise<() => Promise<AttemptAppendResult>> => {
+          // Canonical prefix BEFORE the caller's mutation. The mutation
+          // locks a session-owned row (the Codemode journal row on
+          // terminal settlement); taking it first and the session prefix
+          // second inverted the order of every prefix holder that then
+          // locks the same row (a Codemode re-submit or claim), which
+          // deadlocked POST /codemode/calls in production (40P01).
+          const admission = await runSessionEventAppendPhase(
+            observer,
+            { ...phaseInput, phase: "turn_attempt_fence" },
+            async () => {
+              if (typeof mutate === "function") {
+                const fence = await lockTurnAttemptWriteFenceTx(
+                  tx,
+                  { ...fenceInput, rowProjection: "full" },
+                  sentFence,
+                );
+                return { fence, applyMutation: () => mutate(tx, fence, later) };
+              }
+              const fence = await lockTurnAttemptWriteFenceTx(
+                tx,
+                { ...fenceInput, rowProjection: "event" },
+                sentFence,
               );
-              const fence = admission.fence;
-              const session = fence.session;
-              if (!session) throw new Error(`Session not found: ${sessionId}`);
-              if (!semanticActivity && !fence.allowed) {
-                throw new SessionSemanticWriteEscalation();
-              }
-              const mutationApplied = await runSessionEventAppendPhase(
-                observer,
-                { ...phaseInput, phase: "mutation" },
-                admission.applyMutation,
-                (applied) => (applied ? "ok" : "mutation_skipped"),
-              );
-              if (!mutationApplied) {
-                return {
-                  events: [],
-                  accepted: false,
-                  mutationApplied: false,
-                  canonicalStartupMilestones: [],
-                };
-              }
-              // A turn's answer is written once: a write retried after its
-              // commit acknowledgement was lost (a database restart) or a
-              // recovered attempt's repeat of the committed answer is dropped
-              // here, under the session lock every timeline append takes.
-              const appendInputs = fence.allowed
-                ? await withoutRepeatedTurnFinalAnswersTx(
-                    tx as unknown as Database,
-                    { workspaceId, sessionId, turnId },
-                    inputs,
-                  )
-                : inputs;
-              if (appendInputs.length === 0) {
-                if (mutate && typeof mutate !== "function") {
-                  await mutate.project?.(tx, fence, []);
-                }
-                return {
-                  events: [],
-                  accepted: true,
-                  mutationApplied: true,
-                  canonicalStartupMilestones: [],
-                };
-              }
-              let sequence = session.lastSequence;
-              const now = new Date();
-              const usageSourceKey = (input: AppendEventInput): string | null => {
-                if (
-                  input.type !== "agent.model.usage" ||
-                  !input.payload ||
-                  typeof input.payload !== "object"
-                ) {
-                  return null;
-                }
-                const value = (input.payload as Record<string, unknown>).sourceKey;
-                return typeof value === "string" && value.length > 0 ? value : null;
+              return {
+                fence,
+                applyMutation: () =>
+                  mutation
+                    ? (mutation as SessionEventMutation<"event">)(tx, fence, later)
+                    : Promise.resolve(true),
               };
-              const incomingUsageKeys = [
-                ...new Set(
-                  appendInputs
-                    .map(usageSourceKey)
-                    .filter((value): value is string => value !== null),
-                ),
-              ];
-              const existingUsageRows = await runSessionEventAppendPhase(
-                observer,
-                { ...phaseInput, phase: "idempotency" },
-                async () =>
-                  fence.allowed && incomingUsageKeys.length > 0
-                    ? await tx
-                        .select({
-                          id: schema.sessionEvents.id,
-                          payload: schema.sessionEvents.payload,
-                        })
-                        .from(schema.sessionEvents)
-                        .where(
-                          and(
-                            eq(schema.sessionEvents.workspaceId, workspaceId),
-                            eq(schema.sessionEvents.turnId, turnId),
-                            // session_events_usage_source_key_idx: a plain
-                            // column stays indexable under row-level security.
-                            inArray(schema.sessionEvents.usageSourceKey, incomingUsageKeys),
-                            eq(schema.sessionEvents.sessionId, sessionId),
-                            eq(schema.sessionEvents.type, "agent.model.usage"),
-                            eq(schema.sessionEvents.turnAssociation, "current"),
-                          ),
-                        )
-                    : [],
-              );
-              const canonicalUsageIds = new Map<string, string>();
-              for (const row of existingUsageRows) {
-                const value =
-                  row.payload && typeof row.payload === "object"
-                    ? (row.payload as Record<string, unknown>).sourceKey
-                    : null;
-                if (typeof value === "string" && value.length > 0) {
-                  canonicalUsageIds.set(value, row.id);
-                }
-              }
-              const values = appendInputs.map((input) => {
-                const id = timeOrderedUuid();
-                if (!fence.allowed) {
-                  return {
-                    id,
-                    accountId: session.accountId,
-                    workspaceId,
-                    sessionId,
-                    sequence: ++sequence,
-                    type: "turn.event.rejected_late",
-                    payload: {
-                      rejectedType: input.type,
-                      rejectedPayload: input.payload ?? {},
-                      reason: fence.reason,
-                      expectedExecutionGeneration: executionGeneration,
-                      rejectedAttemptId: attemptId,
-                      currentExecutionGeneration: fence.turn?.executionGeneration ?? null,
-                      currentAttemptId: fence.turn?.activeAttemptId ?? null,
-                      currentTurnStatus: fence.turn?.status ?? null,
-                      currentActiveTurnId: session.activeTurnId,
-                    },
-                    clientEventId: input.clientEventId ?? null,
-                    turnId,
-                    turnGeneration: executionGeneration,
-                    turnAttemptId: attemptId,
-                    turnAssociation: "late_rejected" as const,
-                    duplicateOfEventId: null,
-                    duplicateReason: null,
-                    producerId: input.producerId ?? null,
-                    producerSeq: input.producerSeq ?? null,
-                    occurredAt: input.occurredAt ?? now,
-                  };
-                }
-                const sourceKey = usageSourceKey(input);
-                const duplicateOfEventId = sourceKey
-                  ? (canonicalUsageIds.get(sourceKey) ?? null)
-                  : null;
-                if (sourceKey && !duplicateOfEventId) {
-                  canonicalUsageIds.set(sourceKey, id);
-                }
-                return {
-                  id,
-                  accountId: session.accountId,
-                  workspaceId,
-                  sessionId,
-                  sequence: ++sequence,
-                  type: input.type,
-                  payload: input.payload ?? {},
-                  clientEventId: input.clientEventId ?? null,
-                  turnId,
-                  turnGeneration: executionGeneration,
-                  turnAttemptId: attemptId,
-                  turnAssociation: duplicateOfEventId
-                    ? ("duplicate" as const)
-                    : ("current" as const),
-                  duplicateOfEventId,
-                  duplicateReason: duplicateOfEventId ? "duplicate_provider_response_usage" : null,
-                  producerId: input.producerId ?? null,
-                  producerSeq: input.producerSeq ?? null,
-                  occurredAt: input.occurredAt ?? now,
-                };
-              });
-              const advancesActivity = sessionEventTypesAdvanceActivity(values);
-              const rawLaneIsolated = !advancesActivity && rawLaneEnabled;
-              let settingRange: Promise<unknown> | undefined;
-              if (rawLaneIsolated) {
-                // Migration 0379 keeps legacy SQL writers fail-closed while
-                // allowing this exact cursor-owned raw range to avoid a
-                // per-row compatibility lookup. The AFTER statement trigger
-                // still validates and advances the range atomically.
-                settingRange = sent(
-                  tx.execute(
-                    sql`select set_config(
+            },
+            ({ fence }) => (fence.allowed ? "ok" : "rejected"),
+          );
+          const fence = admission.fence;
+          const session = fence.session;
+          if (!session) throw new Error(`Session not found: ${sessionId}`);
+          accountId = session.accountId;
+          if (!semanticActivity && !fence.allowed) {
+            throw new SessionSemanticWriteEscalation();
+          }
+          const mutationApplied = await runSessionEventAppendPhase(
+            observer,
+            { ...phaseInput, phase: "mutation" },
+            admission.applyMutation,
+            (applied) => (applied ? "ok" : "mutation_skipped"),
+          );
+          if (!mutationApplied) {
+            return async () => ({
+              events: [],
+              accepted: false,
+              mutationApplied: false,
+              canonicalStartupMilestones: [],
+            });
+          }
+          // A turn's answer is written once: a write retried after its
+          // commit acknowledgement was lost (a database restart) or a
+          // recovered attempt's repeat of the committed answer is dropped
+          // here, under the session lock every timeline append takes.
+          const appendInputs = fence.allowed
+            ? await withoutRepeatedTurnFinalAnswersTx(
+                tx as unknown as Database,
+                { workspaceId, sessionId, turnId },
+                inputs,
+              )
+            : inputs;
+          if (appendInputs.length === 0) {
+            await project?.(tx, fence, [], later);
+            return async () => ({
+              events: [],
+              accepted: true,
+              mutationApplied: true,
+              canonicalStartupMilestones: [],
+            });
+          }
+          let sequence = session.lastSequence;
+          const now = new Date();
+          const existingUsageRows = await runSessionEventAppendPhase(
+            observer,
+            { ...phaseInput, phase: "idempotency" },
+            async () =>
+              fence.allowed && usageKeys.length > 0
+                ? await (asked?.usage ??
+                    currentUsageEvents(tx, { workspaceId, sessionId, turnId }, usageKeys))
+                : [],
+          );
+          const canonicalUsageIds = new Map<string, string>();
+          for (const row of existingUsageRows) {
+            const value =
+              row.payload && typeof row.payload === "object"
+                ? (row.payload as Record<string, unknown>).sourceKey
+                : null;
+            if (typeof value === "string" && value.length > 0) {
+              canonicalUsageIds.set(value, row.id);
+            }
+          }
+          const values = appendInputs.map((input) => {
+            const id = timeOrderedUuid();
+            if (!fence.allowed) {
+              return {
+                id,
+                accountId: session.accountId,
+                workspaceId,
+                sessionId,
+                sequence: ++sequence,
+                type: "turn.event.rejected_late",
+                payload: {
+                  rejectedType: input.type,
+                  rejectedPayload: input.payload ?? {},
+                  reason: fence.reason,
+                  expectedExecutionGeneration: executionGeneration,
+                  rejectedAttemptId: attemptId,
+                  currentExecutionGeneration: fence.turn?.executionGeneration ?? null,
+                  currentAttemptId: fence.turn?.activeAttemptId ?? null,
+                  currentTurnStatus: fence.turn?.status ?? null,
+                  currentActiveTurnId: session.activeTurnId,
+                },
+                clientEventId: input.clientEventId ?? null,
+                turnId,
+                turnGeneration: executionGeneration,
+                turnAttemptId: attemptId,
+                turnAssociation: "late_rejected" as const,
+                duplicateOfEventId: null,
+                duplicateReason: null,
+                producerId: input.producerId ?? null,
+                producerSeq: input.producerSeq ?? null,
+                occurredAt: input.occurredAt ?? now,
+              };
+            }
+            const sourceKey = modelUsageSourceKey(input);
+            const duplicateOfEventId = sourceKey
+              ? (canonicalUsageIds.get(sourceKey) ?? null)
+              : null;
+            if (sourceKey && !duplicateOfEventId) {
+              canonicalUsageIds.set(sourceKey, id);
+            }
+            return {
+              id,
+              accountId: session.accountId,
+              workspaceId,
+              sessionId,
+              sequence: ++sequence,
+              type: input.type,
+              payload: input.payload ?? {},
+              clientEventId: input.clientEventId ?? null,
+              turnId,
+              turnGeneration: executionGeneration,
+              turnAttemptId: attemptId,
+              turnAssociation: duplicateOfEventId ? ("duplicate" as const) : ("current" as const),
+              duplicateOfEventId,
+              duplicateReason: duplicateOfEventId ? "duplicate_provider_response_usage" : null,
+              producerId: input.producerId ?? null,
+              producerSeq: input.producerSeq ?? null,
+              occurredAt: input.occurredAt ?? now,
+            };
+          });
+          const advancesActivity = sessionEventTypesAdvanceActivity(values);
+          const rawLaneIsolated = !advancesActivity && rawLaneEnabled;
+          let settingRange: Promise<unknown> | undefined;
+          if (rawLaneIsolated) {
+            // Migration 0379 keeps legacy SQL writers fail-closed while
+            // allowing this exact cursor-owned raw range to avoid a
+            // per-row compatibility lookup. The AFTER statement trigger
+            // still validates and advances the range atomically.
+            settingRange = sent(
+              tx.execute(
+                sql`select set_config(
                     'opengeni.session_event_raw_cursor_range_v1',
                     ${JSON.stringify({
                       accountId: session.accountId,
@@ -782,164 +821,204 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
                     })},
                     true
                   )`,
-                  ),
-                );
-              }
-              const rows = withBoundSessionEventPayloads(values);
-              // Built here: events that cannot be written must end the
-              // transaction, not only the statement that leaves with COMMIT.
-              const insert = tx
-                .insert(schema.sessionEvents)
-                .values(withLosslessContentWriteVersion(rows, "payload", "payloadCodecVersion"))
-                .returning()
-                .prepare("append_session_events");
-              const inserting = sent(
-                runSessionEventAppendPhase(
-                  observer,
-                  { ...phaseInput, phase: "event_insert" },
-                  async () => {
-                    const answer = sent(insert.execute());
-                    await settingRange;
-                    return await answer;
-                  },
-                ),
-              );
-              const claimMilestones = (events: StartupEvent[]) =>
-                canonicalTurnStartupMilestonesForInsertedEvents(tx as unknown as Database, {
-                  accountId: session.accountId,
-                  workspaceId,
-                  sessionId,
-                  turnId,
-                  turnCreatedAt: fence.turn!.createdAt,
-                  inserted: events,
-                  terminalTurnFailed: false,
-                });
-              // As they will be stored, read without the storage encoding.
-              const startupEvents = rows.map((row) => ({ ...row, payloadCodecVersion: null }));
-              const completesRequest = (requireMeaningfulOutput?: boolean) =>
-                fence.allowed &&
-                hasCompletedCurrentModelRequest(startupEvents, requireMeaningfulOutput);
-              const resetProviderRecovery =
-                completesRequest() &&
-                (providerRecoveryCountFromTurnMetadata(fence.turn!.metadata) > 0 ||
-                  fence.turn!.metadata?.[PROVIDER_RECOVERY_SUSPENDED_AT] !== undefined);
-              const resetCapacityRecovery =
-                completesRequest(true) &&
-                fence.turn!.metadata?.[CODEX_CAPACITY_RECOVERY_KEY] !== undefined;
-              if (
-                !mutate &&
-                fence.allowed &&
-                !resetProviderRecovery &&
-                !resetCapacityRecovery &&
-                !rows.some((row) => EVENTS_WITH_MORE_WORK.has(row.type)) &&
-                // A savepoint has no COMMIT to send along, and its scope is restored next.
-                !isTransactionHandle(db)
-              ) {
-                const claiming = sent(
-                  runSessionEventAppendPhase(
-                    observer,
-                    { ...phaseInput, phase: "projection" },
-                    async () => await claimMilestones(startupEvents),
-                  ),
-                );
-                storing = sent(
-                  (async () => ({
-                    events: (await inserting).map(mapEvent),
-                    accepted: true,
-                    mutationApplied: true,
-                    canonicalStartupMilestones: await claiming,
-                  }))(),
-                );
-                return undefined;
-              }
-              const inserted = await inserting;
-              if (mutate && typeof mutate !== "function") {
-                await mutate.project?.(tx, fence, inserted.map(mapEvent));
-              }
-              if (
-                session.parentSessionId &&
-                !fence.allowed &&
-                appendInputs.length === 1 &&
-                appendInputs[0]?.type === "sandbox.box.snapshot"
-              ) {
-                await advanceChildIdleEpisodeTx(tx as unknown as Database, session, sequence);
-              }
-              const canonicalStartupMilestones = await runSessionEventAppendPhase(
+              ),
+            );
+          }
+          const rows = withBoundSessionEventPayloads(values);
+          // Built here: events that cannot be written must end the
+          // transaction, not only the statement that leaves with COMMIT.
+          const insert = tx
+            .insert(schema.sessionEvents)
+            .values(withLosslessContentWriteVersion(rows, "payload", "payloadCodecVersion"))
+            .returning()
+            .prepare("append_session_events");
+          const inserting = sent(
+            runSessionEventAppendPhase(
+              observer,
+              { ...phaseInput, phase: "event_insert" },
+              async () => {
+                const answer = sent(insert.execute());
+                await settingRange;
+                return await answer;
+              },
+            ),
+          );
+          answers.push({ answer: inserting, checked: false });
+          // As they will be stored, read without the storage encoding.
+          const written = rows.map((row) => ({ ...row, payloadCodecVersion: null }));
+          await project?.(tx, fence, written.map(mapEvent), later);
+          const claimMilestones = (events: StartupEvent[]) =>
+            canonicalTurnStartupMilestonesForInsertedEvents(tx as unknown as Database, {
+              accountId: session.accountId,
+              workspaceId,
+              sessionId,
+              turnId,
+              turnCreatedAt: fence.turn!.createdAt,
+              inserted: events,
+              terminalTurnFailed: false,
+            });
+          const completesRequest = (requireMeaningfulOutput?: boolean) =>
+            fence.allowed && hasCompletedCurrentModelRequest(written, requireMeaningfulOutput);
+          const resetProviderRecovery =
+            completesRequest() &&
+            (providerRecoveryCountFromTurnMetadata(fence.turn!.metadata) > 0 ||
+              fence.turn!.metadata?.[PROVIDER_RECOVERY_SUSPENDED_AT] !== undefined);
+          const resetCapacityRecovery =
+            completesRequest(true) &&
+            fence.turn!.metadata?.[CODEX_CAPACITY_RECOVERY_KEY] !== undefined;
+          const hasAudience =
+            fence.allowed &&
+            hasMessage &&
+            (await (asked?.audience ?? sessionRealtimeProgressAudience(tx, scope)));
+          if (
+            fence.allowed &&
+            !resetProviderRecovery &&
+            !resetCapacityRecovery &&
+            !hasAudience &&
+            // The turn's queue milestone is settled before the ones after
+            // it (turn-startup-milestones.ts).
+            !rows.some((row) => row.type === "turn.started")
+          ) {
+            const claiming = sent(
+              runSessionEventAppendPhase(
                 observer,
                 { ...phaseInput, phase: "projection" },
-                async () => {
-                  const milestones = fence.allowed ? await claimMilestones(inserted) : [];
-                  if (fence.allowed) {
-                    await projectSessionRealtimeDelegationProgressInTransaction(
-                      tx as unknown as Database,
-                      {
-                        accountId: session.accountId,
-                        workspaceId,
-                        sessionId,
-                        turnId,
-                        events: inserted.map((event) => ({
-                          id: event.id,
-                          sequence: event.sequence,
-                          type: event.type,
-                          payload: event.payload,
-                        })),
-                        now,
-                      },
+                async () => await claimMilestones(written),
+              ),
+            );
+            return async () => ({
+              events: (await inserting).map(mapEvent),
+              accepted: true,
+              mutationApplied: true,
+              canonicalStartupMilestones: await claiming,
+            });
+          }
+          const inserted = await inserting;
+          if (
+            session.parentSessionId &&
+            !fence.allowed &&
+            appendInputs.length === 1 &&
+            appendInputs[0]?.type === "sandbox.box.snapshot"
+          ) {
+            await advanceChildIdleEpisodeTx(tx as unknown as Database, session, sequence);
+          }
+          const canonicalStartupMilestones = await runSessionEventAppendPhase(
+            observer,
+            { ...phaseInput, phase: "projection" },
+            async () => {
+              const milestones = fence.allowed ? await claimMilestones(inserted) : [];
+              if (fence.allowed) {
+                await projectSessionRealtimeDelegationProgressInTransaction(
+                  tx as unknown as Database,
+                  {
+                    accountId: session.accountId,
+                    workspaceId,
+                    sessionId,
+                    turnId,
+                    events: inserted.map((event) => ({
+                      id: event.id,
+                      sequence: event.sequence,
+                      type: event.type,
+                      payload: event.payload,
+                    })),
+                    now,
+                  },
+                );
+                if (resetProviderRecovery || resetCapacityRecovery) {
+                  let metadata = fence.turn!.metadata ?? {};
+                  if (resetProviderRecovery)
+                    metadata = metadataWithoutProviderRecoveryCount(metadata);
+                  if (resetCapacityRecovery) metadata = clearCodexCapacityRecovery(metadata);
+                  const [resetTurn] = await tx
+                    .update(schema.sessionTurns)
+                    .set({
+                      metadata,
+                      version: fence.turn!.version + 1,
+                      updatedAt: now,
+                    })
+                    .where(
+                      and(
+                        eq(schema.sessionTurns.workspaceId, workspaceId),
+                        eq(schema.sessionTurns.sessionId, sessionId),
+                        eq(schema.sessionTurns.id, turnId),
+                        eq(schema.sessionTurns.status, "running"),
+                        eq(schema.sessionTurns.executionGeneration, executionGeneration),
+                        eq(schema.sessionTurns.activeAttemptId, attemptId),
+                      ),
+                    )
+                    .returning({ id: schema.sessionTurns.id });
+                  if (!resetTurn) {
+                    throw new Error(
+                      `Completed provider request lost its active turn fence: ${turnId}`,
                     );
-                    if (resetProviderRecovery || resetCapacityRecovery) {
-                      let metadata = fence.turn!.metadata ?? {};
-                      if (resetProviderRecovery)
-                        metadata = metadataWithoutProviderRecoveryCount(metadata);
-                      if (resetCapacityRecovery) metadata = clearCodexCapacityRecovery(metadata);
-                      const [resetTurn] = await tx
-                        .update(schema.sessionTurns)
-                        .set({
-                          metadata,
-                          version: fence.turn!.version + 1,
-                          updatedAt: now,
-                        })
-                        .where(
-                          and(
-                            eq(schema.sessionTurns.workspaceId, workspaceId),
-                            eq(schema.sessionTurns.sessionId, sessionId),
-                            eq(schema.sessionTurns.id, turnId),
-                            eq(schema.sessionTurns.status, "running"),
-                            eq(schema.sessionTurns.executionGeneration, executionGeneration),
-                            eq(schema.sessionTurns.activeAttemptId, attemptId),
-                          ),
-                        )
-                        .returning({ id: schema.sessionTurns.id });
-                      if (!resetTurn) {
-                        throw new Error(
-                          `Completed provider request lost its active turn fence: ${turnId}`,
-                        );
-                      }
-                    }
                   }
-                  return milestones;
-                },
+                }
+              }
+              return milestones;
+            },
+          );
+          return async () => ({
+            events: inserted.map(mapEvent),
+            accepted: fence.allowed,
+            mutationApplied: true,
+            canonicalStartupMilestones,
+          });
+        };
+        try {
+          await withWorkspaceRls(
+            db,
+            workspaceId,
+            async (tx) => {
+              const read = await appendTogether(tx);
+              for (const { answer, checked } of answers) if (checked) await answer;
+              // A mutation ran here: prove after it that it left the tenant alone.
+              proving =
+                mutation && semanticActivity
+                  ? proveTenant(tx, { accountId: accountId!, workspaceId })
+                  : undefined;
+              const unread = answers;
+              const proof = proving;
+              storing = sent(
+                (async () => {
+                  for (const { answer } of unread) await answer;
+                  const stored = await read();
+                  await proof;
+                  return stored;
+                })(),
               );
-              return {
-                events: inserted.map(mapEvent),
-                accepted: fence.allowed,
-                mutationApplied: true,
-                canonicalStartupMilestones,
-              };
+              // A savepoint has no COMMIT to send along, and its scope is restored next.
+              if (isTransactionHandle(db)) await storing;
             },
             {
               sendFirst: (opening) => {
                 // The pool repeats a transaction whose prepared statement
                 // became stale: nothing of the first run may be read again.
+                answers = [];
                 storing = undefined;
+                proving = undefined;
                 sentFence = sendTurnAttemptWriteFence(opening, fenceInput);
+                if (!sentFence) return;
+                mutation?.sendFirst?.(opening);
+                asked = {
+                  usage: usageKeys.length > 0 ? readUsage(opening) : undefined,
+                  audience: hasMessage
+                    ? sent(sessionRealtimeProgressAudience(opening, scope))
+                    : undefined,
+                };
               },
             },
           );
-          return settled ?? (await storing!);
+          return await storing!;
         } catch (error) {
-          // Events that could not be stored are the cause of whatever ended
-          // the transaction they left with.
-          await storing;
+          await throwTenantRefusal(proving);
+          // A statement nobody waited for is what a later one failed for.
+          if (nestedPostgresSqlState(error) === IN_FAILED_TRANSACTION) {
+            for (const { answer } of answers) {
+              await answer.catch((failure: unknown) => {
+                if (nestedPostgresSqlState(failure) !== IN_FAILED_TRANSACTION) throw failure;
+              });
+            }
+          }
           throw error;
         }
       });

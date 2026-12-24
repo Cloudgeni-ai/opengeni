@@ -200,6 +200,7 @@ export {
 } from "./discovery";
 export {
   type SessionEventMutation,
+  sessionEventMutationsInOrder,
   type SessionEventMutationInput,
   type AppendEventInput,
   sessionEventRawLaneEnabled,
@@ -404,6 +405,7 @@ export {
   registerPendingSessionToolCallInTransaction,
   registerPendingSessionToolCall,
   recordPendingSessionToolCallResultInTransaction,
+  sendPendingSessionToolCallResultLocks,
   recordPendingSessionToolCallResult,
   type OpenSuffixInterruptionKind,
   type OpenSuffixPendingToolCall,

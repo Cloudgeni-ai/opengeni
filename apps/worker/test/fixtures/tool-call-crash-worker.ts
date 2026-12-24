@@ -114,15 +114,21 @@ const observability: Observability = new Proxy(base, {
               crash();
           }
         }
-        // Inside the combined transaction (usage with the call's records, so
-        // more than one event): its rows are written, it has not committed.
+        // The combined transaction (usage with the call's records, so more than
+        // one event): first its call receipts are written and nothing after
+        // them has left, then all of it is written and COMMIT is on its way.
+        const within =
+          phase === "mutation"
+            ? "combined_write_during"
+            : phase === "projection"
+              ? "combined_commit_sent"
+              : null;
         if (
           input.name === "opengeni_session_event_append_phase_seconds" &&
-          phase === "projection" &&
+          within === point &&
           input.labels?.batch_size_class !== "1" &&
           call1LeaseRenewed &&
-          !call1Committed &&
-          point === "combined_write_during"
+          !call1Committed
         ) {
           appendCrashLog(logFile, { kind: "in_combined_write", pid: process.pid });
           crash();
