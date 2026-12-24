@@ -128,14 +128,20 @@ export function classifyRuntimeDatabasePosture(
   return { fatal, degraded: [...degraded, ...triggerExecute] };
 }
 
-/** Receives the degraded findings of every runtime readiness inspection (empty when none). */
-export type RuntimeDatabaseDegradedListener = (degraded: readonly string[]) => void;
+/**
+ * Receives the degraded findings of every runtime readiness inspection (empty
+ * when none), and the fatal findings that keep the process unready.
+ */
+export type RuntimeDatabaseDegradedListener = (
+  degraded: readonly string[],
+  fatal?: readonly string[],
+) => void;
 
 /**
  * The startup and readiness form of {@link assertRuntimeDatabasePosture}: it
  * throws {@link RuntimeDatabasePostureError} with the fatal findings only.
- * Degraded findings (a missing required EXECUTE grant) go to `onDegraded`
- * and do not make the process unready: one withheld or revoked grant must not
+ * Both kinds go to `onDegraded` for reporting; degraded findings (a missing
+ * required EXECUTE grant) do not make the process unready: one withheld or revoked grant must not
  * take every pod out of service for one feature.
  */
 export async function assertRuntimeDatabaseReadiness(
@@ -147,7 +153,7 @@ export async function assertRuntimeDatabaseReadiness(
   const posture = await inspectRuntimeDatabasePosture(db, options, catalogCache);
   const { fatal, degraded } = classifyRuntimeDatabasePosture(posture, options);
   try {
-    onDegraded?.(degraded);
+    onDegraded?.(degraded, fatal);
   } catch {
     // Reporting is best effort; it never decides readiness.
   }
@@ -173,15 +179,35 @@ export const RUNTIME_DATABASE_DEGRADED_GAUGE = "opengeni_runtime_database_degrad
 /** At most this many findings are named in one log line; the count is exact. */
 export const RUNTIME_DATABASE_DEGRADED_LOG_FINDINGS = 20;
 
-/** A persisting degraded posture is logged again at most this often. */
+/** The named findings are cut to this many characters in one log line. */
+export const RUNTIME_DATABASE_FINDINGS_LOG_CHARACTERS = 4_000;
+
+/** A persisting degraded or fatal posture is logged again at most this often. */
 export const RUNTIME_DATABASE_DEGRADED_LOG_INTERVAL_MS = 10 * 60_000;
 
 /**
- * Reports degraded runtime posture: the gauge holds the number of degraded
- * findings of the latest completed inspection; a structured warning names them when
- * they change, and again at most every
- * {@link RUNTIME_DATABASE_DEGRADED_LOG_INTERVAL_MS} while they persist; an
- * info line records recovery. Use one reporter per process for startup and
+ * Findings as one bounded log attribute. They are code-authored text around
+ * schema object and role names. The log boundary (observability
+ * `databasePostureFindings`) accepts only this character set, so anything else
+ * an unusual role name holds is replaced here instead of losing the line.
+ */
+function loggedFindings(findings: readonly string[]): string {
+  const named = findings.slice(0, RUNTIME_DATABASE_DEGRADED_LOG_FINDINGS);
+  const text = named.join("; ").replace(/[^A-Za-z0-9 _$.,:;=()'"[\]/-]/g, "?");
+  const omitted = findings.length - named.length;
+  return (
+    (text.length > RUNTIME_DATABASE_FINDINGS_LOG_CHARACTERS
+      ? `${text.slice(0, RUNTIME_DATABASE_FINDINGS_LOG_CHARACTERS)}...`
+      : text) + (omitted > 0 ? `; and ${omitted} more` : "")
+  );
+}
+
+/**
+ * Reports runtime posture: the gauge holds the number of degraded findings of
+ * the latest completed inspection; a structured warning names the degraded
+ * findings, and another the fatal ones, when they change, and again at most
+ * every {@link RUNTIME_DATABASE_DEGRADED_LOG_INTERVAL_MS} while they persist;
+ * an info line records recovery. Use one reporter per process for startup and
  * readiness, so a pod logs a degraded posture once, not once per path.
  */
 export function reportRuntimeDatabaseDegraded(
@@ -191,10 +217,43 @@ export function reportRuntimeDatabaseDegraded(
 ): RuntimeDatabaseDegradedListener {
   const interval = options.logIntervalMs ?? RUNTIME_DATABASE_DEGRADED_LOG_INTERVAL_MS;
   const now = options.now ?? Date.now;
-  let last = "";
-  let lastCount = 0;
-  let loggedAt = 0;
-  return (degraded) => {
+  const reporter = (foundMessage: string, recoveredMessage: string) => {
+    let last = "";
+    let lastCount = 0;
+    let loggedAt = 0;
+    return (unsorted: readonly string[]) => {
+      const findings = sorted(unsorted);
+      const current = findings.join("; ");
+      const changed = current !== last;
+      const previousFindingCount = lastCount;
+      last = current;
+      lastCount = findings.length;
+      if (!changed && (findings.length === 0 || now() - loggedAt < interval)) return;
+      loggedAt = now();
+      try {
+        if (findings.length === 0) {
+          observability.info(recoveredMessage, { source, previousFindingCount });
+        } else {
+          observability.warn(foundMessage, {
+            source,
+            findingCount: findings.length,
+            databasePostureFindings: loggedFindings(findings),
+          });
+        }
+      } catch {
+        // Logging is best effort.
+      }
+    };
+  };
+  const reportDegraded = reporter(
+    "Runtime database posture is degraded: features that need these grants will fail; readiness is unaffected",
+    "Runtime database posture is no longer degraded",
+  );
+  const reportFatal = reporter(
+    "Runtime database schema or roles do not match this version: the process stays unready",
+    "Runtime database schema and roles match this version again",
+  );
+  return (degraded, fatal = []) => {
     try {
       observability.setGauge({
         name: RUNTIME_DATABASE_DEGRADED_GAUGE,
@@ -204,35 +263,9 @@ export function reportRuntimeDatabaseDegraded(
     } catch {
       // Metrics are best effort.
     }
-    const findings = sorted(degraded);
-    const current = findings.join("; ");
-    const changed = current !== last;
-    const previousCount = lastCount;
-    last = current;
-    lastCount = findings.length;
-    if (!changed && (findings.length === 0 || now() - loggedAt < interval)) return;
-    loggedAt = now();
-    try {
-      if (findings.length === 0) {
-        observability.info("Runtime database posture is no longer degraded", {
-          source,
-          previousFindingCount: previousCount,
-        });
-      } else {
-        const named = findings.slice(0, RUNTIME_DATABASE_DEGRADED_LOG_FINDINGS);
-        const omitted = findings.length - named.length;
-        observability.warn(
-          "Runtime database posture is degraded: features that need these grants will fail; readiness is unaffected",
-          {
-            source,
-            findingCount: findings.length,
-            findings: named.join("; ") + (omitted > 0 ? `; and ${omitted} more` : ""),
-          },
-        );
-      }
-    } catch {
-      // Logging is best effort.
-    }
+    // Fatal first: it is why the pod is unready.
+    reportFatal(fatal);
+    reportDegraded(degraded);
   };
 }
 

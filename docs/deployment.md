@@ -4603,8 +4603,18 @@ config-only upgrade keeps the chain, and a `helm upgrade` to an older image
 keeps the newer build's assets. `helm rollback` does not render again: it
 re-applies the earlier revision's stored manifest, including that revision's
 chain, so tabs already on the newer build lose its assets and rely on the
-reload described below. When asset continuity matters, prefer `helm upgrade`
-with the older tag over `helm rollback`.
+reload described below.
+
+Still roll back with `helm rollback`, not with a `helm upgrade` to the older
+tag. The chart's database job is a `post-install,pre-upgrade` hook, so
+`helm rollback` doesn't run it, while the upgrade runs the older release's
+migrations and role provisioning against the newer database. That can leave
+both releases failing their startup permission checks. A deployment tool that
+applies the older tag as an upgrade does the same. `helm rollback` doesn't
+undo database changes either: use it only to return to the release just
+before, and only when the notes for the newer release don't rule it out.
+Otherwise fix forward or restore the backup from before the upgrade
+([self-hosting guide](self-hosting.md#roll-back)).
 
 Offline renders (`helm template`, client dry runs) cannot look up, so they
 carry nothing and render the web Deployment exactly as before unless
