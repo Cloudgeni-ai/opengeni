@@ -2458,6 +2458,31 @@ async fn a_migration_gives_up_on_a_table_in_long_use_and_the_next_start_tries_ag
         .unwrap();
 }
 
+/// A build older than the schema, as after a rollback, starts on it and leaves
+/// its version: written back down, the newer build would apply its migrations
+/// a second time.
+#[tokio::test]
+async fn a_build_older_than_the_schema_leaves_its_version() {
+    let Ok(url) = std::env::var("COMPUTE_TEST_POSTGRES") else {
+        return;
+    };
+    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let (schema, scoped) = schema_of_its_own(&client, &url).await;
+    drop(PostgresStore::connect(&scoped, None, 1).await.unwrap());
+    let newer = version_of(&client, &schema).await + 1;
+    let raise = format!("update {schema}.compute_schema set version = {newer}");
+    client.batch_execute(&raise).await.unwrap();
+    drop(PostgresStore::connect(&scoped, None, 1).await.unwrap());
+    assert_eq!(version_of(&client, &schema).await, newer);
+    client
+        .batch_execute(&format!("drop schema {schema} cascade"))
+        .await
+        .unwrap();
+}
+
 /// A service whose schema is at the latest version starts although other
 /// tables are locked and another replica migrates. One that has something
 /// to migrate waits for its turn for longer than for a table.
