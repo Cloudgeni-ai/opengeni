@@ -7,7 +7,7 @@ import {
   type ModelResponse,
   type StreamEvent,
 } from "@openai/agents";
-import { sql } from "drizzle-orm";
+import { sql as query } from "drizzle-orm";
 import { CreateScheduledTaskRequest, type AccessGrant } from "@opengeni/contracts";
 import { createValidatedScheduledTask, eventMatchesTrigger } from "@opengeni/core";
 import {
@@ -891,7 +891,7 @@ test("a run waits while the chat works on another person's machine", async () =>
       await sql`update scheduled_task_runs set steer_outcome = null where id = ${run!.id}`;
     });
   // The lookup of a machine's owner is granted to the runtime in a later release.
-  const [runtimeRole] = await app.db.execute<{ name: string }>(sql`select current_user as name`);
+  const [runtimeRole] = await app.db.execute<{ name: string }>(query`select current_user as name`);
   const lookup = "opengeni_private.session_machine_owner_subject_v1(uuid, uuid, uuid)";
   await shared.admin.unsafe(`grant execute on function ${lookup} to "${runtimeRole!.name}"`);
   try {

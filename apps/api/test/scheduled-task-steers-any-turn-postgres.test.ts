@@ -264,7 +264,7 @@ test("the identity the runs act as decides, with its limits and the state of its
   }
 
   const [elsewhere] = await shared.admin<Array<{ id: string }>>`
-    select id from workspaces where account_id = ${grant.accountId} and id <> ${grant.workspaceId!}`;
+    insert into workspaces (account_id, name) values (${grant.accountId}, 'Elsewhere') returning id`;
   const key = async (change: { workspaceId?: string } = {}) => {
     const { id } = await createApiKey(client.db, {
       accountId: grant.accountId,
@@ -285,6 +285,23 @@ test("the identity the runs act as decides, with its limits and the state of its
   await shared.admin`update api_keys set revoked_at = now() where id = ${good.id}`;
   expect(await may(good.identity)).toBe(false);
   expect(await may((await key({ workspaceId: elsewhere!.id })).identity)).toBe(false);
+  const organizationKey = async (workspaceId: string) => {
+    const { id } = await createOrganizationApiKey(client.db, {
+      accountId: grant.accountId,
+      name: "Integration",
+      prefix: crypto.randomUUID().slice(0, 12),
+      keyHash: crypto.randomUUID(),
+      permissions: CONTROL,
+      policy: {
+        preset: "custom",
+        permissions: CONTROL,
+        workspaceScope: { kind: "selected", workspaceIds: [workspaceId] },
+      },
+    });
+    return { createdBySubjectId: `api_key:${id}` };
+  };
+  expect(await may(await organizationKey(grant.workspaceId!))).toBe(true);
+  expect(await may(await organizationKey(elsewhere!.id))).toBe(false);
 });
 
 test("a flag an older release left on without steer reads as off, and stays off", async () => {
