@@ -66,7 +66,7 @@ REVOKE ALL ON opengeni_private.signup_rule_evaluations, opengeni_private.signup_
 
 -- The groups an organization belongs to, as the rules compare them.
 CREATE FUNCTION opengeni_private.signup_rule_groups(p_data_schema text, p_account_id uuid)
-RETURNS SETOF text LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
+RETURNS SETOF text LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
   SELECT 'signup:' || s.address_hash FROM opengeni_private.signup_network_sources s
     WHERE s.data_schema = p_data_schema AND s.account_id = p_account_id
   UNION ALL SELECT 'prefix:' || s.prefix_hash FROM opengeni_private.signup_network_sources s
@@ -81,7 +81,7 @@ $$;
 
 -- Something about this organization changed that the rules read for others.
 CREATE FUNCTION opengeni_private.note_signup_rule_change(p_data_schema text, p_account_id uuid)
-RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
+RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   INSERT INTO opengeni_private.signup_rule_changes (data_schema, group_key, account_id)
     SELECT p_data_schema, own.group_key, p_account_id
