@@ -91,7 +91,13 @@ export const WORKSPACE_KEY_PERMISSION_GROUPS: ReadonlyArray<{
   },
   {
     label: "Secrets",
-    permissions: ["secrets:list", "secrets:read", "secrets:use", "secrets:write"],
+    permissions: [
+      "secrets:list",
+      "secrets:read",
+      "secrets:use",
+      "secrets:personal",
+      "secrets:write",
+    ],
   },
   {
     label: "Connections and code",
@@ -151,9 +157,10 @@ const PERMISSION_LABELS: Record<string, string> = {
   "secrets:read": "Read secret values",
   "secrets:use": "Use secrets",
   "secrets:write": "Change secrets",
+  "secrets:personal": "Change their own private logins",
   "connections:read": "See connections",
   "connections:write": "Manage connections",
-  "connections:personal": "Connect their own accounts",
+  "connections:personal": "Connect and manage their own accounts",
   "capabilities:manage": "Manage capabilities",
   "github:use": "Use GitHub",
   "github:manage": "Manage GitHub",

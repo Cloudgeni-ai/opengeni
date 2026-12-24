@@ -112,6 +112,11 @@ pub struct StreamTokenClaims {
     /// as `agent_id`.
     #[serde(rename = "channelId", default)]
     pub channel_id: Option<String>,
+    /// The client presents a new token on the open connection before this one
+    /// expires, so the relay ends the connection at `exp`. Optional: absent for a
+    /// client that only presents a token when it connects.
+    #[serde(default)]
+    pub renews: bool,
 }
 
 /// The verified claims of an agent `ogr_` relay producer token. Field names mirror

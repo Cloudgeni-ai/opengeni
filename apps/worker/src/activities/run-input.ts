@@ -163,7 +163,6 @@ export type PreparedTurnInput = {
   providerArtifactCandidates: {
     knownHistoryItemIds: string[];
     historyItemIds: string[];
-    runStateId?: string;
   };
 };
 

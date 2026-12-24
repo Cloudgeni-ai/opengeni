@@ -9,7 +9,7 @@ import { OpenGeniChatCompletionsModel } from "../src/model-provider-routing";
 import {
   type UnsuccessfulModelResponse,
   withModelCallLifecycle,
-} from "../src/model-request-capture";
+} from "../src/model-call-lifecycle";
 import { modelResponseUsageFromResponse } from "../src/run-events";
 
 // Claude and Chat Completions bill a response that never reaches the run's
