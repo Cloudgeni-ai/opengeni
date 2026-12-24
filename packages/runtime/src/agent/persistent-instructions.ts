@@ -409,29 +409,3 @@ function codemodeIsAvailable(options: BuildAgentOptions): boolean {
 
 export const GIT_BINDING_DISCOVERY_DIRECTIVE =
   "This managed sandbox has multiple credential bindings for at least one Git provider. Native Git selects credentials from the repository remote. For gh, glab, or az, run inside the intended attached repository so its origin selects the binding; when running elsewhere, inspect $HOME/.opengeni/git-bindings.json and set OPENGENI_GIT_BINDING to the listed credentialBindingId. The inventory contains identifiers and repository routes, never credential values. A binding marked git_http_broker is Git-only, so use the configured provider MCP tools for provider API operations on it.";
-
-/**
- * Make multi-account provider-CLI selection discoverable to the model.
- *
- * Binding ids are opaque routing identifiers, not credentials. The detailed,
- * secret-free repository mapping is materialized in the sandbox by the Git
- * setup hook so prompts stay compact.
- */
-export function appendGitCredentialBindingInstructions(
-  composed: string,
-  bindings: GitCredentialBindingSeed[] | undefined,
-  activeSandboxBackend?: Settings["sandboxBackend"],
-): string {
-  if (activeSandboxBackend === "selfhosted" || !bindings?.length) {
-    return composed;
-  }
-  const bindingsByProvider = new Map<GitCredentialProvider, Set<string>>();
-  for (const binding of bindings) {
-    const ids = bindingsByProvider.get(binding.provider) ?? new Set<string>();
-    ids.add(binding.credentialBindingId);
-    bindingsByProvider.set(binding.provider, ids);
-  }
-  return [...bindingsByProvider.values()].some((ids) => ids.size > 1)
-    ? `${composed} ${GIT_BINDING_DISCOVERY_DIRECTIVE}`
-    : composed;
-}

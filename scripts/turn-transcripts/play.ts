@@ -31,7 +31,7 @@ export type Transcript = {
 export const MODEL_HOST = "https://transcripts.example.test/v1";
 export const providerFor = (api: Api) => `transcript-${api}`;
 export const modelFor = (api: Api) =>
-  `${providerFor(api)}/${api === "chat" ? "glm-5" : "gpt-6-sol"}`;
+  `${providerFor(api)}/${{ responses: "gpt-6-sol", chat: "glm-5", "anthropic-messages": "claude-opus-5-6" }[api]}`;
 
 /** What a chat's settings add to the test defaults. Read by the seeder too. */
 export function chatSettings(
@@ -67,6 +67,7 @@ export function chatSettings(
             upstreamModelId: modelFor(api).split("/").at(-1),
             label: "Transcripts",
             reasoningEffort: true,
+            capabilities: CAPABILITIES,
             ...(contextWindowTokens ? { contextWindowTokens } : {}),
           },
         ],
@@ -75,145 +76,262 @@ export function chatSettings(
   };
 }
 
+/** A model that reasons, calls tools and sees images. */
+const works = { upstream: "supported", runnable: true };
+const missing = { upstream: "unsupported", runnable: false };
+const CAPABILITIES = {
+  reasoning: {
+    ...works,
+    efforts: ["low", "medium", "high"],
+    defaultEffort: "medium",
+    required: false,
+  },
+  functionCalling: works,
+  structuredOutput: missing,
+  hostedTools: { webSearch: missing, xSearch: missing, codeExecution: missing },
+  inputModalities: ["text", "image"],
+  outputModalities: ["text"],
+  transports: { sse: works, responsesWebSocket: missing, realtimeAudio: missing },
+  latencyModes: [{ id: "standard", ...works }],
+};
+
+const OUTPUT_TOKENS = 5;
+const inputTokens = (reply: Reply) => reply.inputTokens ?? 100;
 const argumentsOf = (args: unknown) =>
   typeof args === "string" ? args : JSON.stringify(args ?? {});
 
-/** A reply in the provider's own streaming (or, when not asked to stream, JSON) format. */
-function answer(
-  api: Api,
-  body: { stream?: boolean; model?: string },
-  reply: Reply,
-  n: number,
-  signal?: AbortSignal | null,
-) {
-  const usage = { input: reply.inputTokens ?? 100, output: 5 };
-  const text = reply.text?.join("") ?? "";
+type Answer = { events: unknown[]; final: unknown[]; json: unknown };
+type RequestBody = { stream?: boolean; model?: string };
+
+function responsesAnswer(reply: Reply, n: number): Answer {
   const events: unknown[] = [];
-  let final: unknown[] = [];
-  let json: unknown;
-  if (api === "responses") {
-    const output: Record<string, unknown>[] = [];
-    if (reply.reasoning)
-      output.push({
-        type: "reasoning",
-        id: `rs_${n}`,
-        summary: [{ type: "summary_text", text: reply.reasoning }],
-        encrypted_content: `enc-${n}`,
-      });
-    if (reply.text)
-      output.push({
-        type: "message",
-        id: `msg_${n}`,
-        status: "completed",
-        role: "assistant",
-        content: [{ type: "output_text", text, annotations: [], logprobs: [] }],
-      });
-    for (const call of reply.calls ?? [])
-      output.push(
-        call.toolSearch
-          ? {
-              type: "tool_search_call",
-              id: `ts_${n}_${call.id}`,
-              call_id: call.id,
-              status: "completed",
-              execution: "client",
-              arguments: call.args,
-            }
-          : {
-              type: "function_call",
-              id: `fc_${n}_${call.id}`,
-              call_id: call.id,
-              name: call.name,
-              status: "completed",
-              arguments: argumentsOf(call.args),
-            },
-      );
-    const status =
-      reply.end === "length" ? "incomplete" : reply.end === "failed" ? "failed" : "completed";
-    const response = {
-      id: `resp_${n}`,
-      object: "response",
-      status,
-      output,
-      ...(status === "incomplete" ? { incomplete_details: { reason: "max_output_tokens" } } : {}),
-      ...(status === "failed"
-        ? { error: { code: "server_error", message: "The model had a problem." } }
-        : {}),
-      ...(reply.withoutUsage
-        ? {}
+  const output: Record<string, unknown>[] = [];
+  if (reply.reasoning)
+    output.push({
+      type: "reasoning",
+      id: `rs_${n}`,
+      summary: [{ type: "summary_text", text: reply.reasoning }],
+      encrypted_content: `enc-${n}`,
+    });
+  if (reply.text)
+    output.push({
+      type: "message",
+      id: `msg_${n}`,
+      status: "completed",
+      role: "assistant",
+      content: [{ type: "output_text", text: reply.text.join(""), annotations: [], logprobs: [] }],
+    });
+  for (const call of reply.calls ?? [])
+    output.push(
+      call.toolSearch
+        ? {
+            type: "tool_search_call",
+            id: `ts_${n}_${call.id}`,
+            call_id: call.id,
+            status: "completed",
+            execution: "client",
+            arguments: call.args,
+          }
         : {
-            usage: {
-              input_tokens: usage.input,
-              input_tokens_details: { cached_tokens: 0 },
-              output_tokens: usage.output,
-              output_tokens_details: { reasoning_tokens: 0 },
-              total_tokens: usage.input + usage.output,
-            },
-          }),
-    };
-    events.push({ type: "response.created", response: { id: `resp_${n}`, status: "in_progress" } });
-    output.forEach((item, index) => {
-      events.push({ type: "response.output_item.added", output_index: index, item });
-      if (item.type === "message")
-        for (const delta of reply.text ?? [])
-          events.push({
-            type: "response.output_text.delta",
-            item_id: item.id,
-            output_index: index,
-            content_index: 0,
-            delta,
-          });
-      events.push({ type: "response.output_item.done", output_index: index, item });
-    });
-    final = [{ type: `response.${status}`, response }];
-    json = response;
-  } else {
-    const chunk = (delta: Record<string, unknown>, finish: string | null = null) => ({
-      id: `chatcmpl_${n}`,
-      object: "chat.completion.chunk",
-      created: 0,
-      model: body.model,
-      choices: [{ index: 0, delta, finish_reason: finish }],
-    });
-    const toolCalls = (reply.calls ?? []).map((call, index) => ({
-      index,
-      id: call.id,
-      type: "function",
-      function: { name: call.name, arguments: argumentsOf(call.args) },
-    }));
-    const finish = reply.end === "length" ? "length" : toolCalls.length > 0 ? "tool_calls" : "stop";
-    const usageBody = {
-      prompt_tokens: usage.input,
-      completion_tokens: usage.output,
-      total_tokens: usage.input + usage.output,
-    };
-    if (reply.reasoning)
-      events.push(chunk({ role: "assistant", reasoning_content: reply.reasoning }));
-    for (const piece of reply.text ?? []) events.push(chunk({ role: "assistant", content: piece }));
-    for (const call of toolCalls) events.push(chunk({ tool_calls: [call] }));
-    final = [
-      chunk({}, finish),
-      ...(reply.withoutUsage ? [] : [{ ...chunk({}), choices: [], usage: usageBody }]),
-    ];
-    json = {
-      id: `chatcmpl_${n}`,
-      object: "chat.completion",
-      created: 0,
-      model: body.model,
-      choices: [
-        {
-          index: 0,
-          finish_reason: finish,
-          message: {
-            role: "assistant",
-            content: text,
-            ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
+            type: "function_call",
+            id: `fc_${n}_${call.id}`,
+            call_id: call.id,
+            name: call.name,
+            status: "completed",
+            arguments: argumentsOf(call.args),
           },
+    );
+  const status =
+    reply.end === "length" ? "incomplete" : reply.end === "failed" ? "failed" : "completed";
+  const response = {
+    id: `resp_${n}`,
+    object: "response",
+    status,
+    output,
+    ...(status === "incomplete" ? { incomplete_details: { reason: "max_output_tokens" } } : {}),
+    ...(status === "failed"
+      ? { error: { code: "server_error", message: "The model had a problem." } }
+      : {}),
+    ...(reply.withoutUsage
+      ? {}
+      : {
+          usage: {
+            input_tokens: inputTokens(reply),
+            input_tokens_details: { cached_tokens: 0 },
+            output_tokens: OUTPUT_TOKENS,
+            output_tokens_details: { reasoning_tokens: 0 },
+            total_tokens: inputTokens(reply) + OUTPUT_TOKENS,
+          },
+        }),
+  };
+  events.push({ type: "response.created", response: { id: `resp_${n}`, status: "in_progress" } });
+  output.forEach((item, index) => {
+    events.push({ type: "response.output_item.added", output_index: index, item });
+    if (item.type === "message")
+      for (const delta of reply.text ?? [])
+        events.push({
+          type: "response.output_text.delta",
+          item_id: item.id,
+          output_index: index,
+          content_index: 0,
+          delta,
+        });
+    events.push({ type: "response.output_item.done", output_index: index, item });
+  });
+  const final = [{ type: `response.${status}`, response }];
+  return { events, final, json: response };
+}
+
+function chatAnswer(body: RequestBody, reply: Reply, n: number): Answer {
+  const events: unknown[] = [];
+  const chunk = (delta: Record<string, unknown>, finish: string | null = null) => ({
+    id: `chatcmpl_${n}`,
+    object: "chat.completion.chunk",
+    created: 0,
+    model: body.model,
+    choices: [{ index: 0, delta, finish_reason: finish }],
+  });
+  const toolCalls = (reply.calls ?? []).map((call, index) => ({
+    index,
+    id: call.id,
+    type: "function",
+    function: { name: call.name, arguments: argumentsOf(call.args) },
+  }));
+  const finish = reply.end === "length" ? "length" : toolCalls.length > 0 ? "tool_calls" : "stop";
+  const usageBody = {
+    prompt_tokens: inputTokens(reply),
+    completion_tokens: OUTPUT_TOKENS,
+    total_tokens: inputTokens(reply) + OUTPUT_TOKENS,
+  };
+  if (reply.reasoning)
+    events.push(chunk({ role: "assistant", reasoning_content: reply.reasoning }));
+  for (const piece of reply.text ?? []) events.push(chunk({ role: "assistant", content: piece }));
+  for (const call of toolCalls) events.push(chunk({ tool_calls: [call] }));
+  const final = [
+    chunk({}, finish),
+    ...(reply.withoutUsage ? [] : [{ ...chunk({}), choices: [], usage: usageBody }]),
+  ];
+  const json = {
+    id: `chatcmpl_${n}`,
+    object: "chat.completion",
+    created: 0,
+    model: body.model,
+    choices: [
+      {
+        index: 0,
+        finish_reason: finish,
+        message: {
+          role: "assistant",
+          content: reply.text?.join("") ?? "",
+          ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
         },
+      },
+    ],
+    ...(reply.withoutUsage ? {} : { usage: usageBody }),
+  };
+  return { events, final, json };
+}
+
+/** Claude's own format: content blocks, with the signature Claude puts on its thinking. */
+function messagesAnswer(body: RequestBody, reply: Reply, n: number): Answer {
+  type Block = Record<string, unknown>;
+  const blocks: { whole: Block; start: Block; deltas: Block[] }[] = [];
+  if (reply.reasoning) {
+    // Claude marks the signature of a note it wrote for the person.
+    const kind = reply.progressUpdate ? "narration" : "reasoning";
+    const signature = Buffer.from(`${kind} ${n}`).toString("base64");
+    blocks.push({
+      whole: { type: "thinking", thinking: reply.reasoning, signature },
+      start: { type: "thinking", thinking: "", signature: "" },
+      deltas: [
+        { type: "thinking_delta", thinking: reply.reasoning },
+        { type: "signature_delta", signature },
       ],
-      ...(reply.withoutUsage ? {} : { usage: usageBody }),
-    };
+    });
   }
+  if (reply.text)
+    blocks.push({
+      whole: { type: "text", text: reply.text.join("") },
+      start: { type: "text", text: "" },
+      deltas: reply.text.map((text) => ({ type: "text_delta", text })),
+    });
+  for (const call of reply.calls ?? [])
+    blocks.push({
+      whole: { type: "tool_use", id: call.id, name: call.name, input: call.args ?? {} },
+      start: { type: "tool_use", id: call.id, name: call.name, input: {} },
+      deltas: [{ type: "input_json_delta", partial_json: argumentsOf(call.args) }],
+    });
+  const input = inputTokens(reply);
+  const usage = reply.withoutUsage
+    ? undefined
+    : {
+        input_tokens: 10,
+        cache_creation_input_tokens: 20,
+        cache_read_input_tokens: input - 30,
+        output_tokens: OUTPUT_TOKENS,
+      };
+  const stop_reason =
+    reply.end === "length" ? "max_tokens" : reply.calls?.length ? "tool_use" : "end_turn";
+  const message = { id: `msg_${n}`, type: "message", role: "assistant", model: body.model };
+  const events: unknown[] = [
+    {
+      type: "message_start",
+      message: { ...message, content: [], stop_reason: null, ...(usage ? { usage } : {}) },
+    },
+  ];
+  blocks.forEach(({ start, deltas }, index) => {
+    events.push({ type: "content_block_start", index, content_block: start });
+    for (const delta of deltas) events.push({ type: "content_block_delta", index, delta });
+    // The provider closes a block it cannot finish only when it ends the message.
+    if (!reply.end || reply.end === "completed" || index < blocks.length - 1)
+      events.push({ type: "content_block_stop", index });
+  });
+  const final: unknown[] =
+    reply.end === "failed"
+      ? [{ type: "error", error: { type: "api_error", message: "The model had a problem." } }]
+      : [
+          ...(reply.end === "length"
+            ? [{ type: "content_block_stop", index: blocks.length - 1 }]
+            : []),
+          {
+            type: "message_delta",
+            delta: { stop_reason, stop_sequence: null },
+            ...(usage ? { usage: { output_tokens: OUTPUT_TOKENS } } : {}),
+          },
+          { type: "message_stop" },
+        ];
+  const content = blocks.map(({ whole }) => whole);
+  return {
+    events,
+    final,
+    json: { ...message, content, stop_reason, ...(usage ? { usage } : {}) },
+  };
+}
+
+const connectionReset = () =>
+  Object.assign(new Error("The socket connection was closed unexpectedly."), {
+    code: "ECONNRESET",
+  });
+
+/** The provider turns the request away before it answers. */
+function refusal(api: Api, status: number, n: number) {
+  const type = status === 429 ? "rate_limit_error" : "overloaded_error";
+  const error = { type, message: "Try again later." };
+  return Response.json(api === "anthropic-messages" ? { type: "error", error } : { error }, {
+    status,
+    headers: { "request-id": `req_${n}`, "x-request-id": `req_${n}` },
+  });
+}
+
+/** A reply in the provider's own streaming (or, when not asked to stream, JSON) format. */
+function answer(api: Api, body: RequestBody, reply: Reply, n: number, signal?: AbortSignal | null) {
+  if (typeof reply.refusedWith === "number") return refusal(api, reply.refusedWith, n);
+  const { events, final, json } =
+    api === "responses"
+      ? responsesAnswer(reply, n)
+      : api === "chat"
+        ? chatAnswer(body, reply, n)
+        : messagesAnswer(body, reply, n);
   const headers = { "request-id": `req_${n}`, "x-request-id": `req_${n}` };
   if (body.stream !== true) return Response.json(json, { headers });
   const encoder = new TextEncoder();
@@ -222,6 +340,7 @@ function answer(
     new ReadableStream<Uint8Array>({
       async start(controller) {
         try {
+          if (reply.end === "reset") throw connectionReset();
           for (const event of events) controller.enqueue(line(event));
           await reply.whileStreaming?.();
           if (reply.end === "hang") {
@@ -349,6 +468,7 @@ async function main() {
       databaseUrl: appUrl,
       ...chatSettings(api, scenario),
     });
+    const bus = new MemoryEventBus();
     const requests: Transcript["requests"] = [];
     const turns: unknown[] = [];
     let attempts = 0;
@@ -384,7 +504,7 @@ async function main() {
         }
       },
       send: async (text, delivery = "send") => {
-        await inSession((tx) =>
+        const sent = await inSession((tx) =>
           db.submitHumanPromptInTransaction(tx as never, {
             accountId,
             workspaceId,
@@ -407,14 +527,35 @@ async function main() {
             source: "user",
           }),
         );
+        // The API tells a running turn at once; without it a steer waits for a recheck.
+        await bus.publish(workspaceId, sessionId, sent.events);
       },
-      decide: async (callId, decision, message) => {
+      answer: async (response) => {
+        const [question] = await admin`select id from session_human_input_requests
+          where session_id = ${sessionId} and status = 'pending'`;
+        if (!question) throw new Error("no question is waiting");
+        const accepted = await db.acceptSessionHumanInputResponse(client.db, {
+          accountId,
+          workspaceId,
+          sessionId,
+          requestId: question.id,
+          response,
+          respondedBy: subjectId,
+          canonicalHumanSession: true,
+        });
+        if (accepted.action !== "accepted") {
+          turns.push({ answer: accepted });
+          return;
+        }
+        await chat.turn({ kind: "approval", triggerEventId: accepted.event.id });
+      },
+      decide: async (callId, decision, answered = {}) => {
         const accepted = await db.acceptSessionApprovalDecision(client.db, {
           accountId,
           workspaceId,
           sessionId,
           subjectId,
-          payload: { approvalId: callId, decision, ...(message ? { message } : {}) },
+          payload: { approvalId: callId, decision, ...answered },
         });
         if (accepted.action !== "accepted") {
           turns.push({ decision: accepted });
@@ -455,7 +596,7 @@ async function main() {
     const activities = createActivityTestHarness({
       settings,
       db: client.db,
-      bus: new MemoryEventBus(),
+      bus,
       runtime: {
         ...runtime,
         generateSessionTitle: async () => ({ title: null, usage: null }),
@@ -479,6 +620,9 @@ async function main() {
               strict: false,
               ...(scripted.needsApproval ? { needsApproval: true } : {}),
               ...(scripted.fatal ? { errorFunction: null } : {}),
+              ...(scripted.whenOffered
+                ? { isEnabled: () => scripted.whenOffered!().then(() => true) }
+                : {}),
               execute: async (input: unknown, _context: unknown, details: unknown) =>
                 await scripted.run({
                   callId: (details as { toolCall: { callId: string } }).toolCall.callId,
@@ -500,8 +644,9 @@ async function main() {
     provider = async (url, init) => {
       const body = await new Response(init?.body).text();
       requests.push({ url: url.slice(MODEL_HOST.length), body });
+      const reply = script.replies[requests.length - 1];
+      if (reply?.refusedWith === "no connection") throw connectionReset();
       try {
-        const reply = script.replies[requests.length - 1];
         if (!reply) throw new Error(`no reply for request ${requests.length}`);
         return answer(api, JSON.parse(body), reply, requests.length, init?.signal);
       } catch (error) {

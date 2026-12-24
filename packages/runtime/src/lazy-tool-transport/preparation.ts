@@ -19,6 +19,7 @@ import {
   TOOL_LIST_NAME,
   TOOL_SEARCH_NAME,
 } from "./constants";
+import { sameEntries } from "../tools/kept-tool-listing";
 import { isFunctionTool } from "./markers";
 import { LazyToolState } from "./state";
 
@@ -82,7 +83,38 @@ export abstract class LazyToolPreparation extends LazyToolState {
     });
   }
 
+  /** What the current catalog was classified from. */
+  private classified:
+    | {
+        tools: readonly Tool[];
+        modelServerIds: ReadonlyMap<string, string>;
+        firstRequestMcpToolNames: ReadonlySet<string>;
+        replacedToolNames: ReadonlySet<string>;
+      }
+    | undefined;
+
+  /**
+   * Classifies the agent's tools into the catalog that search, listing and
+   * dispatch answer from. The same tools with the same owners give the same
+   * catalog, so it stays, together with the search index built from it.
+   */
   refresh(tools: Tool[]): void {
+    const modelServerIds = this.modelMcpServerIds();
+    const firstRequestMcpToolNames = this.firstRequestMcpToolNames();
+    // Tools another took the place of: off every request and out of search,
+    // whatever the chat's eager list says, but still run by name.
+    const replacedToolNames = new Set<string>();
+    for (const [name, { unlisted }] of this.mcpToolReferences())
+      if (unlisted) replacedToolNames.add(name);
+    const before = this.classified;
+    if (
+      before &&
+      sameEntries(before.tools, tools) &&
+      sameEntries([...before.modelServerIds].flat(), [...modelServerIds].flat()) &&
+      sameEntries([...before.firstRequestMcpToolNames], [...firstRequestMcpToolNames]) &&
+      sameEntries([...before.replacedToolNames], [...replacedToolNames])
+    )
+      return;
     for (const tool of tools) {
       if (
         isFunctionTool(tool) &&
@@ -97,14 +129,7 @@ export abstract class LazyToolPreparation extends LazyToolState {
     }
     const functionTools = new Map<string, Tool>();
     const searchableToolNames = new Set<string>();
-    const modelServerIds = this.modelMcpServerIds();
-    const firstRequestMcpToolNames = this.firstRequestMcpToolNames();
     const repositorySkillReaderSearchable = this.repositorySkillReaderSearchable;
-    // Tools another took the place of: off every request and out of search,
-    // whatever the chat's eager list says, but still run by name.
-    const replacedToolNames = new Set<string>();
-    for (const [name, { unlisted }] of this.mcpToolReferences())
-      if (unlisted) replacedToolNames.add(name);
     for (const tool of tools) {
       if (!isFunctionTool(tool)) continue;
       functionTools.set(tool.name, tool);
@@ -157,6 +182,12 @@ export abstract class LazyToolPreparation extends LazyToolState {
     // A new catalog object, never the old one changed in place: a search
     // already running keeps answering from the catalog it started with.
     this.catalog = new ToolCatalog(tools, functionTools, searchableToolNames, replacedToolNames);
+    this.classified = {
+      tools: [...tools],
+      modelServerIds,
+      firstRequestMcpToolNames,
+      replacedToolNames,
+    };
   }
 
   resolveFunctionTool(name: string): Tool | undefined {

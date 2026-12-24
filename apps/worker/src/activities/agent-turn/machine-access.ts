@@ -1,7 +1,9 @@
 import {
   MACHINE_ACCESS_REQUIRED_CODE,
   machineAccessNeededMessage,
+  machineTurnedOffMessage,
 } from "@opengeni/contracts/machine-access";
+import { isPersonalMachineTurnedOffRefusal } from "@opengeni/db";
 
 // The database's refusal reasons live with the database. A turn that hits one
 // before it starts is not retryable, and approving the chat's current machine
@@ -11,7 +13,8 @@ export { MACHINE_ACCESS_REQUIRED_CODE };
 
 /**
  * The chat's personal machine isn't allowed for this turn: its approval is
- * missing or was used up, revoked or expired. The person who owns the machine
+ * missing or was used up, revoked or expired, or it is turned off in
+ * this workspace (the message then says that). The person who owns the machine
  * can allow it for the chat and continue. The driver error stays
  * attached as `cause` for diagnostics; the message never carries SQL.
  */
@@ -21,7 +24,12 @@ export class PersonalMachineAccessRequiredError extends Error {
 
   constructor(machineName: string | null | undefined, options?: { cause?: unknown }) {
     const name = machineName?.trim() || null;
-    super(machineAccessNeededMessage(name), options);
+    super(
+      isPersonalMachineTurnedOffRefusal(options?.cause)
+        ? machineTurnedOffMessage(name)
+        : machineAccessNeededMessage(name),
+      options,
+    );
     this.name = "PersonalMachineAccessRequiredError";
     this.machineName = name;
   }

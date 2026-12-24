@@ -1203,5 +1203,3 @@ async function prepareRunCredentialsObserved(
     attachRunCredentialRenewal,
   };
 }
-
-export type PrepareRunCredentialsOk = Awaited<ReturnType<typeof prepareRunCredentials>>;
