@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import {
   createWorkspaceToolGateway,
+  isKnownCatalogEntry,
+  prepareToolGatewayDefinitions,
   ToolGatewayInputValidationError,
   ToolGatewaySchemaCompilationError,
   type ToolGatewayDefinition,
@@ -89,6 +91,27 @@ test("lazy validators retain preparation-time schemas even if the caller mutates
     ToolGatewayInputValidationError,
   );
   expect(counts()).toEqual({ executions: 1, authorizations: 1 });
+});
+
+test("a tool that isn't plain JSON keeps its preparation-time schemas too", async () => {
+  const { definition } = fixture();
+  // A date makes the entry an object of its own, which its reader may change.
+  const prepared = prepareToolGatewayDefinitions([
+    { ...definition, annotations: { listedAt: new Date(0) } },
+  ]);
+  const entry = prepared.entries[0]!;
+  expect(isKnownCatalogEntry(entry)).toBe(false);
+  entry.inputSchema.properties = { query: { type: "number" } };
+  entry.outputSchema!.properties = { ok: { const: false } };
+  const gateway = prepared.create({ catalogDigest: "0".repeat(64) });
+  const call = (query: unknown) =>
+    gateway.callModel({
+      modelName: definition.modelName,
+      arguments: { query },
+      subjectId: "human:fixture",
+    });
+  await call("ok");
+  await expect(call(123)).rejects.toBeInstanceOf(ToolGatewayInputValidationError);
 });
 
 test.each([
