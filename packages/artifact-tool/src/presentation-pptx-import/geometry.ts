@@ -5,7 +5,7 @@ import {
   pptxXmlDescendants,
 } from "../presentation-pptx-xml";
 import { type ImportContext, type Transform, addUnsupported, pptxSecurity } from "./context";
-import { emuNumber, positiveEmu, requiredAttribute, requiredChild } from "./xml-values";
+import { emuNumber, extentEmu, requiredAttribute, requiredChild } from "./xml-values";
 
 export function parseFramePosition(
   frame: PptxXmlElement,
@@ -22,8 +22,8 @@ export function rawPositionFromXfrm(xfrm: PptxXmlElement, partName: string): Pre
   return {
     left: emuNumber(requiredAttribute(offset, "x", partName), partName),
     top: emuNumber(requiredAttribute(offset, "y", partName), partName),
-    width: positiveEmu(requiredAttribute(extent, "cx", partName), partName),
-    height: positiveEmu(requiredAttribute(extent, "cy", partName), partName),
+    width: extentEmu(requiredAttribute(extent, "cx", partName), partName),
+    height: extentEmu(requiredAttribute(extent, "cy", partName), partName),
   };
 }
 

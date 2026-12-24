@@ -416,6 +416,7 @@ async function readNewMessageIds(
   const messageIds: string[] = [];
   const seen = new Set<string>();
   let pageToken: string | null = null;
+  let last: string | null = null;
   for (let page = 0; page < HISTORY_MAX_PAGES; page += 1) {
     let response: Json;
     try {
@@ -445,6 +446,7 @@ async function readNewMessageIds(
         messageIds.push(id);
       }
       const recordId = historyId(record.id);
+      last = recordId ?? last;
       // Stop at a record boundary once the budget is used; the rest is read next.
       if (messageIds.length >= MESSAGES_PER_READ && recordId) {
         return { messageIds, cursor: recordId, more: true };
@@ -453,10 +455,10 @@ async function readNewMessageIds(
     pageToken = typeof response.nextPageToken === "string" ? response.nextPageToken : null;
     const latest = historyId(response.historyId);
     if (!pageToken) return { messageIds, cursor: latest ?? start, more: false };
-    const last = historyId(object(records.at(-1)).id);
-    if (page === HISTORY_MAX_PAGES - 1 && last) return { messageIds, cursor: last, more: true };
   }
-  return { messageIds, cursor: start, more: true };
+  // Pages can come back empty. Continue after the last record of any page read;
+  // with none at all, the same pages are read again only at the next poll.
+  return { messageIds, cursor: last ?? start, more: last !== null };
 }
 
 /** The headers and snippet of each message, in order; messages deleted meanwhile are left out. */
