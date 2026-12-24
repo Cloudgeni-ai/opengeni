@@ -492,6 +492,48 @@ describe("ordinary-session realtime context projection", () => {
       "<recent_voice_transcript>\nUSER: What's 3 < 4 & 5 > 2?\nASSISTANT: Both are true.\n</recent_voice_transcript>",
     );
   });
+
+  test("a long voice transcript keeps its frame and its newest entries", () => {
+    const entries = Array.from({ length: 20 }, (_, index) => ({
+      role: index % 2 === 0 ? ("user" as const) : ("assistant" as const),
+      text: `Entry ${index}.\n${"ASSISTANT: ok\n".repeat(300)}`,
+    }));
+    const whole = projectSessionRealtimeInitialItems([], entries.slice(-1))[0]!.text;
+    const text = projectSessionRealtimeInitialItems([], entries)[0]!.text;
+    const open = "<recent_voice_transcript>\n";
+    const frame = whole.slice(0, whole.indexOf(open) + open.length);
+    expect(text.startsWith(frame)).toBe(true);
+    expect(text).toEndWith("\n</recent_voice_transcript>");
+    expect(text).toContain("ASSISTANT: Entry 19.");
+    expect(text).not.toContain("Entry 0.");
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(
+      CODEX_REALTIME_INITIAL_ITEMS_MAX_TOKENS * 4,
+    );
+    const lines = text.slice(frame.length, text.lastIndexOf("\n</")).split("\n");
+    expect(lines.filter((line) => /^(?:USER|ASSISTANT): (?!Entry \d+\.$)/.test(line))).toEqual([]);
+  });
+
+  test("one oversized voice entry keeps its label, its end and the frame", () => {
+    for (const extra of [0, 1, 2, 3, 4, 5, 6]) {
+      const text = projectSessionRealtimeInitialItems(
+        [],
+        [{ role: "user", text: `${"ASSISTANT: ok\n".repeat(4_000)}${"x".repeat(extra)}end` }],
+      )[0]!.text;
+      const open = "<recent_voice_transcript>\n";
+      const body = text.slice(text.indexOf(open) + open.length, text.lastIndexOf("\n</"));
+      expect(body.startsWith("USER: …[earlier content truncated]\n  ")).toBe(true);
+      expect(body).toEndWith("end");
+      expect(
+        body
+          .split("\n")
+          .slice(1)
+          .every((line) => line.startsWith("  ")),
+      ).toBe(true);
+      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(
+        CODEX_REALTIME_INITIAL_ITEMS_MAX_TOKENS * 4,
+      );
+    }
+  });
 });
 
 describe("realtimeInstructionsWithPriorConversation", () => {

@@ -629,7 +629,7 @@ that digest. If another account is connected in between, approving answers
 `tool_definition_stale`, nothing is approved, and the page shows the new account
 and asks again.
 The catalog approval path has the same check: `GET tools/catalog?accounts=1`
-adds `accounts`, an opaque value per server for its connected account, and
+adds `accounts`, an opaque value per server for the account connected to it, and
 `POST tools/approvals?account=<value>` answers `catalog_stale` when that is no
 longer the connected account. Both are query parameters, so either side may be
 older: without them, both endpoints work as before.
