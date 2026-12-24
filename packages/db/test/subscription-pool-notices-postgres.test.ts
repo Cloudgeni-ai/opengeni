@@ -1,5 +1,5 @@
 /**
- * Migrations 2111 and 2223: when a pool of subscription accounts is on course to use up
+ * Migrations 2111 and 2225: when a pool of subscription accounts is on course to use up
  * its weekly allowance, the people who can add an account are told once, in
  * their inbox and on their phone, with the forecast the Models page shows.
  * The notice follows the forecast, says when the pool has run out, and closes
@@ -628,10 +628,85 @@ describe.skipIf(!realDb)("a subscription pool that is running out", () => {
     expect(await pushes(org.owner.authSessionId)).toHaveLength(2);
     expect((await items(org)).map((row) => row.content_version).sort()).toEqual([1, 2]);
 
+    // One more workspace shares the empty accounts. It was read as news already, and the
+    // shortage still ends when it was going to.
+    await shared.admin`
+      update opengeni_private.subscription_pool_notices set period_ends_at = ${soon}
+      where account_id = ${org.accountId}::uuid and provider = 'claude'`;
+    const late = await workspace(org, "Late", org.owner);
+    for (const id of accounts.slice(10)) {
+      await assign(org, id, [ids.Design!, ids.Everything!, ids.Hiring!, calm, late]);
+    }
+    await markUsed(org, late);
+    await sweep();
+    expect([...(await byTitle()).keys()]).toContain("Claude has run out in 2 of 7 workspaces");
+    expect((await items(org)).map((row) => row.content_version).sort()).toEqual([1, 2]);
+    const [ends] = await shared.admin<{ at: Date }[]>`
+      select period_ends_at as at from opengeni_private.subscription_pool_notices
+      where account_id = ${org.accountId}::uuid and provider = 'claude'`;
+    expect(ends!.at.toISOString()).toBe(soon.toISOString());
+
     // The week starts again for all of them: closed.
     for (const id of accounts) await weekly(org, id, 1, [0], new Date(Date.now() + 160 * HOUR));
     await sweep();
     expect([...(await byTitle()).keys()]).toEqual(["ChatGPT has run out"]);
+  });
+
+  test("an open notice outlives a new account, a quiet day and a failed read", async () => {
+    const org = await organization();
+    const id = await connectClaude(org, null, `first-${crypto.randomUUID()}@example.test`);
+    const refill = new Date(Date.now() + 70 * HOUR);
+    await markUsed(org, org.sharedWorkspaceId);
+    await weekly(org, id, 70, [7, 7, 7, 7, 7], refill);
+    expect(await sweep()).toMatchObject({ opened: 1 });
+    const [told] = await notices(org, org.owner.subjectId);
+
+    // Some hours more: too late to open a notice, too soon to close one.
+    const added = await connectClaude(org, null, `extra-${crypto.randomUUID()}@example.test`);
+    await weekly(org, added, 65, [0, 0, 0, 0, 0], refill);
+    await sweep();
+    const stored = async () => {
+      const [row] = await shared.admin<{ runs_out_at: Date; state: string }[]>`
+        select runs_out_at, state from opengeni_private.subscription_pool_notices
+        where account_id = ${org.accountId}::uuid`;
+      return row!;
+    };
+    const hours = ((await stored()).runs_out_at.getTime() - Date.now()) / HOUR;
+    expect(hours).toBeGreaterThan(6.5);
+    expect(hours).toBeLessThan(11.5);
+    const [followed] = await notices(org, org.owner.subjectId);
+    expect(followed).toMatchObject({ id: told!.id, unread: true });
+    expect(followed!.subtitle).toStartWith("2 accounts: ");
+
+    await shared.admin`
+      delete from opengeni_private.activity_model_hours where account_id = ${org.accountId}::uuid`;
+    await sweep();
+    expect((await stored()).state).toBe("running_out");
+
+    const read = "opengeni_private.read_subscription_usage_history(uuid, uuid, text, text, uuid[])";
+    const errors: string[] = [];
+    await shared.admin.unsafe(`revoke execute on function ${read} from opengeni_app`);
+    try {
+      await shared.admin`
+        update opengeni_private.subscription_pool_notice_sweep set claimed_at = '-infinity'`;
+      await sweepSubscriptionPoolNotices(client.db, {
+        periodSeconds: 600,
+        providers: ["claude"],
+        onError: (_, accountId) => errors.push(accountId),
+      });
+    } finally {
+      await shared.admin.unsafe(`grant execute on function ${read} to opengeni_app`);
+    }
+    expect(errors).toContain(org.accountId);
+    expect((await stored()).state).toBe("running_out");
+
+    // The refill it named has passed: the pool is judged like any other again.
+    await shared.admin`
+      update opengeni_private.subscription_pool_notices
+      set pools = (select jsonb_object_agg(key, value || '{"returnsAt": 1}') from jsonb_each(pools))
+      where account_id = ${org.accountId}::uuid`;
+    await sweep();
+    expect(await notices(org, org.owner.subjectId)).toEqual([]);
   });
 
   test("each person's notice holds the pools that are theirs to fix", async () => {
