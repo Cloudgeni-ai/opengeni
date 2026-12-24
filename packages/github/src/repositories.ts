@@ -1,5 +1,5 @@
 import type { Settings } from "@opengeni/config";
-import type { GitHubRepository, GitHubRepositoryPermissions } from "@opengeni/contracts";
+import type { GitHubRepository } from "@opengeni/contracts";
 import { createGitHubAppJwt } from "./app-auth";
 import {
   type GitHubAppSigningSettings,
@@ -380,19 +380,5 @@ export function repositoryFromPayload(
     ...(typeof payload.size === "number" && Number.isInteger(payload.size) && payload.size >= 0
       ? { sizeKb: payload.size }
       : {}),
-  };
-}
-
-export function repositoryPermissionsFromPayload(payload: unknown): GitHubRepositoryPermissions {
-  const permissions =
-    payload && typeof payload === "object" && !Array.isArray(payload)
-      ? (payload as Record<string, unknown>)
-      : {};
-  return {
-    admin: permissions.admin === true,
-    maintain: permissions.maintain === true,
-    push: permissions.push === true,
-    triage: permissions.triage === true,
-    pull: permissions.pull === true,
   };
 }

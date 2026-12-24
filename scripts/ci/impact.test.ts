@@ -463,6 +463,7 @@ describe("fail-closed change impact", () => {
       "test/e2e/lossless-message.browser.e2e.ts",
       "test/e2e/machine-card.browser.e2e.ts",
       "test/e2e/managed-actor-response.browser.e2e.ts",
+      "test/e2e/meeting-sticky-bars.browser.e2e.ts",
       "test/e2e/member-connection-access.browser.e2e.ts",
       MODAL_LAYER_E2E,
       "test/e2e/new-conversation.browser.e2e.ts",
@@ -536,7 +537,7 @@ describe("fail-closed change impact", () => {
     expect(plan.typecheckProjects).toContain("packages/artifact-tool");
     expect(plan.unitTests).toEqual(
       expect.arrayContaining([
-        "packages/artifact-tool/test/kernel.test.ts",
+        "packages/artifact-tool/test/document.test.ts",
         "packages/artifact-tool/test/native.test.ts",
         "packages/artifact-tool/test/runtime.test.ts",
       ]),
@@ -1169,6 +1170,7 @@ describe("fail-closed change impact", () => {
       "test/e2e/lossless-message.browser.e2e.ts",
       "test/e2e/machine-card.browser.e2e.ts",
       "test/e2e/managed-actor-response.browser.e2e.ts",
+      "test/e2e/meeting-sticky-bars.browser.e2e.ts",
       "test/e2e/member-connection-access.browser.e2e.ts",
       MODAL_LAYER_E2E,
       "test/e2e/new-conversation.browser.e2e.ts",

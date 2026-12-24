@@ -186,6 +186,7 @@ function harness(
     target,
     sent,
     shown,
+    store,
     history,
     board,
     paste,
@@ -295,6 +296,30 @@ describe("dictation", () => {
     h.keys.onDown("default");
     h.keys.onUp("default", false);
     expect(h.sent).toEqual([]);
+    h.dictation.stop();
+  });
+
+  test("the text is still typed when it can't be kept in the recent dictations", async () => {
+    const h = harness();
+    h.store.remember = () => {
+      throw new Error("ENOSPC: no space left on device");
+    };
+    h.dictation.start();
+    await tick();
+    h.dictation.listen(h.target, true);
+    tap(h.keys);
+    h.dictation.report(h.target, {
+      dictationId: "d1",
+      phase: "recording",
+      startedAt: 1_000,
+      level: 0.4,
+    });
+    tap(h.keys);
+    h.dictation.report(h.target, { dictationId: "d1", phase: "done", text: "Hello there" });
+    await wait(10);
+    expect(h.paste.pasted).toBe(1);
+    expect(h.board.text).toBe("Hello there");
+    expect(h.last()).toEqual({ kind: "hidden" });
     h.dictation.stop();
   });
 

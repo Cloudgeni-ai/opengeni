@@ -23,7 +23,15 @@ import {
   type ResticSnapshot,
   type Run,
 } from "./config";
-import { tablesCheck, tablesScript } from "./tables";
+import {
+  PLAN_OUTPUT_LIMIT,
+  parsePlan,
+  planScript,
+  rangeScripts,
+  tableLines,
+  tablesCheck,
+} from "./tables";
+import { fanout, ordered as joinInOrder, run as runCommands } from "./process";
 import { parseRelationSizes, recordMetrics, renderMetrics } from "./metrics";
 
 const config: BackupConfig = parseConfig({
@@ -167,11 +175,265 @@ test("the ordered tables stream check accepts only whole, well-formed streams", 
     [[whole.slice(0, -1)], undefined],
   ] as [string[], string[] | undefined][])
     await expect(check(parts, expected)).rejects.toThrow();
-  expect(() => tablesScript("not-a-snapshot", [])).toThrow();
-  // Only the table's own rows, and every name quoted (a column may be a keyword).
+  expect(() => planScript("not-a-snapshot", [], 1)).toThrow();
+});
+test("ordered table plans: one stream reads the whole table; several split the key at sampled values", () => {
+  const snapshotId = "00000003-0000001B-1";
+  const single = planScript(snapshotId, [{ table: "public.a", key: ["order", "id"] }], 1);
+  expect(single).toContain(`SET TRANSACTION SNAPSHOT '${snapshotId}';`);
+  expect(single).not.toContain("TABLESAMPLE");
+  // DDL queued on an ordered table fails the plan at once instead of waiting.
+  expect(single).toContain('LOCK TABLE ONLY "public"."a" IN ACCESS SHARE MODE NOWAIT;');
+  const split = planScript(
+    snapshotId,
+    [
+      { table: "public.a", key: ["order", "id"] },
+      // Key columns named like the plan's own aliases.
+      { table: "public.b", key: ["rank", "total", "r", "n", "bound"] },
+    ],
+    4,
+  );
+  expect(split).toContain(
+    'LOCK TABLE ONLY "public"."a", ONLY "public"."b" IN ACCESS SHARE MODE NOWAIT;',
+  );
+  // Sampled only when every key column is NOT NULL, ordered by the key.
+  expect(split).toContain("attnotnull AND attname IN ('order', 'id')");
+  expect(split).toContain('row_number() OVER (ORDER BY "order", "id") AS "R"');
+  expect(split).toContain(
+    'row_number() OVER (ORDER BY "rank", "total", "r", "n", "bound") AS "R", count(*) OVER () AS "N"',
+  );
+  expect(split).toContain('WHERE "R" % greatest("N" / :ranges, 1) = 0');
+  expect(split).not.toMatch(/\b(?:rank|total) %/);
+  expect(split).toContain("TABLESAMPLE SYSTEM (:sample)");
+  // Names, types and values leave the database as hex of their bytes.
+  expect(split).toContain(`encode(convert_to("order"::text, :'encoding'), 'hex')`);
+  // Key types keep their modifiers (character(2), not character).
+  expect(split).toContain(
+    `encode(convert_to(format_type(atttypid, atttypmod), :'encoding'), 'hex')`,
+  );
+  expect(split).not.toContain("format_type(atttypid, NULL)");
+  expect(split).toContain(
+    "SELECT format_type(atttypid, atttypmod) AS key_type_1 FROM pg_attribute WHERE attrelid = '\"public\".\"a\"'::regclass AND attnum > 0 AND NOT attisdropped AND attname = 'id' \\gset",
+  );
+  // Every boundary must read back as the sampled key, or one stream.
+  expect(split).toContain(
+    'coalesce(bool_and(ROW("order"::text::@key_type_0, "id"::text::@key_type_1) IS NOT DISTINCT FROM ROW("order", "id")), true) AS exact'.replaceAll(
+      "@",
+      ":",
+    ),
+  );
+  expect(split).toContain("'lossy' AS single");
+  // Each table's line is bounded by its share of the plan's output limit.
+  expect(split).toContain(`> ${Math.floor(PLAN_OUTPUT_LIMIT / 3) - 1024} AS oversized`);
+  expect(split).toContain("'size' AS single");
+  expect(split).toContain("'nullable' AS single");
+  // Both say whether a unique index on NOT NULL key columns identifies each row.
+  for (const script of [single, split])
+    expect(script).toContain("i.indisunique AND i.indpred IS NULL AND i.indexprs IS NULL");
+  expect(() => planScript(snapshotId, [], 0)).toThrow();
+
+  const h = (text: string) => Buffer.from(text).toString("hex");
+  const tables = [
+    { table: "public.a", key: ["order", "id"] },
+    { table: "public.b", key: ["id"] },
+  ];
+  const { header, plans } = parsePlan(
+    [
+      "SET client_encoding = 'UTF8';",
+      JSON.stringify({
+        columns: h('"order", id, "bødy"'),
+        types: [h("integer"), h("text")],
+        bounds: [
+          [h("1"), h("å7")],
+          [h("1"), h("å7")],
+          [h("3"), ""],
+        ],
+        unique: true,
+        single: null,
+      }),
+      // A column name in a single-byte encoding: bytes pass through untouched.
+      JSON.stringify({ columns: "e9", types: [], bounds: [], unique: false, single: "nullable" }),
+      "",
+    ].join("\n"),
+    tables,
+  );
+  expect(header).toBe("SET client_encoding = 'UTF8';");
+  expect(plans.map((plan) => [plan.unique, plan.single])).toEqual([
+    [true, null],
+    [false, "nullable"],
+  ]);
+  // Equal boundaries collapse; the ranges cover the key space once, in order.
+  expect(plans[0]!.bounds.map((bound) => bound.map(String))).toEqual([
+    ["1", "å7"],
+    ["3", ""],
+  ]);
+  const copyLine = (script: Buffer) =>
+    script
+      .toString()
+      .split("\n")
+      .find((line) => line.startsWith("COPY"));
+  const bound = (number: string, text: string) =>
+    `(convert_from(decode('${h(number)}', 'hex'), 'UTF8')::integer, convert_from(decode('${h(text)}', 'hex'), 'UTF8')::text)`;
+  expect(rangeScripts(snapshotId, plans[0]!).map(copyLine)).toEqual([
+    `COPY (SELECT "order", id, "bødy" FROM ONLY "public"."a" WHERE ("order", "id") < ${bound("1", "å7")} ORDER BY "order", "id") TO STDOUT;`,
+    `COPY (SELECT "order", id, "bødy" FROM ONLY "public"."a" WHERE ("order", "id") >= ${bound("1", "å7")} AND ("order", "id") < ${bound("3", "")} ORDER BY "order", "id") TO STDOUT;`,
+    `COPY (SELECT "order", id, "bødy" FROM ONLY "public"."a" WHERE ("order", "id") >= ${bound("3", "")} ORDER BY "order", "id") TO STDOUT;`,
+  ]);
+  const [first] = rangeScripts(snapshotId, plans[0]!);
+  expect(first!.toString()).toContain("SET enable_sort = off;");
+  expect(first!.toString()).toContain('LOCK TABLE ONLY "public"."a" IN ACCESS SHARE MODE NOWAIT;');
+  // Every byte outside the stored names is ASCII.
   expect(
-    tablesScript("00000003-0000001B-1", [{ table: "public.a", key: ["order", "id"] }]),
-  ).toContain('COPY (SELECT :columns FROM ONLY "public"."a" ORDER BY "order", "id") TO STDOUT;');
+    rangeScripts(snapshotId, plans[0]!).every((s) =>
+      /^[\x00-\x7f]*$/.test(s.toString().replace('"bødy"', "")),
+    ),
+  ).toBe(true);
+  expect(rangeScripts(snapshotId, plans[1]!).map(copyLine)).toEqual([
+    'COPY (SELECT \ufffd FROM ONLY "public"."b" ORDER BY "id") TO STDOUT;',
+  ]);
+  expect(rangeScripts(snapshotId, plans[1]!)[0]!.includes(Buffer.from([0x20, 0xe9, 0x20]))).toBe(
+    true,
+  );
+  expect(tableLines(plans[0]!).start.toString()).toBe(
+    'COPY "public"."a" ("order", id, "bødy") FROM stdin;\n',
+  );
+  expect(tableLines(plans[1]!).start).toEqual(
+    Buffer.concat([
+      Buffer.from('COPY "public"."b" ('),
+      Buffer.from([0xe9]),
+      Buffer.from(") FROM stdin;\n"),
+    ]),
+  );
+  expect(tableLines(plans[0]!).end.toString()).toBe("\\.\n");
+  const plan = (b: object) =>
+    `SET client_encoding = 'UTF8';\n${JSON.stringify({ columns: h("id"), types: [h("integer")], bounds: [[h("1")]], unique: true, single: null, ...b })}\n{"columns":"6964","types":[],"bounds":[],"unique":true,"single":null}\n`;
+  for (const output of [
+    "SET client_encoding = 'UTF8';\n",
+    "nope\n{}\n{}\n",
+    // Decoded text instead of hex.
+    plan({ columns: '"bødy"' }),
+    `SET client_encoding = 'UTF8';\n{"columns":"å","types":[],"bounds":[],"unique":true,"single":null}\n{"columns":"6964","types":[],"bounds":[],"unique":true,"single":null}\n`,
+    plan({ columns: "0a" }),
+    plan({ bounds: [["zz"]] }),
+    plan({ bounds: [[h("1"), h("2")]] }),
+    plan({ bounds: ["31"] }),
+    plan({ types: [] }),
+    plan({ unique: undefined }),
+    plan({ single: "other" }),
+  ])
+    expect(() => parsePlan(output, tables)).toThrow();
+});
+test("collected output is decoded once, so characters split across chunks survive", async () => {
+  // Chunks arrive in even sizes, so after one ASCII byte every boundary splits a character.
+  const text = `a${"å".repeat(300_000)}`;
+  const writer = {
+    binary: process.execPath,
+    args: ["-e", `process.stdout.write("a" + "å".repeat(300000))`],
+  };
+  expect(await runCommands([writer], { collect: true })).toBe(text);
+  await expect(runCommands([writer], { collect: true, limit: 1000 })).rejects.toThrow();
+  // Input reaches the command without a file.
+  expect(
+    await runCommands([{ binary: "cat", args: [], input: Buffer.from(text) }], { collect: true }),
+  ).toBe(text);
+});
+test("streams is one database-level setting", () => {
+  const db = (patch: object) =>
+    parseConfig({
+      ...config,
+      databases: [
+        {
+          name: "app",
+          service: "app",
+          orderedTables: [{ table: "public.a", key: ["id"] }],
+          ...patch,
+        },
+      ],
+    }).databases[0]!;
+  expect(db({}).streams).toBe(1);
+  expect(db({ streams: 6 }).streams).toBe(6);
+  for (const patch of [
+    { streams: 0 },
+    { streams: 33 },
+    { streams: 2.5 },
+    { streams: "6" },
+    { orderedTables: [{ table: "public.a", key: ["id"], streams: 2 }] },
+  ])
+    expect(() => db(patch)).toThrow();
+});
+test("a failed consumer stops every running range read at once", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ordered-cancel-"));
+  try {
+    const blocked = {
+      binary: "sh",
+      args: ["-c", `echo $$ >> '${dir}/pids'; exec sleep 5`],
+    };
+    const started = Date.now();
+    await expect(
+      fanout(
+        joinInOrder([Buffer.from("SET client_encoding = 'UTF8';\n"), blocked, blocked], 2, 1024),
+        [{ binary: "sh", args: ["-c", "sleep 0.15; exit 3"] }],
+        [tablesCheck()],
+      ),
+    ).rejects.toThrow();
+    expect(Date.now() - started).toBeLessThan(1500);
+    const pids = readFileSync(join(dir, "pids"), "utf8").trim().split("\n").map(Number);
+    expect(pids.length).toBe(2);
+    for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow();
+    // Destroying the stream directly also stops its commands before it closes.
+    const stream = joinInOrder([blocked, blocked], 2, 1024);
+    stream.resume();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const closed = new Promise((resolve) => stream.on("close", resolve));
+    const destroyedAt = Date.now();
+    stream.destroy();
+    await closed;
+    expect(Date.now() - destroyedAt).toBeLessThan(1000);
+    const all = readFileSync(join(dir, "pids"), "utf8").trim().split("\n").map(Number);
+    expect(all.length).toBe(4);
+    for (const pid of all) expect(() => process.kill(pid, 0)).toThrow();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+test("ordered joins outputs in order, pauses waiting ones at the limit, and fails on any failed part", async () => {
+  const read = async (stream: NodeJS.ReadableStream) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) chunks.push(chunk as Buffer);
+    return Buffer.concat(chunks).toString();
+  };
+  // Later parts finish first; the output still follows the parts' order.
+  const part = (text: string, delay: number) => ({
+    binary: "sh",
+    args: ["-c", `sleep ${delay}; printf '%s' "$0"`, text],
+  });
+  expect(
+    await read(
+      joinInOrder(
+        [
+          Buffer.from("<"),
+          part("a", 0.3),
+          part("b", 0.1),
+          Buffer.from("|"),
+          part("c", 0),
+          Buffer.from(">"),
+        ],
+        2,
+        4,
+      ),
+    ),
+  ).toBe("<ab|c>");
+  // A waiting part larger than the limit is paused, not lost.
+  const big = { binary: "sh", args: ["-c", "head -c 300000 /dev/zero | tr '\\0' x"] };
+  const out = await read(joinInOrder([part("a", 0.2), big, big], 3, 1024));
+  expect(out.length).toBe(600001);
+  expect(out.startsWith("ax")).toBe(true);
+  await expect(
+    read(
+      joinInOrder([part("a", 0.1), { binary: "sh", args: ["-c", "exit 3"] }, part("c", 0)], 2, 4),
+    ),
+  ).rejects.toThrow();
+  expect(() => joinInOrder([], 0, 1)).toThrow();
 });
 test("storage environment file is literal and keeps restic settings out", () => {
   expect(parseEnvironment("# comment\nAWS_ACCESS_KEY_ID=id\nAWS_SECRET_ACCESS_KEY=a=b\n")).toEqual({

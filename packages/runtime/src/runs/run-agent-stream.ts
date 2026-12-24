@@ -44,10 +44,10 @@ import {
   withModelTransportStartedObserver,
 } from "../model-preparation-diagnostics";
 import { MultiProviderModelProvider } from "../model-provider";
+import { withModelCallLifecycle } from "../model-call-lifecycle";
 import {
   ModelRequestCaptureProvider,
   keptToolLookup,
-  withModelCallLifecycle,
   withModelRequestCapture,
 } from "../model-request-capture";
 import type { ModelRouteFallback } from "../model-route-fallback";

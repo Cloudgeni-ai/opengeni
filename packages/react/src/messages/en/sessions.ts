@@ -66,6 +66,9 @@ export const sessionsMessages = {
     "The machine change could not be confirmed. Refresh and try again.",
   "sessionAdmission.machineChangedNext": "The message starts by itself.",
   "sessionAdmission.machineChangedTitle": "Starting on the new machine",
+  "sessionAdmission.machineOffBody":
+    "“{machine}” is turned off in this workspace, so this chat can’t use it.",
+  "sessionAdmission.machineOffTitle": "Machine turned off",
   "sessionAdmission.membershipBody":
     "The person who sent this message no longer has access to this workspace.",
   "sessionAdmission.membershipNext":
@@ -189,6 +192,7 @@ export const sessionsMessages = {
   "sessionChrome.automation": "Automation",
   "sessionChrome.blocked": "Blocked",
   "sessionChrome.blockedBySessionFailure": "Blocked by session failure",
+  "sessionChrome.childCannotStart": "Child can't start",
   "sessionChrome.childNeedsInput": "Child needs input",
   "sessionChrome.childPaused": "Child paused",
   "sessionChrome.childProgress": "Child progress",

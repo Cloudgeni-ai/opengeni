@@ -136,7 +136,8 @@ function projectInteractionControllerDiagnosticAttributes(attributes: Attributes
 function projectStartupDependencyAttributes(attributes: Attributes): Attributes {
   if (
     attributes.errorClass !== "StartupDependencyError" ||
-    attributes.errorCode !== "startup_dependency_retry"
+    (attributes.errorCode !== "startup_dependency_retry" &&
+      attributes.errorCode !== "startup_dependency_waiting")
   ) {
     return {};
   }

@@ -39,6 +39,7 @@ import {
 import { NativeSpreadsheetSession } from "./native";
 import { SpreadsheetXlsxCodec } from "./spreadsheet-xlsx-codec";
 import { Workbook, type SerializedWorkbook } from "./spreadsheet";
+import { serializeCellValue } from "./spreadsheet/cell-values";
 import { loadConfiguredArtifactKernelRuntime } from "./runtime-development";
 import type { ArtifactKernelRuntime } from "./runtime";
 
@@ -536,7 +537,7 @@ function toSerializedWorkbook(semantic: SemanticWorkbook): SerializedWorkbook {
       cells: sheet.cells.map((cell) => ({
         row: cell.row,
         col: cell.column,
-        value: cell.formula ? null : hostValue(cell.value),
+        value: cell.formula ? null : serializeCellValue(hostValue(cell.value)),
         formula: cell.formula,
         format: {},
       })),

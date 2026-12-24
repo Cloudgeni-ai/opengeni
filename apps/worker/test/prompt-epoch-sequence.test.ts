@@ -42,10 +42,8 @@ import {
   formatSkillCatalog,
   type SkillCatalogDescriptor,
 } from "@opengeni/runtime";
-import {
-  ModelRequestCaptureModel,
-  withModelCallLifecycle,
-} from "../../../packages/runtime/src/model-request-capture";
+import { withModelCallLifecycle } from "../../../packages/runtime/src/model-call-lifecycle";
+import { ModelRequestCaptureModel } from "../../../packages/runtime/src/model-request-capture";
 import {
   createPromptEpochBinding,
   promptEpochSkillVersions,

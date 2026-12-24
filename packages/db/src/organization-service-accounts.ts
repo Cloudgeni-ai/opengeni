@@ -1,4 +1,7 @@
-import { permissionSetCovers } from "@opengeni/contracts/personal-integration-setup";
+import {
+  permissionSetCovers,
+  withoutIncludedPermissions,
+} from "@opengeni/contracts/personal-integration-setup";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import {
   Permission,
@@ -52,7 +55,8 @@ function permissionAllowedByStoredKey(
   mode: KeyRow["permissionMode"],
   permission: Permission,
 ): boolean {
-  // `connections:write` includes `connections:personal`, as enforcement does.
+  // A broad permission includes its narrow one (`connections:personal`,
+  // `secrets:personal`), as enforcement does.
   if (permissionSetCovers(permissions, permission)) return true;
   // Legacy keys: workspace:admin implies workspace work, never organization
   // authority, member management or secret values. Converting never widens.
@@ -267,8 +271,10 @@ export async function updateOrganizationServiceAccount(
         await tx
           .update(schema.apiKeys)
           .set({
-            permissions: effective.filter((permission) =>
-              serviceAccountAllowsPermission("member", permission),
+            permissions: withoutIncludedPermissions(
+              effective.filter((permission) =>
+                serviceAccountAllowsPermission("member", permission),
+              ),
             ),
             permissionMode: "explicit",
             updatedAt: now,

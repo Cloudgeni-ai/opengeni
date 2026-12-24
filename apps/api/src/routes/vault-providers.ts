@@ -393,7 +393,11 @@ async function vaultSummaryFor(
   vaultId: string,
 ): Promise<VaultSummary> {
   const row = await getVault(deps.db, vaultContextFor(authorization, workspaceId), { vaultId });
-  return toVaultSummary(row, { write: true, accountAdmin: isAccountAdmin(authorization) });
+  return toVaultSummary(row, {
+    write: true,
+    own: true,
+    accountAdmin: isAccountAdmin(authorization),
+  });
 }
 
 /** Vault and provider errors as `{ error, message, details? }`; anything else rethrows. */

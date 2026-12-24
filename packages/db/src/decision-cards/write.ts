@@ -14,6 +14,7 @@ import {
   DecisionCardNotFoundError,
 } from "./errors";
 import { choosePlace, type DecisionCardPlacement, lockDecisionStacks } from "./order";
+import type { DecisionCardRow } from "./read";
 
 // Every write of a decision card, on the caller's transaction: posting shares
 // it with the chat event, answering with the message that carries the answer.
@@ -126,11 +127,17 @@ export type PostDecisionCardInput = DecisionCardScope & {
   placement?: { subjectId: string; place: DecisionCardPlacement } | undefined;
   /** The revision an update replaces; null posts a new card. */
   replaces: number | null;
+  /** How the card stood when the update read it. One settled since is not replaced unseen. */
+  replacesState?: DecisionCardRow["state"] | undefined;
   /** Per decider, the waiting cards in their stack they can't open: none of them is "first". */
   hidden?: ReadonlyMap<string, ReadonlySet<string>> | undefined;
   eventSequence: number;
   now?: Date;
 };
+
+/** An answered card shows as with its agent until the turn that read the answer ends. */
+const storedState = (state: DecisionCardRow["state"]) =>
+  state === "with_agent" || state === "done" ? "answered" : state;
 
 /**
  * Post a card, or update the one with the same key. An updated card waits for
@@ -157,6 +164,10 @@ export async function postDecisionCardInTransaction(
   if (input.replaces !== null && previous?.revision !== input.replaces) {
     throw new DecisionCardConflictError("changed", input.cardId);
   }
+  // Settling a card keeps its revision.
+  if (previous && input.replacesState && previous.state !== storedState(input.replacesState)) {
+    throw new DecisionCardConflictError("changed", input.cardId);
+  }
   const revision = (previous?.revision ?? 0) + 1;
   if (previous) {
     await tx
@@ -176,15 +187,23 @@ export async function postDecisionCardInTransaction(
         );
     }
   } else {
-    await tx.insert(decisionCards).values({
-      ...values,
-      id: input.cardId,
-      accountId: input.accountId,
-      workspaceId: input.workspaceId,
-      sessionId: input.sessionId,
-      cardKey: input.key,
-      createdAt: now,
-    });
+    const inserted = await tx
+      .insert(decisionCards)
+      .values({
+        ...values,
+        id: input.cardId,
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        cardKey: input.key,
+        createdAt: now,
+      })
+      .onConflictDoNothing({
+        target: [decisionCards.workspaceId, decisionCards.sessionId, decisionCards.cardKey],
+      })
+      .returning({ id: decisionCards.id });
+    // A call at the same moment posted this key first.
+    if (inserted.length === 0) throw new DecisionCardConflictError("changed", input.cardId);
     await lockDecisionStacks(tx, input.accountId, deciders);
   }
   const first: string[] = [];

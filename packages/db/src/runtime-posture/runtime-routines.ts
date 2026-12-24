@@ -83,8 +83,9 @@ export const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * workspace archive retirement: recording a listing page's unreferenced
  * archives in the quarantine ledger, the workspaces with rows due, claiming
  * and settling a deletion, pruning tombstones and the ledger summary (2036),
- * and the control worker's check of allowance balances against the credit
- * ledger, which returns totals and the workspaces that are wrong (2148). Each is
+ * the control worker's check of allowance balances against the credit
+ * ledger, which returns totals and the workspaces that are wrong (2148), and
+ * its list of agents' unused browsers, ids only (2174). Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
  * DEFERRED_RUNTIME_PRIVATE_ROUTINES.
@@ -159,6 +160,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "check_usage_allowance_balances_v1(integer, integer)",
   "signup_rule_facts_v1(uuid, boolean)",
   "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)",
+  "unused_agent_browsers_v1(bigint, integer, uuid)",
 ] as const;
 
 /**
@@ -238,6 +240,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * are not compared with the ledger and the worker exports none of its gauges.
  * 2163 withholds the facts the signup rules read and the record of what they
  * found; until both are granted, the SQL rules decide as before.
+ * 2174 withholds the list of agents' unused browsers; until it is granted, the
+ * clean-up removes none, also where it is turned on.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -259,6 +263,7 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "check_usage_allowance_balances_v1(integer, integer)",
   "signup_rule_facts_v1(uuid, boolean)",
   "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)",
+  "unused_agent_browsers_v1(bigint, integer, uuid)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -269,6 +274,14 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
 export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
   Record<(typeof RUNTIME_DEFINER_ROUTINES)[number], readonly string[]>
 > = {
+  "unused_agent_browsers_v1(bigint, integer, uuid)": [
+    "browser_sessions",
+    "browser_session_associations",
+    "interaction_operations",
+    "auth_runs",
+    "sessions",
+    "scheduled_tasks",
+  ],
   "account_deletion_user_v1(text, jsonb)": ["account_deletion_requests"],
   "account_deletion_work_v1(text, jsonb)": ["account_deletion_requests"],
   "list_due_event_trigger_tasks_v1(integer)": ["scheduled_task_event_settings"],

@@ -309,8 +309,8 @@ export {
   type RuntimeSkillIndexEntry,
   type SessionSkillActivation,
 } from "./runtime-skills";
-export { beforeModelRequest as awaitModelCallAdmission } from "./model-request-capture";
-export type { UnsuccessfulModelResponse } from "./model-request-capture";
+export { beforeModelRequest as awaitModelCallAdmission } from "./model-call-lifecycle";
+export type { UnsuccessfulModelResponse } from "./model-call-lifecycle";
 export {
   classifyModelStreamIdleTimeoutError,
   MODEL_STREAM_IDLE_TIMEOUT_ERROR_CODE,
@@ -560,7 +560,6 @@ export {
   hasOpaqueProviderArtifact,
   projectRejectedProviderArtifactsFromSerializedRunState,
   projectRejectedReasoningArtifact,
-  serializedRunStateHasOpaqueProviderArtifact,
 } from "./history-sanitizer";
 export type { HistoryItem, OpenSuffixMember } from "./history-sanitizer";
 export {
@@ -760,7 +759,6 @@ export type {
 } from "./tool-discovery-meaning";
 export { MaxTurnsExceededError, ToolCallError } from "@openai/agents";
 export { azureCliLoginCommand } from "./sandbox/azure-cli-config";
-export { createFirstPartyAttemptClient } from "./first-party-client";
 export {
   withClaudeUsageObserver,
   type ClaudeRequestCustody,
