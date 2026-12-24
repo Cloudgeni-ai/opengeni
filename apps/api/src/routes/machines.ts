@@ -40,7 +40,7 @@ import {
   continueSessionWaitingWork,
   nestedPostgresSqlState,
   getLiveEnrollmentConnection,
-  listEnrollments,
+  getEnrollment,
   listOrganizationCompute,
   previewMachineAudienceChange,
   readMachineMetricsSeries,
@@ -125,9 +125,7 @@ export function registerMachineRoutes(app: Hono, deps: ApiRouteDeps): void {
     grant: Awaited<ReturnType<typeof requireAccessGrant>>,
     enrollmentId: string,
   ) {
-    const enrollment = (await listEnrollments(db, grant, { status: "active" })).find(
-      (candidate) => candidate.id === enrollmentId,
-    );
+    const enrollment = await getEnrollment(db, grant, enrollmentId);
     if (!enrollment) {
       throw new HTTPException(404, { message: "machine not found in this access scope" });
     }

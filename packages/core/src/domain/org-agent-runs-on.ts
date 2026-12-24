@@ -34,7 +34,7 @@ import {
   findOrgCompute,
   getRig,
   getSandbox,
-  listEnrollments,
+  getEnrollment,
   listOrganizationComputeInAccount,
   withAccountRls,
   type Database,
@@ -291,7 +291,7 @@ async function agentPlacement(
       const works = await worksHere(async () =>
         deps.machineWorksHere
           ? await deps.machineWorksHere(machine.id)
-          : (await listEnrollments(deps.db, access)).some((entry) => entry.id === machine.id),
+          : (await getEnrollment(deps.db, access, machine.id)) !== null,
       );
       if (!works || !machine.sandboxId) {
         throw new OrgAgentRunsOnError(
