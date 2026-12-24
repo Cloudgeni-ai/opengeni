@@ -189,7 +189,7 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     // 14 Dec 2026: the shared session view's guided setup card, its job sources
     // and cloud rows, and the agent setup contract and SDK calls it uses (#8916).
     // 19 Dec 2026: fits main 78fa43e6's measurement.
-    // 24 Dec 2026: 3 KB raw for decision cards: the question whether the person
+    // 24 Dec 2026: 6 KB raw for decision cards: the question whether the person
     // has them, and their shared strings. The stack itself loads only then.
     measured: { raw: 2_691_131, gzip: 729_181, files: 78 },
   },
