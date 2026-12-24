@@ -169,6 +169,16 @@ export async function readKnowledgeFileInWorker(
   const loadResult = (read: ReadNote) =>
     loadJson<ReadResult>(storage, resultPath(folder, read.readId), ReadResult);
   let result = note && (await loadResult(note));
+  // Nobody waited for this answer, and it asks to try again: this is that try.
+  if (
+    note &&
+    result &&
+    "code" in result &&
+    knowledgeFileError(result.code) instanceof KnowledgeFileRetryableError
+  ) {
+    await discardRead(storage, folder, note.readId);
+    note = result = null;
+  }
   if (note && !result && Date.now() >= note.startedAt + GIVE_UP_MS) {
     await discardRead(storage, folder, note.readId);
     throw new KnowledgeFileRefusedError("knowledge_file_timeout");

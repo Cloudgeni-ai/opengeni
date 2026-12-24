@@ -442,7 +442,7 @@ async function workerReads(
   };
   const read = (input: KnowledgeFileReadInput, attempt = 1) =>
     runKnowledgeFileRead(storage, parser, input, { attempt });
-  const state = { workerRuns: true, startFails: false };
+  const state = { workerRuns: true, startFails: false, asked: 0 };
   const deps: KnowledgeFileDeps = {
     db: client.db,
     objectStorage: storage,
@@ -466,6 +466,7 @@ async function workerReads(
       },
       startKnowledgeFileRead: async (input: KnowledgeFileReadInput) => {
         if (state.startFails) throw new Error("engine unavailable");
+        state.asked += 1;
         if (starts.some((start) => start.readId === input.readId)) return;
         starts.push(input);
         if (state.workerRuns) void read(input);
@@ -665,18 +666,54 @@ describe("an API without the parser has the worker read the file", () => {
     w.state.workerRuns = false;
     await expect(w.ask(0)).rejects.toMatchObject({ code: "knowledge_file_reading" });
     const [input] = w.starts;
+    const waiting = w.ask().catch((error: { code: string }) => error.code);
+    while (w.state.asked < 2) await Bun.sleep(1);
     for (let attempt = 1; attempt <= KNOWLEDGE_FILE_READ_ATTEMPTS; attempt++)
       await expect(w.read(input!, attempt)).rejects.toThrow("stopped unexpectedly");
     await w.read(input!, KNOWLEDGE_FILE_READ_ATTEMPTS + 1);
     expect(w.parses.count).toBe(KNOWLEDGE_FILE_READ_ATTEMPTS);
-    await expect(w.ask(0)).rejects.toMatchObject({ code: "knowledge_file_interrupted" });
+    expect(await waiting).toBe("knowledge_file_interrupted");
     expect(w.left()).toEqual([]);
+    // Nobody waits for the next one's answer, so asking again just starts another.
+    await expect(w.ask(0)).rejects.toMatchObject({ code: "knowledge_file_reading" });
+    await w.read(w.starts[1]!, KNOWLEDGE_FILE_READ_ATTEMPTS + 1);
     fails = false;
     w.state.workerRuns = true;
     expect(await w.ask()).toMatchObject({ status: "retained" });
+    expect(w.starts).toHaveLength(3);
     expect(WORKFLOW_ACTIVITY_OPTIONS.readKnowledgeFile.retry.maximumAttempts).toBe(
       KNOWLEDGE_FILE_READ_ATTEMPTS + 1,
     );
+  });
+
+  test("an original replaced while it is read is not saved", async () => {
+    const f = await fixture();
+    const w = await workerReads(f, async () => {
+      w.put(w.original, new TextEncoder().encode("another PDF bytes!"));
+      return { text: "Acme renews in December." } as never;
+    });
+    await expect(w.ask()).rejects.toMatchObject({ code: "knowledge_file_interrupted" });
+    expect(await w.sources()).toBe(0);
+    expect(w.left()).toEqual([]);
+  });
+
+  test("a file deleted while it is read ends the wait and leaves no text", async () => {
+    const f = await fixture();
+    const gate = Promise.withResolvers<void>();
+    const w = await workerReads(f, async () => {
+      await gate.promise;
+      return { text: "Acme renews in December." } as never;
+    });
+    w.state.workerRuns = false;
+    const waiting = w.ask().catch((error: { code: string }) => error.code);
+    while (w.starts.length === 0) await Bun.sleep(1);
+    const reading = w.read(w.starts[0]!);
+    while (w.parses.count === 0) await Bun.sleep(1);
+    await deleteKnowledgeFileText(w.storage, w.original);
+    expect(await waiting).toBe("knowledge_file_interrupted");
+    gate.resolve();
+    await reading;
+    expect(w.left()).toEqual([]);
   });
 
   test("a worker with another version of the parser leaves the read to others", async () => {
@@ -782,6 +819,9 @@ describe("an API without the parser has the worker read the file", () => {
       await expect(w.ask(0)).rejects.toMatchObject({ code: "knowledge_file_reading" });
       await w.read(w.starts[0]!);
       expect(w.left()).toHaveLength(2);
+      // A repeated attempt keeps the answer that is there.
+      await w.read(w.starts[0]!);
+      expect(w.parses.count).toBe(1);
       await deleteKnowledgeFileText(w.storage, w.original);
       expect(w.left()).toEqual([]);
       await w.read(w.starts[0]!);
