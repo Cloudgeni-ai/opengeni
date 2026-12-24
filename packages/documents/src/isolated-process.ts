@@ -108,9 +108,11 @@ import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { setPriority } from "node:os";
 import { Worker } from "node:worker_threads";
 // Node waits for the watching thread before it exits, and that thread is
-// blocked reading. Ending the process outright works everywhere; what counts
-// as success is the outcome file, not the exit code.
-process.on("exit", () => process.kill(process.pid, "SIGKILL"));
+// blocked reading. So the process ends itself outright, here and when a script
+// exits on its own; what counts as success is the outcome file, not the exit
+// code.
+const end = () => process.kill(process.pid, "SIGKILL");
+process.on("exit", end);
 if (process.platform === "win32") {
   const stop = () => process.exit(1);
   process.stdin.on("end", stop).on("error", stop).resume();
@@ -141,7 +143,7 @@ try {
     : { message: String(error instanceof Error ? error.message : error).slice(0, 4000) };
 }
 writeFileSync("${OUTCOME_FILE}", JSON.stringify(outcome));
-process.exit(0);
+end();
 `;
 
 /** Whether this process's own executable can run a script file (Bun or Node). */

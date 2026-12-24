@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import {
   ArtifactOfficeSourceUnsupportedError,
   type PreparedArtifactOfficeImport,
@@ -239,6 +239,80 @@ describe("editable artifact Office import adapter", () => {
       reason: "The import stopped unexpectedly. Try again.",
     });
   });
+
+  test("keeps the text of an unexpected failure out of the answer", async () => {
+    const adapter = new EditableArtifactOfficeImportAdapter({
+      db: {} as never,
+      objectStorage: storage(),
+      runtime: runtime(),
+      sourceObjects: writer("unused", []),
+      snapshotObjects: writer("unused", []),
+      readFiles: async () => [file()],
+      prepareOffice: async () => {
+        throw new Error("Cannot find module '/srv/internal/entry.js'");
+      },
+    });
+    const logged = spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await expect(adapter.prepare(request())).rejects.toEqual(
+        new EditableArtifactOfficeImportError(
+          "interrupted",
+          "The import stopped unexpectedly. Try again.",
+        ),
+      );
+      expect(String(logged.mock.calls[0]?.[1])).toContain("Cannot find module");
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  for (const ending of ["the time limit", "a cancelled request"]) {
+    test(`a file read that never ends gives its turn back after ${ending}`, async () => {
+      const turns = new FairTurns(1);
+      const reading = Promise.withResolvers<void>();
+      const stalled = storage();
+      stalled.getFileRange = () => {
+        reading.resolve();
+        return new Promise<never>(() => undefined);
+      };
+      const adapter = (objectStorage: ObjectStorage, sourceReadMs: number) =>
+        new EditableArtifactOfficeImportAdapter({
+          db: {} as never,
+          objectStorage,
+          runtime: runtime(),
+          sourceObjects: writer("source-ref", []),
+          snapshotObjects: writer("snapshot-ref", []),
+          readFiles: async () => [file()],
+          prepareOffice: async () => prepared(),
+          turns,
+          wait: { milliseconds: 2_000, inLine: 5, inLinePerKey: 5 },
+          sourceReadMs,
+        });
+      const cancelled = ending === "a cancelled request";
+      const request1 = new AbortController();
+      const first = adapter(stalled, cancelled ? 60_000 : 50)
+        .prepare({ ...request(), signal: request1.signal })
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+      await reading.promise;
+      const second = adapter(storage(), 60_000).prepare({
+        ...request(),
+        scope: { accountId: "account", workspaceId: "other" } as never,
+      });
+      if (cancelled) request1.abort(new Error("cancelled"));
+      expect((await second).originalImport.blobReference).toBe("source-ref");
+      expect(await first).toEqual(
+        cancelled
+          ? new Error("cancelled")
+          : new EditableArtifactOfficeImportError(
+              "interrupted",
+              "The file could not be read in time. Try again.",
+            ),
+      );
+    });
+  }
 
   test("a file that finds no free turn is refused before it is read", async () => {
     let reads = 0;

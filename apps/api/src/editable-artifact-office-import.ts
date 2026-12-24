@@ -40,6 +40,9 @@ import {
 } from "./editable-artifact-office-import-runner";
 
 const SNAPSHOT_MIME = "application/vnd.opengeni.editable-artifact-snapshot" as const;
+// With the wait for a turn and the import itself, still inside the 240 seconds
+// an agent's tool call may take.
+const SOURCE_READ_MS = 30_000;
 
 export type EditableArtifactOfficeImportAdapterDependencies = Readonly<{
   db: Database;
@@ -52,6 +55,7 @@ export type EditableArtifactOfficeImportAdapterDependencies = Readonly<{
   prepareOffice?: PrepareOfficeImport;
   turns?: FairTurns;
   wait?: TurnWait;
+  sourceReadMs?: number;
 }>;
 
 /** Trusted import boundary from one ready workspace file into native sequence-zero state. */
@@ -101,9 +105,9 @@ export class EditableArtifactOfficeImportAdapter implements EditableArtifactOffi
     }
     // The file is read after its turn comes up, so a waiting import holds no bytes.
     const { sourceBytes, prepared } = await this.inTurn(input, async () => {
-      const bytes = await readVerifiedWorkspaceFile(
-        this.dependencies.objectStorage,
-        file,
+      const bytes = await readInTime(
+        (signal) => readVerifiedWorkspaceFile(this.dependencies.objectStorage, file, signal),
+        this.dependencies.sourceReadMs ?? SOURCE_READ_MS,
         input.signal,
       );
       const result = await prepareOfficeImport({
@@ -226,13 +230,49 @@ async function prepareOfficeImport(input: {
         "The file is too large or complex. Split it into smaller files.",
       );
     }
-    if (error instanceof IsolatedProcessStoppedError) {
-      throw new EditableArtifactOfficeImportError(
-        "interrupted",
-        "The import stopped unexpectedly. Try again.",
-      );
+    throwIfAborted(input.signal);
+    if (!(error instanceof IsolatedProcessStoppedError)) {
+      // A fault of this host, not of the file. Its text can name internal paths.
+      console.error("[office-import] the import failed", error);
     }
-    throw error;
+    throw new EditableArtifactOfficeImportError(
+      "interrupted",
+      "The import stopped unexpectedly. Try again.",
+    );
+  }
+}
+
+/**
+ * Settles when the request is cancelled or the time is up, even if storage
+ * never answers: the read holds a turn that other imports wait for.
+ */
+async function readInTime<Result>(
+  read: (signal: AbortSignal) => Promise<Result>,
+  milliseconds: number,
+  signal: AbortSignal | undefined,
+): Promise<Result> {
+  throwIfAborted(signal);
+  const stop = new AbortController();
+  const stopped = new Promise<never>((_resolve, reject) => {
+    stop.signal.addEventListener("abort", () => reject(stop.signal.reason), { once: true });
+  });
+  const cancel = () => stop.abort(signal?.reason);
+  signal?.addEventListener("abort", cancel, { once: true });
+  const timer = setTimeout(
+    () =>
+      stop.abort(
+        new EditableArtifactOfficeImportError(
+          "interrupted",
+          "The file could not be read in time. Try again.",
+        ),
+      ),
+    milliseconds,
+  );
+  try {
+    return await Promise.race([read(stop.signal), stopped]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
   }
 }
 
