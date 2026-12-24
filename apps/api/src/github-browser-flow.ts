@@ -31,16 +31,16 @@ export function githubBrowserGrantClaims(
 /**
  * On a managed deployment, the Opengeni person who asked for this link. Only
  * they can finish it: opened by someone else, it would connect that person's
- * GitHub to the starter's workspace. API keys, services and external users
- * carry no claim, and a state from before this claim is honoured for its
- * normal ten minutes.
+ * GitHub to the starter's workspace. API keys, services, external users and
+ * agent work no person started carry no claim, and a state from before this
+ * claim is honoured for its normal ten minutes.
  */
 export function githubStarterClaims(
   settings: Pick<Settings, "productAccessMode">,
-  grant: Pick<AccessGrant, "subjectId">,
+  starterSubjectId: string | null | undefined,
 ): Record<string, unknown> {
-  return settings.productAccessMode === "managed" && grant.subjectId.startsWith("user:")
-    ? { starterSubjectId: grant.subjectId }
+  return settings.productAccessMode === "managed" && starterSubjectId?.startsWith("user:")
+    ? { starterSubjectId }
     : {};
 }
 

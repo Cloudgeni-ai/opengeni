@@ -240,6 +240,38 @@ describe("Site tool consent in the host bridge", () => {
       expect(h.invokes).toHaveLength(2);
     });
 
+  test("an API that leaves out the connection's generation is not asked about again", async () => {
+    for (const missing of [1, 2]) {
+      const shown = { ...accounts[0]!, connectionId: "connection" };
+      const h = harness({
+        // Cancelling a repeated question ends the call instead of looping.
+        decide: () => (h.prompts.length > 1 ? null : {}),
+        accountsNow: (asked) => [asked === missing ? shown : { ...shown, connectionGeneration: 1 }],
+      });
+      await h.invoke();
+      expect(h.prompts).toHaveLength(1);
+      expect(h.invokes).toHaveLength(2);
+    }
+  });
+
+  test("an account that keeps changing stops with nothing approved or run", async () => {
+    const h = harness({
+      decide: () => (h.prompts.length > 5 ? null : {}),
+      accountsNow: (asked) => [
+        { ...accounts[0]!, connectionId: "connection", connectionGeneration: asked },
+      ],
+    });
+    const error = await h.invoke().catch((reason: unknown) => reason);
+    expect(error).toMatchObject({
+      code: "site_tool_unavailable",
+      retryable: true,
+      outcomeUnknown: false,
+    });
+    expect(h.prompts).toHaveLength(3);
+    expect(h.host.some((request) => request.path.endsWith("/target-approvals"))).toBe(false);
+    expect(h.invokes).toHaveLength(1);
+  });
+
   test("cancel runs nothing and mints no approval", async () => {
     const h = harness({ decide: () => null });
     await expect(h.invoke()).rejects.toBeInstanceOf(SiteToolConsentDeclinedError);

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { OpenGeniApiError } from "@opengeni/sdk";
 import { ShieldCheckIcon } from "lucide-react";
 import { useAppContext } from "@opengeni/react/app/app-context";
+import { Button } from "@opengeni/react/ui/button";
 import { EmptyState } from "@opengeni/react/ui/empty-state";
 import { FormPage } from "@opengeni/react/ui/form-dialog";
 import { LogoTile } from "@opengeni/react/ui/logo-tile";
@@ -78,8 +79,14 @@ export async function loadApprovalReview(
     );
   } catch (error) {
     // An API from before this route names no account. Its approval still covers
-    // only the account connected at that moment.
-    if (!(error instanceof OpenGeniApiError) || error.status !== 404) throw error;
+    // only the account connected at that moment. A current API that can't find
+    // the tool says so, and is not one of those.
+    if (
+      !(error instanceof OpenGeniApiError) ||
+      error.status !== 404 ||
+      /tool_unavailable/u.test(error.message + error.body)
+    )
+      throw error;
     const tool = await client.requestJson<Resolved>(
       "POST",
       `${base}/resolve`,
@@ -113,6 +120,7 @@ export function ToolApprovalRoute({ workspaceId }: { workspaceId: string }) {
   const [review, setReview] = useState<Review | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [approved, setApproved] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!call) return;
@@ -129,7 +137,7 @@ export function ToolApprovalRoute({ workspaceId }: { workspaceId: string }) {
           setError(userErrorText(caught, "This tool isn't available to you here."));
       });
     return () => controller.abort();
-  }, [base, call, client]);
+  }, [attempt, base, call, client]);
 
   if (!call)
     return (
@@ -226,9 +234,24 @@ export function ToolApprovalRoute({ workspaceId }: { workspaceId: string }) {
           </dd>
         </dl>
         {error ? (
-          <p role="alert" className="mt-4 text-sm text-danger">
-            {error}
-          </p>
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            <p role="alert" className="m-0 text-sm text-danger">
+              {error}
+            </p>
+            {review ? null : (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setError(null);
+                  setAttempt((current) => current + 1);
+                }}
+              >
+                Try again
+              </Button>
+            )}
+          </div>
         ) : null}
       </FormPage>
     </ConsentFrame>

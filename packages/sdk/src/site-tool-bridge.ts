@@ -303,6 +303,8 @@ function siteToolFailureResult(
   };
 }
 
+/** How often one call asks when the account changes while the viewer decides. */
+const SITE_CONSENT_ROUNDS = 3;
 /** Server refusals that the Opengeni frame answers by asking the viewer. */
 const SITE_CONSENT_CODES = new Set([
   "tool_gateway_approval_required",
@@ -530,6 +532,7 @@ export function createSiteToolBridge(input: CreateSiteToolBridgeOptions): SiteTo
     request: ToolGatewayInvokeRequest,
     signal: AbortSignal,
     code: string,
+    round = 1,
   ): Promise<ToolGatewayInvokeResponse> => {
     const site = { siteArtifactId: input.artifactId!, siteVersionId: input.siteVersionId! };
     const declared =
@@ -559,7 +562,7 @@ export function createSiteToolBridge(input: CreateSiteToolBridgeOptions): SiteTo
       } catch (error) {
         const next = siteConsentCode(error);
         if (!next || next === "site_tool_connection_required") throw error;
-        return await invokeWithConsent(request, signal, next);
+        return await invokeWithConsent(request, signal, next, round);
       }
     }
     const preselected = consent.selected ?? consent.accounts[0]?.identity ?? declared;
@@ -600,12 +603,24 @@ export function createSiteToolBridge(input: CreateSiteToolBridgeOptions): SiteTo
       const now = (await describe(chosen, false)).accounts.find(
         (account) => identityKey(account.identity) === identityKey(chosen),
       );
+      // An API from before generations sends none; it says nothing about a change.
+      const reconnected =
+        now?.connectionGeneration !== undefined &&
+        shown.connectionGeneration !== undefined &&
+        now.connectionGeneration !== shown.connectionGeneration;
       if (
         now?.connectionId !== shown.connectionId ||
         now?.account !== shown.account ||
-        now?.connectionGeneration !== shown.connectionGeneration
-      )
-        return await invokeWithConsent(request, signal, code);
+        reconnected
+      ) {
+        if (round >= SITE_CONSENT_ROUNDS)
+          throw siteToolRefusal(
+            "The connected account kept changing, so nothing ran. Try again.",
+            "site_tool_account_changed",
+            true,
+          );
+        return await invokeWithConsent(request, signal, code, round + 1);
+      }
     }
     const routed: ToolGatewayInvokeRequest = {
       target: { identity: chosen },

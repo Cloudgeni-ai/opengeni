@@ -291,16 +291,22 @@ export function registerGitHubConnectTool(
       const installations = await listWorkspaceGitHubInstallationBindings(deps, grant.workspaceId);
       const status = githubBindingStatus(true, installations);
       const baseUrl = githubBrowserBaseUrl(settings, options.requestOrigin);
-      const state =
-        baseUrl && hasPermission(grant.permissions, "github:manage")
-          ? createSignedState(deps.githubStateSecret, {
-              accountId: grant.accountId,
-              workspaceId: grant.workspaceId,
-              intent: "installation_authority",
-              ...githubBrowserGrantClaims(settings, grant),
-              ...githubStarterClaims(settings, grant),
-            })
-          : null;
+      const mayConnect = Boolean(baseUrl) && hasPermission(grant.permissions, "github:manage");
+      // An agent asks for the person whose message it is working on.
+      const starterSubjectId =
+        mayConnect && sessionId && exactAgentAttemptClaims(grant)
+          ? (await requireLiveAgentAttemptAuthorization(deps.db, grant, sessionId))
+              .initiatingHumanSubjectId
+          : grant.subjectId;
+      const state = mayConnect
+        ? createSignedState(deps.githubStateSecret, {
+            accountId: grant.accountId,
+            workspaceId: grant.workspaceId,
+            intent: "installation_authority",
+            ...githubBrowserGrantClaims(settings, grant),
+            ...githubStarterClaims(settings, starterSubjectId),
+          })
+        : null;
       const connectUrl = state
         ? `${baseUrl}/v1/workspaces/${grant.workspaceId}/github/connect?state=${encodeURIComponent(state)}`
         : null;

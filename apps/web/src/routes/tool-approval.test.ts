@@ -63,6 +63,17 @@ describe("what the approval page shows", () => {
       status: 503,
     });
     expect(down.paths).toHaveLength(1);
+    // A missing tool is not an old API: nothing to approve without its account.
+    const missing = client(() => {
+      throw new OpenGeniApiError(
+        404,
+        JSON.stringify({ error: { code: "not_found", message: "tool_unavailable" } }),
+      );
+    });
+    await expect(loadApprovalReview(missing, "/tools", identity)).rejects.toMatchObject({
+      status: 404,
+    });
+    expect(missing.paths).toHaveLength(1);
   });
 
   test("asks again only when the tool or its account changed", () => {

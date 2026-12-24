@@ -37,6 +37,7 @@ import {
   serviceConnectionCredentialReferences,
   settingsWithEnabledCapabilityMcpServers,
   settingsWithEnabledCapabilityMcpServersForTargets,
+  visibleMcpAccountConnections,
   visibleMcpAccountConnectionsByIds,
 } from "@opengeni/core";
 import {
@@ -392,6 +393,8 @@ function workspaceToolGatewayTargetRouteCheck(input: {
   integrations: readonly ApiIntegrationRuntime[];
   capabilityServers: readonly EnabledMcpCapabilityServer[];
   accountBindings: Awaited<ReturnType<typeof availableMcpAccountBindings>>;
+  /** Route name by account route id, labelled as if it were the only account. */
+  ownRouteNames: ReadonlyMap<string, string | undefined>;
   bindingSource: Parameters<typeof availableMcpAccountBindings>[0]["source"];
   personalGitHub: PersonalGitHubToolsAuthority | null;
 }): (db: Database, stop: AbortSignal) => Promise<void> {
@@ -436,7 +439,16 @@ function workspaceToolGatewayTargetRouteCheck(input: {
         tools: allGatewayToolRefs(gatewaySettings),
       }),
     );
-  const expectedServers = digestCanonicalJson(gatewaySettings.mcpServers);
+  // An account's label depends on its siblings (two accounts with one name are
+  // told apart in it), and the live read below sees only the selected account.
+  // So both sides label it alone: a rename is a change, a namesake is not.
+  const expectedServers = digestCanonicalJson(
+    gatewaySettings.mcpServers.map((server) =>
+      input.ownRouteNames.has(server.id)
+        ? { ...server, name: input.ownRouteNames.get(server.id) }
+        : server,
+    ),
+  );
   const expectedIntegrations = digestCanonicalJson(
     integrationRoutes(input.integrations, input.accountBindings),
   );
@@ -570,13 +582,29 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
     grant.principalKind === "service" || grant.principalKind === "api_key"
       ? { kind: "none" }
       : { kind: "subject", accountId: grant.accountId, subjectId: grant.subjectId };
-  const accountBindings = await availableMcpAccountBindings({
+  // Only a targeted call labels its account alone (below), from this same read.
+  const accountConnections =
+    options.target &&
+    settings.mcpServers.some(
+      (server) => server.connectionRef && server.connectionRef.authoritySource !== "host",
+    )
+      ? await visibleMcpAccountConnections(routeDeps.db, {
+          accountId: grant.accountId,
+          workspaceId: grant.workspaceId,
+          source: bindingSource,
+        })
+      : undefined;
+  const bindingInput = {
     db: routeDeps.db,
     accountId: grant.accountId,
     workspaceId: grant.workspaceId,
     settings,
     tools: allGatewayToolRefs(settings),
     source: bindingSource,
+  };
+  const accountBindings = await availableMcpAccountBindings({
+    ...bindingInput,
+    ...(accountConnections ? { connections: accountConnections } : {}),
   });
   const accountRoutes = expandMcpAccountRoutes({
     settings,
@@ -620,7 +648,25 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
   // exist only as fence parts. Frozen attempt/Codemode decisions and the
   // complete gateway retain their existing lifecycle semantics.
   if (options.target && !fence) throw new Error("targeted tool preparation requires a live fence");
-  if (fence && options.target)
+  if (fence && options.target) {
+    const ownRouteNames = new Map<string, string | undefined>();
+    for (const binding of accountBindings.filter((item) => gatewayServerIds.has(item.serverId))) {
+      const alone = expandMcpAccountRoutes({
+        settings,
+        tools: allGatewayToolRefs(settings),
+        // Supplied connections: this reads nothing.
+        bindings: await availableMcpAccountBindings({
+          ...bindingInput,
+          connections: (accountConnections ?? []).filter(
+            (item) => item.id === binding.connectionId,
+          ),
+        }),
+      });
+      ownRouteNames.set(
+        binding.serverId,
+        alone.settings.mcpServers.find((server) => server.id === binding.serverId)?.name,
+      );
+    }
     fence.setRoute(
       workspaceToolGatewayTargetRouteCheck({
         grant,
@@ -630,10 +676,12 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
         integrations,
         capabilityServers,
         accountBindings,
+        ownRouteNames,
         bindingSource,
         personalGitHub,
       }),
     );
+  }
   const firstPartySettings =
     options.firstPartySettings === "caller" && (allowedIdentities || options.target)
       ? callerSettings

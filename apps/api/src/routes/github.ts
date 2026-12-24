@@ -226,7 +226,7 @@ export function registerGitHubRoutes(app: Hono, deps: ApiRouteDeps): void {
             intent: "installation_authority",
             ...(returnPath ? { returnPath } : {}),
             ...githubBrowserGrantClaims(settings, grant),
-            ...githubStarterClaims(settings, grant),
+            ...githubStarterClaims(settings, grant.subjectId),
           })
         : null;
     const connectUrl = connectState

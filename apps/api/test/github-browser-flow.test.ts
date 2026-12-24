@@ -78,14 +78,14 @@ describe("GitHub configured-token browser handoff", () => {
   });
 
   test("names the starter only for a person on a managed deployment", () => {
-    const person = { subjectId: "user:starter" };
+    const person = "user:starter";
     expect(githubStarterClaims({ productAccessMode: "managed" }, person)).toEqual({
       starterSubjectId: "user:starter",
     });
     for (const productAccessMode of ["configured", "local"] as const)
       expect(githubStarterClaims({ productAccessMode }, person)).toEqual({});
-    for (const subjectId of ["api_key:1", "external:1"])
-      expect(githubStarterClaims({ productAccessMode: "managed" }, { subjectId })).toEqual({});
+    for (const subjectId of ["api_key:1", "external:1", "worker:first-party-mcp", null, undefined])
+      expect(githubStarterClaims({ productAccessMode: "managed" }, subjectId)).toEqual({});
 
     const state = { nonce: "nonce", iat: 1_000 };
     expect(githubStarterAccepted(state, "user:anyone")).toBe(true);

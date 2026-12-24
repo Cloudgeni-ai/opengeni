@@ -20,6 +20,7 @@ import {
   replacePersonalGitHubRepositorySelections,
   type DbClient,
 } from "@opengeni/db";
+import { readSignedState } from "@opengeni/github";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
@@ -88,7 +89,10 @@ function githubRepository(fullName: string, id: string, push: boolean) {
   };
 }
 
-async function personWithYourGitHub(allRepositories: "read" | "write" | null) {
+async function personWithYourGitHub(
+  allRepositories: "read" | "write" | null,
+  options: { settings?: Partial<Settings>; permissions?: Permission[] } = {},
+) {
   if (!shared || !dbClient) throw new Error("PostgreSQL test database unavailable");
   const db = dbClient.db;
   const userId = `agent-personal-${crypto.randomUUID()}`;
@@ -134,6 +138,7 @@ async function personWithYourGitHub(allRepositories: "read" | "write" | null) {
     integrationsEnabled: true,
     integrationsStateSecret: "agent-personal-github-state-secret",
     environmentsEncryptionKey: Buffer.alloc(32, 17).toString("base64"),
+    ...options.settings,
   });
   const key = environmentsEncryptionKeyBytes(settings);
   if (!key) throw new Error("test encryption key was not configured");
@@ -316,7 +321,7 @@ async function personWithYourGitHub(allRepositories: "read" | "write" | null) {
     accountId: originGrant.accountId,
     workspaceId: target!.id,
     subjectId: "worker:first-party-mcp",
-    permissions: AGENT_PERMISSIONS,
+    permissions: [...AGENT_PERMISSIONS, ...(options.permissions ?? [])],
     principalKind: "agent_attempt",
     metadata: {
       sessionId: root.id,
@@ -395,6 +400,7 @@ async function personWithYourGitHub(allRepositories: "read" | "write" | null) {
   return {
     call,
     child,
+    subjectId,
     resolveWithoutAttempt,
     credentialBindingId,
     connection,
@@ -699,5 +705,25 @@ describe("agent-created workers act as the person (real PostgreSQL)", () => {
     expect(replaced.repositories.map((repository) => repository.fullName)).toEqual([
       "octocat_acme/tools",
     ]);
+  });
+
+  test("a GitHub App link the agent posts names the person it works for", async () => {
+    if (!shared) return;
+    const person = await personWithYourGitHub(null, {
+      permissions: ["github:manage"],
+      settings: {
+        publicBaseUrl: "https://opengeni.example.test",
+        githubAppId: "1",
+        githubAppSlug: "opengeni-test",
+        githubAppPrivateKey: "private-key",
+        githubClientId: "client",
+        githubClientSecret: "client-secret",
+      },
+    });
+    const { text } = await person.call("github_connect_link", {});
+    const link = new URL((JSON.parse(text) as { installUrl: string }).installUrl);
+    expect(readSignedState(link.searchParams.get("state")!, "test")).toMatchObject({
+      starterSubjectId: person.subjectId,
+    });
   });
 });

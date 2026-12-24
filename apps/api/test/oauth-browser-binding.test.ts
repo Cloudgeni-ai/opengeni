@@ -1472,7 +1472,7 @@ describe("the GitHub App connection is bound to the person who started it", () =
     expect(providerCalls).toEqual(["discover"]);
   });
 
-  describe("through a link from the GitHub page or an agent", () => {
+  describe("through a link from the GitHub page", () => {
     const cookiesOf = (human: ManagedHuman, response: Response) =>
       `${human.cookie}; ${response.headers.get("set-cookie")!.split(";", 1)[0]}`;
     /** Opens the link signed in as `human`, up to the answer to GitHub's first consent. */

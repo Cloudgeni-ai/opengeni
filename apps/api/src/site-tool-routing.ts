@@ -403,6 +403,11 @@ export function routeSiteTool(
         account: own.account,
         canonicalServerId: own.canonicalServerId,
         connectionId: own.connectionId,
+        // Consent compares this with what the person was shown, whichever
+        // identity the call names.
+        ...(own.connectionGeneration === undefined
+          ? {}
+          : { connectionGeneration: own.connectionGeneration }),
         ...(own.shared === undefined ? {} : { shared: own.shared }),
         ...(own.choicesWorkspaceId ? { choicesWorkspaceId: own.choicesWorkspaceId } : {}),
       },
