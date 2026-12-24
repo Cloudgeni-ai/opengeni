@@ -13,8 +13,14 @@ import {
   getSessionModelGate,
   type DbClient,
 } from "../src/index";
-import { withSessionReadRls, withSharedReads, withWorkspaceRls } from "../src/database";
+import {
+  withSessionReadRls,
+  withSessionRlsActorContext,
+  withSharedReads,
+  withWorkspaceRls,
+} from "../src/database";
 import * as schema from "../src/schema";
+import { HIDDEN_ANCESTOR_DISPLAY_NAME } from "../src/session-control/ancestry";
 import { evaluateSessionControl } from "../src/session-control/effective-control";
 import { lockWorkspaceInferenceControl } from "../src/session-control/workspace-lock";
 import { sessionMcpServerMetadataForSessions } from "../src/sessions/mcp-servers";
@@ -409,6 +415,73 @@ describe("one chat, read in few waits", () => {
         "its parent": 3,
       },
       stepByStep: 10,
+    });
+  });
+
+  describe("a sub-chat everybody sees, under someone's Only me chat that is paused", () => {
+    let chat: Chat;
+    let hidden: string;
+    const asMember = <T>(read: () => Promise<T>) =>
+      withSessionRlsActorContext({ subjectId: "user:two" }, read);
+
+    beforeAll(async () => {
+      const root = await newChat();
+      chat = await newChat(root);
+      hidden = root.id;
+      await directly(
+        (tx) => tx`update sessions set visibility = 'user_private', title = 'My secret plan',
+          owner_subject_id = 'user:one',
+          owner_organization_membership_id = ${crypto.randomUUID()},
+          direct_control_state = 'paused', direct_pause_revision = 1, control_version = 1,
+          direct_control_reason = 'my secret reason', direct_control_changed_by = 'user:one',
+          direct_control_changed_at = now()
+        where id = ${hidden}`,
+      );
+      expect(await asMember(() => getSession(client.db, root.workspaceId, root.id))).toBeNull();
+    }, 60_000);
+
+    test("getSession shows it paused, and nothing of the hidden chat", async () => {
+      const read = () => asMember(() => getSession(client.db, chat.workspaceId, chat.id));
+      // The first reads of a connection describe their statements before they run.
+      for (let round = 0; round < 3; round += 1) {
+        const session = await read();
+        expect(session).toMatchObject({
+          id: chat.id,
+          effectiveControl: {
+            state: "paused",
+            blockers: [expect.objectContaining({ displayName: HIDDEN_ANCESTOR_DISPLAY_NAME })],
+          },
+        });
+        expect(JSON.stringify(session)).not.toMatch(/My secret plan|my secret reason/);
+        expect(JSON.stringify(session)).toBe(
+          JSON.stringify(await asMember(() => stepByStep(chat))),
+        );
+      }
+    });
+
+    test("getSessionModelGate reads it too", async () => {
+      expect(
+        await asMember(() => getSessionModelGate(client.db, chat.workspaceId, chat.id)),
+      ).toMatchObject({ model: "test-model" });
+    });
+
+    test("in a shared transaction no read beside it sees the hidden chat", async () => {
+      const reads = await asMember(() =>
+        withSharedReads(() =>
+          Promise.all(
+            [hidden, chat.id, hidden, chat.id, hidden].map((id) =>
+              getSession(client.db, chat.workspaceId, id),
+            ),
+          ),
+        ),
+      );
+      expect(reads.map((session) => session?.id ?? null)).toEqual([
+        null,
+        chat.id,
+        null,
+        chat.id,
+        null,
+      ]);
     });
   });
 
