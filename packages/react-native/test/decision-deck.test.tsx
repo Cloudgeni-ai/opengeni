@@ -356,7 +356,10 @@ const opened: string[] = [];
 const copied: string[] = [];
 
 function Deck() {
-  const mine = useNativeDecisionStackStore({ client: fixture.client, subjectId: "person" });
+  const mine = useNativeDecisionStackStore({
+    client: fixture.client,
+    subjectId: DECISION_CARDS_FIXTURE_SUBJECT,
+  });
   if (!mine) return null;
   store = mine;
   return createElement(NativeDecisionDeck, {
@@ -1185,5 +1188,37 @@ describe("questions and approvals in the stack on a phone", () => {
     await flush(6_000);
     const session = chosen.choices.find((each) => each.label === "Session")!;
     expect(fixture.answers).toMatchObject([{ answer: "choice", choiceId: session.id }]);
+  });
+
+  test("what an agent answered for them stands apart, and one press takes it back", async () => {
+    await open("answered-for-you");
+    const renew = "Renew nordfjell.com for two years instead of one?";
+    await tap("8 cards are waiting. Show all cards");
+    expect(text()).toContain("Answered for you");
+    expect(text()).toContain("Two years. Do that with all of them");
+    await tap(`Take back, ${renew}`);
+    await flush(600);
+    expect(mounted.container.querySelector("[data-sheet]")).toBeNull();
+    expect(topCard().textContent).toContain(renew);
+    expect(topCard().textContent).toContain("You took back “Two years. Do that with all of them”");
+    expect(store.getSnapshot().forYou.map((each) => each.id)).toEqual(["lunch"]);
+  });
+
+  test("an answer given while they read the card is told, with a way to take it back", async () => {
+    await open("one");
+    fixture.answerForThem("merge");
+    await actRun(() => void store.refresh());
+    await flush(300);
+    expect(text()).toContain("Answered for you: Merge");
+    expect(announced).toContain("Answered for you: Merge");
+    fixture.setOnline(false);
+    await tap("Take back");
+    await flush(600);
+    expect(text()).toContain("Couldn't take it back");
+    fixture.setOnline(true);
+    await tap("Take back");
+    await flush(600);
+    expect(topCard().textContent).toContain(MERGE);
+    expect(topCard().textContent).toContain("You took back “Merge");
   });
 });
