@@ -2533,6 +2533,44 @@ describe("OpenGeniClient", () => {
     expect(requests[0]!.url).toContain("needsYouOnly=true");
   });
 
+  test("reads counts in place of totals, and totals from servers without counts", async () => {
+    const id = "00000000-0000-4000-8000-000000000001";
+    const page = { pinned: [], sessions: [], nextCursor: null, projection: "summary" };
+    const root = { parentSessionId: null, includeTotals: true, treeStats: "children" as const };
+    const counts = { after: "now", hiddenSites: "", trees: [], changed: [], gone: [] };
+    const { client, requests } = makeClient(() => jsonResponse({ ...page, counts }));
+    const named = { after: "2026-01-01T00:00:00Z", changed: [id], trees: [id] };
+    for (const request of ["all" as const, named, { ...named, changed: [], trees: [] }])
+      expect(
+        (await client.listSessionSummaryPage(WORKSPACE_ID, { ...root, counts: request })).counts,
+      ).toEqual(counts);
+    const asked = requests.map(({ url }) =>
+      Object.fromEntries(
+        [...new URL(url).searchParams].filter(([name]) => /^(counts|treeStats)/.test(name)),
+      ),
+    );
+    expect(asked).toEqual([
+      { counts: "all", treeStats: "children" },
+      {
+        counts: "changed",
+        countsAfter: named.after,
+        countsChanged: id,
+        countsTrees: id,
+        treeStats: "children",
+      },
+      { counts: "changed", countsAfter: named.after, treeStats: "children" },
+    ]);
+    const totals = { needsYouCount: 0, groups: [] };
+    const old = makeClient(() => jsonResponse({ ...page, totals }));
+    expect(
+      await old.client.listSessionSummaryPage(WORKSPACE_ID, { ...root, counts: "all" }),
+    ).toMatchObject({ totals });
+    const neither = makeClient(() => jsonResponse(page));
+    await expect(
+      neither.client.listSessionSummaryPage(WORKSPACE_ID, { ...root, counts: "all" }),
+    ).rejects.toThrow("complete session totals");
+  });
+
   test("selects sessions by id only on servers that acknowledge the selection", async () => {
     const ids = [crypto.randomUUID(), crypto.randomUUID()];
     const old = makeClient(() =>

@@ -738,6 +738,8 @@ export type SessionSidebarEvidence = {
   releaseHeldPage: () => void;
   /** `?hints=1` only: another device archives a row and the server sends its commit hint. */
   archiveRemotely: (sessionId: string) => void;
+  /** `?hints=1` only: the server names chats that changed. */
+  hintRemotely: (sessionIds: string[], siteSessionIds: string[]) => void;
   snapshot: () => Session[];
 };
 
@@ -765,6 +767,7 @@ export const evidence: SessionSidebarEvidence = {
     row.updatedAt = row.archivedAt;
     publishHint([sessionId]);
   },
+  hintRemotely: (sessionIds, siteSessionIds) => publishHint(sessionIds, siteSessionIds),
   snapshot: () => structuredClone(rows),
 };
 
@@ -978,6 +981,10 @@ export const client = {
       pinned: [],
       nextCursor,
       filtersApplied: true,
+      // `?counts=1` answers `counts` like a server that has them; here no chat adds anything.
+      ...(previewParameters.has("counts") && options.counts
+        ? { counts: { after: "preview", hiddenSites: "", trees: [], changed: [], gone: [] } }
+        : {}),
       ...(folding ? { scheduledRuns: "group" as const } : {}),
       ...(foldsRuns && options.scheduledTaskId !== undefined
         ? { scheduledTaskId: options.scheduledTaskId }
@@ -1193,12 +1200,13 @@ if (sitesScenario) {
 // hint mode: no list polling, and only a published hint invalidates rows.
 const pendingHints: WorkspaceSessionListEvent[] = [];
 let wakeHintStream = () => {};
-function publishHint(sessionIds: string[] | null) {
+function publishHint(sessionIds: string[] | null, siteSessionIds: string[] = []) {
   pendingHints.push({
     type: "workspace.sessions.changed",
     workspaceId,
     available: true,
     sessionIds,
+    ...(siteSessionIds.length > 0 ? { siteSessionIds } : {}),
   });
   wakeHintStream();
 }

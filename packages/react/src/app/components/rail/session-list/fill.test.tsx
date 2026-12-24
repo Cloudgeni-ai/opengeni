@@ -71,7 +71,15 @@ test("a project whose first page was read twice refreshes only the rows it loade
     };
     return useGroupPagination({
       browsing: { search: "", browseGroupBy: "project", browseStatus: "active" },
-      pages: { channelsQuery: { error: null }, nextCursor: null, rootReadRevision },
+      pages: {
+        channelsQuery: { error: null },
+        nextCursor: null,
+        rootReadRevision,
+        listReader: {
+          readPage: (query: { cursor?: string; limit: number }) =>
+            client.listSessionSummaryPage("workspace-1", query),
+        },
+      },
       windows,
       overrides: { childPages: new Map(), activeLineage: { error: null } },
       merged: { allSessions: [] },
@@ -82,8 +90,7 @@ test("a project whose first page was read twice refreshes only the rows it loade
         channelSections: [],
       },
       branches: { loadChildPage: noop },
-      rail: { workspaceId: "workspace-1" },
-      context: { client, sessionChannelProjectionAuthority: { beginRead: () => 1 } },
+      context: { sessionChannelProjectionAuthority: { beginRead: () => 1 } },
       listHintsAvailable: false,
       dirtyScopes: emptySessionListDirtyScopes(),
       documentForeground: true,

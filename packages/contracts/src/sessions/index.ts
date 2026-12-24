@@ -158,6 +158,12 @@ export {
 } from "./human-input";
 export { SessionTurnStatus, SessionTurnSource, SessionControlState } from "./lifecycle";
 export {
+  SessionListChatCount,
+  SessionListCounts,
+  type SessionListCountsRequest,
+  SessionListTreeCount,
+} from "./list-counts";
+export {
   type SessionSummary,
   SessionListTotals,
   SiteConversationGroup,

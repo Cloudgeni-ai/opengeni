@@ -490,6 +490,10 @@
       "types": "./src/session-list-entries.ts",
       "default": "./src/session-list-entries.ts"
     },
+    "./session-list-counts": {
+      "types": "./src/session-list-counts.ts",
+      "default": "./src/session-list-counts.ts"
+    },
     "./workspace-control-event": {
       "types": "./src/workspace-control-event.ts",
       "default": "./src/workspace-control-event.ts"
