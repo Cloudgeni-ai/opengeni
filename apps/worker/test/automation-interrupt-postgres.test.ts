@@ -48,6 +48,7 @@ import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
+import { sql as statement } from "drizzle-orm";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { ScriptedModel, functionCall, assistantMessage } from "@opengeni/testing/scripted-model";
@@ -887,6 +888,35 @@ test("a repeated dispatch reads what was decided for the run, and never decides 
   expect((await runs(ctx, task.id))[0]).toMatchObject({ steerOutcome: "interrupts" });
 });
 
+test("deciding for a run leaves the rest of the transaction to whoever it acts as", async () => {
+  // The decision reads as the automation's owner; what follows must not.
+  const ctx = await fixture();
+  const task = await automation(ctx);
+  await fire(ctx, task.id);
+  const [run] = await runs(ctx, task.id);
+  await shared.admin`update scheduled_task_runs set steer_outcome = null where id = ${run!.id}`;
+  const caller = `user:caller:${crypto.randomUUID()}`;
+  const seen = await withWorkspaceSessionActivityRls(app.db, ctx.workspaceId, (db) =>
+    db.transaction(async (tx) => {
+      await tx.execute(statement`select set_config('opengeni.subject_id', ${caller}, true)`);
+      const outcome = await decideScheduledTaskRunSteerOutcomeInTransaction(
+        tx as unknown as Database,
+        {
+          accountId: ctx.accountId,
+          workspaceId: ctx.workspaceId,
+          runId: run!.id,
+          sessionId: ctx.sessionId,
+        },
+      );
+      const [after] = (await tx.execute(
+        statement`select current_setting('opengeni.subject_id', true) as subject`,
+      )) as unknown as Array<{ subject: string }>;
+      return { outcome, subject: after!.subject };
+    }),
+  );
+  expect(seen).toEqual({ outcome: "interrupts", subject: caller });
+});
+
 test("a run never ends the turn of a machine's owner when it couldn't start there", async () => {
   // The chat's person works on their own machine. A colleague's run could not
   // start work there, so it must not stop theirs; the person's own run may.
@@ -1105,6 +1135,61 @@ test("a run that waits for a person gives way to the next run, also when a messa
     "completed",
   ]);
   expect(callResult(model, "call-question")).toContain(UNANSWERED_QUESTION_TOOL_CALL_RESULT_TEXT);
+});
+
+test("a message goes first only after a run that interrupts, not after an ordinary one", async () => {
+  const ctx = await fixture();
+  const ordinary = await automation(ctx, { interrupts: false, name: "Ordinary", prompt: FIRST });
+  const task = await automation(ctx);
+  const model = new ScriptedModel([
+    say("Task done."),
+    step("call-1"),
+    say("Messages answered."),
+    say("Noted."),
+  ]);
+  const runtime = scriptedRuntime(model, async () => {
+    await send(ctx, "Also keep notes");
+    await fire(ctx, task.id);
+  });
+  expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  await fire(ctx, ordinary.id);
+  await drain(ctx, runtime);
+  // The ordinary run ended while the message waited, which gives it no turn.
+  expect(await turnOrder(ctx)).toEqual([
+    TASK,
+    "Ordinary",
+    "Answer new messages",
+    "Also keep notes",
+  ]);
+});
+
+test("a message that waited for a run and now waits for an approval makes way for the next run", async () => {
+  const ctx = await fixture();
+  const task = await automation(ctx);
+  const model = new ScriptedModel([
+    step("call-1"),
+    say("One."),
+    step("call-2", "needs_approval"),
+    say("Two."),
+  ]);
+  const runtime = scriptedRuntime(model, async () => {
+    await send(ctx, "Also keep notes");
+    await fire(ctx, task.id);
+  });
+  expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  expect((await runTurn(ctx, runtime)).status).toBe("idle");
+  expect((await runTurn(ctx, runtime)).status).toBe("requires_action");
+  await fire(ctx, task.id);
+  await drain(ctx, runtime);
+  const run = "Answer new messages";
+  expect(await turnOrder(ctx)).toEqual([TASK, run, "Also keep notes", run]);
+  // In the order they were given: the message came before the first run.
+  expect((await turns(ctx)).map((row) => row.status)).toEqual([
+    "superseded",
+    "superseded",
+    "completed",
+    "completed",
+  ]);
 });
 
 test("a message that waited for a run keeps its own file, also when the next run already waits", async () => {
