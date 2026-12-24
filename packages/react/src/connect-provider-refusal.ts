@@ -55,6 +55,10 @@ export function signInRefusalText(
       ? t("connectSetup.signInAsTheConnectedAccount", { account: attempt.account.label })
       : t("connectSetup.signInToTheSameAccount");
   }
+  // The person left a permission unticked on the consent page.
+  if (attempt?.error?.code === "insufficient_scope") {
+    return t("connectSetup.notEveryPermissionAllowed");
+  }
   const refusal = oauthProviderRefusal(attempt?.error?.code);
   return refusal ? refusalText(t, refusal) : null;
 }

@@ -17,6 +17,7 @@ import {
   useInboxSettings,
   useNotificationSettingsSections,
 } from "@/notifications";
+import { useAppDecisionCards } from "@/inbox-store";
 import { SettingsList } from "@/settings-list";
 import type { SettingsSection } from "@/settings-model";
 import {
@@ -27,6 +28,7 @@ import {
 import { dismissToHome } from "@/navigation";
 import { startFeedback } from "@/feedback/draft";
 import { setShakeToSendFeedback, useShakeToSendFeedback } from "@/feedback/preference";
+import { unsentCardsWarning } from "@/sign-out-unsent";
 import { isPublicIosApp, openOpengeniPrivacyPolicy } from "@/store-review";
 import { AppThemeProvider } from "@/theme";
 import { useVoiceCommands } from "@/voice-commands";
@@ -50,6 +52,7 @@ function Settings() {
   const shakeToSendFeedback = useShakeToSendFeedback();
   const { target: outsideCallTarget, pinned: pinnedCallSession } = useOutsideCallPreferences();
   const { accounts, account, workspace, workspaces, organizations, signOut } = useAccount();
+  const { store: cards } = useAppDecisionCards();
   const voiceCommands = useVoiceCommands();
   const pickAccount = usePickAccount();
   const inbox = useInboxSettings();
@@ -63,9 +66,10 @@ function Settings() {
 
   const confirmSignOut = () => {
     if (!account) return;
+    const unsent = cards?.unsentCount() ?? 0;
     Alert.alert(
       `Sign out of ${account.email}?`,
-      `This device stops using Opengeni on ${serverLabel(account.baseUrl)}. Other accounts stay signed in.`,
+      `This device stops using Opengeni on ${serverLabel(account.baseUrl)}. Other accounts stay signed in.${unsentCardsWarning(unsent)}`,
       [
         { text: "Cancel", style: "cancel" },
         {

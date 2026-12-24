@@ -21,6 +21,8 @@ export function parseTextBody(
   let paragraphAlignment: PresentationTextStyle["alignment"];
   for (const paragraph of pptxXmlChildren(body).filter((child) => child.localName === "p")) {
     const parts: string[] = [];
+    // Each line counts as a character, so that repeated empty ones are bounded too.
+    consumeText(context, 1, partName);
     const paragraphProperties = pptxXmlChild(paragraph, "pPr");
     const alignment = mapTextAlignment(pptxXmlAttribute(paragraphProperties, "algn"));
     if (alignment && !paragraphAlignment) paragraphAlignment = alignment;
@@ -31,7 +33,10 @@ export function parseTextBody(
         parts.push(text);
         const properties = pptxXmlChild(child, "rPr");
         if (properties) styles.push(parseTextStyle(context, properties, body));
-      } else if (child.localName === "br") parts.push("\n");
+      } else if (child.localName === "br") {
+        consumeText(context, 1, partName);
+        parts.push("\n");
+      }
     }
     paragraphs.push(parts.join(""));
   }

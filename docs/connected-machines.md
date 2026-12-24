@@ -2360,8 +2360,9 @@ chat after "off" is a new permission and works. Until then the owner's next
 message in such a chat waits, with **Allow for this chat**. Messages already
 waiting there run, in order, once the chat is allowed or the machine is turned
 on again. A permission for a private chat still counts after its owner shares
-the chat; making a shared chat private ends it. If the machine is removed, the
-chat no longer has one, and a message that waited for it starts without it.
+the chat, also for the sub-chats its agent starts (migration 2202); making a
+shared chat private ends it. If the machine is removed, the chat no longer has
+one, and a message that waited for it starts without it.
 Other people's messages never run on it. The list and switches use the same
 own-resources reach routes as personal logins (see
 `docs/remote-mcp-credentials.md`).
@@ -2743,10 +2744,10 @@ ends a browser that nobody has used for that many days, if all of this holds:
 
 - an agent opened it, and nobody but agents ever used, watched, stopped or
   answered for it, also not through the desktop its window is on. Using a
-  machine's desktop counts for every browser there that can have a window. An
-  app or API key counts as a person, because its purpose is unknown. Someone who
-  sits at the machine itself, or uses its desktop from another workspace, is not
-  seen;
+  machine's desktop counts for every browser there that can have a window; when
+  an agent does it, they all stay until its chat is archived. An app or API key
+  counts as a person, because its purpose is unknown. Someone who sits at the
+  machine itself, or uses its desktop from another workspace, is not seen;
 - it does not work from a saved identity, no sign-in run was made in it, and no
   agent used a saved password or passkey in it. An agent that signed in any
   other way is not seen;
