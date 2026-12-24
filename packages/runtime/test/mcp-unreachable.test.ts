@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { isMcpRequestNotSentError, isMcpServerUnreachableError } from "../src/index";
+import {
+  isMcpRequestNotSentError,
+  isMcpRequestTimeoutError,
+  isMcpServerUnreachableError,
+} from "../src/index";
 import { guardedMcpFetch, mcpFetchFailedBeforeSending } from "../src/mcp-network";
 
 // "Nothing was sent" is decided only at the MCP transport's physical request:
@@ -101,5 +105,34 @@ describe("an MCP request that was never sent", () => {
     const timeout = Object.assign(new Error("Request timed out"), { code: -32_001 });
     expect(isMcpServerUnreachableError(timeout)).toBe(true);
     expect(isMcpRequestNotSentError(timeout)).toBe(false);
+  });
+
+  test("the client's version negotiation probe timing out is a timeout; other -32001 errors are not", () => {
+    // The SDK raises this on first contact with a server whose connect or
+    // first reply never comes, with or without the MCP error prefix.
+    for (const message of [
+      "Version negotiation probe timed out after 5000ms",
+      "MCP error -32001: Version negotiation probe timed out after 1000ms",
+    ]) {
+      const probe = Object.assign(new Error(message), { code: -32_001 });
+      expect(isMcpRequestTimeoutError(probe)).toBe(true);
+      expect(isMcpServerUnreachableError(probe)).toBe(true);
+      expect(isMcpServerUnreachableError(wrapped(probe))).toBe(true);
+      expect(isMcpRequestNotSentError(probe)).toBe(false);
+    }
+    // -32001 is also a deployed server's "Session not found", and the wording
+    // alone with another code proves nothing.
+    for (const other of [
+      Object.assign(new Error("MCP error -32001: Session not found"), { code: -32_001 }),
+      Object.assign(new Error("Version negotiation probe timed out after 5000ms"), {
+        code: -32_000,
+      }),
+      Object.assign(new Error("Version negotiation probe timed out after soon"), {
+        code: -32_001,
+      }),
+    ]) {
+      expect(isMcpRequestTimeoutError(other)).toBe(false);
+      expect(isMcpServerUnreachableError(other)).toBe(false);
+    }
   });
 });

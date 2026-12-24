@@ -68,18 +68,22 @@ import {
 } from "@opengeni/runtime/workspace-tool-gateway";
 import { HTTPException } from "hono/http-exception";
 import { ApiHttpError } from "./http/api-error";
+import { prepareWorkspaceToolGateway } from "./workspace-tool-gateway/prepare";
 import {
-  prepareWorkspaceToolGateway,
   requireWorkspaceSiteToolAuthorization,
   requireWorkspaceToolApprovalAuthorization,
   requireWorkspaceToolGatewayAuthorization,
+  type WorkspaceSiteVersionResolver,
+} from "./workspace-tool-gateway/authorization";
+import {
   throwWorkspaceToolGatewayHttpError,
   toolServerUnreachableError,
   ToolReviewAuthNeededError,
+} from "./workspace-tool-gateway/errors";
+import {
   type PreparedWorkspaceToolGateway,
-  type WorkspaceSiteVersionResolver,
   type WorkspaceToolGatewayAuthorization,
-} from "./workspace-tool-gateway";
+} from "./workspace-tool-gateway/types";
 import {
   isPublishedSiteToolAuthorization,
   publishedSiteToolAuthority,
@@ -594,7 +598,7 @@ async function withTarget<T>(
           ? siteToolNotAvailableForViewer()
           : // A required server that could not be reached fails its preparation.
             !(error instanceof HTTPException) && isMcpServerUnreachableError(error)
-            ? toolServerUnreachableError()
+            ? toolServerUnreachableError(error)
             : error,
       );
     }

@@ -5,7 +5,7 @@ import {
   type ProviderCommandSession,
   withProviderCommandHandle,
 } from "../src/sandbox/provider-command-session";
-import type { ChannelASession } from "../src/sandbox/channel-a";
+import type { ChannelASession } from "../src/sandbox/channel-a/types";
 
 const locator = (): ModalRouterProviderCommand => ({
   kind: "modal-router-v1",

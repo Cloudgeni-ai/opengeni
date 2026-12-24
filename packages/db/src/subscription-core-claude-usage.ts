@@ -60,9 +60,9 @@ import {
   SUBSCRIPTION_CORE_CLAUDE_CLAIMABLE_WINDOW_IDS,
   SUBSCRIPTION_CORE_CLAUDE_WINDOW_ALIASES,
   type SubscriptionCoreClaudeCredential,
-} from "./subscription-core-claude-adapter";
+} from "./subscription-core-claude-quota";
 import { claudeSubscriptionUpstreamModelId } from "@opengeni/contracts/claude-subscription-model-ids";
-import { decodeSubscriptionQuota } from "./subscription-core-repository";
+import { decodeSubscriptionQuota } from "./subscription-core/quota-codec";
 
 /** The Claude usage endpoint (the legacy `requestClaudeUsage` URL). */
 export const SUBSCRIPTION_CORE_CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";

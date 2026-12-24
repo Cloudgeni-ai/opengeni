@@ -9,12 +9,12 @@ import { fileOwnerContextForAgent, type ApiRouteDeps } from "@opengeni/core";
 import { requireFileForSubject, withSessionRlsActorContext } from "@opengeni/db";
 import * as z4 from "zod/v4";
 import {
-  AppPackageError,
   appInstallOperationKey,
   appPackageHttpError,
   exportAppPackage,
   installAppPackage,
 } from "../app-packages/service";
+import { AppPackageError } from "../app-packages/errors";
 import {
   appRestoreRequestKey,
   appUpgradeOperationKey,
@@ -82,6 +82,52 @@ function contents(exported: AppPackageExportResponse) {
   };
 }
 
+const appExportInput = contractToolInput(
+  z4.object({
+    appId: z4.string().uuid().describe("The app (Site) id."),
+    ...AppPackageExportRequest.shape,
+  }),
+);
+
+const appInstallInput = {
+  fileId: z4.string().uuid().optional().describe("The package file's id in this workspace."),
+  package: z4
+    .record(z4.string(), z4.unknown())
+    .optional()
+    .describe("The package JSON itself, instead of fileId."),
+  title: z4.string().min(1).max(120).optional().describe("A title instead of the package's."),
+  visibility: z4
+    .enum(["private", "workspace"])
+    .optional()
+    .describe("Who can see the app; omitted follows this chat."),
+  demoData: z4
+    .boolean()
+    .optional()
+    .describe("false installs the app without the package's demo data."),
+  idempotencyKey: z4.string().min(1).max(200),
+};
+
+const appUpgradeInput = {
+  appId: z4.string().uuid().describe("The app (Site) to upgrade."),
+  fileId: z4.string().uuid().optional().describe("The package file's id in this workspace."),
+  package: z4
+    .record(z4.string(), z4.unknown())
+    .optional()
+    .describe("The package JSON itself, instead of fileId."),
+  previous: z4
+    .union([z4.boolean(), z4.string().uuid()])
+    .optional()
+    .describe(
+      "Go back to the app as it was before an upgrade, instead of a package: true for the latest saved state, or a saved state's id.",
+    ),
+  dryRun: z4.boolean().optional().describe("Only return the plan; nothing changes."),
+  allowDestructive: z4
+    .boolean()
+    .optional()
+    .describe("Apply changes the plan marks destructive, after the person agreed."),
+  idempotencyKey: z4.string().min(1).max(200),
+};
+
 /**
  * app_export, app_install and app_upgrade: carry an app (a Site) to another
  * workspace as one package file, and upgrade an installed copy from a newer
@@ -129,12 +175,7 @@ export function registerAppPackageTools(
     {
       description:
         "Export an app as one package file another workspace can install with app_install: its current version, the tools it uses, its data collections, database migrations and named queries, its syncs and its sidebar links. It carries no data unless you set demoData (only when the person asks for sample data). Returns a download URL for the file (fetch it with curl, then share it with sandbox_file_publish) and what the package holds. Only the app's managers can export it.",
-      inputSchema: contractToolInput(
-        z4.object({
-          appId: z4.string().uuid().describe("The app (Site) id."),
-          ...AppPackageExportRequest.shape,
-        }),
-      ),
+      inputSchema: appExportInput,
     },
     call(async ({ appId, demoData }: { appId: string; demoData?: unknown }) => {
       const request = AppPackageExportRequest.safeParse({ demoData });
@@ -171,23 +212,7 @@ export function registerAppPackageTools(
     {
       description:
         "Install an app package (a file made by app_export or the app's Export) into this workspace as a new app. The app starts with empty data (or the package's demo data unless demoData is false), its collections and database are set up, and its syncs are added paused until the person confirms the account they use. Skills that come with it become workspace Skills (under Agent learning) and its automations are added switched off. Give fileId (a file in this workspace, such as an attachment or a file you published with sandbox_file_publish) or the package JSON. Returns the new app and anything that couldn't be installed. Retrying with the same idempotencyKey returns the same app.",
-      inputSchema: {
-        fileId: z4.string().uuid().optional().describe("The package file's id in this workspace."),
-        package: z4
-          .record(z4.string(), z4.unknown())
-          .optional()
-          .describe("The package JSON itself, instead of fileId."),
-        title: z4.string().min(1).max(120).optional().describe("A title instead of the package's."),
-        visibility: z4
-          .enum(["private", "workspace"])
-          .optional()
-          .describe("Who can see the app; omitted follows this chat."),
-        demoData: z4
-          .boolean()
-          .optional()
-          .describe("false installs the app without the package's demo data."),
-        idempotencyKey: z4.string().min(1).max(200),
-      },
+      inputSchema: appInstallInput,
     },
     call(
       async (args: {
@@ -243,26 +268,7 @@ export function registerAppPackageTools(
     {
       description:
         "Upgrade an existing app from a newer package of it (made by app_export, or a ready-made app's): its version becomes the app's new version, and only what is new runs (new collections, new migrations, query and sync changes, its Skills, new automations). The app's data stays; nothing is deleted. previous: true goes back to the app as it was before its last upgrade instead. An app customized here (its app or Skills changed since install) gets no package updates. Call with dryRun: true first and tell the person the plan. Changes marked destructive need allowDestructive: true and the person's explicit agreement; conflicts stop the upgrade. Give fileId or the package JSON. Retrying with the same idempotencyKey applies it once.",
-      inputSchema: {
-        appId: z4.string().uuid().describe("The app (Site) to upgrade."),
-        fileId: z4.string().uuid().optional().describe("The package file's id in this workspace."),
-        package: z4
-          .record(z4.string(), z4.unknown())
-          .optional()
-          .describe("The package JSON itself, instead of fileId."),
-        previous: z4
-          .union([z4.boolean(), z4.string().uuid()])
-          .optional()
-          .describe(
-            "Go back to the app as it was before an upgrade, instead of a package: true for the latest saved state, or a saved state's id.",
-          ),
-        dryRun: z4.boolean().optional().describe("Only return the plan; nothing changes."),
-        allowDestructive: z4
-          .boolean()
-          .optional()
-          .describe("Apply changes the plan marks destructive, after the person agreed."),
-        idempotencyKey: z4.string().min(1).max(200),
-      },
+      inputSchema: appUpgradeInput,
     },
     call(
       async (args: {

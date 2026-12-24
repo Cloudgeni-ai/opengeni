@@ -1,38 +1,35 @@
 import { createProductionAgentRuntime, summarizeForCompaction } from "@opengeni/runtime";
 import { createSharedActivityServices } from "./activity-services";
 import { createRunAgentTurnActivity } from "./activities/agent-turn";
+import { startOnce } from "./start-once";
 import { createVideoGenerationActivities } from "./activities/video-generation-reconciliation";
 import { createSessionTitleActivities } from "./activities/independent-session-title";
 import type { ActivityDependencies, TurnActivityServices } from "./activities/types";
-import { runtimeMetricsHooksForObservability } from "./observability-metrics";
+import { runtimeMetricsHooksForObservability } from "./observability-metrics/runtime-hooks";
 
 function createTurnActivityServices(
   dependencies: ActivityDependencies,
 ): () => Promise<TurnActivityServices> {
   const shared = createSharedActivityServices(dependencies);
-  let servicesPromise: Promise<TurnActivityServices> | null = null;
-  return async () => {
-    servicesPromise ??= (async () => {
-      if (!dependencies.requestWorkerDrain) {
-        throw new Error("Turn activities require a host requestWorkerDrain lifecycle edge");
-      }
-      const services = await shared();
-      return {
-        ...services,
-        runtime:
-          dependencies.runtime ??
-          createProductionAgentRuntime({
-            metrics: runtimeMetricsHooksForObservability(services.observability),
-          }),
-        requestWorkerDrain: dependencies.requestWorkerDrain,
-        turnFinalizationTimeoutMs: dependencies.turnFinalizationTimeoutMs,
-        turnClaimStallMs: dependencies.turnClaimStallMs,
-        summarizeContextForCompaction:
-          dependencies.summarizeContextForCompaction ?? summarizeForCompaction,
-      };
-    })();
-    return await servicesPromise;
-  };
+  return startOnce(async () => {
+    if (!dependencies.requestWorkerDrain) {
+      throw new Error("Turn activities require a host requestWorkerDrain lifecycle edge");
+    }
+    const services = await shared();
+    return {
+      ...services,
+      runtime:
+        dependencies.runtime ??
+        createProductionAgentRuntime({
+          metrics: runtimeMetricsHooksForObservability(services.observability),
+        }),
+      requestWorkerDrain: dependencies.requestWorkerDrain,
+      turnFinalizationTimeoutMs: dependencies.turnFinalizationTimeoutMs,
+      turnClaimStallMs: dependencies.turnClaimStallMs,
+      summarizeContextForCompaction:
+        dependencies.summarizeContextForCompaction ?? summarizeForCompaction,
+    };
+  });
 }
 
 export function createTurnActivities(dependencies: ActivityDependencies = {}) {

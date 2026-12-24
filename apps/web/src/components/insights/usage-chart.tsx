@@ -178,7 +178,7 @@ export function StackedBarChart(props: {
         {activeBucket ? (
           <div
             data-chart-tooltip
-            className="pointer-events-none absolute top-0 z-10 w-max max-w-56 min-w-40 -translate-x-1/2 rounded-lg border border-border bg-surface-3/95 px-2.5 py-2 shadow-sm backdrop-blur-md"
+            className="pointer-events-none absolute top-0 z-10 w-max max-w-56 min-w-40 -translate-x-1/2 rounded-lg border border-border bg-surface-3/95 og-raised px-2.5 py-2 shadow-sm backdrop-blur-md"
             style={{ left: `clamp(112px, ${tooltipLeftPct}%, calc(100% - 112px))` }}
           >
             <p className="text-2xs font-medium text-fg-subtle">{activeBucket.title}</p>

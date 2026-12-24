@@ -51,7 +51,7 @@ import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 
-import { requireOrganizationCodexHuman } from "./codex";
+import { requireOrganizationCodexHuman } from "./codex/authority";
 import { acceptedListPrice, listPriceSettings } from "./organization-model-providers";
 import { requireSameOriginBrowserMutation } from "../http/browser-mutation-origin";
 import { parseRequestBody } from "../http/request-body";

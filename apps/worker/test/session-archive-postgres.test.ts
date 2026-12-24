@@ -3,13 +3,16 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
+import { DecisionCardDraft } from "@opengeni/contracts";
 import { secretRedactionMatcherForValue } from "@opengeni/core";
 import {
   SESSION_ARCHIVE_FORMAT_VERSION,
   SESSION_ARCHIVE_PURGE_TABLES,
   SESSION_ARCHIVE_RESTORE_TABLES,
   SESSION_ARCHIVE_TRANSCRIPT_FORMAT,
+  abandonSessionArchive,
   applySessionTurnSettlement,
+  beginSessionArchive,
   bootstrapWorkspace,
   claimSessionArchiveObjectDeletions,
   claimSessionWorkForAttempt,
@@ -23,6 +26,7 @@ import {
   listSessionArchiveCandidates,
   listScheduledTaskRuns,
   peekSessionWork,
+  postDecisionCardInTransaction,
   persistModelContextSnapshot,
   readSessionArchiveTranscriptEvents,
   requestSessionArchive,
@@ -31,6 +35,7 @@ import {
   toPostgresLosslessJson,
   unarchiveSession,
   withWorkspaceSessionActivityRls,
+  withWorkspaceSubjectRls,
 } from "@opengeni/db";
 import { writeCompressedJsonLines } from "@opengeni/storage";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -42,7 +47,7 @@ import {
   createSessionArchiveActivities,
   type ArchiveIdleSessionsResult,
 } from "../src/activities/session-archive";
-import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks";
+import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
 import type { ActivityServices } from "../src/activities/types";
 
 let shared: SharedTestDatabase;
@@ -114,6 +119,29 @@ async function idleSession(into?: { accountId: string; workspaceId: string; subj
       ${turnId}, 1, ${shared.admin.json({ type: "message", role: "assistant", content: "Report written." })}, now(), true)`;
   await ageSession(scope);
   return scope;
+}
+
+/** A decision the chat's agent asks its person for. */
+async function postCard(scope: Awaited<ReturnType<typeof idleSession>>) {
+  const cardId = crypto.randomUUID();
+  await withWorkspaceSubjectRls(client.db, scope.workspaceId, scope.subjectId, (tx) =>
+    postDecisionCardInTransaction(tx, {
+      ...scope,
+      cardId,
+      key: "ship",
+      draft: DecisionCardDraft.parse({
+        kind: "decision",
+        title: "Ship it?",
+        body: "",
+        suggestion: { pick: "Yes" },
+        ifYouWait: "Nothing ships",
+      }),
+      deciders: [scope.subjectId],
+      replaces: null,
+      eventSequence: 1,
+    }),
+  );
+  return { cardId };
 }
 
 /**
@@ -669,6 +697,47 @@ describe("idle-session archive worker", () => {
     }
   }, 120_000);
 
+  test("a stalled archive that wakes up leaves the attempt that replaced it alone", async () => {
+    const scope = await idleSession();
+    const replacement = [`archive/${scope.sessionId}/b`, `archive/${scope.sessionId}/t`];
+    let replaced = false;
+    const activities = createSessionArchiveActivities(
+      async () =>
+        ({
+          db: client.db,
+          objectStorage: { deleteObject: async () => undefined } as never,
+          observability: { info: () => undefined, warn: () => undefined } as never,
+          settings: testSettings({ sessionArchiveEnabled: true, sessionArchiveIdleDays: 30 }),
+        }) as unknown as ActivityServices,
+      {
+        upload: async () => {
+          if (replaced) return;
+          replaced = true;
+          // While this upload hung, recovery gave up on it and another worker began again.
+          expect(await abandonSessionArchive(client.db, scope)).toBe(true);
+          expect(
+            await beginSessionArchive(client.db, scope, {
+              idleSeconds: 60,
+              objectKeys: replacement,
+            }),
+          ).toBe(true);
+        },
+        candidatesPerPass: 1,
+      },
+    );
+    const result = await activities.archiveIdleSessions();
+    expect(replaced).toBe(true);
+    expect(result.archived).toBe(0);
+    expect(await contentState(scope.sessionId)).toMatchObject({
+      content_archive_state: "archiving",
+      content_archive: { objectKeys: replacement },
+    });
+    await abandonSessionArchive(client.db, scope);
+    await shared.admin`update sessions set updated_at = now() where id = ${scope.sessionId}`;
+    await shared.admin`update session_turns set updated_at = now()
+      where session_id = ${scope.sessionId}`;
+  }, 120_000);
+
   test("a pass keeps heartbeating through a slow upload, with its counts as details", async () => {
     const scope = await idleSession();
     const beats: Record<string, unknown>[] = [];
@@ -1000,6 +1069,26 @@ describe("restoring an archived chat from long-term storage", () => {
       set claimed_at = now() - interval '1 hour' where session_id = ${scope.sessionId}`;
     expect((await activities.archiveIdleSessions()).objectsDeleted).toBeGreaterThanOrEqual(2);
     for (const key of keys) expect(objects.has(key)).toBe(false);
+  }, 180_000);
+
+  test("a stored chat's waiting card returns to the person's stack when it is restored", async () => {
+    const scope = await idleSession();
+    const { cardId } = await postCard(scope);
+    const place = async () => {
+      const [row] = await shared.admin<{ open: boolean }[]>`
+        select open from decision_card_places where card_id = ${cardId}`;
+      return row!.open;
+    };
+    expect(await place()).toBe(true);
+    await requestSessionArchive(client.db, scope, new Date(Date.now() - 600_000));
+    const activities = inMemoryArchive(new Map());
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    expect((await contentState(scope.sessionId)).content_archive_state).toBe("archived");
+    expect(await place()).toBe(false);
+    expect((await unarchiveSession(client.db, scope))?.outcome).toBe("restoring");
+    expect(await place()).toBe(false);
+    expect(await activities.restoreArchivedSessions(scope)).toEqual({ restored: 1 });
+    expect(await place()).toBe(true);
   }, 180_000);
 
   test("a scrub clears earlier recovery copies without queuing the new archive", async () => {

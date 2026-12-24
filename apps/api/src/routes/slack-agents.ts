@@ -57,10 +57,8 @@ import { z } from "zod";
 
 import { ApiHttpError } from "../http/api-error";
 import { parseRequestJson } from "../http/request-body";
-import {
-  createOpenGeniSlackBotInteractionClient,
-  SlackBotProviderError,
-} from "../integrations/slack-bot";
+import { createOpenGeniSlackBotInteractionClient } from "../integrations/slack-bot/create-client";
+import { SlackBotProviderError } from "../integrations/slack-bot/api";
 import { createSlackAgent } from "../integrations/slack-agent-create";
 
 const SLACK_AGENT_ADMIN_SUBJECT_ID = "service:slack-interaction";

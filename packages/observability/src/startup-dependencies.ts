@@ -1,0 +1,41 @@
+import type { Observability } from "./observability";
+
+export const PUBLIC_STARTUP_DEPENDENCIES = new Set([
+  "Modal private-registry image",
+  "NATS",
+  "PostgreSQL runtime posture",
+  "Postgres orchestrator",
+  "Temporal",
+  "Temporal client",
+  "Temporal schedule (file upload reaper)",
+  "Temporal schedule (sandbox reaper)",
+  "Temporal schedule (session-workflow wake dispatcher)",
+  "Temporal schedule (site auth maintenance)",
+]);
+
+export type StartupDependencyRetryEvent = {
+  label: string;
+  attempt: number;
+  attempts: number;
+  delayMs: number;
+  error: unknown;
+};
+
+export function logStartupDependencyRetry(
+  observability: Observability,
+  event: StartupDependencyRetryEvent,
+): void {
+  const dependency = PUBLIC_STARTUP_DEPENDENCIES.has(event.label) ? event.label : "Dependency";
+  observability.warn(
+    `Startup dependency ${dependency} check failed; retrying (${event.attempt}/${event.attempts} in ${event.delayMs}ms)`,
+    {
+      dependency,
+      attempt: event.attempt,
+      attempts: event.attempts,
+      delayMs: event.delayMs,
+      errorClass: "StartupDependencyError",
+      errorCode: "startup_dependency_retry",
+      origin: "observability",
+    },
+  );
+}

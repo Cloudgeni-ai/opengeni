@@ -306,6 +306,12 @@ const RULES: Rule[] = [
       "Set what an organization OpenAI model's or Azure OpenAI deployment's usage costs, for usage estimates and spend limits: the catalogue model it is priced like (an Azure deployment's base model), an explicit rate in USD micros per 1M tokens, or null for unknown. Organization admins.",
   },
   {
+    method: "PUT",
+    pattern: /\/model-providers\/:providerKind\/custom-models\/:customModelId\/definition$/,
+    text: ({ scope }) =>
+      `Define or tune a custom model ${scope}: its label, reasoning efforts and default effort, context window, output limit, compaction trigger, capabilities and Claude protocol flags. Replaces the whole definition; null clears it, back to the built-in defaults. Applies from the next turn, and a definition that doesn't fit the model is refused with reasons.`,
+  },
+  {
     method: "GET",
     pattern: /\/model-providers\/openai_compatible\/endpoints$/,
     text: () =>

@@ -12,7 +12,6 @@ export const XAI_OAUTH_SCOPES = [
 ] as const;
 export const XAI_DEVICE_AUTHORIZATION_URL = `${XAI_OAUTH_ISSUER}/oauth2/device/code`;
 export const XAI_TOKEN_URL = `${XAI_OAUTH_ISSUER}/oauth2/token`;
-export const XAI_USERINFO_URL = `${XAI_OAUTH_ISSUER}/oauth2/userinfo`;
 export const XAI_DEVICE_CODE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code";
 
 // Subscription inference goes through the Grok CLI session proxy. The existing
@@ -23,7 +22,7 @@ export const XAI_TOKEN_AUTH_HEADER_VALUE = "xai-grok-cli";
 // The Grok CLI release Opengeni presents. xAI refuses clients below its
 // minimum; scripts/xai-client-version-pin.ts keeps this on the current stable
 // release, and client-version.ts adopts a higher minimum named by a refusal.
-export const XAI_CLIENT_VERSION = "1.0.97";
+export const XAI_CLIENT_VERSION = "1.0.116";
 export const XAI_CLIENT_MODE = "opengeni";
 
 export const XAI_SUBSCRIPTION_PROVIDER_ID = "supergrok-subscription";
@@ -61,6 +60,3 @@ export const XAI_RESPONSE_SDK_OUTER_TIMEOUT_MS = 35 * 60_000;
 export const XAI_IMAGE_REQUEST_TIMEOUT_MS = 5 * 60_000;
 export const XAI_VIDEO_START_TIMEOUT_MS = 60_000;
 export const XAI_VIDEO_POLL_REQUEST_TIMEOUT_MS = 30_000;
-export const XAI_VIDEO_POLL_INTERVAL_MS = 5_000;
-export const XAI_VIDEO_GENERATION_TIMEOUT_MS = 5 * 60_000;
-export const XAI_VIDEO_DOWNLOAD_TIMEOUT_MS = 2 * 60_000;

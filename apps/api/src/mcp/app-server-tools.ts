@@ -3,12 +3,9 @@ import type { AccessGrant } from "@opengeni/contracts";
 import type { ApiRouteDeps } from "@opengeni/core";
 import { SiteDataError } from "@opengeni/db";
 import * as z4 from "zod/v4";
-import {
-  AppServerError,
-  appServerRunAnswer,
-  appServerRuns,
-  appServerStatus,
-} from "../app-server/service";
+import { AppServerError } from "../app-server/context";
+import { appServerRunAnswer } from "../app-server/run";
+import { appServerRuns, appServerStatus } from "../app-server/run-history";
 import {
   SITE_AGENT_MANAGEMENT_MESSAGE,
   type SiteAgentDataResolution,
@@ -19,6 +16,29 @@ type JsonResult = (value: unknown) => {
 };
 
 const AppIdInput = z4.string().uuid().describe("The app (published Site) id.");
+
+const appServerRunsInput = {
+  siteId: AppIdInput,
+  status: z4.enum(["running", "ok", "error"]).optional().describe("Only runs with this outcome."),
+  limit: z4.number().int().min(1).max(100).optional(),
+  before: z4
+    .string()
+    .datetime()
+    .optional()
+    .describe("Only runs started before this time (to page)."),
+};
+
+const appServerRunInput = {
+  siteId: AppIdInput,
+  path: z4
+    .string()
+    .min(1)
+    .max(2048)
+    .describe("Path and query the code receives, for example /issues?team=ENG."),
+  method: z4.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]).optional(),
+  headers: z4.record(z4.string(), z4.string()).optional(),
+  body: z4.string().optional().describe("A text body, for example JSON."),
+};
 
 /**
  * App server code tools (docs/app-server-code.md): read an app's server code
@@ -63,19 +83,7 @@ export function registerAppServerTools(
     {
       description:
         "An app's server code status (has code, available here, today's runs and errors, allowed hosts and secrets) and its recent runs with logs and errors, newest first. Needs a manager of the app.",
-      inputSchema: {
-        siteId: AppIdInput,
-        status: z4
-          .enum(["running", "ok", "error"])
-          .optional()
-          .describe("Only runs with this outcome."),
-        limit: z4.number().int().min(1).max(100).optional(),
-        before: z4
-          .string()
-          .datetime()
-          .optional()
-          .describe("Only runs started before this time (to page)."),
-      },
+      inputSchema: appServerRunsInput,
     },
     call(
       async (args: {
@@ -99,17 +107,7 @@ export function registerAppServerTools(
     {
       description:
         "Try an app's published server code: sends one request (as site.server.fetch would) and returns the response (body cut to 16,000 characters), logs and error. Runs as the app with the workspace's shared accounts, recorded as a manual run. Needs a manager of the app.",
-      inputSchema: {
-        siteId: AppIdInput,
-        path: z4
-          .string()
-          .min(1)
-          .max(2048)
-          .describe("Path and query the code receives, for example /issues?team=ENG."),
-        method: z4.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]).optional(),
-        headers: z4.record(z4.string(), z4.string()).optional(),
-        body: z4.string().optional().describe("A text body, for example JSON."),
-      },
+      inputSchema: appServerRunInput,
     },
     call(
       async (args: {

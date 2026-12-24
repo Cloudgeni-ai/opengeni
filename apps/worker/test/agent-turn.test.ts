@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { describe, expect, mock, spyOn, test } from "bun:test";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
 import { RunRawModelStreamEvent, ToolCallError, Usage } from "@openai/agents-core";
@@ -5,7 +6,7 @@ import { ModalCommandStartPreDispatchUnavailableError } from "../../../packages/
 import {
   RoutingMutationOutcomeUnknownError,
   RoutingWorkspaceRootChangedError,
-} from "../../../packages/runtime/src/sandbox/routing/routing-session";
+} from "../../../packages/runtime/src/sandbox/routing/routing-session/errors";
 import { APIConnectionError, APIConnectionTimeoutError } from "openai";
 import { ModelItem } from "@openai/agents-core/types";
 import {
@@ -36,6 +37,7 @@ import {
   XAI_SUBSCRIPTION_TRANSPORT_ERROR_HEADER,
   XaiSubscriptionHostedToolContinuationError,
   XaiSubscriptionStreamIdleTimeoutError,
+  XaiSubscriptionStreamInterruptedError,
   XaiSubscriptionStreamingTerminalError,
   type XaiSubscriptionRequestContext,
 } from "@opengeni/xai-subscription";
@@ -173,20 +175,21 @@ import { preemptSandboxTurnForDeadlineRotation } from "../src/activities/agent-t
 import {
   connectedMcpConnectors,
   unavailableMcpConnectorsForPolicy,
-} from "../src/activities/agent-turn/tool-environment";
+} from "../src/activities/agent-turn/tool-environment/policy";
 import { mcpAccountsNeedingReconnect } from "@opengeni/core";
 import {
   SandboxExecReadinessTimeoutError,
   SandboxProvisionStageError,
   SandboxSiblingWarmingTimeoutError,
-  sandboxLeaseHolderIdForAttempt,
-} from "../src/sandbox-resume";
+} from "../src/sandbox-resume/readiness";
+import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume/services";
 import { startGitCredentialRenewalLoop } from "../src/activities/git-credential-renewal";
 import {
   attachPendingUpdatesBeforePreparingModelInput,
   prepareHistoryWithStartupPhase,
-} from "../src/activities/agent-turn/stream-attempt";
+} from "../src/activities/agent-turn/stream-attempt/model-input";
 import { useNoSessionUsageLimitForFakeDatabases } from "@opengeni/testing/session-usage-limits";
+import { moduleSource } from "@opengeni/testing/module-source";
 // Fake databases have no per-task usage limit state.
 useNoSessionUsageLimitForFakeDatabases();
 
@@ -194,12 +197,10 @@ const OPENAI_RESPONSES_RAW_MODEL_EVENT_SOURCE = "openai-responses";
 
 describe("approval RunState materialization boundary", () => {
   test("ordinary agent turns never read or decode the approval blob", async () => {
-    const source = await Bun.file(
-      new URL("../src/activities/agent-turn/run.ts", import.meta.url),
-    ).text();
-    const streamSource = await Bun.file(
-      new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    ).text();
+    const source = ["run", "provider-requests", "sandbox-file-delivery"]
+      .map((name) => moduleSource(`apps/worker/src/activities/agent-turn/${name}`))
+      .join("\n");
+    const streamSource = moduleSource("apps/worker/src/activities/agent-turn/stream-attempt");
 
     expect(source).not.toContain("getLatestRunStateResumeMetadata(");
     expect(source).not.toMatch(/\bgetLatestRunState\s*\(/);
@@ -208,9 +209,7 @@ describe("approval RunState materialization boundary", () => {
   });
 
   test("requires_action pause flushes paired history and attaches the open suffix", async () => {
-    const source = await Bun.file(
-      new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    ).text();
+    const source = moduleSource("apps/worker/src/activities/agent-turn/stream-attempt");
     expect(source).toContain("attachOpenSuffixToPendingToolCalls");
     expect(source).toContain("OPEN_SUFFIX_RUN_STATE_BLOB");
     expect(source).toContain("historySink.reconcileConversationTruth({ requireDurable: true })");
@@ -218,9 +217,7 @@ describe("approval RunState materialization boundary", () => {
   });
 
   test("resume attaches blocked machine input after the open suffix and before model input", async () => {
-    const source = await Bun.file(
-      new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    ).text();
+    const source = moduleSource("apps/worker/src/activities/agent-turn/stream-attempt/stored-work");
     const suffixAt = source.indexOf(
       "const openSuffixResume = await settleOpenSuffixResumeIfNeeded",
     );
@@ -349,9 +346,7 @@ describe("conversation history startup phase", () => {
   });
 
   test("the first model input of a turn loads through the history phase", async () => {
-    const source = await Bun.file(
-      new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    ).text();
+    const source = moduleSource("apps/worker/src/activities/agent-turn/stream-attempt/stored-work");
     const firstPreparation = source.indexOf(
       "await attachPendingUpdatesBeforePreparingModelInput({",
     );
@@ -1072,7 +1067,12 @@ function persistAcrossReconciles(snapshots: Array<Array<Record<string, unknown>>
   const persistedByPosition = new Map<number, Record<string, unknown>>();
   let watermark = 0;
   for (const snapshot of snapshots) {
-    const { rows, nextWatermark } = historyRowsToAppend(snapshot, watermark);
+    const { rows, nextWatermark } = historyRowsToAppend(
+      snapshot,
+      watermark,
+      undefined,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     for (const row of rows) {
       if (!persistedByPosition.has(row.position)) {
         persistedByPosition.set(row.position, row.item);
@@ -1088,7 +1088,12 @@ describe("turn exact-content boundaries", () => {
 
   test("preserves current history exactly before durable append", () => {
     const item = userMessage(`tool output ${syntheticValue}`);
-    const result = historyRowsToAppend([item], 0);
+    const result = historyRowsToAppend(
+      [item],
+      0,
+      undefined,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
 
     expect(result.rows).toEqual([{ position: 0, item }]);
     expect(JSON.stringify(result.rows)).toContain(syntheticValue);
@@ -1096,7 +1101,12 @@ describe("turn exact-content boundaries", () => {
 
   test("preserves provider citations in the structured durable assistant item", () => {
     const cited = citedAssistantMessage();
-    const result = historyRowsToAppend([cited], 0);
+    const result = historyRowsToAppend(
+      [cited],
+      0,
+      undefined,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
 
     expect(result.rows).toEqual([{ position: 0, item: cited }]);
     expect(
@@ -1127,7 +1137,12 @@ describe("turn exact-content boundaries", () => {
       },
     };
 
-    const result = historyRowsToAppend([hostedToolCall], 0);
+    const result = historyRowsToAppend(
+      [hostedToolCall],
+      0,
+      undefined,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
 
     expect(hostedToolCall).toHaveProperty("output", undefined);
     expect(result.rows).toEqual([
@@ -1410,9 +1425,14 @@ describe("turn exact-content boundaries", () => {
   });
 
   test("mandatory history barriers precede completion and terminal failure emits no completion", async () => {
-    const source = await Bun.file(
-      new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    ).text();
+    // In the order one stream runs them: the stream, its pause, its completion.
+    const source = (
+      await Promise.all(
+        ["stream-attempt", "stream-attempt/open-waits", "stream-attempt/completion"].map((name) =>
+          Bun.file(new URL(`../src/activities/agent-turn/${name}.ts`, import.meta.url)).text(),
+        ),
+      )
+    ).join("\n");
     const streamCompletionAuthority = source.indexOf(
       "await assertSuccessfulAgentStreamCompletion({",
     );
@@ -1424,7 +1444,7 @@ describe("turn exact-content boundaries", () => {
     expect(streamFailureCatch).toBeGreaterThan(-1);
     expect(source.slice(streamFailureCatch, closedStreamAdmission)).not.toContain("await ");
     const streamFailurePublication = source.indexOf(
-      "await eventing.publish!([",
+      "await reportStreamFailure(modelStream, error);",
       closedStreamAdmission,
     );
     expect(closedStreamAdmission).toBeGreaterThan(-1);
@@ -1446,12 +1466,19 @@ describe("turn exact-content boundaries", () => {
       "assertAgentStreamNotCancelled(eventing.stream.cancelled);",
       postCompactionRecovery,
     );
+    const pause = source.indexOf(
+      "await settlePendingApprovals(modelStream);",
+      cancelledStreamGuard,
+    );
+    const completion = source.indexOf("return await completeTurn(modelStream);", pause);
+    expect(pause).toBeGreaterThan(cancelledStreamGuard);
+    expect(completion).toBeGreaterThan(pause);
     const interruptionPath = source.indexOf(
-      "if (eventing.stream.interruptions.length > 0 || programmaticPending.length > 0)",
+      "if (eventing.stream!.interruptions.length > 0 || programmaticPending.length > 0)",
       cancelledStreamGuard,
     );
     const completionPath = source.indexOf(
-      "requireAgentStreamFinalOutput(eventing.stream.finalOutput, inputWaitYielded)",
+      "requireAgentStreamFinalOutput(eventing.stream!.finalOutput, inputWaitYielded)",
       interruptionPath,
     );
     const mandatoryBarrier = source.indexOf(
@@ -1465,11 +1492,11 @@ describe("turn exact-content boundaries", () => {
     expect(postCompactionRecovery).toBeGreaterThan(drainedWaitReceipts);
     expect(source).toContain("eventing.preparedTools?.inputWaitYield?.yielded === true");
     expect(source).toContain(
-      "options.requireTerminalModelResponse &&\n      !eventing.preparedTools?.inputWaitYield?.yielded &&",
+      "options.requireTerminalModelResponse &&\n    !eventing.preparedTools?.inputWaitYield?.yielded &&",
     );
     // Receipt acceptance exempts a handoff but never asserts a yielded final.
     expect(source).toContain(
-      "requireAgentStreamFinalOutput(eventing.stream.finalOutput, inputWaitYielded)",
+      "requireAgentStreamFinalOutput(eventing.stream!.finalOutput, inputWaitYielded)",
     );
     expect(cancelledStreamGuard).toBeGreaterThan(postCompactionRecovery);
     expect(interruptionPath).toBeGreaterThan(cancelledStreamGuard);
@@ -1489,9 +1516,7 @@ describe("turn exact-content boundaries", () => {
       closedFailureAdmission,
     );
 
-    const failureSource = await Bun.file(
-      new URL("../src/activities/agent-turn/failure-settlement.ts", import.meta.url),
-    ).text();
+    const failureSource = moduleSource("apps/worker/src/activities/agent-turn/failure-settlement");
     const failureClassifier = failureSource.indexOf("const earlyDefinitionMismatch =");
     // Early setup exhaustion has no event sink; inspect the final common
     // eventing path rather than its earlier typed Temporal failure branch.
@@ -1689,7 +1714,9 @@ describe("conversation-truth reconcile (orphaned tool output guard)", () => {
       expect(result).not.toBeNull();
       const pair = [entry.callItem, result!] as Array<Record<string, unknown>>;
       expect(ModelItem.array().parse(pair)).toEqual(pair);
-      expect(sanitizeHistoryItemsForModel(pair)).toEqual(pair);
+      expect(
+        sanitizeHistoryItemsForModel(pair, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+      ).toEqual(pair);
     }
 
     expect(
@@ -1731,7 +1758,9 @@ describe("conversation-truth reconcile (orphaned tool output guard)", () => {
     });
     const pair = [call, result!] as Array<Record<string, unknown>>;
     expect(ModelItem.array().parse(pair)).toEqual(pair);
-    expect(sanitizeHistoryItemsForModel(pair)).toEqual(pair);
+    expect(sanitizeHistoryItemsForModel(pair, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS)).toEqual(
+      pair,
+    );
   });
 
   test("never persists a function_call_result whose function_call was pruned mid-batch", () => {
@@ -1781,12 +1810,22 @@ describe("conversation-truth reconcile (orphaned tool output guard)", () => {
     const snapWithDanglingCall = [userMessage("go"), functionCall("call_x")];
     // The SDK prunes the dangling call, so the reconcile persists only the user
     // message and the watermark stays at 1.
-    const first = historyRowsToAppend(snapWithDanglingCall, 0);
+    const first = historyRowsToAppend(
+      snapWithDanglingCall,
+      0,
+      undefined,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     expect(first.rows.map((row) => row.item)).toEqual([userMessage("go")]);
     expect(first.nextWatermark).toBe(1);
     // Next reconcile: the result arrived; call and result persist together.
     const snapSettled = [userMessage("go"), functionCall("call_x"), functionResult("call_x")];
-    const second = historyRowsToAppend(snapSettled, first.nextWatermark);
+    const second = historyRowsToAppend(
+      snapSettled,
+      first.nextWatermark,
+      undefined,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     expect(second.rows.map((row) => row.item)).toEqual([
       functionCall("call_x"),
       functionResult("call_x"),
@@ -1799,7 +1838,12 @@ describe("conversation-truth reconcile (orphaned tool output guard)", () => {
     // (DB row count) can exceed the sanitized history length. Nothing new is
     // appended and the watermark does not move backward or rewrite rows.
     const sanitizedShorter = [userMessage("hi")];
-    const result = historyRowsToAppend(sanitizedShorter, 5);
+    const result = historyRowsToAppend(
+      sanitizedShorter,
+      5,
+      undefined,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     expect(result.rows).toEqual([]);
     expect(result.nextWatermark).toBe(5);
   });
@@ -1822,6 +1866,7 @@ describe("conversation-truth reconcile (orphaned tool output guard)", () => {
       sanitized,
       /* persistedHistoryCount */ 2,
       /* nextPosition */ 10,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
     );
     expect(result.rows.map((row) => row.position)).toEqual([10, 11, 12]);
     expect(result.rows.map((row) => row.item)).toEqual([
@@ -1839,7 +1884,12 @@ describe("conversation-truth reconcile (orphaned tool output guard)", () => {
     // When callers omit nextPosition (the common, never-compacted path) the
     // absolute position equals the slice index, exactly as before this change.
     const sanitized = [userMessage("a"), userMessage("b"), userMessage("c")];
-    const result = historyRowsToAppend(sanitized, 1);
+    const result = historyRowsToAppend(
+      sanitized,
+      1,
+      undefined,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     expect(result.rows.map((row) => row.position)).toEqual([1, 2]);
     expect(result.nextPosition).toBe(3);
   });
@@ -1865,6 +1915,7 @@ describe("conversation-truth reconcile (orphaned tool output guard)", () => {
       [durableMachineBatch, attemptLocalNotice, assistant],
       /* persistedHistoryCount */ 1,
       /* nextPosition */ 1,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
     );
 
     expect(result.rows).toEqual([{ position: 1, item: assistant }]);
@@ -1878,7 +1929,7 @@ describe("reconcile seed watermark (issue-61 skew: raw vs sanitized active count
   // SANITIZED active length (what prepareRunInput actually puts into
   // state.history), NOT the raw active-row count.
   const sanitizedSeed = (activeRows: Array<Record<string, unknown>>) =>
-    sanitizeHistoryItemsForModel(activeRows).length;
+    sanitizeHistoryItemsForModel(activeRows, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS).length;
 
   test("a K-orphan legacy active history seeds K-too-high under the raw count and strands a new item", () => {
     // A legacy-corrupted session: its stored ACTIVE rows carry K=1 orphaned
@@ -1909,12 +1960,22 @@ describe("reconcile seed watermark (issue-61 skew: raw vs sanitized active count
     // OLD behavior (raw seed = 3): the slice starts 1 item too late and skips the
     // genuinely-new "new trigger" item; worse, on a multi-step turn it can skip a
     // function_call while later persisting its function_call_result alone.
-    const old = historyRowsToAppend(stateHistory, rawActiveCount);
+    const old = historyRowsToAppend(
+      stateHistory,
+      rawActiveCount,
+      undefined,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     expect(old.rows.map((row) => row.item)).not.toContainEqual(userMessage("new trigger"));
 
     // FIXED behavior (sanitized seed = 2): the slice starts exactly at the first
     // genuinely-new item; every new item is persisted and no result is stranded.
-    const fixed = historyRowsToAppend(stateHistory, seed);
+    const fixed = historyRowsToAppend(
+      stateHistory,
+      seed,
+      undefined,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     expect(fixed.rows.map((row) => row.item)).toEqual([
       userMessage("new trigger"),
       functionCall("call_new"),
@@ -1947,10 +2008,20 @@ describe("reconcile seed watermark (issue-61 skew: raw vs sanitized active count
     // dropped as dangling; but had the call sat below the slice boundary in a
     // longer history its result would persist alone. Assert the FIXED seed never
     // produces that skip.
-    const oldRows = historyRowsToAppend(stateHistory, rawActiveCount);
+    const oldRows = historyRowsToAppend(
+      stateHistory,
+      rawActiveCount,
+      undefined,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     expect(oldRows.rows).toEqual([]); // raw seed >= sanitized length: nothing new captured, the real new pair is lost
 
-    const fixedRows = historyRowsToAppend(stateHistory, seed);
+    const fixedRows = historyRowsToAppend(
+      stateHistory,
+      seed,
+      undefined,
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    );
     const persisted = fixedRows.rows.map((row) => row.item);
     const callIds = new Set(
       persisted.filter((item) => item.type === "function_call").map((item) => item.callId),
@@ -2088,8 +2159,6 @@ describe("model usage source key (re-dispatch charge stability)", () => {
       providerApi: "responses",
       model: "gpt-5",
       externallyBilled: true,
-      servingCredentialId: null,
-      priorSessionCredentialId: null,
       emittedSourceKeys: new Set(),
       renewLease: async () => undefined,
       leaseLost: () => false,
@@ -2321,8 +2390,6 @@ describe("production model-response usage callback authority", () => {
           model: "codex/gpt-5.6-sol",
           metricProvider: "codex-subscription",
           externallyBilled: true,
-          servingCredentialId: "credential-1",
-          priorSessionCredentialId: "credential-1",
           emittedSourceKeys,
           renewLease: async () => undefined,
           leaseLost: () => false,
@@ -2417,8 +2484,6 @@ describe("production model-response usage callback authority", () => {
         model: "codex/gpt-5.6-sol",
         metricProvider: "codex-subscription",
         externallyBilled: true,
-        servingCredentialId: "credential-1",
-        priorSessionCredentialId: "credential-1",
         emittedSourceKeys: restartedEmittedSourceKeys,
         renewLease: async () => undefined,
         leaseLost: () => false,
@@ -2504,8 +2569,6 @@ describe("production model-response usage callback authority", () => {
         model: "claude-opus-5-5",
         metricProvider: "claude-subscription",
         externallyBilled: true,
-        servingCredentialId: "credential-1",
-        priorSessionCredentialId: "credential-1",
         emittedSourceKeys: new Set<string>(),
         renewLease: async () => undefined,
         leaseLost: () => false,
@@ -2599,8 +2662,6 @@ describe("production model-response usage callback authority", () => {
         externallyBilled: true,
         chargesOpenGeniCredits: false,
         countsTowardTokenCap: false,
-        servingCredentialId: null,
-        priorSessionCredentialId: null,
         emittedSourceKeys: new Set<string>(),
         renewLease: async () => undefined,
         leaseLost: () => false,
@@ -2677,8 +2738,6 @@ describe("production model-response usage callback authority", () => {
           model: "codex/gpt-5.6-sol",
           metricProvider: "codex-subscription",
           externallyBilled: true,
-          servingCredentialId: "credential-1",
-          priorSessionCredentialId: "credential-1",
           emittedSourceKeys,
           renewLease: async () => undefined,
           leaseLost: () => false,
@@ -2941,8 +3000,6 @@ describe("production model-response usage callback authority", () => {
           model: "codex/gpt-5.6-sol",
           metricProvider: "codex-subscription",
           externallyBilled: true,
-          servingCredentialId: "credential-1",
-          priorSessionCredentialId: "credential-1",
           emittedSourceKeys,
           renewLease: async () => undefined,
           leaseLost: () => false,
@@ -3051,8 +3108,6 @@ describe("production model-response usage callback authority", () => {
           providerApi: "responses",
           model: "codex/gpt-5.6-sol",
           externallyBilled: true,
-          servingCredentialId: "credential-1",
-          priorSessionCredentialId: "credential-1",
           emittedSourceKeys: targetEmittedSourceKeys,
           renewLease: async () => {
             leaseRenewals += 1;
@@ -3193,61 +3248,6 @@ describe("model call usage observability", () => {
         }),
       },
     ]);
-    // The account-switch dimensions are LOG-ONLY (the research hypothesis) and
-    // must NEVER leak into the durable event payload.
-    expect(infos[0]).not.toHaveProperty("servingAccountHash");
-    expect(events[0]?.payload).not.toHaveProperty("servingAccountHash");
-    expect(events[0]?.payload).not.toHaveProperty("accountChangedFromPrevCall");
-  });
-
-  test("logs the opaque serving-account tag and account-switch flag when provided", async () => {
-    const infos: Array<Record<string, unknown>> = [];
-    const observability = {
-      info: (_message: string, attributes: Record<string, unknown>) => infos.push(attributes),
-      warn: mock(),
-    };
-
-    await emitModelCallUsage({
-      observability: observability as any,
-      publish: async (batch) => ({
-        accepted: true,
-        events: batch.map((event) => ({
-          ...event,
-          id: crypto.randomUUID(),
-          turnAssociation: "current" as const,
-        })) as any,
-      }),
-      accountId: "acct-1",
-      workspaceId: "ws-1",
-      sessionId: "sess-1",
-      turnId: "turn-1",
-      provider: "codex-subscription",
-      providerApi: "responses",
-      model: "codex/gpt-5.6",
-      purpose: "main",
-      sourceKey: "resp-1",
-      usage: {
-        responseId: "resp-1",
-        usage: {
-          inputTokens: 1200,
-          inputTokensDetails: { cached_tokens: 200 },
-        },
-      },
-      servingAccountHash: "abc123def456",
-      accountChangedFromPrevCall: true,
-    });
-
-    expect(infos[0]).toMatchObject({
-      inputTokens: 1200,
-      cachedTokens: 200,
-      servingAccountHash: "abc123def456",
-      accountChangedFromPrevCall: true,
-    });
-    expect(infos[0]).not.toHaveProperty("accountId");
-    expect(infos[0]).not.toHaveProperty("workspaceId");
-    expect(infos[0]).not.toHaveProperty("sessionId");
-    expect(infos[0]).not.toHaveProperty("turnId");
-    expect(infos[0]).not.toHaveProperty("sourceKey");
   });
 
   test("does not log a duplicate usage observation as authoritative", async () => {
@@ -3819,28 +3819,30 @@ describe("lazy sandbox provisioner single-flight", () => {
   });
 
   test("durably starts model preparation before native runStream and binds generic dispatch to fetch", async () => {
-    const source = await Bun.file(
+    const source = moduleSource(
+      "apps/worker/src/activities/agent-turn/stream-attempt/model-request",
+    );
+    const streamSource = await Bun.file(
       new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
     ).text();
-    const runStreamOnceAt = source.indexOf("const runStreamOnce = async");
+    const runStreamOnceAt = source.indexOf("export async function runStreamOnce(");
     const modelPreparationStartedAt = source.indexOf(
       'type: "turn.startup.phase.started"',
       runStreamOnceAt,
     );
     const runtimeRunStreamAt = source.indexOf("return await runtime.runStream(", runStreamOnceAt);
-    const codexLeaseAssertionAt = source.indexOf("leases.codex.assertUsable()", runStreamOnceAt);
-    const providerInvocationAt = source.indexOf(
-      "eventing.stream = await withProviderRequestContext(runStreamOnce)",
-      runStreamOnceAt,
+    const codexLeaseAssertionAt = streamSource.indexOf("leases.codex.assertUsable()");
+    const providerInvocationAt = streamSource.indexOf(
+      "eventing.stream = await withProviderRequestContext(() => runStreamOnce(modelStream))",
     );
     const genericWireHookAt = source.indexOf(
-      "onModelTransportStarted: recordFallbackProviderDispatchAtWire",
+      "onModelTransportStarted: () => recordFallbackProviderDispatchAtWire(modelStream)",
       runtimeRunStreamAt,
     );
 
     expect(runStreamOnceAt).toBeGreaterThan(-1);
     expect(modelPreparationStartedAt).toBeGreaterThan(runStreamOnceAt);
-    expect(codexLeaseAssertionAt).toBeGreaterThan(runStreamOnceAt);
+    expect(codexLeaseAssertionAt).toBeGreaterThan(-1);
     expect(codexLeaseAssertionAt).toBeLessThan(providerInvocationAt);
     expect(runtimeRunStreamAt).toBeGreaterThan(modelPreparationStartedAt);
     expect(genericWireHookAt).toBeGreaterThan(runtimeRunStreamAt);
@@ -4021,9 +4023,9 @@ describe("lazy sandbox provisioner single-flight", () => {
     const credentialSource = await Bun.file(
       new URL("../src/activities/agent-turn/run-credentials.ts", import.meta.url),
     ).text();
-    const streamSource = await Bun.file(
-      new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    ).text();
+    const streamSource = moduleSource(
+      "apps/worker/src/activities/agent-turn/stream-attempt/model-input",
+    );
     const establishSource = await Bun.file(
       new URL("../src/activities/agent-turn/sandbox-establish.ts", import.meta.url),
     ).text();
@@ -4063,7 +4065,7 @@ describe("lazy sandbox provisioner single-flight", () => {
     expect(lazyProvisionerPrefix).toContain("initialRunCredentialMaterial");
   });
 
-  test("runtime preparation overlaps independent workspace reads after the personal-resource fence", async () => {
+  test("runtime preparation overlaps independent workspace reads; the rig waits for the personal-resource fence", async () => {
     const governanceSource = await Bun.file(
       new URL("../src/activities/agent-turn/governance-model.ts", import.meta.url),
     ).text();
@@ -4073,15 +4075,12 @@ describe("lazy sandbox provisioner single-flight", () => {
     const credentialsSource = await Bun.file(
       new URL("../src/activities/agent-turn/run-credentials.ts", import.meta.url),
     ).text();
-    const authorize = governanceSource.indexOf("await resolveSessionAttemptPersonalResources(db");
-    const overlappedReads = governanceSource.indexOf(
-      "Independent workspace reads after the personal-resource fence",
-      authorize,
-    );
-    const rigRead = governanceSource.indexOf(
-      "await materializeRigVersionForAttempt(db",
-      overlappedReads,
-    );
+    const authorize = governanceSource.indexOf("resolveSessionAttemptPersonalResources(db");
+    const overlappedReads = governanceSource.indexOf("await settledInOrder([", authorize);
+    // The frozen rig is a personal resource's content: it alone waits for the
+    // fence, and the fence comes first among the steps whose failure is reported.
+    const rigWait = governanceSource.indexOf("await personalResourcesResolved;", overlappedReads);
+    const rigRead = governanceSource.indexOf("await materializeRigVersionForAttempt(db", rigWait);
     const policyRead = governanceSource.indexOf(
       "getWorkspaceModelPolicy(db, input.workspaceId)",
       overlappedReads,
@@ -4097,7 +4096,11 @@ describe("lazy sandbox provisioner single-flight", () => {
     const gitAssert = credentialsSource.indexOf("assertGitHubResourcesRemainAuthorized(");
     expect(authorize).toBeGreaterThan(0);
     expect(overlappedReads).toBeGreaterThan(authorize);
-    expect(rigRead).toBeGreaterThan(overlappedReads);
+    expect(governanceSource.slice(overlappedReads)).toMatch(
+      /^await settledInOrder\(\[\s*personalResourcesResolved,/,
+    );
+    expect(rigWait).toBeGreaterThan(overlappedReads);
+    expect(rigRead).toBeGreaterThan(rigWait);
     expect(policyRead).toBeGreaterThan(rigRead);
     expect(governanceCall).toBeGreaterThan(-1);
     expect(credentialsCall).toBeGreaterThan(governanceCall);
@@ -4141,9 +4144,7 @@ describe("lazy sandbox provisioner single-flight", () => {
       establishCallAt,
     );
     const lazyBindAt = source.indexOf("await bindLazySandboxProvisioner(", toolsCallAt);
-    const toolsSource = await Bun.file(
-      new URL("../src/activities/agent-turn/tool-environment.ts", import.meta.url),
-    ).text();
+    const toolsSource = moduleSource("apps/worker/src/activities/agent-turn/tool-environment");
     const toolsAt = toolsSource.indexOf('phase: "tools"');
     const provisionerAt = establishSource.indexOf(
       "sandboxState.turnSandboxProvisioner = createTurnSandboxProvisioner<ResumedTurnSandbox>",
@@ -4181,17 +4182,13 @@ describe("lazy sandbox provisioner single-flight", () => {
   });
 
   test("personal-connection membership uses named live-authority, not a bare grant join", async () => {
-    const toolsSource = await Bun.file(
-      new URL("../src/activities/agent-turn/tool-environment.ts", import.meta.url),
-    ).text();
+    const toolsSource = moduleSource("apps/worker/src/activities/agent-turn/tool-environment");
     expect(toolsSource).toContain("namedSubjectHasLiveWorkspaceAuthority");
     expect(toolsSource).not.toContain("getWorkspaceGrant");
   });
 
   test("resuming journaled work starts deferred preparation before joining it", async () => {
-    const source = await Bun.file(
-      new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    ).text();
+    const source = moduleSource("apps/worker/src/activities/agent-turn/stream-attempt/stored-work");
     const resume = source.slice(source.indexOf("const codemodeOperations = await"));
     expect(resume).toMatch(
       /async \(\) => \{\s*eventing\.preparedTools\?\.startDeferredPreparation\?\.\(\);\s*await eventing\.toolPreparationReady;/,
@@ -4199,9 +4196,7 @@ describe("lazy sandbox provisioner single-flight", () => {
   });
 
   test("lazy tool readiness installs its rejection handler before publishing the promise", async () => {
-    const toolsSource = await Bun.file(
-      new URL("../src/activities/agent-turn/tool-environment.ts", import.meta.url),
-    ).text();
+    const toolsSource = moduleSource("apps/worker/src/activities/agent-turn/tool-environment");
     const readinessAt = toolsSource.indexOf(
       "const toolPreparationReady = eventing.preparedTools.ready.then",
     );
@@ -4872,7 +4867,6 @@ describe("worker shutdown preemption", () => {
       rotationSource.indexOf("preemptSandboxTurnForDeadlineRotation"),
     );
     expect(rotationSource).not.toContain("snapshotInFlight");
-    expect(rotationSource).not.toContain("persistSandboxDeadlineRotationCheckpoint");
   });
 
   test("joins a periodic provider capture before every proof-bearing holder release", async () => {
@@ -5643,6 +5637,12 @@ describe("context window overflow classifier", () => {
 
   test("does not match unrelated provider failures", () => {
     expect(classifyContextWindowOverflowError(new Error("Too Many Requests"))).toBeNull();
+    // A tool's own provider refusing an oversized request is not the chat's.
+    expect(
+      classifyContextWindowOverflowError(
+        new ToolCallError("Failed to run function tools", new Error("prompt is too long")),
+      ),
+    ).toBeNull();
     expect(
       classifyContextWindowOverflowError(
         Object.assign(new Error("invalid tool call"), { status: 400 }),
@@ -6485,6 +6485,7 @@ describe("transient provider error classifier", () => {
           attempts: 1,
           retryOutcome: "not_retryable",
           database: {},
+          turnIds: ["turn-refused"],
         },
         Object.assign(new Error(message), { code: "42501" }),
       );
@@ -6497,7 +6498,7 @@ describe("transient provider error classifier", () => {
     ] as const) {
       const failure = preClaimAdmissionFailure(refusal(message));
       expect(failure).toMatchObject({
-        details: [{ disposition: "blocked", sqlState: "42501", reason }],
+        details: [{ disposition: "blocked", sqlState: "42501", reason, turnIds: ["turn-refused"] }],
       });
       // The database's words stay out of workflow history.
       expect(JSON.stringify(failure)).not.toContain(message);
@@ -7487,6 +7488,20 @@ describe("transient provider error classifier", () => {
       code: "xai_hosted_tool_continuation_stalled",
       retryable: false,
     });
+  });
+
+  test("classifies a SuperGrok stream that ends without a terminal event", () => {
+    const interrupted = new XaiSubscriptionStreamInterruptedError("request-id");
+    for (const error of [
+      interrupted,
+      Object.assign(new Error("Connection error."), { cause: interrupted }),
+    ])
+      expect(agentRunFailurePayload(error)).toEqual({
+        error: "The SuperGrok response was cut off before it finished.",
+        code: "xai_stream_interrupted",
+        retryable: false,
+        detail: "The SuperGrok response stream ended without a terminal response",
+      });
   });
 
   test("persists the exact SuperGrok SSE terminal diagnostic on turn.failed", () => {

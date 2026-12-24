@@ -61,6 +61,11 @@ export const PROMPT_CACHE_WARM_MISS_CLASSES = [
   "idle_gap",
   /** The history was replaced (compaction or truncation); a miss is expected. */
   "context_replaced",
+  /**
+   * Another connection served the previous call. Its cache is out of reach
+   * whatever the request holds, so the request's own changes are not blamed.
+   */
+  "account_changed",
   "tools_changed",
   "system_changed",
   /**
@@ -79,7 +84,6 @@ export const PROMPT_CACHE_WARM_MISS_CLASSES = [
    * leave the effective prompt unchanged and do not explain a miss.
    */
   "thinking_dropped",
-  "account_changed",
   /**
    * A request fingerprint is missing on either call, so a changed prefix
    * cannot be ruled out. A share of these means the diagnostics are blind.
@@ -216,11 +220,6 @@ export function parsePromptCacheObservation(value: unknown): PromptCacheObservat
   };
 }
 
-/** Total signed thinking blocks the provider dropped for this call. */
-export function promptCacheThinkingBlocksDropped(observation: PromptCacheObservation | null) {
-  return Object.values(observation?.thinkingBlocksDropped ?? {}).reduce((a, b) => a + b, 0);
-}
-
 /**
  * Signed thinking blocks the provider dropped for the current call beyond what
  * it dropped for the previous one, summed over reasons. A long conversation can
@@ -262,9 +261,12 @@ export function firstDivergentHistoryCheckpoint(
  * baseline or the call read what a warm cache should serve.
  *
  * Time is checked first: past the cache lifetime the prefix would have expired
- * anyway, so nothing the request changed cost the miss. Within it, causes the
- * request itself proves (tools, system, history) win over effects (newly
- * dropped thinking) and circumstances (account).
+ * anyway, so nothing the request changed cost the miss. The serving account
+ * comes before the request's own changes for the same reason: another account
+ * never holds the previous call's cache, and moving to it can itself change the
+ * request (it cannot read what the previous account signed). Then causes the
+ * request proves (tools, system, history) win over effects (newly dropped
+ * thinking).
  *
  * An otherwise unexplained miss that read part of the prompt, but no more
  * than the session's first call read, stopped at the prefix the session
@@ -306,6 +308,12 @@ export function classifyPromptCacheWarmMiss(
         (after.summary !== undefined && after.summary !== before.summary)))
   )
     return { class: "context_replaced", ...base };
+  if (
+    previous.connectionId !== null &&
+    current.connectionId !== null &&
+    previous.connectionId !== current.connectionId
+  )
+    return { class: "account_changed", ...base };
   if (before && after) {
     // Every build that fingerprints a request also records its release, so a
     // release on only one side means the other call came from an older build:
@@ -321,12 +329,6 @@ export function classifyPromptCacheWarmMiss(
   }
   if (promptCacheThinkingBlocksNewlyDropped(previous.observation, current.observation) > 0)
     return { class: "thinking_dropped", ...base };
-  if (
-    previous.connectionId !== null &&
-    current.connectionId !== null &&
-    previous.connectionId !== current.connectionId
-  )
-    return { class: "account_changed", ...base };
   if (!before || !after) return { class: "unobserved", ...base };
   const cached = current.cachedTokens ?? 0;
   const shared = baseline?.firstCallCachedTokens ?? 0;

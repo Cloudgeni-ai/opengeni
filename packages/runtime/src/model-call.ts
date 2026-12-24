@@ -30,6 +30,7 @@ export {
   sideFeatureRouteRunnable,
   withInferenceResidency,
 } from "./inference-residency";
+export { AnthropicSchemaEnforcementError } from "./anthropic-messages/errors";
 export {
   runSingleModelCall,
   SingleModelCallProviderError,

@@ -11,13 +11,11 @@ import { VercelSandboxSession } from "@openai/agents-extensions/sandbox/vercel";
 import { RunloopSandboxSession } from "@openai/agents-extensions/sandbox/runloop";
 import { DaytonaSandboxSession } from "@openai/agents-extensions/sandbox/daytona";
 import { CloudflareSandboxSession } from "@openai/agents-extensions/sandbox/cloudflare";
-import type { ChannelASession } from "./channel-a";
+import type { ChannelASession } from "./channel-a/types";
 import type { ProviderCommandOutput } from "./provider-command-session";
 import { parseExecResponseBanner } from "./exec-banner";
-import {
-  SynchronousCommandOutcomeUnknownError,
-  type SynchronousCommandPage,
-} from "./synchronous-command";
+import { type SynchronousCommandPage } from "./synchronous-command";
+import { SynchronousCommandOutcomeUnknownError } from "./errors";
 import { collectCloudflareCommandOutput } from "./cloudflare-command-output";
 import { boundDaytonaCommandProcess } from "./providers/daytona-command-binding";
 import { DaytonaFramedCommand } from "./providers/daytona-framed-command";

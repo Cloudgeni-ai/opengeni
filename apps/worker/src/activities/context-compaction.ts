@@ -1,3 +1,4 @@
+import { markEventLoopStep } from "@opengeni/observability";
 import { readReasoningConfiguration } from "@opengeni/codex";
 import {
   applyContextCompaction,
@@ -57,7 +58,7 @@ import {
   withAttachmentOccurrence,
   type AttachmentOccurrence,
 } from "./run-input";
-import { historyImagesToOmitForTurn } from "./retained-screenshots";
+import { historyImagesToOmitForTurn } from "./retained-screenshots/history-omission";
 import { TurnAttemptFencedError } from "./turn-attempt-fenced";
 import {
   compactionTrimFallbackReason,
@@ -312,6 +313,7 @@ export async function maybeCompactContext(
     observability?: CompactionObservability;
   } = {},
 ): Promise<MaybeCompactResult> {
+  markEventLoopStep("context compaction");
   if (options.codexCompactionMode === "remote_v2" && options.isCodexSubscriptionTurn !== true) {
     // Fail closed: a V2-locked session must never silently take the portable path
     // (mixed history shapes). Admission should have blocked this already.
@@ -631,7 +633,13 @@ async function summarizeTranscriptInBoundedRequests(
       ...(summaryBody === undefined ? [] : [buildSummaryItem(summaryBody)]),
       ...(await projectForWire(items.slice(from, end))),
     ];
-    if (!summarize.measureInputBytes) return prepareCompactionPromptInput(history, trimTo);
+    if (!summarize.measureInputBytes) {
+      return prepareCompactionPromptInput(
+        history,
+        trimTo,
+        settings.modelToolOutputTruncationTokens,
+      );
+    }
     const input = buildCompactionPromptInput(
       omitOpaqueArtifactsFromPortableCompactionHistory(history),
     );
@@ -1346,7 +1354,11 @@ export async function summarizeWithCodexOverflowTrimming(
   );
   const prefixTokens = Math.max(0, Math.ceil(summarize.estimatePrefixTokens?.() ?? 0));
   const initialBudget = Math.max(0, structuralBudget - prefixTokens);
-  let preparation = prepareCompactionPromptInput(activeHistory, initialBudget);
+  let preparation = prepareCompactionPromptInput(
+    activeHistory,
+    initialBudget,
+    settings.modelToolOutputTruncationTokens,
+  );
   // A checkpoint prompt without source history cannot summarize that history.
   // Do not let a plausible-sounding reply replace durable active context.
   const requireHistory = () => {
@@ -1375,7 +1387,11 @@ export async function summarizeWithCodexOverflowTrimming(
     const retryBudget = Math.floor(
       Math.min(initialBudget * 0.4, preparation.estimatedInputTokens * 0.4),
     );
-    preparation = prepareCompactionPromptInput(activeHistory, retryBudget);
+    preparation = prepareCompactionPromptInput(
+      activeHistory,
+      retryBudget,
+      settings.modelToolOutputTruncationTokens,
+    );
     requireHistory();
     return {
       summaryBody: await summarize(settings, preparation.input),

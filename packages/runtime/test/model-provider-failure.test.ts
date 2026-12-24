@@ -79,6 +79,27 @@ describe("model provider failure classes", () => {
     ).toMatchObject({ failureClass: "rate_limited" });
   });
 
+  test("an overflow in another provider's wording is a context overflow", () => {
+    for (const body of [
+      { code: "input_too_large", message: "Request rejected." },
+      {
+        message:
+          "This model's maximum prompt length is 131072 but the request contains 140000 tokens.",
+      },
+      {
+        message:
+          "The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).",
+      },
+    ]) {
+      expect(classifyModelProviderFailure(openai(400, body))).toMatchObject({
+        failureClass: "context_overflow",
+      });
+      expect(classifyModelProviderFailure(openai(429, body))).toMatchObject({
+        failureClass: "rate_limited",
+      });
+    }
+  });
+
   test("a streamed terminal is classified by its closed category", () => {
     const terminal = (error: Record<string, unknown>) =>
       new ResponsesStreamingTerminalError("response.failed", error);
@@ -126,6 +147,22 @@ describe("model provider failure classes", () => {
         ),
       ),
     ).toMatchObject({ failureClass: "connection_lost", evidence: "fetch_message" });
+    // Bun's codes for a stream or connection the provider ended over HTTP/2.
+    for (const code of ["HTTP2StreamReset", "HTTP2RefusedStream", "HTTP2GoAway"]) {
+      const lost = coded(`${code} fetching "https://models.example.test/v1/messages"`, code);
+      for (const error of [lost, new APIConnectionError({ cause: lost })]) {
+        const failure = classifyModelProviderFailure(error);
+        expect(failure).toMatchObject({
+          failureClass: "connection_lost",
+          evidence: "transport_code",
+        });
+        expect(isTransientModelProviderFailure(failure)).toBe(true);
+      }
+    }
+    // A protocol violation is a fault to look at, not a lost connection.
+    expect(
+      classifyModelProviderFailure(coded("HTTP2FrameSizeError fetching", "HTTP2FrameSizeError")),
+    ).toBeNull();
     // A name that does not exist is not an unreachable machine.
     expect(
       classifyModelProviderFailure(

@@ -13,7 +13,7 @@ import {
 } from "@opengeni/runtime";
 import type { Settings } from "@opengeni/config";
 
-import { startActivityHeartbeat, type currentActivityContext } from "../streaming";
+import type { currentActivityContext } from "../streaming";
 import { turnFailureOriginMetricFields } from "./failure-attribution";
 import { startTurnFinalizationMonitor } from "./finalization-monitor";
 import type { CodemodeTokenRenewalController } from "../codemode-token-renewal";
@@ -34,15 +34,13 @@ import { type ChannelASession } from "@opengeni/runtime/sandbox";
 import { createModelCheckpointMemoryCollector } from "../../model-checkpoint-memory-collector";
 import {
   makeMachineOpObserver,
-  recordSessionEventAppendPhase,
-  turnLifecycleMetricsFor,
   runtimeMetricsHooksForObservability,
-} from "../../observability-metrics";
-import {
-  maybePersistWarmWorkspaceSnapshot,
-  waitForWarmSnapshot,
-  type ResumedTurnSandbox,
-} from "../../sandbox-resume";
+} from "../../observability-metrics/runtime-hooks";
+import { recordSessionEventAppendPhase } from "../../observability-metrics/session-events";
+import { turnLifecycleMetricsFor } from "../../observability-metrics/turn-lifecycle";
+import { maybePersistWarmWorkspaceSnapshot } from "../../sandbox-resume/workspace-snapshot";
+import { waitForWarmSnapshot } from "../../sandbox-resume/readiness";
+import { type ResumedTurnSandbox } from "../../sandbox-resume/services";
 import { createTurnCredentialLeases } from "./credential-leases";
 import { coreCodexModelCallCompletedAt, finalizeCoreCodexUsage } from "./codex-core-settlement";
 import { finalizeCoreSubscriptionTurn } from "./subscription-core-settlement";
@@ -52,7 +50,11 @@ import { wakeSubscriptionCoreCodexWaitersAndDeliver } from "../subscription-core
 import { finalizeCoreClaudeTurn } from "./claude-core";
 import { drainPhysicalSandboxResumes } from "./sandbox-provision";
 import { keepChildResultReportedOnce, reportChildResultAtTurnEnd } from "./turn-end-child-result";
-import { isWorkerShutdownCancellation, safeErrorDiagnostic, safeErrorForTelemetry } from "./errors";
+import {
+  isWorkerShutdownCancellation,
+  safeErrorDiagnostic,
+  safeErrorForTelemetry,
+} from "./errors/diagnostics";
 import { handOffCloudIdentitiesToBackgroundCommands } from "./background-credential-handoff";
 import { CLOUD_IDENTITY_KEEP_MIN_REMAINING_SECONDS } from "../run-credentials";
 import {
@@ -133,8 +135,7 @@ export async function finalizeTurnAttempt(deps: TurnFinalizationDeps): Promise<v
   deps.eventing.heartbeatDetails = details;
   // Keep one heartbeat owner through all physical cleanup, with the same op
   // acknowledgements used during execution. It must no longer say "running".
-  if (deps.eventing.heartbeatTimer) clearInterval(deps.eventing.heartbeatTimer);
-  deps.eventing.heartbeatTimer = startActivityHeartbeat(deps.activityContext, details);
+  deps.eventing.heartbeat.run(details);
   const monitor = startTurnFinalizationMonitor({
     observability: deps.observability,
     ...(deps.turnFinalizationTimeoutMs === undefined
@@ -149,11 +150,8 @@ export async function finalizeTurnAttempt(deps: TurnFinalizationDeps): Promise<v
       }
     },
     requestWorkerDrain: deps.requestWorkerDrain,
-    releaseAttempt: () => {
-      deps.eventing.heartbeatsReleased = true;
-      if (deps.eventing.heartbeatTimer) clearInterval(deps.eventing.heartbeatTimer);
-      deps.eventing.heartbeatTimer = undefined;
-    },
+    // Nothing heartbeats again, so the engine recovers the attempt.
+    releaseAttempt: () => deps.eventing.heartbeat.close(),
     snapshotProgress: () => deps.sandboxState.snapshotInFlight?.tarProgress,
     outstandingWriters: () =>
       deps.eventing.toolCancellationFenceRef.current?.outstandingWriters?.() ?? [],
@@ -171,8 +169,7 @@ export async function finalizeTurnAttempt(deps: TurnFinalizationDeps): Promise<v
     await finalizeTurnAttemptSteps(deps, monitor);
   } finally {
     monitor.stop();
-    if (deps.eventing.heartbeatTimer) clearInterval(deps.eventing.heartbeatTimer);
-    deps.eventing.heartbeatTimer = undefined;
+    deps.eventing.heartbeat.close();
   }
 }
 

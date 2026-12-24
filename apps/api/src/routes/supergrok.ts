@@ -9,7 +9,7 @@ export { managedCookieHuman } from "./subscription-pool-access";
 import {
   requireOrganizationSubscriptionAdministrator,
   requireOrganizationSubscriptionMutationOrigin,
-} from "./codex";
+} from "./codex/authority";
 import {
   connectSubscriptionCoreXaiConnection,
   getSubscriptionCoreXaiOrganizationProjection,

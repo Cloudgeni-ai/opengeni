@@ -1,22 +1,21 @@
 //! Requests from handles, checked against each sandbox's generation.
 
+mod status;
+
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use compute_core::{
-    CreateRoom, DiskSpace, HoldId, Host, Input, Level, Priority, SandboxId, Size, SleepPolicy, Step,
+    CreateRoom, DiskSpace, HoldId, Host, Input, Level, Priority, Size, SleepPolicy,
 };
 use compute_engine::Engine;
 
 use crate::layout::{Images, Paths, sync_parent};
 use crate::observe::Cause;
 use crate::pool::{Shape, Sources, Start, Template, first_files};
-use crate::protocol::{
-    BlockedSandbox, CapacityStatus, CpuStatus, DiskStatus, FailedStep, HostStatus, Id,
-    MemoryStatus, SandboxConfig, SandboxStatus, SleepConfig, step_name,
-};
+use crate::protocol::{Id, SandboxConfig, SleepConfig};
 use crate::rootfs::Missing;
 use crate::state::{Change, Identity, Record, check_generation};
 use crate::step::images_of;
@@ -26,7 +25,7 @@ use super::disk::{AfterReading, Room, unwanted};
 use super::holds::{Write, hold_id};
 use super::observe::{By, Why};
 use super::remove::unmake;
-use super::{Command, Event, HostAgent, HostError, Reply, Slot, Waiter, Woke, unix_ms_now};
+use super::{Command, Event, HostAgent, HostError, Reply, Waiter, Woke, unix_ms_now};
 
 /// Replies to `reply` once the write in `outcome` has made a change
 /// durable, or with why the change was refused or could not be kept.
@@ -788,7 +787,9 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         if let Some(image) = config.image.filter(|image| !self.rootfs.has(*image)) {
             // Back from a disk reading, the image may have gone meanwhile:
             // the room is checked again, its own hold given back, before
-            // it is held for the fetch.
+            // it is held for the fetch. How long its disk will be is only
+            // known once the store told the image's size; the fetch checks
+            // that before it starts (see [`Self::image_sized`]).
             if let Err(error) = self.room_for(
                 id,
                 self.size(&config, None),
@@ -910,6 +911,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             | AfterReading::Claimed(..)
             | AfterReading::Fetch(..)
             | AfterReading::Sleep(..)
+            | AfterReading::Ready(..)
             | AfterReading::HandOff(..)
             | AfterReading::Grow(..) => None,
         });
@@ -1045,127 +1047,6 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             });
         });
     }
-
-    pub(super) fn status(&self) -> HostStatus {
-        let mut sandboxes: Vec<SandboxStatus> = self
-            .slots
-            .iter()
-            .filter_map(|(id, slot)| self.sandbox_status(*id, slot))
-            .collect();
-        sandboxes.sort_by_key(|sandbox| sandbox.id);
-        let steps = Step::ALL
-            .iter()
-            .map(|step| {
-                let mut stats = self.stats[step.index()];
-                stats.in_flight = self.core.in_flight(*step);
-                (step_name(*step).to_owned(), stats)
-            })
-            .collect();
-        #[cfg(target_os = "linux")]
-        let store_stalled_ms = self
-            .fetcher
-            .as_ref()
-            .and_then(|fetcher| fetcher.stalled_for())
-            .map(|stalled| u64::try_from(stalled.as_millis()).unwrap_or(u64::MAX));
-        #[cfg(not(target_os = "linux"))]
-        let store_stalled_ms = None;
-        HostStatus {
-            sandboxes,
-            steps,
-            available_memory: self.available_memory,
-            reclaimable_memory: self.core.reclaimable_memory(self.now()),
-            blocked: self
-                .blocked
-                .iter()
-                .map(|(id, problem)| BlockedSandbox {
-                    id: Id(*id),
-                    problem: problem.clone(),
-                    frozen_owner_epoch: self.frozen_owner(*id).map(|owner| owner.0),
-                })
-                .collect(),
-            capacity: self.core.capacity().map(|capacity| CapacityStatus {
-                total: capacity.budget,
-                reserved: capacity.reserved,
-                occupied: capacity.occupied,
-                free: capacity.free(),
-                awake: capacity.awake,
-            }),
-            cpu: self.core.cpu_capacity().map(|cpu| CpuStatus {
-                total: cpu.budget,
-                reserved: cpu.reserved,
-                free: cpu.free(),
-                vcpus: cpu.vcpus,
-            }),
-            disk: self.core.disk().map(|disk| {
-                let free = disk.free();
-                DiskStatus {
-                    available: disk.available.bytes,
-                    booked: disk.booked.bytes,
-                    reserve: disk.reserve.bytes,
-                    free: free.bytes,
-                    reclaimable: self.core.reclaimable_disk(self.now()),
-                    inodes_available: disk.available.inodes,
-                    inodes_booked: disk.booked.inodes,
-                    inodes_free: free.inodes,
-                }
-            }),
-            templates: {
-                let mut templates = self
-                    .warm
-                    .as_ref()
-                    .map(|warm| warm.pool.status())
-                    .unwrap_or_default();
-                self.ready.status(&mut templates, &self.ready_usage());
-                templates
-            },
-            store_stalled_ms,
-            unseen_activity: self.unseen_activity,
-            about: self.about.clone(),
-        }
-    }
-    /// One sandbox's state, as status reports it.
-    fn sandbox_status(&self, id: SandboxId, slot: &Slot<E::Vm>) -> Option<SandboxStatus> {
-        let view = self.core.sandbox(id)?;
-        let record = self.records.get(Id(id));
-        Some(SandboxStatus {
-            id: Id(id),
-            generation: record.as_ref().map_or(0, |record| record.generation),
-            owner_epoch: record
-                .as_ref()
-                .map_or(OwnerEpoch::FIRST.0, |record| record.owner_epoch),
-            revision: record.as_ref().map_or(0, |record| record.revision),
-            level: view.state.level.into(),
-            durability: view.state.durability.into(),
-            backed_up_ms: record.as_ref().and_then(|record| record.backed_up_ms),
-            memory_saved: view.state.keeps_programs(),
-            step: view.step.map(|step| step_name(step).to_owned()),
-            holds: view.holds,
-            launches: slot.launches,
-            resident_bytes: slot
-                .vm
-                .as_ref()
-                .and_then(|live| self.engine.resident_bytes(&live.vm).ok()),
-            unsavable: view.unsavable,
-            broken: view.broken,
-            waiting_for_room: self.core.room_needed(id),
-            paused_for_memory: view.paused_for_memory,
-            balloon_bytes: (view.balloon > 0).then_some(view.balloon),
-            memory: slot
-                .vm
-                .as_ref()
-                .and_then(|live| self.engine.memory_stats(&live.vm).ok())
-                .map(memory_status),
-            failed_step: slot.failed.as_ref().map(|(step, error)| FailedStep {
-                step: step_name(*step).to_owned(),
-                error: error.clone(),
-            }),
-        })
-    }
-}
-
-/// What the API reports of a VM cgroup's memory counters.
-fn memory_status(stats: compute_engine::MemoryStats) -> MemoryStatus {
-    MemoryStatus::new(stats.zswpout, stats.zswpin, stats.pressure_some_avg10)
 }
 
 /// The refusal of a sleep, or hand-off, that needs sandbox `id`'s VM

@@ -4,7 +4,7 @@ import { acquireSharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { createDb, createSession, getSessionTurn } from "@opengeni/db";
-import { acceptSessionUserMessageWithOutcome } from "../src/domain/sessions";
+import { acceptSessionUserMessageWithOutcome } from "../src/domain/sessions/accept-message";
 
 test("a sent message freezes its normalized time zone on the accepted turn", async () => {
   const shared = await acquireSharedTestDatabase("core-message-time-zone-admission");

@@ -8,7 +8,7 @@ const sessionEntry = join(packageRoot, "src/session.ts");
 function importSpecifiersOf(source: string): string[] {
   const specifiers: string[] = [];
   const pattern =
-    /(?:import|export)\b[^;]*?from\s*["']([^"']+)["']|(?:^|\n)\s*import\s*["']([^"']+)["']/g;
+    /(?:import|export)\b[^;]*?[\s}*]from\s*["']([^"']+)["']|(?:^|\n)\s*import\s*["']([^"']+)["']/g;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(source)) !== null) {
     const specifier = match[1] ?? match[2];
@@ -276,7 +276,17 @@ describe("session-only entry", () => {
     expect(reactSources.some((id) => id.endsWith("/src/lib/error-message-text.ts"))).toBe(true);
     // Images that failed while their server was unreachable load again (React only).
     expect(reactSources.some((id) => id.endsWith("/src/lib/image-load-recovery.ts"))).toBe(true);
-    expect(reactSources.length).toBe(82);
+    // The ids of rows drawn for a message just sent here (a type-only import).
+    expect(reactSources.some((id) => id.endsWith("/src/timeline/own-send.ts"))).toBe(true);
+    // Pure wording for an update the chat could not take in, shared with native (types only).
+    expect(reactSources.some((id) => id.endsWith("/src/timeline/refused-update-copy.ts"))).toBe(
+      true,
+    );
+    // Clock times in notices and failure texts (a formatter, a type-only import).
+    expect(reactSources.some((id) => id.endsWith("/src/lib/clock-time.ts"))).toBe(true);
+    // Saving a draft edit as the page goes away (an event listener, no imports).
+    expect(reactSources.some((id) => id.endsWith("/src/lib/page-leave.ts"))).toBe(true);
+    expect(reactSources.length).toBe(149);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);

@@ -724,6 +724,12 @@ describe("account deletion confirmation under an unkeyed transport", () => {
     expect(accountDeletionConfirmationSettled(failed, unkeyed)).toBe(false);
   });
 
+  test("a confirmation whose recipient the provider refused is not retried", () => {
+    const refused = { status: "failed", errorClass: "recipient_refused" } as const;
+    expect(accountDeletionConfirmationSettled(refused, keyed)).toBe(true);
+    expect(accountDeletionConfirmationSettled(refused, unkeyed)).toBe(true);
+  });
+
   test("an ambiguous confirmation is retried under a key but never repeated without one", () => {
     const unknown = { status: "outcome_unknown", errorClass: "transport_error" } as const;
     expect(accountDeletionConfirmationSettled(unknown, keyed)).toBe(false);

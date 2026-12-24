@@ -3,7 +3,7 @@ import { act, useState } from "react";
 
 import { ChatComposer } from "../src/components/chat-composer";
 import type { ChatComposerMessages } from "../src/composer-messages";
-import type { ComposerState } from "../src/hooks/use-composer";
+import type { ComposerState } from "../src/hooks/use-composer/types";
 import { registerDom, renderComponent, type RenderedComponent } from "./render-hook";
 
 registerDom();

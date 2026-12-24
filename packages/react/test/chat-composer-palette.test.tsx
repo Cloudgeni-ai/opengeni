@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ChatComposer } from "../src/components/chat-composer";
-import type { ComposerState } from "../src/hooks/use-composer";
+import type { ComposerState } from "../src/hooks/use-composer/types";
 import type { SlashCommandContext } from "../src/hooks/use-slash-commands";
 import { fakeClient, SESSION_ID, WORKSPACE_ID } from "./fake-client";
 import { registerDom } from "./render-hook";

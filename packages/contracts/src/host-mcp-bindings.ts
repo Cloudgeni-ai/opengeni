@@ -1,13 +1,9 @@
 import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
-export { HostMcpCreateSelections, type HostMcpCreateSelection } from "./index";
-import {
-  McpServerConnectionRef,
-  SessionTenancyVisibility,
-  ManagedUserResourceGrantMode,
-  stableJson,
-} from "./index";
+export { HostMcpCreateSelections, type HostMcpCreateSelection } from "./sessions/creation";
+import { McpServerConnectionRef } from "./connections/mcp-accounts";
+import { SessionTenancyVisibility, ManagedUserResourceGrantMode } from "./access/user-resources";
 import { ConnectionUseAuthoritySnapshot } from "./connection-authority";
 import { ExternalIdentity } from "./external-identities";
 export const HostMcpOwnerSubject = /* @__PURE__ */ defineSchema(() =>
@@ -30,8 +26,13 @@ export const HostMcpBindingDefinition = /* @__PURE__ */ defineSchema(() =>
         .url()
         .max(4096)
         .refine((value) => {
-          const url = new URL(value);
-          return url.protocol === "https:" && !url.username && !url.password && !url.hash;
+          // Zod runs this check even when `.url()` already refused the value.
+          try {
+            const url = new URL(value);
+            return url.protocol === "https:" && !url.username && !url.password && !url.hash;
+          } catch {
+            return false;
+          }
         }, "Host binding requires an HTTPS destination without userinfo or fragment")
         .transform((value) => new URL(value).toString()),
       connectionRef: McpServerConnectionRef,
@@ -55,64 +56,6 @@ export const HostMcpBindingDefinition = /* @__PURE__ */ defineSchema(() =>
     }),
 );
 export type HostMcpBindingDefinition = z.infer<typeof HostMcpBindingDefinition>;
-
-/** Configuration ceiling, never execution authority. The complete destination
- * and provider/scope/resource selection stay exact; only the account identifier
- * is chosen by a captured owner grant in explicit accepted-turn mode. */
-export type HostMcpBindingSelection = {
-  serverId: string;
-  destinationUrl: string;
-  connectionRef: McpServerConnectionRef;
-};
-
-export function hostMcpBindingMatchesSelection(
-  binding: { id: string; generation: number; definition: HostMcpBindingDefinition },
-  selection: HostMcpBindingSelection,
-): boolean {
-  const parsed = McpServerConnectionRef.safeParse(selection.connectionRef);
-  if (!parsed.success || !parsed.data.hostBinding) return false;
-  const { hostBinding, ...configuredRef } = parsed.data;
-  const definition = HostMcpBindingDefinition.safeParse(binding.definition);
-  if (!definition.success) return false;
-  let destinationUrl: string;
-  try {
-    destinationUrl = new URL(selection.destinationUrl).toString();
-  } catch {
-    return false;
-  }
-  if (
-    selection.serverId !== definition.data.serverId ||
-    destinationUrl !== definition.data.destinationUrl
-  )
-    return false;
-  if ("selection" in hostBinding) {
-    const { connectionId: _connectionId, ...selectedRef } = definition.data.connectionRef;
-    return stableJson(configuredRef) === stableJson(selectedRef);
-  }
-  return (
-    binding.id === hostBinding.bindingId &&
-    binding.generation === hostBinding.generation &&
-    stableJson(configuredRef) === stableJson(definition.data.connectionRef)
-  );
-}
-
-export const HostMcpBinding = /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      id: primitives.uuid,
-      accountId: primitives.uuid,
-      workspaceId: primitives.uuid,
-      ownerSubjectId: HostMcpOwnerSubject,
-      authorizationRevision: primitives.positiveInteger.safe(),
-      generation: primitives.positiveInteger.safe(),
-      status: z.enum(["active", "revoked"]),
-      definition: HostMcpBindingDefinition,
-      createdAt: primitives.string.datetime({ offset: true }),
-      revokedAt: primitives.string.datetime({ offset: true }).nullable(),
-    })
-    .strict(),
-);
-export type HostMcpBinding = z.infer<typeof HostMcpBinding>;
 
 export const CreateHostMcpBindingRequest = /* @__PURE__ */ defineSchema(() =>
   z
@@ -181,26 +124,6 @@ export const IssueHostMcpDelegationRequest = /* @__PURE__ */ defineSchema(() =>
     .strict(),
 );
 export type IssueHostMcpDelegationRequest = z.infer<typeof IssueHostMcpDelegationRequest>;
-
-export const HostMcpDelegation = /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      id: primitives.uuid,
-      accountId: primitives.uuid,
-      workspaceId: primitives.uuid,
-      ownerSubjectId: HostMcpOwnerSubject,
-      ownerAuthorizationRevision: primitives.positiveInteger.safe(),
-      bindingId: primitives.uuid,
-      bindingGeneration: primitives.positiveInteger.safe(),
-      grant: HostMcpDelegationGrant,
-      generation: primitives.positiveInteger.safe(),
-      status: z.enum(["active", "revoked"]),
-      createdAt: primitives.string.datetime({ offset: true }),
-      revokedAt: primitives.string.datetime({ offset: true }).nullable(),
-    })
-    .strict(),
-);
-export type HostMcpDelegation = z.infer<typeof HostMcpDelegation>;
 
 /** Internal admission evidence, not a caller-supplied permission or credential.
  * Persistence must construct this from live authenticated authority and freeze
@@ -295,27 +218,3 @@ export const HostMcpAcceptedAuthority = /* @__PURE__ */ defineSchema(() =>
     }),
 );
 export type HostMcpAcceptedAuthority = z.infer<typeof HostMcpAcceptedAuthority>;
-
-/** Credential-free selection frozen on one immutable scheduled-task revision. */
-export const HostMcpTaskAuthority = /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      version: z.literal(1),
-      accountId: primitives.uuid,
-      workspaceId: primitives.uuid,
-      taskId: primitives.uuid,
-      taskAuthorityRevision: primitives.positiveInteger.safe(),
-      taskExecutionDigest: primitives.string.regex(/^[0-9a-f]{64}$/),
-      ownerSubjectId: HostMcpOwnerSubject,
-      ownerOrganizationMembershipId: primitives.uuid,
-      ownerMembershipAuthorizationRevision: primitives.positiveInteger.safe(),
-      bindingId: primitives.uuid,
-      bindingGeneration: primitives.positiveInteger.safe(),
-      delegationId: primitives.uuid,
-      delegationGeneration: primitives.positiveInteger.safe(),
-      definition: HostMcpBindingDefinition,
-      context: SessionTenancyVisibility,
-    })
-    .strict(),
-);
-export type HostMcpTaskAuthority = z.infer<typeof HostMcpTaskAuthority>;

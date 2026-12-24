@@ -11,16 +11,13 @@ import {
 } from "@opengeni/contracts";
 import {
   AppServerChecksUnavailableError,
-  AppServerError,
   appServerAccountRouteBindings,
-  appServerManifestOf,
-  appServerOutboundFetch,
-  appServerToolValue,
   appServerViewerMayUse,
-  requireAppServerPublishable,
   routeAppServerTool,
-  type AppServerDeps,
-} from "../src/app-server/service";
+} from "../src/app-server/tool-routes";
+import { AppServerError, type AppServerDeps } from "../src/app-server/context";
+import { appServerManifestOf, requireAppServerPublishable } from "../src/app-server/publish";
+import { appServerOutboundFetch, appServerToolValue } from "../src/app-server/host-calls";
 import { mintAppServerRunToken, verifyAppServerRunToken } from "../src/app-server/token";
 import { parseAppPackageWithServer, portableServerTools } from "../src/app-packages/server";
 import {
@@ -293,6 +290,36 @@ describe("app server tool routing", () => {
     // Without the capability list the server is refused, not assumed workspace-wide.
     const { capabilityServers: _omitted, ...unknownOrigin } = inventory;
     expect(() => route("weather", "forecast", unknownOrigin)).toThrow(/act as a person/);
+  });
+
+  test("a granted personal account route runs on its connector's shared account", () => {
+    // The app's principal sees only shared accounts: the granting person's
+    // own route isn't in its inventory, so the grant names its connector.
+    const service: SiteToolAccountInventory = {
+      ...inventory,
+      accounts: inventory.accounts.filter((account) => account.shared === true),
+    };
+    const personal = [{ serverId: "linear__mine", toolName: "list_issues" }];
+    expect(() =>
+      routeAppServerTool(service, personal, { serverId: "linear__mine", toolName: "list_issues" }),
+    ).toThrow(/isn't available/);
+    expect(
+      routeAppServerTool(
+        service,
+        personal,
+        { serverId: "linear__mine", toolName: "list_issues" },
+        { linear__mine: "linear" },
+      ),
+    ).toEqual({ serverId: "linear__team", toolName: "list_issues" });
+    // Still only declared tools.
+    expect(() =>
+      routeAppServerTool(
+        service,
+        personal,
+        { serverId: "linear__mine", toolName: "delete_issue" },
+        { linear__mine: "linear" },
+      ),
+    ).toThrow(/doesn't declare/);
   });
 });
 

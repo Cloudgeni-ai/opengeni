@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { describe, expect, spyOn, test } from "bun:test";
 import {
   MODEL_ATTACHMENT_CATALOG_MARKER,
@@ -21,9 +22,9 @@ import { join } from "node:path";
 import sharp from "sharp";
 import {
   MAX_AUTOMATIC_PROVIDER_RECOVERIES,
-  agentRunFailurePayload,
   providerRecoveryResult,
-} from "../src/activities/agent-turn/errors";
+} from "../src/activities/agent-turn/errors/provider-recovery";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
 import { modelAttachmentInputPolicyForTurn } from "../src/activities/agent-turn/tool-policy";
 import {
   ATTACHED_FILES_GUIDANCE,
@@ -497,6 +498,7 @@ describe("turnInput attachment projection", () => {
           occurredAt: "2026-08-13T00:00:00.000Z",
         },
         {
+          toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
           turnId: "00000000-0000-4000-8000-000000000033",
           fileAuthority: { accountId: ACCOUNT_ID, subjectId: SUBJECT_ID },
           providerApi: "responses",
@@ -571,6 +573,7 @@ describe("turnInput attachment projection", () => {
           occurredAt: "2026-08-09T00:00:00.000Z",
         },
         {
+          toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
           turnId: "00000000-0000-4000-8000-000000000043",
           fileAuthority: { accountId: ACCOUNT_ID, subjectId: SUBJECT_ID },
           providerApi: "responses",
@@ -638,6 +641,7 @@ describe("turnInput attachment projection", () => {
           occurredAt: "2026-07-19T00:00:00.000Z",
         },
         {
+          toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
           turnId: "00000000-0000-4000-8000-000000000053",
           fileAuthority: { accountId: ACCOUNT_ID, subjectId: SUBJECT_ID },
           providerApi: "responses",
@@ -718,6 +722,7 @@ describe("turnInput attachment projection", () => {
           occurredAt: "2026-10-25T00:00:00.000Z",
         },
         {
+          toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
           turnId: "00000000-0000-4000-8000-000000000065",
           fileAuthority: { accountId: ACCOUNT_ID, subjectId: SUBJECT_ID },
           providerApi: "responses",
@@ -812,6 +817,7 @@ describe("turnInput attachment projection", () => {
           occurredAt: "2026-08-04T00:00:00.000Z",
         },
         {
+          toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
           turnId: "00000000-0000-4000-8000-000000000059",
           fileAuthority: { accountId: ACCOUNT_ID, subjectId: SUBJECT_ID },
           providerApi: "responses",
@@ -888,12 +894,14 @@ describe("turnInput attachment projection", () => {
 
     try {
       await turnInput({} as Database, runtime, {}, trigger, {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
         turnId: projectedTurnId,
         fileAuthority: { accountId: ACCOUNT_ID, subjectId: SUBJECT_ID },
         recovering: true,
         providerApi: "responses",
       });
       await turnInput({} as Database, runtime, {}, trigger, {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
         turnId: laterTurnId,
         fileAuthority: { accountId: ACCOUNT_ID, subjectId: SUBJECT_ID },
         providerApi: "responses",
@@ -910,6 +918,7 @@ describe("turnInput attachment projection", () => {
         "Filesystem discontinuity: a person selected an empty workspace. Never replay unknown effects.";
       const prepareWithWarning = () =>
         turnInput({} as Database, runtime, {}, trigger, {
+          toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
           turnId: laterTurnId,
           fileAuthority: { accountId: ACCOUNT_ID, subjectId: SUBJECT_ID },
           providerApi: "responses",
@@ -960,6 +969,7 @@ describe("turnInput attachment projection", () => {
       // the turn's input, after the stored history it leaves unchanged.
       const attendanceNote = "[Opengeni attendance]\nA person is now present in this chat.";
       await turnInput({} as Database, runtime, {}, trigger, {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
         turnId: laterTurnId,
         fileAuthority: { accountId: ACCOUNT_ID, subjectId: SUBJECT_ID },
         providerApi: "responses",

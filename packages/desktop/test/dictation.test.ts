@@ -29,6 +29,7 @@ import {
   type DictationTarget,
 } from "../src/main/dictation";
 import { handleDictationIpc, parseDictationReport } from "../src/main/dictation/ipc";
+import { DICTATION_HUD_HTML } from "../src/main/dictation/hud-page";
 import { linuxPasteArguments, linuxPasteTool } from "../src/main/dictation/linux";
 import { macKeyWatchArgument, parseKeyLine } from "../src/main/dictation/mac";
 import { ENGLISH_DICTATION_WORDS, type DictationWords } from "../src/main/dictation/words";
@@ -1479,9 +1480,119 @@ describe("dictation platforms", () => {
   });
 
   test("the window's buttons name an action", () => {
-    expect(hudAction("data:text/html,x#retry/123")).toBe("retry");
-    expect(hudAction("data:text/html,x#nothing/1")).toBeNull();
-    expect(hudAction("data:text/html,x")).toBeNull();
+    expect(hudAction("retry")).toBe("retry");
+    expect(hudAction("nothing")).toBeNull();
+    expect(hudAction(200)).toBeNull();
+  });
+});
+
+describe("the dictation pill's window", () => {
+  test("lets its hidden page be throttled on Windows only, where it otherwise takes no press when shown again", () => {
+    for (const platform of ["win32", "darwin", "linux"] as const) {
+      FakeBrowserWindow.made = [];
+      const hud = new DictationHud(platform);
+      hud.show({ kind: "transcribing", label: null });
+      expect(FakeBrowserWindow.made[0]!.options).toMatchObject({
+        focusable: false,
+        webPreferences: { backgroundThrottling: platform === "win32" },
+      });
+      hud.destroy();
+    }
+  });
+});
+
+describe("the dictation pill's buttons", () => {
+  /** The pill's page script, run against just enough of a document to press its buttons. */
+  function hudPage() {
+    const script = /<script>([\s\S]*)<\/script>/u.exec(DICTATION_HUD_HTML)![1]!;
+    class Element extends EventTarget {
+      className = "";
+      innerHTML = "";
+      title = "";
+      style = {};
+      children: Element[] = [];
+      private text = "";
+      get textContent() {
+        return this.text;
+      }
+      set textContent(text: string) {
+        this.text = text;
+        this.children = [];
+      }
+      get childElementCount() {
+        return this.children.length;
+      }
+      append(...nodes: Element[]) {
+        this.children.push(...nodes);
+      }
+      setAttribute() {}
+      querySelectorAll() {
+        return [];
+      }
+      getBoundingClientRect() {
+        return { width: 200 };
+      }
+    }
+    const pill = new Element();
+    const run = new Function("document", `${script}\nreturn (code) => eval(code);`)({
+      getElementById: () => pill,
+      createElement: () => new Element(),
+    }) as (code: string) => unknown;
+    const find = (node: Element, name: string): Element | undefined =>
+      node.title === name || node.textContent === name
+        ? node
+        : node.children.map((child) => find(child, name)).find(Boolean);
+    return {
+      run,
+      press: (name: string) => find(pill, name)!.dispatchEvent(new Event("click")),
+    };
+  }
+
+  test("tell what they do on every press, in the first show and later ones", async () => {
+    FakeBrowserWindow.made = [];
+    const page = hudPage();
+    FakeWebContents.answer = async (code) => page.run(code);
+    const logged: string[] = [];
+    const hud = new DictationHud("linux", () => ENGLISH_DICTATION_WORDS, {
+      log: (message) => logged.push(message),
+    });
+    const told: DictationHudAction[] = [];
+    hud.onAction((action) => {
+      told.push(action);
+      if (action === "retry") throw new Error("no");
+    });
+    const words = ENGLISH_DICTATION_WORDS;
+    const press = async (name: string) => {
+      page.press(name);
+      await wait(5);
+    };
+    try {
+      for (const _show of [1, 2]) {
+        told.length = 0;
+        hud.show({ kind: "transcribing", label: null });
+        await wait(5);
+        await press(words.cancel);
+        hud.show({
+          kind: "notice",
+          tone: "error",
+          message: "It failed",
+          actions: ["retry", "settings", "dismiss"],
+        });
+        await wait(5);
+        // A button whose action fails leaves the others working.
+        await press(words.retry);
+        await press(words.settings ?? "");
+        await press(words.close);
+        expect(told).toEqual(["cancel", "retry", "settings", "dismiss"]);
+        hud.show({ kind: "hidden" });
+        await wait(5);
+      }
+      expect(FakeBrowserWindow.made).toHaveLength(1);
+      expect(logged).toHaveLength(2);
+    } finally {
+      hud.destroy();
+      FakeWebContents.answer = async () => 200;
+    }
   });
 });
 

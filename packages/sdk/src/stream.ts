@@ -130,13 +130,7 @@ export async function* streamSessionEvents(
       everConnected = true;
       failedAttempts = 0;
       delayMs = baseDelayMs;
-      try {
-        options.onOpen?.();
-      } catch {
-        // A notification observer cannot own or interrupt the event transport.
-      }
-      await runBeforeLive(options.beforeLive, beforeLiveTimeoutMs, signal);
-      options.onStateChange?.("live");
+      await goLive(body, options, beforeLiveTimeoutMs);
       for await (const message of parseSseStream(
         withStreamInactivityTimeout(body, heartbeatTimeoutMs, signal),
       )) {
@@ -191,6 +185,30 @@ export async function* streamSessionEvents(
     }
     await sleep(jitteredDelay(delayMs, jitterRatio), signal);
     delayMs = Math.min(Math.max(delayMs * 2, baseDelayMs), maxDelayMs);
+  }
+}
+
+/**
+ * Reconcile an open stream and report it live. Nothing reads the body yet, so
+ * a failure here cancels it; otherwise its connection would stay open while
+ * the stream reconnects on a new one.
+ */
+async function goLive(
+  body: ReadableStream<Uint8Array>,
+  options: Omit<StreamSessionEventsOptions, "after">,
+  beforeLiveTimeoutMs: number,
+): Promise<void> {
+  try {
+    options.onOpen?.();
+  } catch {
+    // A notification observer cannot own or interrupt the event transport.
+  }
+  try {
+    await runBeforeLive(options.beforeLive, beforeLiveTimeoutMs, options.signal);
+    options.onStateChange?.("live");
+  } catch (error) {
+    void body.cancel(error).catch(() => {});
+    throw error;
   }
 }
 
@@ -412,8 +430,7 @@ export async function* reconnectingCursorStream<Cursor, Event>(input: {
       everConnected = true;
       failures = 0;
       delayMs = baseDelayMs;
-      await runBeforeLive(options.beforeLive, beforeLiveTimeoutMs, signal);
-      options.onStateChange?.("live");
+      await goLive(body, options, beforeLiveTimeoutMs);
       for await (const message of parseSseStream(
         withStreamInactivityTimeout(body, heartbeatTimeoutMs, signal),
       )) {

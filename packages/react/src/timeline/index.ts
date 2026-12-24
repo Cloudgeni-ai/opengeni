@@ -16,21 +16,15 @@
    -------------------------------------------------------------------------- */
 
 // projection
-export {
-  automationRunOutcomesOnly,
-  buildTimeline,
-  creditExhaustedFromEvents,
-  creditRefusalFromEvents,
-  extractSessionRef,
-  groupTimeline,
-  sessionStatusFromEvents,
-  mcpToolLeaf,
-  timelineLivePause,
-  timelinePauseSpans,
-  toolDisplayName,
-  toolMatchesLeaf,
-} from "./projection";
-export type { GroupTimelineOptions, TimelineLivePause, TimelinePauseSpan } from "./projection";
+export { automationRunOutcomesOnly } from "./projection/quiet-runs";
+export { buildTimeline, mcpToolLeaf, toolDisplayName, toolMatchesLeaf } from "./projection";
+export { creditExhaustedFromEvents, creditRefusalFromEvents } from "./projection/usage-limits";
+export { extractSessionRef } from "./projection/workers";
+export { groupTimeline } from "./projection/grouping";
+export { sessionStatusFromEvents } from "./projection/session-status";
+export { timelineLivePause, timelinePauseSpans } from "./projection/pauses";
+export type { GroupTimelineOptions } from "./projection/grouping";
+export type { TimelineLivePause, TimelinePauseSpan } from "./projection/pauses";
 export { useTimelinePauses } from "./use-timeline-pauses";
 
 // item types

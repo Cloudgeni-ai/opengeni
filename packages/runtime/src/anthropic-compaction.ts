@@ -1,9 +1,9 @@
 import type { ModelRequest } from "@openai/agents";
-import type { ResolvedModelProvider } from "@opengeni/config";
+import type { ClaudeNativeModelProfile, ResolvedModelProvider } from "@opengeni/config";
 import { AnthropicMessagesModel } from "./anthropic-messages";
 import { TOOL_CALL_RESULT_TYPE_BY_CALL_TYPE } from "./history-sanitizer";
 import { toolCallIdFromSdkItem } from "./tool-call-identity";
-import type { CompactionItem } from "./context-compaction";
+import type { CompactionItem } from "./compaction/items";
 import { PREPARED_COMPACTION_TEXT_ONLY_INSTRUCTION } from "./prepared-compaction-request";
 
 export type AnthropicCompactionOptions = {
@@ -101,10 +101,19 @@ export function anthropicCompactionRequest(
   };
 }
 
-export function createAnthropicCompactionSizer(provider: ResolvedModelProvider, model: string) {
-  const transport = new AnthropicMessagesModel(provider, model, (async () => {
-    throw new Error("A compaction size check must never dispatch inference");
-  }) as unknown as typeof fetch);
+export function createAnthropicCompactionSizer(
+  provider: ResolvedModelProvider,
+  model: string,
+  profile?: ClaudeNativeModelProfile,
+) {
+  const transport = new AnthropicMessagesModel(
+    provider,
+    model,
+    (async () => {
+      throw new Error("A compaction size check must never dispatch inference");
+    }) as unknown as typeof fetch,
+    profile,
+  );
   return async (input: CompactionItem[], options: AnthropicCompactionOptions) =>
     (await transport.measureRequest(anthropicCompactionRequest(input, options))).requestBytes;
 }

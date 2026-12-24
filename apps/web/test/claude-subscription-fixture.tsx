@@ -10,12 +10,14 @@ import { createRoot } from "react-dom/client";
 import { Toaster } from "@opengeni/react/app/components/toaster";
 import {
   PROVIDER_CONNECTION_CONFIGS,
+  type ProviderConnectionView,
+} from "../src/components/ai-gateway-connection/providers";
+import {
   ProviderConnectPage,
   ProviderConnectionPage,
-  ProviderConnectionRow,
-  useProviderConnection,
-  type ProviderConnectionView,
-} from "../src/components/ai-gateway-connection";
+} from "../src/components/ai-gateway-connection/connection-pages";
+import { ProviderConnectionRow } from "../src/components/ai-gateway-connection/provider-status";
+import { useProviderConnection } from "../src/components/ai-gateway-connection/use-provider-connection";
 import { useOrganizationProviderConnection } from "../src/components/organization-model-provider-connection";
 import { ACCOUNT_COLUMNS } from "../src/components/models/codex-models";
 import { RowList } from "@opengeni/react/ui/list-row";

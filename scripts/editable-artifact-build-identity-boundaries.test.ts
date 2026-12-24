@@ -108,7 +108,7 @@ const allowed = new Map<string, readonly AllowedComparison[]>([
     ],
   ],
   [
-    "packages/core/src/domain/editable-artifacts/service.ts",
+    "packages/core/src/domain/editable-artifacts/service-snapshots.ts",
     [
       {
         expression: "existing.kernelVersion === candidate.kernelVersion",
@@ -135,7 +135,7 @@ const allowed = new Map<string, readonly AllowedComparison[]>([
     ],
   ],
   [
-    "packages/db/src/editable-artifacts.ts",
+    "packages/db/src/editable-artifacts/commit-validation.ts",
     [
       {
         expression: "transaction.kernelVersion !== receipt.kernelVersion",

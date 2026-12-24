@@ -1,12 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { SetupConnectionState, SetupReadiness } from "@opengeni/sdk";
 
+import { enableHref, parseEnableSearch } from "@/lib/enable-route";
 import {
   connectControlOf,
-  enableHref,
   enableStage,
   orderedConnections,
-  parseEnableSearch,
   requiredSummary,
   turnOnBlocker,
   withRequiredProviders,

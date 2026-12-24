@@ -55,7 +55,6 @@
   --color-fg: var(--og-color-fg);
   --color-fg-label: var(--og-color-fg-label);
   --color-fg-muted: var(--og-color-fg-muted);
-  --color-fg-subtle: var(--og-color-fg-subtle);
 
   --color-brand: var(--og-color-accent);
   --color-brand-strong: var(--og-color-accent-deep);
@@ -208,6 +207,35 @@
    replacing it. Transparent rows and menu items use `hover:bg-hover`. */
 @utility hover-layer {
   background-image: linear-gradient(var(--og-color-hover), var(--og-color-hover));
+  --_og-fg-subtle: var(--og-color-fg-muted);
+}
+
+/* What quiet text is on each surface, for the generic names: the rule and its
+   reasons are in styles.css ("What quiet text is on each surface"). Inline, so
+   the choice is made where the text is, not once on the page root. */
+@theme inline {
+  --color-fg-subtle: var(--_og-fg-subtle, var(--og-color-fg-subtle));
+}
+@utility bg-surface-3 {
+  --_og-fg-subtle: var(--og-color-fg-muted);
+}
+@utility bg-selection {
+  --_og-fg-subtle: var(--og-color-fg-muted);
+}
+@utility bg-hover {
+  --_og-fg-subtle: var(--og-color-fg-muted);
+}
+@utility bg-canvas {
+  --_og-fg-subtle: initial;
+}
+@utility bg-bg {
+  --_og-fg-subtle: initial;
+}
+@utility bg-surface {
+  --_og-fg-subtle: initial;
+}
+@utility bg-surface-2 {
+  --_og-fg-subtle: initial;
 }
 
 /* The rail surface and the signed-out page surface. Both are solid: no
@@ -328,6 +356,16 @@
   ):focus-visible:not(.og-root textarea):not(.og-model-policy-search-input):not([data-slot="button"]):not(.connector-control):not([role^="menuitem"]) {
     border-radius: var(--og-radius-sm);
   }
+}
+
+/* The scrolling review keeps its keyboard ring on its frame, inside the card
+   and clear of its edge cues, and leaves nested controls their own. */
+.og-review-scroll-frame:has(> [data-og-review-body]:focus-visible) {
+  margin-block: -4px;
+  padding-block: 4px;
+  border-radius: var(--og-radius-sm);
+  outline: 2px solid color-mix(in oklch, var(--og-color-accent) 55%, transparent);
+  outline-offset: -3px;
 }
 
 /* Connector controls own a bounded inset ring, so adjacent actions never overlap. */

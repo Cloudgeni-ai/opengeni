@@ -19,13 +19,13 @@ import { and, asc, eq, gt, inArray, isNull, or } from "drizzle-orm";
 import type { Database, SessionActivityDatabase } from "./database";
 import { LOSSLESS_CONTENT_CODEC_VERSION } from "./lossless-json";
 import { flushSessionRealtimeTranscriptTailInTransaction } from "./session-realtime-context";
+import { evaluateSessionControl } from "./session-control/effective-control";
 import {
-  evaluateSessionControl,
   lockSessionEventWriteRows,
   type SequencedSessionRow,
   selectSequencedSessionRows,
-  registerSessionWorkflowWakeInTransaction,
-} from "./session-control";
+} from "./session-control/write-lock";
+import { registerSessionWorkflowWakeInTransaction } from "./session-control/wakes";
 import {
   loadPendingRealtimeToolApprovalsInTransaction,
   mirrorSessionRealtimeContextInTransaction,
@@ -36,6 +36,7 @@ import {
 import { claimAnsweredAgentCallForRealtimeInTransaction } from "./agent-calls";
 import { endSessionRealtimePreparationsInTransaction } from "./session-realtime-preparation";
 import * as schema from "./schema";
+import type { TurnAppActionGrant } from "./session-admin-access";
 
 export { sessionRealtimeIsActiveInTransaction } from "./session-realtime-state";
 
@@ -158,6 +159,8 @@ export type EndSessionRealtimeInput = Omit<RenewSessionRealtimeInput, "leaseMs" 
   reason: Extract<SessionRealtimeEndReason, "user_stop" | "browser_unload">;
   /** The ending person's own label (their email), so the flushed tail names its sender. */
   ownerSubjectLabel?: string | null | undefined;
+  /** What the ending person's request may do through app actions, for the flushed tail's turn. */
+  appActionGrant?: TurnAppActionGrant | null | undefined;
 };
 
 export type AssertSessionRealtimeOwnerInput = Omit<
@@ -334,7 +337,10 @@ async function endWithEvent(
   row: RealtimeRow,
   reason: SessionRealtimeEndReason,
   now: Date,
-  ownerSubjectLabel?: string | null,
+  owner: Pick<EndSessionRealtimeInput, "ownerSubjectLabel" | "appActionGrant"> & {
+    /** Without a request, whether the hand-off keeps the call's own access; default true. */
+    inheritAppActionGrant?: boolean;
+  } = {},
 ): Promise<{
   mode: SessionRealtimeMode;
   eventId: string;
@@ -371,7 +377,9 @@ async function endWithEvent(
     sessionId: session.id,
     realtimeId: ended.id,
     ownerSubjectId: ended.ownerSubjectId,
-    ownerSubjectLabel,
+    ownerSubjectLabel: owner.ownerSubjectLabel,
+    appActionGrant: owner.appActionGrant,
+    inheritAppActionGrant: owner.inheritAppActionGrant ?? true,
     now,
   });
   const workflowWakeRevision = await registerNormalModeWake(db, session, `realtime_${reason}`);
@@ -984,7 +992,7 @@ export async function endSessionRealtimeInTransaction(
       workflowWakeRevision: null,
     };
   }
-  const ended = await endWithEvent(db, session, row, reason, now, input.ownerSubjectLabel);
+  const ended = await endWithEvent(db, session, row, reason, now, input);
   return {
     mode: ended.mode,
     replay: false,
@@ -1015,7 +1023,8 @@ export async function settleExpiredSessionRealtimeInTransaction(
 /**
  * End the chat's voice session because the chat became Only me: whoever
  * started it, its delegations and account bindings stop applying. An
- * already-expired lease ends as `lease_expired`, exactly as it would lazily.
+ * already-expired lease ends as `lease_expired`, exactly as it would lazily,
+ * but its hand-off gets no app-action access either.
  * Callers hold the session-event write locks.
  */
 export async function endSessionRealtimeForPrivateTransitionInTransaction(
@@ -1037,6 +1046,7 @@ export async function endSessionRealtimeForPrivateTransitionInTransaction(
     row,
     row.leaseExpiresAt <= now ? "lease_expired" : "authority_revoked",
     now,
+    { inheritAppActionGrant: false },
   );
   return { eventId: ended.eventId, workflowWakeRevision: ended.workflowWakeRevision };
 }

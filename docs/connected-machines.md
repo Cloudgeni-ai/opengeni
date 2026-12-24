@@ -152,7 +152,8 @@ can reach tools and therefore require model-facing review.
 
 Retrying stops early when the agent process a request was sent to is replaced.
 While an attempt waits for its reply (every second, from Opengeni's own records,
-never by contacting the agent) and after each failed attempt, the requester
+never by contacting the agent; the requests of one process that wait on the same
+machine share the read) and after each failed attempt, the requester
 checks the enrollment's live connection instance (an unknown answer counts as
 unchanged), so a request a host holds for an agent that no longer holds the
 connection ends too. Once a new connection has replaced the request's (the
@@ -410,6 +411,10 @@ normally. The memory is a private (0700) per-user directory
 `opengeni-codemode-refused-<uid>` in the temporary directory, holding only the
 refusal's status, code and message under a hash of the API base and bearer.
 Markers expire after 24 hours, the longest a bearer can live.
+
+When a tool ignored arguments it does not have, the client prints
+`[codemode] <tool>: Ignored, not arguments of this tool: <names>.` on standard
+error. The JSON on standard output is the same with or without them.
 
 Native `codemode call` accepts inline JSON (default `{}`), `-` to read one UTF-8
 JSON object from stdin through EOF, or `@path` to read it from a local file.
@@ -1495,7 +1500,9 @@ When the storing process dies before it releases or stores the output, that
 runner's own inventory recovers it; the reaper sends such a runner nothing and
 only rechecks the obligation in the database. A runner without the capability
 keeps the attach, final ACK and later observation from the reaper; Connected
-Machines do not sleep, so that exchange is answered on the first pass. Compute
+Machines do not sleep, so that exchange is answered on the first pass. The
+reaper sends each of these requests once and never waits for a runner to
+reconnect: one that does not answer is asked again on a later pass. Compute
 sandboxes have no such path (see [compute-backend.md](compute-backend.md)). Completion input to
 the model remains independent. Legacy rows require full replay before a receipt
 can be recorded; output lost before capture is explicitly marked unavailable
@@ -1814,7 +1821,7 @@ plus root), never a match on the possibly localized command output, so the
 wording stays conditional. The original command output and exit code are kept,
 and managed sandboxes keep their raw reason. Opengeni never redirects those
 files to another host folder, so the cwd-relative `.opengeni/...` paths keep
-their meaning (`packages/runtime/src/index.ts`,
+their meaning (`packages/runtime/src/sandbox-setup/file-downloads.ts`,
 `explainConnectedMachineRootDownloadFailure`).
 
 `opengeni-agent run` is the explicit foreground alternative.

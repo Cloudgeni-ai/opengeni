@@ -20,7 +20,9 @@ use compute_host::protocol::{
     HostStatus, Id, LevelName, PriorityName, Reply, Request, SandboxConfig, SandboxStatus,
     SleepConfig,
 };
-use compute_host::{BusyRule, Handle, HostAgent, HostConfig, NoStore, PagerConfig, Store, serve};
+use compute_host::{
+    BusyRule, CommandAsks, Handle, HostAgent, HostConfig, NoStore, PagerConfig, Store, serve,
+};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 use tokio::sync::watch;
@@ -30,6 +32,7 @@ use tokio::time::{Instant, sleep};
 mod admission;
 mod capture;
 mod checkpoint;
+mod commands;
 mod disk_lengths;
 mod disk_reading;
 mod disk_relief;
@@ -38,6 +41,7 @@ mod going_down;
 mod grow_disk;
 mod images;
 mod kernel;
+mod leaving;
 mod link;
 mod memory;
 mod observe;
@@ -225,6 +229,17 @@ struct World {
     /// While set, a guest asked to write its disks out does not say it
     /// did, as one that cannot.
     syncs_refused: AtomicBool,
+    /// While set, a guest asked how many commands its agent runs never
+    /// answers, as one wedged.
+    running_unanswered: AtomicBool,
+    /// While set, a guest asked how many commands keep it awake never
+    /// answers, as one whose helper hangs.
+    activity_unanswered: AtomicBool,
+    /// While set, a guest asked so ends the connection without a word, as
+    /// one of an earlier release that does not know the question.
+    activity_unknown: AtomicBool,
+    /// Times guests were asked so.
+    activity_asks: AtomicUsize,
     /// While set, a paused VM's guest takes no connection, as with a real
     /// VMM, whose guest's processors do not run while it is paused.
     paused_take_nothing: AtomicBool,
@@ -346,6 +361,10 @@ struct Work {
     /// Commands started through the guest's helper still running, which
     /// keep it awake whatever they do.
     commands: u32,
+    /// Commands its agent runs that write nothing and use next to no
+    /// processor, which do not keep it awake: what it says when asked
+    /// `running` as its sandbox pauses.
+    running: u32,
     /// Until when the guest takes no connection, as one far behind on a
     /// busy host.
     stalled_until: Option<Instant>,
@@ -576,6 +595,18 @@ async fn guest(listener: UnixListener, state: GuestState) {
                         continue;
                     }
                 }
+                if line == "running" && state.world.running_unanswered.load(Ordering::SeqCst) {
+                    std::future::pending::<()>().await;
+                }
+                if line == "activity" {
+                    state.world.activity_asks.fetch_add(1, Ordering::SeqCst);
+                    if state.world.activity_unanswered.load(Ordering::SeqCst) {
+                        std::future::pending::<()>().await;
+                    }
+                    if state.world.activity_unknown.load(Ordering::SeqCst) {
+                        break;
+                    }
+                }
                 let Some(reply) = state.answer(&line, &mut flood) else {
                     break;
                 };
@@ -742,6 +773,18 @@ impl GuestState {
                 "ok".into()
             }
             ("activity", _) => format!("commands {}", work.lock().unwrap().commands),
+            // A silent command its agent runs, such as a long test run that
+            // prints nothing, which counts for nothing toward staying awake.
+            ("run-silent-command", _) => {
+                work.lock().unwrap().running += 1;
+                "ok".into()
+            }
+            ("end-silent-command", _) => {
+                let mut work = work.lock().unwrap();
+                work.running = work.running.saturating_sub(1);
+                "ok".into()
+            }
+            ("running", _) => format!("running {}", work.lock().unwrap().running),
             // As a guest asked to free memory for the host answers, or one
             // older than that, which does not know the line.
             ("shrink", _) => {
@@ -1363,9 +1406,18 @@ impl Lab {
             disk_reading: None,
             stream_idle: HostConfig::STREAM_IDLE,
             hand_off_unwakeable: HostConfig::HAND_OFF_UNWAKEABLE,
+            leaving_unwakeable: HostConfig::LEAVING_UNWAKEABLE,
+            leaves_within: HostConfig::LEAVES_WITHIN,
             guest_ports: Vec::new(),
             restore_notice_port: None,
             guest_checks: compute_host::GuestChecks::DEFAULT,
+            // As often as a lab's readings ask for.
+            command_asks: CommandAsks {
+                every: Duration::from_millis(100),
+                quiet: Duration::from_millis(50),
+                answer: Duration::from_secs(1),
+                misses: 5,
+            },
             first_uid: 1 << 30,
             network: None,
             busy: Some(BusyRule {

@@ -262,6 +262,23 @@ and native hit testing. Other frames, semantic locators and engines still use
 full-tree resolution. Full post-action observations are unchanged; this removes
 redundant page-wide reads without acting on cached node state.
 
+## Source layout
+
+Four large classes are built from layers. Each layer is a class in its own
+module that extends the layer before it and adds one responsibility, so a
+method sits in the module named after what it does, and may use only its own
+layer and the ones before it.
+
+| Entry | Layers, first to last |
+|---|---|
+| `src/cdp-driver.ts`, `AgentBrowserDriver` | `cdp-driver/`: `state`, `page-diagnostics`, `connection`, `page-commands`, `frames`, `viewport`, `frame-stream`, `attachments`, `accessibility-reader`, `page-reader`, `navigation`, `element-resolver`, `action-points`, `pointer`, `forms`, `transfers`, `actions` |
+| `src/supervisor.ts`, `BrowserSupervisor` | `supervisor/`: `state`, `runtimes`, `idle-release`, `tab-operations`, `working-copies` |
+| `src/server.ts`, `BrowserControlServer` | `server/`: `state`, `sockets`, `sessions` |
+| `src/cua/backend.ts`, `CuaComputerBackend` | `cua/backend/`: `native-session`, `windows`, `observation`, `operations` |
+
+The other modules in those folders are functions, types and limits without
+driver state.
+
 ## Journal recovery memory benchmark
 
 Browser/Computer controllers consume the recovered records synchronously inside

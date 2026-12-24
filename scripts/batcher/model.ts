@@ -130,7 +130,7 @@ export interface QueuedPull {
   greenAt: number | null;
   /**
    * Why the PR cannot land on main as it is and leaves the queue (a number
-   * main already uses, a Version PR whose PR CI failed), or null.
+   * main already uses, a Version PR whose PR CI failed, a fork), or null.
    */
   conflict: string | null;
   /**
@@ -152,6 +152,8 @@ export interface QueuedPull {
    * files conflict too; it is not tested meanwhile.
    */
   regenerate: boolean;
+  /** GitHub has not yet worked out whether it conflicts with the current main. */
+  unsettled?: true;
   /** Numbered slots its added files use; two members of one batch never share one. */
   slots: string[];
   priority: boolean;

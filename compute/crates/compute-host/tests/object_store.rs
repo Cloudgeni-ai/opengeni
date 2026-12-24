@@ -14,8 +14,8 @@ use std::time::Instant;
 use compute_engine::CancellationToken;
 use compute_host::protocol::Id;
 use compute_host::{
-    CHUNK_BYTES, Chunked, FetchInto, FetchedMemory, JailedFile, OwnerEpoch, SavedFiles, SavedImage,
-    Stamp, Store,
+    CHUNK_BYTES, Chunked, FetchInto, FetchedMemory, JailedFile, NoSeed, OwnerEpoch, SavedFiles,
+    SavedImage, Stamp, Store,
 };
 use compute_storage::manifest::{DiskManifest, ExtentSource};
 use compute_storage::store::ChunkStore;
@@ -25,6 +25,8 @@ use object_store::gcp::{GcpCredential, GoogleCloudStorageBuilder};
 #[path = "support/required.rs"]
 mod required;
 use required::skip;
+
+const GIB: u64 = 1 << 30;
 
 fn open(url: &str) -> (Chunked, ChunkStore) {
     if let (Ok(token), Some(rest)) = (
@@ -89,14 +91,14 @@ async fn a_sandbox_survives_a_round_trip_through_object_storage() {
         }),
         profile: None,
         image: None,
+        disk_chunks: None,
     };
     let memory = saved.memory.as_ref().unwrap();
-    let gib = 1 << 30;
     let disk_at: Vec<u64> = (0..64).map(|i| i * 4 * CHUNK_BYTES).collect();
     let memory_at: Vec<u64> = (0..256).map(|i| i * 3 * CHUNK_BYTES).collect();
-    sparse(saved.disk.path(), 4 * gib, &disk_at, 1);
+    sparse(saved.disk.path(), 4 * GIB, &disk_at, 1);
     sparse(&memory.state, 40_000, &[0], 2);
-    sparse(&memory.memory, 2 * gib, &memory_at, 3);
+    sparse(&memory.memory, 2 * GIB, &memory_at, 3);
 
     let id: Id = format!("{:032x}", u128::from(std::process::id()) << 64 | 0xc0de)
         .parse()
@@ -133,7 +135,7 @@ async fn a_sandbox_survives_a_round_trip_through_object_storage() {
         scratch: restored.path().join("scratch"),
         profile: restored.path().join("profile"),
         memory: true,
-        seed: None,
+        seed: Err(NoSeed::Missing),
     };
     let started = Instant::now();
     let fetched = store.fetch(id, &into).await.unwrap();

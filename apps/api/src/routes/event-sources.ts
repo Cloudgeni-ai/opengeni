@@ -39,6 +39,7 @@ import {
   withTriggerHealth,
   type ApiRouteDeps,
   type EventSourceViewer,
+  type VerifiedGitHubDelivery,
 } from "@opengeni/core";
 import { listEventDeliveries, listEventSources, listInboundEvents } from "@opengeni/db";
 import type { Context, Hono } from "hono";
@@ -46,7 +47,7 @@ import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { githubAppWebhookPort } from "../github-access";
 import { handleVerifiedGitHubAppDelivery } from "../github-installation-sync";
-import { integrationBaseUrl } from "../integrations/oauth-client";
+import { integrationBaseUrl } from "../integrations/oauth-client/state";
 import { parseRequestBody, parseRequestJson, readBoundedRawBody } from "../http/request-body";
 import { requireAiProcessingConsent } from "./ai-processing-consent";
 
@@ -106,7 +107,7 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
       await withSlackSourceSharing(
         db,
         { accountId: grant.accountId, workspaceId },
-        await listEventSources(db, workspaceId, viewer.subjectId),
+        await listEventSources(db, workspaceId, viewer.privateSubject),
       ),
     );
     return c.json(
@@ -121,7 +122,7 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.post("/v1/workspaces/:workspaceId/event-sources", async (c) => {
     const { grant, viewer, workspaceId } = await viewerFor(c, "scheduled_tasks:manage");
     const request = await parseRequestJson(c, CreateEventSourceRequest);
-    const created = await createEventSourceForViewer({
+    const { replayed, ...created } = await createEventSourceForViewer({
       db,
       settings: deps.settings,
       accountId: grant.accountId,
@@ -141,7 +142,7 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
     c.header("cache-control", "private, no-store");
     return c.json(
       CreateEventSourceResponse.parse({ ...created, source: forViewer(viewer, created.source) }),
-      201,
+      replayed ? 200 : 201,
     );
   });
 
@@ -154,7 +155,7 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
         settings: deps.settings,
         ...(deps.eventSourceFetch ? { fetch: deps.eventSourceFetch } : {}),
       },
-      { accountId: grant.accountId, workspaceId, ownerSubjectId: viewer.subjectId },
+      { accountId: grant.accountId, workspaceId, ownerSubjectId: viewer.privateSubject },
     );
     c.header("cache-control", "private, no-store");
     return c.json(ListReadyEventSourcesResponse.parse({ sources }));
@@ -304,13 +305,12 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
       EVENT_DELIVERY_BODY_MAX_BYTES,
       "webhook payload is too large",
     );
-    const result = await receiveGitHubWebhook({
-      db,
-      settings: deps.settings,
-      headers: c.req.raw.headers,
-      body,
-      onVerified: async (delivery) => await handleVerifiedGitHubAppDelivery(deps, delivery),
-    });
+    const onVerified = async (delivery: VerifiedGitHubDelivery) =>
+      await handleVerifiedGitHubAppDelivery(deps, delivery);
+    const headers = c.req.raw.headers;
+    const result = deps.githubWebhookIntake
+      ? await deps.githubWebhookIntake.receive({ db, headers, body, onVerified })
+      : await receiveGitHubWebhook({ db, settings: deps.settings, headers, body, onVerified });
     switch (result.outcome) {
       case "not_found":
         return c.json({ error: "not found" }, 404);
@@ -320,6 +320,9 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
         return c.json({ error: result.reason }, 400);
       case "received":
         return c.json({ deliveries: result.deliveries }, 200);
+      case "queued":
+        // Kept, and recorded in the background.
+        return c.json({ queued: true }, 202);
     }
   });
 

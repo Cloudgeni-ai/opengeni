@@ -3,11 +3,7 @@ import type {
   PostgresEditableArtifactLiveTicketStore,
   PostgresEditableArtifactStore,
 } from "@opengeni/db/editable-artifacts";
-import type {
-  EditableArtifactAuthorizationRevisionPort,
-  EditableArtifactScopeAuthorizationRevisionPort,
-  EditableArtifactStorePort,
-} from "./ports";
+import type { EditableArtifactStorePort } from "./ports";
 import type {
   EditableArtifactLiveReadPort,
   EditableArtifactLiveTicketStorePort,
@@ -22,18 +18,6 @@ export function editableArtifactStorePortFromPostgres(
   store: PostgresEditableArtifactStore,
 ): EditableArtifactStorePort {
   return store as unknown as EditableArtifactStorePort;
-}
-
-export function editableArtifactAuthorizationRevisionPortFromPostgres(
-  store: PostgresEditableArtifactStore,
-): EditableArtifactAuthorizationRevisionPort {
-  return store as unknown as EditableArtifactAuthorizationRevisionPort;
-}
-
-export function editableArtifactScopeAuthorizationRevisionPortFromPostgres(
-  store: PostgresEditableArtifactStore,
-): EditableArtifactScopeAuthorizationRevisionPort {
-  return store as unknown as EditableArtifactScopeAuthorizationRevisionPort;
 }
 
 export function editableArtifactLiveReadPortFromPostgres(

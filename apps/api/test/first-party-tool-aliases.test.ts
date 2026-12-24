@@ -8,11 +8,9 @@ import {
 } from "@opengeni/contracts";
 import * as z4 from "zod/v4";
 
-import { PolicyMcpServer } from "../src/mcp/server";
-import {
-  requireWorkspaceSiteToolAuthorization,
-  workspaceToolGatewayDefinitionFilter,
-} from "../src/workspace-tool-gateway";
+import { PolicyMcpServer } from "../src/mcp/policy-server";
+import { requireWorkspaceSiteToolAuthorization } from "../src/workspace-tool-gateway/authorization";
+import { workspaceToolGatewayDefinitionFilter } from "../src/workspace-tool-gateway/prepare";
 
 const grant: AccessGrant = {
   accountId: crypto.randomUUID(),

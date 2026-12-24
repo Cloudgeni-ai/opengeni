@@ -26,10 +26,8 @@ import {
 import type { RuntimeMetricsHooks, WorkspaceCaptureSkipReason } from "@opengeni/runtime";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
-import {
-  maybePersistWarmWorkspaceSnapshot,
-  sandboxLeaseHolderIdForAttempt,
-} from "../src/sandbox-resume";
+import { maybePersistWarmWorkspaceSnapshot } from "../src/sandbox-resume/workspace-snapshot";
+import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume/services";
 
 const EPOCH = 21;
 const MODAL_PROVIDER_BINDING = {

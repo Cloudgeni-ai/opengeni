@@ -8,9 +8,8 @@ document API, second memory system, policy engine, or prompt-composition path.
 
 Canonical implementation:
 
-- contracts: `packages/contracts/src/scoped-knowledge.ts`
+- scope contract: `packages/contracts/src/scoped-knowledge.ts`
 - Drizzle declarations: `packages/db/src/scoped-knowledge-schema.ts`
-- repository/domain API: `packages/db/src/scoped-knowledge.ts`
 - PostgreSQL invariants: the `opengeni_private.scoped_knowledge_scope_*`
   functions in the migration baseline
 
@@ -128,62 +127,23 @@ the exact immutable destination revision through its existing lifecycle.
 Documents, claims, and proposals remain RAG/governance evidence. None is
 automatically composed into a system prompt.
 
-## Eligibility is an ACL intersection
+## Writes
 
-`listEligibleKnowledgeClaims` and `getEligibleKnowledgeClaim` use the same SQL
-predicate. A claim is returned only when it is effective, unexpired, and its
-latest review is approved; it has at least one supporting evidence row; and
-**every** supporting path remains valid.
-
-Each support path must retain an active provider, source, and object; an exact
-immutable document version; a visible evidence-time ACL; and a visible current
-source ACL. When bridged to existing Documents, the current document must still
-be ready and visible to the initiating subject, and any chunk locator must still
-match. Agent reads additionally require every ACL snapshot and current Document
-to allow agent access.
-
-The predicate is an intersection, never a union. Workspace evidence plus
-private-A evidence is eligible only for A. Private-A plus private-B evidence is
-eligible for nobody. Revocation, deletion, current ACL tightening, expiry, or
-one agent-disabled support removes eligibility immediately while immutable
-provenance remains stored.
-
-No permissive eligibility cache is introduced. Semantic ranking, if added
-later, must run only after this hard SQL filter.
-
-## Internal API only
-
-The package exports provider/source/ACL/sync/object/version lifecycle methods;
-entity/fact/claim/evidence/review/proposal methods; and exact/list eligibility
-reads. Every write carries an operation identity and deterministic input hash.
-Every read carries account, workspace, exact initiating subject, and human vs
-agent surface.
-
-Natural-identity convergence is also durable. When distinct operation IDs race
-to create the same provider, source, object, document version, entity, alias,
-fact, or claim relation, `knowledge_operation_receipts` records every accepted
-identity and its exact result. Replaying any accepted identity with different
-input fails even when that identity did not win the underlying row insert.
+No product code writes these tables any more, apart from the lifecycle and
+connector retention routines in the database. Rows that exist stay readable
+under their scope, and every retained row carries its operation identity and
+input hash. `knowledge_operation_receipts` holds the accepted operation ids
+from the time of the repository API, which has been removed.
 
 Migration 0154 is maintenance-only because it expands the exact runtime-role
 table and grant contract; old application sessions must be stopped for the
 cutover.
 
-This slice intentionally adds no HTTP route, public SDK method, MCP tool, UI,
-connector, scheduled sweep, prompt injection, or automatic policy/preference
-activation.
+## Document authority
 
-## Effective Document retrieval composition
-
-The later Documents retrieval slice does not expose normalized claims or create
-a second prompt/memory path. `searchEffectiveDocuments` composes only current
-Document/chunk evidence authorized for the exact organization, requesting
-workspace, and immutable initiating human. The public `/knowledge/search` route, SDK
-`searchKnowledge`, and docs-MCP `knowledge_search` all use that same boundary;
-the subject is derived from the authenticated grant rather than request/tool
-input, authorization predicates run before vector/keyword ranking and limits,
-and results retain source plus immutable authority provenance. Agent calls also
-require `agent_access=true`. Migration 0258 activates common organization-user
+Document reads use only evidence authorized for the exact organization,
+requesting workspace, and immutable initiating human. Agent reads also require
+`agent_access=true`. Migration 0258 activates common organization-user
 authority for new personal Documents: their physical workspace remains the
 immutable ingestion/indexing origin, but human discovery and management follow
 the owner across that owner's currently accessible same-organization
@@ -282,15 +242,4 @@ available to an agent only for the exact initiating subject in its origin
 workspace; this compatibility lane cannot cross workspaces, while every
 common-authority personal Document still requires the exact attempt snapshot.
 
-The workspace-local agent projection builds on that boundary without another
-store. Docs-MCP `knowledge_search` returns strict Knowledge envelopes over
-authorized chunks, then re-fetches every selected chunk before response
-projection. `knowledge_get` rechecks one stable Document/chunk id, while
-`knowledge_browse` rechecks an authorized Document parent before returning its
-chunks and binds its opaque cursor to the exact account, requesting workspace,
-initiating subject, parent, and filters. Personal subject ids and inaccessible
-linked-record metadata are absent from this projection; origin workspace, base,
-and file ids also remain outside the Knowledge envelope. This changes neither
-`knowledge_memories` nor the preference registry, company profile, instruction
-policy, prompt composition, or governed learning/write routing. See
-[`knowledge-retrieval.md`](knowledge-retrieval.md).
+See [`knowledge-retrieval.md`](knowledge-retrieval.md) for the read rules in full.

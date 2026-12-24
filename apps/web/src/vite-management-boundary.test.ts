@@ -92,7 +92,7 @@ describe("web management chunk boundary", () => {
     const settingsPattern = settingsGroup?.[0].match(/test: \/(.+)\/,/u)?.[1];
     expect(settingsPattern).toBeDefined();
     const settingsTest = new RegExp(settingsPattern!);
-    const sharedGroup = config.match(/name: "session-shared-primitives",[\s\S]*?priority: (\d+),/u);
+    const sharedGroup = config.match(/name: "barrel-shared-helpers",[\s\S]*?priority: (\d+),/u);
     const sharedPattern = sharedGroup?.[0].match(/test: \/(.+)\/,/u)?.[1];
     expect(sharedPattern).toBeDefined();
     const sharedTest = new RegExp(sharedPattern!);
@@ -159,7 +159,7 @@ describe("web management chunk boundary", () => {
 
   test("keeps shared scheduling and usage glyphs out of management entry-aware chunks", async () => {
     const config = await readFile(new URL("../vite.config.ts", import.meta.url), "utf8");
-    const group = config.match(/name: "session-shared-primitives",[\s\S]*?priority: (\d+),/u);
+    const group = config.match(/name: "barrel-shared-helpers",[\s\S]*?priority: (\d+),/u);
     const pattern = group?.[0].match(/test: \/(.+)\/,/u)?.[1];
     expect(pattern).toBeDefined();
     expect(group?.[0]).toContain("includeDependenciesRecursively: false");
@@ -171,10 +171,16 @@ describe("web management chunk boundary", () => {
           primitiveTest.test(moduleId(`node_modules/lucide-react/dist/esm/icons/${icon}.mjs`)),
         ).toBe(true);
       }
-      for (const module of ["diff-view", "revision-history", "error-message"]) {
-        expect(primitiveTest.test(moduleId(`apps/web/src/components/ui/${module}.tsx`))).toBe(
-          false,
-        );
+      for (const module of [
+        "apps/web/src/components/ui/diff-view.tsx",
+        "apps/web/src/components/ui/revision-history.tsx",
+        "apps/web/src/components/ui/error-message.tsx",
+        // The Console draws these glyphs too and must not load the chat's model code for them.
+        "packages/react/src/model-policy.ts",
+        "packages/react/src/app/components/rail/rail-context.tsx",
+        "packages/react/src/hooks/use-machines.ts",
+      ]) {
+        expect(primitiveTest.test(moduleId(module))).toBe(false);
       }
     }
     const sessionPriority = config.match(/name: "session",[\s\S]*?priority: (\d+),/u)?.[1];

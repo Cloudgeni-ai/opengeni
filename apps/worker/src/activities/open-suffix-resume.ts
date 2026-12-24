@@ -21,6 +21,7 @@ import {
   type OpenSuffixPendingToolCall,
 } from "@opengeni/db";
 import {
+  failedToolCallEventOutput,
   functionCallResultItem,
   invokePreparedAgentTool,
   mcpElicitationApproval,
@@ -29,6 +30,7 @@ import {
   sanitizeHistoryItemsForModel,
   type McpInputAnswer,
   type McpInputRequest,
+  type PreparedAgentToolResult,
 } from "@opengeni/runtime";
 import { errorMessage } from "@opengeni/contracts/values";
 import {
@@ -119,12 +121,12 @@ export function remainingRunStatePendingApprovalsFromSuffix(
 export function openSuffixHistoryItems(
   row: OpenSuffixPendingToolCall,
   resultItem: Record<string, unknown>,
+  toolOutputTruncationTokens: number,
 ): Record<string, unknown>[] {
-  return sanitizeHistoryItemsForModel([
-    ...row.tiedReasoningItems,
-    row.callItem,
-    resultItem,
-  ]) as Record<string, unknown>[];
+  return sanitizeHistoryItemsForModel(
+    [...row.tiedReasoningItems, row.callItem, resultItem],
+    toolOutputTruncationTokens,
+  ) as Record<string, unknown>[];
 }
 
 export function matchingOpenSuffixCallId(input: {
@@ -315,6 +317,8 @@ function memberResult(input: {
   callId: string;
   name: string;
   output: unknown;
+  /** The event's own form of the output, when it differs from the model's. */
+  eventOutput?: unknown;
   resultItem?: Record<string, unknown>;
 }): { resultItem: Record<string, unknown>; eventOutput: unknown } {
   return {
@@ -325,7 +329,7 @@ function memberResult(input: {
         name: input.name,
         output: input.output,
       }),
-    eventOutput: input.output,
+    eventOutput: Object.hasOwn(input, "eventOutput") ? input.eventOutput : input.output,
   };
 }
 
@@ -430,19 +434,20 @@ export async function resultItemForOpenSuffixMember(input: {
   }
   const invoke = async (
     mcpInputAnswer?: McpInputAnswer,
-  ): Promise<{ output: unknown } | { asked: McpInputRequest }> => {
+  ): Promise<PreparedAgentToolResult | { asked: McpInputRequest }> => {
     try {
-      const output = await invokePreparedAgentTool({
+      const result = await invokePreparedAgentTool({
         agent: input.agent,
         toolName: name,
         argumentsJson: argumentsJsonFromCallItem(input.row.callItem),
         callId: input.row.callId,
         ...(mcpInputAnswer ? { mcpInputAnswer } : {}),
       });
-      const askedAgain = mcpInputRequestOf(output);
-      return askedAgain ? { asked: askedAgain } : { output };
+      const askedAgain = mcpInputRequestOf(result.output);
+      return askedAgain ? { asked: askedAgain } : result;
     } catch (error) {
-      return { output: errorMessage(error) };
+      const output = errorMessage(error);
+      return { output, eventOutput: failedToolCallEventOutput(output) };
     }
   };
   if (payload.decision === "approve") {
@@ -450,7 +455,7 @@ export async function resultItemForOpenSuffixMember(input: {
       asked ? { request: asked, action: "accept", content: payload.content ?? {} } : undefined,
     );
     if ("asked" in outcome) return outcome;
-    return memberResult({ callId: input.row.callId, name, output: outcome.output });
+    return memberResult({ callId: input.row.callId, name, ...outcome });
   }
   if (asked && input.row.interruptionKind === "approval" && payload.decision === "reject") {
     // The server stopped mid-call to ask: it is told the person declined and
@@ -489,7 +494,7 @@ export async function settleOpenSuffixResumeIfNeeded(input: {
     toolCallId: string;
     response: HumanInputResponse;
   } | null;
-  modelToolOutputTruncationTokens?: number;
+  modelToolOutputTruncationTokens: number;
   settle: OpenSuffixSettle;
   publish?: (
     events: Array<{ type: "agent.toolCall.output"; payload: { id: string; output: unknown } }>,
@@ -623,8 +628,7 @@ async function settleOpenSuffixTarget(
   input: Parameters<typeof settleOpenSuffixResumeIfNeeded>[0],
   target: OpenSuffixPendingToolCall,
 ): Promise<"settled" | "asked" | "open" | "cancelled"> {
-  const truncationTokens =
-    input.modelToolOutputTruncationTokens ?? target.modelToolOutputTruncationTokens ?? undefined;
+  const truncationTokens = input.modelToolOutputTruncationTokens;
   let resultItem = target.resultItem;
   if (!resultItem) {
     const member = await resultItemForOpenSuffixMember({
@@ -656,9 +660,7 @@ async function settleOpenSuffixTarget(
       executionGeneration: input.executionGeneration,
       attemptId: input.attemptId,
       callId: target.callId,
-      ...(truncationTokens !== undefined
-        ? { modelToolOutputTruncationTokens: truncationTokens }
-        : {}),
+      modelToolOutputTruncationTokens: truncationTokens,
       resultItem,
       eventOutput: member.eventOutput,
     });
@@ -692,7 +694,7 @@ async function settleOpenSuffixTarget(
       target.callId,
     )
   ) {
-    const historyItems = openSuffixHistoryItems(target, resultItem);
+    const historyItems = openSuffixHistoryItems(target, resultItem, truncationTokens);
     if (historyItems.length === 0) {
       throw new Error(`Open suffix resume for ${target.callId} produced no paired history`);
     }
@@ -708,9 +710,7 @@ async function settleOpenSuffixTarget(
       turnId: input.turnId,
       expectedExecutionGeneration: input.executionGeneration,
       expectedAttemptId: input.attemptId,
-      ...(truncationTokens !== undefined
-        ? { modelToolOutputTruncationTokens: truncationTokens }
-        : {}),
+      modelToolOutputTruncationTokens: truncationTokens,
       items: historyItems.map((item, offset) => ({
         position: nextPosition + offset,
         item,

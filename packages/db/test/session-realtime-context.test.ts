@@ -24,6 +24,7 @@ import {
   getOrCreatePreferenceRegistrySnapshot,
   getOrCreateWorkspaceInstructionPolicySnapshot,
   getOrganizationPrivateSessionSettings,
+  getSessionQueueSnapshot,
   getSessionRealtimeContinuityEntries,
   mutateSessionControlInTransaction,
   renderSessionRealtimeTail,
@@ -676,6 +677,33 @@ describe("session realtime transcript tail and continuity", () => {
     );
     expect(turn?.status).toBe("queued");
     expect(turn?.metadata).not.toHaveProperty("delivery");
+  });
+
+  test("a claim that ends an expired call starts what was said last, from the queue it just joined", async () => {
+    const value = await fixture();
+    const queueVersion = async () =>
+      (await getSessionQueueSnapshot(client.db, value.workspaceId, value.session.id))!.version;
+    const mode = await openMode(value, [transcript("user", "Please check the last build")], {
+      baseMs: Date.now() - 60 * 60 * 1_000,
+    });
+    const before = await queueVersion();
+    const claim = await claimSessionWorkForAttempt(client.db, value.workspaceId, {
+      sessionId: value.session.id,
+      workflowId: `session-${value.session.id}`,
+      workflowRunId: crypto.randomUUID(),
+      attemptId: crypto.randomUUID(),
+      dispatchId: crypto.randomUUID(),
+      trigger: { kind: "next" },
+    });
+    expect(claim).toMatchObject({
+      action: "claimed",
+      turn: { metadata: { realtimeTailFlush: { source: SESSION_REALTIME_TAIL_SOURCE } } },
+    });
+    const [ended] = await shared.admin`
+      select state, end_reason from session_realtime_modes where id = ${mode.started.mode.id}`;
+    expect(ended).toEqual({ state: "ended", end_reason: "lease_expired" });
+    // Once for joining the queue, once for leaving it.
+    expect(await queueVersion()).toBe(before + 2);
   });
 
   test("ending with transcript tail attaches the latest user message context to one canonical turn", async () => {

@@ -95,9 +95,8 @@ the page's workspaces are read, so the request costs the same however many
 workspaces the caller has. Without any of them the route returns the
 historical complete array for older clients. SDK: `listWorkspacesPage({ limit,
 cursor })` returns one page (an older API's array is a single last page), and
-`listWorkspaces()` still reads the complete array in one request: until the
-database grants the bounded organization page (migration 1917), each
-organization page reads the organization's whole inventory.
+`listWorkspaces()` follows the pages and returns every workspace, newest
+first. An older API's array, on any of its requests, is the whole answer.
 
 `GET /v1/workspaces/:workspaceId/sessions?view=page&sessionIds=<id>,<id>`
 selects up to 200 known sessions (SDK: `listSessionSummaryPage(workspaceId,
@@ -256,6 +255,11 @@ Session goals support `GET`, `PATCH`, and idempotent `DELETE` on
 session unless the client opts in with `?absent=null` (200 `null`). See
 [`goals.md`](goals.md).
 
+The `agentSetup` session metadata key is reserved for the Agents page's
+guided setup ([Agent setup kept on its chat](agents.md#agent-setup-kept-on-its-chat)):
+a chat created with it, and every chat it starts, works under that setup's
+Can use floor. Don't use the key for anything else.
+
 Scheduled tasks add `GET /v1/workspaces/:workspaceId/scheduled-tasks/attention`
 (failed runs and schedules blocked by an unusable account) and the owner-only
 `POST .../scheduled-tasks/:taskId/refresh-access`; see
@@ -299,7 +303,7 @@ proxy forwards neither the routes nor the create field.
 - `GET /v1/workspaces/:workspaceId/github/connect`
 - `GET /v1/workspaces/:workspaceId/github/repositories`
 - `POST /v1/workspaces/:workspaceId/github/repositories/sync`
-- `POST /v1/workspaces/:workspaceId/github/installations/select`
+- `GET /v1/workspaces/:workspaceId/github/installations/select`
 - `POST /v1/workspaces/:workspaceId/github/installations` (legacy, `410 Gone`)
 - `DELETE /v1/workspaces/:workspaceId/github/installations/:installationId`
 - `POST /v1/workspaces/:workspaceId/github/app-manifest`
@@ -315,13 +319,25 @@ See [`github-app.md`](github-app.md) for the authority contract.
 - `POST /v1/workspaces/:workspaceId/document-bases`
 - `GET /v1/workspaces/:workspaceId/document-bases/:baseId/documents`
 - `POST /v1/workspaces/:workspaceId/document-bases/:baseId/documents`
-- `POST /v1/workspaces/:workspaceId/document-bases/:baseId/search`
 - `POST /v1/workspaces/:workspaceId/document-bases/:baseId/documents/:documentId/reindex`
-- `POST /v1/workspaces/:workspaceId/knowledge/search`
-- `GET /v1/workspaces/:workspaceId/knowledge/memories`
-- `POST /v1/workspaces/:workspaceId/knowledge/memories`
-- `GET /v1/workspaces/:workspaceId/knowledge/memories/:memoryId`
-- `PATCH /v1/workspaces/:workspaceId/knowledge/memories/:memoryId`
+- `GET /v1/workspaces/:workspaceId/knowledge/entries`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/search`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/prepare-save`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/review`
+- `GET /v1/workspaces/:workspaceId/knowledge/entries/:entryId`
+- `GET /v1/workspaces/:workspaceId/knowledge/entries/:entryId/history`
+- `GET /v1/workspaces/:workspaceId/knowledge/entries/:entryId/reach`
+- `PUT /v1/workspaces/:workspaceId/knowledge/entries/:entryId/reach`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/:entryId/review`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/:entryId/restore`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/:entryId/archive`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/:entryId/file/download-url`
+- `GET /v1/workspaces/:workspaceId/knowledge/review-groups`
+- `POST /v1/workspaces/:workspaceId/knowledge/drops`
+- `POST /v1/workspaces/:workspaceId/knowledge/files/:fileId/prepare`
+
+The former `knowledge/memories` routes answer `410` `memory_replaced`.
 
 See [`knowledge.md`](knowledge.md).
 

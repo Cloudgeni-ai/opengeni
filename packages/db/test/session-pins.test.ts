@@ -1,3 +1,4 @@
+import { ownPrivateSubject } from "../src/private-subject";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
@@ -791,17 +792,24 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
     `,
     );
     await admin`analyze sessions`;
+    await admin`analyze session_event_cursors`;
+    // A list takes its order from the event cursors, so the index only has to
+    // find the creator's chats among everybody else's.
+    const sparsePage = sql`
+      select sessions.id from sessions
+      join session_event_cursors cursor on cursor.workspace_id = sessions.workspace_id
+        and cursor.session_id = sessions.id
+      where sessions.workspace_id = ${workspace.workspaceId}
+        and sessions.created_by_kind = 'subject'
+        and sessions.created_by_subject_id = 'user:sparse'
+      order by cursor.activity_xid desc, cursor.activity_at desc, cursor.session_id desc limit 20`;
     const plan = await withWorkspaceSubjectRls(
       db,
       workspace.workspaceId,
       "user:sparse",
-      async (tx) =>
-        await tx.execute(sql`explain (analyze, format json) select id from sessions
-        where workspace_id = ${workspace.workspaceId} and created_by_kind = 'subject'
-          and created_by_subject_id = 'user:sparse'
-        order by updated_at desc, id desc limit 20`),
+      async (tx) => await tx.execute(sql`explain (analyze, format json) ${sparsePage}`),
     );
-    expect(JSON.stringify(plan)).toContain("sessions_workspace_creator_updated_id_idx");
+    expect(JSON.stringify(plan)).toContain("sessions_workspace_creator_idx");
     const rows: Array<{ id: string }> = await withWorkspaceSubjectRls(
       db,
       workspace.workspaceId,
@@ -809,9 +817,7 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
       async (tx) =>
         await tx.execute<{
           id: string;
-        }>(sql`select id from sessions where workspace_id = ${workspace.workspaceId}
-        and created_by_kind = 'subject' and created_by_subject_id = 'user:sparse'
-        order by updated_at desc, id desc limit 20`),
+        }>(sparsePage),
     );
     expect(rows.map((row) => row.id)).toEqual([target.id]);
   }, 60_000);
@@ -2410,7 +2416,7 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
     await recordSiteOpened(db, {
       workspaceId: workspace.workspaceId,
       subjectId,
-      viewer: { subjectId },
+      viewer: { privateSubject: ownPrivateSubject(subjectId) },
       siteId: direct,
     });
     const opened = await grouped();
@@ -2427,13 +2433,13 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
     await recordSiteOpened(db, {
       workspaceId: workspace.workspaceId,
       subjectId,
-      viewer: { subjectId },
+      viewer: { privateSubject: ownPrivateSubject(subjectId) },
       siteId: fromChat,
     });
     await recordSiteOpened(db, {
       workspaceId: workspace.workspaceId,
       subjectId,
-      viewer: { subjectId },
+      viewer: { privateSubject: ownPrivateSubject(subjectId) },
       siteId: direct,
     });
     expect((await grouped()).siteGroups).toEqual(opened.siteGroups);
@@ -2456,7 +2462,7 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
       recordSiteOpened(db, {
         workspaceId: workspace.workspaceId,
         subjectId,
-        viewer: { subjectId },
+        viewer: { privateSubject: ownPrivateSubject(subjectId) },
         siteId: theirsOnly,
       }),
     ).rejects.toBeInstanceOf(WorkspaceArtifactNotFoundError);
@@ -2502,7 +2508,7 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
     await recordSiteOpened(db, {
       workspaceId: workspace.workspaceId,
       subjectId,
-      viewer: { subjectId },
+      viewer: { privateSubject: ownPrivateSubject(subjectId) },
       siteId: fromPrivate,
     });
     expect(
@@ -2771,7 +2777,7 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
       setSiteSidebarState(db, {
         workspaceId: workspace.workspaceId,
         subjectId,
-        viewer: { subjectId },
+        viewer: { privateSubject: ownPrivateSubject(subjectId) },
         siteId,
         ...change,
       });
@@ -2850,7 +2856,7 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
     await recordSiteOpened(db, {
       workspaceId: workspace.workspaceId,
       subjectId,
-      viewer: { subjectId },
+      viewer: { privateSubject: ownPrivateSubject(subjectId) },
       siteId: newsletter,
     });
     expect((await grouped()).siteGroups?.map((group) => group.siteId)).toContain(newsletter);
@@ -2943,7 +2949,7 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
       accountId: workspace.accountId,
       workspaceId: workspace.workspaceId,
       artifactId: older.siteId,
-      viewer: { subjectId },
+      viewer: { privateSubject: ownPrivateSubject(subjectId) },
       actorSubjectId: subjectId,
       sourceSessionId: null,
       sourceTurnId: null,
@@ -2969,13 +2975,13 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
     await recordSiteOpened(db, {
       workspaceId: workspace.workspaceId,
       subjectId: other,
-      viewer: { subjectId: other },
+      viewer: { privateSubject: ownPrivateSubject(other) },
       siteId: older.siteId,
     });
     await recordSiteOpened(db, {
       workspaceId: workspace.workspaceId,
       subjectId,
-      viewer: { subjectId },
+      viewer: { privateSubject: ownPrivateSubject(subjectId) },
       siteId: older.siteId,
     });
     expect(await sites()).toEqual(untouched);

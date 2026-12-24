@@ -18,6 +18,7 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp } from "../src/app";
 import { createManagedAuth, findManagedAuthOAuthState } from "../src/auth/managed-auth";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 let shared: SharedTestDatabase;
 let client: DbClient;
@@ -264,6 +265,7 @@ describe("managed session-set API with Better Auth and PostgreSQL", () => {
       headers: { "content-type": "application/json", cookie: authorityCookie },
       body: JSON.stringify({ name: "Broker Session Set User", email, password }),
     });
+    await settleDeferredManagedAuthEmails();
     expect(signUp.status).toBeLessThan(300);
     expect(
       signUp.headers
@@ -466,6 +468,7 @@ describe("managed session-set API with Better Auth and PostgreSQL", () => {
           password: "password1234",
         }),
       });
+      await settleDeferredManagedAuthEmails();
       expect(unselectedSignup.status).toBeLessThan(300);
       expect(oneCookie(unselectedSignup, "better-auth.session_token")).toBe(
         "better-auth.session_token=",
@@ -487,6 +490,7 @@ describe("managed session-set API with Better Auth and PostgreSQL", () => {
       headers: { "content-type": "application/json", cookie: authority },
       body: JSON.stringify({ name: "Dual Empty User", email, password }),
     });
+    await settleDeferredManagedAuthEmails();
     expect(signUp.status).toBeLessThan(300);
     expect(oneCookie(signUp, "better-auth.session_token")).toBe("better-auth.session_token=");
     expect(
@@ -659,6 +663,7 @@ describe("managed session-set API with Better Auth and PostgreSQL", () => {
         })
       ).status,
     ).toBeLessThan(300);
+    await settleDeferredManagedAuthEmails();
     await shared.admin`update auth_users set email_verified = true where email = ${email}`;
     const signIn = await app.request("/v1/auth/sign-in/email", {
       method: "POST",

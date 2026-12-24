@@ -3,7 +3,7 @@ import { DrizzleQueryError } from "drizzle-orm";
 import { CancelledFailure } from "@temporalio/activity";
 import { UnsupportedProtocolJsonValueError } from "@opengeni/runtime";
 import * as parentWake from "../src/activities/parent-wake";
-import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement";
+import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement/settle";
 import {
   UNSUPPORTED_PROTOCOL_VALUE_CODE,
   UNSUPPORTED_PROTOCOL_VALUE_MESSAGE,

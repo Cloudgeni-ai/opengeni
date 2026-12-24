@@ -25,8 +25,8 @@ import * as runtime from "@opengeni/runtime";
 import {
   SandboxProviderCaptureTimeoutError,
   awaitProviderCaptureWithLatePublication,
-  terminateProviderBox,
-} from "../src/activities/sandbox-lease";
+} from "../src/activities/sandbox-lease/drain-capture";
+import { terminateProviderBox } from "../src/activities/sandbox-lease/provider-stop";
 
 // A Modal-faithful fake provider client. resume() enforces the SAME invariant the
 // real SDK does (throws when state.sandboxId is absent), so a regressed envelope

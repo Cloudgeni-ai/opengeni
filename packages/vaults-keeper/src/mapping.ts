@@ -1,4 +1,16 @@
-import { providerUsernameHint } from "@opengeni/vaults";
+import {
+  decodeItemTypeMarker,
+  encodeItemTypeMarker,
+  isItemTypeMarkerName,
+  nameKey,
+  parseCardExpiry,
+  providerUsernameHint,
+  safeFieldName,
+  safeSecretName,
+  totpUri,
+  uniqueName,
+  VAULT_TYPE_MARKER_FIELD,
+} from "@opengeni/vaults";
 import {
   type ProviderItemMeta,
   type ProviderWriteField,
@@ -10,17 +22,9 @@ import {
   VaultProviderError,
   parseTotpInput,
 } from "./contract";
-import { nameKey, safeFieldName, safeSecretName, totpUri, uniqueName } from "./naming";
 import { keeperPasskeyMetas } from "./passkeys";
 import type { KeeperFile, KeeperRecord } from "./sdk";
 import { standardVaultFieldName, vaultItemCategoryToken } from "@opengeni/contracts";
-import {
-  decodeItemTypeMarker,
-  encodeItemTypeMarker,
-  isItemTypeMarkerName,
-  parseCardExpiry,
-  VAULT_TYPE_MARKER_FIELD,
-} from "@opengeni/vaults";
 
 /**
  * External field ids are positional, because Keeper record fields have no
@@ -774,6 +778,8 @@ function setEntryValue(
 /**
  * Applies a field patch to a fetched record in place. Untouched fields are
  * preserved; custom fields can be removed, standard fields are emptied.
+ * A field without an id is new: it fills an empty field of its name, but
+ * never changes one that holds a value (that can be another mirrored field).
  */
 export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void {
   const data = recordData(record);
@@ -804,6 +810,12 @@ export function applyPatch(record: KeeperRecord, item: ProviderWriteItem): void 
     }
     const source = target.source;
     if (source.kind === "file") unavailable("Keeper files cannot be changed from here");
+    if (!field.externalFieldId && target.value !== "") {
+      throw new VaultProviderError(
+        "provider_conflict",
+        `The Keeper record already has a field named "${target.name}"; sync the vault and change that field, or use another name`,
+      );
+    }
     if (source.kind === "notes") {
       data.notes = field.remove ? "" : textValue(field);
       continue;

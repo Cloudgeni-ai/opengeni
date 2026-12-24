@@ -6,6 +6,15 @@ const compiledCss = await readFile(
   new URL("../../packages/react/styles/compiled.css", import.meta.url),
   "utf8",
 );
+// The bridge's own token and session-app sheets, as a host's Tailwind build
+// emits them around its utilities.
+const bridgeTokenCss = (
+  await Promise.all(
+    ["tokens.css", "effective-tokens.css", "session-app.css"].map((file) =>
+      readFile(new URL(`../../packages/react/styles/${file}`, import.meta.url), "utf8"),
+    ),
+  )
+).join("\n");
 
 describe("@opengeni/react compiled CSS in Chromium", () => {
   let browser: Browser;
@@ -320,4 +329,112 @@ describe("@opengeni/react compiled CSS in Chromium", () => {
     expect(widths.voice).toBe(32);
     expect(widths.endCall).not.toBe("32px");
   });
+});
+
+describe("@opengeni/react root mount cost in Chromium", () => {
+  let browser: Browser;
+
+  beforeAll(async () => {
+    browser = await chromium.launch({ headless: true });
+  });
+
+  afterAll(async () => {
+    await browser.close();
+  });
+
+  /** Elements Chromium restyles (UpdateLayoutTree) while running `action`. */
+  async function restyledElements(page: Page, action: () => Promise<void>): Promise<number> {
+    const client = await page.context().newCDPSession(page);
+    const events: { name: string; args?: { elementCount?: number } }[] = [];
+    client.on("Tracing.dataCollected", (payload: { value: typeof events }) => {
+      events.push(...payload.value);
+    });
+    const complete = new Promise<void>((resolve) => {
+      client.once("Tracing.tracingComplete", () => resolve());
+    });
+    await page.evaluate(() => document.body.offsetHeight);
+    await client.send("Tracing.start", {
+      categories: "devtools.timeline,disabled-by-default-devtools.timeline",
+      transferMode: "ReportEvents",
+    });
+    await action();
+    await client.send("Tracing.end");
+    await complete;
+    await client.detach();
+    return events
+      .filter((event) => event.name === "UpdateLayoutTree")
+      .reduce((sum, event) => sum + (event.args?.elementCount ?? 0), 0);
+  }
+
+  // A theme context on <html> used to be matched as `:has(.og-root)`, so the
+  // first root mounting (and the last unmounting) restyled every element of
+  // the host page. Mounting a root must restyle only that root.
+  for (const [sheet, css] of [
+    ["compiled.css", compiledCss],
+    ["the bridge", bridgeTokenCss],
+  ] as const) {
+    for (const context of [
+      'data-og-theme="light"',
+      'data-og-theme="dark"',
+      'class="og-light"',
+      'data-og-density="compact"',
+    ]) {
+      test(`${sheet}: mounting a root under <html ${context}> restyles only the root`, async () => {
+        const page = await browser.newPage();
+        try {
+          const hostItems = Array.from(
+            { length: 400 },
+            (_, index) => `<li><a href="#">Item ${index}</a> <span>meta</span></li>`,
+          ).join("");
+          await page.setContent(
+            `<!doctype html><html ${context}><head><style>${css}</style></head>` +
+              `<body><ul>${hostItems}</ul><div id="mount"></div></body></html>`,
+          );
+          const hostElements = await page.evaluate(() => document.querySelectorAll("*").length);
+          const rootElements = 31;
+          const mount = await restyledElements(page, async () => {
+            await page.evaluate(() => {
+              const root = document.createElement("div");
+              root.className = "og-root bg-og-bg text-og-fg";
+              root.innerHTML = Array.from(
+                { length: 15 },
+                () => '<p class="flex gap-2"><span class="text-og-chart-1">x</span></p>',
+              ).join("");
+              document.getElementById("mount")!.append(root);
+              void document.body.offsetHeight;
+            });
+          });
+          const styles = await page.evaluate(() => {
+            const root = document.querySelector<HTMLElement>("#mount > .og-root")!;
+            return {
+              rootElements: root.querySelectorAll("*").length + 1,
+              pageScheme: getComputedStyle(document.documentElement).colorScheme,
+              rootScheme: getComputedStyle(root).colorScheme,
+              rootBackground: getComputedStyle(root).getPropertyValue("--og-color-bg").trim(),
+            };
+          });
+          const unmount = await restyledElements(page, async () => {
+            await page.evaluate(() => {
+              document.getElementById("mount")!.replaceChildren();
+              void document.body.offsetHeight;
+            });
+          });
+
+          expect(hostElements).toBeGreaterThan(1_000);
+          expect(styles.rootElements).toBe(rootElements);
+          // Chromium may visit the new subtree in more than one pass.
+          expect(mount).toBeGreaterThanOrEqual(rootElements);
+          expect(mount).toBeLessThanOrEqual(2 * rootElements);
+          expect(unmount).toBeLessThanOrEqual(rootElements);
+          // The context themes the root; compiled.css never sets the host
+          // page's own scheme.
+          if (sheet === "compiled.css") expect(styles.pageScheme).toBe("normal");
+          expect(styles.rootScheme).toBe(context.includes("light") ? "light" : "dark");
+          expect(styles.rootBackground).toBe(context.includes("light") ? "#f7f7f7" : "#141414");
+        } finally {
+          await page.close();
+        }
+      });
+    }
+  }
 });

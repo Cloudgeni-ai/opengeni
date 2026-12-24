@@ -8,7 +8,7 @@ import { OpenGeniApiError, OpenGeniSecureContextRequiredError } from "@opengeni/
 import { act, useEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ChatComposer } from "../src/components/chat-composer";
-import type { ComposerState } from "../src/hooks/use-composer";
+import type { ComposerState } from "../src/hooks/use-composer/types";
 import type { FileAttachment, UseFileAttachmentsResult } from "../src/hooks/use-file-attachments";
 import { COMPOSER_PAYMENT_REQUIRED_MESSAGE } from "../src/lib/format";
 import { LightboxProvider, useLightboxOptional } from "../src/timeline/screenshot-lightbox";

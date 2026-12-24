@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { moduleSource } from "../../../../testing/src/module-source";
 
 import {
   notifySessionListChanged,
@@ -8,9 +9,9 @@ import {
 
 describe("session list invalidation", () => {
   test("keeps SessionList on the workspace-filtered refresh seam", async () => {
-    const sessionListSource = await Bun.file(
-      new URL("../components/rail/session-list.tsx", import.meta.url),
-    ).text();
+    const sessionListSource = moduleSource(
+      "packages/react/src/app/components/rail/session-list.tsx",
+    );
 
     expect(sessionListSource).toContain(
       "subscribeToWorkspaceSessionListChanges(rail.workspaceId, (invalidation) =>",

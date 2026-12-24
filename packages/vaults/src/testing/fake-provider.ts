@@ -133,6 +133,8 @@ function vaultMeta(vault: FakeVault): ProviderVault {
   };
 }
 
+const nameStem = (name: string) => name.replace(/(?: \(\d+\))+$/, "").toLowerCase();
+
 /**
  * In-memory `VaultProvider` for tests and local development. Values are
  * kept in memory only; every call is recorded in `calls` (without values) and
@@ -290,12 +292,18 @@ export function createFakeVaultProvider(
       item.category = input.category ?? null;
       item.websites = [...input.websites];
       for (const change of input.fields) {
-        const existing = item.fields.find(
-          (field) =>
-            (change.externalFieldId !== undefined &&
-              field.externalFieldId === change.externalFieldId) ||
-            (change.externalFieldId === undefined && field.name === change.name),
+        const existing = item.fields.find((field) =>
+          change.externalFieldId === undefined
+            ? field.name === change.name
+            : field.externalFieldId === change.externalFieldId,
         );
+        if (change.externalFieldId === undefined && existing)
+          throw new VaultProviderError(
+            "provider_conflict",
+            `the item already has a field named "${change.name}"`,
+          );
+        if (change.externalFieldId !== undefined && !existing)
+          throw new VaultProviderError("provider_not_found", "field not found");
         if (change.remove) {
           if (existing) item.fields.splice(item.fields.indexOf(existing), 1);
           continue;
@@ -305,7 +313,9 @@ export function createFakeVaultProvider(
           ? btoa(Array.from(change.file.bytes, (byte) => String.fromCharCode(byte)).join(""))
           : change.value;
         if (existing) {
-          existing.name = change.name;
+          // A name that differs only in its number is no rename.
+          if (change.renamed || nameStem(existing.name) !== nameStem(change.name))
+            existing.name = change.name;
           existing.kind = change.kind;
           if (value !== undefined) existing.value = value;
         } else {

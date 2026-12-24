@@ -20,6 +20,8 @@ use compute_protocol::host_metrics::{
 
 use crate::protocol::ErrorCode;
 
+use super::ended::{CommandsRun, EndedBy};
+
 /// Why a step started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
@@ -556,6 +558,7 @@ pub struct Metrics {
     shrinks: [AtomicU64; ShrinkOutcome::ALL.len()],
     shrink_freed: AtomicU64,
     processes_ended: AtomicU64,
+    ended: [[AtomicU64; CommandsRun::ALL.len()]; EndedBy::ALL.len()],
     gauges: Mutex<Gauges>,
 }
 
@@ -579,6 +582,7 @@ impl Default for Metrics {
             shrinks: zeros(),
             shrink_freed: AtomicU64::new(0),
             processes_ended: AtomicU64::new(0),
+            ended: from_fn(|_| zeros()),
             gauges: Mutex::new(Gauges::default()),
         }
     }
@@ -602,8 +606,9 @@ impl Metrics {
 
     /// Adds `count` bytes a finished step moved as `kind`, one of
     /// [`BYTE_KINDS`]: what it uploaded to or copied within object
-    /// storage, fetched from it, or gave back to the host. A kind not
-    /// listed is not counted.
+    /// storage, fetched from it, or gave back to the host, and what it
+    /// wrote of a disk it fetched or left shared with the disk's image, or
+    /// read of the files it stored. A kind not listed is not counted.
     pub(crate) fn step_bytes(&self, step: Step, cause: Cause, kind: &str, count: u64) {
         let Some(kind) = BYTE_KINDS.iter().position(|known| *known == kind) else {
             debug_assert!(false, "{kind} is not a listed byte kind");
@@ -649,6 +654,19 @@ impl Metrics {
         self.shrinks[index_of(&ShrinkOutcome::ALL, &outcome)].fetch_add(1, Relaxed);
         self.shrink_freed.fetch_add(freed, Relaxed);
         self.processes_ended.fetch_add(u64::from(ended), Relaxed);
+    }
+
+    /// Counts a VM ended for host memory without its memory saved.
+    pub(crate) fn ended(&self, by: EndedBy, commands: CommandsRun) {
+        self.ended[index_of(&EndedBy::ALL, &by)][index_of(&CommandsRun::ALL, &commands)]
+            .fetch_add(1, Relaxed);
+    }
+
+    /// How many VMs `by` ended for host memory with `commands` in them.
+    #[must_use]
+    pub fn vms_ended(&self, by: EndedBy, commands: CommandsRun) -> u64 {
+        self.ended[index_of(&EndedBy::ALL, &by)][index_of(&CommandsRun::ALL, &commands)]
+            .load(Relaxed)
     }
 
     /// How many shrinks ended with `outcome`.
@@ -869,6 +887,18 @@ impl Metrics {
             &[],
             self.processes_ended.load(Relaxed),
         );
+        for (by, counts) in EndedBy::ALL.iter().zip(&self.ended) {
+            for (commands, count) in CommandsRun::ALL.iter().zip(counts) {
+                each.sum(
+                    "compute.memory.vms.ended",
+                    &[
+                        ("compute.ended.by", by.name()),
+                        ("compute.commands", commands.name()),
+                    ],
+                    count.load(Relaxed),
+                );
+            }
+        }
     }
 
     fn visit_canary(&self, each: &mut impl Visitor) {
@@ -1065,6 +1095,11 @@ mod tests {
         assert_eq!(
             names(&ShrinkOutcome::ALL.map(ShrinkOutcome::name)),
             listed::SHRINK_OUTCOMES
+        );
+        assert_eq!(names(&EndedBy::ALL.map(EndedBy::name)), listed::ENDED_BY);
+        assert_eq!(
+            names(&CommandsRun::ALL.map(CommandsRun::name)),
+            listed::COMMANDS
         );
         assert_eq!(
             names(&RequestKind::ALL.map(RequestKind::name)),

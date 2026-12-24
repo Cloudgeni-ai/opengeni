@@ -364,6 +364,49 @@ describe("compose-up", () => {
     }
   });
 
+  test("runs a pinned image from the mirror when Docker Hub refuses it", async () => {
+    const stub = await createDockerStub();
+    try {
+      const composeFile = join(stub.tempDir, "compose.yml");
+      await writeFile(composeFile, "services: {}\n");
+      const digest = `sha256:${"a".repeat(64)}`;
+      const image = `example/postgres:1@${digest}`;
+      const mirrored = `mirror.gcr.io/example/postgres@${digest}`;
+      const result = await runCommand(
+        [
+          "bun",
+          "packages/testing/src/compose-up.ts",
+          "opengeni_test_mirror",
+          composeFile,
+          JSON.stringify({ postgres: image }),
+        ],
+        {
+          cwd: repoRoot,
+          env: {
+            PATH: `${stub.tempDir}:${process.env.PATH ?? ""}`,
+            OPENGENI_COMPOSE_UP_TEST_LOG: stub.logPath,
+            OPENGENI_COMPOSE_UP_REFUSED_IMAGE: image,
+          },
+          timeoutMs: 15_000,
+        },
+      );
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stderr).toContain('[a web page titled "Just a moment..."]');
+      const calls = await readDockerCalls(stub.logPath);
+      expect(calls.filter((args) => args[0] === "pull")).toEqual([
+        ["pull", image],
+        ["pull", mirrored],
+      ]);
+      expect(calls.find((args) => args[0] === "create")).toContain(mirrored);
+      expect(await readJsonFile(`${composeFile}.images.json`)).toEqual({
+        services: { postgres: { image: imageId(0) } },
+      });
+    } finally {
+      await removeTempDir(stub.tempDir);
+    }
+  });
+
   test("rejects malformed service image maps before invoking Docker", async () => {
     const stub = await createDockerStub();
     try {
@@ -435,6 +478,21 @@ async function createDockerStub(): Promise<{
       '  await Bun.write(pullFailurePath, "failed");',
       '  console.error("Client.Timeout exceeded while awaiting headers");',
       "  process.exit(1);",
+      "}",
+      // Refused by the first registry; the mirror's copy is here once it was pulled.
+      "const refused = process.env.OPENGENI_COMPOSE_UP_REFUSED_IMAGE;",
+      'const pulledPath = logPath + ".pulled";',
+      'if (refused && args[0] === "pull" && args[1] === refused) {',
+      '  console.error("denied: <!DOCTYPE html><html><head><title>Just a moment...</title>");',
+      "  process.exit(1);",
+      "}",
+      'if (refused && args[0] === "pull") await Bun.write(pulledPath, args[1] ?? "");',
+      'if (refused && args[0] === "image" && !args.at(-1)?.startsWith("sha256:")) {',
+      "  const pulled = (await Bun.file(pulledPath).exists()) ? await Bun.file(pulledPath).text() : null;",
+      "  if (args.at(-1) !== pulled) {",
+      '    console.error("No such image");',
+      "    process.exit(1);",
+      "  }",
       "}",
       "const failurePath = process.env.OPENGENI_COMPOSE_UP_FAIL_FIRST_CREATE;",
       'if (args[0] === "create" && failurePath && !(await Bun.file(failurePath).exists())) {',

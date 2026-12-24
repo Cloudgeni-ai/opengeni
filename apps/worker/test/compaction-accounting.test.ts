@@ -9,7 +9,7 @@ import {
   createModelResponseEventState,
   modelResponseContextSignal,
   processModelResponseTerminalEvent,
-} from "../src/activities/agent-turn/model-usage";
+} from "../src/activities/agent-turn/model-usage/response-terminal";
 import { useNoSessionUsageLimitForFakeDatabases } from "@opengeni/testing/session-usage-limits";
 // Fake databases have no per-task usage limit state.
 useNoSessionUsageLimitForFakeDatabases();
@@ -56,8 +56,6 @@ test.each(["delayed", "fresh-large"] as const)(
           model: "codex/gpt-5.6-sol",
           metricProvider: "codex-subscription",
           externallyBilled: true,
-          servingCredentialId: null,
-          priorSessionCredentialId: null,
           emittedSourceKeys,
           renewLease: async () => undefined,
           leaseLost: () => false,

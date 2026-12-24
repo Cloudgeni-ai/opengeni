@@ -1,5 +1,105 @@
 # @opengeni/api-router
 
+## 6.61.1
+
+### Patch Changes
+
+- Updated dependencies [e4c9e6f]
+  - @opengeni/db@6.61.1
+  - @opengeni/core@6.61.1
+  - @opengeni/documents@6.61.1
+  - @opengeni/events@6.61.1
+  - @opengeni/orchestrator@6.61.1
+  - @opengeni/agent-proto@6.61.1
+  - @opengeni/artifact-tool@6.61.1
+  - @opengeni/capabilities@6.61.1
+  - @opengeni/codemode@6.61.1
+  - @opengeni/codex@6.61.1
+  - @opengeni/config@6.61.1
+  - @opengeni/contracts@6.61.1
+  - @opengeni/decisions@6.61.1
+  - @opengeni/github@6.61.1
+  - @opengeni/interaction@6.61.1
+  - @opengeni/network@6.61.1
+  - @opengeni/observability@6.61.1
+  - @opengeni/runtime@6.61.1
+  - @opengeni/storage@6.61.1
+  - @opengeni/tool-gateway@6.61.1
+  - @opengeni/vaults@6.61.1
+  - @opengeni/vaults-bitwarden@6.61.1
+  - @opengeni/vaults-keeper@6.61.1
+  - @opengeni/vaults-onepassword@6.61.1
+  - @opengeni/vaults-protonpass@6.61.1
+  - @opengeni/xai-subscription@6.61.1
+
+## 6.61.0
+
+### Minor Changes
+
+- b6c33b5: App collections and an app's SQL database now declare an `audience`: `app` (everyone the app reaches) or `members` (only signed-in, live members of the app's workspace). A target whose audience was never set (every existing one, and one created by a client that sends none) reads as `app` and is left out of `audience` in responses. Data from the workspace's shared accounts, written by a shared app sync or by server code with tools or secrets, can be written only into `members` targets, checked in the write's own transaction (`audience_too_broad`). Clients that never set an audience keep working: a shared sync's first run makes a target never set `members` (under its row lock, right before its first page is stored), as the previous release restricted a shared sync's target, so creating, retargeting and running shared syncs need no audience. Saving a sync narrows nothing, so a failed save or a sync the scheduler refuses leaves its target as it was; a target set to `app` explicitly (by a manager, a package or the API) is refused, never narrowed. A `members` target widens to `app` only while it holds no data (`audience_locked`). The audience is an additional limit: the stored tool data marks in `site_tool_data_sources` and their reader rule (members who may use the connector, `secrets:use` for vault data) still apply to every read, so no one sees more than before. Migration 2088 sets `members` on every target the previous release had marked or a live shared sync fills. See "Data from shared accounts" in docs/app-server-code.md.
+
+  - New first-party tool `app_data_set_audience` (`target`: `sql` or `collection:<name>`, `audience`) changes only a target's audience, under that target's own row lock, so a concurrent edit of its other settings is never overwritten; it never turns the SQL database on or creates it. `app_data_define_collection` and `app_sql_enable` keep their inputs. Over HTTP, `SiteDataCollectionDefinitionRequest` takes an optional `audience`, and `SiteSqlSettingsRequest` takes an optional `audience` beside `enabled`, which stays required; an omitted `audience` keeps the current one, and a settings change sets both together or not at all, including when it creates the database. Collection and Site SQL describe responses report the audience when one was set (absent, from a target never set or an older server, means `app`).
+  - App packages export each audience that was set. A package from before audiences installs or upgrades with `members` on each target it fills with shared-account data (a shared sync of a connected tool, or server code with tools or secrets), so its syncs install as before; an audience a package states is set as stated (a stated `app` is explicit, so a shared sync into it is not installed). Limiting an existing target in an upgrade is a destructive change.
+  - App server code runs on the app's own principal `server:<appId>`, owned by the workspace. Each version's code (by digest) is granted to it once, by the person who made the version current under the same checks a publish makes (`app_server_grants`); a granted version keeps running when that person leaves. The tool gateway sees the principal as a workspace service, so it reaches only accounts shared with the whole workspace.
+  - A data sync of the app's own server code stores the code's answer as the code's own writes: into a `members` target when the version that ran has tools or vault secrets, otherwise into any target the sync may write; migration 2088 also sets `members` on a live server-code sync's target when the app's current code has tools or secrets.
+  - The publication readiness warning `site_data_members_only` names `members` targets that hold no connector data; `tool_data_members_only` still names those that do.
+  - Rolling deploy: run migration 2088, then roll the API. Older and newer API pods coexist: triggers keep a marker row for each `members` target, which older pods read as vault data (members who may use secrets: stricter, never looser), and a mark an older pod writes makes its target `members`. No secret or configuration changes.
+  - `@opengeni/react` labels `app_data_set_audience` steps in the timeline, lists a database audience change in an app package upgrade plan (`plan.sqlAudience.current` is null while none was chosen), and, going back to a saved state that leaves nothing to restore (its audiences are kept) and has no conflict or destructive entry, offers an explicit **Move past it** so going back again reaches the one before, and shows "Version 1.0.0 → without a number" when going back takes a package version away; `@opengeni/runtime`'s bundled sites references describe audiences and shared syncs, with a prompt changelog entry.
+  - Widening a `members` target changes only its audience: the target's stored tool data sources (marks, live shared syncs and deleted ones until a reset) still restrict reads to members who may use the connector; a manager resets the data to clear them.
+  - `AppPackageUpgradeRequest` takes an optional `skipPrevious` (a saved state id, instead of `package` or `previous`): it moves past a saved state that would change nothing now, rechecked on the server, and only marks it gone back to; it never applies it, and is refused (409) when going back to it would change the app. Older servers refuse it (422).
+
+- c979328: App server code usage is now recorded per workspace and month: `server_run_ms` (wall-clock time the code may have run; a run refused or failed before the gateway ran its code adds nothing), `server_host_calls` and `server_outbound_bytes`. `GET /v1/workspaces/:workspaceId/site-platform-usage` reports them in a new optional `recorded` list (`{ meter, used }`), apart from `meters`, which is unchanged, so older clients show exactly what they did; workspace usage shows them in their own row, "Not charged" in shadow and credits mode. They have no allowance or price, are never charged or refused, and don't count toward the platform brake; who may run server code is unchanged. Migration 2087 adds the counters and keeps them in step when any writer, an older release's included, rolls a workspace's usage into a new month. The API no longer sends an app's code with every run: the gateway keeps the code of recent runs and answers 409 `code_required` for code it doesn't hold, and the API then sends the run again with it (a gateway from before this change gets the code again only after its pre-run 400 `invalid_request`, and with every run for five minutes once that resend ran).
+- e0a076c: Members can sign in to a custom API (one created from an OpenAPI document or GraphQL endpoint) with their own account instead of pasting a token. A workspace administrator sets up the API's OAuth 2.0 sign-in app once per provider domain: authorization and token URLs, client ID, a client secret that is encrypted and never returned, the scopes, and whether to send the RFC 8707 `resource` parameter (off by default). A member then signs in with an explicit Only me or workspace choice, and the result is an ordinary OAuth Connection that refreshes through the existing token broker with the app's current client: a rotated secret applies without a new sign-in, and removing the app makes members sign in again. New routes: `GET`, `PUT` and `DELETE /v1/workspaces/:workspaceId/integrations/custom-oauth-apps[/:providerDomain]` and `POST /v1/workspaces/:workspaceId/integrations/custom-oauth/start`, with matching SDK functions on the `@opengeni/sdk/custom-api-oauth` entry point, each taking the client first (`listCustomApiOAuthApps`, `saveCustomApiOAuthApp`, `deleteCustomApiOAuthApp`, `startCustomApiOAuth`). Operator OAuth clients in `OPENGENI_INTEGRATIONS_OAUTH_CLIENTS_JSON` may now set `sendResourceParameter: false` to stop sending `resource` for MCP sign-ins through that client. Nothing existing changes.
+
+### Patch Changes
+
+- 97c3de1: App server code runs and app data sync runs no longer store a database or storage error's own text as their error, which could quote a query's SQL and values (for a sync, the records it was writing). An app server run stopped by such a failure before its code ran records "The app's server code could not run"; a sync run the database fails records "The sync stopped on a database error. Try again later." The cause is logged on the server, scrubbed. Refusals and tool errors keep their own messages.
+- 9327051: A custom API sign-in keeps its token endpoint only in its `custom_api_app` binding; the credential stores the non-URL `opengeni:custom-api-app` instead, and the binding is matched against the credential alone. A release from before custom API sign-in (after a rollback, or an older worker during an update) then cannot try to refresh the Connection without the app's secret, which made the server refuse the refresh and every member sign in again, nor send the refresh token to a token endpoint written into the Connection's metadata; it leaves the Connection active until a release that knows the binding refreshes it. A new sign-in no longer carries a client ID or token endpoint over from the Connection's metadata.
+- afce87f: The API integration preview now warns when the selected sign-in lacks a scope the API requires, naming the missing scopes. Install already refused such a Connection; the setup dialog now says why before the person picks tools, and that an admin may need to add the scopes to the sign-in app.
+- 9409a8e: A meeting image is no longer lost when storage acknowledges its upload before it can read it back. Replicated object storage with relaxed read consistency can answer "not found" for an object written a moment earlier; confirming such an image failed with 409 `image_not_uploaded` and the app showed "Couldn't add the image". The confirm route now looks again for about two seconds while the object is missing (a stored object of the wrong size is still refused at once), which also covers older apps, and `addRecordingImage` confirms again after half a second and, uploading the bytes once more, after another 1.5 seconds before giving up.
+- Updated dependencies [ec86ecf]
+- Updated dependencies [b6c33b5]
+- Updated dependencies [c979328]
+- Updated dependencies [03ad2ad]
+- Updated dependencies [e78588c]
+- Updated dependencies [2b3ea24]
+- Updated dependencies [b4ecf03]
+- Updated dependencies [6058c5a]
+- Updated dependencies [9327051]
+- Updated dependencies [e0a076c]
+- Updated dependencies [afce87f]
+- Updated dependencies [c8e46bb]
+- Updated dependencies [f7df82d]
+- Updated dependencies [1c5b98f]
+- Updated dependencies [6796821]
+- Updated dependencies [d8cff18]
+  - @opengeni/db@6.61.0
+  - @opengeni/contracts@6.61.0
+  - @opengeni/runtime@6.61.0
+  - @opengeni/config@6.61.0
+  - @opengeni/core@6.61.0
+  - @opengeni/network@6.61.0
+  - @opengeni/codex@6.61.0
+  - @opengeni/interaction@6.61.0
+  - @opengeni/documents@6.61.0
+  - @opengeni/events@6.61.0
+  - @opengeni/orchestrator@6.61.0
+  - @opengeni/artifact-tool@6.61.0
+  - @opengeni/capabilities@6.61.0
+  - @opengeni/codemode@6.61.0
+  - @opengeni/decisions@6.61.0
+  - @opengeni/github@6.61.0
+  - @opengeni/observability@6.61.0
+  - @opengeni/storage@6.61.0
+  - @opengeni/tool-gateway@6.61.0
+  - @opengeni/vaults@6.61.0
+  - @opengeni/vaults-bitwarden@6.61.0
+  - @opengeni/vaults-keeper@6.61.0
+  - @opengeni/vaults-onepassword@6.61.0
+  - @opengeni/vaults-protonpass@6.61.0
+  - @opengeni/xai-subscription@6.61.0
+  - @opengeni/agent-proto@6.61.0
+
 ## 6.60.0
 
 ### Minor Changes

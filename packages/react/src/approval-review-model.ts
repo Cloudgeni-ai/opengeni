@@ -23,7 +23,7 @@ const SELECTION_PATHS = new Set([
   "/removeLabelIds",
   "/labelIds",
 ]);
-/** Long argument lists stay readable; the full set is one tap away in details. */
+/** Only shorten a review when the full set is one tap away in Details. */
 export const VISIBLE_REVIEW_FIELDS = 6;
 /** A card names at most this many of the records an action acts on. */
 export const VISIBLE_REVIEW_SAMPLES = 3;
@@ -45,9 +45,18 @@ export function reviewSampleIcon(
       : "record";
 }
 
+/**
+ * A request that can only be declined does nothing, so its line is a plain
+ * note whatever kind of action it was. One the account's owner decides can
+ * still happen, and keeps its kind. The review's own `consequenceKind` is
+ * untouched: it still keeps the action out of Approve all.
+ */
 export function reviewConsequenceIcon(
-  review: Pick<ToolActionReview, "consequenceKind">,
+  review: Pick<ToolActionReview, "consequenceKind" | "availableActions" | "approvedBy">,
 ): ReviewConsequenceIcon {
+  const declineOnly =
+    review.availableActions.includes("reject") && !review.availableActions.includes("approve");
+  if (declineOnly && review.approvedBy !== "account_owner") return "note";
   return review.consequenceKind ?? "note";
 }
 
@@ -66,7 +75,7 @@ export function approvalArgumentsText(approval: PendingApproval): string {
 /**
  * The facts a review card lists, in the card's order: the records it acts on
  * (`samples`, with how many more the selection holds), the effects the title
- * does not already name, the fields shown and how many more sit in details.
+ * does not already name, the fields shown and how many more aren't shown.
  * `selection` is the field behind a counted selection, which the card opens
  * as "View all"; the fields that only identify it are left out.
  */
@@ -80,7 +89,7 @@ export function reviewFacts(review: ToolActionReview) {
   const fields = selection
     ? review.fields.filter((field) => !SELECTION_PATHS.has(field.path))
     : review.fields;
-  const shown = fields.slice(0, VISIBLE_REVIEW_FIELDS);
+  const shown = review.detailsAvailable ? fields.slice(0, VISIBLE_REVIEW_FIELDS) : fields;
   const samples = (review.samples ?? []).slice(0, VISIBLE_REVIEW_SAMPLES);
   return {
     selection,

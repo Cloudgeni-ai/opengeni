@@ -39,7 +39,7 @@ import {
   type McpOAuthChallenge,
   type McpOAuthMetadataFetchResult,
 } from "@opengeni/network";
-import { listOwnConnectionMetadata, turnOnOwnLoginHere } from "./personal-connection-delegations";
+import { listOwnConnectionMetadata, turnOnOwnLoginHere } from "./own-connection-metadata";
 
 /* ----------------------------------------------------------------------------
    MCP auto-connect, outbound: an organization connector whose members are
@@ -83,11 +83,6 @@ function rememberRefusal(connectorId: string, subjectId: string, now: number): v
     if (oldest !== undefined) turnRefusals.delete(oldest);
   }
   turnRefusals.set(refusalKey(connectorId, subjectId), now);
-}
-
-/** Tests only. */
-export function resetAutoConnectTurnRefusals(): void {
-  turnRefusals.clear();
 }
 
 export type AutoConnectFetch = typeof fetch;

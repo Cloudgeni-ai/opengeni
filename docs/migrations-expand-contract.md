@@ -13,6 +13,32 @@ Published migration files remain byte-for-byte immutable: the
 fails any change to an existing file under `packages/db/drizzle/` other than
 adding a new one. Fix a shipped migration with a new forward migration.
 
+### Superseded migrations
+
+A forward migration comes too late when the defect is in what the shipped file
+itself does on a database that has not applied it yet, such as a long lock. For
+that case `SUPERSEDED_MIGRATIONS` in `packages/db/src/migrate.ts` maps the
+shipped file to a later shipped replacement. When the superseded file is
+pending and its replacement ships in the same directory, the runner (and
+`planMigrations`) uses the replacement's body in its place, at its position,
+and records it under the superseded name; the replacement then runs again at
+its own position. A directory without the replacement, such as an older
+release's package, still runs the original.
+
+The replacement must therefore:
+
+- reproduce the superseded file's schema, so files between the two find what
+  they expect, and be idempotent, so its second run changes nothing;
+- leave a database that applied the original and one that ran the replacement
+  in its place in the same end state, with the data work done by later files
+  that are safe on both (normally a batched backfill and a separate check);
+- be tested on both paths, including an interrupted backfill.
+
+Use it only for a shipped file whose own body is the problem; everything else
+is a forward migration. `2088_app_data_audience_and_server_grants.sql`
+(replaced by `2092_app_data_audience_schema.sql`, backfilled by 2100 and checked
+by 2101) is the first entry.
+
 ## Why rolling is the default
 
 Rolling migrations can run while the previous release's API, control workers
@@ -58,7 +84,7 @@ the rollout. TODO: relax the inert prefix only after forward-compatible
 readiness is already running in production, not when first deploying that fix.
 
 Only rolling migrations accepted by the concurrent-index or batched-backfill
-parser can be eligible. Non-unique concurrent indexes are eligible automatically.
+parser can be eligible. Non-unique concurrent indexes, and concurrent drops, are eligible automatically.
 A unique concurrent index or batched backfill needs `-- opengeni:post-release`;
 add it **only when the new code tolerates the index being absent or the backfill
 being incomplete**. Never mark ordinary DDL, tables, columns, grants, functions,
@@ -170,6 +196,10 @@ and parseable, but does not bound these waits. Ordinary migration DDL uses the
 runner's short lock waits (below). A failed or interrupted concurrent build is never
 treated as applied: the next attempt drops an invalid index concurrently and
 rebuilds it before the migration receipt is written. No reader is cancelled.
+To drop an index of a hot table, put `DROP INDEX CONCURRENTLY IF EXISTS` for that
+one index, without a schema, under the same directive. An ordinary `DROP INDEX`
+takes `ACCESS EXCLUSIVE` on the table, so traffic queues behind it while it waits
+for open transactions.
 
 **Ordinary migrations retry short lock waits.** An ordinary file runs as one
 transaction with its ledger row. Each lock waits at most 300 ms; a file that
@@ -348,6 +378,19 @@ production already contain 1982.
 2064 grants them; the same release stores tool catalog entries as references,
 which the previous release already resolves. It ships once the pinned
 previous release contains 1991; production already does.
+Activity registered its three private routines in #9017 before creating them:
+an older provisioner would otherwise grant them on rollback. Migration 2086
+creates and grants them together, only after both production and the pin
+contain #9017. The previous binary reads the original facts. New readers
+also use those facts for uncovered, dirty and partial hours. To roll back,
+return to the compatible binary and leave the tables and invalidation
+triggers in place. If the previous provisioner withholds all three grants
+again, mixed replicas use original readers and pause folding. Re-run the
+new provisioner on upgrade. Verify the three grants together and check
+activity_scopes.retry_after and activity_dirty_hours before judging latency.
+The worker seeds existing workspaces by primary key after DDL commits. A
+failed replacement rolls back before the worker records a per-workspace
+cooldown; all affected intervals still use source data.
 1482 and 1487 created the Nango in-use check and live owner listing withheld
 and 1499 grants them; 1499 ships in the release after the one that contains 1487.
 2036 created the six workspace archive retirement definers withheld and 2081
@@ -397,7 +440,7 @@ compatibility never permits relaxing an old object's RLS or widening its grants.
 **Writer-protocol changes** (for example a trigger that rejects writes without
 a new advisory fence, as in 0345). First ship binaries that follow the old and
 the new protocol together, taking locks in application order (see the lock-order
-rule in `AGENTS.md`). Install the enforcing trigger in a later release, marked
+rule in `docs/rules/migrations.md`). Install the enforcing trigger in a later release, marked
 `-- contract-step:` with the release that first followed the new protocol. A
 trigger that rejects old writers in the same release as the code that satisfies
 it is a maintenance migration.
@@ -409,6 +452,14 @@ until commit, so use that window only for small tables. For large or hot tables,
 add a GUC-gated owner policy arm in the expand migration, run the backfill with
 `-- opengeni:batched-backfill` and give it a closed, per-file transaction-local setting in the batched-backfill
 path of `packages/db/src/migrate.ts`, then validate in a separate migration.
+
+**Routines in an installation's own schema.** The application's tables are in
+`public` only by default; an installation can keep them in a schema of its own.
+Never write `public` in a routine's `search_path` or body. Build the routine in a
+`DO` block from `current_schema()`, with `format()` and `%I`, and leave everything
+else pinned: `SET search_path = pg_catalog, %I, pg_temp`. The check in
+`packages/db/test/schema-isolation.test.ts` migrates into a schema of its own and
+fails for a routine that looks in `public` instead.
 
 ## When maintenance is justified
 

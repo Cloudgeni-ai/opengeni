@@ -63,7 +63,8 @@ export type ApiWeekday =
  * The API schedule spec (`ScheduledTaskScheduleSpec` in @opengeni/contracts),
  * plus `daysOfMonth` on calendar rules. True monthly schedules need that small
  * contract addition (Temporal supports `dayOfMonth` natively); until it lands,
- * the API rejects a monthly spec instead of silently drifting.
+ * the API's calendar spec drops `daysOfMonth`, so pickers that save a
+ * schedule leave monthly out.
  */
 export type CadenceScheduleSpec =
   | { type: "once"; runAt: string; timeZone: string }

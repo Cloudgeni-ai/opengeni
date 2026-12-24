@@ -12,11 +12,9 @@ import {
 } from "@opengeni/contracts";
 import type { ApiRouteDeps } from "@opengeni/core";
 import { readSiteToolAccountInventory, type SiteToolAccountInventory } from "../site-tool-routing";
-import {
-  callWorkspaceToolGateway,
-  prepareWorkspaceToolGatewayForGrant,
-  type PreparedWorkspaceToolGateway,
-} from "../workspace-tool-gateway";
+import { callWorkspaceToolGateway } from "../workspace-tool-gateway/call";
+import { prepareWorkspaceToolGatewayForGrant } from "../workspace-tool-gateway/prepare";
+import { type PreparedWorkspaceToolGateway } from "../workspace-tool-gateway/types";
 
 /**
  * Live status for Linear issues and Slack threads in a chat's Linked panel,

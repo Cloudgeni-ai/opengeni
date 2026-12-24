@@ -25,9 +25,9 @@ import {
   checkWorkspaceAllowance,
   deleteSessionQueueItemInTransaction,
   editQueuedTurnInTransaction,
-  effectiveSessionPolicyQuery,
   getComposerDraftInTransaction,
   getSession,
+  readEffectiveSessionPolicies,
   requireSessionArchivePersonalWorkspaceOwner,
   retireArchivedChatWaits,
   requestSessionArchive,
@@ -49,6 +49,10 @@ import {
   moveQueuedTurnInTransaction,
   mutateSessionControlInTransaction,
   stopSessionWorkstreamInTransaction,
+  listReplaceableWaitingScheduledRuns,
+  type NewerScheduledOccurrence,
+  type ReplaceableWaitingScheduledRun,
+  skipReplacedWaitingRunInTransaction,
   mutateWorkspaceControlInTransaction,
   setWorkspacePauseTimerInTransaction,
   projectEffectiveControlForRelatedAccess,
@@ -75,7 +79,7 @@ import {
 import type { SessionWorkflowClient } from "../dependencies";
 import { normalizeResources } from "../domain/resources";
 import { validateDraftTimelineAnnotations } from "../domain/timeline-annotations";
-import { initiatingHumanForAllowance } from "../domain/sessions";
+import { initiatingHumanForAllowance } from "../domain/sessions/initiator";
 import { coreRoutedSubscriptionFunding, modelFundingForAdmission } from "../billing/limits";
 import { resolveWorkspaceCatalogSettings } from "../model-catalog";
 import {
@@ -248,6 +252,8 @@ async function runSessionCommandPersistenceTransaction<T>(
     stage: string;
     eventTypes: string[];
     transaction: (tx: SessionActivityDatabase) => Promise<T>;
+    /** Set when `transaction` may take this lock, which precedes workspace control. */
+    organizationMembershipFence?: "shared";
   },
 ): Promise<T> {
   return await runIdempotentPersistenceTransaction(
@@ -259,7 +265,13 @@ async function runSessionCommandPersistenceTransaction<T>(
     async () => {
       const run = async (scoped: SessionActivityDatabase) => await input.transaction(scoped);
       return scope.subjectId === undefined
-        ? await withWorkspaceSessionActivityRls(deps.db, scope.workspaceId, run)
+        ? await withWorkspaceSessionActivityRls(
+            deps.db,
+            scope.workspaceId,
+            run,
+            undefined,
+            input.organizationMembershipFence,
+          )
         : await withWorkspaceSubjectSessionActivityRls(
             deps.db,
             scope.workspaceId,
@@ -442,7 +454,13 @@ export async function sendAgentSessionMessage(
     sessionAuthorization?: SessionAuthorizationPort | null;
   } & SessionCommandPostCommitDeps,
   context: AgentSessionCommandContext,
-  input: { targetSessionId: string; text: string; idempotencyKey: string },
+  input: {
+    targetSessionId: string;
+    text: string;
+    idempotencyKey: string;
+    /** Trusted write that commits or rolls back with the message; not called for a replay. */
+    withMessage?: (tx: Database) => Promise<void>;
+  },
 ) {
   await authorizeAgentSessionCommand(deps, context, input.targetSessionId, "session.append");
   const result = await runSessionCommandPersistenceTransaction(
@@ -459,8 +477,10 @@ export async function sendAgentSessionMessage(
           actor: agentActor(context),
           operationKey: input.idempotencyKey,
           text: input.text,
-          assertFreshAdmission: (scoped) =>
-            assertFreshAgentCommandAllowance(scoped, deps, context, input.targetSessionId),
+          assertFreshAdmission: async (scoped) => {
+            await assertFreshAgentCommandAllowance(scoped, deps, context, input.targetSessionId);
+            await input.withMessage?.(scoped as unknown as Database);
+          },
           controlLockTimeoutMs: workspaceControlRequestLockTimeoutMs(),
         }),
     },
@@ -1276,6 +1296,107 @@ export async function stopArchivedSessionWork(
   return { pending: true };
 }
 
+/** How long replacing one waiting run may wait for the workspace control lock. */
+const REPLACE_WAITING_RUN_LOCK_TIMEOUT_MS = 2_000;
+
+/**
+ * A schedule keeps at most one run waiting for model or sandbox capacity: the
+ * newer occurrence replaces the older waiting ones. Each is recorded as
+ * skipped and its parked turn stopped in one transaction, so a run that starts
+ * meanwhile is left alone. A run that can't be replaced now keeps waiting, as
+ * it would without this; `onError` hears why. Returns the replaced run ids.
+ */
+export async function replaceWaitingScheduledRuns(
+  deps: Parameters<typeof stopArchivedSessionWork>[0],
+  input: NewerScheduledOccurrence,
+  onError: (runId: string, error: unknown) => void,
+): Promise<string[]> {
+  const replaced: string[] = [];
+  for (const waiting of await listReplaceableWaitingScheduledRuns(deps.db, input)) {
+    try {
+      const result = await runSessionCommandPersistenceTransaction(
+        deps,
+        { workspaceId: input.workspaceId },
+        {
+          stage: "session_commands.scheduled_run_replaced",
+          eventTypes: ["session.status.changed", "turn.cancelled"],
+          transaction: async (tx) => await replaceWaitingScheduledRunInTransaction(tx, waiting),
+        },
+      );
+      if (!result) continue;
+      replaced.push(waiting.runId);
+      scheduleHumanControlPostCommit(deps, input.workspaceId, result, "stop");
+    } catch (error) {
+      onError(waiting.runId, error);
+    }
+  }
+  return replaced;
+}
+
+/** Skip one waiting run and stop its parked turn, or null when it no longer only waits. */
+async function replaceWaitingScheduledRunInTransaction(
+  tx: SessionActivityDatabase,
+  waiting: ReplaceableWaitingScheduledRun,
+) {
+  const skipped = await skipReplacedWaitingRunInTransaction(tx, {
+    ...waiting,
+    controlLockTimeoutMs: REPLACE_WAITING_RUN_LOCK_TIMEOUT_MS,
+  });
+  if (!skipped) return null;
+  return await stopSessionWorkstreamInTransaction(tx, {
+    accountId: waiting.accountId,
+    workspaceId: waiting.workspaceId,
+    sessionId: waiting.sessionId,
+    actor: { type: "service", subjectId: "scheduler" },
+    operationKey: `scheduled-run-replaced:${waiting.runId}`,
+    expectOnlyReply: true,
+    keepCapacityWaitNotice: true,
+  });
+}
+
+/** Rolls a replacement back when the newer occurrence was not accepted. */
+class NewerOccurrenceRefused extends Error {}
+
+/**
+ * Replace a waiting run and accept the newer occurrence in one transaction,
+ * for a newer one that can only be accepted once the older gave way. Null
+ * changes nothing: the older run keeps waiting because it started meanwhile,
+ * `accept` returned null (refused), or something failed (`onError` hears why).
+ * `accept` may run again on a transient conflict, so it must only use its `tx`.
+ */
+export async function acceptInPlaceOfWaitingScheduledRun<T>(
+  deps: Parameters<typeof stopArchivedSessionWork>[0],
+  waiting: ReplaceableWaitingScheduledRun,
+  accept: (tx: Database) => Promise<T | null>,
+  onError: (runId: string, error: unknown) => void,
+): Promise<T | null> {
+  try {
+    const result = await runSessionCommandPersistenceTransaction(
+      deps,
+      { workspaceId: waiting.workspaceId },
+      {
+        stage: "session_commands.scheduled_run_replaced",
+        eventTypes: ["session.status.changed", "turn.cancelled"],
+        // Creating an Only me chat in `accept` takes it too.
+        organizationMembershipFence: "shared",
+        transaction: async (tx) => {
+          const stopped = await replaceWaitingScheduledRunInTransaction(tx, waiting);
+          if (!stopped) return null;
+          const accepted = await accept(tx);
+          if (accepted === null) throw new NewerOccurrenceRefused();
+          return { stopped, accepted };
+        },
+      },
+    );
+    if (!result) return null;
+    scheduleHumanControlPostCommit(deps, waiting.workspaceId, result.stopped, "stop");
+    return result.accepted;
+  } catch (error) {
+    if (!(error instanceof NewerOccurrenceRefused)) onError(waiting.runId, error);
+    return null;
+  }
+}
+
 /**
  * Make a restored chat (and its restored sub-chats) take new messages again.
  * Its Archive stopped any running work the way Cancel does, which leaves the
@@ -1428,7 +1549,7 @@ export async function getHumanComposerDraft(
       if (mapped) return mapped;
       // No stored draft: only the effective composer policy is needed, not
       // the full session, MCP metadata, cursor and control-tree projection.
-      const [policy] = await effectiveSessionPolicyQuery(scoped, context.workspaceId, [
+      const [policy] = await readEffectiveSessionPolicies(scoped, context.workspaceId, [
         context.sessionId,
       ]);
       if (!policy) throw new Error(`Session not found: ${context.sessionId}`);

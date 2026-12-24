@@ -18,7 +18,7 @@ This is the orientation for how an Opengeni agent run actually executes over
 time. It ties together three subsystems a contributor touching the session
 workflow, the worker activity, or the runtime must keep straight. Code wins
 over this doc; the canonical sources are `apps/worker/src/workflows/session.ts`,
-`apps/worker/src/activities/agent-turn/` (orchestrator `run.ts`), `packages/runtime/src/index.ts`,
+`apps/worker/src/activities/agent-turn/` (orchestrator `run.ts`), `packages/runtime/src/runs/`,
 `packages/runtime/src/model-input.ts`, and `packages/runtime/src/run-events.ts`.
 
 ## Turns
@@ -286,7 +286,9 @@ the force time plus a margin, about two minutes by default) whatever its drain
 does. A worker-death closure (`lease_lost_recoverable`, or `failed` with
 `worker_death_redispatch_exhausted`) is recorded only after Temporal's
 heartbeat timeout, so the worker had already stopped heartbeating for that
-long. A closed attempt admits nothing new, and every request a worker sends
+long. An attempt whose activity returned without settling its turn (the same
+`lease_lost_recoverable`, or `failed` with `attempt_returned_exhausted`) had
+ended its code before the closure. A closed attempt admits nothing new, and every request a worker sends
 to a provider ends with its own request timeout well inside that window. So
 `reconcileSessionAttemptQuiescence`, before it evaluates the attempt, settles
 every one of the attempt's own requests `rejected`
@@ -295,7 +297,8 @@ every one of the attempt's own requests `rejected`
 - the caller proved through Temporal that the attempt's exact activity is
   settled;
 - the attempt closed `interrupted_recoverable` through its own
-  `worker_shutdown` recovery request, or by worker death, with no Pause/Steer
+  `worker_shutdown` recovery request, by worker death, or by returning without
+  settling its turn, with no Pause/Steer
   interruption row, at least the turn worker's process-exit deadline ago (the
   control worker passes `workerProcessExitDeadlineMs` from the turn shutdown
   timing; without it nothing is settled);
@@ -511,8 +514,8 @@ session fork copies the source session's exact typed reasoning and latency; it
 does not invent defaults or consult either composer.
 
 Session detail/list and Insights model labels project the newest turn with a
-durable `turn.started` event. Fresh actor drafts, omitted follow-up fields, voice
-delegations and voice-end handoffs inherit that same model, reasoning and latency
+durable `turn.started` event. Fresh actor drafts, omitted follow-up fields and
+voice-end handoffs inherit that same model, reasoning and latency
 policy through `packages/db/src/session-execution-policy.ts`, unless a newer
 explicit settings/composer-submission boundary selects the stored defaults.
 Turns accepted before that boundary cannot undo it by starting later.
@@ -523,6 +526,21 @@ accepted composer submission, not merely when a turn starts. API admission freez
 resolved policy so billing validation and the accepted turn cannot disagree if
 another turn starts before the prompt transaction commits. A removed or blocked
 inherited model requires a new selection, never a silent switch to the original.
+
+Work that a voice call hands to the session uses the model, reasoning and
+latency of the call owner's own composer. Every client with durable drafts
+saves a pick there at once, so the server reads that draft for each delegation
+and a change during the call applies to the next one. A draft without a pick
+follows the chat's policy above. A typed message and a delegation are admitted
+by the same function (usage limit, catalog, workspace model policy, spending
+limit), and each accepted one counts as one run. A refusal starts no turn, and
+the voice receives a `delegation_refused` error entry that says why. Using a
+pick by voice does not make it the chat's saved setting. Connector accounts,
+Your GitHub included, are those of the newest message the owner typed since the
+call began, or else those the call began with. Canonical:
+`packages/core/src/domain/prompt-model-admission.ts`,
+`packages/core/src/domain/realtime-delegation-admission.ts` and, for accounts,
+`packages/db/src/sessions/own-messages.ts`.
 
 On the server, prompt acceptance remains one canonical Postgres transaction:
 the user event, physically queued turn, immutable admission routing,
@@ -577,8 +595,8 @@ canonical PostgreSQL locks, but neither becomes an admission fence for the
 other. Ending or expiring the owner commits `session.realtime.ended`; an expired
 lease is also cleaned up lazily during a normal claim. The lifecycle is
 canonical in
-`packages/db/src/session-realtime.ts`, `packages/db/src/index.ts`, and
-`apps/worker/src/workflows/session.ts`.
+`packages/db/src/session-realtime.ts`, `packages/db/src/sessions/claim.ts` (its
+steps are in `sessions/claim/`), and `apps/worker/src/workflows/session.ts`.
 
 The ordinary web session composes this durable mode through one lifecycle
 controller and a selected provider transport. Connected Codex keeps its native
@@ -863,7 +881,33 @@ voice's own status or result to say. Accepted human Send/Steer is mirrored once 
 that same session-wide route without a channel, in a typed envelope saying it
 was already accepted by execution; voice therefore understands the change but
 does not delegate it again. The browser durably ACKs receipt of each row from
-Opengeni. Pinned V3 exposes no provider receipt for either append event, so
+Opengeni.
+
+Work that cannot run produces no progress or result, so each ledger sync also
+compares the session's present wait (a capacity wait or an admission block) with
+the last wait notice in the call's own ledger and appends a notice only when
+they differ: waiting with its reason and any known reset, then running again,
+replaced or ended. This covers a wait that began before the call, and every
+voice provider. An unchanged wait is not repeated. A changed reset time is
+restated once without a speakable channel, and so is the wait on a replacement
+connection whose predecessor already took the notice. "Running again" waits
+until the turn has run for a few seconds, so a release that falls straight back
+says nothing. A turn that then waits for the person's answer or approval ends
+the wait without a notice, because the voice hears that request itself. While
+the chat, a parent chat or the workspace is paused, held work is told as paused,
+without a reset time, and nothing is told as running. Waits for a personal machine's owner and transient provider
+retries are not told. Canonical: `packages/db/src/session-realtime-work-wait.ts`.
+
+A chat whose agent lacks the `privacyFacts` capability may not have its model
+or provider named, so there the voice gets a neutral wording: the work waits,
+any known reset, and whether it continues by itself or needs someone who
+manages the app. Refusals and the error of a delegated turn that failed or was
+cancelled follow the same rule, and causes that read the same
+count as one wait. The choice and every text live in
+`packages/db/src/session-realtime-work-wording.ts`. Notices have numbered
+operation ids, so a sync finds the last one by index and never reads the ledger.
+
+Pinned V3 exposes no provider receipt for either append event, so
 the bridge records provider delivery (`providerAckedAt`) itself: a row fully
 handed to an open event channel counts as delivered once that connection
 stayed healthy (channel open, nothing buffered, transport reporting connected)
@@ -1065,6 +1109,41 @@ Permanent pre-claim failures carry `errorClass`, the underlying error's class
 name (never its message), in the wire detail and the `pre_claim_failure`
 status event's `admissionFailure`, and the turn worker logs every pre-claim
 classification.
+
+A claim that fails for good while it admits one pending update names that
+update (`refusedSystemUpdate` in `packages/db/src/sessions/update-refusal.ts`).
+The failure transition then drops only that update: it becomes `failed`, a
+`system.update.cancelled{reason: "admission_refused"}` event records its kind,
+source and error class, the worker logs a warning and counts it in
+`opengeni_worker_refused_system_updates_total`, and the workflow claims again.
+The other updates and any queued message run as if the refused one had never
+been there; the model is not told about it. The timeline shows what was refused
+and links a child result to its chat. With nothing else to run the chat goes
+idle and, if it is a child, reports to its parent once: with the answer it had
+finished and not reported yet, or otherwise as failed. A refused goal
+continuation fails the chat instead, because the goal would otherwise produce
+the same refusal again.
+
+A turn that already runs can meet one such update too: an agent's message or
+Steer whose sender has left the workspace since. There is no claim to repeat,
+so the running turn drops it, event included, in the transaction that takes in
+the other updates, and goes on. The outcome, log line and count are the same.
+
+Only a failure that is final for that update drops it. Database failures and
+anything the claim cannot attribute never name one. That includes every
+comparison with the receiving chat's own data and everything the authority check
+throws, which also reads the chat, its settings and its connections; that
+check's own refusals are returned, not thrown. Contract skew keeps its retries
+first: the update is dropped only once the window above has passed.
+
+When no update is named, the chat fails and every update stays pending. They are
+then held (`admission_failure` in `packages/db/src/session-input-hold.ts`):
+nothing that was pending at the failure, an Agent Steer included, starts a claim
+by itself or keeps a queued message waiting. A person's message, or one attempt
+for each newer machine input, starts a turn, and the held updates follow as
+usual. The claim and the settlement of a failed claim choose the Steer in one
+place (`runnableAgentSteerUpdateIdTx`), by the same hold as the peek: if they
+disagreed, the workflow would claim again and again.
 
 During an executing turn, own-client PostgreSQL connection outages use only
 `CONNECTION_CLOSED`, `CONNECTION_DESTROYED`, `CONNECTION_ENDED`, `ECONNREFUSED`,
@@ -2204,7 +2283,7 @@ SELECT jsonb_build_object('operationId', :'operation_id'::uuid,
     'sessionId', s.id, 'turnId', t.id,
     'workflowId', coalesce(s.temporal_workflow_id, t.temporal_workflow_id),
     'expectedVersion', t.version,
-    'expectedLastSequence', coalesce(c.last_sequence, s.last_sequence)
+    'expectedLastSequence', c.last_sequence
   ) ORDER BY s.id))
 FROM sessions s
 JOIN session_turns t ON t.workspace_id = s.workspace_id
@@ -3221,8 +3300,11 @@ execution gets one explicit `interrupted / outcome unknown` closure.
 Claim, interruption, and event-writing settlement share one lock order: the
 workspace-control advisory lock plus `workspace_inference_controls FOR SHARE`
 when the write is control-aware, then the actual `workspaces` row
-`FOR KEY SHARE`, UUID-ordered sessions `FOR NO KEY UPDATE`, UUID-ordered exact
-turns `FOR UPDATE`, and UUID-ordered exact attempts `FOR UPDATE`.
+`FOR KEY SHARE`, UUID-ordered sessions `FOR NO KEY UPDATE`, UUID-ordered event
+cursors `FOR UPDATE`, UUID-ordered exact turns `FOR UPDATE`, and UUID-ordered
+exact attempts `FOR UPDATE`. A stream-delta append holds its session only
+`FOR KEY SHARE`, so a writer that skips the cursor and takes the turn or attempt
+first (also through a foreign key) deadlocks with it at its first event.
 Connection-use validation follows the same order but shares the session, turn
 and attempt read fences (`FOR SHARE`): it changes none of those rows. Independent
 connection uses can therefore validate concurrently, while lifecycle mutations
@@ -3385,17 +3467,6 @@ The workflow command change is patch-gated at each admission peek; pre-patch
 commands retain their recorded shapes while the next live admission cycle can
 activate the fix without a workflow restart. No migration backfills or
 repairs authority, accepted input, or live session state.
-
-Older workers could misclassify an application SQLSTATE from a session-level
-internal-update claim as permanent and mark its undelivered child inputs plus
-the session failed. `recoverSessionWorkFailedBeforeAttemptClaim` is the bounded
-operator repair for that historical shape. It requires exact account,
-workspace, workflow, operation, failure-sequence, current-sequence, and complete
-failed-update-set fences; active control; no live turn or attempt; and only
-undelivered child updates whose exact parent turns are completed and retain an
-initiating human. It restores those named updates, appends the audited queued
-status transition, and registers a signal-with-start wake in one transaction.
-It is not a generic Resume or a way to reopen an arbitrary terminal session.
 
 Older histories retain their recorded activity arguments for deterministic
 replay. A still-open legacy history records a tail patch after its historical
@@ -4855,9 +4926,18 @@ also accepts `commandIds` (up to eight) with `waitFor: "all"` (default) or
 `"any"`, and an optional cursor per command; the output budget is split across
 them. A wait ends when the commands settle, at its deadline, on a pending Steer
 for the caller's turn, or on abort, never on new output alone; finish events are
-live hints rather than command-state authority, and waits recheck durable
-command state (reauthorizing) once a second if a hint is missed. The output is
-read once at the end. A read without a cursor that exceeds the byte budget
+live hints rather than command-state authority. While they arrive, a wait
+rechecks durable command state (reauthorizing) after one second and then every
+ten, and at once when the event bus reports a gap in its delivery; without live
+events it rechecks once a second. So every path that settles a command must
+publish its committed finish event, those for a lost sandbox included. The
+output is read once at the end, after another authorization. For a command of the turn's own sandbox, the worker first
+reads it (which authorizes), refreshes it from the sandbox, then holds one API
+request for the whole wait and refreshes the command once a second beside it
+(`packages/runtime/src/command-read-refresh.ts`). A refresh that fails closed
+ends the held request with that failure. An API process that starts shutting
+down ends its held waits with the current read, and the worker holds the rest of
+the wait on another one. A read without a cursor that exceeds the byte budget
 returns its start (half the budget) as `chunks`, its end as `tail`, and the
 approximate size and cursor of the omitted middle as `omitted`; head and tail
 together stay within one 64-row page, so very many small frames show at most
@@ -5354,13 +5434,6 @@ remain unattributed. A timeout similarly inherits its exact waiting turn.
 Different causal turns claim separately. No path substitutes the newest human,
 extends a once grant, or bypasses live revocation.
 
-The existing exact-set pre-claim recovery can restore unconsumed root command
-results and wait timeouts only after verifying their retained launch or timeout
-receipt, completed causal human turn, failure frontier, and unchanged failed
-update set. It repairs typed authority, preserves message/event content, and is
-idempotent; it does not replay a previously accepted turn or recover a nested
-session with parent-facing terminal truth.
-
 Both command readers accept `commandId`, an optional opaque `cursor`,
 `waitSeconds` (0–50; defaults 0 for read and 45 for wait), and `maxOutputBytes`
 (4–65,536; default 16,384 UTF-8 output bytes). They return ordered stdout/stderr
@@ -5384,9 +5457,11 @@ same invocation safe. A `command_read` or `command_wait` keeps its requested
 wait (ending, like the API wait, when the commands settle or the API reports a
 yield, not on new output) and refreshes each still-running command again on its
 ordinary one-second cadence; that is a read, never
-a Start or stdin replay. A still-running result whose latest refresh failed
-reports `freshness.status: "refresh_unavailable"` and `retryable: true`; this is
-a freshness warning, not proof of command failure or completion. Authorization,
+a Start or stdin replay. A still-running result whose latest refresh failed,
+or went unanswered for five seconds, reports `freshness.status:
+"refresh_unavailable"` and `retryable: true`; a refresh cut off only because the
+wait ended does not count once the machine has answered during it. This is a
+freshness warning, not proof of command failure or completion. Authorization,
 consent, fencing, integrity, unclassified errors, and observation failures that
 do not permit another read (for example, a provider that discarded the
 invocation's observation state) still fail closed.
@@ -5877,6 +5952,19 @@ crash loops: the transaction that exceeds the ceiling appends the failure
 events and fails the exact turn/session, and the workflow performs no second
 split failure settlement.
 
+**An attempt that returns without settling its turn is not a worker death.**
+Losing a settlement race, or a wait that could not be armed, ends the activity
+normally with status `cancelled` while its attempt row may still be open. The
+result names the exit (`exitReason`) and the worker logs one line, "Turn
+attempt ended without settling its turn". The workflow passes it on as
+`returned` to `recoverDispatch`, which closes the exact attempt and requests
+recovery with reason `attempt_returned`. The turn is tried again after one
+second, doubling to a minute with every such end in a row
+(`metadata.returnedAttempts`); the tenth in a row fails the turn with
+`attempt_returned_exhausted` and the last exit. Any other end in between starts
+that count again, and the worker-death ceiling is never touched. If the attempt
+was settled meanwhile, the recovery is a stale no-op.
+
 **Try again retains the failed logical turn.** `POST
 /v1/workspaces/:workspaceId/sessions/:sessionId/retry` and SDK
 `retrySession(workspaceId, sessionId, request)` require `sessions:control` and
@@ -5981,17 +6069,25 @@ prevent delivery; this recovery contract does not claim to remove that outage.
 
 ### Repeated identical tool calls
 
-A model can get stuck calling one tool with the same arguments over and over
+A model can get stuck making one read with the same arguments over and over
 while nothing changes. `installRepeatedToolCallGuard`
-(`packages/runtime/src/repeated-tool-call-guard.ts`) wraps every function tool
-of the turn's agent, its clones, and tools bound by name. Once one exact call
-(same tool, same arguments in any key order) has returned the same result 8
-times in a row, an identical call started within 30 seconds of the last one
-that ran returns a short notice as its result instead of running, and the run
-continues. A changed result restarts the count, so calls whose results change
+(`packages/runtime/src/repeated-tool-call-guard.ts`) wraps the function tools
+of the turn's agent, its clones, and tools bound by name, and acts only on
+tools declared read-only: `readOnlyHint: true` without `destructiveHint: true`
+in the server's listing, or Opengeni's own `tool_list`, `tool_search`,
+`skill_read` and `tool_result_read`. Once one exact call (same tool, same
+arguments in any key order) has returned exactly the same result 8 times in a
+row, an identical call started within 30 seconds of the last one that ran
+returns a short notice as its result instead of running, and the run
+continues. A changed result restarts the count, so reads whose results change
 are never affected; polling slower than 30 seconds always runs. The notice is
 the call's ordinary tool result, so it is recorded with the turn's other
 results; there is no separate event.
+
+An action always runs, however often it repeats with the same result: pressing
+Tab again moves to the next field although each press returns the same text.
+Shell commands declare nothing, so they count as actions. A model that repeats
+one succeeding command is therefore not stopped by this guard.
 
 ### Failing tool-call loops
 
@@ -6212,7 +6308,9 @@ recovery replays the stored bytes. The instructions never contain a clock.
    `apps/worker/src/activities/agent-turn/tool-result-read-tool.ts`.
    The same per-caller seam applies model-only projections:
    a model call to `knowledge_search` or `knowledge_prepare_save` receives a
-   compact copy without bookkeeping or repeated preview text, and its history
+   compact copy without bookkeeping or repeated preview text (search cards show
+   the first results' best passages whole within a bounded response budget and
+   mark a shortened snippet `truncated`), and its history
    item and event record that copy, while Codemode receives the exact executor
    result. See
    [model-visible discovery results](knowledge.md#model-visible-discovery-results).
@@ -6349,7 +6447,7 @@ history keeps their markers, and user attachments and native
 `computer_call_result` screenshots are not affected; Opengeni's own
 `interaction__browser_*` and `interaction__computer_*` screenshots are function
 results and are omitted like any other
-(`omitOlderHistoryImages` in `apps/worker/src/activities/retained-screenshots.ts`).
+(`omitOlderHistoryImages` in `apps/worker/src/activities/retained-screenshots/history-omission.ts`).
 
 Recording excerpts (`recording_audio` and `recording_frames`, see
 [recordings](recordings.md#recordings-for-the-chats-agent)) use the same
@@ -6446,7 +6544,8 @@ stream volume advances neither. A batch containing only raw message, reasoning,
 sandbox-command-output, or PTY
 deltas advances `last_sequence` but does not advance `updated_at` or
 `activity_xid`. The same holds for infrastructure diagnostics
-(`SESSION_ACTIVITY_NEUTRAL_EVENT_TYPES`, migration 0904): sandbox box
+(the list in the trigger function
+`advance_session_event_cursors_for_inserted_events`, last changed in migration 1878): sandbox box
 created/terminated/snapshot, env drift, route reconciliation, workspace
 capture announcements, and machine recovery/restore/restart notices. The idle
 reaper's `sandbox.box.terminated` fan-out therefore no longer makes every chat
@@ -6817,7 +6916,9 @@ background after a minute and dropped after ten, or at once when a call to one
 of its tools fails (thrown or as an error result).
 `opengeni_mcp_tool_list_cache_lookups_total{outcome}` counts hits and misses;
 `OPENGENI_MCP_TOOL_LIST_CACHE_ENABLED=false` lists every server live on every
-turn.
+turn. A malformed entry in a remote list is left out (or loses only its
+`outputSchema`) and the rest are kept; a list that is still unusable is counted as
+described under [Lost tool lists](application-observability.md#lost-tool-lists).
 The database returns a milestone receipt only when the current transaction
 inserted the first canonical current-association checkpoint, so ordinary
 attempt recovery and callback replay cannot deterministically double-count it.
@@ -7017,6 +7118,17 @@ History reconciliation persists these notices at their original positions,
 including when replayed for remote compaction. Their status is historical on
 later turns; current authorization and tool availability remain independently
 enforced. Other unscoped synthetic system messages remain excluded.
+
+The notice also carries how changes made with app actions run in the chat
+(`permission-mode.ts` in the worker): full access is on, approvals are on, or
+full access is off. The line is decided from the live history and the current
+grant: it is sent when the live history has none (a new chat, or after a
+compaction) and when the mode changed, never repeated in every turn. Approvals
+are not mentioned in a chat without the app action tools or in a turn where
+nobody can confirm, but a live line that says full access is on is always
+followed by one that says it ended. The line only informs the model; every call
+is still checked when it is made. Without a readable mode the turn runs without
+the line.
 
 Attachment receipt text derives only from the durable file reference and mount
 directory. Resolving or renaming live file metadata does not rewrite that text,

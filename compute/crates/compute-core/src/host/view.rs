@@ -2,10 +2,10 @@
 
 #[cfg(doc)]
 use super::{Failure, Input};
-use super::{Host, Squeeze};
+use super::{Host, KnownCommands, Squeeze};
 use crate::ids::SandboxId;
 use crate::level::{Level, State, Step};
-use crate::sandbox::Health;
+use crate::sandbox::{Health, Sandbox};
 use crate::time::At;
 
 /// A read-only snapshot of one sandbox's state.
@@ -21,6 +21,9 @@ pub struct SandboxView {
     pub holds: usize,
     /// Its last activity.
     pub last_activity: At,
+    /// What its guest last said of the commands it runs, kept while it
+    /// sleeps; see [`Input::Commands`].
+    pub commands: KnownCommands,
     /// The depth memory pressure demands; [`Level::Running`] means none.
     pub floor: Level,
     /// The depth asked for by [`Input::Sleep`]; [`Level::Running`] means
@@ -49,6 +52,8 @@ pub struct SandboxView {
     pub memory_high: Option<u64>,
     /// Bytes of host memory it requested.
     pub request: u64,
+    /// Bytes one save of its VM may write at most (see [`crate::Size::save`]).
+    pub save: u64,
     /// Bytes its running VM holds uncompressed above its request: what it
     /// borrowed. None for a sandbox whose request is its whole size.
     pub borrowed: u64,
@@ -76,6 +81,7 @@ impl Host {
             wants_awake: sandbox.wants_awake(),
             holds: sandbox.holds.len(),
             last_activity: sandbox.last_activity,
+            commands: sandbox.commands,
             floor: sandbox.floor,
             requested: sandbox.requested,
             unsavable: sandbox.health == Health::Unsavable,
@@ -90,6 +96,7 @@ impl Host {
             stall: sandbox.paging.stall,
             memory_high: sandbox.bound.and_then(|bound| bound.high),
             request: sandbox.size.request,
+            save: sandbox.size.save,
             borrowed: if sandbox.state.level == Level::Running {
                 sandbox.borrowed()
             } else {
@@ -97,6 +104,15 @@ impl Host {
             },
             failures: sandbox.retry.map_or(0, |retry| retry.failures),
         })
+    }
+
+    /// Whether `id`'s VM process, once it must end, ends with no memory of
+    /// it saved: its rules give its programs up, nothing asked for them or
+    /// keeps them (such as writes its guest left in memory, see
+    /// [`Input::Unsynced`]), and its files are all on its disk.
+    #[must_use]
+    pub fn ends_unsaved(&self, id: SandboxId) -> bool {
+        self.sandboxes.get(&id).is_some_and(Sandbox::ends_unsaved)
     }
 
     /// Whether a restart of `id` is under way (see [`Input::Restart`]): its

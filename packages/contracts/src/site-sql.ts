@@ -1,6 +1,7 @@
 import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
+import { SiteDataAudience } from "./site-data";
 
 /**
  * Site SQL: optional per-Site SQLite storage on Cloudflare (one SQLite-backed
@@ -134,23 +135,6 @@ export const SITE_SQL_READ_PRAGMAS: readonly string[] = Object.freeze([
  * a parameter.
  */
 export const SITE_SQL_RESERVED_PREFIXES: readonly string[] = Object.freeze(["_cf_", "_og_"]);
-
-/**
- * Parameters the API binds from the verified viewer; a Site may never supply
- * them. `:viewer` is the viewer's stable per-Site principal (`user:<id>`,
- * `guest:<visitor>`, ...), `:viewer_kind` its principal kind (`user`,
- * `guest`, ...), `:viewer_signed_in` 1 or 0, `:viewer_access` how the viewer
- * reaches the Site (`member`, `invited`, `user` or `guest`; NULL for callers
- * with no person behind them) and `:viewer_email` the viewer's verified email
- * address in lowercase (NULL for guests and people without one).
- */
-export const SITE_SQL_PRINCIPAL_PARAMS: readonly string[] = Object.freeze([
-  "viewer",
-  "viewer_kind",
-  "viewer_signed_in",
-  "viewer_access",
-  "viewer_email",
-]);
 
 /** `viewer` and every `viewer_*` name are reserved for the API. */
 export function isSiteSqlPrincipalParam(name: string): boolean {
@@ -857,7 +841,12 @@ export type SiteSqlImportRequest = z.infer<typeof SiteSqlImportRequest>;
 
 /** PUT .../sql/settings: the owner turns Site SQL on or off for one Site. */
 export const SiteSqlSettingsRequest = /* @__PURE__ */ defineSchema(() =>
-  z.object({ enabled: primitives.boolean }),
+  z.object({
+    enabled: primitives.boolean,
+    audience: SiteDataAudience.optional().describe(
+      "Who the database is for; omitted keeps the current one (none set for a new database, read as app).",
+    ),
+  }),
 );
 export type SiteSqlSettingsRequest = z.infer<typeof SiteSqlSettingsRequest>;
 
@@ -932,6 +921,8 @@ export type SiteSqlDescribeResponse = {
   available: boolean;
   /** The owner turned Site SQL on for this Site. */
   enabled: boolean;
+  /** Who the database is for; absent while none was set, or from servers without audiences (treat as app). */
+  audience?: SiteDataAudience;
   migrations: SiteSqlMigrationResponse[];
   queries: SiteSqlQueryResponse[];
   usage: SiteSqlUsageResponse;

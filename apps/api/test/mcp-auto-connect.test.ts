@@ -22,6 +22,7 @@ import {
 } from "jose";
 import { createApp } from "../src/app";
 import { resetMcpAutoConnectCaches } from "../src/mcp-auto-connect";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 /* Auto-connect end to end through the real app and PostgreSQL.
 
@@ -142,6 +143,7 @@ async function person(app: App, name: string, verified = true) {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ name, email, password }),
   });
+  await settleDeferredManagedAuthEmails();
   await shared.admin`update auth_users set email_verified = ${verified} where email = ${email}`;
   const signin = await app.request("/v1/auth/sign-in/email", {
     method: "POST",

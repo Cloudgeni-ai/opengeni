@@ -139,7 +139,7 @@ export async function readSidebarApps(
   const ids = [
     ...new Set(input.appIds.filter((id) => UUID.test(id)).map((id) => id.toLowerCase())),
   ];
-  const viewerSubject = input.viewer.subjectId;
+  const viewerSubject = input.viewer.privateSubject;
   const visible = sql`a.account_id = ${scope.accountId}::uuid and a.workspace_id = ${scope.workspaceId}::uuid
     and a.status = 'active'
     and (a.visibility = 'workspace_shared'${
@@ -248,7 +248,7 @@ export async function readSidebarLinkedApps(
 ): Promise<{ kept: Set<string>; archived: Set<string> }> {
   const ids = [...new Set(appIds.filter((id) => UUID.test(id)).map((id) => id.toLowerCase()))];
   if (!ids.length) return { kept: new Set(), archived: new Set() };
-  const viewerSubject = viewer?.subjectId ?? null;
+  const viewerSubject = viewer?.privateSubject ?? null;
   const openable = !viewer
     ? sql``
     : sql` and (a.visibility = 'workspace_shared'${

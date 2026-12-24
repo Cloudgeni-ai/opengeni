@@ -1,10 +1,12 @@
-import { RunContext, type Agent } from "@openai/agents";
+import { RunContext, type Agent, type FunctionTool, type protocol } from "@openai/agents";
 import { INTERACTION_REQUEST_HUMAN_MODEL_TOOL_NAME } from "@opengeni/contracts";
 import { HUMAN_INPUT_TOOL_NAME } from "./run-events";
 import { runWithMcpInputAnswer, type McpInputAnswer } from "./mcp-input-requests";
+import { MCP_ERROR_RESULT_MARKER, mcpResultFromCustomData } from "./mcp-result-custom-data";
 import { agentModelToolResultStoringTool } from "./model-tool-result-store";
 import { agentSecretRedactingTool } from "./tool-output-secret-redaction";
 import { agentToolResultFollowingTool } from "./tool-result-follow-up";
+import { currentNameOfStoredToolCall } from "./tools/tool-name-resolution";
 import { normalizeProtocolJsonValue } from "./protocol-json";
 import {
   extractOpenSuffixMembers,
@@ -170,6 +172,17 @@ function functionCallOutputText(output: unknown): string {
   return JSON.stringify(normalizeProtocolJsonValue(output ?? null, '$["output"]')) ?? "null";
 }
 
+/** What a call run outside the SDK's own turn produced. */
+export type PreparedAgentToolResult = {
+  /** What the model reads. */
+  output: unknown;
+  /**
+   * What the session's tool-call event records: the same output, with a
+   * failed call marked `isError` as the event of any other call is.
+   */
+  eventOutput: unknown;
+};
+
 export async function invokePreparedAgentTool(input: {
   agent: Agent<any, any>;
   toolName: string;
@@ -181,7 +194,7 @@ export async function invokePreparedAgentTool(input: {
    * (`mcpInputRequestOf`) when the server asks again.
    */
   mcpInputAnswer?: McpInputAnswer;
-}): Promise<unknown> {
+}): Promise<PreparedAgentToolResult> {
   const hosted = input.agent.tools.find(
     (tool) => tool.type === "function" && tool.name === input.toolName,
   );
@@ -189,8 +202,21 @@ export async function invokePreparedAgentTool(input: {
     typeof input.agent.getMcpTools === "function"
       ? await input.agent.getMcpTools(new RunContext())
       : [];
-  const mcp = mcpTools.find((tool) => tool.type === "function" && tool.name === input.toolName);
-  const found = hosted ?? mcp;
+  const mcpTool = (name: string) =>
+    mcpTools.find((tool) => tool.type === "function" && tool.name === name);
+  let listed = hosted ?? mcpTool(input.toolName);
+  if (!listed) {
+    // The tool may have been renamed while the call awaited its approval.
+    const currentName = await currentNameOfStoredToolCall(input.agent, input.toolName);
+    if (currentName !== undefined) listed = mcpTool(currentName);
+  }
+  let failed = false;
+  const found =
+    listed?.type === "function"
+      ? toolReportingFailure(listed, () => {
+          failed = true;
+        })
+      : listed;
   // Passed through the agent's result follow-up (a same-turn repository
   // attach), saved secret values redacted, then stored and shown as a view
   // like any call of this agent when oversized: the order getAllTools wraps.
@@ -214,7 +240,73 @@ export async function invokePreparedAgentTool(input: {
         arguments: input.argumentsJson,
       },
     });
-  return input.mcpInputAnswer
+  const output: unknown = input.mcpInputAnswer
     ? await runWithMcpInputAnswer({ callId: input.callId, answer: input.mcpInputAnswer }, invoke)
     : await invoke();
+  return { output, eventOutput: failed ? failedToolCallEventOutput(output) : output };
+}
+
+/**
+ * The tool, telling `onFailed` when its result is an error. An MCP tool gives
+ * the model only its content; its `isError` stays in the custom data the SDK
+ * collects after each call it runs itself, so it is collected here too.
+ */
+function toolReportingFailure(
+  tool: FunctionTool<any, any, any>,
+  onFailed: () => void,
+): FunctionTool<any, any, any> {
+  return {
+    ...tool,
+    invoke: async (runContext, argumentsJson, details) => {
+      const output: unknown = await tool.invoke(runContext, argumentsJson, details);
+      if (isErrorResult(output)) {
+        onFailed();
+      } else if (tool.customDataExtractor && details?.toolCall) {
+        try {
+          const customData = await tool.customDataExtractor({
+            runContext,
+            tool,
+            toolCall: details.toolCall,
+            input: argumentsJson,
+            output,
+            rawItem: functionCallResultItem({
+              callId: details.toolCall.callId,
+              name: tool.name,
+              output,
+            }) as protocol.FunctionCallResultItem,
+          });
+          if (isErrorResult(mcpResultFromCustomData(customData))) onFailed();
+        } catch {
+          // Only the event's error mark depends on it; the call has its result.
+        }
+      }
+      return output;
+    },
+  };
+}
+
+function isErrorResult(value: unknown): boolean {
+  return (
+    value !== null && typeof value === "object" && (value as { isError?: unknown }).isError === true
+  );
+}
+
+/** A failed call's output as its event records it; the model's copy stays as it is. */
+export function failedToolCallEventOutput(output: unknown): unknown {
+  if (isErrorResult(output)) return output;
+  if (output === null || output === undefined) return { isError: true, content: [] };
+  const content = (Array.isArray(output) ? output : [output]).map((part: unknown) =>
+    typeof part === "string"
+      ? { type: "text", text: part }
+      : part !== null && typeof part === "object"
+        ? part
+        : { type: "text", text: JSON.stringify(part) ?? "" },
+  );
+  // The model reads that the call failed as a first line; the event says it
+  // with `isError`, and shows the tool's own words first.
+  const [first, ...rest] = content as Array<{ text?: unknown }>;
+  return {
+    isError: true,
+    content: first?.text === MCP_ERROR_RESULT_MARKER ? rest : content,
+  };
 }

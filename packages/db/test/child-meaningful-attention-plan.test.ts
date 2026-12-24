@@ -5,9 +5,9 @@ import { PgDialect } from "drizzle-orm/pg-core";
 import { bootstrapWorkspace, createDb, createSession, withWorkspaceSubjectRls } from "../src";
 import {
   childLifecycleEvidenceCandidatesSql,
-  meaningfulSessionSequenceSql,
   reportedChildIdleEpisodeSql,
 } from "../src/session-meaningful-events";
+import { meaningfulSessionSequenceSql } from "./helpers/meaningful-session-sequence";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;

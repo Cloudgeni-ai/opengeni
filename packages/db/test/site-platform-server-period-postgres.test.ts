@@ -3,13 +3,8 @@
 // during a rolling deploy).
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
-import {
-  createDb,
-  createWorkspace,
-  readSitePlatformUsage,
-  recordSitePlatformUsage,
-  type DbClient,
-} from "../src/index";
+import { createDb, createWorkspace, readSitePlatformUsage, type DbClient } from "../src/index";
+import { recordSitePlatformUsage } from "./helpers/workspace-rows";
 
 let shared: SharedTestDatabase;
 let client: DbClient;

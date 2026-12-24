@@ -37,9 +37,16 @@ function arnParts(id: string) {
 let discovered: readonly BedrockDiscoveredModel[] = [];
 const applicationProfileBases = new Map<string, string>();
 const configuredApplicationProfileBases = new Map<string, string>();
+/** A new object whenever the discovered models or application profile bases change. */
+let modelsRevision: object = {};
+
+export function bedrockModelsRevision(): object {
+  return modelsRevision;
+}
 
 /** Replace the discovered model list (runtime discovery, see docs/amazon-bedrock.md). */
 export function setBedrockDiscoveredModels(models: readonly BedrockDiscoveredModel[]): void {
+  modelsRevision = {};
   discovered = [...models];
   applicationProfileBases.clear();
   for (const model of models)
@@ -56,10 +63,17 @@ export function bedrockDiscoveredModels(): readonly BedrockDiscoveredModel[] {
  * (`<arn>=<profile id>`), for when discovery is off or cannot read them.
  */
 export function setBedrockConfiguredApplicationProfiles(bases: ReadonlyMap<string, string>): void {
+  const usable = [...bases].filter(
+    ([arn, base]) => arnParts(arn)?.type === "application-inference-profile" && !arnParts(base),
+  );
+  if (
+    usable.length === configuredApplicationProfileBases.size &&
+    usable.every(([arn, base]) => configuredApplicationProfileBases.get(arn) === base)
+  )
+    return;
+  modelsRevision = {};
   configuredApplicationProfileBases.clear();
-  for (const [arn, base] of bases)
-    if (arnParts(arn)?.type === "application-inference-profile" && !arnParts(base))
-      configuredApplicationProfileBases.set(arn, base);
+  for (const [arn, base] of usable) configuredApplicationProfileBases.set(arn, base);
 }
 
 /** The system profile or model id an application profile copies, when known. */

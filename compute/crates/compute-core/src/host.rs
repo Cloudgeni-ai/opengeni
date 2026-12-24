@@ -11,6 +11,7 @@ use crate::sandbox::{InFlight, QueueKey, Sandbox, Wake};
 use crate::time::At;
 
 mod admission;
+pub(crate) mod commands;
 mod disk;
 pub(crate) mod outgrowth;
 mod process;
@@ -22,6 +23,7 @@ mod view;
 use admission::FirstWake;
 pub(crate) use admission::WakeRoom;
 pub use admission::{Capacity, CpuCapacity, CreateRoom, Size};
+pub use commands::KnownCommands;
 pub use disk::{DiskCapacity, DiskSpace, Resource};
 pub use outgrowth::{MemoryLevels, ShrinkCause};
 pub use spare::Claims;
@@ -109,8 +111,9 @@ pub enum Input {
         disk: DiskSpace,
     },
     /// Work named `key` that has written nothing yet, such as a create,
-    /// waits for `disk` of local disk that is free only once disk relief
-    /// is in (see [`CreateRoom::AwaitsReading`]): it is booked from now
+    /// waits for `disk` of local disk: until disk relief frees it (see
+    /// [`CreateRoom::AwaitsReading`]), or until the image it is copied
+    /// from is here. It is booked from now
     /// on, so nothing else takes the room relief frees for it, and is
     /// given back to the same key's own checks ([`Host::create_room`],
     /// [`Host::disk_room_for`]). Reported again with nothing once the
@@ -202,6 +205,19 @@ pub enum Input {
     Busy {
         /// The sandbox.
         sandbox: SandboxId,
+    },
+    /// What the sandbox's guest said of the commands it runs that keep it
+    /// awake, asked ahead of time while it runs quiet (ADR 3, ADR 4). While
+    /// it runs one it is in use, as if it were busy: it does not sleep for
+    /// being idle, and memory pressure does not pick it. Counts as
+    /// activity while one runs, and as the last one ends. Taken in only
+    /// while it runs with no step in progress but a checkpoint, as
+    /// [`Input::Busy`] is, and forgotten once it runs again after a sleep.
+    Commands {
+        /// The sandbox.
+        sandbox: SandboxId,
+        /// What it said.
+        known: KnownCommands,
     },
     /// A started step finished.
     Finished {
@@ -449,6 +465,14 @@ pub enum Input {
         /// memory is never saved ([`crate::SleepRules::keep_memory`]) has
         /// its process ended unsaved.
         keep: bool,
+    },
+    /// The sandbox is to leave this host soon: its next checkpoint is due
+    /// at once, while it runs or as soon as it does, if its rules checkpoint
+    /// it ([`crate::SleepRules::checkpoint_every`]), so little is left to
+    /// copy when it goes. Its later ones follow its rules again.
+    Checkpoint {
+        /// The sandbox.
+        sandbox: SandboxId,
     },
     /// Boot the sandbox afresh from its disk where it is: any step under
     /// way that would keep or bring back its running programs is
@@ -977,6 +1001,7 @@ impl Host {
             Input::Release { sandbox, hold } => self.release(now, sandbox, Some(hold)),
             Input::LetGo { sandbox } => self.release(now, sandbox, None),
             Input::Busy { sandbox } => self.busy(now, sandbox),
+            Input::Commands { sandbox, known } => self.commands(now, sandbox, known),
             Input::Finished {
                 sandbox,
                 op,
@@ -1019,6 +1044,12 @@ impl Host {
                 level,
                 keep,
             } => self.asked_to_sleep(sandbox, level, keep),
+            Input::Checkpoint { sandbox } => {
+                if let Some(slot) = self.sandboxes.get_mut(&sandbox) {
+                    slot.copy_asked = Some(now);
+                    self.mark(sandbox);
+                }
+            }
             Input::Restart { sandbox } => self.restart(sandbox),
             Input::Tick => {}
         }

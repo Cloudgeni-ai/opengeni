@@ -4,7 +4,6 @@ import {
   fetchXaiSubscriptionModels,
   fetchXaiSubscriptionQuota,
   generateXaiSubscriptionImage,
-  generateXaiSubscriptionVideo,
   getXaiSubscriptionVideoStatus,
   startXaiSubscriptionVideoWithBody,
   type XaiFetch,
@@ -144,38 +143,6 @@ describe("xAI media", () => {
       ],
     });
     expect(result.declaredMediaType).toBe("image/jpeg");
-  });
-
-  test("starts, polls, and downloads an asynchronous video without replaying start", async () => {
-    const urls: string[] = [];
-    const result = await generateXaiSubscriptionVideo({
-      prompt: "ocean waves",
-      getToken: context.getToken,
-      refresh: context.refresh,
-      sleep: async () => undefined,
-      fetch: async (input) => {
-        const url = String(input);
-        urls.push(url);
-        if (url.endsWith("/videos/generations")) return Response.json({ request_id: "video-1" });
-        if (url.endsWith("/videos/video-1")) {
-          return Response.json({
-            status: "done",
-            video: { url: "https://media.example/video.mp4" },
-          });
-        }
-        return new Response("video-bytes", {
-          headers: { "content-type": "video/mp4" },
-        });
-      },
-    });
-    expect(urls.filter((url) => url.endsWith("/videos/generations"))).toHaveLength(1);
-    expect(urls).toEqual([
-      "https://api.x.ai/v1/videos/generations",
-      "https://api.x.ai/v1/videos/video-1",
-      "https://media.example/video.mp4",
-    ]);
-    expect(new TextDecoder().decode(result.bytes)).toBe("video-bytes");
-    expect(result.requestId).toBe("video-1");
   });
 
   test("exposes one-shot durable video start and poll with refresh and attribution", async () => {

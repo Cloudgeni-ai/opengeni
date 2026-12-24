@@ -9,7 +9,7 @@ import {
   slackAcknowledgementOperationId,
   slackPostSeed,
   withWorkspaceLine,
-} from "../src/integrations/slack-interactions";
+} from "../src/integrations/slack-interactions/start-message";
 import {
   isSlackDirectMessageConversation,
   splitSlackLeadingMention,

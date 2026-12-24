@@ -23,24 +23,6 @@ export async function requireCurrentScheduledTaskClock(
 }
 
 /**
- * The task's current clock revision (zero before its first clock change),
- * read in `db`'s snapshot. The Postgres orchestrator stamps it on the fires
- * it enqueues and on the Temporal schedule it hands a task back to.
- */
-export async function readScheduledTaskClockRevision(
-  db: Database,
-  input: { workspaceId: string; taskId: string },
-): Promise<number> {
-  return await withWorkspaceRls(db, input.workspaceId, async (scoped) => {
-    const [row] = await rawRows<{ clock_revision: number }>(
-      scoped,
-      sql`select clock_revision from scheduled_task_fire_state where task_id = ${input.taskId}::uuid`,
-    );
-    return row?.clock_revision ?? 0;
-  });
-}
-
-/**
  * How long a Temporal spec written by the API stays current. The API writes
  * each calendar schedule's spring-forward fires a few years ahead
  * (`SCHEDULED_TASK_SPEC_HORIZON_MS` in the API); a fire of a schedule whose

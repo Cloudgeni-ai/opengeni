@@ -9,11 +9,11 @@ export {
   discoverCompatibleModelReasoning,
   organizationAzureEntraSetupToken,
   verifyDirectModelAccess,
-  verifyOrganizationAzureOpenAIDeployment,
   verifyOrganizationDirectModel,
   type DirectModelAccessCredential,
 } from "./domain/direct-model-provider";
 export * from "./domain/skills";
+export * from "./domain/decision-cards";
 export * from "./domain/mcp-account-bindings";
 export * from "./domain/mcp-streamable-http-client";
 export * from "./domain/mcp-account-routes";
@@ -115,6 +115,7 @@ export * from "./sandbox/output-release";
 export * from "./sandbox/fleet";
 export * from "./sandbox/agent-background-commands";
 export * from "./sandbox/routing";
+export { waitingConnectionInstance } from "./sandbox/waiting-connection";
 export * from "./sandbox/runtime-settings";
 
 // Access layer (transport-neutral grant resolution + permission checks).
@@ -160,6 +161,7 @@ export * from "./domain/credential-profiles";
 export * from "./rigs";
 export * from "./domain/event-triggers";
 
+export { listOwnConnectionMetadata, turnOnOwnLoginHere } from "./domain/own-connection-metadata";
 export * from "./domain/personal-connection-delegations";
 export * from "./domain/personal-github-repository-access";
 export * from "./domain/personal-github-reader";
@@ -189,6 +191,7 @@ export {
 export * from "./domain/automation-templates";
 export * from "./domain/agent-model";
 export * from "./domain/agents";
+export * from "./domain/agent-setups";
 export * from "./agent-templates";
 export * from "./app-templates";
 export * from "./domain/ready-made-setup-readiness";
@@ -202,6 +205,7 @@ export * from "./domain/site-audience";
 export * from "./domain/project-audience";
 export * from "./domain/file-audience";
 export * from "./domain/sessions";
+export { resolveRealtimeDelegationAdmission } from "./domain/realtime-delegation-admission";
 export * from "./domain/message-named-repositories";
 export * from "./domain/session-links";
 export { UNATTENDED_REQUEST_GOAL } from "./domain/unattended-request-goal";
@@ -209,12 +213,8 @@ export * from "./domain/session-resource-removal";
 export * from "./domain/session-repository-attach";
 export * from "./domain/insights";
 export * from "./domain/insights-usage";
-export * from "./domain/memory-slack-publication";
-export * from "./domain/memory-slack-delivery";
 export * from "./domain/governed-learning-slack-publication";
 export * from "./domain/slack-publication-secret-safety";
-export * from "./domain/company-profile-durable-learning-adapter";
-export * from "./domain/company-profile-agent-admin";
 export * from "./domain/slack-bot";
 export * from "./domain/conversation-integrations";
 export * from "./domain/fiken";
@@ -265,10 +265,11 @@ export {
   resolveTurnBillingOrigin,
   stampRequestBillingOrigin,
 } from "./billing-origin";
-export { turnAppActionGrant } from "./app-action-turn-grant";
+export { resolveTurnAppActionGrant, turnAppActionGrant } from "./app-action-turn-grant";
 
 export {
   agentPrivateFileOwnerSubjectId,
+  agentPrivateFileScope,
   fileOwnerContextForAccess,
   fileOwnerContextForAgent,
   inProcessFileOwnerContext,

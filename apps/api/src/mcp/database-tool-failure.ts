@@ -20,12 +20,18 @@ import {
 import type { AnySchema, ZodRawShapeCompat } from "@modelcontextprotocol/sdk/server/zod-compat.js";
 import type { Implementation, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { readOnlySessionRefusal } from "../routes/session-history-imports";
+import { listToolsFromPublishedSchemas, sharedToolSchema } from "./published-tool-schemas";
 import {
   isSdkToolArgumentRejectionMessage,
   isToolRefusal,
   markToolRefusal,
   toolRefusalResult,
 } from "./tool-refusal";
+import { accountForUndeclaredArguments } from "./undeclared-arguments";
+
+/** Where a server logs failed calls and, when the host has metrics, counts undeclared arguments. */
+export type FirstPartyServerSink = Pick<Observability, "error"> &
+  Partial<Pick<Observability, "incrementCounter">>;
 
 type ToolFailure = { code: string; message: string; retryable: boolean; sqlState?: string };
 
@@ -129,9 +135,9 @@ const QUERY_ECHO = /Failed query/u;
 /**
  * Whether the message the MCP SDK would put in the error result is a raw
  * database error. The SDK returns a thrown error's message verbatim, and a
- * Drizzle failure's message is the query plus every parameter, which can hold
- * the caller's own content. Errors that wrap a database failure under their
- * own message keep that message.
+ * Drizzle failure's message is the query and, without this repository's patch,
+ * every parameter, which can hold the caller's own content. Errors that wrap
+ * a database failure under their own message keep that message.
  */
 function echoesDatabaseError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
@@ -214,13 +220,21 @@ export function databaseToolFailureResult(toolName: string, error: unknown) {
  * own input-schema refusals) carries the refusal mark in `_meta`, so the
  * worker records the call as `rejected`. The result's content and `isError`
  * are exactly what the SDK would return.
+ *
+ * Arguments a tool does not have never disappear unseen: see
+ * {@link accountForUndeclaredArguments}.
  */
 export class FirstPartyMcpServer extends McpServer {
+  private listsPublishedSchemas = false;
+
   constructor(
     serverInfo: Implementation,
-    private readonly failureLog: Pick<Observability, "error"> | undefined,
+    private readonly failureLog: FirstPartyServerSink | undefined,
+    /** The workspace every tool here acts in. */
+    workspaceId: string,
   ) {
     super(serverInfo);
+    accountForUndeclaredArguments(this, workspaceId, failureLog);
     const sdk = this as unknown as {
       createToolError(message: string): { _meta?: Record<string, unknown> };
       executeToolHandler(tool: unknown, args: unknown, extra: unknown): Promise<unknown>;
@@ -263,7 +277,12 @@ export class FirstPartyMcpServer extends McpServer {
     cb: ToolCallback<InputArgs>,
   ): RegisteredTool {
     const handler = cb as (...args: unknown[]) => unknown;
-    return super.registerTool(name, config, (async (...args: unknown[]) => {
+    const shared = {
+      ...config,
+      ...(config.inputSchema ? { inputSchema: sharedToolSchema(config.inputSchema) } : {}),
+      ...(config.outputSchema ? { outputSchema: sharedToolSchema(config.outputSchema) } : {}),
+    };
+    const registered = super.registerTool(name, shared, (async (...args: unknown[]) => {
       try {
         return await handler(...args);
       } catch (error) {
@@ -279,5 +298,11 @@ export class FirstPartyMcpServer extends McpServer {
         return databaseFailure;
       }
     }) as ToolCallback<InputArgs>);
+    // The SDK sets its own list handler with the first tool.
+    if (!this.listsPublishedSchemas) {
+      this.listsPublishedSchemas = true;
+      listToolsFromPublishedSchemas(this);
+    }
+    return registered;
   }
 }

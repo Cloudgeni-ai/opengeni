@@ -494,23 +494,6 @@ export function createJsonSafeSummary(maxPaths = 5): {
   };
 }
 
-/** Count adjustments by kind, for a compact log line. */
-export function summarizeJsonSafeAdjustments(
-  adjustments: readonly JsonSafeAdjustment[],
-  maxPaths = 5,
-): JsonSafeSummary {
-  const kinds: Record<string, number> = {};
-  for (const adjustment of adjustments) {
-    const key = adjustment.type ? `${adjustment.kind}:${adjustment.type}` : adjustment.kind;
-    kinds[key] = (kinds[key] ?? 0) + 1;
-  }
-  return {
-    count: adjustments.length,
-    kinds,
-    paths: adjustments.slice(0, maxPaths).map(({ path }) => redactPath(path)),
-  };
-}
-
 const PATH_SEGMENT = /\[(\d+)\]|\[("(?:[^"\\]|\\.)*")\]/g;
 const IDENTIFIER_KEY = /^[A-Za-z_$][\w$-]{0,40}$/;
 /** Identifier-shaped keys that are still data: UUIDs and long hex IDs. */

@@ -1,3 +1,4 @@
+import { ownPrivateSubject } from "../src/private-subject";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
@@ -137,7 +138,7 @@ test("only apps the viewer can open are returned; archived and other people's pr
   const theirs = await app(scope, "Bob's", "user:bob");
   await shared.admin`update workspace_artifacts set status = 'archived' where id = ${archived}::uuid`;
   const read = await readSidebarApps(client.db, scope, {
-    viewer: { subjectId: "user:ada" },
+    viewer: { privateSubject: ownPrivateSubject("user:ada") },
     appIds: [shared1, archived, theirs, crypto.randomUUID(), "not-a-uuid"],
     pinnedLimit: 5,
     recentLimit: 5,
@@ -145,7 +146,7 @@ test("only apps the viewer can open are returned; archived and other people's pr
   expect([...read.apps.keys()]).toEqual([shared1.toLowerCase()]);
   expect(read.apps.get(shared1.toLowerCase())?.title).toBe("Releases");
   const bob = await readSidebarApps(client.db, scope, {
-    viewer: { subjectId: "user:bob" },
+    viewer: { privateSubject: ownPrivateSubject("user:bob") },
     appIds: [theirs],
     pinnedLimit: 0,
     recentLimit: 0,
@@ -164,7 +165,7 @@ test("recent apps are the ones this person opened or edited last, under their ow
     recordSiteOpened(client!.db, {
       workspaceId: scope.workspaceId,
       subjectId,
-      viewer: { subjectId },
+      viewer: { privateSubject: ownPrivateSubject(subjectId) },
       siteId,
     });
   await open("user:ada", first);
@@ -174,7 +175,7 @@ test("recent apps are the ones this person opened or edited last, under their ow
   const recent = async (subjectId: string) =>
     (
       await readSidebarApps(client!.db, scope, {
-        viewer: { subjectId },
+        viewer: { privateSubject: ownPrivateSubject(subjectId) },
         appIds: [],
         pinnedLimit: 0,
         recentLimit: 5,
@@ -196,7 +197,7 @@ test("an app a person archived from their own sidebar drops out for them only", 
   await recordSiteOpened(client.db, {
     workspaceId: scope.workspaceId,
     subjectId: "user:ada",
-    viewer: { subjectId: "user:ada" },
+    viewer: { privateSubject: ownPrivateSubject("user:ada") },
     siteId: board,
   });
   await shared.admin`
@@ -204,7 +205,7 @@ test("an app a person archived from their own sidebar drops out for them only", 
     values (${scope.accountId}::uuid, ${scope.workspaceId}::uuid, 'user:ada', ${board}::uuid, now())`;
   const read = (subjectId: string) =>
     readSidebarApps(client!.db, scope, {
-      viewer: { subjectId },
+      viewer: { privateSubject: ownPrivateSubject(subjectId) },
       appIds: [kept, board],
       pinnedLimit: 0,
       recentLimit: 5,
@@ -237,8 +238,12 @@ test("a sidebar keeps links to archived apps; a person's own drop other people's
   expect(sorted(all.kept)).toEqual(lower([open, archived, theirs]));
   expect(sorted(all.archived)).toEqual(lower([archived]));
   // Ada's own links keep shared apps, archived or not, but not Bob's private one.
-  const ada = await readSidebarLinkedApps(client.db, scope, ids, { subjectId: "user:ada" });
+  const ada = await readSidebarLinkedApps(client.db, scope, ids, {
+    privateSubject: ownPrivateSubject("user:ada"),
+  });
   expect(sorted(ada.kept)).toEqual(lower([open, archived]));
-  const bob = await readSidebarLinkedApps(client.db, scope, [theirs], { subjectId: "user:bob" });
+  const bob = await readSidebarLinkedApps(client.db, scope, [theirs], {
+    privateSubject: ownPrivateSubject("user:bob"),
+  });
   expect(bob.kept.size).toBe(1);
 });

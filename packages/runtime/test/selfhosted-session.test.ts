@@ -1712,6 +1712,58 @@ describe("NatsControlRpc — offline-until-NATS (boot never requires a live NATS
     expect(Date.now() - startedAt).toBeLessThan(3_000);
     expect(subjects.some((subject) => subject.includes(NEW_INSTANCE))).toBe(true);
   });
+
+  test("a request that still waits asks the shared check; a failed one asks for itself", async () => {
+    const { NatsControlRpc } = await import("../src/sandbox");
+    const NEW_INSTANCE = "33333333-3333-4333-8333-333333333333";
+    const mock = new MockAgentResponder({ files: { "/home/user/project/a.txt": "kept" } });
+    for (const answers of ["nothing", "no responders"] as const) {
+      let live = CONNECTION_INSTANCE;
+      const asked = { waiting: 0, direct: 0 };
+      const rpc = new NatsControlRpc(async () => ({
+        supportsHeaders: false,
+        request: async (subject: string, payload: Uint8Array) => {
+          if (subject.includes(CONNECTION_INSTANCE)) {
+            live = NEW_INSTANCE;
+            if (answers === "nothing") return await new Promise<never>(() => {});
+            throw Object.assign(new Error("503 no responders"), { code: "503" });
+          }
+          const answer = await mock.request(subject, ControlRequest.decode(payload), {
+            timeoutMs: 1_000,
+          });
+          return { data: ControlResponse.encode(answer).finish() };
+        },
+      }));
+      const session = sessionWith(rpc, 0, undefined, {
+        resolveOperationAdmission: async () => ({
+          connectionInstanceId: live,
+          workspaceRoot: "/home/user/project",
+          operationResourcePolicy: {
+            memoryMaxBytes: null,
+            memoryHighBytes: null,
+            cpuMaxMillicores: null,
+            revision: 0,
+          },
+          operationResourcePolicySupported: false,
+          operationCpuQuotaSupported: false,
+        }),
+        liveConnectionInstance: async () => {
+          asked.direct++;
+          return live;
+        },
+        waitingConnectionInstance: async () => {
+          asked.waiting++;
+          return live;
+        },
+      });
+      const startedAt = Date.now();
+      const bytes = await session.readFile({ path: "/home/user/project/a.txt" });
+      expect(new TextDecoder().decode(bytes)).toBe("kept");
+      expect(Date.now() - startedAt).toBeLessThan(4_000);
+      expect(asked.waiting).toBe(answers === "nothing" ? 1 : 0);
+      if (answers === "no responders") expect(asked.direct).toBeGreaterThan(0);
+    }
+  });
 });
 
 describe("SelfhostedSession — secret references (W1, CM-1/CM-2)", () => {

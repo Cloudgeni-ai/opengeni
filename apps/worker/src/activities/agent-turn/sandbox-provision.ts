@@ -26,11 +26,11 @@ import {
   sandboxProvisionFailureStage,
   SandboxProvisionStageError,
   SandboxWarmingTimeoutError,
-} from "../../sandbox-resume";
+} from "../../sandbox-resume/readiness";
 import {
   type SandboxLogicalProvisionCategory,
   type SandboxLogicalProvisionStage,
-} from "../../observability-metrics";
+} from "../../observability-metrics/sandbox-provision";
 import { randomUUID } from "node:crypto";
 
 export type TurnSandboxProvisioner<T> = {

@@ -446,27 +446,6 @@ export async function evaluateSubscriptionCorePlacementWithFailover(
       : result.value;
 }
 
-/** D-39 sums ledger evidence directly, including providers held or removed. */
-export async function countSubscriptionCoreTurnRefusalsAcrossProviders(
-  db: Database,
-  identity: SubscriptionCoreTurnIdentity,
-): Promise<number | null> {
-  const result = await withSubscriptionCoreAcceptedTurn(db, identity, async (tx) => {
-    const [row] = await rawRows<{ refusals: string | number }>(
-      tx,
-      sql`
-      select coalesce(sum(coalesce((recovery_evidence->>'refusals')::integer, 1)), 0) as refusals
-      from subscription_turn_failures where account_id = ${identity.accountId}::uuid
-        and workspace_id = ${identity.workspaceId}::uuid and session_id = ${identity.sessionId}::uuid
-        and turn_id = ${identity.turnId}::uuid`,
-    );
-    const count = Number(row?.refusals);
-    if (!Number.isSafeInteger(count) || count < 0) throw new Error("Invalid turn refusal count");
-    return count;
-  });
-  return result.status === "completed" ? result.value : null;
-}
-
 /** Scoped to eligible candidate providers, never legacy/held capacity. Personal
  * quarantine visibility remains subject to app-role RLS, as in M4. A fresh
  * model list counts only while it alone keeps an account from the turn

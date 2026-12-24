@@ -26,8 +26,9 @@ export const RECORDING_AUDIO_ROUTE_EVIDENCE: Readonly<
       "Probed on the Responses API with gpt-6.3-astra: input_audio (an mp3 data URL) accepted in a user message and inside function_call_output; billed about 1,200 input tokens a minute of audio (the documentation says about 600). gpt-6.2-astra rejects audio input.",
   },
   codex_subscription: {
-    audio: false,
-    evidence: "Not yet probed; the subscription catalog does not declare audio input.",
+    audio: true,
+    evidence:
+      "Codex 0.179.0: gpt-6.3-astra transcribed two distinct inline MP3 clips on subscription Responses, one inside function_call_output and one in a user message.",
   },
   azure_openai: {
     audio: false,
@@ -53,7 +54,7 @@ type RecordingMediaModel = {
     ResolvedModelProvider,
     "id" | "kind" | "api" | "wireProfile" | "builtin" | "baseUrl"
   >;
-  configured?: { capabilities?: { inputModalities?: readonly string[] } };
+  configured?: { upstreamModelId?: string; capabilities?: { inputModalities?: readonly string[] } };
 } | null;
 
 /** The audio-evidence route a turn's model runs on. */
@@ -84,10 +85,13 @@ export function recordingMediaToolOfferForTurn(
 ): RecordingMediaToolOffer {
   const declaresAudio =
     resolvedModel?.configured?.capabilities?.inputModalities?.includes("audio") === true;
+  const route = recordingAudioRouteForTurn(resolvedModel);
   return {
     audio:
       declaresAudio &&
-      RECORDING_AUDIO_ROUTE_EVIDENCE[recordingAudioRouteForTurn(resolvedModel)].audio,
+      RECORDING_AUDIO_ROUTE_EVIDENCE[route].audio &&
+      (route !== "codex_subscription" ||
+        resolvedModel?.configured?.upstreamModelId === "gpt-6.3-astra"),
     frames: modelSupportsImageInputForTurn(resolvedModel),
   };
 }
@@ -102,6 +106,13 @@ export function recordingMediaToolOfferForWorkspace(
   retention: RecordingMediaRetention,
 ): RecordingMediaToolOffer {
   return retention.record ? modelOffer : { audio: false, frames: false };
+}
+
+/** Direct Responses has always heard excerpts. Subscription requests must
+ * keep their old omission notes for excerpts fetched before audio support. */
+export function recordingAudioReplayForTurn(model: RecordingMediaModel): boolean | "v2" {
+  if (!recordingMediaToolOfferForTurn(model).audio) return false;
+  return recordingAudioRouteForTurn(model) === "codex_subscription" ? "v2" : true;
 }
 
 /** The media types of the audio excerpts the recording audio tool returns. */

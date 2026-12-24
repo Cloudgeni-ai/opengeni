@@ -211,6 +211,3 @@ export const ManagedSignInMutationResponse = /* @__PURE__ */ defineSchema(() =>
     notification: z.enum(["sent", "failed", "outcome_unknown"]),
   }),
 );
-export const ManagedSignInConnectResponse = /* @__PURE__ */ defineSchema(() =>
-  z.object({ url: z.string().url() }),
-);

@@ -34,7 +34,7 @@ import {
   isAgentWithFullAccess,
   requireFullAccessIfAgent,
 } from "../http/acting-person";
-import { requireOrganizationCodexHuman } from "./codex";
+import { requireOrganizationCodexHuman } from "./codex/authority";
 import { requireSameOriginBrowserMutation } from "../http/browser-mutation-origin";
 import { parseRequestBody } from "../http/request-body";
 

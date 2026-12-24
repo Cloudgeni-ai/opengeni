@@ -32,12 +32,12 @@ import {
   SelfhostedControlError,
   timeoutAgentError,
 } from "../src/sandbox/selfhosted/control-rpc";
-import { RoutingBackendRecoveryRequiredError } from "../src/sandbox/routing/routing-session";
+import { RoutingBackendRecoveryRequiredError } from "../src/sandbox/routing/routing-session/errors";
 import {
   ChannelASymlinkPathError,
   ChannelAUnavailableError,
   ChannelAValidationError,
-} from "../src/sandbox/channel-a";
+} from "../src/sandbox/channel-a/errors";
 import {
   discoverWorkspaceSkills,
   workspaceSkills,

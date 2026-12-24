@@ -2,9 +2,8 @@ import type {
   BrowserAction,
   BrowserActionBatch,
   BrowserLocator,
-  ComputerAction,
-  ComputerActionBatch,
-} from "./interaction";
+} from "./interaction/browser-actions";
+import type { ComputerAction, ComputerActionBatch } from "./interaction/computer-actions";
 
 /**
  * Declared bounds of the waits a controller runs inside one action. The

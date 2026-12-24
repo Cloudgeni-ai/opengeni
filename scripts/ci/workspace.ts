@@ -181,23 +181,6 @@ export function transitiveDependents(graph: WorkspaceGraph, names: Iterable<stri
   return result;
 }
 
-export function transitiveDependencies(
-  graph: WorkspaceGraph,
-  names: Iterable<string>,
-): Set<string> {
-  const result = new Set<string>();
-  const pending = [...names].sort();
-  while (pending.length > 0) {
-    const name = pending.shift();
-    if (!name || result.has(name)) continue;
-    result.add(name);
-    for (const dependency of [...(graph.dependencies.get(name) ?? [])].sort()) {
-      if (!result.has(dependency)) pending.push(dependency);
-    }
-  }
-  return result;
-}
-
 export function typecheckProjects(graph = createWorkspaceGraph()): string[] {
   const projects = [
     "scripts/batcher",

@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { SESSION_WORKFLOW_WAKE_DISPATCHER_PERIOD_MS } from "@opengeni/core";
+import { TURN_ACTIVITY_HEARTBEAT_TIMEOUT_MS } from "@opengeni/core/workflow-activity-options";
 import {
   SESSION_WORK_RECONCILE_CLOSE_GRACE_SECONDS,
   SESSION_WORK_RECONCILE_WAKE_QUIET_SECONDS,
 } from "@opengeni/db";
-import { SESSION_RECOVERY_MONITOR_INTERVAL_MS } from "../src/observability-metrics";
+import { SESSION_RECOVERY_MONITOR_INTERVAL_MS } from "../src/observability-metrics/session-recovery";
 
 async function source(path: string): Promise<string> {
   return await readFile(new URL(path, import.meta.url), "utf8");
@@ -26,10 +27,10 @@ describe("durable recovery repair versus its critical alert", () => {
     // expired lease lets the woken workflow prove the closing activity gone.
     const workflowActivities = await source("../src/workflows/activities.ts");
     const turnActivity = workflowActivities.match(
-      /export function turnActivityForTaskQueue[\s\S]*?heartbeatTimeout: "(\d+) minutes"/,
+      /export function turnActivityForTaskQueue[\s\S]*?heartbeatTimeout: TURN_ACTIVITY_HEARTBEAT_TIMEOUT_MS,/,
     );
     if (!turnActivity) throw new Error("runAgentTurn heartbeat timeout changed shape");
-    const heartbeatTimeoutSeconds = Number(turnActivity[1]) * 60;
+    const heartbeatTimeoutSeconds = TURN_ACTIVITY_HEARTBEAT_TIMEOUT_MS / 1_000;
     expect(SESSION_WORK_RECONCILE_CLOSE_GRACE_SECONDS).toBeGreaterThanOrEqual(
       heartbeatTimeoutSeconds,
     );

@@ -120,7 +120,11 @@ describe("pull requests opened with GITHUB_TOKEN", () => {
 const STUB_GH = `#!/usr/bin/env bash
 echo "$*" >> "$STUB_DIR/gh.log"
 case "$1 $2" in
-  "pr view") echo 42 ;;
+  "pr view")
+    case "$*" in
+      *mergeable*) cat "$STUB_DIR/mergeable" 2>/dev/null || echo MERGEABLE ;;
+      *) echo 42 ;;
+    esac ;;
   "pr create") printf 'OPEN ' > "$STUB_DIR/pr_state" ;;
   "api "*pulls*)
     [ -f "$STUB_DIR/lookup_fails" ] && exit 1
@@ -242,8 +246,9 @@ describe.each(Object.keys(PIN_WORKFLOWS) as (keyof typeof PIN_WORKFLOWS)[])(
       // PR CI check runs on the kept head: all of them, those still running, those that passed.
       const setChecks = (runs: number, active = 0, passed = 0) =>
         writeFile(join(stub, "checks"), `${runs}\t${active}\t${passed}\n`);
+      const setMergeable = (answer: string) => writeFile(join(stub, "mergeable"), `${answer}\n`);
       const failLookup = () => writeFile(join(stub, "lookup_fails"), "");
-      return { root, stub, refresh, setPr, setChecks, failLookup };
+      return { root, stub, refresh, setPr, setChecks, setMergeable, failLookup };
     }
 
     test("opens the pull request and dispatches PR CI on the pushed head", async () => {
@@ -322,6 +327,45 @@ describe.each(Object.keys(PIN_WORKFLOWS) as (keyof typeof PIN_WORKFLOWS)[])(
         expect(moved.head).not.toBe(first.head);
         expect(moved.log).toContain("pr edit");
         expect(moved.log).toContain(`head_sha=${moved.head}`);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    });
+
+    test("refreshes a queued pull request that conflicts with main, which no batch can take", async () => {
+      const { root, refresh, setChecks, setMergeable, setPr } = await fixture();
+      try {
+        const first = await refresh({ [pin]: "pin=2\n" });
+        await setPr("OPEN queue-ready");
+        await setChecks(1, 0, 1);
+        // GitHub not knowing yet is no conflict: it may still be batched.
+        await setMergeable("UNKNOWN");
+        expect((await refresh({ [pin]: "pin=3\n" })).head).toBe(first.head);
+
+        await setMergeable("CONFLICTING");
+        const moved = await refresh({ [pin]: "pin=3\n" });
+        expect(moved.head).not.toBe(first.head);
+        expect(moved.log).toContain(`head_sha=${moved.head}`);
+
+        // Also when it already carries these pins: main moved under them.
+        const moveMain = await sh(
+          root,
+          "git -C seed commit -q --allow-empty -m later && git -C seed push -q ../remote.git main",
+          {
+            GIT_AUTHOR_NAME: "t",
+            GIT_AUTHOR_EMAIL: "t@example.com",
+            GIT_COMMITTER_NAME: "t",
+            GIT_COMMITTER_EMAIL: "t@example.com",
+          },
+        );
+        expect(moveMain.code, moveMain.stderr).toBe(0);
+        const again = await refresh({ [pin]: "pin=3\n" });
+        expect(again.head).not.toBe(moved.head);
+        expect(again.log).toContain(`head_sha=${again.head}`);
+
+        // Never while a running batch still holds it.
+        await setPr("OPEN queue-ready,in-batch");
+        expect((await refresh({ [pin]: "pin=4\n" })).head).toBe(again.head);
       } finally {
         await rm(root, { recursive: true, force: true });
       }

@@ -2,16 +2,17 @@ import { describe, expect, test } from "bun:test";
 import {
   GITHUB_REST_ACCOUNT_TOOL_NAMES,
   GITHUB_REST_MCP_PERSONAL_DESCRIPTOR,
-  GITHUB_REST_READ_TOOL_NAMES,
-  GITHUB_REST_TOOL_NAMES,
-  readLogWindow,
+} from "../src/github-rest-mcp/tools";
+import { GITHUB_REST_READ_TOOL_NAMES, GITHUB_REST_TOOL_NAMES } from "@opengeni/contracts";
+import { GitHubRestMcpServer } from "../src/github-rest-mcp";
+import { readLogWindow } from "../src/github-rest-mcp/workflow-logs";
+import {
   githubRestConnectorActionOutcome,
-  GitHubRestMcpServer,
   GitHubRestMutationNotExecutedError,
   GitHubRestMutationOutcomeUnknownError,
   GitHubRestRepositoryDetachedError,
-  type GitHubRestRepository,
-} from "../src/github-rest-mcp";
+} from "../src/github-rest-mcp/errors";
+import { type GitHubRestRepository } from "../src/github-rest-mcp/authority";
 
 const repository: GitHubRestRepository = {
   repositoryId: "42",

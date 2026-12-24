@@ -6,36 +6,39 @@ import {
   type Database,
   type SessionActivityDatabase,
 } from "./database";
-import { cancelTurnInteractionInterventionsInTransaction } from "./browser-auth";
+import { cancelTurnInteractionInterventionsInTransaction } from "./browser-auth/interventions";
+import { capacityWaitNoticeWithdrawal } from "./capacity-wait-attention";
 import { withLosslessContentWriteVersion } from "./lossless-json";
 import * as schema from "./schema";
+import { requestSessionBackgroundCommandCancellationsInTransaction } from "./session-background-commands/cancellation";
+import { visibleBackgroundCommand } from "./session-background-commands/commands";
+import { assertAgentCommandAuthorityInTransaction } from "./session-control/agent-authority";
 import {
-  requestSessionBackgroundCommandCancellationsInTransaction,
-  visibleBackgroundCommand,
-} from "./session-background-commands";
-import {
-  assertAgentCommandAuthorityInTransaction,
   canonicalSessionCommandHash,
+  reserveSessionCommandReceipt,
+  updateSessionCommandReceiptResult,
+} from "./session-control/command-receipts";
+import {
   enqueueCancelledChildRequiresActionResolvedOutboxInTransaction,
-  evaluateSessionControl,
-  interruptDescendantAttempts,
   loadCancellationTurnIds,
   loadSessionSubtreeIds,
-  lockSessionEventWriteRows,
-  lockWorkspaceInferenceControl,
+} from "./session-control/cancellation";
+import { evaluateSessionControl } from "./session-control/effective-control";
+import { interruptDescendantAttempts } from "./session-control/interruptions";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
+import { lockWorkspaceInferenceControl } from "./session-control/workspace-lock";
+import {
   pendingSessionControlWorkflowWake,
   registerInterruptionWakes,
   registerSessionWorkflowWakeInTransaction,
-  reserveSessionCommandReceipt,
-  SessionControlInvariantError,
-  updateSessionCommandReceiptResult,
-  type SessionCommandActor,
-  type SessionControlMutationResult,
-} from "./session-control";
+} from "./session-control/wakes";
+import { SessionControlInvariantError } from "./session-control/errors";
+import { type SessionCommandActor } from "./session-control/types";
+import { type SessionControlMutationResult } from "./session-control/session-mutation";
 import { withBoundSessionEventPayloads } from "./session-event-write-bounds";
 import { SESSION_GOAL_SUPPRESSION_CLEARED } from "./session-goal-pacing";
 import { SESSION_STOPPED_REASON } from "./session-input-hold";
-import { restoreQueuedPromptsToDraftInTransaction } from "./session-queue-commands";
+import { restoreQueuedPromptsToDraftInTransaction } from "./session-queue-commands/composer-draft";
 import {
   mirrorSessionRealtimeContextInTransaction,
   renderRealtimeHumanInputResponseContext,
@@ -263,6 +266,11 @@ export async function stopSessionWorkstreamInTransaction(
      * `StopNeedsConfirmationError` with the counts.
      */
     expectOnlyReply?: boolean;
+    /**
+     * Leave the "waiting for capacity" notices of the stopped turns open: a
+     * newer scheduled run takes the wait over (`withdrawReplacedRunWaitNotice`).
+     */
+    keepCapacityWaitNotice?: boolean;
     /** Request-scoped callers bound the control prefix wait. */
     controlLockTimeoutMs?: number;
   },
@@ -693,6 +701,20 @@ export async function stopSessionWorkstreamInTransaction(
         payload: { reason: SESSION_STOPPED_REASON, operationId: reserved.receipt.id },
         occurredAt: now,
       });
+      // A stopped reply that waited for capacity will not be answered later.
+      const waitNotice = input.keepCapacityWaitNotice
+        ? null
+        : capacityWaitNoticeWithdrawal(turn.metadata);
+      if (waitNotice) {
+        values.push({
+          accountId: session.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: session.id,
+          sequence: ++sequence,
+          ...waitNotice,
+          occurredAt: now,
+        });
+      }
     }
     const queueVersion = Number(session.queueVersion) + 1;
     for (const { turn, operation } of sessionWithdrawnQueued) {

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { ACTION_CATALOG } from "@opengeni/contracts/app-actions";
 import { actionDescription, DESCRIBED_ACTION_PATH } from "../src/mcp/action-descriptions";
-import { describeAction, searchActions } from "../src/organization-mcp";
+import { describeAction, searchActions } from "../src/organization-mcp/catalog-search";
 
 describe("action descriptions", () => {
   test("session discovery and describe explain the existing compact page query", () => {

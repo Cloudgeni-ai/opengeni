@@ -5784,7 +5784,15 @@ describe("workflow contracts", () => {
   const retainControllerText = readFileSync(retainControllerWorkflowPath, "utf8");
   const releaseSourceAdmissionText = readFileSync(releaseSourceAdmissionPath, "utf8");
   const releasePublicationAdmissionText = readFileSync(releasePublicationAdmissionPath, "utf8");
-  const releaseAutomationText = readFileSync(releaseAutomationPath, "utf8");
+  const releaseAutomationText = [
+    releaseAutomationPath,
+    ...new Bun.Glob("check-release-pr-automation/*.mjs").scanSync({
+      cwd: import.meta.dir,
+      absolute: true,
+    }),
+  ]
+    .map((path) => readFileSync(path, "utf8"))
+    .join("\n");
   const sourceAdmissionHelperText = readFileSync(sourceAdmissionHelperPath, "utf8");
   const release = Bun.YAML.parse(releaseText) as any;
   const ci = inlineReusableJobs(Bun.YAML.parse(ciText) as any);
@@ -6344,7 +6352,7 @@ describe("workflow contracts", () => {
     expect(planScript).toContain('bun scripts/ci/impact.ts --base "$BASE_SHA" --head "$HEAD_SHA"');
     expect(planScript).toContain("bun scripts/ci/impact.ts --full --output impact-plan.json");
     expect(planScript).toContain(
-      "unit_matrix=$(matrix \"$(jq '.unitTests | length' impact-plan.json)\" 12)",
+      "unit_matrix=$(matrix \"$(jq '.unitTests | length' impact-plan.json)\" 14)",
     );
 
     const source = ci.jobs["source-contracts"];

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { htmlPageResponse } from "../http/html-page-security";
 import { z } from "zod";
 import { HTTPException } from "hono/http-exception";
+import { oauthSignInToFinishPath } from "@opengeni/contracts";
 import { ApiHttpError } from "../http/api-error";
 import type { ConnectAdvance, ConnectAttempt } from "@opengeni/contracts/connect";
 import {
@@ -23,7 +24,14 @@ import {
 } from "@opengeni/github";
 import { eventRouteSecret, type ApiRouteDeps, type PreparedConnectOperation } from "@opengeni/core";
 import { requireConnectOwnerAuthority } from "@opengeni/core";
-import { claimOAuthAcquisition, finishOAuthAcquisition, integrationBaseUrl } from "./oauth-client";
+import { claimOAuthAcquisition, finishOAuthAcquisition } from "./oauth-client/acquisition";
+import { integrationBaseUrl } from "./oauth-client/state";
+import {
+  oauthCallbackBrowserOutcome,
+  oauthStateBrowserBinding,
+  type OAuthCallbackBrowser,
+  type OAuthStateBrowserBinding,
+} from "./oauth-browser-binding";
 import {
   isConsistentGitHubBindingCandidates,
   isConsistentGitHubBindingProof,
@@ -43,6 +51,9 @@ const stateSchema = z.object({
   phase: z.enum(["discover", "install", "bind"]),
   installationId: z.number().int().positive().safe().optional(),
   providerId: z.literal("github-app").default("github-app"),
+  // Absent on a state signed before the browser check existed.
+  browserProof: z.enum(["cookie", "session", "none"]).optional(),
+  browserBinding: z.string().optional(),
   nonce: z.string().min(1),
   iat: z.number().int(),
 });
@@ -66,6 +77,8 @@ export function githubAppConnectNavigation(
   scope: GitHubConnectScope,
   attemptId: string,
   requestUrl: string,
+  /** Undefined only while finishing a state signed before the browser check existed. */
+  browserBinding: OAuthStateBrowserBinding | undefined,
   phase: State["phase"] = "discover",
   installationId?: number,
 ) {
@@ -79,6 +92,7 @@ export function githubAppConnectNavigation(
     connectAttemptId: attemptId,
     phase,
     providerId: "github-app",
+    ...browserBinding,
     ...(installationId ? { installationId } : {}),
   });
   const url =
@@ -110,6 +124,7 @@ export async function githubAppRepairNavigation(
   scope: GitHubConnectScope,
   attemptId: string,
   requestUrl: string,
+  browserBinding: OAuthStateBrowserBinding,
   reconnectAccountId: string,
 ) {
   const installationId = Number(repairAccountIdPattern.exec(reconnectAccountId)?.[1]);
@@ -134,12 +149,16 @@ export async function githubAppRepairNavigation(
   // host can't ask, or the App's own configuration failed): the account
   // chooser covers both a reinstall and an owner sign-in. Otherwise: that
   // installation's owner sign-in.
-  const navigation =
-    repair.live === null
-      ? githubAppConnectNavigation(deps, scope, attemptId, requestUrl, "install")
-      : repair.live === undefined
-        ? githubAppConnectNavigation(deps, scope, attemptId, requestUrl, "discover")
-        : githubAppConnectNavigation(deps, scope, attemptId, requestUrl, "bind", installationId);
+  const phase = repair.live === null ? "install" : repair.live === undefined ? "discover" : "bind";
+  const navigation = githubAppConnectNavigation(
+    deps,
+    scope,
+    attemptId,
+    requestUrl,
+    browserBinding,
+    phase,
+    phase === "bind" ? installationId : undefined,
+  );
   return {
     ...navigation,
     account: {
@@ -156,6 +175,7 @@ export function prepareGitHubAppConnectAction(
   deps: ApiRouteDeps,
   scope: GitHubConnectScope,
   requestUrl: string,
+  browserBinding: OAuthStateBrowserBinding,
   attempt: ConnectAttempt,
   action: ConnectAdvance,
 ): PreparedConnectOperation {
@@ -184,6 +204,7 @@ export function prepareGitHubAppConnectAction(
     scope,
     attempt.id,
     requestUrl,
+    browserBinding,
     phase,
     installationId,
   );
@@ -198,8 +219,11 @@ export function prepareGitHubAppConnectAction(
   };
 }
 
-/** No browser login/cookie required: signed attempt + current stored origin,
- * then fresh GitHub owner proof, are the two separate authority boundaries. */
+/** Three separate authority boundaries: the signed attempt with its current
+ * stored origin, fresh GitHub owner proof, and, for the two stages that read or
+ * link that owner's installations, the browser that started the attempt
+ * (oauth-browser-binding.ts). The install stage links nothing and only leads to
+ * the owner stage, so it needs no browser proof of its own. */
 export async function completeGitHubAppConnect(
   deps: ApiRouteDeps,
   input: {
@@ -208,12 +232,45 @@ export async function completeGitHubAppConnect(
     installationId?: string | undefined;
     setupAction?: string | undefined;
     error?: string | undefined;
+    /** What the callback request proves about its browser; see oauth-browser-binding.ts. */
+    browser?: OAuthCallbackBrowser | undefined;
+    /** The browser was refused or must sign in first: keep this response. */
+    onBrowserRefused?: (() => void) | undefined;
     requestUrl: string;
   },
 ): Promise<Response> {
   let destination: string | undefined;
+  const home = (
+    deps.settings.webBaseUrl ?? integrationBaseUrl(deps.settings.publicBaseUrl, input.requestUrl)
+  ).replace(/\/+$/u, "");
   try {
     const state = stateSchema.parse(readSignedState(input.state ?? "", deps.githubStateSecret));
+    if (state.phase !== "install") {
+      const browser = oauthCallbackBrowserOutcome(
+        { subjectId: state.subjectId, ...oauthStateBrowserBinding(state) },
+        input.browser,
+        Boolean(input.code && !input.error),
+      );
+      if (browser !== "accepted") {
+        input.onBrowserRefused?.();
+        return browser === "sign_in"
+          ? new Response(null, {
+              status: 302,
+              headers: { Location: `${home}${oauthSignInToFinishPath(input.requestUrl)}` },
+            })
+          : htmlPageResponse(
+              githubConnectFailureHtml(
+                browser === "browser_mismatch"
+                  ? "browser_mismatch"
+                  : input.error === "access_denied"
+                    ? "cancelled"
+                    : "failed",
+                `${home}/`,
+              ),
+              { status: 400 },
+            );
+      }
+    }
     const age = Date.now() - state.iat * 1000;
     if (age < 0 || age >= lifetimeMs) throw new Error("Expired GitHub connection state");
     const stored = await getConnectAttempt(deps.db, state, state.connectAttemptId);
@@ -310,6 +367,7 @@ export async function completeGitHubAppConnect(
             state,
             state.connectAttemptId,
             input.requestUrl,
+            oauthStateBrowserBinding(state),
             "bind",
             installationId,
           );
@@ -461,15 +519,7 @@ export async function completeGitHubAppConnect(
     // This is browser navigation (usually the Connect popup), so explain the
     // stale or reused link on a page instead of returning a JSON body.
     if (!destination) {
-      const home =
-        deps.settings.webBaseUrl ??
-        integrationBaseUrl(deps.settings.publicBaseUrl, input.requestUrl);
-      return htmlPageResponse(
-        githubConnectFailureHtml("expired", `${home.replace(/\/+$/u, "")}/`),
-        {
-          status: 400,
-        },
-      );
+      return htmlPageResponse(githubConnectFailureHtml("expired", `${home}/`), { status: 400 });
     }
   }
   return new Response(null, { status: 302, headers: { Location: destination! } });

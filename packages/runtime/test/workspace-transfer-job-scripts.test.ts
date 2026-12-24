@@ -6,7 +6,7 @@
  * job look gone. Each test here makes the helpers fail and checks that
  * nothing live is stopped, removed or reported lost.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -36,6 +36,17 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
 
+/** This file's own transfer root. The scripts sweep every job under the root
+ * they name, so with the box's shared one a test running at the same time could
+ * remove these jobs, or have its own removed. */
+const transferRoot = mkdtempSync(join(tmpdir(), "opengeni-transfer-root-"));
+afterAll(() => rmSync(transferRoot, { recursive: true, force: true }));
+
+/** `text` with the box's transfer root replaced by this file's own. */
+function underOwnRoot(text: string): string {
+  return text.replaceAll(WORKSPACE_TRANSFER_ROOT, transferRoot);
+}
+
 function scratch(prefix: string): string {
   const path = mkdtempSync(join(tmpdir(), prefix));
   cleanups.push(() => rmSync(path, { recursive: true, force: true }));
@@ -45,8 +56,7 @@ function scratch(prefix: string): string {
 /** A job directory for a fresh operation, removed after the test. */
 function jobDir(kind: "import" | "export" = "import"): { dir: string; operationId: string } {
   const operationId = crypto.randomUUID();
-  const dir = workspaceTransferDirectory(kind, operationId);
-  mkdirSync(WORKSPACE_TRANSFER_ROOT, { recursive: true, mode: 0o700 });
+  const dir = underOwnRoot(workspaceTransferDirectory(kind, operationId));
   cleanups.push(() => {
     rmSync(dir, { recursive: true, force: true });
     rmSync(`${dir}.launching`, { force: true });
@@ -66,7 +76,7 @@ function failingHelpers(): string {
 }
 
 function bash(script: string, helpers?: string): { exitCode: number; stdout: string } {
-  const result = Bun.spawnSync(["bash", "-c", script], {
+  const result = Bun.spawnSync(["bash", "-c", underOwnRoot(script)], {
     env: { ...process.env, PATH: helpers ? `${helpers}:${process.env.PATH}` : process.env.PATH },
     stdout: "pipe",
     stderr: "pipe",
@@ -308,6 +318,47 @@ describe("workspace transfer job scripts", () => {
     expect(existsSync(join(failed, "config"))).toBeFalse();
     expect(existsSync(join(failed, "part.curl"))).toBeFalse();
   }, 30_000);
+
+  test("a finished result another request removes while it is read is absent, never unreadable", async () => {
+    const finished = (files: Record<string, string>) => {
+      const { dir } = jobDir();
+      mkdirSync(dir, { recursive: true });
+      for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
+      return dir;
+    };
+    const poll = (dir: string, helpers?: string) => {
+      const result = bash(
+        workspaceTransferPollScript({ dir, frame: "f", waitSeconds: 0, progress: "echo 0" }),
+        helpers,
+      );
+      return { ...result, state: parseWorkspaceTransferPoll(result.stdout, "f") };
+    };
+
+    // Removed after the check found its status, before it read anything.
+    const taken = finished({ status: "0", out: "saved\n" });
+    const taker = scratch("opengeni-taking-helpers-");
+    writeFileSync(join(taker, "cat"), `#!/bin/sh\nrm -rf '${taken}'\nexec /bin/cat "$@"\n`, {
+      mode: 0o755,
+    });
+    expect(poll(taken, taker).state).toEqual({ kind: "absent" });
+
+    // Its output already gone, its status about to go.
+    const half = finished({ status: "0" });
+    const removal = Bun.spawn(["bash", "-c", 'sleep 0.3; rm -rf -- "$0"', half]);
+    expect(poll(half).state).toEqual({ kind: "absent" });
+    await removal.exited;
+
+    // Both files there: the result, with its output. No output at all (a full
+    // disk) is still a result, and helpers that fail never make it look taken.
+    const kept = finished({ status: "0", out: "saved\n" });
+    expect(poll(kept).state).toEqual({ kind: "done", exitCode: 0, stdout: "saved\n" });
+    expect(poll(finished({ status: "7" })).state).toEqual({
+      kind: "done",
+      exitCode: 7,
+      stdout: "",
+    });
+    expect(poll(kept, failingHelpers())).toMatchObject({ exitCode: 1, state: null });
+  });
 
   test("finished results nobody reads go after a day, through a launch's sweep and the settle script", () => {
     const finished = (age: number) => {

@@ -94,7 +94,7 @@ while the mode is on, so switching back restores it. Write still needs push
 (or higher) permission on GitHub and a repository that is not archived; with
 **Read only**, every repository is read-only. Searching in the chooser and the
 session repository picker also asks GitHub (`GET
-/v1/workspaces/{id}/integrations/github/personal/repositories?query=`), so
+/v1/workspaces/{id}/connections/{connectionId}/github/repositories?query=`), so
 results are not limited to the first 100 repositories.
 
 `/workspaces/<workspaceId>/plugins?open=integration%3Agithub&github=personal`
@@ -434,6 +434,23 @@ earlier releases once they are as old. Paths are not an authorization
 boundary: the server checks every bearer's own chat and attempt. While a
 release rolls out, a box shared by chats on the old and the new worker can
 still see the old collision until the old worker's turns end.
+
+A turn that can't use the person's identity (the chat wasn't given their
+access, the connection needs reconnecting, even since before the turn, or a repository is no longer theirs
+to use) keeps running. Its binding is delivered without a bearer: the
+repositories are sent to a broker route that never exists, an earlier turn's
+bearer is removed from the chat's directory, and the reason is left in its
+place. Git and `gh` for those repositories stop with that reason, the same one
+a [Connected Machine](#git-on-connected-machines) gives, and never use the
+workspace's GitHub app instead. (Without an https broker origin Git stops on a
+host name that never resolves; `gh` and the setup notice still give the
+reason.) Setup doesn't clone or update them, says so,
+and leaves existing folders alone, including the person as their commit
+author; other repositories work as usual, also ones attached during the turn.
+Losing access during a turn replaces the bearer the same way at the next
+renewal, and getting it back restores it. A turn that starts without access gets it in a
+later turn. This is decided per credential binding, so all repositories used
+through one connection stop together.
 
 The broker permits only smart-HTTP discovery, upload-pack, and receive-pack.
 Before every upstream request it revalidates the exact accepted attempt,
@@ -871,3 +888,32 @@ physical Git or API operation revalidates the live connection, grant, and
 repository selection before use. Revocation, reconnect generation changes, or
 repository removal therefore stop later calls even when an older task snapshot
 still exists.
+
+When work that no person's message started (an agent's message or Steer, for
+example) runs in a chat with personal repositories and brings no fitting Your
+GitHub of its own, it keeps what the same person gave with their latest message
+in that chat. If they left it out there, it runs without it: nothing older is
+brought back. Scheduled runs keep exactly what their schedule was given.
+
+- The latest message is the newest one they submitted themselves, from any
+  surface and as a Send or a Steer, also while it still waits in the queue. An
+  agent's waiting message they took over and sent is theirs. Automatic work and
+  messages an agent submitted for them don't count. Newest is the order the chat
+  accepted them in.
+- Until they write in a chat, its first message counts with what it was given for
+  them, so a chat an agent created keeps the access it was created with.
+- A message they deleted before it ran doesn't count. One that ended without
+  running for another reason (taken back for an edit or by a Stop, deleted by
+  someone else) is still the latest, but gives no access. A message sent again
+  after an edit counts as sent then.
+- The text a voice call leaves when it ends carries the access of the call. It
+  keeps that access only when their own message before it gave it too, or when
+  there is none.
+
+A spoken request uses the accounts of the newest message its caller typed since
+the call began, or those the call began with when they typed none. The same
+messages count as above, without automatic work or spoken requests. When the
+newest one counts but gives no access, the request leaves out Your GitHub and
+uses the other accounts of the newest typed message before it that does give
+access, or of the call's start when there is none. Work that continues such a
+request copies its accounts instead of choosing them again.

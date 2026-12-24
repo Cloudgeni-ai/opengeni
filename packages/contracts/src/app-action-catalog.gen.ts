@@ -61,6 +61,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "activateAgentSetup",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/agent-setup/activate",
+    "request": [
+      "ActivateAgentSetupRequest"
+    ],
+    "response": [
+      "ActivateAgentSetupResponse"
+    ]
+  },
+  {
     "id": "activateClaudeSubscriptionAccount",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/claude/accounts/:accountId/activate",
@@ -3722,6 +3733,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "getAgentSetup",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/agent-setup",
+    "request": [],
+    "response": [
+      "AgentSetup",
+      "AgentSetupResponse"
+    ]
+  },
+  {
     "id": "getAgentTemplateReadiness",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/agent-templates/:templateKey/readiness",
@@ -4149,6 +4170,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "ConsoleSummary"
     ]
+  },
+  {
+    "id": "getDecisionCardSettings",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/decision-card-settings",
+    "request": [],
+    "response": [
+      "DecisionCardSettings"
+    ],
+    "permission": "sessions:read"
   },
   {
     "id": "getDocumentBase",
@@ -10644,6 +10675,18 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "connections:write"
   },
   {
+    "id": "setDecisionCardSettings",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/decision-card-settings",
+    "request": [
+      "DecisionCardSettings"
+    ],
+    "response": [
+      "DecisionCardSettings"
+    ],
+    "permission": "sessions:read"
+  },
+  {
     "id": "setMemberAllowance",
     "method": "PUT",
     "path": "/v1/workspaces/:workspaceId/members/:subjectId/allowance",
@@ -10753,6 +10796,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "OrganizationDeploymentModel"
+    ]
+  },
+  {
+    "id": "setOrganizationProviderCustomModelDefinition",
+    "method": "PUT",
+    "path": "/v1/organizations/:organizationId/model-providers/:providerKind/custom-models/:customModelId/definition",
+    "request": [
+      "SetCustomModelDefinitionRequest"
+    ],
+    "response": [
+      "OrganizationProviderCustomModel"
     ]
   },
   {
@@ -10871,6 +10925,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "WorkspaceArtifactMutationResponse"
+    ]
+  },
+  {
+    "id": "setWorkspaceCustomModelDefinition",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/model-providers/:providerKind/custom-models/:customModelId/definition",
+    "request": [
+      "SetCustomModelDefinitionRequest"
+    ],
+    "response": [
+      "WorkspaceGatewayCustomModel"
     ]
   },
   {
@@ -11374,6 +11439,18 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "Agent",
       "AgentResponse"
+    ]
+  },
+  {
+    "id": "updateAgentSetup",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/agent-setup",
+    "request": [
+      "UpdateAgentSetupRequest"
+    ],
+    "response": [
+      "AgentSetup",
+      "AgentSetupResponse"
     ]
   },
   {

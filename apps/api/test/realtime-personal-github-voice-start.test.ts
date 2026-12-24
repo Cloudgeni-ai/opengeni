@@ -1,15 +1,30 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
-import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
 import {
+  resolveContinuedConnectionAccounts,
+  type ApiRouteDeps,
+  type SessionWorkflowClient,
+} from "@opengeni/core";
+import {
+  activateSessionRealtimeConnectionInTransaction,
+  appendSessionEvents,
+  applySessionTurnSettlement,
+  claimSessionRealtimeConnectionInTransaction,
+  claimSessionWorkForAttempt,
+  completeSessionRealtimeConnectionInTransaction,
   createDb,
+  editQueuedTurnInTransaction,
   encryptEnvironmentValue,
   ensureManagedAccessForUserWithOrganizationMemberships,
   getPersonalGitHubRepositorySelectionState,
+  getSessionTurn,
+  materializeGoalContinuation,
   persistProviderOAuthConnection,
   replacePersonalGitHubRepositorySelections,
   stagedRealtimeConnectionAccountIntent,
+  syncSessionRealtimeLedgerInTransaction,
   withWorkspaceRls,
+  withWorkspaceSubjectSessionActivityRls,
   type DbClient,
 } from "@opengeni/db";
 import { synchronizeCanonicalHumanLoginBindings } from "@opengeni/db/canonical-human-identities";
@@ -248,7 +263,83 @@ async function personWithYourGitHub() {
     repositoryId: listed.repositoryId,
     access: "write",
   };
-  return { db, workspaceId, subjectId, connection, credentialBindingId, repository, request };
+  return {
+    db,
+    settings,
+    accountId,
+    workspaceId,
+    subjectId,
+    connection,
+    credentialBindingId,
+    repository,
+    request,
+  };
+}
+
+/** Runs a chat's turns as the worker does, accounts of continued work included. */
+function chatRunner(person: Awaited<ReturnType<typeof personWithYourGitHub>>, sessionId: string) {
+  const { db, settings, accountId, workspaceId } = person;
+  const workflowId = `session-${sessionId}`;
+  const run = async () => {
+    const attemptId = crypto.randomUUID();
+    const claimed = await claimSessionWorkForAttempt(db, workspaceId, {
+      sessionId,
+      workflowId,
+      workflowRunId: crypto.randomUUID(),
+      attemptId,
+      dispatchId: crypto.randomUUID(),
+      trigger: { kind: "next" },
+      resolveContinuedConnectionAccounts: async (tx, { intent, session }) =>
+        await resolveContinuedConnectionAccounts({
+          db: tx,
+          settings,
+          accountId,
+          workspaceId,
+          sessionId,
+          intent,
+          claimedSession: session,
+        }),
+    });
+    if (claimed.action !== "claimed") throw new Error(`Not claimed: ${claimed.reason}`);
+    const { turn } = claimed;
+    await appendSessionEvents(db, workspaceId, sessionId, [
+      { type: "turn.started", turnId: turn.id, payload: {} },
+    ]);
+    expect(
+      await applySessionTurnSettlement(db, workspaceId, {
+        sessionId,
+        turnId: turn.id,
+        triggerEventId: turn.triggerEventId,
+        attemptId,
+        turnStatus: "completed",
+        sessionStatus: "idle",
+        activeTurnId: null,
+        events: [{ type: "turn.completed", payload: {} }],
+      }),
+    ).toMatchObject({ action: "settled" });
+    return turn;
+  };
+  const goalTurn = async () => {
+    expect(
+      await materializeGoalContinuation(db, {
+        accountId,
+        workspaceId,
+        sessionId,
+        workflowId,
+        budgetBlocked: null,
+        policy: {
+          model: settings.openaiModel,
+          reasoningEffort: "medium",
+          latencyMode: "standard",
+          tools: [],
+          sandboxBackend: "none",
+        },
+        prompt: () => "Continue",
+      }),
+    ).toMatchObject({ action: "continue" });
+    return await run();
+  };
+  return { run, goalTurn };
 }
 
 describe("voice start from the composer with Your GitHub (real PostgreSQL)", () => {
@@ -387,5 +478,124 @@ describe("voice start from the composer with Your GitHub (real PostgreSQL)", () 
     // the person's, and the pick stays so later turns narrow to it too.
     expect(mode?.delegations.filter((entry) => entry.serverId === "github:personal")).toEqual([]);
     expect(mode?.intent.selections).toEqual([{ serverId: "github:personal", connectionId: gone }]);
+  });
+
+  test("a goal continuation doesn't bring back what a taken-back message left out", async () => {
+    const person = await personWithYourGitHub();
+    const { db, accountId, workspaceId, subjectId } = person;
+    const pick = { serverId: "github:personal", connectionId: person.connection.id };
+    const created = await person.request("/sessions", {
+      visibility: "private",
+      idempotencyKey: crypto.randomUUID(),
+      initialMessage: "Look at the repository",
+      resources: [person.repository],
+      connectionAccounts: [pick],
+      goal: { text: "Keep the repository healthy" },
+    });
+    expect([201, 202]).toContain(created.status);
+    const { id: sessionId } = (await created.json()) as { id: string };
+    const { run, goalTurn } = chatRunner(person, sessionId);
+    const given = [expect.objectContaining({ connectionType: "github_personal" })];
+    expect((await run()).personalConnectionDelegations).toEqual(given);
+    expect((await goalTurn()).personalConnectionDelegations).toEqual(given);
+
+    const browser = {
+      browserInstanceId: "browser-voice-goal",
+      ownerKey: `owner-${crypto.randomUUID()}-${crypto.randomUUID()}`,
+    };
+    const begun = await person.request(`/sessions/${sessionId}/realtime`, {
+      operationId: crypto.randomUUID(),
+      ...browser,
+      model: "gpt-live-1-boulder-alpha",
+    });
+    expect(begun.status).toBe(201);
+    const [mode] = await shared.admin<Array<{ id: string; version: number; epoch: number }>>`
+      select id, version::int as version, connection_epoch::int as epoch
+      from session_realtime_modes where session_id = ${sessionId}`;
+    type Transaction = Parameters<typeof editQueuedTurnInTransaction>[0];
+    const transaction = async <T>(work: (tx: Transaction) => Promise<T>): Promise<T> =>
+      await withWorkspaceSubjectSessionActivityRls(db, workspaceId, subjectId, (scoped) =>
+        scoped.transaction((tx) => work(tx as unknown as Transaction)),
+      );
+    const target = { workspaceId, sessionId, realtimeId: mode!.id };
+    const proof = {
+      ...target,
+      ownerSubjectId: subjectId,
+      ...browser,
+      expectedVersion: mode!.version,
+    };
+    const { connection } = await transaction((tx) =>
+      claimSessionRealtimeConnectionInTransaction(tx, {
+        ...proof,
+        operationId: crypto.randomUUID(),
+        expectedConnectionEpoch: mode!.epoch,
+        rotate: false,
+        promotionMode: "staged",
+      }),
+    );
+    const { id: connectionId, operationId, connectionEpoch } = connection;
+    const connected = { connectionId, operationId, connectionEpoch };
+    await transaction((tx) =>
+      completeSessionRealtimeConnectionInTransaction(tx, {
+        ...target,
+        ...connected,
+        sdpAnswer: "v=0\r\na=answer:durable\r\n",
+      }),
+    );
+    await transaction((tx) =>
+      activateSessionRealtimeConnectionInTransaction(tx, {
+        ...proof,
+        ...connected,
+        expectedConnectionEpoch: mode!.epoch,
+      }),
+    );
+
+    const sent = await person.request(`/sessions/${sessionId}/events`, {
+      type: "user.message",
+      payload: { text: "Look again", connectionAccounts: [pick] },
+    });
+    expect([200, 201, 202]).toContain(sent.status);
+    const [typed] = await shared.admin<Array<{ id: string }>>`
+      select id from session_turns where session_id = ${sessionId} and status = 'queued'`;
+    await transaction(async (tx) =>
+      editQueuedTurnInTransaction(tx, {
+        accountId,
+        workspaceId,
+        sessionId,
+        subjectId,
+        turnId: typed!.id,
+        expectedTurnVersion: (await getSessionTurn(tx, workspaceId, typed!.id))!.version,
+        expectedDraftRevision: 0,
+        replaceDraft: true,
+        operationKey: crypto.randomUUID(),
+        actor: { type: "human", subjectId },
+      }),
+    );
+
+    const spokenId = crypto.randomUUID();
+    const { accepted } = await transaction((tx) =>
+      syncSessionRealtimeLedgerInTransaction(tx, {
+        ...proof,
+        connectionId,
+        connectionEpoch,
+        providerStarted: { providerSessionId: "provider-session", providerEventId: "started" },
+        entries: [
+          {
+            operationId: spokenId,
+            kind: "delegation_call",
+            providerEventId: `created-${spokenId}`,
+            delegationItemId: `item-${spokenId}`,
+            text: "Look at the repository",
+            payload: { offsetMs: 125, inputTranscript: "Look", transcriptFenceTurnIds: [] },
+          },
+        ],
+      }),
+    );
+    const spoken = await run();
+    expect(spoken).toMatchObject({
+      id: accepted[0]!.entry.turnId,
+      personalConnectionDelegations: [],
+    });
+    expect((await goalTurn()).personalConnectionDelegations).toEqual([]);
   });
 });

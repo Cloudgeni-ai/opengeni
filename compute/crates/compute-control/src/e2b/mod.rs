@@ -12,7 +12,8 @@
 //!   `E2b-Sandbox-Id` and `E2b-Sandbox-Port` headers ([`route`]), goes to
 //!   that port in the guest through the owner host's `connect` and the
 //!   guest's gateway, over a small pool of streams per sandbox and port.
-//!   envd, on port 49983, checks its own access token.
+//!   envd, on port 49983, takes the sandbox's access token; the front door
+//!   checks it first ([`envd`]).
 //!
 //! A sandbox's E2B lifecycle is recorded beside its fleet row
 //! ([`lifecycle`]); [`ops`] carries out creates, pauses, resumes and kills,
@@ -24,6 +25,7 @@
 //! the SDK reaches both surfaces over HTTPS.
 
 pub mod api;
+pub mod envd;
 pub mod lifecycle;
 pub mod listen;
 pub mod ops;

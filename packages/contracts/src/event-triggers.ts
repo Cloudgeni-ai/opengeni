@@ -591,11 +591,6 @@ export const WEBHOOK_FORMAT_PRESET_NAMES = Object.keys(
   WEBHOOK_FORMAT_PRESETS,
 ) as WebhookFormatPreset[];
 
-/** Whether `name` is a preset this version knows. */
-export function isWebhookFormatPreset(name: unknown): name is WebhookFormatPreset {
-  return typeof name === "string" && Object.hasOwn(WEBHOOK_FORMAT_PRESETS, name);
-}
-
 /** A preset's format, parsed with its defaults. */
 export function webhookFormatOfPreset(preset: WebhookFormatPreset): WebhookFormat {
   return WebhookFormat.parse(WEBHOOK_FORMAT_PRESETS[preset]);
@@ -695,6 +690,14 @@ export const EventSourceSigningSecretInput = /* @__PURE__ */ defineSchema(() =>
   z.string().min(8).max(512),
 );
 
+/**
+ * Makes a webhook create safe to repeat: the same person's create with the
+ * same key returns the source it made, while that source is still on.
+ */
+export const EventSourceIdempotencyKey = /* @__PURE__ */ defineSchema(() =>
+  z.string().trim().min(1).max(200),
+);
+
 export const CreateEventSourceRequest = /* @__PURE__ */ defineSchema(() =>
   z
     .discriminatedUnion("kind", [
@@ -707,6 +710,17 @@ export const CreateEventSourceRequest = /* @__PURE__ */ defineSchema(() =>
           signingSecret: EventSourceSigningSecretInput.optional(),
           /** Required for, and only for, the `custom` adapter. */
           format: WebhookFormat.optional(),
+          /**
+           * The same person repeating this create with the same key gets the
+           * source the first one made, with 200 and no `signingSecret`, while
+           * it isn't disabled or deleted; concurrent creates with one key make
+           * one source. The source comes back as it is now, so a rename since
+           * stays. A repeat that asks for another adapter, format, name or
+           * visibility, or sends a `signingSecret` the source doesn't hold, is
+           * refused with 409. The secret is shown only to the create that made
+           * it; after a lost response, rotate it.
+           */
+          idempotencyKey: EventSourceIdempotencyKey.optional(),
         })
         .strict(),
       z

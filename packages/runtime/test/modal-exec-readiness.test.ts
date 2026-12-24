@@ -27,7 +27,7 @@ import {
 import {
   waitForSandboxExecReadiness,
   SandboxExecReadinessTimeoutError,
-} from "../../../apps/worker/src/sandbox-resume";
+} from "../../../apps/worker/src/sandbox-resume/readiness";
 import { createTurnToolCancellationController } from "../src/sandbox/turn-tool-cancellation";
 import type { ModalRouterProviderCommand, CommandSupervisionReceipt } from "@opengeni/contracts";
 import {

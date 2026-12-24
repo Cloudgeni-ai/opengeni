@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { CapabilityCatalogItem, CapabilityInstallation } from "@opengeni/contracts";
-import { applyCapabilityEnablement } from "../src/domain/capabilities";
+import { applyCapabilityEnablement } from "../src/domain/capabilities/enablement";
 
 const item = CapabilityCatalogItem.parse({
   id: "mcp:custom",

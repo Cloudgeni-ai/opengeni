@@ -13,7 +13,7 @@ import {
 import { runWithToolCallCorrelation } from "../src/sandbox/op-correlation";
 import { SelfhostedControlError } from "../src/sandbox/selfhosted/control-rpc";
 import { FakeOpRunner, InMemoryOpStreamTransport } from "../src/sandbox/selfhosted/op-testing";
-import { OpTombstonedError } from "../src/sandbox/selfhosted/op-stream";
+import { OpTombstonedError } from "../src/sandbox/selfhosted/op-stream/errors";
 import { SelfhostedSession } from "../src/sandbox/selfhosted/session";
 import { createTurnToolCancellationController } from "../src/sandbox/turn-tool-cancellation";
 
@@ -192,6 +192,11 @@ test.each([
   [
     "restarted",
     { state: OpState.OP_STATE_LOST, lostReason: OpLostReason.OP_LOST_REASON_AGENT_RESTARTED },
+    false,
+  ],
+  [
+    "machine restarted",
+    { state: OpState.OP_STATE_LOST, lostReason: OpLostReason.OP_LOST_REASON_MACHINE_RESTARTED },
     false,
   ],
   [

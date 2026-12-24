@@ -968,7 +968,7 @@ fail-closed reading of this plan and the contract where they were silent.
   personal access follows the stored turn human, which stays NULL, so a
   service turn never leases, reads or refreshes a personal connection. PR 1
   adds no v2 writer, so post-cutover turns run on shared capacity only.
-- **Placement.** `withSubscriptionCorePlacementWorld` + `decidePlacement` over
+- **Placement.** `withSubscriptionCoreProviderPlacementWorld` + `decidePlacement` over
   the turn's accepted product model only (provider `codex`), with
   cross-provider failover and fallback order forced off. Explicit choices run
   on their account or wait (D-24); stickiness uses the binding's
@@ -1219,6 +1219,15 @@ always stays after them.
   per turn (at most three switches)**, counted over every refusal by any
   account including repeats (the receipt keeps a per-connection `refusals`
   count), so a turn cannot alternate between failing accounts (SUB-FAIL-11).
+  The count starts afresh when the turn's model answers with output: each
+  receipt keeps the point it belongs to (`progress`) next to its `counted`
+  refusals. A refusal that says the account is out of capacity stops counting
+  once the account's stored health keeps placement off it
+  (`settleSubscriptionTurnCapacityRefusal`), so a long turn may outlive any
+  number of accounts and waits once none is left. An account that would be
+  chosen again at once stays counted. When one account says so again
+  (`capacityRefusals`), the next attempt pauses for a second, doubling up to a
+  minute.
   The recovery detail keeps the legacy switch counters (`failoverCount` n of
   `maxFailovers` 3); the refusal that reaches the bound fails the turn with
   `subscription_failover_exhausted`, `refusals: 4, maxRefusals: 4`, and an
@@ -2529,10 +2538,11 @@ administration, connections and catalog are plain functions taking the
 binding.
 
 Adapter interface (`packages/subscriptions/src/adapter.ts`, pure types).
-`SubscriptionCoreAdapter` is what the shared runtime reads, next to the
-existing `ModelConnectionAdapter`/`SubscriptionProviderAdapter` (sign-in,
-transport, entitled models, error classification, cache facts, history
-compatibility, refresh and quota decoding, §2.1):
+`SubscriptionCoreAdapter` is what the shared runtime reads. The wider
+`ModelConnectionAdapter`/`SubscriptionProviderAdapter` types from §2.1
+(sign-in, transport, entitled models, error classification, cache facts,
+history compatibility, refresh and quota decoding) were never implemented and
+are removed:
 
 - `provider`, `displayName` (error texts only, never routing),
   `modelPolicyProviderId`;
@@ -2805,7 +2815,7 @@ or refresh call.
 | EP-T04 materialization, refresh and request custody | Claude `resolveClaudeAccountCredential`; xAI `buildXaiTurnRequestAuthorization` / `materializeXaiCredentialForRun`; serialized legacy refresh | Core materialization and the core refresh seam (advisory key, exact turn and live lease, generation compare-and-swap); adapter `transport` and `refresh`. Every physical model request, including each xAI hosted-search continuation, reserves a `model` operation row as Codex does (`reserveSubscriptionCoreCodexRequest` generalized); an in-turn usage precheck uses `credential_request`. A request whose outcome is unknown is never replayed automatically; typed refusals (429, 529, SSE capacity terminals) are known outcomes. Claude's `user` snapshot is no longer labelled `workspace` in run settings; `credentialBinding.credentialVersion` becomes the refresh generation and the run sees only a connection id. |
 | Session-title requests | `sessionTitleXaiRequestContext`; Claude title path through `withClaudeUsage` (`run.ts`) | The core title-request path Codex uses (`titleRequests`): same lease, request custody and usage recording as a chat request. |
 | Claude `claudeAuthRecovery` turn metadata | `session_turns.metadata.claudeAuthRecovery {credentialId, credentialVersion}` read in `claim.ts` and `failure-settlement.ts` | Replaced by core turn-failure receipts. The cutover converts each live value that names a moved connection's canonical credential at its current generation into a `subscription_turn_failures` row (evidence `{refreshGeneration, refusals: 0}`); an alias's or older version's value is a disposition (C3 below). The metadata stays as history and is no longer read. |
-| EP-S18..S24 acceptance writers | `packages/core/src/domain/sessions.ts`, `domain/scheduled-tasks.ts`, `goal-admission.ts`, `session-queue-commands.ts`, `child-outbox-authority.ts`, `claim_session_system_update_outbox` (0234) | X2b/C2b: write the provider's v2 entry at acceptance, and copy compatibility records along every path listed under "Accepted authority across the cutover", dormant until the provider's receipt. |
+| EP-S18..S24 acceptance writers | `packages/core/src/domain/sessions/`, `domain/scheduled-tasks.ts`, `goal-admission.ts`, `session-queue-commands.ts`, `child-outbox-authority.ts`, `claim_session_system_update_outbox` (0234) | X2b/C2b: write the provider's v2 entry at acceptance, and copy compatibility records along every path listed under "Accepted authority across the cutover", dormant until the provider's receipt. |
 | EP-T05 lease heartbeat and dispatch fence | `ScopedSubscriptionTurnLease` keyed by subject | Core `SubscriptionTurnLease` (already shared); `ScopedSubscriptionTurnLease` deleted. |
 | EP-T07 failure settlement | `failure-settlement.ts` Claude/xAI arm, `classifyXaiCredentialFailure`, `classifyClaudeCredentialFailure`, legacy arm and reconcile | Adapter `classifyError` into shared outcomes; core turn-failure receipts, quarantine, failover bound and wait. Claude's `claude_token_renewed` / `claude_credential_changed` recovery becomes the core rule "unauthorized: one forced refresh under the lock, then retry the same connection if the generation advanced". Claude 529 stays in the provider-overload lane (`overloaded`), never account rotation. |
 | EP-T08 finalization | Claude usage receipts; xAI per-turn quota fetch; factory lease release | Core lease release and binding clock. Claude header usage (EP-N25) is decoded by adapter `decodeQuota` and recorded against the leased connection with the observed refresh generation. The xAI per-turn billing call is removed; quota is observed on refusal and by the bounded out-of-turn probe. |
@@ -4464,7 +4474,7 @@ code):
 | `CodexTurnLease` renewal, dispatch fence and release | `CoreSubscriptionTurnLease` (provider id, display name, TTL, optional legacy heartbeat); `CodexTurnLease` and `XaiTurnLease` extend it |
 | `selectCoreCodexTurnCapacity` placement, adoption and compaction defer | `selectCoreSubscriptionTurnCapacity` with a `CoreTurnPlacementProvider` (`subscription-core-capacity.ts`); Codex keeps its entitlement refresh, selection receipt and park as hooks |
 | the source and lease guard of `buildCoreCodexRequestTokenResolver` | `guardCoreTokenResolver`, `coreLeaseRef`, `assertCoreSourceConnected` |
-| between-call revalidation in `stream-attempt.ts` | `revalidatePlacedSubscriptionCore` (`subscription-core-placed.ts`) |
+| between-call settlement in `call-admission.ts` | `settleAnsweredWithNextSubscriptionRequest` (`subscription-core-placed.ts`) |
 | `CodexSubscriptionCoreTurn` | `SubscriptionCoreTurn` (alias kept); `subscriptionCoreTurnOf(providerTurn)` for checkpoints and `model_call_facts.connection_id` attribution |
 | `codexCredentialLeaseHolderId` | `subscriptionTurnLeaseHolderId(provider, displayName, input, turnId)` |
 | failure copy builders in `codex-core-errors.ts` | the same builders with an optional display name (default `Codex`, so texts are unchanged) |
@@ -4668,12 +4678,12 @@ SuperGrok on the core:
   feature limit), so only those end a refusal's stored quota deadline. Its
   binding's `refreshBeforeReconcile` re-reads usage through the same core
   probe as the usage refresh route, for connections whose stored reading is
-  at least 30 minutes old (`CODEX_CORE_USAGE_RECHECK_MIN_INTERVAL_MS`), so
+  at least 30 minutes old (`CORE_USAGE_RECHECK_MIN_INTERVAL_MS`), so
   an early reset resumes a parked turn within about 50 minutes. A probe
   that stores nothing (an endpoint error, or no windows) leaves that age
   unchanged, so each worker also attempts one probe scope (a workspace's
   shared pool, or one owner's personal connections) at most every 5
-  minutes (`CODEX_CORE_USAGE_PROBE_ATTEMPT_INTERVAL_MS`). The waiter
+  minutes (`CORE_USAGE_PROBE_ATTEMPT_INTERVAL_MS`). The waiter
   vocabulary's `recheckBeforeReset` mirrors the adapter flag, and the
   conformance suite checks that the two agree.
 - Compaction: X1b adds no compaction change. A compaction turn whose
@@ -4964,7 +4974,8 @@ disabled) answers the typed 503 `subscription_core_cutover_disabled`.
 - **Status (EP-S15) and media** stay with X2a; SDK, React and event names
   and shapes (EP-S26..S31) are unchanged.
 
-Generalizations (old name, new name; the old names remain as aliases):
+Generalizations (old name, new name; old names nothing calls any more are
+removed):
 `receiverCodexSubscriptionAuthorityV2InTransaction` to
 `receiverSubscriptionAuthorityV2InTransaction`; the
 `codexSubscriptionAuthorityV2*` call sites to the merged
@@ -7406,9 +7417,9 @@ the M4 owners agreed to, so no adapter needs an edit:
   directories, adds its declarations after that provider's M4 stack merges
   (§5.7.9).
 
-No history capability is added. The `historyCompatibility()` member in
-`adapter.ts` belongs to `ModelConnectionAdapter` (§2.1), which no core
-adapter implements, and `SubscriptionCoreAdapter` has none. The request copy
+No history capability is added. `historyCompatibility()` was planned for
+`ModelConnectionAdapter` (§2.1), which no core adapter implemented and which
+is removed, and `SubscriptionCoreAdapter` has none. The request copy
 decides instead from where each history row came from, with the runtime's
 provider-neutral test for opaque artifacts (§5.7.4). This refines the
 request-copy note in §4.
@@ -7512,9 +7523,11 @@ checkpoints the request ledger (`core.requests.checkpoint()`), gives up when
 a request outcome is unresolved (`canRecover()`), counts refusals, releases
 the lease and requests recovery. Cross-provider failover reuses that
 boundary, so a switch happens between model calls, never inside one. (Between
-calls the placed core is already revalidated: `revalidatePlacedSubscriptionCore`
-in `subscription-core-placed.ts` checkpoints the request ledger and re-checks
-the source connection.) Before
+calls the placed core is already revalidated: once the previous response's
+history is durable, the next request's reservation settles it as
+`response_received` and checks the source connection, in one transaction. A
+refused reservation settles nothing, and a path that sends no further request
+settles with `core.requests.checkpoint()`.) Before
 requesting recovery, the settlement asks the step's evaluation where the
 turn would run and, when that differs from this generation's serving
 provider or model, stages the pending target with the recovery request,
@@ -7601,8 +7614,8 @@ the turn's `subscription_turn_failures` for one provider, and the limit is
 four refusals on every provider. The bound becomes one count across all
 providers of the turn (`countSubscriptionCoreTurnRefusalsAcrossProviders`).
 Read `subscription_turn_failures` directly under the accepted-turn gate,
-using the existing `recovery_evidence.refusals` aggregation but no provider
-or switch filter. Do not sum calls to the per-provider helper: it returns
+using each receipt's counted refusals (`countedSubscriptionTurnRefusalsSql`)
+but no provider or switch filter. Do not sum calls to the per-provider helper: it returns
 null when that provider is held, which must not erase prior refusals.
 
 Add one only for a committed revision whose serving provider or model
@@ -7617,7 +7630,8 @@ permit no further failover recovery. Capacity flapping therefore cannot
 restart a turn indefinitely (D-39). Refusals stay recorded per connection.
 At the bound the turn stops
 with the existing exhausted-failover failure
-(`subscriptionCoreFailoverExhaustedFailure`).
+(`subscriptionCoreFailoverExhaustedFailure`), unless only a shortage would
+move it: then it waits for capacity.
 
 **Visible event and indicator (SUB-FAIL-06).** Every placement that changes
 the account or model records `subscription.account.switched { provider,
@@ -7685,7 +7699,7 @@ compaction item and encrypted reasoning).
    call. The gates that lock a remote-compaction session to Codex accept a
    non-Codex model only for an attempt whose serving revision carries the
    conversion, and only until it completes:
-   `assertSessionAllowsProductModel` (`packages/core/src/domain/sessions.ts`),
+   `assertSessionAllowsProductModel` (`packages/core/src/domain/sessions/`),
    the "requires a Codex model" check in
    `packages/core/src/goal-admission.ts`, the fail-closed throw in
    `maybeCompactContext`, and the `remote_v2` branches of
@@ -7810,7 +7824,7 @@ cutover or UI approval. New sessions retain SUB-FAIL-09's portable default.
 Scheduled sessions are not affected. The generated-session checks that
 compare `codex_compaction_mode` with the accepted binding
 (`recoverBoundScheduledTaskDispatch` in
-`apps/worker/src/activities/scheduled-tasks.ts`, and migration 0414) run
+`apps/worker/src/activities/scheduled-tasks/session-binding.ts`, and migration 0414) run
 before a run's first turn, and the reusable-session check
 (`assertReusableSessionBindingMatches`) does not compare the mode.
 
@@ -7956,7 +7970,7 @@ prerequisites are satisfied. Rescan before each hook PR.
 | `codex-core-capacity.ts` in the same directory (arms the wait) | #4118, #4132, #4158 | C2 |
 | `apps/worker/src/activities/subscription-core-codex-waits.ts` (reconciles the wait) | #4118, #4132 | C2 |
 | `subscription-core-failover.ts` in `agent-turn` | created by #4118, also changed by #4132 | D |
-| `packages/core/src/domain/sessions.ts` | #4129, #4130, #4157, #4158, #4159 | E2 |
+| `packages/core/src/domain/sessions/` | #4129, #4130, #4157, #4158, #4159 | E2 |
 | `packages/contracts/src/index.ts` | #4168 | C1 (one export line), C2 (event type) |
 | `packages/db/src/index.ts` | #4104, #4118, #4129, #4130, #4131, #4132, #4139, #4157, #4158, #4159, #4168, #4170, #4172 | B2, C2, E2 |
 | `packages/db/src/subscription-core-codex-adapter.ts` | #4130, #4157, #4159 | A2 |
@@ -8262,7 +8276,7 @@ reset and a lost mutation wake (SUB-WAIT-01/02, D-41). Waits for #4118, #4132 an
   resumable reduction executor, and `maybeCompactContext` accepts it.
   Each summarization call reserves and settles through the authorized
   target's core request/funding path with tools disabled.
-- `packages/core/src/domain/sessions.ts` (`assertSessionAllowsProductModel`)
+- `packages/core/src/domain/sessions/` (`assertSessionAllowsProductModel`)
   and `packages/core/src/goal-admission.ts`: accept a pending conversion.
 - `packages/db/src/index.ts`: `applyContextCompaction` records
   `supersededFrom` and the block length in new events, and E1's functions

@@ -4,10 +4,15 @@ import type { MeetingRecorder } from "./recorder";
 
 type RecorderError = NonNullable<MeetingRecorder["error"]>;
 
-/** What went wrong and what to do, in the phone's terms. */
+/**
+ * What went wrong and what to do, in the phone's terms. With
+ * `showServerText` false the error's own message, which can name a
+ * transcription provider, is never quoted.
+ */
 export function phoneRecorderErrorText(
   msg: OpenGeniText,
   error: RecorderError,
+  showServerText = true,
 ): { title: string; body: string } {
   switch (error.code) {
     case "microphone_denied":
@@ -31,16 +36,31 @@ export function phoneRecorderErrorText(
         body: msg("native.meetings.phoneText.theRecordingIsSavedOnThisPhone"),
       };
     default:
-      return { title: msg("meetings.recorderPanel.recordingStopped"), body: error.message };
+      return {
+        title: msg("meetings.recorderPanel.recordingStopped"),
+        body: showServerText ? error.message : msg("meetings.recorderPanel.startANewRecording"),
+      };
   }
 }
 
-/** Where the audio is right now, in one short line, or null when there is nothing to say. */
-export function phoneUploadLine(msg: OpenGeniText, recorder: MeetingRecorder): string | null {
+/**
+ * Where the audio is right now, in one short line, or null when there is
+ * nothing to say. `showServerText` false leaves out the server's own words for
+ * a failed upload.
+ */
+export function phoneUploadLine(
+  msg: OpenGeniText,
+  recorder: MeetingRecorder,
+  showServerText = true,
+): string | null {
   const upload = recorder.upload;
   const capturing = recorder.state === "recording" || recorder.state === "paused";
   if (upload?.failed) {
-    return msg("meetings.recorderPanel.uploadFailedMessage", { message: upload.failed.message });
+    return msg("meetings.recorderPanel.uploadFailedMessage", {
+      message: showServerText
+        ? upload.failed.message
+        : msg("meetings.recorderPanel.theServerRefusedTheAudio"),
+    });
   }
   if (recorder.state === "paused") {
     return recorder.pauseReason === "interruption"

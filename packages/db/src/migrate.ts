@@ -20,6 +20,7 @@ import {
   ORDINARY_MIGRATION_LOCK_TIMEOUT,
 } from "./migration-lock-plans";
 import { stripComments } from "./migration-sql";
+import { acquireUpgradeLock, assertUpgradeLockHeld } from "./migration-upgrade-lock";
 import {
   RELEASE_DIRECTIVE,
   migrationDeploymentMode,
@@ -89,15 +90,57 @@ const BATCHED_BACKFILL_SETTINGS: Readonly<Record<string, Readonly<Record<string,
   "2068_session_attempt_tool_catalogs_entry_set_backfill.sql": {
     "opengeni.tool_catalog_entry_set_backfill": "1",
   },
+  // The app data tables', schedules' and apps' owner-only
+  // app_data_audience_backfill policies (2093-2099); 2102-2108 drop them.
+  "2100_app_data_audience_backfill.sql": {
+    "opengeni.app_data_audience_backfill": "1",
+  },
 };
+/**
+ * Shipped files whose own body must not run on a database that has not
+ * applied them yet, each mapped to the later shipped file that replaces it.
+ * Migration files never change once merged (migration-immutability), so a
+ * defect such as a long lock in a file that already shipped cannot be fixed in
+ * place, and a later migration alone comes too late for a database still
+ * about to apply it. When such a file is pending and its replacement ships in
+ * the same directory, the runner executes the replacement's body in its
+ * place, at its position, and records it under its own name; the
+ * replacement then runs again at its own position. A replacement is
+ * therefore idempotent and reproduces the superseded file's schema, so files
+ * between the two find what they expect and a database that applied the
+ * original converges to the same state. A directory without the replacement
+ * (an older chain) runs the original. See docs/migrations-expand-contract.md,
+ * "Superseded migrations".
+ */
+export const SUPERSEDED_MIGRATIONS: Readonly<Record<string, string>> = {
+  // Its backfill held ACCESS EXCLUSIVE on seven FORCE-RLS tables, including
+  // scheduled_tasks and workspace_artifacts, for the whole scan; 2092 is its
+  // schema alone and 2093-2108 backfill in batches.
+  "2088_app_data_audience_and_server_grants.sql": "2092_app_data_audience_schema.sql",
+};
+
+/** The body the runner executes for a pending `file` of `migrationsDir`. */
+async function pendingMigrationSource(
+  migrationsDir: string,
+  file: string,
+  shipped: ReadonlySet<string>,
+): Promise<string> {
+  const replacement = SUPERSEDED_MIGRATIONS[file];
+  const source = replacement !== undefined && shipped.has(replacement) ? replacement : file;
+  return await readFile(join(migrationsDir, source), "utf8");
+}
 const concurrentIndexDirective = /^-- opengeni:concurrent-index lock-timeout=(\d+(?:ms|s|min))$/;
 const concurrentIndexStatement =
   /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:(IF\s+NOT\s+EXISTS)\s+)?(?:"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_]*))\s+ON\s+(?:ONLY\s+)?(?:(?:"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_]*))\s*\.\s*)?/is;
+const concurrentIndexDropStatement =
+  /^DROP\s+INDEX\s+CONCURRENTLY\s+(?:(IF\s+EXISTS)\s+)?(?:"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_]*))$/is;
 export interface ConcurrentIndexMigration {
+  action: "create" | "drop";
   indexName: string;
   /**
    * The schema the table is qualified with (an index lives in its table's
    * schema); null for an unqualified table, which is in the current schema.
+   * A drop names no table and is always in the current schema.
    */
   tableSchema: string | null;
   /** Historical directive metadata; concurrent builds must wait for old snapshots. */
@@ -170,16 +213,20 @@ function assertIdentifier(name: string, value: string): string {
 
 /**
  * Most migration files intentionally execute as one implicit transaction.
- * PostgreSQL forbids CREATE INDEX CONCURRENTLY there, so a migration may opt
- * into one narrowly validated transactionless statement with:
+ * PostgreSQL forbids CREATE and DROP INDEX CONCURRENTLY there, so a migration
+ * may opt into one narrowly validated transactionless statement with:
  *
  *   -- opengeni:concurrent-index lock-timeout=5s
  *   CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS ...;
  *
+ * or, instead of the CREATE:
+ *
+ *   DROP INDEX CONCURRENTLY IF EXISTS ...;
+ *
  * The directive is deliberately not a generic "no transaction" escape hatch:
  * only one idempotent concurrent-index statement is accepted, and an invalid
- * artifact left by a failed concurrent build
- * is removed before retry. This keeps additive large-table indexes online
+ * artifact left by a failed concurrent build or drop
+ * is removed on retry. This keeps additive large-table indexes online
  * without making arbitrary partially-applied migration scripts possible.
  * The historical lock-timeout directive is parsed without rewriting shipped
  * files, but is no longer applied: PostgreSQL also uses lock_timeout for its
@@ -217,16 +264,30 @@ export function parseConcurrentIndexMigration(
   const withoutTrailingSemicolon = statement.endsWith(";")
     ? statement.slice(0, -1).trimEnd()
     : statement;
+  const drop = concurrentIndexDropStatement.exec(withoutTrailingSemicolon);
+  if (drop) {
+    if (drop[1] === undefined) {
+      throw new Error(`${file}: opengeni:concurrent-index requires IF EXISTS for a drop`);
+    }
+    return {
+      action: "drop",
+      indexName: drop[2]?.replaceAll('""', '"') ?? drop[3]!.toLowerCase(),
+      tableSchema: null,
+      lockTimeout,
+      statement,
+    };
+  }
   const parsedStatement = concurrentIndexStatement.exec(withoutTrailingSemicolon);
   if (!parsedStatement || withoutTrailingSemicolon.includes(";")) {
     throw new Error(
-      `${file}: opengeni:concurrent-index requires exactly one CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS statement with an unqualified index name`,
+      `${file}: opengeni:concurrent-index requires exactly one CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS or DROP INDEX CONCURRENTLY IF EXISTS statement with an unqualified index name`,
     );
   }
   if (parsedStatement[1] === undefined) {
     throw new Error(`${file}: opengeni:concurrent-index requires IF NOT EXISTS`);
   }
   return {
+    action: "create",
     indexName: (parsedStatement[2] ?? parsedStatement[3]!).replaceAll('""', '"'),
     tableSchema:
       parsedStatement[4] !== undefined
@@ -293,6 +354,28 @@ function isRetryableLockFailure(error: unknown): boolean {
   return typeof code === "string" && RETRYABLE_LOCK_FAILURES.has(code);
 }
 
+/**
+ * Run `work`, then undo its session settings, also after a statement error.
+ * After a lost connection there is no session to restore: another statement
+ * would make the driver open a new one, and hide the original error.
+ */
+async function withSessionSettings(
+  work: () => Promise<void>,
+  restore: () => Promise<unknown>,
+): Promise<void> {
+  try {
+    await work();
+  } catch (error) {
+    const sessionAlive =
+      error instanceof postgres.PostgresError &&
+      error.severity !== "FATAL" &&
+      error.severity !== "PANIC";
+    if (sessionAlive) await restore();
+    throw error;
+  }
+  await restore();
+}
+
 export async function executeMigrationFile(
   sql: postgres.Sql,
   file: string,
@@ -319,7 +402,7 @@ export async function executeMigrationFile(
       select current_setting('lock_timeout') as lock_timeout,
         current_setting('statement_timeout') as statement_timeout
     `;
-    try {
+    const work = async (): Promise<void> => {
       await sql`select set_config('lock_timeout', ${batchedBackfill.lockTimeout}, false),
         set_config('statement_timeout', ${batchedBackfill.statementTimeout}, false)`;
       for (;;) {
@@ -338,12 +421,14 @@ export async function executeMigrationFile(
         });
         if (result.length === 0) break;
       }
-    } finally {
-      // These overrides belong only to this backfill. Preserve the operator's
-      // inherited deadline for later files, including concurrent index builds.
-      await sql`select set_config('statement_timeout', ${priorSettings!.statement_timeout}, false),
-        set_config('lock_timeout', ${priorSettings!.lock_timeout}, false)`;
-    }
+    };
+    // These overrides belong only to this backfill. Preserve the operator's
+    // inherited deadline for later files, including concurrent index builds.
+    await withSessionSettings(
+      work,
+      () => sql`select set_config('statement_timeout', ${priorSettings!.statement_timeout}, false),
+        set_config('lock_timeout', ${priorSettings!.lock_timeout}, false)`,
+    );
     return;
   }
   const concurrentIndex = parseConcurrentIndexMigration(file, sqlText);
@@ -422,20 +507,29 @@ export async function executeMigrationFile(
     select current_setting('lock_timeout') as lock_timeout
   `;
   // CONCURRENTLY is the online lock strategy. Its virtual-xid waits are part
-  // of completing a valid index, not failure to acquire an exclusive DDL lock.
+  // of completing a valid index (or of retiring one that open transactions may
+  // still read), not failure to acquire an exclusive DDL lock.
   // Aborting those waits rebuilds the same index on every deploy retry.
-  await sql`select set_config('lock_timeout', '0', false)`;
-  try {
+  const work = async (): Promise<void> => {
+    await sql`select set_config('lock_timeout', '0', false)`;
     // A failed build leaves an invalid index in its table's schema, which is
     // not always the current one (opengeni_private's tables).
-    const [existing] = await sql<Array<{ valid: boolean; ready: boolean }>>`
-      select i.indisvalid as valid, i.indisready as ready
+    const [existing] = await sql<Array<{ name: string; valid: boolean; ready: boolean }>>`
+      select pg_catalog.format('%I.%I', n.nspname, c.relname) as name,
+        i.indisvalid as valid, i.indisready as ready
       from pg_catalog.pg_class c
       join pg_catalog.pg_namespace n on n.oid = c.relnamespace
       join pg_catalog.pg_index i on i.indexrelid = c.oid
       where n.nspname = coalesce(${concurrentIndex.tableSchema}::text, current_schema())
         and c.relname = ${concurrentIndex.indexName}
     `;
+    // An interrupted drop leaves an invalid index, or none if only the ledger
+    // row is missing. Name the schema: once this installation's index is gone,
+    // the bare name could find another one's further along the search_path.
+    if (concurrentIndex.action === "drop") {
+      if (existing) await sql.unsafe(`DROP INDEX CONCURRENTLY IF EXISTS ${existing.name}`);
+      return;
+    }
     if (existing && (!existing.valid || !existing.ready)) {
       const quotedIndexName = `"${concurrentIndex.indexName.replaceAll('"', '""')}"`;
       const quotedSchema =
@@ -445,9 +539,11 @@ export async function executeMigrationFile(
       await sql.unsafe(`DROP INDEX CONCURRENTLY ${quotedSchema}${quotedIndexName}`);
     }
     await sql.unsafe(concurrentIndex.statement);
-  } finally {
-    await sql`select set_config('lock_timeout', ${priorSettings!.lock_timeout}, false)`;
-  }
+  };
+  await withSessionSettings(
+    work,
+    () => sql`select set_config('lock_timeout', ${priorSettings!.lock_timeout}, false)`,
+  );
 }
 
 const baselineVectorStatement = "\nCREATE EXTENSION IF NOT EXISTS vector;\n";
@@ -681,9 +777,14 @@ export async function migrate(
     (retirementPath
       ? parseInterruptedTurnRetirementManifest(JSON.parse(await readFile(retirementPath, "utf8")))
       : undefined);
-  const sql = postgres(databaseUrl, {
+  const sql: postgres.Sql = postgres(databaseUrl, {
     max: 1,
     ...databaseBootConnectOptions(databaseUrl),
+    // The upgrade lock and the session settings below live on one connection.
+    // Never replace it: not by age, and not after losing it, where the driver
+    // would otherwise carry on in a new session without them.
+    max_lifetime: null,
+    onclose: () => void sql.end({ timeout: 0 }),
     // Named but without the writer receipt: migrations set their own
     // transaction-local markers where a backfill needs one.
     connection: {
@@ -693,7 +794,7 @@ export async function migrate(
   try {
     // Serialize concurrent migrate() runs; the session-level lock is released
     // when the connection closes.
-    await sql`SELECT pg_advisory_lock(727458)`;
+    await acquireUpgradeLock(sql);
     if (schema) {
       assertIdentifier("OPENGENI_DB_SCHEMA", schema);
       await sql.unsafe(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);
@@ -730,9 +831,13 @@ export async function migrate(
       });
     }
     const pendingMigrationSources = new Map<string, string>();
+    const shipped = new Set(files);
     for (const file of files) {
       if (!applied.has(file)) {
-        pendingMigrationSources.set(file, await readFile(join(migrationsDir, file), "utf8"));
+        pendingMigrationSources.set(
+          file,
+          await pendingMigrationSource(migrationsDir, file, shipped),
+        );
       }
     }
     const phases = phasesForMigrationSources(pendingMigrationSources);
@@ -767,6 +872,7 @@ export async function migrate(
       if (sqlText === undefined) {
         throw new Error(`Pending migration source was not loaded: ${file}`);
       }
+      await assertUpgradeLockHeld(sql);
       // Batched backfills and concurrent index builds are resumable, so their
       // row follows them; ordinary bodies record themselves atomically.
       await executeMigrationFile(sql, file, sqlText, {
@@ -786,7 +892,8 @@ export async function migrate(
       remaining: [...pendingMigrationSources.keys()].filter((file) => !selected.has(file)),
     });
   } finally {
-    await sql.end();
+    // Bounded: a connection that stopped answering never finishes its query.
+    await sql.end({ timeout: 5 });
   }
 }
 
@@ -904,9 +1011,10 @@ export async function planMigrations(
   }
   const pending: MigrationPlan["pending"] = [];
   const sources = new Map<string, string>();
+  const shipped = new Set(files);
   for (const file of files) {
     if (applied.has(file)) continue;
-    const sqlText = await readFile(join(migrationsDir, file), "utf8");
+    const sqlText = await pendingMigrationSource(migrationsDir, file, shipped);
     sources.set(file, sqlText);
     pending.push({
       name: file,

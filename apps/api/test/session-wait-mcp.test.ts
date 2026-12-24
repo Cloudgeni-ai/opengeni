@@ -389,11 +389,15 @@ describe("session_wait and command_wait MCP tools (real PostgreSQL, in-memory ev
 
   test("wakes from the event bus and returns the exact durable events after the cursor", async () => {
     const cursor = await lastSequence(childSessionId);
+    const before = subscribeCalls;
     const startedAt = Date.now();
     const pending = callSessionWait({
       targets: [{ sessionId: childSessionId, afterSequence: cursor }],
       maxWaitSeconds: SESSION_WAIT_MAX_SECONDS,
     });
+    // The wait's own clock runs from here; a busy machine can take a while to get there.
+    const hasBegun = () => subscribeCalls > before;
+    while (!hasBegun()) await Bun.sleep(5);
     await Bun.sleep(400);
     const appended = await appendSessionEvents(client.db, workspaceId, childSessionId, [
       { type: "agent.message.completed", payload: { text: "progress report" } },
@@ -783,6 +787,33 @@ describe("session_wait and command_wait MCP tools (real PostgreSQL, in-memory ev
     expect(late.timedOut).toBe(false);
     expect(late.waitedMs).toBeGreaterThanOrEqual(1_500);
     expect(late.changed[0]!.events.map((event) => event.type)).toEqual(["turn.failed"]);
+  }, 30_000);
+
+  test("re-reads durable state when live fanout recovers, not only at the deadline", async () => {
+    const lossyBus = new MemoryEventBus();
+    // Live delivery is lost (for example across a broken NATS cluster route).
+    lossyBus.subscribe = async () => () => {};
+    const lossy = buildOpenGeniMcpServer(fakeDeps(lossyBus), grant);
+    const target = await newSession(workspaceId, "recovery child fixture");
+    const cursor = await lastSequence(target);
+    const pending = callSessionWait(
+      {
+        targets: [{ sessionId: target, afterSequence: cursor }],
+        includeOwnPendingUpdates: false,
+        maxWaitSeconds: 20,
+      },
+      {},
+      lossy,
+    );
+    await Bun.sleep(300);
+    await appendSessionEvents(client.db, workspaceId, target, [
+      { type: "turn.completed", payload: { result: "dropped live" } },
+    ]);
+    lossyBus.emitSessionEventRecovery();
+    const result = await pending;
+    expect(result.timedOut).toBe(false);
+    expect(result.waitedMs).toBeLessThan(10_000);
+    expect(result.changed[0]!.events.map((event) => event.type)).toEqual(["turn.completed"]);
   }, 30_000);
 
   test("an exact live agent attempt can wait on a child and on its own pending input", async () => {

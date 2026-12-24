@@ -1,5 +1,6 @@
 import { formatMoneyMicros } from "@opengeni/react/app/lib/format";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
+import type { CardVerificationClient } from "@opengeni/react/app/lib/card-verification";
 import type { BillingSummary } from "@opengeni/react/app/types";
 import { CreditScopeDetails } from "@/components/credits/credit-scope-details";
 import { PromotionReviewNotice } from "@/components/promotion-review-notice";
@@ -29,6 +30,7 @@ export function OrganizationCreditBalance({
   hasError,
   showPlanCredit = false,
   supportEmail,
+  client,
 }: {
   billing: BillingSummary | null;
   canReadBilling: boolean;
@@ -38,6 +40,8 @@ export function OrganizationCreditBalance({
   /** Only true after the enabled subscription catalog has been read. */
   showPlanCredit?: boolean;
   supportEmail?: string | undefined;
+  /** Lets the hold notice offer the card that lifts it. */
+  client?: CardVerificationClient | undefined;
 }) {
   const showPurchasePrompts = useShowPurchasePrompts();
   const balance = billing?.balance;
@@ -49,6 +53,7 @@ export function OrganizationCreditBalance({
             decision={balance.promotionDecision}
             accountId={balance.accountId}
             supportEmail={supportEmail}
+            client={client}
           />
         ) : null}
         {(balance.heldCreditMicros ?? 0) > 0 ? (

@@ -10,6 +10,7 @@ fn view() -> SandboxView {
         step: None,
         wants_awake: false,
         holds: 0,
+        commands: compute_core::KnownCommands::Unasked,
         last_activity: At::ZERO,
         floor: Level::Running,
         requested: Level::Running,
@@ -22,6 +23,7 @@ fn view() -> SandboxView {
         stall: 0,
         memory_high: None,
         request: 0,
+        save: 0,
         borrowed: 0,
         failures: 0,
     }

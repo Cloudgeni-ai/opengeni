@@ -317,6 +317,7 @@ const RUN_ERROR_KEYS: Readonly<Record<string, RunErrorKey>> = {
   scheduled_session_waiting_capacity: "automations.run.error.chatWaitingForAccount",
   scheduled_session_paused: "automations.run.error.chatPaused",
   scheduled_previous_run_paused: "automations.run.error.previousRunPaused",
+  scheduled_replaced_by_newer_run: "automations.run.error.replacedByNewerRun",
   session_cancelled: "automations.run.error.chatEnded",
   scheduled_target_session_unavailable: "automations.run.error.chatGone",
   scheduled_agent_unavailable: "automations.run.error.agentUnavailable",
@@ -680,7 +681,7 @@ export function sessionAutomationWaitWords(
     SessionListRow,
     "hasSchedules" | "hasUpcomingSchedules" | "waitingForEvents" | "automationWait"
   >,
-  { now, timeZone = viewerTimeZone() }: { now: Date; timeZone?: string },
+  { now, timeZone }: { now: Date; timeZone?: string },
 ): SessionAutomationWaitWords | null {
   const summary = session.automationWait;
   // Servers that send only the first event still name that one.
@@ -709,8 +710,14 @@ export function sessionAutomationWaitWords(
           "disjunction",
         )
       : null;
+  // Every row of a chat list asks for these words, and finding the viewer's zone
+  // is slow, so only a time to show looks it up.
   const time = summary.nextRunAt
-    ? formatRunTime(new Date(summary.nextRunAt), { timeZone, now, text: t })
+    ? formatRunTime(new Date(summary.nextRunAt), {
+        timeZone: timeZone ?? viewerTimeZone(),
+        now,
+        text: t,
+      })
     : null;
   const wait =
     event && time

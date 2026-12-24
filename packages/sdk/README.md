@@ -230,7 +230,14 @@ The Next adapter passes the full URL, including any `basePath`; the Node
 middleware rebuilds it from `originalUrl`, streams bodies and SSE, and aborts
 the request when the client disconnects.
 
-The proxy is a relay: it passes Opengeni's own routes through as the resolved
+For an embed that keeps inference settings and usage off the wire, use the
+[public text choices contract](../../docs/embedding.md#public-text-choices)
+instead of a general relay. Choose `createSession` or `existingSessionsOnly`,
+opt into companion routes with `@opengeni/sdk/text-choice-features` on the
+server, and give the web and native clients the same `createTextChoiceFetch`
+speed mappings. The server still owns authorization and retry receipts.
+
+By default the proxy is a relay: it passes Opengeni's own routes through as the resolved
 user, so the browser can use everything Opengeni lets that user do in that
 workspace (chats and their history, queue, goals, approvals and human input,
 files, artifacts and Sites, voice, schedules, Knowledge) with the same
@@ -1852,7 +1859,8 @@ Every public endpoint group has typed methods:
 | Scheduled tasks | `createScheduledTask`, `listScheduledTasks`, `getScheduledTask`, `updateScheduledTask`, `pauseScheduledTask`, `resumeScheduledTask`, `triggerScheduledTask`, `deleteScheduledTask`, `listScheduledTaskRuns`, `refreshScheduledTaskAccess`, `listScheduledTaskAccessAttention`, `getWorkspaceAttentionCounts` |
 | Vaults | `client.vaults(workspaceId)` returns `listVaults`, `getVault`, `createVault`, `updateVault`, `deleteVault`, `syncVault`, `listItems`, `getItem`, `createItem`, `updateItem`, `deleteItem`, `restoreItem`, `moveItem`, `revealField`, `listFieldVersions`, `restoreFieldVersion`, `getSessionSecrets`, `setSessionVaultPolicy`, `installOnePassword`, `listOnePasswordConnections`, `replaceOnePasswordToken`, `disconnectOnePassword`, `listProviderVaults`, `linkProviderVault` and `createManagedProviderVault`. Reads are metadata-only; `revealField` is the one audited plaintext read. Agents use `{{secret:Vault/Item/field}}` references instead of values. Variable Sets were removed in 2.0.0 |
 | Files | `uploadFile`, `beginFileUpload`, `completeFileUpload`, `getFile`, `createFileDownloadUrl` |
-| Documents | `createDocumentBase`, `listDocumentBases`, `getDocumentBase`, `addDocument`, `listDocuments`, `reindexDocument`, `searchDocuments`, `searchKnowledge` (effective organization + workspace + immutable initiating-user personal scope) |
+| Documents | `createDocumentBase`, `listDocumentBases`, `getDocumentBase`, `addDocument`, `listDocuments`, `listAccessibleDocuments`, `getDocumentOriginalFile`, `createDocumentOriginalFileDownloadUrl`, `reindexDocument`, `moveDocument`, `deleteDocument` |
+| Knowledge | `listKnowledgeEntries`, `getKnowledgeEntry`, `saveKnowledgeEntry`, `reviewKnowledgeEntry`, `reviewKnowledgeEntries`, `listKnowledgeReviewBatches`, `listKnowledgeEntryHistory`, `restoreKnowledgeEntry`, `archiveKnowledgeEntry`, `getKnowledgeEntryReach`, `updateKnowledgeEntryReach`, `createKnowledgeDrop`, `createKnowledgeFileDownloadUrl` |
 | Capabilities | `listCapabilities`, `createCapability`, `enableCapability`, `disableCapability`, `discoverMcpCapabilities` |
 | Plugin packages | `previewPlugin`, `installPlugin`, `previewPluginUninstall`, `uninstallPlugin` |
 | API Integrations | `listIntegrationDefinitions`, `listApiIntegrations`, `previewApiIntegration`, `startApiIntegrationOAuth`, `installApiIntegration`, `previewApiIntegrationUninstall`, `uninstallApiIntegration`, `listIntegrationFacets`, `configureIntegrationFacet`, `pauseIntegrationFacet`, `resumeIntegrationFacet`, `removeIntegrationFacet`, `browseGoogleDriveFacetSource`, `saveGoogleDriveFacetSource` |

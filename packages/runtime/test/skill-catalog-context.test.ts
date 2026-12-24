@@ -4,12 +4,12 @@ import { testSettings } from "@opengeni/testing/settings";
 import { inspectPersistentAgentInstructions } from "../src/index";
 import { formatSkillCatalog } from "../src/skill-catalog";
 import { projectHistoryForProvider } from "../src/provider-history-adapter";
+import { buildCompactionReplacementHistory } from "../src/compaction/replacement";
+import { buildRemoteV2ReplacementHistory } from "../src/compaction/remote-v2";
 import {
-  buildCompactionReplacementHistory,
-  buildRemoteV2ReplacementHistory,
   compactionReplacementFingerprint,
   latestCompactionReplacementFingerprint,
-} from "../src/context-compaction";
+} from "../src/compaction/fingerprint";
 import { reasoningConfigurationItem, readReasoningConfiguration } from "@opengeni/codex";
 
 test("worker instructions remain byte-identical when catalog descriptors change", () => {

@@ -22,6 +22,7 @@ import {
 } from "../src/index";
 import { getSessionProxyWorkspaceGrant } from "../src/session-proxy";
 import { createTextChoiceFetch } from "../src/browser";
+import { textChoiceFeatures } from "../src/text-choice-features";
 import { parseSseStream } from "../src/sse";
 
 // Explicit native opt-in runs the same full-migration/FORCE-RLS fixture as CI.
@@ -407,13 +408,19 @@ describe("session proxy real PostgreSQL", () => {
       ]);
       const handler = createSessionProxyHandler(f.service, {
         resolve: () => ({ workspaceId, user: f.identity.externalId, source: SOURCE }),
-        createSession: ({ initialMessage }) => ({ initialMessage }),
         textChoices: {
+          existingSessionsOnly: true,
+          features: textChoiceFeatures("sharing"),
           catalog: () => ({
-            choices: [{ id: "quick", label: "Quick", available: true }],
+            choices: [
+              { id: "quick", label: "Quick", available: true },
+              { id: "express", label: "Express", available: true },
+            ],
             defaultChoiceId: "quick",
           }),
-          identify: ({ policy }) => (policy.model === "scripted-model" ? "quick" : null),
+          // Public speed is a host choice, not the native route's latency.
+          identify: ({ policy, sessionId }) =>
+            policy.model === "scripted-model" && sessionId === session.id ? "express" : null,
           resolve: () => null,
         },
       });
@@ -421,18 +428,34 @@ describe("session proxy real PostgreSQL", () => {
         baseUrl: PRODUCT,
         fetch: createTextChoiceFetch({
           baseUrl: PRODUCT,
+          speedChoices: [{ levelId: "quick", choiceId: "express", speed: "ultrafast" }],
           fetch: async (input, init) => {
             const response = await handler(new Request(input, init));
             if (!response.headers.get("content-type")?.includes("event-stream")) {
               expect(await response.clone().text()).not.toMatch(
-                /scripted-model|example-internal|"(?:model|reasoningEffort|latencyMode|accountId|usage)":/,
+                /scripted-model|example-internal|ultrafast|"(?:model|reasoningEffort|latencyMode|accountId|usage)":/,
               );
             }
             return response;
           },
         }),
       });
-      expect((await browser.getSession(workspaceId, session.id)).model).toBe("quick");
+      const native = await f.actor.getSession(workspaceId, session.id);
+      expect(native.tenancy?.ownedByCurrentUser).toBe(true);
+      expect(await browser.getSession(workspaceId, session.id)).toMatchObject({
+        tenancy: native.tenancy,
+        model: "quick",
+        latencyMode: "ultrafast",
+        reasoningEffort: "low",
+      });
+      expect(native).toMatchObject({
+        model: "scripted-model",
+        latencyMode: "standard",
+        reasoningEffort: "medium",
+      });
+      await expect(
+        browser.createSession(workspaceId, { initialMessage: "Not here" }),
+      ).rejects.toMatchObject({ status: 404 });
       const page = await browser.listEventPage(workspaceId, session.id, {
         after: 0,
         compact: true,
@@ -483,6 +506,9 @@ describe("session proxy real PostgreSQL", () => {
         status: 404,
       });
       await f.service.removeWorkspaceMember(workspaceId, f.identity.subjectId);
+      await expect(browser.getSession(workspaceId, session.id)).rejects.toMatchObject({
+        status: 403,
+      });
       await expect(f.actor.requestJson("POST", bindingPath, lookup)).rejects.toMatchObject({
         status: 403,
       });

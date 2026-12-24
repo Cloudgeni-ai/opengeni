@@ -72,18 +72,13 @@ import {
   type OpStreamJournal,
 } from "@opengeni/runtime";
 import { swapActiveSandbox, type FleetContext } from "@opengeni/core";
-import {
-  establishSelfhostedTurnSession,
-  wrapLazyTurnBoxWithRouting,
-  wrapTurnBoxWithRouting,
-  routingEnabled,
-} from "../src/sandbox-routing";
-import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume";
+import { establishSelfhostedTurnSession } from "../src/sandbox-routing/selfhosted-session";
+import { wrapLazyTurnBoxWithRouting } from "../src/sandbox-routing/wrap-lazy-turn-box";
+import { wrapTurnBoxWithRouting, routingEnabled } from "../src/sandbox-routing/wrap-turn-box";
+import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume/services";
 import { reconcileActiveSandboxPointer } from "../src/activities/agent-turn";
-import {
-  postClaimDatabaseRecoveryFailure,
-  sandboxRouteTransitionCode,
-} from "../src/activities/agent-turn/errors";
+import { postClaimDatabaseRecoveryFailure } from "../src/activities/agent-turn/errors/database";
+import { sandboxRouteTransitionCode } from "../src/activities/agent-turn/errors/sandbox-failures";
 import { resolveSandboxRoute } from "../src/activities/agent-turn/sandbox-establish";
 import { ModalCommandControl } from "../../../packages/runtime/src/sandbox/providers/modal-command-control";
 import { installModalCommandSession } from "../../../packages/runtime/src/sandbox/providers/modal-command-session";
@@ -93,7 +88,7 @@ import {
   type ModalRouterIdentity,
   type ModalRouterStart,
 } from "../../../packages/runtime/src/sandbox/providers/modal-command-router-wire";
-import type { ChannelASession } from "../../../packages/runtime/src/sandbox/channel-a";
+import type { ChannelASession } from "../../../packages/runtime/src/sandbox/channel-a/types";
 import { ProviderCommandInputOutcomeUnknownError } from "../../../packages/runtime/src/sandbox/provider-command-session";
 
 let available = true;

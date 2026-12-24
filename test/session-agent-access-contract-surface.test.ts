@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { sessionAuthorizationOperationForHttp } from "../apps/api/src/routes/sessions";
+import { sessionAuthorizationOperationForHttp } from "../apps/api/src/routes/sessions/http-responses";
+import { moduleFiles, moduleSource, sourceUnit } from "@opengeni/testing/module-source";
 import { FIRST_PARTY_TOOL_AUTHORIZATION } from "@opengeni/contracts";
 import { withFirstPartyToolClient } from "../apps/api/test/helpers/first-party-tool-client";
 
@@ -19,7 +20,7 @@ import { withFirstPartyToolClient } from "../apps/api/test/helpers/first-party-t
 // ---------------------------------------------------------------------------
 
 const repo = join(import.meta.dir, "..");
-const SESSION_ROUTES = "apps/api/src/routes/sessions.ts";
+const SESSION_ROUTES = "apps/api/src/routes/sessions";
 const SESSION_ID = "11111111-1111-4111-8111-111111111111";
 test("exact artifact association reads retain source session authorization", () => {
   expect(
@@ -91,7 +92,7 @@ const MCP_DELEGATED_TOOLS: Record<
 > = {
   session_set_model: {
     delegate: "setSessionModel(",
-    coreFile: "packages/core/src/domain/sessions.ts",
+    coreFile: "packages/core/src/domain/sessions/model.ts",
     coreMarker: "requireSessionAuthorization(",
   },
   session_pause: {
@@ -111,12 +112,12 @@ const MCP_DELEGATED_TOOLS: Record<
   },
   scheduled_tasks_create: {
     delegate: "createValidatedScheduledTask(",
-    coreFile: "packages/core/src/domain/scheduled-tasks.ts",
+    coreFile: "packages/core/src/domain/scheduled-tasks/target.ts",
     coreMarker: "requireSessionAuthorization(",
   },
   scheduled_tasks_update: {
     delegate: "updateScheduledTask",
-    coreFile: "packages/core/src/domain/scheduled-tasks.ts",
+    coreFile: "packages/core/src/domain/scheduled-tasks/target.ts",
     coreMarker: "requireSessionAuthorization(",
   },
 };
@@ -220,12 +221,11 @@ describe("agent-access scope stays enforced at every session entry point", () =>
   });
 
   test("message search is an authorized list projection even when narrowed to one session", async () => {
-    const source = await read(SESSION_ROUTES);
-    const start = source.indexOf('app.get("/v1/workspaces/:workspaceId/session-message-search"');
-    const end = source.indexOf('app.get("/v1/workspaces/:workspaceId/sessions"', start);
-    expect(start).toBeGreaterThan(0);
-    expect(end).toBeGreaterThan(start);
-    const route = source.slice(start, end);
+    const source = moduleSource(SESSION_ROUTES);
+    const route = sourceUnit(
+      source,
+      'app.get("/v1/workspaces/:workspaceId/session-message-search"',
+    );
     for (const marker of [
       "requireAccessGrantAuthorization(",
       '"sessions:read"',
@@ -239,11 +239,12 @@ describe("agent-access scope stays enforced at every session entry point", () =>
     ]) {
       expect(route).toContain(marker);
     }
-    const db = await read("packages/db/src/index.ts");
-    const helper = db.slice(
-      db.indexOf("export async function searchSessionMessagesForSubject("),
-      db.indexOf("export async function listSessionsForSubject("),
-    );
+    const db = await read("packages/db/src/sessions/search.ts");
+    const helperStart = db.indexOf("export async function searchSessionMessagesForSubject(");
+    const helperEnd = db.indexOf("\n}\n", helperStart);
+    expect(helperStart).toBeGreaterThan(0);
+    expect(helperEnd).toBeGreaterThan(helperStart);
+    const helper = db.slice(helperStart, helperEnd);
     for (const marker of [
       "withWorkspaceSubjectRls(",
       "lockSessionPersonalStateShared(",
@@ -257,7 +258,7 @@ describe("agent-access scope stays enforced at every session entry point", () =>
   });
 
   test("the HTTP session module fences every /sessions/:sessionId route through the middleware or an explicit seam path", async () => {
-    const source = await read(SESSION_ROUTES);
+    const source = moduleSource(SESSION_ROUTES);
     const middlewareAt = source.indexOf(
       'app.use("/v1/workspaces/:workspaceId/sessions/:sessionId/*", authorizeSessionHttp);',
     );
@@ -304,8 +305,9 @@ describe("agent-access scope stays enforced at every session entry point", () =>
 
   test("session routes registered outside the session module call the seam themselves", async () => {
     let found = 0;
+    const sessionModule = new Set(moduleFiles(SESSION_ROUTES).map(({ path }) => path));
     for (const file of await sourceFiles("apps/api/src/routes")) {
-      if (file === SESSION_ROUTES) continue;
+      if (sessionModule.has(file)) continue;
       const source = await read(file);
       for (const route of sessionRoutes(source)) {
         found += 1;
@@ -387,7 +389,7 @@ describe("agent-access scope stays enforced at every session entry point", () =>
     expect(seam).toContain(
       "return viewer ? agentAccessListScopeForViewer(viewer, hostScope) : hostScope;",
     );
-    const db = await read("packages/db/src/index.ts");
+    const db = await read("packages/db/src/sessions/list-filters.ts");
     expect(db).toContain("export function sessionAgentAccessViewerFilter(");
     expect(db).toContain(
       "? and(hostScope, sessionAgentAccessViewerFilter(scope.agentAccessViewer))!",
@@ -411,11 +413,11 @@ describe("agent-access scope stays enforced at every session entry point", () =>
   });
 
   test("browser and computer inventories use source-session access for every caller", async () => {
-    for (const file of [
-      "apps/api/src/routes/browser-sessions.ts",
-      "apps/api/src/routes/computer-sessions.ts",
+    for (const module of [
+      "apps/api/src/routes/browser-sessions",
+      "apps/api/src/routes/computer-sessions",
     ]) {
-      const source = await read(file);
+      const source = moduleSource(module);
       expect(source).toContain("filterInteractionSessionsForGrant(deps, grant, listed.sessions)");
       expect(source).toContain(
         'await authorizeSourceSession(deps, grant, record.sourceSessionId, "session.read");',

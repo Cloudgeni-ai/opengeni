@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import * as t from "oxc-parser";
 import { parseAcceptedMcpAccountBindings } from "../src/mcp-account-bindings";
 
@@ -61,7 +61,10 @@ function childAuthorityErrors(source: string, helperSource: string): string[] {
   const imported = new Set<string>();
   const authorities = new Set<string>();
   for (const node of producer.program.body) {
-    if (node.type !== "ImportDeclaration" || node.source.value !== "./child-outbox-authority")
+    if (
+      node.type !== "ImportDeclaration" ||
+      !/^\.\.?\/child-outbox-authority$/.test(node.source.value)
+    )
       continue;
     for (const specifier of node.specifiers) {
       if (
@@ -190,53 +193,50 @@ function removeNode(source: string, predicate: (node: t.Node) => boolean): strin
 // producers outside the SQL fixture: queue edits, child notices, goal and
 // background-command continuations, outbox delivery/replay, and realtime leases
 // through live delegation and transcript handoff.
-for (const filename of [
-  "index.ts",
-  "session-queue-commands.ts",
-  "session-control.ts",
-  "session-realtime.ts",
-  "session-realtime-context.ts",
-  "session-realtime-ledger.ts",
-]) {
-  test(`${filename} never drops account bindings while copying accepted personal authority`, async () => {
-    const source = await readFile(new URL(`../src/${filename}`, import.meta.url), "utf8");
-    if (filename === "session-control.ts") {
-      const helper = await readFile(
-        new URL("../src/child-outbox-authority.ts", import.meta.url),
-        "utf8",
-      );
-      expect(childAuthorityErrors(source, helper)).toEqual([]);
-      return;
-    }
-    const tree = t.parseSync(filename, source);
-    expect(tree.errors).toEqual([]);
+const sourceDirectory = new URL("../src/", import.meta.url);
+const domainModules = (await readdir(sourceDirectory, { recursive: true }))
+  // Table definitions name columns; they copy no authority.
+  .filter((name) => name.includes("/") && !name.startsWith("schema/") && name.endsWith(".ts"))
+  .sort();
+
+for (const [label, filenames] of [
+  ["domain modules", domainModules],
+  ["session-realtime.ts", ["session-realtime.ts"]],
+  ["session-realtime-context.ts", ["session-realtime-context.ts"]],
+] as const) {
+  test(`${label} never drops account bindings while copying accepted personal authority`, async () => {
     const missing: string[] = [];
     let checked = 0;
-    walk(tree.program, (node) => {
-      if (node.type === "ObjectExpression") {
-        const names = new Set(
-          node.properties.flatMap((property) => {
-            if (property.type !== "Property") return [];
-            return property.key.type === "Identifier"
-              ? [property.key.name]
-              : property.key.type === "Literal" && typeof property.key.value === "string"
-                ? [property.key.value]
-                : [];
-          }),
-        );
-        for (const [personal, accounts] of [
-          ["personalConnectionDelegations", "mcpAccountBindings"],
-          ["initialPersonalConnectionDelegations", "initialMcpAccountBindings"],
-        ] as const) {
-          if (!names.has(personal)) continue;
-          checked++;
-          if (!names.has(accounts)) {
-            const line = source.slice(0, node.start).split("\n").length;
-            missing.push(`${filename}:${line} lacks ${accounts}`);
+    for (const filename of filenames) {
+      const source = await readFile(new URL(filename, sourceDirectory), "utf8");
+      const tree = t.parseSync(filename, source);
+      expect(tree.errors).toEqual([]);
+      walk(tree.program, (node) => {
+        if (node.type === "ObjectExpression") {
+          const names = new Set(
+            node.properties.flatMap((property) => {
+              if (property.type !== "Property") return [];
+              return property.key.type === "Identifier"
+                ? [property.key.name]
+                : property.key.type === "Literal" && typeof property.key.value === "string"
+                  ? [property.key.value]
+                  : [];
+            }),
+          );
+          for (const [personal, accounts] of [
+            ["personalConnectionDelegations", "mcpAccountBindings"],
+            ["initialPersonalConnectionDelegations", "initialMcpAccountBindings"],
+          ] as const) {
+            if (!names.has(personal)) continue;
+            checked++;
+            if (!names.has(accounts)) {
+              const line = source.slice(0, node.start).split("\n").length;
+              missing.push(`${filename}:${line} lacks ${accounts}`);
+            }
           }
         }
-      }
-    });
+      });
+    }
     expect(checked).toBeGreaterThan(0);
     expect(missing).toEqual([]);
   });
@@ -254,14 +254,17 @@ test("both child outbox producers retain the helper snapshots and reject dropped
       node.key.type === "Identifier" &&
       node.key.name === "mcpAccountBindings",
   );
-  for (const filename of ["index.ts", "session-control.ts"]) {
+  for (const filename of ["sessions/child-outbox.ts", "session-control/cancellation.ts"]) {
     const source = await readFile(new URL(`../src/${filename}`, import.meta.url), "utf8");
     expect(childAuthorityErrors(source, helper)).toEqual([]);
     expect(childAuthorityErrors(source, withoutBindings)).toContain(
       "helper lost paired authority snapshots",
     );
   }
-  const source = await readFile(new URL("../src/session-control.ts", import.meta.url), "utf8");
+  const source = await readFile(
+    new URL("../src/session-control/cancellation.ts", import.meta.url),
+    "utf8",
+  );
   const withoutAuthority = removeNode(
     source,
     (node) =>
@@ -275,11 +278,9 @@ test("both child outbox producers retain the helper snapshots and reject dropped
 });
 
 test("account binding columns stay separate from personal delegation ownership", async () => {
-  const source = await readFile(new URL("../src/schema.ts", import.meta.url), "utf8");
-  const tree = t.parseSync("schema.ts", source);
-  expect(tree.errors).toEqual([]);
+  const directory = new URL("../src/schema/", import.meta.url);
   const columns: string[] = [];
-  walk(tree.program, (node) => {
+  const collect = (node: Parameters<Parameters<typeof walk>[1]>[0]) => {
     if (
       node.type === "CallExpression" &&
       node.callee.type === "Identifier" &&
@@ -293,8 +294,13 @@ test("account binding columns stay separate from personal delegation ownership",
       )
         columns.push(name.value);
     }
-  });
-  expect(columns).toEqual([
+  };
+  for (const file of await readdir(directory)) {
+    const tree = t.parseSync(file, await readFile(new URL(file, directory), "utf8"));
+    expect(tree.errors).toEqual([]);
+    walk(tree.program, collect);
+  }
+  expect(columns.sort()).toEqual([
     "initial_mcp_account_bindings",
     "mcp_account_bindings",
     "mcp_account_bindings",

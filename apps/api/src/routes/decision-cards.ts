@@ -1,0 +1,272 @@
+// The person's decision cards (docs/decision-cards.md): one ordered stack
+// across their workspaces. Agents post cards with the `decision_card` tool.
+import {
+  type AccessGrant,
+  AnswerDecisionCardRequest,
+  type DecisionCard,
+  DecisionCardConflict,
+  DecisionCardSettings,
+  ListDecisionCardsResponse,
+  UpdateDecisionCardRequest,
+} from "@opengeni/contracts";
+import {
+  answerDecisionCard,
+  type ApiRouteDeps,
+  decisionCardConflict,
+  decisionCardLabels,
+  presentDecisionCard,
+  requireAccessContext,
+  SessionAuthorizationDeniedError,
+  SessionAuthorizationUnavailableError,
+  requireAccessGrant,
+  requireAccessGrantAuthorization,
+  requireSessionAuthorization,
+  requireSessionAuthorizations,
+} from "@opengeni/core";
+import {
+  DecisionCardAnswerIdError,
+  DecisionCardConflictError,
+  DecisionCardNotFoundError,
+  DecisionCardPlaceError,
+  getDecisionCard,
+  getDecisionCardKeeper,
+  listDecisionCardPlaces,
+  listWorkspacesWithDecisionCards,
+  type PlacedDecisionCardRow,
+  readPlacedDecisionCards,
+  setDecisionCardKeeper,
+  updateDecisionCardPlace,
+} from "@opengeni/db";
+import type { Context, Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
+import { requireAiProcessingConsent } from "./ai-processing-consent";
+import { parseRequestBody } from "../http/request-body";
+import { personAccounts, readableWorkspaces, requirePerson } from "./person-scope";
+import { commandConflictResponse, sessionAuthorizationHttpError } from "./sessions/http-responses";
+
+/** Only the cards whose chat the person may open, asking a host that decides that too. */
+async function openableCards(
+  deps: ApiRouteDeps,
+  readable: ReadonlyMap<string, AccessGrant>,
+  cards: readonly PlacedDecisionCardRow[],
+): Promise<PlacedDecisionCardRow[]> {
+  const openable = new Set<string>();
+  for (const [workspaceId, grant] of readable) {
+    const sessionIds = [
+      ...new Set(
+        cards.filter((card) => card.workspaceId === workspaceId).map((card) => card.sessionId),
+      ),
+    ];
+    if (sessionIds.length === 0) continue;
+    const decisions = await requireSessionAuthorizations(deps, grant, {
+      sessionIds,
+      operation: "session.read",
+      surface: "http",
+    });
+    decisions.forEach((decision, index) => {
+      if (decision.status === "fulfilled") openable.add(sessionIds[index]!);
+    });
+  }
+  return cards.filter((card) => openable.has(card.sessionId));
+}
+
+/**
+ * The card's chat must be open to the person, asking a host that decides that
+ * too, before anything of the card is changed or shown. Otherwise the card is
+ * not found.
+ */
+async function requireOpenCard(
+  deps: ApiRouteDeps,
+  grant: AccessGrant,
+  card: { workspaceId: string; cardId: string; subjectId: string },
+  /** What the person does in the chat, besides reading it. */
+  operation?: "session.append",
+): Promise<void> {
+  const found = await getDecisionCard(deps.db, card);
+  if (!found) throw new DecisionCardNotFoundError();
+  for (const each of ["session.read" as const, ...(operation ? [operation] : [])]) {
+    await requireSessionAuthorization(deps, grant, {
+      sessionId: found.sessionId,
+      operation: each,
+      surface: "http",
+    });
+  }
+}
+
+async function presentOne(deps: ApiRouteDeps, card: PlacedDecisionCardRow): Promise<DecisionCard> {
+  return presentDecisionCard(card, await decisionCardLabels(deps.db, [card]));
+}
+
+export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void {
+  app.get("/v1/decision-cards", async (c) => {
+    const context = await requireAccessContext(c, deps);
+    const subjectId = requirePerson(context, "decision cards");
+    const accounts = await personAccounts(deps, context);
+    const readable = await readableWorkspaces(
+      c,
+      deps,
+      (
+        await Promise.all(
+          accounts.map((accountId) => listWorkspacesWithDecisionCards(deps.db, accountId)),
+        )
+      ).flat(),
+    );
+    c.header("cache-control", "private, no-store");
+    if (readable.size === 0) {
+      return c.json(ListDecisionCardsResponse.parse({ enabled: false, cards: [] }));
+    }
+    const cards: PlacedDecisionCardRow[] = [];
+    for (const accountId of accounts) {
+      const places = await listDecisionCardPlaces(deps.db, { accountId, subjectId });
+      cards.push(
+        ...(await readPlacedDecisionCards(
+          deps.db,
+          subjectId,
+          places.filter((place) => readable.has(place.workspaceId)),
+        )),
+      );
+    }
+    const shown = await openableCards(deps, readable, cards);
+    const labels = await decisionCardLabels(deps.db, shown);
+    const now = Date.now();
+    return c.json(
+      ListDecisionCardsResponse.parse({
+        enabled: true,
+        cards: shown.map((card) => presentDecisionCard(card, labels, now)),
+      }),
+    );
+  });
+
+  app.post("/v1/workspaces/:workspaceId/decision-cards/:cardId/answers", async (c) => {
+    await requireAiProcessingConsent(c, deps);
+    const subjectId = requirePerson(await requireAccessContext(c, deps), "decision cards");
+    const workspaceId = c.req.param("workspaceId");
+    const cardId = c.req.param("cardId");
+    const authorization = await requireAccessGrantAuthorization(
+      c,
+      deps,
+      workspaceId,
+      "sessions:control",
+    );
+    const request = parseRequestBody(
+      AnswerDecisionCardRequest,
+      await c.req.json().catch(() => null),
+      { status: 422, message: "Invalid answer" },
+    );
+    try {
+      await requireOpenCard(
+        deps,
+        authorization.grant,
+        { workspaceId, cardId, subjectId },
+        "session.append",
+      );
+      const card = await answerDecisionCard(deps, authorization, {
+        workspaceId,
+        cardId,
+        request,
+      });
+      return c.json(await presentOne(deps, card));
+    } catch (error) {
+      return await cardErrorResponse(c, deps, error, { workspaceId, subjectId });
+    }
+  });
+
+  app.patch("/v1/workspaces/:workspaceId/decision-cards/:cardId", async (c) => {
+    const subjectId = requirePerson(await requireAccessContext(c, deps), "decision cards");
+    const workspaceId = c.req.param("workspaceId");
+    const cardId = c.req.param("cardId");
+    const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:read");
+    const change = parseRequestBody(
+      UpdateDecisionCardRequest,
+      await c.req.json().catch(() => null),
+      { status: 422, message: "Invalid card change" },
+    );
+    const awayUntil =
+      typeof change.awayUntil === "string" ? new Date(change.awayUntil) : change.awayUntil;
+    if (awayUntil && awayUntil.getTime() <= Date.now()) {
+      throw new HTTPException(422, { message: "Choose a time in the future" });
+    }
+    try {
+      await requireOpenCard(deps, grant, { workspaceId, cardId, subjectId });
+      await updateDecisionCardPlace(deps.db, {
+        accountId: grant.accountId,
+        workspaceId,
+        cardId,
+        subjectId,
+        awayUntil,
+        placement: change.place,
+      });
+      const card = await getDecisionCard(deps.db, { workspaceId, cardId, subjectId });
+      if (!card) throw new DecisionCardNotFoundError();
+      return c.json(await presentOne(deps, card));
+    } catch (error) {
+      return await cardErrorResponse(c, deps, error, { workspaceId, subjectId });
+    }
+  });
+
+  // The person's own settings, in the organization the workspace belongs to.
+  app.get("/v1/workspaces/:workspaceId/decision-card-settings", async (c) => {
+    const subjectId = requirePerson(await requireAccessContext(c, deps), "decision cards");
+    const grant = await requireAccessGrant(c, deps, c.req.param("workspaceId"), "sessions:read");
+    c.header("cache-control", "private, no-store");
+    return c.json(
+      DecisionCardSettings.parse({
+        keeper: await getDecisionCardKeeper(deps.db, { accountId: grant.accountId, subjectId }),
+      }),
+    );
+  });
+
+  app.put("/v1/workspaces/:workspaceId/decision-card-settings", async (c) => {
+    const subjectId = requirePerson(await requireAccessContext(c, deps), "decision cards");
+    const workspaceId = c.req.param("workspaceId");
+    const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:read");
+    const settings = parseRequestBody(DecisionCardSettings, await c.req.json().catch(() => null), {
+      status: 422,
+      message: "Invalid card settings",
+    });
+    const { keeper } = settings;
+    if (keeper) {
+      if (keeper.workspaceId !== workspaceId) {
+        throw new HTTPException(422, { message: "Set the keeper from its own workspace" });
+      }
+      const [decision] = await requireSessionAuthorizations(deps, grant, {
+        sessionIds: [keeper.sessionId],
+        operation: "session.read",
+        surface: "http",
+      });
+      if (decision?.status !== "fulfilled") {
+        throw new HTTPException(404, { message: "Session not found" });
+      }
+    }
+    await setDecisionCardKeeper(deps.db, { accountId: grant.accountId, subjectId }, keeper);
+    return c.json(DecisionCardSettings.parse(settings));
+  });
+}
+
+async function cardErrorResponse(
+  c: Context,
+  deps: ApiRouteDeps,
+  error: unknown,
+  person: { workspaceId: string; subjectId: string },
+): Promise<Response> {
+  if (
+    error instanceof DecisionCardNotFoundError ||
+    error instanceof SessionAuthorizationDeniedError
+  ) {
+    throw new HTTPException(404, { message: new DecisionCardNotFoundError().message });
+  }
+  if (error instanceof SessionAuthorizationUnavailableError) {
+    throw sessionAuthorizationHttpError(error);
+  }
+  if (error instanceof DecisionCardAnswerIdError) {
+    return c.json({ code: "DECISION_CARD_ANSWER_ID_USED", message: error.message }, 409);
+  }
+  if (error instanceof DecisionCardPlaceError) {
+    throw new HTTPException(422, { message: error.message });
+  }
+  if (error instanceof DecisionCardConflictError) {
+    const conflict = await decisionCardConflict(deps.db, error, person);
+    return c.json({ message: error.message, ...DecisionCardConflict.parse(conflict) }, 409);
+  }
+  return commandConflictResponse(c, error);
+}

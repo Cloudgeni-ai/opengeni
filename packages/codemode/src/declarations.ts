@@ -1,6 +1,6 @@
 import type { AttemptToolCatalog } from "@opengeni/contracts";
 import { generateToolDeclarations, jsonSchemaToTypeScript } from "@opengeni/tool-gateway";
-import { parseVerifiedAttemptToolCatalog } from "./index";
+import { parseVerifiedAttemptToolCatalog } from "./attempt-tool-catalog";
 
 export type GenerateCodemodeDeclarationsOptions = {
   /** Package whose augmentable CodemodeGeneratedTools interface owns the namespace. */

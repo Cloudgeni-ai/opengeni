@@ -17,9 +17,6 @@ import { z } from "zod";
 
 export const SITE_HOSTNAME_LABEL_MIN = 3;
 export const SITE_HOSTNAME_LABEL_MAX = 63;
-/** A released hostname stays reserved to its workspace for at least this long. */
-export const SITE_HOSTNAME_RELEASE_HOLD_DAYS = 30;
-
 /** Labels no Site may take: platform, mail, auth and infrastructure names. */
 export const SITE_RESERVED_HOSTNAME_LABELS: readonly string[] = Object.freeze([
   "www",
@@ -444,6 +441,12 @@ export const SITE_PUBLISH_WARNING_CODES = [
    * sync or server code), which only members who may use that connector see.
    */
   "tool_data_members_only",
+  /**
+   * The page uses a collection or the database whose audience is the
+   * workspace's members only (and holds no shared-account data the line
+   * above names), so the app's other viewers can't see it.
+   */
+  "site_data_members_only",
 ] as const;
 
 /** Warnings that only inform: nothing on the Site can or needs to change. */
@@ -806,7 +809,6 @@ export type SiteLiveTicketResponse = z.infer<typeof SiteLiveTicketResponse>;
 
 /** Speed measurements a Site page sends (bounded names, no personal data). */
 export const SITE_TIMING_KINDS = ["app_load", "first_data", "bridge"] as const;
-export type SiteTimingKind = (typeof SITE_TIMING_KINDS)[number];
 export const SITE_TIMING_OUTCOMES = ["ok", "error"] as const;
 
 /** One page's batch of speed beacons (`POST /_og/timing`). */
@@ -1037,15 +1039,3 @@ export * from "./site-operations";
 // ---------------------------------------------------------------------------
 // Bridge additions (protocol v2, additive)
 // ---------------------------------------------------------------------------
-
-/**
- * Additional MessagePort bridge request methods, served by both hosts:
- * - `viewer`: returns SiteViewer (console: the signed-in member).
- * - `auth.signIn`: asks the host to sign the viewer in. The gateway shell
- *   navigates the top window to /_og/auth/login; the console resolves
- *   immediately because its viewer is already signed in. Returns
- *   `{ started: boolean }`.
- * The ready message advertises them with `viewer: 1`.
- */
-export const SITE_BRIDGE_VIEWER_METHOD = "viewer" as const;
-export const SITE_BRIDGE_SIGN_IN_METHOD = "auth.signIn" as const;
