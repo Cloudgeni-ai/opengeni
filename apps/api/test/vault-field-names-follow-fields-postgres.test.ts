@@ -251,4 +251,22 @@ test("a saved field reference keeps its field when same-named fields are reorder
   await fieldsAre([named("u", "Tax (2023)"), named("t", "Tax (2022)")]);
   expect(await read("Door/Tax (2022)")).toBe("value-of-t");
   expect(await read("Door/Tax (2023)")).toBe("value-of-u");
+
+  // A title whose emoji falls on the 120-unit cut does not stop the vault's
+  // sync, and the other fields keep their names. Mirrored names hold at most
+  // 112 characters of a longer title.
+  const long = `${"x".repeat(119)}\u{1f600}`;
+  await fieldsAre([
+    named("e", long),
+    named("g", long),
+    named("h", "half\ud83d"),
+    named("t", "Tax (2022)"),
+  ]);
+  expect(await mirrored()).toEqual([
+    ["x".repeat(112), "e"],
+    [`${"x".repeat(112)} (2)`, "g"],
+    ["half\ufffd", "h"],
+    ["Tax (2022)", "t"],
+  ]);
+  expect(await read(`Door/${"x".repeat(112)}`)).toBe("value-of-e");
 });

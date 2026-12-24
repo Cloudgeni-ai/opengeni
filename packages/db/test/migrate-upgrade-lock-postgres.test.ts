@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { acquireBlankTestDatabase, type BlankTestDatabase } from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
 import { migrate } from "../src/migrate";
+import { provisionRoles } from "../src/provision-roles";
 import {
   UPGRADE_LOCK_KEY,
   acquireUpgradeLock,
@@ -210,6 +211,41 @@ WHERE upgrade_lock_probe.id = target.id RETURNING upgrade_lock_probe.id
 });
 
 describe("upgrade lock", () => {
+  test("role provisioning waits for a running upgrade, then finishes", async () => {
+    const appRole = `upgrade_lock_${crypto.randomUUID().slice(0, 8)}`;
+    const holder = postgres(blank.databaseUrl, { max: 1 });
+    let finished = false;
+    try {
+      await acquireUpgradeLock(holder);
+      const provisioning = provisionRoles(blank.databaseUrl, {
+        appRole,
+        appPassword: "test-only",
+      }).finally(() => {
+        finished = true;
+      });
+      void provisioning.catch(() => undefined);
+      await eventually("role provisioning to ask for the lock", async () => {
+        const [row] = await observer`
+          select 1 from pg_stat_activity
+          where datname = current_database() and pid <> pg_backend_pid() and state = 'idle'
+            and query like '%pg_try_advisory_lock%'
+            and pid not in (select pid from pg_locks where locktype = 'advisory')`;
+        return row ?? (finished ? {} : undefined);
+      });
+      expect(finished).toBe(false);
+      const [role] = await observer`select 1 from pg_roles where rolname = ${appRole}`;
+      expect(role).toBeUndefined();
+      await holder`select pg_advisory_unlock(${UPGRADE_LOCK_KEY})`;
+      expect((await provisioning).appRole).toBe(appRole);
+    } finally {
+      await holder.end();
+      await observer.unsafe(
+        `DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${appRole}') THEN
+           DROP OWNED BY ${appRole}; DROP ROLE ${appRole}; END IF; END $$`,
+      );
+    }
+  }, 60_000);
+
   test("an upgrade whose session lost the lock refuses the next migration", async () => {
     const directory = await mkdtemp(join(tmpdir(), "opengeni-upgrade-lock-"));
     try {
@@ -239,7 +275,7 @@ describe("upgrade lock", () => {
     try {
       await acquireUpgradeLock(holder);
       await assertUpgradeLockHeld(holder);
-      await expect(acquireUpgradeLock(waiter, 200)).rejects.toThrow(
+      await expect(acquireUpgradeLock(waiter, { waitMs: 200 })).rejects.toThrow(
         /upgrade lock within 0.2 seconds.*changed nothing/,
       );
       await expect(assertUpgradeLockHeld(waiter)).rejects.toThrow(
@@ -257,7 +293,7 @@ describe("upgrade lock", () => {
     try {
       await sql`select 1`;
       frozen = true;
-      await expect(acquireUpgradeLock(sql, 200)).rejects.toThrow(/stopped answering/);
+      await expect(acquireUpgradeLock(sql, { waitMs: 200 })).rejects.toThrow(/stopped answering/);
       await sql.end({ timeout: 0.2 });
     } finally {
       proxy.close();

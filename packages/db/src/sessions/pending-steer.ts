@@ -499,9 +499,19 @@ export async function waitingSteer(
   sessionId: string,
   turnId: string,
 ): Promise<"steer" | "interrupting_run" | null> {
-  if ((await pendingSteerPromptId(db, workspaceId, sessionId, turnId)) !== null) return "steer";
-  if ((await pendingAgentSteerId(db, workspaceId, sessionId, turnId)) !== null) return "steer";
-  const automation = await waitingAutomationRun(db, workspaceId, sessionId, turnId);
+  // Nearly always all three find nothing, and this runs before every model
+  // request: they go out together and cost one wait instead of three. Each may
+  // read again after its first answer, so all of them end before this returns.
+  const [prompt, agent, waiting] = await Promise.allSettled([
+    pendingSteerPromptId(db, workspaceId, sessionId, turnId),
+    pendingAgentSteerId(db, workspaceId, sessionId, turnId),
+    waitingAutomationRun(db, workspaceId, sessionId, turnId),
+  ]);
+  if (prompt.status === "rejected") throw prompt.reason;
+  if (agent.status === "rejected") throw agent.reason;
+  if (waiting.status === "rejected") throw waiting.reason;
+  if (prompt.value !== null || agent.value !== null) return "steer";
+  const automation = waiting.value;
   if (automation.own && !(await messageFollowsRunningRun(db, workspaceId, sessionId, turnId)))
     return "steer";
   return automation.interrupts ? "interrupting_run" : null;

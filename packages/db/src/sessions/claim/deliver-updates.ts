@@ -148,12 +148,15 @@ export async function deliverPendingUpdates(
           )
           .returning({
             id: schema.sessionSystemUpdates.id,
+            kind: schema.sessionSystemUpdates.kind,
             payload: schema.sessionSystemUpdates.payload,
+            payloadCodecVersion: schema.sessionSystemUpdates.payloadCodecVersion,
           })
       : [];
   for (const update of supersededGoalUpdates) {
-    const payload = SessionSystemUpdatePayload.parse(update.payload);
-    if (payload.type !== "goal_continuation") continue;
+    // Already superseded: one this image cannot read has no goal work to reset.
+    const payload = recognizedInboxPayload(update);
+    if (payload?.type !== "goal_continuation") continue;
     await tx
       .update(schema.sessionGoals)
       .set({
@@ -503,8 +506,10 @@ export async function deliverPendingUpdates(
       ),
     );
   for (const update of deliverable) {
-    const payload = SessionSystemUpdatePayload.parse(update.payload);
-    if (payload.type !== "media_generation_result") continue;
+    // Never the row's own payload: its stored form can be longer than the
+    // contract allows for the text it stands for.
+    const payload = parsedPayloadsById.get(update.id);
+    if (payload?.type !== "media_generation_result") continue;
     const marked = await markVideoGenerationTerminalUpdateInTransaction(tx, {
       workspaceId,
       operationId: payload.operationId,

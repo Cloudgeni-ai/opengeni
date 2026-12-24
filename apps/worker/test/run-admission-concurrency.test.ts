@@ -262,14 +262,12 @@ test("between calls, the reported refusal is wrapped as the same budget stop", a
         initiatingHumanSubjectId: null,
         modelId: "scripted-model",
         sessionId: run.sessionId,
-        serializedRunState: () => "state",
       }),
     );
     await run.releaseReversed();
     const error = (await result).error;
     expect(error).toBeInstanceOf(BudgetExhaustedError);
     expect(error).toMatchObject({
-      serializedRunState: "state",
       allowance: expect.objectContaining({ code: "allowance_exhausted" }),
       sessionUsageLimit: null,
     });
@@ -291,7 +289,6 @@ function betweenCalls(sessionId: string) {
       initiatingHumanSubjectId: null,
       modelId: "scripted-model",
       sessionId,
-      serializedRunState: () => "state",
     }),
   );
 }

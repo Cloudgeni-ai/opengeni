@@ -5,6 +5,12 @@ import type { SessionAvatar } from "@opengeni/contracts";
 
 export type DecisionCardKind = "decision" | "fyi";
 /**
+ * What waiting costs the person. 5: something is being lost or is broken right
+ * now. 4: after today it costs money, a deadline or a promise. 3: someone, or an
+ * agent, stands still until they answer. 2: no hurry. 1: good to know.
+ */
+export type DecisionCardPriority = 1 | 2 | 3 | 4 | 5;
+/**
  * `waiting` needs the person, `away` returns at `awayUntil`, `with_agent` is
  * answered and being worked on, `done` is answered and the agent's turn on it
  * has ended, `withdrawn` was taken back by the agent.
@@ -65,6 +71,13 @@ export type DecisionCard = {
   changed: string | null;
   /** After this, an answer comes too late. */
   decideBy: string | null;
+  /**
+   * In the reader's stack: their own choice when they made one, otherwise the
+   * agent's. A server from before priorities leaves it out.
+   */
+  priority?: DecisionCardPriority | undefined;
+  /** Set while another chat's agent has changed the priority for the reader, and why. */
+  priorityReason?: { agentSessionId: string; because: string } | null | undefined;
   state: DecisionCardState;
   /** Send it back with an answer: a card that changed since is not answered. */
   revision: number;
@@ -82,7 +95,10 @@ export type DecisionCard = {
 export type ListDecisionCardsResponse = {
   /** Whether any workspace the person can read has decision cards turned on. */
   enabled: boolean;
-  /** Waiting cards first, in the person's order, then the rest, newest first. */
+  /**
+   * Waiting cards first, by priority, then the nearest deadline, then the oldest;
+   * after them the rest, newest first.
+   */
   cards: DecisionCard[];
 };
 
@@ -103,7 +119,12 @@ export type AnswerDecisionCardRequest = {
 export type UpdateDecisionCardRequest = {
   /** Away until then; null brings it back now. */
   awayUntil?: string | null | undefined;
-  /** Where it goes in the person's stack; the others are named by card id. */
+  /** Theirs from now on: the agent no longer changes it. */
+  priority?: DecisionCardPriority | undefined;
+  /**
+   * @deprecated Use `priority`. Gives the card the priority that place now means:
+   * 5 at the top, 1 at the bottom, the other card's beside it.
+   */
   place?: "top" | "bottom" | { before: string } | { after: string } | undefined;
 };
 
@@ -113,7 +134,8 @@ export type DecisionCardConflict = {
   card: DecisionCard;
 };
 
+/** @deprecated Stored and returned, but it does nothing: a stack orders itself by priority. */
 export type DecisionCardSettings = {
-  /** The chat whose agent may see and order every card; null when nobody does. */
+  /** A chat chosen earlier; null when there is none. */
   keeper: { workspaceId: string; sessionId: string } | null;
 };

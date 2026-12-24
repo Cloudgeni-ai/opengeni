@@ -54,6 +54,8 @@ beforeAll(async () => {
   await owned.admin`alter table scheduled_tasks
     add column if not exists steers_any_turn boolean not null default false`;
   await owned.admin`alter table scheduled_task_runs add column if not exists steer_outcome text`;
+  // And it registers pending calls, whose resume_started_at 2154 adds.
+  await owned.admin`alter table session_pending_tool_calls add column if not exists resume_started_at timestamptz`;
   await provisionRoles(owned.adminUrl, { appPassword: owned.appPassword });
   const appUrl = new URL(owned.ownerUrl);
   appUrl.username = "opengeni_app";

@@ -453,9 +453,11 @@ turned off runs without the profile and without a note. An entry waiting for
 the person's approval is asked for once per attempt; approving it with "Allow once" covers one command, so use a
 longer approval for an item every command needs. Notes never show values.
 Entries resolve only after the command's own references resolved. Entries from
-connected vaults (1Password and similar) are read per command and count toward
-the per-attempt provider read limit, so prefer Opengeni vaults for profile
-items that every command uses.
+Bitwarden and Vaultwarden are as good as hosted ones for this: an item is asked
+for at most every 30 seconds however many commands use it. Other password
+managers are read at least once a minute while commands run, and those requests
+count toward the turn's limit of 50 provider requests, so prefer an Opengeni or
+Bitwarden vault for profile items that every command uses.
 
 **Git helper.** With `gitHelper: true` and `GH_TOKEN` set by the profile,
 each command also gets per-command git configuration through
@@ -985,10 +987,13 @@ read-write) or create a managed vault with
   stores it on the same connection, so linked vaults keep their links and sync
   again. A token for a different 1Password account is refused with
   `provider_conflict`.
-- `DELETE /connections/:connectionId/1password` unlinks every vault linked
-  through the connection, then revokes it. Nothing is deleted in 1Password.
-  Removing an organization's connection needs organization administration, also
-  through `DELETE /connections/:connectionId`.
+- `DELETE /connections/:connectionId/1password` unlinks the vaults linked
+  through the connection that this workspace reaches, and revokes it. Nothing
+  is deleted in 1Password. `DELETE /connections/:connectionId` does the same
+  for a 1Password connection when the caller may also manage its vaults, and
+  otherwise only revokes it. Removing an organization's connection needs
+  organization administration on both. If a vault is linked at the same moment,
+  the call answers 409 and changes nothing; send it again.
 - Opengeni mirrors item metadata, including a username display hint when the
   provider already has it in its inventory. This hint is encrypted with the
   existing vault envelope key, bounded to 1,024 characters (empty or longer hints are

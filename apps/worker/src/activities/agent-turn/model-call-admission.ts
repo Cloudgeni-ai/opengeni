@@ -1,4 +1,5 @@
 import type { StreamEvent } from "@openai/agents";
+import { withSharedReads } from "@opengeni/db";
 import { isProviderSettledHostedCall } from "./history";
 
 /**
@@ -12,6 +13,22 @@ export function settlesAlongsideResponseItems(event: { type: string; data?: unkn
     !!event.data &&
     typeof event.data === "object" &&
     (event.data as { type?: unknown }).type === "response_done"
+  );
+}
+
+/**
+ * The Responses adapter's raw copy of the terminal event, which it yields right
+ * after `response_done` and before the response's items. It brings nothing to
+ * store, so it does not end the items that commit with the response's usage.
+ */
+export function repeatsTerminalResponse(event: { type: string; data?: unknown }): boolean {
+  if (event.type !== "raw_model_stream_event") return false;
+  const { type, event: raw } = (event.data ?? {}) as {
+    type?: unknown;
+    event?: { type?: unknown };
+  };
+  return (
+    type === "model" && (raw?.type === "response.completed" || raw?.type === "response.incomplete")
   );
 }
 
@@ -233,7 +250,10 @@ export function createModelCallAdmission(input: {
       let admission = point === "transport" ? currentCallAdmission : null;
       if (!admission) {
         const admissionStartedAt = now();
-        admission = input.admit().then(() => observe("admission", admissionStartedAt));
+        // The checks run together, so those with the same scope share a transaction.
+        admission = withSharedReads(input.admit).then(() =>
+          observe("admission", admissionStartedAt),
+        );
         currentCallAdmission = admission;
         const issued = admission;
         void issued.catch(() => {

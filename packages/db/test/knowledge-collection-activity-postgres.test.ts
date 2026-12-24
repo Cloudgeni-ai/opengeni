@@ -697,9 +697,13 @@ test("a built library answers Collections without walking members", async () => 
       expect(fast!.walked).toBe(0);
       expect(walked!.walked).toBeGreaterThanOrEqual(324);
       // Relative budgets: ordering costs about what the unordered read costs,
-      // and clearly less than walking the members.
+      // and what it adds is clearly less than what walking the members adds.
+      // Only the added part is compared: the rest of the statement is the same
+      // in all three reads, and its size depends on the plan it gets.
       expect(fast!.buffers).toBeLessThanOrEqual(unordered!.buffers * 1.3);
-      expect(fast!.buffers).toBeLessThan(walked!.buffers * 0.75);
+      expect(fast!.buffers - unordered!.buffers).toBeLessThan(
+        (walked!.buffers - unordered!.buffers) / 2,
+      );
     }
   } finally {
     await instrument.end();

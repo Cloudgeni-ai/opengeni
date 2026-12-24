@@ -792,17 +792,24 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
     `,
     );
     await admin`analyze sessions`;
+    await admin`analyze session_event_cursors`;
+    // A list takes its order from the event cursors, so the index only has to
+    // find the creator's chats among everybody else's.
+    const sparsePage = sql`
+      select sessions.id from sessions
+      join session_event_cursors cursor on cursor.workspace_id = sessions.workspace_id
+        and cursor.session_id = sessions.id
+      where sessions.workspace_id = ${workspace.workspaceId}
+        and sessions.created_by_kind = 'subject'
+        and sessions.created_by_subject_id = 'user:sparse'
+      order by cursor.activity_xid desc, cursor.activity_at desc, cursor.session_id desc limit 20`;
     const plan = await withWorkspaceSubjectRls(
       db,
       workspace.workspaceId,
       "user:sparse",
-      async (tx) =>
-        await tx.execute(sql`explain (analyze, format json) select id from sessions
-        where workspace_id = ${workspace.workspaceId} and created_by_kind = 'subject'
-          and created_by_subject_id = 'user:sparse'
-        order by updated_at desc, id desc limit 20`),
+      async (tx) => await tx.execute(sql`explain (analyze, format json) ${sparsePage}`),
     );
-    expect(JSON.stringify(plan)).toContain("sessions_workspace_creator_updated_id_idx");
+    expect(JSON.stringify(plan)).toContain("sessions_workspace_creator_idx");
     const rows: Array<{ id: string }> = await withWorkspaceSubjectRls(
       db,
       workspace.workspaceId,
@@ -810,9 +817,7 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
       async (tx) =>
         await tx.execute<{
           id: string;
-        }>(sql`select id from sessions where workspace_id = ${workspace.workspaceId}
-        and created_by_kind = 'subject' and created_by_subject_id = 'user:sparse'
-        order by updated_at desc, id desc limit 20`),
+        }>(sparsePage),
     );
     expect(rows.map((row) => row.id)).toEqual([target.id]);
   }, 60_000);
@@ -4413,7 +4418,7 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
     await expect(refused).rejects.toBeInstanceOf(SessionArchiveBlockedError);
     await expect(refused).rejects.toMatchObject({
       blockers: [{ kind: "keep_live", sessionId: root.id }],
-      message: expect.stringContaining("Keep this chat active"),
+      message: expect.stringContaining("Never archive automatically"),
     });
     const [row] = await admin<{ archived_at: Date | null }[]>`
       select archived_at from sessions where id = ${root.id}`;

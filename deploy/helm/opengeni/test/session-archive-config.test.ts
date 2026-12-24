@@ -56,6 +56,13 @@ describe("idle-session archive configuration", () => {
     expect(data["OPENGENI_SESSION_ARCHIVE_IDLE_DAYS"]).toBe("14");
   });
 
+  test("sets the longest idle time a workspace may choose only when given", async () => {
+    const name = "OPENGENI_SESSION_ARCHIVE_MAX_IDLE_DAYS";
+    expect(await configMap({ sessionArchive: { idleDays: 14 } })).not.toHaveProperty(name);
+    const data = await configMap({ sessionArchive: { idleDays: 14, maxIdleDays: 90 } });
+    expect(data[name]).toBe("90");
+  });
+
   test("an explicit config value wins and is not duplicated", async () => {
     const data = await configMap({
       sessionArchive: { enabled: false },

@@ -651,6 +651,7 @@
       "name": "@opengeni/events",
       "version": "6.61.1",
       "dependencies": {
+        "@opengeni/config": "workspace:*",
         "@opengeni/contracts": "workspace:*",
         "@opengeni/db": "workspace:*",
         "nats": "^2.29.3",

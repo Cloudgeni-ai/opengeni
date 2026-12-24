@@ -120,6 +120,7 @@ import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { deleteWorkspaceForRequest } from "../workspace-deletion";
+import { requireAllowedSessionArchiveIdleDays } from "../workspace-session-archive";
 import { accountContactEmail } from "@opengeni/contracts/passkey-only-account";
 import {
   agentActingAsPerson,
@@ -581,6 +582,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
           deps.settings.verifiedSignupTrialCreditsEnabled,
         signupNetwork: requestSignupNetworkSource(context, deps.settings),
         signupMailSignal: await signupMailSignal,
+        ownerEmail: session.user.email,
       });
     } catch (error) {
       if (nestedPostgresSqlState(error) === SIGNUP_NETWORK_RATE_LIMIT_SQLSTATE) {
@@ -616,6 +618,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
         ...payload,
         signupNetwork: requestSignupNetworkSource(context, deps.settings),
         signupMailSignal: await signupMailSignal,
+        ownerEmail: session.user.email,
       });
     } catch (error) {
       if (nestedPostgresSqlState(error) === SIGNUP_NETWORK_RATE_LIMIT_SQLSTATE) {
@@ -896,6 +899,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
       const workspaceId = parseId(WorkspaceId, context.req.param("workspaceId"), "workspace id");
       requireAgentWorkspace(context, workspaceId);
       const payload = await parseBody(context, UpdateWorkspaceSettingsRequest);
+      requireAllowedSessionArchiveIdleDays(deps.settings, payload);
       try {
         return context.json(
           Workspace.parse(

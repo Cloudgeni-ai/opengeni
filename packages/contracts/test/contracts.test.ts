@@ -84,12 +84,7 @@ import {
   numberTimelineAnnotations,
   UpdateSessionMcpApprovalPolicyRequest,
   SelfServiceOrganizationOnboardingStatus,
-  CLEARED_RUN_STATE_BLOB,
-  CLEARED_RUN_STATE_MARKER,
-  isClearedRunStateBlob,
   OPEN_SUFFIX_RUN_STATE_BLOB,
-  OPEN_SUFFIX_RUN_STATE_MARKER,
-  isOpenSuffixRunStateBlob,
   SessionEvent,
   compactSessionEventResult,
   ToolAuthNeededPayload,
@@ -695,6 +690,13 @@ describe("contracts", () => {
       retryable: true,
       recovery: "retry later",
     });
+
+    // Failure codes are an open set: a worker may record one this reader
+    // doesn't know yet, and the event keeps both the code and its text.
+    const newerCode = { error: "What to do next", code: "code_from_a_newer_worker" };
+    const newerFailure = sessionEventFixture("turn.failed", newerCode);
+    expect(SessionEvent.parse(newerFailure).payload).toEqual(newerCode);
+    expect(compactSessionEventResult(newerFailure, "failure").failure).toMatchObject(newerCode);
 
     const checkpoint = compactSessionEventResult(
       sessionEventFixture("session.context.compacted", {
@@ -3103,59 +3105,8 @@ describe("contracts", () => {
   });
 });
 
-describe("cleared run-state sentinel", () => {
-  test("the canonical blob is recognized as cleared", () => {
-    expect(isClearedRunStateBlob(CLEARED_RUN_STATE_BLOB)).toBe(true);
-    // Tolerant of extra fields so a future sentinel addition can't resurrect context.
-    expect(
-      isClearedRunStateBlob(JSON.stringify({ [CLEARED_RUN_STATE_MARKER]: true, note: "x" })),
-    ).toBe(true);
-  });
-
-  test("real run-state blobs and junk are NOT treated as cleared", () => {
-    // A real Agents-SDK serialized run state (carries $schemaVersion/history).
-    expect(
-      isClearedRunStateBlob(
-        JSON.stringify({
-          $schemaVersion: "1.11",
-          currentTurn: 1,
-          generatedItems: [],
-        }),
-      ),
-    ).toBe(false);
-    expect(isClearedRunStateBlob(null)).toBe(false);
-    expect(isClearedRunStateBlob(undefined)).toBe(false);
-    expect(isClearedRunStateBlob("")).toBe(false);
-    expect(isClearedRunStateBlob("not json")).toBe(false);
-    expect(isClearedRunStateBlob(JSON.stringify({ [CLEARED_RUN_STATE_MARKER]: false }))).toBe(
-      false,
-    );
-    expect(isClearedRunStateBlob("null")).toBe(false);
-  });
-});
-
-describe("open-suffix run-state sentinel", () => {
-  test("the canonical blob is recognized as the leftover-heap placeholder", () => {
-    expect(isOpenSuffixRunStateBlob(OPEN_SUFFIX_RUN_STATE_BLOB)).toBe(true);
-    expect(
-      isOpenSuffixRunStateBlob(JSON.stringify({ [OPEN_SUFFIX_RUN_STATE_MARKER]: true, note: "x" })),
-    ).toBe(true);
-    expect(isClearedRunStateBlob(OPEN_SUFFIX_RUN_STATE_BLOB)).toBe(false);
-  });
-
-  test("real run-state blobs and junk are not treated as the open-suffix sentinel", () => {
-    expect(
-      isOpenSuffixRunStateBlob(
-        JSON.stringify({
-          $schemaVersion: "1.11",
-          currentTurn: 1,
-          generatedItems: [],
-        }),
-      ),
-    ).toBe(false);
-    expect(isOpenSuffixRunStateBlob(null)).toBe(false);
-    expect(isOpenSuffixRunStateBlob(CLEARED_RUN_STATE_BLOB)).toBe(false);
-  });
+test("a pause stores a fixed run state that says it holds none", () => {
+  expect(OPEN_SUFFIX_RUN_STATE_BLOB).toBe('{"$opengeniOpenSuffix":true}');
 });
 
 describe("evaluateWorkspaceModelPolicy", () => {

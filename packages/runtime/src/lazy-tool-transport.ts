@@ -178,10 +178,12 @@ export class LazyToolRuntime extends LazyToolListing {
     // Codemode client such a command starts waits at the API for the attempt
     // catalog, and a preparation that failed meanwhile fails the turn at its
     // next model request (throwIfPreparationFailedAfterEarlyDispatch).
+    // Settled is not enough: preparation can finish while the model answers a
+    // request listed before it did, and a call is looked up in that listing.
     return (
       !this.preparationIndependentToolNames.has(name) &&
       this.toolPreparationReady !== undefined &&
-      !this.preparationSettled
+      !(this.preparationSettled && this.preparedToolsLoaded)
     );
   }
 
@@ -468,7 +470,7 @@ function installLazyToolRuntimeOnAgent(agent: CloneCapableAgent, runtime: LazyTo
       ];
     }
     const tools = await originalGetAllTools(runContext);
-    runtime.refresh(tools);
+    runtime.refreshPrepared(tools);
     return [
       ...runtime
         .configuredExecutionTools(tools)

@@ -2,7 +2,12 @@ import { omitOutputOnlyHistoryItemFields } from "@opengeni/codex";
 import { TimelineAnnotations, messageTimeZoneFromTurnMetadata } from "@opengeni/contracts";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, retryRlsPersistence, withSessionActivityRlsContext } from "../database";
+import {
+  type Database,
+  retryRlsPersistence,
+  withRlsContext,
+  withSessionActivityRlsContext,
+} from "../database";
 import { fromPostgresLosslessText, withLosslessContentWriteVersion } from "../lossless-json";
 import { lockTurnAttemptWriteFenceTx } from "../session-attempt-fence";
 import {
@@ -41,7 +46,7 @@ export async function hasPendingSteerForTurn(
   input: { accountId: string; workspaceId: string; sessionId: string; turnId: string },
 ): Promise<boolean> {
   const scope = { accountId: input.accountId, workspaceId: input.workspaceId };
-  const waiting = await withSessionActivityRlsContext(
+  const waiting = await withRlsContext(
     db,
     scope,
     async (scopedDb) =>
@@ -73,7 +78,7 @@ export async function hasPendingTurnAdditionForTurn(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string; turnId: string },
 ): Promise<boolean> {
-  return await withSessionActivityRlsContext(
+  return await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (scopedDb) => (await pendingTurnAdditions(scopedDb, input)).length > 0,

@@ -33,6 +33,7 @@ import { HTTPException } from "hono/http-exception";
 import { isDeepStrictEqual } from "node:util";
 import type { AccessGrantAuthorization } from "../../access";
 import { prepareExternalLinkTaskAdmission } from "../../application/external-link-work-admission";
+import { assertReasoningEffortOffered } from "../../default-session-model";
 import type { ObjectStorageDependency } from "../../dependencies";
 import { SITE_ORIGIN_METADATA_KEY, withSiteOriginMetadata } from "../../site-session-origin";
 import { settingsWithEnabledCapabilityMcpServers } from "../capabilities/runtime-servers";
@@ -55,7 +56,10 @@ import {
   recordScheduledTaskAccountChoiceChanges,
   scheduledTaskAccountChoiceChanges,
 } from "../scheduled-task-account-audit";
-import { resolveScheduledTaskVisibility } from "../scheduled-task-audience";
+import {
+  resolveScheduledTaskVisibility,
+  withScheduledTaskAudience,
+} from "../scheduled-task-audience";
 import {
   assertOwnerlessEditWithinEditorPermissions,
   assertOwnerlessRunsWithinMemberAllowance,
@@ -168,8 +172,9 @@ export function scheduledTaskAuthorityUpdateForGrant(
 
 /**
  * The validated update for a schedule edit, including its audience: a schedule
- * that ends up posting into an Only me chat is Only me, and only its owner can
- * change who sees it (the update itself is owner-only).
+ * that ends up posting into an Only me chat is Only me, one that leaves such a
+ * chat stays Only me unless the edit shares it, and only its owner can change
+ * who sees it (the update itself is owner-only).
  */
 export async function validatedScheduledTaskUpdate(
   input: Parameters<typeof validatedScheduledTaskUpdateWithoutAudience>[0],
@@ -184,12 +189,13 @@ export async function validatedScheduledTaskUpdate(
           update.reusableSessionId !== null
         ? input.existing.reusableSessionId
         : null;
+  const [shown] = await withScheduledTaskAudience(input.db, [input.existing]);
   const visibility = await resolveScheduledTaskVisibility({
     db: input.db,
     settings: input.settings,
     grant: input.grant,
     requested: input.payload.visibility,
-    current: input.existing,
+    current: shown ?? input.existing,
     targetSessionId,
     ownerSubjectId: input.existing.ownerSubjectId,
   });
@@ -718,6 +724,10 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
       ...(model !== undefined && model !== null ? { model } : {}),
       ...(patch.reasoningEffort !== undefined ? { reasoningEffort: patch.reasoningEffort } : {}),
     };
+    // Only an effort this edit names is refused; one kept from before a model
+    // change is fitted when the schedule runs.
+    if (patch.reasoningEffort !== undefined && update.agentConfig.model)
+      assertReasoningEffortOffered(input.settings, update.agentConfig.model, patch.reasoningEffort);
     // Validation performs asynchronous authority checks before persistence.
     // Reuse the locked-row CAS so that merging this snapshot cannot erase a
     // concurrent config edit. The caller receives 409, never an automatic retry.
@@ -748,6 +758,17 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
         : {}),
       githubPersonalFetch: input.githubPersonalFetch,
     });
+    // A full form save may carry an effort saved before; runs fit that one.
+    if (
+      nextAgentConfig.model &&
+      (nextAgentConfig.model !== input.existing.agentConfig.model ||
+        nextAgentConfig.reasoningEffort !== input.existing.agentConfig.reasoningEffort)
+    )
+      assertReasoningEffortOffered(
+        input.settings,
+        nextAgentConfig.model,
+        nextAgentConfig.reasoningEffort,
+      );
     if (
       materializedReusable &&
       (input.existing.agentConfig.slackBotConnectionId ?? null) !==

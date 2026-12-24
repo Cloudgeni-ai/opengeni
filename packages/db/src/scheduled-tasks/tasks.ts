@@ -25,6 +25,7 @@ import { wakeScheduledTaskEventSubscriptions } from "../event-triggers/subscript
 import { cloneExternalLinkTaskAuthority } from "../external-link-work";
 import type { PrivateSubjectId } from "../private-subject";
 import { enqueueScheduledTaskScheduleReconciliation } from "../scheduled-task-lifecycle";
+import { withdrawBarredScheduledTaskNotice } from "../scheduled-task-notice-chats";
 import {
   type AgentSessionCreationActor,
   frozenSessionCreatorForInsert,
@@ -531,6 +532,12 @@ export async function updateScheduledTask(
         },
       ]);
     }
+    if (
+      input.visibility !== undefined ||
+      input.targetSessionId !== undefined ||
+      input.reusableSessionId !== undefined
+    )
+      await withdrawBarredScheduledTaskNotice(scopedDb, workspaceId, taskId);
     const mapped = mapScheduledTask(row);
     if (input.captureLinkAuthority) await input.captureLinkAuthority(scopedDb, mapped);
     else if (previousLinkRevision)

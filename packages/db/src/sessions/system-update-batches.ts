@@ -61,7 +61,9 @@ type BoundedSystemUpdate = Pick<
   | "classification"
   | "sourceId"
   | "summary"
+  | "summaryCodecVersion"
   | "payload"
+  | "payloadCodecVersion"
   | "lineage"
   | "personalConnectionDelegations"
   | "mcpAccountBindings"
@@ -337,13 +339,14 @@ export function internalUpdateEventMember(
   update: BoundedSystemUpdate,
   automationNames?: ReadonlyMap<string, string>,
 ) {
+  const payload = fromPostgresLosslessJson(update.payload, update.payloadCodecVersion);
   const automation =
     update.kind === "scheduled_occurrence"
-      ? automationRunPresentation(update, automationNames?.get(update.id))
+      ? automationRunPresentation({ kind: update.kind, payload }, automationNames?.get(update.id))
       : null;
   const summary = boundedInternalUpdateEventText(
     // People see what happened; only the agent gets the instructions.
-    automation?.name ?? update.summary,
+    automation?.name ?? fromPostgresLosslessText(update.summary, update.summaryCodecVersion),
     MAX_INTERNAL_UPDATE_EVENT_SUMMARY_BYTES,
   );
   const source = boundedInternalUpdateEventText(
@@ -361,9 +364,9 @@ export function internalUpdateEventMember(
   };
   if (automation) return { ...preview, automation };
   if (update.kind !== "media_generation_result") return preview;
-  const payload = SessionSystemUpdatePayload.safeParse(update.payload);
-  return payload.success && payload.data.type === "media_generation_result"
-    ? { ...preview, result: payload.data }
+  const result = SessionSystemUpdatePayload.safeParse(payload);
+  return result.success && result.data.type === "media_generation_result"
+    ? { ...preview, result: result.data }
     : preview;
 }
 

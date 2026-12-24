@@ -104,10 +104,16 @@ export class ScheduledTaskScheduleRefusedError extends Error {
 export class ScheduledTaskScheduleRejectedError extends Error {
   /** The schedule itself can't be built (not Temporal's own refusal of the write). */
   readonly scheduleUnbuildable: boolean;
-  constructor(cause: unknown, options: { scheduleUnbuildable?: boolean } = {}) {
+  /** The reason is a one-time run in a year the scheduler can't take. */
+  readonly runYearOutOfRange: boolean;
+  constructor(
+    cause: unknown,
+    options: { scheduleUnbuildable?: boolean; runYearOutOfRange?: boolean } = {},
+  ) {
     super(errorMessage(cause), { cause });
     this.name = "ScheduledTaskScheduleRejectedError";
-    this.scheduleUnbuildable = options.scheduleUnbuildable ?? false;
+    this.runYearOutOfRange = options.runYearOutOfRange ?? false;
+    this.scheduleUnbuildable = options.scheduleUnbuildable ?? this.runYearOutOfRange;
   }
 }
 

@@ -205,6 +205,19 @@ export function interruptedToolCallResult(input: {
   return null;
 }
 
+/** Person-facing output of a started call whose durable outcome is unknown. */
+export function interruptedToolCallEventOutput(reason: string): unknown {
+  return {
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text: `Tool execution was interrupted by ${reason}; its side-effect outcome is unknown.`,
+      },
+    ],
+  };
+}
+
 export type ClosePendingSessionToolCallsInput = {
   accountId: string;
   workspaceId: string;
@@ -631,15 +644,7 @@ export async function closePendingSessionToolCallsInTransaction(
               ],
             }
           : resolution.interrupted
-            ? {
-                isError: true,
-                content: [
-                  {
-                    type: "text",
-                    text: `Tool execution was interrupted by ${input.reason}; its side-effect outcome is unknown.`,
-                  },
-                ],
-              }
+            ? interruptedToolCallEventOutput(input.reason)
             : resolution.call.eventOutput !== null
               ? resolution.call.eventOutput.value
               : ((resolution.existingResult?.item ?? resolution.call.resultItem)?.output ??
