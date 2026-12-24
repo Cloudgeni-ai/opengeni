@@ -919,11 +919,11 @@ only authority. The console still warns other people before they send. Updates
 from other people's work (agent messages and worker results) keep their own
 waiting-work path, which the owner continues explicitly.
 
-The lookup takes effect one release after it ships: migration 0978 creates it
-without runtime `EXECUTE`, and a later migration grants it once the previous
-release knows it. Until then the lookup reports no personal machine, so nothing
-waits, `waitingMessages` is omitted, and a message from someone other than the
-owner is still refused when it is claimed.
+Migration 0978 created the lookup without runtime `EXECUTE`, and 2189 grants
+it. Without the grant (for example after provisioning from an older release)
+the lookup reports no personal machine, so nothing waits, `waitingMessages` is
+omitted, and a message from someone other than the owner is refused when it is
+claimed, after its Steer has already ended the owner's turn.
 
 On macOS, the enrollment display offer is independent of Screen Recording
 permission. A detected display keeps the existing screen-control consent option

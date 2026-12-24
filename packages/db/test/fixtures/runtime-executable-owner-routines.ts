@@ -577,6 +577,7 @@ export const RUNTIME_EXECUTABLE_OWNER_DEFINERS: readonly string[] = [
   "opengeni_private.session_file_read_allowed(uuid,uuid,uuid)",
   "opengeni_private.session_hands_back_v1(uuid,uuid)",
   "opengeni_private.session_list_snapshots_expired_v1()",
+  "opengeni_private.session_machine_owner_subject_v1(uuid,uuid,uuid)",
   "opengeni_private.session_ownership_capability_active()",
   "opengeni_private.session_replies_muted_for_v1(uuid,text)",
   "opengeni_private.session_replies_muted_v1(uuid)",
