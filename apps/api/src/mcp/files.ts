@@ -28,6 +28,7 @@ export function buildFilesMcpServer(
   const server = new FirstPartyMcpServer(
     { name: "opengeni-files", version: "1.0.0" },
     deps.observability,
+    grant.workspaceId,
     () => turnPersonToolRefusal(withheldFromTurnPerson(grant, "files:read") ? "files:read" : null),
   );
 

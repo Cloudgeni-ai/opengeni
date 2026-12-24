@@ -25,6 +25,34 @@ export type ReceivePackRequest = {
 const OID_PATTERN = /^[0-9a-f]{40}$/u;
 /** Largest object the pack scan inflates. */
 const MAX_INFLATED_OBJECT_BYTES = 64 * 1024 * 1024;
+/** Most the pack scan inflates in all, so many compressible objects cannot stall it. */
+const MAX_SCANNED_BYTES = 1024 * 1024 * 1024;
+/** What reading any object counts for at least, so many empty ones are not free. */
+const MIN_SCANNED_OBJECT_BYTES = 4096;
+/** Most commit text the pack scan rebuilds, and so holds, in all. */
+const MAX_COMMIT_BYTES = 256 * 1024 * 1024;
+/** What remembering one parent counts for, so commits with many are not cheap. */
+const PARENT_LINK_BYTES = 256;
+/** What each byte of a delta counts for: one instruction can cost more than it writes. */
+const DELTA_BYTE_COST = 8;
+/** How much of a commit is read for its parents. */
+const MAX_COMMIT_HEADER_BYTES = 64 * 1024;
+/** How long the pack scan works before it lets other requests run. */
+const SCAN_SLICE_MS = 10;
+
+/** Returns to the event loop once the caller has worked for a slice. */
+function eventLoopYielder(): () => Promise<void> | undefined {
+  let sliceStart = performance.now();
+  return () => {
+    if (performance.now() - sliceStart < SCAN_SLICE_MS) return undefined;
+    return new Promise((resolve) => {
+      setImmediate(() => {
+        sliceStart = performance.now();
+        resolve();
+      });
+    });
+  };
+}
 
 function readPktLine(
   body: Uint8Array,
@@ -218,12 +246,14 @@ export function withReceivePackHint(
  * resolved when their base is in the pack; a commit whose base is not (a
  * thin pack) is reported in `unresolvedDeltas`. A pack cut short (a push past
  * the inspection limit) gives the commits before the cut; Git writes commits
- * first. Every commit is identified by hashing its content, so a partial read
- * only ends the walk early. Null when the data is not a version 2 or 3 pack.
+ * first. The scan also ends once it has inflated or rebuilt as much as it may,
+ * and lets other requests run while it works.
+ * Every commit is identified by hashing its content, so a partial read only
+ * ends the walk early. Null when the data is not a version 2 or 3 pack.
  */
-export function readPackCommits(
+export async function readPackCommits(
   pack: Uint8Array,
-): { commits: Map<string, string[]>; unresolvedDeltas: number } | null {
+): Promise<{ commits: Map<string, string[]>; unresolvedDeltas: number } | null> {
   const data = Buffer.from(pack.buffer, pack.byteOffset, pack.byteLength);
   if (data.length < 12 || data.toString("latin1", 0, 4) !== "PACK") return null;
   const version = data.readUInt32BE(4);
@@ -239,7 +269,11 @@ export function readPackCommits(
   const entries: Entry[] = [];
   const byOffset = new Map<number, Entry>();
   let cursor = 12;
-  for (let index = 0; index < count; index += 1) {
+  let scannedBytes = 0;
+  const yieldIfDue = eventLoopYielder();
+  for (let index = 0; index < count && scannedBytes < MAX_SCANNED_BYTES; index += 1) {
+    const pause = yieldIfDue();
+    if (pause) await pause;
     try {
       const start = cursor;
       let byte = data[cursor++]!;
@@ -266,8 +300,10 @@ export function readPackCommits(
         info: true,
         maxOutputLength: MAX_INFLATED_OBJECT_BYTES,
       }) as unknown as {
+        buffer: Buffer;
         engine: { bytesWritten: number };
       };
+      scannedBytes += Math.max(MIN_SCANNED_OBJECT_BYTES, inflated.buffer.length);
       cursor += inflated.engine.bytesWritten;
       entries.push(entry);
       byOffset.set(start, entry);
@@ -306,11 +342,16 @@ export function readPackCommits(
   const commitByOid = new Map<string, Buffer>();
   const commits = new Map<string, string[]>();
   let unresolvedDeltas = 0;
+  let commitBytes = 0;
   for (const entry of entries) {
+    const pause = yieldIfDue();
+    if (pause) await pause;
     let body: Buffer | null = null;
     if (entry.type === 1) {
       body = inflate(entry);
       if (!body) continue;
+      commitBytes += body.length;
+      if (commitBytes > MAX_COMMIT_BYTES) break;
     } else if (entry.type === 6 || entry.type === 7) {
       if (entry.type === 6 && resolvedType(entry) !== 1) continue;
       const base =
@@ -322,7 +363,12 @@ export function readPackCommits(
         continue;
       }
       const delta = inflate(entry);
-      body = delta ? applyDelta(base, delta) : null;
+      if (delta) {
+        // Counted before the work, which a delta that then fails also costs.
+        commitBytes += deltaTargetSize(delta) + delta.length * DELTA_BYTE_COST;
+        if (commitBytes > MAX_COMMIT_BYTES) break;
+        body = applyDelta(base, delta);
+      }
       if (!body) {
         unresolvedDeltas += 1;
         continue;
@@ -335,7 +381,11 @@ export function readPackCommits(
     commitByOid.set(oid, body);
     const parents = commitParents(body);
     // A commit Git would reject is left out, so the walk stops there.
-    if (parents) commits.set(oid, parents);
+    if (parents) {
+      commits.set(oid, parents);
+      commitBytes += parents.length * PARENT_LINK_BYTES;
+      if (commitBytes > MAX_COMMIT_BYTES) break;
+    }
   }
   return { commits, unresolvedDeltas };
 }
@@ -348,16 +398,25 @@ export function readPackCommits(
  * header Git would reject.
  */
 function commitParents(body: Buffer): string[] | null {
-  const text = body.toString("latin1", 0, Math.min(body.length, 64 * 1024));
-  const lines = text.split("\n");
-  if (!/^tree [0-9a-f]{40}$/.test(lines[0] ?? "")) return null;
+  const end = Math.min(body.length, MAX_COMMIT_HEADER_BYTES);
+  // Each id is its own small string; a slice of the header would keep all of it.
+  const oidLine = (start: number, label: string): string | null => {
+    const oidStart = start + label.length;
+    const oidEnd = oidStart + ZERO_OID.length;
+    if (oidEnd >= end || body[oidEnd] !== 0x0a) return null;
+    if (body.toString("latin1", start, oidStart) !== label) return null;
+    const oid = body.toString("latin1", oidStart, oidEnd);
+    return OID_PATTERN.test(oid) ? oid : null;
+  };
+  if (oidLine(0, "tree ") === null) return null;
   const parents: string[] = [];
-  for (const line of lines.slice(1)) {
-    const match = /^parent ([0-9a-f]{40})$/.exec(line);
-    if (!match) break;
-    parents.push(match[1]!);
+  let cursor = "tree ".length + ZERO_OID.length + 1;
+  for (;;) {
+    const parent = oidLine(cursor, "parent ");
+    if (parent === null) return parents;
+    parents.push(parent);
+    cursor += "parent ".length + ZERO_OID.length + 1;
   }
-  return parents;
 }
 
 function readVarint(delta: Buffer, start: number): { value: number; next: number } {
@@ -373,11 +432,20 @@ function readVarint(delta: Buffer, start: number): { value: number; next: number
   return { value, next: cursor };
 }
 
+/** The size a delta says its result has. */
+function deltaTargetSize(delta: Buffer): number {
+  const target = readVarint(delta, readVarint(delta, 0).next).value;
+  // Anything else is refused before any work; an endless size reads as NaN.
+  return target <= MAX_INFLATED_OBJECT_BYTES ? target : 0;
+}
+
 /** Apply a Git pack delta to its base object. */
 export function applyDelta(base: Buffer, delta: Buffer): Buffer | null {
   const source = readVarint(delta, 0);
   if (source.value !== base.length) return null;
   const target = readVarint(delta, source.next);
+  // The declared size is the sender's: nothing larger is allocated for it.
+  if (!(target.value <= MAX_INFLATED_OBJECT_BYTES)) return null;
   const output = Buffer.alloc(target.value);
   let written = 0;
   let cursor = target.next;
@@ -412,28 +480,35 @@ export function applyDelta(base: Buffer, delta: Buffer): Buffer | null {
 /**
  * Commits reachable from `newOid` inside the pack that end the walk: parents
  * that are not in the pack (they already exist on the server). `reachedOld`
- * is true when the walk met `oldOid` itself.
+ * is true when the walk met `oldOid` itself. The walk ends after `maxCommits`
+ * commits or `maxWork` work, where a commit costs one, or one per parent when
+ * it has several; `work` is what it used. Other requests run while it works.
  */
-export function packBoundary(
+export async function packBoundary(
   commits: Map<string, string[]>,
   newOid: string,
   oldOid: string,
-  limit = 100_000,
-): { reachedOld: boolean; boundary: string[] } {
+  { maxCommits = 100_000, maxWork = Number.POSITIVE_INFINITY } = {},
+): Promise<{ reachedOld: boolean; boundary: string[]; work: number }> {
   const boundary = new Set<string>();
   const seen = new Set<string>();
   const queue = [newOid];
-  while (queue.length > 0 && seen.size < limit) {
+  const yieldIfDue = eventLoopYielder();
+  let work = 0;
+  while (queue.length > 0 && seen.size < maxCommits && work < maxWork) {
+    const pause = yieldIfDue();
+    if (pause) await pause;
     const oid = queue.pop()!;
     if (seen.has(oid)) continue;
     seen.add(oid);
-    if (oid === oldOid) return { reachedOld: true, boundary: [] };
     const parents = commits.get(oid);
+    work += Math.max(1, parents?.length ?? 0);
+    if (oid === oldOid) return { reachedOld: true, boundary: [], work };
     if (!parents) {
       boundary.add(oid);
       continue;
     }
-    queue.push(...parents);
+    for (const parent of parents) if (!seen.has(parent)) queue.push(parent);
   }
-  return { reachedOld: false, boundary: [...boundary] };
+  return { reachedOld: false, boundary: [...boundary], work };
 }

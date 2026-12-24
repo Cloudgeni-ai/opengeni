@@ -37,9 +37,11 @@ import {
   ONEPASSWORD_CREDENTIAL_ROLE,
   WORKSPACE_SETTINGS_REFUSAL,
   authorizationHoldsOrganizationAdministration,
+  authorizationWorkspaceLimit,
   externalActorContinuationForAuthorization,
   hasPermission,
   hasReservedFikenMetadata,
+  isOnePasswordConnection,
   isOpenGeniSlackBotConnection,
   listOwnConnectionAccountsForGrant,
   nangoBackendsFor,
@@ -129,6 +131,7 @@ import {
 } from "./connections/rules";
 import { registerSlackInstallRoutes } from "./connections/slack-install";
 import { listPriceSettings } from "./organization-model-providers";
+import { requireOnePasswordDisconnectAuthority } from "./vault-providers";
 
 function registerConnectionListRoutes(app: Hono, deps: ApiRouteDeps): void {
   const { db, settings } = deps;
@@ -515,7 +518,10 @@ function registerConnectionDetailRoutes(app: Hono, deps: ApiRouteDeps): void {
             const destinationSelection = destination.data;
             if (
               destinationSelection.authorityKind === "organization" &&
-              !authorizationHoldsOrganizationAdministration(authorization)
+              !(
+                authorizationHoldsOrganizationAdministration(authorization) &&
+                authorizationWorkspaceLimit(authorization).kind === "all"
+              )
             ) {
               throw new MissingPermissionRefusal("account:admin");
             }
@@ -874,6 +880,13 @@ function registerConnectionDetailRoutes(app: Hono, deps: ApiRouteDeps): void {
         isOpenGeniSlackBotConnection(existing))
     )
       requireWorkspaceIntegrationAdministration(grant);
+    if (existing.status !== "revoked" && isOnePasswordConnection(existing))
+      await requireOnePasswordDisconnectAuthority(
+        deps,
+        await requireAccessGrantAuthorization(c, deps, workspaceId),
+        workspaceId,
+        existing,
+      );
     const expectedVersion = c.req.query("expectedVersion");
     if (expectedVersion !== undefined) {
       if (!/^[1-9]\d*$/.test(expectedVersion) || !Number.isSafeInteger(Number(expectedVersion))) {
@@ -989,7 +1002,9 @@ function movesCredential(
         (field) =>
           stableJson(update.metadata?.[field] ?? null) !==
           stableJson(existing.metadata[field] ?? null),
-      ))
+      )) ||
+    // A stored refresh token and client secret go to this address.
+    (update.metadata !== undefined && movesStoredTokenEndpoint(existing.metadata, update.metadata))
   );
 }
 
@@ -1006,4 +1021,20 @@ function connectionReadReach(grant: {
   if (hasPermission(grant.permissions, PERSONAL_INTEGRATION_SETUP_PERMISSION, grant.permissionMode))
     return "own";
   throw new MissingPermissionRefusal("connections:read");
+}
+
+/**
+ * Whether new metadata names another token endpoint, the address a stored
+ * refresh token and client secret are sent to. Leaving the address out names
+ * no new one.
+ */
+function movesStoredTokenEndpoint(
+  stored: Record<string, unknown>,
+  next: Record<string, unknown>,
+): boolean {
+  const endpoint = (metadata: Record<string, unknown>) =>
+    [metadata.tokenEndpoint, metadata.token_endpoint].find((value) => typeof value === "string") ??
+    null;
+  const to = endpoint(next);
+  return to !== null && to !== endpoint(stored);
 }

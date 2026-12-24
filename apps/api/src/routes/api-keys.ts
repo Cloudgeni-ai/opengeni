@@ -42,9 +42,12 @@ import { configuredStaticUsageLimits } from "@opengeni/config";
 import { zValidator } from "@hono/zod-validator";
 import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
+import { z } from "zod";
 import type { ApiRouteDeps } from "@opengeni/core";
 import {
   accountScopedApiKeyWorkspaceAuthority,
+  credentialWorkspaceLimit,
+  requireReachWithinLimit,
   delegatedHumanAccessSetting,
   organizationApiKeyAccess,
   hasPermission,
@@ -60,6 +63,7 @@ import {
 } from "@opengeni/core";
 import { requireLimit } from "@opengeni/core";
 import { sha256Hex } from "@opengeni/contracts/values";
+import { refuseInvalidJson } from "../http/request-body";
 
 export { organizationApiKeyAccess } from "@opengeni/core";
 
@@ -130,7 +134,7 @@ export function registerApiKeyRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   app.post(
     "/v1/workspaces/:workspaceId/api-keys",
-    zValidator("json", CreateApiKeyRequest.omit({ workspaceId: true })),
+    zValidator("json", CreateApiKeyRequest.omit({ workspaceId: true }), refuseInvalidJson),
     async (c) => {
       const workspaceId = c.req.param("workspaceId");
       const authorization = await requireWorkspaceApiKeyControl(c, deps, workspaceId);
@@ -164,7 +168,12 @@ export function registerApiKeyRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.delete("/v1/workspaces/:workspaceId/api-keys/:apiKeyId", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     await requireWorkspaceApiKeyControl(c, deps, workspaceId);
-    return c.json(await revokeApiKey(deps.db, workspaceId, c.req.param("apiKeyId")));
+    const apiKeyId = z.string().uuid().safeParse(c.req.param("apiKeyId"));
+    const revoked = apiKeyId.success
+      ? await revokeApiKey(deps.db, workspaceId, apiKeyId.data)
+      : null;
+    if (!revoked) throw new HTTPException(404, { message: "API key not found" });
+    return c.json(revoked);
   });
 
   app.get("/v1/organizations/:organizationId/api-keys", async (c) => {
@@ -180,7 +189,7 @@ export function registerApiKeyRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   app.post(
     "/v1/organizations/:organizationId/api-keys",
-    zValidator("json", CreateOrganizationApiKeyRequest),
+    zValidator("json", CreateOrganizationApiKeyRequest, refuseInvalidJson),
     async (c) => {
       const organizationId = c.req.param("organizationId");
       const context = await requireAccessContext(c, deps);
@@ -248,7 +257,7 @@ export function registerApiKeyRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   app.patch(
     "/v1/organizations/:organizationId/api-keys/:apiKeyId",
-    zValidator("json", UpdateOrganizationApiKeyRequest),
+    zValidator("json", UpdateOrganizationApiKeyRequest, refuseInvalidJson),
     async (c) => {
       const organizationId = c.req.param("organizationId");
       const context = await requireAccessContext(c, deps);
@@ -257,7 +266,8 @@ export function registerApiKeyRoutes(app: Hono, deps: ApiRouteDeps): void {
       // A policy change is checked against the key's access as read here; the
       // write refuses it if that access changed in between.
       let checked: ApiKey | undefined;
-      if (control === "member_level" || body.policy) {
+      const limited = changesKeyWithinLimit(context, c.req.param("apiKeyId"));
+      if (control === "member_level" || body.policy || limited) {
         const existing = await getOrganizationApiKey(
           deps.db,
           organizationId,
@@ -265,6 +275,7 @@ export function registerApiKeyRoutes(app: Hono, deps: ApiRouteDeps): void {
         );
         if (!existing) throw new HTTPException(404, { message: "API key not found" });
         requireMemberLevelKey(control, existing);
+        if (limited) requireKeyWithinLimit(context, existing);
         if (
           control === "member_level" &&
           body.policy &&
@@ -314,7 +325,8 @@ export function registerApiKeyRoutes(app: Hono, deps: ApiRouteDeps): void {
     const organizationId = c.req.param("organizationId");
     const context = await requireAccessContext(c, deps);
     const control = requireOrganizationApiKeyControlPermission(context, organizationId);
-    if (control === "member_level") {
+    const limited = changesKeyWithinLimit(context, c.req.param("apiKeyId"));
+    if (control === "member_level" || limited) {
       const existing = await getOrganizationApiKey(
         deps.db,
         organizationId,
@@ -322,6 +334,7 @@ export function registerApiKeyRoutes(app: Hono, deps: ApiRouteDeps): void {
       );
       if (!existing) throw new HTTPException(404, { message: "API key not found" });
       requireMemberLevelKey(control, existing);
+      if (limited) requireKeyWithinLimit(context, existing);
     }
     const apiKey = await revokeOrganizationApiKey(deps.db, organizationId, c.req.param("apiKeyId"));
     if (!apiKey) {
@@ -421,6 +434,23 @@ function keyAccess(apiKey: ApiKey): OrganizationKeyAccess {
   };
 }
 
+/** True when this caller is limited to selected workspaces and this isn't its own key. */
+function changesKeyWithinLimit(context: AccessContext, apiKeyId: string): boolean {
+  return (
+    credentialWorkspaceLimit(context).kind !== "all" && authenticatedApiKeyId(context) !== apiKeyId
+  );
+}
+
+/** A credential limited to selected workspaces only changes keys that stay in them. */
+export function requireKeyWithinLimit(context: AccessContext, apiKey: ApiKey): void {
+  const { workspaceScope } = keyAccess(apiKey);
+  requireReachWithinLimit(
+    credentialWorkspaceLimit(context),
+    workspaceScope.kind === "all" ? null : workspaceScope.workspaceIds,
+    "This API key",
+  );
+}
+
 /** How a key's workspaces are named: every shared workspace, or selected ones. */
 type KeyScope = OrganizationKeyAccess["workspaceScope"];
 
@@ -428,7 +458,7 @@ type KeyScope = OrganizationKeyAccess["workspaceScope"];
  * What this caller can give an organization key (a permission, wherever a
  * scope reaches), or null for no limit: anything holding a literal
  * `account:admin` (the owner signed in, or an agent given the owner's
- * administration), or an organization key, whose limits stay
+ * administration in every workspace), or an organization key, whose limits stay
  * `ensureOrganizationPolicyDelegable`'s. The owner's agent without it gives
  * what its access setting allows. Anyone else gives what their own grants
  * could give (`organizationKeyCreatorGives`, shared with the form); an agent
@@ -441,9 +471,21 @@ function creatorGives(
   const held =
     context.accountGrants.find((candidate) => candidate.accountId === organizationId)
       ?.permissions ?? [];
-  // The owner, and anything acting with the owner's administration, is
-  // unchanged: setup flows have the owner's agents mint full keys.
-  if (held.includes("account:admin")) return null;
+  const setting = delegatedHumanAccessSetting(context);
+  const withinSetting = (permission: Permission, scope: KeyScope) =>
+    !setting ||
+    (hasPermission(setting.permissions, permission, "explicit") &&
+      (ORGANIZATION_KEY_ACCOUNT_PERMISSIONS.includes(permission) ||
+        (scope.kind === "all"
+          ? setting.workspaceScope.kind === "all"
+          : scope.workspaceIds.every((workspaceId) =>
+              organizationWorkspaceInScope(setting.workspaceScope, workspaceId),
+            ))));
+  // The owner, and anything acting with the owner's administration, gives any
+  // key: setup flows have the owner's agents mint full keys. An agent or
+  // personal key limited to selected workspaces stays within its setting.
+  if (held.includes("account:admin"))
+    return credentialWorkspaceLimit(context).kind === "all" ? null : withinSetting;
   // A full key holds key administration, which only the owner gives; an
   // explicit key keeps its exact policy ceiling. Both are unchanged.
   if (accountScopedApiKeyWorkspaceAuthority(context)) return null;
@@ -460,16 +502,6 @@ function creatorGives(
           permission !== "api_keys:manage" && permission !== "usage_allowances:manage",
       )
     : held;
-  const setting = delegatedHumanAccessSetting(context);
-  const withinSetting = (permission: Permission, scope: KeyScope) =>
-    !setting ||
-    (hasPermission(setting.permissions, permission, "explicit") &&
-      (ORGANIZATION_KEY_ACCOUNT_PERMISSIONS.includes(permission) ||
-        (scope.kind === "all"
-          ? setting.workspaceScope.kind === "all"
-          : scope.workspaceIds.every((workspaceId) =>
-              organizationWorkspaceInScope(setting.workspaceScope, workspaceId),
-            ))));
   // The owner holds everything, so their personal key or connected agent
   // without the owner's administration stays within its own setting only.
   if (holdsOrganizationOwnership(context, organizationId)) return withinSetting;

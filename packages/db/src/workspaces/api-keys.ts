@@ -410,7 +410,7 @@ export async function revokeApiKey(
   db: Database,
   workspaceId: string,
   apiKeyId: string,
-): Promise<ApiKey> {
+): Promise<ApiKey | null> {
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
     const [row] = await scopedDb
       .update(schema.apiKeys)
@@ -420,10 +420,7 @@ export async function revokeApiKey(
       })
       .where(and(eq(schema.apiKeys.workspaceId, workspaceId), eq(schema.apiKeys.id, apiKeyId)))
       .returning();
-    if (!row) {
-      throw new Error(`API key not found: ${apiKeyId}`);
-    }
-    return mapApiKey(row);
+    return row ? mapApiKey(row) : null;
   });
 }
 

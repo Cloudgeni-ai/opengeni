@@ -305,6 +305,10 @@ describe("turn-capacity Prometheus alerts", () => {
         ["opengeni_turn_worker_death_recoveries_total", 'outcome="exhausted"'],
       ],
       [
+        "OpenGeniTurnReturnedAttemptsExhausted",
+        ["opengeni_turn_returned_attempt_recoveries_total", 'outcome="exhausted"'],
+      ],
+      [
         "OpenGeniModelCallFailureRatioHigh",
         ["opengeni_model_calls_total", 'outcome="failed"', "sum by (provider)"],
       ],

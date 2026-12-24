@@ -76,6 +76,7 @@ export function buildDocumentsMcpServer(
   const server = new FirstPartyMcpServer(
     { name: "opengeni-knowledge", version: "2.0.0" },
     options.observability,
+    workspaceId,
     () =>
       turnPersonToolRefusal(
         grant && withheldFromTurnPerson(grant, "documents:search") ? "documents:search" : null,

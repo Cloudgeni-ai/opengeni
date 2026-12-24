@@ -8,7 +8,13 @@ import type {
 } from "@opengeni/contracts";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, rawRows, withWorkspaceRls, readInWorkspace } from "../database";
+import {
+  type Database,
+  rawRows,
+  readInWorkspace,
+  withSessionReadRls,
+  withWorkspaceRls,
+} from "../database";
 import { externalLinkWorkSnapshotIsLive } from "../external-link-work";
 import {
   type PrivateSubjectId,
@@ -371,7 +377,7 @@ export async function getSessionAuthorizationFactsBatch(
   const requestedSessionIds = [...new Set(input.sessionIds)];
   const callerSessionId = input.caller?.sessionId ?? null;
   const attemptId = input.caller?.attemptId ?? null;
-  return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+  return await withSessionReadRls(db, { workspaceId: input.workspaceId }, async (scopedDb) => {
     const rows = await rawRows<{
       requested_session_index: number | string;
       target_id: string | null;

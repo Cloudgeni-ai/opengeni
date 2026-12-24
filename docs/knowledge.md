@@ -799,8 +799,8 @@ future workflow exception on its chat or scheduled task in Agent learning.
 Already accepted legacy confirmations still use their original immutable proof.
 
 Pending native instruction proposals remain attached to their original inactive
-revisions. Already answered exact instruction confirmations can recover once
-through their original lifecycle. Old pending workspace preference proposals
+revisions. An exact instruction confirmation that was already answered can be
+finished once with `remember_confirm`, in a chat that still offers it. Old pending workspace preference proposals
 become inactive Skill folder revisions linked to the unchanged original revision;
 the converted folder needs normal Skill review, not the old text-only confirmation.
 

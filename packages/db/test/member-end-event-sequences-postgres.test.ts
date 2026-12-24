@@ -1,7 +1,8 @@
 // Removing or suspending a member writes events into several of their chats in
 // one routine: cancelled turns, an ended live call and revoked private access.
 // Each chat's events must stay numbered without a gap, and its event cursor
-// must end on the last of them.
+// must end on the last of them. A chat left without work must not keep a status
+// that says it has some.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
@@ -132,18 +133,25 @@ async function makePrivate(fixture: MemberFixture, sessionId: string): Promise<v
   });
 }
 
-async function queueTurn(fixture: MemberFixture, sessionId: string, position: number) {
+async function queueTurn(
+  fixture: MemberFixture,
+  sessionId: string,
+  position: number,
+  initiator = fixture.memberSubject,
+): Promise<string> {
+  const turnId = crypto.randomUUID();
   await shared!.admin`
     insert into session_turns (
       id, account_id, workspace_id, session_id, trigger_event_id, temporal_workflow_id, status,
       execution_generation, position, prompt, model, reasoning_effort, latency_mode,
       sandbox_backend, initiator_kind, initiator_subject_id, initiating_human_subject_id
     ) values (
-      ${crypto.randomUUID()}, ${fixture.accountId}, ${fixture.workspaceId}, ${sessionId},
+      ${turnId}, ${fixture.accountId}, ${fixture.workspaceId}, ${sessionId},
       ${crypto.randomUUID()}, ${`sequence-${crypto.randomUUID()}`}, 'queued', 1, ${position},
       'member work', 'test-model', 'medium', 'standard', 'none', 'subject',
-      ${fixture.memberSubject}, ${fixture.memberSubject}
+      ${initiator}, ${initiator}
     )`;
+  return turnId;
 }
 
 async function startLiveCall(fixture: MemberFixture, sessionId: string): Promise<void> {
@@ -173,6 +181,48 @@ async function eventTypes(sessionId: string): Promise<string[]> {
   return events.map((event) => event.type);
 }
 
+type Ending = "removed from the workspace" | "suspended in the organization";
+
+async function endAccess(fixture: MemberFixture, ending: Ending): Promise<void> {
+  if (ending === "removed from the workspace") {
+    const removed = await removeWorkspaceMember(client.db, {
+      accountId: fixture.accountId,
+      workspaceId: fixture.workspaceId,
+      actorSubjectId: fixture.ownerSubject,
+      targetSubjectId: fixture.memberSubject,
+    });
+    expect(removed).toBe(true);
+  } else {
+    const suspended = await updateOrganizationMember(client.db, {
+      organizationId: fixture.accountId,
+      actorSubjectId: fixture.ownerSubject,
+      operationId: crypto.randomUUID(),
+      membershipId: fixture.membership.id,
+      transition: {
+        kind: "suspend",
+        expectedAuthorizationRevision: fixture.membership.authorizationRevision,
+        operationId: crypto.randomUUID(),
+      },
+    });
+    expect(suspended.status).toBe("suspended");
+  }
+}
+
+/** What the chat says about itself, and the last status it announced. */
+async function chatState(sessionId: string) {
+  const [row] = await shared!.admin<
+    { status: string; active: string | null; announced: string | null }[]
+  >`
+    select status, active_turn_id as active, (
+      select payload ->> 'status' from session_events event
+      where event.session_id = session.id and event.type = 'session.status.changed'
+        and event.payload ->> 'reason' = 'authority_changed'
+      order by event.sequence desc limit 1
+    ) as announced
+    from sessions session where id = ${sessionId}`;
+  return row;
+}
+
 describe("events written when a member's access ends", () => {
   test.each(["removed from the workspace", "suspended in the organization"] as const)(
     "a member %s leaves every chat numbered without a gap",
@@ -190,42 +240,86 @@ describe("events written when a member's access ends", () => {
       await startLiveCall(fixture, callChat);
       await startLiveCall(fixture, privateChat);
       const chats = [teamChat, callChat, privateChat];
+      await shared!.admin`update sessions set status = 'queued' where id = any(${chats}::uuid[])`;
       const before = await Promise.all(chats.map(eventTypes));
 
-      if (ending === "removed from the workspace") {
-        const removed = await removeWorkspaceMember(client.db, {
-          accountId: fixture.accountId,
-          workspaceId: fixture.workspaceId,
-          actorSubjectId: fixture.ownerSubject,
-          targetSubjectId: fixture.memberSubject,
-        });
-        expect(removed).toBe(true);
-      } else {
-        const suspended = await updateOrganizationMember(client.db, {
-          organizationId: fixture.accountId,
-          actorSubjectId: fixture.ownerSubject,
-          operationId: crypto.randomUUID(),
-          membershipId: fixture.membership.id,
-          transition: {
-            kind: "suspend",
-            expectedAuthorizationRevision: fixture.membership.authorizationRevision,
-            operationId: crypto.randomUUID(),
-          },
-        });
-        expect(suspended.status).toBe("suspended");
-      }
+      await endAccess(fixture, ending);
 
       const added = (await Promise.all(chats.map(eventTypes))).map((types, index) =>
         types.slice(before[index]!.length),
       );
-      expect(added[0]).toEqual(["turn.cancelled", "turn.cancelled"]);
+      expect(added[0]).toEqual(["turn.cancelled", "turn.cancelled", "session.status.changed"]);
       const access =
         ending === "removed from the workspace"
           ? "session.authority.revoked"
           : "session.authority.suspended";
       for (const own of [added[1]!, added[2]!]) {
-        expect([...own].sort()).toEqual([access, "session.realtime.ended", "turn.cancelled"]);
+        expect([...own].sort()).toEqual([
+          access,
+          "session.realtime.ended",
+          "session.status.changed",
+          "turn.cancelled",
+        ]);
       }
+    },
+    120_000,
+  );
+
+  test.each(["removed from the workspace", "suspended in the organization"] as const)(
+    "a member %s leaves each chat with the status of what is left in it",
+    async (ending) => {
+      if (!shared) return;
+      const fixture = await memberFixture();
+      const chats: Record<string, string> = {};
+      const start = async (label: string, status: string) => {
+        const sessionId = await chat(fixture, fixture.ownerSubject);
+        await shared!.admin`update sessions set status = ${status} where id = ${sessionId}`;
+        chats[label] = sessionId;
+        return sessionId;
+      };
+      const activate = async (sessionId: string, turnId: string, status: string) => {
+        await shared!.admin`update session_turns set status = ${status} where id = ${turnId}`;
+        await shared!.admin`
+          update sessions set active_turn_id = ${turnId}, status = ${status}
+          where id = ${sessionId}`;
+      };
+      await queueTurn(fixture, await start("nothing left", "queued"), 1);
+      const waiting = await start("somebody else waits", "queued");
+      await queueTurn(fixture, waiting, 1);
+      await queueTurn(fixture, waiting, 2, fixture.ownerSubject);
+      const working = await start("somebody else is at work", "queued");
+      const theirs = await queueTurn(fixture, working, 1, fixture.ownerSubject);
+      await queueTurn(fixture, working, 2);
+      await activate(working, theirs, "requires_action");
+      const active = await start("the member's turn was active", "queued");
+      await activate(active, await queueTurn(fixture, active, 1), "requires_action");
+      const handedOn = await start("the next one waits", "queued");
+      await activate(handedOn, await queueTurn(fixture, handedOn, 1), "waiting_capacity");
+      await queueTurn(fixture, handedOn, 2, fixture.ownerSubject);
+      await queueTurn(fixture, await start("already idle", "idle"), 1);
+      await queueTurn(fixture, await start("untouched", "queued"), 1, fixture.ownerSubject);
+
+      await endAccess(fixture, ending);
+
+      const left = Object.fromEntries(
+        await Promise.all(
+          Object.entries(chats).map(async ([label, id]) => [label, await chatState(id)] as const),
+        ),
+      );
+      expect(left).toEqual({
+        "nothing left": { status: "idle", active: null, announced: "idle" },
+        "somebody else waits": { status: "queued", active: null, announced: null },
+        "somebody else is at work": {
+          status: "requires_action",
+          active: theirs,
+          announced: null,
+        },
+        "the member's turn was active": { status: "idle", active: null, announced: "idle" },
+        "the next one waits": { status: "queued", active: null, announced: "queued" },
+        "already idle": { status: "idle", active: null, announced: null },
+        untouched: { status: "queued", active: null, announced: null },
+      });
+      for (const id of Object.values(chats)) await eventTypes(id);
     },
     120_000,
   );

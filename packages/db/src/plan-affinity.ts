@@ -21,7 +21,13 @@ import type { PgTransactionConfig } from "drizzle-orm/pg-core";
  * values. One that reads a search text, or a date window whose size decides
  * between two indexes, needs its values to plan and must stay out.
  */
-export type PlanFamily = "session-list" | "agent-step";
+export type PlanFamily =
+  | "session-list"
+  | "agent-step"
+  /** Reads of a chat, its access or its running turn, every row found by id. */
+  | "session-read"
+  /** The integrations installed in a workspace: a dozen tables, dear to plan. */
+  | "integration-list";
 
 export type RlsTransactionConfig = PgTransactionConfig & {
   planFamily?: PlanFamily;

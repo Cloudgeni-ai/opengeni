@@ -1,5 +1,9 @@
 import type { Settings } from "@opengeni/config";
-import { agentBackgroundCommandDeps, backgroundCommandWakeSender } from "@opengeni/core";
+import {
+  agentBackgroundCommandDeps,
+  backgroundCommandWakeSender,
+  waitingConnectionInstance,
+} from "@opengeni/core";
 import {
   type EnrollmentRecord,
   getLiveEnrollmentConnection,
@@ -366,6 +370,11 @@ export async function establishSelfhostedTurnSession(
         workspaceRoot: resolveConnectedMachineWorkspaceRoot(binding.workspaceRoot, args.workingDir),
       };
     },
+    waitingConnectionInstance: async () =>
+      await waitingConnectionInstance(db, {
+        workspaceId: args.controlWorkspaceId ?? args.workspaceId,
+        enrollmentId: args.agentId,
+      }),
     ...agentBackgroundCommandDeps(db, bus, {
       accountId: args.accountId,
       workspaceId: args.workspaceId,

@@ -64,65 +64,68 @@ async function fixture(child = false) {
     });
   const parent = await create();
   const session = child ? await create(parent.id) : parent;
-  await withWorkspaceSubjectSessionActivityRls(client.db, workspaceId, grant.subjectId, (db) =>
-    db.transaction((tx) =>
-      submitHumanPromptInTransaction(tx as unknown as typeof db, {
-        accountId: grant.accountId,
-        workspaceId,
-        sessionId: session.id,
-        subjectId: grant.subjectId,
-        actor: { type: "human", subjectId: grant.subjectId },
-        operationKey: crypto.randomUUID(),
-        delivery: "send",
-        text: "continue only the exact accepted turn",
-        resources: [],
-        reasoningEffortFallback: "low",
-        source: "user",
+  const own = async (owner: typeof parent) => {
+    await withWorkspaceSubjectSessionActivityRls(client.db, workspaceId, grant.subjectId, (db) =>
+      db.transaction((tx) =>
+        submitHumanPromptInTransaction(tx as unknown as typeof db, {
+          accountId: grant.accountId,
+          workspaceId,
+          sessionId: owner.id,
+          subjectId: grant.subjectId,
+          actor: { type: "human", subjectId: grant.subjectId },
+          operationKey: crypto.randomUUID(),
+          delivery: "send",
+          text: "continue only the exact accepted turn",
+          resources: [],
+          reasoningEffortFallback: "low",
+          source: "user",
+        }),
+      ),
+    );
+    const proof: ReconcileSettledSessionAttemptInput = {
+      accountId: grant.accountId,
+      workspaceId,
+      sessionId: owner.id,
+      turnId: "",
+      attemptId: crypto.randomUUID(),
+      executionGeneration: 1,
+      temporalWorkflowId: `session-${owner.id}`,
+      temporalWorkflowRunId: crypto.randomUUID(),
+      temporalActivityId: crypto.randomUUID(),
+      activitySettled: true,
+      maxRedispatches: 3,
+    };
+    const claim = await claimSessionWorkForAttempt(client.db, workspaceId, {
+      sessionId: owner.id,
+      workflowId: proof.temporalWorkflowId,
+      workflowRunId: proof.temporalWorkflowRunId,
+      dispatchId: proof.temporalActivityId,
+      attemptId: proof.attemptId,
+      trigger: { kind: "next" },
+    });
+    if (claim.action !== "claimed") throw new Error("Missing exact original owner");
+    proof.turnId = claim.turn.id;
+    proof.executionGeneration = claim.turn.executionGeneration;
+    await installOrReadTurnExecutionPolicyForAttempt(client.db, {
+      ...proof,
+      policyForAbsent: TurnExecutionPolicyV1.parse({
+        schemaVersion: 1,
+        productModelId: "scripted-model",
+        requestedModelId: null,
+        modelSource: "deployment",
+        reasoningEffort: "low",
+        reasoningSource: "deployment",
+        providerId: "scripted-provider",
+        upstreamModelId: "scripted-upstream",
+        wireApi: "responses",
+        credentialSource: { kind: "deployment", mechanism: "api_key" },
+        billing: { upstreamPayer: "deployment", metering: "opengeni_credits" },
+        definitionVersion: `sha256:${"a".repeat(64)}`,
       }),
-    ),
-  );
-  const proof: ReconcileSettledSessionAttemptInput = {
-    accountId: grant.accountId,
-    workspaceId,
-    sessionId: session.id,
-    turnId: "",
-    attemptId: crypto.randomUUID(),
-    executionGeneration: 1,
-    temporalWorkflowId: `session-${session.id}`,
-    temporalWorkflowRunId: crypto.randomUUID(),
-    temporalActivityId: crypto.randomUUID(),
-    activitySettled: true,
-    maxRedispatches: 3,
+    });
+    return { proof, turn: claim.turn };
   };
-  const claim = await claimSessionWorkForAttempt(client.db, workspaceId, {
-    sessionId: session.id,
-    workflowId: proof.temporalWorkflowId,
-    workflowRunId: proof.temporalWorkflowRunId,
-    dispatchId: proof.temporalActivityId,
-    attemptId: proof.attemptId,
-    trigger: { kind: "next" },
-  });
-  if (claim.action !== "claimed") throw new Error("Missing exact original owner");
-  proof.turnId = claim.turn.id;
-  proof.executionGeneration = claim.turn.executionGeneration;
-  await installOrReadTurnExecutionPolicyForAttempt(client.db, {
-    ...proof,
-    policyForAbsent: TurnExecutionPolicyV1.parse({
-      schemaVersion: 1,
-      productModelId: "scripted-model",
-      requestedModelId: null,
-      modelSource: "deployment",
-      reasoningEffort: "low",
-      reasoningSource: "deployment",
-      providerId: "scripted-provider",
-      upstreamModelId: "scripted-upstream",
-      wireApi: "responses",
-      credentialSource: { kind: "deployment", mechanism: "api_key" },
-      billing: { upstreamPayer: "deployment", metering: "opengeni_credits" },
-      definitionVersion: `sha256:${"a".repeat(64)}`,
-    }),
-  });
-  return { grant, parent, session, proof, turn: claim.turn };
+  return { grant, parent, session, create, own, ...(await own(session)) };
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
@@ -237,6 +240,55 @@ async function writer(ctx: Fixture, kind: "unknown" | "retained" | "process-chil
 }
 
 describe("exact settled-current-owner reconciliation", () => {
+  test("a descendant that is still stopping does not hold back its parent's recovery", async () => {
+    const ctx = await fixture();
+    const child = await ctx.create(ctx.session.id);
+    await ctx.own(child);
+    await withWorkspaceSubjectSessionActivityRls(
+      client.db,
+      ctx.proof.workspaceId,
+      ctx.grant.subjectId,
+      (db) =>
+        db.transaction((tx) =>
+          mutateSessionControlInTransaction(tx as unknown as typeof db, {
+            accountId: ctx.grant.accountId,
+            workspaceId: ctx.proof.workspaceId,
+            sessionId: child.id,
+            actor: { type: "human", subjectId: ctx.grant.subjectId },
+            operationKey: crypto.randomUUID(),
+            action: "pause",
+          }),
+        ),
+    );
+    expect(await reconcileSettledSessionAttempt(client.db, ctx.proof)).toMatchObject({
+      action: "recovering",
+    });
+
+    // Its own interruption still does.
+    const interrupted = await fixture();
+    await withWorkspaceSubjectSessionActivityRls(
+      client.db,
+      interrupted.proof.workspaceId,
+      interrupted.grant.subjectId,
+      async (db) => {
+        for (const action of ["pause", "resume"] as const)
+          await db.transaction((tx) =>
+            mutateSessionControlInTransaction(tx as unknown as typeof db, {
+              accountId: interrupted.grant.accountId,
+              workspaceId: interrupted.proof.workspaceId,
+              sessionId: interrupted.session.id,
+              actor: { type: "human", subjectId: interrupted.grant.subjectId },
+              operationKey: crypto.randomUUID(),
+              action,
+            }),
+          );
+      },
+    );
+    expect(await reconcileSettledSessionAttempt(client.db, interrupted.proof)).toMatchObject({
+      action: "stale",
+    });
+  });
+
   test("concurrent settled proofs close one exact owner, retain wake debt and claim one same-turn successor", async () => {
     const ctx = await fixture();
     const before = await authorityRow(ctx);

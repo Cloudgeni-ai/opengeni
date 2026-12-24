@@ -233,18 +233,32 @@ below the permission check:
 - Their [personal instructions](workspace-instruction-policies.md) are left out.
 - In a chat that learns for them, no Knowledge is read or written. A chat that
   learns for the workspace holds only its shared Knowledge.
+- Their Only me schedules, with the prompt, Sites, agents and event sources, and
+  their own sidebar, read as if they didn't exist: in lists, details, a chat's
+  facts and by name. Only me documents, spreadsheets and presentations don't open
+  either. What the turn still makes belongs to the person, and is Only me where
+  it would have been.
+- A repository can't be watched through their own GitHub connection, and their
+  own event sources can't be added.
 - Their Only me files are neither listed nor opened by id. Files already in the
   chat stay readable there, and files the chat still makes stay private to them.
 - A host or [credential provider](workspace-integrations.md) that gives the turn
   credentials isn't told who they were, so it can't give their own. Workspace
   credentials still work.
+- MCP servers aren't told who they were either (`_meta.opengeni`), from the next
+  turn on.
 
 Nothing already sent to the model changes, nothing is deleted, and everything
 applies again once the person is back.
 
-One rule decides this, in `packages/db/src/private-subject.ts`. It answers with
+One rule decides this: the database function `opengeni_private.private_subject`
+(migration 2126), which `packages/db/src/private-subject.ts` puts in statements
+and the check on Only me documents calls. It answers with
 the person whose private things may be read, or null, inside the statement that
 already proves the live attempt, so it costs no extra round trip and access lost
 during a turn counts from the next tool call or API request. Readers of private
 things take that answer as a `PrivateSubjectId`; the raw person id of a turn
 does not type-check there. A new reader of private things should do the same.
+A request about something with an audience carries both (`AudienceSubjects`):
+`subjectId`, the person, for what they own, may change and are limited to, and
+`privateSubject` for what may be read.
