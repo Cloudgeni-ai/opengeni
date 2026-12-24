@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { AnthropicRequestError, ModelStreamIdleTimeoutError } from "@opengeni/runtime";
+import {
+  AnthropicRequestError,
+  AnthropicStreamInterruptedError,
+  ModelStreamIdleTimeoutError,
+} from "@opengeni/runtime";
 import {
   agentRunFailurePayload,
   agentRunRecoveryFailurePayload,
@@ -125,6 +129,18 @@ test("exhaustion names the model, the provider condition and the remedies", () =
     lastRetryableError: "Claude request failed (HTTP 503)",
   });
   expect(failure.error).not.toMatch(/upstream dependency/);
+});
+
+test("a turn whose every response was cut off says so in its final error", () => {
+  const failure = agentRunFailurePayload(
+    new AnthropicStreamInterruptedError("The stream ended without its final event"),
+  );
+  expect(failure).toMatchObject({ providerCondition: "incomplete" });
+  expect(
+    providerRecoveryExhaustedFailure(withModelRoutePresentation(failure, route), exhausted()).error,
+  ).toBe(
+    "Claude Opus 5.5's response was cut off at the provider (Amazon Bedrock). Retried 5 times without success. Try again in a few minutes, or switch to another model.",
+  );
 });
 
 test("exhaustion copy degrades gracefully without labels and for non-model dependencies", () => {
