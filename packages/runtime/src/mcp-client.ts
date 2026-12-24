@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import type { MCPServerStreamableHttp } from "@openai/agents";
 import { McpToolListRepair } from "./mcp-list-repair";
+import { inspectMcpTransportError } from "./mcp/transport-errors";
 
 type MCPServerStreamableHttpOptions = ConstructorParameters<typeof MCPServerStreamableHttp>[0];
 
@@ -9,6 +10,8 @@ const toolCallObservations = new AsyncLocalStorage<McpToolCallObservation>();
 
 export class McpToolCallObservation {
   wireInvalidParams = false;
+  /** The server answered that it did not run the call. */
+  refused = false;
   readonly cleanups: Array<() => void> = [];
 
   run<T>(call: () => T): T {
@@ -18,6 +21,16 @@ export class McpToolCallObservation {
   close(): void {
     for (const cleanup of this.cleanups.splice(0)) cleanup();
   }
+}
+
+/** An HTTP answer that refuses the request; a 408 can also come from work that took too long. */
+function refusedByHttpStatus(error: unknown): boolean {
+  const { complete, httpStatuses } = inspectMcpTransportError(error);
+  return (
+    complete &&
+    httpStatuses.length > 0 &&
+    httpStatuses.every((status) => status >= 400 && status < 500 && status !== 408)
+  );
 }
 
 /**
@@ -40,6 +53,16 @@ let observedMcpClientModule: Promise<McpClientModule> | undefined;
 
 function loadMcpClientModule(): Promise<McpClientModule> {
   return (observedMcpClientModule ??= import("@modelcontextprotocol/client").then((sdk) => {
+    // The protocol's own answers for a request the server did not run.
+    const refusals = new Set<number>([
+      sdk.ProtocolErrorCode.ParseError,
+      sdk.ProtocolErrorCode.InvalidRequest,
+      sdk.ProtocolErrorCode.MethodNotFound,
+      sdk.ProtocolErrorCode.InvalidParams,
+      sdk.ProtocolErrorCode.MissingRequiredClientCapability,
+      sdk.ProtocolErrorCode.UnsupportedProtocolVersion,
+      sdk.ProtocolErrorCode.UrlElicitationRequired,
+    ]);
     // The SDK uses Invalid params for local output-schema failures too, and
     // converts both into the same thrown error shape. Observe only a matching
     // response before the SDK handles it, without changing the message or error.
@@ -56,26 +79,34 @@ function loadMcpClientModule(): Promise<McpClientModule> {
         this.toolCalls.delete(message.id);
         observation.wireInvalidParams =
           "error" in message && message.error.code === sdk.ProtocolErrorCode.InvalidParams;
+        observation.refused = "error" in message && refusals.has(message.error.code);
       };
 
-      override send(...args: Parameters<StreamableHTTPClientTransport["send"]>) {
+      override async send(...args: Parameters<StreamableHTTPClientTransport["send"]>) {
         const [message] = args;
         this.toolLists.sent(message);
         const scope = toolCallObservations.getStore();
         if (
-          scope &&
-          !Array.isArray(message) &&
-          sdk.isJSONRPCRequest(message) &&
-          message.method === "tools/call"
+          !scope ||
+          Array.isArray(message) ||
+          !sdk.isJSONRPCRequest(message) ||
+          message.method !== "tools/call"
         ) {
-          const { id } = message;
-          scope.wireInvalidParams = false;
-          this.toolCalls.set(id, scope);
-          scope.cleanups.push(() => {
-            if (this.toolCalls.get(id) === scope) this.toolCalls.delete(id);
-          });
+          return await super.send(...args);
         }
-        return super.send(...args);
+        const { id } = message;
+        scope.wireInvalidParams = false;
+        scope.refused = false;
+        this.toolCalls.set(id, scope);
+        scope.cleanups.push(() => {
+          if (this.toolCalls.get(id) === scope) this.toolCalls.delete(id);
+        });
+        try {
+          await super.send(...args);
+        } catch (error) {
+          scope.refused = refusedByHttpStatus(error);
+          throw error;
+        }
       }
     }
     return { ...sdk, StreamableHTTPClientTransport: ObservedTransport };

@@ -138,6 +138,7 @@ import {
   mcpContentAsResult,
   mcpThrownToolCallOutcome,
   mcpToolOutcomeUncertainContent,
+  markMcpCallRefused,
   mcpToolUnavailableContent,
   recoverableIntegrationFailure,
   stripFirstPartyArgumentRejection,
@@ -1386,6 +1387,7 @@ export class PrefixedMcpServer implements MCPServer {
       return result;
     } catch (error) {
       this.evictCachedToolList();
+      if (toolCallObservation?.refused) markMcpCallRefused(error);
       // Not a provider failure: the choice text is the result, never "unavailable".
       if (isMcpAccountParameterChoiceError(error)) throw error;
       if (isRunMcpCredentialError(error)) {
