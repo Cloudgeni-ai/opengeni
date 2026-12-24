@@ -1685,6 +1685,8 @@ a `createDb` handle with `max: 1`, and `probeTimeoutMs` is the probes' timeout
 dependencies, and close it after they stop. Without it readiness works as before.
 For an API whose requests use another pool, also pass `askShared`, one query on
 that pool: after a replacement, readiness then waits until that pool answers.
+Opengeni's own images patch the `postgres` driver. With the unpatched package a
+replaced connection stays open until its peer closes it; readiness still recovers.
 
 ### Temporal transport
 

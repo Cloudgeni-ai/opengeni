@@ -667,7 +667,8 @@ function abortableQuery<T extends postgres.Row[]>(
           signal.throwIfAborted();
           let cancellation: Promise<void> | undefined;
           const abort = () => {
-            cancellation = query.cancel();
+            // Without our driver patch, as in an embedding host, this is null.
+            cancellation = Promise.resolve(query.cancel());
             // Observe a failed cancel immediately; the query still must settle.
             void cancellation.catch(() => {});
           };

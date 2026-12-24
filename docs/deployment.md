@@ -1247,7 +1247,7 @@ readiness connection, and for a few seconds around a replacement up to three
 (the old one, its cancel request and the new one).
 
 The API's runtime connections may have died the same way. After a replacement
-an API pod is therefore ready again only once its runtime pool has finished a
+an API pod is therefore ready again only once its runtime pool has started a
 transaction or answered `select 1`, or once the replaced connection answers
 after all. Until then a probe may ask it again after 8 seconds, then after twice
 as long each time; after one answer it asks nothing more. The pod keeps the

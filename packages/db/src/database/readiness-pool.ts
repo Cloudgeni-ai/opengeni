@@ -93,10 +93,11 @@ export function createReadinessPool(
   /** The doubt this replacement raised, unless there already is one. */
   const doubtShared = (at: number) => {
     if (!options.askShared || doubt) return undefined;
-    const { promise, resolve } = Promise.withResolvers<void>();
+    let clear!: () => void;
+    const cleared = new Promise<void>((resolve) => (clear = resolve));
     doubt = {
-      cleared: promise,
-      clear: resolve,
+      cleared,
+      clear,
       nextAskAt: at,
       interval: READINESS_SHARED_ASK_MIN_INTERVAL_MS,
     };

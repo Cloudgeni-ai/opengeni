@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sql } from "drizzle-orm";
+import createPostgresClient from "postgres";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { startSilentProxy, type SilentProxy } from "@opengeni/testing/silent-proxy";
 import {
@@ -70,6 +71,36 @@ async function eventually(holds: () => boolean | Promise<boolean>) {
 }
 
 describe("readiness connection", () => {
+  test("a driver whose cancel returns nothing does not crash the process", async () => {
+    // Embedding hosts install `postgres` without our patch: its cancel returns null.
+    const probeSql = createPostgresClient(shared.appUrl, { max: 1 });
+    const prototype = Object.getPrototypeOf(probeSql`select 1`) as { cancel: () => unknown };
+    const cancel = prototype.cancel;
+    let cancelled = 0;
+    prototype.cancel = function (this: unknown) {
+      cancelled += 1;
+      void Promise.resolve(cancel.call(this)).catch(() => undefined);
+      return null;
+    };
+    try {
+      await withPool(async ({ pool }) => {
+        let slow = true;
+        const check = pool.check((db) => async () => {
+          await db.transaction(async (tx) => {
+            await tx.execute(slow ? sql`select pg_sleep(20)` : sql`select 1`);
+          });
+        });
+        expect(await probe(check)).toBe("timed out");
+        slow = false;
+        expect(await eventually(async () => (await probe(check)) === "ready")).toBe(true);
+        expect(cancelled).toBe(1);
+      });
+    } finally {
+      prototype.cancel = cancel;
+      await probeSql.end();
+    }
+  }, 30_000);
+
   test("a silent peer fails one probe; the next is ready on a new connection", async () => {
     await withPool(async ({ proxy, pool }) => {
       expect(await probe(pool.ping)).toBe("ready");
