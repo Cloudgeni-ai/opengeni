@@ -231,9 +231,9 @@ describe("unified Knowledge storage", () => {
         authorization.grant,
         task.id,
         { name: "Must roll back" },
+        restoreState,
         {
           authorization,
-          restoreState,
           request: {
             scope: "workspace",
             operationId: crypto.randomUUID(),
@@ -251,9 +251,9 @@ describe("unified Knowledge storage", () => {
       authorization.grant,
       task.id,
       { name: "Reviewed ingestion" },
+      restoreState,
       {
         authorization,
-        restoreState,
         request: {
           scope: "workspace",
           operationId: crypto.randomUUID(),

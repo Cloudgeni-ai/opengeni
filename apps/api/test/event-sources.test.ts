@@ -77,6 +77,7 @@ import {
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
 import {
   addMcpEventSource,
+  ScheduledTaskScheduleRefusedError,
   pumpDueEventSourceFeeds,
   pumpDueMcpEventSubscriptions,
 } from "@opengeni/core";
@@ -574,6 +575,252 @@ describe("event sources", () => {
     await dispatch();
     expect(started).toHaveLength(2);
     expect((await read()).events.completedAt).not.toBeNull();
+  });
+
+  describe("an edit the scheduler refuses", () => {
+    /** An orders source, its automation, and a scheduler that refuses each write. */
+    async function refusedEdits(events: Record<string, unknown> | undefined) {
+      const f = await fixture({ enabled: true });
+      const { source, signingSecret } = await f.json(
+        await f.app.request(f.sources, {
+          method: "POST",
+          headers: f.owner.headers,
+          body: JSON.stringify({ kind: "webhook", adapter: "standard", name: "Orders" }),
+        }),
+      );
+      const trigger = (type: string, conditions: unknown[] = []) => ({
+        sourceId: source.id,
+        eventTypes: [type],
+        conditions,
+      });
+      const { id } = await f.json(
+        await f.createAutomation(
+          f.owner.headers,
+          events && {
+            ...events,
+            triggers: (events.triggers as string[]).map((type) => trigger(type)),
+          },
+        ),
+      );
+      const started: EventOccurrenceToStart[] = [];
+      const dispatch = async () => {
+        await makeDue(f.workspace.id);
+        await dispatchDueEventTriggers({
+          db: db.db,
+          settings: f.settings,
+          bus: f.bus,
+          startRun: async (occurrence) => {
+            if (occurrence.workspaceId === f.workspace.id) started.push(occurrence);
+          },
+        });
+      };
+      const send = async (type: string) =>
+        expect(
+          (
+            await f.deliver(
+              source.webhookUrl,
+              signingSecret,
+              JSON.stringify({ type, data: { id: crypto.randomUUID() } }),
+            )
+          ).status,
+        ).toBe(200);
+      /** What the edit can change, as stored; the dispatcher's own columns apart. */
+      const stored = async () => {
+        const [row] = await shared.admin`
+          select (select to_jsonb(settings) - '{updated_at,dispatch_due_at,dispatch_start_deadline_at}'::text[]
+              from scheduled_task_event_settings settings where task_id = ${id}) as settings,
+            (select jsonb_agg(to_jsonb(trigger) order by position)
+              from event_triggers trigger where task_id = ${id}) as triggers`;
+        return row!;
+      };
+      const waiting = async () =>
+        (
+          await shared.admin<{ type: string }[]>`
+            select event.type from scheduled_task_event_inbox inbox
+            join inbound_events event on event.id = inbox.event_id
+            where inbox.task_id = ${id} and inbox.status = 'pending' order by event.type`
+        ).map((row) => row.type);
+      /** Refuses the next writes, after `meanwhile` ran on the saved edit. */
+      const refuse = (meanwhile: () => Promise<unknown> = noop) => {
+        f.dependencies.workflowClient.syncScheduledTask = async ({ onFailure }) => {
+          await meanwhile();
+          const refusal = await db.db.transaction(
+            async (tx) =>
+              (await onFailure?.(
+                tx as never,
+                new ScheduledTaskScheduleRefusedError(new Error("too many schedules")),
+              )) ?? null,
+          );
+          if (refusal) throw refusal;
+        };
+      };
+      const request = (
+        path: string,
+        method: "PATCH" | "POST",
+        body: unknown,
+        headers = f.owner.headers,
+      ) =>
+        f.app.request(`${f.tasks}/${id}${path}`, { method, headers, body: JSON.stringify(body) });
+      const refused = async (response: Response) => {
+        expect(response.status).toBe(503);
+        expect((await f.json(response)).error.message).toContain("was not saved");
+      };
+      return {
+        ...{ f, id: id as string, trigger, started, dispatch, send, stored, waiting },
+        ...{ refuse, request, refused },
+      };
+    }
+
+    test("keeps its event triggers, and an event only the refused edit asked for starts nothing", async () => {
+      const t = await refusedEdits({
+        triggers: ["order.created", "order.paid"],
+        maxRunsPerHour: 7,
+        quietSeconds: 60,
+      });
+      const before = await t.stored();
+      let edited: unknown;
+      t.refuse(async () => {
+        edited = await t.stored();
+        await t.send("order.refunded");
+        await t.send("order.created");
+        expect(await t.waiting()).toEqual(["order.created", "order.refunded"]);
+      });
+      await t.refused(
+        await t.request("", "PATCH", {
+          events: {
+            // The first trigger hears more, the second something else, a third is new.
+            triggers: [
+              { ...t.trigger("order.created"), eventTypes: ["order.created", "order.refunded"] },
+              t.trigger("order.shipped"),
+              t.trigger("order.lost"),
+            ],
+            maxRunsPerHour: 9,
+            runPerSubject: true,
+            quietSeconds: 120,
+          },
+        }),
+      );
+      expect(edited).not.toEqual(before);
+      expect(await t.stored()).toEqual(before);
+      expect(await t.waiting()).toEqual(["order.created"]);
+      await t.send("order.paid");
+      expect(await t.waiting()).toEqual(["order.created", "order.paid"]);
+    });
+
+    test("an event that a trigger the edit left alone heard still starts its run", async () => {
+      const t = await refusedEdits({ triggers: ["stock.low"] });
+      // This one waited before the edit, and only an earlier trigger still heard it.
+      await t.send("stock.low");
+      const saved = await t.request("", "PATCH", { events: { triggers: [t.trigger("order.*")] } });
+      expect(saved.status).toBe(200);
+      t.refuse(() => t.send("order.created"));
+      await t.refused(
+        await t.request("", "PATCH", {
+          events: { triggers: [t.trigger("order.*"), t.trigger("invoice.paid")] },
+        }),
+      );
+      expect(await t.waiting()).toEqual(["order.created", "stock.low"]);
+      await t.dispatch();
+      expect(t.started).toHaveLength(1);
+    });
+
+    test("removing the triggers is undone, and the event that waited still starts its run", async () => {
+      const t = await refusedEdits({ triggers: ["order.created"] });
+      await t.send("order.created");
+      const before = await t.stored();
+      t.refuse(async () => {
+        expect(await t.stored()).toEqual({ settings: null, triggers: null });
+        expect(await t.waiting()).toEqual([]);
+      });
+      await t.refused(await t.request("", "PATCH", { events: { triggers: [] } }));
+      expect(await t.stored()).toEqual(before);
+      expect(await t.waiting()).toEqual(["order.created"]);
+      await t.dispatch();
+      expect(t.started).toHaveLength(1);
+    });
+
+    test("adding the first triggers is undone, with the event they heard", async () => {
+      const t = await refusedEdits(undefined);
+      t.refuse(() => t.send("order.created"));
+      await t.refused(
+        await t.request("", "PATCH", { events: { triggers: [t.trigger("order.created")] } }),
+      );
+      expect(await t.stored()).toEqual({ settings: null, triggers: null });
+      expect(await t.waiting()).toEqual([]);
+    });
+
+    test("a source removed since takes its trigger along, and the rest is put back", async () => {
+      const t = await refusedEdits({ triggers: ["order.created"], maxRunsPerHour: 7 });
+      t.refuse(
+        () => shared.admin`delete from event_sources where workspace_id = ${t.f.workspace.id}`,
+      );
+      await t.refused(await t.request("", "PATCH", { events: { triggers: [] } }));
+      expect(await t.stored()).toMatchObject({
+        settings: { max_runs_per_hour: 7 },
+        triggers: null,
+      });
+    });
+
+    test("a run-once automation that has run stays finished, whoever turned it on again", async () => {
+      const t = await refusedEdits({ triggers: ["order.created"], once: true });
+      await t.send("order.created");
+      await t.dispatch();
+      const before = await t.stored();
+      expect(before.settings.completed_at).not.toBeNull();
+      t.refuse(async () => expect((await t.stored()).settings.completed_at).toBeNull());
+
+      await t.refused(await t.request("/resume", "POST", {}));
+      expect(await t.stored()).toEqual(before);
+      // An admin turns on someone else's automation on a path of its own.
+      await t.refused(await t.request("/resume", "POST", {}, t.f.service));
+      expect(await t.stored()).toEqual(before);
+      // The agent tools have theirs.
+      const owner = await agent(t.f, t.f.owner.subjectId);
+      expect((await owner.call("scheduled_tasks_resume", { id: t.id })).error).toContain(
+        "was left as it was",
+      );
+      expect(await t.stored()).toEqual(before);
+      expect(
+        (
+          await owner.call("scheduled_tasks_update", {
+            id: t.id,
+            events: { triggers: [t.trigger("order.lost")], once: true },
+          })
+        ).error,
+      ).toContain("was left as it was");
+      expect(await t.stored()).toEqual(before);
+      await owner.close();
+
+      await t.send("order.created");
+      expect(await t.waiting()).toEqual([]);
+      expect(t.started).toHaveLength(1);
+    });
+
+    test("a run-once automation that ran before the refusal is finished", async () => {
+      const t = await refusedEdits({ triggers: ["order.created"], once: true });
+      t.refuse(async () => {
+        await t.send("order.created");
+        await t.dispatch();
+      });
+      await t.refused(
+        await t.request("", "PATCH", {
+          events: { triggers: [t.trigger("order.created")], once: true, maxRunsPerHour: 3 },
+        }),
+      );
+      expect(t.started).toHaveLength(1);
+      expect((await t.stored()).settings).toMatchObject({ once: true, max_runs_per_hour: 30 });
+      expect((await t.stored()).settings.completed_at).not.toBeNull();
+    });
+
+    test("an edit that leaves the triggers alone leaves them alone when it is undone", async () => {
+      const t = await refusedEdits({ triggers: ["order.created"] });
+      t.refuse(
+        () =>
+          shared.admin`update event_triggers set status = 'blocked', status_reason = 'Signed out' where task_id = ${t.id}`,
+      );
+      await t.refused(await t.request("", "PATCH", { name: "Renamed" }));
+      expect((await t.stored()).triggers).toMatchObject([{ status: "blocked" }]);
+    });
   });
 
   test("a turned-off source logs deliveries without firing, and replays once it is back on", async () => {

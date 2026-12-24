@@ -37,6 +37,7 @@ export {
 export * from "./event-triggers/sources";
 export { type EventStatusReason, eventOccurrenceProducerKey } from "./event-triggers/status";
 export * from "./event-triggers/subscriptions";
+export * from "./event-triggers/undo";
 export {
   type EventTriggerNotice,
   setEventStreamTriggerStatus,

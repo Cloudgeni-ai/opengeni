@@ -533,9 +533,8 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
       grant,
       taskId,
       update,
-      payload.agentLearning
-        ? { authorization, request: payload.agentLearning, restoreState: previous }
-        : undefined,
+      previous,
+      payload.agentLearning ? { authorization, request: payload.agentLearning } : undefined,
     );
     await syncUpdatedScheduledTask({ db, workflowClient, previous, task });
     const [updated] = await withEventsAndBlockers([task]);
@@ -576,7 +575,7 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
     // An admin turns someone else's schedule back on with the permission
     // that turned it off; editing and running it stay with its owner.
     if (scheduledTaskTogglesAsAdmin(viewer, existing)) {
-      const task = await resumeScheduledTaskAsAdmin(db, grant, existing, deps.settings);
+      const task = await resumeScheduledTaskAsAdmin(db, grant, existing, deps.settings, previous);
       await syncUpdatedScheduledTask({ db, workflowClient, previous, task });
       const [resumed] = await withEventsAndBlockers([task]);
       return c.json(scheduledTaskForGrant(resumed ?? task, grant));
@@ -599,7 +598,7 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
       sessionAuthorization: deps.sessionAuthorization,
       authorizationSurface: "http",
     });
-    const task = await updateScheduledTaskForApi(db, grant, existing.id, update);
+    const task = await updateScheduledTaskForApi(db, grant, existing.id, update, previous);
     await syncUpdatedScheduledTask({ db, workflowClient, previous, task });
     const [resumed] = await withEventsAndBlockers([task]);
     return c.json(scheduledTaskForGrant(resumed ?? task, grant));

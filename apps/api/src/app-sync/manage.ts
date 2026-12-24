@@ -20,6 +20,7 @@ import {
   noteSecretReferencesSaved,
   scheduledTaskTemporalScheduleId,
   syncCreatedScheduledTask,
+  type ScheduledTaskRestoreState,
   syncUpdatedScheduledTask,
   validateScheduledTaskEvents,
   withScheduledTaskEvents,
@@ -38,6 +39,7 @@ import {
   latestAppSyncRuns,
   listAppSyncTaskIds,
   updateScheduledTask,
+  withScheduledTaskEventsUndo,
 } from "@opengeni/db";
 import {
   type SiteDataAccess,
@@ -521,6 +523,7 @@ export async function updateAppSync(
     subjectId: grant.subjectId,
     value: { action: nextAction, events: patch.events },
   });
+  const previous: ScheduledTaskRestoreState = { task };
   const updated = await deps.db.transaction(async (tx) => {
     const next = await updateScheduledTask(tx, grant.workspaceId, task.id, {
       ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
@@ -528,7 +531,12 @@ export async function updateAppSync(
       ...(patch.schedule !== undefined ? { schedule: patch.schedule } : {}),
       action: nextAction,
     });
-    if (events) await writeScheduledTaskEvents(tx, next, events);
+    if (events) {
+      const undo = await withScheduledTaskEventsUndo(tx, next, (scoped) =>
+        writeScheduledTaskEvents(scoped, next, events),
+      );
+      if (undo) previous.events = undo;
+    }
     return next;
   });
   // People opted in to run one tool with one set of arguments into one
@@ -554,7 +562,7 @@ export async function updateAppSync(
   await syncUpdatedScheduledTask({
     db: deps.db,
     workflowClient: deps.workflowClient,
-    previous: { task },
+    previous,
     task: updated,
   });
   const [view] = await syncViews(deps, [updated]);

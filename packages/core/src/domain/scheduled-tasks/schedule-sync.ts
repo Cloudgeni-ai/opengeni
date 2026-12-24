@@ -3,6 +3,7 @@ import { errorMessage } from "@opengeni/contracts/values";
 import {
   type Database,
   type KnowledgeContext,
+  type ScheduledTaskEventsUndo,
   ScheduledTaskHeadChangedError,
   type TemporalScheduleCleanupClaim,
   type UpdateScheduledTaskInput,
@@ -13,6 +14,7 @@ import {
   getScheduledTaskIncludingDeletedForUpdate,
   parkScheduledTaskScheduleReconciliation,
   requeueScheduledTaskScheduleReconciliation,
+  restoreScheduledTaskEvents,
   saveAgentLearningSettings,
   updateScheduledTask,
   wakeScheduledTaskEventSubscriptions,
@@ -21,6 +23,7 @@ import {
 import { HTTPException } from "hono/http-exception";
 import { isDeepStrictEqual } from "node:util";
 import type { SessionWorkflowClient } from "../../dependencies";
+import { eventMatchesTrigger } from "../event-triggers/matching";
 import { noteSecretReferencesSaved } from "../vaults/saved-references";
 
 export type ScheduledTaskRestoreState = {
@@ -31,6 +34,8 @@ export type ScheduledTaskRestoreState = {
     settings: import("@opengeni/contracts").AgentLearningOverridePatch;
     expectedVersion: number;
   };
+  /** Set by the edit when it changed the event triggers or armed them again. */
+  events?: ScheduledTaskEventsUndo;
 };
 
 /**
@@ -63,7 +68,7 @@ export async function restoreScheduledTask(
   db: Database,
   previous: ScheduledTaskRestoreState,
 ): Promise<ScheduledTask> {
-  const { task } = previous;
+  const { task, events } = previous;
   const restored = {
     name: task.name,
     status: task.status,
@@ -95,6 +100,11 @@ export async function restoreScheduledTask(
   return await updateScheduledTask(db, task.workspaceId, task.id, {
     ...restored,
     clonePersonalResourceAuthorityFromRevision: task.authorityRevision,
+    ...(events
+      ? {
+          beforeUpdateCommit: (tx) => restoreScheduledTaskEvents(tx, events, eventMatchesTrigger),
+        }
+      : {}),
   });
 }
 

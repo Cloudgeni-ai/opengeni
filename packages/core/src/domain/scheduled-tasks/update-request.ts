@@ -11,6 +11,7 @@ import {
   markScheduledTaskApiBilled,
   saveAgentLearningSettings,
   updateScheduledTask,
+  withScheduledTaskEventsUndo,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import type { AccessGrantAuthorization } from "../../access";
@@ -29,10 +30,11 @@ export async function updateScheduledTaskForApi(
   grant: AccessGrant,
   taskId: string,
   update: UpdateScheduledTaskInput,
+  /** Told what undoes the edit beyond the task's own fields, for a scheduler that refuses it. */
+  restoreState?: ScheduledTaskRestoreState,
   learning?: {
     authorization: AccessGrantAuthorization;
     request: NonNullable<UpdateScheduledTaskPayload["agentLearning"]>;
-    restoreState: ScheduledTaskRestoreState;
   },
 ): Promise<ScheduledTask> {
   const workspaceId = grant.workspaceId;
@@ -58,7 +60,13 @@ export async function updateScheduledTaskForApi(
           workspaceId,
           taskId,
         });
-      await beforeUpdateCommit?.(tx);
+      if (!beforeUpdateCommit) return;
+      const events = await withScheduledTaskEventsUndo(
+        tx,
+        { accountId: grant.accountId, workspaceId, id: taskId },
+        beforeUpdateCommit,
+      );
+      if (events && restoreState) restoreState.events = events;
     },
   };
   if (learning) {
@@ -112,12 +120,13 @@ export async function updateScheduledTaskForApi(
             ...learning.request.settings,
           },
         });
-        learning.restoreState.learning = {
-          context,
-          scope: learning.request.scope,
-          settings: prior.settings,
-          expectedVersion: saved.version,
-        };
+        if (restoreState)
+          restoreState.learning = {
+            context,
+            scope: learning.request.scope,
+            settings: prior.settings,
+            expectedVersion: saved.version,
+          };
         return task;
       }),
     );

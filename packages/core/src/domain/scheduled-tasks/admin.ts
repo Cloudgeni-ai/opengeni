@@ -1,6 +1,11 @@
 import type { Settings } from "@opengeni/config";
 import type { AccessGrant, ScheduledTask } from "@opengeni/contracts";
-import { type Database, recordAuditEvent, updateScheduledTask } from "@opengeni/db";
+import {
+  type Database,
+  recordAuditEvent,
+  updateScheduledTask,
+  withScheduledTaskEventsUndo,
+} from "@opengeni/db";
 import {
   rearmScheduledTaskEventsOnResume,
   scheduledTaskFinishedOnce,
@@ -8,6 +13,7 @@ import {
 import { eventTriggersUseGitHub, requireAgentTriggerReady } from "../ready-made-setup-readiness";
 import { scheduledTaskWorkspaceRunSubjectId } from "../scheduled-task-run-as";
 import { automationChatId, runChat, triggerBringsRepository } from "./repository-sources";
+import type { ScheduledTaskRestoreState } from "./schedule-sync";
 import { withScheduledTaskAuthorityWriteErrors } from "./task-authority";
 
 /** Audit actions for an admin turning a schedule they may not edit off or on. */
@@ -77,6 +83,7 @@ export async function resumeScheduledTaskAsAdmin(
   grant: AccessGrant,
   existing: ScheduledTask,
   settings: Settings,
+  restoreState: ScheduledTaskRestoreState,
 ): Promise<ScheduledTask> {
   // An active one is already on, unless it ran once and needs re-arming.
   if (existing.status === "active" && !(await scheduledTaskFinishedOnce(db, existing)))
@@ -106,7 +113,10 @@ export async function resumeScheduledTaskAsAdmin(
     updateScheduledTask(db, existing.workspaceId, existing.id, {
       status: "active",
       beforeUpdateCommit: async (tx: Database) => {
-        await rearmScheduledTaskEventsOnResume(tx, existing);
+        const events = await withScheduledTaskEventsUndo(tx, existing, (scoped) =>
+          rearmScheduledTaskEventsOnResume(scoped, existing),
+        );
+        if (events) restoreState.events = events;
         await recordScheduledTaskAdminToggle(
           tx,
           grant,

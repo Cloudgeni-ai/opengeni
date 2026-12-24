@@ -1874,12 +1874,27 @@ test("saves that fail narrow nothing; a sync the scheduler only couldn't reach y
     workflow.syncScheduledTask = original;
     const saved = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, body("archive", hourly));
     expect(saved.status, JSON.stringify(saved.json)).toBe(201);
+    const { source } = await createEventSource(f.deps.db, {
+      accountId: f.accountId,
+      workspaceId: f.workspace.id,
+      createdBySubjectId: f.owner.subjectId,
+      kind: "webhook",
+      adapter: "standard",
+      name: "Deploys",
+      ownerSubjectId: f.owner.subjectId,
+      visibility: "workspace",
+      secretEncrypted: "encrypted-secret",
+    });
     failWith(new ScheduledTaskScheduleRefusedError(new Error("too many schedules")));
     const retarget = await f.request(f.owner, "PATCH", `/${f.siteId}/syncs/${saved.json.id}`, {
       collection: "orders",
       schedule: { type: "interval", everySeconds: 7200 },
+      events: { triggers: [{ sourceId: source.id, eventTypes: ["deploy.finished"] }] },
     });
-    expect(retarget.status, JSON.stringify(retarget.json)).toBeGreaterThanOrEqual(400);
+    expect(retarget.status, JSON.stringify(retarget.json)).toBe(503);
+    expect(
+      await shared.admin`select id from event_triggers where task_id = ${saved.json.id}`,
+    ).toHaveLength(0);
     const [kept] = (await f.request(f.owner, "GET", `/${f.siteId}/syncs`)).json.syncs;
     expect(kept.collection).toBe("archive");
     await unchanged();
