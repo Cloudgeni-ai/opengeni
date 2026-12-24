@@ -10,12 +10,15 @@ What the model sees differently, only in a top-level chat of a workspace that
 turned cards on:
 
 - `decision_card` describes the five priorities instead of `place`. The action
-  `move` becomes `priority`, which changes only the agent's own cards.
+  `move` becomes `priority`: the agent's own cards, or another chat's in this
+  workspace with a new argument `because`, which the person reads on the card.
 - `post`, `priority` and `list` return `priority`, and `theySetPriority` when the
-  person chose it. `position` and `waiting` count this workspace's cards.
+  person chose it. `list` gives `priorityBecause` when another agent changed it.
+  `position` and `waiting` count this workspace's cards.
 - `list` and `answer` cover this workspace only. `youKeepTheirStack` is gone.
 
-SIZE
+Description and schema go from 8,148 to 8,265 bytes, and from 2,371 to 2,317
+o200k_base tokens.
 
 Cache: the tool's description and schema change for chats that already have it.
 No workspace had cards turned on in a release with the old text, so no running

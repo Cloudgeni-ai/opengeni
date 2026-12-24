@@ -27,6 +27,7 @@ export {
   type SettleDecisionCardInput,
   postDecisionCardInTransaction,
   reopenDecisionCardForRemovedTurn,
+  setDecisionCardPriorityForPersonInTransaction,
   setDecisionCardPriorityInTransaction,
   setDecisionCardsArchivedInTransaction,
   settleDecisionCardInTransaction,

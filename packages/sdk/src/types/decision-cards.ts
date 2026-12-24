@@ -76,6 +76,8 @@ export type DecisionCard = {
    * agent's. A server from before priorities leaves it out.
    */
   priority?: DecisionCardPriority | undefined;
+  /** Set while another chat's agent has changed the priority for the reader, and why. */
+  priorityReason?: { agentSessionId: string; because: string } | null | undefined;
   state: DecisionCardState;
   /** Send it back with an answer: a card that changed since is not answered. */
   revision: number;

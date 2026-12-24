@@ -2,6 +2,7 @@ import type {
   DecisionCardAnswerKind,
   DecisionCardKind,
   DecisionCardPriority,
+  DecisionCardPriorityReason,
 } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
 import {
@@ -40,6 +41,11 @@ export const decisionCards = pgTable(
     decideBy: timestamp("decide_by", { withTimezone: true }),
     /** What the agent gave it (2231). */
     priority: smallint("priority").$type<DecisionCardPriority>().notNull().default(2),
+    /** By person: why another chat's agent changed it in their stack. */
+    priorityReasons: jsonb("priority_reasons")
+      .$type<Record<string, DecisionCardPriorityReason>>()
+      .notNull()
+      .default({}),
     answerId: uuid("answer_id"),
     eventSequence: integer("event_sequence"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -107,7 +113,7 @@ export const decisionCardPlaces = pgTable(
     subjectId: text("subject_id").notNull(),
     kind: text("kind").$type<DecisionCardKind>().notNull(),
     open: boolean("open").notNull().default(true),
-    /** Theirs when `priorityByPerson`, otherwise the agent's (2231). */
+    /** Theirs when `priorityByPerson`, otherwise an agent's (2231). */
     priority: smallint("priority").$type<DecisionCardPriority>().notNull().default(2),
     priorityByPerson: boolean("priority_by_person").notNull().default(false),
     /** The card's own deadline and age, which order cards of one priority. */

@@ -208,6 +208,17 @@ export const DecisionCardAnswer = /* @__PURE__ */ defineSchema(() =>
 
 export type DecisionCardAnswer = z.infer<typeof DecisionCardAnswer>;
 
+/** Why an agent changed the priority of another chat's card, for the person to read. */
+export const DecisionCardPriorityReason = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    /** The chat whose agent changed it. */
+    agentSessionId: primitives.uuid,
+    because: primitives.string,
+  }),
+);
+
+export type DecisionCardPriorityReason = z.infer<typeof DecisionCardPriorityReason>;
+
 export const DecisionCard = /* @__PURE__ */ defineSchema(() =>
   DecisionCardContent.extend({
     id: primitives.uuid,
@@ -220,8 +231,10 @@ export const DecisionCard = /* @__PURE__ */ defineSchema(() =>
     kind: DecisionCardKind,
     title: primitives.string,
     decideBy: primitives.nullableString,
-    /** In the reader's stack: their own choice when they made one, otherwise the agent's. */
+    /** In the reader's stack: their own choice when they made one, otherwise an agent's. */
     priority: DecisionCardPriority.default(2),
+    /** Set while another chat's agent has changed the priority for the reader. */
+    priorityReason: DecisionCardPriorityReason.nullable().default(null),
     state: DecisionCardState,
     /** Send it back with an answer: a card that changed since is not answered. */
     revision: primitives.positiveInteger,

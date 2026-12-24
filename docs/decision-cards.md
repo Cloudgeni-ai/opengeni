@@ -73,11 +73,17 @@ card. So the order follows from the cards alone: no agent places a card next to
 another, and none has to look at the others first. An FYI the person must know
 soon may stand above a decision.
 
-An agent sets the priority of its own cards, when it posts them or later. The
-person can set any card's (`PATCH /v1/workspaces/{id}/decision-cards/{cardId}`
+An agent sets the priority of its own cards, when it posts them or later. It can
+also change another chat's card in its workspace for the person it works for, as
+they have agreed: in that person's stack only, and with a reason they see
+(`priorityReason`). That holds while the card waits, until the card's own agent
+gives it another number. So one agent can look after the whole stack without the
+others undoing it.
+
+The person can set any card's (`PATCH /v1/workspaces/{id}/decision-cards/{cardId}`
 with `priority`); theirs then stays for that card, also when it comes back. A
 card that asks several people keeps each one's own choice apart. An updated card
-keeps its priority unless the agent gives another, and its age.
+keeps its priority unless its agent gives another, and its age.
 
 Every write that touches places takes the locks in one order: the chat, the
 cards by id, the stacks by person, then the places. The stack lock decides one
@@ -93,7 +99,8 @@ keeper, which does nothing.
 A card, its answers and its phone alerts follow the row security of its chat: a
 private chat's card is visible to that chat's person alone. A card's place in
 the stack holds ids, times and its priority, never text, because one stack spans
-workspaces.
+workspaces. Why an agent changed a priority is therefore kept on the card, and
+only the person it was changed for gets to read it.
 
 A card keeps its place while its person can't reach it: they left the workspace,
 it turned cards off, or its chat is closed to them. Such a card isn't listed,
@@ -143,8 +150,8 @@ it: their lead decides what a person is asked.
 
 `post` and `priority` return the card's priority and where it now stands among the
 person's cards from this workspace; `theySetPriority` says the priority is the
-person's own. When a new or changed card is
-posted, `phoneAlerted` is true only if an alert is on its way to a phone of the
+person's own, and `list` gives the reason another agent changed it for. When a
+new or changed card is posted, `phoneAlerted` is true only if an alert is on its way to a phone of the
 person the agent works for.
 `list` returns the top of their cards from this workspace and the chat's own latest cards with their
 newest answers, long ones shortened, and counts what it leaves out. Every write

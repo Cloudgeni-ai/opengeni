@@ -53,9 +53,19 @@ test("waiting cards get their kind's priority, their deadline and their age", as
   await admin`
     insert into workspaces (id, account_id, name)
     values (${scope.workspace}, ${scope.account}, 'Cards')`;
-  await admin`
-    insert into sessions (id, account_id, workspace_id, status, initial_message, model)
-    values (${scope.session}, ${scope.account}, ${scope.workspace}, 'idle', '', 'scripted-model')`;
+  await admin.begin(async (tx) => {
+    // Only a chat for the cards to belong to: the rules for starting one don't matter here.
+    await tx`set local session_replication_role = replica`;
+    await tx`
+      insert into sessions (
+        id, account_id, workspace_id, initial_message, model, reasoning_effort, latency_mode,
+        sandbox_backend, sandbox_group_id, tool_policy, root_session_id, nested_agent_depth,
+        effective_max_nested_agent_depth, nested_agent_depth_policy_source)
+      values (${scope.session}, ${scope.account}, ${scope.workspace}, 'Work', 'scripted-model',
+        'low', 'standard', 'none', ${scope.session},
+        jsonb_build_object('mode', 'workspace_default', 'inheritedFromSessionId', null),
+        ${scope.session}, 0, 1, 'default')`;
+  });
   const createdAt = new Date("2026-12-01T08:00:00Z");
   const decideBy = new Date("2026-12-02T08:00:00Z");
   /** As the release before the migration writes a card. */

@@ -2,6 +2,7 @@ import type {
   DecisionCardAnswerKind,
   DecisionCardKind,
   DecisionCardPriority,
+  DecisionCardPriorityReason,
   SessionAvatar,
 } from "@opengeni/contracts";
 import { DECISION_CARD_SETTLED_HOURS } from "@opengeni/contracts";
@@ -55,6 +56,8 @@ export type DecisionCardRow = {
   decideBy: string | null;
   /** What the agent gave it. */
   priority: DecisionCardPriority;
+  /** By person: why another chat's agent changed it in their stack. */
+  priorityReasons: Record<string, DecisionCardPriorityReason>;
   revision: number;
   /** `answered` splits by what became of the turn that carries the answer. */
   state: "waiting" | "with_agent" | "done" | "withdrawn";
@@ -74,6 +77,8 @@ export type PlacedDecisionCardRow = DecisionCardRow & {
   awayUntil: string | null;
   /** Whether `priority` is the person's own choice. */
   priorityByPerson: boolean;
+  /** Why another chat's agent changed the priority in this person's stack. */
+  priorityReason: DecisionCardPriorityReason | null;
 };
 
 type CardRecord = {
@@ -91,6 +96,7 @@ type CardRecord = {
   content: Record<string, unknown>;
   decide_by: string | null;
   priority: DecisionCardPriority;
+  priority_reasons: Record<string, DecisionCardPriorityReason>;
   revision: number;
   state: "waiting" | "answered" | "withdrawn";
   turn_status: string | null;
@@ -124,6 +130,7 @@ function mapCard(row: CardRecord): DecisionCardRow {
     content: row.content,
     decideBy: row.decide_by === null ? null : iso(row.decide_by),
     priority: row.priority,
+    priorityReasons: row.priority_reasons,
     revision: row.revision,
     state:
       row.state !== "answered"
@@ -165,6 +172,7 @@ async function readCards(
         session.title as session_title, session.avatar as session_avatar, session.agent_id,
         session.visibility = 'user_private' as session_private,
         card.card_key, card.kind, card.title, card.content, card.decide_by, card.priority,
+        card.priority_reasons,
         card.revision, card.state, card.event_sequence, card.created_at, card.updated_at,
         coalesce(joined.status, turn.status) as turn_status,
         (select coalesce(jsonb_agg(place.subject_id order by place.subject_id), '[]'::jsonb)
@@ -235,6 +243,7 @@ export async function getDecisionCard(
       awayUntil: place?.awayUntil?.toISOString() ?? null,
       priority: place?.priority ?? card.priority,
       priorityByPerson: place?.priorityByPerson ?? false,
+      priorityReason: card.priorityReasons[input.subjectId] ?? null,
     };
   });
 }
@@ -383,7 +392,8 @@ export async function readPlacedDecisionCards(
     const card = cards.get(place.cardId);
     if (!card) return [];
     const { awayUntil, priority, priorityByPerson } = place;
-    return [{ ...card, awayUntil, priority, priorityByPerson }];
+    const priorityReason = card.priorityReasons[subjectId] ?? null;
+    return [{ ...card, awayUntil, priority, priorityByPerson, priorityReason }];
   });
 }
 

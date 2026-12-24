@@ -21098,6 +21098,7 @@
         "$.pictures": "array?",
         "$.pictures[]": "ref(DecisionCardPicture)",
         "$.priority": "enum?=[\"1\",\"2\",\"3\",\"4\",\"5\"]",
+        "$.priorityReason": "ref(DecisionCardPriorityReason)? null",
         "$.revision": "integer!",
         "$.sessionAvatar": "ref(SessionAvatar)! null",
         "$.sessionId": "string!",
@@ -21175,6 +21176,16 @@
       ],
       "shape": {
         "$": "enum=[\"1\",\"2\",\"3\",\"4\",\"5\"]"
+      }
+    },
+    "DecisionCardPriorityReason": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.agentSessionId": "string!",
+        "$.because": "string!"
       }
     },
     "DecisionCardSettings": {

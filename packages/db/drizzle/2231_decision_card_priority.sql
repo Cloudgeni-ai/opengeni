@@ -5,7 +5,8 @@
 -- deadline, then the oldest card. Until now agents placed cards next to each
 -- other, by a sort key that meant nothing by itself.
 --
--- 1. decision_cards.priority: what the agent gave the card.
+-- 1. decision_cards.priority: what the agent gave the card. priority_reasons:
+--    by person, why another agent changed it in their stack, and which chat did.
 -- 2. decision_card_places: what the card has in this person's stack, whether
 --    they chose it themselves (then the agent's no longer counts), and the
 --    card's own deadline and age, so the order is known without its text.
@@ -16,8 +17,12 @@
 
 ALTER TABLE decision_cards
   ADD COLUMN priority smallint NOT NULL DEFAULT 2,
-  ADD CONSTRAINT decision_cards_priority_check CHECK (priority BETWEEN 1 AND 5) NOT VALID;
+  ADD COLUMN priority_reasons jsonb NOT NULL DEFAULT '{}'::jsonb,
+  ADD CONSTRAINT decision_cards_priority_check CHECK (priority BETWEEN 1 AND 5) NOT VALID,
+  ADD CONSTRAINT decision_cards_priority_reasons_check
+    CHECK (jsonb_typeof(priority_reasons) = 'object') NOT VALID;
 ALTER TABLE decision_cards VALIDATE CONSTRAINT decision_cards_priority_check;
+ALTER TABLE decision_cards VALIDATE CONSTRAINT decision_cards_priority_reasons_check;
 
 ALTER TABLE decision_card_places
   ADD COLUMN priority smallint NOT NULL DEFAULT 2,
@@ -29,7 +34,8 @@ ALTER TABLE decision_card_places
 ALTER TABLE decision_card_places VALIDATE CONSTRAINT decision_card_places_priority_check;
 
 COMMENT ON COLUMN decision_cards.priority IS 'What waiting costs the person, from 5 (now) to 1 (good to know), as the agent gave it.';
-COMMENT ON COLUMN decision_card_places.priority IS 'The card''s priority in this person''s stack: theirs when priority_by_person, otherwise the agent''s.';
+COMMENT ON COLUMN decision_cards.priority_reasons IS 'By person: { agentSessionId, because } while another chat''s agent has changed the priority in their stack.';
+COMMENT ON COLUMN decision_card_places.priority IS 'The card''s priority in this person''s stack: theirs when priority_by_person, otherwise an agent''s.';
 COMMENT ON COLUMN decision_card_places.place IS 'No longer read since 2231; the order is priority, deadline, then age.';
 
 -- The migration principal sees no rows under FORCE ROW LEVEL SECURITY; it is

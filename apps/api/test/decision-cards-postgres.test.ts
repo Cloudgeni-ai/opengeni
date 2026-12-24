@@ -757,7 +757,7 @@ describe("the agent's tool", () => {
       ["B?", 1],
       ["A?", 1],
     ]);
-    // Another chat's card is not its to order.
+    // A key is this chat's own.
     await expect(two.tool({ action: "priority", key: "a", priority: 1 })).rejects.toThrow(
       "no card with the key a",
     );
@@ -779,6 +779,51 @@ describe("the agent's tool", () => {
     for (const priority of [0, 6, 2.5]) {
       expect((await http(ada, "PATCH", path, { priority })).status).toBe(422);
     }
+  });
+
+  test("it changes another chat's card for the person, with a reason they see", async () => {
+    const { ada, agent, stack, http } = await team();
+    const one = await agent();
+    const two = await agent();
+    const a = await one.tool({ action: "post", key: "a", card: card("A?"), priority: 3 });
+    await two.tool({ action: "post", key: "b", card: card("B?") });
+    const change = { action: "priority", cardId: a.cardId, priority: 1 };
+    await expect(two.tool(change)).rejects.toThrow("needs because");
+    const because = "You said: releases can wait until Monday";
+    expect(await two.tool({ ...change, because })).toMatchObject({
+      ok: true,
+      priority: 1,
+      position: 2,
+      waiting: 2,
+    });
+    expect(await stack()).toMatchObject([
+      { title: "B?", priorityReason: null },
+      { title: "A?", priority: 1, priorityReason: { agentSessionId: two.session.id, because } },
+    ]);
+    // The agent that asked learns it, and repeating its own number changes nothing.
+    expect(
+      await one.tool({ action: "post", key: "a", card: card("A?"), priority: 3 }),
+    ).toMatchObject({ unchanged: true, priority: 1 });
+    expect((await one.tool({ action: "list" })).stack).toMatchObject([
+      { title: "B?" },
+      { title: "A?", priority: 1, priorityBecause: because },
+    ]);
+    // Its own card needs no reason, by id either.
+    expect(await one.tool({ action: "priority", cardId: a.cardId, priority: 4 })).toMatchObject({
+      priority: 4,
+      position: 1,
+    });
+    expect((await stack())[0]).toMatchObject({ title: "A?", priorityReason: null });
+
+    const path = `/v1/workspaces/${one.workspaceId}/decision-cards/${a.cardId}`;
+    await http(ada, "PATCH", path, { priority: 2 });
+    expect(await two.tool({ ...change, because })).toMatchObject({
+      priority: 2,
+      theySetPriority: true,
+    });
+    await expect(two.tool({ ...change, because, cardId: crypto.randomUUID() })).rejects.toThrow(
+      "not waiting in the stack",
+    );
   });
 
   test("an older client's place becomes the priority it now means", async () => {
