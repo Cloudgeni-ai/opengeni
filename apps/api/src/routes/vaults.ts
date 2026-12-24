@@ -20,15 +20,20 @@ import {
   UpdateVaultRequest,
   VAULT_ERROR_HTTP_STATUS,
   type AccessGrant,
+  type OrganizationWorkspaceScope,
   type VaultApiError,
+  type VaultAvailability,
 } from "@opengeni/contracts";
 import {
+  authorizationWorkspaceLimit,
   createVaultService,
   getVaultItemApproval,
   isVaultError,
+  organizationWorkspaceInScope,
   requireAccessGrantAuthorization,
   requireLiteralPermission,
   requirePermission,
+  requireAvailabilityWithinLimit,
   requireSessionAuthorization,
   revokeVaultItemGrant,
   SessionAuthorizationDeniedError,
@@ -63,6 +68,12 @@ function actorFor(authorization: AccessGrantAuthorization): VaultRequestActor {
       authorization.canonicalManagedHumanSession || authorization.canonicalLocalHumanSession,
   };
 }
+
+/** An organization vault with no availability set works everywhere. */
+const EVERY_VAULT_WORKSPACE: VaultAvailability = {
+  allowedWorkspaceIds: null,
+  allowPersonalWorkspaces: true,
+};
 
 function isApiKeyGrant(grant: AccessGrant): boolean {
   return grant.principalKind === "api_key" || grant.principalKind === "configured_key";
@@ -164,7 +175,43 @@ export function registerVaultRoutes(app: Hono, deps: ApiRouteDeps): void {
     const workspaceId = c.req.param("workspaceId")!;
     const authorization = await requireAccessGrantAuthorization(c, deps, workspaceId);
     requirePermission(authorization.grant, permission);
-    return { workspaceId, actor: actorFor(authorization) };
+    return {
+      workspaceId,
+      actor: actorFor(authorization),
+      limit: authorizationWorkspaceLimit(authorization),
+    };
+  }
+
+  /**
+   * A key or agent limited to selected workspaces only changes an
+   * organization vault that stays in them, before and after.
+   */
+  async function requireVaultWithinLimit(
+    limit: OrganizationWorkspaceScope,
+    actor: VaultRequestActor,
+    workspaceId: string,
+    vaultId: string,
+    requested?: VaultAvailability | null,
+  ) {
+    // Without organization administration the service refuses these changes.
+    if (limit.kind === "all" || !actor.accountAdmin) return;
+    const { vaults: organizationVaults } = await vaults().listOrganization(actor, workspaceId);
+    // The database reads the id in any letter case.
+    const id = vaultId.toLowerCase();
+    const stored = organizationVaults.find((vault) => vault.id === id);
+    if (!stored) {
+      // A workspace or Only me vault has no organization reach to check.
+      if ((await vaults().list(actor, workspaceId)).some((vault) => vault.id === id)) return;
+      throw new VaultError("vault_not_found", "vault not found", { vaultId });
+    }
+    requireAvailabilityWithinLimit(
+      limit,
+      [
+        stored.availability ?? EVERY_VAULT_WORKSPACE,
+        ...(requested === undefined ? [] : [requested ?? EVERY_VAULT_WORKSPACE]),
+      ],
+      "This vault",
+    );
   }
 
   /** The item must live in the vault the path names. */
@@ -191,21 +238,36 @@ export function registerVaultRoutes(app: Hono, deps: ApiRouteDeps): void {
   );
 
   // Every organization vault, wherever it works: the people who manage them
-  // see them all, not only the ones that reach this workspace.
+  // see them all, not only the ones that reach this workspace. A key or agent
+  // limited to selected workspaces sees the ones that work in any of those.
   app.get(`${PREFIX}/organization-vaults`, (c) =>
     vaultRoute(c, async () => {
-      const { workspaceId, actor } = await authorize(c, "secrets:list");
+      const { workspaceId, actor, limit } = await authorize(c, "secrets:list");
       if (!actor.accountAdmin) throw new MissingPermissionRefusal("account:admin");
-      return c.json(await vaults().listOrganization(actor, workspaceId));
+      const listed = await vaults().listOrganization(actor, workspaceId);
+      return c.json({
+        ...listed,
+        vaults: listed.vaults.filter(
+          ({ availability }) =>
+            limit.kind === "all" ||
+            !availability?.allowedWorkspaceIds ||
+            availability.allowedWorkspaceIds.some((id) => organizationWorkspaceInScope(limit, id)),
+        ),
+      });
     }),
   );
 
   app.post(`${PREFIX}/vaults`, (c) =>
     vaultRoute(c, async () => {
-      const { workspaceId, actor } = await authorize(c, "secrets:write");
+      const { workspaceId, actor, limit } = await authorize(c, "secrets:write");
       const payload = await parseRequestJson(c, CreateVaultRequest);
-      if (payload.ownerKind === "organization" && !actor.accountAdmin) {
-        throw new MissingPermissionRefusal("account:admin");
+      if (payload.ownerKind === "organization") {
+        if (!actor.accountAdmin) throw new MissingPermissionRefusal("account:admin");
+        requireAvailabilityWithinLimit(
+          limit,
+          [payload.availability ?? EVERY_VAULT_WORKSPACE],
+          "This vault",
+        );
       }
       return c.json(await vaults().create(actor, workspaceId, payload), 201);
     }),
@@ -220,16 +282,24 @@ export function registerVaultRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   app.patch(`${PREFIX}/vaults/:vaultId`, (c) =>
     vaultRoute(c, async () => {
-      const { workspaceId, actor } = await authorize(c, "secrets:write");
+      const { workspaceId, actor, limit } = await authorize(c, "secrets:write");
       const payload = await parseRequestJson(c, UpdateVaultRequest);
+      await requireVaultWithinLimit(
+        limit,
+        actor,
+        workspaceId,
+        c.req.param("vaultId")!,
+        payload.availability,
+      );
       return c.json(await vaults().update(actor, workspaceId, c.req.param("vaultId")!, payload));
     }),
   );
 
   app.delete(`${PREFIX}/vaults/:vaultId`, (c) =>
     vaultRoute(c, async () => {
-      const { workspaceId, actor } = await authorize(c, "secrets:write");
+      const { workspaceId, actor, limit } = await authorize(c, "secrets:write");
       const payload = await parseRequestJson(c, DeleteVaultRequest);
+      await requireVaultWithinLimit(limit, actor, workspaceId, c.req.param("vaultId")!);
       await vaults().remove(actor, workspaceId, c.req.param("vaultId")!, payload.confirmName);
       return c.body(null, 204);
     }),

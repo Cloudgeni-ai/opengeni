@@ -9,6 +9,7 @@ import type {
 import type { ChatClient } from "@opengeni/sdk";
 import { OpenGeniApiError } from "@opengeni/sdk";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { onPageLeave } from "../lib/page-leave";
 import { OpenGeniContext } from "../session-context";
 import {
   isTransientServiceFailure,
@@ -16,6 +17,7 @@ import {
   TRANSIENT_RECONNECT_INTERVAL_MS,
   TRANSIENT_RETRY_DELAYS_MS,
 } from "../lib/transient-retry";
+import { delay, LEFT_DRAFT_SAVE_WAIT_MS } from "./use-composer/left-drafts";
 
 export type NewSessionDraftEditable = Omit<SaveNewSessionDraftRequest, "expectedRevision">;
 
@@ -100,6 +102,9 @@ type ValidatedRemoteDraft = {
   files: FileAsset[];
 };
 
+/** Saves of an edit whose form was left, per target, while they run. */
+const leftSaves = new Map<string, Promise<void>>();
+
 /**
  * Actor-private, server-authoritative state for the composer shown before a
  * session exists. Reads and writes are fenced to one client/workspace target;
@@ -154,6 +159,11 @@ export function useNewSessionDraft(options: UseNewSessionDraftOptions): UseNewSe
   const persistenceEpoch = useRef(0);
   const saveChain = useRef<Promise<void>>(Promise.resolve());
   const autosaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // An edit whose save has not started: leaving the form saves it at once.
+  const unsavedRef = useRef<NewSessionDraftEditable | null>(null);
+  // The newest revision this form's own saves made for the current target,
+  // also the ones that land after it was left.
+  const writtenRef = useRef({ revision: 0 });
   const conflictRef = useRef<Error | null>(null);
   const loadingRef = useRef(true);
   const activeRemoteReads = useRef(new Set<AbortController>());
@@ -286,6 +296,7 @@ export function useNewSessionDraft(options: UseNewSessionDraftOptions): UseNewSe
       passiveProjectionSignature.current = null;
       pendingHydratedBaselineGeneration.current = targetGeneration.current;
       unloadedValueSignature.current = null;
+      unsavedRef.current = null;
       setDraft(remote.draft);
       setCurrentConflict(null);
       setError(null);
@@ -306,6 +317,13 @@ export function useNewSessionDraft(options: UseNewSessionDraftOptions): UseNewSe
     loadingRef.current = true;
     setLoading(true);
     try {
+      // The edit this form was left with goes first, so coming straight back
+      // reads it instead of the draft it replaced.
+      const leftSave = leftSaves.get(targetKey);
+      if (leftSave) {
+        await Promise.race([leftSave, delay(LEFT_DRAFT_SAVE_WAIT_MS)]);
+        if (generation !== targetGeneration.current) return;
+      }
       const remote = await readRemote();
       if (remote && generation === targetGeneration.current) applyRemote(remote);
     } catch (cause) {
@@ -319,7 +337,7 @@ export function useNewSessionDraft(options: UseNewSessionDraftOptions): UseNewSe
         setLoading(false);
       }
     }
-  }, [applyRemote, readRemote, resourceHydrationReady, setError]);
+  }, [applyRemote, readRemote, resourceHydrationReady, setError, targetKey]);
 
   // `reload` intentionally follows resource hydration callbacks, but those
   // callbacks can change identity when a catalog refresh publishes a new
@@ -346,6 +364,9 @@ export function useNewSessionDraft(options: UseNewSessionDraftOptions): UseNewSe
     pendingHydratedBaselineGeneration.current = null;
     unloadedValueSignature.current = null;
     saveChain.current = Promise.resolve();
+    unsavedRef.current = null;
+    const written = { revision: 0 };
+    writtenRef.current = written;
     if (autosaveTimer.current) clearTimeout(autosaveTimer.current);
     autosaveTimer.current = null;
     setDraft(null);
@@ -355,12 +376,41 @@ export function useNewSessionDraft(options: UseNewSessionDraftOptions): UseNewSe
     loadingRef.current = true;
     setLoading(true);
     return () => {
+      const base = draftRef.current;
+      if (base) {
+        // Save what was not saved yet, after the saves already under way and
+        // on the revision the last of them left. It never overwrites a draft
+        // that moved on meanwhile: a Send, another device, or an emptied box
+        // over a draft this form never showed.
+        const left = unsavedRef.current;
+        unsavedRef.current = null;
+        const basis = sendBasisRef.current;
+        const revision =
+          left && !holdsMessage(left) && basis !== null && basis < base.revision
+            ? basis
+            : base.revision;
+        const save: Promise<void> = saveChain.current
+          .then(async () => {
+            if (!left) return;
+            await client.saveNewSessionDraft(
+              workspaceId,
+              { ...left, expectedRevision: Math.max(revision, written.revision) },
+              { keepalive: true },
+            );
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            if (leftSaves.get(targetKey) === save) leftSaves.delete(targetKey);
+          });
+        leftSaves.set(targetKey, save);
+      }
       targetGeneration.current += 1;
       abortActiveRemoteReads();
       if (autosaveTimer.current) clearTimeout(autosaveTimer.current);
       autosaveTimer.current = null;
     };
-  }, [abortActiveRemoteReads, setCurrentConflict, setError, targetKey]);
+    // `targetKey` names this client and workspace.
+  }, [abortActiveRemoteReads, client, setCurrentConflict, setError, targetKey, workspaceId]);
 
   // Initial/target reads wait for the catalogs required to validate resources.
   // A later catalog refresh keeps this boolean true and therefore does not
@@ -376,6 +426,7 @@ export function useNewSessionDraft(options: UseNewSessionDraftOptions): UseNewSe
       rebase = true,
       onlyIfCurrent = false,
     ): Promise<FlushedNewSessionDraft | null> => {
+      const written = writtenRef.current;
       const generation = targetGeneration.current;
       const epoch = persistenceEpoch.current;
       const signature = draftSignature(snapshot);
@@ -385,6 +436,9 @@ export function useNewSessionDraft(options: UseNewSessionDraftOptions): UseNewSe
         }
         const current = draftRef.current;
         if (!current) return null;
+        if (unsavedRef.current && draftSignature(unsavedRef.current) === signature) {
+          unsavedRef.current = null;
+        }
         if (!force && signature === lastSavedSignature.current) {
           return { revision: current.revision, signature };
         }
@@ -410,10 +464,14 @@ export function useNewSessionDraft(options: UseNewSessionDraftOptions): UseNewSe
           const save = async (): Promise<NewSessionDraft> => {
             for (let attempt = 0; ; attempt += 1) {
               try {
-                return await client.saveNewSessionDraft(workspaceId, {
-                  ...snapshot,
-                  expectedRevision,
-                });
+                const saved = await client.saveNewSessionDraft(
+                  workspaceId,
+                  { ...snapshot, expectedRevision },
+                  // Under way as the page closes, it still arrives.
+                  { keepalive: true },
+                );
+                written.revision = Math.max(written.revision, saved.revision);
+                return saved;
               } catch (cause) {
                 const currentRevision = newSessionDraftConflictRevision(cause);
                 const superseded =
@@ -505,6 +563,8 @@ export function useNewSessionDraft(options: UseNewSessionDraftOptions): UseNewSe
 
   const valueSignature = draftSignature(options.value);
   useEffect(() => {
+    // Only an edit this run schedules below is left to save on leaving.
+    unsavedRef.current = null;
     if (
       !loading &&
       draftRef.current &&
@@ -532,6 +592,7 @@ export function useNewSessionDraft(options: UseNewSessionDraftOptions): UseNewSe
     }
     passiveProjectionSignature.current = null;
     const snapshot = cloneEditable(valueRef.current);
+    unsavedRef.current = snapshot;
     autosaveTimer.current = setTimeout(() => {
       autosaveTimer.current = null;
       void persistSnapshot(snapshot, false, true, true);
@@ -541,6 +602,17 @@ export function useNewSessionDraft(options: UseNewSessionDraftOptions): UseNewSe
       autosaveTimer.current = null;
     };
   }, [loading, persistSnapshot, suspendAutosave, valueSignature]);
+
+  useEffect(
+    () =>
+      onPageLeave(() => {
+        if (!unsavedRef.current) return;
+        if (autosaveTimer.current) clearTimeout(autosaveTimer.current);
+        autosaveTimer.current = null;
+        void persistSnapshot(unsavedRef.current, false, true, true);
+      }),
+    [persistSnapshot],
+  );
 
   const flush = useCallback(async (): Promise<FlushedNewSessionDraft | null> => {
     if (loadingRef.current || conflictRef.current || !draftRef.current) return null;
@@ -554,6 +626,7 @@ export function useNewSessionDraft(options: UseNewSessionDraftOptions): UseNewSe
       if (loadingRef.current) return null;
       if (autosaveTimer.current) clearTimeout(autosaveTimer.current);
       autosaveTimer.current = null;
+      unsavedRef.current = null;
       const snapshot = cloneEditable(sendSnapshot ?? valueRef.current);
       const generation = targetGeneration.current;
       if (!draftRef.current) {
@@ -695,6 +768,7 @@ export function useNewSessionDraft(options: UseNewSessionDraftOptions): UseNewSe
 
       if (autosaveTimer.current) clearTimeout(autosaveTimer.current);
       autosaveTimer.current = null;
+      unsavedRef.current = null;
 
       const generation = targetGeneration.current;
       const epoch = persistenceEpoch.current + 1;

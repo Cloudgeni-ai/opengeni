@@ -22,6 +22,7 @@ import type { PresentedAppActionPage } from "@opengeni/contracts/session-history
 import {
   findWorkspaceByExternalIdentity,
   listConfirmedAppActionChanges,
+  resolveSessionAdminAuthority,
   resolveSessionAppActionAuthority,
   withAccountRls,
   type Database,
@@ -237,6 +238,12 @@ export type SessionAdminReach = {
    * right now (turned off, expired, or that person lost the workspace).
    */
   fullAccessPerson(): Promise<OrganizationActionContext | null>;
+  /**
+   * Whether the session itself has full access right now. When it does and
+   * `fullAccessPerson` is null, only this turn can't use it: the person who
+   * gave it didn't send its message.
+   */
+  sessionHasFullAccess(): Promise<boolean>;
 };
 
 export function createSessionAdminReach(input: {
@@ -287,6 +294,13 @@ export function createSessionAdminReach(input: {
               workspaceScope: { kind: "selected", workspaceIds: [grant.workspaceId] },
             }),
     },
+    // A change the person confirms here may be about another workspace, and so
+    // may what organization administration reads. A credential limited to
+    // selected workspaces never passed that on (see turnAppActionGrant).
+    ...(acting.kind === "confirm" ||
+    (acting.kind === "read_only" && acting.permissions.includes("account:admin"))
+      ? { personInChat: true }
+      : {}),
     // The agent of this exact session turn acts for the person.
     auditProvenance: {
       source: "agent",
@@ -306,6 +320,15 @@ export function createSessionAdminReach(input: {
     async fullAccessPerson() {
       const current = await authority();
       return current.kind === "full_access" ? actAs(current) : null;
+    },
+    async sessionHasFullAccess() {
+      return (
+        (await resolveSessionAdminAuthority(db, {
+          accountId: grant.accountId,
+          workspaceId: grant.workspaceId,
+          sessionId,
+        })) !== null
+      );
     },
   };
 }

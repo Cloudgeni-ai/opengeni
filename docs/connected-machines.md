@@ -79,7 +79,9 @@ received counts as an answer. A large reply that may still be leaving earns more
 time, up to four minutes of silence. A dial has 60
 seconds to finish on an enrolled machine. Terminal, browser and desktop streams
 ping the relay the same way, but only treat silence as a loss once that relay
-has answered a ping, so an older relay is never dropped for not answering.
+has answered a ping, so an older relay is never dropped for not answering. While
+a terminal viewer is slow the relay stops reading the agent, so it also pings the
+agent every 15 seconds to show that it is still there.
 
 A desktop is captured only while someone can watch it. When a desktop channel has
 had no viewer for 150 seconds, whether the viewer left or never came, the relay
@@ -168,7 +170,8 @@ can reach tools and therefore require model-facing review.
 
 Retrying stops early when the agent process a request was sent to is replaced.
 While an attempt waits for its reply (every second, from Opengeni's own records,
-never by contacting the agent) and after each failed attempt, the requester
+never by contacting the agent; the requests of one process that wait on the same
+machine share the read) and after each failed attempt, the requester
 checks the enrollment's live connection instance (an unknown answer counts as
 unchanged), so a request a host holds for an agent that no longer holds the
 connection ends too. Once a new connection has replaced the request's (the
@@ -426,6 +429,10 @@ normally. The memory is a private (0700) per-user directory
 `opengeni-codemode-refused-<uid>` in the temporary directory, holding only the
 refusal's status, code and message under a hash of the API base and bearer.
 Markers expire after 24 hours, the longest a bearer can live.
+
+When a tool ignored arguments it does not have, the client prints
+`[codemode] <tool>: Ignored, not arguments of this tool: <names>.` on standard
+error. The JSON on standard output is the same with or without them.
 
 Native `codemode call` accepts inline JSON (default `{}`), `-` to read one UTF-8
 JSON object from stdin through EOF, or `@path` to read it from a local file.

@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { describe, expect, test } from "bun:test";
 import { Agent, tool } from "@openai/agents";
 import { z } from "zod";
@@ -41,11 +42,9 @@ describe("open suffix resume helpers", () => {
       status: "completed",
       output: { type: "text", text: '{"requestId":"req"}' },
     };
-    expect(openSuffixHistoryItems(row, resultItem)).toEqual([
-      row.tiedReasoningItems[0],
-      row.callItem,
-      resultItem,
-    ]);
+    expect(
+      openSuffixHistoryItems(row, resultItem, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+    ).toEqual([row.tiedReasoningItems[0], row.callItem, resultItem]);
   });
 
   test("executes one member and withholds remaining parallel approvals from the model", () => {

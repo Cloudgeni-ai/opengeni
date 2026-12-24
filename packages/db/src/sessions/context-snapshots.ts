@@ -46,7 +46,7 @@ import {
   workspaceFilesystemContextItem,
   workspaceGovernanceContextItem,
 } from "@opengeni/contracts";
-import { type SQL, and, asc, desc, eq, gt, lt, lte, or, sql } from "drizzle-orm";
+import { type SQL, and, asc, desc, eq, lt, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import {
   type Database,
@@ -69,15 +69,13 @@ import {
   recordSessionPromptEpochSkillVersionsTx,
 } from "../session-prompt-epochs";
 import { timeOrderedUuid } from "../time-ordered-uuid";
+import { type ReadableContextChannel, readSessionContextChannel } from "./context-channel-read";
 
-type SessionContextChannel = {
+type SessionContextChannel = ReadableContextChannel & {
   /** Error-message subject, for example "Skill catalog". */
   label: string;
   /** Turn metadata key freezing the snapshot for every attempt of the turn. */
   metadataKey: string;
-  /** Literal content prefix that identifies this channel in stored history. */
-  contentPrefix: string;
-  read: (item: Record<string, unknown>) => string | null;
   item: (text: string) => Record<string, unknown>;
   /** Texts the model reads the same way; defaults to exact equality. */
   same?: (left: string, right: string) => boolean;
@@ -87,12 +85,9 @@ type SessionContextChannel = {
    * writes an update when `diff` gives one, otherwise a full item.
    */
   update?: {
-    contentPrefix: string;
-    read: (item: Record<string, unknown>) => string | null;
     item: (update: string) => Record<string, unknown>;
     /** The update from `previous` to `next`, or null when only a full item can say it. */
     diff: (previous: string, next: string) => string | null;
-    apply: (text: string, update: string) => string | null;
   };
 };
 
@@ -963,116 +958,6 @@ async function ensureSessionContextSnapshot(
     },
   ]);
   return visible ?? null;
-}
-
-function sessionContextChannelItemSql(contentPrefix: string): SQL {
-  return sql`${schema.sessionHistoryItems.item}->>'type' = 'message'
-    and ${schema.sessionHistoryItems.item}->>'role' = 'developer'
-    and starts_with(${schema.sessionHistoryItems.item}->>'content', ${contentPrefix})`;
-}
-
-/**
- * The newest item of a channel and the text the model reads from it: the
- * newest active one, or the turn's frozen one (`frozenId`, active or not).
- * For a channel with update items, the text is the newest full item at or
- * before it with every later update up to it applied, and the item is the
- * newest of either kind.
- */
-async function readSessionContextChannel(
-  tx: Database,
-  scope: SQL | undefined,
-  channel: SessionContextChannel,
-  frozenId: string | undefined,
-): Promise<{ previous: { id: string } | undefined; previousText: string | null }> {
-  const columns = {
-    id: schema.sessionHistoryItems.id,
-    position: schema.sessionHistoryItems.position,
-    item: schema.sessionHistoryItems.item,
-    itemCodecVersion: schema.sessionHistoryItems.itemCodecVersion,
-  };
-  const decode = (row: { item: unknown; itemCodecVersion: unknown }) =>
-    fromPostgresLosslessJson(
-      row.item as Record<string, unknown>,
-      row.itemCodecVersion as never,
-    ) as Record<string, unknown>;
-  const update = channel.update;
-  if (!update) {
-    const [previous] = await tx
-      .select(columns)
-      .from(schema.sessionHistoryItems)
-      .where(
-        and(
-          scope,
-          frozenId !== undefined
-            ? eq(schema.sessionHistoryItems.id, frozenId)
-            : and(liveSessionHistoryItem(), sessionContextChannelItemSql(channel.contentPrefix)),
-        ),
-      )
-      .orderBy(desc(schema.sessionHistoryItems.position))
-      .limit(1);
-    return { previous, previousText: previous ? channel.read(decode(previous)) : null };
-  }
-  // The newest item of either kind (or the frozen one) bounds the fold.
-  const [last] = await tx
-    .select(columns)
-    .from(schema.sessionHistoryItems)
-    .where(
-      and(
-        scope,
-        frozenId !== undefined
-          ? eq(schema.sessionHistoryItems.id, frozenId)
-          : and(
-              liveSessionHistoryItem(),
-              or(
-                sessionContextChannelItemSql(channel.contentPrefix),
-                sessionContextChannelItemSql(update.contentPrefix),
-              ),
-            ),
-      ),
-    )
-    .orderBy(desc(schema.sessionHistoryItems.position))
-    .limit(1);
-  if (!last) return { previous: undefined, previousText: null };
-  const lastItem = decode(last);
-  const lastFull = channel.read(lastItem);
-  if (lastFull !== null) return { previous: last, previousText: lastFull };
-  if (update.read(lastItem) === null) return { previous: last, previousText: null };
-  // A frozen item may be inactive since a compaction; the items between it
-  // and its full item were live together, so read them whatever their flag.
-  const live = frozenId === undefined ? liveSessionHistoryItem() : undefined;
-  const [full] = await tx
-    .select(columns)
-    .from(schema.sessionHistoryItems)
-    .where(
-      and(
-        scope,
-        live,
-        lt(schema.sessionHistoryItems.position, last.position),
-        sessionContextChannelItemSql(channel.contentPrefix),
-      ),
-    )
-    .orderBy(desc(schema.sessionHistoryItems.position))
-    .limit(1);
-  let text = full ? channel.read(decode(full)) : null;
-  if (!full || text === null) return { previous: undefined, previousText: null };
-  const updates = await tx
-    .select(columns)
-    .from(schema.sessionHistoryItems)
-    .where(
-      and(
-        scope,
-        live,
-        gt(schema.sessionHistoryItems.position, full.position),
-        lte(schema.sessionHistoryItems.position, last.position),
-        sessionContextChannelItemSql(update.contentPrefix),
-      ),
-    )
-    .orderBy(asc(schema.sessionHistoryItems.position));
-  for (const row of updates) {
-    const body = update.read(decode(row));
-    if (body !== null) text = update.apply(text, body) ?? text;
-  }
-  return { previous: last, previousText: text };
 }
 
 /**

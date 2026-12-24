@@ -334,18 +334,27 @@ function BillingOverview({
           hasError={Boolean(visibleBillingError)}
           showPlanCredit={showPlans || !showPurchasePrompts}
           supportEmail={clientConfig.supportEmail}
+          client={client}
         />
         {visibleBillingError ? (
           <div className="py-4">
             <BillingLoadFailure
-              title="Couldn't load the billing balance"
+              what="the billing balance"
               denied="You can't see the billing balance. Ask an organization owner for access."
               error={visibleBillingError}
+              retrying={visibleBillingLoading}
               onRetry={() => void refreshBilling()}
             />
           </div>
         ) : null}
-        {stripe && canReadBilling && accountId ? (
+        {/* A hold's own notice above already offers the card that lifts it. */}
+        {stripe &&
+        canReadBilling &&
+        accountId &&
+        !(
+          showPurchasePrompts &&
+          visibleBilling?.balance.promotionDecision === "verification_required"
+        ) ? (
           <CardVerificationRow key={accountId} client={client} accountId={accountId} />
         ) : null}
         {canReadBilling && accountId && (!routes || routes.openInsights) ? (
@@ -451,13 +460,14 @@ function BillingOverview({
         unavailable={
           subscriptions.error ? (
             <BillingLoadFailure
-              title="Couldn't load subscription options"
+              what="subscription options"
               denied="Ask an organization owner to manage subscriptions."
               error={
                 subscriptions.error instanceof Error
                   ? subscriptions.error
                   : new Error(String(subscriptions.error))
               }
+              retrying={subscriptions.retrying}
               onRetry={subscriptions.retry}
             />
           ) : null

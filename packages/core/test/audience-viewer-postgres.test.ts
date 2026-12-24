@@ -6,6 +6,7 @@ import {
   createSession,
   initializeSessionStartAtomically,
   createDb,
+  ownPrivateSubject,
   scheduledTaskViewerSubject,
   withDatabaseTimingObserver,
   type DbClient,
@@ -15,7 +16,7 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { creationInitiatorForGrant } from "../src/domain/sessions/initiator";
-import { scheduledTaskViewerSubjectForGrant } from "../src/domain/scheduled-task-audience";
+import { audienceSubjectsForGrant } from "../src/domain/scheduled-task-audience";
 import { siteViewerForGrant } from "../src/domain/site-audience";
 
 let fixture: RestrictedRuntimeTestDatabase;
@@ -80,10 +81,10 @@ test("immutable human/service audience projection matches PostgreSQL without ope
   ];
   for (const input of inputs) {
     const before = await observed(() => previousViewer(input));
-    const after = await observed(() => scheduledTaskViewerSubjectForGrant(client.db, input));
+    const after = await observed(() => audienceSubjectsForGrant(client.db, input));
     const site = await observed(() => siteViewerForGrant(client.db, input));
     expect(after.result).toEqual(before.result);
-    expect(site.result).toEqual({ subjectId: before.result });
+    expect(site.result).toEqual(before.result);
     expect(before.transactions).toBe(1);
     expect(after.transactions).toBe(0);
     expect(site.transactions).toBe(0);
@@ -112,9 +113,7 @@ test("malformed signed initiators and incomplete attempts retain their exact den
   for (const input of inputs) {
     const before = await outcome(() => previousViewer(input));
     expect(before).toHaveProperty("message");
-    expect(await outcome(() => scheduledTaskViewerSubjectForGrant(client.db, input))).toEqual(
-      before,
-    );
+    expect(await outcome(() => audienceSubjectsForGrant(client.db, input))).toEqual(before);
     expect(await outcome(() => siteViewerForGrant(client.db, input))).toEqual(before);
   }
 });
@@ -131,9 +130,7 @@ test("an exact-shaped but stale agent still enters the live PostgreSQL authority
     },
   };
   const before = await observed(() => outcome(() => previousViewer(input)));
-  const after = await observed(() =>
-    outcome(() => scheduledTaskViewerSubjectForGrant(client.db, input)),
-  );
+  const after = await observed(() => outcome(() => audienceSubjectsForGrant(client.db, input)));
   const site = await observed(() => outcome(() => siteViewerForGrant(client.db, input)));
   expect(before.result).toHaveProperty("message");
   expect(after.result).toEqual(before.result);
@@ -186,11 +183,14 @@ test("a live agent derives the frozen initiating human instead of its technical 
     },
   };
   const before = await observed(() => previousViewer(agent));
-  const after = await observed(() => scheduledTaskViewerSubjectForGrant(client.db, agent));
+  const after = await observed(() => audienceSubjectsForGrant(client.db, agent));
   const site = await observed(() => siteViewerForGrant(client.db, agent));
-  expect(before.result).toBe(grant.subjectId);
-  expect(after.result).toBe(before.result);
-  expect(site.result).toEqual({ subjectId: grant.subjectId });
+  expect(before.result).toEqual({
+    subjectId: grant.subjectId,
+    privateSubject: ownPrivateSubject(grant.subjectId),
+  });
+  expect(after.result).toEqual(before.result);
+  expect(site.result).toEqual(before.result);
   expect(before.transactions).toBe(1);
   expect(after.transactions).toBe(1);
   expect(site.transactions).toBe(1);
@@ -200,8 +200,6 @@ test("a live agent derives the frozen initiating human instead of its technical 
   };
   const denial = await outcome(() => previousViewer(superseded));
   expect(denial).toHaveProperty("message");
-  expect(await outcome(() => scheduledTaskViewerSubjectForGrant(client.db, superseded))).toEqual(
-    denial,
-  );
+  expect(await outcome(() => audienceSubjectsForGrant(client.db, superseded))).toEqual(denial);
   expect(await outcome(() => siteViewerForGrant(client.db, superseded))).toEqual(denial);
 });

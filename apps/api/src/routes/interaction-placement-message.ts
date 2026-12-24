@@ -20,6 +20,8 @@ export function wrongInteractionPlacementMessage(targetSandboxId: string): strin
  * chat is not working on that machine, its request reaches the machine
  * through the other chat's route, where a personal machine refuses the
  * agent's attempt because its per-chat permission belongs to its own chat.
+ * A request that names the machine is refused the same way when the agent's
+ * own chat has no permission for it.
  * That is not the machine being offline: while the machine is connected,
  * answer with how this agent gets there. Null keeps the offline answer.
  * Checked only after the route found no connection, so successful requests
@@ -28,8 +30,8 @@ export function wrongInteractionPlacementMessage(targetSandboxId: string): strin
 export async function otherChatRouteRefusal(input: {
   /** The agent chat the request's grant acts for, if any. */
   callerSessionId: unknown;
-  /** The chat whose route the request took. */
-  routeSessionId: string;
+  /** The chat whose route the request took, or null when it named the machine. */
+  routeSessionId: string | null;
   /** Whether the request's machine access needs an agent attempt's per-chat permission. */
   agentAttempt: boolean;
   machineSandboxId: string;

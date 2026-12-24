@@ -1094,7 +1094,12 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
         activeTurnId: null,
       }))
     ) {
-      return { exit: claimedResult({ status: "cancelled" }) };
+      return {
+        exit: claimedResult({
+          status: "cancelled",
+          exitReason: "committed_answer_settlement_refused",
+        }),
+      };
     }
     control.turnMetricOutcome = "completed";
     control.activityStatus = "idle";
@@ -1129,7 +1134,9 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
         },
       }))
     ) {
-      return { exit: claimedResult({ status: "cancelled" }) };
+      return {
+        exit: claimedResult({ status: "cancelled", exitReason: "usage_limit_settlement_refused" }),
+      };
     }
     control.turnMetricOutcome = "completed";
     control.activityStatus = "idle";
@@ -1159,7 +1166,9 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
         allowanceGoalPause: { rationale: allowanceRefusal.message },
       }))
     ) {
-      return { exit: claimedResult({ status: "cancelled" }) };
+      return {
+        exit: claimedResult({ status: "cancelled", exitReason: "allowance_settlement_refused" }),
+      };
     }
     control.turnMetricOutcome = "completed";
     control.activityStatus = "idle";
@@ -1184,7 +1193,9 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
         activeTurnId: null,
       }))
     ) {
-      return { exit: claimedResult({ status: "cancelled" }) };
+      return {
+        exit: claimedResult({ status: "cancelled", exitReason: "credits_settlement_refused" }),
+      };
     }
     control.turnMetricOutcome = "completed";
     control.activityStatus = "idle";
@@ -1209,7 +1220,9 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
       },
     });
     if (recovery.action !== "recovering") {
-      return { exit: claimedResult({ status: "cancelled" }) };
+      return {
+        exit: claimedResult({ status: "cancelled", exitReason: "usage_custody_recovery_stale" }),
+      };
     }
     await publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, recovery.events);
     control.turnMetricOutcome = "recovering";
@@ -1236,7 +1249,7 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
       activeTurnId: attempt.turnId,
     }))
   ) {
-    return { exit: claimedResult({ status: "cancelled" }) };
+    return { exit: claimedResult({ status: "cancelled", exitReason: "turn_start_refused" }) };
   }
   recordTurnStartupPhase(observability, {
     phase: "turn_start_settlement",

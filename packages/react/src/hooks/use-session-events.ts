@@ -105,7 +105,6 @@ export function useSessionEvents(
     workspaceId,
     reconcileSession,
     enabled,
-    pageLive,
     streamEnabled,
     after,
     fullReplay,

@@ -130,6 +130,17 @@ describe("workspace provider import guard", () => {
     ]);
   });
 
+  test("rejects the lazy Stripe loader outside billing provider code", async () => {
+    const source = 'import { stripeSdk } from "../stripe-sdk-loader";';
+    expect(await findingsFor("apps/api/src/routes/billing.ts", source)).toEqual([]);
+    expect(await findingsFor("apps/api/src/routes/example.ts", source)).toEqual([
+      {
+        file: "apps/api/src/routes/example.ts",
+        message: "imports Stripe outside billing route/provider code",
+      },
+    ]);
+  });
+
   test.each(["apps/api/src/routes/example.ts", "packages/contracts/src/app-action-catalog.gen.ts"])(
     "rejects Stripe module edges outside billing provider code: %s",
     async (file) => {

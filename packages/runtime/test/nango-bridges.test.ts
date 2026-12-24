@@ -274,6 +274,50 @@ describe("Google bridges under Nango", () => {
     expect(bad.isError).toBe(true);
   });
 
+  test("Drive lists every page of a file's permissions", async () => {
+    let refuseSecondPage = false;
+    const { fetchImpl } = recordingFetch((call) => {
+      const url = new URL(call.url);
+      const answer = (body: Record<string, unknown>) =>
+        // Drive returns only the fields asked for.
+        Response.json(
+          Object.fromEntries(
+            Object.entries(body).filter(([key]) => url.searchParams.get("fields")!.includes(key)),
+          ),
+        );
+      if (url.searchParams.get("pageToken") !== "p2")
+        return answer({ permissions: [{ id: "1" }], nextPageToken: "p2" });
+      return refuseSecondPage
+        ? Response.json({ error: { message: "Rate limit" } }, { status: 429 })
+        : answer({ permissions: [{ id: "2" }] });
+    });
+    const drive = new DriveMcpServer(
+      { url: OFFICIAL_DRIVE_MCP_URL, connectionRef: subjectRef("nango:google-drive") },
+      {
+        workspaceId: "ws_1",
+        subjectId: "user:a",
+        serverId: "drive",
+        resolveCredential: async () => ({
+          status: "ok",
+          headers: nangoHeaders("google-drive"),
+          connectionId: "c1",
+          proxy: proxy("google-drive", "google-drive"),
+        }),
+        fetchImpl,
+        createRemoteServer: () => {
+          throw new Error("hosted Drive MCP must not be used under Nango");
+        },
+      },
+    );
+    const all = await drive.callToolResult("get_file_permissions", { fileId: "f1" });
+    expect(all.structuredContent).toEqual({ permissions: [{ id: "1" }, { id: "2" }] });
+    // Part of the list never passes for all of it.
+    refuseSecondPage = true;
+    const refused = await drive.callToolResult("get_file_permissions", { fileId: "f1" });
+    expect(refused.isError).toBe(true);
+    expect(refused.structuredContent).toEqual({ error: { message: "Rate limit" } });
+  });
+
   test("Drive downloads go to the agent's files, and inline base64 stays small", async () => {
     const size = 2 * 1024 * 1024;
     const { fetchImpl } = recordingFetch((call) =>

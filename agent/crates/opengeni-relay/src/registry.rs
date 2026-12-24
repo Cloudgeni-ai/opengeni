@@ -19,11 +19,16 @@
 //!
 //! # Splice + backpressure
 //!
-//! Each side hands the registry a bounded outbound queue
-//! ([`PeerSink`]); a frame from one role is [`forward`](ChannelRegistry::forward)ed
-//! to the OTHER role's sink, after a per-token rate-limit check and a ring push. A
-//! full sink (a slow peer) sheds the frame (counted) rather than buffering
-//! unboundedly — the bounded queue + ring is the backpressure point (§10.5).
+//! Each side hands the registry a bounded send queue ([`Outbox`]); a message from
+//! one role is [`forward`](ChannelRegistry::forward)ed to the OTHER role's queue,
+//! after a per-token rate-limit check, and frames are kept in the ring. At a limit:
+//!
+//! * a PICTURE never waits: the queue drops its oldest frames for the newest one, and
+//!   the rate limit sheds the frame;
+//! * TERMINAL bytes (both directions) and typed desktop input are never dropped: the
+//!   sender waits, so the relay stops reading its socket until there is room. A peer
+//!   that takes nothing for the stall timeout is disconnected instead, which releases
+//!   the sender; the ring replays what the peer missed when it reconnects.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -31,10 +36,11 @@ use std::time::{Duration, Instant};
 
 use opengeni_agent_proto::v1::{StreamClose, StreamCloseReason, StreamFrame};
 use opengeni_agent_stream::codec::RelayMessage;
-use opengeni_agent_stream::ChannelKey;
+use opengeni_agent_stream::{ChannelKey, DESKTOP_STREAM_PORT, PTY_STREAM_PORT};
 
 use crate::config::RelayConfig;
 use crate::metrics::RelayMetrics;
+use crate::outbox::{message_len, Abort, Outbox, Progress, Refused};
 use crate::rate_limit::LeakyBucket;
 use crate::ring::ReplayRing;
 
@@ -47,15 +53,23 @@ pub enum Role {
     Client,
 }
 
-/// The logical port of a desktop stream. Its agent captures the screen for as long
-/// as the channel lives, so a desktop nobody watches is closed. Terminals, browser
-/// and computer views use other ports and are left alone.
-const DESKTOP_STREAM_PORT: u32 = 6080;
+/// What became of one try to pass a message on.
+enum Attempt {
+    /// Settled: whether the message was accepted.
+    Done(bool),
+    /// The sender is over its byte rate; try again after this long.
+    RateLimited(Duration),
+    /// The peer's send queue is full; try again when it made progress.
+    PeerFull(FullPeer),
+}
 
-/// The bounded outbound queue to one peer. A clone of the `tokio::mpsc::Sender` the
-/// connection task drains onto its socket. `try_send` is non-blocking so a slow
-/// peer sheds rather than stalling the splice (the queue is the backpressure point).
-pub type PeerSink = tokio::sync::mpsc::Sender<RelayMessage>;
+/// A peer whose send queue has no room.
+struct FullPeer {
+    role: Role,
+    gen: ConnGen,
+    progress: Progress,
+    abort: Abort,
+}
 
 /// Why an attach (a `StreamOpen`) was rejected at the registry layer (AFTER token
 /// authenticity passed — these are the scope/fence gates).
@@ -130,7 +144,7 @@ fn owns_connection(channel: &LiveChannel, role: Role, gen: ConnGen) -> bool {
 
 /// One side's live state within a channel.
 struct Side {
-    sink: PeerSink,
+    sink: Outbox,
     /// The rate-limit bucket metering frames this side PRODUCES.
     bucket: LeakyBucket,
     /// The next seq the relay expects this side to send (its observed cursor).
@@ -172,10 +186,12 @@ pub struct ChannelRegistry {
     channels: Mutex<HashMap<ChannelKey, LiveChannel>>,
     metrics: RelayMetrics,
     ring_frames: usize,
+    ring_bytes: usize,
     rate_burst_bytes: u64,
     rate_bytes_per_sec: u64,
     pair_timeout: Duration,
     unwatched_desktop_timeout: Duration,
+    stall_timeout: Duration,
     /// A monotonic generation counter minted per attach (reconnect-safety).
     gen_counter: std::sync::atomic::AtomicU64,
 }
@@ -188,10 +204,12 @@ impl ChannelRegistry {
             channels: Mutex::new(HashMap::new()),
             metrics,
             ring_frames: config.ring_frames,
+            ring_bytes: config.ring_bytes,
             rate_burst_bytes: config.rate_burst_bytes,
             rate_bytes_per_sec: config.rate_bytes_per_sec,
             pair_timeout: Duration::from_secs(config.pair_timeout_secs),
             unwatched_desktop_timeout: Duration::from_secs(config.unwatched_desktop_timeout_secs),
+            stall_timeout: Duration::from_secs(config.stall_timeout_secs),
             gen_counter: std::sync::atomic::AtomicU64::new(1),
         }
     }
@@ -229,7 +247,7 @@ impl ChannelRegistry {
         role: Role,
         viewer: ViewerEpochs,
         resume_from_seq: u64,
-        sink: PeerSink,
+        sink: Outbox,
         now: Instant,
     ) -> Result<Attached, AttachError> {
         let mut channels = self.channels();
@@ -319,114 +337,134 @@ impl ChannelRegistry {
         })
     }
 
-    /// Forward a frame produced by `from_role` to the other side, after a
-    /// rate-limit check + ring push. Returns the peer's [`PeerSink`] outcome:
-    /// `Ok(true)` forwarded, `Ok(false)` shed (rate-limited OR peer absent/slow),
-    /// recording the appropriate metric. Splices in a DUMB pass-through — the relay
-    /// never interprets the bytes.
-    pub fn forward(
+    /// Pass a frame or a typed `DesktopInput` from the live `from_role` connection
+    /// `gen` to the other side, keeping frames in the ring. The relay never
+    /// interprets the bytes. Terminal bytes and input wait here for room and for the
+    /// byte rate; the caller must not read more from its socket meanwhile. Returns
+    /// whether the message was accepted.
+    pub async fn forward(
         &self,
         key: &ChannelKey,
         from_role: Role,
         gen: ConnGen,
-        frame: StreamFrame,
-        now: Instant,
+        message: RelayMessage,
     ) -> bool {
-        let mut channels = self.channels();
-        let Some(chan) = channels.get_mut(key) else {
-            return false;
-        };
-        // A replaced connection must not produce into its successor's channel.
-        if !owns_connection(chan, from_role, gen) {
-            return false;
-        }
-        chan.last_touch = now;
-        let bytes = frame.data.len() as u64;
-
-        // Rate-limit on the PRODUCING side's bucket.
-        let admit = match from_role {
-            Role::Agent => chan.agent.as_mut().map(|s| s.bucket.admit(bytes, now)),
-            Role::Client => chan.client.as_mut().map(|s| s.bucket.admit(bytes, now)),
-        };
-        if admit != Some(true) {
-            self.metrics.record_rate_limit_drop();
-            return false;
-        }
-
-        // Track the producing side's seq cursor (for an accurate resume ack).
-        match from_role {
-            Role::Agent => {
-                if let Some(s) = chan.agent.as_mut() {
-                    s.next_seq = frame.seq.wrapping_add(1);
+        loop {
+            match self.try_forward(key, from_role, gen, &message, Instant::now()) {
+                Attempt::Done(accepted) => return accepted,
+                Attempt::RateLimited(wait) => tokio::time::sleep(wait).await,
+                Attempt::PeerFull(mut peer) => {
+                    let progressed =
+                        tokio::time::timeout(self.stall_timeout, peer.progress.next()).await;
+                    if progressed.is_err() {
+                        tracing::info!(port = key.port, role = ?peer.role, "relay: disconnecting a peer that takes nothing");
+                        self.metrics.record_stalled_disconnect();
+                        self.detach(key, peer.role, peer.gen);
+                        peer.abort.abort();
+                    }
                 }
             }
-            Role::Client => {
-                if let Some(s) = chan.client.as_mut() {
-                    s.next_seq = frame.seq.wrapping_add(1);
-                }
-            }
-        }
-
-        // Push into the directional ring for resume, observe high-water.
-        let (dir, peer_sink) = match from_role {
-            Role::Agent => (
-                &mut chan.to_client,
-                chan.client.as_ref().map(|s| s.sink.clone()),
-            ),
-            Role::Client => (
-                &mut chan.to_agent,
-                chan.agent.as_ref().map(|s| s.sink.clone()),
-            ),
-        };
-        let ring = dir
-            .ring
-            .get_or_insert_with(|| ReplayRing::new(self.ring_frames));
-        let depth = ring.push(frame.clone());
-        self.metrics.observe_buffer_depth(depth as u64);
-
-        // Forward to the peer's bounded sink (non-blocking — a full sink sheds).
-        let Some(sink) = peer_sink else {
-            // No peer yet (half-open); the frame is buffered in the ring for replay
-            // when the peer attaches. Not a drop.
-            return true;
-        };
-        if sink.try_send(RelayMessage::Frame(frame)).is_ok() {
-            match from_role {
-                Role::Agent => self.metrics.record_agent_to_viewer(bytes),
-                Role::Client => self.metrics.record_viewer_to_agent(bytes),
-            }
-            true
-        } else {
-            // The peer's bounded queue is full (slow peer) or gone — shed + count.
-            // The ring still holds it, so a reconnect resumes it.
-            self.metrics.record_buffer_drop();
-            false
         }
     }
 
-    /// Forward a non-frame message (a typed `DesktopInput`, or a `StreamClose`) from
-    /// the live `from_role` connection `gen` to the peer verbatim. Returns whether a
-    /// peer received it.
-    pub fn forward_message(
+    /// One non-blocking try of [`forward`](Self::forward). Unless it is settled, it
+    /// changed nothing.
+    fn try_forward(
         &self,
         key: &ChannelKey,
         from_role: Role,
         gen: ConnGen,
-        msg: RelayMessage,
-    ) -> bool {
-        let channels = self.channels();
-        let Some(chan) = channels.get(key) else {
-            return false;
+        message: &RelayMessage,
+        now: Instant,
+    ) -> Attempt {
+        let mut channels = self.channels();
+        let Some(chan) = channels.get_mut(key) else {
+            return Attempt::Done(false);
         };
+        // A replaced connection must not produce into its successor's channel.
         if !owns_connection(chan, from_role, gen) {
-            return false;
+            return Attempt::Done(false);
         }
-        let peer = match from_role {
-            Role::Agent => chan.client.as_ref(),
-            Role::Client => chan.agent.as_ref(),
+        chan.last_touch = now;
+        let (from, peer, peer_role, dir) = match from_role {
+            Role::Agent => (
+                &mut chan.agent,
+                &chan.client,
+                Role::Client,
+                &mut chan.to_client,
+            ),
+            Role::Client => (
+                &mut chan.client,
+                &chan.agent,
+                Role::Agent,
+                &mut chan.to_agent,
+            ),
         };
-        let Some(side) = peer else { return false };
-        side.sink.try_send(msg).is_ok()
+        let Some(from) = from else {
+            return Attempt::Done(false);
+        };
+        let frame = match message {
+            RelayMessage::Frame(frame) => Some(frame),
+            _ => None,
+        };
+        let bytes = message_len(message) as u64;
+        // Every picture stands alone; a terminal byte or an input does not.
+        let lossless = frame.is_none() || key.port == PTY_STREAM_PORT;
+
+        // Rate-limit on the PRODUCING side's bucket.
+        if lossless {
+            if let Some(wait) = from.bucket.ready_in(bytes, now) {
+                return Attempt::RateLimited(wait);
+            }
+        } else if !from.bucket.admit(bytes, now) {
+            self.metrics.record_rate_limit_drop();
+            return Attempt::Done(false);
+        }
+
+        // An absent peer is not a drop: the ring keeps the frame for its return.
+        let delivered = match peer {
+            None => false,
+            Some(peer) if lossless => match peer.sink.push_lossless(message) {
+                Ok(()) => true,
+                Err(Refused::Gone) => false,
+                Err(Refused::Full(progress)) => {
+                    return Attempt::PeerFull(FullPeer {
+                        role: peer_role,
+                        gen: peer.gen,
+                        progress,
+                        abort: peer.sink.abort_handle(),
+                    });
+                }
+            },
+            Some(peer) => match peer.sink.push_latest(message.clone()) {
+                Some(removed) => {
+                    self.metrics.record_buffer_drops(removed);
+                    true
+                }
+                None => false,
+            },
+        };
+        let Some(frame) = frame else {
+            return Attempt::Done(delivered);
+        };
+        if lossless {
+            from.bucket.admit(bytes, now);
+        }
+        // Track the producing side's seq cursor (for an accurate resume ack).
+        from.next_seq = frame.seq.wrapping_add(1);
+        let depth = dir
+            .ring
+            .get_or_insert_with(|| ReplayRing::new(self.ring_frames, self.ring_bytes))
+            .push(frame.clone());
+        self.metrics.observe_buffer_depth(depth);
+        if delivered {
+            let data = frame.data.len() as u64;
+            match from_role {
+                Role::Agent => self.metrics.record_agent_to_viewer(data),
+                Role::Client => self.metrics.record_viewer_to_agent(data),
+            }
+        }
+        Attempt::Done(true)
     }
 
     /// Detach a side (its connection dropped). Keeps the channel (and its rings)
@@ -486,8 +524,7 @@ impl ChannelRegistry {
             Role::Client => chan.agent.as_ref(),
         };
         if let Some(side) = peer {
-            // Best-effort notify, exactly as before.
-            let _ = side.sink.try_send(close);
+            side.sink.push_final(close);
         }
         channels.remove(key);
         self.metrics.channel_closed();
@@ -543,8 +580,8 @@ impl ChannelRegistry {
                 reason: StreamCloseReason::Normal as i32,
                 message: "no viewer is connected".to_string(),
             });
-            // A full or closing queue keeps the channel; the next pass retries.
-            agent.sink.try_send(close).is_err()
+            agent.sink.push_final(close);
+            false
         });
         let closed = before - channels.len();
         for _ in 0..closed {
@@ -576,6 +613,7 @@ fn replay_dir(dir: &Direction, resume_from_seq: u64) -> Vec<StreamFrame> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::outbox::{channel, OutboxReceiver};
     use opengeni_agent_proto::v1;
 
     fn key() -> ChannelKey {
@@ -587,12 +625,61 @@ mod tests {
         }
     }
 
-    fn frame(seq: u64, data: &str) -> StreamFrame {
-        StreamFrame {
+    fn frame(seq: u64, data: &str) -> RelayMessage {
+        RelayMessage::Frame(StreamFrame {
             channel_id: "ch".to_string(),
             seq,
             data: prost::bytes::Bytes::copy_from_slice(data.as_bytes()),
             produced_at_ms: 0,
+        })
+    }
+
+    impl ChannelRegistry {
+        /// Forward without waiting; whether the message was accepted at once.
+        #[allow(clippy::needless_pass_by_value)] // Mirrors `forward`.
+        fn forward_now(
+            &self,
+            key: &ChannelKey,
+            from_role: Role,
+            gen: ConnGen,
+            message: RelayMessage,
+        ) -> bool {
+            matches!(
+                self.try_forward(key, from_role, gen, &message, Instant::now()),
+                Attempt::Done(true)
+            )
+        }
+    }
+
+    /// Attach both sides with a client queue of `max_messages`; the agent's queue is
+    /// returned too, so it stays open.
+    fn attach_pair(
+        reg: &ChannelRegistry,
+        key: &ChannelKey,
+        max_messages: usize,
+    ) -> (ConnGen, OutboxReceiver, OutboxReceiver) {
+        let now = Instant::now();
+        let (agent_tx, agent_rx) = channel(16, 1024);
+        let (client_tx, client_rx) = channel(max_messages, 1024);
+        let agent = reg
+            .attach(key, Role::Agent, ViewerEpochs::default(), 0, agent_tx, now)
+            .unwrap();
+        reg.attach(
+            key,
+            Role::Client,
+            ViewerEpochs::lease_only(0),
+            0,
+            client_tx,
+            now,
+        )
+        .unwrap();
+        (agent.gen, agent_rx, client_rx)
+    }
+
+    fn seq(message: &RelayMessage) -> u64 {
+        match message {
+            RelayMessage::Frame(frame) => frame.seq,
+            other => panic!("expected a frame, got {other:?}"),
         }
     }
 
@@ -618,21 +705,17 @@ mod tests {
         port: u32,
         now: Instant,
         queue: usize,
-    ) -> (
-        ChannelRegistry,
-        ChannelKey,
-        tokio::sync::mpsc::Receiver<RelayMessage>,
-    ) {
+    ) -> (ChannelRegistry, ChannelKey, OutboxReceiver) {
         let reg = registry();
         let key = ChannelKey { port, ..key() };
-        let (tx, rx) = tokio::sync::mpsc::channel(queue);
+        let (tx, rx) = channel(queue, 1024);
         reg.attach(&key, Role::Agent, ViewerEpochs::default(), 0, tx, now)
             .unwrap();
         (reg, key, rx)
     }
 
     fn watch(reg: &ChannelRegistry, key: &ChannelKey, now: Instant) -> ConnGen {
-        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let (tx, _rx) = channel(16, 1024);
         reg.attach(key, Role::Client, ViewerEpochs::lease_only(0), 0, tx, now)
             .unwrap()
             .gen
@@ -646,17 +729,24 @@ mod tests {
         for second in 0..=150 {
             let now = start + SECOND * second;
             let gen = live_gen(&reg, &key, Role::Agent);
-            assert!(reg.forward(&key, Role::Agent, gen, frame(u64::from(second), "f"), now));
+            let picture = frame(u64::from(second), "f");
+            assert!(matches!(
+                reg.try_forward(&key, Role::Agent, gen, &picture, now),
+                Attempt::Done(true)
+            ));
             assert_eq!(reg.close_unwatched_desktops(now), 0, "at {second} s");
         }
         // An agent reconnect does not restart the clock.
-        let (tx, mut reconnected) = tokio::sync::mpsc::channel(16);
+        let (tx, mut reconnected) = channel(16, 1024);
         let now = start + DESKTOP_TIMEOUT + SECOND;
         reg.attach(&key, Role::Agent, ViewerEpochs::default(), 0, tx, now)
             .unwrap();
         assert_eq!(reg.close_unwatched_desktops(now), 1);
-        assert!(agent.try_recv().is_err());
-        assert!(matches!(reconnected.try_recv(), Ok(RelayMessage::Close(_))));
+        assert!(agent.try_recv().is_none());
+        assert!(matches!(
+            reconnected.try_recv(),
+            Some(RelayMessage::Close(_))
+        ));
         assert_eq!(reg.metrics().live_channels(), 0);
     }
 
@@ -680,24 +770,22 @@ mod tests {
         let third = watch(&reg, &key, left);
         assert_eq!(reg.close_unwatched_desktops(left + hour), 0);
         reg.detach(&key, Role::Client, third);
-        assert!(agent.try_recv().is_err());
+        assert!(agent.try_recv().is_none());
         assert_eq!(reg.close_unwatched_desktops(Instant::now() + hour), 1);
-        assert!(matches!(agent.try_recv(), Ok(RelayMessage::Close(_))));
+        assert!(matches!(agent.try_recv(), Some(RelayMessage::Close(_))));
     }
 
     #[tokio::test]
-    async fn an_unwatched_desktop_is_kept_until_the_close_can_be_queued() {
+    async fn the_close_reaches_an_agent_whose_queue_is_full() {
         let start = Instant::now();
         let (reg, key, mut agent) = unwatched(6080, start, 1);
         let gen = watch(&reg, &key, start);
-        assert!(reg.forward(&key, Role::Client, gen, frame(0, "input"), start));
+        assert!(reg.forward_now(&key, Role::Client, gen, frame(0, "input")));
         reg.detach(&key, Role::Client, gen);
         let late = Instant::now() + SECOND * 3600;
-        assert_eq!(reg.close_unwatched_desktops(late), 0);
-        assert_eq!(reg.metrics().live_channels(), 1);
-        assert!(matches!(agent.try_recv(), Ok(RelayMessage::Frame(_))));
         assert_eq!(reg.close_unwatched_desktops(late), 1);
-        assert!(matches!(agent.try_recv(), Ok(RelayMessage::Close(_))));
+        assert!(matches!(agent.try_recv(), Some(RelayMessage::Frame(_))));
+        assert!(matches!(agent.try_recv(), Some(RelayMessage::Close(_))));
     }
 
     #[tokio::test]
@@ -718,15 +806,15 @@ mod tests {
                 Role::Agent => Role::Client,
                 Role::Client => Role::Agent,
             };
-            let (peer_tx, mut peer_rx) = tokio::sync::mpsc::channel(16);
+            let (peer_tx, mut peer_rx) = channel(16, 1024);
             reg.attach(&key(), peer_role, ViewerEpochs::default(), 0, peer_tx, now)
                 .unwrap();
-            let (old_tx, _old_rx) = tokio::sync::mpsc::channel(16);
+            let (old_tx, _old_rx) = channel(16, 1024);
             let old = reg
                 .attach(&key(), role, ViewerEpochs::default(), 0, old_tx, now)
                 .unwrap();
             // A reconnect replaces the old connection on the same key.
-            let (new_tx, _new_rx) = tokio::sync::mpsc::channel(16);
+            let (new_tx, _new_rx) = channel(16, 1024);
             let new = reg
                 .attach(&key(), role, ViewerEpochs::default(), 0, new_tx, now)
                 .unwrap();
@@ -741,25 +829,22 @@ mod tests {
                 ..Default::default()
             });
             // The stale socket's buffered input and Close are all dropped.
-            assert!(!reg.forward(&key(), role, old.gen, frame(0, "stale"), now));
-            assert!(!reg.forward_message(&key(), role, old.gen, input.clone()));
+            assert!(!reg.forward_now(&key(), role, old.gen, frame(0, "stale")));
+            assert!(!reg.forward_now(&key(), role, old.gen, input.clone()));
             reg.close(&key(), role, old.gen, close.clone());
             assert!(
                 reg.is_paired(&key()),
                 "a stale Close must not tear the channel down"
             );
-            assert!(matches!(
-                peer_rx.try_recv(),
-                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-            ));
+            assert!(peer_rx.try_recv().is_none());
 
             // The live connection keeps every capability.
-            assert!(reg.forward(&key(), role, new.gen, frame(0, "live"), now));
+            assert!(reg.forward_now(&key(), role, new.gen, frame(0, "live")));
             match peer_rx.recv().await.unwrap() {
                 RelayMessage::Frame(f) => assert_eq!(&f.data[..], b"live"),
                 other => panic!("expected the live frame, got {other:?}"),
             }
-            assert!(reg.forward_message(&key(), role, new.gen, input));
+            assert!(reg.forward_now(&key(), role, new.gen, input));
             assert!(matches!(
                 peer_rx.recv().await.unwrap(),
                 RelayMessage::DesktopInput(_)
@@ -777,8 +862,8 @@ mod tests {
     async fn pairs_and_splices_both_directions() {
         let reg = registry();
         let now = Instant::now();
-        let (agent_tx, mut agent_rx) = tokio::sync::mpsc::channel(16);
-        let (client_tx, mut client_rx) = tokio::sync::mpsc::channel(16);
+        let (agent_tx, mut agent_rx) = channel(16, 1024);
+        let (client_tx, mut client_rx) = channel(16, 1024);
 
         reg.attach(
             &key(),
@@ -801,24 +886,22 @@ mod tests {
         assert!(reg.is_paired(&key()));
 
         // agent → client.
-        assert!(reg.forward(
+        assert!(reg.forward_now(
             &key(),
             Role::Agent,
             live_gen(&reg, &key(), Role::Agent),
-            frame(0, "tty"),
-            now
+            frame(0, "tty")
         ));
         match client_rx.recv().await.unwrap() {
             RelayMessage::Frame(f) => assert_eq!(&f.data[..], b"tty"),
             other => panic!("expected a frame, got {other:?}"),
         }
         // client → agent (input).
-        assert!(reg.forward(
+        assert!(reg.forward_now(
             &key(),
             Role::Client,
             live_gen(&reg, &key(), Role::Client),
-            frame(0, "key"),
-            now
+            frame(0, "key")
         ));
         match agent_rx.recv().await.unwrap() {
             RelayMessage::Frame(f) => assert_eq!(&f.data[..], b"key"),
@@ -830,9 +913,9 @@ mod tests {
     async fn a_stale_epoch_viewer_is_rejected() {
         let reg = registry();
         let now = Instant::now();
-        let (a_tx, _a_rx) = tokio::sync::mpsc::channel(16);
-        let (c_tx, _c_rx) = tokio::sync::mpsc::channel(16);
-        let (stale_tx, _s_rx) = tokio::sync::mpsc::channel(16);
+        let (a_tx, _a_rx) = channel(16, 1024);
+        let (c_tx, _c_rx) = channel(16, 1024);
+        let (stale_tx, _s_rx) = channel(16, 1024);
 
         reg.attach(&key(), Role::Agent, ViewerEpochs::default(), 0, a_tx, now)
             .unwrap();
@@ -872,10 +955,10 @@ mod tests {
             ..key()
         };
 
-        let (agent_a_tx, _aa) = tokio::sync::mpsc::channel(16);
-        let (client_a_tx, mut client_a_rx) = tokio::sync::mpsc::channel(16);
-        let (agent_b_tx, _ab) = tokio::sync::mpsc::channel(16);
-        let (client_b_tx, mut client_b_rx) = tokio::sync::mpsc::channel(16);
+        let (agent_a_tx, _aa) = channel(16, 1024);
+        let (client_a_tx, mut client_a_rx) = channel(16, 1024);
+        let (agent_b_tx, _ab) = channel(16, 1024);
+        let (client_b_tx, mut client_b_rx) = channel(16, 1024);
 
         reg.attach(
             &key_a,
@@ -915,19 +998,18 @@ mod tests {
         .unwrap();
 
         // A frame on channel A reaches A's viewer only.
-        reg.forward(
+        reg.forward_now(
             &key_a,
             Role::Agent,
             live_gen(&reg, &key_a, Role::Agent),
             frame(0, "secretA"),
-            now,
         );
         match client_a_rx.recv().await.unwrap() {
             RelayMessage::Frame(f) => assert_eq!(&f.data[..], b"secretA"),
             other => panic!("expected a frame, got {other:?}"),
         }
         // B's viewer received nothing from A.
-        assert!(client_b_rx.try_recv().is_err());
+        assert!(client_b_rx.try_recv().is_none());
     }
 
     #[tokio::test]
@@ -939,10 +1021,10 @@ mod tests {
             channel_id: "ch-b".to_string(),
             ..key()
         };
-        let (agent_a_tx, _agent_a_rx) = tokio::sync::mpsc::channel(16);
-        let (client_a_tx, mut client_a_rx) = tokio::sync::mpsc::channel(16);
-        let (agent_b_tx, _agent_b_rx) = tokio::sync::mpsc::channel(16);
-        let (client_b_tx, mut client_b_rx) = tokio::sync::mpsc::channel(16);
+        let (agent_a_tx, _agent_a_rx) = channel(16, 1024);
+        let (client_a_tx, mut client_a_rx) = channel(16, 1024);
+        let (agent_b_tx, _agent_b_rx) = channel(16, 1024);
+        let (client_b_tx, mut client_b_rx) = channel(16, 1024);
 
         reg.attach(
             &key_a,
@@ -981,19 +1063,17 @@ mod tests {
         )
         .unwrap();
 
-        assert!(reg.forward(
+        assert!(reg.forward_now(
             &key_a,
             Role::Agent,
             live_gen(&reg, &key_a, Role::Agent),
-            frame(0, "shell-a"),
-            now
+            frame(0, "shell-a")
         ));
-        assert!(reg.forward(
+        assert!(reg.forward_now(
             &key_b,
             Role::Agent,
             live_gen(&reg, &key_b, Role::Agent),
-            frame(0, "shell-b"),
-            now
+            frame(0, "shell-b")
         ));
         match client_a_rx.recv().await.unwrap() {
             RelayMessage::Frame(f) => assert_eq!(&f.data[..], b"shell-a"),
@@ -1009,24 +1089,23 @@ mod tests {
     async fn reconnect_replays_from_the_resume_seq() {
         let reg = registry();
         let now = Instant::now();
-        let (a_tx, _a_rx) = tokio::sync::mpsc::channel(16);
+        let (a_tx, _a_rx) = channel(16, 1024);
         reg.attach(&key(), Role::Agent, ViewerEpochs::default(), 0, a_tx, now)
             .unwrap();
 
         // The agent produces 3 frames while the client is absent — buffered in the
         // to_client ring.
         for s in 0..3 {
-            reg.forward(
+            reg.forward_now(
                 &key(),
                 Role::Agent,
                 live_gen(&reg, &key(), Role::Agent),
                 frame(s, &format!("f{s}")),
-                now,
             );
         }
 
         // The client attaches (reconnect) resuming from seq 1 — it replays f1, f2.
-        let (c_tx, _c_rx) = tokio::sync::mpsc::channel(16);
+        let (c_tx, _c_rx) = channel(16, 1024);
         let attached = reg
             .attach(
                 &key(),
@@ -1042,48 +1121,145 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_slow_peer_sheds_rather_than_blocking() {
+    async fn a_slow_viewer_loses_old_pictures_and_keeps_the_newest() {
         let reg = registry();
-        let now = Instant::now();
-        let (a_tx, _a_rx) = tokio::sync::mpsc::channel(16);
-        // The client's sink has capacity 1; the second frame sheds (buffer_drop).
-        let (c_tx, _c_rx) = tokio::sync::mpsc::channel::<RelayMessage>(1);
-        reg.attach(&key(), Role::Agent, ViewerEpochs::default(), 0, a_tx, now)
-            .unwrap();
-        reg.attach(
-            &key(),
-            Role::Client,
-            ViewerEpochs::lease_only(0),
-            0,
-            c_tx,
-            now,
-        )
-        .unwrap();
+        let desktop = ChannelKey {
+            port: 6080,
+            ..key()
+        };
+        let (agent, _agent_rx, mut client_rx) = attach_pair(&reg, &desktop, 2);
+        for s in 0..5 {
+            assert!(reg.forward_now(&desktop, Role::Agent, agent, frame(s, "picture")));
+        }
+        assert_eq!(seq(&client_rx.recv().await.unwrap()), 3);
+        assert_eq!(seq(&client_rx.recv().await.unwrap()), 4);
+        assert!(client_rx.try_recv().is_none());
+        assert!(reg
+            .metrics()
+            .render_prometheus()
+            .contains("opengeni_relay_buffer_drops_total 3"));
+    }
 
-        assert!(reg.forward(
-            &key(),
-            Role::Agent,
-            live_gen(&reg, &key(), Role::Agent),
-            frame(0, "a"),
-            now
-        ));
-        // The queue (cap 1) is full; the next forward sheds.
-        let forwarded = reg.forward(
-            &key(),
-            Role::Agent,
-            live_gen(&reg, &key(), Role::Agent),
-            frame(1, "b"),
-            now,
-        );
-        assert!(!forwarded, "a full peer queue sheds the frame");
+    #[tokio::test]
+    async fn terminal_bytes_and_input_wait_for_a_slow_peer_and_all_arrive() {
+        let reg = registry();
+        let (agent, _agent_rx, mut client_rx) = attach_pair(&reg, &key(), 1);
+        let send = async {
+            for s in 0..20 {
+                assert!(
+                    reg.forward(&key(), Role::Agent, agent, frame(s, "tty"))
+                        .await
+                );
+            }
+        };
+        let receive = async {
+            let mut got = Vec::new();
+            while got.len() < 20 {
+                tokio::task::yield_now().await;
+                got.push(seq(&client_rx.recv().await.unwrap()));
+            }
+            got
+        };
+        let ((), got) = tokio::time::timeout(Duration::from_secs(60), async {
+            tokio::join!(send, receive)
+        })
+        .await
+        .expect("every frame arrives");
+        assert_eq!(got, (0..20).collect::<Vec<_>>());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_takes_nothing_is_disconnected_and_resumes_from_the_ring() {
+        let reg = registry();
+        let (agent, _agent_rx, client_rx) = attach_pair(&reg, &key(), 1);
+        let aborted = client_rx.aborted();
+        for s in 0..3 {
+            assert!(
+                reg.forward(&key(), Role::Agent, agent, frame(s, "tty"))
+                    .await,
+                "the producer continues"
+            );
+        }
+        aborted.await;
+        assert!(!reg.is_paired(&key()));
+        assert!(reg
+            .metrics()
+            .render_prometheus()
+            .contains("opengeni_relay_stalled_disconnects_total 1"));
+
+        let (tx, _rx) = channel(16, 1024);
+        let attached = reg
+            .attach(
+                &key(),
+                Role::Client,
+                ViewerEpochs::lease_only(0),
+                0,
+                tx,
+                Instant::now(),
+            )
+            .unwrap();
+        let replayed: Vec<u64> = attached.replay.iter().map(|f| f.seq).collect();
+        assert_eq!(replayed, vec![0, 1, 2]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sender_waiting_on_a_replaced_peer_continues_with_its_successor() {
+        let reg = registry();
+        let key = key();
+        // The first connection stays alive and takes nothing.
+        let (agent, _agent_rx, _stuck_rx) = attach_pair(&reg, &key, 1);
+        assert!(reg.forward_now(&key, Role::Agent, agent, frame(0, "tty")));
+        let started = tokio::time::Instant::now();
+        let send = reg.forward(&key, Role::Agent, agent, frame(1, "tty"));
+        let reconnect = async {
+            tokio::task::yield_now().await;
+            let (tx, rx) = channel(16, 1024);
+            let viewer = ViewerEpochs::lease_only(0);
+            reg.attach(&key, Role::Client, viewer, 0, tx, Instant::now())
+                .unwrap();
+            rx
+        };
+        let (delivered, mut rx) = tokio::join!(send, reconnect);
+        assert!(delivered);
+        assert_eq!(started.elapsed(), Duration::ZERO, "nothing waited");
+        assert_eq!(seq(&rx.try_recv().unwrap()), 1);
+        assert!(reg
+            .metrics()
+            .render_prometheus()
+            .contains("opengeni_relay_stalled_disconnects_total 0"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_still_receiving_its_replay_is_not_disconnected() {
+        let reg = registry();
+        let (agent, _agent_rx, mut client_rx) = attach_pair(&reg, &key(), 1);
+        assert!(reg.forward_now(&key(), Role::Agent, agent, frame(0, "tty")));
+        let key = key();
+        let send = reg.forward(&key, Role::Agent, agent, frame(1, "tty"));
+        let receive = async {
+            // Far longer than the stall timeout in total, but never without progress.
+            for _ in 0..10 {
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                client_rx.progressed();
+            }
+            assert_eq!(seq(&client_rx.recv().await.unwrap()), 0);
+            assert_eq!(seq(&client_rx.recv().await.unwrap()), 1);
+        };
+        let (delivered, ()) = tokio::time::timeout(Duration::from_secs(60), async {
+            tokio::join!(send, receive)
+        })
+        .await
+        .expect("both frames arrive");
+        assert!(delivered);
+        assert!(reg.is_paired(&key));
     }
 
     #[tokio::test]
     async fn detach_then_reattach_resumes_invisibly() {
         let reg = registry();
         let now = Instant::now();
-        let (a_tx, _a_rx) = tokio::sync::mpsc::channel(16);
-        let (c_tx, _c_rx) = tokio::sync::mpsc::channel(16);
+        let (a_tx, _a_rx) = channel(16, 1024);
+        let (c_tx, _c_rx) = channel(16, 1024);
         reg.attach(&key(), Role::Agent, ViewerEpochs::default(), 0, a_tx, now)
             .unwrap();
         let client = reg
@@ -1096,28 +1272,26 @@ mod tests {
                 now,
             )
             .unwrap();
-        reg.forward(
+        reg.forward_now(
             &key(),
             Role::Agent,
             live_gen(&reg, &key(), Role::Agent),
             frame(0, "x"),
-            now,
         );
 
         // The client drops — the channel survives (agent still present).
         reg.detach(&key(), Role::Client, client.gen);
         assert!(!reg.is_paired(&key()));
         // The agent keeps producing into the ring.
-        reg.forward(
+        reg.forward_now(
             &key(),
             Role::Agent,
             live_gen(&reg, &key(), Role::Agent),
             frame(1, "y"),
-            now,
         );
 
         // The client reconnects resuming from 1 → replays y (seq 1).
-        let (c2_tx, _c2_rx) = tokio::sync::mpsc::channel(16);
+        let (c2_tx, _c2_rx) = channel(16, 1024);
         let attached = reg
             .attach(
                 &key(),
@@ -1142,13 +1316,13 @@ mod tests {
         // (reconnected) connection already re-attached.
         let reg = registry();
         let now = Instant::now();
-        let (a1_tx, _a1) = tokio::sync::mpsc::channel(16);
+        let (a1_tx, _a1) = channel(16, 1024);
         let first = reg
             .attach(&key(), Role::Agent, ViewerEpochs::default(), 0, a1_tx, now)
             .unwrap();
         // The agent reconnects (a new connection, new gen) BEFORE the old one's
         // teardown lands.
-        let (a2_tx, mut a2_rx) = tokio::sync::mpsc::channel(16);
+        let (a2_tx, mut a2_rx) = channel(16, 1024);
         let second = reg
             .attach(&key(), Role::Agent, ViewerEpochs::default(), 0, a2_tx, now)
             .unwrap();
@@ -1158,7 +1332,7 @@ mod tests {
         reg.detach(&key(), Role::Agent, first.gen);
 
         // A client → agent input still reaches the NEW agent connection.
-        let (c_tx, _c_rx) = tokio::sync::mpsc::channel(16);
+        let (c_tx, _c_rx) = channel(16, 1024);
         reg.attach(
             &key(),
             Role::Client,
@@ -1168,12 +1342,11 @@ mod tests {
             now,
         )
         .unwrap();
-        assert!(reg.forward(
+        assert!(reg.forward_now(
             &key(),
             Role::Client,
             live_gen(&reg, &key(), Role::Client),
-            frame(0, "input"),
-            now
+            frame(0, "input")
         ));
         match a2_rx.recv().await.unwrap() {
             RelayMessage::Frame(f) => assert_eq!(&f.data[..], b"input"),
@@ -1185,8 +1358,8 @@ mod tests {
     async fn close_removes_the_channel_and_notifies_the_peer() {
         let reg = registry();
         let now = Instant::now();
-        let (a_tx, _a_rx) = tokio::sync::mpsc::channel(16);
-        let (c_tx, mut c_rx) = tokio::sync::mpsc::channel(16);
+        let (a_tx, _a_rx) = channel(16, 1024);
+        let (c_tx, mut c_rx) = channel(16, 1024);
         reg.attach(&key(), Role::Agent, ViewerEpochs::default(), 0, a_tx, now)
             .unwrap();
         reg.attach(
@@ -1222,11 +1395,11 @@ mod tests {
     async fn authority_floor_rejects_stale_and_ignores_absent_claims() {
         let reg = registry();
         let now = Instant::now();
-        let (a_tx, _a_rx) = tokio::sync::mpsc::channel(4);
+        let (a_tx, _a_rx) = channel(4, 1024);
         reg.attach(&key(), Role::Agent, ViewerEpochs::default(), 0, a_tx, now)
             .unwrap();
         // A viewer with authority epoch 3 establishes the floor.
-        let (c_tx, _c_rx) = tokio::sync::mpsc::channel(4);
+        let (c_tx, _c_rx) = channel(4, 1024);
         reg.attach(
             &key(),
             Role::Client,
@@ -1240,7 +1413,7 @@ mod tests {
         )
         .unwrap();
         // A viewer minted before the authority revocation (epoch 2) is stale.
-        let (stale_tx, _stale_rx) = tokio::sync::mpsc::channel(4);
+        let (stale_tx, _stale_rx) = channel(4, 1024);
         assert!(matches!(
             reg.attach(
                 &key(),
@@ -1257,7 +1430,7 @@ mod tests {
             AttachError::StaleEpoch
         ));
         // A pre-0281 token without the claim enforces nothing and still attaches.
-        let (legacy_tx, _legacy_rx) = tokio::sync::mpsc::channel(4);
+        let (legacy_tx, _legacy_rx) = channel(4, 1024);
         reg.attach(
             &key(),
             Role::Client,

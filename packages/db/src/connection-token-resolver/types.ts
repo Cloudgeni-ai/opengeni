@@ -17,7 +17,10 @@ import type {
   AcceptedConnectionUseContext,
   AcceptedConnectionUseResolution,
 } from "../connection-authority";
-import type { withConnectionRefreshLock } from "../connection-refresh-lock";
+import type {
+  ConnectionRefreshLease,
+  withConnectionRefreshLease,
+} from "../connection-refresh-lease";
 import type { Database } from "../database";
 import type { encryptEnvironmentValue } from "../environment-crypto";
 import type { OAuthGrantLookup, OAuthGrantSibling } from "../oauth-grant-siblings";
@@ -44,6 +47,12 @@ export type ConnectionTokenRefreshInput = {
   metadata?: Record<string, unknown>;
   lastRefreshAt: Date;
   subjectId?: string | null;
+  /**
+   * The claim this answer was obtained under. The write then requires that
+   * claim, on the credential it covered, instead of the version read: a
+   * diagnostic saved meanwhile must not discard a rotated token.
+   */
+  lease?: ConnectionRefreshLease;
 };
 
 export type ConnectionStatusGuard = {
@@ -201,8 +210,8 @@ export type ConnectionBrokerDeps = {
     replacing?: string | null,
   ) => Promise<boolean>;
   refresh: typeof refreshOAuthConnectionCredential;
-  /** Test/adapter seam; standalone defaults to the database-backed refresh lock. */
-  withRefreshLock?: typeof withConnectionRefreshLock;
+  /** Test/adapter seam; standalone defaults to the database-backed refresh lease. */
+  withRefreshLease?: typeof withConnectionRefreshLease;
   /**
    * Deployment-wide lookup of the other active connections that may share a
    * grant the provider just refused (migration 1611), each then confirmed with

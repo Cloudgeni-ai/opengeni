@@ -568,54 +568,56 @@ export const workspaceMemoryRoute = createRoute({
   component: Memory,
 });
 
+type WorkspaceSettingsSearch = {
+  section?: WorkspaceSettingsSection | "plugins";
+  account?: string;
+  view?: ModelsView | AccessUrlView | DeveloperView | "agent-defaults" | "meetings";
+  key?: string;
+  member?: string;
+  webhook?: string;
+  cloud?: CloudIdentityCloud;
+  identity?: string;
+} & ReturnToSearch;
+
+function parseWorkspaceSettingsSearch(search: Record<string, unknown>): WorkspaceSettingsSearch {
+  // Older sections still parse: Members is Access, Danger zone lives in
+  // General, and the Capabilities stub opens the Capabilities page.
+  const section =
+    search.section === "plugins" || search.section === "capabilities"
+      ? ("plugins" as const)
+      : (workspaceSettingsSectionFromSearch(search.section) ?? undefined);
+  const account = section === "models" ? parseModelsAccount(search.account) : undefined;
+  const view =
+    section === "models"
+      ? parseModelsView(search.view)
+      : section === "developer"
+        ? parseDeveloperView(search.view)
+        : (section ?? "general") === "general" &&
+            (search.view === "agent-defaults" || search.view === "meetings")
+          ? search.view
+          : undefined;
+  const key = section === "api-keys" ? parseApiKeyParam(search.key) : undefined;
+  const webhook = section === "developer" ? parseWebhookParam(search.webhook) : undefined;
+  const cloud = section === "cloud" ? parseCloudParam(search.cloud) : undefined;
+  const identity = cloud ? parseCloudIdentityParam(search.identity) : undefined;
+  const access = section === "access" ? parseAccessSearch(search) : {};
+  return {
+    ...(section ? { section } : {}),
+    ...(account ? { account } : {}),
+    ...(view ? { view } : {}),
+    ...(key ? { key } : {}),
+    ...(webhook ? { webhook } : {}),
+    ...(cloud ? { cloud } : {}),
+    ...(identity ? { identity } : {}),
+    ...access,
+    ...parseReturnTo(search),
+  };
+}
+
 export const workspaceSettingsRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "settings",
-  validateSearch: (
-    search: Record<string, unknown>,
-  ): {
-    section?: WorkspaceSettingsSection | "plugins";
-    account?: string;
-    view?: ModelsView | AccessUrlView | DeveloperView | "agent-defaults" | "meetings";
-    key?: string;
-    member?: string;
-    webhook?: string;
-    cloud?: CloudIdentityCloud;
-    identity?: string;
-  } & ReturnToSearch => {
-    // Older sections still parse: Members is Access, Danger zone lives in
-    // General, and the Capabilities stub opens the Capabilities page.
-    const section =
-      search.section === "plugins" || search.section === "capabilities"
-        ? ("plugins" as const)
-        : (workspaceSettingsSectionFromSearch(search.section) ?? undefined);
-    const account = section === "models" ? parseModelsAccount(search.account) : undefined;
-    const view =
-      section === "models"
-        ? parseModelsView(search.view)
-        : section === "developer"
-          ? parseDeveloperView(search.view)
-          : (section ?? "general") === "general" &&
-              (search.view === "agent-defaults" || search.view === "meetings")
-            ? search.view
-            : undefined;
-    const key = section === "api-keys" ? parseApiKeyParam(search.key) : undefined;
-    const webhook = section === "developer" ? parseWebhookParam(search.webhook) : undefined;
-    const cloud = section === "cloud" ? parseCloudParam(search.cloud) : undefined;
-    const identity = cloud ? parseCloudIdentityParam(search.identity) : undefined;
-    const access = section === "access" ? parseAccessSearch(search) : {};
-    return {
-      ...(section ? { section } : {}),
-      ...(account ? { account } : {}),
-      ...(view ? { view } : {}),
-      ...(key ? { key } : {}),
-      ...(webhook ? { webhook } : {}),
-      ...(cloud ? { cloud } : {}),
-      ...(identity ? { identity } : {}),
-      ...access,
-      ...parseReturnTo(search),
-    };
-  },
+  validateSearch: parseWorkspaceSettingsSearch,
   component: WorkspaceSettings,
 });
 
@@ -1229,8 +1231,10 @@ function Memory() {
 
 function WorkspaceSettings() {
   const { workspaceId } = workspaceSettingsRoute.useParams();
+  // The router keeps a value validateSearch dropped, as the URL has it, so an
+  // unknown section or cloud is dropped again here: the page would be blank.
   const { section, account, view, key, member, webhook, cloud, identity } =
-    workspaceSettingsRoute.useSearch();
+    parseWorkspaceSettingsSearch(workspaceSettingsRoute.useSearch());
   if (section === "plugins") {
     return <Navigate to="/workspaces/$workspaceId/plugins" params={{ workspaceId }} replace />;
   }

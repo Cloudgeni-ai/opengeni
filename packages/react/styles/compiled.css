@@ -1395,6 +1395,12 @@
 :where(.og-root).-mr-2,:where(.og-root) .-mr-2 {
     margin-right: calc(var(--spacing) * -2);
   }
+:where(.og-root).-mr-\[5px\],:where(.og-root) .-mr-\[5px\] {
+    margin-right: calc(5px * -1);
+  }
+:where(.og-root).-mr-\[9px\],:where(.og-root) .-mr-\[9px\] {
+    margin-right: calc(9px * -1);
+  }
 :where(.og-root).mr-0\.5,:where(.og-root) .mr-0\.5 {
     margin-right: calc(var(--spacing) * 0.5);
   }
@@ -1970,6 +1976,9 @@
   }
 :where(.og-root).min-h-4,:where(.og-root) .min-h-4 {
     min-height: calc(var(--spacing) * 4);
+  }
+:where(.og-root).min-h-5,:where(.og-root) .min-h-5 {
+    min-height: calc(var(--spacing) * 5);
   }
 :where(.og-root).min-h-6,:where(.og-root) .min-h-6 {
     min-height: calc(var(--spacing) * 6);
@@ -2669,6 +2678,9 @@
   }
 :where(.og-root).basis-56,:where(.og-root) .basis-56 {
     flex-basis: calc(var(--spacing) * 56);
+  }
+:where(.og-root).basis-60,:where(.og-root) .basis-60 {
+    flex-basis: calc(var(--spacing) * 60);
   }
 :where(.og-root).basis-72,:where(.og-root) .basis-72 {
     flex-basis: calc(var(--spacing) * 72);
@@ -4932,9 +4944,6 @@
   }
 :where(.og-root).align-\[-2px\],:where(.og-root) .align-\[-2px\] {
     vertical-align: -2px;
-  }
-:where(.og-root).align-\[-4px\],:where(.og-root) .align-\[-4px\] {
-    vertical-align: -4px;
   }
 :where(.og-root).align-baseline,:where(.og-root) .align-baseline {
     vertical-align: baseline;

@@ -93,7 +93,14 @@ pub struct SavedFiles {
     /// The stored image the disk was made from, if it was: a store may
     /// name the image's chunks where the disk still holds the same bytes.
     pub image: Option<ImageId>,
+    /// The chunks of the disk known without reading it, from
+    /// [`Store::unchanged_chunks`].
+    pub disk_chunks: Option<DiskChunks>,
 }
+
+/// Of each chunk of a disk, in order, its hash where that is known without
+/// reading it.
+pub type DiskChunks = Arc<Vec<Option<[u8; 32]>>>;
 
 /// Names one stored copy of a sandbox.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,9 +208,41 @@ pub struct FetchInto {
     /// Whether to bring back the memory image.
     pub memory: bool,
     /// A local file the disk was probably created from, such as the host's
-    /// base image: a store may copy chunks that match it at the same offset
-    /// instead of downloading them.
-    pub seed: Option<PathBuf>,
+    /// base image, or why there is none: a store may start the disk as a
+    /// copy of it, sharing its blocks where the file system can, and
+    /// download and write only what differs. The caller keeps the file as
+    /// it is until the fetch returns.
+    pub seed: Result<PathBuf, NoSeed>,
+}
+
+/// Why a fetched disk was not started from the image it was created from,
+/// and so was downloaded and written whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoSeed {
+    /// The host does not have the image.
+    Missing,
+    /// The host is still fetching the image.
+    Arriving,
+    /// The host is removing the image.
+    Leaving,
+    /// The image could not be read or copied.
+    Unreadable,
+    /// The image was replaced while the fetch read it.
+    Changed,
+}
+
+impl NoSeed {
+    /// Its name in logs and events.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Missing => "missing",
+            Self::Arriving => "arriving",
+            Self::Leaving => "leaving",
+            Self::Unreadable => "unreadable",
+            Self::Changed => "changed",
+        }
+    }
 }
 
 /// The memory image a fetch brought back.
@@ -325,6 +364,24 @@ pub trait Store: Send + Sync + 'static {
         files: &SavedFiles,
         cancel: &CancellationToken,
     ) -> impl Future<Output = Result<Archive, EngineError>> + Send;
+
+    /// The chunks of `disk`, which nothing writes to, that lie in the very
+    /// blocks the local file `image` holds there, so an archive of the disk
+    /// need not read them; `None` if there are none, or they cannot be told.
+    ///
+    /// `hold` keeps `image` on the host and is dropped once it is no longer
+    /// read, which may be after a cancelled call returned; `disk` is not
+    /// read after it did.
+    fn unchanged_chunks(
+        &self,
+        disk: &JailedFile,
+        image: &Path,
+        hold: impl Send + 'static,
+        cancel: &CancellationToken,
+    ) -> impl Future<Output = Option<DiskChunks>> + Send {
+        let _ = (disk, image, hold, cancel);
+        async { None }
+    }
 
     /// Whether the store still holds, intact, exactly the copy `receipt`
     /// names. Only `Ok(true)` permits deleting the local files.
@@ -961,6 +1018,7 @@ mod tests {
             memory: None,
             profile: None,
             image: None,
+            disk_chunks: None,
         };
         let store = Directory::new(dir.path().join("store"));
         let id: Id = "00000000000000000000000000000004".parse().unwrap();
@@ -994,6 +1052,7 @@ mod tests {
             }),
             profile: None,
             image: None,
+            disk_chunks: None,
         };
         for (path, bytes) in [
             (files.disk.path(), &b"disk"[..]),
@@ -1043,6 +1102,7 @@ mod tests {
             }),
             profile: None,
             image: None,
+            disk_chunks: None,
         };
         fs::write(files.disk.path(), b"GOOD").unwrap();
         fs::write(&files.memory.as_ref().unwrap().state, b"state").unwrap();
@@ -1058,7 +1118,7 @@ mod tests {
             scratch: dir.path().join(name).join("scratch"),
             profile: dir.path().join(name).join("profile"),
             memory: true,
-            seed: None,
+            seed: Err(NoSeed::Missing),
         };
         let good = into("good");
         fs::create_dir_all(dir.path().join("good")).unwrap();

@@ -7,7 +7,6 @@ import {
   recordSubscriptionCoreServingSelectionForTurnAttempt,
   requestSessionTurnRecovery,
   SubscriptionCoreServingFailoverLimitError,
-  SUBSCRIPTION_CORE_SERVING_FAILOVER_LIMIT,
 } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
 import {
@@ -22,10 +21,7 @@ import {
 } from "./subscription-serving-claim";
 import { selectCoreSubscriptionTurnCapacity } from "./subscription-core-capacity";
 import { subscriptionTurnLeaseHolderId } from "./subscription-lease";
-import {
-  subscriptionCoreUnsupportedFailure,
-  subscriptionCoreServingFailoverExhaustedFailure,
-} from "./codex-core-errors";
+import { subscriptionCoreUnsupportedFailure } from "./codex-core-errors";
 import type { CapacityPhaseDeps, CapacityPhaseOutcome } from "./codex-capacity";
 
 /** Between-attempt switch only: placement has committed before any provenance
@@ -65,8 +61,7 @@ export async function selectServingTurnCapacity(
       reasoningLevel: context.acceptedPolicy.reasoningEffort,
     },
   );
-  if (placement.kind === "wait") {
-    if (placement.reason === "failover_no_model_mapping") throw noServingModelMapping();
+  const park = async (wait: Parameters<NonNullable<typeof provider.park>>[1]) => {
     // Wait against the accepted home provider, not the previous serving
     // provider. Fresh candidate hints wake this exact frozen turn on capacity
     // changes elsewhere; reconciliation never treats those hints as authority.
@@ -75,7 +70,11 @@ export async function selectServingTurnCapacity(
     );
     if (!home?.park)
       throw subscriptionCoreUnsupportedFailure("Cross-provider capacity waiting", "Model account");
-    return home.park(deps, {
+    return await home.park(deps, wait);
+  };
+  if (placement.kind === "wait") {
+    if (placement.reason === "failover_no_model_mapping") throw noServingModelMapping();
+    return await park({
       ...placement,
       reason: placement.reason,
       candidateProviders: placement.candidateProviders ?? [],
@@ -140,16 +139,30 @@ export async function selectServingTurnCapacity(
       }).catch((error: unknown) => {
         // The turn-locked writer is authoritative, including concurrent
         // refusal receipts. Its transaction rolls back; no target is staged.
-        if (error instanceof SubscriptionCoreServingFailoverLimitError)
-          throw subscriptionCoreServingFailoverExhaustedFailure(
-            error.steps,
-            SUBSCRIPTION_CORE_SERVING_FAILOVER_LIMIT,
-          );
+        if (error instanceof SubscriptionCoreServingFailoverLimitError) return null;
         throw error;
       });
+      // This turn may not change its model again, and the one it runs on has no
+      // capacity now: it waits for it. Placement prefers that model once it is
+      // servable, and a resumption that still finds only another one waits
+      // longer each time (the waiter's false-resumption backoff).
+      if (!recovery)
+        return await park({
+          kind: "wait",
+          reason: "no_eligible_capacity",
+          earliestResetAt: null,
+          healthRetryAt: null,
+          explicitConnectionId: null,
+          candidateProviders: placement.candidateProviders ?? [],
+        });
       if (recovery.action !== "recovering") {
         deps.acknowledgeLostAttemptOwnership();
-        return { exit: deps.claimedResult({ status: "cancelled" }) };
+        return {
+          exit: deps.claimedResult({
+            status: "cancelled",
+            exitReason: "serving_model_recovery_stale",
+          }),
+        };
       }
       deps.acknowledgeRecoveryQuiescence();
       await publishDurableSessionEvents(

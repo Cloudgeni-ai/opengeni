@@ -50,7 +50,9 @@ import { workflowTurnFailure } from "../workflows/activities";
  * - Each "return" of the workflow is `close()`: a compare-and-set release of
  *   the lease against the counters the loop last saw. A signal that landed
  *   meanwhile fails it and the loop goes on, as a Temporal workflow sees the
- *   signal before it completes.
+ *   signal before it completes. A refresh may already have shown the loop that
+ *   signal, and then the release would succeed on an answer from before it, so
+ *   each close first compares the counters with those from before its peek.
  * - A turn is a row in `orchestrator_turn_dispatches`. A loop that restarts
  *   while a turn it dispatched is in flight, or finished but not yet
  *   processed, re-attaches to it instead of dispatching again.
@@ -331,10 +333,12 @@ export async function runSessionLoop(host: SessionLoopHost): Promise<void> {
     if (peek.kind === "deleted") {
       // A fenced loop no longer owns the row: end without touching it.
       if (host.fenced()) return;
+      if (signalVersion() !== closeSignalVersion) continue;
       if (await close({ remove: true })) return;
       continue;
     }
     if (peek.kind === "read-only") {
+      if (signalVersion() !== closeSignalVersion) continue;
       if (await close()) return;
       continue;
     }
@@ -360,6 +364,7 @@ export async function runSessionLoop(host: SessionLoopHost): Promise<void> {
         );
         if (reconciliation.action === "recovering") continue;
         if (reconciliation.action === "exceeded") {
+          if (signalVersion() !== closeSignalVersion) continue;
           if (await close()) return;
           continue;
         }
@@ -417,6 +422,7 @@ export async function runSessionLoop(host: SessionLoopHost): Promise<void> {
         });
       } catch (error) {
         if (!isSessionReadOnlyFailure(error)) throw error;
+        if (signalVersion() !== closeSignalVersion) continue;
         if (await close()) return;
         continue;
       }
@@ -822,6 +828,7 @@ export async function runSessionLoop(host: SessionLoopHost): Promise<void> {
           sessionId,
           attemptId: result.attemptId,
           timeoutType: "HEARTBEAT",
+          returned: { exitReason: result.exitReason ?? "unspecified" },
         },
       );
       await settled();

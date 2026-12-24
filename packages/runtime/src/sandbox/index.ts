@@ -184,6 +184,7 @@ export {
   withCommandNotStartedCallProof,
 } from "./tool-call-command-not-started";
 export { ensureModalRegistryImage } from "./providers/modal/registry-images";
+export { prepareModalSdk } from "../modal-sdk-loader";
 export {
   deleteModalCheckpointSnapshot,
   MODAL_CHECKPOINT_BINDING_FENCED_MESSAGE,

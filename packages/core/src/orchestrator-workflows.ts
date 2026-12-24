@@ -95,9 +95,9 @@ export const ORCHESTRATOR_WORKFLOWS: Readonly<Record<string, OrchestratorWorkflo
     "checkpointBrowserBeforeDeadline",
   ),
   documentIndexWorkflow: entry("control", "index", "indexDocument"),
-  fileUploadReaperWorkflow: entry("control", "sweep", "fileUploadSweep"),
+  fileUploadReaperWorkflow: entry("control", "sweep", "fileUploadSweep", 1),
   knowledgeIndexingWorkflow: entry("control", "index", "indexKnowledge"),
-  orgAgentPublishMoveWorkflow: entry("control", "begin", "orgAgentPublishMove"),
+  orgAgentPublishMoveWorkflow: entry("control", "begin", "orgAgentPublishMove", 1),
   recordingTranscriptWorkflow: entry("control", "transcribe", "transcribeRecordingVersion", 1),
   recordingDeletionWorkflow: entry("control", "archive", "recordingMedia"),
   recordingSpeakerScanWorkflow: entry("control", "scan", "scanRecordingSpeakers", 1),
@@ -118,7 +118,7 @@ export const ORCHESTRATOR_WORKFLOWS: Readonly<Record<string, OrchestratorWorkflo
   scheduledTaskFireWorkflow: entry("control", "reserve", "reserveScheduledTaskStartSlot", 1),
   sessionArchiveRequestWorkflow: entry("control", "stop", "stopArchivedSessionWork"),
   sessionArchiveRestoreWorkflow: entry("control", "restore", "restoreArchivedSessions"),
-  sessionStorageMaintenanceWorkflow: entry("control", "maintain", "maintainSessionStorage"),
+  sessionStorageMaintenanceWorkflow: entry("control", "maintain", "maintainSessionStorage", 1),
   // Stateless reconcile loops: every pass reads the current state again.
   sessionTitleWorkflow: {
     ...entry("turn", "reconcile", "reconcileSessionTitle"),

@@ -7,15 +7,15 @@ import type {
 } from "@opengeni/contracts";
 import type { Database } from "./database";
 import { withWorkspaceSubjectRls } from "./database";
+import type { PrivateSubjectId } from "./private-subject";
 import * as schema from "./schema";
-import { namedSubjectLeftWorkspace } from "./workspaces/authority";
 
 /**
  * Personal instructions: one person's own standing instruction text in one
  * workspace. Every read and write runs as that person (RLS: own subject
  * only), so no other subject, admins included, can read or change them.
  */
-type PersonKey = { workspaceId: string; subjectId: string };
+type PersonKey = { workspaceId: string; subjectId: PrivateSubjectId };
 
 /** The head moved since the caller read it (or a change is no longer current). */
 export class PersonalInstructionsConflictError extends Error {
@@ -176,20 +176,15 @@ export async function getPersonalInstructions(
   });
 }
 
-/**
- * The text a turn this person starts reads; null when they have none, or no
- * longer have access to the workspace (removed or suspended).
- */
+/** The text a turn this person starts reads; null when they have none. */
 export async function readPersonalInstructionsForPrompt(
   db: Database,
-  input: PersonKey & { accountId: string },
+  input: PersonKey,
 ): Promise<string | null> {
   const state = await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, (tx) =>
     readHead(tx, input, false),
   );
-  const content = state?.content.trim();
-  if (!content || (await namedSubjectLeftWorkspace(db, input))) return null;
-  return content;
+  return state?.content.trim() || null;
 }
 
 export async function listPersonalInstructionHistory(

@@ -304,7 +304,7 @@ export function registerSessionEventReadRoutes(app: Hono, deps: SessionRouteDeps
         !/^\d+$/.test(rawSequence) ||
         !Number.isSafeInteger(sequence) ||
         sequence < 1 ||
-        sequence > 2_147_483_647
+        sequence > EVENT_SEQUENCE_MAX
       )
         throw new HTTPException(400, { message: "Invalid message preview reference" });
 
@@ -386,33 +386,25 @@ export function registerSessionEventReadRoutes(app: Hono, deps: SessionRouteDeps
       throw sessionAuthorizationHttpError(error);
     }
     await assertSessionExists(db, workspaceId, sessionId);
-    const after = Number(c.req.query("after") ?? c.req.header("Last-Event-ID") ?? 0);
-    return sseSessionStream(
-      db,
-      bus,
-      workspaceId,
-      sessionId,
-      Number.isFinite(after) ? after : 0,
-      liveStreamSignal(c),
-      {
-        ...browserSseDeliveryOptions(c.req.query("transport")),
-        observability: deps.observability,
-        actorEpoch: getManagedAuthRequestActorEpoch(c.req.raw) ?? undefined,
-        reauthorizeAfterMs:
-          c.req.header("x-opengeni-site-frame") === "1"
-            ? 2_000
-            : (authorization?.reauthorizeAfterMs ?? SESSION_AUTHORIZATION_DEFAULT_REAUTHORIZE_MS),
-        reauthorize: async () => {
-          await reauthorizeSiteSessionRequest(c.req.raw);
-          const freshGrant = await requireFreshAccessGrant(c, deps, workspaceId, "sessions:read");
-          await requireSessionAuthorization(deps, freshGrant, {
-            sessionId,
-            operation: "session.stream.read",
-            surface: "stream",
-          });
-        },
+    const after = streamResumeSequence(c.req.query("after"), c.req.header("Last-Event-ID"));
+    return sseSessionStream(db, bus, workspaceId, sessionId, after, liveStreamSignal(c), {
+      ...browserSseDeliveryOptions(c.req.query("transport")),
+      observability: deps.observability,
+      actorEpoch: getManagedAuthRequestActorEpoch(c.req.raw) ?? undefined,
+      reauthorizeAfterMs:
+        c.req.header("x-opengeni-site-frame") === "1"
+          ? 2_000
+          : (authorization?.reauthorizeAfterMs ?? SESSION_AUTHORIZATION_DEFAULT_REAUTHORIZE_MS),
+      reauthorize: async () => {
+        await reauthorizeSiteSessionRequest(c.req.raw);
+        const freshGrant = await requireFreshAccessGrant(c, deps, workspaceId, "sessions:read");
+        await requireSessionAuthorization(deps, freshGrant, {
+          sessionId,
+          operation: "session.stream.read",
+          surface: "stream",
+        });
       },
-    );
+    });
   });
 
   app.get("/v1/workspaces/:workspaceId/sessions/:sessionId/turns", async (c) => {
@@ -500,12 +492,28 @@ function compactEvents(raw: string | undefined): boolean {
   return raw === "1" || raw === "true";
 }
 
+/** Event sequences are PostgreSQL integers; a cursor past them must not fail the read. */
+const EVENT_SEQUENCE_MAX = 2_147_483_647;
+
+function boundedEventSequence(sequence: number): number {
+  return Math.min(EVENT_SEQUENCE_MAX, Math.max(-EVENT_SEQUENCE_MAX, Math.floor(sequence)));
+}
+
 function eventSequence(raw: string | undefined, fallback: number): number {
   const sequence = Number(raw ?? fallback);
   if (!Number.isFinite(sequence)) {
     return fallback;
   }
-  return Math.floor(sequence);
+  return boundedEventSequence(sequence);
+}
+
+/**
+ * An EventSource reconnects with its original URL plus the last id it saw, so
+ * the furthest cursor wins: a fixed `?after=` must not replay what was read.
+ */
+function streamResumeSequence(after: string | undefined, lastEventId: string | undefined): number {
+  const requested = eventSequence(after, 0);
+  return lastEventId === undefined ? requested : Math.max(requested, eventSequence(lastEventId, 0));
 }
 
 type SessionEventDbPage = Awaited<ReturnType<typeof listSessionEventPage>>;
@@ -567,5 +575,5 @@ function optionalEventSequence(raw: string | undefined): number | undefined {
   if (!Number.isFinite(sequence)) {
     return undefined;
   }
-  return Math.floor(sequence);
+  return boundedEventSequence(sequence);
 }

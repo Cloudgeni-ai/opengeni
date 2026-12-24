@@ -52,11 +52,27 @@ pub struct RelayConfig {
     #[arg(long, env = "OPENGENI_RELAY_RING_FRAMES", default_value_t = 1024)]
     pub ring_frames: usize,
 
-    /// The in-flight splice buffer bound per direction (frames). The backpressure
-    /// point: a slow peer fills this, then the producer's send blocks (never an
-    /// unbounded relay buffer).
+    /// The per-channel-direction replay ring byte bound (frame data retained for
+    /// resume). The oldest frames leave first; the newest is always kept.
+    #[arg(long, env = "OPENGENI_RELAY_RING_BYTES", default_value_t = 16 * 1024 * 1024)]
+    pub ring_bytes: usize,
+
+    /// The most messages waiting to be written to one connection. At this bound or
+    /// the byte bound, pictures drop the oldest waiting frame, and terminal bytes
+    /// and input make their sender wait.
     #[arg(long, env = "OPENGENI_RELAY_SPLICE_BUFFER", default_value_t = 256)]
     pub splice_buffer: usize,
+
+    /// The most frame data (bytes) waiting to be written to one connection. A single
+    /// larger frame is still sent when nothing else is waiting.
+    #[arg(long, env = "OPENGENI_RELAY_SPLICE_BUFFER_BYTES", default_value_t = 4 * 1024 * 1024)]
+    pub splice_buffer_bytes: usize,
+
+    /// How long a full connection may take nothing (seconds) while terminal bytes or
+    /// input wait for it. It is then disconnected so the sender can continue; it
+    /// resumes from the replay ring when it reconnects.
+    #[arg(long, env = "OPENGENI_RELAY_STALL_TIMEOUT_SECS", default_value_t = 10)]
+    pub stall_timeout_secs: u64,
 
     /// Per-token leaky-bucket burst capacity (bytes).
     #[arg(long, env = "OPENGENI_RELAY_RATE_BURST_BYTES", default_value_t = 16 * 1024 * 1024)]
@@ -122,7 +138,10 @@ impl RelayConfig {
             stream_token_secret: secret.to_string(),
             relay_token_secret: secret.to_string(),
             ring_frames: 64,
+            ring_bytes: 1024 * 1024,
             splice_buffer: 16,
+            splice_buffer_bytes: 1024 * 1024,
+            stall_timeout_secs: 1,
             rate_burst_bytes: 1024 * 1024,
             rate_bytes_per_sec: 1024 * 1024,
             pair_timeout_secs: 5,

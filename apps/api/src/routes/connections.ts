@@ -37,9 +37,11 @@ import {
   ONEPASSWORD_CREDENTIAL_ROLE,
   WORKSPACE_SETTINGS_REFUSAL,
   authorizationHoldsOrganizationAdministration,
+  authorizationWorkspaceLimit,
   externalActorContinuationForAuthorization,
   hasPermission,
   hasReservedFikenMetadata,
+  isOnePasswordConnection,
   isOpenGeniSlackBotConnection,
   listOwnConnectionAccountsForGrant,
   nangoBackendsFor,
@@ -95,6 +97,10 @@ import {
 import { deleteNangoConnectionFor } from "../integrations/nango-connect";
 import { withAccountIdentityState } from "../integrations/oauth-account-identity";
 import { prepareOAuthGrantDisconnect } from "../integrations/oauth-grant-revocation";
+import {
+  oauthBrowserBindingForStart,
+  oauthCallbackBrowser,
+} from "../integrations/oauth-browser-binding";
 import { disconnectPersonalGitHub } from "../integrations/personal-github";
 import { canonicalProviderDomain } from "../integrations/provider-domain";
 import { storedConnectionIntegrationKey } from "../integrations/stored-connection-integration-key";
@@ -124,6 +130,7 @@ import {
 } from "./connections/rules";
 import { registerSlackInstallRoutes } from "./connections/slack-install";
 import { listPriceSettings } from "./organization-model-providers";
+import { requireOnePasswordDisconnectAuthority } from "./vault-providers";
 
 function registerConnectionListRoutes(app: Hono, deps: ApiRouteDeps): void {
   const { db, settings } = deps;
@@ -281,6 +288,9 @@ function registerConnectorSetupRoutes(
           personalOwnershipAllowed: isPersonalConnectionOwnerPrincipal(access),
           requestUrl: c.req.url,
           payload,
+          browserBinding: oauthBrowserBindingForStart(c, settings, access, {
+            externalContinuation: externalActorContinuationForAuthorization(access),
+          }),
         }),
       ),
     );
@@ -292,6 +302,7 @@ function registerConnectorSetupRoutes(
       ...(c.req.query("code") ? { code: c.req.query("code") } : {}),
       ...(c.req.query("state") ? { state: c.req.query("state") } : {}),
       ...(c.req.query("error") ? { error: c.req.query("error") } : {}),
+      browser: await oauthCallbackBrowser(c, deps),
       requestUrl: c.req.url,
     });
     if (result.exactReturn)
@@ -485,7 +496,10 @@ function registerConnectionDetailRoutes(app: Hono, deps: ApiRouteDeps): void {
             const destinationSelection = destination.data;
             if (
               destinationSelection.authorityKind === "organization" &&
-              !authorizationHoldsOrganizationAdministration(authorization)
+              !(
+                authorizationHoldsOrganizationAdministration(authorization) &&
+                authorizationWorkspaceLimit(authorization).kind === "all"
+              )
             ) {
               throw new MissingPermissionRefusal("account:admin");
             }
@@ -750,7 +764,10 @@ function registerConnectionDetailRoutes(app: Hono, deps: ApiRouteDeps): void {
                   (field) =>
                     stableJson(payload.metadata?.[field] ?? null) !==
                     stableJson(existing.metadata[field] ?? null),
-                )));
+                )) ||
+              // A stored refresh token and client secret go to this address.
+              (payload.metadata !== undefined &&
+                movesStoredTokenEndpoint(existing.metadata, payload.metadata)));
           if (
             existing &&
             (payload.credential !== undefined ||
@@ -855,6 +872,13 @@ function registerConnectionDetailRoutes(app: Hono, deps: ApiRouteDeps): void {
         isOpenGeniSlackBotConnection(existing))
     )
       requireWorkspaceIntegrationAdministration(grant);
+    if (existing.status !== "revoked" && isOnePasswordConnection(existing))
+      await requireOnePasswordDisconnectAuthority(
+        deps,
+        await requireAccessGrantAuthorization(c, deps, workspaceId),
+        workspaceId,
+        existing,
+      );
     const expectedVersion = c.req.query("expectedVersion");
     if (expectedVersion !== undefined) {
       if (!/^[1-9]\d*$/.test(expectedVersion) || !Number.isSafeInteger(Number(expectedVersion))) {
@@ -971,4 +995,20 @@ function connectionReadReach(grant: {
   if (hasPermission(grant.permissions, PERSONAL_INTEGRATION_SETUP_PERMISSION, grant.permissionMode))
     return "own";
   throw new MissingPermissionRefusal("connections:read");
+}
+
+/**
+ * Whether new metadata names another token endpoint, the address a stored
+ * refresh token and client secret are sent to. Leaving the address out names
+ * no new one.
+ */
+function movesStoredTokenEndpoint(
+  stored: Record<string, unknown>,
+  next: Record<string, unknown>,
+): boolean {
+  const endpoint = (metadata: Record<string, unknown>) =>
+    [metadata.tokenEndpoint, metadata.token_endpoint].find((value) => typeof value === "string") ??
+    null;
+  const to = endpoint(next);
+  return to !== null && to !== endpoint(stored);
 }
