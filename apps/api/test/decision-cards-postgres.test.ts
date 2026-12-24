@@ -1114,6 +1114,45 @@ describe("an answer an agent gave for the person", () => {
     expect((await http(ada, "GET", path)).json.items).toHaveLength(1);
   });
 
+  test.each([
+    { first: "take back", left: { state: "done", answers: [{ takenBackAt: null }] }, waits: 0 },
+    // The agent still hears that the answer was taken back.
+    { first: "none", left: { state: "waiting", answers: [{}] }, waits: 1 },
+  ])(
+    "their own answer after it removed too, $first before it: the card and its chat agree",
+    async ({ first, left, waits }) => {
+      const { ada, answer, asks, back, cardId, http, stack } = await answeredForAda();
+      const path = `/v1/workspaces/${asks.workspaceId}/sessions/${asks.session.id}/queue`;
+      const queue = async () =>
+        (await http(ada, "GET", path)).json.items as { id: string; version: number }[];
+      const remove = async (id: string) => {
+        const turn = (await queue()).find((each) => each.id === id);
+        const removed = await http(ada, "POST", `${path}/${id}/delete`, {
+          clientEventId: crypto.randomUUID(),
+          expectedTurnVersion: turn!.version,
+        });
+        expect(removed.status).toBe(200);
+      };
+      expect((await back()).status).toBe(200);
+      const [takenBack] = await queue();
+      expect((await answer(asks, cardId, { answer: "no" })).status).toBe(200);
+      const own = (await queue()).find((each) => each.id !== takenBack!.id);
+      if (first === "take back") {
+        await remove(takenBack!.id);
+        expect((await stack())[0]!.answers.map((each: { said: string }) => each.said)).toEqual([
+          `Ship it\n\n${theirWords}`,
+          "Hold it",
+        ]);
+      }
+      await remove(own!.id);
+      const [after] = await stack();
+      expect(after).toMatchObject(left);
+      expect(after!.answers[0].takenBackAt === null).toBe(first === "take back");
+      expect((await asks.tool({ action: "list" })).stack).toHaveLength(waits);
+      expect(await queue()).toHaveLength(waits);
+    },
+  );
+
   test("the agent may post the card again without saying what changed since then", async () => {
     const { asks, back, stack } = await answeredForAda();
     const again = { action: "post", key: "r", card: card("Ship tonight?") };
