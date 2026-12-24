@@ -8,27 +8,43 @@
 import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
 import {
   generatePassword,
+  SECRET_ANSWER_NOT_SAVED_CODE,
+  secretNameKey,
+  standardVaultFieldName,
   VAULT_LIMITS,
+  type HumanInputNewSecretsVault,
   type HumanInputSecretAnswer,
   type SecretPrincipal,
   type SessionHumanInputRequest,
 } from "@opengeni/contracts";
 import {
+  answerNotSavedMessage,
   externalAttributionForAuthorization,
   hasPermission,
   isVerifiedDelegatedHumanAuthorization,
+  newSecretsVaultProblem,
+  saveInNewSecretsVault,
+  vaultItemNamed,
   type AccessGrantAuthorization,
 } from "@opengeni/core";
 import {
   encryptEnvironmentValue,
-  listHumanInputSecretSaveTargets,
+  getHumanInputSecretDestinations,
+  getSessionHumanInputRequest,
+  validateHumanInputResponse,
   VaultError,
+  type AnswerNewSecretsVault,
   type Database,
   type PreparedSecretAnswer,
   type PreparedSecretValue,
+  type SavedSecretAnswer,
   type VaultDbContext,
 } from "@opengeni/db";
-import { looksLikeSshPrivateKey, sshPublicKeyFromPrivateKey } from "@opengeni/vaults";
+import {
+  looksLikeSshPrivateKey,
+  sshPublicKeyFromPrivateKey,
+  type VaultProviderRegistry,
+} from "@opengeni/vaults";
 
 export type SecretAnswerSource = "human" | "agent";
 
@@ -59,7 +75,7 @@ export async function projectSecretAnswerTargets(
 ): Promise<SessionHumanInputRequest[]> {
   const canSavePrivate = canSavePrivateSecretAnswer(authorization);
   const context = humanSecretWriteContext(authorization.grant);
-  const byTurn = new Map<string, ReturnType<typeof listHumanInputSecretSaveTargets>>();
+  const byTurn = new Map<string, ReturnType<typeof getHumanInputSecretDestinations>>();
   return await Promise.all(
     requests.map(async (request) => {
       if (
@@ -70,18 +86,202 @@ export async function projectSecretAnswerTargets(
       }
       let read = byTurn.get(request.turnId);
       if (!read) {
-        read = listHumanInputSecretSaveTargets(db, context, request);
+        read = getHumanInputSecretDestinations(db, context, request);
         byTurn.set(request.turnId, read);
       }
+      const { saveTargets, newSecretsVault: chosen } = await read;
+      if (!canSavePrivate || !chosen) {
+        return {
+          ...request,
+          secretSaveTargets: saveTargets.filter((target) => target !== "user" || canSavePrivate),
+        };
+      }
+      const names = request.questions.flatMap((question) => question.secret?.item ?? []);
+      const inPrivate = await privateItemNames(db, context, chosen, names);
+      const newSecretsVault: HumanInputNewSecretsVault = {
+        name: chosen.name,
+        questionIds: request.questions
+          .filter(
+            (question) => question.secret && !inPrivate.has(secretNameKey(question.secret.item)),
+          )
+          .map((question) => question.id),
+        problem: newSecretsVaultProblem(chosen),
+      };
       return {
         ...request,
-        secretSaveTargets: (await read).filter((target) => target !== "user" || canSavePrivate),
+        // Only me is also offered when the turn can read just the chosen vault.
+        secretSaveTargets:
+          chosen.reachable && !saveTargets.includes("user")
+            ? ["user" as const, ...saveTargets]
+            : saveTargets,
+        newSecretsVault,
       };
     }),
   );
 }
 
-function encrypted(key: Uint8Array, plaintext: string): PreparedSecretValue {
+/** The names among `names` that this person's Private vault already has, where the turn can read it. */
+async function privateItemNames(
+  db: Database,
+  context: VaultDbContext,
+  chosen: AnswerNewSecretsVault,
+  names: readonly string[],
+): Promise<Set<string>> {
+  const found = new Set<string>();
+  const { privateVaultId } = chosen;
+  if (!privateVaultId) return found;
+  for (const name of new Map(names.map((name) => [secretNameKey(name), name])).values()) {
+    if (await vaultItemNamed(db, context, privateVaultId, name)) found.add(secretNameKey(name));
+  }
+  return found;
+}
+
+/** An answer the chosen vault didn't take. The message is for the person who typed it. */
+function answerNotSaved(message: string): VaultError {
+  return new VaultError("secret_save_forbidden", message, { code: SECRET_ANSWER_NOT_SAVED_CODE });
+}
+
+/**
+ * Save the Only me answers that belong in the connected vault this person
+ * chose for new secrets, before the answer is accepted: that vault can't take
+ * part in the accept transaction. Returns every answer, those saved here
+ * without their value. A refusal throws and leaves the question open. When the
+ * accept wouldn't take the answer anyway (settled, expired, not this person's),
+ * nothing is saved here and the accept says so.
+ */
+export async function saveAnswersInChosenVault(
+  deps: { db: Database; encryptionKey: Uint8Array | null; providers: VaultProviderRegistry },
+  authorization: AccessGrantAuthorization,
+  input: {
+    sessionId: string;
+    requestId: string;
+    response: unknown;
+    answers: readonly HumanInputSecretAnswer[];
+  },
+): Promise<{ saved: SavedSecretAnswer[]; remaining: HumanInputSecretAnswer[] }> {
+  const unchanged = { saved: [], remaining: [...input.answers] };
+  const onlyMe = input.answers.filter((answer) => answer.saveTo === "user" && !answer.vaultId);
+  const ids = new Set(input.answers.map((answer) => answer.questionId));
+  if (
+    onlyMe.length === 0 ||
+    ids.size !== input.answers.length ||
+    !canSavePrivateSecretAnswer(authorization)
+  )
+    return unchanged;
+  const context = humanSecretWriteContext(authorization.grant);
+  const request = await getSessionHumanInputRequest(
+    deps.db,
+    context.workspaceId,
+    input.sessionId,
+    input.requestId,
+  );
+  if (
+    request?.status !== "pending" ||
+    (request.expiresAt !== null && Date.parse(request.expiresAt) <= Date.now())
+  )
+    return unchanged;
+  const { newSecretsVault: chosen } = await getHumanInputSecretDestinations(
+    deps.db,
+    context,
+    request,
+  );
+  if (!chosen) return unchanged;
+  if (validateHumanInputResponse(request, input.response, ids).outcome !== "answered")
+    return unchanged;
+
+  // One item per name, however many of its fields the card asks for.
+  const items = new Map<
+    string,
+    { answers: HumanInputSecretAnswer[]; item: Parameters<typeof saveInNewSecretsVault>[1]["item"] }
+  >();
+  for (const answer of onlyMe) {
+    const spec = request.questions.find((question) => question.id === answer.questionId)?.secret;
+    if (!spec) return unchanged;
+    const { itemType: type, website, fieldKind: kind, field } = spec;
+    const username = answer.username?.trim();
+    for (const value of [answer.value, username]) assertValueSize(value ?? "");
+    if (type === "ssh_key" && answer.generate) {
+      throw new VaultError(
+        "invalid_secret_name",
+        "an SSH key question takes a pasted private key; generate key pairs with secret_save generateKey",
+      );
+    }
+    // Bitwarden takes an SSH key only with its public key.
+    const ssh =
+      type === "ssh_key" &&
+      standardVaultFieldName(type, field) === "private key" &&
+      looksLikeSshPrivateKey(answer.value ?? "")
+        ? sshPublicKeyFromPrivateKey(answer.value ?? "")
+        : null;
+    const key = secretNameKey(spec.item);
+    const entry = items.get(key) ?? {
+      answers: [],
+      item: { name: spec.item, type, website, fields: [] },
+    };
+    items.set(key, {
+      answers: [...entry.answers, answer],
+      item: {
+        ...entry.item,
+        fields: [
+          ...entry.item.fields,
+          ...(username &&
+          field.trim().toLowerCase() !== "username" &&
+          !entry.item.fields.some((given) => given.name === "username")
+            ? [{ name: "username", kind: "text" as const, value: username }]
+            : []),
+          {
+            name: field,
+            kind,
+            ...(answer.generate ? { generate: answer.generate } : { value: answer.value ?? "" }),
+          },
+          ...(ssh
+            ? [
+                { name: "public key", kind: "text" as const, value: ssh.publicKey },
+                { name: "fingerprint", kind: "text" as const, value: ssh.fingerprint },
+              ]
+            : []),
+        ],
+      },
+    });
+  }
+  const inPrivate = await privateItemNames(
+    deps.db,
+    context,
+    chosen,
+    [...items.values()].map(({ item }) => item.name),
+  );
+  for (const key of inPrivate) items.delete(key);
+  const problem = newSecretsVaultProblem(chosen);
+  const saved: SavedSecretAnswer[] = [];
+  for (const { answers, item } of items.values()) {
+    const refusal = { item: item.name, vault: chosen.name };
+    // A lost sign-in may have been repaired since the last sync: the vault itself answers.
+    if (problem && problem !== "needs_sign_in")
+      throw answerNotSaved(answerNotSavedMessage({ ...refusal, reason: problem }));
+    const { vaultName, itemName } = await saveInNewSecretsVault(
+      {
+        ...deps,
+        context,
+        resolveReference: () => Promise.reject(new Error("an answer holds no reference")),
+      },
+      { vaultId: chosen.id, item },
+    ).catch((error: unknown) => {
+      if (!(error instanceof VaultError)) throw error;
+      throw answerNotSaved(answerNotSavedMessage({ ...refusal, reason: error }));
+    });
+    for (const { questionId, username } of answers) {
+      saved.push({
+        questionId,
+        saveTo: "user",
+        saved: { vaultName, itemName, username: username?.trim() || null },
+      });
+    }
+  }
+  const done = new Set(saved.map((answer) => answer.questionId));
+  return { saved, remaining: input.answers.filter((answer) => !done.has(answer.questionId)) };
+}
+
+function assertValueSize(plaintext: string): number {
   const valueSize = Buffer.byteLength(plaintext, "utf8");
   if (valueSize > VAULT_LIMITS.textValueMaxBytes) {
     throw new VaultError(
@@ -90,6 +290,11 @@ function encrypted(key: Uint8Array, plaintext: string): PreparedSecretValue {
       { limit: VAULT_LIMITS.textValueMaxBytes },
     );
   }
+  return valueSize;
+}
+
+function encrypted(key: Uint8Array, plaintext: string): PreparedSecretValue {
+  const valueSize = assertValueSize(plaintext);
   return { valueEncrypted: encryptEnvironmentValue(key, plaintext), valueSize };
 }
 

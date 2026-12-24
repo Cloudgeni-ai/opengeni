@@ -26,6 +26,7 @@ import {
 } from "../database";
 import {
   type PreparedSecretAnswer,
+  type SavedSecretAnswer,
   applyPreparedSecretAnswersInTransaction,
 } from "../human-input-secret-answers";
 import { turnHuman } from "../inbox-execution-context";
@@ -938,10 +939,11 @@ export async function acceptSessionHumanInputResponse(
     mcpCredentialUpdates?: UpdateSessionMcpServerCredentialsInput[];
     /**
      * Secret ask-card answers, already generated and encrypted by the caller.
-     * They are written to vaults in this transaction; the stored response and
-     * event carry only the resulting references.
+     * They are written to vaults in this transaction, except those already
+     * saved in the person's chosen vault; the stored response and event carry
+     * only the resulting references.
      */
-    secretAnswers?: readonly PreparedSecretAnswer[];
+    secretAnswers?: readonly (PreparedSecretAnswer | SavedSecretAnswer)[];
     /** Whose authority writes `secretAnswers` (the responding person or attempt). */
     secretWriteContext?: VaultDbContext;
   },

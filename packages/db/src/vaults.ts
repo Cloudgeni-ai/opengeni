@@ -1206,12 +1206,27 @@ export type SecretAnswerWrite = {
   item: VaultItemWrite & { name: string };
 };
 
+/**
+ * The connected vault a person chose for new secrets, for an answer to one
+ * turn's secret question. `reachable`: that turn may read it.
+ * `privateVaultId`: their Private vault, when the turn may read it.
+ */
+export type AnswerNewSecretsVault = {
+  id: string;
+  name: string;
+  mode: VaultRow["mode"];
+  syncStatus: VaultRow["syncStatus"];
+  availableHere: boolean;
+  reachable: boolean;
+  privateVaultId: string | null;
+};
+
 /** Where this person's answer could be read by the turn that asked for it. */
-export async function listHumanInputSecretSaveTargets(
+export async function getHumanInputSecretDestinations(
   db: Database,
   context: Extract<VaultDbContext, { kind: "subject" }>,
   input: { sessionId: string; turnId: string },
-): Promise<SecretSaveTo[]> {
+): Promise<{ saveTargets: SecretSaveTo[]; newSecretsVault: AnswerNewSecretsVault | null }> {
   const principal = JSON.stringify({
     kind: "human",
     accountId: context.accountId,
@@ -1220,12 +1235,21 @@ export async function listHumanInputSecretSaveTargets(
     humanInputTurnId: input.turnId,
   });
   const result = await inVaultContext(db, context, (scoped) =>
-    one<{ secretSaveTargets?: SecretSaveTo[] }>(
+    one<{ secretSaveTargets?: SecretSaveTo[]; newSecretsVault?: AnswerNewSecretsVault | null }>(
       scoped,
       sql`select session_secrets_view(${input.sessionId}::uuid, ${principal}::jsonb) as value`,
     ),
   );
-  return result.secretSaveTargets ?? ["task"];
+  return {
+    saveTargets: result.secretSaveTargets ?? ["task"],
+    newSecretsVault: result.newSecretsVault ?? null,
+  };
+}
+
+export async function listHumanInputSecretSaveTargets(
+  ...args: Parameters<typeof getHumanInputSecretDestinations>
+): Promise<SecretSaveTo[]> {
+  return (await getHumanInputSecretDestinations(...args)).saveTargets;
 }
 
 /**

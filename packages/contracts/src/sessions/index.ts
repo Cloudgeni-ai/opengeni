@@ -143,6 +143,8 @@ export {
   HumanInputQuestionKind,
   HumanInputSecretSpec,
   HumanInputSecretAnswer,
+  HumanInputNewSecretsVault,
+  SECRET_ANSWER_NOT_SAVED_CODE,
   HumanInputSecretAnswerResult,
   HumanInputOption,
   type HumanInputQuestionFeatures,

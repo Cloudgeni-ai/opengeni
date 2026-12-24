@@ -1,3 +1,4 @@
+import { environmentsEncryptionKeyBytes } from "@opengeni/config";
 import {
   type AccessGrant,
   ClientSessionEvent,
@@ -57,10 +58,12 @@ import {
   isSignedInSecretAnswerer,
   prepareSecretAnswers,
   projectSecretAnswerTargets,
+  saveAnswersInChosenVault,
   splitSecretAnswers,
 } from "../../secret-answers";
 import { withOptionalSiteCommandOrigin } from "../../site-session-origin";
 import { requireAiProcessingConsent } from "../ai-processing-consent";
+import { vaultProviderRegistryFor } from "../vault-providers";
 import { commandConflictResponse, sessionAuthorizationHttpError } from "./http-responses";
 import type { SessionRouteDeps, SessionRouteHelpers } from "./route-context";
 
@@ -392,7 +395,17 @@ export function registerSessionCommandRoutes(
       );
       let accepted;
       try {
-        const secretAnswers = prepareSecretAnswers(settings, rawSecretAnswers, "human");
+        // Answers for the connected vault this person chose are saved there first.
+        const { saved, remaining } = await saveAnswersInChosenVault(
+          {
+            db,
+            encryptionKey: environmentsEncryptionKeyBytes(settings) ?? null,
+            providers: vaultProviderRegistryFor(deps, { workspaceId, subjectId: grant.subjectId }),
+          },
+          authorization,
+          { sessionId, requestId: event.payload.requestId, response, answers: rawSecretAnswers },
+        );
+        const secretAnswers = [...saved, ...prepareSecretAnswers(settings, remaining, "human")];
         accepted = await acceptSessionHumanInputResponse(db, {
           accountId: grant.accountId,
           workspaceId,

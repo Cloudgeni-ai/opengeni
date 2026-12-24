@@ -13,6 +13,7 @@ import { HumanInputForm, OpenGeniLinkProvider } from "@opengeni/react/session-ui
 import {
   notificationPlainText,
   parseNotificationText,
+  secretAnswerRefusalText,
   type NotificationSpan,
 } from "@opengeni/react/timeline-model";
 import { useNavigate } from "@tanstack/react-router";
@@ -923,7 +924,10 @@ function AnswerDialog({
         description: item.sessionTitle ?? undefined,
       });
     } catch (error) {
-      setSubmitError(userErrorText(error, "Couldn't send your answer. Try again."));
+      setSubmitError(
+        secretAnswerRefusalText(error) ??
+          userErrorText(error, "Couldn't send your answer. Try again."),
+      );
       // Reject so the form keeps the unsent answer (and its draft) for a retry.
       throw error;
     } finally {

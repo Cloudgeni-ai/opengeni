@@ -41,7 +41,7 @@ import {
   View,
   type TextInput,
 } from "react-native";
-import { annotationHasNote } from "@opengeni/react/timeline-model";
+import { annotationHasNote, secretAnswerRefusalText } from "@opengeni/react/timeline-model";
 import {
   defaultChatComposerMessages,
   type ChatComposerMessages,
@@ -619,13 +619,19 @@ function SessionScreenBody({
                 <HumanInputCard
                   requests={humanInput.requests}
                   respondingRequestId={humanInput.respondingRequestId}
-                  error={humanInput.mutationError?.message}
+                  error={
+                    secretAnswerRefusalText(humanInput.mutationError) ??
+                    humanInput.mutationError?.message
+                  }
                   messages={humanInputMessages}
                   renderMarkdown={timelineProps.renderMarkdown}
                   loadSkillReview={skillReviews}
-                  onSubmit={(requestId, response) =>
-                    humanInput.respond(requestId, response).then(() => undefined)
-                  }
+                  onSubmit={async (requestId, response) => {
+                    // A failed send resolves null. Reject so the card keeps what
+                    // was typed (including a secret) for a retry.
+                    if (!(await humanInput.respond(requestId, response)))
+                      throw new Error(t("sessionConversation.yourAnswerWasnTSent"));
+                  }}
                 />
               ) : null}
               {trailing}

@@ -4,6 +4,7 @@ import { type Dispatch, Fragment, type RefObject, type SetStateAction, createEle
 import { AuthNeededRow } from "../../../components/auth-needed-row";
 import { LazyPart } from "../../../components/lazy-part";
 import type { OpenGeniLinkResolver } from "../../../components/open-geni-links";
+import { secretAnswerRefusalText } from "../../../human-input-model";
 import {
   InteractiveAnswerProvider,
   type InteractiveAnswerStore,
@@ -477,7 +478,11 @@ export function SessionChatPaneView({
                                           )}
                                           requests={props.humanInput.requests}
                                           respondingRequestId={props.humanInput.respondingRequestId}
-                                          error={props.humanInput.mutationError?.message}
+                                          error={
+                                            secretAnswerRefusalText(
+                                              props.humanInput.mutationError,
+                                            ) ?? props.humanInput.mutationError?.message
+                                          }
                                           onSubmit={async (requestId, response) => {
                                             // A failed send resolves null. Reject so the card
                                             // keeps what was typed (including a secret) to retry.

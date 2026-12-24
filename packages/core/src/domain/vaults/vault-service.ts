@@ -43,7 +43,6 @@ import {
   type SessionSecretsView,
   type UpdateVaultItemRequest,
   type UpdateVaultRequest,
-  type VaultErrorCode,
   type VaultFieldInput,
   type VaultFieldKind,
   type VaultFieldVersionMeta,
@@ -93,6 +92,7 @@ import {
   type VaultItemWrite,
   type VaultRow,
 } from "@opengeni/db";
+import { CHOSEN_VAULT_UNUSABLE, vaultItemNamed } from "./new-secrets-vault";
 import {
   createProviderCallBudget,
   EMPTY_VAULT_PROVIDER_REGISTRY,
@@ -262,23 +262,6 @@ export interface VaultService {
 
 /** What the calling agent may do now, limited to the person its turn works for. */
 export type AgentVaultGrant = Pick<AccessGrant, "permissions" | "permissionMode">;
-
-/**
- * Failures raised only before anything was written: the chosen vault can't
- * take this save. A save with an unknown outcome, or one not listed yet,
- * keeps its own words.
- */
-const CHOSEN_VAULT_UNUSABLE: ReadonlySet<VaultErrorCode> = new Set([
-  "vault_read_only",
-  "vault_permission_denied",
-  "vault_operation_unsupported",
-  "encryption_key_missing",
-  "provider_auth_invalid",
-  "provider_auth_expired",
-  "provider_rate_limited",
-  "provider_unavailable",
-  "provider_locked",
-]);
 
 /** The save is refused, never sent to another vault: the person chose where new secrets go. */
 function chosenVaultUnusable(name: string, reason: string, cause?: VaultError): VaultError {
@@ -1208,7 +1191,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
     fallback: DefaultVaultRow,
     input: SecretSaveInput,
   ): Promise<{ vault: VaultRow; existing: VaultItemRow | null; chosen: boolean }> {
-    const existing = await itemNamed(context, fallback.id, input.item);
+    const existing = await vaultItemNamed(deps.db, context, fallback.id, input.item);
     const choice = fallback.newSecretsVault;
     if (existing || !choice || input.type === "passkey")
       return { vault: fallback, existing, chosen: false };
@@ -1221,20 +1204,11 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       );
     const vault = await getVault(deps.db, context, { vaultId: choice.id });
     if (vault.mode !== "read_write") throw chosenVaultUnusable(vault.name, "it is read-only");
-    return { vault, existing: await itemNamed(context, vault.id, input.item), chosen: true };
-  }
-
-  async function itemNamed(
-    context: VaultDbContext,
-    vaultId: string,
-    name: string,
-  ): Promise<VaultItemRow | null> {
-    const page = await listVaultItems(deps.db, context, {
-      vaultId,
-      q: name,
-      limit: VAULT_LIMITS.searchResultsMax,
-    });
-    return page.items.find((item) => secretNameKey(item.name) === secretNameKey(name)) ?? null;
+    return {
+      vault,
+      existing: await vaultItemNamed(deps.db, context, vault.id, input.item),
+      chosen: true,
+    };
   }
 
   return {
