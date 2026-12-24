@@ -1350,6 +1350,25 @@ single-use capability after the catalog digest changes; instead it throws
 `OpenGeniToolReapprovalRequiredError` with the refreshed identity and digest so
 the trusted host can show approval again for the same operation id.
 
+`$approve()` also covers the connected account. `$catalog()` returns an opaque
+value per server in `accounts`, and `$approve()` sends the one from the catalog
+this client last loaded. If your approval screen showed an earlier catalog, pass
+that catalog's value as `account`. When a different account is connected in
+between, nothing is approved and `$approve()` throws
+`OpenGeniToolReapprovalRequiredError` with `reason: "account_changed"`: show the
+tool with its current account and ask again. Renewing the same sign-in keeps the
+value. An API without `accounts` works as before. Use `$approveTarget()` for new
+code.
+
+```ts
+const shown = await tools.$catalog();
+// Show the approval, then:
+await tools.$approve(identity, input, {
+  operationId,
+  account: shown.accounts?.[identity.serverId],
+});
+```
+
 Concurrent callers share one in-flight catalog request (`$catalog` and every
 call path). Each caller's `signal` cancels only its own wait; the shared request
 is cancelled only when every waiter has aborted, and a failed load is not
