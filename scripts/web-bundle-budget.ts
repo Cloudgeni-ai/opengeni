@@ -155,7 +155,11 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     // property names stay in the bundle: about 68 KB raw (18 KB gzip) here and
     // on the new-chat page, while the first load every page shares is 42 KB raw
     // (13 KB gzip) smaller.
-    measured: { raw: 5_499_780, gzip: 1_604_165, files: 153 },
+    // 24 Dec 2026: decision cards. The card screens load on demand; what a chat
+    // needs of them is about 3 KB raw, but it shifts how entry-aware splitting
+    // groups shared code: five files more than main's 153, 32 KB raw in all. Only
+    // the file count is measured again: the sizes stay inside theirs.
+    measured: { raw: 5_499_780, gzip: 1_604_165, files: 158 },
   },
   {
     name: "new chat in a workspace",
@@ -166,10 +170,10 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     ],
     // 14 Dec 2026: as chat opened directly, plus the featured agent cards (#8916).
     // 22 Dec 2026: as chat opened directly, the named hooks.
-    // 23 Dec 2026: decision cards add about 1 KB raw (0.3 KB gzip) and one small
-    // shared chunk; main then already loaded 176 files, its whole headroom. Only
-    // the file count is measured again: the sizes stay inside theirs.
-    measured: { raw: 5_832_826, gzip: 1_712_238, files: 177 },
+    // 23 Dec 2026: a person's own shortcuts. Their code joins chunks this page
+    // already had, but shifts how entry-aware splitting groups the transcript's
+    // Markdown and motion code: two files more than main's 176, bytes unchanged.
+    measured: { raw: 5_813_111, gzip: 1_707_708, files: 178 },
   },
   {
     name: "sign-in page",

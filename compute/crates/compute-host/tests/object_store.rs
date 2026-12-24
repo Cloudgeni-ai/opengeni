@@ -26,6 +26,8 @@ use object_store::gcp::{GcpCredential, GoogleCloudStorageBuilder};
 mod required;
 use required::skip;
 
+const GIB: u64 = 1 << 30;
+
 fn open(url: &str) -> (Chunked, ChunkStore) {
     if let (Ok(token), Some(rest)) = (
         std::env::var("COMPUTE_TEST_GCS_TOKEN"),
@@ -89,14 +91,14 @@ async fn a_sandbox_survives_a_round_trip_through_object_storage() {
         }),
         profile: None,
         image: None,
+        disk_chunks: None,
     };
     let memory = saved.memory.as_ref().unwrap();
-    let gib = 1 << 30;
     let disk_at: Vec<u64> = (0..64).map(|i| i * 4 * CHUNK_BYTES).collect();
     let memory_at: Vec<u64> = (0..256).map(|i| i * 3 * CHUNK_BYTES).collect();
-    sparse(saved.disk.path(), 4 * gib, &disk_at, 1);
+    sparse(saved.disk.path(), 4 * GIB, &disk_at, 1);
     sparse(&memory.state, 40_000, &[0], 2);
-    sparse(&memory.memory, 2 * gib, &memory_at, 3);
+    sparse(&memory.memory, 2 * GIB, &memory_at, 3);
 
     let id: Id = format!("{:032x}", u128::from(std::process::id()) << 64 | 0xc0de)
         .parse()

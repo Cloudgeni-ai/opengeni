@@ -408,9 +408,13 @@ export async function listOrganizationWebhooks(
 export async function getOrganizationWebhook(
   db: Database,
   input: OrganizationIntegrationScope & { webhookId: string },
+  options: {
+    /** Hold the row still for the rest of the caller's transaction. */
+    forUpdate?: boolean;
+  } = {},
 ): Promise<OrganizationWebhookRow | null> {
   return withAccountRls(db, input.accountId, async (scopedDb) => {
-    const [row] = await scopedDb
+    const query = scopedDb
       .select()
       .from(organizationWebhooks)
       .where(
@@ -420,6 +424,7 @@ export async function getOrganizationWebhook(
         ),
       )
       .limit(1);
+    const [row] = await (options.forUpdate ? query.for("update") : query);
     return row ?? null;
   });
 }

@@ -881,6 +881,16 @@ export class DesktopShell {
     this.accountsChanged();
   }
 
+  /** The Settings shortcut and menu item: opens Settings, or leaves it again. */
+  private showOrLeaveSettings(accountId: string, path: string): void {
+    if (this.window?.accountId !== accountId) {
+      this.showAccount(accountId, path);
+      return;
+    }
+    this.window.showOrLeaveSettings(accountId, path);
+    this.window.reveal();
+  }
+
   // --- Reachability -------------------------------------------------------------------------------
 
   private loadFailed(accountId: string, url: string): void {
@@ -1675,7 +1685,7 @@ export class DesktopShell {
       signOut: active ? () => void this.signOut(active.id) : null,
       openSettings:
         active?.workspaceId && !active.signedOut && settings
-          ? () => this.showAccount(active.id, settings(active.workspaceId!))
+          ? () => this.showOrLeaveSettings(active.id, settings(active.workspaceId!))
           : null,
       command:
         active && !active.signedOut

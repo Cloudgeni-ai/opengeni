@@ -698,4 +698,38 @@ describe("session event byte-bounded HTTP pages", () => {
       await reader.cancel().catch(() => undefined);
     }
   });
+
+  test("a reconnect resumes from the last event seen, not the fixed ?after=", async () => {
+    if (!available) return;
+    const { workspaceId, sessionId, authorization } = await fixture();
+    const [session] = await admin<
+      Array<{ accountId: string }>
+    >`select account_id as "accountId" from sessions where id = ${sessionId}`;
+    for (const sequence of [1, 2, 3]) {
+      await admin`
+        insert into session_events (account_id, workspace_id, session_id, sequence, type, payload)
+        values (${session!.accountId}, ${workspaceId}, ${sessionId}, ${sequence}, 'user.message',
+          ${admin.json({ text: `message ${sequence}` })})`;
+    }
+    const firstId = async (after: string, lastEventId: string) => {
+      const abort = new AbortController();
+      const response = await app.request(
+        `http://x/v1/workspaces/${workspaceId}/sessions/${sessionId}/events/stream?after=${after}`,
+        { headers: { authorization, "Last-Event-ID": lastEventId }, signal: abort.signal },
+      );
+      const reader = response.body!.getReader();
+      let text = "";
+      while (!/^id: \d+$/mu.test(text)) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        text += new TextDecoder().decode(value);
+      }
+      abort.abort();
+      await reader.cancel().catch(() => undefined);
+      return Number(/^id: (\d+)$/mu.exec(text)?.[1]);
+    };
+    expect(await firstId("0", "2")).toBe(3);
+    expect(await firstId("2", "1")).toBe(3);
+    expect(await firstId("0", "junk")).toBe(1);
+  });
 });

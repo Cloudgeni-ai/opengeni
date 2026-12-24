@@ -29,6 +29,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { z } from "zod";
+import { ensureCommitBlobs } from "../ci/git-blobs";
 import { SDK_COMPATIBILITY_MATRIX_PATH, sdkCompatibilityFailures } from "./sdk-compatibility";
 import {
   PUBLISHED_SDK_PATH,
@@ -98,6 +99,12 @@ function git(args: string[]): string | null {
   }
 }
 
+/** A file at a commit, or null when it did not exist there. Unreadable throws. */
+function fileAt(commit: string, path: string): string | null {
+  ensureCommitBlobs(root, commit, [path]);
+  return git(["show", `${commit}:${path}`]);
+}
+
 function baseSnapshot(): { ref: string; snapshot: Snapshot } | null {
   const file = process.env.OPENGENI_PUBLIC_API_BASE_SNAPSHOT?.trim();
   if (file) return { ref: file, snapshot: JSON.parse(readFileSync(file, "utf8")) as Snapshot };
@@ -106,7 +113,7 @@ function baseSnapshot(): { ref: string; snapshot: Snapshot } | null {
   for (const candidate of candidates) {
     const base = git(["merge-base", "HEAD", candidate])?.trim();
     if (!base) continue;
-    const text = git(["show", `${base}:${SNAPSHOT_PATH}`]);
+    const text = fileAt(base, SNAPSHOT_PATH);
     if (text === null) return null;
     return { ref: `${candidate}@${base.slice(0, 12)}`, snapshot: JSON.parse(text) as Snapshot };
   }
@@ -135,9 +142,7 @@ async function main(): Promise<void> {
     "HEAD",
     process.env.OPENGENI_PUBLIC_API_BASE_REF?.trim() || "origin/main",
   ])?.trim();
-  const previousMatrix = matrixBase
-    ? git(["show", `${matrixBase}:${SDK_COMPATIBILITY_MATRIX_PATH}`])
-    : null;
+  const previousMatrix = matrixBase ? fileAt(matrixBase, SDK_COMPATIBILITY_MATRIX_PATH) : null;
   failures.push(
     ...sdkCompatibilityFailures(
       JSON.parse(readFileSync(join(root, SDK_COMPATIBILITY_MATRIX_PATH), "utf8")),

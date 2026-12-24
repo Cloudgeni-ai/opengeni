@@ -52,6 +52,10 @@ export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason:
     reason: "product API for session defaults; agents keep using session_set_model",
   },
   {
+    pattern: /^\/v1\/me\/keyboard-shortcuts$/,
+    reason: "the keys a person records in the shortcut overview; agents get no action for them",
+  },
+  {
     pattern: /^\/v1\/workspaces\/:workspaceId\/decisions$/,
     reason: "stateless product inference API; agents use the internal configured decision model",
   },

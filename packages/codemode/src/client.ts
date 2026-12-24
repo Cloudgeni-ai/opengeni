@@ -3,6 +3,7 @@ import {
   type AttemptToolCatalogEntry as AttemptToolCatalogEntryValue,
   type AttemptToolIdentity,
   AttemptToolResult,
+  CODEMODE_IGNORED_ARGUMENTS_HEADER,
   type AttemptToolResult as AttemptToolResultValue,
   CodemodeCallSubmission,
   CodemodeOperation,
@@ -79,6 +80,31 @@ export interface CodemodeTools {
 const staleCallerRefusals = new Map<string, CodemodeTransportError>();
 
 const STALE_CALLER_REFUSALS_RETAINED = 64;
+
+/** The API's sentence about arguments a call's tool does not have. */
+const ignoredArguments = new WeakMap<CodemodeOperationValue, string>();
+
+function withIgnoredArguments(
+  operation: CodemodeOperationValue,
+  response: Response,
+): CodemodeOperationValue {
+  const header = response.headers.get(CODEMODE_IGNORED_ARGUMENTS_HEADER);
+  if (header) {
+    try {
+      const note: unknown = JSON.parse(header);
+      if (typeof note === "string") ignoredArguments.set(operation, note);
+    } catch {
+      // A warning never fails a call.
+    }
+  }
+  return operation;
+}
+
+/** Printed to standard error, so a script's result and output stay the tool's own. */
+function warnIgnoredArguments(operation: CodemodeOperationValue): void {
+  const note = ignoredArguments.get(operation);
+  if (note) console.warn(`[codemode] ${operation.identity.toolName}: ${note}`);
+}
 
 /** Persistent, idempotent client for one exact sandbox attempt bearer. */
 export class CodemodeClient {
@@ -261,6 +287,7 @@ export class CodemodeClient {
         throw new CodemodeApprovalPendingError(operation.operationId, operation.approvalRequestId);
       }
       if (operation.state === "completed") {
+        warnIgnoredArguments(operation);
         return { result: AttemptToolResult.parse(operation.result), entry };
       }
       if (["failed", "outcome_unknown", "cancelled"].includes(operation.state)) {
@@ -346,8 +373,10 @@ export class CodemodeClient {
           durableApproval: true,
         }),
       });
-      return CodemodeCallSubmission.parse(await responseJson(response, this.baseUrl, signal))
-        .operation;
+      return withIgnoredArguments(
+        CodemodeCallSubmission.parse(await responseJson(response, this.baseUrl, signal)).operation,
+        response,
+      );
     });
   }
 
@@ -376,7 +405,10 @@ export class CodemodeClient {
       const operation = await this.read(operationId, options.signal);
       if (operation.state === "waiting_for_approval")
         throw new CodemodeApprovalPendingError(operation.operationId, operation.approvalRequestId);
-      if (operation.state === "completed") return AttemptToolResult.parse(operation.result);
+      if (operation.state === "completed") {
+        warnIgnoredArguments(operation);
+        return AttemptToolResult.parse(operation.result);
+      }
       if (["failed", "outcome_unknown", "cancelled"].includes(operation.state))
         throw new CodemodeOperationError(
           operation,
@@ -396,7 +428,10 @@ export class CodemodeClient {
         method: "GET",
         ...(signal ? { signal } : {}),
       });
-      return CodemodeOperation.parse(await responseJson(response, this.baseUrl, signal));
+      return withIgnoredArguments(
+        CodemodeOperation.parse(await responseJson(response, this.baseUrl, signal)),
+        response,
+      );
     });
   }
 

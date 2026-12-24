@@ -20,8 +20,8 @@ use super::LeaseGate;
 use crate::lanes::Lanes;
 use crate::protocol::{Id, ImageId};
 use crate::store::{
-    Archive, Claimed, FetchInto, FetchedMemory, ImageSize, Owned, OwnerEpoch, Receipt, SavedFiles,
-    Stamp, Store,
+    Archive, Claimed, DiskChunks, FetchInto, FetchedMemory, ImageSize, JailedFile, Owned,
+    OwnerEpoch, Receipt, SavedFiles, Stamp, Store,
 };
 
 /// `S`, refusing to start an archive while `gate` is closed.
@@ -58,6 +58,16 @@ impl<S: Store> Store for Leased<S> {
             ));
         }
         self.store.archive(id, save, files, cancel).await
+    }
+
+    async fn unchanged_chunks(
+        &self,
+        disk: &JailedFile,
+        image: &Path,
+        hold: impl Send + 'static,
+        cancel: &CancellationToken,
+    ) -> Option<DiskChunks> {
+        self.store.unchanged_chunks(disk, image, hold, cancel).await
     }
 
     async fn verify(&self, id: Id, receipt: &Receipt) -> Result<bool, EngineError> {

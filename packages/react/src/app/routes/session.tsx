@@ -3,8 +3,9 @@
 // honest (reason + retry history) and revivable from the same composer.
 import type { McpElicitationAnswer, SessionRealtimeModel } from "@opengeni/sdk";
 import { OpenGeniApiError } from "@opengeni/sdk/browser";
-import { Suspense, useCallback } from "react";
+import { Suspense, useCallback, useMemo } from "react";
 import { LazyPart } from "../../components/lazy-part";
+import { TimelineReadingPlaceContext } from "../../components/message-timeline/reading-place";
 import type { InitialComposerDraft } from "../../hooks/use-composer/draft-shadow";
 import { sessionUploadScopeCurrent } from "../../hooks/use-file-attachments";
 import { SessionStartupProvider } from "../../lib/session-startup";
@@ -26,6 +27,7 @@ import { DecisionCardLinkProvider } from "../../timeline/decision-card-link";
 import { useDecisionCards, useReadSessionInbox } from "../lib/inbox";
 import { useNavigate, usePage } from "../lib/navigation";
 import { useShowPurchasePrompts } from "../lib/purchase-presentation";
+import { useRestoredHistory, useSessionReadingPlace } from "../lib/reading-place";
 import type { SessionRoutePlacement } from "../lib/session-route-placement";
 import type { SessionSearchRoute } from "../lib/session-search-route";
 import { useSessionUiFeature } from "../lib/session-ui-features";
@@ -177,6 +179,7 @@ export function SessionRoute({
     events,
     connectionState,
     initialLoading,
+    initialHistoryReady,
     hasOlder,
     loadingOlder,
     loadOlder,
@@ -200,6 +203,7 @@ export function SessionRoute({
     humanInput,
     sessionSeed,
     session,
+    restoredSessionId,
   } = openSession;
   const {
     restoreArchived,
@@ -212,6 +216,23 @@ export function SessionRoute({
     creditRefusal,
     failure,
   } = useRouteTimeline({ openSession, workspaceId, sessionId, showPurchasePrompts, context });
+  // Back from Settings: the chat opens where its reader was.
+  const { reading, reader } = useSessionReadingPlace({
+    sessionId,
+    restoredSessionId,
+    enabled: routed,
+  });
+  const readerPlace = reading === "latest" ? null : reading;
+  const history = useRestoredHistory({
+    place: readerPlace,
+    current: { events, timeline, hasOlder, hasNewer },
+    ready: initialHistoryReady && !initialLoading,
+    jumpToSequence,
+  });
+  const readingPlace = useMemo(
+    () => ({ reader, restore: readerPlace, restoring: history.restoring }),
+    [reader, readerPlace, history.restoring],
+  );
   const attention = useRouteAttention({
     openSession,
     workspaceId,
@@ -306,123 +327,128 @@ export function SessionRoute({
   }
 
   const chatPane = (
-    <SessionChatPane
-      key={session.id}
-      session={session}
-      admissionSessionControl={sessionSeed?.effectiveControl ?? session.effectiveControl}
-      events={events}
-      timeline={timeline}
-      searchTarget={searchTarget}
-      onJumpToSequence={jumpToSequence}
-      initialLoading={initialLoading}
-      historyReady={dockHistoryReady}
-      pasteScopeCurrent={sessionUploadScopeCurrent(
-        sessionId,
-        { session: fetchedSession, ownReadRevision: sessionOwnReadRevision },
-        events,
-      )}
-      pasteScopeReadFailed={Boolean(loadError)}
-      historyReloadFailed={hasObservedHistory && events.length === 0 && !!streamError}
-      launch={launch}
-      realtimeAutostartModel={realtimeAutostartModel}
-      onRealtimeAutostartConsumed={consumeRealtimeAutostart}
-      onSearchOriginConsumed={consumeSearchOrigin}
-      placement={placement}
-      followOwnSend={followOwnSend}
-      messageContext={messageContext}
-      initialDraft={initialDraft}
-      approvals={approvals}
-      humanInput={humanInput}
-      failure={failure}
-      creditExhausted={creditExhausted}
-      creditRefusal={creditRefusal}
-      goal={goal}
-      queue={queue}
-      agentNodes={agentNodes}
-      pendingWake={sessionHasPendingWake(withLineageAutomationFacts(session, lineage.lineage))}
-      descendantRefreshSignal={descendantRefreshSignal}
-      onDescendantResolved={() => void lineage.refresh()}
-      hasOlder={hasOlder}
-      loadingOlder={loadingOlder}
-      onLoadOlder={loadOlder}
-      hasNewer={hasNewer}
-      loadingNewer={loadingNewer}
-      onLoadNewer={loadNewer}
-      loadingOldest={loadingOldest}
-      onJumpToStart={loadOldest}
-      onJumpToLatest={jumpToLatest}
-      onClearView={clearView}
-      resolveSessionTitle={resolveSessionTitle}
-      onOpenSession={openLinkedSession}
-      onMemoryClick={openMemory}
-      onLearningRefusalOpen={(place) => {
-        switch (place.kind) {
-          case "skill":
-            // The Skills page opens one Skill from its raw `open` parameter.
-            void navigate({
-              href: `/workspaces/${encodeURIComponent(workspaceId)}/plugins?section=skills&open=${encodeURIComponent(`skill:${place.skillId}`)}`,
-            });
-            return;
-          case "skills":
-            void navigate({
-              to: "/workspaces/$workspaceId/plugins",
-              params: { workspaceId },
-              search: { section: "skills" },
-            });
-            return;
-          case "instructions":
-            void navigate({
-              to: "/workspaces/$workspaceId/state",
-              params: { workspaceId },
-              search: { view: "instructions" },
-            });
-            return;
-          case "knowledge":
-            void navigate({ to: "/workspaces/$workspaceId/state", params: { workspaceId } });
-            return;
-          case "learning-settings":
-            void navigate({
-              to: "/workspaces/$workspaceId/settings",
-              params: { workspaceId },
-              search: { section: "learning" },
-            });
+    <TimelineReadingPlaceContext.Provider value={readingPlace}>
+      <SessionChatPane
+        key={session.id}
+        session={session}
+        admissionSessionControl={sessionSeed?.effectiveControl ?? session.effectiveControl}
+        events={history.window.events}
+        timeline={history.window.timeline}
+        // The place wins over the message or search the address once opened on.
+        searchTarget={
+          reading && restoredSessionId === sessionId ? EMPTY_SEARCH_TARGET : searchTarget
         }
-      }}
-      onNewSession={
-        onNewSession ??
-        (() =>
+        onJumpToSequence={jumpToSequence}
+        initialLoading={initialLoading}
+        historyReady={dockHistoryReady}
+        pasteScopeCurrent={sessionUploadScopeCurrent(
+          sessionId,
+          { session: fetchedSession, ownReadRevision: sessionOwnReadRevision },
+          events,
+        )}
+        pasteScopeReadFailed={Boolean(loadError)}
+        historyReloadFailed={hasObservedHistory && events.length === 0 && !!streamError}
+        launch={launch}
+        realtimeAutostartModel={realtimeAutostartModel}
+        onRealtimeAutostartConsumed={consumeRealtimeAutostart}
+        onSearchOriginConsumed={consumeSearchOrigin}
+        placement={placement}
+        followOwnSend={followOwnSend}
+        messageContext={messageContext}
+        initialDraft={initialDraft}
+        approvals={approvals}
+        humanInput={humanInput}
+        failure={failure}
+        creditExhausted={creditExhausted}
+        creditRefusal={creditRefusal}
+        goal={goal}
+        queue={queue}
+        agentNodes={agentNodes}
+        pendingWake={sessionHasPendingWake(withLineageAutomationFacts(session, lineage.lineage))}
+        descendantRefreshSignal={descendantRefreshSignal}
+        onDescendantResolved={() => void lineage.refresh()}
+        hasOlder={history.window.hasOlder}
+        loadingOlder={loadingOlder}
+        onLoadOlder={loadOlder}
+        hasNewer={history.window.hasNewer}
+        loadingNewer={loadingNewer}
+        onLoadNewer={loadNewer}
+        loadingOldest={loadingOldest}
+        onJumpToStart={loadOldest}
+        onJumpToLatest={jumpToLatest}
+        onClearView={clearView}
+        resolveSessionTitle={resolveSessionTitle}
+        onOpenSession={openLinkedSession}
+        onMemoryClick={openMemory}
+        onLearningRefusalOpen={(place) => {
+          switch (place.kind) {
+            case "skill":
+              // The Skills page opens one Skill from its raw `open` parameter.
+              void navigate({
+                href: `/workspaces/${encodeURIComponent(workspaceId)}/plugins?section=skills&open=${encodeURIComponent(`skill:${place.skillId}`)}`,
+              });
+              return;
+            case "skills":
+              void navigate({
+                to: "/workspaces/$workspaceId/plugins",
+                params: { workspaceId },
+                search: { section: "skills" },
+              });
+              return;
+            case "instructions":
+              void navigate({
+                to: "/workspaces/$workspaceId/state",
+                params: { workspaceId },
+                search: { view: "instructions" },
+              });
+              return;
+            case "knowledge":
+              void navigate({ to: "/workspaces/$workspaceId/state", params: { workspaceId } });
+              return;
+            case "learning-settings":
+              void navigate({
+                to: "/workspaces/$workspaceId/settings",
+                params: { workspaceId },
+                search: { section: "learning" },
+              });
+          }
+        }}
+        onNewSession={
+          onNewSession ??
+          (() =>
+            void navigate({
+              to: "/workspaces/$workspaceId/sessions",
+              params: { workspaceId },
+            }))
+        }
+        onContinueInNewSession={() =>
           void navigate({
             to: "/workspaces/$workspaceId/sessions",
             params: { workspaceId },
-          }))
-      }
-      onContinueInNewSession={() =>
-        void navigate({
-          to: "/workspaces/$workspaceId/sessions",
-          params: { workspaceId },
-          search: { continueSessionId: sessionId },
-        })
-      }
-      onRestoreArchived={
-        session && session.parentSessionId === null && canArchiveChat(context, workspaceId)
-          ? restoreArchived
-          : undefined
-      }
-      onApprove={(approvalId, answer) => approve(approvalId, "approve", answer)}
-      onReject={(approvalId) => approve(approvalId, "reject")}
-      onReconnect={onReconnect}
-      onAllowAccess={allowAccessForApproval}
-      onConnectGitHubApp={connectGitHubApp}
-      connectionLogos={logos}
-      onReloadSession={refreshSession}
-      // A file link opens the session panel's Files tab; without the panel it is plain text.
-      onOpenSandboxFile={dockEnabled ? openSandboxFile : undefined}
-      // Both open the session panel's Settings tab; without the panel, neither shows.
-      onOpenAgentSettings={dockEnabled ? openAgentSettings : undefined}
-      onOpenUsageLimit={dockEnabled ? openUsageLimit : undefined}
-      connectionState={connectionState}
-      serviceUpdating={streamServiceUpdating === true}
-    />
+            search: { continueSessionId: sessionId },
+          })
+        }
+        onRestoreArchived={
+          session && session.parentSessionId === null && canArchiveChat(context, workspaceId)
+            ? restoreArchived
+            : undefined
+        }
+        onApprove={(approvalId, answer) => approve(approvalId, "approve", answer)}
+        onReject={(approvalId) => approve(approvalId, "reject")}
+        onReconnect={onReconnect}
+        onAllowAccess={allowAccessForApproval}
+        onConnectGitHubApp={connectGitHubApp}
+        connectionLogos={logos}
+        onReloadSession={refreshSession}
+        // A file link opens the session panel's Files tab; without the panel it is plain text.
+        onOpenSandboxFile={dockEnabled ? openSandboxFile : undefined}
+        // Both open the session panel's Settings tab; without the panel, neither shows.
+        onOpenAgentSettings={dockEnabled ? openAgentSettings : undefined}
+        onOpenUsageLimit={dockEnabled ? openUsageLimit : undefined}
+        connectionState={connectionState}
+        serviceUpdating={streamServiceUpdating === true}
+      />
+    </TimelineReadingPlaceContext.Provider>
   );
 
   const routeView = (

@@ -127,7 +127,11 @@ export {
   sessionHasToolRouterHistory,
   sessionsWithToolRouterHistory,
 } from "./session-tool-router-history";
-export { effectiveSessionPolicyQuery } from "./session-execution-policy";
+export {
+  effectiveSessionPolicyQuery,
+  readEffectiveSessionPolicies,
+  recentSessionPolicyQuery,
+} from "./session-execution-policy";
 export {
   resolveConnectorActionPolicy,
   connectorActionPolicyDecision,
@@ -603,6 +607,7 @@ export { retryDatabaseConnectionLoss } from "./connection-loss-retry";
 export * from "./runtime-posture";
 export * from "./ai-processing-consent";
 export * from "./appearance-preferences";
+export * from "./keyboard-shortcuts";
 export * from "./model-picker-preferences";
 export * from "./entra-sso";
 export * from "./organization-auto-join";
@@ -936,6 +941,10 @@ export {
   SUBSCRIPTION_CORE_SERVING_FAILOVER_LIMIT,
 } from "./subscription-core/serving-policy";
 export { readSubscriptionHistoryProvenance } from "./subscription-core/serving-runtime";
+export {
+  isSubscriptionCapacityRefusal,
+  settleSubscriptionTurnCapacityRefusal,
+} from "./subscription-core/turn-refusals";
 export * from "./session-usage-limits";
 export * from "./boot-connect";
 export * from "./teams-conversations";

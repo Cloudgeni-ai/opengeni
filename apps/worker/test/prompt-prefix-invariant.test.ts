@@ -1740,6 +1740,37 @@ for (const wire of WIRES) {
       await chat.turn(INITIAL_STATE, MESSAGE);
       expect(offersRequestKind(chat.requests.at(-1)!)).toBe(true);
     }, 60_000);
+    test("a release that adds an optional argument to a tool keeps a live chat's listed tool until its next epoch", async () => {
+      // The previous release's browser_debug: this one's without one argument.
+      const added = "limit";
+      const [key, epoch] = await renderedEpoch(wire);
+      const tools = JSON.parse(epoch.tools) as PromptEpochTool[];
+      const at = tools.findIndex((tool) => tool.name === BROWSER_DEBUG);
+      const parameters = structuredClone(tools[at]!.parameters) as {
+        properties: Record<string, unknown>;
+        required?: string[];
+      };
+      expect(parameters.required ?? []).not.toContain(added);
+      expect(parameters.properties).toHaveProperty(added);
+      delete parameters.properties[added];
+      tools[at] = { ...tools[at]!, description: "Read what one browser tab reported.", parameters };
+      const earlier = new Map([[key, { ...epoch, tools: JSON.stringify(tools) }]]);
+      const chat = prefixChat(wire, { ...LISTED_INTERACTION_TOOLS, epochs: earlier });
+      const offersArgument = (request: CapturedRequest) =>
+        request.prefix.tools
+          .find((entry) => entry.includes(BROWSER_DEBUG))!
+          .includes(`"${added}":{`);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("call-debug-1", BROWSER_DEBUG, '{"entries":[]}');
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [first, second] = chat.requests;
+      expect(prefixBreaks(first!, second!)).toEqual([]);
+      expect([first!, second!].map(offersArgument)).toEqual([false, false]);
+      expect(JSON.parse(earlier.get(key)!.tools)[at]).toEqual(tools[at]);
+      chat.compact();
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(offersArgument(chat.requests.at(-1)!)).toBe(true);
+    }, 60_000);
     test("browser_debug loaded before its request kind replays as it was loaded", async () => {
       // With lazy tool search the definition reaches the model in history,
       // where it was stored when it was loaded.

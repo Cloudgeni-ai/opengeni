@@ -1,10 +1,12 @@
 import {
+  RUNNING_TURN_CHECK_INTERVAL_MS,
   TURN_ACTIVITY_CANCELLATION_HEARTBEAT_INTERVAL_MS,
   TURN_ACTIVITY_HEARTBEAT_INTERVAL_MS,
 } from "@opengeni/core";
 import type { SessionEvent } from "@opengeni/contracts";
 import type { Context } from "@temporalio/activity";
 import type { SessionLiveEvents } from "./session-live-events";
+import type { RunningTurn, RunningTurnCheck, RunningTurnChecks } from "./running-turn-checks";
 
 /** The events that commit with a decision to cancel a running attempt. */
 const INTERRUPTION_EVENT_TYPES: ReadonlySet<string> = new Set([
@@ -23,11 +25,13 @@ const CATCH_UP_MS = 5_000;
  * Temporal answers a heartbeat with a requested cancellation, so the beat rate
  * decides how soon a Stop or Steer reaches the turn. Every beat is also a
  * request to Temporal and a write to its database. The session's live events
- * announce an interruption as it commits, so the turn beats slowly until one
- * arrives, and then at once and fast until the cancellation is delivered. It
- * beats fast whenever an announcement could be missed: before live events are
- * connected, while they are down, and just after they recover. An announcement
- * lost unnoticed costs at most one slow interval; the attempt's writes are
+ * announce an interruption as it commits, and one read shared by all the turns
+ * of this worker finds one whose announcement was lost unnoticed. So the turn
+ * beats slowly, only to show it is alive, until either says so, and then at
+ * once and fast until the cancellation is delivered. It beats fast whenever an
+ * announcement could be missed: before live events are connected, while they
+ * are down, and just after they recover. While the shared read is not up to
+ * date, it beats as often as that read should run. The attempt's writes are
  * fenced from the commit either way. A worker shutdown reaches the turn as a
  * local signal and needs no beat.
  */
@@ -40,6 +44,8 @@ export type TurnHeartbeat = {
   expectCancellation(): void;
   /** Take interruptions from the session's live events. */
   listen(events: SessionLiveEvents, attemptId: string): Promise<void>;
+  /** Take interruptions from the read shared by this worker's turns. */
+  checkWith(checks: RunningTurnChecks, turn: RunningTurn): void;
   /** End of the activity: nothing beats or listens after this. */
   close(): void;
 };
@@ -51,10 +57,11 @@ export function createTurnHeartbeat(
   const now = options.now ?? (() => performance.now());
   // A shorter timeout than usual still sees three beats before it runs out.
   const timeoutMs = context?.info?.heartbeatTimeoutMs;
-  const intervalMs = Math.min(
-    TURN_ACTIVITY_HEARTBEAT_INTERVAL_MS,
-    timeoutMs ? timeoutMs / 3 : Number.POSITIVE_INFINITY,
-  );
+  const intervalMs = () =>
+    Math.min(
+      check?.current() ? TURN_ACTIVITY_HEARTBEAT_INTERVAL_MS : RUNNING_TURN_CHECK_INTERVAL_MS,
+      timeoutMs ? timeoutMs / 3 : Number.POSITIVE_INFINITY,
+    );
   let details: Record<string, unknown> | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
   let lastBeatAt = Number.NEGATIVE_INFINITY;
@@ -62,6 +69,7 @@ export function createTurnHeartbeat(
   let listening = false;
   let connected: () => boolean = () => false;
   let unsubscribe: (() => void) | undefined;
+  let check: RunningTurnCheck | undefined;
   let closed = false;
 
   const beat = () => {
@@ -79,7 +87,7 @@ export function createTurnHeartbeat(
     (!listening || !connected() || now() < hurryUntil);
   const tick = () => {
     // One tick early beats on time; a late tick must not add a whole tick.
-    const due = lastBeatAt + intervalMs - TURN_ACTIVITY_CANCELLATION_HEARTBEAT_INTERVAL_MS / 2;
+    const due = lastBeatAt + intervalMs() - TURN_ACTIVITY_CANCELLATION_HEARTBEAT_INTERVAL_MS / 2;
     if (now() >= due || awaitsAnswer()) beat();
   };
   const stop = () => {
@@ -124,11 +132,18 @@ export function createTurnHeartbeat(
       listening = !ended;
       hurry(CATCH_UP_MS);
     },
+    checkWith: (checks, turn) => {
+      if (closed || !context) return;
+      check?.close();
+      check = checks.watch(turn, { onEnded: () => hurry(CANCELLATION_EXPECTED_MS) });
+    },
     close: () => {
       closed = true;
       stop();
       unsubscribe?.();
       unsubscribe = undefined;
+      check?.close();
+      check = undefined;
     },
   };
 }

@@ -71,6 +71,7 @@ export function buildDocumentsMcpServer(
   const server = new FirstPartyMcpServer(
     { name: "opengeni-knowledge", version: "2.0.0" },
     options.observability,
+    workspaceId,
   );
   server.registerTool(
     "knowledge_search",

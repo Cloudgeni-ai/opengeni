@@ -118,6 +118,29 @@ describe("shared reads", () => {
     }
   });
 
+  test("a read that keeps its plans still shares with one that does not", async () => {
+    const planned = () =>
+      withWorkspaceRls(
+        db,
+        tenantA.workspaceId,
+        async (tx) => {
+          const seen = await look(tx);
+          const [row] = await rawRows<{ mode: string }>(
+            tx,
+            sql`select current_setting('plan_cache_mode') as mode`,
+          );
+          return { ...seen, mode: row!.mode };
+        },
+        { ...SHARED, planFamily: "session-read" },
+      );
+    const [plain, kept] = await withSharedReads(() =>
+      Promise.all([read(tenantA.workspaceId), planned()]),
+    );
+    expect(transactions([plain, kept])).toBe(1);
+    expect(kept.mode).toBe("auto");
+    expect((await planned()).mode).toBe("force_generic_plan");
+  });
+
   test("nothing changes for a read outside withSharedReads or without the mark", async () => {
     const outside = await Promise.all([read(tenantA.workspaceId), read(tenantA.workspaceId)]);
     const unmarked = await withSharedReads(() =>
