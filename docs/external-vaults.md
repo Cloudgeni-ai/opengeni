@@ -77,7 +77,10 @@ precisely what it is:
   passkey (credential id, site and account name), so those items show
   `hasPasskey` and match a `passkey` search; the private key is read live
   from the provider whenever a browser needs it and is never stored in
-  Opengeni. After a sign-in the signature counter is written back to
+  Opengeni. A browser keeps what it read for at most a minute of actions, so a
+  passkey changed in the password manager reaches the next action after that;
+  an item withdrawn, archived or put under approval here leaves the browser
+  before the next action. After a sign-in the signature counter is written back to
   Bitwarden and Keeper (not through a read-only link); the Proton Pass CLI
   cannot edit items, so Opengeni keeps the higher count itself. A collection
   that hides passwords from the account also withholds its passkeys, and an
@@ -488,6 +491,11 @@ controls. A reconnect refuses an unexpected upstream account change.
 
 Disconnecting removes local links and revokes stored access. It never deletes
 a password-manager vault, account or item.
+
+A connection belongs to the workspace it was added in. Deleting that workspace
+removes the connection, every vault linked through it, including Only-me vaults,
+and Opengeni's copy of their item lists. Nothing changes in the password
+manager. To use the vault again, connect it from another workspace.
 
 ## Freshness: three different things
 

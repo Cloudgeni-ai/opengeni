@@ -89,6 +89,7 @@ import {
   sandboxSettingsForRoute,
 } from "./sandbox-route";
 import type { ClaimTurnOk } from "./claim";
+import { createEarlierRunCredentialWithdrawal } from "./earlier-run-credentials";
 import { turnCredentialRestriction } from "./credential-restriction";
 import type { GovernanceModelOk } from "./governance-model";
 import type { SandboxTurnRuntime } from "./sandbox-runtime";
@@ -267,9 +268,9 @@ async function prepareRunCredentialsObserved(
     bindings: turn.mcpAccountBindings,
   });
 
-  // Set when this turn binds no credentials but must still withdraw the Azure
-  // and GCP files an earlier turn left for its background commands (the
-  // session switched to a paused identity, for instance).
+  // Set when this turn binds no credentials and must withdraw even the Azure
+  // and GCP files an earlier turn left for its running background commands
+  // (the session switched to a paused identity, for instance).
   let withdrawEarlierCloudFiles = false;
   const runCredentialResolver =
     effectiveRunCredentialBackend === "none" || effectiveRunCredentialBackend === "selfhosted"
@@ -947,46 +948,51 @@ async function prepareRunCredentialsObserved(
     await attachCodemodeTokenRenewal();
   }
 
+  if (!runCredentialResolver && activeSandboxBackend !== "selfhosted") {
+    sandboxState.withdrawEarlierRunCredentials = createEarlierRunCredentialWithdrawal({
+      db,
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      sandboxGroupId: () => sandboxState.sandboxGroupId,
+      keepForRunningCommands: !withdrawEarlierCloudFiles,
+      runWorkspaceMutation: runWorkspaceMutationForSandbox,
+      onOutcome: (outcome) => {
+        observability.incrementCounter({
+          name: "opengeni_run_credential_leftover_removals_total",
+          help: "Credential files an earlier turn left in a sandbox, by what the next turn did with them.",
+          labels: { outcome },
+        });
+        if (outcome === "refused" || outcome === "check_failed") {
+          observability.warn(
+            "Credential files of an earlier turn could not be checked or removed",
+            {
+              outcome,
+              sessionId: input.sessionId,
+              turnId: attempt.turnId,
+            },
+          );
+        }
+      },
+      commandRunner: () => {
+        const fence = eventing.toolCancellationFenceRef.current;
+        return fence ? fence.runSandboxCommand.bind(fence) : undefined;
+      },
+    });
+  }
+
   const attachRunCredentialRenewal = async (
     credentialSession: RunCredentialCommandSession | undefined,
     initialMaterial: NormalizedRunCredentialMaterial | null,
     initialSandbox?: ResumedTurnSandbox,
   ): Promise<SoftSetupFailure | null> => {
     if (!runCredentialResolver) {
-      // One identity per cloud: files an earlier turn left for its background
-      // commands go once this turn's selection has none (their renewal sees
-      // its generation is gone and stops).
-      if (withdrawEarlierCloudFiles && credentialSession && !renewals.runCredentialRenewalClosed) {
+      if (credentialSession && !renewals.runCredentialRenewalClosed) {
         const targetSandbox = sandboxState.resolvedSandbox ?? initialSandbox;
         if (!targetSandbox) {
           throw new Error("Run credential mutation has no exact sandbox lease target");
         }
-        // The turn itself needs nothing from this: a failure is logged, and
-        // the earlier files still go when their commands end or their
-        // identity is paused or removed.
-        try {
-          await runWorkspaceMutationForSandbox(
-            targetSandbox,
-            "runCredentialClear",
-            async () =>
-              await clearRunCredentials(
-                credentialSession,
-                input.sessionId,
-                eventing.toolCancellationFenceRef.current
-                  ? eventing.toolCancellationFenceRef.current.runSandboxCommand.bind(
-                      eventing.toolCancellationFenceRef.current,
-                    )
-                  : undefined,
-              ),
-          );
-        } catch (error) {
-          throwIfTurnOperationCancelled(cancellationSignal);
-          observability.warn("Earlier cloud identity files could not be withdrawn", {
-            sessionId: input.sessionId,
-            turnId: attempt.turnId,
-            error: error instanceof Error ? error.name : "unknown",
-          });
-        }
+        await sandboxState.withdrawEarlierRunCredentials?.(credentialSession, targetSandbox);
       }
       return null;
     }

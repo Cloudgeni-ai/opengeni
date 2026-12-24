@@ -36,11 +36,16 @@ afterAll(async () => {
 
 type Chat = {
   id: string;
+  /** Set on chats from before the workflow followed from the chat's ID. */
+  workflow: string | null;
   parent: string | null;
   paused: number | null;
   override: number | null;
   compact: boolean;
   current: { status: string; decision: "none" | "before" | "after" } | null;
+  /** The status of an open turn that is not the chat's current one. A chat has
+   * one open turn at most, so its current one has ended, if it has any. */
+  former: string | null;
   queued: string | null;
   interruption: string | null;
   waiter: boolean;
@@ -50,11 +55,13 @@ type Chat = {
 
 const idle = (parent: string | null = null): Chat => ({
   id: crypto.randomUUID(),
+  workflow: null,
   parent,
   paused: null,
   override: null,
   compact: false,
   current: null,
+  former: null,
   queued: null,
   interruption: null,
   waiter: false,
@@ -105,10 +112,11 @@ async function store(scope: Workspace, chats: Chat[]): Promise<void> {
       select stored.*
       from sessions template
       cross join jsonb_to_recordset(${tx.json(rows as never)}) as chat(
-        id uuid, parent uuid, paused bigint, override bigint, compact boolean, turn uuid)
+        id uuid, parent uuid, paused bigint, override bigint, compact boolean, turn uuid,
+        workflow text)
       cross join lateral jsonb_populate_record(template, jsonb_build_object(
         'id', chat.id, 'sandbox_group_id', chat.id, 'parent_session_id', chat.parent,
-        'temporal_workflow_id', null, 'control_version', 100,
+        'temporal_workflow_id', chat.workflow, 'control_version', 100,
         'direct_control_state', case when chat.paused is null then 'active' else 'paused' end,
         'direct_pause_revision', chat.paused, 'subtree_run_override_revision', chat.override,
         'compact_requested', chat.compact, 'active_turn_id', chat.turn
@@ -142,6 +150,12 @@ async function store(scope: Workspace, chats: Chat[]): Promise<void> {
           await event(crypto.randomUUID(), sequence, "user.approvalDecision");
         }
         await turn(chat.turn!, chat.current.status, "user", trigger);
+      }
+      if (chat.former) {
+        // Its trigger comes before the approval of the current turn, if any.
+        const trigger = crypto.randomUUID();
+        await event(trigger, 1, "user.message");
+        await turn(crypto.randomUUID(), chat.former, "user", trigger);
       }
       if (chat.queued) {
         await turn(crypto.randomUUID(), "queued", chat.queued, crypto.randomUUID());
@@ -246,7 +260,11 @@ function expected(chats: Chat[], workspacePause: number | null, root: string | n
       !blocked && chat.compact && "compaction_requested",
     ].filter((reason): reason is string => typeof reason === "string");
     if (inScope && reasons.length > 0) {
-      result.push({ session_id: chat.id, temporal_workflow_id: `session-${chat.id}`, reasons });
+      result.push({
+        session_id: chat.id,
+        temporal_workflow_id: chat.workflow ?? `session-${chat.id}`,
+        reasons,
+      });
     }
     for (const child of chats) {
       if (child.parent === chat.id) visit(child, paused, overridden, inScope);
@@ -303,6 +321,9 @@ function randomChats(seed: number, count: number): Chat[] {
     chat.waiter = chance(0.1);
     if (chance(0.3)) chat.goal = pick(["active", "paused", "completed"]);
     if (chance(0.25)) chat.update = pick(["pending", "pending", "superseded"]);
+    if ((chat.current?.status ?? "completed") === "completed" && chance(0.3))
+      chat.former = pick(["recovering", "waiting_capacity", "requires_action"]);
+    if (chance(0.2)) chat.workflow = `workflow-${index}`;
     chats.push(chat);
   }
   return chats;
@@ -311,6 +332,7 @@ function randomChats(seed: number, count: number): Chat[] {
 describe("chats that can go on", () => {
   test("the list follows pauses, run overrides and every kind of open work", async () => {
     const kinds = new Set<string>();
+    let ownWorkflows = 0;
     for (const seed of [11, 12, 13]) {
       const scope = await workspace();
       const other = await workspace();
@@ -326,9 +348,11 @@ describe("chats that can go on", () => {
           const model = expected(chats, pause, root);
           expect(await listed(scope, root)).toEqual(model);
           for (const row of model) for (const reason of row.reasons) kinds.add(reason);
+          ownWorkflows += model.filter((row) => row.temporal_workflow_id.startsWith("w")).length;
         }
       }
     }
+    expect(ownWorkflows).toBeGreaterThan(0);
     expect([...kinds].sort()).toEqual([
       "active_goal",
       "capacity_wait",
@@ -341,6 +365,25 @@ describe("chats that can go on", () => {
     ]);
   });
 
+  test("only the current turn counts, and a chat keeps the workflow it was given", async () => {
+    const scope = await workspace();
+    const former = ["recovering", "waiting_capacity", "requires_action"].map((status) => ({
+      ...idle(),
+      former: status,
+      current: { status: "completed", decision: "after" as const },
+    }));
+    const named = { ...idle(), goal: "active", workflow: "workflow-of-its-own" };
+    await store(scope, [...former, named]);
+    await setWorkspacePause(scope, null);
+    expect(await listed(scope, null)).toEqual([
+      {
+        session_id: named.id,
+        temporal_workflow_id: "workflow-of-its-own",
+        reasons: ["active_goal"],
+      },
+    ]);
+  });
+
   test("resuming reads the open work, not every chat of the workspace", async () => {
     const scope = await workspace();
     const root = idle();
@@ -350,7 +393,7 @@ describe("chats that can go on", () => {
       const control = (action: "pause" | "resume") =>
         withWorkspaceSessionActivityRls(client.db, scope.workspaceId, async (db) =>
           db.transaction(async (tx) => {
-            const readBefore = await blocksRead(tx as never);
+            const readBefore = await rowsRead(tx as never);
             const result = await mutateWorkspaceControlInTransaction(tx as never, {
               accountId: scope.accountId,
               workspaceId: scope.workspaceId,
@@ -358,7 +401,7 @@ describe("chats that can go on", () => {
               operationKey: crypto.randomUUID(),
               action,
             });
-            return { result, reads: (await blocksRead(tx as never)) - readBefore };
+            return { result, reads: (await rowsRead(tx as never)) - readBefore };
           }),
         );
       await control("pause");
@@ -449,8 +492,8 @@ describe("chats that can go on", () => {
   });
 });
 
-/** Index and table blocks of `sessions` this transaction has asked for. */
-async function blocksRead(db: Parameters<typeof rawRows>[0]): Promise<number> {
+/** Rows and index entries of `sessions` this transaction has read. */
+async function rowsRead(db: Parameters<typeof rawRows>[0]): Promise<number> {
   const [row] = await rawRows<{ rows: string | number }>(
     db,
     sql`select pg_stat_get_xact_tuples_returned('sessions'::regclass)

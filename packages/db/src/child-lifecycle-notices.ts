@@ -326,7 +326,7 @@ const CHILD_ADMISSION_BLOCKED: Record<StoredSessionAdmissionBlock["reason"], str
   personal_resource_grant_required:
     "it needs a person's approval to use a personal machine or another personal resource. They can give it in the worker's chat, and the worker then starts by itself.",
   database_claim_rejected:
-    "Opengeni refused its message. The worker's chat says more, and a person can try again there.",
+    "the server refused its message. The worker's chat says more, and a person can try again there.",
 };
 
 export function childAdmissionBlockedSummary(

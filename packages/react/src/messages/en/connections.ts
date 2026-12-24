@@ -291,6 +291,8 @@ export const connectionsMessages = {
     "This tab cannot safely continue with the new server version. Reload it before sending or controlling work.",
   "sessionAuthRecommendation.reconnectThisIntegrationToUse":
     "Reconnect this connected tool to use its tools in this conversation.",
+  "sessionAuthRecommendation.signInStoppedWorking":
+    "The sign-in for this account stopped working. Sign in again so the agent can use it.",
   "sessionAuthRecommendation.reviewPermissionToUseYour":
     "Review permission to use your personal account in this conversation.",
   "sessionCapabilityFrame.checking": "Checking…",
