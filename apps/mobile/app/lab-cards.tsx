@@ -3,13 +3,9 @@
 // Deep link: opengeni://lab-cards?scenario=stack&scheme=dark&top=20
 // scenario: see DECISION_CARDS_FIXTURE_SCENARIOS. voice=on speaks a fixed
 // answer without a microphone; top=<seconds> posts a new card on top then;
-<<<<<<< HEAD
+// change=<seconds> has the agent change the card on screen then;
 // back=<seconds> brings an offline phone back online; more=1 says that an
 // approval or question waits beside the cards.
-=======
-// change=<seconds> has the agent change the card on screen then;
-// back=<seconds> brings an offline phone back online.
->>>>>>> feat/decision-cards-mobile
 import {
   NativeDecisionDeck,
   useNativeDecisionStackStore,
