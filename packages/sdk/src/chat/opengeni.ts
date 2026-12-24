@@ -15,7 +15,7 @@ import type {
   SubmitHumanInputResponseRequest,
 } from "../types";
 import { answerNotUsedReason } from "./answer-used";
-import { ChatPendingFold, ChatTurnFold, asRecord, stringValue } from "./fold";
+import { ChatPendingFold, ChatTurnFold, stringValue } from "./fold";
 import { chatIdempotencyKey, chatSessionId } from "./ids";
 import {
   OpenGeniChatError,
@@ -33,6 +33,7 @@ import {
   type WorkspaceTarget,
   type OpenGeniOptions,
 } from "./types";
+import { recordOrEmpty } from "@opengeni/contracts/values";
 
 export const DEFAULT_OPENGENI_BASE_URL = "https://app.opengeni.ai";
 export const DEFAULT_CHAT_SOURCE = "app";
@@ -520,7 +521,7 @@ export class Chat {
       for (const event of result.events) {
         pending.push(event);
         if (event.type === "session.status.changed") {
-          const next = asRecord(event.payload).status;
+          const next = recordOrEmpty(event.payload).status;
           if (typeof next === "string") status = next as Session["status"];
         }
         const turnId = typeof event.turnId === "string" ? event.turnId : null;
@@ -533,7 +534,7 @@ export class Chat {
         ) {
           releaseHeldCommentary(turnId);
         }
-        const text = stringValue(asRecord(event.payload).text);
+        const text = stringValue(recordOrEmpty(event.payload).text);
         if (!text) continue;
         if (event.type === "user.message") {
           messages.push({ role: "user", text, sequence: event.sequence });
@@ -541,7 +542,7 @@ export class Chat {
           continue;
         }
         if (event.type !== "agent.message.completed") continue;
-        if (asRecord(event.payload).phase === "commentary") {
+        if (recordOrEmpty(event.payload).phase === "commentary") {
           heldCommentary = { turnId, text, sequence: event.sequence };
           continue;
         }
@@ -670,7 +671,7 @@ export class Chat {
         if (
           !step.terminal &&
           event.type === "session.status.changed" &&
-          asRecord(event.payload).status === "requires_action" &&
+          recordOrEmpty(event.payload).status === "requires_action" &&
           (event.turnId == null || fold.turnId === null || event.turnId === fold.turnId)
         ) {
           const pending = (await this.snapshot()).pending[0];

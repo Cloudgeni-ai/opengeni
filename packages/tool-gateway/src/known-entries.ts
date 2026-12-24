@@ -5,8 +5,9 @@ import {
   ToolGatewayCatalogEntry,
   type ToolGatewayCatalogEntry as ToolGatewayCatalogEntryValue,
 } from "@opengeni/contracts";
-import { canonicalJsonText, compareCanonicalStrings } from "./canonical-json";
+import { canonicalJsonText } from "./canonical-json";
 import { deepFreeze, isJson, isPlainObject, jsonTextDigest, knownJsonText } from "./shared-json";
+import { compareCodeUnits } from "@opengeni/contracts/values";
 
 /**
  * Tool definitions, validated once per process.
@@ -135,7 +136,7 @@ export function catalogJsonBytes<
 export function digestCatalogRecord(record: Record<string, unknown>): string {
   const hash = createHash("sha256").update("{");
   let separator = "";
-  for (const key of Object.keys(record).sort(compareCanonicalStrings)) {
+  for (const key of Object.keys(record).sort(compareCodeUnits)) {
     const value = record[key];
     if (value === undefined) continue;
     hash.update(`${separator}${JSON.stringify(key)}:`, "utf8");

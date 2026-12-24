@@ -6,8 +6,6 @@ import {
 import { OpenGeniChatError, type ChatChunk, type ChatPending, type ChatReply } from "./types";
 import { recordOrEmpty } from "@opengeni/contracts/values";
 
-export { recordOrEmpty as asRecord };
-
 /**
  * Event folding shared by `send`, `stream`, and every protocol adapter.
  *

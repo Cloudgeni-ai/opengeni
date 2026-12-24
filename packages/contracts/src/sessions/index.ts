@@ -213,7 +213,6 @@ export {
   latencyModeForMetadata,
   resourceIdentityKey,
 } from "./resource-merging";
-export { stableJson } from "../values";
 export { SessionAdmissionBlock, Session, CreateSessionResponse } from "./sessions";
 export {
   NestedAgentDepthAttemptValue,

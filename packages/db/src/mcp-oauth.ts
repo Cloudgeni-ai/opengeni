@@ -829,7 +829,7 @@ export function organizationAccessJson(policy: OrganizationAccessPolicy): string
   return JSON.stringify(organizationAccessPolicyToStore(policy));
 }
 
-function jsonOrNull(value: unknown): string | null {
+export function jsonOrNull(value: unknown): string | null {
   return value === null || value === undefined ? null : JSON.stringify(value);
 }
 

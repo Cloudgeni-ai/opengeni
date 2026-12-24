@@ -1,7 +1,7 @@
 import type { ResourceRef } from "@opengeni/contracts";
-import { shellQuote } from "../sandbox-setup/shell-quote";
 import { gitCredentialBindingKey, runtimeGitBindingDescriptors } from "./credential-bindings";
 import type { GitCredentialBindingSeed } from "./credential-seeds";
+import { shellQuote } from "@opengeni/contracts/values";
 
 /** Long `gh` flags without a value: a repository may follow them directly. */
 const GH_FLAGS_WITHOUT_VALUE = [
