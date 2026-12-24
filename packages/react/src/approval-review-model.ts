@@ -9,7 +9,7 @@ import type { PendingApproval } from "./approvals";
 import type { OpenGeniText } from "./messages/runtime";
 import { toolDisplayName } from "./timeline/tool-display-name";
 import { builtInToolStep } from "./timeline/tool-steps";
-import { toolActionTitle } from "./tool-action-wording";
+import { toolActionTitle, wordedToolActionReview } from "./tool-action-wording";
 
 export { accessNeededWording } from "./auth-needed-presentation";
 
@@ -128,6 +128,155 @@ export type ApprovalReviewOutcome =
   | { kind: "legacy" }
   | { kind: "denied" }
   | { kind: "failed" };
+
+/** What reading an approval's review came to: the review, or the status it failed with. */
+export function approvalReviewOutcome(
+  approvalId: string,
+  settled: { review: ToolActionReview | null | undefined } | { status: number | undefined },
+): ApprovalReviewOutcome {
+  if ("status" in settled) {
+    if (settled.status === 404) return { kind: "legacy" };
+    if (settled.status === 401 || settled.status === 403) return { kind: "denied" };
+    return { kind: "failed" };
+  }
+  const { review } = settled;
+  if (review === null || review === undefined) return { kind: "legacy" };
+  return review.id === approvalId ? { kind: "review", review } : { kind: "failed" };
+}
+
+/** Still waiting, but its review offers no decision yet: worth reading again. */
+export function reviewUndecidable(
+  review: ToolActionReview | undefined,
+): review is ToolActionReview {
+  return (
+    review?.status === "pending" &&
+    !review.availableActions.includes("approve") &&
+    !review.availableActions.includes("reject")
+  );
+}
+
+/** Fields naming who an action reaches, as Gmail, Outlook and calendar tools call them. */
+const PEOPLE_FIELDS = new Set([
+  "to",
+  "cc",
+  "bcc",
+  "replyto",
+  "torecipients",
+  "ccrecipients",
+  "bccrecipients",
+  "recipients",
+  "attendees",
+  "addattendees",
+  "removeattendees",
+]);
+const CHANNEL_FIELDS = new Set(["channel", "channelid"]);
+/** What the people named are sent or invited to. */
+const SUBJECT_FIELDS = new Set(["subject", "title", "start", "end"]);
+/** Tools that send mail to someone, even when the call names only a saved draft. */
+const SENDS_MAIL =
+  /(^|_)(send_message|send_draft|me_sendmail|messages_message_(send|reply|replyall))$/i;
+
+/** One line of who an action reaches: people one by one, or plain text. */
+export type ApprovalReachFact = {
+  path: string;
+  label: string;
+  /** Everyone the field names, or its text as one value. */
+  values: string[];
+  people: boolean;
+};
+
+/**
+ * Who an action reaches and about what, for a surface that shows less than
+ * the full card (the inbox): email recipients and subject, a meeting's guests,
+ * a message's channel. In the card's order and words. Empty for an action that
+ * names nobody. `complete` is false when somebody may be missing from it, and
+ * then the surface must not offer Approve.
+ */
+export function approvalReach(
+  review: ToolActionReview,
+  t: OpenGeniText,
+): { facts: ApprovalReachFact[]; complete: boolean } {
+  const { fields, toolName, moreFields } = wordedToolActionReview(review, t);
+  // An app action's title already asks its whole question.
+  if (toolName === APP_ACTION_TOOL_NAME) return { facts: [], complete: true };
+  const name = (field: { path: string; key?: string | undefined }) =>
+    (field.key ?? field.path.split("/").pop() ?? "").replaceAll("_", "").toLowerCase();
+  const email = fields.some((field) => field.path.startsWith("/$email/"));
+  const target = fields.some((field) => field.path.startsWith("/$target/"));
+  const channel = fields.some((field) => CHANNEL_FIELDS.has(name(field)));
+  const people = fields.some((field) => PEOPLE_FIELDS.has(name(field)));
+  let complete = true;
+  const facts = fields.flatMap((field): ApprovalReachFact[] => {
+    const key = name(field);
+    const base = { path: field.path, label: field.label };
+    if (field.path.startsWith("/$target/")) {
+      return [{ ...base, values: [field.preview], people: false }];
+    }
+    if (PEOPLE_FIELDS.has(key)) {
+      const listed = splitRecipients(field.preview);
+      if (field.protected || field.truncated) {
+        complete = false;
+        // Cut text ends inside its last recipient, who is better left out than half named.
+        const whole = field.protected || field.count !== undefined ? listed : listed.slice(0, -1);
+        return whole.length > 0 ? [{ ...base, values: whole, people: true }] : [];
+      }
+      // A list the split read differently than the tool sends it is shown whole.
+      const values =
+        field.count !== undefined && field.count !== listed.length ? [field.preview] : listed;
+      return values.length > 0 ? [{ ...base, values, people: true }] : [];
+    }
+    const shown =
+      CHANNEL_FIELDS.has(key) ||
+      (people && SUBJECT_FIELDS.has(key)) ||
+      (channel && !people && (key === "message" || key === "text"));
+    return shown ? [{ ...base, values: [field.preview], people: false }] : [];
+  });
+  // An email lists its recipients first, so what is left out is never one of them.
+  if (people && !email && moreFields > 0) complete = false;
+  if (!people && !target && SENDS_MAIL.test(toolName ?? "")) complete = false;
+  return { facts, complete };
+}
+
+/**
+ * "Kari <kari@example.com>, "Berg, Ola" <ola@example.com>" → one entry each.
+ * Nothing is dropped: text that can't be told apart stays in one entry.
+ */
+export function splitRecipients(text: string): string[] {
+  const parts: string[] = [];
+  let part = "";
+  let quoted = false;
+  let address = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index]!;
+    if (quoted && char === "\\") {
+      part += char + (text[index + 1] ?? "");
+      index += 1;
+      continue;
+    }
+    if (char === '"' && !address) quoted = !quoted;
+    else if (char === "<" && !quoted) address = true;
+    else if (char === ">" && !quoted) address = false;
+    if ((char === "," || char === ";") && !quoted && !address) {
+      parts.push(part);
+      part = "";
+    } else part += char;
+  }
+  if (quoted || address) return [text.trim()].filter(Boolean);
+  parts.push(part);
+  const entries = parts.map((entry) => entry.trim()).filter(Boolean);
+  if (!entries.some((entry) => entry.includes("@"))) return entries;
+  // "Berg, Ola <ola@example.com>" without quotes is one person, not two.
+  const people: string[] = [];
+  let pending = "";
+  for (const entry of entries) {
+    pending = pending ? `${pending}, ${entry}` : entry;
+    if (!entry.includes("@")) continue;
+    people.push(pending);
+    pending = "";
+  }
+  if (pending) people.push(pending);
+  return people;
+}
 
 /** Access an action's account lacks, which approving asks its provider for first. */
 export type ApprovalAccessNeeded = NonNullable<ToolActionReview["accessNeeded"]>;

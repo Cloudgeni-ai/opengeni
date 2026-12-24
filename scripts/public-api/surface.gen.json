@@ -47061,6 +47061,9 @@
       "ApprovalAccessNeeded": "type",
       "approvalAnswerLabels": "value",
       "approvalArgumentsText": "value",
+      "approvalReach": "value",
+      "ApprovalReachFact": "type",
+      "approvalReviewOutcome": "value",
       "ApprovalReviewOutcome": "type",
       "approvalToolName": "value",
       "approveAllOffered": "value",
@@ -47074,6 +47077,8 @@
       "reviewFieldLines": "value",
       "reviewSampleIcon": "value",
       "ReviewSampleIcon": "type",
+      "reviewUndecidable": "value",
+      "splitRecipients": "value",
       "unchangedApproval": "value",
       "VISIBLE_REVIEW_FIELDS": "value",
       "VISIBLE_REVIEW_SAMPLES": "value"
@@ -49357,6 +49362,9 @@
       "copyText": "value",
       "truncateMiddle": "value",
       "useCopyToClipboard": "value"
+    },
+    "@opengeni/react/ui/decision-row-button": {
+      "DecisionRowButton": "value"
     },
     "@opengeni/react/ui/detail-page": {
       "BackLink": "value",
