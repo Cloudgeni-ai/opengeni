@@ -37,6 +37,28 @@ describe("XLSX codec", () => {
     expect(imported.worksheets.getItem("S").getRange("A3:G4").values).toEqual([texts, texts]);
   });
 
+  test("limits the text that cells repeat, plain or rich", async () => {
+    const workbookOf = async (value: ExcelJS.CellValue, cells: number): Promise<Uint8Array> => {
+      const source = new ExcelJS.Workbook();
+      const sheet = source.addWorksheet("S");
+      for (let row = 1; row <= cells; row += 1) sheet.getCell(row, 1).value = value;
+      return new Uint8Array(await source.xlsx.writeBuffer({ useSharedStrings: true } as never));
+    };
+    const text = "ab c".repeat(8_000);
+    const rich = { richText: [{ text }, { font: { bold: true }, text: "end" }] };
+    for (const [value, expected] of [
+      [text, text],
+      [rich, `${text}end`],
+    ] as const) {
+      const imported = await SpreadsheetFile.importXlsx(await workbookOf(value, 20));
+      expect(imported.worksheets.getItem("S").getRange("A20").values).toEqual([[expected]]);
+      await expect(SpreadsheetFile.importXlsx(await workbookOf(value, 600))).rejects.toMatchObject({
+        code: "limit-exceeded",
+        message: "This workbook is too large: its cells repeat too much text",
+      });
+    }
+  });
+
   test("imports a sheet without a saved view", async () => {
     const source = new ExcelJS.Workbook();
     const sheet = source.addWorksheet("S");

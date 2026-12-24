@@ -25,7 +25,7 @@ export function modelOfficeSource<T>(build: () => T, refuse: (detail: string) =>
     if (error instanceof Error && PASSED_THROUGH_ERROR_NAMES.has(error.name)) throw error;
     // The text of a TypeError can be the JavaScript engine's, which helps nobody.
     const detail = isStackOverflow(error)
-      ? ": its content is nested too deeply"
+      ? ": its content is too long or nested too deeply"
       : error instanceof Error && !(error instanceof TypeError) && error.message
         ? `: ${error.message}`
         : "";

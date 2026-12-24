@@ -157,11 +157,47 @@ export type ImportedLegacyComment = {
   text: string;
 };
 
+/**
+ * Cells can share one stored text, but the editor holds a copy for each cell.
+ * This caps the characters those copies add beyond the text the file stores.
+ */
+const MAX_REPEATED_CELL_TEXT_CHARACTERS = 16_000_000;
+
+/** Reads cell values, joining each shared rich text once and counting repeated text. */
+function cellValueReader(): (value: ExcelJS.CellValue) => CellValue {
+  const richTexts = new Map<object, string>();
+  const seen = new Set<string>();
+  let repeated = 0;
+  return (source) => {
+    const shared = source !== null && typeof source === "object" && "richText" in source;
+    let value = shared ? richTexts.get(source) : undefined;
+    if (value === undefined) {
+      const imported = importCellValue(source);
+      if (typeof imported !== "string") return imported;
+      value = imported;
+      if (shared) richTexts.set(source, value);
+    }
+    if (!seen.has(value)) {
+      seen.add(value);
+      return value;
+    }
+    repeated += value.length;
+    if (repeated > MAX_REPEATED_CELL_TEXT_CHARACTERS) {
+      throw securityError(
+        "This workbook is too large: its cells repeat too much text",
+        "limit-exceeded",
+      );
+    }
+    return value;
+  };
+}
+
 export function importWorkbook(
   source: ExcelJS.Workbook,
   legacyComments: readonly ImportedLegacyComment[] = [],
 ): Workbook {
   const workbook = Workbook.create();
+  const readCellValue = cellValueReader();
   workbook.transact(() => {
     for (const sourceSheet of source.worksheets) {
       const worksheet = workbook.worksheets.add(sourceSheet.name);
@@ -188,13 +224,12 @@ export function importWorkbook(
           // ExcelJS repeats a merge's value in every cell it covers; only its
           // first cell holds one, or a sum over the area counts it repeatedly.
           const content = cell.isMerged && cell.master !== cell ? null : cell.value;
-          const value = importCellValue(content);
           const formula = formulaOf(content);
           worksheet.setCell(
             rowNumber - 1,
             columnNumber - 1,
             {
-              value: formula ? null : value,
+              value: formula ? null : readCellValue(content),
               formula,
               format: importCellFormat(cell),
             },

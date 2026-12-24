@@ -133,9 +133,9 @@ not cached. Semantic DTO/model allocations remain independently bounded.
 
 Word and python-docx write settings, styles and parts that do not affect what
 the page shows. The DOCX importer accepts an explicit allowlist of such
-settings, and keeps `word/stylesWithEffects.xml` and a raster
-`docProps/thumbnail` as opaque inert parts under their exact relationship and
-content type. A style or list the model cannot hold is refused only when text
+settings, and keeps `word/stylesWithEffects.xml` and a `docProps/thumbnail`
+with a raster image name and content type as opaque inert parts; their bytes are
+never decoded. A style or list the model cannot hold is refused only when text
 uses it; syntax, entity, inheritance and size limits still cover unused ones.
 An edited document exports without the accepted settings and unused styles.
 From a theme only the font names and base colors are read. A theme font must
