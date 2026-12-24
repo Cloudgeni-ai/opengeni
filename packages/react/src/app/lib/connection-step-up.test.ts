@@ -2,9 +2,11 @@ import { describe, expect, test } from "bun:test";
 import type { ConnectAttempt, ConnectNavigation } from "@opengeni/connect";
 import {
   ConnectionStepUpNotFinishedError,
+  moreAccessFailure,
   runConnectionStepUp,
   stepUpFromCard,
 } from "./connection-step-up";
+import { t } from "./console-text";
 
 const MODIFY = "https://www.googleapis.com/auth/gmail.modify";
 const ACCOUNT = {
@@ -404,5 +406,39 @@ describe("stepUpFromCard", () => {
     });
     expect(continued).toEqual([]);
     expect(h.closed()).toBeGreaterThan(0);
+  });
+});
+
+describe("moreAccessFailure", () => {
+  const line = (code: string, state: ConnectAttempt["state"] = "failed") =>
+    moreAccessFailure(
+      t,
+      new ConnectionStepUpNotFinishedError(
+        attempt({
+          state,
+          nextAction: { type: "none" },
+          account: { ...ACCOUNT, version: 1, status: "auth_needed" },
+          error: { code, message: "The server's own line.", retryable: true },
+        }),
+      ),
+      "Google",
+    ).message;
+
+  test("someone else signed in: names the account to choose", () => {
+    expect(line("account_mismatch")).toBe(
+      `That was a different account, so nothing was done. Try again and choose ${ACCOUNT.label}.`,
+    );
+  });
+
+  test("a permission left unticked reads as access not given", () => {
+    for (const code of ["insufficient_scope", "scope_not_granted"])
+      expect(line(code)).toBe(
+        "Google didn't give Opengeni the access, so nothing was done. You can try again.",
+      );
+  });
+
+  test("any other failure keeps the server's reason, and a refusal never does", () => {
+    expect(line("persist_failed")).toBe("The server's own line.");
+    expect(line("access_denied", "cancelled")).toContain("didn't give Opengeni the access");
   });
 });

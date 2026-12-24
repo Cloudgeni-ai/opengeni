@@ -17,6 +17,9 @@ export const questionsMessages = {
   /** The person closed or declined the provider's page; {consent} as "Google". */
   "approvalSurface.accessNotAllowed":
     "{consent} didn't give {product} the access, so nothing was done. You can try again.",
+  /** They signed in as someone else on the provider's page; {account} as "alice@example.com". */
+  "approvalSurface.accessOtherAccount":
+    "That was a different account, so nothing was done. Try again and choose {account}.",
   "approvalSurface.accessCouldNotBeAsked":
     "{product} couldn't ask {consent} for the access. Try again.",
   "approvalSurface.accessNeedsWeb":

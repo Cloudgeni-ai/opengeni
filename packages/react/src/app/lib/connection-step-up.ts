@@ -41,16 +41,25 @@ export class ConnectionStepUpNotFinishedError extends Error {
  */
 export function moreAccessFailure(t: OpenGeniText, error: unknown, consent: string): Error {
   const attempt = error instanceof ConnectionStepUpNotFinishedError ? error.attempt : null;
-  const reason = attempt?.state === "cancelled" ? undefined : attempt?.error?.message;
-  const refused = attempt !== null || error instanceof ConnectPopupClosedError;
-  return new Error(
-    reason ??
-      t(refused ? "approvalSurface.accessNotAllowed" : "approvalSurface.accessCouldNotBeAsked", {
-        consent,
-      }),
-    { cause: error },
-  );
+  const failure = attempt?.error;
+  const account = attempt?.account?.label;
+  const text = () => {
+    if (failure?.code === "account_mismatch" && account)
+      return t("approvalSurface.accessOtherAccount", { account });
+    // The page came back without the access: a permission left unticked reads
+    // as a refusal, not as a setup to start again.
+    if (failure && attempt.state !== "cancelled" && !NO_ACCESS_GIVEN.has(failure.code))
+      return failure.message;
+    const refused = attempt !== null || error instanceof ConnectPopupClosedError;
+    return t(
+      refused ? "approvalSurface.accessNotAllowed" : "approvalSurface.accessCouldNotBeAsked",
+      { consent },
+    );
+  };
+  return new Error(text(), { cause: error });
 }
+
+const NO_ACCESS_GIVEN = new Set(["insufficient_scope", "scope_not_granted"]);
 
 const ENDED = new Set<ConnectAttempt["state"]>(["cancelled", "expired", "failed", "uncertain"]);
 
