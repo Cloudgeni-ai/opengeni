@@ -17,6 +17,8 @@ import {
   isOfficialGoogleCalendarMcpConfig,
 } from "../google-calendar-rest-mcp";
 import { resolvedMcpConnectionId, sessionMcpApprovalConnectionId } from "../mcp/server-identity";
+import { onlyReadsFromAnnotations } from "../mcp/tool-annotations";
+import { mcpCallMayHaveRun } from "../mcp/tool-outcomes";
 import { attemptToolSource } from "./attempt-tool-catalog";
 import {
   type AttemptConnectorActionBinding,
@@ -26,6 +28,7 @@ import {
   type ConnectorActionToolCall,
   type ToolReviewReader,
   connectorActionBlockedMessage,
+  markConnectorActionUncertain,
 } from "./connector-action-hooks";
 import {
   connectorActionBindingsByIdentity,
@@ -164,6 +167,8 @@ class ConnectorToolLifecycle implements ToolGatewayCallLifecycle {
   private readonly title: string | undefined;
   private readonly inputSchema: AttemptToolDefinition["inputSchema"];
   private readonly approval: AttemptToolDefinition["approval"];
+  /** The server lists the tool as only reading, so running it twice changes nothing. */
+  private readonly saysOnlyReads: boolean;
 
   constructor(
     private readonly turn: TurnConnectorChecks,
@@ -178,6 +183,7 @@ class ConnectorToolLifecycle implements ToolGatewayCallLifecycle {
     this.title = definition.title;
     this.inputSchema = definition.inputSchema;
     this.approval = definition.approval;
+    this.saysOnlyReads = onlyReadsFromAnnotations(definition);
   }
 
   /** The call as the ledger checks it, before anything is known for a review. */
@@ -349,16 +355,43 @@ class ConnectorToolLifecycle implements ToolGatewayCallLifecycle {
         requestId = admission.managed ? admission.requestId : null;
       },
       complete: async (settlement) => {
+        const asking = modelInvocation?.mcpInput;
+        if (settlement.outcome === "failed" && !asking?.requested) {
+          const { error } = settlement;
+          const outcome = connectorActionOutcome(error);
+          if (outcome === "uncertain" && !this.saysOnlyReads && mcpCallMayHaveRun(error)) {
+            markConnectorActionUncertain(error);
+          }
+        }
         if (!requestId) return;
-        if (modelInvocation?.mcpInput?.requested) {
-          await policy.complete({ requestId, outcome: "input_required" });
+        if (asking?.requested) {
+          try {
+            await policy.complete({ requestId, outcome: "input_required" });
+          } catch (cause) {
+            // No later call could deliver the answer, so nobody is asked.
+            delete asking.requested;
+            const unsaved = new ConnectorActionExecutionError(
+              "The tool asked the person a question, but the question could not be saved, so they were not asked.",
+              "uncertain",
+              { cause },
+            );
+            markConnectorActionUncertain(unsaved);
+            throw unsaved;
+          }
           return;
         }
+        // The action was sent, so the caller gets what the provider answered
+        // even when the ledger cannot save it: an error about the save would
+        // tell the agent to send again. The host reports the failed save.
+        const save = async (outcome: "completed" | "not_executed" | "uncertain") => {
+          try {
+            await policy.complete({ requestId: requestId!, outcome });
+          } catch {
+            // Reported by the host.
+          }
+        };
         if (settlement.outcome === "failed") {
-          await policy.complete({
-            requestId,
-            outcome: connectorActionOutcome(settlement.error),
-          });
+          await save(connectorActionOutcome(settlement.error));
           return;
         }
         // A provider-declared error is not evidence that no side effect occurred.
@@ -373,10 +406,7 @@ class ConnectorToolLifecycle implements ToolGatewayCallLifecycle {
           settlement.result.isError === true
             ? "uncertain"
             : null);
-        await policy.complete({
-          requestId,
-          outcome: returnedOutcome ?? "completed",
-        });
+        await save(returnedOutcome ?? "completed");
       },
     };
   }

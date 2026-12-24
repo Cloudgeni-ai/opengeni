@@ -14,6 +14,7 @@ import { MCP_AUTH_NEEDED_ERROR } from "./auth-needed";
 import {
   exactErrorMessage,
   inspectMcpTransportError,
+  isMcpRequestNotSentError,
   isMcpRequestTimeoutError,
   isMcpTransportConnectivityError,
 } from "./transport-errors";
@@ -128,6 +129,22 @@ export function recoverableIntegrationFailure(
     // Typed error recognition is observational. Preserve the source failure.
     return undefined;
   }
+}
+
+const refusedMcpCalls = new WeakSet<object>();
+
+/** Remembers that the server answered this failed call without running it. */
+export function markMcpCallRefused(error: unknown): void {
+  if (typeof error === "object" && error !== null) refusedMcpCalls.add(error);
+}
+
+/**
+ * Whether a tool may have run although its call failed with this error. Only a
+ * request that never left and a call the server refused are known not to have.
+ */
+export function mcpCallMayHaveRun(error: unknown): boolean {
+  if (typeof error === "object" && error !== null && refusedMcpCalls.has(error)) return false;
+  return !isMcpRequestNotSentError(error);
 }
 
 export function mcpToolOutcomeUncertainContent(
