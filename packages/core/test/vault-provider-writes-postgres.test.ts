@@ -1285,6 +1285,12 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       // Not from a primary field that has the same name with a number.
       const numbered = item("1", field("1", "password (2)", "concealed"));
       expect(refused(numbered, "password (2)", { fields: [password] })).toBe(false);
+      // Nor from a one-time password with that name, new value or not.
+      const totp = field("1", "password", "totp");
+      const besideTotp = item("2", totp, field("2", "pin", "concealed"));
+      const newCode = { fields: [{ fieldId: "1", name: "password", value }] };
+      expect(refused(besideTotp, "pin", newCode)).toBe(false);
+      expect(refused(item("1", totp), "pin", { fields: [pin] })).toBe(false);
 
       // Otherwise the listing decides: the primary field or its rivals change.
       expect(refused(other, "code", more)).toBe(false);
