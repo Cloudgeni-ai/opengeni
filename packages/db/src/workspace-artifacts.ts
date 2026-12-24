@@ -15,6 +15,7 @@ import { and, desc, eq, lt, or, sql } from "drizzle-orm";
 import { isDeepStrictEqual } from "node:util";
 import type { Database } from "./database";
 import { withRlsContext, withWorkspaceRls, withWorkspaceSubjectRls } from "./database";
+import type { PrivateSubjectId } from "./private-subject";
 import * as schema from "./schema";
 import { hydrateStoredAttemptToolCatalog } from "./session-content-blobs";
 import { parseAcceptedMcpAccountBindings } from "./mcp-account-bindings";
@@ -24,22 +25,23 @@ import { notifyAppBadgesChanged } from "./session-list-notifications";
 type ArtifactRow = typeof schema.workspaceArtifacts.$inferSelect;
 
 /**
- * Who is reading Sites: the person, or the person an agent acts for. They see
- * every workspace Site plus their own Only me Sites. Null (keys, services and
- * runs without a person) sees workspace Sites only. Every read and mutation
- * takes one, so no path can skip the audience.
+ * Who is reading Sites: the person, or the person an agent acts for while they
+ * have access. They see every workspace Site plus their own Only me Sites. Null
+ * (keys, services, runs without a person or for one who left) sees workspace
+ * Sites only. Every read and mutation takes one, so no path can skip the
+ * audience.
  */
-export type WorkspaceArtifactViewer = { subjectId: string | null };
+export type WorkspaceArtifactViewer = { privateSubject: PrivateSubjectId | null };
 
 /** Internal replay reads of an operation the caller already proved it owns. */
 const OPERATION_REPLAY = Symbol("operation-replay");
 
 function visibleTo(viewer: WorkspaceArtifactViewer) {
-  return viewer.subjectId === null
+  return viewer.privateSubject === null
     ? eq(schema.workspaceArtifacts.visibility, "workspace_shared")
     : or(
         eq(schema.workspaceArtifacts.visibility, "workspace_shared"),
-        eq(schema.workspaceArtifacts.ownerSubjectId, viewer.subjectId),
+        eq(schema.workspaceArtifacts.ownerSubjectId, viewer.privateSubject),
       )!;
 }
 
@@ -1892,7 +1894,10 @@ export async function updateWorkspaceArtifactVisibility(
       true,
     );
     if (!artifact) throw new WorkspaceArtifactNotFoundError("Artifact not found");
-    if (input.viewer.subjectId === null || artifact.ownerSubjectId !== input.viewer.subjectId)
+    if (
+      input.viewer.privateSubject === null ||
+      artifact.ownerSubjectId !== input.viewer.privateSubject
+    )
       throw new WorkspaceArtifactOwnerRequiredError(
         "Only the person who owns this app can change who can see it",
       );

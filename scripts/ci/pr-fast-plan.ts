@@ -2,6 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { BROWSER_ACCEPTANCE_TESTS, directTestWorkspaces, type ImpactPlan } from "./impact";
 import { changedTextOfDiff, gitDiff, mentionScores } from "./diff-mentions";
+import { MissingBlobsError } from "./git-blobs";
 import {
   sourceMutatesSharedPostgresRole,
   sourceRequiresExclusiveSharedPostgres,
@@ -1080,6 +1081,8 @@ export function prSelectionSignals(
       },
     };
   } catch (error) {
+    // A failed download must fail the plan, not narrow the selection.
+    if (error instanceof MissingBlobsError) throw error;
     const message = error instanceof Error ? error.message : String(error);
     return {
       warning: `::warning title=PR test ranking unavailable::Selected by touched packages only: ${message.replaceAll("\n", " ")}`,

@@ -6,11 +6,12 @@ import {
   UpdateOrganizationServiceAccountRequest,
   type AccessContext,
 } from "@opengeni/contracts";
-import { requireAccessContext, type ApiRouteDeps } from "@opengeni/core";
+import { credentialWorkspaceLimit, requireAccessContext, type ApiRouteDeps } from "@opengeni/core";
 import {
   createOrganizationServiceAccount,
   deleteOrganizationServiceAccount,
   getOrganizationServiceAccount,
+  listOrganizationApiKeys,
   listOrganizationServiceAccounts,
   updateOrganizationServiceAccount,
 } from "@opengeni/db";
@@ -18,7 +19,9 @@ import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 
+import { refuseInvalidJson } from "../http/request-body";
 import {
+  requireKeyWithinLimit,
   requireMemberServiceAccount,
   requireOrganizationApiKeyControlPermission,
   throwServiceAccountError,
@@ -48,19 +51,23 @@ export function registerOrganizationServiceAccountRoutes(app: Hono, deps: ApiRou
     );
   });
 
-  app.post(path, zValidator("json", CreateOrganizationServiceAccountRequest), async (c) => {
-    const { organizationId, context } = await requireControl(c, deps);
-    const body = c.req.valid("json");
-    if (body.role === "admin") requireOrganizationAdmin(context, organizationId);
-    const created = await createOrganizationServiceAccount(deps.db, {
-      accountId: organizationId,
-      name: body.name,
-      description: body.description ?? null,
-      role: body.role,
-      createdBySubjectId: context.subjectId,
-    });
-    return c.json(OrganizationServiceAccount.parse(created), 201);
-  });
+  app.post(
+    path,
+    zValidator("json", CreateOrganizationServiceAccountRequest, refuseInvalidJson),
+    async (c) => {
+      const { organizationId, context } = await requireControl(c, deps);
+      const body = c.req.valid("json");
+      if (body.role === "admin") requireOrganizationAdmin(context, organizationId);
+      const created = await createOrganizationServiceAccount(deps.db, {
+        accountId: organizationId,
+        name: body.name,
+        description: body.description ?? null,
+        role: body.role,
+        createdBySubjectId: context.subjectId,
+      });
+      return c.json(OrganizationServiceAccount.parse(created), 201);
+    },
+  );
 
   app.get(`${path}/:serviceAccountId`, async (c) => {
     const { organizationId } = await requireControl(c, deps);
@@ -71,12 +78,13 @@ export function registerOrganizationServiceAccountRoutes(app: Hono, deps: ApiRou
 
   app.patch(
     `${path}/:serviceAccountId`,
-    zValidator("json", UpdateOrganizationServiceAccountRequest),
+    zValidator("json", UpdateOrganizationServiceAccountRequest, refuseInvalidJson),
     async (c) => {
       const { organizationId, context, control } = await requireControl(c, deps);
       const body = c.req.valid("json");
       if (body.role === "admin") requireOrganizationAdmin(context, organizationId);
       await requireMemberServiceAccount(deps, control, organizationId, serviceAccountId(c));
+      await requireAccountKeysWithinLimit(deps, context, organizationId, serviceAccountId(c));
       try {
         return c.json(
           OrganizationServiceAccount.parse(
@@ -96,8 +104,9 @@ export function registerOrganizationServiceAccountRoutes(app: Hono, deps: ApiRou
   );
 
   app.delete(`${path}/:serviceAccountId`, async (c) => {
-    const { organizationId, control } = await requireControl(c, deps);
+    const { organizationId, context, control } = await requireControl(c, deps);
     await requireMemberServiceAccount(deps, control, organizationId, serviceAccountId(c));
+    await requireAccountKeysWithinLimit(deps, context, organizationId, serviceAccountId(c));
     try {
       await deleteOrganizationServiceAccount(deps.db, organizationId, serviceAccountId(c));
     } catch (error) {
@@ -122,6 +131,22 @@ async function requireControl(
   const context = await requireAccessContext(c, deps);
   const control = requireOrganizationApiKeyControlPermission(context, organizationId);
   return { organizationId, context, control };
+}
+
+/**
+ * A credential limited to selected workspaces only changes a service account
+ * whose keys all stay in them: its role and its deletion change those keys.
+ */
+async function requireAccountKeysWithinLimit(
+  deps: ApiRouteDeps,
+  context: AccessContext,
+  organizationId: string,
+  accountId: string,
+): Promise<void> {
+  if (credentialWorkspaceLimit(context).kind === "all") return;
+  for (const apiKey of await listOrganizationApiKeys(deps.db, organizationId))
+    if (apiKey.serviceAccount?.id === accountId && !apiKey.revokedAt)
+      requireKeyWithinLimit(context, apiKey);
 }
 
 function serviceAccountId(c: Context): string {

@@ -52,6 +52,21 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || inputs.head_sha }}
           fetch-depth: 0
+          # Every commit and tree; old file contents arrive when read
+          # (scripts/ci/git-blobs.ts). Those reads carry no credentials, so a
+          # private fork must remove the filter from all three jobs.
+          filter: blob:none
+          persist-credentials: false
+      # A head without git-blobs.ts reads old contents one at a time and may
+      # select less when a read fails, so it gets the ordinary full checkout.
+      - name: Discard filtered history for a head that cannot fetch old contents
+        if: ${{ hashFiles('scripts/ci/git-blobs.ts') == '' }}
+        run: rm -rf .git
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ hashFiles('scripts/ci/git-blobs.ts') == '' }}
+        with:
+          ref: ${{ github.event.pull_request.head.sha || inputs.head_sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
@@ -137,6 +152,18 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.head }}
           fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      # A head without git-blobs.ts reads old contents one at a time and may
+      # select less when a read fails, so it gets the ordinary full checkout.
+      - name: Discard filtered history for a head that cannot fetch old contents
+        if: ${{ hashFiles('scripts/ci/git-blobs.ts') == '' }}
+        run: rm -rf .git
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ hashFiles('scripts/ci/git-blobs.ts') == '' }}
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
@@ -219,6 +246,18 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.head }}
           # As the fast checks: some unit files read origin/main.
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      # A head without git-blobs.ts reads old contents one at a time and may
+      # select less when a read fails, so it gets the ordinary full checkout.
+      - name: Discard filtered history for a head that cannot fetch old contents
+        if: ${{ hashFiles('scripts/ci/git-blobs.ts') == '' }}
+        run: rm -rf .git
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ hashFiles('scripts/ci/git-blobs.ts') == '' }}
+        with:
+          ref: ${{ needs.plan.outputs.head }}
           fetch-depth: 0
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2

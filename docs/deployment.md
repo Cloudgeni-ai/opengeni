@@ -195,6 +195,27 @@ A file whose row is also still there, such as another member's private file, was
 kept on purpose. If the query or the listing shows anything else, keep both
 results and contact the maintainers; there is no repair command yet.
 
+## Stored files of deleted workspaces (2172)
+
+The migration is rolling and needs no configuration. Deleting a workspace now
+also removes its uploaded and generated files, recordings, app pages, captures,
+browser state and feedback screenshots from object storage. Until now only app
+package files and Site Data files went. It works from the moment the migration
+has run, also for a workspace the previous release deletes.
+
+The API removes the files after the deletion, at most 64 a second per replica.
+A workspace with 100,000 files therefore takes about half an hour or more, and
+its deletion takes a few seconds longer. Rows in
+`workspace_deletion_cleanup_outbox` show what is left, and `last_error` why
+something failed. A person's private files are not the workspace's and stay.
+
+Files of workspaces deleted earlier are still in the bucket, and no row names
+them any more. To find them, list the workspace ids under `workspaces/`,
+`workspace-captures/` and `feedback/<account_id>/`, and compare them with the
+`workspaces` table. Keep any object that `files.object_key` or
+`editable_artifact_blob_refs.object_reference` still names. There is no command
+for this yet.
+
 ## Azure AI Foundry connections and endpoint request options (2080)
 
 The migration is rolling: it adds two nullable columns (`compatible_auth_header`,
@@ -239,19 +260,20 @@ later. Reading stays available while it is off, and turning it off later stops
 new changes without removing text already saved. See
 [workspace instruction policies](workspace-instruction-policies.md#organization-instructions).
 
-## Workspace list pages (1893, 1917)
+## Workspace list pages (1893, 1917, 2149)
 
-Both migrations are rolling. `1893_workspaces_account_created_idx.sql` builds
-`workspaces_account_created_idx` on `(account_id, created_at, id)`
+All three migrations are rolling. `1893_workspaces_account_created_idx.sql`
+builds `workspaces_account_created_idx` on `(account_id, created_at, id)`
 concurrently, so it takes no write lock. `1917_organization_workspace_page.sql`
 creates `opengeni_private.list_organization_workspace_page_v1`, which selects
-one page of an organization's shared workspaces on that index, and grants it
-to nobody: the previous release refuses a runtime grant on a definer it does
-not know. Until a later migration grants it, an organization key's
-`GET /v1/workspaces?view=page` reads the organization's workspace inventory
-for each page, as the complete list always has. Grant it in a rolling
-migration once a release containing 1917 is the pinned previous release
-([expand/contract](migrations-expand-contract.md)). No configuration is needed.
+one page of an organization's shared workspaces on that index, withheld from
+the runtime. `2149_grant_organization_workspace_page.sql` grants it, and from
+that release readiness requires the grant: an organization key's
+`GET /v1/workspaces?view=page` reads only its page. The release before it
+accepts the grant and uses it as soon as it exists, so both run side by side
+and rolling back needs no database change. A release older than 1917 refuses
+the grant; to go back that far, first revoke it from the runtime role. No
+configuration is needed.
 
 ## Owner routines and the caller's temporary schema (1866, 1867, 1868, 1931, 1968, 1989)
 
@@ -1714,6 +1736,49 @@ and a turn worker, steady state):
 Set server parameters through `postgres.parameters` for the chart's Postgres
 or your provider's server parameters for managed Postgres.
 
+#### Parallel upgrades
+
+Only one upgrade of a database runs at a time. A second one prints
+`[migrate] Waiting for another upgrade of this database to finish.` and starts
+when the first ends. After 30 minutes it fails without changing anything, and
+the migration Job's retries try again. A wait does not block the running
+application.
+
+Helm usually times out before that. The Job keeps waiting and may still upgrade
+the database later, even after `--atomic` has rolled the release back. Check
+`kubectl logs job/<release>-migrate` (`job/<release>-opengeni-migrate` when the
+release name does not contain `opengeni`), or run `helm upgrade` again to
+replace the Job.
+
+An upgrade from a release without this message can still deadlock while it waits
+behind a newer one, and one of the two fails with `deadlock detected` (40P01).
+When upgrading an existing database that is usually the older release's job; on
+a fresh install it is usually the newer one. Run the failed one again: it
+continues where it stopped and rebuilds an index left invalid.
+
+Point `OPENGENI_MIGRATIONS_DATABASE_URL` directly at PostgreSQL, not at a
+transaction-mode pooler such as PgBouncer. Such a pooler can move the upgrade to
+a server session without the lock, which stops it, and can keep the lock on a
+pooled session after the upgrade has ended.
+
+If the upgrade fails with `CONNECTION_ENDED` or `CONNECTION_CLOSED`, it lost its
+database connection. Check the database, then run the upgrade again.
+
+If an upgrade waits while no other one is running, find the session that holds
+the lock with this query, run in that database:
+
+```sql
+SELECT a.pid, a.usename, a.application_name, a.client_addr, a.state, a.query_start, a.query
+FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+WHERE l.locktype = 'advisory' AND l.classid = 0 AND l.objid = 727458
+  AND l.objsubid = 1 AND l.granted
+  AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database());
+```
+
+A Job that was killed keeps the lock until its last statement ends. If the
+session is left over, end it with `SELECT pg_terminate_backend(<pid>);`.
+Ending another role's session may need a database administrator.
+
 ### Database identities and runtime posture
 
 On managed PostgreSQL where only a provider administrator can install pgvector,
@@ -1939,6 +2004,77 @@ service part, never from the suffix. Releases before 2028 connect as
 `opengeni-lossless-v1-session-variable-sets-v1`, which the database still
 accepts, so both run side by side during a rolling deploy. The suffix is a
 protocol version, not a credential.
+
+### Connection pooler
+
+Every api and worker process keeps its own spare PostgreSQL connections, and
+each connection holds its own copy of the plans it has used (tens to hundreds
+of megabytes). `pgbouncer.enabled=true` puts one PgBouncer in transaction mode
+between them and PostgreSQL. All of them then share `pgbouncer.poolSize`
+connections, so the number follows the transactions running at once instead of
+the number of processes. It pays off when PostgreSQL's memory is mostly
+connections: `opengeni_database_pool_*` and `pg_stat_activity` show many open
+connections and few in a transaction.
+
+**What goes through it.** The application pools of the api, worker-control and
+worker-turns pods, and managed auth. Those pods keep `OPENGENI_DATABASE_URL`
+and get `OPENGENI_DATABASE_POOLER_URL` beside it: the same login, password and
+database at another address. `LISTEN` keeps the direct URL, and so do
+migrations, other jobs and the dedicated services. Named prepared statements
+stay on, unlike for an unknown pooler on port 6432, because this one carries
+them (`pgbouncer.maxPreparedStatements`). A dedicated schema
+(`OPENGENI_DB_SCHEMA`) is refused together with the pooler: it is a
+`search_path` set once per connection.
+
+**Sizing.** Set `poolSize` above the peak of connections in use at once, summed
+over all pods. A transaction that finds none free waits, which
+`opengeni_database_pooler_clients_waiting` and
+`opengeni_database_pooler_wait_seconds_total` show. A client that has waited 3 s
+gets one of a small reserve, an eighth of `poolSize` on top of it: some
+transactions need a second connection before they end, and without a reserve
+they could block each other when they hold the whole pool. During a rollout the
+old and the new pooler both hold connections, so `max_connections` needs room
+for twice `poolSize` and its reserve, plus the direct connections (Temporal
+alone holds about 45). Without it the new pooler gets none and transactions fail
+until the old one has gone. The chart checks this only for its own PostgreSQL.
+Keep `maxClientConnections` above the sum of all application pools. PgBouncer
+has one thread: watch its container CPU, and don't enable the pooler where it
+would come near one core (a statement costs it roughly 50 to 100 us). Keep its CPU
+request (`pgbouncer.resources`, 500m by default): it uses less on average, but
+every transaction waits for it when the node has no CPU to spare.
+
+**Access rules.** Row security depends on settings that every transaction sets
+for itself (`SET LOCAL`), so nothing carries over to the next transaction on
+the same connection. Runtime code must keep no state on a session;
+`packages/db/test/pooler-agent.test.ts` guards that.
+
+**Password rotation.** Use the password files of the next section. The agent
+beside PgBouncer reads the same files, finds the password PostgreSQL accepts
+and hands it to PgBouncer. Clients whose login is refused meanwhile switch and
+retry as they do on a direct connection.
+
+**Restarts.** On a planned restart or rollout the next pod serves first. The
+old one then closes its clients' connections between transactions, starts no
+further ones and lets those that run finish, within
+`terminationGracePeriodSeconds`. A transaction that had not begun opens again
+elsewhere; one still running when that time is up fails. If the pod is lost
+instead, the transactions it carried fail, as when PostgreSQL closes a
+connection, and clients reconnect to its replacement. Until it runs, no pooled
+transaction can start.
+
+**TLS.** The pooler uses the `sslmode` of `OPENGENI_DATABASE_URL` towards
+PostgreSQL. For `verify-ca` and `verify-full`, name a Secret with the CA in
+`pgbouncer.serverCaSecret`. `pgbouncer.clientTlsSecret` makes TLS mandatory
+between the pods and the pooler.
+
+**Turning it off** takes two upgrades, because replaced turn workers finish the
+turns they run and still need the pooler for that. First set
+`pgbouncer.connect=false`: with that rollout every new pod connects directly,
+and the pooler stays for the old ones. When those are gone, set
+`pgbouncer.enabled=false`. `helm upgrade` refuses the second step while a pod
+still connects through the pooler and names it. Offline renders (`helm template`,
+Argo CD) and `helm rollback` to a release without the pooler can't check this, so
+keep to the order there. Nothing is stored in the pooler.
 
 ### Rotating the runtime database password
 
@@ -4896,6 +5032,10 @@ The runtime secret must provide values such as:
   explicitly. Statements the pooler's server connections prepared before a
   migration are replaced on first use, so such a pooler needs no `RECONNECT`
   after a migration.
+- Optional `OPENGENI_DATABASE_POOLER_URL`: the address (host, port, `sslmode`) of
+  a transaction pooler that carries named prepared statements, for the
+  application pools only. The chart sets it with `pgbouncer.enabled=true`; see
+  [Connection pooler](#connection-pooler).
 - `OPENGENI_RUNTIME_DATABASE_ROLE=opengeni_app` for standalone FORCE-RLS deployments (the default)
 - Optional `OPENGENI_DATABASE_NOTIFICATION_URL`: a direct or session-pooled connection
   to the **same database and runtime role**, for committed sidebar invalidations.
@@ -5068,6 +5208,7 @@ checkout.session.expired
 payment_intent.succeeded
 payment_intent.payment_failed
 payment_intent.canceled
+setup_intent.setup_failed
 charge.refunded
 refund.created
 refund.updated

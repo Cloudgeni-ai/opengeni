@@ -9,13 +9,14 @@ import {
   type RecordingImageMimeType,
 } from "@opengeni/contracts/recordings";
 import { recordingImagesChanged, type RecordingsClientLike } from "@opengeni/react/recordings";
-import { addRecordingImage } from "@opengeni/sdk/recordings";
+import { addRecordingImage, type RecordingChunkStore } from "@opengeni/sdk/recordings";
 import * as Crypto from "expo-crypto";
 import { Directory, File, Paths } from "expo-file-system";
 import * as ImagePicker from "expo-image-picker";
 import { fetch as expoFetch } from "expo/fetch";
 import {
   createMeetingPhotoQueue,
+  MeetingNotCreatedError,
   type MeetingPhotoQueue,
   type MeetingPhotoSend,
   type MeetingPhotoStorage,
@@ -33,6 +34,8 @@ function extension(mimeType: RecordingImageMimeType): string {
 
 function expoPhotoStorage(directory: Directory): MeetingPhotoStorage {
   const details = (imageId: string) => new File(directory, `${imageId}.json`);
+  const picture = (photo: Pick<PendingMeetingPhoto, "imageId" | "mimeType">) =>
+    new File(directory, `${photo.imageId}.${extension(photo.mimeType)}`);
   return {
     list: () => {
       if (!directory.exists) return [];
@@ -41,24 +44,35 @@ function expoPhotoStorage(directory: Directory): MeetingPhotoStorage {
         if (!(entry instanceof File) || !entry.name.endsWith(".json")) continue;
         try {
           const photo = JSON.parse(entry.textSync()) as PendingMeetingPhoto;
-          if (new File(photo.uri).exists) photos.push(photo);
+          // Found by its name, not by the saved address: updating the app moves
+          // its documents to a new folder on iOS.
+          const saved = picture(photo);
+          if (saved.exists) photos.push({ ...photo, uri: saved.uri });
           else entry.delete();
         } catch {
-          entry.delete();
+          // It may be readable the next time the app opens, so it stays.
         }
       }
       return photos;
     },
     save: async (photo, from) => {
       if (!directory.exists) directory.create({ intermediates: true });
-      const picture = new File(directory, `${photo.imageId}.${extension(photo.mimeType)}`);
-      if (picture.exists) picture.delete();
-      await new File(from).copy(picture);
-      const saved = { ...photo, uri: picture.uri };
-      details(photo.imageId).write(JSON.stringify(saved));
+      const kept = picture(photo);
+      if (kept.exists) kept.delete();
+      await new File(from).copy(kept);
+      const saved = { ...photo, uri: kept.uri };
+      // Closing the app halfway must not leave details that can't be read.
+      const temporary = new File(directory, `${photo.imageId}.json.tmp`);
+      if (temporary.exists) temporary.delete();
+      temporary.create();
+      temporary.write(JSON.stringify(saved));
+      temporary.moveSync(details(photo.imageId), { overwrite: true });
       return saved;
     },
-    read: async (photo) => await new File(photo.uri).bytes(),
+    read: async (photo) => {
+      const saved = new File(photo.uri);
+      return saved.exists ? await saved.bytes() : null;
+    },
     remove: (photo) => {
       for (const file of [new File(photo.uri), details(photo.imageId)]) {
         if (file.exists) file.delete();
@@ -92,15 +106,31 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-/** Send a photo with this client, then show it in every open view of its meeting. */
-export function meetingPhotoSender(client: RecordingsClientLike): MeetingPhotoSend | null {
+/**
+ * Send a photo with this client, then show it in every open view of its
+ * meeting. `recordings` holds the meetings still being uploaded: until the
+ * server has one, it would answer that a photo's meeting doesn't exist.
+ */
+export function meetingPhotoSender(
+  client: RecordingsClientLike,
+  recordings: () => Pick<RecordingChunkStore, "getRecording">,
+): MeetingPhotoSend | null {
   const { createRecordingImage, completeRecordingImage } = client;
   if (!createRecordingImage || !completeRecordingImage) return null;
   const images = {
     createRecordingImage: createRecordingImage.bind(client),
     completeRecordingImage: completeRecordingImage.bind(client),
   };
+  const waitsForMeeting = async (recordingId: string): Promise<boolean> => {
+    try {
+      return (await recordings().getRecording(recordingId))?.created === false;
+    } catch {
+      // The phone can't tell right now, so the photo is kept.
+      return true;
+    }
+  };
   return async (photo, bytes) => {
+    if (await waitsForMeeting(photo.recordingId)) throw new MeetingNotCreatedError();
     await addRecordingImage({
       client: images,
       workspaceId: photo.workspaceId,

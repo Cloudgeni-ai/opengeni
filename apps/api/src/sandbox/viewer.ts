@@ -65,7 +65,11 @@ import {
   getSessionAuthorityEpoch,
   namedSubjectHasLiveWorkspaceAuthority,
 } from "@opengeni/db";
-import { appendAndPublishEvents, type EventBus } from "@opengeni/events";
+import {
+  appendAndPublishEvents,
+  publishDurableEventsBySession,
+  type EventBus,
+} from "@opengeni/events";
 import { HTTPException } from "hono/http-exception";
 import type { ObjectStorage } from "@opengeni/storage";
 
@@ -810,6 +814,11 @@ async function retireMissingWarmLease(
     expectedInstanceId: input.lease.instanceId,
   });
   if (marked.status === "marked" && services.bus) {
+    await publishDurableEventsBySession(
+      services.bus,
+      input.workspaceId,
+      marked.backgroundCommandEvents,
+    );
     await appendAndPublishEvents(services.db, services.bus, input.workspaceId, input.session.id, [
       {
         type: "sandbox.box.lost",

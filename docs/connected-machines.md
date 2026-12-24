@@ -411,6 +411,10 @@ normally. The memory is a private (0700) per-user directory
 refusal's status, code and message under a hash of the API base and bearer.
 Markers expire after 24 hours, the longest a bearer can live.
 
+When a tool ignored arguments it does not have, the client prints
+`[codemode] <tool>: Ignored, not arguments of this tool: <names>.` on standard
+error. The JSON on standard output is the same with or without them.
+
 Native `codemode call` accepts inline JSON (default `{}`), `-` to read one UTF-8
 JSON object from stdin through EOF, or `@path` to read it from a local file.
 Use stdin or a file for large arguments so the operating system's argv limit

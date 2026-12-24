@@ -4,9 +4,10 @@ import type {
   SubscriptionPlan,
 } from "@opengeni/contracts";
 import { HTTPException } from "hono/http-exception";
-import Stripe from "stripe";
+import type Stripe from "stripe";
 import type { BillingSubscriptionOperationKind } from "@opengeni/db";
 import type { SubscriptionAccountStore, SubscriptionStore } from "./billing-subscription-store";
+import { stripeSdk } from "./stripe-sdk-loader";
 
 const terminal = (subscription: Stripe.Subscription) =>
   subscription.status === "canceled" || subscription.status === "incomplete_expired";
@@ -272,7 +273,7 @@ export class StripeSubscriptions {
       } catch (error) {
         // Stripe refuses a code whose other restrictions this purchase doesn't
         // meet (first purchase only, another customer's code).
-        if (promotionCodeId && error instanceof Stripe.errors.StripeInvalidRequestError) {
+        if (promotionCodeId && error instanceof stripeSdk().errors.StripeInvalidRequestError) {
           throw new HTTPException(422, { message: "This code can't be used for this plan." });
         }
         throw error;
@@ -367,8 +368,8 @@ export class StripeSubscriptions {
       return await run();
     } catch (error) {
       if (
-        error instanceof Stripe.errors.StripeCardError ||
-        error instanceof Stripe.errors.StripeInvalidRequestError
+        error instanceof stripeSdk().errors.StripeCardError ||
+        error instanceof stripeSdk().errors.StripeInvalidRequestError
       )
         throw new SubscriptionMutationRejected(error.message);
       throw error;

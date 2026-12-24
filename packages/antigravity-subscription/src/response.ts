@@ -15,12 +15,38 @@ type Part = {
   functionCall?: { id?: string; name: string; args?: Record<string, unknown> };
 };
 type Envelope = {
+  error?: { code?: unknown; message?: unknown };
   response?: {
     candidates?: { index?: number; content?: { parts?: Part[] }; finishReason?: string }[];
     usageMetadata?: Usage;
     promptFeedback?: { blockReason?: string };
   };
 };
+
+/** Google's wording for a request larger than the model's context window. */
+export function antigravityContextOverflow(text: unknown): boolean {
+  return (
+    typeof text === "string" &&
+    /\binput token count\b.{0,40}\bexceeds the maximum number of tokens\b/i.test(text)
+  );
+}
+
+export function antigravityFailureMessage(status: number): string {
+  return `Google Antigravity could not complete this request (HTTP ${status}).`;
+}
+
+/** A refusal inside an accepted stream, typed like the same HTTP status before it. */
+function streamedRefusal(error: NonNullable<Envelope["error"]>): Error {
+  const status = Number(error.code);
+  if (!Number.isInteger(status) || status < 400 || status > 599)
+    return new Error("Antigravity did not return a Gemini response");
+  return Object.assign(new Error(antigravityFailureMessage(status)), {
+    status,
+    ...(status === 400 && antigravityContextOverflow(error.message)
+      ? { code: "context_length_exceeded" }
+      : {}),
+  });
+}
 
 function decode(data: string): NonNullable<Envelope["response"]> {
   let envelope: Envelope;
@@ -29,6 +55,7 @@ function decode(data: string): NonNullable<Envelope["response"]> {
   } catch {
     throw new Error("Invalid Gemini response");
   }
+  if (!envelope?.response && envelope?.error) throw streamedRefusal(envelope.error);
   if (!envelope?.response) throw new Error("Antigravity did not return a Gemini response");
   if (envelope.response.promptFeedback?.blockReason) throw new Error("Gemini declined this prompt");
   return envelope.response;

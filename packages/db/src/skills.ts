@@ -81,11 +81,12 @@ export async function applySkillLifecycle(
   request: Record<string, unknown>,
 ): Promise<SkillWriteReceipt> {
   const run = async (tx: Database) => {
+    let person: PrivateSubjectId | null = null;
     if (context.actor.kind !== "agent") {
       await tx.execute(
         sql`SELECT set_config('opengeni.principal_kind', ${context.actor.principalKind}, true)`,
       );
-    } else await assertSkillReadAttempt(tx, { ...context, actor: context.actor });
+    } else person = await assertSkillReadAttempt(tx, { ...context, actor: context.actor });
     if (request.operation === "confirm_response") {
       const [source] = await rawRows<{ receipt: SkillWriteReceipt }>(
         tx,
@@ -151,7 +152,7 @@ export async function applySkillLifecycle(
       ...request,
       ...(metadata ? { title: metadata.name, description: metadata.description } : {}),
     };
-    const rows = await rawRows<{ receipt: SkillWriteReceipt }>(
+    const rows = await rawRows<{ receipt: SkillWriteReceipt & { removedScope?: string } }>(
       tx,
       sql`
       SELECT skill_apply_lifecycle(${context.accountId}::uuid, ${context.workspaceId}::uuid,
@@ -159,7 +160,19 @@ export async function applySkillLifecycle(
     `,
     );
     if (!rows[0]) throw new Error("Skill lifecycle returned no durable receipt");
-    return rows[0].receipt;
+    const { receipt } = rows[0];
+    // Knowing the exact revision isn't enough to remove a personal Skill of
+    // someone who left; throwing rolls it back. An edit fails to read its base.
+    if (
+      context.actor.kind === "agent" &&
+      person === null &&
+      receipt.removedScope === "user" &&
+      !receipt.replayed
+    )
+      throw new SkillLifecycleRefusedError("42501", "Skill revision unavailable", {
+        cause: undefined,
+      });
+    return receipt;
   };
   try {
     return context.actor.kind !== "agent"

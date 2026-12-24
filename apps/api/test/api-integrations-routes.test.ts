@@ -644,6 +644,21 @@ describe("API Integration routes", () => {
       `/integrations/${encodedCapabilityId}/instances/${encodedInstanceKey}/uninstall-preview`,
     );
     expect(uninstallPreviewResponse.status).toBe(200);
+    for (const impossible of ["a".repeat(129), "Not a key"]) {
+      const response = await request(
+        `/integrations/${encodedCapabilityId}/instances/${encodeURIComponent(impossible)}/uninstall-preview`,
+      );
+      expect(response.status).toBe(404);
+    }
+    const removal = {
+      method: "DELETE",
+      body: JSON.stringify({ expectedInstallationVersion: 1, expectedInstanceVersion: 1 }),
+    };
+    for (const key of ["%2525", "Not%20a%20key"]) {
+      const instance = `/integrations/${encodedCapabilityId}/instances/${key}`;
+      expect((await request(`${instance}/uninstall-preview`)).status).toBe(404);
+      expect((await request(instance, removal)).status).toBe(404);
+    }
     const uninstallPreview = await uninstallPreviewResponse.json();
     expect(uninstallPreview).toMatchObject({
       installed: true,

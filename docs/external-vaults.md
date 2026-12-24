@@ -326,20 +326,33 @@ adding same-named fields in the provider therefore does not move a reference
 to another field:
 
 - A new field whose name is taken, or that shares its name with mirrored
-  fields, takes the number above the highest one in use. A title that itself
+  fields, takes the number above the highest one in use, up to 999. A title that itself
   ends in a number, such as `Key (3)`, keeps it unless a mirrored field of
   that name has the same or a higher number.
 - A deleted field's name is not given to a remaining field; a reference to it
   fails as not found. Only existing fields are remembered: once the
   highest-numbered or only field of a name is gone, a new field can take that
-  name again.
-- A field whose title changes only in a number at the end, such as `Key (1)`
-  to `Key (2)`, keeps its mirrored name.
+  name again. Titles such as `Key (2)` next to `Key` are an exception, below.
+- A field whose title changes only in its own number, such as `Tax (2022)` to
+  `Tax (2023)`, is renamed like any other.
 - A reference to an item without a field, and its one-time code
   (`Item/otp`), stay on their field when same-named fields of one kind are
   reordered. When that field is deleted, they follow the item's next one.
 
-This is as good as the provider's field ids:
+Numbers from 2 to 999 can be a duplicate's or part of a title, and the listing
+does not tell them apart. Two things follow:
+
+- A field keeps its mirrored name when it is retitled from `Key (2)` to `Key`,
+  or from `Key` to `Key (2)` while another one is titled `Key`, or when such
+  fields trade numbers.
+- A field titled `Key (2)` that is mirrored under another name of that family,
+  such as `Key` or `Key (3)`, takes the name `Key (2)` once `Key` or a lower
+  number is no longer listed. Deleting or just reordering duplicates can cause
+  that. A reference to a deleted duplicate, or to another of these fields, can
+  then read this field, and its old name can go to another field, new or
+  existing.
+
+Otherwise this is as good as the provider's field ids:
 
 - Keeper, Proton Pass and Bitwarden have no ids for custom fields. Their
   adapters derive one from the label and its occurrence, so fields that share
@@ -350,8 +363,8 @@ This is as good as the provider's field ids:
 - Replacing a file can give it a new id in the provider. Among files that
   share a name, it can then get a new number.
 
-Two limits do not depend on ids. They only concern same-named fields with very
-long titles, where numbering has to shorten the title:
+Three limits do not depend on ids. They only concern very long titles, where
+numbering has to shorten the title:
 
 - Over about 110 characters (counting each of these as two) with five or more
   emoji, or accents stored as a letter plus a combining mark, the fields can
@@ -360,6 +373,8 @@ long titles, where numbering has to shorten the title:
 - Over about 108 characters with a title that itself ends in a number, a new
   field with that title can take the name of any deleted one, not only of the
   highest-numbered. A remaining field never takes it.
+- Over 108 characters, including a duplicate's number, a field whose title
+  changes only in a number at its end keeps its mirrored name.
 
 ## Switching providers
 

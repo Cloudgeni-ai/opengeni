@@ -23,7 +23,7 @@ use compute_storage::Error as StorageError;
 use compute_storage::manifest::ExtentSource;
 use compute_storage::store::{Begun, Held};
 
-use super::files::{Earlier, reusable};
+use super::files::{Earlier, Known, reusable};
 use super::{Chunked, Head, OwnerEpoch, Stamp, copy_version, parse_head, storage_error};
 use crate::protocol::ImageId;
 use crate::store::ImageSize;
@@ -116,7 +116,7 @@ impl Chunked {
                     path,
                     File::open(path),
                     earlier,
-                    None,
+                    Known::Nothing,
                     packing,
                     &CancellationToken::new(),
                 )
