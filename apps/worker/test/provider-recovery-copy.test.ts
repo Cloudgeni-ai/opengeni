@@ -145,7 +145,7 @@ test("exhaustion copy degrades gracefully without labels and for non-model depen
       providerRecoveryCount: 5,
     }),
   ).toBe(
-    "Local model ended its response without the final event at the provider (Model server). Retried 5 times without success. Try again in a few minutes, or switch to another model.",
+    "Local model's response was cut off at the provider (Model server). Retried 5 times without success. Try again in a few minutes, or switch to another model.",
   );
   expect(
     providerRecoveryExhaustedMessage({

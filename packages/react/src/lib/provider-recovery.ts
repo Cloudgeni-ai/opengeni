@@ -166,7 +166,7 @@ export function providerRecoverySubject(t: OpenGeniText, facts: ProviderRecovery
         : facts.condition === "unresponsive"
           ? t("lib.providerRecovery.modelStoppedRespondingAt", { model, at })
           : facts.condition === "incomplete"
-            ? t("lib.providerRecovery.modelEndedItsResponseWithoutTheFinalEventAt", { model, at })
+            ? t("lib.providerRecovery.modelSResponseWasCutOffAt", { model, at })
             : t("lib.providerRecovery.modelIsTemporarilyUnavailableAt", { model, at });
     case "provider_unknown_finish_reason":
       return t("lib.providerRecovery.modelEndedItsResponseUnexpectedly", { model });

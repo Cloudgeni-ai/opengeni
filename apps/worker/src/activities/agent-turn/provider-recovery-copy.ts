@@ -50,7 +50,7 @@ export function providerRecoverySubject(input: ProviderRecoveryCopyInput): strin
         : input.providerCondition === "unresponsive"
           ? `${model} stopped responding${at}`
           : input.providerCondition === "incomplete"
-            ? `${model} ended its response without the final event${at}`
+            ? `${model}'s response was cut off${at}`
             : `${model} is temporarily unavailable${at}`;
     case "provider_unknown_finish_reason":
       return `${model} ended its response unexpectedly`;
