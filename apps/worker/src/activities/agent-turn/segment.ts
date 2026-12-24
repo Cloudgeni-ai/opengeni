@@ -7,6 +7,7 @@ import {
 import { withInferenceResidency } from "@opengeni/runtime";
 import { createHash } from "node:crypto";
 import { recordTurnStartupPhase } from "../../observability-metrics/turn-startup";
+import { runningTurnChecks } from "../running-turn-checks";
 import { shareSessionLiveEvents, type SessionLiveEvents } from "../session-live-events";
 import type { TurnHeartbeat } from "../turn-heartbeat";
 import type {
@@ -61,6 +62,10 @@ export async function runSegment(
       ...safeErrorDiagnostic(error),
     });
   });
+  heartbeat.checkWith(
+    runningTurnChecks(resolvedServices.db, resolvedServices.observability),
+    input,
+  );
   const correlationId = turnExecutionTelemetryKey(
     input.workspaceId,
     input.sessionId,

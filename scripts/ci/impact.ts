@@ -2,6 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { ensureDiffBlobs } from "./git-blobs";
 
 import {
   createWorkspaceGraph,
@@ -1280,6 +1281,8 @@ export function parseGitNameStatus(output: string): string[] {
 }
 
 export function gitChangedFiles(base: string, head: string): string[] {
+  // Rename and copy detection reads the changed files' contents.
+  ensureDiffBlobs(process.cwd(), base, head);
   const output = execFileSync(
     "git",
     [
