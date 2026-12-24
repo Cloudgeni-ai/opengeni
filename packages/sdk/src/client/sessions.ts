@@ -295,11 +295,14 @@ export class SessionsApi extends SessionSharingApi {
   async saveNewSessionDraft(
     workspaceId: string,
     request: SaveNewSessionDraftRequest,
+    options: OpenGeniRequestOptions = {},
   ): Promise<NewSessionDraft> {
     return await this.requestJson<NewSessionDraft>(
       "PUT",
       `/v1/workspaces/${workspaceId}/new-session-draft`,
       request,
+      {},
+      options,
     );
   }
 

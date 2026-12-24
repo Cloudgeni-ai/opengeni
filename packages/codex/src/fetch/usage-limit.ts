@@ -6,6 +6,30 @@ export type CodexUsageLimitInfo = {
   resetsInSeconds: number | null;
 };
 
+/** No usage window is this long: a later reset is a malformed or misread value. */
+const MAX_PLAUSIBLE_RESET_SECONDS = 366 * 24 * 60 * 60;
+
+/**
+ * Seconds until the cap resets. The backend reports them, the reset time as
+ * epoch seconds, or both. An implausibly distant reset counts as unreported,
+ * so it cannot park an account.
+ */
+export function codexUsageLimitResetSeconds(
+  error: Record<string, unknown> | undefined,
+): number | undefined {
+  const seconds = error?.resets_in_seconds;
+  if (
+    typeof seconds === "number" &&
+    seconds <= MAX_PLAUSIBLE_RESET_SECONDS &&
+    Number.isFinite(seconds)
+  )
+    return seconds;
+  const at = error?.resets_at;
+  if (typeof at !== "number" || !Number.isFinite(at) || at <= 0) return undefined;
+  const remaining = Math.max(0, Math.ceil(at - Date.now() / 1000));
+  return remaining <= MAX_PLAUSIBLE_RESET_SECONDS ? remaining : undefined;
+}
+
 /**
  * Classify a thrown error as a ChatGPT/Codex usage-cap (429 usage_limit_reached)
  * and extract the reset window. The SDK surfaces the codex backend's 429 as an
@@ -31,10 +55,7 @@ export function classifyCodexUsageLimitError(error: unknown): CodexUsageLimitInf
       message.includes(CODEX_USAGE_LIMIT_ERROR_TYPE) ||
       (status === 429 && /usage limit/i.test(message))
     ) {
-      const resets =
-        (typeof body?.resets_in_seconds === "number" ? body.resets_in_seconds : undefined) ??
-        (typeof e.resets_in_seconds === "number" ? (e.resets_in_seconds as number) : undefined) ??
-        null;
+      const resets = codexUsageLimitResetSeconds(body) ?? codexUsageLimitResetSeconds(e) ?? null;
       return { resetsInSeconds: resets };
     }
     cur = e.cause;

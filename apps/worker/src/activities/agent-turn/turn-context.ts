@@ -290,6 +290,12 @@ export type SubscriptionCoreTurn = {
    * write so far and is true when one ended a stored exhaustion.
    */
   quota?: { settled(): Promise<boolean> };
+  /**
+   * Starts loading the credential of the request being admitted, so that it
+   * is ready when the admission is; that request takes it (a failure too).
+   * Resolves once the load has ended, never with its failure.
+   */
+  loadNextCredential?: () => Promise<void>;
 };
 
 /** A Codex chat turn running on the shared subscription core (M3 name). */

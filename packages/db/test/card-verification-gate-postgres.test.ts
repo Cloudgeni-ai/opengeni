@@ -104,6 +104,7 @@ function card(accountId: string, subjectId: string, fingerprint = crypto.randomU
     fingerprint,
     brand: "visa",
     last4: "4242",
+    numberEntered: true,
   });
 }
 

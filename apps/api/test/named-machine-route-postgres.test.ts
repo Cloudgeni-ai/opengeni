@@ -359,6 +359,28 @@ describe("a request that names its Connected Machine", () => {
     expect(await reach(f, session, turn.grant, { named: second })).toBe(second.sandboxId);
   }, 120_000);
 
+  test("turning a machine off refuses an agent that was already admitted to it", async () => {
+    const f = await fixture();
+    const machine = await f.machine("First");
+    const session = await chat(f, f.owner);
+    await move(f, session, machine);
+    // Admitted because the machine is on here, not by its own permission.
+    const turn = await startTurn(f, session, f.owner, { allow: false });
+    expect(await reach(f, session, turn.grant, { named: machine })).toBe(machine.sandboxId);
+    await turnOff(f, machine);
+    await expect(reach(f, session, turn.grant, { named: machine })).rejects.toMatchObject({
+      status: 422,
+      message: wrongInteractionPlacementMessage(machine.sandboxId),
+    });
+    // The chat's own route is refused as well, without the database's error.
+    const refusal = await reach(f, session, turn.grant).then(
+      () => null,
+      (error: unknown) => error as Error,
+    );
+    expect(refusal).toBeInstanceOf(Error);
+    expect(refusal!.message).not.toContain("Failed query");
+  }, 120_000);
+
   test("another person, and an agent working for them, never reach it", async () => {
     const f = await fixture();
     const machine = await f.machine("First");

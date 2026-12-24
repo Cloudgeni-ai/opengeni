@@ -8,6 +8,8 @@ export default defineConfig({
     "src/app-assets.ts",
     "src/html-frame-host.ts",
     "src/sidebar-layout.ts",
+    "src/keyboard-shortcuts.ts",
+    "src/keyboard-shortcut-settings.ts",
     "src/appearance.ts",
     "src/appearance-settings.ts",
     "src/modal-native-proof-v2.ts",

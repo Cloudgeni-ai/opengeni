@@ -183,8 +183,21 @@ export function guardCoreTokenResolver<Snapshot>(
         throw error;
       }
     };
+  const load = guarded(resolver.getToken, false);
+  let next: Promise<Snapshot> | null = null;
+  core.loadNextCredential = () => {
+    next = load();
+    return next.then(
+      () => undefined,
+      () => undefined,
+    );
+  };
   return {
-    getToken: guarded(resolver.getToken, false),
+    getToken: () => {
+      const loaded = next ?? load();
+      next = null;
+      return loaded;
+    },
     refresh: guarded(resolver.refresh, true),
   };
 }
