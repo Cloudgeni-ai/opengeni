@@ -7,6 +7,7 @@ import {
   inboxApprovalState,
   isTargetFact,
   shortRecipients,
+  useChangedToolReviews,
   type ApprovalReachFact,
   type ApprovalReviewOutcome,
   type InboxApprovalState,
@@ -65,6 +66,7 @@ export function InboxApproval({
     if (!near && laidOut.current) check();
   });
   const { workspaceId, sessionId, sourceKey } = item;
+  const changed = useChangedToolReviews()(sourceKey);
   const readsDetails = client.getToolActionReview !== undefined;
   useEffect(() => {
     if (!near || !readsDetails) return;
@@ -88,7 +90,7 @@ export function InboxApproval({
         if (!near) check();
       }}
     >
-      {children(readsDetails ? inboxApprovalState(outcome, t) : WITHOUT_DETAILS)}
+      {children(readsDetails ? inboxApprovalState(outcome, t, { changed }) : WITHOUT_DETAILS)}
     </View>
   );
 }
@@ -102,15 +104,24 @@ function startOf(fact: ApprovalReachFact) {
 }
 
 /**
- * The facts and note as VoiceOver hears them with the row. Everyone is named:
+ * The facts and lines as VoiceOver hears them with the row. Everyone is named:
  * the button that shows the rest can't be reached inside the row.
  */
 export function inboxApprovalSpoken(t: OpenGeniText, state: InboxApprovalState): string[] {
   return [
     ...state.facts.map((fact) => `${fact.label}: ${fact.values.join(", ")}`),
-    ...(state.note ? [state.note] : []),
+    ...[state.consequence, state.note, state.more].flatMap((line) =>
+      line ? [line.replace(/\.$/, "")] : [],
+    ),
   ];
 }
+
+/** A press within the row's text, as the web's inline links look. */
+const underlined = (color: string) => ({
+  color,
+  textDecorationLine: "underline" as const,
+  textDecorationColor: withAlpha(color, 0.4),
+});
 
 function FactValue({ fact }: { fact: ApprovalReachFact }) {
   const t = useOpenGeniText();
@@ -151,9 +162,7 @@ function FactValue({ fact }: { fact: ApprovalReachFact }) {
             style={{
               ...text,
               ...fontStyle(theme, 500),
-              color: c["fg-muted"],
-              textDecorationLine: "underline",
-              textDecorationColor: withAlpha(c["fg-muted"], 0.4),
+              ...underlined(c["fg-muted"]),
             }}
           >
             {open ? t("toolActionReview.showLess") : t("approvalReach.andMore", { more })}
@@ -164,8 +173,15 @@ function FactValue({ fact }: { fact: ApprovalReachFact }) {
   );
 }
 
-/** Who the action reaches, and why Approve isn't offered. */
-export function InboxApprovalFacts({ state }: { state: InboxApprovalState }) {
+/** Who the action reaches, what it warns of, why Approve isn't offered and what the row leaves out. */
+export function InboxApprovalFacts({
+  state,
+  onOpen,
+}: {
+  state: InboxApprovalState;
+  /** Opens the chat; without it nothing leads there. */
+  onOpen: (() => void) | undefined;
+}) {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const { fontScale = 1 } = useWindowDimensions();
@@ -189,8 +205,27 @@ export function InboxApprovalFacts({ state }: { state: InboxApprovalState }) {
           ))}
         </View>
       ) : null}
+      {state.consequence ? (
+        <Text style={{ ...text, marginTop: 2, color: c.fg }}>{state.consequence}</Text>
+      ) : null}
       {state.note ? (
         <Text style={{ ...text, marginTop: 2, color: c["fg-muted"] }}>{state.note}</Text>
+      ) : null}
+      {state.more && onOpen ? (
+        <Pressable
+          accessibilityRole="link"
+          hitSlop={TEXT_CONTROL_SLOP}
+          onPress={onOpen}
+          style={({ pressed }) => ({
+            alignSelf: "flex-start",
+            marginTop: 2,
+            opacity: pressed ? 0.7 : 1,
+          })}
+        >
+          <Text style={{ ...text, ...fontStyle(theme, 500), ...underlined(c["fg-muted"]) }}>
+            {state.more}
+          </Text>
+        </Pressable>
       ) : null}
     </>
   );

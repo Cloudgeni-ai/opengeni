@@ -32,6 +32,7 @@ export {
   toolReviewPartsText,
   toolReviewProblemField,
   toolReviewProblemText,
+  useChangedToolReviews,
   useToolReviewEdit,
   type ToolReviewDraft,
   type ToolReviewEdit,
@@ -209,16 +210,55 @@ export function approvalReach(review: ToolActionReview, t: OpenGeniText): ToolRe
 /** What an inbox row says and offers for what reading its review came to. */
 export type InboxApprovalState = {
   facts: ApprovalReachFact[];
+  /** What the card warns of or explains ("This can't be undone"). */
+  consequence?: string;
   /** Why Approve isn't offered. */
   note?: string;
+  /** What the row leaves out ("Read the message in the chat"); pressing it opens the chat. */
+  more?: string;
   approve: "loading" | "offered" | "open-session" | "none";
   deny: boolean;
 };
 
-/** One state for the web's and the phone's inbox row; `undefined` while the review is read. */
+/**
+ * What the row leaves out of an action it can approve, and the chat's card
+ * shows: an email's message, or whatever else the action holds.
+ */
+function leftOutOfRow(
+  review: ToolActionReview,
+  facts: ApprovalReachFact[],
+  t: OpenGeniText,
+): string | undefined {
+  const shown = new Set(facts.map((fact) => fact.path));
+  const leftOut =
+    review.moreFields > 0 ||
+    (review.selectionCount ?? 0) > 0 ||
+    (review.samples?.length ?? 0) > 0 ||
+    review.fields.some(
+      (field) =>
+        field.truncated ||
+        (!shown.has(field.path) &&
+          // The row's own line names the account that sends.
+          field.path !== "/$email/from" &&
+          field.count !== 0 &&
+          !/^(None|0 fields)?$/.test(field.preview.trim())),
+    );
+  if (!leftOut) return undefined;
+  return review.fields.some((field) => field.path.startsWith("/$email/"))
+    ? t("approvalReach.readTheMessage")
+    : t("approvalReach.seeWhatItChanges");
+}
+
+/**
+ * One state for the web's and the phone's inbox row; `undefined` while the
+ * review is read. `changed` when the person has changed the action and not
+ * sent it yet: the review holds the agent's version, so the row shows none of
+ * it and leaves approving to the chat.
+ */
 export function inboxApprovalState(
   outcome: ApprovalReviewOutcome | undefined,
   t: OpenGeniText,
+  { changed = false }: { changed?: boolean | undefined } = {},
 ): InboxApprovalState {
   if (!outcome) return { facts: [], approve: "loading", deny: true };
   if (outcome.kind === "denied") {
@@ -240,9 +280,12 @@ export function inboxApprovalState(
   const { review } = outcome;
   const { facts, complete, unread } = approvalReach(review, t);
   if (review.status !== "pending") return { facts, approve: "none", deny: false };
+  const warns = review.consequence?.trim();
+  const consequence = warns ? { consequence: warns } : {};
   if (review.availableActions.length === 0) {
     return {
       facts,
+      ...consequence,
       note: t("approvalSurface.thisActionCanTBeDecided"),
       approve: "open-session",
       deny: false,
@@ -250,11 +293,27 @@ export function inboxApprovalState(
   }
   const deny = review.availableActions.includes("reject");
   if (!review.availableActions.includes("approve")) {
-    return { facts, note: declineOnlyNote(review, t), approve: "open-session", deny };
+    return {
+      facts,
+      ...consequence,
+      note: declineOnlyNote(review, t),
+      approve: "open-session",
+      deny,
+    };
+  }
+  if (changed) {
+    return {
+      facts: [],
+      ...consequence,
+      note: t("approvalReach.youChangedThisEmail"),
+      approve: "open-session",
+      deny,
+    };
   }
   if (!complete) {
     return {
       facts,
+      ...consequence,
       note:
         unread.length > 0
           ? t("approvalReach.couldntLoadNames", { names: unread.join(", ") })
@@ -265,7 +324,8 @@ export function inboxApprovalState(
       deny,
     };
   }
-  return { facts, approve: "offered", deny };
+  const more = leftOutOfRow(review, facts, t);
+  return { facts, ...consequence, ...(more ? { more } : {}), approve: "offered", deny };
 }
 
 function declineOnlyNote(review: ToolActionReview, t: OpenGeniText): string {

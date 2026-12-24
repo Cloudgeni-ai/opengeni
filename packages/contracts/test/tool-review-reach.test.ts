@@ -35,6 +35,13 @@ const row = (path: string, label: string, preview: string) => ({
   truncated: false,
 });
 
+test("an email a person can change is never approved where its text isn't shown", () => {
+  const draft = saved("create_draft", {}, { fields: [row("/$email/textBody", "Message", "Hi")] });
+  expect(approvableUnseen(draft)).toBe(true);
+  const editable = { kind: "email" as const, to: [], cc: [], bcc: [], subject: [], body: [] };
+  expect(approvableUnseen({ ...draft, editable })).toBe(false);
+});
+
 test("only an action that reaches nobody can be approved where nobody is named", () => {
   const issue = { title: "Fix login", team: "Web" };
   expect(approvableUnseen(saved("save_issue", issue))).toBe(true);

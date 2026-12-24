@@ -503,6 +503,8 @@ export function approvableUnseen(review: ToolActionReview): boolean {
     review.status !== "pending" ||
     !review.availableActions.includes("approve") ||
     review.accessNeeded ||
+    // The person may have changed it on another screen, which shows their version.
+    review.editable ||
     // Nothing says what it does.
     !review.toolName ||
     review.consequenceKind === "external"

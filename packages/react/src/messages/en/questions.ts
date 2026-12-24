@@ -216,7 +216,12 @@ export const questionsMessages = {
   "approvalReach.couldntLoadTheRecipients": "Couldn't load the recipients.",
   "approvalReach.labelAndMore": "{label}: and {more} more",
   "approvalReach.labelShowLess": "{label}: show less",
+  /** Under a row that can approve but leaves something out; pressing it opens the chat. */
+  "approvalReach.readTheMessage": "Read the message in the chat",
+  "approvalReach.seeWhatItChanges": "See what it changes in the chat",
   "approvalReach.someRecipientsArentShown": "Some recipients aren't shown here.",
+  "approvalReach.youChangedThisEmail":
+    "You changed this email. Open the chat to read and send your version.",
   "toolActionReview.accessUnavailable": "Access unavailable",
   "toolActionReview.allValues": "all values",
   "toolActionReview.alsoChanges": "Also changes",

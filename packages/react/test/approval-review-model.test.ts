@@ -1,10 +1,11 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { ToolActionReview } from "@opengeni/sdk";
 import { toolReviewFields } from "@opengeni/contracts/tool-review-presentation";
 import {
   approvalArgumentsText,
   approvalReach,
   approvalReviewOutcome,
+  inboxApprovalState,
   pendingApprovalReview,
   splitRecipients,
 } from "../src/approval-review-model";
@@ -647,6 +648,79 @@ test("a meeting's times read as dates in the event's own zone", () => {
     "2027-01-05",
     "Tue 5 Jan 2027, 10:00 Oslo time",
   ]);
+});
+
+describe("what an inbox row leaves out of an action it can approve", () => {
+  const field = (path: string, preview: string, more = {}) => ({
+    path,
+    key: path.split("/").pop()!,
+    label: "",
+    preview,
+    truncated: false,
+    ...more,
+  });
+  const to = field("/$email/to", "kari@example.com");
+  const subject = field("/$email/subject", "Offer");
+  const read = "Read the message in the chat";
+  const see = "See what it changes in the chat";
+  const base = { fields: [], samples: [], moreFields: 0, availableActions: ["approve", "reject"] };
+  const row = (tool: string, review: object, changed = false) =>
+    inboxApprovalState(
+      {
+        kind: "review",
+        review: { ...saved(tool, {}), ...base, ...review } as unknown as ToolActionReview,
+      },
+      t,
+      { changed },
+    );
+
+  test.each([
+    ["an email's message", "send_message", { fields: [to, field("/$email/textBody", "Hi")] }, read],
+    [
+      "an email's attachments",
+      "send_message",
+      { fields: [to, field("/$email/attachments", "offer.pdf (12 KB)")] },
+      read,
+    ],
+    [
+      "the rest of a cut subject",
+      "send_message",
+      { fields: [to, field("/$email/subject", "Offer", { truncated: true })] },
+      read,
+    ],
+    ["fields the review only counts", "save_issue", { moreFields: 2 }, see],
+    ["which messages it moves", "trash_messages", { selectionCount: 3 }, see],
+    ["a field nobody is reached by", "save_issue", { fields: [field("/title", "Late")] }, see],
+    [
+      "nothing",
+      "send_message",
+      { fields: [field("/$email/from", "me@example.com"), to, subject] },
+      undefined,
+    ],
+    [
+      "nothing, with an empty message",
+      "send_message",
+      { fields: [to, field("/$email/textBody", "")] },
+      undefined,
+    ],
+    ["nothing at all to say", "save_issue", {}, undefined],
+  ] as [string, string, object, string | undefined][])("%s", (_name, tool, review, more) => {
+    expect(row(tool, review)).toMatchObject({ approve: "offered", deny: true });
+    expect(row(tool, review).more).toBe(more);
+  });
+
+  test("a version the person changed is approved in the chat, which shows it", () => {
+    const review = { fields: [to, subject], consequence: "It can't be unsent." };
+    expect(row("send_message", review, true)).toEqual({
+      facts: [],
+      consequence: "It can't be unsent.",
+      note: "You changed this email. Open the chat to read and send your version.",
+      approve: "open-session",
+      deny: true,
+    });
+    // One that was decided elsewhere has nothing left to open.
+    expect(row("send_message", { ...review, status: "completed" }, true).approve).toBe("none");
+  });
 });
 
 test("reading a review settles to what its card can show", () => {

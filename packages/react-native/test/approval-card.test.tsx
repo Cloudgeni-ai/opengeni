@@ -1118,7 +1118,21 @@ describe("approving from the phone's inbox", () => {
     await act(async () => typedFields.get("og-review-edit-body")!.onChangeText("Hi Anna"));
     await flush();
     await mounted.unmount();
-    const seen = await approveWith(undefined);
+    const { seen } = await inboxWith((id) =>
+      review(id, {
+        toolName: "send_message",
+        fields: [
+          { path: "/$email/to", label: "To", preview: "anna@example.com", truncated: false },
+        ] as never,
+      }),
+    );
+    // The review holds the agent's version, so the row doesn't show it as what would be sent.
+    expect(text()).toContain(
+      "You changed this email. Open the chat to read and send your version.",
+    );
+    expect(text()).not.toContain("anna@example.com");
+    expect(button("Approve")).toBeUndefined();
+    await press("Open session");
     expect(seen.decisions).toEqual([]);
     expect(seen.opened).toEqual(["entry-1"]);
     const { settleToolReviewDraft } = await import("@opengeni/react/approval-review-model");
@@ -1176,6 +1190,32 @@ describe("approving from the phone's inbox", () => {
     expect(button("Open session")).toBeUndefined();
     await press("Approve");
     expect(seen.decisions).toEqual([{ approvalId: "approval-1", decision: "approve" }]);
+  });
+
+  const link = (label: string) =>
+    [...mounted!.container.querySelectorAll<HTMLElement>('[data-role="link"]')].find(
+      (each) => each.textContent === label,
+    );
+
+  test("a row that leaves the message out says so and leads to it", async () => {
+    const { seen } = await inboxWith(() =>
+      email([...toKari, field("textBody", "Message", "The offer comes tomorrow.")]),
+    );
+    expect(button("Approve")).toBeDefined();
+    const spoken = buttons().map((node) => node.getAttribute("aria-label") ?? "");
+    expect(spoken.some((label) => label.includes("Read the message in the chat"))).toBe(true);
+    await act(async () => link("Read the message in the chat")!.click());
+    expect(seen.opened).toEqual(["entry-1"]);
+    expect(seen.decisions).toEqual([]);
+  });
+
+  test("the row says what the card warns of, and that it changes more than it shows", async () => {
+    const { seen } = await inboxWith((id) =>
+      review(id, { toolName: "trash_messages", consequence: "They can't be brought back." }),
+    );
+    expect(text()).toContain("They can't be brought back.");
+    await act(async () => link("See what it changes in the chat")!.click());
+    expect(seen.opened).toEqual(["entry-1"]);
   });
 
   test("a long recipient list says exactly how many more there are and shows them all", async () => {

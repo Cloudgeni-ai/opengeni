@@ -43,7 +43,10 @@ function approval(id: string, title: string, body: string): InboxItem {
 }
 
 /** A Gmail approval's saved review with these fields. */
-function email(fields: [key: string, label: string, preview: string][]): ApprovalReviewOutcome {
+function email(
+  fields: [key: string, label: string, preview: string][],
+  overrides: Partial<ToolActionReview> = {},
+): ApprovalReviewOutcome {
   return {
     kind: "review",
     review: {
@@ -69,6 +72,7 @@ function email(fields: [key: string, label: string, preview: string][]): Approva
       approveLabel: "Send email",
       availableActions: ["approve", "reject"],
       detailsAvailable: true,
+      ...overrides,
     } satisfies ToolActionReview,
   };
 }
@@ -76,16 +80,21 @@ function email(fields: [key: string, label: string, preview: string][]): Approva
 const colleagues = Array.from({ length: 12 }, (_, index) => `person${index + 1}@example.com`);
 
 /** The inbox's own approval row, for what reading its review came to. */
-function ApprovalRow(props: { item: InboxItem; outcome: ApprovalReviewOutcome | undefined }) {
+function ApprovalRow(props: {
+  item: InboxItem;
+  outcome: ApprovalReviewOutcome | undefined;
+  changed?: boolean;
+}) {
   return (
     <ul className="w-full">
       <InboxApprovalRowView
         item={props.item}
         outcome={props.outcome}
+        changed={props.changed}
         icon={<KindIcon item={props.item} />}
         unread={false}
         title={props.item.title}
-        meta={[props.item.body, props.item.sessionTitle ?? "Untitled session"]}
+        meta={[props.item.body, props.item.sessionTitle ?? "Untitled session"].filter(Boolean)}
         when={props.item.updatedAt}
         menu={<DropdownMenuItem>Open session</DropdownMenuItem>}
         pending={undefined}
@@ -146,6 +155,17 @@ export default function InboxApprovalsSection() {
               ["cc", "Cc", "board@example.com"],
               ["bcc", "Bcc", "archive@example.com"],
               ["subject", "Subject", "Lunch on Friday"],
+              ["textBody", "Message", "Hi Kari,\n\nSee you at noon."],
+            ])}
+          />
+        </StateCell>
+        <StateCell label="Changed by the person, not sent yet" align="stretch">
+          <ApprovalRow
+            changed
+            item={approval("e1c", "Send email", "Gmail")}
+            outcome={email([
+              ["to", "To", "Kari Nordmann <kari@example.com>"],
+              ["subject", "Subject", "Lunch on Friday"],
             ])}
           />
         </StateCell>
@@ -156,6 +176,15 @@ export default function InboxApprovalsSection() {
               ["to", "To", colleagues.join(", ")],
               ["subject", "Subject", "Q4 numbers"],
             ])}
+          />
+        </StateCell>
+        <StateCell label="What the card warns of or explains" align="stretch">
+          <ApprovalRow
+            item={approval("e6", "Invite someone to your organization?", "")}
+            outcome={email([], {
+              toolName: "admin_action_call",
+              consequence: "Sent by the agent: email kari@example.com, role admin.",
+            })}
           />
         </StateCell>
         <StateCell label="Loading" align="stretch">

@@ -10,10 +10,12 @@ import {
   inboxApprovalState,
   isTargetFact,
   shortRecipients,
+  useChangedToolReviews,
   type ApprovalReachFact,
   type ApprovalReviewOutcome,
 } from "@opengeni/react/approval-review-model";
 import { DecisionRowButton } from "@opengeni/react/ui/decision-row-button";
+import { cn } from "@opengeni/react/app/lib/utils";
 import { RowButton } from "@opengeni/react/ui/page-actions";
 import { ArrowRightIcon, CheckIcon, Loader2Icon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
@@ -59,6 +61,9 @@ function useApprovalReview(client: ApprovalClient, item: InboxEntry) {
   return { ref, outcome };
 }
 
+const INLINE_LINK =
+  "pointer-events-auto relative z-10 rounded-[4px] font-medium text-fg-muted underline decoration-border-strong underline-offset-4 transition-colors duration-[120ms] hover:text-fg hover:decoration-current focus-visible:outline-2 focus-visible:outline-brand/55 pointer-coarse:after:absolute pointer-coarse:after:-inset-x-2 pointer-coarse:after:-inset-y-3";
+
 function Recipients({ label, values }: { label: string; values: string[] }) {
   const [open, setOpen] = useState(false);
   const short = shortRecipients(values);
@@ -79,7 +84,7 @@ function Recipients({ label, values }: { label: string; values: string[] }) {
                 : t("approvalReach.labelAndMore", { label, more })
             }
             onClick={() => setOpen(!open)}
-            className="pointer-events-auto relative z-10 whitespace-nowrap rounded-[4px] font-medium text-fg-muted underline decoration-border-strong underline-offset-4 transition-colors duration-[120ms] hover:text-fg hover:decoration-current focus-visible:outline-2 focus-visible:outline-brand/55 pointer-coarse:after:absolute pointer-coarse:after:-inset-x-2 pointer-coarse:after:-inset-y-3"
+            className={cn(INLINE_LINK, "whitespace-nowrap")}
           >
             {open ? t("toolActionReview.showLess") : t("approvalReach.andMore", { more })}
           </button>
@@ -111,6 +116,17 @@ function ReachFacts({ facts }: { facts: ApprovalReachFact[] }) {
   );
 }
 
+/** Leads to the card in the chat, which shows the rest. */
+function MoreInChat({ label, onOpen }: { label: string; onOpen: () => void }) {
+  return (
+    <p className="mb-1 text-[0.8125rem] leading-5">
+      <button type="button" onClick={onOpen} className={INLINE_LINK}>
+        {label}
+      </button>
+    </p>
+  );
+}
+
 type InboxRowProps = ComponentProps<typeof InboxRow>;
 type ApprovalRowProps = Omit<InboxRowProps, "actions" | "details" | "rowRef"> & {
   item: InboxEntry;
@@ -126,13 +142,18 @@ export function InboxApprovalRowView({
   pending,
   onDecide,
   rowRef,
+  changed,
   ...row
 }: ApprovalRowProps & {
   outcome: ApprovalReviewOutcome | undefined;
+  /** The person changed it on its card and hasn't sent it. */
+  changed?: boolean | undefined;
   rowRef?: InboxRowProps["rowRef"];
 }) {
-  const { facts, note, approve, deny } = inboxApprovalState(outcome, t);
+  const state = inboxApprovalState(outcome, t, { changed });
+  const { facts, consequence, note, approve, deny } = state;
   const canOpen = item.sessionAvailable !== false;
+  const more = canOpen ? state.more : undefined;
   const decides = (decision: "approve" | "reject") => ({
     id: item.id,
     decision,
@@ -169,10 +190,16 @@ export function InboxApprovalRowView({
       {...row}
       {...(rowRef ? { rowRef } : {})}
       details={
-        facts.length > 0 || note ? (
+        facts.length > 0 || consequence || note || more ? (
           <>
             {facts.length > 0 ? <ReachFacts facts={facts} /> : null}
+            {consequence ? (
+              <p className="text-[0.8125rem] leading-5 text-fg [overflow-wrap:anywhere]">
+                {consequence}
+              </p>
+            ) : null}
             {note ? <p className="text-[0.8125rem] leading-5 text-fg-muted">{note}</p> : null}
+            {more ? <MoreInChat label={more} onOpen={row.onOpen} /> : null}
           </>
         ) : undefined
       }
@@ -204,5 +231,6 @@ export function InboxApprovalRow({
   ...row
 }: ApprovalRowProps & { client: ApprovalClient }) {
   const { ref, outcome } = useApprovalReview(client, row.item);
-  return <InboxApprovalRowView {...row} outcome={outcome} rowRef={ref} />;
+  const changed = useChangedToolReviews()(row.item.sourceKey);
+  return <InboxApprovalRowView {...row} outcome={outcome} changed={changed} rowRef={ref} />;
 }

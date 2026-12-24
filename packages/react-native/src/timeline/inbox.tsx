@@ -912,7 +912,10 @@ export function NativeInboxList({
                   {notificationPlainText(item.body)}
                 </Text>
               ) : approval ? (
-                <InboxApprovalFacts state={approval} />
+                <InboxApprovalFacts
+                  state={approval}
+                  onOpen={item.sessionAvailable === false ? undefined : () => open(item)}
+                />
               ) : null}
               {meta(item) ? (
                 <LabelText
