@@ -11,11 +11,9 @@ import {
   gitCredentialBindingSeedExportPrefix,
   stageGitHttpBrokerBindingSeeds,
 } from "./broker-credential-delivery";
-import { gitTokenSeedExportPrefix } from "./credential-bindings";
 import type {
   GitCredentialBindingSeed,
   GitCredentialTokenWriterSession,
-  GitTokenSeeds,
   StagedGitCredentialBindingSeed,
 } from "./credential-seeds";
 import {
@@ -23,30 +21,6 @@ import {
   sandboxGitProvisioningGuardLines,
 } from "./provisioning-guard";
 import { gitCredentialTokenWriterCommandLines } from "./token-writer";
-
-/**
- * Build the off-manifest command used to atomically replace provider token files.
- *
- * Token values exist only in this one sandbox exec command. The stable askpass
- * and provider-CLI wrappers always read the files at invocation time, so an
- * in-flight multi-day turn observes the replacement without changing its
- * manifest environment or rebuilding the sandbox.
- */
-export function gitProviderTokenRefreshCommand(seeds: GitTokenSeeds): string {
-  const seedPrefix = gitTokenSeedExportPrefix(seeds);
-  if (!seedPrefix) {
-    return "";
-  }
-  return [
-    "set +x",
-    seedPrefix,
-    "set -eu",
-    ...sandboxGitProvisioningGuardLines(),
-    'export HOME="${HOME:-/workspace}"',
-    ...platformGitCredentialSetupLines(),
-    ...gitCredentialTokenWriterCommandLines(),
-  ].join("\n");
-}
 
 export function gitCredentialBindingTokenRefreshCommand(
   bindings: GitCredentialBindingSeed[],
@@ -70,31 +44,6 @@ export function gitCredentialBindingTokenRefreshCommand(
     ...(options.gitSessionKey ? [gitSessionDirectoryExport(options.gitSessionKey)] : []),
     ...gitCredentialTokenWriterCommandLines(bindings, stagedSeeds),
   ].join("\n");
-}
-
-export async function refreshGitProviderTokenFiles(
-  session: GitCredentialTokenWriterSession,
-  seeds: GitTokenSeeds,
-  options: {
-    runAs?: string;
-    commandRunner?: SandboxLifecycleCommandRunner;
-  } = {},
-): Promise<void> {
-  const command = gitProviderTokenRefreshCommand(seeds);
-  if (!command) {
-    return;
-  }
-  const args = {
-    cmd: sandboxGitProvisioningCommand(command),
-    workdir: "/workspace",
-    ...(options.runAs ? { runAs: options.runAs } : {}),
-    yieldTimeMs: SANDBOX_LIFECYCLE_COMMAND_TIMEOUT_MS,
-    maxOutputTokens: 4_000,
-  };
-  assertSandboxCommandSucceeded(
-    await runSandboxLifecycleCommand(session, args, options.commandRunner),
-    "Git credential refresh",
-  );
 }
 
 export async function refreshGitCredentialBindingTokenFiles(

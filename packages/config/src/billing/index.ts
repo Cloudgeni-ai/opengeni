@@ -49,10 +49,8 @@ export {
   type ModelUsageCostBreakdown,
   type ModelListCostClassesMicros,
   type ModelListUsageCostSnapshot,
-  type ModelRecordedListCostAllocation,
   calculateModelUsageCostMicros,
   calculateModelUsageCostBreakdown,
   calculateModelListUsageCostBreakdown,
   calculateModelListUsageCostSnapshot,
-  allocateRecordedModelListCostByClass,
 } from "./usage-costs";
