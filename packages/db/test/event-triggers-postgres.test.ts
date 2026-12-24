@@ -1520,8 +1520,8 @@ describe("concurrent deliveries to one source", () => {
     const space = await workspace();
     const { source, automation } = await armed(space);
     await deliver(space, source.id, [event("first")]);
-    // A claim locks the settings row, then its occurrence's foreign key locks
-    // the task row (as claimEventTriggerDispatch does).
+    // The previous release's claim locks the settings row, then its
+    // occurrence's foreign key locks the task row.
     let release!: () => void;
     const released = new Promise<void>((resolve) => (release = resolve));
     let locked!: () => void;
