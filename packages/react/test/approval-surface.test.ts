@@ -815,7 +815,9 @@ describe("ApprovalSurface: an action whose account lacks access", () => {
     });
     await settle();
     expect(approved).toBe(0);
-    expect(mounted.container.querySelector('[role="alert"]')?.textContent).toBeTruthy();
+    expect(mounted.container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Your browser blocked the sign-in window.",
+    );
     expect(approveButton()?.hasAttribute("disabled")).toBe(false);
   });
 

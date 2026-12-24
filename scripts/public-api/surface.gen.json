@@ -47726,6 +47726,7 @@
       "isServerAddRequest": "value",
       "McpCapabilityConnect": "type",
       "McpCapabilityConnectInput": "type",
+      "moreAccessFailure": "value",
       "providerLabel": "value",
       "reconnectCandidate": "value",
       "showsMcpServerLabel": "value",

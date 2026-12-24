@@ -17,7 +17,7 @@ const account = {
 };
 
 /** The Connect API as the server answers for a healthy, read-only Gmail account. */
-function server(owner: string, signIn: "authorize" | "choose") {
+function server(owner: string, signIn: "authorize" | "choose" | "refuse") {
   const calls: string[] = [];
   let revision = 1;
   const attempt = (fields: Partial<ConnectAttempt>): ConnectAttempt =>
@@ -48,7 +48,7 @@ function server(owner: string, signIn: "authorize" | "choose") {
     advance: async (workspaceId: string) => {
       calls.push(`advance ${workspaceId}`);
       revision = 2;
-      return signIn === "authorize"
+      return signIn !== "choose"
         ? attempt({
             state: "requires_user_action",
             nextAction: { type: "authorize", url: CONSENT },
@@ -60,6 +60,12 @@ function server(owner: string, signIn: "authorize" | "choose") {
     },
     get: async () => {
       revision = 3;
+      if (signIn === "refuse")
+        return attempt({
+          state: "cancelled",
+          nextAction: { type: "none" },
+          error: { code: "access_denied", message: "Sign-in was cancelled.", retryable: true },
+        });
       return attempt({
         state: "complete",
         credentialsCommitted: true,
@@ -71,7 +77,7 @@ function server(owner: string, signIn: "authorize" | "choose") {
   return { transport, calls };
 }
 
-async function chat(owner: string, signIn: "authorize" | "choose" = "authorize") {
+async function chat(owner: string, signIn: "authorize" | "choose" | "refuse" = "authorize") {
   const { transport, calls } = server(owner, signIn);
   const opened: string[] = [];
   const previousOpen = window.open;
@@ -150,6 +156,23 @@ for (const owner of ["chat-workspace", "another-workspace"])
       await view.done();
     }
   });
+
+test("saying no on the consent page rejects with a line that says so", async () => {
+  const view = await chat("another-workspace", "refuse");
+  try {
+    let failure: unknown;
+    await actRun(async () => {
+      failure = await view.hook.result.current
+        .allowAccessForApproval(access)
+        .catch((error: unknown) => error);
+    });
+    expect((failure as Error).message).toBe(
+      "Google didn't give Opengeni the access, so nothing was done. You can try again.",
+    );
+  } finally {
+    await view.done();
+  }
+});
 
 for (const finished of [true, false])
   test(`an approval that needs the setup dialog ${finished ? "goes through once it is done" : "keeps waiting when it is closed"}`, async () => {

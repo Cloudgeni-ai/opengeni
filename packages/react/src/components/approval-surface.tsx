@@ -250,6 +250,8 @@ export function ApprovalSurface({
   // the same decision again.
   const [decisionError, setDecisionError] = useState<{
     cause: unknown;
+    /** Why the provider's access wasn't given, in the host's words. */
+    reason?: string | undefined;
     id: string;
     decision: "approve" | "reject";
     retry: () => void;
@@ -507,12 +509,17 @@ export function ApprovalSurface({
         : onReject(approval));
     } catch (cause) {
       if (consent?.controller.signal.aborted) return;
-      if (consent && consentRef.current === consent) consentRef.current = null;
+      // Still asking the provider: the host's own words say why it ended.
+      const whileAsking = consent !== undefined && consentRef.current === consent;
+      if (whileAsking) consentRef.current = null;
       if (pendingRef.current === approval.id) {
         pendingRef.current = null;
         setPending(null);
         setDecisionError({
           cause,
+          ...(whileAsking && cause instanceof Error && cause.message
+            ? { reason: cause.message }
+            : {}),
           id: approval.id,
           decision,
           retry: () => void decide(approval, decision, answer, askOnRetry),
@@ -614,7 +621,7 @@ export function ApprovalSurface({
   const errorText = decisionError
     ? failureInCard
       ? null
-      : formatError(decisionError.cause)
+      : (decisionError.reason ?? formatError(decisionError.cause))
     : shownFailures.length
       ? null
       : error instanceof Error
@@ -728,12 +735,13 @@ export function ApprovalSurface({
       className="m-0 text-og-sm leading-relaxed text-og-status-failed"
       data-og-approval-send-failed=""
     >
-      {t(
-        failureInCard.decision === "approve"
-          ? "approvalSurface.couldntSendApproval"
-          : "approvalSurface.couldntSendDecline",
-        { error: formatError(failureInCard.cause) },
-      )}{" "}
+      {failureInCard.reason ??
+        t(
+          failureInCard.decision === "approve"
+            ? "approvalSurface.couldntSendApproval"
+            : "approvalSurface.couldntSendDecline",
+          { error: formatError(failureInCard.cause) },
+        )}{" "}
       <DecideButton
         disabled={bulkBusy}
         decides={["retry", failureInCard.decision, selected]}

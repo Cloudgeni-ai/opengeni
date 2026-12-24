@@ -1,11 +1,13 @@
 import {
   authorizeConnectAttempt,
+  ConnectPopupClosedError,
   type ConnectAttempt,
   type ConnectNavigation,
   type ConnectTransport,
 } from "@opengeni/connect";
 
 import { connectProviderAcceptsRequestedScopes } from "@opengeni/contracts/connect";
+import type { OpenGeniText } from "../../messages/runtime";
 import type { ConnectRecoveryTarget } from "./connect-recovery-account";
 import {
   cancelLeftover,
@@ -31,6 +33,23 @@ export class ConnectionStepUpNotFinishedError extends Error {
     super(attempt.error?.message ?? "More access was not allowed.");
     this.name = "ConnectionStepUpNotFinishedError";
   }
+}
+
+/**
+ * What to tell the person when asking for more access ended without it:
+ * `consent` ("Google") said no, said why, or couldn't be asked at all.
+ */
+export function moreAccessFailure(t: OpenGeniText, error: unknown, consent: string): Error {
+  const attempt = error instanceof ConnectionStepUpNotFinishedError ? error.attempt : null;
+  const reason = attempt?.state === "cancelled" ? undefined : attempt?.error?.message;
+  const refused = attempt !== null || error instanceof ConnectPopupClosedError;
+  return new Error(
+    reason ??
+      t(refused ? "approvalSurface.accessNotAllowed" : "approvalSurface.accessCouldNotBeAsked", {
+        consent,
+      }),
+    { cause: error },
+  );
 }
 
 const ENDED = new Set<ConnectAttempt["state"]>(["cancelled", "expired", "failed", "uncertain"]);
