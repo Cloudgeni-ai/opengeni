@@ -4495,6 +4495,10 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "mcp_event_subscriptions",
     "event_source_feeds",
     "scheduled_task_schedule_outbox",
+    "browser_sessions",
+    "browser_session_associations",
+    "interaction_operations",
+    "auth_runs",
   ];
   // Private tables runtime definers own (RUNTIME_DEFINER_ROUTINE_TABLES names them with their schema).
   const definerPrivateTables = [
@@ -4682,6 +4686,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "prune_sandbox_archive_retirements_v1(bigint, integer)",
       "sandbox_archive_retirement_summary_v1(bigint, integer)",
       "check_usage_allowance_balances_v1(integer, integer)",
+      "unused_agent_browsers_v1(bigint, integer, uuid)",
     ]);
     expect(runtimePosture.DEFERRED_RUNTIME_PRIVATE_ROUTINES).toEqual([
       "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -4701,6 +4706,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_due_event_trigger_tasks_v2(integer)",
       "sync_decision_card_pushes_v1(uuid)",
       "check_usage_allowance_balances_v1(integer, integer)",
+      "unused_agent_browsers_v1(bigint, integer, uuid)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(

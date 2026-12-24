@@ -1772,6 +1772,15 @@ sessionArchive:
   enabled: true
   idleDays: 30
 
+# Removal of agents' unused browsers on Connected Machines
+# (docs/connected-machines.md). Off by default. When on, the control worker
+# removes a browser nobody has used for idleDays, with its tabs and sign-ins,
+# only when no person ever used it and every chat it belongs to is archived or
+# gone.
+browserCleanup:
+  enabled: false
+  idleDays: 30
+
 # Self-hosted app runtime: Site SQL, live hints and app server code without
 # Cloudflare (docs/self-hosted-app-runtime.md). The Sites gateway runs on
 # open-source workerd, one replica with the Site databases on a volume; app
