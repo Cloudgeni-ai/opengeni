@@ -402,6 +402,13 @@ again. Audit rows contain only these bounded identifiers, decisions, timestamps,
 fingerprints, and coarse outcomes—never raw arguments, headers, credentials,
 request bodies, tool results, or response payloads.
 
+Saving the outcome after the call was sent is retried for up to 15 seconds when
+the database connection is lost. If it still fails, the record stays
+`executing` and the worker logs `Connector action outcome was not saved`. The
+agent then gets the provider's own answer, or reads that the outcome is
+uncertain when there is none; it is never told to try again. A question from the
+server that cannot be saved is not asked.
+
 Child inheritance is a create-time snapshot, not a live credential link. A
 static encrypted header map is copied as ciphertext and starts at credential
 version 1 on the child; future parent and child rotations are independent. A

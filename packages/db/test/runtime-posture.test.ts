@@ -4446,6 +4446,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "sandboxes",
     "enrollments",
     "rigs",
+    "rig_changes",
     "session_background_commands",
     "browser_sessions",
     "browser_session_associations",
@@ -4534,6 +4535,9 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "usage_allowance_fold_state",
     "usage_allowance_balance_checks",
     "usage_allowance_balance_rounds",
+    "signup_rule_evaluations",
+    "signup_rule_changes",
+    "signup_owner_email_domains",
   ];
   function eventPosture(execute: boolean): RuntimeDatabasePosture {
     const posture = safePosture();
@@ -4686,7 +4690,10 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "prune_sandbox_archive_retirements_v1(bigint, integer)",
       "sandbox_archive_retirement_summary_v1(bigint, integer)",
       "check_usage_allowance_balances_v1(integer, integer)",
+      "signup_rule_facts_v1(uuid, boolean)",
+      "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)",
       "unused_agent_browsers_v1(bigint, integer, uuid)",
+      "list_verifying_rig_changes_v1(uuid, integer)",
     ]);
     expect(runtimePosture.DEFERRED_RUNTIME_PRIVATE_ROUTINES).toEqual([
       "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -4706,7 +4713,10 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_due_event_trigger_tasks_v2(integer)",
       "sync_decision_card_pushes_v1(uuid)",
       "check_usage_allowance_balances_v1(integer, integer)",
+      "signup_rule_facts_v1(uuid, boolean)",
+      "record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)",
       "unused_agent_browsers_v1(bigint, integer, uuid)",
+      "list_verifying_rig_changes_v1(uuid, integer)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(

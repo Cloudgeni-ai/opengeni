@@ -79,6 +79,7 @@ import {
   type JWTPayload,
 } from "jose";
 import { z } from "zod";
+import { requireAgentEveryWorkspace } from "./http/acting-person";
 import { parseRequestBody } from "./http/request-body";
 import {
   authorizeOrganizationAdministrator,
@@ -725,7 +726,7 @@ function registerIdentityIssuerRoutes(app: Hono, deps: ApiRouteDeps): void {
     });
   app.post(`${base}/rotate`, async (c) => {
     c.header("cache-control", "private, no-store");
-    const actor = await authorizeAdministration(c, deps, true, true);
+    const actor = await authorizeTrustChange(c, deps, true);
     const authorize = async () => actor;
     const servedLive = identityIssuerServedLive(deps.settings);
     if (!servedLive) {
@@ -842,6 +843,20 @@ function registerIdentityIssuerRoutes(app: Hono, deps: ApiRouteDeps): void {
 }
 
 /* --------------------------- Administration routes --------------------------- */
+
+/**
+ * A trusted issuer signs in any member of the organization, so changing one
+ * takes a credential that isn't limited to selected workspaces.
+ */
+async function authorizeTrustChange(
+  c: Context,
+  deps: ApiRouteDeps,
+  liveRole = false,
+): Promise<{ accountId: string; subjectId: string }> {
+  const actor = await authorizeAdministration(c, deps, true, liveRole);
+  requireAgentEveryWorkspace(c, "Organization sign-in trust");
+  return actor;
+}
 
 async function authorizeAdministration(
   c: Context,
@@ -1007,7 +1022,7 @@ function registerTrustedIssuerRoutes(
   app.post(path, async (c) => {
     enabled();
     c.header("cache-control", "private, no-store");
-    const actor = await authorizeAdministration(c, deps, true);
+    const actor = await authorizeTrustChange(c, deps);
     const payload = parseRequestBody(
       CreateMcpTrustedIssuerRequest,
       await c.req.json().catch(() => null),
@@ -1035,7 +1050,7 @@ function registerTrustedIssuerRoutes(
   app.patch(`${path}/:trustedIssuerId`, async (c) => {
     enabled();
     c.header("cache-control", "private, no-store");
-    const actor = await authorizeAdministration(c, deps, true);
+    const actor = await authorizeTrustChange(c, deps);
     const id = trustedIssuerId(c);
     const payload = parseRequestBody(
       UpdateMcpTrustedIssuerRequest,
@@ -1069,7 +1084,7 @@ function registerTrustedIssuerRoutes(
 
   app.delete(`${path}/:trustedIssuerId`, async (c) => {
     enabled();
-    const actor = await authorizeAdministration(c, deps, true);
+    const actor = await authorizeTrustChange(c, deps);
     const id = trustedIssuerId(c);
     const deleted = await administrationResponse(() =>
       deleteMcpTrustedIssuer(

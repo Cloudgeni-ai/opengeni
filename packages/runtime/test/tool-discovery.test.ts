@@ -2886,6 +2886,47 @@ describe("searches that reach one of several connected accounts", () => {
     });
   }
 
+  for (const transport of ["generic_dispatch", "openai_native", "codex_native"] as const) {
+    test(`${transport}: says once per turn which loaded tools the account may not use yet`, async () => {
+      let access: "can_allow" | "fixed" | undefined = "can_allow";
+      const readOnlyGmail: ConnectedToolAccount = {
+        ...gmail,
+        label: "Gmail (alice@example.com)",
+        missingAccess: (name) => (name === GMAIL_SEND ? access : undefined),
+      };
+      const accounts = new Map([
+        [GMAIL_SEARCH, readOnlyGmail],
+        [GMAIL_SEND, readOnlyGmail],
+      ]);
+      const WAITS = `Gmail (alice@example.com) has not been given access for ${GMAIL_SEND} yet. Calling it asks the person to allow that access first. Until they do, say that the action waits for their permission, never that it is done or under way.`;
+      const runtime = runtimeWith(transport, accounts);
+      const reading = await runtime.prepareSearch({ query: "", names: [GMAIL_SEARCH] });
+      expect(JSON.parse(reading.output).missingAccess).toBeUndefined();
+      expect(reading.notice).toBeUndefined();
+      const both = await runtime.prepareSearch({ query: "", names: [GMAIL_SEARCH, GMAIL_SEND] });
+      expect(loaded(both)).toEqual([GMAIL_SEARCH, GMAIL_SEND]);
+      expect(JSON.parse(both.output).missingAccess).toBe(WAITS);
+      expect(both.notice).toBe(transport === "generic_dispatch" ? undefined : WAITS);
+      const again = await runtime.prepareSearch({ query: "", names: [GMAIL_SEND] });
+      expect(JSON.parse(again.output).missingAccess).toBeUndefined();
+      // Access given since: the next turn's searches say nothing.
+      access = undefined;
+      const later = await runtimeWith(transport, accounts).prepareSearch({
+        query: "",
+        names: [GMAIL_SEND],
+      });
+      expect(JSON.parse(later.output).missingAccess).toBeUndefined();
+      access = "fixed";
+      const fixed = await runtimeWith(transport, accounts).prepareSearch({
+        query: "",
+        names: [GMAIL_SEND],
+      });
+      expect(JSON.parse(fixed.output).missingAccess).toBe(
+        `Gmail (alice@example.com) can't be used for ${GMAIL_SEND}: its access can't be extended.`,
+      );
+    });
+  }
+
   test("only accounts that serve the same need are named", async () => {
     const slack = { source: "slack", label: "Slack", connector: "Slack", kind: "communication" };
     const github = { source: "github", label: "GitHub", connector: "GitHub" };

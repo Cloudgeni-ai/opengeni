@@ -215,6 +215,10 @@ export const sessionTurns = pgTable(
       table.workspaceId,
       table.id,
     ),
+    // Followed when a chat is deleted (2191-2201).
+    activeAttemptLink: index("session_turns_active_attempt_fk_idx")
+      .on(table.workspaceId, table.activeAttemptId)
+      .where(sql`${table.activeAttemptId} is not null`),
     queue: index("session_turns_workspace_queue_idx").on(
       table.workspaceId,
       table.sessionId,
@@ -526,6 +530,8 @@ export const sessionTurnAttempts = pgTable(
       table.turnId,
       table.id,
     ),
+    // Followed when a chat is deleted (2191-2201).
+    turnLink: index("session_turn_attempts_turn_fk_idx").on(table.workspaceId, table.turnId),
     liveTurn: uniqueIndex("session_turn_attempts_live_turn_uq")
       .on(table.workspaceId, table.turnId)
       .where(sql`${table.state} in ('claimed', 'running')`),

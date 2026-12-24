@@ -1,3 +1,4 @@
+import { assertDatabaseUrl } from "@opengeni/config";
 import postgres from "postgres";
 
 const sessionId = process.argv[2];
@@ -16,6 +17,7 @@ if (!databaseUrl) {
   process.exit(1);
 }
 
+assertDatabaseUrl(databaseUrl);
 const sql = postgres(databaseUrl, { max: 1 });
 try {
   const [session, wake, modes, connections, ledger, delegations, history, turns, failures] =
@@ -91,7 +93,7 @@ try {
     `,
       sql`
       select count(*)::int as active_items,
-             coalesce(sum(octet_length(item::text)), 0)::int as serialized_bytes
+             coalesce(sum(octet_length(item_ordered::text)), 0)::int as serialized_bytes
       from session_history_items
       where session_id = ${sessionId} and active = true
     `,

@@ -62,8 +62,10 @@ export function useNewChatLaunch({
     setReasoningEffort,
     setLatencyMode,
     newSessionDraft,
+    cannotStart,
   } = draftState;
-  const { busy, newSessionPolicyValid, sendBlocker, voiceSendBlocker } = readiness;
+  const { busy, newSessionPolicyValid, sendBlocker, voiceSendBlocker, createFailureMessage } =
+    readiness;
   const { submitNewSession } = submission;
 
   // ?continueSessionId= (an archived chat's "Continue in a new chat") starts
@@ -247,7 +249,15 @@ export function useNewChatLaunch({
     // A brief outage is explained once by the composer's own connection line
     // (offline, updating or reconnecting), never as a red error with a
     // request reference.
-    error: newSessionDraft.unavailable || newSessionDraft.conflict ? null : newSessionDraft.error,
+    // A refused start has its own line below, so the draft error it usually
+    // comes with is not repeated here.
+    error:
+      cannotStart ||
+      createFailureMessage !== null ||
+      newSessionDraft.unavailable ||
+      newSessionDraft.conflict
+        ? null
+        : newSessionDraft.error,
     ...connectionWaitState([
       {
         unavailable: newSessionDraft.unavailable,
