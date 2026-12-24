@@ -99,7 +99,8 @@ for making them yourself.
    replica that has read no hosts from the database for three renewal
    intervals (10 s) cannot tell which hosts renew: it answers creates and wakes 503
    `unavailable` ("has not read its hosts from the store"), not
-   `no_capacity`.
+   `no_capacity`. Once it reads them again it places on them at once:
+   the time it read nothing does not count as a host's silence.
 2. **Its keys.** API keys are `team key` lines in a Secret
    (`computeControl.keys.existingSecret`, entry `keys`); the service
    stores their digests at every start. Make one key for Opengeni's team
