@@ -25,6 +25,7 @@ import {
 } from "@opengeni/contracts";
 import {
   fitInheritedReasoningEffort,
+  fitSavedReasoningEffort,
   lockActiveCustomModelForAdmission,
   recordUserMessageAccepted,
   resolveScheduledTaskDefaultModel,
@@ -386,7 +387,9 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           : await resolveScheduledTaskDefaultModel(db, settings, task);
       const model = task.agentConfig.model ?? resolvedDefault?.model ?? settings.openaiModel;
       const reasoningEffort =
-        task.agentConfig.reasoningEffort ??
+        (task.agentConfig.reasoningEffort
+          ? fitSavedReasoningEffort(settings, model, task.agentConfig.reasoningEffort)
+          : undefined) ??
         resolvedDefault?.reasoningEffort ??
         fitInheritedReasoningEffort(settings, model, settings.openaiReasoningEffort);
       // A schedule saved on a removed backend (OpenSandbox) runs on this

@@ -238,7 +238,8 @@ describe.skipIf(!enabled)("C2 serving recovery on restricted PostgreSQL app role
       await shared.admin`insert into session_history_items(account_id, workspace_id, session_id, turn_id, position, item)
         values (${org.accountId}::uuid, ${org.workspaceId}::uuid, ${work.identity.sessionId}::uuid,
           ${work.identity.turnId}::uuid, ${100 + position}, ${shared.admin.json(item)}::jsonb)`;
-    const readHistory = () => shared.admin`select id, position, item from session_history_items
+    const readHistory =
+      () => shared.admin`select id, position, item_ordered::jsonb as item from session_history_items
       where turn_id = ${work.identity.turnId}::uuid order by position`;
     const originalHistory = await readHistory();
     const fact = {
@@ -342,7 +343,8 @@ describe.skipIf(!enabled)("C2 serving recovery on restricted PostgreSQL app role
         )
       ).turnMetadata.size,
     ).toBe(0);
-    const [row] = await shared.admin`select item from session_history_items where id = ${id}::uuid`;
+    const [row] =
+      await shared.admin`select item_ordered::jsonb as item from session_history_items where id = ${id}::uuid`;
     expect(row!.item).toEqual({ type: "message", role: "user", content: "original" });
   });
 });

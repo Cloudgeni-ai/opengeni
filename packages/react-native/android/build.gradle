@@ -25,7 +25,9 @@ if (rootProject.findProject(':expo-notifications') != null) {
       repositories {
         maven { url = uri(new File(config.parentFile, publication.repository ?: 'local-maven-repo')) }
       }
-      expoNotifications = "${publication.groupId}:${publication.artifactId}:${publication.version}"
+      // From Expo SDK 58 the publication names no version: it is the package's own.
+      def version = publication.version ?: new groovy.json.JsonSlurper().parse(new File(resolved)).version
+      expoNotifications = "${publication.groupId}:${publication.artifactId}:${version}"
     }
   } catch (Exception ignored) {
     expoNotifications = null
