@@ -27,7 +27,11 @@ import {
   asSafeRevision,
 } from "./types";
 import { controlEtag } from "./command-receipts";
-import { lockWorkspaceInferenceControl } from "./workspace-lock";
+import {
+  lockWorkspaceInferenceControl,
+  readWorkspaceControlRows,
+  requiredWorkspaceControl,
+} from "./workspace-lock";
 
 export function projectEffectiveControl(
   workspace: WorkspaceControlRow,
@@ -476,39 +480,62 @@ export async function evaluateSessionControls(
       lockWorkspaceInferenceControl(tx, workspaceId, lock),
     );
   }
-  const workspace =
-    options.workspaceControl ?? (await lockWorkspaceInferenceControl(db, workspaceId, lock));
   if (uniqueIds.length === 1) {
     const sessionId = uniqueIds[0]!;
-    const target = await loadSingleTargetControlRow(db, workspaceId, sessionId);
-    if (!target) {
-      throw new SessionMissingFromWorkspaceError(sessionId);
-    }
-    const stopping = target.hasChildren
-      ? ((await settlementAttemptCounts(db, workspaceId, uniqueIds)).get(sessionId) ??
-        NO_SETTLEMENT_ATTEMPTS)
-      : {
-          attemptCount: Number(target.attemptCount),
-          interruptionPendingCount: Number(target.interruptionPendingCount),
-          quiescencePendingCount: Number(target.quiescencePendingCount),
-        };
-    const stoppingCommands = target.hasChildren
-      ? ((await stoppingBackgroundCommandCounts(db, workspaceId, uniqueIds)).get(sessionId) ?? 0)
-      : Number(target.commandCount);
-    // A root's control node is already complete; nonroots retain the bounded
-    // recursive ancestry validation (including missing ancestors and cycles).
-    const ancestry =
+    // A lock is held before the session is read; without one they go together.
+    const held =
+      options.workspaceControl ??
+      (lock === "none" ? undefined : await lockWorkspaceInferenceControl(db, workspaceId, lock));
+    const control = await readSessionControl(db, workspaceId, sessionId, held);
+    if (!control) throw new SessionMissingFromWorkspaceError(sessionId);
+    return new Map([[sessionId, control]]);
+  }
+  const workspace =
+    options.workspaceControl ?? (await lockWorkspaceInferenceControl(db, workspaceId, lock));
+  return await evaluateTargetControls(db, workspaceId, uniqueIds, async () => workspace);
+}
+
+/**
+ * One session's control, or undefined when the workspace has no such session.
+ * It waits for the database once, and once more for a session with a parent or
+ * children. Without `held` it reads the workspace's row and locks nothing.
+ */
+export async function readSessionControl(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  held?: WorkspaceControlRow,
+): Promise<EffectiveSessionControl | undefined> {
+  return await readsTogether(async (tx, start) => {
+    const controlRows = held ? [held] : start(readWorkspaceControlRows(tx, workspaceId));
+    const target = await start(loadSingleTargetControlRow(tx, workspaceId, sessionId));
+    if (!target) return undefined;
+    const ids = [sessionId];
+    const { hasChildren } = target;
+    const [workspace, stopping, stoppingCommands, ancestry] = await Promise.all([
+      controlRows,
+      hasChildren ? start(settlementAttemptCounts(tx, workspaceId, ids)) : undefined,
+      hasChildren ? start(stoppingBackgroundCommandCounts(tx, workspaceId, ids)) : undefined,
+      // A root's control node is already complete; nonroots retain the bounded
+      // recursive ancestry validation (including missing ancestors and cycles).
       target.parentSessionId === null
         ? [target]
-        : await loadTargetAncestryRows(db, workspaceId, uniqueIds);
-    return new Map([
-      [
-        sessionId,
-        projectEffectiveControl(workspace, sessionId, ancestry, stopping, stoppingCommands),
-      ],
+        : start(loadTargetAncestryRows(tx, workspaceId, ids)),
     ]);
-  }
-  return await evaluateTargetControls(db, workspaceId, uniqueIds, async () => workspace);
+    return projectEffectiveControl(
+      requiredWorkspaceControl(workspaceId, workspace),
+      sessionId,
+      ancestry,
+      stopping
+        ? (stopping.get(sessionId) ?? NO_SETTLEMENT_ATTEMPTS)
+        : {
+            attemptCount: Number(target.attemptCount),
+            interruptionPendingCount: Number(target.interruptionPendingCount),
+            quiescencePendingCount: Number(target.quiescencePendingCount),
+          },
+      stoppingCommands ? (stoppingCommands.get(sessionId) ?? 0) : Number(target.commandCount),
+    );
+  })(db);
 }
 
 /** Several sessions' controls; the reads don't need each other and go out together. */

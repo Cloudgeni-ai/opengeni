@@ -233,7 +233,15 @@ function workspaceControlRowLock(
     `);
 }
 
-function requiredWorkspaceControl(
+/** The control row for a projection: no lock, and empty when there is none. */
+export function readWorkspaceControlRows(
+  db: Database,
+  workspaceId: string,
+): PromiseLike<WorkspaceControlRow[]> {
+  return workspaceControlRowLock(db, workspaceId, "none");
+}
+
+export function requiredWorkspaceControl(
   workspaceId: string,
   rows: WorkspaceControlRow[],
 ): WorkspaceControlRow {

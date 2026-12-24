@@ -141,6 +141,54 @@ export async function readSessionSkills(
   return new Map(rows.map((row) => [row.id, requireSessionSkills(row.id, row.skills)]));
 }
 
+type SessionEventCursor = Pick<
+  typeof schema.sessionEventCursors.$inferSelect,
+  "accountId" | "workspaceId" | "sessionId" | "lastSequence" | "activityAt" | "activityXid"
+> & { meaningfulSequence: number };
+
+/** The event cursors of these sessions, by session. */
+export async function readSessionEventCursors(
+  db: Database,
+  workspaceId: string,
+  sessionIds: readonly string[],
+): Promise<Map<string, SessionEventCursor>> {
+  const cursors = await db
+    .select({
+      accountId: schema.sessionEventCursors.accountId,
+      workspaceId: schema.sessionEventCursors.workspaceId,
+      sessionId: schema.sessionEventCursors.sessionId,
+      lastSequence: schema.sessionEventCursors.lastSequence,
+      meaningfulSequence: schema.sessionEventCursors.lastMeaningfulSequence,
+      activityAt: schema.sessionEventCursors.activityAt,
+      activityXid: schema.sessionEventCursors.activityXid,
+    })
+    .from(schema.sessionEventCursors)
+    .where(
+      and(
+        eq(schema.sessionEventCursors.workspaceId, workspaceId),
+        anyOf(schema.sessionEventCursors.sessionId, sessionIds),
+      ),
+    );
+  return new Map(cursors.map((cursor) => [cursor.sessionId, cursor]));
+}
+
+/** A session row with the sequence and activity its cursor records. */
+export function sessionRowAtCursor<Row extends Omit<SessionRow, "lastSequence">>(
+  row: Row,
+  cursors: ReadonlyMap<string, SessionEventCursor>,
+): Row & { lastSequence: number; meaningfulSequence: number } {
+  const cursor = cursors.get(row.id);
+  if (!cursor || cursor.accountId !== row.accountId || cursor.workspaceId !== row.workspaceId) {
+    throw new Error(`Session event cursor invariant failed for session ${row.id}`);
+  }
+  return {
+    ...row,
+    ...sessionActivityFromEventCursor(cursor, row),
+    lastSequence: cursor.lastSequence,
+    meaningfulSequence: cursor.meaningfulSequence,
+  };
+}
+
 /**
  * Public sequence remains cursor-authoritative. Attention has its own derived
  * meaningful frontier; raw deltas and housekeeping must not create unread dots.
@@ -163,39 +211,11 @@ export async function canonicalSessionRowsFromEventCursors<
   const sessionIds = [...new Set(rows.map((row) => row.id))];
   // One statement each, none needing another's rows.
   const [cursors, handledFailures, questionsWithAgent] = await Promise.all([
-    db
-      .select({
-        accountId: schema.sessionEventCursors.accountId,
-        workspaceId: schema.sessionEventCursors.workspaceId,
-        sessionId: schema.sessionEventCursors.sessionId,
-        lastSequence: schema.sessionEventCursors.lastSequence,
-        meaningfulSequence: schema.sessionEventCursors.lastMeaningfulSequence,
-        activityAt: schema.sessionEventCursors.activityAt,
-        activityXid: schema.sessionEventCursors.activityXid,
-      })
-      .from(schema.sessionEventCursors)
-      .where(
-        and(
-          eq(schema.sessionEventCursors.workspaceId, workspaceId),
-          anyOf(schema.sessionEventCursors.sessionId, sessionIds),
-        ),
-      ),
+    readSessionEventCursors(db, workspaceId, sessionIds),
     sessionIdsWithHandledFailure(db, workspaceId, rows),
     sessionIdsWithQuestionsWithAgent(db, workspaceId, rows),
   ]);
-  const cursorBySessionId = new Map(cursors.map((cursor) => [cursor.sessionId, cursor]));
-  const active = rows.map((row) => {
-    const cursor = cursorBySessionId.get(row.id);
-    if (!cursor || cursor.accountId !== row.accountId || cursor.workspaceId !== row.workspaceId) {
-      throw new Error(`Session event cursor invariant failed for session ${row.id}`);
-    }
-    return {
-      ...row,
-      ...sessionActivityFromEventCursor(cursor, row),
-      lastSequence: cursor.lastSequence,
-      meaningfulSequence: cursor.meaningfulSequence,
-    };
-  });
+  const active = rows.map((row) => sessionRowAtCursor(row, cursors));
   const canonical = (await withCurrentSessionInputWait(db, workspaceId, active)).map((row) => {
     return {
       ...row,
@@ -333,15 +353,19 @@ export async function sessionControlProjections(
   );
 }
 
-/** `Session.orgAgent` for a chat that runs an organization agent version. */
-async function sessionOrgAgentProjection(
+/**
+ * `Session.orgAgent` for a chat that runs an organization agent version, and
+ * undefined for any other. It changes a setting of the transaction while it
+ * reads, so no other read may be under way there.
+ */
+export async function sessionOrgAgentProjection(
   db: Database,
   row: Pick<
     typeof schema.sessions.$inferSelect,
     "accountId" | "workspaceId" | "agentId" | "agentVersion" | "agentOverrides"
   >,
-): Promise<Session["orgAgent"]> {
-  if (row.agentVersion == null || !row.agentId) return null;
+): Promise<Session["orgAgent"] | undefined> {
+  if (row.agentVersion == null || !row.agentId) return undefined;
   const agentId = row.agentId;
   const keys = await withRlsContext(
     db,
@@ -373,7 +397,6 @@ export async function mapSessionWithControl(
   archive: ReturnType<typeof mapSessionArchive> = mapSessionArchive(null),
   workspaceControl?: WorkspaceControlRow,
   tenancyViewer?: { subjectId: string },
-  presentation: "full" | "model_gate" = "full",
 ): Promise<Session> {
   const controls = await sessionControlProjections(db, row.workspaceId, [row.id], workspaceControl);
   const control = controls.get(row.id);
@@ -392,49 +415,74 @@ export async function mapSessionWithControl(
     archive,
     tenancyViewer,
   );
-  mapped.codexCurrentSelection = null;
-  mapped.dispatchWait = null;
-  if (row.agentVersion != null && row.agentId) {
-    mapped.orgAgent = await sessionOrgAgentProjection(db, row);
-  }
-  if (presentation === "model_gate") return mapped;
-  if (row.status === "queued" && row.activeTurnId === null && control.state === "active") {
-    // Read only the existing delivery ledger. Neither a claimed wake nor a
-    // Temporal acknowledgement proves that a worker has admitted a turn.
-    const [wake] = await db
-      .select({
-        wakeRevision: schema.sessionWorkflowWakeOutbox.wakeRevision,
-        deliveredRevision: schema.sessionWorkflowWakeOutbox.deliveredRevision,
-        attempts: schema.sessionWorkflowWakeOutbox.attempts,
-        nextAttemptAt: schema.sessionWorkflowWakeOutbox.nextAttemptAt,
-        lastError: schema.sessionWorkflowWakeOutbox.lastError,
-      })
-      .from(schema.sessionWorkflowWakeOutbox)
-      .where(
-        and(
-          eq(schema.sessionWorkflowWakeOutbox.workspaceId, row.workspaceId),
-          eq(schema.sessionWorkflowWakeOutbox.sessionId, row.id),
-        ),
-      )
-      .limit(1);
-    const pending = wake && wake.wakeRevision > wake.deliveredRevision;
-    mapped.dispatchWait = {
-      state: pending ? "pending" : wake ? "acknowledged" : "unavailable",
-      attempts: pending ? wake.attempts : 0,
-      nextAttemptAt: pending ? wake.nextAttemptAt.toISOString() : null,
-      lastError: pending ? wake.lastError : null,
-    };
-  }
-  // A selection belongs to the active turn; without one there is none to read.
-  const selections = row.activeTurnId
-    ? await getSubscriptionCoreCodexCurrentSelections(db, {
-        accountId: row.accountId,
-        workspaceId: row.workspaceId,
-        sessionIds: [row.id],
-      })
-    : null;
-  mapped.codexCurrentSelection = selections?.get(row.id) ?? null;
-  return mapped;
+  const orgAgent = await sessionOrgAgentProjection(db, row);
+  const dispatchWait = control.state === "active" ? await readSessionDispatchWait(db, row) : null;
+  const codexCurrentSelection = await sessionCodexSelection(
+    db,
+    row,
+    getSubscriptionCoreCodexCurrentSelections,
+  );
+  return withSessionFacts(mapped, { codexCurrentSelection, dispatchWait, orgAgent });
+}
+
+export type SessionFacts = Pick<Session, "codexCurrentSelection" | "dispatchWait"> & {
+  /** Undefined for a chat that runs no organization agent. */
+  orgAgent: Session["orgAgent"] | undefined;
+};
+
+/** Always in this order, so serialized sessions keep their bytes. */
+export function withSessionFacts(session: Session, facts: SessionFacts): Session {
+  session.codexCurrentSelection = facts.codexCurrentSelection;
+  session.dispatchWait = facts.dispatchWait;
+  if (facts.orgAgent !== undefined) session.orgAgent = facts.orgAgent;
+  return session;
+}
+
+/**
+ * Whether a queued chat's worker has been called. Counts only while its control
+ * is active. Read only the existing delivery ledger: neither a claimed wake nor
+ * a Temporal acknowledgement proves that a worker has admitted a turn.
+ */
+export async function readSessionDispatchWait(
+  db: Database,
+  row: Pick<SessionRow, "id" | "workspaceId" | "status" | "activeTurnId">,
+): Promise<Session["dispatchWait"]> {
+  if (row.status !== "queued" || row.activeTurnId !== null) return null;
+  const [wake] = await db
+    .select({
+      wakeRevision: schema.sessionWorkflowWakeOutbox.wakeRevision,
+      deliveredRevision: schema.sessionWorkflowWakeOutbox.deliveredRevision,
+      attempts: schema.sessionWorkflowWakeOutbox.attempts,
+      nextAttemptAt: schema.sessionWorkflowWakeOutbox.nextAttemptAt,
+      lastError: schema.sessionWorkflowWakeOutbox.lastError,
+    })
+    .from(schema.sessionWorkflowWakeOutbox)
+    .where(
+      and(
+        eq(schema.sessionWorkflowWakeOutbox.workspaceId, row.workspaceId),
+        eq(schema.sessionWorkflowWakeOutbox.sessionId, row.id),
+      ),
+    )
+    .limit(1);
+  const pending = wake && wake.wakeRevision > wake.deliveredRevision;
+  return {
+    state: pending ? "pending" : wake ? "acknowledged" : "unavailable",
+    attempts: pending ? wake.attempts : 0,
+    nextAttemptAt: pending ? wake.nextAttemptAt.toISOString() : null,
+    lastError: pending ? wake.lastError : null,
+  };
+}
+
+/** A selection belongs to the active turn; without one there is none to read. */
+export async function sessionCodexSelection(
+  db: Database,
+  row: Pick<SessionRow, "id" | "accountId" | "workspaceId" | "activeTurnId">,
+  read: typeof getSubscriptionCoreCodexCurrentSelections,
+): Promise<Session["codexCurrentSelection"]> {
+  if (!row.activeTurnId) return null;
+  const { accountId, workspaceId } = row;
+  const selections = await read(db, { accountId, workspaceId, sessionIds: [row.id] });
+  return selections.get(row.id) ?? null;
 }
 
 function mapSessionTenancy(

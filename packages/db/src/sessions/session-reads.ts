@@ -2,12 +2,25 @@ import type { Session, SessionToolPolicy, ToolRef } from "@opengeni/contracts";
 import { and, eq, inArray } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withSessionReadRls, withWorkspaceRls } from "../database";
+import { readsTogether } from "../database/reads-together";
+import { serializeEffectiveSessionControl } from "../session-control/discovery-control";
+import { readSessionControl } from "../session-control/effective-control";
+import { SessionMissingFromWorkspaceError } from "../session-control/errors";
+import { withEffectiveSessionPolicy } from "../session-execution-policy";
+import { readSubscriptionCoreCodexCurrentSelections } from "../subscriptions/session-selections";
+import { withCurrentSessionInputWait } from "./input-wait-state";
 import { sessionMcpServerMetadataForSessions } from "./mcp-servers";
 import {
-  canonicalSessionRowsFromEventCursors,
-  mapSessionWithControl,
+  mapSession,
+  readSessionDispatchWait,
+  readSessionEventCursors,
+  sessionCodexSelection,
+  sessionOrgAgentProjection,
+  sessionRowAtCursor,
   sessionRowWithSkillsColumns,
+  withSessionFacts,
 } from "./session-rows";
+import { sessionIdsWithHandledFailure, sessionIdsWithQuestionsWithAgent } from "./tree-stats";
 
 /** Read the canonical sequence without materializing the session presentation. */
 export async function getSessionEventSequence(
@@ -118,51 +131,98 @@ async function readSession(
   presentation: "full" | "model_gate",
 ): Promise<Session | null> {
   return await withSessionReadRls(db, { workspaceId, sharedRead: true }, async (scopedDb) => {
-    // The model gate returns only the model fields, so it leaves the Skill
-    // folders unread; a full read takes them from the same statement.
-    const sessionWhere = and(
-      eq(schema.sessions.workspaceId, workspaceId),
-      eq(schema.sessions.id, sessionId),
-    );
-    const [row] =
-      presentation === "full"
-        ? await scopedDb
-            .select(sessionRowWithSkillsColumns)
-            .from(schema.sessions)
-            .where(sessionWhere)
-            .limit(1)
-        : await scopedDb
-            .select()
-            .from(schema.sessions)
-            .where(sessionWhere)
-            .limit(1)
-            .then((rows) => rows.map((sessionRow) => ({ ...sessionRow, skills: [] })));
-    if (!row) return null;
-    // mapSessionWithControl applies the effective policy after loading control.
-    // Do not perform the same policy projection twice in this scoped read.
-    const [session] = await canonicalSessionRowsFromEventCursors(
-      scopedDb,
-      workspaceId,
-      [row],
-      false,
-    );
-    if (!session) throw new Error(`Session event cursor missing for session ${row.id}`);
-    const grouped =
-      presentation === "full"
-        ? await sessionMcpServerMetadataForSessions(scopedDb, workspaceId, [row.id])
-        : null;
-    return await mapSessionWithControl(
-      scopedDb,
-      session,
-      grouped?.get(row.id) ?? [],
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      presentation,
-    );
+    const read = await readSessionParts(workspaceId, sessionId, presentation)(scopedDb);
+    if (!read) return null;
+    const { row, session, facts } = read;
+    if (!facts) return session;
+    // Alone, after every other read: it changes a setting while it reads.
+    return withSessionFacts(session, {
+      ...facts,
+      orgAgent: await sessionOrgAgentProjection(scopedDb, row),
+    });
   });
+}
+
+/**
+ * Everything a chat's `Session` is made of, waiting for the database twice: for
+ * what its id finds, and then for what the row says to look for. The model gate
+ * needs the canonical control, policy and row, but none of the decorations.
+ */
+function readSessionParts(
+  workspaceId: string,
+  sessionId: string,
+  presentation: "full" | "model_gate",
+) {
+  const full = presentation === "full";
+  return readsTogether(async (tx, start) => {
+    const controlled = start(readSessionControl(tx, workspaceId, sessionId));
+    const [stored, cursors, servers] = await Promise.all([
+      start(readSessionRow(tx, workspaceId, sessionId, full)),
+      start(readSessionEventCursors(tx, workspaceId, [sessionId])),
+      full ? start(sessionMcpServerMetadataForSessions(tx, workspaceId, [sessionId])) : undefined,
+    ]);
+    if (!stored) return null;
+    const row = sessionRowAtCursor(stored, cursors);
+    // The control of a chat with a parent or children takes a second question,
+    // so only what depends on it waits for it.
+    const dispatchWaitOnceControlled = async () => {
+      const control = await controlled;
+      return full && control?.state === "active"
+        ? await start(readSessionDispatchWait(tx, row))
+        : null;
+    };
+    const [policy, waiting, failures, questions, codexCurrentSelection, control, dispatchWait] =
+      await Promise.all([
+        start(withEffectiveSessionPolicy(tx, workspaceId, [row])),
+        full ? start(withCurrentSessionInputWait(tx, workspaceId, [row])) : [row],
+        full ? start(sessionIdsWithHandledFailure(tx, workspaceId, [row])) : undefined,
+        full ? start(sessionIdsWithQuestionsWithAgent(tx, workspaceId, [row])) : undefined,
+        full
+          ? start(sessionCodexSelection(tx, row, readSubscriptionCoreCodexCurrentSelections))
+          : null,
+        controlled,
+        dispatchWaitOnceControlled(),
+      ]);
+    // Deleted since its row was read.
+    if (!control) throw new SessionMissingFromWorkspaceError(row.id);
+    const session = mapSession(
+      {
+        ...waiting[0]!,
+        model: policy[0]!.model,
+        reasoningEffort: policy[0]!.reasoningEffort,
+        latencyMode: policy[0]!.latencyMode,
+        ...(failures?.has(row.id) ? { failureHandled: true } : {}),
+        ...(questions?.has(row.id) ? { questionWithAgent: true } : {}),
+      },
+      serializeEffectiveSessionControl(control),
+      servers?.get(row.id) ?? [],
+    );
+    return { row, session, facts: full ? { dispatchWait, codexCurrentSelection } : null };
+  });
+}
+
+/** The model gate returns only the model fields, so it leaves the Skill folders
+ * unread; a full read takes them from the same statement. */
+async function readSessionRow(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  withSkills: boolean,
+) {
+  const where = and(
+    eq(schema.sessions.workspaceId, workspaceId),
+    eq(schema.sessions.id, sessionId),
+  );
+  if (withSkills) {
+    const [row] = await db
+      .select(sessionRowWithSkillsColumns)
+      .from(schema.sessions)
+      .where(where)
+      .limit(1);
+    return row;
+  }
+  const [row] = await db.select().from(schema.sessions).where(where).limit(1);
+  return row ? { ...row, skills: [] } : undefined;
 }
 
 /** Immutable creation evidence for scheduled-session binding checks, never continuation defaults. */
