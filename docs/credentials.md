@@ -393,24 +393,11 @@ With lazy sandbox start, a first use by the patch or image tool gets the error
 as its result; the turn stops at its first shell command. Nothing runs in the
 sandbox in between.
 
-Limits that remain:
-
-- While a background command of the same chat runs on that box, or a person's
-  terminal of that chat is open there, the turn keeps what a normal turn end
-  hands over: the last written Azure and GCP sign-in files and the Azure CLI
-  sign-in. Environment values and all other files go. The turn checks again each
-  time it prepares the sandbox, and otherwise the next turn removes the rest. A
-  command on Opengeni compute keeps no files after its turn, here as at a normal
-  turn end.
-- A terminal command that starts just before the removal can lose the files of
-  the turn that ended.
-- Until that next turn, a person's own terminal and file access to the sandbox
-  can still use the files.
-- Only this folder is checked, not copies a command made elsewhere.
-- Chats that share a sandbox clean up only their own files.
-- Files in a sandbox that no turn uses again stay until the sandbox goes.
-- With `OPENGENI_SANDBOX_OWNERSHIP_ENABLED=false`, a turn without credentials
-  does not check for files from an earlier turn.
+While a command of the chat still runs in the sandbox, the turn keeps only what
+a normal turn end hands over to it, and checks again each time it prepares the
+sandbox. A command on Opengeni compute keeps no files after its turn, here as at
+a normal turn end. Chats that share a sandbox clean up only their own files. The
+check needs `OPENGENI_SANDBOX_OWNERSHIP_ENABLED`.
 
 ### AWS
 
