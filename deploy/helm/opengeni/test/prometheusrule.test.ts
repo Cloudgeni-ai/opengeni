@@ -305,6 +305,10 @@ describe("turn-capacity Prometheus alerts", () => {
         ["opengeni_turn_worker_death_recoveries_total", 'outcome="exhausted"'],
       ],
       [
+        "OpenGeniTurnReturnedAttemptsExhausted",
+        ["opengeni_turn_returned_attempt_recoveries_total", 'outcome="exhausted"'],
+      ],
+      [
         "OpenGeniModelCallFailureRatioHigh",
         ["opengeni_model_calls_total", 'outcome="failed"', "sum by (provider)"],
       ],
@@ -416,9 +420,10 @@ describe("turn-capacity Prometheus alerts", () => {
       [
         "OpenGeniHandoffAttachRefused",
         [
-          "opengeni_http_requests_total",
-          '(browser|computer)-sessions/:[A-Za-z]+/attachments"',
-          'status=~"4.."',
+          "opengeni_interaction_operations_total",
+          'operation="attach",mode="human"',
+          'outcome=~"failed|denied"',
+          'outcome!="stale"',
         ],
       ],
       [
@@ -426,7 +431,7 @@ describe("turn-capacity Prometheus alerts", () => {
         [
           "opengeni_interaction_operations_total",
           'outcome=~"failed|denied|outcome_unknown"',
-          'reason!~"destination_.+|locator_.+|invalid_action"',
+          'reason!~"destination_.+|locator_.+|invalid_action",mode!="automated"',
         ],
       ],
       [

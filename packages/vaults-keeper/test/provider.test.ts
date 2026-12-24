@@ -957,6 +957,55 @@ describe("writes", () => {
     expect(upstream.code).toBe("provider_conflict");
   });
 
+  test("a field without an id never changes a listed one that holds a value", async () => {
+    const { fake, provider, rw } = await world();
+    const { uid: door } = fake.addRecord(
+      rw,
+      loginData("Door", {
+        custom: [{ type: "secret", label: "pin", value: ["b"] }],
+        notes: "keep",
+      }),
+    );
+    const write = (field: Parameters<typeof provider.writeItem>[2]["fields"][number]) =>
+      provider.writeItem(ctx(), rw, {
+        externalItemId: door,
+        name: "Door",
+        type: "login",
+        websites: ["https://login.example.test"],
+        fields: [field],
+      });
+    for (const name of ["pin", "password", "notes"]) {
+      for (const change of [{ value: "new" }, { remove: true as const }]) {
+        const error = await errorOf(write({ name, kind: "concealed", ...change }));
+        expect(error.code).toBe("provider_conflict");
+      }
+    }
+    const gone = await errorOf(
+      write({ externalFieldId: "c:pin#2", name: "pin", kind: "concealed", value: "new" }),
+    );
+    expect(gone.code).toBe("provider_not_found");
+    const record = fake.records.get(door)!;
+    expect(record.data.custom).toEqual([{ type: "secret", label: "pin", value: ["b"] }]);
+    expect(record.data.notes).toBe("keep");
+    // An empty standard field is filled.
+    const { uid: empty } = fake.addRecord(
+      rw,
+      loginData("Empty", { fields: [{ type: "password", value: [] }], custom: [] }),
+    );
+    await provider.writeItem(ctx(), rw, {
+      externalItemId: empty,
+      name: "Empty",
+      type: "login",
+      websites: [],
+      fields: [{ name: "password", kind: "concealed", value: "first" }],
+    });
+    expect(
+      (fake.records.get(empty)!.data.fields as Array<{ type: string; value: unknown[] }>).find(
+        (field) => field.type === "password",
+      )!.value,
+    ).toEqual(["first"]);
+  });
+
   test("structured fields are patched part by part; read-only folders refuse updates", async () => {
     const { fake, provider, rw, login } = await world();
     await provider.writeItem(ctx(), rw, {

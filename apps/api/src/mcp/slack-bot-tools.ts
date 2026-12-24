@@ -120,20 +120,133 @@ export function slackBotFileContentResult(
   };
 }
 
+const slackBotListChannelsInput = {
+  connectionId: z4.string().uuid().optional(),
+  cursor: z4.string().max(1024).optional(),
+  limit: z4.number().int().min(1).max(200).optional(),
+};
+
+const slackBotChannelHistoryInput = {
+  connectionId: z4.string().uuid().optional(),
+  channelId: z4.string().min(1).max(64),
+  cursor: z4.string().max(1024).optional(),
+  limit: z4.number().int().min(1).max(100).optional(),
+};
+
+const slackBotThreadRepliesInput = {
+  connectionId: z4.string().uuid().optional(),
+  channelId: z4.string().min(1).max(64),
+  threadTimestamp: z4.string().min(1).max(64),
+  cursor: z4.string().max(1024).optional(),
+  limit: z4.number().int().min(1).max(100).optional(),
+};
+
+const slackBotListUsersInput = {
+  connectionId: z4.string().uuid().optional(),
+  cursor: z4.string().max(1024).optional(),
+  limit: z4.number().int().min(1).max(200).optional(),
+};
+
+const slackBotListFilesInput = {
+  connectionId: z4.string().uuid().optional(),
+  channelId: z4.string().min(1).max(64),
+  cursor: z4.string().max(1024).optional(),
+  limit: z4.number().int().min(1).max(200).optional(),
+};
+
+const slackBotFileInfoInput = {
+  connectionId: z4.string().uuid().optional(),
+  channelId: z4.string().min(1).max(64),
+  fileId: z4.string().min(1).max(64),
+  parentFileId: z4.string().min(1).max(64).optional(),
+};
+
+const slackBotFileContentInput = {
+  connectionId: z4.string().uuid().optional(),
+  channelId: z4.string().min(1).max(64),
+  fileId: z4.string().min(1).max(64),
+  parentFileId: z4.string().min(1).max(64).optional(),
+  offset: z4.number().int().min(0).max(4_000_000).optional(),
+};
+
+const slackBotUploadFileInput = { fileId: z4.string().uuid(), operationId: z4.string().uuid() };
+
+const slackAgentHandoffInput = {
+  agent: z4.string().min(1).max(120),
+  note: z4
+    .string()
+    .max(1000)
+    .optional()
+    .describe("Context the other agent needs; it starts a new chat and can't see this one."),
+  reason: z4.string().max(500).optional().describe("Why, in a few words. Logged only."),
+};
+
+const slackAgentSuggestInput = { agent: z4.string().min(1).max(120) };
+
+const slackAgentChatsInput = { limit: z4.number().int().min(1).max(50).optional() };
+
+const slackAgentProposeInput = {
+  name: z4.string().min(1).max(80),
+  description: z4.string().min(1).max(200),
+  instructions: z4.string().max(CARD_INSTRUCTIONS_MAX_CHARS).optional(),
+  workspace: z4.string().min(1).max(200).optional(),
+  avatar: AvatarInput.unwrap().unwrap(),
+};
+
+const slackBotPrepareMessageInput = {
+  connectionId: z4.string().uuid().optional(),
+  // Person ids share channelId so that a server on the previous release,
+  // which allows only C/G here, refuses a direct message instead of
+  // dropping an unknown field and using a schedule's saved channel.
+  channelId: z4
+    .string()
+    .regex(/^[CGUW][A-Z0-9]{2,63}$/)
+    .optional(),
+  text: z4.string().min(1).max(40_000),
+  threadTimestamp: z4
+    .string()
+    .regex(/^\d{1,20}\.\d{1,12}$/)
+    .optional(),
+};
+
+const slackBotSendPreparedMessageInput = { messageId: z4.string().uuid() };
+
+const slackBotDeleteMessageInput = {
+  connectionId: z4.string().uuid().optional(),
+  operationId: z4.string().uuid(),
+  channelId: z4.string().min(1).max(64),
+  timestamp: z4.string().min(1).max(64),
+};
+
+const slackBotFileContentOutput = {
+  kind: z4.enum(["text", "image"]),
+  fileId: z4.string(),
+  contentType: z4.string(),
+  content: z4.string().nullable(),
+  sizeBytes: z4.number().int().nullable(),
+  nextOffset: z4.number().int().nullable(),
+};
+
 export function registerSlackBotTools(
   server: McpServer,
   deps: ApiRouteDeps,
   grant: AccessGrant,
   sessionId: string | null,
   json: JsonResult,
+  onAccountUse?: (account: string) => void,
 ): void {
-  const connectionFor = (connectionId?: string) =>
-    resolveSlackBotConnectionForTool({
+  const connectionFor = async (connectionId?: string) => {
+    const resolved = await resolveSlackBotConnectionForTool({
       db: deps.db,
       grant,
       sessionId,
       ...(connectionId ? { requestedConnectionId: connectionId } : {}),
     });
+    // The account is the bot in its Slack team; several connections can hold it.
+    const { slackTeamId, botId, botUserId } = resolved.metadata;
+    onAccountUse?.(`${slackTeamId}:${botId}:${botUserId}`);
+    return resolved;
+  };
   const clientOf = (resolved: Awaited<ReturnType<typeof connectionFor>>) =>
     createOpenGeniSlackBotClient(
       {
@@ -173,11 +286,7 @@ export function registerSlackBotTools(
     {
       description:
         "List public and bot-visible private Slack channels through the workspace-shared Slack bot. isMember identifies channels the bot may read/post in; the bot never joins channels automatically.",
-      inputSchema: {
-        connectionId: z4.string().uuid().optional(),
-        cursor: z4.string().max(1024).optional(),
-        limit: z4.number().int().min(1).max(200).optional(),
-      },
+      inputSchema: slackBotListChannelsInput,
     },
     async ({ connectionId, cursor, limit }) =>
       json(
@@ -198,12 +307,7 @@ export function registerSlackBotTools(
     {
       description:
         "Read Slack channel history as the workspace-shared Slack bot. Public and private channels both require bot membership; invite the bot to private channels first.",
-      inputSchema: {
-        connectionId: z4.string().uuid().optional(),
-        channelId: z4.string().min(1).max(64),
-        cursor: z4.string().max(1024).optional(),
-        limit: z4.number().int().min(1).max(100).optional(),
-      },
+      inputSchema: slackBotChannelHistoryInput,
     },
     async ({ connectionId, channelId, cursor, limit }) => {
       const reader = await readerFor(connectionId, { channelId });
@@ -222,13 +326,7 @@ export function registerSlackBotTools(
     {
       description:
         "Read a Slack thread as the workspace-shared Slack bot. Pass the channel ID and the parent message timestamp returned by channel history. The result includes the parent followed by its replies.",
-      inputSchema: {
-        connectionId: z4.string().uuid().optional(),
-        channelId: z4.string().min(1).max(64),
-        threadTimestamp: z4.string().min(1).max(64),
-        cursor: z4.string().max(1024).optional(),
-        limit: z4.number().int().min(1).max(100).optional(),
-      },
+      inputSchema: slackBotThreadRepliesInput,
     },
     async ({ connectionId, channelId, threadTimestamp, cursor, limit }) => {
       const reader = await readerFor(connectionId, { channelId, threadTimestamp });
@@ -252,11 +350,7 @@ export function registerSlackBotTools(
     "slack_bot_list_users",
     {
       description: "List Slack workspace users through the workspace-shared Slack bot.",
-      inputSchema: {
-        connectionId: z4.string().uuid().optional(),
-        cursor: z4.string().max(1024).optional(),
-        limit: z4.number().int().min(1).max(200).optional(),
-      },
+      inputSchema: slackBotListUsersInput,
     },
     async ({ connectionId, cursor, limit }) =>
       json(
@@ -274,12 +368,7 @@ export function registerSlackBotTools(
     {
       description:
         "List Slack files and canvases shared with a channel where the workspace-shared Slack bot is already a member.",
-      inputSchema: {
-        connectionId: z4.string().uuid().optional(),
-        channelId: z4.string().min(1).max(64),
-        cursor: z4.string().max(1024).optional(),
-        limit: z4.number().int().min(1).max(200).optional(),
-      },
+      inputSchema: slackBotListFilesInput,
     },
     async ({ connectionId, channelId, cursor, limit }) => {
       const reader = await readerFor(connectionId, { channelId });
@@ -298,12 +387,7 @@ export function registerSlackBotTools(
     {
       description:
         "Read safe metadata for a Slack file or canvas shared with a channel where the workspace-shared Slack bot is already a member. For an embedded huddle transcript, also pass the shared canvas file ID as parentFileId so the indirect share can be verified.",
-      inputSchema: {
-        connectionId: z4.string().uuid().optional(),
-        channelId: z4.string().min(1).max(64),
-        fileId: z4.string().min(1).max(64),
-        parentFileId: z4.string().min(1).max(64).optional(),
-      },
+      inputSchema: slackBotFileInfoInput,
     },
     async ({ connectionId, channelId, fileId, parentFileId }) => {
       const reader = await readerFor(connectionId, { channelId });
@@ -322,21 +406,8 @@ export function registerSlackBotTools(
     {
       description:
         "Read a bounded page of text or view a PNG, JPEG, or WebP image from a Slack file shared with a channel where the workspace-shared Slack bot is already a member. Use the file ID from thread replies to view images in earlier thread messages. Images are returned as viewable content, only when directly shared to a non-shared channel, up to 640 KiB; offset must be 0. For an embedded huddle transcript, also pass the shared canvas file ID as parentFileId so the channel-to-canvas-to-transcript chain can be verified. Slack may still restrict a huddle transcript body to participants; that returns huddle_transcript_requires_participant_access. Private Slack URLs and credentials are never returned. Continue with nextOffset for truncated text.",
-      inputSchema: {
-        connectionId: z4.string().uuid().optional(),
-        channelId: z4.string().min(1).max(64),
-        fileId: z4.string().min(1).max(64),
-        parentFileId: z4.string().min(1).max(64).optional(),
-        offset: z4.number().int().min(0).max(4_000_000).optional(),
-      },
-      outputSchema: {
-        kind: z4.enum(["text", "image"]),
-        fileId: z4.string(),
-        contentType: z4.string(),
-        content: z4.string().nullable(),
-        sizeBytes: z4.number().int().nullable(),
-        nextOffset: z4.number().int().nullable(),
-      },
+      inputSchema: slackBotFileContentInput,
+      outputSchema: slackBotFileContentOutput,
     },
     async ({ connectionId, channelId, fileId, parentFileId, offset }) => {
       const reader = await readerFor(connectionId, { channelId });
@@ -355,7 +426,7 @@ export function registerSlackBotTools(
     {
       description:
         "Upload one explicitly selected retained workspace file (including generated images) into this session's existing Slack task thread as the workspace Slack bot. Use the file/artifact UUID returned by sandbox_file_publish or image generation. No channel or URL is accepted. Generate one operationId UUID per intended delivery and reuse the same operationId on every retry, including unknown outcomes; never start a replacement delivery to retry. Requires the bot's optional files:write scope: a Slack administrator must apply the bot manifest and reinstall an older bot, not connect a personal Slack account. Nonempty files up to 25 MiB; personal files stay in private task threads. Does not automatically upload files merely because they appear in a message.",
-      inputSchema: { fileId: z4.string().uuid(), operationId: z4.string().uuid() },
+      inputSchema: slackBotUploadFileInput,
     },
     async ({ fileId, operationId }) => {
       if (!sessionId) throw new ToolRefusal("File upload requires an existing Slack task session");
@@ -383,15 +454,7 @@ export function registerSlackBotTools(
     {
       description:
         "Pass this Slack request to the agent the person asked for by name; it answers in the same thread. After status passed_on, make your entire final response exactly NO_REPLY.",
-      inputSchema: {
-        agent: z4.string().min(1).max(120),
-        note: z4
-          .string()
-          .max(1000)
-          .optional()
-          .describe("Context the other agent needs; it starts a new chat and can't see this one."),
-        reason: z4.string().max(500).optional().describe("Why, in a few words. Logged only."),
-      },
+      inputSchema: slackAgentHandoffInput,
     },
     async ({ agent, note, reason }) => {
       if (!sessionId)
@@ -406,7 +469,7 @@ export function registerSlackBotTools(
     {
       description:
         "After answering yourself, name the agent that handles requests like this one; a button to ask it is added under your answer. Don't mention the suggestion.",
-      inputSchema: { agent: z4.string().min(1).max(120) },
+      inputSchema: slackAgentSuggestInput,
     },
     async ({ agent }) => {
       if (!sessionId)
@@ -421,7 +484,7 @@ export function registerSlackBotTools(
     {
       description:
         "List this agent's other recent shared chats, newest first. Read one with session_events.",
-      inputSchema: { limit: z4.number().int().min(1).max(50).optional() },
+      inputSchema: slackAgentChatsInput,
     },
     async ({ limit }) => {
       if (!sessionId) throw new ToolRefusal("Listing agent chats requires an agent's chat");
@@ -434,13 +497,7 @@ export function registerSlackBotTools(
     "slack_agent_propose",
     {
       description: SLACK_AGENT_PROPOSE_TOOL_DESCRIPTION,
-      inputSchema: {
-        name: z4.string().min(1).max(80),
-        description: z4.string().min(1).max(200),
-        instructions: z4.string().max(CARD_INSTRUCTIONS_MAX_CHARS).optional(),
-        workspace: z4.string().min(1).max(200).optional(),
-        avatar: AvatarInput.unwrap().unwrap(),
-      },
+      inputSchema: slackAgentProposeInput,
     },
     async ({ name, description, instructions, workspace, avatar }) => {
       if (!sessionId)
@@ -472,21 +529,7 @@ export function registerSlackBotTools(
     {
       description:
         "Prepare a message as the workspace Slack bot, never as a personal Slack account. Supply channelId (a person's user ID sends them a direct message) and, if multiple bots are available, connectionId. Scheduled and interactive work use the same capability. Older schedules may omit both to use their saved destination. Nothing is sent until slack_bot_send_prepared_message is called with the returned messageId. Reuse that messageId for retries. Bot membership and organization sharing are checked when sending.",
-      inputSchema: {
-        connectionId: z4.string().uuid().optional(),
-        // Person ids share channelId so that a server on the previous release,
-        // which allows only C/G here, refuses a direct message instead of
-        // dropping an unknown field and using a schedule's saved channel.
-        channelId: z4
-          .string()
-          .regex(/^[CGUW][A-Z0-9]{2,63}$/)
-          .optional(),
-        text: z4.string().min(1).max(40_000),
-        threadTimestamp: z4
-          .string()
-          .regex(/^\d{1,20}\.\d{1,12}$/)
-          .optional(),
-      },
+      inputSchema: slackBotPrepareMessageInput,
     },
     async ({ text, threadTimestamp, channelId, connectionId }) => {
       await authorizeBotPost();
@@ -518,7 +561,7 @@ export function registerSlackBotTools(
     {
       description:
         "Send a message prepared by slack_bot_prepare_message in this chat, exactly as saved, as the workspace Slack bot. If a send is interrupted or its outcome is unclear, retry with the same messageId: the send checks Slack and never posts the same message twice. Do not prepare a new message just to retry.",
-      inputSchema: { messageId: z4.string().uuid() },
+      inputSchema: slackBotSendPreparedMessageInput,
     },
     async ({ messageId }) => {
       await authorizeBotPost();
@@ -542,12 +585,7 @@ export function registerSlackBotTools(
     {
       description:
         "Delete a message authored by the workspace-shared Slack bot. Pass the channel ID and exact message timestamp returned by a prior post or channel/thread read. Generate one operationId UUID per intended deletion and reuse it on every retry, including after an unknown outcome. Slack refuses deletion of messages not authored by this bot.",
-      inputSchema: {
-        connectionId: z4.string().uuid().optional(),
-        operationId: z4.string().uuid(),
-        channelId: z4.string().min(1).max(64),
-        timestamp: z4.string().min(1).max(64),
-      },
+      inputSchema: slackBotDeleteMessageInput,
     },
     async ({ connectionId, operationId, channelId, timestamp }) =>
       json(

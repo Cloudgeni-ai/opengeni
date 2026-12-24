@@ -3104,6 +3104,9 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/codemode/catalog",
     "request": [],
+    "query": [
+      "tool"
+    ],
     "response": []
   },
   {
@@ -4170,6 +4173,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "ConsoleSummary"
     ]
+  },
+  {
+    "id": "getDecisionCardSettings",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/decision-card-settings",
+    "request": [],
+    "response": [
+      "DecisionCardSettings"
+    ],
+    "permission": "sessions:read"
   },
   {
     "id": "getDocumentBase",
@@ -7356,7 +7369,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "Session",
       "SessionListEntryResponse",
-      "SessionListResponse"
+      "SessionListResponse",
+      "SessionProjectChatsResponse"
     ],
     "permission": "sessions:read"
   },
@@ -10663,6 +10677,18 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [],
     "permission": "connections:write"
+  },
+  {
+    "id": "setDecisionCardSettings",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/decision-card-settings",
+    "request": [
+      "DecisionCardSettings"
+    ],
+    "response": [
+      "DecisionCardSettings"
+    ],
+    "permission": "sessions:read"
   },
   {
     "id": "setMemberAllowance",

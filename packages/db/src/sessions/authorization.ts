@@ -7,12 +7,21 @@ import type {
 } from "@opengeni/contracts";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, rawRows, withWorkspaceRls, readInWorkspace } from "../database";
+import {
+  type Database,
+  rawRows,
+  readInWorkspace,
+  withSessionReadRls,
+  withWorkspaceRls,
+} from "../database";
 import { externalLinkWorkSnapshotIsLive } from "../external-link-work";
-import type { MemoryAgentScope } from "../memory-domain";
+import {
+  type PrivateSubjectId,
+  privateSubjectFromRow,
+  privateSubjectSql,
+} from "../private-subject";
 import type { SlackInteraction } from "../slack/installations";
 import { initiatorFromStorage } from "../turn-initiator";
-import { getActiveSessionTurnForExecution } from "./turns";
 
 /** The stored audience of a chat this request can already see, or null. */
 export async function getVisibleSessionTenancyVisibility(
@@ -112,6 +121,45 @@ export function sessionMemoryScopeFromRow(
   return row.memoryScope === "user" || row.memoryScope === "off" ? row.memoryScope : "workspace";
 }
 
+const sessionAuthorityColumns = {
+  sessionId: schema.sessions.id,
+  rootSessionId: schema.sessions.rootSessionId,
+  visibility: schema.sessions.visibility,
+  authorityEpoch: schema.sessions.authorityEpoch,
+  ownerSubjectId: schema.sessions.ownerSubjectId,
+  siteId: schema.sessions.siteId,
+  siteAccessRootId: schema.sessions.siteAccessRootId,
+  siteViewerPrincipal: schema.sessions.siteViewerPrincipal,
+  siteOwnerSubjectId: schema.sessions.siteOwnerSubjectId,
+  agentAccess: schema.sessions.agentAccess,
+  scopeSubjectId: schema.sessions.scopeSubjectId,
+  memoryScope: schema.sessions.memoryScope,
+};
+
+function sessionAuthorityFromRow(
+  row: Pick<
+    typeof schema.sessions.$inferSelect,
+    Exclude<keyof typeof sessionAuthorityColumns, "sessionId">
+  > & {
+    sessionId: string;
+  },
+): SessionAuthorityProjection {
+  return {
+    sessionId: row.sessionId,
+    authorityEpoch: row.authorityEpoch,
+    rootSessionId: row.rootSessionId,
+    visibility: row.visibility as SessionAuthorityProjection["visibility"],
+    ownerSubjectId: row.ownerSubjectId ?? null,
+    siteId: row.siteId ?? null,
+    siteAccessRootId: row.siteAccessRootId ?? null,
+    siteViewerPrincipal: row.siteViewerPrincipal ?? null,
+    siteOwnerSubjectId: row.siteOwnerSubjectId ?? null,
+    agentAccess: sessionAgentAccessFromRow(row),
+    scopeSubjectId: sessionEndUserFromRow(row),
+    memoryScope: sessionMemoryScopeFromRow(row),
+  };
+}
+
 export async function getSessionAuthorityProjection(
   db: Database,
   workspaceId: string,
@@ -123,6 +171,50 @@ export async function getSessionAuthorityProjection(
   );
 }
 
+/**
+ * One chat's authority at turn start, and in the same statement whose private
+ * things the turn may read ({@link privateSubjectSql}): the person it works
+ * for, or null when it works for nobody or they have left the workspace.
+ */
+export async function getTurnAuthorityProjection(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sessionId: string;
+    initiatingHumanSubjectId: string | null;
+  },
+): Promise<{
+  authority: SessionAuthorityProjection;
+  privateSubject: PrivateSubjectId | null;
+} | null> {
+  return await readInWorkspace(db, input.workspaceId, async (scopedDb) => {
+    const [row] = await scopedDb
+      .select({
+        ...sessionAuthorityColumns,
+        privateSubject: sql<string | null>`${privateSubjectSql({
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          subjectId: sql`${input.initiatingHumanSubjectId}::text`,
+        })}`,
+      })
+      .from(schema.sessions)
+      .where(
+        and(
+          eq(schema.sessions.workspaceId, input.workspaceId),
+          eq(schema.sessions.id, input.sessionId),
+        ),
+      )
+      .limit(1);
+    return row
+      ? {
+          authority: sessionAuthorityFromRow(row),
+          privateSubject: privateSubjectFromRow(row.privateSubject),
+        }
+      : null;
+  });
+}
+
 /** One live RLS read for a response window; absent and hidden rows stay absent. */
 export async function getSessionAuthorityProjections(
   db: Database,
@@ -132,20 +224,7 @@ export async function getSessionAuthorityProjections(
   if (sessionIds.length === 0) return new Map();
   return await readInWorkspace(db, workspaceId, async (scopedDb) => {
     const rows = await scopedDb
-      .select({
-        sessionId: schema.sessions.id,
-        rootSessionId: schema.sessions.rootSessionId,
-        visibility: schema.sessions.visibility,
-        authorityEpoch: schema.sessions.authorityEpoch,
-        ownerSubjectId: schema.sessions.ownerSubjectId,
-        siteId: schema.sessions.siteId,
-        siteAccessRootId: schema.sessions.siteAccessRootId,
-        siteViewerPrincipal: schema.sessions.siteViewerPrincipal,
-        siteOwnerSubjectId: schema.sessions.siteOwnerSubjectId,
-        agentAccess: schema.sessions.agentAccess,
-        scopeSubjectId: schema.sessions.scopeSubjectId,
-        memoryScope: schema.sessions.memoryScope,
-      })
+      .select(sessionAuthorityColumns)
       .from(schema.sessions)
       .where(
         and(
@@ -153,25 +232,7 @@ export async function getSessionAuthorityProjections(
           inArray(schema.sessions.id, [...new Set(sessionIds)]),
         ),
       );
-    return new Map(
-      rows.map((row) => [
-        row.sessionId,
-        {
-          sessionId: row.sessionId,
-          authorityEpoch: row.authorityEpoch,
-          rootSessionId: row.rootSessionId,
-          visibility: row.visibility as SessionAuthorityProjection["visibility"],
-          ownerSubjectId: row.ownerSubjectId ?? null,
-          siteId: row.siteId ?? null,
-          siteAccessRootId: row.siteAccessRootId ?? null,
-          siteViewerPrincipal: row.siteViewerPrincipal ?? null,
-          siteOwnerSubjectId: row.siteOwnerSubjectId ?? null,
-          agentAccess: sessionAgentAccessFromRow(row),
-          scopeSubjectId: sessionEndUserFromRow(row),
-          memoryScope: sessionMemoryScopeFromRow(row),
-        },
-      ]),
-    );
+    return new Map(rows.map((row) => [row.sessionId, sessionAuthorityFromRow(row)]));
   });
 }
 
@@ -213,6 +274,11 @@ export type SessionAuthorizationCallerFacts = {
     initiator: TurnInitiator;
     initiatorContext: TurnInitiatorContext;
     initiatingHumanSubjectId: string | null;
+    /**
+     * Whose private things this request may read: the person the turn works
+     * for, or null when it works for nobody or they have left the workspace.
+     */
+    privateSubject: PrivateSubjectId | null;
   } | null;
 };
 
@@ -271,7 +337,7 @@ export async function getSessionAuthorizationFactsBatch(
   const requestedSessionIds = [...new Set(input.sessionIds)];
   const callerSessionId = input.caller?.sessionId ?? null;
   const attemptId = input.caller?.attemptId ?? null;
-  return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+  return await withSessionReadRls(db, { workspaceId: input.workspaceId }, async (scopedDb) => {
     const rows = await rawRows<{
       requested_session_index: number | string;
       target_id: string | null;
@@ -301,6 +367,7 @@ export async function getSessionAuthorizationFactsBatch(
       turn_initiator_subject_id: string | null;
       turn_initiator_context: TurnInitiatorContext | null;
       turn_initiating_human_subject_id: string | null;
+      turn_private_subject: string | null;
       turn_link_snapshot: unknown;
     }>(
       scopedDb,
@@ -334,6 +401,13 @@ export async function getSessionAuthorizationFactsBatch(
           turn.initiator_subject_id as turn_initiator_subject_id,
           turn.initiator_context as turn_initiator_context,
           turn.initiating_human_subject_id as turn_initiating_human_subject_id,
+          -- The caller is the same on every row: ask about its person once.
+          case when anchor.ordinality = 1 then ${privateSubjectSql({
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            subjectId: sql`coalesce(turn.initiating_human_subject_id,
+              case when turn.initiator_kind = 'subject' then turn.initiator_subject_id end)`,
+          })} end as turn_private_subject,
           link.canonical_snapshot as turn_link_snapshot
         from unnest(array[${sql.join(
           requestedSessionIds.map((id) => sql`${id}`),
@@ -375,6 +449,9 @@ export async function getSessionAuthorizationFactsBatch(
       `,
     );
     const results = new Map<string, SessionAuthorizationFacts>();
+    const privateSubject = privateSubjectFromRow(
+      rows.find((row) => Number(row.requested_session_index) === 1)?.turn_private_subject,
+    );
     // Linked-identity checks may create savepoints on this same scoped handle.
     // Never overlap them, and keep each check live rather than caching it.
     for (const row of rows) {
@@ -449,55 +526,11 @@ export async function getSessionAuthorizationFactsBatch(
           ),
           initiatorContext,
           initiatingHumanSubjectId: row.turn_initiating_human_subject_id ?? null,
+          privateSubject,
         };
       }
       results.set(requestedSessionId, { target, caller: { session, turn } });
     }
     return results;
   });
-}
-
-/**
- * The typed Memory selector an agent on this session reads and writes. The
- * user subject comes from the verified active execution, not a conversation
- * label or its original creator. Task notes own temporary tree-local data.
- * Null when the session does not exist in the workspace.
- */
-export async function resolveSessionMemoryAgentScope(
-  db: Database,
-  workspaceId: string,
-  sessionId: string,
-  caller?: { turnId?: unknown; attemptId?: unknown; executionGeneration?: unknown },
-): Promise<MemoryAgentScope | null> {
-  const access = await getSessionAccessProjection(db, workspaceId, sessionId);
-  if (!access) return null;
-  if (access.memoryScope === "user") {
-    const turn = await getActiveSessionTurnForExecution(db, workspaceId, sessionId);
-    const subjectId =
-      turn?.initiatingHumanSubjectId ??
-      (turn?.initiator.kind === "subject" ? turn.initiator.subjectId : null);
-    if (
-      !turn ||
-      !caller ||
-      turn.id !== caller.turnId ||
-      turn.activeAttemptId !== caller.attemptId ||
-      turn.executionGeneration !== caller.executionGeneration ||
-      !subjectId ||
-      !/^(?:user:|external_user:)/u.test(subjectId)
-    ) {
-      return { mode: "off", userSubjectId: null, rootSessionId: access.rootSessionId };
-    }
-    return memoryAgentScopeForSessionAccess({ ...access, scopeSubjectId: subjectId });
-  }
-  return memoryAgentScopeForSessionAccess(access);
-}
-
-export function memoryAgentScopeForSessionAccess(
-  access: Pick<SessionAccessProjection, "rootSessionId" | "scopeSubjectId" | "memoryScope">,
-): MemoryAgentScope {
-  return {
-    mode: access.memoryScope,
-    userSubjectId: access.scopeSubjectId,
-    rootSessionId: access.rootSessionId,
-  };
 }

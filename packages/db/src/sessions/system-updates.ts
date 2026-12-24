@@ -30,6 +30,7 @@ import {
   withLosslessContentWriteVersion,
 } from "../lossless-json";
 import { parseAcceptedMcpAccountBindings } from "../mcp-account-bindings";
+import { supersedeWaitingScheduledOccurrencesInTransaction } from "../scheduled-tasks/waiting-runs";
 import { evaluateSessionControl } from "../session-control/effective-control";
 import {
   lockSessionEventWriteRows,
@@ -186,6 +187,15 @@ export async function addSessionSystemUpdateWithSourceMutation<
      * Pause could neither run nor settle until someone resumes.
      */
     refusePaused?: RequireIdleSession;
+    /**
+     * This input is a schedule's newest occurrence: while the chat waits for
+     * model or sandbox capacity, the same schedule's older undelivered
+     * occurrences are recorded as skipped and withdrawn. `waitEnded`: this
+     * transaction just ended that wait by replacing the run that waited.
+     */
+    replaceWaitingOccurrencesOf?:
+      | { taskId: string; runId: string; waitEnded?: boolean }
+      | undefined;
     /** Runs under the locked session/source transaction before any update/event insert. */
     prepareSource?: (
       tx: Database,
@@ -441,14 +451,19 @@ export async function addSessionSystemUpdateWithSourceMutation<
         // resolution supersedes the child_requires_action of the same exact
         // (child, turn, generation) because one accepted response advances that
         // blocked boundary (a re-freeze is a new generation and a new notice).
-        const supersededUpdateIds = await supersedeStaleChildLifecycleNoticesInTransaction(
-          tx as unknown as Database,
-          {
-            workspaceId: input.workspaceId,
-            sessionId: input.sessionId,
-            inserted,
-          },
-        );
+        const supersededUpdateIds = options.replaceWaitingOccurrencesOf
+          ? await replaceWaitingScheduledOccurrences(tx as unknown as Database, {
+              workspaceId: input.workspaceId,
+              sessionId: input.sessionId,
+              taskId: options.replaceWaitingOccurrencesOf.taskId,
+              newerRunId: options.replaceWaitingOccurrencesOf.runId,
+              waitEnded: options.replaceWaitingOccurrencesOf.waitEnded === true,
+            })
+          : await supersedeStaleChildLifecycleNoticesInTransaction(tx as unknown as Database, {
+              workspaceId: input.workspaceId,
+              sessionId: input.sessionId,
+              inserted,
+            });
         const [supersededEvent] =
           supersededUpdateIds.length > 0
             ? await tx
@@ -464,7 +479,9 @@ export async function addSessionSystemUpdateWithSourceMutation<
                       payload: {
                         updateIds: supersededUpdateIds,
                         count: supersededUpdateIds.length,
-                        reason: childLifecycleSupersessionReason(input.kind),
+                        reason: options.replaceWaitingOccurrencesOf
+                          ? "superseded_by_newer_occurrence"
+                          : childLifecycleSupersessionReason(input.kind),
                         supersededByUpdateId: inserted.id,
                       },
                       occurredAt: now,
@@ -655,6 +672,28 @@ export async function addSessionSystemUpdateWithSourceMutation<
   )) as AddSessionSystemUpdateResult<RequireIdleSession>;
 }
 
+/** Best effort: when it fails, the older occurrences keep waiting beside the new one. */
+async function replaceWaitingScheduledOccurrences(
+  tx: Database,
+  input: Parameters<typeof supersedeWaitingScheduledOccurrencesInTransaction>[1],
+): Promise<string[]> {
+  try {
+    return await tx.transaction(
+      async (savepoint) =>
+        await supersedeWaitingScheduledOccurrencesInTransaction(
+          savepoint as unknown as Database,
+          input,
+        ),
+    );
+  } catch (error) {
+    console.warn("replacing a schedule's waiting occurrences failed; they keep waiting", {
+      ...input,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return [];
+  }
+}
+
 /**
  * Mark this child's now-stale pending notices on the parent `superseded` and
  * return their ids. Rules (producer-side, under the parent session lock):
@@ -709,6 +748,9 @@ async function supersedeStaleChildLifecycleNoticesInTransaction(
           eq(schema.sessionSystemUpdates.state, "pending"),
           sql`${schema.sessionSystemUpdates.payload} ->> 'childTurnId' = ${payload.childTurnId}`,
           sql`${schema.sessionSystemUpdates.payload} ->> 'childTurnGeneration' = ${String(payload.childTurnGeneration)}`,
+          // An answer doesn't help a child that can't start (isChildAdmissionBlockedNotice).
+          sql`(jsonb_array_length(${schema.sessionSystemUpdates.payload} -> 'requests') > 0
+            or ${schema.sessionSystemUpdates.payload} ->> 'truncated' = 'true')`,
         ),
       )
       .returning({ id: schema.sessionSystemUpdates.id });

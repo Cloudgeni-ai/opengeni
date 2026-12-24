@@ -27,7 +27,34 @@ export type PromptEpochTool = {
   name: string;
   description?: string;
   parameters?: unknown;
+  /**
+   * The function tool's other fields a provider request carries, as last sent.
+   * Absent on epochs stored before they were recorded.
+   */
+  settings?: PromptEpochToolSettings;
 };
+
+/** The serialized function-tool fields besides its name and text that reach a provider. */
+const TOOL_SETTING_KEYS = [
+  "strict",
+  "deferLoading",
+  "allowedCallers",
+  "outputSchema",
+  "namespace",
+  "namespaceDescription",
+] as const;
+export type PromptEpochToolSettings = Partial<Record<(typeof TOOL_SETTING_KEYS)[number], unknown>>;
+
+/**
+ * The most tools a request may hold with tools it only keeps for the cache:
+ * OpenAI refuses a request with more functions.
+ */
+export const PROMPT_EPOCH_MAX_TOOLS_WITH_KEPT = 128;
+
+/** What a call to a tool the request only keeps for the cache returns. Nothing runs. */
+export function unavailableToolResult(toolName: string): string {
+  return `${toolName} is not available in this chat right now, so nothing was run. Continue without it or use another tool.`;
+}
 
 /** What an epoch freezes: the system instructions (null: none) and the tool list. */
 export type PromptEpochPrefix = {
@@ -48,6 +75,14 @@ export type PromptEpochResolver = (fresh: PromptEpochPrefix) => Promise<PromptEp
 
 function toolKey(tool: { type: string; name: string }): string {
   return `${tool.type}\u0000${tool.name}`;
+}
+
+function toolSettings(record: Record<string, unknown>): PromptEpochToolSettings {
+  const settings: PromptEpochToolSettings = {};
+  for (const key of TOOL_SETTING_KEYS) {
+    if (record[key] !== undefined) settings[key] = record[key];
+  }
+  return settings;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -74,6 +109,7 @@ export function promptEpochPrefix(
           name: record.name,
           ...(typeof record.description === "string" ? { description: record.description } : {}),
           ...(record.parameters !== undefined ? { parameters: record.parameters } : {}),
+          settings: toolSettings(record),
         },
       ];
     }),
@@ -101,7 +137,7 @@ function canonicalJson(value: unknown): unknown {
  * call the earlier one accepted) and any keyword not listed here. `then` and
  * `else` widen only beside an equal `if` (see `widens`).
  */
-const WIDENING_SCHEMA_MAPS = new Set(["properties", "patternProperties", "dependentSchemas"]);
+const WIDENING_SCHEMA_MAPS = new Set(["patternProperties", "dependentSchemas"]);
 const WIDENING_SCHEMA_LISTS = new Set(["allOf", "anyOf", "prefixItems"]);
 const WIDENING_SCHEMAS = new Set([
   "additionalProperties",
@@ -156,6 +192,34 @@ function widensEach(current: unknown, earlier: unknown): boolean {
   );
 }
 
+/**
+ * Whether an object's named properties only widen: each earlier one is still
+ * there and only widens, and the rest are new. A new one is optional, because
+ * `required` must be equal, so a call without it stays valid. It must not have
+ * been an ordinary value before: an object that named no property, or that
+ * described its other ones, took any name.
+ */
+function widensProperties(
+  now: Record<string, unknown>,
+  before: Record<string, unknown>,
+  earlier: Record<string, unknown>,
+): boolean {
+  const names = Object.keys(before);
+  if (!names.every((name) => Object.hasOwn(now, name) && widens(now[name], before[name]))) {
+    return false;
+  }
+  const added = Object.keys(now).filter((name) => !Object.hasOwn(before, name));
+  if (added.length === 0) return true;
+  const required: unknown[] = Array.isArray(earlier.required) ? earlier.required : [];
+  return (
+    (names.length > 0 || earlier.additionalProperties === false) &&
+    typeof (earlier.additionalProperties ?? true) === "boolean" &&
+    typeof (earlier.unevaluatedProperties ?? true) === "boolean" &&
+    earlier.patternProperties === undefined &&
+    !added.some((name) => required.includes(name))
+  );
+}
+
 /** `widenedSchema` on two annotation-free schemas. */
 function widens(current: unknown, earlier: unknown): boolean {
   if (!isRecord(current) || !isRecord(earlier)) return sameJson(current, earlier);
@@ -176,6 +240,9 @@ function widens(current: unknown, earlier: unknown): boolean {
     if (UPPER_BOUND_KEYWORDS.has(key) || LOWER_BOUND_KEYWORDS.has(key)) {
       if (typeof now !== "number" || typeof before !== "number") return sameJson(now, before);
       return UPPER_BOUND_KEYWORDS.has(key) ? now >= before : now <= before;
+    }
+    if (key === "properties" && isRecord(now) && isRecord(before)) {
+      return widensProperties(now, before, earlier);
     }
     if (WIDENING_SCHEMA_MAPS.has(key) && isRecord(now) && isRecord(before)) {
       const names = Object.keys(now);
@@ -216,14 +283,15 @@ function widens(current: unknown, earlier: unknown): boolean {
 
 /**
  * Whether `current` only widens `earlier`: the same schema without its
- * annotations, except that an `enum` may list more values and a length,
- * count or numeric bound may be looser, at the top or inside the subschemas
- * of `WIDENING_SCHEMA_MAPS`, `WIDENING_SCHEMA_LISTS`, `WIDENING_SCHEMAS`,
- * `items` and draft-7 `dependencies` (`then` and `else` only beside an equal
- * `if`). Every other keyword must be exactly equal, so every call `earlier`
- * allows is a call the current tool accepts. Anything else, such as a new
- * property, a removed value, a changed type or a looser schema under `not`,
- * `oneOf`, `if`, `contains` or `$defs`, is a changed shape.
+ * annotations, except that an `enum` may list more values, a length, count or
+ * numeric bound may be looser and an object may have new optional properties,
+ * at the top or inside `properties`, the subschemas of `WIDENING_SCHEMA_MAPS`,
+ * `WIDENING_SCHEMA_LISTS`, `WIDENING_SCHEMAS`, `items` and draft-7
+ * `dependencies` (`then` and `else` only beside an equal `if`). Every other
+ * keyword must be exactly equal, so every call `earlier` allows is a call the
+ * current tool accepts. Anything else, such as a new required property, a
+ * removed value, a changed type or a looser schema under `not`, `oneOf`, `if`,
+ * `contains` or `$defs`, is a changed shape.
  */
 export function widenedPromptEpochSchema(current: unknown, earlier: unknown): boolean {
   // Almost every request sends the schemas its epoch froze, so equality is
@@ -235,7 +303,7 @@ export function widenedPromptEpochSchema(current: unknown, earlier: unknown): bo
 /**
  * Whether a request sends `frozen`'s description and parameters for a tool
  * with `parameters`: they have the epoch's shape, or only widen it (a release
- * added an enum value, for example). A widened tool keeps the epoch's text
+ * added an enum value or an optional argument, for example). A widened tool keeps the epoch's text
  * and narrower parameters until the next epoch, since every call they allow
  * is one the current tool accepts, and the model learns the new values then.
  */
@@ -254,12 +322,15 @@ function keepsFrozenText(frozen: PromptEpochTool, parameters: unknown): boolean 
  *
  * - a tool new since the epoch is appended, in the request's order;
  * - a tool whose frozen text the request cannot keep (its parameters changed
- *   shape) is replaced in place by the request's text.
+ *   shape) is replaced in place by the request's text;
+ * - a kept tool's other settings are recorded as the request sends them, which
+ *   also completes an epoch stored before they were recorded.
  *
- * Tools the request does not send stay, so a tool that returns takes its old
- * place. Applied to the same request, the grown list sends exactly the bytes
- * the epoch's list does; it only keeps later requests from rewording or
- * reordering what this request sent fresh.
+ * Tools the request does not have stay: `applyPromptEpochPrefix` keeps
+ * sending them, and a tool that returns is still in its place. Applied to the
+ * same request, the grown list sends exactly the bytes the epoch's list does;
+ * it only keeps later requests from rewording or reordering what this request
+ * sent fresh.
  */
 export function extendPromptEpochTools(
   epochTools: readonly PromptEpochTool[],
@@ -282,7 +353,12 @@ export function extendPromptEpochTools(
       continue;
     }
     const frozen = tools[at]!;
-    if (keepsFrozenText(frozen, tool.parameters)) continue;
+    if (keepsFrozenText(frozen, tool.parameters)) {
+      if (!tool.settings || sameJson(frozen.settings, tool.settings)) continue;
+      tools[at] = { ...frozen, settings: tool.settings };
+      changed = true;
+      continue;
+    }
     if (JSON.stringify(frozen) === JSON.stringify(tool)) continue;
     tools[at] = tool;
     changed = true;
@@ -297,11 +373,16 @@ export function extendPromptEpochTools(
  *   rendered without instructions keeps none);
  * - tools the epoch holds come first, in the epoch's order, and a function
  *   tool whose parameters have the epoch's shape, or only widen it, keeps
- *   the epoch's description and parameters, so a reworded tool text or an
- *   added enum value waits for the next epoch;
+ *   the epoch's description and parameters, so a reworded tool text, an added
+ *   enum value or an added optional argument waits for the next epoch;
  * - a tool whose parameters changed shape is sent as rendered (its calls must
  *   match the tool that runs them); tools new since the epoch follow in their
- *   rendered order; tools that are gone are not sent.
+ *   rendered order;
+ * - a function tool of the epoch the request no longer has is still sent, byte
+ *   for byte and in its place, so losing it does not rewrite the prefix. It is
+ *   text only: no tool is bound to it, so a call to it runs nothing and gets
+ *   `unavailableToolResult`. Hosted tools, which the provider itself would
+ *   run, are not kept.
  *
  * Only text and order ever come from the epoch, and parameters the current
  * ones only widen: what a tool accepts and does is always the current tool's.
@@ -316,12 +397,20 @@ export function applyPromptEpochPrefix(
     if (typeof record.type === "string" && typeof record.name === "string")
       fresh.set(toolKey({ type: record.type, name: record.name }), tool);
   }
+  const kept = keptPromptEpochTools(request, epoch);
   const tools: ModelRequest["tools"] = [];
   const placed = new Set<string>();
   for (const frozen of epoch.tools) {
     const key = toolKey(frozen);
     const current = fresh.get(key);
-    if (!current || placed.has(key)) continue;
+    if (placed.has(key)) continue;
+    if (!current) {
+      if (!kept.has(frozen.name)) continue;
+      placed.add(key);
+      const { settings, ...text } = frozen;
+      tools.push({ ...text, ...settings } as unknown as ModelRequest["tools"][number]);
+      continue;
+    }
     placed.add(key);
     const record = current as unknown as Record<string, unknown>;
     if (keepsFrozenText(frozen, record.parameters)) {
@@ -357,11 +446,37 @@ export function applyPromptEpochPrefix(
   };
 }
 
+/**
+ * The epoch's function tools the request no longer has but still sends. None
+ * when they would take the request past the most tools a provider accepts, and
+ * never one whose name a current tool has, or whose settings the epoch does
+ * not know.
+ */
+export function keptPromptEpochTools(
+  request: Pick<ModelRequest, "tools">,
+  epoch: PromptEpochPrefix,
+): Set<string> {
+  const current = new Set<unknown>(
+    (request.tools ?? []).map((tool) => (tool as unknown as Record<string, unknown>).name),
+  );
+  const kept = new Set(
+    epoch.tools
+      .filter((tool) => tool.type === "function" && tool.settings && !current.has(tool.name))
+      .map((tool) => tool.name),
+  );
+  return (request.tools ?? []).length + kept.size > PROMPT_EPOCH_MAX_TOOLS_WITH_KEPT
+    ? new Set()
+    : kept;
+}
+
 /** Resolve and apply the epoch; the request as rendered when there is none or it fails. */
 export async function resolvePromptEpoch(
   request: ModelRequest,
   resolver: PromptEpochResolver | undefined,
+  /** Receives the names the request sends without having the tools. */
+  onKeptTools?: (names: ReadonlySet<string>) => void,
 ): Promise<ModelRequest> {
+  onKeptTools?.(new Set());
   if (!resolver) return request;
   let epoch: PromptEpochPrefix | null;
   try {
@@ -369,5 +484,7 @@ export async function resolvePromptEpoch(
   } catch {
     return request;
   }
-  return epoch ? applyPromptEpochPrefix(request, epoch) : request;
+  if (!epoch) return request;
+  onKeptTools?.(keptPromptEpochTools(request, epoch));
+  return applyPromptEpochPrefix(request, epoch);
 }

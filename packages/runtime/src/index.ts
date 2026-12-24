@@ -560,7 +560,6 @@ export {
   hasOpaqueProviderArtifact,
   projectRejectedProviderArtifactsFromSerializedRunState,
   projectRejectedReasoningArtifact,
-  serializedRunStateHasOpaqueProviderArtifact,
 } from "./history-sanitizer";
 export type { HistoryItem, OpenSuffixMember } from "./history-sanitizer";
 export {
@@ -742,6 +741,7 @@ export {
 export { REPOSITORY_SKILL_READ_TOOL_NAME, TOOL_SEARCH_NAME } from "./lazy-tool-transport/constants";
 export { connectableIntegrationsNamedIn } from "./lazy-tool-transport/connectable-integrations";
 export { McpToolListCache, processMcpToolListCache } from "./mcp-tool-list-cache";
+export type { McpToolListFailure, McpToolListFailureReason } from "./mcp/tool-list-failure";
 export { HARNESS_CONTROL_FIRST_PARTY_TOOLS } from "./codex-tool-search";
 export type { LazyToolTransport } from "./lazy-tool-transport";
 export { createToolSelector } from "./tool-discovery-decision";
@@ -759,7 +759,6 @@ export type {
 } from "./tool-discovery-meaning";
 export { MaxTurnsExceededError, ToolCallError } from "@openai/agents";
 export { azureCliLoginCommand } from "./sandbox/azure-cli-config";
-export { createFirstPartyAttemptClient } from "./first-party-client";
 export {
   withClaudeUsageObserver,
   type ClaudeRequestCustody,

@@ -232,11 +232,11 @@ permission updates already open matching lifecycle policies before membership
 reads; the locking reads have an ALL-command policy. Two separate legacy seams
 remain outside this repair:
 
-- 0332's `assert_organization_shared_workspace_administrator` and
-  `upsert_organization_shared_workspace_member` assume ambient membership
-  visibility before their actor check. The current 0350 administration caller
-  opens the lifecycle window, but standalone calls under a non-bypass owner can
-  fail closed.
+- 0332's `upsert_organization_shared_workspace_member` assumes ambient
+  membership visibility when it reads the target, so under a non-bypass owner it
+  fails closed. Nothing calls it. `assert_organization_shared_workspace_administrator`
+  opens the lifecycle for its own reads since 2132 and gives the same answer
+  under every owner.
 - 0278's snapshot, pin and draft deletion uses the actor's subject GUC while
   deleting another subject's rows. Their subject-scoped policies can hide those
   rows from the definer. This repair does not claim physical personal-state
@@ -254,6 +254,7 @@ grant. A new operation ID is a new explicit grant, not a retry or automatic
 restoration of removed membership.
 
 For actual account-wide offboarding, the separate
-`updateExternalIdentityMembership` API requires `account:admin` and uses native
+`updateExternalIdentityMembership` API requires `account:admin` on a key for
+every workspace, and uses native
 organization lifecycle/retention. Do not offboard an entire external identity to
 remove it from one customer workspace.

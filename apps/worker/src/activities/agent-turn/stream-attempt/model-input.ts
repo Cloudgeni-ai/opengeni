@@ -8,6 +8,7 @@ import {
   nextSessionHistoryPosition,
   readSandboxReducedSave,
   readUnseenSandboxStop,
+  resolveSessionPermissionMode,
 } from "@opengeni/db";
 import { readToolFailureHistory, seedToolFailureLoopGuard } from "@opengeni/runtime";
 import { recordTurnStartupPhase } from "../../../observability-metrics/turn-startup";
@@ -20,6 +21,7 @@ import {
   unseenSandboxStopNote,
 } from "../../run-input";
 import { EarlyRead } from "../early-reads";
+import { replayedToolOutputTruncationTokens } from "../prompt-epoch";
 import { safeErrorDiagnostic } from "../errors/diagnostics";
 import type { TurnStream } from "./turn-stream";
 
@@ -129,7 +131,8 @@ export async function prepareRunAttemptInput(run: TurnStream) {
     runCredentialsNote,
     mcpAvailabilityNote,
     attendanceNote,
-    knowledgeSourcePreparationNote,
+    offersAppActions,
+    unattended,
     fileAuthoritySubjectId,
     activeSandboxBackend,
     groupBoxBackend,
@@ -138,6 +141,8 @@ export async function prepareRunAttemptInput(run: TurnStream) {
     turn,
     trigger,
     agent,
+    promptEpoch,
+    eventing,
     providerApi,
     generatedImageHistoryProjector,
     modelHistoryProjector,
@@ -247,8 +252,35 @@ export async function prepareRunAttemptInput(run: TurnStream) {
       ...(runCredentialsNote ? { runCredentialsNote } : {}),
       ...(mcpAvailabilityNote ? { mcpAvailabilityNote } : {}),
       ...(attendanceNote ? { attendanceNote } : {}),
-      ...(knowledgeSourcePreparationNote ? { knowledgeSourcePreparationNote } : {}),
+      // Not for compaction maintenance, whose summary no turn note may join.
+      ...(turn.source !== "compaction"
+        ? {
+            permissionMode: {
+              offersAppActions,
+              mode: async () => {
+                // The line only informs the model; the calls are checked anyway.
+                const mode = await resolveSessionPermissionMode(db, {
+                  accountId: input.accountId,
+                  workspaceId: input.workspaceId,
+                  sessionId: input.sessionId,
+                  turnId: run.activeTurnId,
+                }).catch((error: unknown) => {
+                  observability.warn("session permission mode could not be read", {
+                    ...safeErrorDiagnostic(error),
+                    origin: "worker",
+                  });
+                  return undefined;
+                });
+                return mode === "approvals" && unattended ? "nobody_confirms" : mode;
+              },
+            },
+          }
+        : {}),
       mountedFileResources: turn.resources.filter((resource) => resource.kind === "file"),
+      toolOutputTruncationTokens: await replayedToolOutputTruncationTokens(
+        eventing.modelRunSettings.modelToolOutputTruncationTokens,
+        promptEpoch,
+      ),
       providerApi,
       ...(compactionModeOptions.isCodexSubscriptionTurn !== true
         ? { omitRemoteCompactionItems: true }

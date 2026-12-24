@@ -34,13 +34,12 @@ export {
   type SessionAuthorityProjection,
   getSessionAuthorityProjection,
   getSessionAuthorityProjections,
+  getTurnAuthorityProjection,
   getSessionAccessProjection,
   type SessionAuthorizationCallerFacts,
   type SessionAuthorizationFacts,
   getSessionAuthorizationFacts,
   getSessionAuthorizationFactsBatch,
-  resolveSessionMemoryAgentScope,
-  memoryAgentScopeForSessionAccess,
 } from "./authorization";
 export {
   SessionBackgroundCommandAdoptionFencedError,
@@ -371,7 +370,15 @@ export {
   type SessionListFilterOptions,
   SESSION_LIST_MAX_SESSION_IDS,
   SESSION_LIST_SCHEDULED_RUN_COUNT_LIMIT,
+  SESSION_PROJECT_PREVIEW_MAX_CHATS,
+  SESSION_PROJECT_PREVIEW_MAX_PROJECTS,
 } from "./list-options";
+export {
+  type SessionProjectPreview,
+  type SessionProjectPreviewOptions,
+  type SessionProjectPreviews,
+  listSessionProjectPreviewsForSubject,
+} from "./project-previews";
 export {
   SessionToolPolicyVersionConflictError,
   type CreateSessionMcpServerInput,
@@ -556,6 +563,7 @@ export {
   absorbPendingTurnAdditions,
   hasPendingSteerAfterContextCompaction,
 } from "./turn-additions";
+export { readRunningTurnSignals, type RunningTurnSignals } from "./running-turn-signals";
 export {
   CONSUMED_CHILD_ANSWERS_METADATA_KEY,
   CODEMODE_CHILD_ANSWER_READS_METADATA_KEY,

@@ -1,6 +1,9 @@
 import { useSimplifiedInterface } from "../../lib/simplified-interface";
 import { AlertTriangleIcon } from "lucide-react";
-import { machineAccessNeededMessage } from "@opengeni/contracts/machine-access";
+import {
+  isMachineTurnedOffMessage,
+  machineAccessNeededMessage,
+} from "@opengeni/contracts/machine-access";
 import { Link } from "../../lib/navigation";
 import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { Button } from "../../../ui/button";
@@ -201,9 +204,11 @@ export function FailedSessionBanner({
       ? codexUsage
       : null;
   const headline = codexUsageFailure
-    ? `Codex usage limit reached. ${codexUsageFailure.resetText}`
+    ? `${codexUsageFailure.headline} ${codexUsageFailure.resetText}`
     : machineAllow
-      ? machineAccessNeededMessage(machineAllow.machineName)
+      ? isMachineTurnedOffMessage(reason)
+        ? t("sessionAdmission.machineOffBody", { machine: machineAllow.machineName })
+        : machineAccessNeededMessage(machineAllow.machineName)
       : freeModelLimit
         ? freeModelDailyLimitReason({
             modelChanged,

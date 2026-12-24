@@ -21,7 +21,6 @@ import type {
   ConnectorToolPermissionEntry,
   ConnectorToolPermissionsResponse,
   UpdateConnectorToolPermissionsRequest,
-  ConnectionMetadata,
   McpServerConnectionRef,
   SessionMcpToolPermissionsQuery,
   SessionMcpToolPermissionsResponse,
@@ -106,27 +105,6 @@ export function connectorToolGroup(tool: ListedTool): "read" | "write" | "other"
     return "write";
   if (tool.annotations?.readOnlyHint === true) return "read";
   return "other";
-}
-
-/** A selector can supply discovery credentials only when one visible account
- * matches. Never apply one account's approval choices to an arbitrary sibling. */
-export function unpinnedConnectorToolPermissionAccount<T extends ConnectionMetadata>(
-  ref: McpServerConnectionRef,
-  visible: T[],
-  subjectId: string,
-): T | null {
-  const matches = visible.filter(
-    (candidate) =>
-      candidate.subjectId === (ref.subjectScope === "subject" ? subjectId : null) &&
-      candidate.providerDomain === ref.providerDomain &&
-      (!ref.kind || candidate.kind === ref.kind) &&
-      candidate.status === "active",
-  );
-  if (matches.length > 1)
-    throw new HTTPException(409, {
-      message: "Choose one account to manage its tool permissions",
-    });
-  return matches[0] ?? null;
 }
 
 export function connectorToolPermissionReference(
@@ -449,6 +427,7 @@ export async function collectConnectorToolPages(
   deadline: AbortSignal,
 ): Promise<ListedTool[]> {
   const tools: ListedTool[] = [];
+  const names = new Set<string>();
   const cursors = new Set<string>();
   let cursor: string | undefined;
   do {
@@ -457,10 +436,13 @@ export async function collectConnectorToolPages(
       maxTotalTimeout: 15_000,
       signal: deadline,
     });
-    tools.push(...page.tools);
+    // Keep the first of a repeated name, as turns do, instead of losing the list.
+    for (const tool of page.tools) {
+      if (names.has(tool.name)) continue;
+      names.add(tool.name);
+      tools.push(tool);
+    }
     assertMcpToolListWithinBounds(tools);
-    if (new Set(tools.map((tool) => tool.name)).size !== tools.length)
-      throw new Error("The connector returned duplicate tool names.");
     cursor = page.nextCursor;
     if (cursor && cursors.has(cursor))
       throw new Error("The connector returned an invalid or oversized tool catalog.");

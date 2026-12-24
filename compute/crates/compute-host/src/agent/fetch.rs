@@ -24,6 +24,7 @@
 //! the image comes.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use compute_core::{DiskSpace, Host, Input};
 use compute_engine::{Engine, EngineError};
@@ -33,7 +34,8 @@ use crate::protocol::{Id, ImageId, SandboxConfig};
 use crate::rootfs::Missing;
 use crate::store::{ImageSize, OwnerEpoch, Store};
 
-use super::disk::{AfterReading, FIRST_FILES_INODES, Room};
+use super::disk::{AfterReading, Room};
+use super::first_files::FIRST_FILES_INODES;
 use super::{Event, HostAgent, HostError, Reply};
 
 /// Inodes a fetch takes: the image's file and its staging name.
@@ -53,13 +55,21 @@ pub(super) struct Fetch {
 type Waiting = (Id, SandboxConfig, OwnerEpoch, Reply<()>);
 
 /// A fetch under way.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 struct Started {
     size: ImageSize,
     /// What it was booked to write.
     disk: DiskSpace,
-    /// What of that it had written when last looked at.
-    written: u64,
+    written: Arc<Written>,
+}
+
+/// What a fetch had written when last looked at, off the agent's loop: a
+/// directory on a pressed disk can take seconds to read (#6976).
+#[derive(Debug, Default)]
+struct Written {
+    bytes: AtomicU64,
+    /// Whether it is being looked at now.
+    reading: AtomicBool,
 }
 
 impl Fetch {
@@ -87,10 +97,14 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
     ) {
         self.preparing.insert(id.0);
         self.hold_room(id, &config);
-        if let Some(started) = self.fetching.get(&image).map(|fetch| fetch.started) {
+        if let Some(started) = self
+            .fetching
+            .get(&image)
+            .map(|fetch| fetch.started.as_ref().map(|started| started.size))
+        {
             // One not started yet checks and books it with the others.
-            if let Some(started) = started {
-                match self.room_after_fetch(id, &config, started.size, DiskSpace::default()) {
+            if let Some(size) = started {
+                match self.room_after_fetch(id, &config, size, DiskSpace::default()) {
                     Ok((_, needed)) => self.want_disk(id.0, needed),
                     Err(error) => {
                         self.refuse_waiting(id, reply, error);
@@ -147,9 +161,9 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
 
     /// Whether create `id` of `config` fits once its image of `size` is
     /// here, `image` still to be written for it: its first files, a copy of
-    /// the image, and its first wake, whose disk is as long as the image's
-    /// or as `config` asks for. Says what of the disk it takes besides the
-    /// image.
+    /// the image that takes no bytes where it is a clone, and its first
+    /// wake, whose disk is as long as the image's or as `config` asks for.
+    /// Says what of the disk it takes besides the image.
     /// Refused as [`Self::create_fresh`] would refuse it with the image
     /// here.
     fn room_after_fetch(
@@ -161,8 +175,14 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
     ) -> Result<(Room, DiskSpace), HostError> {
         let policy = self.sleep_policy(config).map_err(HostError::Invalid)?;
         let wake = self.size(config, Some(config.disk_bytes(size.length)));
+        // Copied from the image once that is in place.
+        let source = self.image_path(config.image);
         let files = DiskSpace {
-            bytes: self.fetch_disk(size).bytes,
+            bytes: if self.clones_from(&source) {
+                0
+            } else {
+                self.fetch_disk(size).bytes
+            },
             inodes: FIRST_FILES_INODES,
         };
         let room = self.room_for(id, wake, policy, false, files.add(image))?;
@@ -237,7 +257,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 fetch.started = Some(Started {
                     size,
                     disk,
-                    written: 0,
+                    written: Arc::default(),
                 });
             }
         }
@@ -274,23 +294,34 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             .unwrap_or_default()
     }
 
-    /// What each fetch under way still writes, read before a disk reading,
-    /// which then shows the rest: counted in both, an image would take its
-    /// room twice while it comes, and disk relief would free as much for
-    /// nothing.
+    /// What each fetch under way still writes, as last looked at before a
+    /// disk reading, which then shows the rest: counted in both, an image
+    /// would take its room twice while it comes, and disk relief would free
+    /// as much for nothing. What it wrote since then stays booked until the
+    /// next sample. Has each looked at again for that one, unless it still
+    /// is.
     pub(super) fn fetch_readings(&mut self) -> Vec<Input> {
-        let rootfs = &self.rootfs;
         self.fetching
-            .iter_mut()
+            .iter()
             .filter_map(|(image, fetch)| {
-                let started = fetch.started.as_mut()?;
-                // Its staging file is gone once it is in place, a moment
-                // before the fetch ends.
-                started.written = started.written.max(rootfs.fetched(*image));
+                let started = fetch.started.as_ref()?;
+                let written = started.written.bytes.load(Ordering::Acquire);
+                if !started.written.reading.swap(true, Ordering::AcqRel) {
+                    let (image, rootfs) = (*image, Arc::clone(&self.rootfs));
+                    let found = Arc::clone(&started.written);
+                    tokio::task::spawn_blocking(move || {
+                        // Its staging file is gone once it is in place, a
+                        // moment before the fetch ends.
+                        found
+                            .bytes
+                            .fetch_max(rootfs.fetched(image), Ordering::AcqRel);
+                        found.reading.store(false, Ordering::Release);
+                    });
+                }
                 Some(Input::Writes {
                     key: fetch.key.0,
                     disk: DiskSpace {
-                        bytes: started.disk.bytes.saturating_sub(started.written),
+                        bytes: started.disk.bytes.saturating_sub(written),
                         inodes: started.disk.inodes,
                     },
                 })

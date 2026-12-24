@@ -419,6 +419,7 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
     workspaceId: SCOPE.workspaceId,
     activeSandboxId: null,
     rootSessionId: SCOPE.sessionId,
+    parentSessionId: null,
     title: "Configured test session",
     titleSource: "human",
     metadata:
@@ -565,7 +566,7 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
         executionGeneration: 1,
         attemptId: input.attemptId,
         modelKey: "fixture-model",
-        skillSubjectId: null,
+        privateSubject: null,
       }),
       ...plainAgentBuildReads(),
     };
@@ -1228,6 +1229,7 @@ describe("agent configuration reaches the production model request", () => {
         [],
         {
           settings: captured.settings,
+          workspaceSettings: { decisionCardsEnabled: true },
           humanInputEnabled: true,
           hasWorkspaceSkills: true,
           objectStorageAvailable: true,
@@ -1542,6 +1544,7 @@ describe("effective-tools projection agrees with actual model preparation", () =
       captured.turnTools,
       {
         settings: captured.settings,
+        workspaceSettings: { decisionCardsEnabled: true },
         humanInputEnabled: true,
         hasWorkspaceSkills: true,
         objectStorageAvailable: true,

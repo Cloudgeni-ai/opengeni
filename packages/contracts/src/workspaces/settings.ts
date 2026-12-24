@@ -69,6 +69,9 @@ export const WorkspaceSettingsSchema = /* @__PURE__ */ defineSchema(() =>
       // Whether agents may expose and invoke the built-in structured human-input
       // tool. Absent preserves the historical enabled behavior.
       agentHumanInputEnabled: primitives.optionalBoolean,
+      // Whether agents may post decision cards (docs/decision-cards.md).
+      // Absent is off.
+      decisionCardsEnabled: primitives.optionalBoolean,
       // Whether agents get the Jev-backed `code_search` tool. Absent or null
       // follows the deployment default; the deployment can always keep it off.
       codeSearchEnabled: z.boolean().nullable().optional(),
@@ -129,38 +132,10 @@ export function resolveWorkspaceAgentDefaults(settings: unknown): WorkspaceAgent
   return defaults.success ? defaults.data : null;
 }
 
-/**
- * The workspace default agent identity as the settings page used to show it:
- * an explicit default identity, else the legacy white-label persona
- * (`agentInstructions`) with the CORE placeholder removed.
- *
- * @deprecated The workspace agent identity is retired. Opengeni no longer
- * applies it to new chats; standing guidance belongs in workspace instructions.
- */
-export function resolveWorkspaceDefaultAgentIdentity(
-  settings: unknown,
-  legacyAgentInstructions: string | null | undefined,
-): { identity: string | null; source: "explicit" | "legacy_agent_instructions" | null } {
-  const explicit = resolveWorkspaceAgentDefaults(settings)?.identity;
-  if (explicit) return { identity: explicit, source: "explicit" };
-  const legacy = legacyAgentInstructions?.split("{{core}}").join("").trim();
-  return legacy
-    ? { identity: legacy, source: "legacy_agent_instructions" }
-    : { identity: null, source: null };
-}
-
 /** The workspace sandbox image override, or null for the deployment image. */
 export function resolveWorkspaceDefaultSandboxImage(settings: unknown): string | null {
   const parsed = WorkspaceSettingsSchema.safeParse(settings ?? {});
   return parsed.success ? (parsed.data.defaultSandboxImage ?? null) : null;
-}
-
-// Resolve the effective memoryEnabled flag from a raw settings bag. Omission
-// defaults on; malformed settings still fail closed so invalid state cannot
-// unexpectedly enable durable retention.
-export function resolveWorkspaceMemoryEnabled(settings?: unknown): boolean {
-  const parsed = WorkspaceSettingsSchema.safeParse(settings === undefined ? {} : settings);
-  return parsed.success ? parsed.data.memoryEnabled !== false : false;
 }
 
 /** Explicit defaults for new chats/schedules, or null for deployment defaults. */
@@ -179,17 +154,6 @@ export function resolveWorkspaceSessionToolDefaults(
   return parsed.success ? (parsed.data.sessionToolDefaults ?? null) : null;
 }
 
-/**
- * Memory V1 prompt mode. Always `retrieval_only`: the standing pinned/recency
- * block is retired, so an absent, unrecognized, or stored-`legacy_standing`
- * setting all resolve the same way. Kept as a function so the call sites and
- * the frozen SQL snapshot keep agreeing without each one having to learn that
- * the choice is gone.
- */
-export function resolveWorkspaceMemoryPromptMode(): "retrieval_only" {
-  return "retrieval_only";
-}
-
 /** Default Codex compaction mode for new Codex sessions (remote_v2 when unset). */
 export function resolveWorkspaceCodexCompactionDefault(settings: unknown): CodexCompactionMode {
   const parsed = WorkspaceSettingsSchema.safeParse(settings ?? {});
@@ -201,6 +165,12 @@ export function resolveWorkspaceCodexCompactionDefault(settings: unknown): Codex
 export function resolveWorkspaceAgentHumanInputEnabled(settings: unknown): boolean {
   const parsed = WorkspaceSettingsSchema.safeParse(settings ?? {});
   return parsed.success ? parsed.data.agentHumanInputEnabled !== false : true;
+}
+
+/** Whether agents may post decision cards in this workspace (off when unset). */
+export function resolveWorkspaceDecisionCardsEnabled(settings: unknown): boolean {
+  const parsed = WorkspaceSettingsSchema.safeParse(settings ?? {});
+  return parsed.success && parsed.data.decisionCardsEnabled === true;
 }
 
 /**
@@ -298,6 +268,7 @@ export const UpdateWorkspaceSettingsRequest = /* @__PURE__ */ defineSchema(() =>
       // Deprecated: accepted (keep, clear or null) and stored, but ignored.
       earlierTurnToolOutput: EarlierTurnToolOutputMode.nullable().optional(),
       agentHumanInputEnabled: primitives.optionalBoolean,
+      decisionCardsEnabled: primitives.optionalBoolean,
       // null returns the workspace to the deployment default.
       codeSearchEnabled: z.boolean().nullable().optional(),
       slackReactionSummon: WorkspaceSlackReactionSummonSettings.optional(),

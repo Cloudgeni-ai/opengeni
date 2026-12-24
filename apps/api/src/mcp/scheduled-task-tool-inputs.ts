@@ -17,6 +17,7 @@ import {
   SCHEDULED_TASK_TOOL_OMITTED_AGENT_CONFIG,
   scheduledTaskAgentNameToolInput,
   scheduledTaskCreateToolInput as buildScheduledTaskCreateToolInput,
+  scheduledTaskCreateToolValidation,
   scheduledTaskEventsToolInput,
   scheduledTaskOverlapPolicyToolInput,
   scheduledTaskScheduleToolInput,
@@ -32,15 +33,29 @@ function staticToolInput<T>(build: () => T): () => T {
   return () => (value ??= build());
 }
 
-const scheduledTaskCreateToolProjections = {
-  withEvents: staticToolInput(() => buildScheduledTaskCreateToolInput({ events: true })),
-  withoutEvents: staticToolInput(() => buildScheduledTaskCreateToolInput({ events: false })),
+// Whether a calling chat exists decides what the input accepts; which chat it is
+// does not, and the tool resolves the call again with the real one.
+const ANY_CALLING_CHAT = "00000000-0000-4000-8000-000000000000";
+
+const createToolInput = (events: boolean, fromChat: boolean) =>
+  staticToolInput(() =>
+    contractToolInput(
+      buildScheduledTaskCreateToolInput({ events }),
+      scheduledTaskCreateToolValidation(fromChat ? ANY_CALLING_CHAT : null),
+    ),
+  );
+const scheduledTaskCreateToolInputs = {
+  withEvents: { fromChat: createToolInput(true, true), withoutChat: createToolInput(true, false) },
+  withoutEvents: {
+    fromChat: createToolInput(false, true),
+    withoutChat: createToolInput(false, false),
+  },
 };
 
-export const scheduledTaskCreateToolProjection = (events: boolean) =>
-  events
-    ? scheduledTaskCreateToolProjections.withEvents()
-    : scheduledTaskCreateToolProjections.withoutEvents();
+export const scheduledTaskCreateToolInput = (events: boolean, fromChat: boolean) =>
+  scheduledTaskCreateToolInputs[events ? "withEvents" : "withoutEvents"][
+    fromChat ? "fromChat" : "withoutChat"
+  ]();
 
 const buildScheduledTaskUpdateToolInput = (events: boolean) =>
   contractToolInput(
@@ -96,6 +111,30 @@ export function scheduleTimeZoneReceiptFacts(
 ): { facts?: Record<string, string> } {
   const facts = scheduleTimeZoneFacts(timeZoneDefault);
   return facts ? { facts } : {};
+}
+
+/**
+ * Say when an active schedule was saved after its last possible run: a one-time
+ * run or an interval end in the past. The scheduler counts from the save
+ * (updatedAt), so such a schedule never starts a run by itself.
+ */
+export function pastScheduleWarnings(
+  task: Pick<ScheduledTask, "status" | "schedule" | "updatedAt">,
+): string[] {
+  const { schedule } = task;
+  if (task.status !== "active") return [];
+  const passed = (time: string) => Date.parse(time) <= Date.parse(task.updatedAt);
+  if (schedule.type === "once" && passed(schedule.runAt)) {
+    return [
+      `The one-time run time ${schedule.runAt} had already passed when this was saved, so the schedule starts no run. Set a future runAt, or run it now with scheduled_tasks_trigger.`,
+    ];
+  }
+  if (schedule.type === "interval" && schedule.endAt && passed(schedule.endAt)) {
+    return [
+      `The interval's endAt ${schedule.endAt} had already passed when this was saved, so the schedule starts no run. Set a later endAt or remove it.`,
+    ];
+  }
+  return [];
 }
 
 export function scheduledTaskReceipt(

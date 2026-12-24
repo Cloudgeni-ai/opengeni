@@ -307,7 +307,7 @@ async fn a_fetch_reads_the_chunks_of_a_pack_with_one_request() {
 }
 
 /// Incompressible bytes, the same for the same `seed`.
-fn noise(seed: u64, length: u64) -> Vec<u8> {
+pub(super) fn noise(seed: u64, length: u64) -> Vec<u8> {
     let mut bytes = vec![0; usize::try_from(length).unwrap()];
     blake3::Hasher::new()
         .update(&seed.to_le_bytes())
@@ -362,6 +362,7 @@ async fn an_idle_guests_checkpoints_store_only_what_it_wrote() {
         }),
         profile: None,
         image: None,
+        disk_chunks: None,
     };
     // A checkpoint: the guest wrote `written` (page, seed) and gave back
     // `freed` since the last one. Returns the bytes it stored.

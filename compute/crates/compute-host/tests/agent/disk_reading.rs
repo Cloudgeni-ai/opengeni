@@ -13,7 +13,7 @@ use compute_core::{DiskPolicy, DiskSpace, HostPolicy, Level, Priority};
 use compute_engine::Writes;
 use compute_host::fleet::{LeaseGate, boot_now};
 use compute_host::protocol::{DiskStatus, Id, ImageId, LevelName, SandboxConfig, SleepConfig};
-use compute_host::{Directory, DiskGauge, Handle, HostAgent, HostError};
+use compute_host::{Directory, DiskGauge, Going, Handle, HostAgent, HostError, OwnerEpoch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep};
 
@@ -106,9 +106,13 @@ impl Host {
             .touch(id, None, Priority::Interactive)
             .await
             .unwrap();
+        self.reaches(id, LevelName::Running).await;
+    }
+
+    async fn reaches(&self, id: Id, level: LevelName) {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while self.level(id).await != LevelName::Running {
-            assert!(Instant::now() < deadline, "it never ran");
+        while self.level(id).await != level {
+            assert!(Instant::now() < deadline, "it never reached {level:?}");
             sleep(Duration::from_millis(5)).await;
         }
     }
@@ -227,6 +231,54 @@ async fn a_save_that_may_fit_waits_for_the_reading_that_decides_it() {
     host.read(2 * save).await;
     taken.await.unwrap().unwrap();
     assert_eq!(host.disk().await.inodes_free, 0);
+}
+
+/// Storing a sandbox that is to leave a draining host is the host's own
+/// idea, and waits for the reading that decides whether its save fits. One
+/// woken before that reading runs on: it is not put to sleep for it, though
+/// nothing holds it awake. One still asleep then is stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_woken_before_the_reading_that_admits_its_save_runs_on() {
+    let host = Host::start(None).await;
+    let (first, save) = host.measure(id(9)).await;
+    host.create_as(id(1), None, NEVER).await.unwrap().unwrap();
+    host.run(id(1)).await;
+    let going = Going {
+        awake: false,
+        keep_memory: true,
+        leaving: true,
+        once_stored: true,
+    };
+    let refused = host
+        .handle
+        .hand_off_as(id(1), OwnerEpoch::FIRST, going)
+        .await;
+    assert!(matches!(refused, Err(HostError::Awake(_))), "{refused:?}");
+
+    for (n, woken) in [(2, true), (3, false)] {
+        // Beside sandbox 9's save, room for one save and half a create's
+        // files, until a reading shows what another create's files wrote.
+        host.read(2 * save + first / 2).await;
+        host.create_as(id(n), None, NEVER).await.unwrap().unwrap();
+        host.handle.sleep(id(1), None, Level::Paused).await.unwrap();
+        host.reaches(id(1), LevelName::Paused).await;
+        sleep(WAITS).await;
+        assert_eq!(
+            host.level(id(1)).await,
+            LevelName::Paused,
+            "its save waits for a reading"
+        );
+        if woken {
+            host.run(id(1)).await;
+        }
+        host.read(2 * save).await;
+        if woken {
+            sleep(WAITS).await;
+            assert_eq!(host.level(id(1)).await, LevelName::Running);
+        } else {
+            host.reaches(id(1), LevelName::Archived).await;
+        }
+    }
 }
 
 /// A create short of inodes by no more than what an earlier create's

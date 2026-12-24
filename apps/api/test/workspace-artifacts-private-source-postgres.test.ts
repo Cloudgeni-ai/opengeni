@@ -88,12 +88,7 @@ postgresTest(
       ).toBeNull();
       // The published content does not: its current version is readable.
       const viewerRef = await withSessionRlsActorContext({ subjectId: viewerSubject }, () =>
-        getWorkspaceArtifactContentRef(
-          client!.db,
-          workspaceId,
-          { subjectId: viewerSubject },
-          siteId,
-        ),
+        getWorkspaceArtifactContentRef(client!.db, workspaceId, { privateSubject: null }, siteId),
       );
       expect(viewerRef.version.id).toBe(currentVersionId);
       expect(viewerRef.contentKey).toBe("blob-2");

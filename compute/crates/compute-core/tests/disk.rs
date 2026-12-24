@@ -300,6 +300,32 @@ fn steps(actions: &[Action]) -> Vec<(u128, Step)> {
         .collect()
 }
 
+/// What a wake would hear is known before it is asked, and asking changes
+/// nothing: a host agent goes by it before it gives anything up for one.
+#[test]
+fn whether_a_wake_fits_is_told_before_it_is_asked() {
+    let mut rig = Rig::new();
+    rig.add(1, saved());
+    // 1 GiB of it reserved, and a wake books a save of 1 GiB.
+    rig.disk(GIB + GIB / 2, 10_000);
+    assert_eq!(
+        rig.host.wake_room(rig.now, SandboxId(1)),
+        CreateRoom::Short(Resource::Disk, GIB, GIB / 2)
+    );
+    assert!(!rig.host.sandbox(SandboxId(1)).unwrap().wants_awake);
+    let actions = rig.hold(1);
+    assert_eq!(
+        host_full(&actions, 1),
+        Some((Resource::Disk, GIB, GIB / 2)),
+        "the wake is told the same"
+    );
+    rig.release(1);
+
+    rig.disk(2 * GIB, 10_000);
+    assert_eq!(rig.host.wake_room(rig.now, SandboxId(1)), CreateRoom::Fits);
+    wake(&mut rig, 1);
+}
+
 /// A VM the host never saves on its own, such as a CI runner's, books no
 /// save it would never take: only what its disk may grow by. A save asked
 /// of it, as when it is handed off, is refused while the disk cannot book

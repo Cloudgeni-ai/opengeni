@@ -206,7 +206,7 @@ rows:
 | Kind | Class | Produced by | Dedupe |
 | --- | --- | --- | --- |
 | `child_terminal_result` | immediate | idle/failed/cancelled terminal boundary; an idle result carries the child's `finalAnswer` | `child-completion:<child>:...` |
-| `child_requires_action` | immediate | the child's `requires_action` settlement; bounded human-input previews and compact answerable questions (ids, kinds, prompts, option ids and labels; no secret specs) plus approval ids (no subject ids, no tool arguments) | `child-requires-action:<child>:<turn>:<generation>` |
+| `child_requires_action` | immediate | the child's `requires_action` settlement; bounded human-input previews and compact answerable questions (ids, kinds, prompts, option ids and labels; no secret specs) plus approval ids (no subject ids, no tool arguments) | `child-requires-action:<child>:<turn>:<generation>`; for a child that can't start, `child-requires-action:<child>:<turn>:admission:<reason>:<generation>` |
 | `child_requires_action_resolved` | deferred | human/API/agent answer or skip, expiry, approval decision, terminal cancellation of a pending request | `child-requires-action-resolved:<child>:<turn>:<generation>:<request or approval>` |
 | `child_paused` | deferred | a direct `pause` of the child (not a recursive ancestor pause, not when the parent's own attempt issued it); `action_required` for a human/API pause, `info` for an agent pause | `child-paused:<child>:<receipt>` |
 | `child_waiting_capacity` | immediate | a long subscription capacity wait armed on the child (reset at least 15 minutes away, unknown, or needing a person); carries `resetsAt` and tells the parent that `session_set_model` moves the waiting turn to a model with capacity | `child-waiting-capacity:<child>:<waiter>` |
@@ -218,7 +218,9 @@ marks the still-pending `child_requires_action` of that boundary `superseded`
 (one accepted response advances the boundary; a later re-freeze is a new
 generation and a new notice), a newer `child_progress` supersedes the older
 pending one, and the parent timeline records `system.update.cancelled` with
-`reason: superseded_by_resolution | superseded_by_newer_progress`. Supersession
+`reason: superseded_by_resolution | superseded_by_newer_progress`. (A schedule's
+older occurrences withdrawn from a chat that waits for capacity record
+`superseded_by_newer_occurrence`.) Supersession
 and the parent's claim order both follow delivery order, so the reaper claims a
 backlog oldest first (`created_at`, `id`) and delivers it in exactly that order;
 the claim returns its rows sorted instead of in heap order (migration 0528). Like
@@ -229,6 +231,17 @@ completed goal (without reopening it), so the parent can answer the child's
 question while the person sees the same card; a parent whose goal is paused is
 not woken by it. Without such an obligation, other child lifecycle notices
 remain pending until new intent arrives.
+
+A child whose next message is refused for good before it starts (an
+`admissionBlock`: its person lost access, or a machine or other personal
+resource needs approval) has no turn that could report. The transaction that
+parks it therefore also writes a `child_requires_action`, with no `requests` and
+a summary that says why the child can't start and what fixes it. The parent gets
+it at once, and once per message, run and cause: not again when an access change
+lets the child try in vain, but again when a later message of the child, or the
+same one after an answer, is refused. An answer to one of the child's questions
+doesn't settle this notice. The child starts by itself once the cause is gone,
+and its result then arrives as usual.
 
 A `child_requires_action` goes to the child's parent unless the parent cannot
 act on it: it is failed or cancelled, or its frozen agent configuration has

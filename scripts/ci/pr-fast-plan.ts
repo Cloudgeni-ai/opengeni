@@ -2,6 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { BROWSER_ACCEPTANCE_TESTS, directTestWorkspaces, type ImpactPlan } from "./impact";
 import { changedTextOfDiff, gitDiff, mentionScores } from "./diff-mentions";
+import { MissingBlobsError } from "./git-blobs";
 import {
   sourceMutatesSharedPostgresRole,
   sourceRequiresExclusiveSharedPostgres,
@@ -494,6 +495,22 @@ export const PR_SOURCE_TREE_TESTS: readonly { test: string; areas: readonly stri
   ...sourceTreeTests(
     ["packages/subscriptions/src/"],
     ["packages/subscriptions/test/policy.test.ts"],
+  ),
+  // Checks that the deliberate mistakes in scripts/ still find their text.
+  ...sourceTreeTests(
+    [
+      "packages/db/src/subscription-core/",
+      "packages/db/test/subscription-core-",
+      "packages/subscriptions/src/eligibility.ts",
+      "packages/contracts/src/turn-serving-policy.ts",
+      "packages/contracts/test/turn-serving-policy.test.ts",
+      "packages/config/src/models/turn-execution-policy.ts",
+      "packages/config/src/settings/model-serving-fields.ts",
+      "packages/config/test/turn-serving-policy.test.ts",
+      "apps/worker/src/activities/run-input.ts",
+      "apps/worker/test/run-input-serving-policy.test.ts",
+    ],
+    ["test/subscription-mutations.test.ts"],
   ),
   ...sourceTreeTests(
     ["apps/web/src/", "packages/react/src/", "packages/react/styles/"],
@@ -1080,6 +1097,8 @@ export function prSelectionSignals(
       },
     };
   } catch (error) {
+    // A failed download must fail the plan, not narrow the selection.
+    if (error instanceof MissingBlobsError) throw error;
     const message = error instanceof Error ? error.message : String(error);
     return {
       warning: `::warning title=PR test ranking unavailable::Selected by touched packages only: ${message.replaceAll("\n", " ")}`,

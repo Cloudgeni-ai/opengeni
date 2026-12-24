@@ -20,7 +20,7 @@ import { parseComputerConnectLink } from "@opengeni/sdk/app-links";
 import type { DesktopAppConfig } from "./config";
 import { LOCAL_ORIGIN, localPageUrl } from "./local-pages";
 import { routeNewWindow, routePopupNavigation } from "./popup-routing";
-import { MainFrameLoad } from "./reachability";
+import { CrashReloads, MainFrameLoad } from "./reachability";
 import { systemAudioUsable } from "./system-audio";
 import { grantsPermissionCheck, grantsPermissionRequest } from "./web-permissions";
 import { MAC_TRAFFIC_LIGHT_POSITION, WINDOW_BAR_HEIGHT } from "./window-bar";
@@ -38,8 +38,6 @@ export interface WindowEvents {
   connectComputer(url: string): void;
   /** An in-window navigation, for remembering where each account was. */
   navigated(accountId: string, url: string): void;
-  /** The view's renderer went away; the shell decides whether to reload. */
-  crashed(accountId: string): void;
   /** The account's server couldn't be reached, or answered with a server error. */
   loadFailed(accountId: string, url: string): void;
   /** The account's web app loaded. */
@@ -144,10 +142,12 @@ export class MainWindow {
           : { autoHideMenuBar: true, icon: config.appIconPath }),
     });
     if (windows) {
-      nativeTheme.on("updated", () => {
+      const recolor = () => {
         if (this.window.isDestroyed()) return;
         this.window.setTitleBarOverlay(captionButtons(nativeTheme.shouldUseDarkColors));
-      });
+      };
+      nativeTheme.on("updated", recolor);
+      this.window.once("closed", () => nativeTheme.removeListener("updated", recolor));
     }
     this.window.on("resize", () => {
       this.scheduleSave();
@@ -248,22 +248,40 @@ export class MainWindow {
     const url = new URL(path, entry.baseUrl).toString();
     const contents = entry.view.webContents;
     // The web app routes client-side: ask it first, load as a fallback.
-    void contents
-      .executeJavaScript(
-        `(() => { const f = window.__opengeniDesktopNavigate; if (typeof f !== "function") return false; f(${JSON.stringify(path)}); return true; })()`,
-        true,
-      )
-      .then((handled: unknown) => {
-        if (handled !== true) this.load(contents, url);
-      })
-      .catch(() => this.load(contents, url));
+    void this.callPage(contents, "__opengeniDesktopNavigate", path).then((handled) => {
+      if (!handled) this.load(contents, url);
+    });
   }
 
-  reload(accountId: string, path?: string): void {
+  /**
+   * The Settings shortcut and menu item, for the account on screen. The page
+   * opens Settings at `path`, or, when the person is looking at Settings,
+   * leaves it. With the window hidden, minimized or behind another one it only
+   * shows Settings, so nothing closes unseen. A page from an older server
+   * doesn't know this and opens Settings.
+   */
+  showOrLeaveSettings(accountId: string, path: string): void {
     const entry = this.views.get(accountId);
     if (!entry) return;
-    if (path) this.load(entry.view.webContents, new URL(path, entry.baseUrl));
-    else entry.view.webContents.reload();
+    const toggle = this.window.isVisible() && !this.window.isMinimized() && this.window.isFocused();
+    void this.callPage(entry.view.webContents, "__opengeniDesktopSettings", path, toggle).then(
+      (handled) => {
+        if (!handled) this.navigate(accountId, path);
+      },
+    );
+  }
+
+  /** Call one of the page's own functions; false when the page doesn't have it. */
+  private callPage(contents: WebContents, name: string, ...args: unknown[]): Promise<boolean> {
+    return contents
+      .executeJavaScript(
+        `(() => { const f = window.${name}; if (typeof f !== "function") return false; f(...${JSON.stringify(args)}); return true; })()`,
+        true,
+      )
+      .then(
+        (handled: unknown) => handled === true,
+        () => false,
+      );
   }
 
   /** Load an account's page again after it failed, in the background. */
@@ -304,6 +322,7 @@ export class MainWindow {
       });
       this.welcome.setBackgroundColor("#00000000");
       this.guardNavigation(this.welcome.webContents, null);
+      this.reloadAfterCrash(this.welcome.webContents);
       void this.welcome.webContents.loadURL(localPageUrl(basename(this.config.welcomePagePath)));
     }
     this.present(this.welcome);
@@ -380,9 +399,7 @@ export class MainWindow {
     contents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
       if (isMainFrame) this.events.navigated(target.id, url);
     });
-    contents.on("render-process-gone", (_event, details) => {
-      if (details.reason !== "clean-exit") this.events.crashed(target.id);
-    });
+    this.reloadAfterCrash(contents);
     contents.on("context-menu", (_event, params) => this.contextMenu(contents, params));
     contents.session.setPermissionRequestHandler((requester, permission, callback, details) => {
       const trusted = sameOrigin(details.requestingUrl, target.baseUrl) && requester === contents;
@@ -408,6 +425,23 @@ export class MainWindow {
       callback("");
     });
     return view;
+  }
+
+  /** A page whose process crashed, or was ended by the system, loads again by itself. */
+  private reloadAfterCrash(contents: WebContents): void {
+    const reloads = new CrashReloads();
+    contents.on("render-process-gone", (_event, details) => {
+      if (details.reason === "clean-exit") return;
+      const delay = reloads.delayMs(Date.now());
+      if (delay === 0) {
+        contents.reload();
+        return;
+      }
+      setTimeout(() => {
+        // Closed or loaded again in the meantime: nothing to do.
+        if (!contents.isDestroyed() && contents.isCrashed()) contents.reload();
+      }, delay).unref();
+    });
   }
 
   /** Dispatch only this account server's validated connect links, never arbitrary OS protocols. */

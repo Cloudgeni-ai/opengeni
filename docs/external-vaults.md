@@ -316,6 +316,66 @@ provider does not take) refuses with `vault_operation_unsupported`; its
 `details` name the `operation` and, for item types, the `allowedItemTypes`.
 Neither is retried by Opengeni.
 
+## Item and field names
+
+When two items of a vault, or two fields of an item, share a name, the later
+one is numbered: `pin`, `pin (2)`. Once mirrored, an item or field keeps its
+name for as long as the provider lists it and it is not renamed there, matched
+by the provider's id (`upsert_provider_vault_items`). Reordering, deleting or
+adding same-named fields in the provider therefore does not move a reference
+to another field:
+
+- A new field whose name is taken, or that shares its name with mirrored
+  fields, takes the number above the highest one in use, up to 999. A title that itself
+  ends in a number, such as `Key (3)`, keeps it unless a mirrored field of
+  that name has the same or a higher number.
+- A deleted field's name is not given to a remaining field; a reference to it
+  fails as not found. Only existing fields are remembered: once the
+  highest-numbered or only field of a name is gone, a new field can take that
+  name again. Titles such as `Key (2)` next to `Key` are an exception, below.
+- A field whose title changes only in its own number, such as `Tax (2022)` to
+  `Tax (2023)`, is renamed like any other.
+- A reference to an item without a field, and its one-time code
+  (`Item/otp`), stay on their field when same-named fields of one kind are
+  reordered. When that field is deleted, they follow the item's next one.
+
+Numbers from 2 to 999 can be a duplicate's or part of a title, and the listing
+does not tell them apart. Two things follow:
+
+- A field keeps its mirrored name when it is retitled from `Key (2)` to `Key`,
+  or from `Key` to `Key (2)` while another one is titled `Key`, or when such
+  fields trade numbers.
+- A field titled `Key (2)` that is mirrored under another name of that family,
+  such as `Key` or `Key (3)`, takes the name `Key (2)` once `Key` or a lower
+  number is no longer listed. Deleting or just reordering duplicates can cause
+  that. A reference to a deleted duplicate, or to another of these fields, can
+  then read this field, and its old name can go to another field, new or
+  existing.
+
+Otherwise this is as good as the provider's field ids:
+
+- Keeper, Proton Pass and Bitwarden have no ids for custom fields. Their
+  adapters derive one from the label and its occurrence, so fields that share
+  a label there are still told apart by their order.
+- 1Password fields have ids. In the rare item where two fields have the same
+  id, their section is added to tell them apart, so when one of them is
+  deleted or gets another id, the other one can be mirrored as a new field.
+- Replacing a file can give it a new id in the provider. Among files that
+  share a name, it can then get a new number.
+
+Three limits do not depend on ids. They only concern very long titles, where
+numbering has to shorten the title:
+
+- Over about 110 characters (counting each of these as two) with five or more
+  emoji, or accents stored as a letter plus a combining mark, the fields can
+  still trade names when they are reordered, because the adapters and the
+  database count these differently when they shorten a name.
+- Over about 108 characters with a title that itself ends in a number, a new
+  field with that title can take the name of any deleted one, not only of the
+  highest-numbered. A remaining field never takes it.
+- Over 108 characters, including a duplicate's number, a field whose title
+  changes only in a number at its end keeps its mirrored name.
+
 ## Switching providers
 
 A reference names an item and a field, so it keeps working after a move when
@@ -325,7 +385,9 @@ bridged: the main secret of an API key is named `credential` in 1Password,
 vaults. When a reference names one of these three and the item it found has
 no field with that name, it resolves to the item's single concealed field
 among the other two. Nothing else is guessed: an item with two of them, or a
-differently named field, still fails with a missing field, naming the item.
+differently named field, still fails with a missing field, naming the item. So
+does an item of a connected vault that still has a numbered field of that name,
+such as `password (2)`: there the named field was deleted.
 
 Standard fields of cards, identities and SSH keys have fixed names in every
 vault (see [Item types](#item-types)), so a moved item keeps them. A reference
@@ -504,6 +566,12 @@ Provide three pieces:
   with optional `refresh`, `writeItem` and `archiveItem`. Return bounded pages
   and explicit capabilities. Use `ExternalVaultReceiverError` for safe,
   structured refusals; raw backend errors are not sent to Opengeni.
+
+`writeItem` names each field it changes by `externalFieldId`. On an update, a
+field without one is new: add it, or refuse with `provider_conflict` when the
+item already has a field of that name. Do not change the field that has the
+name. Compare a changed field's name without the numbers at its end, because
+Opengeni can know a field you list as `pin` as `pin (2)`.
 
 For a multi-page inventory, return the same non-null snapshot token on every
 page and keep the traversal consistent with that snapshot. A single page may

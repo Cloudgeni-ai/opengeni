@@ -35,7 +35,7 @@ import {
 } from "../src/code-search/text";
 import {
   blockEnd,
-  buildFileWindows,
+  rankFileWindows,
   definitionWindow,
   enclosingWindow,
   isDeclLine,
@@ -419,7 +419,7 @@ describe("windows", () => {
       for (const h of p.hits) expect(h >= p.start && h <= p.end).toBe(true);
     }
   });
-  test("buildFileWindows keeps at most windowsPerFile windows in line order", () => {
+  test("rankFileWindows gives windows that never overlap", () => {
     const lines = Array.from({ length: 2000 }, (_, i) =>
       i % 100 === 0 ? `export function f${i}() {` : i % 100 === 99 ? "}" : `  line${i}();`,
     );
@@ -439,8 +439,9 @@ describe("windows", () => {
         fragments: [],
       },
     ];
-    const ws = buildFileWindows(lines, hits, kws, "brace", cfg);
-    expect(ws.length).toBeLessThanOrEqual(cfg.wave2.windowsPerFile);
+    const ws = rankFileWindows(lines, hits, kws, "brace", cfg);
+    expect(ws.length).toBeGreaterThan(1);
+    ws.sort((a, b) => a.start - b.start);
     for (let i = 1; i < ws.length; i++) expect(ws[i]!.start).toBeGreaterThan(ws[i - 1]!.end);
   });
   test("definitionWindow starts at the definition (with doc comment) and ends at its block", () => {

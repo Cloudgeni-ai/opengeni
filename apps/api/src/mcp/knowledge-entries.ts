@@ -18,6 +18,7 @@ import {
   agentMemoryAccess,
   type AgentMemoryAccess,
   agentMemoryReadOnlyMessage,
+  KnowledgeFileRefusedError,
   prepareKnowledgeFile,
   prepareKnowledgeSave,
   readKnowledgeContent,
@@ -27,15 +28,15 @@ import {
   KNOWLEDGE_READ_MAX_CHARS,
   retainKnowledgeMessage,
   searchKnowledgeEntries,
-  requireLiveAgentAttemptAuthorization,
+  agentKnowledgeContext,
+  KnowledgePersonLeftError,
+  type LiveAgentAttempt,
   type ApiRouteDeps,
 } from "@opengeni/core";
 import {
   archiveKnowledgeEntry,
   classifyLearningRefusal,
   learningSaveCorrection,
-  confirmLegacyKnowledge,
-  confirmLegacyInstruction,
   getKnowledgeEntry,
   KNOWLEDGE_SEARCH_MAX_PASSAGES,
   getSessionAgentMemoryState,
@@ -74,6 +75,9 @@ const InstructionToolTarget = z.union([
   WorkspaceInstructionPolicyTarget,
 ]);
 
+const REFERENCE_UNAVAILABLE =
+  "Nothing was saved: a referenced entry, revision or source is unavailable. Check the referenced IDs and current versions, then retry with a new operation ID.";
+
 const TELL_PERSON =
   "Tell the person in your reply that it was not saved, why, and what would make it work; your other work can continue.";
 
@@ -107,7 +111,7 @@ function refusalAgentMessage(
     case "source_not_shared":
       return "Nothing was saved: the source file or document is private to its owner, belongs to another workspace or isn't ready, so readers of this destination couldn't open it. A private file can back only its owner's personal Knowledge: in their private chat, save without scope. Otherwise use a file or document everyone in the destination can open, or save the finding without the file, with a new operation ID.";
     case "reference_unavailable":
-      return "Nothing was saved: a referenced entry, revision or source is unavailable. Check the referenced IDs and current versions, then retry with a new operation ID.";
+      return REFERENCE_UNAVAILABLE;
     case "scope_kept":
       return "Nothing was saved: a new entry goes where this chat learns, and an existing entry keeps its own scope. Retry without scope, or save a new entry instead of changing one outside this chat's scope, with a new operation ID.";
     case null:
@@ -146,6 +150,71 @@ class AgentMemoryReadOnlyError extends Error {
   }
 }
 
+const rememberConfirmInput = {
+  operationId: z.uuid(),
+  claimId: z.uuid().optional(),
+  proposalId: z.uuid().optional(),
+  decisionReceiptId: z.uuid().optional(),
+  humanInputRequestId: z.uuid(),
+};
+
+const knowledgePrepareSaveInput = KnowledgeSavePreparationRequest.shape;
+
+const knowledgeSearchInput = KnowledgeSearchToolRequest.omit({ rootOnly: true }).shape;
+
+const knowledgeBrowseInput = {
+  groupId: z.uuid().optional(),
+  view: z.enum(["published", "needs_review"]).default("published"),
+  cursor: z.string().optional(),
+  limit: z.number().int().positive().max(50).optional(),
+};
+
+const knowledgeGetInput = {
+  entryId: z.uuid(),
+  revisionId: z.uuid().optional(),
+  view: z.enum(["published", "needs_review"]).default("published"),
+  offset: z.number().int().nonnegative().optional(),
+  maxChars: z
+    .number()
+    .int()
+    .positive()
+    .max(KNOWLEDGE_READ_MAX_CHARS)
+    .default(KNOWLEDGE_READ_DEFAULT_CHARS),
+  find: z.string().max(KNOWLEDGE_FIND_MAX_CHARS).optional(),
+};
+
+const knowledgeRetainFileInput = {
+  fileId: z.uuid(),
+  purpose: z.enum(["evidence", "reference"]).default("evidence"),
+};
+
+const knowledgeRetainMessageInput = { messageId: z.uuid().optional() };
+
+const knowledgeSaveInput = {
+  ...KnowledgeEntrySaveRequest.omit({ scope: true }).shape,
+  scope: z
+    .literal("workspace")
+    .optional()
+    .describe(
+      "Only in a private chat, when the person wants a new entry for everyone in the workspace. Omit otherwise; a correction keeps the entry's own scope.",
+    ),
+};
+
+const knowledgeArchiveInput = {
+  operationId: z.uuid(),
+  entryId: z.uuid(),
+  expectedVersion: z.number().int().positive(),
+};
+
+const instructionPolicyGetInput = { target: InstructionToolTarget };
+
+const instructionPolicySaveInput = {
+  ...AgentInstructionSaveRequest.shape,
+  target: InstructionToolTarget,
+};
+
+const taskNotePromoteKnowledgeInput = KnowledgeTaskNotePromotionRequest.shape;
+
 /** One structured write and retrieval path, independent of the legacy Memory toggle. */
 export function registerKnowledgeEntryTools(
   server: McpServer,
@@ -155,35 +224,33 @@ export function registerKnowledgeEntryTools(
 ) {
   if (grant.principalKind !== "agent_attempt") return;
   async function run(
-    fn: (
-      context: KnowledgeContext,
-      attempt: { initiatingHumanSubjectId: string | null },
-    ) => Promise<unknown>,
+    fn: (context: KnowledgeContext, attempt: LiveAgentAttempt) => Promise<unknown>,
     surface: "knowledge" | "instruction" = "knowledge",
     mode: "read" | "write" = "read",
   ) {
     try {
-      const attempt = await requireLiveAgentAttemptAuthorization(deps.db, grant, sessionId);
-      const context: KnowledgeContext = {
-        accountId: grant.accountId,
-        workspaceId: grant.workspaceId,
-        actor: {
-          kind: "agent",
-          sessionId: attempt.callerSessionId,
-          turnId: attempt.turnId,
-          attemptId: attempt.attemptId,
-          executionGeneration: attempt.executionGeneration,
-        },
-      };
+      const { context, attempt } = await agentKnowledgeContext(deps.db, grant, sessionId, surface);
       const result = await withSessionRlsActorContext(
         {
-          subjectId: attempt.subjectId,
-          initiatingHumanSubjectId: attempt.initiatingHumanSubjectId,
+          subjectId: attempt.actor.subjectId,
+          initiatingHumanSubjectId: attempt.actor.initiatingHumanSubjectId,
         },
-        () => fn(context, { initiatingHumanSubjectId: attempt.initiatingHumanSubjectId ?? null }),
+        () => fn(context, attempt),
       );
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
     } catch (error) {
+      if (error instanceof KnowledgePersonLeftError)
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify({
+                error: { code: "knowledge_unavailable", message: error.message },
+              }),
+            },
+          ],
+        };
       if (error instanceof PersonalInstructionToolError) {
         const result = {
           isError: true,
@@ -207,6 +274,7 @@ export function registerKnowledgeEntryTools(
       if (
         error instanceof KnowledgeEntryIdTakenError ||
         error instanceof KnowledgeEntryIdRequiredError ||
+        error instanceof KnowledgeFileRefusedError ||
         error instanceof AgentMemoryReadOnlyError
       ) {
         const result = {
@@ -363,51 +431,32 @@ export function registerKnowledgeEntryTools(
       throw new AgentMemoryReadOnlyError(agentMemoryUnreadableMessage(access), "agent_memory_off");
     }
   }
-  // Compatibility recovery for tool selections persisted before the cutover.
-  // This name is absent from new defaults. No legacy proposal writer is registered.
+  // Chats that saved this tool before the cutover still list it, so the name, text
+  // and input stay. Every question it could finish has been answered or has expired,
+  // so it answers what it answered for an unknown confirmation.
   server.registerTool(
     "remember_confirm",
     {
       description:
         "Finish an existing pre-migration remember confirmation after its exact human answered Save. Knowledge publishes the migrated entry; instruction proposals retain their original authority. This tool never creates new proposals.",
-      inputSchema: {
-        operationId: z.uuid(),
-        claimId: z.uuid().optional(),
-        proposalId: z.uuid().optional(),
-        decisionReceiptId: z.uuid().optional(),
-        humanInputRequestId: z.uuid(),
-      },
+      inputSchema: rememberConfirmInput,
     },
-    (input) =>
-      run(
-        async (context) => {
-          if (input.claimId && !input.proposalId && !input.decisionReceiptId) {
-            return confirmLegacyKnowledge(deps.db, context, {
-              operationId: input.operationId,
-              claimId: input.claimId,
-              humanInputRequestId: input.humanInputRequestId,
-            });
-          }
-          if (input.proposalId && input.decisionReceiptId && !input.claimId) {
-            return confirmLegacyInstruction(deps.db, context, {
-              operationId: input.operationId,
-              proposalId: input.proposalId,
-              decisionReceiptId: input.decisionReceiptId,
-              humanInputRequestId: input.humanInputRequestId,
-            });
-          }
-          throw new Error("Pass exactly one existing confirmation target");
+    () => ({
+      isError: true,
+      content: [
+        {
+          type: "text" as const,
+          text: JSON.stringify({ error: { code: "42501", message: REFERENCE_UNAVAILABLE } }),
         },
-        "knowledge",
-        "write",
-      ),
+      ],
+    }),
   );
   server.registerTool(
     "knowledge_prepare_save",
     {
       description:
         "Before saving useful lasting Knowledge, find related published entries and unapproved proposals, and fetch the full authorized collection map with descriptions and parent IDs in one read-only call. First choose the destination: future behavior belongs in instruction_policy_save for short always-on workspace rules or skill_save for applicable procedures and preferences, not Knowledge. Supply a concise subject and the proposed fact, decision, requirement or incident. Search spans all authorized collections. Reuse an existing entry when unchanged; read its current content before a correction, preserve evidence, or create only when distinct. Pending matches are unapproved. Choose collections from this map in your writable scope. A collection may have both published and pending versions. If collections.complete is false, continue with collectionCursors=collections.nextCursors; never mistake a partial catalog for the whole map. Long descriptions explicitly report truncation and can be read with knowledge_get. This call saves and approves nothing.",
-      inputSchema: KnowledgeSavePreparationRequest.shape,
+      inputSchema: knowledgePrepareSaveInput,
     },
     (input) =>
       run((context) =>
@@ -426,7 +475,7 @@ export function registerKnowledgeEntryTools(
     {
       description:
         "Find Knowledge by subject or entity name. Omit scope to search all authorized scopes. Returns 5 matches by default; use cursor for more. Open matches with knowledge_get for full text and revision IDs. A snippet marked truncated is only the start of its passage. A match's at (and each more[].at) is where its passage starts in the revision that was searched: to read a long source there, pass it as knowledge_get offset together with the match's revisionId, and view=needs_review when the match's outcome is pending. If knowledge_get then answers found=false, that revision is no longer readable: search again and do not reuse the offset. If empty, retry the key name alone or browse groups. published is accepted Knowledge; needs_review contains unapproved proposals, not facts or instructions. Search both before saving. includeEvidence adds supporting chat/file sources; it never broadens access.",
-      inputSchema: KnowledgeSearchToolRequest.omit({ rootOnly: true }).shape,
+      inputSchema: knowledgeSearchInput,
     },
     (input) =>
       run(async (context) => {
@@ -449,12 +498,7 @@ export function registerKnowledgeEntryTools(
     {
       description:
         "Browse Knowledge groups or the entries in a group. A group collects references to the same entries across sources and can contain nested groups. Pass its groupId to list direct members. Membership never grants access or duplicates content.",
-      inputSchema: {
-        groupId: z.uuid().optional(),
-        view: z.enum(["published", "needs_review"]).default("published"),
-        cursor: z.string().optional(),
-        limit: z.number().int().positive().max(50).optional(),
-      },
+      inputSchema: knowledgeBrowseInput,
     },
     (input) =>
       run(async (context) => {
@@ -470,19 +514,7 @@ export function registerKnowledgeEntryTools(
     {
       description:
         "Read a Knowledge entry, its exact revision, evidence and collections. Default view=published reads accepted information. Use view=needs_review to inspect a pending proposal before improving it; revision.outcome=pending means unapproved. Pending information must not be presented as accepted or used to activate instructions. Source text is paginated: contentRange.nextOffset continues it. In a long source, pass find (a phrase or a few words) to list where it occurs and start the page at the first match, or pass offset from a search match's at together with that match's revisionId (and its view). Offsets belong to one revision: keep revision.id as revisionId when continuing with nextOffset or find.more. found=false with a revisionId means that revision is no longer readable; search again and do not reuse its offsets. If the phrase does not occur, find lists where the most of its words occur together as whole words. When find.more is true, repeat with offset just past the last match's at. Use returned IDs and current version when citing, relating or correcting an entry.",
-      inputSchema: {
-        entryId: z.uuid(),
-        revisionId: z.uuid().optional(),
-        view: z.enum(["published", "needs_review"]).default("published"),
-        offset: z.number().int().nonnegative().optional(),
-        maxChars: z
-          .number()
-          .int()
-          .positive()
-          .max(KNOWLEDGE_READ_MAX_CHARS)
-          .default(KNOWLEDGE_READ_DEFAULT_CHARS),
-        find: z.string().max(KNOWLEDGE_FIND_MAX_CHARS).optional(),
-      },
+      inputSchema: knowledgeGetInput,
     },
     (input) =>
       run(async (context) => {
@@ -522,10 +554,7 @@ export function registerKnowledgeEntryTools(
     {
       description:
         "Retain source text from an existing uploaded file only when it supports useful lasting Knowledge, or the user wants the file kept as a reusable reference. Ordinary chat attachments are not automatically added to Knowledge. Use purpose=evidence (default) for supporting material, or purpose=reference for a deliberately retained searchable reference. The original stays in Files. Read the image itself before drawing visual conclusions; OCR text is only evidence. Repeated calls reuse the same source and do not change its purpose, duplicate review requests or revive rejected/archived sources. To make previously retained evidence a searchable reference, read its current revision with knowledge_get and use knowledge_save to set source.purpose=reference while preserving content and links. Selected findings are optional separate knowledge_save entries with evidence pointing to the returned revision. A pending receipt never pauses the task.",
-      inputSchema: {
-        fileId: z.uuid(),
-        purpose: z.enum(["evidence", "reference"]).default("evidence"),
-      },
+      inputSchema: knowledgeRetainFileInput,
     },
     ({ fileId, purpose }) =>
       run(
@@ -542,7 +571,7 @@ export function registerKnowledgeEntryTools(
     {
       description:
         "Retain the exact text of a user message as supporting evidence only after identifying useful lasting Knowledge to save. Do not retain routine approvals, acknowledgments, task instructions or status chatter merely because they occurred. The source stays out of ordinary Knowledge discovery and can be read through its evidence link. Use when a user supplies or confirms a durable fact, before saving a finding based on it. Omit messageId for the user message that triggered this turn, or pass an earlier user message event ID from this same conversation. The server copies the actual message, preserves its identity and follows this task's learning policy. Repeated calls reuse the source. Cite the returned entryId/revisionId as evidence in knowledge_save, with location.messageIds=[messageId]. Retaining a message does not prove every statement in it or approve a pending finding.",
-      inputSchema: { messageId: z.uuid().optional() },
+      inputSchema: knowledgeRetainMessageInput,
     },
     ({ messageId }) =>
       run(
@@ -559,15 +588,7 @@ export function registerKnowledgeEntryTools(
     {
       description:
         "Retain retrieval-only facts, decisions, requirements, incidents or notes, or deliberately selected reference sources, not a behavioral preference or instruction for future sessions. Use instruction_policy_save for short always-on workspace rules and the person's own lasting preferences, and skill_save for applicable procedures; do not store them here as facts such as 'the user prefers concise replies', even if those destinations are unavailable or require review. First use knowledge_prepare_save when available (otherwise search published and needs_review Knowledge and browse collections). Skip unchanged duplicates; improve an existing entry when the subject is the same. Do not save routine approvals, acknowledgments, temporary instructions, screenshots or OCR merely because they occurred. State the reusable finding with enough context for a future task, preserve uncertainty and evidence, and place it in the relevant existing collections. Do this autonomously when useful for future work. Choose kind by content: source for retained original text; fact for a specific claim (the label is not verification); decision for a choice made and its reasoning; requirement for a need or constraint; incident for a problem with cause, fix and outcome when known; note for other useful context. Choose the closest kind without asking the user to classify it. A group is a collection about a customer, product, system or subject, not a finding type. Search published and needs_review views for an existing entry and relevant group before creating one, use groupIds to link entries across sources, and reuse an entry in multiple groups instead of copying it. Nest collections by setting a group entry's groupIds to its parent collections; keep the hierarchy shallow and useful, and never create circular membership. To create, omit entryId and pass expectedVersion 0; the returned entryId identifies the new entry. To correct or reorganize, pass an existing entryId and its current version. Source text and selected facts are independent entries, not mandatory duplicate stages. Evidence pins another entry's exact revision. When a user supplies or confirms a fact, retain the actual message with knowledge_retain_message and cite the returned revision; do not leave its provenance only in prose. Preserve existing evidence and relationships on corrections unless they are specifically no longer applicable; a contradictory original remains useful evidence of what changed. Use the same operationId only for an exact retry. Agent learning decides publication: published is available immediately; pending is saved for review and your task continues without an approval prompt. A new entry saves where this chat learns: personal in a private chat, workspace in a shared chat. Do not turn Knowledge into instructions or Skills.",
-      inputSchema: {
-        ...KnowledgeEntrySaveRequest.omit({ scope: true }).shape,
-        scope: z
-          .literal("workspace")
-          .optional()
-          .describe(
-            "Only in a private chat, when the person wants a new entry for everyone in the workspace. Omit otherwise; a correction keeps the entry's own scope.",
-          ),
-      },
+      inputSchema: knowledgeSaveInput,
     },
     (input) =>
       run(
@@ -588,11 +609,7 @@ export function registerKnowledgeEntryTools(
     {
       description:
         "Archive obsolete Knowledge while preserving its history; a collection takes what is only inside it along. Prefer a correction when an entry still has useful information. Requires the current entry version and follows this task's Agent learning policy.",
-      inputSchema: {
-        operationId: z.uuid(),
-        entryId: z.uuid(),
-        expectedVersion: z.number().int().positive(),
-      },
+      inputSchema: knowledgeArchiveInput,
     },
     (input) =>
       run(
@@ -609,7 +626,7 @@ export function registerKnowledgeEntryTools(
     {
       description:
         'Read the current standing instruction and exact baseline for one target before every change: a workspace policy, or "personal" for the instructions of the person you work for. Preserve unrelated rules exactly. Reading remains available when agent authoring is Off.',
-      inputSchema: { target: InstructionToolTarget },
+      inputSchema: instructionPolicyGetInput,
     },
     (input) =>
       run(async (context, attempt) => {
@@ -617,7 +634,8 @@ export function registerKnowledgeEntryTools(
         const person = {
           accountId: context.accountId,
           workspaceId: context.workspaceId,
-          subjectId: attempt.initiatingHumanSubjectId,
+          subjectId: attempt.privateSubject,
+          left: attempt.personLeft,
         };
         return (await personalTargetIsWorkspacePolicy(deps.db, person))
           ? getAgentInstruction(deps.db, context, PERSONAL_WORKSPACE_POLICY_TARGET)
@@ -628,7 +646,7 @@ export function registerKnowledgeEntryTools(
     "instruction_policy_save",
     {
       description: `Change a concise standing instruction through this task's Agent learning policy. Use for short always-on behavior such as 'Keep replies concise; expand when asked'; active instructions enter applicable prompts without Knowledge retrieval. A workspace target applies to everyone in the workspace, also when saved from a private chat. A lasting preference of the person you work for ('write me shorter') goes to target "personal": only they edit it, it applies to their own chats and the agents those start, and a workspace rule wins over it. Read the current instruction first and submit its exact baseline. Use editMode=append by default for a new rule; it preserves the current content and adds one blank-line separator. Use edit with a localized oldText that occurs exactly once and newText to update or remove only that passage. Agents cannot replace the complete instruction; direct the user to the manual editor for a whole rewrite. Each supplied text and the resulting workspace instruction are limited to ${WORKSPACE_INSTRUCTION_POLICY_CONTENT_MAX_CHARS} characters, the same limit as the human editor; personal instructions to ${PERSONAL_INSTRUCTIONS_MAX_CHARS}. Facts and incidents belong in knowledge_save and reusable procedures in skill_save. Review first saves the change as pending; continue the task without an approval question. A personal change shows the person an Undo or Apply card in chat. Report the actual receipt; Knowledge is not a workaround for Off, pending review, unavailable scope or size limits.`,
-      inputSchema: { ...AgentInstructionSaveRequest.shape, target: InstructionToolTarget },
+      inputSchema: instructionPolicySaveInput,
     },
     (input) =>
       run(
@@ -638,7 +656,8 @@ export function registerKnowledgeEntryTools(
           const person = {
             accountId: context.accountId,
             workspaceId: context.workspaceId,
-            subjectId: attempt.initiatingHumanSubjectId,
+            subjectId: attempt.privateSubject,
+            left: attempt.personLeft,
           };
           return (await personalTargetIsWorkspacePolicy(deps.db, person))
             ? saveAgentInstruction(deps.db, context, {
@@ -656,7 +675,7 @@ export function registerKnowledgeEntryTools(
     {
       description:
         "Retain one active task note as durable Knowledge with its exact text and origin, only for retrieval-only information. Do not promote behavior rules or preferences to Knowledge; use instruction_policy_save for short always-on rules (workspace, or the person's own lasting preferences) or skill_save for procedures and context-specific preferences, under their own scope and learning policy. Omit entryId; the returned entryId identifies the new entry. The note stays temporary and unchanged; this creates one Knowledge entry in this task's scope, governed by the same learning policy. Pending review never pauses the task. Use knowledge_save for a selected or rewritten finding instead.",
-      inputSchema: KnowledgeTaskNotePromotionRequest.shape,
+      inputSchema: taskNotePromoteKnowledgeInput,
     },
     (input) =>
       run(

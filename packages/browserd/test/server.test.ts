@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { BrowserActionCommand, BrowserObservation, BrowserTarget } from "@opengeni/contracts";
 import {
@@ -22,7 +22,6 @@ import {
   ComputerSupervisor,
   LatestBrowserFrameSubscription,
   decodeBrowserFrameMessage,
-  decodeBrowserFrameMetadataHeader,
   type BrowserImageFrame,
   type BrowserStateUploadAuthority,
   type BrowserSupervisorDriver,
@@ -30,6 +29,7 @@ import {
   type BrowserSupervisorOptions,
   type ControllerFailureContext,
 } from "../src";
+import { decodeBrowserFrameMetadataHeader } from "./frame-metadata-header";
 
 const adminToken = `admin.${"a".repeat(48)}`;
 const controlToken = `control.${"c".repeat(48)}`;
@@ -59,6 +59,51 @@ describe("BrowserControlServer", () => {
       }
       // An older caller, which sends no parameter, is told apart.
       expect(creations).toEqual([{ acceptsNoObservation: true }, { acceptsNoObservation: false }]);
+    });
+  });
+
+  test("lists browsers left on disk and removes only the named ones it does not hold", async () => {
+    await withServer(async ({ server, supervisor, reference }) => {
+      const call = async (path: string, method: string, body?: unknown, token = adminToken) =>
+        await request(server, `/v1/stored-browser-sessions${path}`, {
+          method,
+          token,
+          ...(body ? { body } : {}),
+        });
+      const stored = async () =>
+        ((await json(await call("", "GET"))).data.browserSessionIds as string[]).sort();
+      expect((await call("", "GET", undefined, controlToken)).status).toBe(401);
+      expect(await stored()).toEqual([]);
+
+      const { rootDirectory } = supervisor as unknown as { rootDirectory: string };
+      const [finished, continued] = [randomUUID(), randomUUID()].sort() as [string, string];
+      for (const id of [finished, continued]) {
+        await mkdir(join(rootDirectory, "sessions", id, "profile"), { recursive: true });
+        await writeFile(join(rootDirectory, "sessions", id, "profile", "Cookies"), "kept");
+      }
+      await mkdir(join(rootDirectory, "set-aside", finished, "generation"), { recursive: true });
+      // Not a browser session's directory: never listed or touched.
+      await mkdir(join(rootDirectory, "sessions", "notes"), { recursive: true });
+      const created = await request(server, "/v1/browser-sessions", {
+        method: "POST",
+        token: adminToken,
+        body: createBody(reference),
+      });
+      expect(created.status).toBe(201);
+
+      // The browser this controller runs is not listed, and stays when named.
+      expect(await stored()).toEqual([finished, continued]);
+      const removal = await call("/remove", "POST", {
+        browserSessionIds: [finished, reference.browserSessionId],
+      });
+      expect((await json(removal)).data).toEqual({ removed: [finished] });
+      expect((await readdir(join(rootDirectory, "sessions"))).sort()).toEqual(
+        [continued, reference.browserSessionId, "notes"].sort(),
+      );
+      expect(await readdir(join(rootDirectory, "set-aside"))).toEqual([]);
+      expect(await stored()).toEqual([continued]);
+      for (const browserSessionIds of [[], ["../notes"], Array(17).fill(finished)])
+        expect((await call("/remove", "POST", { browserSessionIds })).status).toBe(400);
     });
   });
 

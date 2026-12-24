@@ -700,7 +700,11 @@ capability with a fixed schema-plus-`pg_catalog` search path, PUBLIC execution
 revoked, and explicit `opengeni_app` EXECUTE. Its transaction-local RLS marker,
 exact account/subject binding to the existing managed-human owner membership,
 deterministic workspace identity, control-row validation, and row lock make
-first, repeated, and concurrent provisioning converge. Suspended or revoked
+first, repeated, and concurrent provisioning converge. For the local person who
+is already set up it makes the same checks without a row lock and writes nothing
+(migration 2182): with local access every unsigned request makes this call for
+that one person, and the requests must not wait for each other. A managed person
+always takes the locks, since that path also refuses during a deletion. Suspended or revoked
 memberships, foreign accounts, wrong subjects/workspaces, an unexpected
 persisted workspace membership on the personal workspace, and malformed
 subjects fail closed. The app
@@ -783,10 +787,13 @@ The managed-human API surface is:
 - `DELETE /v1/organizations/:organizationId/workspaces/:workspaceId` for the
   same quiescence-fenced deletion used by a direct workspace administrator,
   after a transaction-scoped organization owner/admin check that excludes
-  Personal workspaces; and
+  Personal workspaces. The person is set for that check only, so the deletion
+  also waits for work in private chats the administrator can't open; and
 - `GET|PATCH /v1/organizations/:organizationId/retention-policy`.
 
-Workspace deletion is a hard delete, not an archive or retirement command.
+Workspace deletion is a hard delete, not an archive or retirement command. The
+workspace's stored files go with it, shortly after the commit; a person's
+private files stay ([Site Data](site-data.md#workspace-deletion)).
 Both workspace DELETE routes return `409` when retained audit or other linked
 records prevent deletion; the transaction rolls back and no external schedule
 cleanup runs. Keep that workspace and use the existing key-revocation,
@@ -1708,15 +1715,38 @@ whose access is one workspace. Such a token's `api_keys:manage` and
 for workspace keys), so it gives no key those powers. An agent or personal key
 acting as such a person also stays within its own access setting. A change never takes away what the
 key already had, but it can't reach further than before, so renaming or
-narrowing a key always works. If the key's access (or its holder's role)
+narrowing a key works, unless the caller is itself limited to selected
+workspaces and the key reaches others. If the key's access (or its holder's role)
 changes while the server checks an update, the update is refused with 409;
 retrying it checks again. The refusal (403)
 names what was withheld. Anything holding the owner's literal `account:admin`
 (the owner signed in, and agents given the owner's administration, which
-setup flows use to mint full keys) and organization keys are unaffected; the
-owner's personal key or connected agent without it stays within its own
-access setting: an explicit key keeps its exact policy
+setup flows use to mint full keys) gives any permission, but an agent or
+personal key limited to selected workspaces gives it only to keys for those
+workspaces, never a full key. An organization key changes other keys the same
+way: one limited to selected workspaces changes only keys that stay in them. The
+owner's personal key or connected agent without `account:admin` stays within
+its own access setting: an explicit key keeps its exact policy
 ceiling, and a full key holds key administration only the owner gives.
+
+A credential limited to selected workspaces (an organization key, a personal
+key or a connected agent) stays inside them on organization routes too
+(`credentialWorkspaceLimit` in `@opengeni/core`). It changes only what reaches
+no further than those workspaces, both before and after the change: webhooks,
+credential providers, connectors, model connection access, organization vaults,
+the Slack and Teams bots' reach, organization API keys and service accounts. It
+may always rename, narrow or revoke itself. A limited personal key or agent also
+manages only those workspaces, their members and budgets, and invites people
+only to them, as members. Console, tool servers, moving running chats,
+organization membership, and saving organization Skills and documents cover every
+workspace, so they need a credential for every workspace. A person signed in,
+and a change they confirm in their own chat, are not limited this way. A chat
+message sent with a limited credential passes on neither app-action changes nor
+organization administration.
+
+Organization settings that aren't about which workspaces something reaches
+(name, retention, privacy, residency, single sign-on, model providers) follow
+organization administration alone, as does saving organization Knowledge entries.
 
 A chat agent's token carries the chat's permissions to organization routes
 too, so organization powers in a chat's agent permissions (`account:read`,
@@ -1862,6 +1892,10 @@ re-resolve the current human access projection before every emitted frame and
 also on the bounded idle timer. A buffered or replayed event therefore fails
 closed after suspension or offboarding instead of retaining the grant captured
 when the HTTP request began.
+A chat that lost a turn this way and has no active one is `queued` while
+somebody else's turn waits there, else `idle` (migration 2170), and records
+`session.status.changed` when that is a change. Offboarding and removal from a
+workspace do the same.
 Reactivation restores only active organization and personal-workspace access,
 never old grants.
 Removing one workspace membership (migration 0278) is the same canonical
@@ -2009,11 +2043,38 @@ before external bytes are touched. The operator then deletes only those
 prepared objects and records separate content-free completion receipts; a
 provider failure retries only unfinished obligations, and every resume must
 present the same frozen bucket before deletion. The closed inventory
-covers Files, session recordings, browser-state uploads/artifacts,
-transcription and video staging objects, workspace artifact/editable blobs, and
-workspace-capture manifest/tree/blob payloads. Provider-native sandbox
+covers Files, session and other recordings, browser-state uploads/artifacts,
+video staging objects, app pages with their source, assets and server files,
+app uploads and exports, Site Data files, editable-document blobs, feedback
+screenshots, and workspace-capture manifest/tree/blob payloads. Account
+deletion reads the same inventory (`workspace_stored_objects_v1`). An archived
+chat's objects go through the archive deletion queue. Provider-native sandbox
 checkpoints remain under their surviving global GC authority. Unknown resource
-kinds or malformed/unrepresentable storage facts fail closed. Membership,
+kinds or malformed/unrepresentable storage facts fail closed.
+
+Outside the personal workspace the deletion takes the member's documents,
+connections (with the authority snapshots issued for them), vaults, including a
+vault synced through one of those connections, and sandbox environments. It
+revokes and clears their machines, and empties their subscriptions the way a
+disconnect does: the row stays, because usage, limits and turns of the whole
+organization refer to it. A file in a shared workspace goes only when the member
+uploaded it, it belongs to one of their documents and nothing else refers to it:
+no attachment, message, draft, schedule, avatar or Knowledge source. A file
+without a recorded uploader stays, and so does one that somebody starts to use
+while the deletion waits for it. An unsent draft counts when its author is a
+member, or has a chat or a file in that workspace. An
+editable-document object that another workspace stored under the same content
+key stays. Turns, usage and billing records are not changed.
+
+The preview, the claim, the deletion and the check afterwards read the same
+lists, with access to every row they name whether or not the database owner has
+`BYPASSRLS`. After deleting, the lists are read again. If anything is left,
+finalization is undone and fails with constraint `retention_deletion_incomplete`,
+and the sweep reports the kinds and numbers; fix the cause and run it again. A
+deletion that an earlier release finalized is checked the same way before it
+completes, and a new run continues it.
+
+Membership,
 lifecycle, grant/authority, cleanup-obligation, deletion-receipt, and event
 evidence is retained.
 
@@ -2095,6 +2156,14 @@ the attempt through its foreign key; `setActiveSandbox`, when an agent moves its
 own turn to a personal machine and the admission check holds both rows; and the
 work-claim writers, whose authority check holds both before they update the
 session.
+
+The sessions in that list include the ones the member only has a voice call in.
+A call's heartbeat and end lock session -> `session_realtime_modes`, so since
+migration 2122 the preparation seam locks those sessions too, before the command
+locks the calls. The same goes for machines: `setActiveSandbox` and attempt claim
+lock session -> `enrollments`, so changing a Connected Machine's audience and
+removing the machine lock the sessions that use it first, after the tenancy
+fences of the workspaces those sessions are in and in UUID order.
 
 The 0345 session-tenancy cutover extends the same prefix to every privileged
 membership lifecycle entry point, including the preparation seam and the

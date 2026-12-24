@@ -49,6 +49,7 @@ import {
   requireAccessGrant,
   requireOrganizationAdministrationStamp,
   authorizationHoldsOrganizationAdministration,
+  authorizationWorkspaceLimit,
   requireAccessGrantAuthorization,
   knowledgeContextForAccess,
 } from "@opengeni/core";
@@ -275,7 +276,7 @@ export function registerDocumentRoutes(app: Hono, deps: ApiRouteDeps): void {
       quantity: 0,
     });
     const payload = await parseRequestJson(c, AddDocumentRequest);
-    const organizationAuthorityGranted = hasAccountAdminAuthority(access);
+    const organizationAuthorityGranted = mayWriteOrganizationDocuments(access);
     if (payload.authorityKind === "organization" && !organizationAuthorityGranted) {
       throw new MissingPermissionRefusal("account:admin");
     }
@@ -344,7 +345,7 @@ export function registerDocumentRoutes(app: Hono, deps: ApiRouteDeps): void {
         "documents:manage",
       );
       const payload = await parseRequestJson(c, ReclassifyDocumentAuthorityRequest);
-      const accountAdminAuthorized = hasAccountAdminAuthority(authorization);
+      const accountAdminAuthorized = mayWriteOrganizationDocuments(authorization);
       const accountAdminAuthorization = accountAdminAuthorized
         ? requireOrganizationAdministrationStamp(authorization)
         : null;
@@ -477,7 +478,7 @@ export function registerDocumentRoutes(app: Hono, deps: ApiRouteDeps): void {
         "documents:manage",
       );
       const { grant } = authorization;
-      const organizationAuthorityGranted = hasAccountAdminAuthority(authorization);
+      const organizationAuthorityGranted = mayWriteOrganizationDocuments(authorization);
       try {
         const document = await getDocument(db, workspaceId, c.req.param("documentId"), {
           viewerSubjectId: grant.subjectId,
@@ -515,7 +516,7 @@ export function registerDocumentRoutes(app: Hono, deps: ApiRouteDeps): void {
         "documents:manage",
       );
       const { grant } = authorization;
-      const organizationAuthorityGranted = hasAccountAdminAuthority(authorization);
+      const organizationAuthorityGranted = mayWriteOrganizationDocuments(authorization);
       if (!objectStorage) {
         throw new HTTPException(503, {
           message: "object storage is not configured",
@@ -596,7 +597,7 @@ export function registerDocumentRoutes(app: Hono, deps: ApiRouteDeps): void {
       throw new HTTPException(403, {
         message: "Personal source retention requires verified ownership",
       });
-    const organizationAuthorityGranted = hasAccountAdminAuthority(access);
+    const organizationAuthorityGranted = mayWriteOrganizationDocuments(access);
     if (payload.authorityKind === "organization" && !organizationAuthorityGranted) {
       throw new MissingPermissionRefusal("account:admin");
     }
@@ -705,7 +706,7 @@ export function registerDocumentRoutes(app: Hono, deps: ApiRouteDeps): void {
       "documents:manage",
     );
     const { grant } = authorization;
-    const organizationAuthorityGranted = hasAccountAdminAuthority(authorization);
+    const organizationAuthorityGranted = mayWriteOrganizationDocuments(authorization);
     const payload = parseRequestBody(MoveDocumentRequest, await c.req.json().catch(() => ({})));
     try {
       const document = await getDocument(db, workspaceId, c.req.param("documentId"), {
@@ -834,6 +835,8 @@ function dropFilename(preferred: string | undefined): string {
 }
 
 function documentHttpException(error: unknown): HTTPException {
+  // Already an HTTP answer, such as a refused query parameter.
+  if (error instanceof HTTPException) return error;
   const message = documentDomainErrorMessage(error);
   if (message.includes("organization document") && message.includes("exact account authority")) {
     return new MissingPermissionRefusal("account:admin");
@@ -891,7 +894,7 @@ function documentHttpException(error: unknown): HTTPException {
   ) {
     return new HTTPException(400, { message });
   }
-  return new HTTPException(500, { message });
+  return new HTTPException(500, { message, cause: error });
 }
 
 function documentDomainErrorMessage(error: unknown): string {
@@ -912,6 +915,20 @@ function hasAccountAdminAuthority(
   authorization: Awaited<ReturnType<typeof requireAccessGrantAuthorization>>,
 ): boolean {
   return authorizationHoldsOrganizationAdministration(authorization);
+}
+
+/**
+ * Organization documents work in every workspace, so a credential limited to
+ * selected ones reads them but does not write them, as with organization
+ * Knowledge.
+ */
+function mayWriteOrganizationDocuments(
+  authorization: Awaited<ReturnType<typeof requireAccessGrantAuthorization>>,
+): boolean {
+  return (
+    hasAccountAdminAuthority(authorization) &&
+    authorizationWorkspaceLimit(authorization).kind === "all"
+  );
 }
 
 function requireOrganizationDocumentAuthority(

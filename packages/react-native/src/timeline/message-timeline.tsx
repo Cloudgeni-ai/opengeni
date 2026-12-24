@@ -454,16 +454,33 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
     },
     [promptFrames],
   );
+  // Landing on a moment: each group's offset, read as it lays out.
+  const groupTops = useRef(new Map<string, number>()).current;
+  const landed = useRef<number | null>(null);
+  const focusSequence = props.focusSequence ?? null;
   const firstGroupKey = useRef<string | null>(null);
+  const shownKeys = useRef<ReadonlySet<string>>(new Set());
   const prepended = useRef(false);
   const nextFirstKey = groups[0] ? groupKey(groups[0]) : null;
   if (nextFirstKey !== firstGroupKey.current) {
     const previous = firstGroupKey.current;
     if (previous !== null && groups.some((group) => groupKey(group) === previous)) {
       prepended.current = true;
+    } else if (
+      previous !== null &&
+      groups.length > 0 &&
+      (!focusSequence || landed.current === focusSequence) &&
+      !groups.some((group) => shownKeys.current.has(groupKey(group)))
+    ) {
+      // A long absence reloaded the newest window: nothing the reader was at
+      // is left, so the old offset means nothing. Show the latest.
+      following.current = true;
+      followTail.current = false;
+      touchedInPlace.current = false;
     }
     firstGroupKey.current = nextFirstKey;
   }
+  shownKeys.current = new Set(groups.map(groupKey));
   const requestOlder = useCallback(() => {
     const { hasOlder, loading, load } = history.current;
     if (!hasOlder || loading || !load) return;
@@ -624,11 +641,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
       touchedInPlace.current = false;
     },
   });
-  // Landing on a moment: each group's offset, read as it lays out.
-  const groupTops = useRef(new Map<string, number>()).current;
-  const landed = useRef<number | null>(null);
   const [layoutPass, setLayoutPass] = useState(0);
-  const focusSequence = props.focusSequence ?? null;
   const focusIndex = useMemo(
     () => (focusSequence ? timelineGroupIndexAtSequence(groups, focusSequence) : -1),
     [focusSequence, groups],

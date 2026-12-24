@@ -1462,7 +1462,7 @@ test("demo data carries shared files and SQL blob values", async () => {
     (
       await f.call(f.author, "POST", `${base}/sql/migrations`, {
         name: "create_blobs",
-        sql: "CREATE TABLE blobs (id INTEGER PRIMARY KEY, data BLOB);",
+        sql: "CREATE TABLE blobs (id INTEGER PRIMARY KEY, data BLOB, size INTEGER AS (length(data)) STORED);",
       })
     ).status,
   ).toBe(201);
@@ -1478,6 +1478,7 @@ test("demo data carries shared files and SQL blob values", async () => {
       base64: Buffer.from("hello").toString("base64"),
     }),
   ]);
+  // The computed `size` column stays out: the installed app computes it again.
   expect(pkg.demoData?.sqlRows.blobs).toEqual([
     { id: 1, data: { $base64: "AP8Q" } },
     { id: 2, data: null },
@@ -1506,11 +1507,11 @@ test("demo data carries shared files and SQL blob values", async () => {
   });
   expect(JSON.stringify(doc.json)).toContain(newId);
   const blobs = await f.call(f.installer, "POST", `${target}/sql/execute`, {
-    sql: "SELECT id, hex(data) AS hex FROM blobs ORDER BY id",
+    sql: "SELECT id, hex(data) AS hex, size FROM blobs ORDER BY id",
   });
   expect(blobs.json.rows).toEqual([
-    { id: 1, hex: "00FF10" },
-    { id: 2, hex: "" },
+    { id: 1, hex: "00FF10", size: 3 },
+    { id: 2, hex: "", size: null },
   ]);
 }, 120_000);
 
@@ -1924,6 +1925,41 @@ test("an automation with a schedule that can't be saved is reported with its rea
         "schedule.daysOfMonth: Schedules can't run on days of the month yet, so daysOfMonth can't be saved. Use daysOfWeek for a weekly schedule, or an interval.",
     },
   ]);
+});
+
+test("an app's package leaves out an automation somebody else made private", async () => {
+  const f = await fixture();
+  const permissions = [...PERMISSIONS, "documents:manage", "scheduled_tasks:manage"];
+  const owner = await f.person(f.target.id, permissions);
+  const colleague = await f.person(f.target.id, permissions);
+  const installed = await f.install({ package: skilledPackage("1.0.0", "Version one.") }, owner);
+  expect(installed.status, installed.text).toBe(201);
+  const appId = installed.json.app.id as string;
+  const exported = async (who: Who) => {
+    const answer = await f.call(who, "POST", `${f.appBase(f.target.id, appId)}/package`, {});
+    expect(answer.status, answer.text).toBe(200);
+    return {
+      automations: (answer.json.package.automations ?? []).map((entry: any) => entry.name),
+      notExported: answer.json.notExported,
+    };
+  };
+  const everything = { automations: ["Tidy the board"], notExported: [] };
+  expect(await exported(colleague)).toEqual(everything);
+
+  await shared.admin`
+    update scheduled_tasks set visibility = 'user_private', owner_subject_id = ${owner.subjectId}
+    where workspace_id = ${f.target.id} and name = 'Tidy the board'`;
+  expect(await exported(owner)).toEqual(everything);
+  expect(await exported(colleague)).toEqual({
+    automations: [],
+    notExported: [
+      {
+        part: "automation",
+        name: "Tidy the board",
+        reason: "Its owner made it visible only to them",
+      },
+    ],
+  });
 });
 
 test("packages carry Skills and automations; updates show them, and go back", async () => {

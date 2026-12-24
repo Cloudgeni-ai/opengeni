@@ -123,6 +123,17 @@ export async function getEnrollment(
   }
 }
 
+function liveEnrollment(workspaceId: string, enrollmentId: string) {
+  return and(
+    eq(schema.enrollments.workspaceId, workspaceId),
+    eq(schema.enrollments.id, enrollmentId),
+    eq(schema.enrollments.status, "active"),
+    isNotNull(schema.enrollments.connectionInstanceId),
+    isNotNull(schema.enrollments.connectionLeaseExpiresAt),
+    gt(schema.enrollments.connectionLeaseExpiresAt, sql`clock_timestamp()`),
+  );
+}
+
 /** Read an enrollment only while its exact runner claim is live according to
  * PostgreSQL's clock. Callers receive capability + process identity from one
  * snapshot and never reinterpret lease time using an API host's wall clock. */
@@ -153,18 +164,26 @@ export async function getLiveEnrollmentConnection(
     const [row] = await scopedDb
       .select()
       .from(schema.enrollments)
-      .where(
-        and(
-          eq(schema.enrollments.workspaceId, workspaceId),
-          eq(schema.enrollments.id, enrollmentId),
-          eq(schema.enrollments.status, "active"),
-          isNotNull(schema.enrollments.connectionInstanceId),
-          isNotNull(schema.enrollments.connectionLeaseExpiresAt),
-          gt(schema.enrollments.connectionLeaseExpiresAt, sql`clock_timestamp()`),
-        ),
-      )
+      .where(liveEnrollment(workspaceId, enrollmentId))
       .limit(1);
     return row ? mapEnrollment(row) : null;
+  });
+}
+
+/** The connection instance that holds a machine's live runner claim, or null when
+ * none does; the liveness rule of {@link getLiveEnrollmentConnection}. */
+export async function getLiveConnectionInstance(
+  db: Database,
+  workspaceId: string,
+  enrollmentId: string,
+): Promise<string | null> {
+  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const [row] = await scopedDb
+      .select({ connectionInstanceId: schema.enrollments.connectionInstanceId })
+      .from(schema.enrollments)
+      .where(liveEnrollment(workspaceId, enrollmentId))
+      .limit(1);
+    return row?.connectionInstanceId ?? null;
   });
 }
 
@@ -445,28 +464,26 @@ export async function claimEnrollmentConnection(
   });
 }
 
-/** Renew only the exact active runner. Stale heartbeats never extend or steal a
- * successor's lease. */
-export async function renewEnrollmentConnection(
-  db: Database,
+/** The renewal itself, for a statement of its own or as part of a larger one
+ * (`recordQuietMachineReport`). It resolves the database clock once in the
+ * UPDATE, rather than a separate network exchange, and returns the exact runner's
+ * accepted metadata so the heartbeat does not need an enrollment read before or
+ * after it. */
+export function enrollmentRenewal(
+  scopedDb: Database,
   input: {
-    accountId?: string;
     workspaceId: string;
     enrollmentId: string;
     connectionInstanceId: string;
     leaseMs: number;
   },
-): Promise<{ renewed: boolean; enrollment: EnrollmentRecord | null }> {
-  const renew = async (scopedDb: Database) => {
-    // Resolve the database clock once in the UPDATE, rather than a separate
-    // network exchange. Return the exact runner's accepted metadata so the
-    // heartbeat does not need an enrollment read before or after renewal.
-    const heartbeatClock = scopedDb
-      .$with("heartbeat_clock", { now: sql<Date>`clock_timestamp()`.as("now") })
-      .as(sql`select clock_timestamp() as now`);
-    const heartbeatNow = sql`${heartbeatClock.now}`;
-    const [row] = await scopedDb
-      .with(heartbeatClock)
+) {
+  const heartbeatClock = scopedDb
+    .$with("heartbeat_clock", { now: sql<Date>`clock_timestamp()`.as("now") })
+    .as(sql`select clock_timestamp() as now`);
+  const heartbeatNow = sql`${heartbeatClock.now}`;
+  const renewal = (statement: Pick<Database, "update">) =>
+    statement
       .update(schema.enrollments)
       .set({
         connectionLeaseExpiresAt: sql`${heartbeatNow} + ${input.leaseMs} * interval '1 millisecond'`,
@@ -485,6 +502,24 @@ export async function renewEnrollmentConnection(
         ),
       )
       .returning(getTableColumns(schema.enrollments));
+  return { heartbeatClock, renewal };
+}
+
+/** Renew only the exact active runner. Stale heartbeats never extend or steal a
+ * successor's lease. */
+export async function renewEnrollmentConnection(
+  db: Database,
+  input: {
+    accountId?: string;
+    workspaceId: string;
+    enrollmentId: string;
+    connectionInstanceId: string;
+    leaseMs: number;
+  },
+): Promise<{ renewed: boolean; enrollment: EnrollmentRecord | null }> {
+  const renew = async (scopedDb: Database) => {
+    const { heartbeatClock, renewal } = enrollmentRenewal(scopedDb, input);
+    const [row] = await renewal(scopedDb.with(heartbeatClock));
     return { renewed: row !== undefined, enrollment: row ? mapEnrollment(row) : null };
   };
   return input.accountId !== undefined

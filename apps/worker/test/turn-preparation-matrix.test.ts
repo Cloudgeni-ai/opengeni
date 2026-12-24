@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { describe, expect, test } from "bun:test";
 import { protocol } from "@openai/agents-core";
 import {
@@ -303,7 +304,12 @@ function storedTurns(round: string): Item[] {
  */
 const storageRoundTrips: Array<{ stored: Item; loaded: Item }> = [];
 function persistedAndLoaded(history: Item[]): Item[] {
-  return historyRowsToAppend(history, 0).rows.map(({ item }) => {
+  return historyRowsToAppend(
+    history,
+    0,
+    undefined,
+    DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+  ).rows.map(({ item }) => {
     const loaded = fromPostgresLosslessJson(
       JSON.parse(JSON.stringify(toPostgresLosslessJson(item))) as Item,
       LOSSLESS_CONTENT_CODEC_VERSION,
@@ -426,9 +432,16 @@ describe("turn preparation for every persisted item kind", () => {
           // the SDK's clone) verifies against the same durable prefix.
           const guard = new HistoryPrefixGuard();
           expect(() => guard.seed(next, input.length)).not.toThrow();
-          const keys = guard.verify(next);
-          expect(guard.verify(JSON.parse(JSON.stringify(next)))).toEqual(keys);
-          expect(guard.verify(structuredClone(next))).toEqual(keys);
+          const keys = guard.verify(next, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
+          expect(
+            guard.verify(
+              JSON.parse(JSON.stringify(next)),
+              DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+            ),
+          ).toEqual(keys);
+          expect(
+            guard.verify(structuredClone(next), DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+          ).toEqual(keys);
 
           // Every prepared item crosses the protocol JSON boundary losing
           // nothing but request-local marks.
@@ -470,7 +483,11 @@ describe("turn preparation for every persisted item kind", () => {
     }
 
     test(`${name}: compaction's own prompt input prepares`, () => {
-      const prepared = prepareCompactionPromptInput(history, 1_000_000);
+      const prepared = prepareCompactionPromptInput(
+        history,
+        1_000_000,
+        DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+      );
       expect(prepared.input.length).toBeGreaterThan(0);
       for (const item of prepared.input) expectOnlyRequestLocalAdjustments(item);
     });

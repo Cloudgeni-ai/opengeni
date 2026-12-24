@@ -38,7 +38,6 @@ export {
   workspaceArchiveDownloadTemporaryDirectory,
 } from "./host-archive-temporary";
 export type { DockerHostWorkspaceRelease } from "./providers/docker-workspace-drain";
-export { reduceModalRawOutputPage } from "./providers/modal-command-raw-page";
 export {
   isInSandboxSupervisedProcess,
   SUPERVISED_STOP_KILL_AFTER_SECONDS,
@@ -184,6 +183,7 @@ export {
   withCommandNotStartedCallProof,
 } from "./tool-call-command-not-started";
 export { ensureModalRegistryImage } from "./providers/modal/registry-images";
+export { prepareModalSdk } from "../modal-sdk-loader";
 export {
   deleteModalCheckpointSnapshot,
   MODAL_CHECKPOINT_BINDING_FENCED_MESSAGE,
@@ -308,7 +308,6 @@ export {
   BrowserControlServerUnsupportedError,
   buildBrowserControlServerScript,
   ensureBrowserControlServer,
-  tearDownBrowserControlServer,
   type EnsureBrowserControlServerOptions,
   type EnsureBrowserControlServerResult,
 } from "./browser-control-server";
@@ -922,7 +921,6 @@ export {
   sandboxStateEntryFromRunState,
   sandboxEntryWithConstantEnvironment,
   restoredSandboxSessionStateFromEntry,
-  readWorkspaceArchiveFromEnvelopeSessionState,
   decodeModalSnapshotId,
   deserializeSandboxSessionStateEnvelope,
 } from "./session-state-entry";

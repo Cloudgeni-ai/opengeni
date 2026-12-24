@@ -5,7 +5,6 @@ import {
   createJsonSafeWarning,
   JSON_SAFE_MAX_DEPTH,
   redactPath,
-  summarizeJsonSafeAdjustments,
   toJsonSafeValue,
   type JsonSafeAdjustment,
 } from "../src/json-safe";
@@ -186,19 +185,6 @@ describe("toJsonSafeValue", () => {
     expect(Object.getPrototypeOf(result)).toBe(Object.prototype);
     expect(result).toEqual({ a: { b: [1] } });
     expect(adjustments).toEqual([]);
-  });
-
-  test("summaries carry kinds and paths only", () => {
-    const adjustments: JsonSafeAdjustment[] = Array.from({ length: 7 }, (_, index) => ({
-      path: `$[${index}]`,
-      kind: index % 2 ? "bigint" : "error",
-      ...(index % 2 ? {} : { type: "Error" }),
-    }));
-    expect(summarizeJsonSafeAdjustments(adjustments)).toEqual({
-      count: 7,
-      kinds: { "error:Error": 4, bigint: 3 },
-      paths: ["$[0]", "$[1]", "$[2]", "$[3]", "$[4]"],
-    });
   });
 
   test("a non-enumerable array element is kept and marks the array changed", () => {

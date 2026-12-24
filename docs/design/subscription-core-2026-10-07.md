@@ -1219,6 +1219,15 @@ always stays after them.
   per turn (at most three switches)**, counted over every refusal by any
   account including repeats (the receipt keeps a per-connection `refusals`
   count), so a turn cannot alternate between failing accounts (SUB-FAIL-11).
+  The count starts afresh when the turn's model answers with output: each
+  receipt keeps the point it belongs to (`progress`) next to its `counted`
+  refusals. A refusal that says the account is out of capacity stops counting
+  once the account's stored health keeps placement off it
+  (`settleSubscriptionTurnCapacityRefusal`), so a long turn may outlive any
+  number of accounts and waits once none is left. An account that would be
+  chosen again at once stays counted. When one account says so again
+  (`capacityRefusals`), the next attempt pauses for a second, doubling up to a
+  minute.
   The recovery detail keeps the legacy switch counters (`failoverCount` n of
   `maxFailovers` 3); the refusal that reaches the bound fails the turn with
   `subscription_failover_exhausted`, `refusals: 4, maxRefusals: 4`, and an
@@ -4465,7 +4474,7 @@ code):
 | `CodexTurnLease` renewal, dispatch fence and release | `CoreSubscriptionTurnLease` (provider id, display name, TTL, optional legacy heartbeat); `CodexTurnLease` and `XaiTurnLease` extend it |
 | `selectCoreCodexTurnCapacity` placement, adoption and compaction defer | `selectCoreSubscriptionTurnCapacity` with a `CoreTurnPlacementProvider` (`subscription-core-capacity.ts`); Codex keeps its entitlement refresh, selection receipt and park as hooks |
 | the source and lease guard of `buildCoreCodexRequestTokenResolver` | `guardCoreTokenResolver`, `coreLeaseRef`, `assertCoreSourceConnected` |
-| between-call revalidation in `stream-attempt.ts` | `revalidatePlacedSubscriptionCore` (`subscription-core-placed.ts`) |
+| between-call settlement in `call-admission.ts` | `settleAnsweredWithNextSubscriptionRequest` (`subscription-core-placed.ts`) |
 | `CodexSubscriptionCoreTurn` | `SubscriptionCoreTurn` (alias kept); `subscriptionCoreTurnOf(providerTurn)` for checkpoints and `model_call_facts.connection_id` attribution |
 | `codexCredentialLeaseHolderId` | `subscriptionTurnLeaseHolderId(provider, displayName, input, turnId)` |
 | failure copy builders in `codex-core-errors.ts` | the same builders with an optional display name (default `Codex`, so texts are unchanged) |
@@ -4554,7 +4563,7 @@ and label; its names are thin bindings of the shared code):
 
 | Codex-named (M3) | Provider-neutral |
 | --- | --- |
-| `failOverCoreCodexTurn`, `coreCodexFailoverDisposition`, `SUBSCRIPTION_CORE_CODEX_TURN_REFUSAL_LIMIT` (`codex-core-failover.ts`) | `failOverCoreSubscriptionTurn`, `coreFailoverDisposition`, `SUBSCRIPTION_CORE_TURN_REFUSAL_LIMIT` with a `CoreFailoverBinding` (display name, lease, refusal count, recovery reason and provider label, metrics) in `subscription-core-failover.ts` |
+| `failOverCoreCodexTurn`, `SUBSCRIPTION_CORE_CODEX_TURN_REFUSAL_LIMIT` (`codex-core-failover.ts`) | `failOverCoreSubscriptionTurn`, `coreFailoverDisposition`, `SUBSCRIPTION_CORE_TURN_REFUSAL_LIMIT` with a `CoreFailoverBinding` (display name, lease, refusal count, recovery reason and provider label, metrics) in `subscription-core-failover.ts` |
 | `parkCoreCodexTurn` | `parkCoreSubscriptionTurn` (`subscription-core-capacity.ts`) |
 | wake delivery, blocked-turn evaluation, health recovery with wake, and reconcile in `subscription-core-codex-waits.ts` | the same steps over a `CoreWaitBinding`: `wakeSubscriptionCoreWaitersAndDeliver`, `evaluateCoreBlockedTurn`, `recoverCoreHealthAndWake`, `reconcileCoreCapacityWait` |
 | `armSubscriptionCoreCodexCapacityWait`, `reconcileSubscriptionCoreCodexCapacityWait` | `armSubscriptionCoreCapacityWait(db, provider, input)` and `reconcileSubscriptionCoreCapacityWait` (which uses the waiter's own provider), with one session-event vocabulary per provider |
@@ -7514,9 +7523,11 @@ checkpoints the request ledger (`core.requests.checkpoint()`), gives up when
 a request outcome is unresolved (`canRecover()`), counts refusals, releases
 the lease and requests recovery. Cross-provider failover reuses that
 boundary, so a switch happens between model calls, never inside one. (Between
-calls the placed core is already revalidated: `revalidatePlacedSubscriptionCore`
-in `subscription-core-placed.ts` checkpoints the request ledger and re-checks
-the source connection.) Before
+calls the placed core is already revalidated: once the previous response's
+history is durable, the next request's reservation settles it as
+`response_received` and checks the source connection, in one transaction. A
+refused reservation settles nothing, and a path that sends no further request
+settles with `core.requests.checkpoint()`.) Before
 requesting recovery, the settlement asks the step's evaluation where the
 turn would run and, when that differs from this generation's serving
 provider or model, stages the pending target with the recovery request,
@@ -7603,8 +7614,8 @@ the turn's `subscription_turn_failures` for one provider, and the limit is
 four refusals on every provider. The bound becomes one count across all
 providers of the turn (`countSubscriptionCoreTurnRefusalsAcrossProviders`).
 Read `subscription_turn_failures` directly under the accepted-turn gate,
-using the existing `recovery_evidence.refusals` aggregation but no provider
-or switch filter. Do not sum calls to the per-provider helper: it returns
+using each receipt's counted refusals (`countedSubscriptionTurnRefusalsSql`)
+but no provider or switch filter. Do not sum calls to the per-provider helper: it returns
 null when that provider is held, which must not erase prior refusals.
 
 Add one only for a committed revision whose serving provider or model
@@ -7619,7 +7630,8 @@ permit no further failover recovery. Capacity flapping therefore cannot
 restart a turn indefinitely (D-39). Refusals stay recorded per connection.
 At the bound the turn stops
 with the existing exhausted-failover failure
-(`subscriptionCoreFailoverExhaustedFailure`).
+(`subscriptionCoreFailoverExhaustedFailure`), unless only a shortage would
+move it: then it waits for capacity.
 
 **Visible event and indicator (SUB-FAIL-06).** Every placement that changes
 the account or model records `subscription.account.switched { provider,

@@ -58,7 +58,6 @@
     "@llamaindex/liteparse": "2.14.2",
     "@opengeni/agent-proto": "workspace:*",
     "@opengeni/antigravity-subscription": "workspace:*",
-    "@opengeni/capabilities": "workspace:*",
     "@opengeni/codemode": "workspace:*",
     "@opengeni/codex": "workspace:*",
     "@opengeni/config": "workspace:*",
@@ -89,7 +88,7 @@
     "@temporalio/client": "^1.17.0",
     "@temporalio/worker": "^1.17.0",
     "@temporalio/workflow": "^1.17.0",
-    "sharp": "^0.35.5",
+    "sharp": "^0.35.6",
     "ws": "8.23.0"
   },
   "devDependencies": {

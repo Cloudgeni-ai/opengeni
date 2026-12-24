@@ -449,6 +449,14 @@ add a GUC-gated owner policy arm in the expand migration, run the backfill with
 `-- opengeni:batched-backfill` and give it a closed, per-file transaction-local setting in the batched-backfill
 path of `packages/db/src/migrate.ts`, then validate in a separate migration.
 
+**Routines in an installation's own schema.** The application's tables are in
+`public` only by default; an installation can keep them in a schema of its own.
+Never write `public` in a routine's `search_path` or body. Build the routine in a
+`DO` block from `current_schema()`, with `format()` and `%I`, and leave everything
+else pinned: `SET search_path = pg_catalog, %I, pg_temp`. The check in
+`packages/db/test/schema-isolation.test.ts` migrates into a schema of its own and
+fails for a routine that looks in `public` instead.
+
 ## When maintenance is justified
 
 Only when old and new binaries cannot both be correct against any intermediate
@@ -482,9 +490,10 @@ steps (drain, roles, image pinning) in `docs/deployment.md` or a note under
 
 `RETIRING_FEATURE_TABLES` in `packages/db/src/runtime-posture.ts` is the explicit
 release-N inventory for the removed Variable Sets, subscription pools, first
-automation API, PR Review and resumable-transcription features, and for
+automation API, PR Review and resumable-transcription features, for
 migration 2011's GitHub webhook delivery state (`github_webhook_delivery_states`,
-replaced by 2023). (The agents
+replaced by 2023), and for the first Knowledge store (`scopedKnowledge`, unread
+since 2152). (The agents
 legacy drop removed `bot_templates` and `slack_agents`, and with them their
 `agentsLegacy` entry.) Readiness permits
 those tables to be absent but retains their exact ownership, grants and RLS

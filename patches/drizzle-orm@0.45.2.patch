@@ -41,6 +41,50 @@ index d940b54e243fc7cc9046c5411e47781d37a2b451..a9e7821cc2f54072ecf2e360c4478071
  }
  export {
    entityKind,
+diff --git a/errors.cjs b/errors.cjs
+--- a/errors.cjs
++++ b/errors.cjs
+@@ -34,10 +34,15 @@
+ }
+ class DrizzleQueryError extends Error {
+   constructor(query, params, cause) {
+-    super(`Failed query: ${query}
+-params: ${params}`);
++    // Messages reach logs and stored errors, so they name the statement only.
++    // `params` stays readable but is not printed or serialized with the error.
++    super(`Failed query: ${query}`);
+     this.query = query;
+-    this.params = params;
++    Object.defineProperty(this, "params", {
++      value: params,
++      configurable: true,
++      writable: true
++    });
+     this.cause = cause;
+     Error.captureStackTrace(this, DrizzleQueryError);
+     if (cause) this.cause = cause;
+diff --git a/errors.js b/errors.js
+--- a/errors.js
++++ b/errors.js
+@@ -9,10 +9,15 @@
+ }
+ class DrizzleQueryError extends Error {
+   constructor(query, params, cause) {
+-    super(`Failed query: ${query}
+-params: ${params}`);
++    // Messages reach logs and stored errors, so they name the statement only.
++    // `params` stays readable but is not printed or serialized with the error.
++    super(`Failed query: ${query}`);
+     this.query = query;
+-    this.params = params;
++    Object.defineProperty(this, "params", {
++      value: params,
++      configurable: true,
++      writable: true
++    });
+     this.cause = cause;
+     Error.captureStackTrace(this, DrizzleQueryError);
+     if (cause) this.cause = cause;
 diff --git a/pg-core/dialect.js b/pg-core/dialect.js
 index 31a019cc0a6bc67303a745fdf9ad613e8fbdcb5f..b778904c0eb11b8359ff59c3cf37b8395366f6b6 100644
 --- a/pg-core/dialect.js

@@ -31,6 +31,7 @@ import { PresentationFile as ReferencePresentationFile } from "../src/presentati
 import {
   Document as ProductionDocument,
   Presentation as ProductionPresentation,
+  Workbook as ProductionWorkbook,
   configureArtifactRuntime,
   disposeArtifact,
   getArtifactCompositeDiagnostics,
@@ -233,6 +234,29 @@ describe("compiled native artifact materializer", () => {
     );
     expect(verified.exitCode).toBe(0);
     expect(parseFrame(verified.stdout).magic).toBe(VERIFY_OUTPUT_MAGIC);
+  }, 60_000);
+
+  test("materializes a spreadsheet with a date cell", async () => {
+    configureNativeFacade();
+    const date = new Date("2026-03-04T00:00:00.000Z");
+    const workbook = ProductionWorkbook.create();
+    let source: Fixture;
+    try {
+      workbook.worksheets.add("Plan").getRange("A1:B1").values = [["Due", date]];
+      source = nativeFixture(getArtifactCompositeDiagnostics(workbook), 1);
+    } finally {
+      disposeArtifact(workbook);
+    }
+    const materialized = await invoke(
+      fixture,
+      MATERIALIZE,
+      framed(INPUT_MAGIC, manifestFor(source), source.snapshot),
+    );
+    const output = parseFrame(materialized.stdout);
+    expect(output.metadata).toMatchObject({ format: "xlsx" });
+    expect(output.magic).toBe(OUTPUT_MAGIC);
+    const restored = await SpreadsheetXlsxCodec.importXlsx(output.payload.slice().buffer);
+    expect(restored.worksheets.getItem("Plan").getRange("A1:B1").values).toEqual([["Due", date]]);
   }, 60_000);
 
   test("rejects a negative or fractional target head sequence", async () => {
@@ -603,6 +627,48 @@ describe("compiled native artifact materializer: documents and presentations", (
     });
   }, 60_000);
 
+  test("materializes documents whose first-page or even-page header is switched off", async () => {
+    const source = nativeDocumentFixture((document) => {
+      const section = document.sections.items[0]!;
+      section.headers.first.addParagraph("Cover");
+      section.headers.even.addParagraph("Even");
+      section.setTitlePage(false);
+      document.setEvenAndOddHeaders(false);
+      const block = document.blocks.addParagraph("Pending change");
+      document.changes.add({ block, start: 0, end: 7 }, "insert", "Author");
+      document.setTrackRevisions(false);
+    });
+    const materialized = await invoke(
+      fixture,
+      MATERIALIZE,
+      framed(INPUT_MAGIC, modalityManifest(source, "document", "docx"), source.snapshot),
+    );
+    const output = parseFrame(materialized.stdout);
+    expect(output.metadata).toMatchObject({ format: "docx" });
+    expect(output.magic).toBe(OUTPUT_MAGIC);
+    const restored = await ReferenceDocumentFile.importDocx(output.payload.slice().buffer);
+    expect(restored.sections.items[0]!.titlePage).toBe(false);
+    expect(restored.evenAndOddHeaders).toBe(false);
+    expect(restored.trackRevisions).toBe(false);
+  }, 60_000);
+
+  test("materializes documents whose header holds only an empty paragraph", async () => {
+    const source = nativeDocumentFixture((document) => {
+      const section = document.sections.items[0]!;
+      section.headers.default.addParagraph("");
+      section.footers.default.addParagraph([new DocumentTextRun("", { bold: true })]);
+      document.blocks.addParagraph("Body");
+    });
+    const materialized = await invoke(
+      fixture,
+      MATERIALIZE,
+      framed(INPUT_MAGIC, modalityManifest(source, "document", "docx"), source.snapshot),
+    );
+    const output = parseFrame(materialized.stdout);
+    expect(output.metadata).toMatchObject({ format: "docx" });
+    expect(output.magic).toBe(OUTPUT_MAGIC);
+  }, 60_000);
+
   test("materializes a native presentation as PPTX and independently verifies it", async () => {
     const source = presentationFixture();
     const materialized = await invoke(
@@ -863,6 +929,17 @@ describe("compiled native artifact materializer: documents and presentations", (
     }
   }, 60_000);
 });
+
+function nativeDocumentFixture(author: (document: ProductionDocument) => void): Fixture {
+  configureNativeFacade();
+  const document = ProductionDocument.create();
+  try {
+    author(document);
+    return nativeFixture(getArtifactCompositeDiagnostics(document), 1);
+  } finally {
+    disposeArtifact(document);
+  }
+}
 
 function documentFixture(): Fixture {
   configureNativeFacade();
