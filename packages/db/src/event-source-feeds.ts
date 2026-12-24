@@ -375,6 +375,17 @@ function readPositionSql(
   return sql`${since} and (${writer} >= ${position.afterXact}::bigint${legacy})`;
 }
 
+/**
+ * The key a source stores a fact under, computed before the lookup. Compared
+ * as `external_id = fact.id::text`, the cast is part of the condition, and row
+ * security keeps a condition with a cast out of the index: the lookup then
+ * reads every event the source has stored. OFFSET 0 keeps the planner from
+ * putting the cast back.
+ */
+function storedFactKeySql(id: ReturnType<typeof sql.raw>) {
+  return sql`cross join lateral (select ${id}::text as external_id offset 0) stored_key`;
+}
+
 async function readFeedMark(tx: Database): Promise<{ readAt: Date; snapshotXmin: string }> {
   const [mark] = await rawRows<{ now: Date | string; xmin: string }>(
     tx,
@@ -467,6 +478,7 @@ export async function listWorkspaceRecordingEventsForSource(
           (event.visibility = 'workspace_shared'
             and coalesce(recording.visibility, event.visibility) = 'workspace_shared') as shared
         from recording_events event
+        ${storedFactKeySql(sql.raw("event.id"))}
         left join recordings recording
           on recording.workspace_id = event.workspace_id and recording.id = event.recording_id
         where event.workspace_id = ${input.workspaceId}
@@ -474,7 +486,7 @@ export async function listWorkspaceRecordingEventsForSource(
           and not exists (
             select 1 from inbound_events stored
             where stored.source_id = ${input.sourceId}::uuid and stored.stream_key = ''
-              and stored.external_id = event.id::text)
+              and stored.external_id = stored_key.external_id)
         order by event.writer_xact_id nulls first, event.occurred_at, event.id
         limit ${limit}`,
     );
@@ -596,6 +608,7 @@ export async function listWorkspaceActivityEventsForSource(
             else false
           end) as shared
         from workspace_activity_events fact
+        ${storedFactKeySql(sql.raw("fact.id"))}
         left join sessions chat
           on chat.workspace_id = fact.workspace_id and chat.id = fact.session_id
         left join scheduled_tasks task
@@ -609,7 +622,7 @@ export async function listWorkspaceActivityEventsForSource(
           and not exists (
             select 1 from inbound_events stored
             where stored.source_id = ${input.sourceId}::uuid and stored.stream_key = ''
-              and stored.external_id = fact.id::text)
+              and stored.external_id = stored_key.external_id)
           -- Someone else's private Slack thread is theirs alone, as in chat history.
           and not exists (
             select 1 from slack_interactions private_slack
