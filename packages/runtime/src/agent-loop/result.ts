@@ -11,6 +11,7 @@ export class StreamedRunResult {
   /** Aborts when the caller aborts the run or stops reading the stream. */
   readonly signal: AbortSignal;
   #error: unknown = null;
+  #failed = false;
   #cancelled = false;
   readonly #abortController = new AbortController();
   readonly #stream: ReadableStream<RunStreamEvent>;
@@ -27,6 +28,8 @@ export class StreamedRunResult {
       start: (controller) => {
         this.#controller = controller;
       },
+      // Called when the reader has read everything. An error would discard what it hasn't.
+      pull: () => this.#failStreamWhenRead(),
       cancel: () => this.#abortController.abort(),
     });
     this.completed = new Promise((resolve, reject) => {
@@ -93,15 +96,23 @@ export class StreamedRunResult {
   }
 
   _raiseError(error: unknown): void {
-    this.#controller?.error(error);
-    this.#controller = undefined;
     this.#error = error;
+    this.#failed = true;
+    this.#failStreamWhenRead();
     this.#rejectCompleted(error);
     // A caller that only reads the stream gets the error there.
     this.completed.catch((reason) => {
       logModelAndToolActionDebug(logger, "Resulted in an error:", reason);
     });
     this.#detachAbortHandler();
+  }
+
+  #failStreamWhenRead(): void {
+    // The stream wants more only when no event waits in it.
+    if (this.#failed && this.#controller && (this.#controller.desiredSize ?? 0) > 0) {
+      this.#controller.error(this.#error);
+      this.#controller = undefined;
+    }
   }
 
   #handleAbort(): void {
