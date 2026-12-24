@@ -325,7 +325,7 @@ export function ClampedText({
         </span>
         {overflows && !open ? (
           // Over the end of the last line, fading the text it covers.
-          <span className="absolute right-0 bottom-0 bg-[linear-gradient(to_right,transparent,var(--color-og-surface-1)_1.5rem)] pl-8">
+          <span className="absolute right-0 bottom-0 bg-[linear-gradient(to_right,transparent,var(--og-color-surface-1)_1.5rem)] pl-8">
             {toggle}
           </span>
         ) : null}

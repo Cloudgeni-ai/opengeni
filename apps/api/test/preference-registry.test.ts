@@ -581,4 +581,82 @@ describe("shared Skill HTTP authority and retained history", () => {
     expect(current.attemptId).toBe(replacement.attemptId);
     expect(current.executionGeneration).toBe(replacement.executionGeneration);
   });
+
+  // A request opens its transaction, and another one that began later makes the
+  // snapshot while it waits for the attempt.
+  const readBegunBefore = async <T>(
+    attempt: Attempt,
+    grant: AccessGrant,
+    routine: string,
+    others: () => Promise<T>,
+  ) => {
+    const reader = postgres(shared.appUrl, { max: 1 });
+    try {
+      return await reader.begin(async (tx) => {
+        await tx`select set_config('opengeni.account_id', ${grant.accountId}, true),
+          set_config('opengeni.workspace_id', ${grant.workspaceId}, true)`;
+        const other = await others();
+        const rows = await tx.unsafe<{ attempt_id: string; created_at: Date; early: boolean }[]>(
+          `select attempt_id, created_at, created_at > transaction_timestamp() as early
+           from ${routine}($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6)`,
+          [
+            grant.accountId,
+            grant.workspaceId!,
+            attempt.sessionId,
+            attempt.turnId,
+            attempt.attemptId,
+            attempt.executionGeneration,
+          ],
+        );
+        return { other, rows };
+      });
+    } finally {
+      await reader.end();
+    }
+  };
+
+  for (const routine of [
+    "preference_registry_get_or_create_snapshot",
+    "workspace_instruction_policy_get_or_create_snapshot",
+  ]) {
+    test(`a snapshot made while a request waited is read by it: ${routine}`, async () => {
+      const key = crypto.randomUUID();
+      const owner = await workspace(key, key, `user:owner-${key}`);
+      const attempt = await seedAttempt(owner);
+      const make = () => readBegunBefore(attempt, owner, routine, async () => undefined);
+      const { other, rows } = await readBegunBefore(attempt, owner, routine, make);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.early).toBe(true);
+      expect(rows[0]!.created_at).toEqual(other.rows[0]!.created_at);
+
+      // One that lies in the future is still refused.
+      const table = routine.replace("_get_or_create_snapshot", "_snapshots");
+      await shared.admin.begin(async (tx) => {
+        await tx.unsafe("set local session_replication_role = replica");
+        const moved = await tx.unsafe(
+          `update ${table} set created_at = clock_timestamp() + interval '1 hour'
+           where attempt_id = $1`,
+          [attempt.attemptId],
+        );
+        expect(moved.count).toBe(1);
+      });
+      await expect(make()).rejects.toMatchObject({ code: "23514" });
+    });
+  }
+
+  test("a replacement attempt that began earlier reads the Skill snapshot it recovers", async () => {
+    const key = crypto.randomUUID();
+    const owner = await workspace(key, key, `user:owner-${key}`);
+    const input = saveRequest("user");
+    await save(owner, input, read);
+    const first = await seedAttempt(owner);
+    const routine = "preference_registry_get_or_create_snapshot";
+    const replacement: Attempt = { ...first };
+    const { rows } = await readBegunBefore(replacement, owner, routine, async () => {
+      await readBegunBefore(first, owner, routine, async () => undefined);
+      Object.assign(replacement, await replaceAttempt(first));
+    });
+    expect(rows[0]!.attempt_id).toBe(replacement.attemptId);
+    expect(replacement.attemptId).not.toBe(first.attemptId);
+  });
 });

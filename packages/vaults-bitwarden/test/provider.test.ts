@@ -254,6 +254,14 @@ describe("Bitwarden adapter beyond the contract", () => {
     expect(teamItems.map((item) => item.name).sort()).toEqual(["Both", "Team login"]);
   });
 
+  test("a collection name with an emoji at the cut is listed whole", async () => {
+    const fake = await FakeBitwarden.create();
+    const id = fake.addCollection(`${"x".repeat(119)}\u{1f600}`);
+    const { provider } = await connect(fake);
+    const vaults = await provider.listVaults(context());
+    expect(vaults.find((vault) => vault.externalVaultId === id)!.name).toBe("x".repeat(119));
+  });
+
   test("the change token moves when an item changes elsewhere", async () => {
     const fake = await FakeBitwarden.create();
     const id = fake.addCipher(fake.login("Mine", { password: "p" }));
@@ -264,21 +272,23 @@ describe("Bitwarden adapter beyond the contract", () => {
     expect(after!.contentVersion).not.toBe(before!.contentVersion);
   });
 
-  test("values are read live on every call, never cached", async () => {
+  test("a value is read again after a mirror check, however recent the last read", async () => {
     const fake = await FakeBitwarden.create();
     const id = fake.addCipher(fake.login("Rotating", { password: "first" }));
     const { provider } = await connect(fake);
     const ctx = context();
     const item = itemNamed(await provider.listItems(ctx, PERSONAL_VAULT_ID), "Rotating");
-    const read = async () =>
+    const read = async (cacheEpoch: string) =>
       (
-        await provider.readFields(ctx, PERSONAL_VAULT_ID, item.externalItemId, ["login.password"])
+        await provider.readFields({ ...ctx, cacheEpoch }, PERSONAL_VAULT_ID, item.externalItemId, [
+          "login.password",
+        ])
       )[0]!.material;
-    expect(await read()).toEqual({ type: "text", value: "first" });
+    expect(await read("1")).toEqual({ type: "text", value: "first" });
     fake.touch(id, (cipher) => {
       cipher.login.password = encryptString("second", fake.userKey);
     });
-    expect(await read()).toEqual({ type: "text", value: "second" });
+    expect(await read("2")).toEqual({ type: "text", value: "second" });
   });
 
   test("a hide-passwords collection allows the username but not the password", async () => {
@@ -818,18 +828,221 @@ describe("Bitwarden adapter beyond the contract", () => {
     }
   });
 
+  test("a name freed in the same write is saved for the new field", async () => {
+    const fake = await FakeBitwarden.create();
+    const { provider } = await connect(fake);
+    const id = fake.addCipher({
+      ...fake.login("Door", { password: "login-pw" }),
+      fields: [
+        {
+          name: encryptString("pin", fake.userKey),
+          value: encryptString("old", fake.userKey),
+          type: 1,
+          linkedId: null,
+        },
+      ],
+    });
+    const listed = (await provider.listItems(context(), PERSONAL_VAULT_ID)).find(
+      (item) => item.externalItemId === id,
+    )!;
+    const { externalFieldId } = listed.fields.find((field) => field.name === "pin")!;
+    const write = (freed: { name: string; renamed?: true; remove?: true; value?: string }) =>
+      provider.writeItem(context(), PERSONAL_VAULT_ID, {
+        externalItemId: id,
+        name: "Door",
+        type: "login",
+        websites: [],
+        fields: [
+          { externalFieldId, kind: "concealed", ...freed },
+          { name: "pin", kind: "concealed", value: "new" },
+        ],
+      });
+    const stored = () =>
+      fake.ciphers
+        .get(id)!
+        .fields.map((field: { name: string; value: string }) => [
+          decryptString(field.name, fake.userKey),
+          decryptString(field.value, fake.userKey),
+        ]);
+    await write({ name: "pin", remove: true });
+    expect(stored()).toEqual([["pin", "new"]]);
+    await write({ name: "code", renamed: true, value: "kept" });
+    expect(stored()).toEqual([
+      ["code", "kept"],
+      ["pin", "new"],
+    ]);
+  });
+
+  test("a built-in field removed by id and added again in one write holds the new value", async () => {
+    const fake = await FakeBitwarden.create();
+    const { provider } = await connect(fake);
+    const seed = "otpauth://totp/Door?secret=JBSWY3DPEHPK3PXP";
+    const create = (item: Omit<Parameters<typeof provider.writeItem>[2], "websites">) =>
+      provider.writeItem(context(), PERSONAL_VAULT_ID, { ...item, websites: [] });
+    const login = await create({
+      name: "Door",
+      type: "login",
+      fields: [
+        { name: "username", kind: "text", value: "me" },
+        { name: "password", kind: "concealed", value: "old" },
+        { name: "one-time password", kind: "totp", value: seed },
+        { name: "notes", kind: "text", value: "old note" },
+      ],
+    });
+    const card = await create({
+      name: "Card",
+      type: "card",
+      fields: [
+        { name: "number", kind: "concealed", value: "4111111111111111" },
+        { name: "expiry month", kind: "text", value: "12" },
+      ],
+    });
+    const listed = async (id: string) =>
+      (await provider.listItems(context(), PERSONAL_VAULT_ID)).find(
+        (item) => item.externalItemId === id,
+      )!;
+    for (const { externalItemId: id } of [login, card]) {
+      for (const { externalFieldId, name, kind } of (await listed(id)).fields) {
+        for (const reverse of [false, true]) {
+          const item = await listed(id);
+          const value = kind === "totp" ? seed.replace("JBSW", "KBSW") : reverse ? "7" : "8";
+          const fields = [
+            { externalFieldId, name, kind, remove: true as const },
+            { name, kind, value },
+          ];
+          await provider.writeItem(context(), PERSONAL_VAULT_ID, {
+            externalItemId: id,
+            name: item.name,
+            type: item.type,
+            websites: [],
+            fields: reverse ? fields.reverse() : fields,
+          });
+          const after = await listed(id);
+          expect(after.fields.map((field) => [field.externalFieldId, field.name])).toEqual(
+            item.fields.map((field) => [field.externalFieldId, field.name]),
+          );
+          const [stored] = await provider.readFields(context(), PERSONAL_VAULT_ID, id, [
+            externalFieldId,
+          ]);
+          expect(JSON.stringify(stored!.material)).toContain(
+            kind === "totp" ? "KBSWY3DPEHPK3PXP" : value,
+          );
+        }
+      }
+    }
+  });
+
+  test("a built-in field added again keeps its place whatever kind is sent", async () => {
+    const fake = await FakeBitwarden.create();
+    const { provider } = await connect(fake);
+    for (const label of [null, "Username", "notes"]) {
+      const id = fake.addCipher({
+        ...fake.login("Door", { username: "me", password: "old" }),
+        notes: encryptString("old note", fake.userKey),
+        fields:
+          label === null
+            ? []
+            : [
+                {
+                  name: encryptString(label, fake.userKey),
+                  value: encryptString("own", fake.userKey),
+                  type: 0,
+                  linkedId: null,
+                },
+              ],
+      });
+      const listed = async () =>
+        (await provider.listItems(context(), PERSONAL_VAULT_ID)).find(
+          (item) => item.externalItemId === id,
+        )!.fields;
+      const before = await listed();
+      for (const [externalFieldId, kind, sent] of [
+        ["login.username", "concealed"],
+        ["login.password", "text"],
+        ["notes", "concealed"],
+        // The mirror can know it by another number than this read.
+        ["notes", "concealed", "notes (3)"],
+      ] as const) {
+        const own = before.find((field) => field.externalFieldId === externalFieldId)!;
+        const name = sent ?? own.name;
+        await provider.writeItem(context(), PERSONAL_VAULT_ID, {
+          externalItemId: id,
+          name: "Door",
+          type: "login",
+          websites: [],
+          fields: [
+            { name, kind, value: `new ${name}` },
+            { externalFieldId, name, kind: own.kind, remove: true },
+          ],
+        });
+        expect(await listed()).toEqual(before);
+        const [stored] = await provider.readFields(context(), PERSONAL_VAULT_ID, id, [
+          externalFieldId,
+        ]);
+        expect(JSON.stringify(stored!.material)).toContain(`new ${name}`);
+      }
+    }
+  });
+
+  test("the last of several changes to one field decides its name and value", async () => {
+    const fake = await FakeBitwarden.create();
+    const { provider } = await connect(fake);
+    for (const [names, stored] of [
+      [["code", "pin"], "pin"],
+      [["code", "code"], "code"],
+      [["code", "door code"], "door code"],
+    ] as const) {
+      const id = fake.addCipher({
+        ...fake.login("Door", {}),
+        fields: [
+          {
+            name: encryptString("pin", fake.userKey),
+            value: encryptString("old", fake.userKey),
+            type: 1,
+            linkedId: null,
+          },
+        ],
+      });
+      const listed = (await provider.listItems(context(), PERSONAL_VAULT_ID)).find(
+        (item) => item.externalItemId === id,
+      )!;
+      const { externalFieldId } = listed.fields.find((field) => field.name === "pin")!;
+      await provider.writeItem(context(), PERSONAL_VAULT_ID, {
+        externalItemId: id,
+        name: "Door",
+        type: "login",
+        websites: [],
+        fields: names.map((name, index) => ({
+          externalFieldId,
+          name,
+          ...(name === "pin" ? {} : { renamed: true as const }),
+          kind: "concealed" as const,
+          value: `value ${index + 1}`,
+        })),
+      });
+      expect(
+        fake.ciphers
+          .get(id)!
+          .fields.map((field: { name: string; value: string }) => [
+            decryptString(field.name, fake.userKey),
+            decryptString(field.value, fake.userKey),
+          ]),
+      ).toEqual([[stored, "value 2"]]);
+    }
+  });
+
   test("a rename the caller made only in the number goes through", async () => {
     const fake = await FakeBitwarden.create();
-    const custom = (name: string) => ({
+    const { provider } = await connect(fake);
+    const custom = (name: string, value: string) => ({
       name: encryptString(name, fake.userKey),
-      value: encryptString("old", fake.userKey),
+      value: encryptString(value, fake.userKey),
       type: 1,
       linkedId: null,
     });
-    const { provider } = await connect(fake);
     const id = fake.addCipher({
       ...fake.login("Door", {}),
-      fields: [custom("Key (1)"), custom("Key (4)")],
+      fields: [custom("Key (1)", "old"), custom("Key (4)", "old")],
     });
     const listed = (await provider.listItems(context(), PERSONAL_VAULT_ID)).find(
       (item) => item.externalItemId === id,
@@ -858,6 +1071,268 @@ describe("Bitwarden adapter beyond the contract", () => {
         .get(id)!
         .fields.map((field: { name: string }) => decryptString(field.name, fake.userKey)),
     ).toEqual(["Key (2)", "Key (4)"]);
+  });
+
+  test("a freed name is refused while another field keeps the same label", async () => {
+    const fake = await FakeBitwarden.create();
+    const { provider } = await connect(fake);
+    const custom = (name: string, value: string) => ({
+      name: encryptString(name, fake.userKey),
+      value: encryptString(value, fake.userKey),
+      type: 1,
+      linkedId: null,
+    });
+    const card = await provider.writeItem(context(), PERSONAL_VAULT_ID, {
+      name: "Card",
+      type: "card",
+      websites: [],
+      fields: [{ name: "number", kind: "concealed", value: "4111111111111111" }],
+    });
+    const login = fake.addCipher(fake.login("Door", {}));
+    for (const id of [login, card.externalItemId]) {
+      const cipher = fake.ciphers.get(id)!;
+      cipher.fields = [custom("pin", "P1"), custom("pin", "P2"), custom("code", "C")];
+      const item = (await provider.listItems(context(), PERSONAL_VAULT_ID)).find(
+        (candidate) => candidate.externalItemId === id,
+      )!;
+      const change = (name: string, to: { name?: string; remove?: true; value?: string }) => ({
+        externalFieldId: item.fields.find((field) => field.name === name)!.externalFieldId,
+        name,
+        kind: "concealed" as const,
+        ...(to.name ? { renamed: true as const } : {}),
+        ...to,
+      });
+      const write = (fields: Parameters<typeof provider.writeItem>[2]["fields"]) =>
+        provider.writeItem(context(), PERSONAL_VAULT_ID, {
+          externalItemId: id,
+          name: item.name,
+          type: item.type,
+          websites: [],
+          fields,
+        });
+      const added = { name: "pin", kind: "concealed" as const, value: "new" };
+      const stored = () =>
+        fake.ciphers
+          .get(id)!
+          .fields.map((field: { name: string; value: string }) => [
+            decryptString(field.name, fake.userKey),
+            decryptString(field.value, fake.userKey),
+          ]);
+      const before = stored();
+      for (const fields of [
+        [change("pin", { remove: true }), added],
+        [change("pin", { name: "door", value: "P1" }), added],
+        [change("pin", { remove: true }), change("code", { name: "pin", value: "C" })],
+      ]) {
+        await expect(write(fields)).rejects.toMatchObject({ code: "provider_conflict" });
+        expect(stored()).toEqual(before);
+      }
+      // With both removed, the label is free; other changes are not affected.
+      await write([change("code", { value: "C2" })]);
+      await write([change("pin", { remove: true }), change("pin (2)", { remove: true }), added]);
+      expect(stored()).toEqual([
+        ["code", "C2"],
+        ["pin", "new"],
+      ]);
+    }
+  });
+
+  test("a freed name that differs from its label is refused while a same-label field moves up", async () => {
+    const fake = await FakeBitwarden.create();
+    const { provider } = await connect(fake);
+    type Fields = Parameters<typeof provider.writeItem>[2]["fields"];
+    const save = async (labels: string[], build: (id: (name: string) => string) => Fields) => {
+      const id = fake.addCipher({
+        ...fake.login("Door", {}),
+        fields: labels.map((label, index) => ({
+          name: encryptString(label, fake.userKey),
+          value: encryptString(`V${index}`, fake.userKey),
+          type: 1,
+          linkedId: null,
+        })),
+      });
+      const list = async () =>
+        (await provider.listItems(context(), PERSONAL_VAULT_ID)).find(
+          (item) => item.externalItemId === id,
+        )!.fields;
+      const before = await list();
+      const stored = JSON.stringify(fake.ciphers.get(id)!.fields);
+      const fields = build((name) => before.find((field) => field.name === name)!.externalFieldId);
+      const result = await provider
+        .writeItem(context(), PERSONAL_VAULT_ID, {
+          externalItemId: id,
+          name: "Door",
+          type: "login",
+          websites: [],
+          fields,
+        })
+        .then(
+          () => "saved",
+          (error: { code?: string }) => error.code,
+        );
+      if (result !== "saved") {
+        expect(JSON.stringify(fake.ciphers.get(id)!.fields)).toBe(stored);
+        return result;
+      }
+      const after = await list();
+      const values = await provider.readFields(
+        context(),
+        PERSONAL_VAULT_ID,
+        id,
+        after.map((field) => field.externalFieldId),
+      );
+      return Object.fromEntries(
+        after.map((field) => [
+          field.name,
+          (
+            values.find((value) => value.externalFieldId === field.externalFieldId)!.material as {
+              value: string;
+            }
+          ).value,
+        ]),
+      );
+    };
+    const add = (name: string) => ({ name, kind: "concealed" as const, value: "new" });
+    const remove = (externalFieldId: string, name: string) => ({
+      externalFieldId,
+      name,
+      kind: "concealed" as const,
+      remove: true as const,
+    });
+    const rename = (externalFieldId: string, name: string) => ({
+      externalFieldId,
+      name,
+      renamed: true as const,
+      kind: "concealed" as const,
+    });
+
+    for (const [labels, freed, reused] of [
+      [["pin", "pin", "pin"], "pin (2)", "pin (2)"],
+      [["a/b", "a/b"], "a-b", "a-b"],
+      [["pin", "pin"], "pin", "Pin"],
+    ] as Array<[string[], string, string]>) {
+      expect(await save(labels, (id) => [remove(id(freed), freed), add(reused)])).toBe(
+        "provider_conflict",
+      );
+      expect(await save(labels, (id) => [rename(id(freed), "door"), add(reused)])).toBe(
+        "provider_conflict",
+      );
+      expect(
+        await save([...labels, "code"], (id) => [
+          remove(id(freed), freed),
+          rename(id("code"), reused),
+        ]),
+      ).toBe("provider_conflict");
+    }
+    expect(await save(["pin", "pin"], (id) => [rename(id("pin"), "Pin")])).toBe(
+      "provider_conflict",
+    );
+    // The mirror's own number for the removed field counts as well.
+    expect(await save(["a/b", "a/b"], (id) => [remove(id("a-b"), "a-b (3)"), add("a-b (3)")])).toBe(
+      "provider_conflict",
+    );
+
+    // Nothing moves up into the last one's place, and a new name is not reused.
+    expect(
+      await save(["pin", "pin"], (id) => [remove(id("pin (2)"), "pin (2)"), add("pin (2)")]),
+    ).toEqual({ pin: "V0", "pin (2)": "new" });
+    expect(await save(["pin", "pin"], (id) => [remove(id("pin"), "pin"), add("door")])).toEqual({
+      pin: "V1",
+      door: "new",
+    });
+    expect(
+      await save(["pin", "pin", "pin"], (id) => [
+        remove(id("pin"), "pin"),
+        { externalFieldId: id("pin (2)"), name: "pin (2)", kind: "concealed", value: "new" },
+      ]),
+    ).toEqual({ pin: "new", "pin (2)": "V2" });
+  });
+
+  test("a field can't be renamed to the reserved item type name", async () => {
+    const fake = await FakeBitwarden.create();
+    const { provider } = await connect(fake);
+    const id = fake.addCipher({
+      ...fake.login("Door", {}),
+      fields: [
+        {
+          name: encryptString("code", fake.userKey),
+          value: encryptString("C", fake.userKey),
+          type: 0,
+          linkedId: null,
+        },
+      ],
+    });
+    const stored = JSON.stringify(fake.ciphers.get(id));
+    const [item] = await provider.listItems(context(), PERSONAL_VAULT_ID);
+    await expect(
+      provider.writeItem(context(), PERSONAL_VAULT_ID, {
+        externalItemId: id,
+        name: "Door",
+        type: "login",
+        websites: [],
+        fields: [
+          {
+            externalFieldId: item!.fields[0]!.externalFieldId,
+            name: "opengeni.type",
+            renamed: true,
+            kind: "text",
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: "provider_conflict" });
+    expect(JSON.stringify(fake.ciphers.get(id))).toBe(stored);
+  });
+
+  test("a label held only by a blank or linked field, which is not listed, can be used", async () => {
+    const fake = await FakeBitwarden.create();
+    const { provider } = await connect(fake);
+    const code = {
+      name: encryptString("code", fake.userKey),
+      value: encryptString("C", fake.userKey),
+      type: 1,
+      linkedId: null,
+    };
+    for (const unlisted of [
+      { value: null, type: 0, linkedId: null },
+      { value: null, type: 3, linkedId: 100 },
+    ]) {
+      for (const rename of [false, true]) {
+        const id = fake.addCipher({
+          ...fake.login("Door", {}),
+          fields: [{ name: encryptString("autofill", fake.userKey), ...unlisted }, code],
+        });
+        const listed = async () =>
+          (await provider.listItems(context(), PERSONAL_VAULT_ID)).find(
+            (item) => item.externalItemId === id,
+          )!.fields;
+        const before = await listed();
+        expect(before.map((field) => field.name)).toEqual(["code"]);
+        await provider.writeItem(context(), PERSONAL_VAULT_ID, {
+          externalItemId: id,
+          name: "Door",
+          type: "login",
+          websites: [],
+          fields: [
+            {
+              ...(rename
+                ? { externalFieldId: before[0]!.externalFieldId, renamed: true as const }
+                : {}),
+              name: "autofill",
+              kind: "concealed",
+              value: "new",
+            },
+          ],
+        });
+        const after = await listed();
+        expect(after.map((field) => field.name)).toEqual(
+          rename ? ["autofill"] : ["code", "autofill"],
+        );
+        const [stored] = await provider.readFields(context(), PERSONAL_VAULT_ID, id, [
+          after.at(-1)!.externalFieldId,
+        ]);
+        expect(stored!.material).toMatchObject({ value: "new" });
+      }
+    }
   });
 
   test("attachments are added, replaced and removed", async () => {

@@ -1,4 +1,5 @@
 import { isProxy } from "node:util/types";
+import { knownJsonText } from "@opengeni/tool-gateway";
 
 /**
  * Conservative tokenizer-independent text estimate used for every local input
@@ -60,6 +61,8 @@ function jsonValueNonAsciiCodeUnits(value: unknown, ancestors: Set<object>): num
       throw new TypeError("BigInt is not JSON serializable");
     case "object": {
       if (value === null) return 0;
+      const known = knownJsonText(value);
+      if (known) return known.nonAscii;
       const kind = plainJsonContainerKind(value);
       if (ancestors.has(value)) {
         throw new TypeError("Converting circular structure to JSON");
@@ -135,6 +138,8 @@ function jsonValueLength(value: unknown, ancestors: Set<object>): number | undef
       throw new TypeError("BigInt is not JSON serializable");
     case "object": {
       if (value === null) return 4;
+      const known = knownJsonText(value);
+      if (known) return known.length;
       const kind = plainJsonContainerKind(value);
       if (ancestors.has(value)) {
         throw new TypeError("Converting circular structure to JSON");
@@ -214,6 +219,8 @@ function jsonValueUtf8ByteLength(value: unknown, ancestors: Set<object>): number
       throw new TypeError("BigInt is not JSON serializable");
     case "object": {
       if (value === null) return 4;
+      const known = knownJsonText(value);
+      if (known) return known.bytes;
       const kind = plainJsonContainerKind(value);
       if (ancestors.has(value)) {
         throw new TypeError("Converting circular structure to JSON");

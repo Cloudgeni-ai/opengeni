@@ -19,6 +19,7 @@ import {
   createSandbox,
   createSession,
   createWorkspace,
+  ensureTaskVault,
   getSessionTitles,
   markWorkspaceManagedByApiKey,
   recordModelCallFact,
@@ -371,6 +372,54 @@ describe("somebody's private Slack chat", () => {
     expect(own.status, JSON.stringify(own.body)).toBeLessThan(300);
     const everyones = await start(admin, team!.group);
     expect(everyones.status, JSON.stringify(everyones.body)).toBeLessThan(300);
+  });
+
+  test("keeps the secrets saved for that chat to its owner", async () => {
+    const base = `/v1/workspaces/${workspaceId}/vaults`;
+    const saved = async (sessionId: string, value: string) => {
+      const vault = await ensureTaskVault(
+        client.db,
+        { kind: "subject", accountId, workspaceId, subjectId: writerSubjectId },
+        { workspaceId, sessionId },
+      );
+      const item = await writer("POST", `${base}/${vault.id}/items`, {
+        type: "api_key",
+        name: "PAYROLL_KEY",
+        fields: [{ name: "value", value }],
+      });
+      expect(item.status, JSON.stringify(item.body)).toBe(201);
+      return {
+        vault: vault.id as string,
+        path: `${base}/${vault.id}/items/${item.body.id}`,
+        field: item.body.fields[0].id as string,
+      };
+    };
+    const slack = await saved(slackChat, "slack-only-value");
+    const team = await saved(teamChat, "team-value");
+
+    const listed = async (caller: Caller) =>
+      (await caller("GET", base)).body.vaults.map((vault: { id: string }) => vault.id);
+    const reveal = (caller: Caller, item: typeof slack) =>
+      caller("POST", `${item.path}/fields/${item.field}/reveal`, {});
+
+    expect(await listed(admin)).not.toContain(slack.vault);
+    expect(await listed(admin)).toContain(team.vault);
+    expect(await listed(writer)).toEqual(expect.arrayContaining([slack.vault, team.vault]));
+
+    expect((await admin("GET", `${base}/${slack.vault}`)).status).toBe(404);
+    expect((await admin("GET", `${base}/${slack.vault}/items`)).status).toBe(404);
+    expect((await admin("GET", slack.path)).status).toBe(404);
+    expect((await reveal(admin, slack)).status).toBe(404);
+    expect((await admin("DELETE", slack.path)).status).toBe(404);
+    const removed = await admin("DELETE", `${base}/${slack.vault}`, { confirmName: "x" });
+    expect(removed.status).toBe(404);
+
+    const own = await reveal(writer, slack);
+    expect(own.status, JSON.stringify(own.body)).toBe(200);
+    expect(JSON.stringify(own.body)).toContain("slack-only-value");
+    const everyones = await reveal(admin, team);
+    expect(everyones.status, JSON.stringify(everyones.body)).toBe(200);
+    expect(JSON.stringify(everyones.body)).toContain("team-value");
   });
 
   test("is detached from a removed machine without its title being told", async () => {

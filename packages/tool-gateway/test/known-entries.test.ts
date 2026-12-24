@@ -15,9 +15,11 @@ import {
   parseVerifiedToolGatewayCatalog,
   perCatalogEntry,
   prepareToolGatewayDefinitions,
+  sharedJson,
   withKnownCatalogEntries,
 } from "../src/index";
 import { admitCatalogEntry, KNOWN_CATALOG_ENTRIES_MAX_BYTES } from "../src/known-entries";
+import { jsonTextDigest } from "../src/shared-json";
 
 function entry(toolName: string, overrides: Record<string, unknown> = {}) {
   return {
@@ -73,6 +75,24 @@ describe("catalog entries validated once", () => {
     expect(frozen(first)).toBe(true);
     // One character apart is another entry.
     expect(admitCatalogEntry(entry("same", { description: "Read same" }))).not.toBe(first);
+  });
+
+  test("a definition with shared schemas is the same entry as one with its own", () => {
+    const { inputSchema, ...rest } = entry("shares");
+    const outputSchema = { type: "object", properties: { b: {}, a: {} } };
+    const own = { ...rest, inputSchema, outputSchema };
+    const { i, o } = sharedJson({ i: inputSchema, o: outputSchema });
+    const first = admitCatalogEntry({ ...rest, inputSchema: i, outputSchema: o });
+    expect(admitCatalogEntry(structuredClone(own))).toBe(first);
+    const plain = JSON.parse(JSON.stringify(own));
+    expect(JSON.stringify(first)).toBe(JSON.stringify(ToolGatewayCatalogEntry.parse(plain)));
+    // Neither a schema's text nor its digest, nor the other schema, stands in for it.
+    const digest = jsonTextDigest(JSON.stringify(i));
+    expect(() => admitCatalogEntry({ ...rest, inputSchema: digest, outputSchema: o })).toThrow();
+    expect(admitCatalogEntry({ ...rest, outputSchema: i, inputSchema: o })).not.toBe(first);
+    const reordered = sharedJson({ type: "object", properties: { a: {}, b: {} } });
+    const other = admitCatalogEntry({ ...rest, inputSchema: i, outputSchema: reordered });
+    expect(JSON.stringify(other.outputSchema)).toBe(JSON.stringify(reordered));
   });
 
   test("a caller that changes its definition afterwards changes nothing admitted", () => {

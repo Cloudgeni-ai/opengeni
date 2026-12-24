@@ -14,6 +14,7 @@ import {
   pendingApprovalReview,
   reviewConsequenceIcon,
   reviewFacts,
+  reviewFieldLines,
   unchangedApproval,
 } from "@opengeni/react/approval-review-model";
 import { useOpenGeniText } from "@opengeni/react/messages";
@@ -354,10 +355,10 @@ export function ApprovalStrip({
       key,
     );
   };
-  const clamp = (text: string, style: TextStyle) => (
+  const clamp = (text: string, style: TextStyle, lines = REVIEW_CLAMP_LINES) => (
     <ClampedText
       text={text}
-      lines={REVIEW_CLAMP_LINES}
+      lines={lines}
       style={style}
       showAll={t("toolActionReview.showAll")}
       showLess={t("toolActionReview.showLess")}
@@ -603,13 +604,13 @@ export function ApprovalStrip({
               beside={framed && !largeText && fitsBesideLabel(field)}
               label={<Text style={{ ...small, color: c["fg-muted"] }}>{field.label}</Text>}
             >
-              {/* A long value shows six lines, the rest one tap away. */}
+              {/* A long value shows its first lines, the rest one tap away. */}
               {field.protected ? (
                 <Text style={{ ...body, color: c["fg-muted"] }}>
                   {t("toolActionReview.hidden")}
                 </Text>
               ) : (
-                clamp(field.preview, { ...body, color: c.fg })
+                clamp(field.preview, { ...body, color: c.fg }, reviewFieldLines(field))
               )}
             </Field>
           ))}

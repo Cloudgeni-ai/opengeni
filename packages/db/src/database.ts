@@ -22,6 +22,7 @@ export { databaseReconnectBackoffSeconds } from "./database/client";
 export * from "./database/raw-rows";
 export {
   type RlsContext,
+  callInRlsScope,
   setRlsContext,
   type RlsScopeLock,
   type RlsScopeInput,

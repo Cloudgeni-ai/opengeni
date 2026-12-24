@@ -16,6 +16,7 @@ import {
 } from "@opengeni/db";
 import {
   providerOperations,
+  storableText,
   VaultProviderError,
   type VaultProvider,
   type VaultProviderAuthority,
@@ -150,7 +151,10 @@ export function externalVaultConnectionMetadata(
 ): Record<string, unknown> {
   return {
     credentialRole: EXTERNAL_VAULT_CREDENTIAL_ROLE,
-    vaultProvider: ExternalVaultConnectionDetails.parse(details),
+    vaultProvider: ExternalVaultConnectionDetails.parse({
+      ...details,
+      accountName: details.accountName === null ? null : storableText(details.accountName),
+    }),
   };
 }
 

@@ -507,6 +507,9 @@ export function appActionConfirmationTitle(
     path?.sessionId === here.sessionId && path?.workspaceId === here.workspaceId
       ? "this chat"
       : named("sessionId", "chat", "another chat");
+  const kept =
+    entry.id === "updateSessionArchive" ? keptChatsArchived(body, path?.sessionId) : null;
+  if (kept) return `Archive ${chat}, although “Never archive automatically” is on for ${kept}?`;
   switch (entry.id) {
     case "createOrganizationInvitation": {
       const email = typeof body?.email === "string" ? body.email : "";
@@ -593,6 +596,21 @@ export function appActionConfirmationTitle(
       return `${targetAction(entry, action, parameter!, target!)} “${label}”${elsewhere}?`;
     }
   }
+}
+
+/** Which kept chats an Archive takes: only those the call names (`confirmKeepLive`). */
+function keptChatsArchived(
+  body: Record<string, unknown> | null,
+  sessionId: unknown,
+): string | null {
+  if (body?.archived !== true || !Array.isArray(body.confirmKeepLive)) return null;
+  const kept = new Set<unknown>(body.confirmKeepLive);
+  if (kept.size === 0) return null;
+  const own = kept.has(sessionId);
+  const count = kept.size - (own ? 1 : 0);
+  if (count === 0) return "it";
+  const subChats = count === 1 ? "one of its sub-chats" : `${count} of its sub-chats`;
+  return own ? `it and ${subChats}` : subChats;
 }
 
 /** Route segments that act on what precedes them ("…/:taskId/pause"), so it is named directly. */

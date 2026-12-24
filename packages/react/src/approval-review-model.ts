@@ -11,6 +11,8 @@ import { toolDisplayName } from "./timeline/tool-display-name";
 import { builtInToolStep } from "./timeline/tool-steps";
 import { toolActionTitle } from "./tool-action-wording";
 
+export { accessNeededWording } from "./auth-needed-presentation";
+
 /** The tool a settings-through-chat action calls; its card asks a plain question. */
 export const APP_ACTION_TOOL_NAME = "admin_action_call";
 
@@ -29,6 +31,14 @@ export const VISIBLE_REVIEW_FIELDS = 6;
 export const VISIBLE_REVIEW_SAMPLES = 3;
 /** Long text on a card (a value, the consequence) shows this many lines, then "Show all". */
 export const REVIEW_CLAMP_LINES = 6;
+/** An email's text is what the person approves, so far more of it shows at once. */
+const REVIEW_MESSAGE_CLAMP_LINES = 16;
+/** How many lines a field's value shows before "Show all". */
+export function reviewFieldLines(field: { path: string }): number {
+  return field.path === "/$email/textBody" || field.path === "/$email/htmlBody"
+    ? REVIEW_MESSAGE_CLAMP_LINES
+    : REVIEW_CLAMP_LINES;
+}
 
 /** The small icon beside each named record: chosen by what kind of records they are. */
 export type ReviewSampleIcon = "mail" | "conversation" | "record";
@@ -89,7 +99,12 @@ export function reviewFacts(review: ToolActionReview) {
   const fields = selection
     ? review.fields.filter((field) => !SELECTION_PATHS.has(field.path))
     : review.fields;
-  const shown = review.detailsAvailable ? fields.slice(0, VISIBLE_REVIEW_FIELDS) : fields;
+  // Every part of an email is what the person approves: none waits in Details.
+  const shown = review.detailsAvailable
+    ? fields.filter(
+        (field, index) => index < VISIBLE_REVIEW_FIELDS || field.path.startsWith("/$email/"),
+      )
+    : fields;
   const samples = (review.samples ?? []).slice(0, VISIBLE_REVIEW_SAMPLES);
   return {
     selection,
@@ -120,6 +135,35 @@ export type ApprovalReviewOutcome =
 
 /** Access an action's account lacks, which approving asks its provider for first. */
 export type ApprovalAccessNeeded = NonNullable<ToolActionReview["accessNeeded"]>;
+
+/**
+ * The access an action's account still lacks, read before a surface without
+ * the provider's consent step (the inbox) approves it: approving such an
+ * action would use the decision up on a call that is sure to fail. Null when
+ * nothing is missing, or when the server keeps no review of the action.
+ */
+export async function approvalAccessMissing(
+  client: {
+    getToolActionReview: (
+      workspaceId: string,
+      sessionId: string,
+      approvalId: string,
+    ) => Promise<ToolActionReview>;
+  },
+  approval: { workspaceId: string; sessionId: string; approvalId: string },
+): Promise<ApprovalAccessNeeded | null> {
+  try {
+    const review = await client.getToolActionReview(
+      approval.workspaceId,
+      approval.sessionId,
+      approval.approvalId,
+    );
+    return review.accessNeeded ?? null;
+  } catch (error) {
+    if ((error as { status?: unknown } | null)?.status === 404) return null;
+    throw error;
+  }
+}
 
 /**
  * Whether access a review asked for was since allowed on the same account. A

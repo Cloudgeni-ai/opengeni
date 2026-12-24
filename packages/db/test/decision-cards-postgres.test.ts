@@ -479,6 +479,13 @@ describe("phone alerts", () => {
     await own(byAgent.cardId, 3);
     expect(await keys(byAgent.cardId)).toEqual([]);
 
+    // Who chose a level themselves keeps it, and the alert with it.
+    const chosen = await post(session.id, "chosen", { deciders, priority: 4 });
+    const place = { ...scope, cardId: chosen.cardId, subjectId: ada };
+    await updateDecisionCardPlace(db, { ...place, priority: 5 });
+    await own(chosen.cardId, 1);
+    expect(await keys(chosen.cardId)).toEqual(["r1"]);
+
     const { cardId } = await post(session.id, "reworded", { priority: 4 });
     await post(session.id, "reworded", { cardId, replaces: 1, draft: draft("again") });
     expect(await keys(cardId)).toEqual(["r1"]);
