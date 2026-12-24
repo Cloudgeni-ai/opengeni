@@ -450,7 +450,8 @@ export function CapabilitiesView({
   );
 
   // Back on the catalog: the same scroll position, focus on the row that opened the page,
-  // or on the catalog itself when that row is gone (connecting moves it to another list).
+  // or on the catalog itself when that row is gone (connecting moves it to another list)
+  // and nothing else has focus, such as the sidebar link that closed the page.
   const wasPageOpen = useRef(pageOpen);
   useLayoutEffect(() => {
     if (wasPageOpen.current && !pageOpen) {
@@ -459,8 +460,11 @@ export function CapabilitiesView({
       const openers = [sheetOpenerRef.current, integrationOpenerRef.current].filter(
         (element) => element !== null,
       );
+      const active = document.activeElement;
+      const focusLost = active === null || active === document.body;
       const target =
-        openers.find((element) => element.isConnected) ?? (openers.length ? root : null);
+        openers.find((element) => element.isConnected) ??
+        (openers.length && focusLost ? root : null);
       target?.focus({ preventScroll: true });
       sheetOpenerRef.current = null;
       integrationOpenerRef.current = null;

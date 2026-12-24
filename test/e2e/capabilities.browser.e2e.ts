@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import AxeBuilder from "@axe-core/playwright";
 import { existsSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
 import { chromium, type Browser, type Locator, type Page, type Request } from "playwright";
 
 import { OPENGENI_API_CONTRACT_REVISION } from "@opengeni/sdk";
@@ -21,7 +20,6 @@ const capabilityName = "Example capability connector with a deterministically lo
 const mobbinCapabilityId = "mcp:integrations-sh:mobbin-com-browser-fixture";
 const mobbinConnectionId = "00000000-0000-4000-8000-000000000120";
 const consentUrl = "https://provider.fixture.invalid/consent";
-const evidenceDir = new URL("../../.agent/evidence/capabilities/", import.meta.url).pathname;
 const apiContractRevision = OPENGENI_API_CONTRACT_REVISION;
 
 type MobbinUiState = { mode: "disconnected" | "connected" | "signed_out" };
@@ -45,7 +43,6 @@ describe("capabilities browser e2e", () => {
   let webBaseUrl: string;
 
   beforeAll(async () => {
-    await mkdir(evidenceDir, { recursive: true });
     // The app's build packs the browser extension's archive.
     const extension = await runCommand(["bun", "run", "build"], {
       cwd: new URL("../../apps/browser-extension", import.meta.url).pathname,
@@ -117,6 +114,31 @@ describe("capabilities browser e2e", () => {
       expect(await catalogRow(page, capabilityName).count()).toBe(1);
       // The row that opened the page moved lists, so focus lands on the catalog, not on nothing.
       await expectFocused(page.getByRole("region", { name: "Capabilities", exact: true }));
+    } finally {
+      await context.close();
+    }
+  }, 60_000);
+
+  test("leaving a newly connected capability by the sidebar keeps focus on the sidebar", async () => {
+    const state: EnableState = { enabled: false, failNextEnable: false, enableCalls: 0 };
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+    try {
+      await installApi(page, enableFixture(state));
+      await openCatalog(page);
+      await catalogRow(page, capabilityName).click();
+      const detail = capabilityPage(page);
+      await detail.getByRole("button", { name: `Connect ${capabilityName}` }).click();
+      await expectVisible(
+        detail.getByRole("button", { name: `More actions for ${capabilityName}` }),
+      );
+
+      const sidebarLink = page.getByRole("link", { name: "Capabilities", exact: true });
+      await sidebarLink.focus();
+      await page.keyboard.press("Enter");
+      await expectHidden(detail);
+      await expectVisible(catalogRow(page, capabilityName));
+      await expectFocused(sidebarLink);
     } finally {
       await context.close();
     }
@@ -213,10 +235,16 @@ describe("capabilities browser e2e", () => {
       });
       expect(focusMark.outline).not.toBe("none");
       expect(focusMark.width).toBeGreaterThan(0);
+      // The page has motion to turn off, and all of it is off for this person.
+      await page.emulateMedia({ forcedColors: "active", reducedMotion: "no-preference" });
+      expect(await movingElements(page)).toBeGreaterThan(0);
+      await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" });
+      expect(await movingElements(page)).toBe(0);
       await page.keyboard.press("Enter");
       await expectVisible(
         capabilityPage(page).getByRole("button", { name: `Connect ${capabilityName}` }),
       );
+      expect(await movingElements(page)).toBe(0);
       await assertBounded(page);
     } finally {
       await context.close();
@@ -290,8 +318,10 @@ describe("capabilities browser e2e", () => {
     }
   }, 60_000);
 
+  // Late answers and cached rows are covered by use-capabilities-catalog.test.tsx: the app
+  // remounts this page for each workspace, so no browser path keeps its state.
   for (const outcome of ["loads", "fails"] as const) {
-    test(`switching workspace never shows the previous catalog when the next one ${outcome}`, async () => {
+    test(`switching workspace says the next catalog is loading, then shows how it ${outcome}`, async () => {
       const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
       const page = await context.newPage();
       const requested = deferred<void>();
@@ -303,7 +333,7 @@ describe("capabilities browser e2e", () => {
             if (id === workspaceId) return [{ ...capability(false), name: "Workspace A item" }];
             requested.resolve();
             await release.promise;
-            if (outcome === "fails") throw new Error("Workspace B catalog rejected");
+            if (outcome === "fails") throw new CatalogRejected("Workspace B catalog rejected");
             return [{ ...capability(false), name: "Workspace B item" }];
           },
         });
@@ -312,7 +342,7 @@ describe("capabilities browser e2e", () => {
         await expectVisible(first);
         await first.focus();
 
-        // In-app navigation: the page and its state stay mounted across the switch.
+        // In-app navigation, without reloading the document.
         await page.evaluate((next) => {
           window.history.pushState(null, "", `/workspaces/${next}/capabilities`);
           window.dispatchEvent(new PopStateEvent("popstate"));
@@ -503,6 +533,25 @@ function capabilityPage(page: Page): Locator {
   return page.locator("[data-capability-page]");
 }
 
+/** How many elements would visibly animate or transition with the current motion setting. */
+async function movingElements(page: Page): Promise<number> {
+  return await page.evaluate(() => {
+    const longest = (value: string) =>
+      Math.max(
+        ...value
+          .split(",")
+          .map((part) => Number.parseFloat(part) * (part.trim().endsWith("ms") ? 0.001 : 1)),
+      );
+    return [...document.querySelectorAll("body *")].filter((element) => {
+      const style = getComputedStyle(element);
+      return (
+        (style.transitionProperty !== "none" && longest(style.transitionDuration) > 0.01) ||
+        (style.animationName !== "none" && longest(style.animationDuration) > 0.01)
+      );
+    }).length;
+  });
+}
+
 async function assertTouchTarget(locator: Locator): Promise<void> {
   await expectVisible(locator);
   const box = await locator.boundingBox();
@@ -524,6 +573,11 @@ async function assertBounded(page: Page): Promise<void> {
         document.body.scrollWidth <= window.innerWidth,
     ),
   ).toBe(true);
+  // The catalog scrolls inside its own region, so its overflow never reaches the document.
+  const region = await page
+    .getByRole("region", { name: "Capabilities", exact: true, includeHidden: true })
+    .evaluate((element) => ({ content: element.scrollWidth, visible: element.clientWidth }));
+  expect(region.content).toBeLessThanOrEqual(region.visible);
 }
 
 async function setTheme(page: Page, theme: "light" | "dark"): Promise<void> {
@@ -565,6 +619,9 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   return { promise, resolve };
 }
 
+/** A definitive refusal: unlike a 500, the app shows it at once instead of retrying. */
+class CatalogRejected extends Error {}
+
 /** One capability that connects directly, optionally failing the first time. */
 function enableFixture(state: EnableState): ApiFixture {
   const enablePath = `/v1/workspaces/${workspaceId}/capabilities/${encodeURIComponent(capabilityId)}/enable`;
@@ -599,8 +656,7 @@ async function installApi(page: Page, fixture: ApiFixture): Promise<void> {
   const subjectId = "browser-focus-subject";
   const permissions = [
     "workspace:admin",
-    "capabilities:read",
-    "capabilities:write",
+    "capabilities:manage",
     "connections:read",
     "connections:write",
   ];
@@ -680,7 +736,7 @@ async function installApi(page: Page, fixture: ApiFixture): Promise<void> {
         try {
           return await json({ items: await fixture.catalog(current.id), installations: [] });
         } catch (error) {
-          return json({ message: String(error) }, 500);
+          return json({ message: String(error) }, error instanceof CatalogRejected ? 422 : 500);
         }
       case "connections":
       case "connections/accounts":
@@ -979,6 +1035,8 @@ function historicalAtlassianConnection() {
       lifecycle: { state: "active", recoverable: true, observedAt: now },
       selectedSources: [],
     },
+    createdBySubjectId: "browser-focus-subject",
+    updatedBySubjectId: "browser-focus-subject",
     createdAt: now,
     updatedAt: now,
   };
