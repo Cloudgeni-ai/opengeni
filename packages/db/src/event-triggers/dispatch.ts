@@ -44,6 +44,12 @@ export type EventTriggerDispatch = {
    * shared; tell the owner once per streak, so they aren't lost unnoticed.
    */
   ownerOnlyNotice: EventOwnerOnlyNotice | null;
+  /**
+   * Another transaction, such as an edit or delete, holds the automation, so
+   * nothing was claimed. It is still due, and no hint announces the end of
+   * that transaction: claim it again soon.
+   */
+  taskHeld?: true;
 };
 
 /** Default deepest chain of automations waking each other; see the design doc. */
@@ -332,6 +338,8 @@ function byteLength(value: unknown): number {
  * than `maxChainDepth` are left out and skipped, with a skipped run receipt
  * (reason `chain_limit`). Occurrences whose start failed earlier are returned
  * again. A concurrent dispatcher holding the lock makes this a no-op.
+ * So does a concurrent edit or delete, reported as `taskHeld`: waiting for it
+ * would keep the dispatcher from every other automation.
  *
  * A claim that returns runs to start keeps the automation due again by a
  * start deadline, EVENT_DISPATCH_VISIBILITY_MS later (migration 1916): a
@@ -350,6 +358,9 @@ export async function claimEventTriggerDispatch(
 ): Promise<EventTriggerDispatch> {
   return await withWorkspaceRls(db, workspaceId, async (scoped) =>
     scoped.transaction(async (tx) => {
+      if (await scheduledTaskHeld(tx, workspaceId, taskId)) {
+        return { ...noEventTriggerDispatch(), taskHeld: true as const };
+      }
       const dispatch = await claimLockedEventTriggerDispatch(
         tx,
         workspaceId,
@@ -384,6 +395,30 @@ function noEventTriggerDispatch(): EventTriggerDispatch {
   return { start: [], throttleNotice: null, chainLimitNotice: null, ownerOnlyNotice: null };
 }
 
+/**
+ * Shares a lock on the task row, or returns true when another transaction,
+ * such as an edit or delete, holds it. Deliveries, edits and re-arms lock the
+ * task row before its settings row, so a claim takes the lock its occurrence's
+ * foreign key needs first as well.
+ * A task this caller can't see isn't held; the claim settles it.
+ */
+async function scheduledTaskHeld(
+  tx: Database,
+  workspaceId: string,
+  taskId: string,
+): Promise<boolean> {
+  const [task] = await rawRows<{ held: boolean }>(
+    tx,
+    sql`with locked as materialized (
+            select id from scheduled_tasks
+              where workspace_id = ${workspaceId} and id = ${taskId}
+              for key share skip locked)
+          select not exists (select 1 from locked) as held from scheduled_tasks
+            where workspace_id = ${workspaceId} and id = ${taskId}`,
+  );
+  return task?.held ?? false;
+}
+
 /** Null when the automation is not due or another dispatcher holds it. */
 async function claimLockedEventTriggerDispatch(
   tx: Database,
@@ -392,14 +427,6 @@ async function claimLockedEventTriggerDispatch(
   maxChainDepth: number,
 ): Promise<EventTriggerDispatch | null> {
   const none = noEventTriggerDispatch();
-  // Deliveries, edits and re-arms lock the task row before its settings row.
-  // Taking the lock the occurrence's foreign key needs first keeps that order.
-  // A task this caller cannot see returns no row; it is settled below.
-  await tx.execute(
-    sql`select id from scheduled_tasks
-          where workspace_id = ${workspaceId} and id = ${taskId}
-          for key share`,
-  );
   const locked = await rawRows<{ task_id: string }>(
     tx,
     sql`select task_id from scheduled_task_event_settings

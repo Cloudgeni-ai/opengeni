@@ -1763,19 +1763,23 @@ describe("concurrent deliveries to one source", () => {
       const space = await workspace();
       const { source, automation } = await armed(space);
       await deliver(space, source.id, [event("first")]);
-      let claim!: ReturnType<typeof claimEventTriggerDispatch>;
       // The edit holds the task row, then writes the settings row.
+      let claim!: ReturnType<typeof claimEventTriggerDispatch>;
       const edit = updateScheduledTask(client.db, space.workspaceId, automation.id, {
         name: "Renamed",
         beforeUpdateCommit: async (tx) => {
           claim = claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
           claim.catch(() => {});
-          await lockWaits(1);
+          await Promise.race([claim, lockWaits(1)]);
           await change(tx, space, automation.id, source.id);
         },
       });
       expect((await edit).name).toBe("Renamed");
-      expect((await claim).start.length).toBe(1);
+      // The claim left the automation due, and one after the edit starts it.
+      expect(await claim).toMatchObject({ start: [], taskHeld: true });
+      const after = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+      expect(after.start.length).toBe(1);
+      expect(after.taskHeld).toBeUndefined();
       expect(await inboxStatuses(space, automation.id)).toEqual(["batched"]);
     });
   }
