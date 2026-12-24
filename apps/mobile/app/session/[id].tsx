@@ -32,11 +32,7 @@ import {
 } from "@opengeni/react-native/timeline";
 import { createWebMarkdownRenderer } from "@opengeni/react-native/timeline/markdown";
 import { createNativePreviewRenderers } from "@opengeni/react-native/timeline/previews";
-import {
-  openGeniConsolePath,
-  resolveOpenGeniLinkTarget,
-  type OpenGeniLinkTarget,
-} from "@opengeni/sdk";
+import { type OpenGeniLinkTarget } from "@opengeni/sdk";
 import { desktopAppReturnUrl } from "@opengeni/contracts/desktop-app";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { InteractiveAnswerStore } from "@opengeni/react/interactive-answer-model";
@@ -82,7 +78,8 @@ import { openLinkFromApp } from "@/app-link-registry";
 import { appSessionPath } from "@/app-links";
 import { openOnWeb, webPaths, webUrl } from "@/web-links";
 import { ArtifactLinkCard } from "@/artifact-link-card";
-import { viewerParamsForLink, viewerPath } from "@/artifacts";
+import { viewerParamsForLink } from "@/artifacts";
+import { openChatLink } from "@/open-chat-link";
 import { voiceCommandForSession } from "@/voice-command-model";
 import { useVoiceCommands } from "@/voice-commands";
 
@@ -342,40 +339,16 @@ function LiveSession(props: {
   const webBaseUrl = account?.baseUrl ?? null;
   // Agent images and previews resolve through this workspace; artifacts and Sites open in the app.
   const renderMarkdown = useMemo(() => {
-    const openResolvedLink = (target: OpenGeniLinkTarget, title?: string) => {
-      // Another chat opens here in the app, in the workspace the link names (or this one).
-      if (target.kind === "session") {
-        router.push(
-          appSessionPath(target.sessionId, target.workspaceId ?? props.workspaceId, null),
-        );
-        return;
-      }
-      // A meeting opens on the meeting screen, which shows the app's workspace;
-      // a chat from another workspace opens it on the web, in that workspace.
-      if (target.kind === "meeting") {
-        const workspace = target.workspaceId ?? props.workspaceId;
-        const path = openGeniConsolePath(target, workspace);
-        if (workspace === appWorkspaceId) router.push(`/meeting/${target.recordingId}`);
-        else if (webBaseUrl && path) openOnWeb(webBaseUrl, path);
-        return;
-      }
-      // Artifacts, Sites and files open in the app's viewer, titled by the
-      // card's name (a retained file's record has none).
-      const viewer = viewerParamsForLink(target, props.workspaceId);
-      if (viewer) router.push(viewerPath({ ...viewer, from: props.sessionId, title }));
-    };
-    const openLink = (target: OpenGeniLinkTarget, title?: string) => {
-      void resolveOpenGeniLinkTarget(props.client, target, props.workspaceId, {
+    const openLink = (target: OpenGeniLinkTarget, title?: string) =>
+      openChatLink(target, {
+        client: props.client,
+        workspaceId: props.workspaceId,
         sessionId: props.sessionId,
-      })
-        .then((resolved) => openResolvedLink(resolved, title))
-        .catch((error: unknown) =>
-          Alert.alert(
-            t("markdown.openArtifact"),
-            error instanceof Error ? error.message : String(error),
-          ),
-        );
-    };
+        appWorkspaceId,
+        webBaseUrl,
+        title,
+        failedTitle: t("markdown.openArtifact"),
+      });
     return createWebMarkdownRenderer({
       // Opengeni conversations open in the app; anything else in the browser.
       onLinkPress: (url) => {

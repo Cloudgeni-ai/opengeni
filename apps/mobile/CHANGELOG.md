@@ -16,6 +16,9 @@ The store release notes ("What's New") for each version. `expo.version` in
   playing through everything that happened while you were gone.
 - Each project in the chats menu shows its newest few chats, so a busy project
   no longer pushes the others far down, and the menu is easier to read.
+- Chats in the chats menu show the initials of the person who started them, as
+  on the web.
+- Messages no longer shift under you while older ones load.
 - Sending a message while your agent is working now follows your workspace's
   "Send while the agent works" setting, as on the web, with the other choice
   beside Send.

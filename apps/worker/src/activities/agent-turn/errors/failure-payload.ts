@@ -27,7 +27,6 @@ import {
   AnthropicSizeRecoveryExhaustedError,
   AnthropicStreamInterruptedError,
   CompactionProviderResponseError,
-  IncompleteChatCompletionError,
   type MaterializationVerificationDiagnostic,
   PROVIDER_QUOTA_EXHAUSTED_CODE,
   type ProviderQuotaScope,
@@ -126,6 +125,7 @@ import {
   findSandboxOrganizationBoxLimitError,
   findSandboxServiceFailure,
   hasUncertainMutationOutcome,
+  runCredentialFilesNotRemovedFailure,
   sandboxProcessStartFailure,
   sandboxServiceFailurePayload,
   sandboxSetupAgentUnavailableFailure,
@@ -553,6 +553,8 @@ export function baseAgentRunFailurePayload(
   if (setupAgentUnavailable) return setupAgentUnavailable;
   const processStart = sandboxProcessStartFailure(error);
   if (processStart) return processStart;
+  const credentialFiles = runCredentialFilesNotRemovedFailure(error);
+  if (credentialFiles) return credentialFiles;
   if (error instanceof AnthropicSizeRecoveryExhaustedError) {
     return { error: error.message, code: error.code, retryable: false };
   }
@@ -891,22 +893,13 @@ export function baseAgentRunFailurePayload(
       detail: streamIdle.message,
     };
   }
-  if (error instanceof AnthropicStreamInterruptedError) {
-    if (error.idleTimeoutMs !== undefined) {
-      return {
-        error: `The model provider stopped sending response data for ${Math.round(error.idleTimeoutMs / 1_000)}s. The same turn will retry after a short delay.`,
-        code: "provider_unavailable",
-        retryable: true,
-        timeoutClass: "idle_stream",
-        responseObserved: true,
-        detail: error.message,
-      };
-    }
-    // As for a Chat stream without terminal evidence below.
+  if (error instanceof AnthropicStreamInterruptedError && error.idleTimeoutMs !== undefined) {
     return {
-      error: "Claude's response was cut off before it finished.",
-      code: error.code,
-      retryable: false,
+      error: `The model provider stopped sending response data for ${Math.round(error.idleTimeoutMs / 1_000)}s. The same turn will retry after a short delay.`,
+      code: "provider_unavailable",
+      retryable: true,
+      timeoutClass: "idle_stream",
+      responseObserved: true,
       detail: error.message,
     };
   }
@@ -922,11 +915,6 @@ export function baseAgentRunFailurePayload(
       timeoutClass: "transport",
       detail: message,
     };
-  }
-  if (error instanceof IncompleteChatCompletionError) {
-    // No terminal evidence means upstream work may already have happened.
-    // Stop without executing the partial tools or authorizing another request.
-    return { error: error.message, code: error.code, retryable: false };
   }
   if (code === UNKNOWN_MODEL_FINISH_REASON_CODE) {
     return {

@@ -24,7 +24,7 @@ export {
   documentOpenAIEmbeddingConfig,
   deterministicEmbedding,
 } from "./embedding";
-export { getDocumentForIndexing, indexDocumentNow } from "./indexing";
+export { failUnfinishedDocument, getDocumentForIndexing, indexDocumentNow } from "./indexing";
 export * from "./limits";
 export * from "./parsing";
 export * from "./services";

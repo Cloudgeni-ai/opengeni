@@ -16,6 +16,8 @@ export type ConnectedToolAccount = {
    * connector has one among several accounts; absent when it has none.
    */
   isDefault?: boolean;
+  /** What the account lacks for one of its tools, when known. */
+  missingAccess?: (toolName: string) => "can_allow" | "fixed" | undefined;
 };
 
 /** At most this many other accounts are named; the rest are counted. */
@@ -60,6 +62,31 @@ export function connectedAccountsNotice(
   const named = others.slice(0, CONNECTED_ACCOUNTS_NAMED).join(", ");
   const more = others.length - CONNECTED_ACCOUNTS_NAMED;
   return `These tools reach ${reached.join(", ")}. Also connected: ${named}${more > 0 ? `, and ${more} more` : ""}. If the request could mean those accounts too (the person's email, calendar or files), check each that fits, or say which account you checked and offer the others.`;
+}
+
+/**
+ * The plain sentences a search result carries about tools whose account may
+ * not use them yet, so the model doesn't promise what would not happen.
+ */
+export function missingAccessNotice(
+  missing: readonly {
+    label: string;
+    canAllow: readonly string[];
+    fixed: readonly string[];
+  }[],
+): string {
+  return missing
+    .flatMap(({ label, canAllow, fixed }) => [
+      ...(canAllow.length
+        ? [
+            `${label} has not been given access for ${canAllow.join(", ")} yet. Calling ${canAllow.length === 1 ? "it" : "one"} asks the person to allow that access first. Until they do, say that the action waits for their permission, never that it is done or under way.`,
+          ]
+        : []),
+      ...(fixed.length
+        ? [`${label} can't be used for ${fixed.join(", ")}: its access can't be extended.`]
+        : []),
+    ])
+    .join("\n");
 }
 
 /**

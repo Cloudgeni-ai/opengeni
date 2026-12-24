@@ -1,5 +1,5 @@
 import type { MCPServer } from "@openai/agents";
-import { isLocalMcpBridgeServer } from "@opengeni/capabilities";
+import { isLocalMcpBridgeServer, type LocalMcpBridgeMissingAccess } from "@opengeni/capabilities";
 import type { AttemptToolEnvironment } from "@opengeni/codemode";
 import type { Settings } from "@opengeni/config";
 import {
@@ -138,6 +138,7 @@ import {
   mcpContentAsResult,
   mcpThrownToolCallOutcome,
   mcpToolOutcomeUncertainContent,
+  markMcpCallNotRun,
   mcpToolUnavailableContent,
   recoverableIntegrationFailure,
   stripFirstPartyArgumentRejection,
@@ -822,6 +823,15 @@ export class PrefixedMcpServer implements MCPServer {
     return inner.bridge.toolSurface === "static_reviewed" || inner.definesTool?.(toolName) === true;
   }
 
+  /** What the account lacks for the listed tool the model calls `modelName`, when known. */
+  missingToolAccess(modelName: string): LocalMcpBridgeMissingAccess | undefined {
+    const toolName = this.originalToolNames.get(modelName);
+    if (toolName === undefined) return undefined;
+    return isLocalMcpBridgeServer(this.inner)
+      ? this.inner.missingToolAccess?.(toolName)
+      : undefined;
+  }
+
   /** True when the wrapped local bridge supplies its own model-visible result copy. */
   hasModelToolResultProjection(): boolean {
     if (this.inner instanceof PrefixedMcpServer) return this.inner.hasModelToolResultProjection();
@@ -1392,6 +1402,7 @@ export class PrefixedMcpServer implements MCPServer {
       return result;
     } catch (error) {
       this.evictCachedToolList();
+      if (toolCallObservation?.didNotRun(error)) markMcpCallNotRun(error);
       // Not a provider failure: the choice text is the result, never "unavailable".
       if (isMcpAccountParameterChoiceError(error)) throw error;
       if (isRunMcpCredentialError(error)) {

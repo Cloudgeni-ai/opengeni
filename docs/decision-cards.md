@@ -4,8 +4,9 @@ Owner doc for the person's one stack of things that need them: how agents post
 cards, how a person answers them, and how the order is kept. The code is the
 authority: `packages/contracts/src/notifications/decision-cards.ts`,
 `packages/db/src/decision-cards/`, `packages/core/src/domain/decision-cards.ts`,
-`apps/api/src/mcp/decision-card-tool.ts` and
-`apps/api/src/routes/decision-cards.ts`.
+`apps/api/src/mcp/decision-card-tool.ts`,
+`apps/api/src/routes/decision-cards.ts` and
+`packages/react/src/decision-cards-model.ts`.
 
 A workspace turns cards on with the `decisionCardsEnabled` setting. It is off
 by default; while it is off, no agent has the tool and nobody has a stack.
@@ -57,32 +58,56 @@ the card again meanwhile.
 
 ## The order
 
-Each person has one stack per organization, across its workspaces. Decisions
-come first, then FYIs, each in one order. Agents place a card at the top, at
-the bottom, or before or after another card; there are no scores. A change of
-the order holds a lock on that person's stack, so agents placing cards at the
-same moment are applied one after the other. Every write that touches places
-takes the locks in one order: the chat, the cards by id, the stacks by person,
-then the places. Deleting a chat or workspace takes no stack lock, so spacing the
-order out again skips a place that is being deleted instead of waiting for it.
+Each person has one stack per organization, across its workspaces. Every card
+has a priority, from what waiting costs the person:
 
-An agent places its own cards. A person can let one chat keep the whole stack
-(`PUT /v1/workspaces/{id}/decision-card-settings`); only its agent moves other
-chats' cards.
+| Priority | Meaning |
+| --- | --- |
+| 5 | Something is being lost or is broken right now. |
+| 4 | After today it costs money, a deadline or a promise. |
+| 3 | Someone, or an agent, stands still until they answer. |
+| 2 | No hurry. What a decision has unless its agent says otherwise. |
+| 1 | Good to know. What an FYI has unless its agent says otherwise. |
+
+The highest priority comes first, then the nearest `decideBy`, then the oldest
+card. So the order follows from the cards alone: no agent places a card next to
+another, and none has to look at the others first. An FYI the person must know
+soon may stand above a decision.
+
+An agent sets the priority of its own cards, when it posts them or later. It can
+also change another chat's card in its workspace for the person it works for, as
+they have agreed: in that person's stack only, and with a reason they see
+(`priorityReason`). That holds while the card waits, until the card's own agent
+gives it another number. So one agent can look after the whole stack without the
+others undoing it.
+
+The person can set any card's (`PATCH /v1/workspaces/{id}/decision-cards/{cardId}`
+with `priority`); theirs then stays for that card, also when it comes back. A
+card that asks several people keeps each one's own choice apart. An updated card
+keeps its priority unless its agent gives another, and its age.
+
+Every write that touches places takes the locks in one order: the chat, the
+cards by id, the stacks by person, then the places.
+
+Until migration 2231 agents placed cards by a sort key, and one chat could keep
+the whole stack. `place` in that `PATCH` is still accepted from older clients and
+sets the priority the place now means. `decision-card-settings` still stores its
+keeper, which does nothing.
 
 ## Who sees a card
 
 A card, its answers and its phone alerts follow the row security of its chat: a
 private chat's card is visible to that chat's person alone. A card's place in
-the stack holds ids, times and a sort key, never text, because one stack spans
-workspaces.
+the stack holds ids, times and its priority, never text, because one stack spans
+workspaces. Why an agent changed a priority is therefore kept on the card, and
+only the person it was changed for gets to read it.
 
 A card keeps its place while its person can't reach it: they left the workspace,
-it turned cards off, or its chat is closed to them. Such a card isn't listed,
-isn't counted, and doesn't keep the next one from being first.
+it turned cards off, or its chat is closed to them. Such a card isn't listed
+and isn't counted.
 
 A host that decides which chats may be opened (`sessionAuthorization`) is asked
-before a card is shown, put away, moved or answered, and answering also needs
+before a card is shown, changed or answered, and answering also needs
 `session.append`. When it refuses, the card is not found.
 
 Only the people a card asks (its deciders) can answer it. Each must be able to
@@ -95,16 +120,19 @@ who it is for; that moves the card to them. Calls at the same moment with one ke
 are applied one after the other, each on the card as the last one left it. A post
 never covers an answer the agent hadn't seen when it posted.
 
-An agent in a shared chat is told only of cards from its workspace's shared
-chats, because others can read what it is told. It learns how many more there
-are, not what they say. Behind such a host it is told of no other workspace's
-cards, because the host can only be asked about chats of its own workspace.
+An agent is told only of the person's cards from its own workspace, never that
+others wait elsewhere. In a shared chat it is told only of cards from shared
+chats, because others can read what it is told; it learns how many more there are
+in the workspace, not what they say. For the same reason it gets the reason for a
+changed priority only when that was written in a shared chat too.
 
 ## Alerts
 
-A phone alerts when a decision lands first in the stack, once per revision, and
-when a card the person put away returns. Moving a card, or posting an unchanged
-one in another place, alerts nobody. Answering, withdrawing or putting the
+A phone alerts for a decision with priority 5 or 4 when it is new, when it comes
+back, and when a new version of it has a higher priority: once per revision
+(`decisionCardAlerts`). Everything else waits quietly in the stack, also when it
+lands first. A card the person put away alerts when it returns, whatever its
+priority. Changing only the priority alerts nobody. Answering, withdrawing or putting the
 card away drops an alert no phone has received, and rewording the card changes
 what that alert says. Just before it is sent, the alert is checked once more as
 its person: a deleted chat, a workspace they left, or one that turned cards off
@@ -116,16 +144,47 @@ run it, because the release before it would not start next to one that can run.
 Phones are alerted once a later release grants it; until then cards wait in the
 stack without a phone alert.
 
+## On the person's screens
+
+`packages/react/src/decision-cards-model.ts` holds what every screen agrees on:
+the stack store, what an answer says, how far a swipe goes and the words for
+dates. Screens only draw it.
+
+- An answer is held for five seconds so it can be undone, then sent. It is kept
+  on the device until the server has it, so losing the connection or closing
+  the app loses nothing; an id the device made keeps it from counting twice.
+- Someone else's answer, or a card the agent changed, replaces what was on
+  screen and says so. The store binds an answer, a pick and spoken words to the
+  version of the card the person had in front of them, and sends none of them
+  for another; what they wrote or said stays on the card, unsent.
+- Unsent words belong to a card and stay on the device until the person sends or
+  erases them, or the card is finished: also when the app is closed, the card is
+  put away, or a button or somebody else answered it. Signing out of the phone
+  app says how many cards have any, and deletes them.
+- The stack is read with the inbox. Where nobody has cards on, a timer asks only
+  every five minutes, and a hint that something changed asks at once.
+- What isn't a card yet (tool approvals, questions, notifications) stays one tap
+  away and says so above the cards.
+
+The phone app's Inbox is the stack where cards are on
+(`packages/react-native/src/decision-cards/`, `apps/mobile/app/inbox.tsx`). A
+swipe right gives the card's suggested answer and left its refusal; the drag
+runs on the UI thread. `react-native-gesture-handler` is a peer dependency of
+that entry point alone. `opengeni://lab-cards` shows the stack over fixture
+data, without a server.
+
 ## The agent's tool
 
-`decision_card` has five actions: `post`, `move`, `withdraw`, `list` and
+`decision_card` has five actions: `post`, `priority`, `withdraw`, `list` and
 `answer`. It belongs to the `notifications` capability. Sub-sessions don't have
 it: their lead decides what a person is asked.
 
-`post` and `move` return where the card now stands. When a new or changed card is
-posted, `phoneAlerted` is true only if an alert is on its way to a phone of the
+`post` and `priority` return the card's priority and where it now stands among the
+person's cards from this workspace; `theySetPriority` says the priority is the
+person's own, and `list` gives the reason another agent changed it for. When a
+new or changed card is posted, `phoneAlerted` is true only if an alert is on its way to a phone of the
 person the agent works for.
-`list` returns the top of the stack and the chat's own latest cards with their
+`list` returns the top of their cards from this workspace and the chat's own latest cards with their
 newest answers, long ones shortened, and counts what it leaves out. Every write
 is held to the turn that made the call, so an attempt that was replaced changes
 nothing.

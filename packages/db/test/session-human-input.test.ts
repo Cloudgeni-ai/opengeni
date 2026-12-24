@@ -1114,6 +1114,75 @@ describe("durable structured human input", () => {
     expect(raced.map((result) => result.action).sort()).toEqual(["accepted", "conflict"]);
   });
 
+  test.each(["approval", "question"] as const)(
+    "a question left open when a sibling %s resumed the turn can still be answered",
+    async (answeredFirst) => {
+      const frozen = await freezeRequest({
+        parallel: true,
+        expiresAt: new Date(Date.now() + 3_600_000),
+      });
+      const scope = {
+        accountId: frozen.grant.accountId,
+        workspaceId: frozen.grant.workspaceId!,
+        sessionId: frozen.session.id,
+      };
+      const answer = (requestId: string) =>
+        acceptSessionHumanInputResponse(client.db, {
+          ...scope,
+          requestId,
+          response: {
+            outcome: "answered",
+            answers: [{ questionId: "environment", values: ["staging"] }],
+          },
+          respondedBy: frozen.grant.subjectId,
+        });
+      const first =
+        answeredFirst === "approval"
+          ? await acceptSessionApprovalDecision(client.db, {
+              ...scope,
+              subjectId: frozen.grant.subjectId,
+              payload: { approvalId: "ordinary-call", decision: "approve" },
+            })
+          : await answer(frozen.requestId);
+      if (first.action !== "accepted") throw new Error(`first answer: ${first.action}`);
+      const attemptId = crypto.randomUUID();
+      const resumed = await claimSessionWorkForAttempt(client.db, scope.workspaceId, {
+        sessionId: scope.sessionId,
+        workflowId: `session-${scope.sessionId}`,
+        workflowRunId: crypto.randomUUID(),
+        dispatchId: crypto.randomUUID(),
+        attemptId,
+        trigger: { kind: "approval", triggerEventId: first.event.id },
+      });
+      if (resumed.action !== "claimed") throw new Error(`resume claim failed: ${resumed.reason}`);
+      // The open-suffix resume pauses again without listing open questions.
+      const paused = await applySessionTurnSettlement(client.db, scope.workspaceId, {
+        sessionId: scope.sessionId,
+        turnId: resumed.turn.id,
+        triggerEventId: resumed.turn.triggerEventId,
+        attemptId,
+        turnStatus: "requires_action",
+        sessionStatus: "requires_action",
+        activeTurnId: resumed.turn.id,
+        runState: { serializedRunState: "{}", pendingApprovals: [] },
+        events: [{ type: "session.status.changed", payload: { status: "requires_action" } }],
+      });
+      expect(paused.action).toBe("settled");
+
+      expect(await answer(frozen.parallelRequestId!)).toMatchObject({ action: "accepted" });
+      if (answeredFirst === "question") {
+        // The settled question keeps the generation that answered it.
+        const [settled] = await shared.admin`
+          select status, turn_generation from session_human_input_requests
+          where id=${frozen.requestId}`;
+        expect(settled).toMatchObject({
+          status: "answered",
+          turn_generation: frozen.turn.executionGeneration,
+        });
+      }
+    },
+  );
+
   test("Steer closes a pending request and emits explicit cancelled tool input", async () => {
     const frozen = await freezeRequest();
     await send(frozen.grant, frozen.session.id, "replace that question", "steer");

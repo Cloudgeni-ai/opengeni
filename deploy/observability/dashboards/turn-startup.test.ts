@@ -80,6 +80,27 @@ describe("turn startup dashboard", () => {
     }
   });
 
+  test("counts slow turns whichever way Prometheus spells a whole-second bucket", async () => {
+    const dashboard = JSON.parse(
+      await readFile(new URL("./turn-startup.json", import.meta.url), "utf8"),
+    ) as TurnStartupDashboard;
+    const bounds = dashboard.panels
+      .flatMap((panel) => panel.targets ?? [])
+      .flatMap((target) => [...target.expr.matchAll(/\ble(=~?)("[^"]*")/g)])
+      .map(([, operator, value]) => ({ operator, value: JSON.parse(value ?? '""') as string }));
+
+    // Prometheus 2 stores the bound as "5", Prometheus 3 as "5.0". A selector
+    // that matches neither leaves the panel empty.
+    expect(bounds).toHaveLength(3);
+    for (const [index, seconds] of ["5", "60", "120"].entries()) {
+      expect(bounds[index]?.operator).toBe("=~");
+      const matcher = new RegExp(`^(?:${bounds[index]?.value})$`);
+      expect(matcher.test(seconds)).toBe(true);
+      expect(matcher.test(`${seconds}.0`)).toBe(true);
+      expect(matcher.test(`${seconds}00`)).toBe(false);
+    }
+  });
+
   test("keeps successful first-byte latency separate from pre-byte availability evidence", async () => {
     const dashboard = JSON.parse(
       await readFile(new URL("./turn-startup.json", import.meta.url), "utf8"),

@@ -249,6 +249,11 @@ export type McpCapabilityConnect = {
    * asks once whether to use it.
    */
   offHere: ConnectionMetadata | null;
+  /**
+   * The account a reconnect card signs in to again, once known: the person may
+   * have several, so the card names it.
+   */
+  reconnectAccount: ConnectionMetadata | null;
   waiting: boolean;
   reconciling: boolean;
   busy: boolean;
@@ -421,6 +426,10 @@ export function useMcpCapabilityConnect({
   // Offered only while the card would connect the person's own account: a
   // shared connection is not theirs to replace with their login.
   const offHere = ownership === "personal" ? ownLogin : null;
+  const reconnectAccount =
+    (reconnectConnectionId
+      ? accountsRead.data?.find((entry) => entry.id === reconnectConnectionId)
+      : undefined) ?? null;
   const lifetime = useRef<AbortController | null>(null);
   const authorization = useRef<AbortController | null>(null);
   const operation = useRef<AbortController | null>(null);
@@ -1121,6 +1130,9 @@ export function useMcpCapabilityConnect({
       onClose?.();
       return;
     }
+    // A reconnect card is the account's: its request is found by the account,
+    // once that very account works again (a teammate may connect their own).
+    let reconnected = false;
     if (capability.connectionRef && capability.connectionRef.subjectScope !== "subject") {
       const selected = (await client.listConnections(workspaceId)).find(
         (entry) => entry.id === capability.connectionRef?.connectionId,
@@ -1130,6 +1142,7 @@ export function useMcpCapabilityConnect({
         throw new ConnectCardMessage(
           t("sessionMcpCapabilityCard.thisAccountNeedsReconnectionBefore"),
         );
+      reconnected = selected.id === reconnectConnectionId;
     }
     if (capability.connectionRef?.subjectScope === "subject") {
       const accounts = await client.listOwnConnectionAccounts(workspaceId);
@@ -1142,12 +1155,22 @@ export function useMcpCapabilityConnect({
         throw new ConnectCardMessage(
           t("sessionMcpCapabilityCard.yourAccountNeedsReconnectionBefore"),
         );
+      reconnected = accounts.some(
+        (entry) => entry.id === reconnectConnectionId && entry.status === "active",
+      );
     }
     if (!active()) return;
     await attachSessionCapability(t, client, workspaceId, sessionId, capability, active);
     // Attached: setup is done whether or not this card is still on screen
     // (a remount or a closed chat must not leave the chat waiting on it).
-    continueAfterCapabilitySetup(client, workspaceId, sessionId, capability.id);
+    continueAfterCapabilitySetup(
+      client,
+      workspaceId,
+      sessionId,
+      reconnected && reconnectConnectionId
+        ? { connectionId: reconnectConnectionId }
+        : capability.id,
+    );
     if (!active()) return;
     await onConfigured?.();
     if (!active()) return;
@@ -1254,6 +1277,7 @@ export function useMcpCapabilityConnect({
     complete,
     connected,
     offHere,
+    reconnectAccount,
     waiting,
     reconciling,
     busy,

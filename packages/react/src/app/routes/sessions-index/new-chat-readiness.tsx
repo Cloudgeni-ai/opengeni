@@ -12,6 +12,7 @@ import { captureAnalyticsEvent } from "../../lib/analytics-observer";
 import { composerAgentModelStep } from "../../lib/composer-agent-model";
 import {
   type NewSessionSendState,
+  useAccessRecheck,
   getNewSessionSendBlocker,
   newSessionCreateFailureRecord,
   newSessionSendSignature,
@@ -79,6 +80,7 @@ export function useNewChatReadiness({
     setReasoningEffort,
     setLatencyMode,
     newSessionDraft,
+    cannotStart,
   } = draftState;
 
   const busy = context.busy || submitting;
@@ -289,7 +291,9 @@ export function useNewChatReadiness({
   );
   // Send's one guard: its enabled state, the early-Send hold, the guard Send
   // runs and the visible line below the composer all read it.
+  useAccessRecheck(cannotStart, context.refreshPrincipalAccess);
   const sendState: NewSessionSendState = {
+    noPermission: cannotStart,
     created: createdSessionAuthority !== null,
     draftLoading: newSessionDraft.loading,
     catalogLoading: modelCatalog.loading,

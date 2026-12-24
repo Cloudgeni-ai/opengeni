@@ -493,7 +493,7 @@ describe("durable active-goal wake", () => {
       mutationPolicy: "preserve_intent",
     });
     const initialHistory = await shared.admin<Array<{ item: Record<string, unknown> }>>`
-      select item from session_history_items
+      select item_ordered::jsonb as item from session_history_items
       where workspace_id = ${ctx.grant.workspaceId!}
         and session_id = ${ctx.session.id}
         and turn_id = ${ctx.turn.id}
@@ -568,7 +568,7 @@ describe("durable active-goal wake", () => {
       objectiveRevision: 1,
     });
     const recoveredHistory = await shared.admin<Array<{ item: Record<string, unknown> }>>`
-      select item from session_history_items
+      select item_ordered::jsonb as item from session_history_items
       where workspace_id = ${ctx.grant.workspaceId!}
         and session_id = ${ctx.session.id}
         and turn_id = ${ctx.turn.id}
@@ -1808,7 +1808,7 @@ describe("durable active-goal wake", () => {
     });
     expect(claimed.turn.initiatingHumanSubjectId).toBe(ctx.grant.subjectId);
     const continuationHistory = await shared.admin<Array<{ item: Record<string, unknown> }>>`
-      select item from session_history_items
+      select item_ordered::jsonb as item from session_history_items
       where workspace_id = ${ctx.grant.workspaceId!}
         and session_id = ${ctx.session.id}
         and turn_id = ${claimed.turn.id}
@@ -1947,7 +1947,7 @@ describe("durable active-goal wake", () => {
     expect(claimed.turn.source).toBe("goal");
 
     const [history] = await shared.admin<Array<{ item: Record<string, unknown> }>>`
-      select item from session_history_items
+      select item_ordered::jsonb as item from session_history_items
       where workspace_id = ${ctx.grant.workspaceId!}
         and session_id = ${ctx.session.id}
         and turn_id = ${claimed.turn.id}`;

@@ -11,6 +11,11 @@ export type AuthNeededPresentation = {
   title: string;
   /** Why the row is here, or the agent's reason for asking. */
   reasonLine: string;
+  /**
+   * The reason is an agent's free text, which a card may shorten. Our own
+   * words are always shown whole.
+   */
+  reasonFromAgent: boolean;
   /** The button's words: Connect, Review or Reconnect (only for a lapsed connection). */
   actionLabel: string;
   /** The button's words while its sign-in is open ("Waiting for Google…"). */
@@ -22,7 +27,7 @@ export type AuthNeededPresentation = {
    * step-up). Repeats of the same ask show one card.
    */
   moreAccess: boolean;
-  /** "Provider: example.com" under an agent's request, otherwise null. */
+  /** "Provider: example.com" under an agent's request, otherwise the account the card is about, when known. */
   providerLine: string | null;
   /** The variables an agent's request needs, otherwise null. */
   variablesLine: string | null;
@@ -247,6 +252,7 @@ export function authNeededPresentation(
     provider,
     title,
     reasonLine,
+    reasonFromAgent: !!(recommendation?.rationale ?? item.setupRequest?.rationale),
     actionLabel,
     pendingLabel: moreAccess
       ? t("messageTimeline.waitingForConsent", { consent })
@@ -259,7 +265,7 @@ export function authNeededPresentation(
     moreAccess,
     providerLine: request
       ? t("messageTimeline.providerProviderdomain", { providerDomain: item.providerDomain })
-      : null,
+      : (item.accountLabel ?? null),
     variablesLine:
       recommendation && recommendation.requiredVariables.length > 0
         ? t("messageTimeline.needsVariablesJoin", {
