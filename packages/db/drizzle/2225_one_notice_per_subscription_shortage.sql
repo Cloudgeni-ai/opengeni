@@ -40,7 +40,7 @@ ALTER TABLE opengeni_private.subscription_pool_notices
   ADD COLUMN emptied uuid[] NOT NULL DEFAULT '{}';
 ALTER TABLE opengeni_private.subscription_pool_notice_sweep
   ADD COLUMN after_account_id uuid,
-  ADD COLUMN batch_size integer NOT NULL DEFAULT 100 CHECK (batch_size > 0);
+  ADD COLUMN batch_size integer NOT NULL DEFAULT 100;
 
 DO $subscription_shortage_notices$
 DECLARE
