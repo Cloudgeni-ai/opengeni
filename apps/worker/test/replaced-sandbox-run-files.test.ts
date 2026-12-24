@@ -200,6 +200,8 @@ async function startTurn(
     run: "run-value-1",
     git: "git-value-1",
     gitExpiresInMs: options.gitExpiresInMs ?? 60 * 60_000,
+    /** Set once the turn may no longer have run credentials. */
+    runWithdrawn: false,
     /** Awaited by each request for run credentials. */
     runReady: Promise.resolve(),
     /** Awaited by each request for a Git token. */
@@ -261,6 +263,14 @@ async function startTurn(
             runCredentials: async () => {
               const value = source.run;
               await source.runReady;
+              if (source.runWithdrawn) {
+                return {
+                  status: "not_applicable" as const,
+                  accountId: ACCOUNT,
+                  workspaceId: WORKSPACE,
+                  sessionId,
+                };
+              }
               return resolution(sessionId, value);
             },
           }),
@@ -766,6 +776,35 @@ describe("a sandbox replaced from a whole-machine image during a turn", () => {
     await replaceWith(turn, second, 2);
     await expectTurnFiles(turn, second, "run-value-2", "git-value-2");
   }, 60_000);
+
+  for (const when of ["before", "during"] as const) {
+    test(`holds no run credentials when they were withdrawn ${when} the replacement`, async () => {
+      const first = makeBox("box-1");
+      const second = makeBox("box-2");
+      const turn = await startTurn(first);
+      await restoreImage(turn, second);
+      first.failing.when = () => true;
+      turn.source.runWithdrawn = true;
+      if (when === "before") {
+        await turn.context.renewals.runCredentialRenewal!.refreshNow();
+      } else {
+        const resolved = gate();
+        turn.source.runReady = resolved.opened;
+        void turn.context.renewals.runCredentialRenewal!.refreshNow();
+        second.before.exec = async () => {
+          if (!operationIs("codemodeTokenRenewal")) return;
+          second.before.exec = null;
+          resolved.open();
+          await Bun.sleep(50);
+        };
+      }
+      await replaceWith(turn, second, 2);
+      expectPublished(turn, second, 2);
+      expect(await second.holding("run-value-1")).toEqual([]);
+      expect(await second.holding(IMAGE_VALUE)).toEqual([]);
+      expect(readFileSync(turn.gitFile(second, GIT_BINDING), "utf8")).toBe("git-value-1");
+    }, 60_000);
+  }
 
   test("is used only once a Git token about to expire is renewed there", async () => {
     const first = makeBox("box-1");

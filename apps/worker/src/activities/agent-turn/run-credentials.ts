@@ -371,7 +371,8 @@ async function prepareRunCredentialsObserved(
   runMcpCredentials.replace(initialRunCredentialMaterial);
   let currentRunCredentialMaterial = initialRunCredentialMaterial;
   // Newer than the current one: a renewal got it, but its write did not finish.
-  let unwrittenRunCredentialMaterial: NormalizedRunCredentialMaterial | null = null;
+  // Null means the credentials were withdrawn, undefined that nothing is waiting.
+  let unwrittenRunCredentialMaterial: NormalizedRunCredentialMaterial | null | undefined;
   if (initialRunCredentialMaterial) {
     for (const payload of runCredentialAuthNeededPayloads(initialRunCredentialMaterial)) {
       renewals.publishedRunCredentialNotices.add(JSON.stringify(payload));
@@ -1126,6 +1127,7 @@ async function prepareRunCredentialsObserved(
         throwIfTurnOperationCancelled(cancellationSignal);
         applyMcpCredentials();
         currentRunCredentialMaterial = material;
+        unwrittenRunCredentialMaterial = undefined;
         return;
       }
 
@@ -1183,7 +1185,7 @@ async function prepareRunCredentialsObserved(
       throwIfTurnOperationCancelled(cancellationSignal);
       applyMcpCredentials();
       currentRunCredentialMaterial = material;
-      unwrittenRunCredentialMaterial = null;
+      unwrittenRunCredentialMaterial = undefined;
       for (const payload of runCredentialAuthNeededPayloads(material)) {
         const key = JSON.stringify(payload);
         if (renewals.publishedRunCredentialNotices.has(key)) continue;
@@ -1294,9 +1296,14 @@ async function prepareRunCredentialsObserved(
       runCredentials: runCredentialResolver
         ? {
             write: async (box, sandbox) => {
+              // Stopped first, so a renewal that ends now counts as well.
+              await renewals.runCredentialRenewal?.stop();
               // What a renewal got but the replaced box did not take.
-              currentRunCredentialMaterial =
-                unwrittenRunCredentialMaterial ?? currentRunCredentialMaterial;
+              if (unwrittenRunCredentialMaterial !== undefined) {
+                currentRunCredentialMaterial = unwrittenRunCredentialMaterial;
+                runMcpCredentials.replace(currentRunCredentialMaterial);
+                unwrittenRunCredentialMaterial = undefined;
+              }
               if (currentRunCredentialMaterial) {
                 await runWorkspaceMutationForSandbox(
                   sandbox,
