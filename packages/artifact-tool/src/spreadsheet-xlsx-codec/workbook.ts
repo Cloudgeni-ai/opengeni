@@ -3,6 +3,7 @@ import { sha256Hex } from "@opengeni/contracts/values";
 import { Workbook, type Worksheet } from "../spreadsheet";
 import { formatCellAddress, formatRangeAddress } from "../spreadsheet-address";
 import type { CellValue } from "../spreadsheet-types";
+import { SpreadsheetSecurityError } from "../spreadsheet-xlsx-api";
 import { applyCellFormat, importCellFormat } from "./cell-format";
 import { exportCellValue, formulaResultForExcel, normalizeFormula } from "./cell-values";
 import {
@@ -13,45 +14,104 @@ import { exportDataValidations, importDataValidation } from "./data-validation";
 import { exportImages, importImages } from "./images";
 import { assertSafeFormula, securityError } from "./package-parts";
 import { exportTables, importTables } from "./tables";
+import type { InspectedRelationship } from "./xml-inspection";
 
 export async function createExcelWorkbook(): Promise<ExcelJS.Workbook> {
   const module = await import("exceljs");
   const runtime = (module.default ?? module) as unknown as {
     Workbook: new () => ExcelJS.Workbook;
   };
-  const workbook = new runtime.Workbook();
-  prepareExcelImport(workbook);
+  return new runtime.Workbook();
+}
+
+/** Loads a package that preflight accepted; every failure is a SpreadsheetSecurityError. */
+export async function loadExcelWorkbook(
+  bytes: Uint8Array,
+  relationships: readonly InspectedRelationship[],
+): Promise<ExcelJS.Workbook> {
+  const workbook = await createExcelWorkbook();
+  prepareExcelImport(workbook, relationships);
+  try {
+    await workbook.xlsx.load(bytes.buffer as Parameters<typeof workbook.xlsx.load>[0]);
+  } catch (error) {
+    if (error instanceof SpreadsheetSecurityError) throw error;
+    const failure = securityError(
+      "Spreadsheet parts are stored in an unsupported form",
+      "invalid-package",
+    );
+    Object.defineProperty(failure, "cause", { value: error, enumerable: false });
+    throw failure;
+  }
   return workbook;
 }
 
-const COMMENT_RELATIONSHIP = /\/relationships\/(?:comments|vmlDrawing)$/;
-
-type ExcelRelationship = { Type: string; Target: string };
+type ExcelRelationship = { Id: string; Type: string; Target: string };
 
 type ExcelPackageModel = {
+  workbookRels?: ExcelRelationship[] | undefined;
   worksheetRels: Record<string, ExcelRelationship[] | undefined>;
+  worksheetHash: Record<string, object | undefined>;
+  tables: Record<string, object | undefined>;
+  mediaIndex: Record<string, number | undefined>;
   drawings: Record<string, object | undefined>;
   drawingRels: Record<string, ExcelRelationship[] | undefined>;
 };
 
 /**
- * ExcelJS looks up worksheet parts by the literal relationship target Excel
- * writes, so the equally valid targets and prefixes openpyxl writes crash it.
+ * ExcelJS looks parts up by the literal relationship target Excel writes: other
+ * valid spellings of the same path crash it, or make it leave a sheet or picture
+ * out. Give it that spelling, and refuse a linked part it did not read.
  */
-function prepareExcelImport(workbook: ExcelJS.Workbook): void {
+function prepareExcelImport(
+  workbook: ExcelJS.Workbook,
+  inspected: readonly InspectedRelationship[],
+): void {
   const reader = workbook.xlsx as unknown as {
     reconcile: (model: ExcelPackageModel, options: unknown) => void;
   };
   const reconcile = reader.reconcile.bind(reader);
+  const resolved = new Map(
+    inspected.map((relationship) => [
+      relationshipKey(relationship.sourcePart, relationship.id),
+      relationship,
+    ]),
+  );
+  // Preflight reports a drawing's other content as opaque.
+  const pictureDrawings = new Set(
+    inspected.filter(({ kind }) => kind === "image").map(({ sourcePart }) => sourcePart),
+  );
   reader.reconcile = (model, options) => {
-    for (const [sheet, relationships] of Object.entries(model.worksheetRels)) {
-      model.worksheetRels[sheet] = relationships
+    const rewrite = (
+      sourcePart: string,
+      relationships: ExcelRelationship[] | undefined,
+      root: string,
+    ): ExcelRelationship[] | undefined =>
+      relationships?.flatMap((relationship) => {
+        const known = resolved.get(relationshipKey(sourcePart, relationship.Id));
+        if (!known) throw unreadPart(sourcePart);
         // Preflight already read the comments.
-        ?.filter((relationship) => !COMMENT_RELATIONSHIP.test(relationship.Type))
-        .map((relationship) => ({
-          ...relationship,
-          Target: relationship.Target.replace(/^\/xl\//, "../"),
-        }));
+        if (known.kind === "comments" || known.kind === "vmlDrawing") return [];
+        const target = `${root}${known.targetPart.replace(/^xl\//, "")}`;
+        if (
+          (known.kind === "worksheet" && !model.worksheetHash[known.targetPart]) ||
+          (known.kind === "table" && !model.tables[target]) ||
+          (known.kind === "drawing" &&
+            pictureDrawings.has(known.targetPart) &&
+            !Object.hasOwn(model.drawings, known.targetPart.slice("xl/drawings/".length, -4))) ||
+          (known.kind === "image" &&
+            model.mediaIndex[known.targetPart.replace(/^xl\/media\//, "")] === undefined)
+        ) {
+          throw unreadPart(known.targetPart);
+        }
+        return [{ ...relationship, Target: target }];
+      });
+
+    model.workbookRels = rewrite("xl/workbook.xml", model.workbookRels, "");
+    for (const [sheet, relationships] of Object.entries(model.worksheetRels)) {
+      model.worksheetRels[sheet] = rewrite(`xl/worksheets/sheet${sheet}.xml`, relationships, "../");
+    }
+    for (const [name, relationships] of Object.entries(model.drawingRels)) {
+      model.drawingRels[name] = rewrite(`xl/drawings/${name}.xml`, relationships, "../");
     }
     for (const [name, drawing] of Object.entries(model.drawings)) {
       if (drawing) continue;
@@ -67,6 +127,18 @@ function prepareExcelImport(workbook: ExcelJS.Workbook): void {
     }
     reconcile(model, options);
   };
+}
+
+function relationshipKey(sourcePart: string, id: string): string {
+  return `${sourcePart.toLowerCase()}\u0000${id}`;
+}
+
+function unreadPart(partName: string): SpreadsheetSecurityError {
+  return securityError(
+    "Spreadsheet part has an unsupported name or form",
+    "invalid-package",
+    partName,
+  );
 }
 
 export type ImportedLegacyComment = {

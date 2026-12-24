@@ -114,6 +114,89 @@ describe("XLSX codec", () => {
     ]);
   });
 
+  test("resolves every valid spelling of a part's path and never leaves a linked part out", async () => {
+    const { bytes, relationships } = await linkedXlsx();
+    const targets: Record<string, string> = {
+      "worksheets/sheet1.xml": "xl/_rels/workbook.xml.rels",
+      "../tables/table1.xml": relationships,
+      "../drawings/drawing1.xml": relationships,
+      "../media/image1.png": "xl/drawings/_rels/drawing1.xml.rels",
+    };
+    for (const [target, part] of Object.entries(targets)) {
+      const path = target.replace(/^\.\.\//, "");
+      for (const spelling of [
+        `/xl/${path}`,
+        `/xl/../xl/${path}`,
+        `/xl/./${path}`,
+        `${target.startsWith("../") ? "../" : ""}theme/../${path}`,
+        target.replace(path, path.toUpperCase().replace("PNG", "png").replace("XML", "xml")),
+      ]) {
+        const imported = await SpreadsheetFile.importXlsx(
+          await editXlsx(bytes, {
+            [part]: (xml) => xml.replace(`Target="${target}"`, `Target="${spelling}"`),
+          }),
+        );
+        const sheet = imported.worksheets.getItem("S");
+        expect(sheet.getRange("A1:B2").values).toEqual([
+          ["Item", "Cost"],
+          ["Pen", 3],
+        ]);
+        expect(sheet.tables.items.map((table) => table.name)).toEqual(["T1"]);
+        expect(sheet.images.items).toHaveLength(1);
+      }
+      for (const hostile of [
+        `/../xl/${path}`,
+        `../../../${path}`,
+        `//xl/${path}`,
+        `/xl/%2e%2e/xl/${path}`,
+        `/xl\\${path}`,
+        `file:///xl/${path}`,
+        `/xl/missing/${path}`,
+      ]) {
+        await expect(
+          SpreadsheetFile.importXlsx(
+            await editXlsx(bytes, {
+              [part]: (xml) => xml.replace(`Target="${target}"`, `Target="${hostile}"`),
+            }),
+          ),
+        ).rejects.toBeInstanceOf(SpreadsheetSecurityError);
+      }
+    }
+
+    // ExcelJS reads only the part names Excel writes.
+    for (const [from, to, part] of [
+      ["worksheets/sheet1.xml", "worksheets/data.xml", "xl/_rels/workbook.xml.rels"],
+      ["tables/table1.xml", "tables/costs.xml", relationships],
+      ["drawings/drawing1.xml", "drawings/my-drawing.xml", relationships],
+      ["media/image1.png", "media/my-image.png", "xl/drawings/_rels/drawing1.xml.rels"],
+    ] as const) {
+      const relationshipPart = (name: string) =>
+        `xl/${name.replace(/\/([^/]+)$/, "/_rels/$1.rels")}`;
+      await expect(
+        SpreadsheetFile.importXlsx(
+          await editXlsx(
+            bytes,
+            {
+              [part]: (xml) => xml.replace(from, to),
+              "[Content_Types].xml": (xml) => xml.replace(from, to),
+            },
+            { [`xl/${from}`]: `xl/${to}`, [relationshipPart(from)]: relationshipPart(to) },
+          ),
+        ),
+      ).rejects.toMatchObject({ code: "invalid-package", entryName: `xl/${to}` });
+    }
+
+    // Elements with a namespace prefix are valid, but ExcelJS cannot read them.
+    await expect(
+      SpreadsheetFile.importXlsx(
+        await editXlsx(bytes, {
+          "xl/worksheets/sheet1.xml": () =>
+            '<x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><x:sheetData/></x:worksheet>',
+        }),
+      ),
+    ).rejects.toBeInstanceOf(SpreadsheetSecurityError);
+  });
+
   test("imports a merged value once", async () => {
     const source = new ExcelJS.Workbook();
     const sheet = source.addWorksheet("S");
@@ -959,6 +1042,46 @@ describe("XLSX security preflight", () => {
 
 const ONE_PIXEL_PNG =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+/** A sheet with a table and a picture, in the layout Excel writes. */
+async function linkedXlsx(): Promise<{ bytes: Uint8Array; relationships: string }> {
+  const source = new ExcelJS.Workbook();
+  const sheet = source.addWorksheet("S");
+  sheet.addTable({
+    name: "T1",
+    ref: "A1",
+    headerRow: true,
+    columns: [{ name: "Item" }, { name: "Cost" }],
+    rows: [["Pen", 3]],
+  });
+  const imageId = source.addImage({ base64: ONE_PIXEL_PNG, extension: "png" });
+  sheet.addImage(imageId, { tl: { col: 5, row: 1 }, ext: { width: 4, height: 4 } });
+  return {
+    bytes: new Uint8Array(await source.xlsx.writeBuffer()),
+    relationships: "xl/worksheets/_rels/sheet1.xml.rels",
+  };
+}
+
+async function editXlsx(
+  bytes: Uint8Array,
+  edits: Record<string, (xml: string) => string>,
+  renames: Record<string, string> = {},
+  added: Record<string, Uint8Array> = {},
+): Promise<Uint8Array> {
+  const { default: JSZip } = await import("jszip");
+  const zip = await JSZip.loadAsync(bytes);
+  for (const [name, edit] of Object.entries(edits)) {
+    zip.file(name, edit(await zip.file(name)!.async("string")));
+  }
+  for (const [from, to] of Object.entries(renames)) {
+    const part = zip.file(from);
+    if (!part) continue;
+    zip.file(to, await part.async("uint8array"));
+    zip.remove(from);
+  }
+  for (const [name, content] of Object.entries(added)) zip.file(name, content);
+  return await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+}
 
 async function plainXlsx(): Promise<Uint8Array> {
   const workbook = Workbook.create();

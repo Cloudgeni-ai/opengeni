@@ -38,6 +38,7 @@ export async function preflightXlsx(
 ): Promise<{
   opaqueContent: SpreadsheetOpaqueContent;
   comments: readonly ImportedLegacyComment[];
+  relationships: readonly InspectedRelationship[];
 }> {
   if (bytes.byteLength > limits.compressedBytes) {
     throw securityError(
@@ -342,6 +343,7 @@ export async function preflightXlsx(
       features: [...opaqueFeatures].sort(compareStrings),
     },
     comments: importedComments,
+    relationships: allRelationships,
   };
 }
 
