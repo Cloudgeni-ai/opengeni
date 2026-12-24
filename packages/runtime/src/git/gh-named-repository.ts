@@ -87,7 +87,10 @@ export function ghNamedRepositoryCommandLines(
     "      --) break ;;",
     '      -R|--repo) [ "$#" -gt 1 ] || break; shift; flag_name="$1"; after_flag= ;;',
     '      --repo=*) flag_name="${1#--repo=}"; after_flag= ;;',
-    '      -R*) flag_name="${1#-R}"; flag_name="${flag_name#=}"; after_flag= ;;',
+    // With a slash, so a value such as `--title -Remove` isn't a repository.
+    '      -R*/*) flag_name="${1#-R}"; flag_name="${flag_name#=}"; after_flag= ;;',
+    // `gh api` on another host: the folder decides.
+    "      --hostname|--hostname=*) return 0 ;;",
     `      --*=*|-X?*|${GH_FLAGS_WITHOUT_VALUE}) after_flag= ;;`,
     // Takes a value elsewhere, such as `gh pr checks -i 10`.
     '      -i) after_flag=1; [ "$command" != api ] || after_flag= ;;',

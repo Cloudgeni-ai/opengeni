@@ -414,7 +414,7 @@ describe.skipIf(!realDb)("work in a colleague's chat that uses a person's own re
       status: 422,
       reason: "account_inactive",
       message:
-        "Connect the GitHub account this repository was added with, or leave the repository out.",
+        "A personal repository here was added with a GitHub account that isn't connected. Connect it, or leave the repository out.",
     });
   }, 120_000);
 });

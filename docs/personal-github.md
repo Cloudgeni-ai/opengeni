@@ -520,7 +520,8 @@ Opengeni app repository, and in sessions without a repository mounted as the
 person, `gh` behaves as before. When the command names a repository attached
 to the chat (`-R`/`--repo`, a URL, `gh repo view OWNER/REPO`,
 `gh api repos/OWNER/REPO` or `GH_REPO`), that repository decides instead of
-the folder, and `gh` stops with the reason if its access is missing. A name
+the folder, and `gh` stops with the reason if its access is missing. Naming an
+Opengeni app repository therefore acts as the app, from any folder. A name
 that isn't attached, or a request without a name (`gh api graphql`,
 `gh api /repositories/ID`), leaves the choice to the folder, and
 `OPENGENI_GIT_BINDING` wins over both. In gateway mode the wrapper starts a small
@@ -887,6 +888,9 @@ the child must request an exact subset of the parent's personal GitHub
 repositories and may narrow write access to read, never widen read to write.
 The ref is only the branch to check out, not authority, so a child may check
 out another ref of a repository the parent holds.
+A follow-up whose sender can't use the chat's personal repository still runs,
+without Your GitHub access in that turn; a message that adds one its sender
+can't use is refused with 422.
 `once` grants stop at their accepted work; `session` grants remain within the
 same session; `always` grants may cross to causally linked child/goal work. The
 frozen connection and selection generations travel with the work, and every

@@ -622,8 +622,8 @@ export class PersonalGitHubAccountUnavailableError extends HTTPException {
   constructor(
     readonly reason: "account_inactive" | "selection_unavailable",
     message = reason === "account_inactive"
-      ? "Connect the GitHub account this repository was added with, or leave the repository out."
-      : "Your GitHub access doesn't cover this repository. Update it under Your GitHub, or leave the repository out.",
+      ? "A personal repository here was added with a GitHub account that isn't connected. Connect it, or leave the repository out."
+      : "Your GitHub access doesn't cover every personal repository here. Update it under Your GitHub, or leave out the ones it doesn't cover.",
   ) {
     super(422, { message });
   }

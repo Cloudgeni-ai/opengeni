@@ -398,6 +398,7 @@ describe("a turn without the person's GitHub access in a managed sandbox", () =>
       const names = (repository: string) => [
         `gh pr list -R ${repository}`,
         `gh pr list -R${repository}`,
+        `gh pr create -R ${repository} --title '-Remove x'`,
         `gh -R ${repository.toUpperCase()} pr list`,
         `gh pr list --repo ${repository} --web`,
         `gh pr list --repo=github.com/${repository}`,
@@ -448,6 +449,7 @@ describe("a turn without the person's GitHub access in a managed sandbox", () =>
         "gh pr create -b https://github.com/octocat/private/pull/3 --title x",
         "gh pr checks -i https://github.com/octocat/private/pull/3",
         "gh pr list -s https://github.com/octocat/private/pull/3",
+        "gh api --hostname ghe.example.test repos/octocat/private",
         "gh issue transfer 3 https://github.com/octocat/private",
         "gh label clone https://github.com/octocat/private",
         "gh search code octocat/private",

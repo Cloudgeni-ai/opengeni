@@ -1019,9 +1019,11 @@ describe("personal MCP connection delegation", () => {
         idempotencyKey: crypto.randomUUID(),
         repositories: [],
       });
-      await expect(freeze()).rejects.toThrow("Your GitHub access doesn't cover this repository");
+      await expect(freeze()).rejects.toThrow(
+        "Your GitHub access doesn't cover every personal repository here",
+      );
       await expect(freezeResetSchedule()).rejects.toThrow(
-        "Your GitHub access doesn't cover this repository",
+        "Your GitHub access doesn't cover every personal repository here",
       );
 
       // All my repositories (read): every chat of the person gets Your
@@ -1099,12 +1101,12 @@ describe("personal MCP connection delegation", () => {
         ],
       });
       await expect(freezeWith([{ ...unlisted, access: "write" }])).rejects.toThrow(
-        "Your GitHub access doesn't cover this repository",
+        "Your GitHub access doesn't cover every personal repository here",
       );
       // Until the deployment allows the mode, a stored mode is ignored.
       expect(await freezeWith([], [], false)).toEqual([]);
       await expect(freezeWith([unlisted], [authoritySelection], false)).rejects.toThrow(
-        "Your GitHub access doesn't cover this repository",
+        "Your GitHub access doesn't cover every personal repository here",
       );
       // Children keep All my repositories without attached repositories.
       expect(
@@ -1131,7 +1133,7 @@ describe("personal MCP connection delegation", () => {
       expect(allOff.repositories).toHaveLength(1);
       expect(await freezeWith([], [])).toEqual([]);
       await expect(freezeWith([unlisted])).rejects.toThrow(
-        "Your GitHub access doesn't cover this repository",
+        "Your GitHub access doesn't cover every personal repository here",
       );
 
       await sql`

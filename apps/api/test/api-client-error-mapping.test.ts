@@ -88,7 +88,7 @@ describe("personal GitHub repositories", () => {
       status: 422,
       code: "validation_failed",
       message:
-        "Connect the GitHub account this repository was added with, or leave the repository out.",
+        "A personal repository here was added with a GitHub account that isn't connected. Connect it, or leave the repository out.",
       retryable: false,
     });
   });
