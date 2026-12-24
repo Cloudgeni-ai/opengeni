@@ -828,7 +828,7 @@ function RetainedImage({
         <Text
           style={{
             ...fontStyle(theme),
-            flex: 1,
+            flexShrink: 1,
             color: theme.colors["fg-muted"],
             fontSize: theme.size.sm,
           }}
@@ -861,7 +861,7 @@ function RetainedImage({
           numberOfLines={1}
           style={{
             ...fontStyle(theme),
-            flex: 1,
+            flexShrink: 1,
             color: theme.colors["fg-muted"],
             fontSize: theme.size.sm,
           }}
@@ -898,7 +898,7 @@ function RetainedImage({
           numberOfLines={1}
           style={{
             ...fontStyle(theme, 500),
-            flex: 1,
+            flexShrink: 1,
             color: theme.colors.fg,
             fontSize: theme.size.sm,
           }}
