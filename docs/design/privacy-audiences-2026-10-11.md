@@ -40,10 +40,12 @@ Rules:
    chooses the workspace. A notice that an Only me schedule needs attention or
    paused itself is posted only in an Only me chat of the one person who sees
    the schedule; otherwise its owner is told alone, in the inbox. One already
-   in another chat is withdrawn when the schedule is made Only me, or at its
-   next review when its chat is. Notices
-   about a schedule's event triggers don't follow this yet: they go to the
-   chat it runs in, or its latest run's.
+   in another chat is withdrawn when the schedule is made Only me or moved into
+   an Only me chat, or at its next review when its chat becomes Only me. A
+   paused schedule has no next review, so if only its chat becomes Only me
+   while it is paused, an old notice in another chat stays. Notices about a
+   schedule's event triggers don't follow this yet: they go to the chat it runs
+   in, or its latest run's.
 3. An Only me schedule runs as its owner. Each run rechecks that the owner is
    still an active member who can create Only me chats, exactly like the
    existing personal-knowledge schedule path, and the run's chat is created
