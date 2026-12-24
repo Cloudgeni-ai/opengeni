@@ -312,7 +312,7 @@ describe("the pooler restarts while clients work", () => {
     }
   }, 120_000);
 
-  test("an evicted pooler without a replacement stops in time, and without clients at once", async () => {
+  test("an evicted pooler without a replacement stops in time, and soon without clients", async () => {
     const service = await startTestService(0);
     const environment = {
       OPENGENI_POOLER_SERVICE_ADDRESS: `127.0.0.1:${service.port}`,

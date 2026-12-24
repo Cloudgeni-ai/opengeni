@@ -151,7 +151,13 @@ test("a stopping pooler looks again when a look fails, and stops waiting in time
     return asked === 3;
   };
   expect(await wait(["fails", "clients"], thirdTime)).toEqual({ next: true, looks: 4 });
-  expect(await wait(["fails", "none"], async () => true)).toEqual({ next: false, looks: 2 });
+  expect(await wait(["fails", "none"], async () => true)).toEqual({ next: false, looks: 5 });
+  // A client between two connections is missing from a look, not gone.
+  const reconnecting = ["none", "none", "none", "clients", "none", "none", "none"] as const;
+  expect(await wait([...reconnecting, "clients"], async () => asked++ > 3)).toEqual({
+    next: true,
+    looks: 8,
+  });
   expect((await wait(["fails"], async () => true, 50)).next).toBe(false);
   expect((await wait(["clients"], async () => false, 50)).next).toBe(false);
 });
