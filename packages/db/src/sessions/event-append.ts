@@ -27,6 +27,7 @@ import {
 } from "../codex-capacity-recovery";
 import {
   type Database,
+  isTransactionHandle,
   retrySessionActivityRls,
   retryWorkspacePersistence,
   withWorkspaceRls,
@@ -37,14 +38,18 @@ import {
   type IdempotentPersistenceTransactionOptions,
   runIdempotentPersistenceTransaction,
 } from "../persistence-errors";
+import type { RlsTransactionConfig } from "../plan-affinity";
 import { PROVIDER_RECOVERY_SUSPENDED_AT } from "../provider-recovery-clock";
 import type { SessionEventProjection } from "../scheduled-tasks/authority";
 import { type SecretUseApprovalRow, secretUseApprovalView } from "../secret-use-approvals";
 import {
   type TurnAttemptEventFenceResult,
   type TurnAttemptFenceResult,
+  type SentTurnAttemptWriteFence,
   lockTurnAttemptWriteFenceTx,
+  sendTurnAttemptWriteFence,
 } from "../session-attempt-fence";
+import { sent } from "../sent-together";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { withBoundSessionEventPayloads } from "../session-event-write-bounds";
 import { projectSessionRealtimeDelegationProgressInTransaction } from "../session-realtime-ledger/outbound";
@@ -75,6 +80,7 @@ import {
 } from "./turn-metadata";
 import {
   type CanonicalTurnStartupMilestoneReceipt,
+  type StartupEvent,
   canonicalTurnStartupMilestonesForInsertedEvents,
 } from "./turn-startup-milestones";
 
@@ -151,10 +157,11 @@ export async function withWorkspaceSessionEventActivityRls<T>(
   workspaceId: string,
   advancesActivity: boolean,
   fn: (db: Database) => Promise<T>,
+  transactionConfig?: RlsTransactionConfig,
 ): Promise<T> {
   return advancesActivity
-    ? await withWorkspaceSessionActivityRls(db, workspaceId, fn)
-    : await withWorkspaceRls(db, workspaceId, fn);
+    ? await withWorkspaceSessionActivityRls(db, workspaceId, fn, transactionConfig)
+    : await withWorkspaceRls(db, workspaceId, fn, transactionConfig);
 }
 
 export async function retryWorkspaceSessionEventActivityPersistence<T>(
@@ -410,6 +417,14 @@ export async function postSecretUseApprovalCard(
   return { asked: existingId !== null, requestId: existingId, events: [] };
 }
 
+/** Storing one of these is followed by statements that depend on what the ones before found. */
+const EVENTS_WITH_MORE_WORK: ReadonlySet<string> = new Set([
+  // The turn's queue milestone (turn-startup-milestones.ts).
+  "turn.started",
+  // Progress for a voice call (session-realtime-ledger/outbound.ts).
+  "agent.message.completed",
+]);
+
 export type SessionEventAppendPhase =
   | "transaction"
   | "mutation"
@@ -484,12 +499,23 @@ async function runSessionEventAppendPhase<T>(
   }
 }
 
+type AttemptAppendResult = {
+  events: SessionEvent[];
+  accepted: boolean;
+  mutationApplied: boolean;
+  canonicalStartupMilestones: CanonicalTurnStartupMilestoneReceipt[];
+};
+
 /**
  * Commit one exact-attempt mutation and its timeline projection together. The
  * canonical lock prefix runs before the mutation. Callers receive its result:
  * owned-state mutations must require an allowed fence, while already-incurred
  * facts may remain durable after ownership loss. A callback returning false
  * must leave state unchanged; throwing rolls back both mutation and projection.
+ *
+ * The fence leaves together with BEGIN. Without a mutation the events leave
+ * together with COMMIT, so such an append waits on the database twice; whether
+ * they were stored is read afterwards, before this resolves.
  */
 export async function mutateAndAppendSessionEventsForTurnAttempt(
   db: Database,
@@ -501,12 +527,7 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
   inputs: AppendEventInput[],
   mutate: SessionEventMutationInput | undefined,
   observer?: SessionEventAppendObserver,
-): Promise<{
-  events: SessionEvent[];
-  accepted: boolean;
-  mutationApplied: boolean;
-  canonicalStartupMilestones: CanonicalTurnStartupMilestoneReceipt[];
-}> {
+): Promise<AttemptAppendResult> {
   if (inputs.length === 0) {
     throw new Error("Atomic attempt mutation requires a timeline projection event");
   }
@@ -525,15 +546,31 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
   };
   const persist = async (semanticActivity: boolean) => {
     const startedAt = performance.now();
+    const fenceInput = {
+      workspaceId,
+      sessionId,
+      turnId,
+      executionGeneration,
+      attemptId,
+      sessionLock:
+        semanticActivity || !rawLaneEnabled ? ("no_key_update" as const) : ("key_share" as const),
+      // Preserve plain callbacks' full-row contract. Explicit checkpoints use
+      // the same fence without copying frozen configuration and authority
+      // catalogs across the wire.
+      rowProjection: typeof mutate === "function" ? ("full" as const) : ("event" as const),
+    };
     try {
-      const result = await runIdempotentPersistenceTransaction(
-        persistence,
-        async () =>
-          await withWorkspaceSessionEventActivityRls(
+      const result = await runIdempotentPersistenceTransaction(persistence, async () => {
+        let sentFence: SentTurnAttemptWriteFence | undefined;
+        let storing: Promise<AttemptAppendResult> | undefined;
+        try {
+          const settled = await withWorkspaceSessionEventActivityRls(
             db,
             workspaceId,
-            semanticActivity,
-            async (tx) => {
+            // The activity scope proves after a callback that it left the
+            // tenant alone. An append without one runs nothing of a caller.
+            semanticActivity && mutate !== undefined,
+            async (tx): Promise<AttemptAppendResult | undefined> => {
               // Canonical prefix BEFORE the caller's mutation. The mutation
               // locks a session-owned row (the Codemode journal row on
               // terminal settlement); taking it first and the session prefix
@@ -544,28 +581,19 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
                 observer,
                 { ...phaseInput, phase: "turn_attempt_fence" },
                 async () => {
-                  const input = {
-                    workspaceId,
-                    sessionId,
-                    turnId,
-                    executionGeneration,
-                    attemptId,
-                    sessionLock:
-                      semanticActivity || !rawLaneEnabled
-                        ? ("no_key_update" as const)
-                        : ("key_share" as const),
-                  };
-                  // Preserve plain callbacks' full-row contract. Explicit
-                  // checkpoints use the same fence without copying frozen
-                  // configuration and authority catalogs across the wire.
                   if (typeof mutate === "function") {
-                    const fence = await lockTurnAttemptWriteFenceTx(tx, input);
+                    const fence = await lockTurnAttemptWriteFenceTx(
+                      tx,
+                      { ...fenceInput, rowProjection: "full" },
+                      sentFence,
+                    );
                     return { fence, applyMutation: () => mutate(tx, fence) };
                   }
-                  const fence = await lockTurnAttemptWriteFenceTx(tx, {
-                    ...input,
-                    rowProjection: "event",
-                  });
+                  const fence = await lockTurnAttemptWriteFenceTx(
+                    tx,
+                    { ...fenceInput, rowProjection: "event" },
+                    sentFence,
+                  );
                   return {
                     fence,
                     applyMutation: () =>
@@ -735,13 +763,15 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
               });
               const advancesActivity = sessionEventTypesAdvanceActivity(values);
               const rawLaneIsolated = !advancesActivity && rawLaneEnabled;
+              let settingRange: Promise<unknown> | undefined;
               if (rawLaneIsolated) {
                 // Migration 0379 keeps legacy SQL writers fail-closed while
                 // allowing this exact cursor-owned raw range to avoid a
                 // per-row compatibility lookup. The AFTER statement trigger
                 // still validates and advances the range atomically.
-                await tx.execute(
-                  sql`select set_config(
+                settingRange = sent(
+                  tx.execute(
+                    sql`select set_config(
                     'opengeni.session_event_raw_cursor_range_v1',
                     ${JSON.stringify({
                       accountId: session.accountId,
@@ -752,23 +782,77 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
                     })},
                     true
                   )`,
+                  ),
                 );
               }
-              const inserted = await runSessionEventAppendPhase(
-                observer,
-                { ...phaseInput, phase: "event_insert" },
-                async () =>
-                  await tx
-                    .insert(schema.sessionEvents)
-                    .values(
-                      withLosslessContentWriteVersion(
-                        withBoundSessionEventPayloads(values),
-                        "payload",
-                        "payloadCodecVersion",
-                      ),
-                    )
-                    .returning(),
+              const rows = withBoundSessionEventPayloads(values);
+              // Built here: events that cannot be written must end the
+              // transaction, not only the statement that leaves with COMMIT.
+              const insert = tx
+                .insert(schema.sessionEvents)
+                .values(withLosslessContentWriteVersion(rows, "payload", "payloadCodecVersion"))
+                .returning()
+                .prepare("append_session_events");
+              const inserting = sent(
+                runSessionEventAppendPhase(
+                  observer,
+                  { ...phaseInput, phase: "event_insert" },
+                  async () => {
+                    const answer = sent(insert.execute());
+                    await settingRange;
+                    return await answer;
+                  },
+                ),
               );
+              const claimMilestones = (events: StartupEvent[]) =>
+                canonicalTurnStartupMilestonesForInsertedEvents(tx as unknown as Database, {
+                  accountId: session.accountId,
+                  workspaceId,
+                  sessionId,
+                  turnId,
+                  turnCreatedAt: fence.turn!.createdAt,
+                  inserted: events,
+                  terminalTurnFailed: false,
+                });
+              // As they will be stored, read without the storage encoding.
+              const startupEvents = rows.map((row) => ({ ...row, payloadCodecVersion: null }));
+              const completesRequest = (requireMeaningfulOutput?: boolean) =>
+                fence.allowed &&
+                hasCompletedCurrentModelRequest(startupEvents, requireMeaningfulOutput);
+              const resetProviderRecovery =
+                completesRequest() &&
+                (providerRecoveryCountFromTurnMetadata(fence.turn!.metadata) > 0 ||
+                  fence.turn!.metadata?.[PROVIDER_RECOVERY_SUSPENDED_AT] !== undefined);
+              const resetCapacityRecovery =
+                completesRequest(true) &&
+                fence.turn!.metadata?.[CODEX_CAPACITY_RECOVERY_KEY] !== undefined;
+              if (
+                !mutate &&
+                fence.allowed &&
+                !resetProviderRecovery &&
+                !resetCapacityRecovery &&
+                !rows.some((row) => EVENTS_WITH_MORE_WORK.has(row.type)) &&
+                // A savepoint has no COMMIT to send along, and its scope is restored next.
+                !isTransactionHandle(db)
+              ) {
+                const claiming = sent(
+                  runSessionEventAppendPhase(
+                    observer,
+                    { ...phaseInput, phase: "projection" },
+                    async () => await claimMilestones(startupEvents),
+                  ),
+                );
+                storing = sent(
+                  (async () => ({
+                    events: (await inserting).map(mapEvent),
+                    accepted: true,
+                    mutationApplied: true,
+                    canonicalStartupMilestones: await claiming,
+                  }))(),
+                );
+                return undefined;
+              }
+              const inserted = await inserting;
               if (mutate && typeof mutate !== "function") {
                 await mutate.project?.(tx, fence, inserted.map(mapEvent));
               }
@@ -784,20 +868,7 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
                 observer,
                 { ...phaseInput, phase: "projection" },
                 async () => {
-                  const milestones = fence.allowed
-                    ? await canonicalTurnStartupMilestonesForInsertedEvents(
-                        tx as unknown as Database,
-                        {
-                          accountId: session.accountId,
-                          workspaceId,
-                          sessionId,
-                          turnId,
-                          turnCreatedAt: fence.turn!.createdAt,
-                          inserted,
-                          terminalTurnFailed: false,
-                        },
-                      )
-                    : [];
+                  const milestones = fence.allowed ? await claimMilestones(inserted) : [];
                   if (fence.allowed) {
                     await projectSessionRealtimeDelegationProgressInTransaction(
                       tx as unknown as Database,
@@ -815,13 +886,6 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
                         now,
                       },
                     );
-                    const resetProviderRecovery =
-                      (providerRecoveryCountFromTurnMetadata(fence.turn!.metadata) > 0 ||
-                        fence.turn!.metadata?.[PROVIDER_RECOVERY_SUSPENDED_AT] !== undefined) &&
-                      hasCompletedCurrentModelRequest(inserted);
-                    const resetCapacityRecovery =
-                      fence.turn!.metadata?.[CODEX_CAPACITY_RECOVERY_KEY] !== undefined &&
-                      hasCompletedCurrentModelRequest(inserted, true);
                     if (resetProviderRecovery || resetCapacityRecovery) {
                       let metadata = fence.turn!.metadata ?? {};
                       if (resetProviderRecovery)
@@ -862,8 +926,23 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
                 canonicalStartupMilestones,
               };
             },
-          ),
-      );
+            {
+              sendFirst: (opening) => {
+                // The pool repeats a transaction whose prepared statement
+                // became stale: nothing of the first run may be read again.
+                storing = undefined;
+                sentFence = sendTurnAttemptWriteFence(opening, fenceInput);
+              },
+            },
+          );
+          return settled ?? (await storing!);
+        } catch (error) {
+          // Events that could not be stored are the cause of whatever ended
+          // the transaction they left with.
+          await storing;
+          throw error;
+        }
+      });
       observeSessionEventAppendPhase(observer, {
         ...phaseInput,
         phase: "transaction",

@@ -1,6 +1,6 @@
 import type * as schema from "../schema";
 import type { Database } from "../database";
-import { loadTargetAncestryRows } from "./ancestry";
+import { loadTargetAncestryRows, type sendTargetAncestryRows } from "./ancestry";
 import { projectEffectiveControl } from "./effective-control";
 import { SessionControlInvariantError } from "./errors";
 import {
@@ -52,6 +52,8 @@ export async function evaluateSessionWriteAdmissionControl(
       | "subtreeRunOverrideRevision"
       | "controlVersion"
     >;
+    /** The ancestry's first statement when already sent, after the locks (see `sendTargetAncestryRows`). */
+    ancestry?: ReturnType<typeof sendTargetAncestryRows> | undefined;
   } = {},
 ): Promise<SessionWriteAdmissionControl> {
   if (options.workspaceControl && options.workspaceControl.workspaceId !== workspaceId) {
@@ -100,7 +102,7 @@ export async function evaluateSessionWriteAdmissionControl(
   const projected = projectEffectiveControl(
     workspace,
     sessionId,
-    await loadTargetAncestryRows(db, workspaceId, [sessionId]),
+    await loadTargetAncestryRows(db, workspaceId, [sessionId], options.ancestry),
     NO_SETTLEMENT_ATTEMPTS,
     0,
   );

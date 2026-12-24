@@ -1,4 +1,5 @@
 import type { PgTransactionConfig } from "drizzle-orm/pg-core";
+import type { Database } from "./database/client";
 
 /**
  * Transactions that run the same large statements.
@@ -39,4 +40,12 @@ export type RlsTransactionConfig = PgTransactionConfig & {
    * scope (see database/shared-reads.ts).
    */
   sharedRead?: boolean;
+  /**
+   * Sends the transaction's first statements right behind its scope, together
+   * with BEGIN, so that they are not waited for separately. `opening` is for
+   * statements sent before `sendFirst` returns (see sent-together.ts), and they
+   * must leave nothing behind outside a transaction: locks and reads. A
+   * savepoint never calls it, nor does a pool that cannot send with BEGIN.
+   */
+  sendFirst?: ((opening: Database) => void) | undefined;
 };

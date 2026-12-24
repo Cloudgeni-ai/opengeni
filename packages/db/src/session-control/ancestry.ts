@@ -1,6 +1,7 @@
 import { Param, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import type { Database } from "../database";
+import { rawRows, type Database } from "../database";
+import { sent } from "../sent-together";
 import { SessionControlInvariantError, SessionMissingFromWorkspaceError } from "./errors";
 import {
   type AncestryRow,
@@ -122,8 +123,10 @@ export async function loadTargetAncestryRows(
   db: Database,
   workspaceId: string,
   sessionIds: string[],
+  /** Its first statement when already sent (see `sendTargetAncestryRows`). */
+  sentRows?: Promise<AncestryRow[]>,
 ): Promise<AncestryRow[]> {
-  const visible = await queryTargetAncestryRows(db, workspaceId, sessionIds);
+  const visible = await (sentRows ?? queryTargetAncestryRows(db, workspaceId, sessionIds));
   if (!ancestryStopsShort(visible)) return visible;
   const complete = await readOutsideViewerVisibility(db, () =>
     queryTargetAncestryRows(db, workspaceId, sessionIds),
@@ -155,12 +158,23 @@ export async function loadAncestryNodes(
 
 export const TARGET_PATH_PROJECTION_LIMIT = 128;
 
+/** Send the first statement of `loadTargetAncestryRows` with the ones before it. */
+export function sendTargetAncestryRows(
+  db: Database,
+  workspaceId: string,
+  sessionIds: string[],
+): Promise<AncestryRow[]> {
+  return sent(queryTargetAncestryRows(db, workspaceId, sessionIds));
+}
+
 async function queryTargetAncestryRows(
   db: Database,
   workspaceId: string,
   sessionIds: string[],
 ): Promise<AncestryRow[]> {
-  return await db.execute<AncestryRow>(sql`
+  return await rawRows<AncestryRow>(
+    db,
+    sql`
     with recursive targets(id) as (${targetRows(sessionIds)}),
     ancestry as (
       select
@@ -218,7 +232,8 @@ async function queryTargetAncestryRows(
       cycle
     from ancestry
     order by target_id, depth
-  `);
+  `,
+  );
 }
 
 async function queryAncestryNodes(

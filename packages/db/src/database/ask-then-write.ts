@@ -83,11 +83,13 @@ export async function askThenWrite<Name extends string>(
         // A savepoint has no COMMIT to send along, and its scope is restored next.
         if (isTransactionHandle(db)) await inOrder(writing);
       },
-      transactionConfig,
-      (opening) => {
-        // The pool repeats a transaction whose prepared statement became stale.
-        writing = [];
-        asked = send(opening);
+      {
+        ...transactionConfig,
+        sendFirst: (opening) => {
+          // The pool repeats a transaction whose prepared statement became stale.
+          writing = [];
+          asked = send(opening);
+        },
       },
     );
   } catch (error) {
