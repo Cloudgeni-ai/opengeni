@@ -39,22 +39,25 @@ function sectionHeader(stat: NumstatEntry): string {
   return `diff --git ${gitQuotedPath(`a/${stat.oldPath ?? stat.newPath}`)} ${gitQuotedPath(`b/${stat.newPath}`)}`;
 }
 
-/** Whether each file has exactly one section, in the same order. */
+/** Whether each file has exactly one section, in the same order. A custom diff
+ * command may name files in its headers that the commit doesn't list. */
 export function sectionsAreInFileOrder(
   stats: readonly NumstatEntry[],
   sections: readonly string[],
 ): boolean {
-  return (
-    sections.length === stats.length &&
-    stats.every((stat, index) => sections[index]!.startsWith(`${sectionHeader(stat)}\n`))
-  );
+  if (sections.length !== stats.length) return false;
+  const headers = stats.map(sectionHeader);
+  const listed = new Set(headers);
+  return sections.every((section, index) => {
+    const header = section.slice(0, section.indexOf("\n"));
+    return header === headers[index] || !listed.has(header);
+  });
 }
 
 /** The files of a patch that may lack some of the listed files, found by their
- * header. Expects Git's standard `a/` and `b/` prefixes. A custom diff command
- * may name other files in its headers; with one section per file, those are
- * found by their place. Null means the file must be read alone: the patch is
- * complete, but has no lines for the file or other lines than Git counted. */
+ * header. Expects Git's standard `a/` and `b/` prefixes. Null means the file
+ * must be read alone: the patch is complete, but has no lines for the file or
+ * other lines than Git counted. */
 export function matchSectionsToFiles(input: {
   stats: readonly NumstatEntry[];
   sections: readonly string[];
@@ -71,14 +74,7 @@ export function matchSectionsToFiles(input: {
     if (same) same.push(section);
     else byHeader.set(header, [section]);
   }
-  const headers = input.stats.map(sectionHeader);
-  const ownSections = headers.map((header) => byHeader.get(header));
-  if (!input.patchCut && input.sections.length === input.stats.length) {
-    const listed = new Set(headers);
-    for (const [index, section] of input.sections.entries()) {
-      if (!listed.has(section.slice(0, section.indexOf("\n")))) ownSections[index] ??= [section];
-    }
-  }
+  const ownSections = input.stats.map((stat) => byHeader.get(sectionHeader(stat)));
   return input.stats.map((stat, index) => {
     const own = ownSections[index];
     const status = input.statuses.get(stat.newPath) ?? "modified";
@@ -97,9 +93,10 @@ export function matchSectionsToFiles(input: {
     );
     if (file.isBinary) return file;
     if (file.truncated) {
-      // It may be over the limit only because the next file came without a header.
+      // It may be over the limit only because it holds another file's lines: the
+      // next file came without a header, or a file came under this one's name.
       const nextIsMissing = index + 1 < input.stats.length && !ownSections[index + 1];
-      return nextIsMissing && !input.patchCut ? null : file;
+      return (nextIsMissing || own.length > 1) && !input.patchCut ? null : file;
     }
     // Sections are counted one at a time: joined, the second header would count
     // as changed lines.

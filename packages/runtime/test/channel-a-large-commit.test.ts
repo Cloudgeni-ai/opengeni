@@ -333,22 +333,32 @@ test("a small file keeps its lines before a large one shown by a custom diff com
 }, 60_000);
 
 test("a custom diff command that names other files is not read file by file", async () => {
-  const script = join(temporary("bin"), "diff");
-  writeFileSync(
-    script,
-    '#!/bin/sh\ngit diff --no-ext-diff --no-color --no-index "$2" "$5"\nexit 0\n',
-  );
-  chmodSync(script, 0o755);
   const moved = lines(1_000, "moved");
-  for (const count of [20, 150]) {
-    const files = (content: string) =>
+  for (const [count, option] of [
+    [20, ""],
+    [150, ""],
+    // Then its lines are fewer than Git counts.
+    [20, "-w"],
+    [150, "-w"],
+  ] as const) {
+    const script = join(temporary("bin"), "diff");
+    writeFileSync(
+      script,
+      `#!/bin/sh\ngit diff --no-ext-diff --no-color --no-index ${option} "$2" "$5"\nexit 0\n`,
+    );
+    chmodSync(script, 0o755);
+    const files = (content: string, indent = "") =>
       Array.from({ length: count }, (_, index) => ({
         path: `f${String(index).padStart(3, "0")}`,
-        content: `${content} ${index}\n`,
+        content: `${indent}same\n${content} ${index}\n`,
       }));
     const repo = repository(
       [...files("old"), { path: "old name", content: `${moved}last\n` }],
-      [...files("new"), { path: "old name" }, { path: "new name", content: `${moved}changed\n` }],
+      [
+        ...files("new", "  "),
+        { path: "old name" },
+        { path: "new name", content: `${moved}changed\n` },
+      ],
     );
     Bun.spawnSync(["git", "config", "diff.external", script], { cwd: repo });
     const { show, seen } = viewer(repo);
@@ -362,11 +372,38 @@ test("a custom diff command that names other files is not read file by file", as
       ),
     ]);
     expect(changedLines).toEqual([
-      ...files("new").map(({ path }, index) => [path, false, `old ${index}`, `new ${index}`]),
+      ...files("new").map(({ path }, index) => [
+        path,
+        false,
+        ...(option ? [`old ${index}`] : ["same", `old ${index}`, "  same"]),
+        `new ${index}`,
+      ]),
       ["new name", false, "last", "changed"],
     ]);
   }
 }, 60_000);
+
+test("a small file keeps its lines when a large one is shown under its name", async () => {
+  const files = (content: string) => [
+    { path: "d/x", content: lines(20_000, content) },
+    { path: "x", content: `${content}\n` },
+  ];
+  const repo = repository(files("old"), files("new"));
+  const script = join(temporary("bin"), "diff");
+  writeFileSync(
+    script,
+    '#!/bin/sh\nname=$(basename "$1")\necho "diff --git a/$name b/$name"\ndiff -u "$2" "$5"\nexit 0\n',
+  );
+  chmodSync(script, 0o755);
+  Bun.spawnSync(["git", "config", "diff.external", script], { cwd: repo });
+  const [large, small] = (await viewer(repo).show({ maxBytesPerFile: 5_000 })).files;
+  expect(large).toMatchObject({ path: "d/x", truncated: true, hunks: [] });
+  expect(small).toMatchObject({ path: "x", truncated: false });
+  expect(small!.hunks.flatMap((hunk) => hunk.lines.map(({ text }) => text))).toEqual([
+    "old",
+    "new",
+  ]);
+});
 
 test("a submodule does not get the lines of a file that became a symlink", async () => {
   const repo = repository([{ path: "z-link", content: "was a file\n" }]);
