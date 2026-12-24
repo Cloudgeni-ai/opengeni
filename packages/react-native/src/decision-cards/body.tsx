@@ -180,7 +180,11 @@ export function DecisionCardWho(props: {
       ) : null}
       {asker.chat ? (
         <LabelText
-          style={asker.name ? { ...text, flexShrink: 1, color: c["fg-muted"] } : { ...strong, flexShrink: 1 }}
+          style={
+            asker.name
+              ? { ...text, flexShrink: 1, color: c["fg-muted"] }
+              : { ...strong, flexShrink: 1 }
+          }
         >
           {asker.chat}
         </LabelText>

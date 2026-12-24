@@ -1,22 +1,24 @@
-// The line above the deck: what the person just did, with the seconds left to
-// undo it, or what became of a card while they were looking.
+// The lines above the deck: what the person just did, with the seconds left to
+// undo it, what became of a card while they were looking, and what came.
 import {
   DECISION_CARD_UNDO_MS,
   decisionCardMoveWords,
   decisionCardNoticeWords,
+  decisionCardPriority,
   type DecisionCardNotice,
   type UnsentDecisionCardMove,
 } from "@opengeni/react/decision-cards-model";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import type { DecisionCard } from "@opengeni/sdk";
-import { useEffect, type ReactNode } from "react";
-import { Pressable, Text } from "react-native";
+import { useEffect, useRef, type ReactNode } from "react";
+import { Pressable, Text, View, type ViewStyle } from "react-native";
 import Animated, {
   createAnimatedComponent,
   Easing,
   FadeInUp,
   ReduceMotion,
   useAnimatedProps,
+  useAnimatedStyle,
   useSharedValue,
   withTiming,
 } from "react-native-reanimated";
@@ -132,10 +134,40 @@ export function UndoBar(props: {
   );
 }
 
-export function NoticeBar(props: { notice: DecisionCardNotice; onClose: () => void }) {
+const LINE_HEIGHT = 48;
+const LINE_GAP = 8;
+
+function lineStyle(theme: ReturnType<typeof useNativeTimelineTheme>): ViewStyle {
+  return {
+    height: LINE_HEIGHT,
+    flexDirection: "row",
+    alignItems: "center",
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors["surface-1"],
+  };
+}
+
+function Close({ onClose }: { onClose: () => void }) {
+  const t = useOpenGeniText();
+  const c = useNativeTimelineTheme().colors;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={t("decisionCards.close")}
+      onPress={onClose}
+      style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}
+    >
+      <Icon name="x" size={18} color={c["fg-muted"]} />
+    </Pressable>
+  );
+}
+
+/** What became of a card, beside the page's own controls and never over them. */
+export function NoticeLine(props: { notice: DecisionCardNotice; onClose: () => void }) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
-  const c = theme.colors;
   const words = decisionCardNoticeWords(props.notice, t);
   const { onClose } = props;
   useEffect(() => {
@@ -145,22 +177,104 @@ export function NoticeBar(props: { notice: DecisionCardNotice; onClose: () => vo
     return () => clearTimeout(timer);
   }, [onClose, props.notice.kind, words]);
   return (
-    <Bar>
+    <View style={{ ...lineStyle(theme), paddingLeft: 12 }}>
       <Text
         numberOfLines={2}
         maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
-        style={{ ...fontStyle(theme), flex: 1, fontSize: 14, lineHeight: 19, color: c.fg }}
+        style={{
+          ...fontStyle(theme),
+          flex: 1,
+          fontSize: 14,
+          lineHeight: 19,
+          color: theme.colors.fg,
+        }}
       >
         {words}
       </Text>
+      <Close onClose={onClose} />
+    </View>
+  );
+}
+
+/** Something pressing that came while the person read another card. It stays until it is seen or closed. */
+export function NewsLine(props: { card: DecisionCard; onShow: () => void; onClose: () => void }) {
+  const t = useOpenGeniText();
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  const now = decisionCardPriority(props.card) === 5;
+  const came = t(now ? "decisionCards.newsNow" : "decisionCards.newsToday");
+  const title = { ...fontStyle(theme, 500), fontSize: 14, lineHeight: 19, color: c.fg };
+  return (
+    <View style={lineStyle(theme)}>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={t("decisionCards.close")}
-        onPress={onClose}
-        style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}
+        accessibilityLabel={`${came}: ${props.card.title}. ${t("decisionCards.open")}`}
+        onPress={props.onShow}
+        style={({ pressed }) => ({
+          flex: 1,
+          height: "100%",
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 10,
+          paddingLeft: 12,
+          paddingRight: 8,
+          borderRadius: 11,
+          backgroundColor: pressed ? c["surface-2"] : "transparent",
+        })}
       >
-        <Icon name="x" size={18} color={c["fg-muted"]} />
+        <View style={{ flex: 1 }}>
+          <Text
+            numberOfLines={1}
+            maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
+            style={{
+              ...fontStyle(theme, 500),
+              fontSize: 12,
+              lineHeight: 16,
+              color: now ? c.danger : c["fg-muted"],
+            }}
+          >
+            {came}
+          </Text>
+          <Text numberOfLines={1} maxFontSizeMultiplier={BAR_MAX_FONT_SCALE} style={title}>
+            {props.card.title}
+          </Text>
+        </View>
+        <Text
+          maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
+          style={{ ...title, ...fontStyle(theme, 600) }}
+        >
+          {t("decisionCards.open")}
+        </Text>
       </Pressable>
-    </Bar>
+      <Close onClose={props.onClose} />
+    </View>
+  );
+}
+
+/** Opens and closes without a jump; the card's buttons stay where they are. */
+export function LineSlot({ children }: { children: ReactNode }) {
+  const kept = useRef<ReactNode>(null);
+  const on = Boolean(children);
+  if (on) kept.current = children;
+  const open = useSharedValue(on ? 1 : 0);
+  useEffect(() => {
+    open.value = withTiming(on ? 1 : 0, {
+      duration: 220,
+      easing: Easing.bezier(0.22, 1, 0.36, 1),
+    });
+  }, [on, open]);
+  const slot = useAnimatedStyle(() => ({
+    height: open.value * (LINE_HEIGHT + LINE_GAP),
+    opacity: open.value,
+  }));
+  return (
+    <Animated.View
+      accessibilityElementsHidden={!on}
+      importantForAccessibility={on ? "auto" : "no-hide-descendants"}
+      pointerEvents={on ? "auto" : "none"}
+      style={[{ overflow: "hidden" }, slot]}
+    >
+      {kept.current}
+    </Animated.View>
   );
 }

@@ -88,6 +88,8 @@ function normalizeInboxItem<Entry extends InboxEntry>(item: Entry): Entry {
 }
 
 const NOTHING_YET: InboxState = { data: null, error: null, loading: true };
+/** How long the inbox waits for what is read beside it. */
+const BESIDE_FIRST_MS = 3_000;
 
 /**
  * The person's inbox, refreshed on an interval, on foreground and after every
@@ -95,7 +97,8 @@ const NOTHING_YET: InboxState = { data: null, error: null, loading: true };
  * `liveWorkspaceId` says it changed (as on the web and desktop). `enabled:
  * false` (signed out, still loading) reads nothing. `onRead` hears every read as
  * it starts, so what else depends on the inbox is read at the same moments, and
- * whether the server hinted at a change or it is only time again.
+ * whether the server hinted at a change or it is only time again; what it
+ * returns is waited for a moment before the list shows.
  */
 export function useNativeInbox(
   client: NativeInboxClient,
@@ -103,7 +106,7 @@ export function useNativeInbox(
     pollMs?: number;
     enabled?: boolean;
     liveWorkspaceId?: string | null;
-    onRead?: ((hinted: boolean) => void) | undefined;
+    onRead?: ((hinted: boolean) => void | Promise<unknown>) | undefined;
   } = {},
 ) {
   // What was read belongs to the client that read it: another account's
@@ -123,10 +126,16 @@ export function useNativeInbox(
     async (hinted: boolean) => {
       if (!enabled) return;
       const request = ++generation.current;
-      onRead.current?.(hinted);
+      const beside = onRead.current?.(hinted);
       try {
         const readStartedAt = Date.now();
         const listed = await client.listInbox();
+        if (beside) {
+          await Promise.race([
+            beside,
+            new Promise((resolve) => setTimeout(resolve, BESIDE_FIRST_MS)),
+          ]);
+        }
         const { notices, ...rest } = listed;
         const data: NativeInboxView = {
           ...rest,

@@ -10,7 +10,7 @@ const openCard = (cardId: string) => router.push(`/inbox?card=${encodeURICompone
 export function ChatDecisionCardLinks({ children }: { children: ReactNode }) {
   const { stack } = useAppDecisionCards();
   return (
-    <DecisionCardLinkProvider waiting={stack?.waiting} onOpen={openCard}>
+    <DecisionCardLinkProvider waiting={stack?.everywhere} onOpen={openCard}>
       {children}
     </DecisionCardLinkProvider>
   );

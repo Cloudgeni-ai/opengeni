@@ -133,6 +133,8 @@ export type DecisionStackSnapshot = {
   next: DecisionCard | null;
   /** Every card waiting for the person, in order; with a filter, those of that workspace. */
   waiting: readonly DecisionCard[];
+  /** Every card waiting for the person, whatever the filter. */
+  everywhere: readonly DecisionCard[];
   /** The workspace the person looks at alone; null for all of them. */
   only: string | null;
   /** Every workspace where something waits, and how much; also the one looked at alone when nothing does. */
@@ -499,6 +501,7 @@ export class DecisionStackStore {
           : null,
       waiting,
       only: this.filter,
+      everywhere: waitingEverywhere,
       workspaces: [...counts].map(([id, count]) => ({ id, waiting: count })),
       elsewhere: waitingEverywhere.length - waiting.length,
       needsYou: waitingEverywhere.filter((card) => card.kind === "decision").length,

@@ -39,7 +39,11 @@ export function InboxCards({ store }: { store: DecisionStackStore }) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const insets = useSafeAreaInsets();
-  const { account, client, workspaceId } = useAccount();
+  const { account, client, workspaceId, workspaces } = useAccount();
+  const workspaceName = useCallback(
+    (id: string) => workspaces.find((each) => each.id === id)?.name ?? null,
+    [workspaces],
+  );
   const focused = useIsFocused();
 
   useAskedCard(store);
@@ -85,6 +89,7 @@ export function InboxCards({ store }: { store: DecisionStackStore }) {
         client={client}
         subjectId={account?.subjectId ?? ""}
         markdownFor={markdownFor}
+        workspaceName={workspaceName}
         onOpenChat={onOpenChat}
         useVoice={useComposerVoice}
         leading={<ChatsMenuButton />}
@@ -98,7 +103,7 @@ export function InboxCards({ store }: { store: DecisionStackStore }) {
   );
 }
 
-/** Approvals, questions and notes that are not cards; nothing shows when there are none. */
+/** What else is in the inbox; nothing shows when there is nothing. */
 function MoreInInbox() {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
@@ -109,8 +114,8 @@ function MoreInInbox() {
     waiting === 0
       ? "New updates"
       : waiting === 1
-        ? "1 approval or question is waiting"
-        : `${waiting} approvals and questions are waiting`;
+        ? "1 more thing needs you"
+        : `${waiting} more things need you`;
   return (
     <Pressable
       accessibilityRole="button"
@@ -127,11 +132,7 @@ function MoreInInbox() {
         backgroundColor: pressed ? c["surface-3"] : c["surface-2"],
       })}
     >
-      <Icon
-        name={waiting > 0 ? "shield-check" : "bell"}
-        size={16}
-        color={waiting > 0 ? c.fg : c["fg-muted"]}
-      />
+      <Icon name="bell" size={16} color={waiting > 0 ? c.fg : c["fg-muted"]} />
       <Text
         style={{
           ...fontStyle(theme, waiting > 0 ? 500 : 400),

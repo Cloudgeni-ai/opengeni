@@ -219,11 +219,7 @@ const HALF_FITS = 16;
 function LaterButton({ onPanel }: Pick<DecisionCardFooterProps, "onPanel">) {
   const t = useOpenGeniText();
   return (
-    <CardButton
-      icon="clock-3"
-      label={t("decisionCards.later")}
-      onPress={() => onPanel("later")}
-    />
+    <CardButton icon="clock-3" label={t("decisionCards.later")} onPress={() => onPanel("later")} />
   );
 }
 

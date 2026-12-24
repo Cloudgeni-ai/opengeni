@@ -293,8 +293,15 @@ async function actOnNotification(
   return true;
 }
 
-/** The decision cards that wait on the person, as last read; null when unknown. */
-let decisionCards: { count: number; waiting: ReadonlySet<string> } | null = null;
+/**
+ * The decision cards that wait on the person, as last read, and the inbox's own
+ * questions and approvals that are among them; null when unknown.
+ */
+let decisionCards: {
+  count: number;
+  waiting: ReadonlySet<string>;
+  requests: ReadonlySet<string>;
+} | null = null;
 
 /** Tell the badge and Notification Center which decision cards wait on the person. */
 export function noteDecisionCards(cards: typeof decisionCards): void {
@@ -320,10 +327,14 @@ export async function syncInboxBadge(
 ): Promise<void> {
   // What waits on the person, counted as the web rail and the desktop Dock
   // count, notices included: unread updates never add to the icon's number.
-  // Billing notices, which the app does not show, are left out.
+  // Billing notices, which the app does not show, are left out, and what is a
+  // card counts once, as a card.
+  const requests = decisionCards?.requests;
+  const listed = [...inbox.items, ...(inbox.notices ?? [])];
   const count =
-    inboxBadgeCount(inboxAttention([...inbox.items, ...(inbox.notices ?? [])])) +
-    (decisionCards?.count ?? 0);
+    inboxBadgeCount(
+      inboxAttention(requests ? listed.filter((item) => !requests.has(item.id)) : listed),
+    ) + (decisionCards?.count ?? 0);
   await Notifications.setBadgeCountAsync(count).catch(() => undefined);
   const readStartedAt = inbox.readStartedAt;
   if (readStartedAt === undefined) return;

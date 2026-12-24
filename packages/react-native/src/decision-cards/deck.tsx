@@ -1,10 +1,18 @@
 // The person's stack of decision cards at phone width: one card at a time,
 // answered with a tap, a swipe or a few words, with five seconds to undo.
 import {
+  answeredOnCard,
+  isRequestCard,
+  knownRequest,
+  requestWordsMove,
+  type RequestMove,
+} from "@opengeni/react/decision-card-open-request";
+import {
   decisionCardChoice,
   decisionCardMoveWords,
   decisionCardNo,
   decisionCardNoticeWords,
+  decisionCardPriority,
   decisionCardPictures,
   decisionCardSwipeHint,
   decisionCardsUnsentWords,
@@ -15,7 +23,7 @@ import {
   type DecisionStackStore,
 } from "@opengeni/react/decision-cards-model";
 import { useOpenGeniText } from "@opengeni/react/messages";
-import type { DecisionCard, DecisionCardPicture } from "@opengeni/sdk";
+import type { DecisionCard, DecisionCardPicture, DecisionCardPriority } from "@opengeni/sdk";
 import {
   useCallback,
   useEffect,
@@ -42,23 +50,21 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { useOpenGeniReactNativeEnvironment } from "../environment";
+import { CardButton } from "../timeline/card-button";
 import { Icon } from "../timeline/icon";
 import { NativeImageViewer } from "../timeline/image-viewer";
 import { AndroidKeyboardColumn } from "../timeline/android-keyboard";
 import { KeyboardLiftColumn, useNativeKeyboardFrame } from "../timeline/keyboard-frame";
+import { LabelText } from "../timeline/label-text";
 import { BottomSheet, BottomSheetScrollView } from "../timeline/sheet";
 import { BAR_MAX_FONT_SCALE, fontStyle, useNativeTimelineTheme } from "../timeline/theme";
 import type { NativeVoiceInput } from "../voice-input";
-import { DecisionCardHostProvider, type DecisionCardHost } from "./body";
+import { DecisionCardHostProvider, type DecisionCardHost, type DecisionDeckHost } from "./body";
 import { DecisionCardView, leaveDuration, useCalm, type CardMode, type SwipeSide } from "./card";
-import {
-  CardButton,
-  DecisionCardFooter,
-  type DecisionCardPanel,
-  type DecisionCardVoice,
-} from "./footer";
+import { DecisionCardFooter, type DecisionCardPanel, type DecisionCardVoice } from "./footer";
 import { DecisionCardList } from "./list";
-import { NoticeBar, UndoBar } from "./notice";
+import { LineSlot, NewsLine, NoticeLine, UndoBar } from "./notice";
+import { PickSheet } from "./pick-sheet";
 import { useDecisionStack } from "./stack";
 
 /** Speaking an answer: the host's own dictation, for the card on screen. */
@@ -126,37 +132,51 @@ function DeckColumn(props: { keyboardBottomOffset: number; children: ReactNode }
 }
 
 export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
-  const { client, onFeedback, onOpenChat, markdownFor, store, subjectId } = props;
+  const { client, onFeedback, onOpenChat, markdownFor, store, subjectId, workspaceName } = props;
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const calm = useCalm();
   const { persistence } = useOpenGeniReactNativeEnvironment().adapters;
   const stack = useDecisionStack(store)!;
-  const { current, next, undoable, waiting } = stack;
+  const { current, news, next, undoable, waiting } = stack;
 
   const [leaving, setLeaving] = useState<Leaving[]>([]);
   const [entering, setEntering] = useState<{ id: string; way: DecisionCardWay } | null>(null);
   const [opened, setOpened] = useState<{ id: string; panel: DecisionCardPanel } | null>(null);
   const [written, setWritten] = useState<{ id: string; text: string } | null>(null);
   const [listOpen, setListOpen] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
   const [viewer, setViewer] = useState<{ card: DecisionCard; index: number } | null>(null);
   const [swiped, setSwiped] = useState(() => persistence.getItem(SWIPED) !== null);
   const [urls, setUrls] = useState<Record<string, string>>({});
   const title = useRef<ComponentRef<typeof Text>>(null);
+  /** How often each card was taken back: its form then starts over. */
+  const attempts = useRef(new Map<string, number>());
 
   const currentId = current?.id ?? null;
-  // A panel belongs to the card it was opened on, not to the one that follows.
-  const panel = opened && opened.id === currentId ? opened.panel : "none";
   const text =
     currentId === null ? "" : written?.id === currentId ? written.text : store.draft(currentId);
+  // A panel belongs to the card it was opened on, not to the one that follows.
+  const openedHere = opened?.id === currentId ? opened : null;
+  // Words begun on an approval stand where its buttons would be, so nobody
+  // approves and thinks the words went along.
+  const held = Boolean(current && answeredOnCard(current) && text.trim());
+  const panel: DecisionCardPanel =
+    openedHere && (openedHere.panel !== "none" || !held)
+      ? openedHere.panel
+      : held
+        ? "write"
+        : "none";
   const setText = useCallback(
     (value: string) => {
       if (currentId === null) return;
       store.setDraft(currentId, value);
       setWritten({ id: currentId, text: value });
+      // The field stays while its last word is deleted.
+      if (panel === "write") setOpened({ id: currentId, panel });
     },
-    [currentId, store],
+    [currentId, panel, store],
   );
   const setPanel = useCallback(
     (to: DecisionCardPanel) => {
@@ -168,7 +188,15 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
 
   /** Answers `card`, the version the person acted on; false when the agent has changed it since. */
   const act = useRef((_card: DecisionCard, _move: DecisionCardMove): boolean => false);
-  act.current = (card, move) => {
+  act.current = (card, given) => {
+    let move = given;
+    if (isRequestCard(card) && given.kind === "answer") {
+      // A question or an approval is answered in its own chat, in its own terms.
+      const open = given.text ? knownRequest(client, card) : null;
+      const words = open && given.text ? requestWordsMove(open, given.text, t) : null;
+      if (!words) return false;
+      move = words;
+    }
     if (!store.move(card, move)) {
       setWritten(null);
       return false;
@@ -194,6 +222,12 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
       }),
     );
     return true;
+  };
+
+  /** From a question's or an approval's own buttons, which wait to hear that it counts. */
+  const answerRequest = async (card: DecisionCard, move: RequestMove) => {
+    if (!act.current(card, move)) throw new Error(t("decisionCards.noticeChanged"));
+    if (!(await store.sent(card.id))) throw new Error(t("decisionCards.noticeNotSent"));
   };
 
   // Words that were spoken go out as soon as they are written down.
@@ -227,6 +261,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
   const undo = useCallback(() => {
     const card = store.undo();
     if (!card || !undoable) return;
+    attempts.current.set(card.id, (attempts.current.get(card.id) ?? 0) + 1);
     setLeaving((now) => now.filter((each) => each.card.id !== card.id));
     setEntering({ id: card.id, way: decisionCardWay(undoable.move) });
     setOpened(null);
@@ -235,14 +270,19 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
   }, [onFeedback, store, undoable]);
 
   const show = useCallback(
-    (card: DecisionCard) => {
+    (cardId: string) => {
       setEntering(null);
       setOpened(null);
       setListOpen(false);
-      store.show(card.id);
+      store.show(cardId);
     },
     [store],
   );
+  /** What the agent chose stands. */
+  const leave = () => {
+    setOpened(null);
+    store.leave();
+  };
   const bringBack = useCallback(
     async (card: DecisionCard) => {
       await store.bringBack(card);
@@ -274,18 +314,32 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
     // Once for each notice.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [notice?.key]);
+  const cameWords = news
+    ? `${t(decisionCardPriority(news) === 5 ? "decisionCards.newsNow" : "decisionCards.newsToday")}: ${news.title}`
+    : null;
+  useEffect(() => {
+    if (cameWords) AccessibilityInfo.announceForAccessibility(cameWords);
+    // Once for each card.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [news?.id]);
 
-  const host = useMemo<DecisionCardHost>(
+  const mixed = stack.only === null && stack.workspaces.length > 1;
+  const host = useMemo<DecisionDeckHost>(
     () => ({
       client,
       subjectId,
       markdownFor,
+      workspaceName,
+      mixed,
       onOpenChat: (card) => {
         setListOpen(false);
         onOpenChat(card);
       },
+      onPriority: (card: DecisionCard, priority: DecisionCardPriority) =>
+        void store.setPriority(card, priority),
+      onStale: () => void store.refresh(),
     }),
-    [client, onOpenChat, markdownFor, subjectId],
+    [client, markdownFor, mixed, onOpenChat, store, subjectId, workspaceName],
   );
   const onPictureUrl = useCallback(
     (fileId: string, url: string) =>
@@ -330,15 +384,22 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
   const unsent = decisionCardsUnsentWords(stack, t);
   const hint =
     unsent ??
-    (current && !swiped
+    // A card doesn't swipe while you write, speak or pick a date.
+    (current && !swiped && !isRequestCard(current) && panel === "none"
       ? decisionCardSwipeHint(current, decisionCardChoice(current, stack), t)
       : null);
+  const openRequest = current ? knownRequest(client, current) : null;
+  const takesWords =
+    !current ||
+    !isRequestCard(current) ||
+    Boolean(openRequest && requestWordsMove(openRequest, "?", t));
 
   const undoCard =
     undoable &&
     (stack.withAgents.find((card) => card.id === undoable.cardId) ??
       stack.away.find((card) => card.id === undoable.cardId));
-  const busy = Boolean(undoCard || notice);
+  // Only for its few seconds; everything else is told beside the controls.
+  const busy = Boolean(undoCard);
   // Out at once and in again softly, so the title and the row that takes its
   // place are never seen through each other.
   const titled = useSharedValue(busy ? 0 : 1);
@@ -346,6 +407,8 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
     titled.value = busy ? 0 : withTiming(1, { duration: 160, reduceMotion: ReduceMotion.Never });
   }, [busy, titled]);
   const titleShown = useAnimatedStyle(() => ({ opacity: titled.value }));
+  const nameOf = (id: string) => workspaceName?.(id) ?? t("decisionCards.workspace");
+  const filtered = stack.only === null ? t("decisionCards.allWorkspaces") : nameOf(stack.only);
 
   return (
     <DecisionCardHostProvider value={host}>
@@ -369,10 +432,11 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
             {props.leading}
             <Text
               accessibilityRole="header"
+              numberOfLines={1}
               maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
               style={{
                 ...fontStyle(theme, 600),
-                flex: 1,
+                flexGrow: 1,
                 fontSize: 20,
                 lineHeight: 26,
                 letterSpacing: -0.24,
@@ -381,6 +445,37 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
             >
               {t("decisionCards.inbox")}
             </Text>
+            {stack.workspaces.length > 1 || stack.only !== null ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`${t("decisionCards.workspace")}: ${filtered}`}
+                onPress={() => setFilterOpen(true)}
+                style={({ pressed }) => ({
+                  height: 44,
+                  flexShrink: 1,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  paddingHorizontal: 10,
+                  borderRadius: 10,
+                  backgroundColor: pressed ? c["surface-2"] : "transparent",
+                })}
+              >
+                <LabelText
+                  maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
+                  style={{
+                    ...fontStyle(theme),
+                    flexShrink: 1,
+                    fontSize: 14,
+                    lineHeight: 20,
+                    color: c["fg-muted"],
+                  }}
+                >
+                  {filtered}
+                </LabelText>
+                <Icon name="chevron-down" size={16} color={c["fg-muted"]} />
+              </Pressable>
+            ) : null}
             {!stack.loaded ? null : (
               <Pressable
                 accessibilityRole="button"
@@ -420,11 +515,21 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
           </Animated.View>
           {undoable && undoCard ? (
             <UndoBar key={undoable.id} card={undoCard} unsent={undoable} onUndo={undo} />
-          ) : notice ? (
-            <NoticeBar key={notice.key} notice={notice} onClose={store.dismissNotice} />
           ) : null}
         </View>
         {props.above}
+        <LineSlot>
+          {news ? (
+            <NewsLine
+              key={news.id}
+              card={news}
+              onShow={() => show(news.id)}
+              onClose={store.heard}
+            />
+          ) : notice ? (
+            <NoticeLine key={notice.key} notice={notice} onClose={store.dismissNotice} />
+          ) : null}
+        </LineSlot>
         <View style={{ flex: 1 }}>
           {current ? (
             <>
@@ -469,13 +574,13 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
           )}
           {shown.map(({ card, mode, way, from }) => {
             const choiceId = decisionCardChoice(card, stack);
+            const swipes = !isRequestCard(card);
             const yes = decisionCardYes(card, choiceId, t);
-            const no = decisionCardNo(card);
-            const right: SwipeSide = yes.move && {
-              label: yes.label,
-              icon: "check",
-              onAnswer: swipe(yes.move),
-            };
+            const no = swipes ? decisionCardNo(card) : null;
+            const right: SwipeSide =
+              swipes && yes.move
+                ? { label: yes.label, icon: "check", onAnswer: swipe(yes.move) }
+                : null;
             const left: SwipeSide = no
               ? { label: no.label, icon: "x", onAnswer: swipe(no.move) }
               : // Something to know has one answer, whichever way it goes.
@@ -491,7 +596,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
                 way={way}
                 enter={entering?.id === card.id ? entering.way : null}
                 calm={calm}
-                swipes={panel === "none"}
+                swipes={swipes && panel === "none"}
                 yes={right}
                 no={left}
                 onReady={() => onFeedback?.("ready")}
@@ -503,6 +608,9 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
                 onOpenPicture={(picture) => openPicture(card, picture)}
                 onPictureUrl={onPictureUrl}
                 titleRef={live ? title : undefined}
+                onRequestMove={(move) => answerRequest(card, move)}
+                attempt={attempts.current.get(card.id) ?? 0}
+                panelOpen={(live ? panel : (from?.panel ?? "none")) !== "none"}
                 footer={
                   <DecisionCardFooter
                     card={card}
@@ -511,9 +619,11 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
                     onPanel={live ? setPanel : nothing}
                     backCloses={live && (props.focused ?? true)}
                     onMove={live ? (move) => void act.current(card, move) : nothing}
+                    onLeave={live && stack.changing ? leave : undefined}
+                    focusPanel={openedHere !== null}
                     text={live ? text : (from?.text ?? "")}
                     onText={live ? setText : nothing}
-                    voice={voice}
+                    voice={takesWords ? voice : undefined}
                   />
                 }
               />
@@ -522,8 +632,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
         </View>
         {/* Always as high, so the buttons never move under a finger. */}
         <View style={{ height: 40, justifyContent: "flex-end" }}>
-          {/* A card doesn't swipe while you write, speak or pick a date. */}
-          {hint && panel === "none" ? (
+          {hint ? (
             <Text
               numberOfLines={1}
               maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
@@ -554,11 +663,41 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
           <DecisionCardList
             stack={stack}
             moreWaiting={props.moreWaiting}
-            onShow={show}
+            onShow={(card) => show(card.id)}
             onBringBack={bringBack}
+            onChange={(card) => {
+              setEntering(null);
+              setOpened(null);
+              setListOpen(false);
+              store.change(card);
+            }}
+            onAll={() => store.only(null)}
           />
         </BottomSheetScrollView>
       </BottomSheet>
+      <PickSheet
+        open={filterOpen}
+        onClose={() => setFilterOpen(false)}
+        title={t("decisionCards.workspace")}
+        value={stack.only}
+        options={[
+          {
+            value: null as string | null,
+            label: t("decisionCards.allWorkspaces"),
+            detail: String(stack.workspaces.reduce((sum, each) => sum + each.waiting, 0)),
+          },
+          ...stack.workspaces.map((each) => ({
+            value: each.id,
+            label: nameOf(each.id),
+            detail: String(each.waiting),
+          })),
+        ]}
+        onPick={(picked) => {
+          setOpened(null);
+          setEntering(null);
+          store.only(picked);
+        }}
+      />
       <NativeImageViewer
         visible={viewer !== null}
         index={viewer?.index ?? 0}

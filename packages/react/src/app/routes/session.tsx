@@ -112,7 +112,7 @@ export function SessionRoute({
   const routed = placement === "page";
   const rail = useRail();
   const navigate = useNavigate();
-  const waitingCards = useDecisionCards().stack?.waiting;
+  const waitingCards = useDecisionCards().stack?.everywhere;
   const openDecisionCard = useCallback(
     (card: string) =>
       void navigate({

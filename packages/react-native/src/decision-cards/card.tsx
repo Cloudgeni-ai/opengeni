@@ -9,10 +9,7 @@ import {
   decisionCardSwipeAnswer,
   type DecisionCardWay,
 } from "@opengeni/react/decision-cards-model";
-import {
-  answeredOnCard,
-  type RequestMove,
-} from "@opengeni/react/decision-card-open-request";
+import { answeredOnCard, type RequestMove } from "@opengeni/react/decision-card-open-request";
 import type { DecisionCard } from "@opengeni/sdk";
 import {
   useCallback,
