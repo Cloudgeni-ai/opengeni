@@ -145,6 +145,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/provision-roles/personal-resources.ts",
   "packages/db/src/provision-roles/private-schema.ts",
   "packages/db/src/provision-roles/sessions.ts",
+  "packages/db/src/provision-roles/shared-catalog-conflicts.ts",
   "packages/db/src/provision-roles/sql-text.ts",
   "packages/db/src/provision-roles/tables.ts",
   "packages/db/src/provision-roles/trigger-functions.ts",
