@@ -53,6 +53,7 @@ export * from "./session-resource-removal";
 export * from "./session-repository-attach";
 export * from "./github-gateway";
 export * from "./active-session-history";
+export * from "./session-image-notes";
 export * from "./session-paste-projection";
 export * from "./session-search-records";
 export * from "./session-first-request-tools";

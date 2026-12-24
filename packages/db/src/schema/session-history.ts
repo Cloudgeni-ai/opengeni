@@ -182,6 +182,10 @@ export const sessionHistoryItems = pgTable(
     itemCodecVersion: losslessCodecVersion("item_codec_version"),
     pastedTextProjection:
       jsonb("pasted_text_projection").$type<Record<string, "inline" | "receipt" | "file">>(),
+    // This tool result's images are sent as a note: `older` ones were swapped
+    // to make room, `too_large` ones never fit their own step. The item itself
+    // is unchanged. Null: shown, or left to the rule a turn applies at its start.
+    imageNote: text("image_note").$type<"older" | "too_large">(),
     // Live-row flag for client-side context compaction. The read path selects
     // only active rows; a compaction supersedes the summarized prefix (sets this
     // false — never deletes, so the full transcript stays as an audit trail) and

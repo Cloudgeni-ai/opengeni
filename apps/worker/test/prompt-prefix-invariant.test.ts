@@ -1133,6 +1133,37 @@ for (const wire of WIRES) {
         "An earlier image was omitted",
       );
     }, 60_000);
+    test("a request too large in bytes changes older images once, and later requests only append", async () => {
+      const chat = prefixChat(wire);
+      const text = (index: number) => chat.requests.at(index)!.prefix.items.join("\n");
+      const screenshots = (step: string, count: number) => {
+        for (let index = 0; index < count; index++) chat.addToolImage(`call-${step}-${index}`);
+      };
+      const next = async () => {
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+        return prefixBreaks(chat.requests.at(-2)!, chat.requests.at(-1)!);
+      };
+      await chat.turn(INITIAL_STATE, { kind: "message", text: "Check the page." });
+      screenshots("first", 14);
+      expect(await next()).toEqual([]);
+      expect(text(-1)).not.toContain("An earlier image was omitted");
+      expect(chat.noteOlderImages()).toBeGreaterThan(0);
+      expect(await next()).not.toEqual([]);
+      expect(text(-1)).toContain("An earlier image was omitted");
+      // The same request again, as a fresh worker builds it, then more steps.
+      expect(await next()).toEqual([]);
+      screenshots("second", 14);
+      expect(await next()).toEqual([]);
+      // Room is made a second time in the same turn.
+      expect(chat.noteOlderImages()).toBeGreaterThan(0);
+      expect(await next()).not.toEqual([]);
+      screenshots("third", 2);
+      expect(await next()).toEqual([]);
+      // A later turn, also after an idle gap, leaves the stored notes alone.
+      chat.wait(60_000);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(prefixBreaks(chat.requests.at(-2)!, chat.requests.at(-1)!)).toEqual([]);
+    }, 60_000);
     // A compaction checkpoint is withheld in place of the next ordinary
     // request and sent on that request's prefix: it must extend the previous
     // request, so the checkpoint reads the cache the chat already warmed.

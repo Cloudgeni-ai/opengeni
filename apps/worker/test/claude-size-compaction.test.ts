@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
+  appendSessionEventsForTurnAttempt,
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
   createDb,
@@ -8,13 +9,20 @@ import {
   getSessionTurn,
   requestSessionCompaction,
   withWorkspaceRls,
+  noteHistoryImages,
+  readActiveSessionHistory,
   recordStartedContextCompaction,
   requestSessionTurnRecovery,
   markSessionAttemptQuiesced,
 } from "@opengeni/db";
 import * as schema from "@opengeni/db/schema";
 import { eq } from "drizzle-orm";
-import { AnthropicSizeRecoveryExhaustedError } from "@opengeni/runtime";
+import {
+  AnthropicSizeRecoveryExhaustedError,
+  CompactionProviderResponseError,
+  compactionProviderFailureDiagnostics,
+} from "@opengeni/runtime";
+import { APIError } from "openai";
 import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
@@ -166,7 +174,7 @@ test("byte recovery checkpoints the fitting prefix and retains the complete late
   ).toBe(true);
   await expect(
     maybeCompactContext(client.db, testSettings(), scope, null, summarize, options),
-  ).rejects.toThrow("one automatic size-recovery");
+  ).rejects.toThrow("too large after making room, and the model has not answered since");
   expect(calls).toBe(1);
   expect(
     (await getActiveSessionHistoryItems(client.db, scope.workspaceId, scope.sessionId)).map(
@@ -274,6 +282,92 @@ test("a recovered attempt cannot spend a second byte recovery and exposes a term
     code: "anthropic_request_size_recovery_exhausted",
     retryable: false,
   });
+}, 60_000);
+
+/** A request of the turn that ended; only subscription turns say whether it had output. */
+async function modelRequest(
+  scope: Awaited<ReturnType<typeof fixture>>["scope"],
+  payload: Record<string, unknown>,
+) {
+  const appended = await appendSessionEventsForTurnAttempt(
+    client.db,
+    scope.workspaceId,
+    scope.sessionId,
+    scope.turnId,
+    scope.executionGeneration,
+    scope.attemptId,
+    [{ type: "agent.model.request", payload }],
+  );
+  expect(appended).toMatchObject({ accepted: true });
+}
+
+test("each answer of the model allows one more size checkpoint in the same turn", async () => {
+  const { scope } = await fixture();
+  const start = async () =>
+    await recordStartedContextCompaction(client.db, {
+      ...scope,
+      expectedExecutionGeneration: scope.executionGeneration,
+      expectedAttemptId: scope.attemptId,
+      trigger: "overflow",
+      requestSizeRecovery: size,
+    });
+  const exhausted = { recorded: false, reason: "request_size_recovery_exhausted" };
+  expect((await start()).recorded).toBe(true);
+  expect(await start()).toEqual(exhausted);
+  // A request that started, failed or came back empty is no progress.
+  await modelRequest(scope, { phase: "started" });
+  await modelRequest(scope, { phase: "failed" });
+  await modelRequest(scope, { phase: "completed", meaningfulOutput: false });
+  expect(await start()).toEqual(exhausted);
+  // An API-key turn doesn't record whether the answer had output.
+  await modelRequest(scope, { phase: "completed" });
+  expect((await start()).recorded).toBe(true);
+  expect(await start()).toEqual(exhausted);
+  await modelRequest(scope, { phase: "completed", meaningfulOutput: true });
+  expect((await start()).recorded).toBe(true);
+}, 60_000);
+
+test("a trimmed checkpoint keeps the newest step, and its image notes, after a size refusal", async () => {
+  const { scope, suffix } = await fixture();
+  const stored = await readActiveSessionHistory(client.db, scope.workspaceId, scope.sessionId);
+  const newest = stored.items.at(-1)!;
+  expect(await noteHistoryImages(client.db, scope, "too_large", [newest.id])).toBe(1);
+  // A second note, or one from an attempt that lost the turn, changes nothing.
+  expect(await noteHistoryImages(client.db, scope, "older", [newest.id])).toBe(0);
+  expect(
+    await noteHistoryImages(client.db, { ...scope, attemptId: crypto.randomUUID() }, "older", [
+      stored.items[0]!.id,
+    ]),
+  ).toBeNull();
+  const summarize: CompactionSummarizer = async () => {
+    const refusal = APIError.generate(
+      400,
+      { error: { type: "invalid_request_error", message: "refused" } },
+      undefined,
+      new Headers(),
+    );
+    throw new CompactionProviderResponseError(
+      compactionProviderFailureDiagnostics(refusal),
+      refusal,
+    );
+  };
+  summarize.measureInputBytes = async (_settings, input) =>
+    Buffer.byteLength(JSON.stringify(input));
+  const result = await maybeCompactContext(client.db, testSettings(), scope, null, summarize, {
+    force: true,
+    trigger: "overflow",
+    requestSizeRecovery: { maxBytes: 8000, size },
+  });
+  expect(result.compacted).toBe(true);
+  expect(
+    result.events.find((event) => event.type === "session.context.compacted")?.payload,
+  ).toMatchObject({ implementation: "deterministic_trim" });
+  const after = await readActiveSessionHistory(client.db, scope.workspaceId, scope.sessionId);
+  expect(after.items.slice(-suffix.length).map((row) => row.item)).toEqual(suffix);
+  expect(after.items.map((row) => row.imageNote ?? null)).toEqual([
+    ...after.items.slice(1).map(() => null),
+    "too_large",
+  ]);
 }, 60_000);
 
 test("cancellation during summarization fences the replacement and keeps the source intact", async () => {

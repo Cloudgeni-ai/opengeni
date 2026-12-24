@@ -56,7 +56,10 @@ import {
   retainedAttachmentReadError,
   retainedAttachmentReadFailure,
 } from "./retained-image-unavailable";
-import { historyImagesToOmitForTurn } from "./retained-screenshots/history-omission";
+import {
+  historyImageOmission,
+  type HistoryImageOmission,
+} from "./retained-screenshots/history-omission";
 import {
   projectTurnHistoryForProvider,
   settleTurnSearchRecords,
@@ -393,8 +396,8 @@ export type ModelHistoryAttachmentProjectionOptions = {
 export type ModelHistoryMaterializer = (
   items: Array<Record<string, unknown>>,
   options: {
-    /** Oldest tool-result images to omit, from {@link historyImagesToOmitForTurn}. */
-    historyImagesToOmit: number;
+    /** The images to send as a note, from {@link historyImageOmission}. */
+    historyImages: HistoryImageOmission;
   },
 ) => Promise<Array<Record<string, unknown>>>;
 
@@ -1598,11 +1601,7 @@ async function messageInput(
       async () =>
         materializeModelHistory
           ? await materializeModelHistory(referencedHistory, {
-              historyImagesToOmit: historyImagesToOmitForTurn(
-                rows,
-                undefined,
-                preparationOptions.turnId,
-              ),
+              historyImages: historyImageOmission(rows, preparationOptions.turnId),
             })
           : referencedHistory,
     );
