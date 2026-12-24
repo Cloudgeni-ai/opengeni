@@ -124,19 +124,6 @@ function authorityBase(host: string | undefined): string {
   return (host ?? AZURE_PUBLIC_AUTHORITY_HOST).replace(/\/*$/u, "/");
 }
 
-/** Whether a configuration names an identity source; availability is checked on acquisition. */
-export function azureEntraCredentialConfigured(
-  config: Partial<AzureEntraCredentialConfig> | null | undefined,
-): config is AzureEntraCredentialConfig {
-  if (config?.source === "managed_identity") return true;
-  if (!config || !("tenantId" in config)) return false;
-  return Boolean(
-    config?.tenantId?.trim() &&
-    config.clientId?.trim() &&
-    (config.federatedTokenFile?.trim() || config.clientSecret),
-  );
-}
-
 function numericErrorCodes(value: unknown): number[] {
   return Array.isArray(value)
     ? value.filter((code): code is number => Number.isInteger(code)).slice(0, 8)

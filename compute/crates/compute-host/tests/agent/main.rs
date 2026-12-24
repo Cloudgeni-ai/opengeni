@@ -37,6 +37,7 @@ mod commands;
 mod disk_lengths;
 mod disk_reading;
 mod disk_relief;
+mod first_files;
 mod fleet;
 mod going_down;
 mod grow_disk;

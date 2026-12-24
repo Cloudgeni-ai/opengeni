@@ -22,7 +22,7 @@ import {
 import { WorkspaceSession } from "../src/code-search/session";
 import {
   blockEnd,
-  buildFileWindows,
+  rankFileWindows,
   definitionWindow,
   enclosingWindow,
   nearestEnclosingLabel,
@@ -111,7 +111,7 @@ describeWithRipgrep("lines past the end of the file as read", () => {
     }
   });
 
-  test("buildFileWindows drops hits past the end and keeps the in-range ones", () => {
+  test("rankFileWindows drops hits past the end and keeps the in-range ones", () => {
     const lines = ["export function f() {", "  return target;", "}"];
     const kws = [
       {
@@ -128,7 +128,7 @@ describeWithRipgrep("lines past the end of the file as read", () => {
         fragments: [],
       },
     ];
-    const ws = buildFileWindows(
+    const ws = rankFileWindows(
       lines,
       [
         { line: 2, text: "  return target;", kws: [0] },
@@ -140,7 +140,7 @@ describeWithRipgrep("lines past the end of the file as read", () => {
     );
     expect(ws.map((w) => [w.start, w.end, w.hits])).toEqual([[1, 3, [2]]]);
     expect(
-      buildFileWindows(lines, [{ line: 40, text: "target", kws: [0] }], kws, "brace", cfg),
+      rankFileWindows(lines, [{ line: 40, text: "target", kws: [0] }], kws, "brace", cfg),
     ).toEqual([]);
   });
 

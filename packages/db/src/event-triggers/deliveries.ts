@@ -5,7 +5,7 @@ import {
   type EventDelivery,
   type EventDeliveryStatus,
 } from "@opengeni/contracts";
-import { and, desc, eq, inArray, lt, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import * as schema from "../schema";
 import {
@@ -16,7 +16,7 @@ import {
 } from "../agent-trigger-repositories";
 import { type Database, rawRows, withWorkspaceRls } from "../database";
 import { triggerHearsSource } from "../event-trigger-listening";
-import { decodeEventCursor, encodeEventCursor } from "./inbound-events";
+import { afterEventCursor, encodeEventCursor, eventCursorTime } from "./inbound-events";
 import {
   EVENT_DUPLICATE_AGENT_RUN_REASON,
   eventDuplicateAgentRunProducerKey,
@@ -466,6 +466,13 @@ async function deliveryEvents(
  * event only fires the triggers of the stream it arrived on (an MCP
  * subscription).
  *
+ * A blocked trigger still listens: its source or subscription stopped working
+ * for a while, and an event that arrives shows it works again. The feed that
+ * reads the missed events marks the trigger active only after storing them,
+ * so leaving blocked triggers out would drop exactly those events.
+ * It only hears what happened while its automation was listening: an
+ * automation created or resumed during the outage doesn't start on older events.
+ *
  * One event starts at most one run per agent and owner: when several
  * automations of the same agent (`agentConfig.agentId`) and owner match an
  * event, only one queues it: one that isn't held back by the storm guard or
@@ -485,6 +492,8 @@ async function queueMatchingEvents(
   const triggers = await rawRows<{
     id: string;
     task_id: string;
+    status: string;
+    listening_since: Date | string;
     event_types: string[];
     conditions: unknown;
     include_own_events: boolean;
@@ -501,6 +510,7 @@ async function queueMatchingEvents(
   }>(
     tx,
     sql`select trigger.id, trigger.task_id, trigger.event_types, trigger.conditions,
+        trigger.status, greatest(trigger.created_at, settings.armed_at) as listening_since,
         trigger.include_own_events, trigger.stream_key,
         nullif(task.agent_config ->> 'agentId', '') as agent_id,
         task.created_at as task_created_at, task.account_id as task_account_id,
@@ -521,7 +531,8 @@ async function queueMatchingEvents(
         on agent.workspace_id = task.workspace_id
           and agent.id::text = task.agent_config ->> 'agentId'
       where trigger.workspace_id = ${input.workspaceId}
-        and trigger.status = 'active' and task.status = 'active' and task.deleted_at is null
+        and trigger.status in ('active', 'blocked')
+        and task.status = 'active' and task.deleted_at is null
         and settings.completed_at is null
         and ${triggerHearsSource(sql`${input.sourceId}::uuid`)}
       order by trigger.task_id, trigger.position`,
@@ -540,9 +551,12 @@ async function queueMatchingEvents(
       trigger.source_kind,
       trigger.agent_repositories,
     );
+    const missedBefore =
+      trigger.status === "blocked" ? asDate(trigger.listening_since).getTime() : null;
     for (const { id, event } of events) {
       if (
         trigger.stream_key !== event.streamKey ||
+        (missedBefore !== null && event.occurredAt.getTime() < missedBefore) ||
         (repositoryIds !== null && !eventInRepositories(event.data, repositoryIds)) ||
         eventAboutRepositories(event.data, repositoriesOff) ||
         !input.match(event, {
@@ -738,26 +752,22 @@ export async function listEventDeliveries(
   options: { limit: number; cursor?: string | null },
 ): Promise<{ deliveries: EventDelivery[]; nextCursor: string | null }> {
   const limit = Math.max(1, Math.min(100, Math.floor(options.limit)));
-  const cursor = decodeEventCursor(options.cursor);
   return await withWorkspaceRls(db, workspaceId, async (scoped) => {
     const rows = await scoped
-      .select()
+      .select({
+        delivery: schema.eventDeliveries,
+        cursorAt: eventCursorTime(schema.eventDeliveries.receivedAt),
+      })
       .from(schema.eventDeliveries)
       .where(
         and(
           eq(schema.eventDeliveries.workspaceId, workspaceId),
           eq(schema.eventDeliveries.sourceId, sourceId),
-          ...(cursor
-            ? [
-                or(
-                  lt(schema.eventDeliveries.receivedAt, cursor.at),
-                  and(
-                    eq(schema.eventDeliveries.receivedAt, cursor.at),
-                    lt(schema.eventDeliveries.id, cursor.id),
-                  ),
-                ),
-              ]
-            : []),
+          afterEventCursor(
+            schema.eventDeliveries.receivedAt,
+            schema.eventDeliveries.id,
+            options.cursor,
+          ),
         ),
       )
       .orderBy(desc(schema.eventDeliveries.receivedAt), desc(schema.eventDeliveries.id))
@@ -766,12 +776,15 @@ export async function listEventDeliveries(
     const events = await deliveryEvents(
       scoped,
       workspaceId,
-      page.map((row) => row.id),
+      page.map((row) => row.delivery.id),
     );
     const last = page.at(-1);
     return {
-      deliveries: page.map((row) => mapDelivery(row, events.get(row.id) ?? NO_DELIVERY_EVENTS)),
-      nextCursor: rows.length > limit && last ? encodeEventCursor(last.receivedAt, last.id) : null,
+      deliveries: page.map((row) =>
+        mapDelivery(row.delivery, events.get(row.delivery.id) ?? NO_DELIVERY_EVENTS),
+      ),
+      nextCursor:
+        rows.length > limit && last ? encodeEventCursor(last.cursorAt, last.delivery.id) : null,
     };
   });
 }

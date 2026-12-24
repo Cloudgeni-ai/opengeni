@@ -680,17 +680,28 @@ export class Dictation {
     at: number,
     audio: DesktopDictationAudio,
   ): void {
-    this.deps.store.remember(
-      {
-        id,
-        text: "",
-        at: new Date(at).toISOString(),
-        profileName: profile.name,
-        language: profile.language,
-        cancelled: true,
-      },
-      audio,
+    this.keep(() =>
+      this.deps.store.remember(
+        {
+          id,
+          text: "",
+          at: new Date(at).toISOString(),
+          profileName: profile.name,
+          language: profile.language,
+          cancelled: true,
+        },
+        audio,
+      ),
     );
+  }
+
+  /** Save to the recent dictations. A full disk must not lose the text being typed. */
+  private keep(save: () => void): void {
+    try {
+      save();
+    } catch (caught) {
+      this.deps.log?.("dictation not saved", caught);
+    }
     this.changed();
   }
 
@@ -752,8 +763,8 @@ export class Dictation {
       return;
     }
     if (active.again) {
-      this.deps.store.replaceText(active.again.entryId, text);
-      this.changed();
+      const { entryId } = active.again;
+      this.keep(() => this.deps.store.replaceText(entryId, text));
       if (!active.again.type) {
         paste?.cancel();
         this.show({ kind: "hidden" });
@@ -761,17 +772,18 @@ export class Dictation {
         return;
       }
     } else {
-      this.deps.store.remember(
-        {
-          id: active.id,
-          text,
-          at: new Date(this.now()).toISOString(),
-          profileName: active.profile.name,
-          language: active.profile.language,
-        },
-        audio,
+      this.keep(() =>
+        this.deps.store.remember(
+          {
+            id: active.id,
+            text,
+            at: new Date(this.now()).toISOString(),
+            profileName: active.profile.name,
+            language: active.profile.language,
+          },
+          audio,
+        ),
       );
-      this.changed();
     }
     const output = this.settings.output;
     const clipboard = this.deps.clipboard;
