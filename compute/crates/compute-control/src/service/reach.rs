@@ -876,8 +876,8 @@ impl<S: Store> Service<S> {
     /// by `on` that refuses a request as too old or under another
     /// registration is asked again, up to [`ASKS_OF_A_NAMED_HOST`] times in
     /// all. Returns once one adopted it, or once the row changed under it,
-    /// for the caller to read again. The last refusal for anything but room
-    /// is left in `refusal`.
+    /// for the caller to read again. What last kept a host from taking it,
+    /// other than room, is left in `refusal`.
     pub(super) async fn adopt(
         &self,
         mut row: SandboxRow,
@@ -927,6 +927,7 @@ impl<S: Store> Service<S> {
                 // was asked for there.
                 Write::OwnerLost if on.is_none() => {
                     exclude.insert(target.host);
+                    *refusal = Some("the host picked for it was given up on".into());
                     match self.store.sandbox(row.id).await? {
                         Some(now) => row = now,
                         None => return Ok(()),
