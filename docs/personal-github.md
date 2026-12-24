@@ -333,7 +333,8 @@ The lifecycle routes are:
 - `GET /v1/workspaces/:workspaceId/connections/github`
 - `POST /v1/workspaces/:workspaceId/connections/github/oauth/start`
 - `POST /v1/workspaces/:workspaceId/connections/:connectionId/github/reconnect`
-- `DELETE /v1/workspaces/:workspaceId/connections/:connectionId`
+- `DELETE /v1/workspaces/:workspaceId/connections/:connectionId` (disconnecting
+  one's own account needs only `connections:personal`)
 - `GET /v1/integrations/github-personal/oauth/callback`
 
 The owner-only repository-authority routes are:

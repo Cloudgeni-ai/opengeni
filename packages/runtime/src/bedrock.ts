@@ -17,6 +17,7 @@ import { SignatureV4 } from "@smithy/signature-v4";
 import {
   assumeAwsRole,
   awsDeploymentCredentials,
+  boundedAwsText,
   AwsStsError,
   Sha256,
   type AwsCredentialProvider,
@@ -101,9 +102,11 @@ export function bedrockSessionName(subjectId: string): string {
 
 const SESSION_LIMIT = 2_000;
 const REFRESH_MARGIN_MS = 5 * 60_000;
+/** After a failed renewal, use the credentials that still work this long before trying again. */
+const REFRESH_RETRY_MS = 15_000;
 const attributedSessions = new Map<
   string,
-  { credentials?: AwsCredentials; pending?: Promise<AwsCredentials> }
+  { credentials?: AwsCredentials; pending?: Promise<AwsCredentials>; retryAt?: number }
 >();
 
 /** Keep AWS account ids out of messages people see in a chat. */
@@ -143,7 +146,11 @@ async function assumeRole(
   }
 }
 
-/** The credentials one request signs with: the person's role session, or the deployment's. */
+/**
+ * The credentials one request signs with: the person's role session, or the
+ * deployment's. A role session is renewed before it expires; if a renewal
+ * fails, the session keeps signing until it does expire.
+ */
 async function requestCredentials(
   bedrock: NonNullable<ResolvedModelProvider["bedrock"]>,
   fetchImpl: typeof globalThis.fetch,
@@ -153,10 +160,13 @@ async function requestCredentials(
   const sessionName = bedrockSessionName(caller.subjectId);
   const key = `${bedrock.region}\0${bedrock.attributionRoleArn}\0${sessionName}`;
   let entry = attributedSessions.get(key);
-  const fresh = (credentials: AwsCredentials | undefined) =>
-    credentials &&
-    (!credentials.expiration || credentials.expiration.getTime() - Date.now() > REFRESH_MARGIN_MS);
-  if (entry && fresh(entry.credentials)) return entry.credentials!;
+  const validFor = (credentials: AwsCredentials) =>
+    credentials.expiration ? credentials.expiration.getTime() - Date.now() : Infinity;
+  if (entry?.credentials) {
+    const remaining = validFor(entry.credentials);
+    if (remaining > REFRESH_MARGIN_MS || (remaining > 0 && Date.now() < (entry.retryAt ?? 0)))
+      return entry.credentials;
+  }
   if (entry?.pending) return entry.pending;
   if (!entry) {
     if (attributedSessions.size >= SESSION_LIMIT)
@@ -174,10 +184,18 @@ async function requestCredentials(
     (credentials) => {
       current.credentials = credentials;
       delete current.pending;
+      delete current.retryAt;
       return credentials;
     },
     (error: unknown) => {
       delete current.pending;
+      if (current.credentials && validFor(current.credentials) > 0) {
+        current.retryAt = Date.now() + REFRESH_RETRY_MS;
+        console.warn("[bedrock] role session renewal failed; using the current session", {
+          error: redactAccountIds(error instanceof Error ? error.message : "unknown error"),
+        });
+        return current.credentials;
+      }
       throw error;
     },
   );
@@ -260,7 +278,8 @@ function anthropicShaped(response: Response, text?: string): Response {
       });
     }
   } catch {
-    // Not JSON: pass it on unchanged; the transport keeps only its status.
+    // Not JSON (or cut at the read limit): the transport keeps only its status.
+    body = redactAccountIds(text);
   }
   headers.delete("content-length");
   return new Response(body, { status: response.status, headers });
@@ -360,7 +379,7 @@ export function bedrockFetch(
     let body = parsed ? JSON.stringify(parsed) : (init?.body as string | undefined);
     let response = await send(url, init, headers, body);
     if (response.ok) return anthropicShaped(response);
-    const text = await response.text();
+    const text = await boundedAwsText(response);
     const sent = betaFlags(headers);
     if (
       response.status === 400 &&
@@ -377,7 +396,7 @@ export function bedrockFetch(
       body = JSON.stringify(parsed);
       response = await send(url, init, headers, body);
       if (response.ok) return anthropicShaped(response);
-      return anthropicShaped(response, await response.text());
+      return anthropicShaped(response, await boundedAwsText(response));
     }
     return anthropicShaped(response, text);
   };
@@ -413,7 +432,8 @@ function openAIShaped(response: Response, text?: string): Response {
         },
       });
   } catch {
-    // Not JSON: pass it on unchanged; the client keeps only its status.
+    // Not JSON, or cut at the read limit.
+    body = redactAccountIds(text);
   }
   headers.delete("content-length");
   return new Response(body, { status: response.status, headers });
@@ -613,7 +633,7 @@ export function bedrockChatFetch(
     // At most one strict step and two cache steps, in whichever order Bedrock refuses.
     for (let step = 0; step < 3 && !response.ok && response.status === 400; step += 1) {
       if (!parsed) break;
-      const error = await response.text();
+      const error = await boundedAwsText(response);
       if (!strictRelaxed && /strict tools/iu.test(error) && fitStrictTools(parsed, true)) {
         strictRelaxed = true;
         if (strictKey) {
@@ -634,7 +654,7 @@ export function bedrockChatFetch(
       response = await send(url, init, body);
     }
     if (response.ok) return openAIShaped(response);
-    return openAIShaped(response, await response.text());
+    return openAIShaped(response, await boundedAwsText(response));
   };
   return wrapped as typeof globalThis.fetch;
 }
@@ -696,7 +716,7 @@ async function controlPlaneGet(
     ),
     signal: AbortSignal.timeout(10_000),
   });
-  const text = await response.text();
+  const text = await (response.ok ? response.text() : boundedAwsText(response));
   if (!response.ok) {
     let message = "";
     try {

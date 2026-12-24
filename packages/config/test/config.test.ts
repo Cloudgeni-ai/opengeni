@@ -2057,6 +2057,25 @@ describe("sandbox preparation profiles", () => {
     expect(retries).toEqual(["NATS:1/4:0", "NATS:2/4:0"]);
   });
 
+  test("reports a startup dependency that neither answers nor fails", async () => {
+    const waited: string[] = [];
+    let answer: (value: string) => void = () => {};
+    const connected = retryStartupDependency(
+      "NATS",
+      () => new Promise<string>((resolve) => (answer = resolve)),
+      {
+        waitingReportMs: 5,
+        onWaiting: ({ label }) => {
+          waited.push(label);
+          if (waited.length === 2) answer("connected");
+        },
+      },
+    );
+    expect(await connected).toBe("connected");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(waited).toEqual(["NATS", "NATS"]);
+  });
+
   test("throws the final startup dependency error after all attempts fail", async () => {
     let calls = 0;
     await expect(

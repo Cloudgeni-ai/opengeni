@@ -2031,8 +2031,10 @@ over all pods. A transaction that finds none free waits, which
 `opengeni_database_pooler_clients_waiting` and
 `opengeni_database_pooler_wait_seconds_total` show. A client that has waited 3 s
 gets one of a small reserve, an eighth of `poolSize` on top of it: some
-transactions need a second connection before they end, and without a reserve
-they could block each other when they hold the whole pool. During a rollout the
+transactions need a second connection before they end, and the reserve lets them
+finish when they hold the whole pool. When they hold the reserve as well (108 at
+the same moment by default), they wait for each other until PgBouncer ends the
+waiting ones after 2 minutes. During a rollout the
 old and the new pooler both hold connections, so `max_connections` needs room
 for twice `poolSize` and its reserve, plus the direct connections (Temporal
 alone holds about 45). Without it the new pooler gets none and transactions fail
@@ -2053,14 +2055,38 @@ beside PgBouncer reads the same files, finds the password PostgreSQL accepts
 and hands it to PgBouncer. Clients whose login is refused meanwhile switch and
 retry as they do on a direct connection.
 
-**Restarts.** On a planned restart or rollout the next pod serves first. The
-old one then closes its clients' connections between transactions, starts no
-further ones and lets those that run finish, within
-`terminationGracePeriodSeconds`. A transaction that had not begun opens again
-elsewhere; one still running when that time is up fails. If the pod is lost
-instead, the transactions it carried fail, as when PostgreSQL closes a
-connection, and clients reconnect to its replacement. Until it runs, no pooled
-transaction can start.
+**Restarts.** A stopping pod first waits until another one serves, then closes
+its clients' connections between transactions, starts no further ones and lets
+those that run finish. A transaction that had not begun opens again elsewhere,
+unless it has already waited more than 5 seconds for a connection (a full pool):
+then it fails with `CONNECTION_CLOSED`.
+A single statement outside a transaction can meet the closing connection and
+fail with `CONNECTION_CLOSED`: 2 of about 5,460 did in one measured rollout.
+Nobody can tell whether such a statement ran, so it is not repeated.
+
+- **Rollout:** the next pod is ready before the old one stops.
+- **Eviction** (a node drain or upgrade): the replacement starts only when the
+  old pod has been told to stop. Until it serves, the old pod keeps serving, new
+  connections included, for up to `terminationGracePeriodSeconds` minus 30 s (60 s
+  by default). If scheduling, pulling the images and starting take longer, no
+  pooled transaction can start from then until the replacement serves. Raise the
+  setting, or run two pods.
+- **Lost pod or node:** the transactions it carried fail, as when PostgreSQL
+  closes a connection. With one pod, no pooled transaction can start until its
+  replacement runs.
+
+The last 30 s of `terminationGracePeriodSeconds` are for the move itself: closing
+idle clients takes up to 10 s, and the pooler gets its final stop signal 10 s
+before the end. So when the replacement serves only at the end of the wait, a
+transaction still running after the clients have moved has about 5 to 10 s left.
+One that runs longer fails.
+
+**Two pods.** `pgbouncer.replicas=2` keeps one pooler serving through an eviction
+and the loss of a node. Each has its own pool: up to twice `poolSize` and its
+reserve in normal running, and three times during a rollout. With the default
+`poolSize` of 96 that is 216 and 324 connections instead of 108 and 216. Clients
+spread over the pods by chance, so half the `poolSize` each is only enough when
+the peak is well below it.
 
 **TLS.** The pooler uses the `sslmode` of `OPENGENI_DATABASE_URL` towards
 PostgreSQL. For `verify-ca` and `verify-full`, name a Secret with the CA in
@@ -4603,8 +4629,18 @@ config-only upgrade keeps the chain, and a `helm upgrade` to an older image
 keeps the newer build's assets. `helm rollback` does not render again: it
 re-applies the earlier revision's stored manifest, including that revision's
 chain, so tabs already on the newer build lose its assets and rely on the
-reload described below. When asset continuity matters, prefer `helm upgrade`
-with the older tag over `helm rollback`.
+reload described below.
+
+Still roll back with `helm rollback`, not with a `helm upgrade` to the older
+tag. The chart's database job is a `post-install,pre-upgrade` hook, so
+`helm rollback` doesn't run it, while the upgrade runs the older release's
+migrations and role provisioning against the newer database. That can leave
+both releases failing their startup permission checks. A deployment tool that
+applies the older tag as an upgrade does the same. `helm rollback` doesn't
+undo database changes either: use it only to return to the release just
+before, and only when the notes for the newer release don't rule it out.
+Otherwise fix forward or restore the backup from before the upgrade
+([self-hosting guide](self-hosting.md#roll-back)).
 
 Offline renders (`helm template`, client dry runs) cannot look up, so they
 carry nothing and render the web Deployment exactly as before unless
@@ -6007,6 +6043,18 @@ screen-control consent. Input from a socket that a reconnect replaced is
 dropped. Roll out the API before, or together with, the relay: a relay that
 enforces `mode` drops keystrokes from terminal tokens an older API minted as
 `view` until the viewer refreshes its token.
+
+### Connection lifetime on the relay
+
+The relay ends a connection when its token expires, unless the token was renewed
+on the open connection. This covers every agent, and every viewer whose token says
+its client renews. An agent presents each replaced credential, and a current web
+client renews about halfway to the expiry through the API, which runs the same
+access check as opening a stream. Any rollout order works. An agent without
+in-connection renewal is disconnected at expiry and connects again. A viewer
+whose client or API predates renewal keeps its connection beyond the expiry.
+`opengeni_relay_expired_disconnects_total` counts the connections that ended this
+way.
 
 ### Runtime-secret keys
 
