@@ -41,6 +41,7 @@ import type { NativeInteractiveBlock } from "./markdown";
 import { fontStyle, useNativeTimelineTheme, type NativeTimelineTheme } from "./theme";
 import { LabelText } from "./label-text";
 import { isDeletedArtifactError } from "./deleted-artifact";
+export { isDeletedArtifactError } from "./deleted-artifact";
 import { touchTargetSlop, MIN_TOUCH_TARGET } from "./touch-target";
 
 export type NativePreviewClient = Pick<
