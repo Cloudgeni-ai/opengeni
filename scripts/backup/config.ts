@@ -7,9 +7,22 @@ import { resolve } from "node:path";
  * to restic every night. In key order, unchanged rows stay byte-identical.
  * The key should lead with the columns of an existing btree index, so the rows
  * stream from the index without sorting the whole table.
+ *
+ * An index read in key order visits the table's pages out of their physical
+ * order, so one stream is bound by read latency. With the database's `streams`
+ * above one, each ordered table's key range is split at sampled key values and
+ * up to `streams` range reads run at once inside the same snapshot, joined back
+ * in key order: the stored bytes are the same as with one stream. Splitting
+ * needs every key column NOT NULL; otherwise the table is read in one stream.
  */
 export type OrderedTable = { table: string; key: string[] };
-export type DatabaseConfig = { name: string; service: string; orderedTables: OrderedTable[] };
+export type DatabaseConfig = {
+  name: string;
+  service: string;
+  orderedTables: OrderedTable[];
+  /** Range reads of the ordered tables that run at once (1 to 32). */
+  streams: number;
+};
 export type BackupConfig = {
   /** Restic repository, for example `s3:https://host/bucket/prefix` or `/srv/backups`. */
   repository: string;
@@ -94,11 +107,19 @@ function orderedTables(value: unknown): OrderedTable[] {
     const key = item.key.map((column: unknown) => text(column, "key column"));
     if (!key.every((column) => sqlName.test(column)) || new Set(key).size !== key.length)
       throw Error(`Invalid key for ${table}`);
+    if (item.streams !== undefined)
+      throw Error(`streams is set per database, not per ordered table (${table})`);
     return { table, key };
   });
   if (new Set(tables.map((t) => t.table)).size !== tables.length)
     throw Error("Duplicate ordered table");
   return tables;
+}
+function streams(value: unknown): number {
+  if (value === undefined) return 1;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > 32)
+    throw Error("streams must be an integer from 1 to 32");
+  return value;
 }
 
 export function parseConfig(value: unknown): BackupConfig {
@@ -122,7 +143,12 @@ export function parseConfig(value: unknown): BackupConfig {
     if (!identifier.test(name) || !identifier.test(service))
       throw Error("Database and libpq service names must be simple identifiers");
     if (name === "roles") throw Error("'roles' is reserved for the roles script");
-    return { name, service, orderedTables: orderedTables(db.orderedTables) };
+    return {
+      name,
+      service,
+      orderedTables: orderedTables(db.orderedTables),
+      streams: streams(db.streams),
+    };
   });
   if (new Set(databases.map((db) => db.name)).size !== databases.length)
     throw Error("Duplicate database name");

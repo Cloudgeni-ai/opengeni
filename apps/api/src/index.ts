@@ -54,6 +54,8 @@ import {
   installCpuSamplingSignal,
   installEventLoopBlockLog,
   logStartupDependencyRetry,
+  logStartupDependencyWaiting,
+  type StartupDependencyWaitingEvent,
   traceClientCalls,
   traceFetch,
   type Observability,
@@ -393,7 +395,11 @@ export async function startApi(options: StartApiOptions = {}) {
   });
   let bus: Awaited<ReturnType<typeof createNatsEventBus>> | undefined;
   let workflowClient: Awaited<ReturnType<typeof createTemporalWorkflowClient>> | undefined;
-  const retryOptions = startupRetryOptions(settings);
+  const retryOptions = {
+    ...startupRetryOptions(settings),
+    onWaiting: (event: StartupDependencyWaitingEvent) =>
+      logStartupDependencyWaiting(observability, event),
+  };
   const onRetry = (event: Parameters<typeof logStartupDependencyRetry>[1]) =>
     logStartupDependencyRetry(observability, event);
   const databasePosture = {

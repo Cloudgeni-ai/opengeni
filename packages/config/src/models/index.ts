@@ -3,6 +3,7 @@ export {
   type DeploymentAzureOpenAIIdentity,
   deploymentAzureOpenAIIdentityCredential,
   deploymentAzureOpenAIIdentityAllowsEndpoint,
+  usesHostManagedAzureIdentity,
   azureOpenAIDeploymentIdentityAvailable,
 } from "./azure-identity";
 export { bedrockModelPricing } from "./bedrock-provider";

@@ -1047,7 +1047,7 @@ describe("refresh writers and request custody of both scopes", () => {
   test("an organization administrator claims a refresh under the organization's own authority and stores the plan on that lease", async () => {
     const { claimSubscriptionRefreshAsAdministrator, withSubscriptionRefreshLease } =
       await import("../src/subscription-core/refresh-lease");
-    const { setSubscriptionAdministrationSubject } =
+    const { resolveSubscriptionAdministration, setSubscriptionAdministrationSubject } =
       await import("../src/subscription-core/account-administrator");
     const org = await organization();
     const sharedId = await sharedConnection(org, "org-plan");
@@ -1060,6 +1060,10 @@ describe("refresh writers and request custody of both scopes", () => {
         ${shared.admin.json({ modelCooldowns: { "pro-model": { until: "2999-01-01T00:00:00Z" } } })},
         1, 1)`;
     const refresh = async (subjectId: string, generation: number, plan: string | null) => {
+      const administration = await resolveSubscriptionAdministration({
+        accountId: org.accountId,
+        subjectId,
+      });
       const result = await withSubscriptionRefreshLease(
         client.db,
         {
@@ -1071,7 +1075,7 @@ describe("refresh writers and request custody of both scopes", () => {
         generation,
         (request) =>
           withRlsContext(client.db, { accountId: org.accountId, workspaceId: null }, async (tx) => {
-            await setSubscriptionAdministrationSubject(tx, { accountId: org.accountId, subjectId });
+            await setSubscriptionAdministrationSubject(tx, administration);
             return await claimSubscriptionRefreshAsAdministrator(
               tx,
               sharedId,

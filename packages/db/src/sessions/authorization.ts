@@ -1,4 +1,5 @@
 import type {
+  Permission,
   SessionAgentAccess,
   SessionMemoryScope,
   SessionScopeSubjectId,
@@ -22,6 +23,7 @@ import {
 } from "../private-subject";
 import type { SlackInteraction } from "../slack/installations";
 import { initiatorFromStorage } from "../turn-initiator";
+import { normalizeWorkspaceMembershipPermissions } from "../workspace-membership-permissions";
 
 /** The stored audience of a chat this request can already see, or null. */
 export async function getVisibleSessionTenancyVisibility(
@@ -275,6 +277,13 @@ export type SessionAuthorizationCallerFacts = {
     initiatorContext: TurnInitiatorContext;
     initiatingHumanSubjectId: string | null;
     /**
+     * The person this turn works for, with what their membership of the
+     * workspace lets them do now: nothing once they have left it. Null when the
+     * turn works for no person, or for one who never had a membership here
+     * (their own Personal workspace, or a person only a host's token names).
+     */
+    person: { subjectId: string; permissions: Permission[] } | null;
+    /**
      * Whose private things this request may read: the person the turn works
      * for, or null when it works for nobody or they have left the workspace.
      */
@@ -294,6 +303,37 @@ export type SessionAuthorizationFacts = {
   /** Present only when a caller attempt was named. */
   caller: SessionAuthorizationCallerFacts | null;
 };
+
+/**
+ * The person a turn works for, with what they may do here now. Somebody who has
+ * left by the rule of `privateSubjectSql` (removed from the workspace, or
+ * suspended or offboarded by the organization) holds nothing, whatever a
+ * membership row still says. Null for someone without a row who hasn't left: an
+ * external person in their own Personal workspace, and a person only a host's
+ * signed token names, whose access that host decides.
+ */
+function turnPerson(
+  row: {
+    turn_initiating_human_subject_id: string | null;
+    turn_initiator_kind: string | null;
+    turn_initiator_subject_id: string | null;
+    person_subject_id: string | null;
+    person_permissions: unknown;
+  },
+  privateSubject: PrivateSubjectId | null,
+): { subjectId: string; permissions: Permission[] } | null {
+  const subjectId =
+    row.turn_initiating_human_subject_id ??
+    (row.turn_initiator_kind === "subject" ? row.turn_initiator_subject_id : null);
+  if (!subjectId || !/^(user|external_user):/.test(subjectId)) return null;
+  if (privateSubject === null) return { subjectId, permissions: [] };
+  return row.person_subject_id
+    ? {
+        subjectId,
+        permissions: normalizeWorkspaceMembershipPermissions(row.person_permissions),
+      }
+    : null;
+}
 
 /**
  * Everything session authorization reads, in one scoped statement: the target
@@ -369,6 +409,8 @@ export async function getSessionAuthorizationFactsBatch(
       turn_initiating_human_subject_id: string | null;
       turn_private_subject: string | null;
       turn_link_snapshot: unknown;
+      person_subject_id: string | null;
+      person_permissions: unknown;
     }>(
       scopedDb,
       sql`
@@ -408,7 +450,9 @@ export async function getSessionAuthorizationFactsBatch(
             subjectId: sql`coalesce(turn.initiating_human_subject_id,
               case when turn.initiator_kind = 'subject' then turn.initiator_subject_id end)`,
           })} end as turn_private_subject,
-          link.canonical_snapshot as turn_link_snapshot
+          link.canonical_snapshot as turn_link_snapshot,
+          person.subject_id as person_subject_id,
+          person.permissions as person_permissions
         from unnest(array[${sql.join(
           requestedSessionIds.map((id) => sql`${id}`),
           sql`, `,
@@ -446,6 +490,13 @@ export async function getSessionAuthorizationFactsBatch(
           on link.account_id = turn.account_id
           and link.workspace_id = turn.workspace_id
           and link.turn_id = turn.id
+        left join ${schema.workspaceMemberships} person
+          on person.workspace_id = turn.workspace_id
+          and person.subject_id = coalesce(
+            turn.initiating_human_subject_id,
+            case when turn.initiator_kind = 'subject' then turn.initiator_subject_id end
+          )
+          and (person.subject_id like 'user:%' or person.subject_id like 'external\\_user:%')
       `,
     );
     const results = new Map<string, SessionAuthorizationFacts>();
@@ -526,6 +577,7 @@ export async function getSessionAuthorizationFactsBatch(
           ),
           initiatorContext,
           initiatingHumanSubjectId: row.turn_initiating_human_subject_id ?? null,
+          person: turnPerson(row, privateSubject),
           privateSubject,
         };
       }

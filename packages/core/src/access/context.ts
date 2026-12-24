@@ -80,6 +80,7 @@ import {
 } from "./permission-checks";
 import { AuthenticationRequiredRefusal, ClassifiedRefusal } from "./permission-refusal";
 import { serviceInitiatorFromHeaders } from "./service-initiator";
+import { carryTurnPersonLimit } from "./turn-person";
 
 const accessContextByRequest = new WeakMap<Request, Promise<AccessContext | null>>();
 
@@ -201,6 +202,15 @@ export async function requireFreshAccessGrant(
   const context = await resolveAccessContext(c, deps);
   if (!context) {
     throw await authenticationRequired(c, deps);
+  }
+  const inWorkspace = (candidate: AccessGrant) => candidate.workspaceId === workspaceId;
+  const agent = context.workspaceGrants.find(
+    (candidate) => inWorkspace(candidate) && candidate.principalKind === "agent_attempt",
+  );
+  if (agent) {
+    // A fresh copy of an agent's token knows nothing of its turn's person.
+    const entered = await accessContextByRequest.get(c.req.raw);
+    carryTurnPersonLimit(entered?.workspaceGrants.find(inWorkspace), agent);
   }
   return (await accessGrantAuthorization(context, deps, workspaceId, permission)).grant;
 }

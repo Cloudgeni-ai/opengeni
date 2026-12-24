@@ -11,7 +11,10 @@ import {
 import { rawRows, withRlsContext } from "../src/database";
 import { decryptEnvironmentValue, encryptEnvironmentValue } from "../src/environment-crypto";
 import { nestedPostgresSqlState } from "../src/persistence-errors";
-import { setSubscriptionAdministrationSubject } from "../src/subscription-core/account-administrator";
+import {
+  resolveSubscriptionAdministration,
+  setSubscriptionAdministrationSubject,
+} from "../src/subscription-core/account-administrator";
 import { disconnectSubscriptionCoreConnection } from "../src/subscription-core/connections";
 import {
   claimSubscriptionRefreshAsAdministrator,
@@ -502,12 +505,13 @@ describe.skipIf(!real)("subscription refresh lease", () => {
 
   test("an administrator demoted during the call loses access, not the connection's new token", async () => {
     const state = await fixture();
+    const administration = await resolveSubscriptionAdministration({
+      accountId: state.accountId,
+      subjectId: state.subjectId,
+    });
     const scoped = <T>(use: Parameters<typeof withRlsContext<T>>[2]) =>
       withRlsContext(one.db, { accountId: state.accountId, workspaceId: null }, async (tx) => {
-        await setSubscriptionAdministrationSubject(tx, {
-          accountId: state.accountId,
-          subjectId: state.subjectId,
-        });
+        await setSubscriptionAdministrationSubject(tx, administration);
         return await use(tx);
       });
     const asAdministrator = (generation: number, during: () => Promise<unknown>) =>
@@ -677,12 +681,13 @@ describe.skipIf(!real)("subscription refresh lease", () => {
 
   test("the previous release's administrator read refuses a leased connection only when about to refresh it", async () => {
     const state = await fixture();
+    const administration = await resolveSubscriptionAdministration({
+      accountId: state.accountId,
+      subjectId: state.subjectId,
+    });
     const previousRead = (locking: boolean) =>
       withRlsContext(two.db, { accountId: state.accountId, workspaceId: null }, async (tx) => {
-        await setSubscriptionAdministrationSubject(tx, {
-          accountId: state.accountId,
-          subjectId: state.subjectId,
-        });
+        await setSubscriptionAdministrationSubject(tx, administration);
         if (locking)
           await tx.execute(sql`select pg_advisory_xact_lock(
             hashtextextended(${`subscription-refresh:${state.connectionId}`}, 0))`);
