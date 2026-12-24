@@ -97,6 +97,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/event-triggers/deliveries.ts",
   "packages/db/src/event-triggers/dispatch.ts",
   "packages/db/src/event-triggers/inbound-events.ts",
+  "packages/db/src/event-triggers/inbox-notices.ts",
   "packages/db/src/event-triggers/occurrences.ts",
   "packages/db/src/event-triggers/rows.ts",
   "packages/db/src/event-triggers/sources.ts",
