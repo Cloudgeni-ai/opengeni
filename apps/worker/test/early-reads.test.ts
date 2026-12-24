@@ -75,3 +75,26 @@ test("a group reports the first failure in list order, once nothing runs any mor
   await group;
   expect(outcome).toBe(first);
 });
+
+test("an answer too old to use is let go, though the turn still holds its reads", async () => {
+  let reads = 0;
+  let answer: WeakRef<object> | undefined;
+  const read = new EarlyRead(async () => {
+    reads += 1;
+    const value = { rows: Array.from({ length: 1_000 }, (_, index) => ({ index })) };
+    answer ??= new WeakRef(value);
+    return value;
+  }).start();
+  await (async () => expect((await read.take()).rows).toHaveLength(1_000))();
+  await Bun.sleep(EARLY_READ_MAX_AGE_MS + 100);
+  for (let round = 0; round < 20 && answer!.deref(); round += 1) {
+    Bun.gc(true);
+    await Bun.sleep(5);
+  }
+  expect(answer!.deref()).toBeUndefined();
+  // Started once, however long ago; a step that asks now reads for itself.
+  read.start();
+  expect(reads).toBe(1);
+  expect((await read.take()).rows).toHaveLength(1_000);
+  expect(reads).toBe(2);
+});

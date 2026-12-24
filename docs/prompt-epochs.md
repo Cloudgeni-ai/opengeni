@@ -125,6 +125,11 @@ any of them when the request would pass 128 tools
 (`PROMPT_EPOCH_MAX_TOOLS_WITH_KEPT`), the most OpenAI accepts. Kept tools never
 add text the epoch has not sent before.
 
+Most chats of a release send the same system text and tools. A worker holds an
+equal prefix once, as one frozen object that all its running turns share
+(`promptEpochPrefixFromStored`), and the same holds for the instructions a turn
+renders. Never keep a stored epoch's row for a whole run: its texts are a copy.
+
 Only text and order come from the epoch, and parameters the current ones
 only widen. Which tools can run and what they accept is always the current
 turn's.

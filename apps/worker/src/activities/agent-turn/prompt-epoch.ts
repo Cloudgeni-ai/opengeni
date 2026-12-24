@@ -20,6 +20,7 @@ import {
   type PromptEpochTool,
   type SkillCatalogDescriptor,
 } from "@opengeni/runtime";
+import { sharedJson } from "@opengeni/tool-gateway";
 
 /**
  * One attempt's access to its session's prompt epoch (docs/prompt-epochs.md).
@@ -58,6 +59,11 @@ export function promptEpochToolsText(tools: readonly PromptEpochTool[]): string 
   return JSON.stringify(tools);
 }
 
+/**
+ * The prefix a stored epoch sends: the process's one frozen object for it.
+ * Most chats of a release have the same system text and tools, and every
+ * running turn holds its prefix until it ends.
+ */
 export function promptEpochPrefixFromStored(epoch: SessionPromptEpoch): PromptEpochPrefix | null {
   let tools: unknown;
   try {
@@ -76,12 +82,28 @@ export function promptEpochPrefixFromStored(epoch: SessionPromptEpoch): PromptEp
     )
   )
     return null;
-  return {
+  return sharedJson({
     instructions: epoch.instructions,
     ...(epoch.anthropicSystemSplit !== undefined
       ? { anthropicSystemSplit: epoch.anthropicSystemSplit }
       : {}),
     tools: tools as PromptEpochTool[],
+  });
+}
+
+/**
+ * What a run keeps of its epoch: not the row, whose texts would be one more
+ * copy of the prefix for as long as the run lasts.
+ */
+type SettledPromptEpoch = Pick<SessionPromptEpoch, "generation" | "tools"> & {
+  prefix: PromptEpochPrefix | null;
+};
+
+function settledPromptEpoch(stored: SessionPromptEpoch): SettledPromptEpoch {
+  return {
+    generation: stored.generation,
+    tools: stored.tools,
+    prefix: promptEpochPrefixFromStored(stored),
   };
 }
 
@@ -142,15 +164,13 @@ export function createPromptEpochBinding(input: {
   return {
     resolver: () => {
       // undefined: not settled yet; null: this run sends requests as rendered.
-      let epoch: SessionPromptEpoch | null | undefined;
+      let epoch: SettledPromptEpoch | null | undefined;
       // False once the store declined a write (a fenced-out attempt).
       let extensible = true;
       let previous: Promise<unknown> = Promise.resolve();
-      // The settled epoch's prefix, parsed once and again only when it grows.
-      let parsed: { epoch: SessionPromptEpoch; prefix: PromptEpochPrefix | null } | undefined;
       const resolve = async (fresh: PromptEpochPrefix): Promise<PromptEpochPrefix | null> => {
         if (epoch === undefined) {
-          epoch = await settle(input.db, {
+          const stored = await settle(input.db, {
             ...scope,
             ...fence,
             fresh: {
@@ -169,11 +189,10 @@ export function createPromptEpochBinding(input: {
             input.onError?.(error);
             return null;
           });
+          epoch = stored && settledPromptEpoch(stored);
         }
-        if (!epoch) return null;
-        if (parsed?.epoch !== epoch) parsed = { epoch, prefix: promptEpochPrefixFromStored(epoch) };
-        const prefix = parsed.prefix;
-        if (!prefix) return null;
+        const prefix = epoch?.prefix;
+        if (!epoch || !prefix) return null;
         const tools = extendPromptEpochTools(prefix.tools, fresh.tools);
         if (!tools || !extensible) return prefix;
         // The grown list sends this request's bytes exactly as `prefix` does,
@@ -186,7 +205,7 @@ export function createPromptEpochBinding(input: {
             expectedTools: epoch.tools,
             tools: promptEpochToolsText(tools),
           });
-          if (extended) epoch = extended;
+          if (extended) epoch = settledPromptEpoch(extended);
           else extensible = false;
         } catch (error) {
           input.onError?.(error);
