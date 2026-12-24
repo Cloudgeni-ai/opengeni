@@ -338,6 +338,15 @@ staging deploys use the newest fully green `main` SHA as before.
 - **Run a pass now:** `gh workflow run merge-batcher.yml`.
 - **Stop landing:** set `MERGE_BATCHER` to anything else. Nothing is lost: the
   queue is the labels, and a leftover `batch/<id>` branch is rebuilt later.
+- **See how much of GitHub's request quota is left:** each pass ends its log
+  with a `GitHub API:` line: the REST and GraphQL requests it sent and what is
+  left of the App's hourly quota for each. A pass reads the queued PRs' checks,
+  files and notices several PRs per GraphQL query, so its requests barely grow
+  with the queue. What GraphQL does not answer in full is read over REST.
+- **When GitHub's rate limit refuses a request:** the pass waits if the limit
+  resets within its time, and after more than a minute's wait looks at
+  everything again. Otherwise it ends with a warning that says when the limit
+  resets, and the first pass after that goes on. Nothing is lost.
 - **Run one batch at a time:** set `MERGE_BATCHER_CONCURRENT_BATCHES` to `1`.
   A pass that finds the running batch still testing cancels a second batch
   already built on it; if the running batch lands in that pass, the second

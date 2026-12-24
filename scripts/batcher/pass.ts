@@ -1,7 +1,9 @@
 import {
   GitHubError,
+  GitHubRateLimitError,
   isTransientGitHubFailure,
   refusesRetry,
+  type CheckSummary,
   type CommitSummary,
   type GitHub,
   type PullFile,
@@ -190,8 +192,23 @@ async function observe(ctx: Context): Promise<Observation> {
     }
   }
   const testing = new Set(candidates.flatMap((b) => b.manifest.members.map((m) => m.number)));
-  for (const pull of await gh.queuedPulls(QUEUE_LABEL)) {
-    if (pull.draft) continue;
+  const queued = (await gh.queuedPulls(QUEUE_LABEL)).filter((pull) => !pull.draft);
+  // Read for all PRs at once, and anew each time: GitHub's request quota does
+  // not allow a few requests for each queued PR.
+  const own = queued.filter((pull) => pull.sameRepository);
+  const checks = await gh.checks(
+    own.map((pull) => pull.headSha),
+    PR_CHECK,
+  );
+  const judged = new Map(own.map((pull) => [pull.number, judge(pull, checks, testing)]));
+  const changedFiles = await gh.changedFiles(
+    own.filter((pull) => judged.get(pull.number)!.green).map((pull) => pull.number),
+  );
+  const noted = await parkNoted(
+    gh,
+    own.filter((pull) => judged.get(pull.number)!.mayBeParked && !ctx.conflicted.has(pull.headSha)),
+  );
+  for (const pull of queued) {
     if (pull.autoMergeAt !== null) ctx.autoMerge.set(pull.number, pull.id);
     const queuedAt = Math.min(
       ...[pull.labeledAt, pull.autoMergeAt].filter((t): t is number => t !== null),
@@ -200,12 +217,11 @@ async function observe(ctx: Context): Promise<Observation> {
       pulls.push(forkPull(pull, queuedAt));
       continue;
     }
-    const check = await gh.check(pull.headSha, PR_CHECK);
-    const ownRun = check?.workflow === PR_WORKFLOW && check.runHeadSha === pull.headSha;
-    const current = ownRun && check?.status === "completed";
-    const green = current && check?.conclusion === "success";
-    const version = pull.headRef === VERSION_BRANCH;
-    const changed = green ? await gh.pullFiles(pull.number) : [];
+    const { check, ownRun, current, green, version, conflicting, unsettled } = judged.get(
+      pull.number,
+    )!;
+    // Null when it changes too many files to list.
+    const changed = green ? (changedFiles.get(pull.number) ?? null) : [];
     const files = changed?.flatMap((f) => (f.previous ? [f.path, f.previous] : [f.path])) ?? null;
     const added = numberedFiles(
       (changed ?? []).filter((f) => ADDED.has(f.status)).map((f) => f.path),
@@ -222,15 +238,9 @@ async function observe(ctx: Context): Promise<Observation> {
     // Each time main moves, GitHub takes a moment to work out whether a PR
     // still conflicts. A head already told that it does stays skipped
     // meanwhile; one in a running batch merged cleanly since, so it stays there.
-    const conflicting = pull.mergeable === "CONFLICTING" && !version;
-    const unsettled = pull.mergeable === "UNKNOWN" && !version;
     let parked: QueuedPull["parked"] = null;
     if (ctx.conflicted.has(pull.headSha)) parked = { reason: CONFLICTING, noted: true };
-    else if (
-      (conflicting || (unsettled && !testing.has(pull.number))) &&
-      (await parkNoted(gh, pull.number, pull.headSha))
-    )
-      parked = { reason: CONFLICTING, noted: true };
+    else if (noted.has(pull.number)) parked = { reason: CONFLICTING, noted: true };
     else if (conflicting && pull.headRef === PRODUCTION_BRANCH)
       parked = { reason: CONFLICTING, noted: false };
     // Leaving the running batch, it is regenerated in the next pass.
@@ -337,6 +347,27 @@ async function observe(ctx: Context): Promise<Observation> {
   return { now, mainSha, pulls, batches };
 }
 
+/** What a queued PR's check on its head and its mergeability say about it. */
+function judge(pull: PullSummary, checks: Map<string, CheckSummary | null>, testing: Set<number>) {
+  const check = checks.get(pull.headSha) ?? null;
+  const ownRun = check?.workflow === PR_WORKFLOW && check.runHeadSha === pull.headSha;
+  const current = ownRun && check.status === "completed";
+  const version = pull.headRef === VERSION_BRANCH;
+  const conflicting = pull.mergeable === "CONFLICTING" && !version;
+  const unsettled = pull.mergeable === "UNKNOWN" && !version;
+  return {
+    check,
+    ownRun,
+    current,
+    green: current && check.conclusion === "success",
+    version,
+    conflicting,
+    unsettled,
+    /** Whether it may have been told that this head conflicts with main. */
+    mayBeParked: conflicting || (unsettled && !testing.has(pull.number)),
+  };
+}
+
 /** A queued PR from a fork, which only leaves the queue: it is told so and not looked at further. */
 function forkPull(pull: PullSummary, queuedAt: number): QueuedPull {
   return {
@@ -412,6 +443,7 @@ async function stuckRun(ctx: Context, now: number, summary: RunSummary): Promise
     const finished = { ...summary, status: "completed", conclusion: last.conclusion };
     return failedRun(finished) ? { ...finished, final: true } : finished;
   } catch (error) {
+    if (error instanceof GitHubRateLimitError) throw error;
     ctx.log(`Could not tell whether GitHub will start ${summary.url}: ${String(error)}`);
     return summary;
   }
@@ -428,6 +460,7 @@ async function withFailedJobs(ctx: Context, runs: Batch["runs"]): Promise<Batch[
       try {
         return { ...summary, failedJobs: await ctx.gh.failedJobs(summary.id, summary.attempt) };
       } catch (error) {
+        if (error instanceof GitHubRateLimitError) throw error;
         ctx.log(`Could not list the failed jobs of ${summary.url}: ${String(error)}`);
         return { ...summary, failedJobs: null };
       }
@@ -497,6 +530,7 @@ async function sameTree(
         same[member.number] = head;
       }
     } catch (error) {
+      if (error instanceof GitHubRateLimitError) throw error;
       ctx.log(`Could not recheck #${member.number}'s new head: ${String(error)}`);
     } finally {
       await gh.deleteBranch(scratch);
@@ -521,13 +555,21 @@ async function eject(ctx: Context, number: number, reason: string) {
   if (autoMerge) await ctx.gh.disableAutoMerge(autoMerge);
 }
 
-/** Whether a PR was already told that this head conflicts with main and is skipped. */
-async function parkNoted(gh: GitHub, number: number, headSha: string): Promise<boolean> {
+/** Which of these PRs were already told that this head conflicts with main and is skipped. */
+async function parkNoted(
+  gh: GitHub,
+  pulls: { number: number; headSha: string }[],
+): Promise<Set<number>> {
   // A notice for a head is newer than that head, give or take a skewed
   // commit date (a commit's date is set by whoever made it).
-  const since = (await gh.commit(headSha)).date - COMMIT_DATE_SKEW_MS;
-  const marker = conflictMarker(headSha);
-  return (await gh.commentBodies(number, since)).some((body) => body.includes(marker));
+  const comments = await gh.commentsSinceHead(pulls, COMMIT_DATE_SKEW_MS);
+  return new Set(
+    pulls
+      .filter(({ number, headSha }) =>
+        comments.get(number)?.some((body) => body.includes(conflictMarker(headSha))),
+      )
+      .map((pull) => pull.number),
+  );
 }
 
 /**
@@ -550,7 +592,7 @@ async function park(ctx: Context, number: number, headSha: string, reason: strin
     );
     return;
   }
-  if (await parkNoted(ctx.gh, number, headSha)) return;
+  if ((await parkNoted(ctx.gh, [{ number, headSha }])).size) return;
   ctx.log(`Skipping #${number} until it merges main cleanly: ${reason}`);
   await ctx.gh.comment(
     number,
@@ -663,6 +705,8 @@ async function moveMigrations(ctx: Context, number: number, paths: string[]) {
   try {
     await tryMoveMigrations(ctx, number, paths, manual);
   } catch (error) {
+    // Nothing else can be done now either: the pass waits or ends.
+    if (error instanceof GitHubRateLimitError) throw error;
     if (isTransientGitHubFailure(error)) {
       const detail =
         error instanceof GitHubError ? `GitHub answered ${error.status}` : String(error);
@@ -781,6 +825,8 @@ async function regenerateGenerated(ctx: Context, number: number) {
   try {
     await tryRegenerate(ctx, number, pull);
   } catch (error) {
+    // Nothing else can be done now either: the pass waits or ends.
+    if (error instanceof GitHubRateLimitError) throw error;
     if (isTransientGitHubFailure(error)) {
       const detail =
         error instanceof GitHubError ? `GitHub answered ${error.status}` : String(error);
@@ -1224,21 +1270,49 @@ export function describe(action: Action): string {
   }
 }
 
+type RunOptions = PassOptions & {
+  deadline: number;
+  dryRun?: boolean;
+  sleep?: (ms: number) => Promise<void>;
+};
+
 /**
- * Observe, decide and act until nothing is left to do now. Waits for the
- * batching window inside the pass when it ends before `deadline`.
+ * One pass. When GitHub's rate limit stops it and resets before `deadline`,
+ * the pass waits and starts over, looking at everything again, since what it
+ * read before the wait may have changed. Otherwise it fails with the
+ * GitHubRateLimitError and a later pass goes on.
  */
-export async function run(
-  gh: GitHub,
-  options: PassOptions & {
-    deadline: number;
-    dryRun?: boolean;
-    sleep?: (ms: number) => Promise<void>;
-  },
-): Promise<Action[]> {
-  const ctx = context(gh, options);
+export async function run(gh: GitHub, options: RunOptions): Promise<Action[]> {
+  const now = options.now ?? Date.now;
+  const log = options.log ?? ((line: string) => console.log(line));
   const sleep = options.sleep ?? ((ms: number) => Bun.sleep(ms));
   const done: Action[] = [];
+  for (;;) {
+    try {
+      await rounds(gh, options, sleep, done);
+      return done;
+    } catch (error) {
+      if (!(error instanceof GitHubRateLimitError) || error.resetAt > options.deadline) throw error;
+      log(
+        `GitHub's rate limit stopped the pass; starting over at ${new Date(error.resetAt).toISOString()}`,
+      );
+      await sleep(Math.max(0, error.resetAt - now()) + 1_000);
+    }
+  }
+}
+
+/**
+ * Observe, decide and act until nothing is left to do now, adding each action
+ * taken to `done`. Waits for the batching window inside the pass when it ends
+ * before `deadline`.
+ */
+async function rounds(
+  gh: GitHub,
+  options: RunOptions,
+  sleep: (ms: number) => Promise<void>,
+  done: Action[],
+) {
+  const ctx = context(gh, options);
   for (const branch of await gh.branches(BUILD_PREFIX))
     if (!options.dryRun) await gh.deleteBranch(branch.name);
   try {
@@ -1249,7 +1323,10 @@ export async function run(
         break;
       }
       for (const action of actions) ctx.log(`Plan: ${describe(action)}`);
-      if (options.dryRun) return actions;
+      if (options.dryRun) {
+        done.push(...actions);
+        return;
+      }
       let waitUntil: number | null = null;
       const unretryable = ctx.unretryable.size;
       const conflicted = ctx.conflicted.size;
@@ -1278,5 +1355,4 @@ export async function run(
   } finally {
     if (!options.dryRun) await markMembers(ctx);
   }
-  return done;
 }
