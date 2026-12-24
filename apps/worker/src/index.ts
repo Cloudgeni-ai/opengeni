@@ -27,6 +27,7 @@ import {
   type ReadinessPool,
   type RuntimeDatabaseDegradedListener,
   type RuntimeDatabasePostureOptions,
+  settleSubscriptionRefreshes,
 } from "@opengeni/db";
 import {
   createNatsEventBus,
@@ -144,6 +145,7 @@ import {
 import {
   armWorkerProcessExitDeadline,
   closeWithinBudget,
+  SUBSCRIPTION_REFRESH_SETTLE_MS,
   resolveWorkerShutdownTiming,
   runWorkerProcessEntrypoint,
   temporalWorkerShutdownOptions,
@@ -1389,7 +1391,12 @@ export async function createOpenGeniWorkerService(
           () => activeSignaler?.close(),
           () => activeOrchestrator?.close(),
           ...schedules.map((schedule) => () => schedule.close()),
-        ].map((close) => closeWithinBudget(close)),
+        ]
+          .map((close) => closeWithinBudget(close))
+          // A subscription token refresh outlives the turn that started it, and
+          // only this process holds the new token until it is stored. The
+          // host closes the database after this.
+          .concat(closeWithinBudget(settleSubscriptionRefreshes, SUBSCRIPTION_REFRESH_SETTLE_MS)),
       );
     },
     onReady: () => {
