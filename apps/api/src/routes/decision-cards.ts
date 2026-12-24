@@ -5,6 +5,7 @@ import {
   AnswerDecisionCardRequest,
   type DecisionCard,
   DecisionCardConflict,
+  type DecisionCardPriority,
   DecisionCardSettings,
   ListDecisionCardsResponse,
   UpdateDecisionCardRequest,
@@ -27,12 +28,12 @@ import {
   DecisionCardAnswerIdError,
   DecisionCardConflictError,
   DecisionCardNotFoundError,
-  DecisionCardPlaceError,
   getDecisionCard,
   getDecisionCardKeeper,
   listDecisionCardPlaces,
   listWorkspacesWithDecisionCards,
   type PlacedDecisionCardRow,
+  readDecisionStack,
   readPlacedDecisionCards,
   setDecisionCardKeeper,
   updateDecisionCardPlace,
@@ -95,6 +96,22 @@ async function requireOpenCard(
 
 async function presentOne(deps: ApiRouteDeps, card: PlacedDecisionCardRow): Promise<DecisionCard> {
   return presentDecisionCard(card, await decisionCardLabels(deps.db, [card]));
+}
+
+/** What an older client's place in the stack means now that a priority orders it. */
+async function priorityOfPlace(
+  deps: ApiRouteDeps,
+  person: { accountId: string; subjectId: string },
+  place: UpdateDecisionCardRequest["place"],
+): Promise<DecisionCardPriority | undefined> {
+  if (place === undefined) return undefined;
+  if (place === "top") return 5;
+  if (place === "bottom") return 1;
+  const other = "before" in place ? place.before : place.after;
+  const { entries } = await readDecisionStack(deps.db, person);
+  const found = entries.find((entry) => entry.cardId === other);
+  if (!found) throw new HTTPException(422, { message: `Card ${other} is not in this stack` });
+  return found.priority;
 }
 
 export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void {
@@ -188,13 +205,13 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
     }
     try {
       await requireOpenCard(deps, grant, { workspaceId, cardId, subjectId });
+      const person = { accountId: grant.accountId, subjectId };
       await updateDecisionCardPlace(deps.db, {
-        accountId: grant.accountId,
+        ...person,
         workspaceId,
         cardId,
-        subjectId,
         awayUntil,
-        placement: change.place,
+        priority: change.priority ?? (await priorityOfPlace(deps, person, change.place)),
       });
       const card = await getDecisionCard(deps.db, { workspaceId, cardId, subjectId });
       if (!card) throw new DecisionCardNotFoundError();
@@ -204,7 +221,7 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
     }
   });
 
-  // The person's own settings, in the organization the workspace belongs to.
+  // Kept for older clients: the keeper it stores no longer does anything.
   app.get("/v1/workspaces/:workspaceId/decision-card-settings", async (c) => {
     const subjectId = requirePerson(await requireAccessContext(c, deps), "decision cards");
     const grant = await requireAccessGrant(c, deps, c.req.param("workspaceId"), "sessions:read");
@@ -260,9 +277,6 @@ async function cardErrorResponse(
   }
   if (error instanceof DecisionCardAnswerIdError) {
     return c.json({ code: "DECISION_CARD_ANSWER_ID_USED", message: error.message }, 409);
-  }
-  if (error instanceof DecisionCardPlaceError) {
-    throw new HTTPException(422, { message: error.message });
   }
   if (error instanceof DecisionCardConflictError) {
     const conflict = await decisionCardConflict(deps.db, error, person);

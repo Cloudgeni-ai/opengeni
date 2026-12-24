@@ -8,6 +8,7 @@ import {
   DECISION_CARD_KEY_MAX_CHARS,
   DecisionCardContent,
   DecisionCardDraft,
+  DecisionCardPriority,
   SessionCardPostedPayload,
   SessionCardWithdrawnPayload,
   stableJson,
@@ -24,12 +25,9 @@ import {
   type DecisionCardAnswerRow,
   DecisionCardConflictError,
   DecisionCardNotFoundError,
-  DecisionCardPlaceError,
-  type DecisionCardPlacement,
   type DecisionCardRow,
   type DecisionStackEntry,
   decisionCardChatAudience,
-  getDecisionCardKeeper,
   getFilesForSubject,
   getMemberNotificationsAllowed,
   getSessionDecisionCard,
@@ -38,8 +36,8 @@ import {
   postDecisionCardInTransaction,
   readDecisionStack,
   readPlacedDecisionCards,
+  setDecisionCardPriorityInTransaction,
   settleDecisionCardInTransaction,
-  updateDecisionCardPlace,
   withdrawDecisionCardInTransaction,
   writeDecisionCardForAttempt,
 } from "@opengeni/db";
@@ -62,12 +60,6 @@ const SAID_SHOWN_CHARS = 500;
 
 const REPLACED = "The calling turn was replaced before the card was saved.";
 
-const place = z.union([
-  z.enum(["top", "bottom"]),
-  z.object({ before: z.string().uuid() }).strict(),
-  z.object({ after: z.string().uuid() }).strict(),
-]);
-
 /** How many calls at the same moment with one key are waited out. */
 const AT_ONCE = 16;
 
@@ -85,39 +77,28 @@ export function registerDecisionCardTool(input: {
   const { accountId, workspaceId } = grant;
   const { db } = deps;
 
-  /** Everything the agent may know about its person's stack, read once per call. */
+  /**
+   * Everything the agent may know about its person's stack: their cards from this
+   * workspace, never what waits for them in another one.
+   */
   const readStack = async (subjectId: string) => {
-    const scope = { accountId, subjectId };
-    const [{ entries }, keeper, audience] = await Promise.all([
-      readDecisionStack(db, scope),
-      getDecisionCardKeeper(db, scope),
+    const [{ entries }, audience] = await Promise.all([
+      readDecisionStack(db, { accountId, subjectId, workspaceId }),
       decisionCardChatAudience(db, { accountId, workspaceId, sessionId, subjectIds: [subjectId] }),
     ]);
     // What others in this chat could read must be theirs to read already: a
-    // shared chat learns only of cards from its workspace's shared chats.
-    const mayShow = (card: DecisionStackEntry): boolean =>
-      audience.private || (card.workspaceId === workspaceId && !card.sessionPrivate);
-    return {
-      entries,
-      shown: await agentReadable(entries.filter(mayShow)),
-      keeper: keeper?.sessionId === sessionId,
-    };
+    // shared chat learns only of cards from shared chats.
+    const mayShow = (card: DecisionStackEntry): boolean => audience.private || !card.sessionPrivate;
+    return { entries, shown: await agentReadable(entries.filter(mayShow)) };
   };
 
-  /**
-   * Leaves out the cards of chats this agent may not read. A host that decides
-   * that can only be asked about chats of this workspace.
-   */
+  /** Leaves out the cards of chats this agent may not read. */
   const agentReadable = async (
     entries: readonly DecisionStackEntry[],
   ): Promise<DecisionStackEntry[]> => {
     const others = [
       ...new Set(
-        entries.flatMap((entry) =>
-          entry.workspaceId === workspaceId && entry.sessionId !== sessionId
-            ? [entry.sessionId]
-            : [],
-        ),
+        entries.flatMap((entry) => (entry.sessionId === sessionId ? [] : [entry.sessionId])),
       ),
     ];
     const decisions =
@@ -132,11 +113,7 @@ export function registerDecisionCardTool(input: {
     decisions.forEach((decision, index) => {
       if (decision.status === "fulfilled") readable.add(others[index]!);
     });
-    return entries.filter((entry) =>
-      entry.workspaceId === workspaceId
-        ? readable.has(entry.sessionId)
-        : !deps.sessionAuthorization,
-    );
+    return entries.filter((entry) => readable.has(entry.sessionId));
   };
 
   const ownCard = (key: string) => getSessionDecisionCard(db, { workspaceId, sessionId, key });
@@ -213,14 +190,14 @@ export function registerDecisionCardTool(input: {
     "decision_card",
     {
       description: [
-        "Ask the person you work for to decide something, or tell them something worth knowing, as a card in their one ordered stack across all their chats. They answer on their phone or computer with a tap or a few words; the answer reaches this chat as a message from them and wakes you. So post the card, then carry on with other work or end your turn: never wait for it, and don't repeat the question in the chat. For anything that needs their answer, use a card instead of notify_user, and don't also notify them about it.",
-        "action post: needs key (your own stable name for the question, such as 'release-2.4') and card. Posting the same key again replaces the card and asks them again, with their earlier answers kept; say in changed what is different since they last answered. Do the work first, then write for someone who has not read this chat and has one minute: title is the question itself; body holds only what they need to decide; suggestion is what you would pick and its downside; ifYouWait says what happens, and when, if they don't answer. One decision per card. Use choices for 'which one', and draft for the exact text that goes out on a yes. pictures and choices take the file id of a published image: look at the image at full size first, since it must show exactly what the card says it shows. kind fyi asks for nothing and stays below every decision.",
-        "place (with post, or action move): where your card goes in their stack. Look first with action list, then put it before or after another card by how soon each needs an answer and what waiting costs; top only when it should come before everything else. Without place, a new card goes to the bottom, one they answered or you withdrew comes back at the top, and one that still waits stays where it is. A new or changed decision that lands on top alerts their phone if they have one set up: phoneAlerted in the result says whether it did. Moving a card, or posting it unchanged in another place, never alerts. Something that can't wait for them to look needs a call instead.",
-        "action withdraw: take your card back as soon as it no longer needs them. action list: the top of their stack as far as this chat may see it, and your own cards, waiting ones first, with their latest answers; it counts what it leaves out.",
-        "action answer: record an answer for them, only when they have told you their answer in a message; pass their own words in theirWords. Name your own card by key, another chat's by cardId. Never answer from what you think they would say.",
+        "Ask the person you work for to decide something, or tell them something worth knowing, as a card in their one stack across all their chats. They answer on their phone or computer with a tap or a few words; the answer reaches this chat as a message from them and wakes you. So post the card, then carry on with other work or end your turn: never wait for it, and don't repeat the question in the chat. For anything that needs their answer, use a card instead of notify_user, and don't also notify them about it.",
+        "action post: needs key (your own stable name for the question, such as 'release-2.4') and card. Posting the same key again replaces the card and asks them again, with their earlier answers kept; say in changed what is different since they last answered. Do the work first, then write for someone who has not read this chat and has one minute: title is the question itself; body holds only what they need to decide; suggestion is what you would pick and its downside; ifYouWait says what happens, and when, if they don't answer. One decision per card. Use choices for 'which one', and draft for the exact text that goes out on a yes. pictures and choices take the file id of a published image: look at the image at full size first, since it must show exactly what the card says it shows. kind fyi asks for nothing.",
+        "priority (with post) is what waiting costs them, and orders their stack. 5: something is being lost or is broken right now. 4: after today it costs money, a deadline or a promise. 3: someone, or you, stands still until they answer. 2: no hurry; what a decision gets without one. 1: good to know; what an fyi gets without one. Within a priority the nearest decideBy comes first, then the oldest card, so set decideBy when there is a real one. Choose by these meanings, never to be seen sooner: every agent uses the same scale. If they set a card's priority themselves, theirs stays. A new card, one that comes back after an answer, or a changed one whose priority rose alerts their phone, if they have one set up, when it is a decision and lands first or has priority 5: phoneAlerted in the result says whether it did. Something that can't wait for them to look needs a call instead.",
+        "action priority: change your waiting card's priority when what waiting costs has changed; needs key and priority, and never alerts. action withdraw: take your card back as soon as it no longer needs them. action list: the cards from this workspace that wait for them, from the top, as far as this chat may see them, and your own cards, waiting ones first, with their latest answers; it counts what it leaves out.",
+        "action answer: record an answer for them, only when they have told you their answer in a message; pass their own words in theirWords. Name your own card by key, another chat's in this workspace by cardId. Never answer from what you think they would say.",
       ].join(" "),
       inputSchema: {
-        action: z.enum(["post", "move", "withdraw", "list", "answer"]),
+        action: z.enum(["post", "priority", "withdraw", "list", "answer"]),
         key: z
           .string()
           .trim()
@@ -232,9 +209,11 @@ export function registerDecisionCardTool(input: {
           .string()
           .uuid()
           .optional()
-          .describe("Another chat's card, as list returned it (move and answer)."),
+          .describe("With answer: another chat's card, as list returned it."),
         card: DecisionCardDraft.optional().describe("With post: the whole card."),
-        place: place.optional().describe("top, bottom, or before or after another card's id."),
+        priority: DecisionCardPriority.optional().describe(
+          "5 being lost now, 4 costs something after today, 3 work stands still, 2 no hurry, 1 good to know. Omit to keep what the card has.",
+        ),
         deciders: z
           .array(z.string().trim().min(1).max(320))
           .min(1)
@@ -275,8 +254,8 @@ export function registerDecisionCardTool(input: {
             return json(await asItIsNow(() => withdraw(args.key)));
           case "list":
             return json(await list(owner.subjectId));
-          case "move":
-            return json(await move(owner.subjectId, args));
+          case "priority":
+            return json(await prioritise(owner.subjectId, args));
           case "answer":
             return json(await answer(owner.subjectId, args));
         }
@@ -288,7 +267,7 @@ export function registerDecisionCardTool(input: {
               : `${error.message}.`,
           );
         }
-        if (error instanceof DecisionCardNotFoundError || error instanceof DecisionCardPlaceError) {
+        if (error instanceof DecisionCardNotFoundError) {
           throw new ToolArgumentError(error.message);
         }
         // A button the card doesn't have.
@@ -316,7 +295,7 @@ export function registerDecisionCardTool(input: {
     key?: string | undefined;
     cardId?: string | undefined;
     card?: z.infer<typeof DecisionCardDraft> | undefined;
-    place?: DecisionCardPlacement | undefined;
+    priority?: DecisionCardPriority | undefined;
     deciders?: string[] | undefined;
     answer?:
       | {
@@ -327,30 +306,30 @@ export function registerDecisionCardTool(input: {
       | undefined;
   };
 
-  /** Where a card stands among the decisions, or FYIs, waiting for the person now. */
+  const priorityOf = (place: Pick<DecisionStackEntry, "priority" | "priorityByPerson">) => ({
+    priority: place.priority,
+    ...(place.priorityByPerson ? { theySetPriority: true } : {}),
+  });
+
+  /** Where a card stands among those from this workspace that wait for the person now. */
   const standing = async (subjectId: string, cardId: string) => {
     const now = Date.now();
-    const { entries } = await readDecisionStack(db, { accountId, subjectId });
+    const { entries } = await readDecisionStack(db, { accountId, subjectId, workspaceId });
     const mine = entries.find((each) => each.cardId === cardId);
     const awake = entries.filter(
-      (each) =>
-        each.kind === mine?.kind && (each.awayUntil === null || Date.parse(each.awayUntil) <= now),
+      (each) => each.awayUntil === null || Date.parse(each.awayUntil) <= now,
     );
     const index = awake.findIndex((each) => each.cardId === cardId);
-    return index < 0 ? {} : { position: index + 1, waiting: awake.length };
+    return {
+      ...(mine ? priorityOf(mine) : {}),
+      ...(index < 0 ? {} : { position: index + 1, waiting: awake.length }),
+    };
   };
 
-  const requireVisiblePlace = async (
-    subjectId: string,
-    wanted: DecisionCardPlacement | undefined,
-  ): Promise<void> => {
-    if (!wanted || typeof wanted === "string") return;
-    const { shown } = await readStack(subjectId);
-    const target = "before" in wanted ? wanted.before : wanted.after;
-    if (!shown.some((card) => card.cardId === target)) {
-      throw new ToolArgumentError(`Card ${target} is not in the stack this chat can see.`);
-    }
-  };
+  const changePriority = (subjectId: string, cardId: string, priority: DecisionCardPriority) =>
+    writeForAttempt(subjectId, (tx) =>
+      setDecisionCardPriorityInTransaction(tx, { accountId, workspaceId, cardId, priority }),
+    );
 
   /** How many answers the card had when a call first read it. */
   type AnswersRead = { answers?: number };
@@ -403,23 +382,12 @@ export function registerDecisionCardTool(input: {
       );
     }
     await requirePictures(draft, deciders);
-    await requireVisiblePlace(subjectId, args.place);
     const same =
       previous?.state === "waiting" &&
       stableJson([...previous.deciders].sort()) === stableJson([...deciders].sort()) &&
       stableJson(draftOf(previous)) === stableJson(comparable(draft));
     if (previous && same) {
-      if (args.place) {
-        await writeForAttempt(subjectId, (tx) =>
-          updateDecisionCardPlace(tx, {
-            accountId,
-            workspaceId,
-            cardId: previous.id,
-            subjectId,
-            placement: args.place,
-          }),
-        );
-      }
+      if (args.priority) await changePriority(subjectId, previous.id, args.priority);
       return {
         ok: true,
         cardId: previous.id,
@@ -453,7 +421,7 @@ export function registerDecisionCardTool(input: {
           key,
           draft,
           deciders,
-          placement: args.place ? { subjectId, place: args.place } : undefined,
+          priority: args.priority,
           replaces: previous?.revision ?? null,
           replacesState: previous?.state,
           hidden,
@@ -498,7 +466,7 @@ export function registerDecisionCardTool(input: {
   };
 
   const list = async (subjectId: string) => {
-    const [{ entries, shown, keeper }, own] = await Promise.all([
+    const [{ entries, shown }, own] = await Promise.all([
       readStack(subjectId),
       listSessionDecisionCards(db, {
         workspaceId,
@@ -522,11 +490,12 @@ export function registerDecisionCardTool(input: {
     });
     return {
       ok: true,
-      // From the top; decisions first, then FYIs.
+      // From the top.
       stack: stack.map((card) => ({
         cardId: card.id,
         ...(card.sessionId === sessionId ? { key: card.key } : { chat: card.sessionTitle }),
         kind: card.kind,
+        ...priorityOf(card),
         title: card.title,
         ifYouWait: DecisionCardContent.parse(card.content).ifYouWait,
         ...(card.decideBy ? { decideBy: card.decideBy } : {}),
@@ -535,7 +504,6 @@ export function registerDecisionCardTool(input: {
       })),
       ...(shown.length > STACK_SHOWN ? { moreBelow: shown.length - STACK_SHOWN } : {}),
       ...(entries.length > shown.length ? { notShownHere: entries.length - shown.length } : {}),
-      ...(keeper ? { youKeepTheirStack: true } : {}),
       yourCards: own.cards.map((card) => ({
         key: card.key,
         cardId: card.id,
@@ -550,12 +518,12 @@ export function registerDecisionCardTool(input: {
     };
   };
 
-  /** The card a move or an answer names: this chat's by key, any it can see by id. */
+  /** The card an answer names: this chat's by key, any it can see by id. */
   const target = async (subjectId: string, args: Args) => {
     if ((args.key === undefined) === (args.cardId === undefined)) {
       throw new ToolArgumentError("Name the card by key (yours) or by cardId (another chat's)");
     }
-    const { shown, keeper } = await readStack(subjectId);
+    const { shown } = await readStack(subjectId);
     const entry = shown.find((each) =>
       args.key
         ? each.sessionId === sessionId && each.key === args.key
@@ -563,28 +531,15 @@ export function registerDecisionCardTool(input: {
     );
     const [card] = entry ? await readPlacedDecisionCards(db, subjectId, [entry], 0) : [];
     if (!card) throw new ToolArgumentError("That card is not waiting in the stack this chat sees.");
-    return { card, keeper, own: card.sessionId === sessionId };
+    return { card, own: card.sessionId === sessionId };
   };
 
-  const move = async (subjectId: string, args: Args) => {
-    if (!args.place) throw new ToolArgumentError("move needs place");
-    const { card, keeper, own } = await target(subjectId, args);
-    if (!own && !keeper) {
-      throw new ToolRefusal(
-        "Only the agent the person chose to keep their stack moves other chats' cards. Place your own card around them instead.",
-      );
-    }
-    await requireVisiblePlace(subjectId, args.place);
-    await writeForAttempt(subjectId, (tx) =>
-      updateDecisionCardPlace(tx, {
-        accountId,
-        workspaceId: card.workspaceId,
-        cardId: card.id,
-        subjectId,
-        placement: args.place,
-      }),
-    );
-    return { ok: true, cardId: card.id, ...(await standing(subjectId, card.id)) };
+  const prioritise = async (subjectId: string, { key, priority }: Args) => {
+    if (!key || !priority) throw new ToolArgumentError("priority needs key and priority");
+    const card = await ownCard(key);
+    if (!card) throw new ToolArgumentError(`This chat has no card with the key ${key}`);
+    await changePriority(subjectId, card.id, priority);
+    return { ok: true, cardId: card.id, key, ...(await standing(subjectId, card.id)) };
   };
 
   const answer = async (subjectId: string, args: Args) => {
@@ -600,7 +555,7 @@ export function registerDecisionCardTool(input: {
     const settle = (tx: Database, turnId: string | null) =>
       settleDecisionCardInTransaction(tx, {
         accountId,
-        workspaceId: card.workspaceId,
+        workspaceId,
         cardId: card.id,
         revision: card.revision,
         answerId,
@@ -615,11 +570,6 @@ export function registerDecisionCardTool(input: {
       // This chat has the person's message already; nothing more to send.
       await writeForAttempt(subjectId, (tx) => settle(tx, attempt().callerTurnId));
       return { ok: true, cardId: card.id, recorded: true };
-    }
-    if (card.workspaceId !== workspaceId) {
-      throw new ToolRefusal(
-        "That card's chat is in another workspace. Ask the person to answer it on the card.",
-      );
     }
     await sendAgentSessionMessage(deps, attempt(), {
       targetSessionId: card.sessionId,

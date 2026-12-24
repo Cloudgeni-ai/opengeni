@@ -1,4 +1,8 @@
-import type { DecisionCardAnswerKind, DecisionCardKind } from "@opengeni/contracts";
+import type {
+  DecisionCardAnswerKind,
+  DecisionCardKind,
+  DecisionCardPriority,
+} from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
 import {
   bigint,
@@ -9,6 +13,7 @@ import {
   jsonb,
   pgTable,
   primaryKey,
+  smallint,
   text,
   timestamp,
   unique,
@@ -33,6 +38,8 @@ export const decisionCards = pgTable(
     title: text("title").notNull(),
     content: jsonb("content").$type<Record<string, unknown>>().notNull(),
     decideBy: timestamp("decide_by", { withTimezone: true }),
+    /** What the agent gave it (2231). */
+    priority: smallint("priority").$type<DecisionCardPriority>().notNull().default(2),
     answerId: uuid("answer_id"),
     eventSequence: integer("event_sequence"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -90,7 +97,7 @@ export const decisionCardAnswers = pgTable(
   }),
 );
 
-/** Where a card stands in each decider's stack: ids and a sort key, never its text. */
+/** Where a card stands in each decider's stack: ids, times and its priority, never its text. */
 export const decisionCardPlaces = pgTable(
   "decision_card_places",
   {
@@ -100,7 +107,14 @@ export const decisionCardPlaces = pgTable(
     subjectId: text("subject_id").notNull(),
     kind: text("kind").$type<DecisionCardKind>().notNull(),
     open: boolean("open").notNull().default(true),
-    place: bigint("place", { mode: "number" }).notNull(),
+    /** Theirs when `priorityByPerson`, otherwise the agent's (2231). */
+    priority: smallint("priority").$type<DecisionCardPriority>().notNull().default(2),
+    priorityByPerson: boolean("priority_by_person").notNull().default(false),
+    /** The card's own deadline and age, which order cards of one priority. */
+    decideBy: timestamp("decide_by", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    /** No longer read (2231); the previous release still writes it. */
+    place: bigint("place", { mode: "number" }).notNull().default(0),
     awayUntil: timestamp("away_until", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -148,7 +162,7 @@ export const decisionCardAlerts = pgTable(
   }),
 );
 
-/** A person's own decision-card settings in one account. */
+/** A person's own decision-card settings in one account. The keeper no longer does anything (2231). */
 export const decisionCardSettings = pgTable(
   "decision_card_settings",
   {

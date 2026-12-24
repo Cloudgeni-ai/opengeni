@@ -1,4 +1,9 @@
-import type { DecisionCardAnswerKind, DecisionCardKind, SessionAvatar } from "@opengeni/contracts";
+import type {
+  DecisionCardAnswerKind,
+  DecisionCardKind,
+  DecisionCardPriority,
+  SessionAvatar,
+} from "@opengeni/contracts";
 import { DECISION_CARD_SETTLED_HOURS } from "@opengeni/contracts";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import {
@@ -19,7 +24,7 @@ import {
 import { anyOf } from "../sql-arrays";
 import { TURN_ADDITION_TARGET_METADATA_KEY } from "../turn-additions";
 import { namedSubjectLeftWorkspace } from "../workspaces/authority";
-import type { StackScope } from "./order";
+import { type StackScope, stackOrder } from "./order";
 
 export type DecisionCardAnswerRow = {
   id: string;
@@ -48,6 +53,8 @@ export type DecisionCardRow = {
   title: string;
   content: Record<string, unknown>;
   decideBy: string | null;
+  /** What the agent gave it. */
+  priority: DecisionCardPriority;
   revision: number;
   /** `answered` splits by what became of the turn that carries the answer. */
   state: "waiting" | "with_agent" | "done" | "withdrawn";
@@ -63,7 +70,11 @@ export type DecisionCardRow = {
 };
 
 /** A card as it stands in one person's stack. */
-export type PlacedDecisionCardRow = DecisionCardRow & { awayUntil: string | null };
+export type PlacedDecisionCardRow = DecisionCardRow & {
+  awayUntil: string | null;
+  /** Whether `priority` is the person's own choice. */
+  priorityByPerson: boolean;
+};
 
 type CardRecord = {
   id: string;
@@ -79,6 +90,7 @@ type CardRecord = {
   title: string;
   content: Record<string, unknown>;
   decide_by: string | null;
+  priority: DecisionCardPriority;
   revision: number;
   state: "waiting" | "answered" | "withdrawn";
   turn_status: string | null;
@@ -111,6 +123,7 @@ function mapCard(row: CardRecord): DecisionCardRow {
     title: row.title,
     content: row.content,
     decideBy: row.decide_by === null ? null : iso(row.decide_by),
+    priority: row.priority,
     revision: row.revision,
     state:
       row.state !== "answered"
@@ -151,8 +164,8 @@ async function readCards(
     sql`select card.id, card.account_id, card.workspace_id, card.session_id,
         session.title as session_title, session.avatar as session_avatar, session.agent_id,
         session.visibility = 'user_private' as session_private,
-        card.card_key, card.kind, card.title, card.content, card.decide_by, card.revision,
-        card.state, card.event_sequence, card.created_at, card.updated_at,
+        card.card_key, card.kind, card.title, card.content, card.decide_by, card.priority,
+        card.revision, card.state, card.event_sequence, card.created_at, card.updated_at,
         coalesce(joined.status, turn.status) as turn_status,
         (select coalesce(jsonb_agg(place.subject_id order by place.subject_id), '[]'::jsonb)
           from decision_card_places place
@@ -204,7 +217,11 @@ export async function getDecisionCard(
     const [card] = await readCards(tx, input.workspaceId, { ids: [input.cardId] });
     if (!card) return null;
     const [place] = await tx
-      .select({ awayUntil: decisionCardPlaces.awayUntil })
+      .select({
+        awayUntil: decisionCardPlaces.awayUntil,
+        priority: decisionCardPlaces.priority,
+        priorityByPerson: decisionCardPlaces.priorityByPerson,
+      })
       .from(decisionCardPlaces)
       .where(
         and(
@@ -213,7 +230,12 @@ export async function getDecisionCard(
           eq(decisionCardPlaces.subjectId, input.subjectId),
         ),
       );
-    return { ...card, awayUntil: place?.awayUntil?.toISOString() ?? null };
+    return {
+      ...card,
+      awayUntil: place?.awayUntil?.toISOString() ?? null,
+      priority: place?.priority ?? card.priority,
+      priorityByPerson: place?.priorityByPerson ?? false,
+    };
   });
 }
 
@@ -293,9 +315,12 @@ export type DecisionCardPlaceRow = {
   kind: DecisionCardKind;
   open: boolean;
   awayUntil: string | null;
+  priority: DecisionCardPriority;
+  /** Whether `priority` is the person's own choice. */
+  priorityByPerson: boolean;
 };
 
-/** The person's places in stack order: decisions, then FYIs, then what was settled lately. */
+/** The person's places in stack order, then what was settled lately, newest first. */
 export async function listDecisionCardPlaces(
   db: Database,
   scope: StackScope,
@@ -314,11 +339,8 @@ export async function listDecisionCardPlaces(
       )
       .orderBy(
         sql`${decisionCardPlaces.open} desc`,
-        // "decision" sorts before "fyi".
-        sql`${decisionCardPlaces.kind} asc`,
-        sql`case when ${decisionCardPlaces.open} then ${decisionCardPlaces.place} end asc`,
-        sql`${decisionCardPlaces.updatedAt} desc`,
-        sql`${decisionCardPlaces.cardId} asc`,
+        sql`case when not ${decisionCardPlaces.open} then ${decisionCardPlaces.updatedAt} end desc`,
+        ...stackOrder(),
       );
     return rows.map((row) => ({
       cardId: row.cardId,
@@ -326,6 +348,8 @@ export async function listDecisionCardPlaces(
       kind: row.kind,
       open: row.open,
       awayUntil: row.awayUntil?.toISOString() ?? null,
+      priority: row.priority,
+      priorityByPerson: row.priorityByPerson,
     }));
   });
 }
@@ -357,7 +381,9 @@ export async function readPlacedDecisionCards(
   }
   return places.flatMap((place) => {
     const card = cards.get(place.cardId);
-    return card ? [{ ...card, awayUntil: place.awayUntil }] : [];
+    if (!card) return [];
+    const { awayUntil, priority, priorityByPerson } = place;
+    return [{ ...card, awayUntil, priority, priorityByPerson }];
   });
 }
 
@@ -389,13 +415,16 @@ export type DecisionStackEntry = DecisionCardPlaceRow & {
  * The person's waiting cards from the top, as they themselves see them, and the
  * ids of those they don't: the chat is no longer theirs to open, they left the
  * workspace, or it turned cards off. Such a card keeps its place, but it counts
- * for nothing.
+ * for nothing. With `workspaceId`, only that workspace's cards.
  */
 export async function readDecisionStack(
   db: Database,
-  scope: StackScope,
+  scope: StackScope & { workspaceId?: string },
 ): Promise<{ entries: DecisionStackEntry[]; hidden: Set<string> }> {
-  const places = (await listDecisionCardPlaces(db, scope)).filter((place) => place.open);
+  const places = (await listDecisionCardPlaces(db, scope)).filter(
+    (place) =>
+      place.open && (scope.workspaceId === undefined || place.workspaceId === scope.workspaceId),
+  );
   const seen = new Map<string, Pick<DecisionStackEntry, "sessionId" | "key" | "sessionPrivate">>();
   const on = new Set(
     places.length === 0 ? [] : await listWorkspacesWithDecisionCards(db, scope.accountId),
@@ -481,7 +510,7 @@ export async function decisionCardAlertStands(
 
 export type DecisionCardKeeper = { workspaceId: string; sessionId: string };
 
-/** The chat whose agent keeps the person's whole stack; null when nobody does. */
+/** The chat the person chose as keeper; stored for older clients, it does nothing (2231). */
 export async function getDecisionCardKeeper(
   db: Database,
   scope: StackScope,

@@ -21097,6 +21097,7 @@
         "$.noLabel": "string? null",
         "$.pictures": "array?",
         "$.pictures[]": "ref(DecisionCardPicture)",
+        "$.priority": "enum?=[\"1\",\"2\",\"3\",\"4\",\"5\"]",
         "$.revision": "integer!",
         "$.sessionAvatar": "ref(SessionAvatar)! null",
         "$.sessionId": "string!",
@@ -21166,6 +21167,14 @@
         "$": "object",
         "$.fileId": "string!",
         "$.shows": "string!"
+      }
+    },
+    "DecisionCardPriority": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "enum=[\"1\",\"2\",\"3\",\"4\",\"5\"]"
       }
     },
     "DecisionCardSettings": {
@@ -38332,7 +38341,8 @@
         "$.place|1": "object",
         "$.place|1.before": "string!",
         "$.place|2": "object",
-        "$.place|2.after": "string!"
+        "$.place|2.after": "string!",
+        "$.priority": "ref(DecisionCardPriority)?"
       }
     },
     "UpdateEventSourceRequest": {

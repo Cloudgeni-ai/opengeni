@@ -22,6 +22,7 @@ export {
   DecisionCardPicture,
   DecisionCardChoice,
   DecisionCardKind,
+  DecisionCardPriority,
   DecisionCardContent,
   DecisionCardDraft,
   DecisionCardState,

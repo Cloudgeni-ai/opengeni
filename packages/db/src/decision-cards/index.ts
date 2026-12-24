@@ -2,9 +2,7 @@ export {
   DecisionCardAnswerIdError,
   DecisionCardConflictError,
   DecisionCardNotFoundError,
-  DecisionCardPlaceError,
 } from "./errors";
-export { type DecisionCardPlacement } from "./order";
 export {
   type DecisionCardAnswerRow,
   type DecisionCardKeeper,
@@ -29,6 +27,7 @@ export {
   type SettleDecisionCardInput,
   postDecisionCardInTransaction,
   reopenDecisionCardForRemovedTurn,
+  setDecisionCardPriorityInTransaction,
   setDecisionCardsArchivedInTransaction,
   settleDecisionCardInTransaction,
   updateDecisionCardPlace,
