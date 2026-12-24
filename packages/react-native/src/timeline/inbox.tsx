@@ -10,9 +10,11 @@ import {
 import {
   accessNeededWording,
   approvalAccessMissing,
+  settleEditConflict,
   settleToolReviewDraft,
   toolReviewDraftEdits,
   toolReviewProblemText,
+  unsentToolReviewText,
 } from "@opengeni/react/approval-review-model";
 import type { InboxEntry } from "@opengeni/sdk";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -513,15 +515,34 @@ export function NativeInboxList({
         open(item);
         return;
       }
-      await client.sendApprovalDecision(item.workspaceId, chatOf(item), {
-        approvalId: item.sourceKey,
-        decision,
-        // An MCP server's confirmation is answered for the question shown.
-        ...(decision === "approve" && item.serverQuestion
-          ? { elicitationRound: item.serverQuestion.round }
-          : {}),
-        ...(version.edits ? { edits: version.edits } : {}),
-      });
+      try {
+        await client.sendApprovalDecision(item.workspaceId, chatOf(item), {
+          approvalId: item.sourceKey,
+          decision,
+          // An MCP server's confirmation is answered for the question shown.
+          ...(decision === "approve" && item.serverQuestion
+            ? { elicitationRound: item.serverQuestion.round }
+            : {}),
+          ...(version.edits ? { edits: version.edits } : {}),
+        });
+      } catch (cause) {
+        const unsent =
+          version.edits && getToolActionReview
+            ? await settleEditConflict({
+                id: item.sourceKey,
+                scope: chatOf(item),
+                cause,
+                loadReview: () =>
+                  getToolActionReview.call(client, item.workspaceId, chatOf(item), item.sourceKey),
+              })
+            : null;
+        if (!unsent) throw cause;
+        // The chat shows the version that was approved instead.
+        leave(item);
+        onNotice?.(unsentToolReviewText(t, unsent).title);
+        open(item);
+        return;
+      }
       settleToolReviewDraft(item.sourceKey);
       leave(item);
       onNotice?.(

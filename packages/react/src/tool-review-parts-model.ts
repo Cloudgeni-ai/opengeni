@@ -12,6 +12,7 @@ import {
   type ToolReviewEdit,
 } from "./tool-review-edit-model";
 import { wordedToolActionReview } from "./tool-action-wording";
+import { settleEditConflict } from "./tool-review-conflict";
 
 /** One button of an approval. `run` never throws: a failure shows in the content. */
 export type ToolReviewPartsAction = {
@@ -31,6 +32,14 @@ export type ToolReviewPartsOptions = {
    * reject with an `AbortError` (an Undo) to keep it waiting without a word.
    */
   onDecide: (decision: "approve" | "reject", edits?: ToolReviewEdits) => Promise<void>;
+  /**
+   * Reads the action again when the person's own version was refused because it
+   * was decided first. Their version is then told of by `useUnsentToolReviews`,
+   * which the host shows once this card is gone (`UnsentToolReviewNotices`).
+   */
+  loadReview?: (() => Promise<ToolActionReview | null | undefined>) | undefined;
+  /** The chat the action waits in, for the notices shown there. */
+  scope?: string | undefined;
   /**
    * Asks the account's provider for access the action lacks, before it is
    * approved; `true` once it was given. Called synchronously in the press.
@@ -85,6 +94,8 @@ const isAbort = (cause: unknown) =>
 export function useToolReviewPartsState({
   review: saved,
   onDecide,
+  loadReview,
+  scope,
   onAllowAccess,
   disabled = false,
   waiting,
@@ -148,8 +159,14 @@ export function useToolReviewPartsState({
       await (version?.edits ? onDecide(decision, version.edits) : onDecide(decision));
       settleToolReviewDraft(saved.id);
     } catch (cause) {
-      if (!current.controller.signal.aborted && !isAbort(cause))
-        setFailure(saved.id, { decision, cause });
+      if (current.controller.signal.aborted || isAbort(cause)) return;
+      if (
+        version?.edits &&
+        loadReview &&
+        (await settleEditConflict({ id: saved.id, scope, cause, loadReview }))
+      )
+        return;
+      setFailure(saved.id, { decision, cause });
     } finally {
       if (run.current === current) {
         run.current = null;

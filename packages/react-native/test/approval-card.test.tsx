@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { act, createElement, useEffect, type ReactNode } from "react";
-import type { ToolActionReview, ToolReviewEdits } from "@opengeni/sdk";
+import { OpenGeniApiError, type ToolActionReview, type ToolReviewEdits } from "@opengeni/sdk";
 import type { PendingApproval } from "@opengeni/react/session";
 import {
   flush,
@@ -1111,6 +1111,48 @@ describe("editing an email before approving it on React Native", () => {
     expect(sent).toEqual([
       { actionDigest: "digest", fields: { body: [{ text: "Hi Anna,\nBo" }] } },
     ]);
+  });
+
+  test("a version that wasn't sent because another was approved first says so, and shows that one", async () => {
+    let decided = false;
+    const shown = (waiting: PendingApproval[]) =>
+      createElement(ApprovalStrip, {
+        approvals: waiting,
+        unsentEditsScope: "chat",
+        loadReview: async (approval: PendingApproval) =>
+          review(
+            approval.id,
+            decided
+              ? {
+                  ...email,
+                  status: "completed",
+                  edited: true,
+                  editable: undefined,
+                  availableActions: [],
+                  fields: [{ ...email.fields![1]!, preview: "From my laptop" }],
+                }
+              : email,
+          ),
+        onDecide: async () => {
+          throw new Error("the agent's version was sent");
+        },
+        onApproveEdited: async () => {
+          decided = true;
+          throw new OpenGeniApiError(409, "This action was already decided");
+        },
+      });
+    mounted = await renderComponent(shown([item("edit-first")]));
+    await flush();
+    await press("Edit");
+    await type("body", "Hi Anna");
+    await press("Send email");
+    await mounted.rerender(shown([]));
+    await flush();
+    expect(text()).toContain("Your version of this email wasn't sent");
+    expect(text()).toContain("From my laptop");
+    expect(text()).not.toContain("Hi Anna");
+    await press("Dismiss");
+    expect(text()).toBe("");
   });
 
   test("an address that isn't one stops the send and says so", async () => {

@@ -13,6 +13,7 @@ import {
   approveAllOffered,
   bulkApprovalDecisions,
   pendingApprovalReview,
+  settleEditConflict,
   settleToolReviewDraft,
   showToolReviewProblem,
   toolReviewDraftEdits,
@@ -22,8 +23,8 @@ import {
 } from "@opengeni/react/approval-review-model";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import type { PendingApproval } from "@opengeni/react/session";
-import type { ToolActionReview, ToolReviewEdits } from "@opengeni/sdk";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { OpenGeniApiError, type ToolActionReview, type ToolReviewEdits } from "@opengeni/sdk";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Text, View } from "react-native";
 import { useApprovalReviews } from "./approval-reviews";
 import {
@@ -48,6 +49,7 @@ import {
   useApprovalStripCollapse,
   useFoldDrag,
 } from "./decisions/strip-parts";
+import { UnsentToolReviewNotices } from "./decisions/unsent-reviews";
 import {
   type McpQuestionDraft,
   McpQuestionFields,
@@ -104,7 +106,20 @@ type AccessFirst = { needed: ApprovalAccessNeeded; consent: string };
  * call its MCP server paused to ask something shows that question and its
  * form instead.
  */
-export function ApprovalStrip({
+export function ApprovalStrip({ unsentEditsScope, ...props }: ApprovalStripProps) {
+  const ownScope = useId();
+  const scope = unsentEditsScope ?? ownScope;
+  const waiting = useMemo(() => props.approvals.map((approval) => approval.id), [props.approvals]);
+  return (
+    <>
+      <UnsentToolReviewNotices scope={scope} waiting={waiting} />
+      {props.approvals.length > 0 ? <WaitingApprovals {...props} scope={scope} /> : null}
+    </>
+  );
+}
+
+function WaitingApprovals({
+  scope,
   approvals,
   onDecide,
   onApproveEdited,
@@ -115,7 +130,7 @@ export function ApprovalStrip({
   collapsed: collapsedProp,
   onCollapsedChange,
   allowApproveAll = true,
-}: ApprovalStripProps) {
+}: Omit<ApprovalStripProps, "unsentEditsScope"> & { scope: string }) {
   const t = useOpenGeniText();
   const messages = { ...defaultApprovalStripMessages(t), ...overrides };
   const theme = useNativeTimelineTheme();
@@ -150,7 +165,7 @@ export function ApprovalStrip({
         decision: "approve" | "reject";
         /** The access was not allowed: nothing was sent, and `message` says so itself. */
         access?: boolean | undefined;
-        retry: () => void;
+        retry: (() => void) | null;
       }
     >
   >({});
@@ -197,7 +212,6 @@ export function ApprovalStrip({
     if (waiting && !approvals.some((approval) => keyOf(approval) === waiting.key))
       waiting.controller.abort();
   }, [approvals]);
-  if (approvals.length === 0) return null;
   // The person's own version of an email goes with every way to approve it.
   const versionToSend = (id: string, decision: "approve" | "reject") => {
     if (decision === "reject" || !onApproveEdited) return { ok: true as const, edits: null };
@@ -274,7 +288,22 @@ export function ApprovalStrip({
       if (mounted.current) setSettled((current) => ({ ...current, [key]: decision }));
       return true;
     } catch (error) {
-      if (!mounted.current || consentSignal?.aborted) return false;
+      if (consentSignal?.aborted) return false;
+      // The person's version met a decision or a change made first.
+      const conflict = Boolean(edits) && error instanceof OpenGeniApiError && error.status === 409;
+      if (conflict && loadReview) {
+        const read = latest.current.find((approval) => approval.id === id);
+        const told = await settleEditConflict({
+          id,
+          scope,
+          cause: error,
+          loadReview: async () => (read ? await loadReview(read) : null),
+        });
+        // Told on its own; the card waits for its removal.
+        if (told) return true;
+        if (mounted.current) reviews.retry(id);
+      }
+      if (!mounted.current) return false;
       const message = error instanceof Error && error.message ? error.message : String(error);
       setFailures((current) => ({
         ...current,
@@ -282,12 +311,16 @@ export function ApprovalStrip({
           message,
           decision,
           access: asking,
-          retry: () => {
-            // What the card shows now: the text may have been changed since.
-            const version = versionToSend(id, decision);
-            if (version.ok)
-              void decide(id, decision, answer, key, access, version.edits ?? undefined);
-          },
+          // An edit made to what the action was is never sent again as it is;
+          // the card offers it for the new version.
+          retry: conflict
+            ? null
+            : () => {
+                // What the card shows now: the text may have been changed since.
+                const version = versionToSend(id, decision);
+                if (version.ok)
+                  void decide(id, decision, answer, key, access, version.edits ?? undefined);
+              },
         },
       }));
       return false;
@@ -723,11 +756,13 @@ export function ApprovalStrip({
                     { error: failure.message },
                   )}{" "}
             </Text>
-            <DecisionLink
-              label={t("approvalSurface.tryAgain")}
-              disabled={busy}
-              onPress={failure.retry}
-            />
+            {failure.retry ? (
+              <DecisionLink
+                label={t("approvalSurface.tryAgain")}
+                disabled={busy}
+                onPress={failure.retry}
+              />
+            ) : null}
           </View>
         ) : null}
         <DecisionActions

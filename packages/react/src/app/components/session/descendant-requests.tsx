@@ -471,6 +471,10 @@ function DescendantRequestItem({
             />
             <ApprovalSurface
               className="py-0"
+              // This item goes with its last approval, so the chat itself says
+              // when a version of the person's own wasn't sent.
+              unsentEditsScope={parentSessionId}
+              showUnsentEdits={false}
               approvals={approvals}
               loadReview={loadReview}
               loadDetails={loadDetails}

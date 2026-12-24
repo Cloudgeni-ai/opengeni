@@ -1,9 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { act, createElement } from "react";
-import type { ToolActionReview, ToolReviewEdits } from "@opengeni/sdk";
-import { ApprovalSurface, useToolReviewParts, type ToolReviewPartsOptions } from "../src";
+import { OpenGeniApiError, type ToolActionReview, type ToolReviewEdits } from "@opengeni/sdk";
+import {
+  ApprovalSurface,
+  UnsentToolReviewNotices,
+  useToolReviewParts,
+  type ToolReviewPartsOptions,
+} from "../src";
 import type { PendingApproval } from "../src/approvals";
 import { clearToolReviewDrafts, toolReviewDraftEdits } from "../src/tool-review-edit-model";
+import { clearUnsentToolReviews } from "../src/tool-review-unsent-model";
 import { registerDom, renderComponent, type RenderedComponent } from "./render-hook";
 
 /*
@@ -19,6 +25,7 @@ afterEach(async () => {
   mounted = null;
   await current?.unmount();
   clearToolReviewDrafts();
+  clearUnsentToolReviews();
 });
 
 const reference = (name: string) => `{{${"secret"}:${name}}}`;
@@ -434,5 +441,172 @@ describe("useToolReviewParts", () => {
       send.click();
     });
     expect(calls).toBe(1);
+  });
+});
+
+describe("a version that wasn't sent because the email was decided first", () => {
+  const conflict = () => new OpenGeniApiError(409, "This action was already decided");
+  /** Waiting until the first decision arrives; then what the server says it became. */
+  async function decidedFirst(
+    now: (id: string) => ToolActionReview | Error,
+    options: { ids?: string[]; showUnsentEdits?: boolean } = {},
+  ) {
+    const ids = options.ids ?? ["a"];
+    const refused = new Set<string>();
+    const agents: string[] = [];
+    const element = (waiting: string[]) =>
+      createElement(ApprovalSurface, {
+        approvals: waiting.map(approval),
+        unsentEditsScope: "chat",
+        showUnsentEdits: options.showUnsentEdits,
+        loadReview: async ({ id }: PendingApproval) => {
+          if (!refused.has(id)) return email(id);
+          const review = now(id);
+          if (review instanceof Error) throw review;
+          return review;
+        },
+        onApprove: async ({ id }: PendingApproval) => void agents.push(id),
+        onApproveEdited: async ({ id }: PendingApproval) => {
+          refused.add(id);
+          throw conflict();
+        },
+        onReject: async () => undefined,
+      });
+    mounted = await renderComponent(element(ids));
+    await settle();
+    await press("Edit");
+    await type("body", "My own words");
+    return {
+      agents,
+      waiting: async (left: string[]) => {
+        await mounted!.rerender(element(left));
+        await settle();
+      },
+    };
+  }
+  const approvedText = (id: string, text: string, edited: boolean) =>
+    email(id, {
+      status: "completed",
+      availableActions: [],
+      editable: undefined,
+      ...(edited ? { edited: true } : {}),
+      fields: email(id).fields.map((field) =>
+        field.key === "textBody" ? { ...field, preview: text } : field,
+      ),
+    });
+  const notice = () => root().querySelector("[data-og-unsent-review]");
+
+  test("says so and shows the version that was approved, until it is dismissed", async () => {
+    const { waiting } = await decidedFirst((id) => approvedText(id, "From my phone", true));
+    await press("Send email");
+    await waiting([]);
+    expect(notice()?.textContent).toContain("Your version of this email wasn't sent");
+    expect(notice()?.textContent).toContain("Another version was approved first");
+    expect(notice()?.textContent).toContain("From my phone");
+    expect(notice()?.textContent).not.toContain("My own words");
+    expect(button("Send email")).toBeUndefined();
+    await press("Dismiss");
+    expect(notice()).toBeNull();
+  });
+
+  test("tells the agent's version and a decline apart", async () => {
+    const first = await decidedFirst((id) => approvedText(id, "Hello Anna", false));
+    await press("Send email");
+    await first.waiting([]);
+    expect(notice()?.textContent).toContain("The agent's version was approved first");
+    await press("Dismiss");
+    await mounted!.unmount();
+    clearToolReviewDrafts();
+    const second = await decidedFirst((id) =>
+      email(id, { status: "rejected", availableActions: [], editable: undefined }),
+    );
+    await press("Send email");
+    await second.waiting([]);
+    expect(notice()?.textContent).toContain("It was declined first.");
+    expect(notice()?.textContent).not.toContain("Hello Anna");
+  });
+
+  test("a chat opened again still says it, and another chat never does", async () => {
+    const { waiting } = await decidedFirst((id) => approvedText(id, "From my phone", true), {
+      showUnsentEdits: false,
+    });
+    await press("Send email");
+    await waiting([]);
+    expect(notice()).toBeNull();
+    await mounted!.unmount();
+    mounted = await renderComponent(createElement(UnsentToolReviewNotices, { scope: "other" }));
+    expect(notice()).toBeNull();
+    await mounted.unmount();
+    mounted = await renderComponent(createElement(UnsentToolReviewNotices, { scope: "chat" }));
+    expect(notice()?.textContent).toContain("From my phone");
+  });
+
+  test("an email that changed but still waits keeps the text, and never sends it blindly", async () => {
+    await decidedFirst((id) => email(id, { actionDigest: "digest-new" }));
+    await press("Send email");
+    expect(notice()).toBeNull();
+    expect(root().textContent).toContain("Couldn't approve");
+    expect(button("Try again")).toBeUndefined();
+    expect(root().textContent).toContain("You changed an earlier version of this email");
+    await press("Use my changes");
+    expect(toolReviewDraftEdits("a")).toEqual({
+      ok: true,
+      edits: { actionDigest: "digest-new", fields: { body: [{ text: "My own words" }] } },
+    });
+  });
+
+  test("when the server can't be asked, it is told once the card is gone", async () => {
+    const { waiting } = await decidedFirst(() => new Error("offline"));
+    await press("Send email");
+    expect(notice()).toBeNull();
+    expect(root().querySelector('[role="alert"]')).not.toBeNull();
+    await waiting([]);
+    expect(notice()?.textContent).toContain("It had already been decided, changed or withdrawn.");
+  });
+
+  test("Approve all never counts it as approved", async () => {
+    const { agents, waiting } = await decidedFirst(
+      (id) => approvedText(id, "From my phone", true),
+      { ids: ["a", "b"] },
+    );
+    await press("Done");
+    await press("Approve all 2");
+    expect(agents).toEqual(["b"]);
+    expect(notice()?.textContent).toContain("From my phone");
+    expect(root().textContent).not.toContain("Approving");
+    await waiting([]);
+    expect(notice()).not.toBeNull();
+  });
+
+  test("a card in a host's own frame tells it the same way", async () => {
+    let decided = false;
+    function Host() {
+      const parts = useToolReviewParts({
+        review: email("a"),
+        scope: "chat",
+        loadReview: async () => approvedText("a", "From my phone", true),
+        onDecide: async () => {
+          decided = true;
+          throw conflict();
+        },
+      });
+      return createElement(
+        "div",
+        null,
+        createElement(UnsentToolReviewNotices, { scope: "chat" }),
+        parts.content,
+        ...parts.actions.map((action) =>
+          createElement("button", { key: action.id, onClick: action.run }, action.label),
+        ),
+      );
+    }
+    mounted = await renderComponent(createElement(Host));
+    await settle();
+    await press("Edit");
+    await type("body", "My own words");
+    await press("Send email");
+    expect(decided).toBe(true);
+    expect(notice()?.textContent).toContain("From my phone");
+    expect(root().textContent).not.toContain("Couldn't approve");
   });
 });

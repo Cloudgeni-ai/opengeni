@@ -269,6 +269,14 @@ export const questionsMessages = {
   "toolActionReview.edit.detailsAreOriginal":
     "These are the values before your changes. Your version is used when you approve.",
   "toolActionReview.edit.wasEdited": "The email was edited before it was approved.",
+  "toolActionReview.unsent.notSent": "Your version of this email wasn't sent",
+  "toolActionReview.unsent.notSaved": "Your version of this draft wasn't saved",
+  "toolActionReview.unsent.edited":
+    "Another version was approved first. This is the one that was approved:",
+  "toolActionReview.unsent.original":
+    "The agent's version was approved first. This is the one that was approved:",
+  "toolActionReview.unsent.declined": "It was declined first.",
+  "toolActionReview.unsent.changed": "It had already been decided, changed or withdrawn.",
   "toolActionReview.failed": "Failed",
   "toolActionReview.hidden": "Hidden",
   "toolActionReview.hiddenfieldsMoreValues": "{hiddenFields} more values",

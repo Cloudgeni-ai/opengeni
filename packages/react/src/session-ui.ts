@@ -26,6 +26,7 @@ export { McpElicitationRequest } from "./components/mcp-elicitation-request";
 export { ToolActionReviewCard, ToolActionReviewDetails } from "./components/tool-action-review";
 export type { ToolReviewDetailsLoader } from "./components/tool-action-review";
 export { useToolReviewParts } from "./components/tool-review-parts";
+export { UnsentToolReviewNotices } from "./components/tool-review-unsent";
 export type {
   ToolReviewParts,
   ToolReviewPartsAction,

@@ -21,6 +21,7 @@ import {
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { OpenGeniText } from "./messages/runtime";
 import { toolActionFieldLabel } from "./tool-action-wording";
+import { dismissUnsentToolReview } from "./tool-review-unsent-model";
 
 type TextParts = ToolReviewEditable["subject"];
 
@@ -145,6 +146,8 @@ export function toolReviewDraftEdits(reviewId: string): ToolReviewDraftEdits {
  * version until the host takes it away, and the text is not offered again.
  */
 export function settleToolReviewDraft(reviewId: string): void {
+  // Sent after all, by a later press.
+  dismissUnsentToolReview(reviewId);
   if (![...drafts.values()].some((entry) => entry.reviewId === reviewId && !entry.settled)) return;
   update((next) => {
     for (const [key, entry] of next) {

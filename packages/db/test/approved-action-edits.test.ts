@@ -212,7 +212,19 @@ async function waitingEmails(input: { count: number; cards?: boolean; toolName?:
     (
       await sql`select status, approved_edits, call_fingerprint, action_fingerprint from connector_action_requests where approval_id = ${approvalId}`
     )[0]!;
-  return { sql, scope, sessionId: session.id, ids, review, reviewScope, approve, row, claim, call, alice };
+  return {
+    sql,
+    scope,
+    sessionId: session.id,
+    ids,
+    review,
+    reviewScope,
+    approve,
+    row,
+    claim,
+    call,
+    alice,
+  };
 }
 
 const words = (text: string): ToolReviewEditedFields => ({ body: [{ text }] });
@@ -411,6 +423,8 @@ test("a secret the person typed can be scrubbed out of the version they approved
   const id = ids[0]!;
   const typed = "typed-fake-value-1234";
   expect((await approve(id, words(`Use ${typed} today`))).action).toBe("accepted");
+  // The scrub leaves a chat with a turn in progress alone.
+  await sql`update sessions set status = 'idle', active_turn_id = null where id = ${sessionId}`;
   const before = await row(id);
   const marker = secretRedactionMarker("typed");
   const report = await scrubSessionSecretHistory(client.db, scope, {

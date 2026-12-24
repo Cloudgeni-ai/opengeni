@@ -157,4 +157,11 @@ export interface ApprovalStripProps {
    * stays.
    */
   allowApproveAll?: boolean | undefined;
+  /**
+   * The chat these actions wait in. When a person's own version of an email
+   * wasn't sent because the action was decided first, the strip says so and
+   * shows what was approved; with this, also after it was unmounted. Keep it
+   * mounted with no approvals for the notice to show.
+   */
+  unsentEditsScope?: string | undefined;
 }

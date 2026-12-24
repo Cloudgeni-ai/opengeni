@@ -12,9 +12,11 @@ import {
 import {
   accessNeededWording,
   approvalAccessMissing,
+  settleEditConflict,
   settleToolReviewDraft,
   toolReviewDraftEdits,
   toolReviewProblemText,
+  unsentToolReviewText,
 } from "@opengeni/react/approval-review-model";
 import { HumanInputForm, OpenGeniLinkProvider } from "@opengeni/react/session-ui";
 import {
@@ -434,15 +436,33 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
         openSession(item);
         return;
       }
-      await context.client.sendApprovalDecision(item.workspaceId, sessionId, {
-        approvalId: item.sourceKey,
-        decision,
-        // An MCP server's confirmation is answered for the question shown.
-        ...(decision === "approve" && item.serverQuestion
-          ? { elicitationRound: item.serverQuestion.round }
-          : {}),
-        ...(version.edits ? { edits: version.edits } : {}),
-      });
+      try {
+        await context.client.sendApprovalDecision(item.workspaceId, sessionId, {
+          approvalId: item.sourceKey,
+          decision,
+          // An MCP server's confirmation is answered for the question shown.
+          ...(decision === "approve" && item.serverQuestion
+            ? { elicitationRound: item.serverQuestion.round }
+            : {}),
+          ...(version.edits ? { edits: version.edits } : {}),
+        });
+      } catch (cause) {
+        const unsent = version.edits
+          ? await settleEditConflict({
+              id: item.sourceKey,
+              scope: sessionId,
+              cause,
+              loadReview: () =>
+                context.client.getToolActionReview(item.workspaceId, sessionId, item.sourceKey),
+            })
+          : null;
+        if (!unsent) throw cause;
+        // The chat shows the version that was approved instead.
+        leave(item);
+        toast.error(unsentToolReviewText(t, unsent).title);
+        openSession(item);
+        return;
+      }
       settleToolReviewDraft(item.sourceKey);
       leave(item);
       toast.success(

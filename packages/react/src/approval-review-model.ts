@@ -36,6 +36,15 @@ export {
   type ToolReviewPartsOptions,
   type ToolReviewPartsState,
 } from "./tool-review-parts-model";
+export { settleEditConflict } from "./tool-review-conflict";
+export {
+  approvedInstead,
+  dismissUnsentToolReview,
+  unsentToolReviewText,
+  useUnsentToolReviews,
+  type ToolReviewUnsent,
+  type ToolReviewUnsentOutcome,
+} from "./tool-review-unsent-model";
 
 /** The tool a settings-through-chat action calls; its card asks a plain question. */
 export const APP_ACTION_TOOL_NAME = "admin_action_call";
