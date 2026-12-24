@@ -21,7 +21,7 @@ export type DueDecisionCard = {
   revision: number;
 };
 
-/** False while the database withholds the list from the runtime (2232). */
+/** False while the database withholds the list from the runtime (2233). */
 export async function decisionCardAssumptionsAvailable(db: Database): Promise<boolean> {
   const [routine] = await rawRows<{ granted: boolean | null }>(
     db,

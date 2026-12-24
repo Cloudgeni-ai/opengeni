@@ -86,7 +86,7 @@ export const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * the control worker's check of allowance balances against the credit
  * ledger, which returns totals and the workspaces that are wrong (2148), and
  * its list of agents' unused browsers, ids only (2174), and its list of
- * decision cards whose agent goes on without an answer, ids only (2232). Each is
+ * decision cards whose agent goes on without an answer, ids only (2233). Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
  * DEFERRED_RUNTIME_PRIVATE_ROUTINES.
@@ -240,7 +240,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * are not compared with the ledger and the worker exports none of its gauges.
  * 2174 withholds the list of agents' unused browsers; until it is granted, the
  * clean-up removes none, also where it is turned on.
- * 2232 withholds the list of decision cards whose agent goes on without an
+ * 2233 withholds the list of decision cards whose agent goes on without an
  * answer; until it is granted, only the agent itself closes one that way.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [

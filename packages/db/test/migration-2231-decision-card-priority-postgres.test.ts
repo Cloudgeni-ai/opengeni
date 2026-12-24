@@ -10,7 +10,7 @@ import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
 
 // Migration 2231: cards that already wait take their place by priority, and a
-// release from before it can still write its cards. Migration 2232, which lets
+// release from before it can still write its cards. Migration 2233, which lets
 // a card close with its agent's own assumption, leaves every one as it was.
 
 const MIGRATION = "2231_decision_card_priority.sql";
