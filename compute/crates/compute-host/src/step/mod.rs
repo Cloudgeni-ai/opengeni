@@ -125,9 +125,9 @@ pub(crate) struct Report {
     /// work.
     pub wrote: bool,
     /// Whether the sandbox's disk shares its blocks with no file more than
-    /// before the step: a checkpoint that removed its clone again, so what
-    /// was read of the disk before still bounds it (see
-    /// `disk_growth::Allocated::given_up`).
+    /// before the step: a checkpoint that removed its clone again, with
+    /// nothing left that may have it open, so what was read of the disk
+    /// before still bounds it (see `disk_growth::Allocated::given_up`).
     pub unshared: bool,
 }
 
@@ -219,7 +219,7 @@ pub(crate) struct Job<E: Engine, S> {
     /// writing anything, as a checkpoint cancelled before its capture.
     /// Set as the step begins, whatever it was issued with.
     pub untouched: bool,
-    /// Whether a checkpoint left no clone of the disk behind; see
+    /// Whether a checkpoint left no clone's blocks behind; see
     /// [`Report::unshared`].
     pub unshared: bool,
     /// Called once the step no longer does the work its kind's

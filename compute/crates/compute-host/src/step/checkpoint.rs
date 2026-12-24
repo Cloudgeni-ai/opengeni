@@ -118,7 +118,10 @@ impl<E: Engine, S: Store> Job<E, S> {
         let removed = blocking(move || remove(&left))
             .await
             .and_then(|removed| removed);
-        self.unshared = removed.is_ok();
+        // The comparison with the image has the clone open a while longer
+        // where a cancelled copy did not wait for it: its blocks then stay
+        // though its name is gone, unless it was emptied.
+        self.unshared = removed.is_ok() && (emptied || !self.cancel.is_cancelled());
         if let Err(error) = removed {
             tracing::warn!(id = %self.id, %error, "checkpoint's disk clone not emptied and removed; the next checkpoint or recovery removes what is left");
         }

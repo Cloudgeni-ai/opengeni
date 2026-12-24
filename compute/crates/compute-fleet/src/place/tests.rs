@@ -153,6 +153,25 @@ fn checkpoints_give_way_only_where_no_host_has_room_without() {
     assert!(!fleet.fits_now(&demand, &refused));
 }
 
+/// Of hosts that would end as much for it, the better one gets it.
+#[test]
+fn of_hosts_that_end_as_much_the_better_one_is_chosen() {
+    let mut fleet = fleet(3, 1_000);
+    for (host, free_mib) in [(0, 10_000), (1, 30_000), (2, 20_000)] {
+        let short = Capacity {
+            free_disk_mib: 300,
+            checkpoint_disk_mib: 5_000,
+            ..capacity(free_mib)
+        };
+        fleet.update(HostId(host), short);
+    }
+    let mut rng = Rng::new(5);
+    for _ in 0..50 {
+        let placed = fleet.place(&demand(500), &HashSet::new(), &mut rng);
+        assert_eq!(placed.unwrap().host, HostId(1));
+    }
+}
+
 /// A search that every host refuses asks each live host once, in time
 /// that grows with the square of the fleet at most: every try walks the
 /// pool once and checks what was tried in constant time.

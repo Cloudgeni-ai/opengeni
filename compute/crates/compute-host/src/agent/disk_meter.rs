@@ -247,9 +247,10 @@ impl DiskMeter {
     /// a guest's write over one of those blocks takes a new one, and an
     /// allocation that finds none waits for that thread before it fails, so
     /// the guest never meets a full disk for it. That does not hold for a
-    /// clone something still has open: only a copy cancelled midway leaves
-    /// one, and what cancels it, other than giving way, puts the sandbox to
-    /// sleep.
+    /// clone something still has open, as the comparison with its image may
+    /// after a cancel: a checkpoint cancelled for anything but giving way
+    /// does not count as leaving its disk unshared, and the disk is read
+    /// anew (see [`crate::step::Report::unshared`]).
     pub(super) fn stands(&mut self, id: SandboxId, headroom: Headroom) {
         let generation = self.generation(id);
         self.kept.insert(
