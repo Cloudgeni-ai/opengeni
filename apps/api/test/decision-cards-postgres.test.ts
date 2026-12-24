@@ -1894,6 +1894,14 @@ describe("questions and approvals in the stack", () => {
     expect(await approval()).toBe(true);
     await longAgo("decisions");
     expect(await approval()).toBe(false);
+    // A call Opengeni refused by itself is nobody's decision.
+    await appendSessionEvents(client.db, buys.workspaceId, buys.session.id, [
+      {
+        type: "user.approvalDecision",
+        payload: { approvalId: "call-c", decision: "reject", refusal: { code: "gone" } },
+      },
+    ]);
+    expect(await approval()).toBe(false);
 
     // Without decision cards nothing changes: every one alerts.
     await admin`update workspaces set settings = '{}'::jsonb where id = ${asks.workspaceId}`;
