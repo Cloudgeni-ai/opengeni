@@ -1,5 +1,5 @@
 import * as schema from "../schema";
-import { and, asc, eq, gt, inArray, ne, sql } from "drizzle-orm";
+import { type SQL, and, asc, eq, gt, inArray, ne, sql } from "drizzle-orm";
 import type { Database } from "../database";
 import { notWaitingForMachineOwnerSql, sessionMachineOwnerSubject } from "../machine-owner-wait";
 import { rawRows } from "../database";
@@ -35,6 +35,31 @@ async function currentTurnGivenSequence(
   return current?.given == null ? null : Number(current.given);
 }
 
+// The states below are written out, not bound: a partial index serves only a
+// statement whose text shows its condition, whatever plan PostgreSQL keeps.
+
+/** The chat's queued Steer messages other than the current turn's own. */
+function waitingSteerPrompt(workspaceId: string, sessionId: string, turnId: string) {
+  const turns = schema.sessionTurns;
+  return and(
+    eq(turns.workspaceId, workspaceId),
+    eq(turns.sessionId, sessionId),
+    sql`${turns.status} = 'queued'`,
+    ne(turns.id, turnId),
+    sql`${turns.metadata} ->> 'delivery' = 'steer'`,
+  );
+}
+
+function pendingAgentSteer(workspaceId: string, sessionId: string) {
+  const updates = schema.sessionSystemUpdates;
+  return and(
+    eq(updates.workspaceId, workspaceId),
+    eq(updates.sessionId, sessionId),
+    sql`${updates.kind} = 'agent_steer_instruction'`,
+    sql`${updates.state} = 'pending'`,
+  );
+}
+
 /**
  * The next queued Steer message that can take over from this current turn, or
  * null. The newest direction wins: only a Steer given after the current turn's
@@ -59,15 +84,7 @@ export async function pendingSteerPromptId(
       refused: sql<boolean>`${steerClaimRefusedSql()}`,
     })
     .from(turns)
-    .where(
-      and(
-        eq(turns.workspaceId, workspaceId),
-        eq(turns.sessionId, sessionId),
-        eq(turns.status, "queued"),
-        ne(turns.id, turnId),
-        sql`${turns.metadata} ->> 'delivery' = 'steer'`,
-      ),
-    )
+    .where(waitingSteerPrompt(workspaceId, sessionId, turnId))
     .orderBy(asc(turns.position), asc(turns.createdAt), asc(turns.id));
   // Nearly always there is none, and this runs before every model request.
   // Planning the event lookups costs more than running them, so every time
@@ -130,14 +147,7 @@ export async function pendingAgentSteerUpdateId(
   const query = db
     .select({ id: updates.id })
     .from(updates)
-    .where(
-      and(
-        eq(updates.workspaceId, workspaceId),
-        eq(updates.sessionId, sessionId),
-        eq(updates.kind, "agent_steer_instruction"),
-        eq(updates.state, "pending"),
-      ),
-    )
+    .where(pendingAgentSteer(workspaceId, sessionId))
     .limit(1);
   const [pending] = await (options.lock ? query.for("update") : query);
   return pending?.id ?? null;
@@ -209,6 +219,29 @@ export async function pendingAgentSteerId(
   return (await agentSteerGivenAfter(db, workspaceId, sessionId, pending, given)) ? pending : null;
 }
 
+/**
+ * One row when `pendingSteerExists` has anything to look at, none otherwise. It
+ * runs before every model request, and nearly always finds nothing.
+ */
+export function steerMayWaitQuery(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  turnId: string,
+): Promise<{ waiting: number }[]> {
+  return rawRows(
+    db,
+    sql`select 1 as waiting
+      where exists (
+          select 1 from ${schema.sessionTurns}
+          where ${waitingSteerPrompt(workspaceId, sessionId, turnId)}
+        ) or exists (
+          select 1 from ${schema.sessionSystemUpdates}
+          where ${pendingAgentSteer(workspaceId, sessionId)}
+        ) or exists (${automationSteerSql(workspaceId, sessionId, turnId)})`,
+  );
+}
+
 /** The single predicate for a Steer waiting for a running turn's next model step. */
 export async function pendingSteerExists(
   db: Database,
@@ -245,13 +278,19 @@ export async function pendingAutomationSteerExists(
   sessionId: string,
   turnId: string,
 ): Promise<boolean> {
+  const [row] = await rawRows<{ present: number }>(
+    db,
+    automationSteerSql(workspaceId, sessionId, turnId),
+  );
+  return row !== undefined;
+}
+
+function automationSteerSql(workspaceId: string, sessionId: string, turnId: string): SQL {
   const turns = schema.sessionTurns;
   const runs = schema.scheduledTaskRuns;
   const tasks = schema.scheduledTasks;
   const updates = schema.sessionSystemUpdates;
-  const [row] = await rawRows<{ present: number }>(
-    db,
-    sql`select 1 as present
+  return sql`select 1 as present
       from ${turns} running_turn
       join ${runs} running_run
         on running_run.workspace_id = running_turn.workspace_id
@@ -280,7 +319,5 @@ export async function pendingAutomationSteerExists(
             and waiting_run.status = 'dispatched'
             and waiting_run.accepted_execution_snapshot is not null
         )
-      limit 1`,
-  );
-  return row !== undefined;
+      limit 1`;
 }

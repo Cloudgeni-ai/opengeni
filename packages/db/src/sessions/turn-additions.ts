@@ -4,8 +4,8 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import {
   type Database,
+  readStartingWith,
   retryRlsPersistence,
-  withRlsContext,
   withSessionActivityRlsContext,
 } from "../database";
 import { fromPostgresLosslessText, withLosslessContentWriteVersion } from "../lossless-json";
@@ -13,12 +13,13 @@ import { lockTurnAttemptWriteFenceTx } from "../session-attempt-fence";
 import {
   TURN_ADDITION_DELIVERY,
   TURN_ADDITION_MODEL_CONTEXT,
+  markedTurnAdditionQuery,
   pendingTurnAdditions,
 } from "../turn-additions";
 import { humanTurnSenderLabel } from "../turn-initiator";
 import { durableUserHistoryItem } from "./history";
 import type { SessionEventInsertWithPayload } from "./row-types";
-import { pendingSteerExists } from "./pending-steer";
+import { pendingSteerExists, steerMayWaitQuery } from "./pending-steer";
 
 /**
  * Whether a Steer is waiting for this session's running turn: a queued prompt
@@ -42,12 +43,13 @@ export async function hasPendingSteerForTurn(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string; turnId: string },
 ): Promise<boolean> {
-  return await withRlsContext(
+  const { workspaceId, sessionId, turnId } = input;
+  return await readStartingWith(
     db,
-    { accountId: input.accountId, workspaceId: input.workspaceId },
-    async (scopedDb) =>
-      await pendingSteerExists(scopedDb, input.workspaceId, input.sessionId, input.turnId),
-    { sharedRead: true },
+    { accountId: input.accountId, workspaceId },
+    (scopedDb) => steerMayWaitQuery(scopedDb, workspaceId, sessionId, turnId),
+    async (scopedDb, waiting) =>
+      waiting.length > 0 && (await pendingSteerExists(scopedDb, workspaceId, sessionId, turnId)),
   );
 }
 
@@ -62,11 +64,12 @@ export async function hasPendingTurnAdditionForTurn(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string; turnId: string },
 ): Promise<boolean> {
-  return await withRlsContext(
+  return await readStartingWith(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
-    async (scopedDb) => (await pendingTurnAdditions(scopedDb, input)).length > 0,
-    { sharedRead: true },
+    (scopedDb) => markedTurnAdditionQuery(scopedDb, input),
+    async (scopedDb, marked) =>
+      marked.length > 0 && (await pendingTurnAdditions(scopedDb, input)).length > 0,
   );
 }
 

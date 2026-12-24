@@ -332,7 +332,7 @@ test("a usage limit read for a person runs in that person's scope", async () => 
   }
 });
 
-test("the checks before a model request wait on the database twice", async () => {
+test("the checks before a model request wait on the database once", async () => {
   const session = await chat();
   const slow = await startPgWireProxy(shared.appUrl, { delayMs: 40, trace: true });
   const pool = createDb(slow.url, { max: 4 });
@@ -355,17 +355,17 @@ test("the checks before a model request wait on the database twice", async () =>
     // A connection's first use of a statement waits once more to prepare it, so
     // the pool first runs every statement on every connection.
     for (let round = 0; round < 24; round++) await check();
-    // The scope of the shared reads, then the reads. A busy machine can hold
-    // one of them back past the others' answers, which only ever counts more.
+    // Everything leaves together. A busy machine can hold a statement back past
+    // the others' answers, which only ever counts more.
     let waits = Number.POSITIVE_INFINITY;
-    for (let round = 0; round < 10 && waits > 2; round++) {
+    for (let round = 0; round < 10 && waits > 1; round++) {
       await Bun.sleep(100);
       slow.reset();
       const [limit, allowance, steer, addition] = await check();
       waits = slow.serialWaits();
       expect([limit.allowed, allowance, steer, addition]).toEqual([true, null, false, false]);
     }
-    expect(waits).toBeLessThanOrEqual(2);
+    expect(waits).toBe(1);
     await Bun.sleep(100);
     expect(slow.statements().filter((text) => /^begin/i.test(text.trim()))).toHaveLength(1);
   } finally {
