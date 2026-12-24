@@ -52,6 +52,8 @@ const turnRow = {
 
 type Mutation = { operation: string; expectedEpoch: number; expectedInstanceId: string };
 const mutations: Mutation[] = [];
+/** Set to refuse admissions, as the database does once an attempt is over. */
+const admission: { refusal: (() => Error) | null } = { refusal: null };
 
 // mock.module is process-wide: only this file's workspace gets the fixtures.
 const realResources = realDb.getSessionResourcesForAuthority;
@@ -66,9 +68,8 @@ const realRunningCommand = realBackgroundCommands.sessionHasRunningBackgroundCom
 const ownSessions = new WeakSet<object>();
 mock.module("@opengeni/db/session-background-commands", () => ({
   ...realBackgroundCommands,
-  sessionHasRunningBackgroundCommandOnBox: async (
-    ...args: Parameters<typeof realRunningCommand>
-  ) => (args[1].workspaceId === WORKSPACE ? false : await realRunningCommand(...args)),
+  sessionHasRunningBackgroundCommandOnBox: async (...args: Parameters<typeof realRunningCommand>) =>
+    args[1].workspaceId === WORKSPACE ? false : await realRunningCommand(...args),
 }));
 mock.module("@opengeni/db", () => ({
   ...realDb,
@@ -85,6 +86,7 @@ mock.module("@opengeni/db", () => ({
   advanceWorkspaceGeneration: async (...args: Parameters<typeof realAdvance>) => {
     if (args[1].workspaceId !== WORKSPACE) return await realAdvance(...args);
     const { operation, expectedEpoch, expectedInstanceId } = args[1] as unknown as Mutation;
+    if (admission.refusal) throw admission.refusal();
     mutations.push({ operation, expectedEpoch, expectedInstanceId });
     return { id: crypto.randomUUID(), workspaceGeneration: mutations.length };
   },
@@ -109,6 +111,7 @@ const policy = resolveTurnExecutionPolicyV1(settings, {
 const closers: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
   for (const close of closers.splice(0).reverse()) await close();
+  admission.refusal = null;
   mutations.length = 0;
 });
 
@@ -180,6 +183,7 @@ async function startTurn(
     runCredentials?: boolean;
     git?: boolean;
     signal?: AbortSignal;
+    rotation?: AbortController;
     sessionState?: Record<string, unknown>;
   } = {},
 ) {
@@ -217,7 +221,8 @@ async function startTurn(
     input,
     settings,
     db: {},
-    sandboxRotationController: new AbortController(),
+    cancellationSignal: options.signal,
+    sandboxRotationController: options.rotation ?? new AbortController(),
   } as unknown as SandboxTurnRuntimeDeps);
   const prepared = await prepareRunCredentials({
     ...context,
@@ -506,26 +511,35 @@ describe("a sandbox replaced from a whole-machine image during a turn", () => {
     }, 60_000);
   }
 
-  for (const end of ["cancelled", "finished"] as const) {
+  for (const end of ["cancelled", "fenced", "rotated", "finished"] as const) {
     test(`is not used by a turn ${end} meanwhile, which leaves no files there`, async () => {
       const first = makeBox("box-1");
       const second = makeBox("box-2");
       const cancel = new AbortController();
-      const turn = await startTurn(first, { signal: cancel.signal });
+      const rotation = new AbortController();
+      const turn = await startTurn(first, { signal: cancel.signal, rotation });
       await restoreImage(turn, second);
+      let written = false;
       second.before.exec = () => {
         if (!operationIs("runCredentialMaterialization")) return;
         second.before.exec = null;
+        written = true;
         if (end === "cancelled") {
           cancel.abort(new Error("stopped by the person"));
           return;
         }
+        if (end === "fenced") {
+          admission.refusal = () =>
+            new realDb.SandboxWorkspaceMutationFencedError("attempt_fenced", "the attempt is over");
+        }
+        if (end === "rotated") rotation.abort(new Error("the sandbox is being rotated"));
         const { renewals } = turn.context;
         renewals.gitCredentialRenewalClosed = true;
         renewals.codemodeTokenRenewalClosed = true;
         renewals.runCredentialRenewalClosed = true;
       };
       await expect(replaceWith(turn, second, 2)).rejects.toThrow();
+      expect(written).toBe(true);
       expectPublished(turn, first, 1);
       expect(await turn.commandSees(second)).not.toContain("run-value-1");
       expect(await second.holding("run-value-1")).toEqual([]);

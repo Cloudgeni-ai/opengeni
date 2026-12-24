@@ -76,13 +76,18 @@ export function createReplacedSandboxRunFiles(deps: {
   renewals: RenewalState;
   sandboxState: Pick<SandboxRuntimeState, "setupBoxSession">;
   throwIfCancelled: () => void;
-  /** Each `write` removes the image's files, writes the turn's and renews them there. */
+  /**
+   * Each `write` puts the turn's files there and renews them. Git and run
+   * credentials the image held are removed first; a Codemode token of an
+   * earlier attempt goes with the usual sweep and is refused once stale.
+   */
   git: { stop: () => Promise<void>; write: RunFileWriter };
   codemode: { write: RunFileWriter; detach: () => Promise<void> };
   /** Null for a turn without run credentials. */
   runCredentials: {
     write: RunFileWriter;
     detach: () => Promise<void>;
+    /** Best effort: reports its own failure and also works once the turn has ended. */
     clear: RunFileWriter;
   } | null;
 }): RewriteRunFilesOnReplacement {

@@ -20,6 +20,7 @@ import {
   selectedSessionRemoteMcpTargets,
   softRunCredentialWriteFailure,
   type SoftSetupFailure,
+  withModalCommandStartSignal,
 } from "@opengeni/runtime";
 import { codemodeWorkspaceUrl, type Settings } from "@opengeni/config";
 import {
@@ -100,6 +101,9 @@ import type {
   RenewalState,
   SandboxRuntimeState,
 } from "./turn-context";
+
+/** The box ends the clean-up of a replacement the turn does not use after this long. */
+const REPLACED_SANDBOX_CLEAR_DEADLINE_SECONDS = 30;
 
 export type PrepareRunCredentialsDeps = {
   localMcpServerIds?: readonly string[];
@@ -1272,17 +1276,40 @@ async function prepareRunCredentialsObserved(
             detach: async () => {
               await attachRunCredentialRenewal(undefined, currentRunCredentialMaterial);
             },
-            clear: async (box, sandbox) =>
-              await runWorkspaceMutationForSandbox(
-                sandbox,
-                "runCredentialAttemptClear",
-                async () =>
-                  await clearRunCredentialsForAttempt(box, {
-                    sessionId: input.sessionId,
-                    attemptId: input.attemptId,
-                    executionGeneration: attempt.executionGeneration,
-                  }),
-              ),
+            clear: async (box, sandbox) => {
+              let started = false;
+              const clearAttempt = async (): Promise<void> => {
+                started = true;
+                await clearRunCredentialsForAttempt(box, {
+                  sessionId: input.sessionId,
+                  attemptId: input.attemptId,
+                  executionGeneration: attempt.executionGeneration,
+                  boxDeadlineSeconds: REPLACED_SANDBOX_CLEAR_DEADLINE_SECONDS,
+                });
+              };
+              try {
+                await runWorkspaceMutationForSandbox(
+                  sandbox,
+                  "runCredentialAttemptClear",
+                  clearAttempt,
+                ).catch(async (error: unknown) => {
+                  if (started) throw error;
+                  // A turn that has ended is refused every workspace write.
+                  // This removes only its own attempt's files, so it is safe
+                  // beside a successor and runs under a signal of its own.
+                  await withModalCommandStartSignal(
+                    AbortSignal.timeout(REPLACED_SANDBOX_CLEAR_DEADLINE_SECONDS * 1_000),
+                    clearAttempt,
+                  );
+                });
+              } catch (error) {
+                observability.warn("run credential cleanup on a replaced sandbox failed", {
+                  "opengeni.session_id": input.sessionId,
+                  "opengeni.attempt_id": input.attemptId,
+                  "error.type": error instanceof Error ? error.name : "unknown",
+                });
+              }
+            },
           }
         : null,
     });
