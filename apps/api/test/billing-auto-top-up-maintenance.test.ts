@@ -389,6 +389,28 @@ test("startup requires Stripe configuration, not the fresh-charge activation fla
   }
 });
 
+test("a failing list is reported with its database code, never its text", async () => {
+  const warnings: unknown[][] = [];
+  const configured = {
+    ...deps({ billingMode: "stripe", stripeSecretKey: "sk_test_fixture" }),
+    db: {
+      execute: async () => {
+        throw new Error("Failed query", {
+          cause: Object.assign(new Error("customer-123 timed out"), { code: "57014" }),
+        });
+      },
+    },
+    observability: { warn: (...args: unknown[]) => warnings.push(args) },
+  } as unknown as ApiRouteDeps;
+  await startBillingAutoTopUpMaintenance(configured)!.stop();
+  expect(warnings.length).toBeGreaterThan(0);
+  for (const warning of warnings)
+    expect(warning).toEqual([
+      "Automatic top-up could not list organizations",
+      { sqlState: "57014" },
+    ]);
+});
+
 test("duplicate application startup shares a handle; stopping allows a clean restart", () => {
   const configured = deps({ billingMode: "stripe", stripeSecretKey: "sk_test_fixture" });
   let starts = 0,

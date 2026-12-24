@@ -3,6 +3,7 @@ import {
   dueAutoTopUpAccountsAvailable,
   listBillingCreditAlertAccounts,
   listDueAutoTopUpAccounts,
+  nestedPostgresSqlState,
 } from "@opengeni/db";
 import { createBillingAutoTopUpService } from "./routes/billing-auto-top-up";
 
@@ -177,9 +178,14 @@ export function startBillingAutoTopUpMaintenance(
             }
           : null,
       process: (accountId) => service.process(accountId),
-      onError: (_error, accountId) => {
-        current.observability?.warn("Automatic top-up reconciliation will retry", {
-          ...(accountId ? { accountId } : {}),
+      onError: (error, accountId) => {
+        if (accountId) {
+          current.observability?.warn("Automatic top-up reconciliation will retry", { accountId });
+          return;
+        }
+        // Only the code: a database message can quote customer data.
+        current.observability?.warn("Automatic top-up could not list organizations", {
+          sqlState: nestedPostgresSqlState(error) ?? null,
         });
       },
     });

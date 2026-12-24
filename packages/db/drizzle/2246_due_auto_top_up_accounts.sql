@@ -28,6 +28,7 @@
 -- runtime grant on a definer it does not know, so runtime EXECUTE stays
 -- withheld for one release (DEFERRED_RUNTIME_PRIVATE_ROUTINES); until a later
 -- migration grants it, the API walks every organization as before.
+-- Where one role is both owner and runtime, it can execute it at once.
 DO $migration$
 DECLARE
   data_schema constant text := current_schema();

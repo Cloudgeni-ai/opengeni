@@ -4,6 +4,7 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import {
+  applyCreditDebitAfterUse,
   applyCreditLedgerEntry,
   billingAutoTopUpStore,
   createDb,
@@ -203,7 +204,17 @@ const work = (accountId: string) =>
       where account_id = ${accountId} and state <> 'pending' and notification_delivered_at is null`;
     if ((await account.pending()) || undelivered.length > 0) return "unfinished";
     if (!settings?.enabled || !settings.payment_method_id || settings.failure_reason) return null;
-    return (await account.balance()) < settings.threshold_micros ? "fresh" : null;
+    if ((await account.balance()) >= settings.threshold_micros) return null;
+    // At the cap process only sends one notice a month per settings revision.
+    const required = settings.cap_required_micros ?? settings.amount_micros;
+    if ((await account.spent()) + required > settings.monthly_cap_micros) {
+      const key = `auto-top-up:cap:${accountId}:${(await account.clock()).month}:${settings.revision}`;
+      const told = await fixture!.admin`
+        select 1 from ${fixture!.admin(fixture!.schema)}.billing_credit_notifications
+        where account_id = ${accountId} and operation_key = ${key}`;
+      if (told.length > 0) return null;
+    }
+    return "fresh";
   });
 
 async function where(accountId: string) {
@@ -261,6 +272,26 @@ test("a plan period that ended without its expiry entry still counts against the
     where account_id = '${org.accountId}'`);
   expect(await work(org.accountId)).toBe("fresh");
   expect(await where(org.accountId)).toEqual(FRESH);
+}, 180_000);
+
+test("promotional credit already spent is not taken off again", async () => {
+  if (!client) return;
+  const org = await organization();
+  await credit(org.accountId, 40 * M, { type: "grant", eligibleModelIds: ["model-a"] });
+  await credit(org.accountId, 10 * M);
+  const key = crypto.randomUUID();
+  const spent = await applyCreditDebitAfterUse(client.db, {
+    accountId: org.accountId,
+    type: "model_debit",
+    amountMicros: 40 * M,
+    usage: "model-a",
+    sourceType: "model_response",
+    sourceId: key,
+    idempotencyKey: key,
+  });
+  expect(spent.grantDebitedMicros).toBe(40 * M);
+  expect(await work(org.accountId)).toBeNull();
+  expect(await where(org.accountId)).toEqual(NOWHERE);
 }, 180_000);
 
 test("an organization without ready totals is listed, never assumed to have credit", async () => {
@@ -321,6 +352,31 @@ test("a cap notice alone hides nobody whose cap has room again", async () => {
       reservation_month = (reservation_month - interval '1 month')::date,
       charged_at = charged_at - interval '32 days' where account_id = '${org.accountId}'`);
   expect(await where(org.accountId)).toEqual(FRESH);
+}, 180_000);
+
+test("a charge reserved last month but paid this month still counts towards this month's cap", async () => {
+  if (!client || !fixture) return;
+  const org = await organization({ cap: 30 * M });
+  await org.charge();
+  await credit(org.accountId, -20 * M, { type: "adjustment" });
+  await locked(org.accountId, async (account) => account.capReached((await account.settings())!));
+  await rewrite(`update billing_auto_top_up_operations set
+      reservation_month = (reservation_month - interval '1 month')::date
+    where account_id = '${org.accountId}'`);
+  expect(await locked(org.accountId, (account) => account.spent())).toBe(27_500_000);
+  expect(await where(org.accountId)).toEqual(NOWHERE);
+}, 180_000);
+
+test("the cap is compared with the full charge, tax included, once that is known", async () => {
+  if (!client) return;
+  // 27.5 spent: another 25 would fit, but the 27.5 it costs with tax does not.
+  const org = await organization({ cap: 54 * M });
+  await org.charge();
+  await credit(org.accountId, -20 * M, { type: "adjustment" });
+  await locked(org.accountId, async (account) =>
+    account.capReached((await account.settings())!, 27_500_000),
+  );
+  expect(await where(org.accountId)).toEqual(NOWHERE);
 }, 180_000);
 
 test("payments in progress and undelivered results are unfinished work, also after switching top-ups off", async () => {

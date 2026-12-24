@@ -175,14 +175,21 @@ never leave out one that `process` would act on.
 
 Each replica takes at most 50 organizations per pass to Stripe, one after the
 other: up to 25 unfinished ones first, then fresh ones in a circle from where the
-last pass stopped. Organizations with nothing to do do not count towards the 50,
-but a pass checks at most 1,000 fresh ones, which bounds the short locked reads
-that plan customers listed early cost. None gets two turns in one pass. The cursors are in memory and advisory. If the list cannot
-be read, the pass checks the next 50 of all organizations in ID order.
+last pass stopped. With more than 25 unfinished ones, the rest wait for the next
+pass. The limit is per pass: a pass longer than a minute can be followed directly
+by the next, and a restart starts one at once. Organizations with nothing to do
+do not count towards the 50, but a pass checks at most 1,000 fresh ones, which
+bounds the short locked reads that plan customers listed early cost. None gets
+two turns in one pass. The cursors are in memory and advisory. If the list cannot
+be read, the pass checks the next 50 of all organizations in ID order and logs
+"Automatic top-up could not list organizations" with the database error code.
 
 The runtime's EXECUTE is withheld for one release
-(`DEFERRED_RUNTIME_PRIVATE_ROUTINES`). The API asks for it every pass, so granting
-it needs no restart, and revoking it returns to checking every organization.
+(`DEFERRED_RUNTIME_PRIVATE_ROUTINES`). The release that grants it also takes it
+off that list, or provisioning revokes it again. The API asks for it every pass,
+so granting it needs no restart, and revoking it returns to checking every
+organization. An installation whose runtime role owns the function uses the list
+at once.
 
 The API factory defaults to `enqueueBillingAutoTopUpNotification` from
 `@opengeni/db`, in both maintenance and webhook construction. This adapter uses

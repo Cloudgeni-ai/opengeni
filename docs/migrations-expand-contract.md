@@ -400,7 +400,8 @@ browser created before it as a person's, because processes of the release before
 2174 did not record a person's use while 2174 rolled out.
 2246 created the list of organizations automatic top-up has work for withheld,
 with the same caller check: until a later migration grants it, every
-organization is checked in turn, 50 a minute, as before.
+organization is checked in turn, 50 a minute, as before. Where the runtime role
+owns the function, the list is used at once.
 Pin only the binary production really runs
 (its healthz `deploymentRevision`), never one that merely reached staging.
 
