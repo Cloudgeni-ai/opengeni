@@ -322,6 +322,7 @@ export async function recordEventDeliveryInTransaction(
     if (row) inserted.push({ id: row.id, event });
   }
   const { matched, refusals } = await queueMatchingEvents(tx, input, deliveryRow.id, inserted);
+  const unrecorded = await unrecordedRefusals(tx, input.workspaceId, refusals);
   const [updated] = await tx
     .update(schema.eventDeliveries)
     .set({ eventCount: inserted.length })
@@ -348,7 +349,7 @@ export async function recordEventDeliveryInTransaction(
           ORDER BY id FOR NO KEY UPDATE)`,
     );
   }
-  await recordRefusedRuns(tx, input.workspaceId, refusals);
+  await recordRefusedRuns(tx, input.workspaceId, unrecorded);
   // Last: earlier releases update the settings rows before the source row, so
   // holding the source row while waiting for a settings row could deadlock
   // with one of their deliveries during a rolling deploy.
@@ -362,6 +363,30 @@ export async function recordEventDeliveryInTransaction(
     eventIds: inserted.map((entry) => entry.id),
     matchedTaskIds: matched,
   };
+}
+
+/**
+ * The refused runs that start a streak: those whose automation's latest run
+ * isn't already the same skip. Read before the delivery locks any settings
+ * row, so a busy source's steady streaks add nothing to the time a
+ * dispatcher's claim finds that row locked.
+ */
+async function unrecordedRefusals(
+  tx: Database,
+  workspaceId: string,
+  refusals: ReadonlyArray<SkippedEventRunInput>,
+): Promise<SkippedEventRunInput[]> {
+  if (refusals.length === 0) return [];
+  const latest = await rawRows<{ task_id: string; error: string | null }>(
+    tx,
+    sql`select task.id as task_id, run.error
+      from unnest(${`{${refusals.map((refusal) => refusal.taskId).join(",")}}`}::uuid[]) as task(id)
+      cross join lateral (select error from scheduled_task_runs
+        where workspace_id = ${workspaceId}::uuid and task_id = task.id
+        order by created_at desc, id desc limit 1) run`,
+  );
+  const reasons = new Map(latest.map((run) => [run.task_id, run.error]));
+  return refusals.filter((refusal) => reasons.get(refusal.taskId) !== refusal.reason);
 }
 
 /**

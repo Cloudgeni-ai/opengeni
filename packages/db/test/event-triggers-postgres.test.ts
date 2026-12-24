@@ -2,6 +2,7 @@ import { ownPrivateSubject } from "../src/private-subject";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import type postgres from "postgres";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
@@ -1870,28 +1871,30 @@ describe("concurrent deliveries to one source", () => {
       }
     }
 
-    const send = (
+    const deliveryInput = (
       space: Space,
       sourceId: string,
       types: string[],
       billingOrigin?: "api",
-    ): ReturnType<typeof deliver> =>
-      recordEventDelivery(client.db, {
-        accountId: space.accountId,
-        workspaceId: space.workspaceId,
-        sourceId,
-        status: "accepted",
-        reason: null,
-        dedupeKey: `test:${crypto.randomUUID()}`,
-        body: null,
-        bodyBytes: 2,
-        bodySha256: createHash("sha256").update("{}").digest("hex"),
-        headers: {},
-        events: types.map((type) => event(type)),
-        match,
-        settleMs: 0,
-        ...(billingOrigin ? { billingOrigin } : {}),
-      });
+    ): Parameters<typeof recordEventDelivery>[1] => ({
+      accountId: space.accountId,
+      workspaceId: space.workspaceId,
+      sourceId,
+      status: "accepted",
+      reason: null,
+      dedupeKey: `test:${crypto.randomUUID()}`,
+      body: null,
+      bodyBytes: 2,
+      bodySha256: createHash("sha256").update("{}").digest("hex"),
+      headers: {},
+      events: types.map((type) => event(type)),
+      match,
+      settleMs: 0,
+      ...(billingOrigin ? { billingOrigin } : {}),
+    });
+
+    const send = (...args: Parameters<typeof deliveryInput>): ReturnType<typeof deliver> =>
+      recordEventDelivery(client.db, deliveryInput(...args));
 
     /** Run `first` into a held row, then `second` until it waits or ends, then let go. */
     async function crossing(
@@ -2015,6 +2018,50 @@ describe("concurrent deliveries to one source", () => {
       await send(space, source.id, ["one"]);
       expect(await refusedRuns(space, [refused])).toEqual(refusedBy(next, [refused]));
       expect(await inboxStatuses(space, starts)).toEqual(["pending", "pending", "pending"]);
+    });
+
+    test("one that adds nothing to a streak reads that before it locks settings, and locks no refused automation", async () => {
+      const space = await workspace();
+      const source = await webhookSource(space);
+      const agent = crypto.randomUUID();
+      const [starts, ...refused] = (await ordered(space, [
+        { order: 1, agent },
+        { order: 2, agent },
+        { order: 3, agent },
+      ])) as [string, string, string];
+      await listen(
+        space,
+        [starts, ...refused].map((id) => ({ id, sourceId: source.id, type: "one" })),
+      );
+      const first = await send(space, source.id, ["one"]);
+      // A row lock leaves its transaction in the row's xmax.
+      const lockers = () =>
+        shared!.admin<{ id: string; locker: string }[]>`
+          select id, xmax::text as locker from scheduled_tasks
+          where id = any(${refused}::uuid[]) order by id`;
+      const before = await lockers();
+      const statements: string[] = [];
+      await withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+        scoped.transaction(async (tx) => {
+          const execute = tx.execute.bind(tx);
+          tx.execute = ((query: Parameters<typeof execute>[0]) => {
+            statements.push(new PgDialect().sqlToQuery(query as ReturnType<typeof sql>).sql);
+            return execute(query);
+          }) as typeof tx.execute;
+          await recordEventDeliveryInTransaction(tx, deliveryInput(space, source.id, ["one"]));
+        }),
+      );
+      expect(await lockers()).toEqual(before);
+      expect(await refusedRuns(space, refused)).toEqual(refusedBy(first, refused).sort());
+      const settingsAt = statements.findIndex((text) =>
+        text.includes("update scheduled_task_event_settings"),
+      );
+      const runsAt = statements
+        .map((text) => text.includes("scheduled_task_runs"))
+        .lastIndexOf(true);
+      expect(settingsAt).toBeGreaterThan(0);
+      expect(runsAt).toBeGreaterThanOrEqual(0);
+      expect(runsAt).toBeLessThan(settingsAt);
     });
   });
 
