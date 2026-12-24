@@ -129,7 +129,7 @@ function registerRecordingCollectionRoutes(
     const actor = await actorFor(c, "sessions:read");
     const beforeStartedAt = c.req.query("beforeStartedAt");
     const beforeId = c.req.query("beforeId");
-    const limit = Number(c.req.query("limit") ?? 50);
+    const limit = Math.floor(Number(c.req.query("limit") ?? 50));
     let before: { startedAt: Date; id: string } | undefined;
     if (beforeStartedAt || beforeId) {
       const startedAt = new Date(beforeStartedAt ?? "");

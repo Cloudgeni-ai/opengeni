@@ -35,7 +35,7 @@ import {
   scheduledTaskToolsProvided,
   scheduledTaskTriggerToken,
   scheduledTaskViewerForGrant,
-  scheduledTaskViewerSubjectForGrant,
+  privateSubjectForGrant,
   syncCreatedScheduledTask,
   syncUpdatedScheduledTask,
   triggerScheduledTaskForGrant,
@@ -114,12 +114,16 @@ function createSessionLinkWake(
     // The workspace's GitHub App source, or, where only the person's own
     // GitHub connection can read the repository, their "GitHub (your
     // connection)" source, added on first use.
-    const sources = await listSessionLinkEventSources(deps.db, grant.workspaceId, viewer.subjectId);
+    const sources = await listSessionLinkEventSources(
+      deps.db,
+      grant.workspaceId,
+      viewer.privateSubject,
+    );
     const usable = (kind: "github" | "github_personal") =>
       sources.find(
         (candidate) =>
           candidate.kind === kind &&
-          (kind === "github" || candidate.ownerSubjectId === viewer.subjectId) &&
+          (kind === "github" || candidate.ownerSubjectId === viewer.privateSubject) &&
           sessionLinkEventSourceAccess(viewer, candidate) !== "none",
       );
     let kind: "github" | "github_personal" = wake.via === "personal" ? "github_personal" : "github";
@@ -132,14 +136,14 @@ function createSessionLinkWake(
     if (
       !source &&
       kind === "github" &&
-      viewer.subjectId &&
+      viewer.privateSubject &&
       typeof repository === "string" &&
       (await personalGitHubReader(
         { db: deps.db, settings: deps.settings, fetch: deps.githubPersonalFetch },
         {
           accountId: grant.accountId,
           workspaceId: grant.workspaceId,
-          subjectId: viewer.subjectId,
+          subjectId: viewer.privateSubject,
           repository,
         },
       ).catch(() => null))
@@ -147,14 +151,14 @@ function createSessionLinkWake(
       kind = "github_personal";
       source = usable(kind);
     }
-    if (!source && kind === "github_personal" && viewer.subjectId) {
+    if (!source && kind === "github_personal" && viewer.privateSubject) {
       source = await createGitHubPersonalEventSource({
         db: deps.db,
         settings: deps.settings,
         accountId: grant.accountId,
         workspaceId: grant.workspaceId,
         createdBySubjectId: grant.subjectId,
-        ownerSubjectId: viewer.subjectId,
+        ownerSubjectId: viewer.privateSubject,
       }).catch((error: unknown) => {
         throw new ToolArgumentError(`${errorMessage(error)} The link was added without a wake.`);
       });
@@ -339,7 +343,7 @@ export function registerScheduledTaskTools(
         limit + 1,
         offset,
         undefined,
-        viewer.subjectId,
+        viewer.privateSubject,
       );
       return json(
         boundScheduledTaskMcpPage({
@@ -822,7 +826,7 @@ export function registerScheduledTaskTools(
         runs: (eventsRun
           ? await withScheduledTaskRunEventOccurrences(deps.db, runs, {
               ownerSubjectId: task.ownerSubjectId,
-              readerSubjectId: await scheduledTaskViewerSubjectForGrant(deps.db, grant),
+              readerSubjectId: await privateSubjectForGrant(deps.db, grant),
             })
           : runs
         ).map((run) => {

@@ -1291,6 +1291,8 @@ export const timelineMessages = {
   "timeline.toolStep.updateSidebar.running": "Updating the sidebar",
   "timeline.toolStep.updateSite.done": "Updated the app",
   "timeline.toolStep.updateSite.running": "Updating the app",
+  "timeline.toolStep.updateCards.done": "Updated your decision cards",
+  "timeline.toolStep.updateCards.running": "Updating your decision cards",
   "timeline.toolStep.useBrowser.done": "Used the browser",
   "timeline.toolStep.useBrowser.running": "Using the browser",
   "timeline.toolStep.useClipboard.done": "Used the clipboard",

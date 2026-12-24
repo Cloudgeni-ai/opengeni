@@ -67,8 +67,12 @@ extends exactly what ordinary requests sent:
 - so does a function tool whose parameters only widen the epoch's: the same
   schema without annotations, except that an `enum` lists more values or a
   length, count or numeric bound (`maxItems`, `minimum` and the like) is
-  looser, at the top or inside a subschema where accepting more can only make
-  the whole schema accept more. Those positions are an allowlist:
+  looser, or an object schema names more optional properties, at the top or
+  inside a subschema where accepting more can only make the whole schema accept
+  more. A new property counts only where the earlier schema gave that name no
+  meaning: not when it is required, and not when unnamed properties were
+  already ordinary values (a free-form object, a typed `additionalProperties`,
+  `patternProperties`). Those positions are an allowlist:
   `properties`, `patternProperties`, `additionalProperties`,
   `dependentSchemas`, draft-7 `dependencies` that hold a schema, `items`,
   `prefixItems`, `additionalItems`, `unevaluatedItems`,
@@ -140,7 +144,7 @@ turn's.
 | Goals, time, attachments, turn notices | Turn input and update items, never in the system prompt. Unchanged. |
 | Permission mode of app actions (approvals, full access) | One line in the turn's operational notice when the live history has none or the mode changed. |
 | Tool descriptions and parameter annotations | Frozen in the epoch while the tool keeps its parameter shape or only widens it, including tools added during the epoch, from the first request that sent them. |
-| Tool set and parameter shapes | New tools and new shapes are sent as the turn has them: the one remaining change inside an epoch. A function tool the turn no longer has stays in the list and its calls are refused. Earlier tools keep their bytes and positions, new tools follow them in the order first sent, and a reshaped tool keeps its place with its new text frozen from then on. A tool whose parameters only widen (an added enum value, a looser bound) is not reshaped: it keeps the epoch's text and parameters until the next epoch. |
+| Tool set and parameter shapes | New tools and new shapes are sent as the turn has them: the one remaining change inside an epoch. A function tool the turn no longer has stays in the list and its calls are refused. Earlier tools keep their bytes and positions, new tools follow them in the order first sent, and a reshaped tool keeps its place with its new text frozen from then on. A tool whose parameters only widen (an added optional argument or enum value, a looser bound) is not reshaped: it keeps the epoch's text and parameters until the next epoch. |
 | History projection | The epoch records its revision; see below. |
 
 When a chat's first repository arrives mid-chat, `repository_skill_read` is
@@ -212,7 +216,7 @@ release alone no longer causes that miss.
 - `apps/worker/test/prompt-prefix-invariant.test.ts` runs every provider wire
   through the production worker phases with epochs, including edits and
   removal of the session's instructions, and a release that adds an enum
-  value to a tool a live chat lists or loaded earlier.
+  value or an optional argument to a tool a live chat lists or loaded earlier.
 - `packages/db/test/session-prompt-epochs.test.ts` covers storage, fencing,
   generations, model keys and the context channels against Postgres.
 - `packages/runtime/test/prompt-epoch.test.ts` and

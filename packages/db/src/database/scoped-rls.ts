@@ -39,6 +39,25 @@ export async function withWorkspaceSubjectRls<T>(
   );
 }
 
+/**
+ * A read of one chat, its access or its running turn, for the workspace or for
+ * one subject. Every statement in it finds its rows by id, so it keeps its plans
+ * (see plan-affinity.ts): planning these costs several times their execution.
+ */
+export async function withSessionReadRls<T>(
+  db: Database,
+  scope: { workspaceId: string; subjectId?: string; sharedRead?: boolean },
+  fn: (db: Database) => Promise<T>,
+): Promise<T> {
+  const config: RlsTransactionConfig = {
+    planFamily: "session-read",
+    sharedRead: scope.sharedRead ?? false,
+  };
+  return scope.subjectId === undefined
+    ? await withWorkspaceRls(db, scope.workspaceId, fn, config)
+    : await withWorkspaceSubjectRls(db, scope.workspaceId, scope.subjectId, fn, config);
+}
+
 /** Apply and verify actor-private RLS on an already transaction-pinned handle,
  * in one statement that sets the subject and reads it back. */
 export async function setSubjectRlsContext(db: Database, subjectId: string): Promise<void> {

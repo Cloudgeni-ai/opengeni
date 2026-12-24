@@ -489,7 +489,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     c.header("cache-control", "private, no-store");
     const filter = AgentListFilter.safeParse(c.req.query("filter") ?? "all");
     const agents = await listAgents(db, context.home, {
-      viewerSubjectId: context.viewer.subjectId,
+      viewerSubjectId: context.viewer.privateSubject,
       filter: filter.success ? filter.data : "all",
     });
     const view = await viewContext(context, agents);
@@ -506,7 +506,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     const context = await requestContext(c, "sessions:read");
     c.header("cache-control", "private, no-store");
     const agents = await listAgents(db, context.home, {
-      viewerSubjectId: context.viewer.subjectId,
+      viewerSubjectId: context.viewer.privateSubject,
       filter: "all",
     });
     const readiness = await setupReadinessForMany(
@@ -519,7 +519,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
       await agentsReadinessPurposes(
         db,
         context.grant.workspaceId,
-        context.grant.subjectId ?? null,
+        context.viewer.privateSubject,
         agents,
       ),
     );
@@ -726,7 +726,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
                 await agentsReadinessPurposes(
                   db,
                   context.grant.workspaceId,
-                  context.grant.subjectId ?? null,
+                  context.viewer.privateSubject,
                   [agent],
                 )
               )[0] ?? {}),
@@ -1514,7 +1514,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     const limit = limitParam(c.req.query("limit"), 30);
     const chats = await listAgentChats(db, context.home, {
       agentId: agent.id,
-      viewerSubjectId: context.viewer.subjectId,
+      viewerSubjectId: context.viewer.privateSubject,
       filter: filter.success ? filter.data : "yours",
       direct: c.req.query("direct") === "true",
       before: decodeChatCursor(c.req.query("cursor")),

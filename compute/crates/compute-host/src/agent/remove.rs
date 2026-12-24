@@ -40,6 +40,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         let mut removers = std::mem::take(&mut slot.removers);
         // A hand-off under way ends with the sandbox, however it goes.
         removers.extend(self.handing_off.remove(&id.0).unwrap_or_default());
+        self.hand_off_terms.gone(id.0);
         if let Some(record) = self.records.get(id) {
             let closing = slot.holds.close();
             self.remove_recorded_as(

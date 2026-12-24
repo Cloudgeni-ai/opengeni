@@ -850,6 +850,7 @@ fn operation_error_never_includes_client_credentials() {
         result: None,
         error_code: Some("tool_failed".to_string()),
         error_message: None,
+        ignored_arguments: None,
     };
     assert_eq!(operation.error_summary(), "tool_failed");
 }
@@ -1066,6 +1067,36 @@ async fn native_client_calls_the_public_attempt_journal_once() {
     assert_eq!(body["identity"]["serverId"], "demo");
     assert_eq!(body["arguments"]["query"], "hello");
     assert!(Uuid::parse_str(body["operationId"].as_str().expect("operation id")).is_ok());
+}
+
+#[test]
+fn names_ignored_arguments_from_the_response_header_only() {
+    let mut headers = reqwest::header::HeaderMap::new();
+    assert_eq!(ignored_arguments_note(&headers), None);
+    headers.insert(
+        IGNORED_ARGUMENTS_HEADER,
+        r#""Ignored, not arguments of this tool: st\u00f8rrelse.""#
+            .parse()
+            .expect("header"),
+    );
+    assert_eq!(
+        ignored_arguments_note(&headers).as_deref(),
+        Some("Ignored, not arguments of this tool: størrelse.")
+    );
+    headers.insert(
+        IGNORED_ARGUMENTS_HEADER,
+        "not json".parse().expect("header"),
+    );
+    assert_eq!(ignored_arguments_note(&headers), None);
+    // The warning is never part of what `codemode read` prints.
+    let operation: Operation =
+        serde_json::from_value(json!({ "state": "completed" })).expect("operation");
+    let printed = serde_json::to_value(Operation {
+        ignored_arguments: Some("Ignored".to_string()),
+        ..operation
+    })
+    .expect("json");
+    assert!(printed.get("ignoredArguments").is_none());
 }
 
 #[tokio::test]

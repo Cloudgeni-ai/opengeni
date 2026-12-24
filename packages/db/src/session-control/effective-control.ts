@@ -311,6 +311,54 @@ async function settlementAttemptCounts(
   );
 }
 
+/**
+ * Whether this session itself (never a descendant) has an interruption that is
+ * unsettled or whose attempt may not have quiesced. `settlement` above covers
+ * the whole subtree, because it describes what a Pause of the subtree is still
+ * stopping; a decision about one session's own turn reads this instead, so a
+ * descendant that is stopping never holds its ancestors' turns.
+ */
+export async function sessionHasOwnOpenInterruption(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+): Promise<boolean> {
+  const rows = await db.execute<{ open: boolean }>(sql`
+    select exists (
+      select 1
+      from ${schema.sessionAttemptInterruptions} interruption
+      join ${schema.sessionTurnAttempts} attempt
+        on attempt.workspace_id = interruption.workspace_id
+       and attempt.id = interruption.attempt_id
+      where interruption.workspace_id = ${workspaceId}
+        and interruption.session_id = ${sessionId}
+        and (
+          interruption.state in ('pending', 'delivered', 'acknowledged')
+          or (not interruption.attempt_quiesced and attempt.quiesced_at is null)
+        )
+    ) as open
+  `);
+  return rows[0]?.open === true;
+}
+
+/** Whether a Pause, Steer or Cancel of exactly this attempt is still unsettled. */
+export async function attemptHasPendingInterruption(
+  db: Database,
+  input: { workspaceId: string; sessionId: string; attemptId: string },
+): Promise<boolean> {
+  const rows = await db.execute<{ pending: boolean }>(sql`
+    select exists (
+      select 1
+      from ${schema.sessionAttemptInterruptions} interruption
+      where interruption.workspace_id = ${input.workspaceId}
+        and interruption.session_id = ${input.sessionId}
+        and interruption.attempt_id = ${input.attemptId}
+        and interruption.state in ('pending', 'delivered', 'acknowledged')
+    ) as pending
+  `);
+  return rows[0]?.pending === true;
+}
+
 type SingleTargetControlRow = AncestryRow & {
   hasChildren: boolean;
   attemptCount: number | string;

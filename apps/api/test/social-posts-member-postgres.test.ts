@@ -231,4 +231,20 @@ describe("recording social posts", () => {
     const read = await analysis("2020-01-01T00:00:00.000Z");
     expect(read.failed, read.text).toBe(false);
   }, 120_000);
+
+  test("connecting the same account twice is a conflict, not a server error", async () => {
+    if (!shared) return;
+    const workspace = await freshWorkspace("social duplicate");
+    const authorization = await bearer(workspace, "user:admin", ["workspace:admin"]);
+    const connect = async () =>
+      (
+        await app.request(`http://x/v1/workspaces/${workspace.workspaceId}/social/connections`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization },
+          body: JSON.stringify({ provider: "x", accountHandle: "acme" }),
+        })
+      ).status;
+    expect(await connect()).toBe(201);
+    expect(await connect()).toBe(409);
+  }, 60_000);
 });

@@ -482,6 +482,21 @@ describe("embedding host session authorization routes", () => {
     );
   });
 
+  test("rejecting a goal proposal in a session without a goal is 404", async () => {
+    if (!available || !shared) return;
+    const value = await fixture();
+    const response = await appWith().request(
+      `/v1/workspaces/${value.grant.workspaceId}/sessions/${value.child.id}/goal/revisions/${crypto.randomUUID()}/reject`,
+      {
+        method: "POST",
+        headers: { authorization: value.authorization, "content-type": "application/json" },
+        body: JSON.stringify({ expectedObjectiveRevision: 1, rationale: "Not wanted" }),
+      },
+    );
+    expect(response.status).toBe(404);
+    expect(await response.text()).toContain("goal rewrite proposal not found");
+  });
+
   test("GET goal ignores a malformed legacy continuation instead of returning 500", async () => {
     if (!available || !shared) return;
     const value = await fixture();

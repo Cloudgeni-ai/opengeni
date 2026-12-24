@@ -13,6 +13,7 @@ import {
   getSocialConnection,
   listSocialConnections,
   listSocialPosts,
+  nestedPostgresSqlState,
   updateSocialConnectionCredential,
 } from "@opengeni/db";
 import type { Hono } from "hono";
@@ -275,8 +276,8 @@ function socialHttpException(error: unknown): HTTPException {
   if (message.includes("not found")) {
     return new HTTPException(404, { message });
   }
-  if (message.includes("duplicate key")) {
+  if (nestedPostgresSqlState(error) === "23505") {
     return new HTTPException(409, { message: "social connection or post already exists" });
   }
-  return new HTTPException(500, { message });
+  return new HTTPException(500, { message, cause: error });
 }

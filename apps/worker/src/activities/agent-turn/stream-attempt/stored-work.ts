@@ -116,7 +116,7 @@ export async function resumeStoredWork(run: TurnStream): Promise<RunAgentTurnRes
     },
   });
   if (openSuffixResume.action === "cancelled") {
-    return claimedResult({ status: "cancelled" });
+    return claimedResult({ status: "cancelled", exitReason: "open_calls_resume_refused" });
   }
   if (openSuffixResume.action === "requires_action") {
     control.activityStatus = "requires_action";
@@ -134,7 +134,7 @@ export async function resumeStoredWork(run: TurnStream): Promise<RunAgentTurnRes
         }),
     }))
   ) {
-    return claimedResult({ status: "cancelled" });
+    return claimedResult({ status: "cancelled", exitReason: "pending_updates_refused" });
   }
   return undefined;
 }

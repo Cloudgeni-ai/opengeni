@@ -25,6 +25,7 @@ import {
   type AnthropicRequestSize,
   AnthropicSchemaEnforcementError,
   AnthropicSizeRecoveryExhaustedError,
+  AnthropicStreamInterruptedError,
   CompactionProviderResponseError,
   IncompleteChatCompletionError,
   type MaterializationVerificationDiagnostic,
@@ -54,11 +55,13 @@ import {
 } from "@opengeni/runtime/mcp-network";
 import { isSandboxProviderError } from "@opengeni/runtime/sandbox";
 import {
+  XAI_STREAM_INTERRUPTED_CODE,
   XAI_SUBSCRIPTION_CLIENT_OUTDATED_CODE,
   classifyXaiSubscriptionClientOutdatedError,
   classifyXaiSubscriptionStreamIdleTimeoutError,
   classifyXaiSubscriptionStreamingTerminalError,
   isXaiSubscriptionHostedToolContinuationError,
+  isXaiSubscriptionStreamInterruptedError,
 } from "@opengeni/xai-subscription";
 import {
   RetainedAttachmentTransportLimitError,
@@ -724,6 +727,16 @@ export function baseAgentRunFailurePayload(
       ...(xaiStreamTimeout.lastEventType ? { lastEventType: xaiStreamTimeout.lastEventType } : {}),
     };
   }
+  if (isXaiSubscriptionStreamInterruptedError(error)) {
+    // Upstream work may already have happened, as for the other streams that
+    // end without a terminal event.
+    return {
+      error: "The SuperGrok response was cut off before it finished.",
+      code: XAI_STREAM_INTERRUPTED_CODE,
+      retryable: false,
+      detail: "The SuperGrok response stream ended without a terminal response",
+    };
+  }
   if (isSessionEventPersistenceError(error)) {
     const { details } = error;
     return {
@@ -876,6 +889,25 @@ export function baseAgentRunFailurePayload(
           }
         : {}),
       detail: streamIdle.message,
+    };
+  }
+  if (error instanceof AnthropicStreamInterruptedError) {
+    if (error.idleTimeoutMs !== undefined) {
+      return {
+        error: `The model provider stopped sending response data for ${Math.round(error.idleTimeoutMs / 1_000)}s. The same turn will retry after a short delay.`,
+        code: "provider_unavailable",
+        retryable: true,
+        timeoutClass: "idle_stream",
+        responseObserved: true,
+        detail: error.message,
+      };
+    }
+    // As for a Chat stream without terminal evidence below.
+    return {
+      error: "Claude's response was cut off before it finished.",
+      code: error.code,
+      retryable: false,
+      detail: error.message,
     };
   }
   if (
