@@ -15,7 +15,9 @@
 import { createHash } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import { CURRENT_HISTORY_PROJECTION_REVISION } from "@opengeni/contracts";
+import type { SessionPromptEpoch } from "@opengeni/db";
 import { projectHistoryForProvider } from "@opengeni/runtime";
+import { replayedToolOutputTruncationTokens } from "../src/activities/agent-turn/prompt-epoch";
 import {
   historyImagesToOmitForTurn,
   omitOlderHistoryImages,
@@ -108,8 +110,22 @@ function projected(api: "responses" | "chat" | "anthropic-messages") {
 const sha256 = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 describe("history projection revision 1", () => {
-  test("is the current revision", () => {
-    expect(CURRENT_HISTORY_PROJECTION_REVISION).toBe(1);
+  test("projects items as revision 2 does; only the replayed output limit differs", async () => {
+    expect(CURRENT_HISTORY_PROJECTION_REVISION).toBe(2);
+    const limit = async (modelLimit: number, historyProjectionRevision: number | null) =>
+      await replayedToolOutputTruncationTokens(modelLimit, {
+        stored: async () =>
+          historyProjectionRevision === null
+            ? null
+            : ({ historyProjectionRevision } as SessionPromptEpoch),
+      });
+    expect(await limit(40_000, 1)).toBe(25_000);
+    expect(await limit(40_000, 2)).toBe(40_000);
+    // No epoch yet: this request starts one on the current revision.
+    expect(await limit(40_000, null)).toBe(40_000);
+    // At or below the default the two are the same limit.
+    expect(await limit(10_000, 1)).toBe(10_000);
+    expect(await limit(25_000, 1)).toBe(25_000);
   });
 
   test("the pinned history exercises the worker's projection steps", () => {

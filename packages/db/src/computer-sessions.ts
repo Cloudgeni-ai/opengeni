@@ -18,6 +18,12 @@ import {
 } from "@opengeni/contracts";
 import { and, desc, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { attachedDeviceGenerationMatches } from "./attached-browser-devices";
+import {
+  browsersOnComputer,
+  type InteractionUse,
+  lockChatToLink,
+  useBrowsersOnComputer,
+} from "./browser-sessions/use";
 import { type Database, withRlsContext } from "./database";
 import {
   advanceWorkspaceInteractionRevision,
@@ -45,6 +51,13 @@ export class ComputerSessionOperationConflictError extends Error {
 
 export class ComputerSessionStateError extends Error {
   readonly name = "ComputerSessionStateError";
+  /** Short code for logs and metrics; the caller only sees the message. */
+  readonly rejectionReason: string | undefined;
+
+  constructor(message: string, options: ErrorOptions & { rejectionReason?: string } = {}) {
+    super(message, options);
+    this.rejectionReason = options.rejectionReason;
+  }
 }
 
 export type PrepareComputerSessionCreateInput = {
@@ -1070,7 +1083,7 @@ export async function touchComputerSessionController(
     workspaceId: string;
     computerSessionId: string;
     controllerGeneration: string;
-  },
+  } & InteractionUse,
 ): Promise<boolean> {
   return await withRlsContext(db, input, async (scopedDb) =>
     scopedDb.transaction(async (txRaw) => {
@@ -1131,6 +1144,8 @@ export async function touchComputerSessionController(
         `);
         if (!holder[0]) return false;
       }
+      const used = browsersOnComputer(input.workspaceId, input.computerSessionId);
+      const linkChat = await lockChatToLink(tx, used, input);
       await lockComputerSession(tx, input.workspaceId, input.computerSessionId);
       const now = new Date();
       const [updated] = await tx
@@ -1145,6 +1160,9 @@ export async function touchComputerSessionController(
           ),
         )
         .returning({ id: schema.computerSessions.id });
+      if (updated && observed.placementKind === "connected_machine") {
+        await useBrowsersOnComputer(tx, used, { ...input, at: now, linkChat });
+      }
       return updated !== undefined;
     }),
   );

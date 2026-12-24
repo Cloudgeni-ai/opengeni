@@ -25,6 +25,7 @@ export * from "./browser-sessions/end";
 export {
   listBrowserCapacitySuspendCandidates,
   listBrowserSessions,
+  listFinishedMachineBrowserSessions,
   connectedMachineBrowserUse,
   getBrowserSession,
   getBrowserSessionControlRecord,
@@ -34,6 +35,7 @@ export {
 export * from "./browser-sessions/resume";
 export { readStoredBrowserCapabilities } from "./browser-sessions/rows";
 export * from "./browser-sessions/suspend";
+export { type InteractionUse, recordBrowserSignIn } from "./browser-sessions/use";
 export {
   endUnusedAgentBrowser,
   getUnusedBrowserRemovalMessage,

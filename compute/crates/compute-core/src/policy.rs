@@ -597,6 +597,11 @@ pub struct HostPolicy {
     pub cpu_budget: Option<u64>,
     /// How much local disk saves may book; `None` books none.
     pub disk: Option<DiskPolicy>,
+    /// Whether the host agent asks running guests which commands they run
+    /// and says so with [`crate::Input::Commands`]: then a sandbox nothing
+    /// was said of since it started running counts as in use for memory
+    /// pressure, until the first answer.
+    pub asks_commands: bool,
 }
 
 /// The memory a host lets its sandboxes take, which decides whether a wake
@@ -689,6 +694,7 @@ impl Default for HostPolicy {
             admission: None,
             cpu_budget: None,
             disk: None,
+            asks_commands: false,
         }
     }
 }

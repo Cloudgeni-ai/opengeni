@@ -42,7 +42,7 @@ BEGIN
 END $mark_earlier_browsers$;
 
 COMMENT ON COLUMN browser_sessions.person_last_used_at IS
-  'When someone other than an agent last used or watched this browser; NULL when only agents did. On rows from before migration 2188 it can be the time of 2174 or 2188, which means: unknown, so treated as a person.';
+  'When someone other than an agent last used or watched this browser, or an agent last used a saved password or passkey in it; NULL when neither happened. On rows from before migration 2188 it can be the time of 2174 or 2188, which means: unknown, so treated as a person.';
 
 -- Every configured application role gets it, as provisioning does.
 DO $unused_agent_browsers_runtime_grant$

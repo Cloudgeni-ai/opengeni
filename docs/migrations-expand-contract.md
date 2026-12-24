@@ -394,7 +394,9 @@ grants them; 2081 merges only once the pinned previous release and
 production contain 2036 (2050, which replaces the observing definer in place,
 keeps it withheld and shipped before).
 2174 created the list of agents' unused browsers withheld, with the same
-caller check, and 2188 granted it and removed the check.
+caller check. 2188 marked every browser created before it as a person's, because
+processes of the release before 2174 did not record a person's use while 2174
+rolled out, then granted the list and removed the check.
 Pin only the binary production really runs
 (its healthz `deploymentRevision`), never one that merely reached staging.
 

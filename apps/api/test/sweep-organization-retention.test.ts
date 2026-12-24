@@ -96,6 +96,70 @@ describe("organization retention operator", () => {
     expect(deleted).toEqual([`retention/${secondMembershipId}`]);
   });
 
+  test("says what a deletion left behind, and only then", async () => {
+    const left = 'retention deletion left: {"connections": 2}';
+    const raised = (constraint: string, message: string) =>
+      new Error("Failed query", {
+        cause: Object.assign(new Error(message), { code: "55000", constraint_name: constraint }),
+      });
+    const reported: string[] = [];
+    const run = async (failure: Error) =>
+      await runOrganizationRetentionSweep(
+        { organizationId, limit: 1, dryRun: false, objectBucket },
+        {
+          preview: async () => [],
+          newOperationId: () => firstOperationId,
+          claim: async ({ operationId }) => ({
+            organizationId,
+            membershipId: firstMembershipId,
+            operationId,
+            retentionUntil: now,
+            claimExpiresAt: now,
+            personalWorkspaceId: null,
+            objectCount: 0,
+            deletedObjectCount: 0,
+          }),
+          finalizeDatabase: async () => {
+            throw failure;
+          },
+          listObjects: async () => [],
+          deleteObject: async () => undefined,
+          recordObjectDeleted: async () => true,
+          complete: async () => {
+            throw new Error("not reached");
+          },
+          fail: async ({ reasonCode }) => {
+            reported.push(reasonCode);
+            return true;
+          },
+        },
+      );
+    expect(await run(raised("retention_deletion_incomplete", left))).toEqual({
+      dryRun: false,
+      organizationId,
+      completed: [],
+      failed: [
+        {
+          membershipId: firstMembershipId,
+          operationId: firstOperationId,
+          reasonCode: "retention_deletion_incomplete",
+          detail: left,
+        },
+      ],
+    });
+    expect(await run(raised("another_constraint", "a row's own data"))).toMatchObject({
+      failed: [{ reasonCode: "operator_execution_failed" }],
+    });
+    expect(
+      JSON.stringify(await run(raised("another_constraint", "a row's own data"))),
+    ).not.toContain("own data");
+    expect(reported).toEqual([
+      "retention_deletion_incomplete",
+      "operator_execution_failed",
+      "operator_execution_failed",
+    ]);
+  });
+
   test("dry-run previews without acquiring or deleting", async () => {
     let claimed = false;
     const result = await runOrganizationRetentionSweep(

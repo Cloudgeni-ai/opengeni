@@ -32,6 +32,7 @@ import {
 } from "../../controller-data-plane";
 import { interactionControlRequestFor } from "../../http/interaction-control-error";
 import type { InteractionRouteStages } from "../../interaction-route-stages";
+import { interactionUse } from "../../interaction-use";
 import type { ChannelAOperation } from "../../sandbox/channel-a/types";
 import { browserRouteError } from "./errors";
 import { type BrowserPlacements, ensureLinkedComputerController } from "./placements";
@@ -49,7 +50,6 @@ import {
   requestOrigin,
   requireSourceSession,
   sameInteractionPlacement,
-  sourcePlacementElsewhereApiError,
 } from "./requests";
 import { resolveActiveBrowserNetworkRouteLaunch } from "./restore";
 
@@ -98,22 +98,9 @@ async function recoverActiveBrowserController(
       current.session.networkRouteId !== record.session.networkRouteId ||
       JSON.stringify(current.networkRouteAuthority) !== JSON.stringify(record.networkRouteAuthority)
     ) {
-      throw new BrowserSessionStateError("BrowserSession controller authority changed");
-    }
-    if (record.session.placement.kind === "connected_machine") {
-      const source = await browserRouteSession(
-        routeDeps,
-        grant,
-        record,
-        await requireSourceSession(routeDeps, record.session.workspaceId, record.sourceSessionId),
-        authorizationOperation,
-      );
-      if (source.activeSandboxId !== record.session.placement.sandboxId) {
-        throw sourcePlacementElsewhereApiError(
-          "browser_session",
-          record.session.placement.sandboxId,
-        );
-      }
+      throw new BrowserSessionStateError("BrowserSession controller authority changed", {
+        rejectionReason: "controller_stale",
+      });
     }
   }
   const linkedComputer = await ensureLinkedComputerController(
@@ -137,15 +124,11 @@ async function recoverActiveBrowserController(
     );
     if (
       recoverWorkingDirectory &&
-      !(await touchBrowserSessionController(routeDeps.db, {
-        accountId: grant.accountId,
-        workspaceId: record.session.workspaceId,
-        browserSessionId: record.session.id,
-        controllerGeneration: binding.controllerGeneration,
-        usedByPerson: usedByPerson(grant),
-      }))
+      !(await admitBrowserUse(routeDeps, grant, record, binding.controllerGeneration))
     ) {
-      throw new BrowserSessionStateError("BrowserSession controller authority changed");
+      throw new BrowserSessionStateError("BrowserSession controller authority changed", {
+        rejectionReason: "controller_stale",
+      });
     }
     const recovered = await client.createSession({
       browserSessionId: record.session.id,
@@ -185,11 +168,21 @@ async function recoverActiveBrowserController(
   }
 }
 
-/** Whether anyone but an agent is using the browser. An agent's own attempt is
- * never a person, also when it works for one. An app or API key counts as a
- * person, because its purpose is unknown and this only keeps the browser. */
-function usedByPerson(grant: AccessGrant): boolean {
-  return grant.principalKind !== "agent_attempt";
+/** Admit this request to the browser's current controller and record who uses
+ * it. False once another controller has taken over. */
+async function admitBrowserUse(
+  deps: Pick<ApiRouteDeps, "db">,
+  grant: AccessGrant,
+  record: BrowserSessionControlRecord,
+  controllerGeneration: string,
+): Promise<boolean> {
+  return await touchBrowserSessionController(deps.db, {
+    accountId: grant.accountId,
+    workspaceId: record.session.workspaceId,
+    browserSessionId: record.session.id,
+    controllerGeneration,
+    ...interactionUse(grant),
+  });
 }
 
 /** Runs work against a session's live controller, recovering one that restarted. */
@@ -270,37 +263,27 @@ export function createActiveBrowserControllers(deps: ApiRouteDeps, placements: B
         if (removed) throw new BrowserSessionStateError(removed);
       }
       let sourceSession: Session | null = sourceRead.value;
-      if (record.session.placement?.kind === "connected_machine") {
-        if (sourceSession) {
-          sourceSession = await browserRouteSession(
-            deps,
-            grant,
-            record,
-            sourceSession,
-            authorizationOperation,
-          );
-        }
-        if (sourceSession?.activeSandboxId !== record.session.placement.sandboxId) {
-          throw sourcePlacementElsewhereApiError(
-            "browser_session",
-            record.session.placement.sandboxId,
-          );
-        }
+      if (sourceSession) {
+        sourceSession = await browserRouteSession(
+          deps,
+          grant,
+          record,
+          sourceSession,
+          authorizationOperation,
+        );
       }
       stages?.mark("source_session");
       if (record.session.lifecycle !== "active" || !record.session.controller) {
-        throw new BrowserSessionStateError("BrowserSession is not active");
+        throw new BrowserSessionStateError("BrowserSession is not active", {
+          rejectionReason: "browser_session_not_active",
+        });
       }
       const binding = record.session.controller;
-      const admitted = await touchBrowserSessionController(deps.db, {
-        accountId: grant.accountId,
-        workspaceId,
-        browserSessionId,
-        controllerGeneration: binding.controllerGeneration,
-        usedByPerson: usedByPerson(grant),
-      });
+      const admitted = await admitBrowserUse(deps, grant, record, binding.controllerGeneration);
       if (!admitted) {
-        throw new BrowserSessionStateError("BrowserSession controller authority changed");
+        throw new BrowserSessionStateError("BrowserSession controller authority changed", {
+          rejectionReason: "controller_stale",
+        });
       }
       stages?.mark("control");
       const safelyReplayable =
@@ -432,16 +415,10 @@ export function createActiveBrowserControllers(deps: ApiRouteDeps, placements: B
             transportAlreadyFailed: controllerTransportFailed,
             use,
             admitRecovery: async () => {
-              if (
-                !(await touchBrowserSessionController(deps.db, {
-                  accountId: grant.accountId,
-                  workspaceId,
-                  browserSessionId,
-                  controllerGeneration: binding.controllerGeneration,
-                  usedByPerson: usedByPerson(grant),
-                }))
-              ) {
-                throw new BrowserSessionStateError("BrowserSession controller authority changed");
+              if (!(await admitBrowserUse(deps, grant, record, binding.controllerGeneration))) {
+                throw new BrowserSessionStateError("BrowserSession controller authority changed", {
+                  rejectionReason: "controller_stale",
+                });
               }
             },
             recover: async () => {

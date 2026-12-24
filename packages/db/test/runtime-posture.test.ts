@@ -4505,6 +4505,10 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "activity_seed",
     "subscription_pool_notices",
     "subscription_pool_notice_sweep",
+    "usage_allowance_pending",
+    "usage_allowance_fold_state",
+    "usage_allowance_balance_checks",
+    "usage_allowance_balance_rounds",
   ];
   function eventPosture(execute: boolean): RuntimeDatabasePosture {
     const posture = safePosture();
@@ -4655,6 +4659,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint)",
       "prune_sandbox_archive_retirements_v1(bigint, integer)",
       "sandbox_archive_retirement_summary_v1(bigint, integer)",
+      "check_usage_allowance_balances_v1(integer, integer)",
       "unused_agent_browsers_v1(bigint, integer, uuid)",
     ]);
     expect(runtimePosture.DEFERRED_RUNTIME_PRIVATE_ROUTINES).toEqual([
@@ -4674,6 +4679,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
       "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
       "list_due_event_trigger_tasks_v2(integer)",
+      "check_usage_allowance_balances_v1(integer, integer)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(
