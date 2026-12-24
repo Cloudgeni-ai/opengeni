@@ -293,6 +293,12 @@ describe("session attach with a Sandbox Environment homed in another workspace",
       expect(exec.status).toBe(200);
       const execBody = (await exec.json()) as { stdout: string; exitCode: number };
       expect(execBody).toMatchObject({ exitCode: 0, stdout: "ready" });
+      // Still running at the first read, so its end is settled by a later one.
+      const slow = await channelA(grant, session, "terminal/exec", {
+        command: "printf started; sleep 1; printf ' done'",
+      });
+      expect(slow.status).toBe(200);
+      expect(await slow.json()).toMatchObject({ exitCode: 0, stdout: "started done" });
       const list = await channelA(grant, session, "fs/list", { path: "/workspace" });
       expect(list.status).toBe(200);
       const viewer = await attachTerminalViewer(grant, session);

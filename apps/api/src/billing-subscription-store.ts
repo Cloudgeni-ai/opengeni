@@ -28,7 +28,11 @@ export type StoredSubscriptionPlan = {
   stripe_subscription_id: string | null;
 };
 
+type StoredPlanCatalog = { revision: number; plans: SubscriptionPlan[] };
+
 export interface SubscriptionAccountStore {
+  /** The plan catalog, read in the locked transaction (never on a second connection). */
+  catalog(): Promise<StoredPlanCatalog>;
   operation(key: string): Promise<BillingSubscriptionOperation | null>;
   beginOperation(input: {
     operationKey: string;
@@ -47,7 +51,7 @@ export interface SubscriptionAccountStore {
 }
 
 export interface SubscriptionStore {
-  catalog(): Promise<{ revision: number; plans: SubscriptionPlan[] }>;
+  catalog(): Promise<StoredPlanCatalog>;
   locked<T>(accountId: string, run: (store: SubscriptionAccountStore) => Promise<T>): Promise<T>;
 }
 
@@ -64,6 +68,7 @@ export function subscriptionStore(db: Database): SubscriptionStore {
           sql`select pg_advisory_xact_lock(hashtextextended(${`organization-membership:${accountId}`}, 0))`,
         );
         return await run({
+          catalog: () => readSubscriptionPlanCatalog(tx),
           operation: (key) => getBillingSubscriptionOperation(tx, accountId, key),
           beginOperation: async (input) => {
             try {

@@ -135,6 +135,17 @@ describe("ComputerSession route discipline", () => {
     expect(active.indexOf("touchComputerSessionController(deps.db")).toBeLessThan(
       active.indexOf("return await withComputerPlacement("),
     );
+    // It also counts as using the browsers on that desktop.
+    expect(active).toContain("...interactionUse(grant),");
+    // A saved login typed there marks those browsers first, on both routes.
+    const typed = source.split("if (usesSecretValues(secretValues)) {").slice(1);
+    expect(typed).toHaveLength(2);
+    for (const after of typed) {
+      expect(after.indexOf("await recordBrowserSignIn(deps.db, {")).toBeGreaterThan(0);
+      expect(after.indexOf("await recordBrowserSignIn(deps.db, {")).toBeLessThan(
+        after.indexOf("await sessionClient."),
+      );
+    }
     expect(source).toContain("holderId: interactionHolderId(computerSessionId)");
     expect(source).toContain("return `computer-session:${computerSessionId}`");
     expect(source).toContain("expectedPlacementInstanceId");

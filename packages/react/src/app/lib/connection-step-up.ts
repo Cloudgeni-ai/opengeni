@@ -46,10 +46,10 @@ export function moreAccessFailure(t: OpenGeniText, error: unknown, consent: stri
   const text = () => {
     if (failure?.code === "account_mismatch" && account)
       return t("approvalSurface.accessOtherAccount", { account, consent });
-    // The page came back without the access: a permission left unticked reads
-    // as a refusal, not as a setup to start again.
-    if (failure && attempt.state !== "cancelled" && !NO_ACCESS_GIVEN.has(failure.code))
-      return failure.message;
+    // A permission left unticked on the provider's page: say what to tick.
+    if (failure && LEFT_UNTICKED.has(failure.code))
+      return t("connectSetup.notEveryPermissionAllowed");
+    if (failure && attempt.state !== "cancelled") return failure.message;
     const refused = attempt !== null || error instanceof ConnectPopupClosedError;
     return t(
       refused ? "approvalSurface.accessNotAllowed" : "approvalSurface.accessCouldNotBeAsked",
@@ -59,7 +59,7 @@ export function moreAccessFailure(t: OpenGeniText, error: unknown, consent: stri
   return new Error(text(), { cause: error });
 }
 
-const NO_ACCESS_GIVEN = new Set(["insufficient_scope", "scope_not_granted"]);
+const LEFT_UNTICKED = new Set(["insufficient_scope", "scope_not_granted"]);
 
 const ENDED = new Set<ConnectAttempt["state"]>(["cancelled", "expired", "failed", "uncertain"]);
 

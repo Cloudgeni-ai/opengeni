@@ -249,7 +249,7 @@ for (const [queuedHuman, privateSession] of [
     expect(receipt!.mcp_account_bindings).toHaveLength(1);
     expect(receipt!.execution_context_turn_id).toBe(previous?.turn.id ?? null);
     const history =
-      await shared.admin`select item from session_history_items where turn_id=${next.turn.id}`;
+      await shared.admin`select item_ordered::jsonb as item from session_history_items where turn_id=${next.turn.id}`;
     expect(JSON.stringify(history)).toContain("The sending agent has these tools selected");
     expect(JSON.stringify(history)).toContain("You have these tools selected");
     const events =

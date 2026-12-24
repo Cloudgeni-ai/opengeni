@@ -27,6 +27,7 @@ import {
   withRlsContext,
   type Database,
 } from "./database";
+import { nestedPostgresSqlState } from "./persistence-errors";
 
 export type VaultDbContext =
   | { kind: "subject"; accountId: string; workspaceId: string; subjectId: string }
@@ -193,6 +194,8 @@ export type VaultRow = {
   providerCacheEpoch?: string;
   availability: { allowedWorkspaceIds: string[] | null; allowPersonalWorkspaces: boolean } | null;
   isDefault: boolean;
+  /** The connected vault its owner chose for the secrets their agents save. */
+  takesNewSecrets: boolean;
   itemCount: number;
   /** A user vault owned by the caller's membership. */
   ownedByCaller: boolean;
@@ -472,6 +475,7 @@ export async function updateVault(
     name?: string;
     description?: string | null;
     availability?: { allowedWorkspaceIds: string[] | null; allowPersonalWorkspaces: boolean };
+    takesNewSecrets?: boolean;
     allowOrganization?: boolean;
   },
 ): Promise<VaultRow> {
@@ -498,13 +502,24 @@ export async function deleteVault(
   });
 }
 
+export type DefaultVaultRow = VaultRow & {
+  /** "user" only: the connected vault the person chose for new secrets, if any. */
+  newSecretsVault?: {
+    id: string;
+    name: string;
+    /** Whether its owner made it available in this workspace. */
+    availableHere: boolean;
+    reachable: boolean;
+  } | null;
+};
+
 export async function ensureDefaultVault(
   db: Database,
   context: VaultDbContext,
   input: { workspaceId: string; ownerKind: "user" | "workspace" },
-): Promise<VaultRow> {
+): Promise<DefaultVaultRow> {
   return await inVaultContext(db, context, (scoped, principal) =>
-    one<VaultRow>(
+    one<DefaultVaultRow>(
       scoped,
       sql`select ensure_default_vault(${input.workspaceId}::uuid, ${input.ownerKind},
         ${principal}::jsonb) as value`,
@@ -571,6 +586,25 @@ export async function getVaultItem(
     one<VaultItemRow>(
       scoped,
       sql`select get_vault_item(${input.itemId}::uuid, ${principal}::jsonb) as value`,
+    ),
+  );
+}
+
+/** `getVaultItem` for several items, in the order given and in one transaction.
+ * An item that cannot be read fails the whole read, as it would alone. */
+export async function getVaultItems(
+  db: Database,
+  context: VaultDbContext,
+  input: { itemIds: readonly string[] },
+): Promise<VaultItemRow[]> {
+  if (input.itemIds.length === 0) return [];
+  return await inVaultContext(db, context, (scoped, principal) =>
+    many<VaultItemRow>(
+      scoped,
+      sql`select get_vault_item(item.id::uuid, ${principal}::jsonb) as value
+        from jsonb_array_elements_text(${JSON.stringify(input.itemIds)}::jsonb)
+          with ordinality as item(id, position)
+        order by item.position`,
     ),
   );
 }
@@ -743,6 +777,30 @@ export async function readVaultFieldCiphertext(
       scoped,
       sql`select read_vault_field_ciphertext(${input.fieldId}::uuid, ${input.version ?? null}::integer,
         ${input.purpose}, ${principal}::jsonb, ${json(input.metadata)}::jsonb) as value`,
+    ),
+  );
+}
+
+/** `readVaultFieldCiphertext` of the current version of several fields, in the
+ * order given and in one transaction. A field that cannot be read fails them all. */
+export async function readVaultFieldCiphertexts(
+  db: Database,
+  context: VaultDbContext,
+  input: {
+    fieldIds: readonly string[];
+    purpose: "reveal" | "agent_read" | "internal";
+    metadata?: Record<string, unknown>;
+  },
+): Promise<VaultFieldCiphertext[]> {
+  if (input.fieldIds.length === 0) return [];
+  return await inVaultContext(db, context, (scoped, principal) =>
+    many<VaultFieldCiphertext>(
+      scoped,
+      sql`select read_vault_field_ciphertext(field.id::uuid, null, ${input.purpose},
+          ${principal}::jsonb, ${json(input.metadata)}::jsonb) as value
+        from jsonb_array_elements_text(${JSON.stringify(input.fieldIds)}::jsonb)
+          with ordinality as field(id, position)
+        order by field.position`,
     ),
   );
 }
@@ -1002,6 +1060,86 @@ export async function leaseVaultPasskeys(
   );
 }
 
+const LOAD_VAULT_PASSKEYS =
+  "opengeni_private.load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)";
+const WITHHELD_RECHECK_MS = 60_000;
+const passkeyLoadGrants = new WeakMap<Database, { granted: boolean; at: number }>();
+
+/** False while the routine's runtime EXECUTE is withheld
+ * (DEFERRED_RUNTIME_PRIVATE_ROUTINES) or it does not exist yet. A withheld
+ * grant is asked about again after a minute, a given one once a call fails. */
+async function vaultPasskeyLoadAvailable(db: Database): Promise<boolean> {
+  const known = passkeyLoadGrants.get(db);
+  if (known && (known.granted || Date.now() - known.at < WITHHELD_RECHECK_MS)) return known.granted;
+  const [row] = await rawRows<{ granted: boolean | null }>(
+    db,
+    sql`select has_function_privilege(to_regprocedure(${LOAD_VAULT_PASSKEYS})::oid, 'EXECUTE') as granted`,
+  );
+  const granted = row?.granted === true;
+  passkeyLoadGrants.set(db, { granted, at: Date.now() });
+  return granted;
+}
+
+/** What a browser already holds: the load's fingerprint, and when it was read. */
+export type VaultPasskeyLoadMark = { fingerprint: string; readAtMs: number };
+
+export type VaultPasskeyLoad = VaultPasskeyLoadMark & {
+  /** The person the attempt acts for. */
+  subjectId: string | null;
+  /** Whether secrets are on in the attempt's chat. */
+  secretsEnabled: boolean;
+  itemIds: string[];
+  /** Null when the browser's set is still right. */
+  items: Array<{
+    item: VaultItemRow;
+    /** Fields a person must approve each use of; "" is the whole item. */
+    approvalFieldKeys: string[];
+    providerItemRef: string | null;
+    providerConnectionId: string | null;
+    providerVaultRef: string | null;
+    providerCacheEpoch: string;
+  }> | null;
+};
+
+/**
+ * Lease every passkey the principal may use and read what loading them takes,
+ * in one statement, so the fingerprint always stands for the rows it came
+ * with. The items are left out when the fingerprint is the one `held` names,
+ * except when some live in a connected password manager and were read
+ * `connectedMaxAgeMs` ago or longer. Null while the database does not offer it
+ * to this role yet.
+ */
+export async function loadVaultPasskeys(
+  db: Database,
+  context: VaultDbContext,
+  input: {
+    holder: string;
+    ttlSeconds: number;
+    held: VaultPasskeyLoadMark | null;
+    connectedMaxAgeMs: number;
+  },
+): Promise<VaultPasskeyLoad | null> {
+  if (!(await vaultPasskeyLoadAvailable(db))) return null;
+  try {
+    return await inVaultContext(db, context, (scoped, principal) =>
+      one<VaultPasskeyLoad>(
+        scoped,
+        sql`select opengeni_private.load_vault_passkeys_v1(${principal}::jsonb, ${input.holder},
+        ${input.ttlSeconds}::integer, ${input.held?.fingerprint ?? null},
+        ${input.held?.readAtMs ?? null}::bigint, ${input.connectedMaxAgeMs}::integer) as value`,
+      ),
+    );
+  } catch (error) {
+    // The vault's own refusals (also 42501) stand. Otherwise the grant may have
+    // been withdrawn, or the routine dropped, since it was last seen.
+    if (error instanceof VaultError) throw error;
+    if (!["42501", "42883"].includes(nestedPostgresSqlState(error) ?? "")) throw error;
+    passkeyLoadGrants.delete(db);
+    if (await vaultPasskeyLoadAvailable(db)) throw error;
+    return null;
+  }
+}
+
 export async function releaseVaultPasskeyLeases(
   db: Database,
   context: VaultDbContext,
@@ -1177,6 +1315,27 @@ export async function getProviderVaultItemRef(
       scoped,
       sql`select provider_vault_item_ref(${input.vaultId}::uuid, ${input.itemId ?? null}::uuid,
         ${input.providerItemRef ?? null}, ${principal}::jsonb) as value`,
+    ),
+  );
+}
+
+/** `getProviderVaultItemRef` for several mirrored items, in the order given and in
+ * one transaction. An item whose vault refuses it fails the whole read. */
+export async function getProviderVaultItemRefs(
+  db: Database,
+  context: VaultDbContext,
+  input: { items: ReadonlyArray<{ vaultId: string; itemId: string }> },
+): Promise<ProviderVaultItemRefRow[]> {
+  if (input.items.length === 0) return [];
+  const items = input.items.map(({ vaultId, itemId }) => ({ vaultId, itemId }));
+  return await inVaultContext(db, context, (scoped, principal) =>
+    many<ProviderVaultItemRefRow>(
+      scoped,
+      sql`select provider_vault_item_ref((item.value ->> 'vaultId')::uuid,
+          (item.value ->> 'itemId')::uuid, null, ${principal}::jsonb) as value
+        from jsonb_array_elements(${JSON.stringify(items)}::jsonb)
+          with ordinality as item(value, position)
+        order by item.position`,
     ),
   );
 }

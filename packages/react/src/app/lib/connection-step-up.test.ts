@@ -430,9 +430,11 @@ describe("moreAccessFailure", () => {
     );
   });
 
-  test("a permission left unticked reads as access not given", () => {
+  test("a permission left unticked says to tick them all", () => {
     for (const code of ["insufficient_scope", "scope_not_granted"])
-      expect(line(code)).toBe("Google didn't give Opengeni the access, so nothing was done.");
+      expect(line(code)).toBe(
+        "Not every permission was allowed on the sign-in page. Try again and tick them all.",
+      );
   });
 
   test("any other failure keeps the server's reason, and a refusal never does", () => {

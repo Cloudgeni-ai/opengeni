@@ -47,11 +47,36 @@ export function connectorErrorResult(
   };
 }
 
-export function providerError(status: number, payload: unknown): string {
-  const message = optionalOutputString(objectRecord(payload).message, 512);
-  return message
-    ? `GitHub request failed (${status}): ${message}`
-    : `GitHub request failed (${status})`;
+export function providerError(
+  status: number,
+  payload: unknown,
+  retryAfter: string | null = null,
+): string {
+  const row = objectRecord(payload);
+  const message = optionalOutputString(row.message, 512);
+  // A 422 says only "Validation Failed" and gives its reason per field.
+  const details = (Array.isArray(row.errors) ? row.errors : [])
+    .slice(0, 5)
+    .map(validationDetail)
+    .filter((detail) => detail && !message?.includes(detail));
+  return [
+    `GitHub request failed (${status})`,
+    ...(message ? [`: ${message}`] : []),
+    ...(details.length > 0 ? [` (${details.join("; ")})`] : []),
+    ...(retryAfter && /^\d{1,6}$/u.test(retryAfter) ? [`; retry after ${retryAfter}s`] : []),
+  ].join("");
+}
+
+function validationDetail(value: unknown): string {
+  if (typeof value === "string") return value.slice(0, 256);
+  const row = objectRecord(value);
+  return (
+    optionalOutputString(row.message, 256) ??
+    [row.field, row.code]
+      .filter((part): part is string => typeof part === "string")
+      .join(" ")
+      .slice(0, 256)
+  );
 }
 
 export function safeTransportMessage(error: unknown): string {

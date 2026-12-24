@@ -39,8 +39,7 @@ export abstract class LazyToolPreparation extends LazyToolState {
         throw new Error("Lazy tool search lost the agent's exact tool loader");
       }
       const loaded = await loader(this.activeRunContext);
-      this.refresh(loaded);
-      this.preparedToolsLoaded = true;
+      this.refreshPrepared(loaded);
     }
   }
 
@@ -62,8 +61,7 @@ export abstract class LazyToolPreparation extends LazyToolState {
       throw new Error("Lazy tool search lost the agent's exact tool loader");
     }
     const preparedTools = await loader(runContext);
-    this.refresh(preparedTools);
-    this.preparedToolsLoaded = true;
+    this.refreshPrepared(preparedTools);
     const availableFunctionsByName = new Map(
       availableTools.filter(isFunctionTool).map((tool) => [tool.name, tool] as const),
     );
@@ -171,6 +169,12 @@ export abstract class LazyToolPreparation extends LazyToolState {
     // already running keeps answering from the catalog it started with.
     this.catalog = new ToolCatalog(tools, functionTools, searchableToolNames);
     this.classified = { tools: [...tools], modelServerIds, firstRequestMcpToolNames };
+  }
+
+  /** Refresh from tools listed after preparation settled, so the catalog is complete. */
+  refreshPrepared(tools: Tool[]): void {
+    this.refresh(tools);
+    this.preparedToolsLoaded = true;
   }
 
   resolveFunctionTool(name: string): Tool | undefined {

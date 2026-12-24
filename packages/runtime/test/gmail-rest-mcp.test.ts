@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { GMAIL_REST_MCP_BRIDGE_ADAPTER, GmailRestMcpServer } from "../src/gmail-rest-mcp";
+import { PrefixedMcpServer } from "../src/mcp/prefixed-mcp-server";
 import {
   GMAIL_REST_MCP_BRIDGE_DESCRIPTOR,
   GMAIL_REST_MCP_TOOLS,
@@ -840,6 +841,44 @@ describe("Gmail REST MCP adapter", () => {
 });
 
 describe("Gmail bridge grant needs", () => {
+  test("knows which listed tools the account lacks access for, as last read", async () => {
+    const readonly = "https://www.googleapis.com/auth/gmail.readonly";
+    const compose = "https://www.googleapis.com/auth/gmail.compose";
+    let grantedScopes: string[] | undefined = [readonly];
+    let requests = 0;
+    const gmail = server({
+      fetchImpl: async () => {
+        requests += 1;
+        return Response.json({ labels: [] });
+      },
+      resolveCredential: async () => ({
+        status: "ok" as const,
+        headers: { authorization: "Bearer gmail-token" },
+        connectionId: "conn_1",
+        ...(grantedScopes ? { grantedScopes } : {}),
+      }),
+    });
+    const listed = new PrefixedMcpServer(gmail, "gmail");
+    await listed.connect();
+    const names = (await listed.listTools()).map((tool) => tool.name);
+    const lacking = () => names.filter((name) => listed.missingToolAccess(name) === "can_allow");
+    const send = names.find((name) => name.endsWith("send_message"))!;
+    const draft = names.find((name) => name.endsWith("create_draft"))!;
+    const search = names.find((name) => name.endsWith("search_messages"))!;
+    expect(lacking()).toEqual(expect.arrayContaining([send, draft]));
+    expect(lacking()).not.toContain(search);
+    expect(listed.missingToolAccess("unknown")).toBeUndefined();
+    expect(requests).toBe(0);
+    // The person allows it; the account's next use reads that.
+    grantedScopes = [readonly, compose];
+    await gmail.callToolResult("list_labels", {});
+    expect(lacking()).not.toContain(send);
+    // A host-supplied credential that reports no grants says nothing.
+    grantedScopes = undefined;
+    await gmail.callToolResult("list_labels", {});
+    expect(lacking()).toEqual([]);
+  });
+
   test("names the access a tool lacks from the recorded grants, without the provider", () => {
     const need = GMAIL_REST_MCP_BRIDGE_ADAPTER.toolScopeNeed!;
     const readonly = "https://www.googleapis.com/auth/gmail.readonly";

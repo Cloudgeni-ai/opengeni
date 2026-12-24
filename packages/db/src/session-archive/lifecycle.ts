@@ -84,15 +84,35 @@ export function sessionRetentionFromRow(row: {
   };
 }
 
+/**
+ * How long a chat may be idle before it is archived. Each chat follows its own
+ * workspace's `sessionArchiveIdleDays`; `idleSeconds` is the deployment's
+ * standard for workspaces without one, and `maxIdleSeconds` the longest time
+ * the deployment allows now, whatever is stored (never below the standard).
+ */
+export type SessionArchiveIdlePolicy = { idleSeconds: number; maxIdleSeconds: number };
+
+/** Tell session_archive_candidates the deployment's maximum, for this transaction. */
+async function setSessionArchiveMaximum(tx: Database, input: SessionArchiveIdlePolicy) {
+  const seconds = Math.floor(Math.max(input.maxIdleSeconds, input.idleSeconds));
+  await tx.execute(
+    sql`select set_config('opengeni.session_archive_max_idle_seconds', ${String(seconds)}, true)`,
+  );
+}
+
 export async function listSessionArchiveCandidates(
   db: Database,
-  input: { idleSeconds: number; limit: number },
+  input: SessionArchiveIdlePolicy & { limit: number },
 ): Promise<SessionArchiveScope[]> {
-  const rows = await rawRows<{ account_id: string; workspace_id: string; session_id: string }>(
-    db,
-    sql`select account_id, workspace_id, session_id
-      from opengeni_private.session_archive_candidates(${Math.floor(input.idleSeconds)}, ${input.limit})`,
-  );
+  const rows = await db.transaction(async (txRaw) => {
+    const tx = txRaw as unknown as Database;
+    await setSessionArchiveMaximum(tx, input);
+    return await rawRows<{ account_id: string; workspace_id: string; session_id: string }>(
+      tx,
+      sql`select account_id, workspace_id, session_id
+        from opengeni_private.session_archive_candidates(${Math.floor(input.idleSeconds)}, ${input.limit})`,
+    );
+  });
   return rows.map((row) => ({
     accountId: row.account_id,
     workspaceId: row.workspace_id,
@@ -137,7 +157,7 @@ export async function listUnfinishedSessionArchives(
 export async function beginSessionArchive(
   db: Database,
   scope: SessionArchiveScope,
-  input: { idleSeconds: number; objectKeys: string[] },
+  input: SessionArchiveIdlePolicy & { objectKeys: string[] },
 ): Promise<boolean> {
   return await withSessionActivityRlsContext(
     db,
@@ -159,6 +179,7 @@ export async function beginSessionArchive(
             where workspace_id = ${scope.workspaceId}::uuid and id = ${scope.sessionId}::uuid
             for no key update`,
         );
+        await setSessionArchiveMaximum(tx, input);
         const eligible = await rawRows<{ session_id: string }>(
           tx,
           sql`select session_id from opengeni_private.session_archive_candidates(

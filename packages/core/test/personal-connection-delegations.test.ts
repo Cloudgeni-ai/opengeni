@@ -1020,10 +1020,10 @@ describe("personal MCP connection delegation", () => {
         repositories: [],
       });
       await expect(freeze()).rejects.toThrow(
-        "personal GitHub repository resource is outside the selected authority",
+        "Your GitHub access doesn't cover every personal repository here",
       );
       await expect(freezeResetSchedule()).rejects.toThrow(
-        "personal GitHub repository resource is outside the selected authority",
+        "Your GitHub access doesn't cover every personal repository here",
       );
 
       // All my repositories (read): every chat of the person gets Your
@@ -1101,12 +1101,12 @@ describe("personal MCP connection delegation", () => {
         ],
       });
       await expect(freezeWith([{ ...unlisted, access: "write" }])).rejects.toThrow(
-        "personal GitHub repository resource is outside the selected authority",
+        "Your GitHub access doesn't cover every personal repository here",
       );
       // Until the deployment allows the mode, a stored mode is ignored.
       expect(await freezeWith([], [], false)).toEqual([]);
       await expect(freezeWith([unlisted], [authoritySelection], false)).rejects.toThrow(
-        "personal GitHub repository resource is outside the selected authority",
+        "Your GitHub access doesn't cover every personal repository here",
       );
       // Children keep All my repositories without attached repositories.
       expect(
@@ -1133,7 +1133,7 @@ describe("personal MCP connection delegation", () => {
       expect(allOff.repositories).toHaveLength(1);
       expect(await freezeWith([], [])).toEqual([]);
       await expect(freezeWith([unlisted])).rejects.toThrow(
-        "personal GitHub repository resource is outside the selected authority",
+        "Your GitHub access doesn't cover every personal repository here",
       );
 
       await sql`
@@ -1150,7 +1150,7 @@ describe("personal MCP connection delegation", () => {
           source: { kind: "subject", subjectId, accountId: originGrant.accountId },
           authoritySelections: [],
         }),
-      ).rejects.toThrow("personal GitHub repository authority requires live causal user authority");
+      ).rejects.toThrow("needs your access to this workspace");
     } finally {
       await client.close();
       await sql.end({ timeout: 1 });
@@ -1303,7 +1303,7 @@ describe("personal MCP connection delegation", () => {
         ],
         personalGitHubResources: [writeRequest],
       }),
-    ).toThrow("exceeds parent authority");
+    ).toThrow("no Your GitHub access to pass on");
   });
 
   test("fails closed instead of dropping personal GitHub authority without a causal human", async () => {
@@ -1327,9 +1327,7 @@ describe("personal MCP connection delegation", () => {
         ],
         source: { kind: "none" },
       }),
-    ).rejects.toThrow(
-      "personal GitHub repository authority requires an authenticated causal human",
-    );
+    ).rejects.toThrow("can only be used by a signed-in person");
   });
 
   test("keeps personal GitHub repository admission default-off", async () => {
@@ -1357,7 +1355,7 @@ describe("personal MCP connection delegation", () => {
           accountId: crypto.randomUUID(),
         },
       }),
-    ).rejects.toThrow("personal GitHub repository authority is not enabled");
+    ).rejects.toThrow("Your GitHub is not enabled on this deployment");
   });
 
   test("freezes only an active exact subject connection", () => {
@@ -1608,6 +1606,56 @@ describe("personal MCP connection delegation", () => {
     expect(
       received.some((input) => input.connectionRef.connectionId === replacementConnectionId),
     ).toBe(false);
+  });
+
+  test("a lapsed frozen account keeps its reason and names itself for the rest of the turn", async () => {
+    const connectionId = "11111111-1111-4111-8111-111111111111";
+    const outcomes = [
+      // Refused before the account was found to have lapsed: nothing to name.
+      { reason: "personal_authority_unavailable", connectionId },
+      // Another account's failure is never reported as this one's.
+      { reason: "refresh_failed", connectionId: "22222222-2222-4222-8222-222222222222" },
+      { reason: "refresh_failed", connectionId },
+      // The lapse advanced the account's generation, so it no longer matches.
+      { reason: "personal_authority_unavailable", connectionId },
+    ] as const;
+    let call = 0;
+    const resolver = withFrozenPersonalConnectionDelegations({
+      settings: { mcpServers: [personalServer] },
+      personalConnectionDelegations: [
+        {
+          serverId: "linear",
+          connectionId,
+          ownerSubjectId: "user:owner",
+          providerDomain: "linear.app",
+          kind: "oauth2",
+        },
+      ],
+      ownerHasWorkspaceMembership: async () => true,
+      resolveCredential: async () => ({
+        status: "auth_needed",
+        providerDomain: "linear.app",
+        ...outcomes[call++]!,
+      }),
+    });
+    const resolve = () =>
+      resolver({
+        workspaceId: "workspace-1",
+        subjectId: "user:owner",
+        serverId: "linear",
+        destinationUrl: "https://mcp.linear.app/mcp",
+        connectionRef: personalServer.connectionRef,
+      });
+    const generic = {
+      status: "auth_needed",
+      reason: "personal_authority_unavailable",
+      providerDomain: "linear.app",
+    } as const;
+    const lapse = { ...generic, reason: "refresh_failed", connectionId } as const;
+    expect(await resolve()).toEqual(generic);
+    expect(await resolve()).toEqual(generic);
+    expect(await resolve()).toEqual(lapse);
+    expect(await resolve()).toEqual(lapse);
   });
 
   test("resolves the private Google Drive publication server only through its frozen UUID", async () => {

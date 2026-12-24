@@ -14,6 +14,8 @@ import {
   isOfficialGoogleCalendarMcpConfig,
 } from "../google-calendar-rest-mcp";
 import { resolvedMcpConnectionId, sessionMcpApprovalConnectionId } from "../mcp/server-identity";
+import { onlyReadsFromAnnotations } from "../mcp/tool-annotations";
+import { mcpCallMayHaveRun } from "../mcp/tool-outcomes";
 import { attemptToolSource } from "./attempt-tool-catalog";
 import {
   type AttemptConnectorActionBinding,
@@ -24,6 +26,7 @@ import {
   type ConnectorReadCall,
   type ToolReviewReader,
   connectorActionBlockedMessage,
+  markConnectorActionUncertain,
 } from "./connector-action-hooks";
 import {
   connectorActionBindingsByIdentity,
@@ -112,6 +115,7 @@ export function installAttemptConnectorActionGatewayLifecycle(
       approval: connectorActionPolicy ? "policy" : approval,
       lifecycle: connectorActionGatewayLifecycle({
         modelName,
+        saysOnlyReads: onlyReadsFromAnnotations(definition),
         ...(reviewReaders?.get(identity.serverId)
           ? {
               readReview: reviewReaders.get(identity.serverId)!,
@@ -195,6 +199,8 @@ export async function prepareConnectorReview(
 
 function connectorActionGatewayLifecycle(input: {
   modelName: string;
+  /** The server lists the tool as only reading, so running it twice changes nothing. */
+  saysOnlyReads: boolean;
   readReview?: ToolReviewReader;
   readCall?: (
     approvalId: string,
@@ -293,16 +299,43 @@ function connectorActionGatewayLifecycle(input: {
           requestId = admission.managed ? admission.requestId : null;
         },
         complete: async (settlement) => {
+          if (settlement.outcome === "failed") {
+            const { error } = settlement;
+            const outcome = connectorActionOutcome(error);
+            if (outcome === "uncertain" && !input.saysOnlyReads && mcpCallMayHaveRun(error)) {
+              markConnectorActionUncertain(error);
+            }
+          }
           if (!requestId) return;
-          if (modelInvocation?.mcpInput?.requested) {
-            await input.connectorActionPolicy!.complete({ requestId, outcome: "input_required" });
+          const asking = modelInvocation?.mcpInput;
+          if (asking?.requested) {
+            try {
+              await input.connectorActionPolicy!.complete({ requestId, outcome: "input_required" });
+            } catch (cause) {
+              // No later call could deliver the answer, so nobody is asked.
+              delete asking.requested;
+              const unsaved = new ConnectorActionExecutionError(
+                "The tool asked the person a question, but the question could not be saved, so they were not asked.",
+                "uncertain",
+                { cause },
+              );
+              markConnectorActionUncertain(unsaved);
+              throw unsaved;
+            }
             return;
           }
+          // The action was sent, so the caller gets what the provider answered
+          // even when the ledger cannot save it: an error about the save would
+          // tell the agent to send again. The host reports the failed save.
+          const save = async (outcome: "completed" | "not_executed" | "uncertain") => {
+            try {
+              await input.connectorActionPolicy!.complete({ requestId: requestId!, outcome });
+            } catch {
+              // Reported by the host.
+            }
+          };
           if (settlement.outcome === "failed") {
-            await input.connectorActionPolicy!.complete({
-              requestId,
-              outcome: connectorActionOutcome(settlement.error),
-            });
+            await save(connectorActionOutcome(settlement.error));
             return;
           }
           // A provider-declared error is not evidence that no side effect occurred.
@@ -317,10 +350,7 @@ function connectorActionGatewayLifecycle(input: {
             settlement.result.isError === true
               ? "uncertain"
               : null);
-          await input.connectorActionPolicy!.complete({
-            requestId,
-            outcome: returnedOutcome ?? "completed",
-          });
+          await save(returnedOutcome ?? "completed");
         },
       };
     },

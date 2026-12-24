@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { ChatSession as Session } from "@opengeni/sdk";
+import { sessionListEntry, type ChatSession as Session } from "@opengeni/sdk";
 import { createSessionListCache, withSessionRow } from "./session-list-cache";
 
 const row = (id: string, patch: Partial<Session> = {}) =>
@@ -79,4 +79,27 @@ test("a change to the menu's rows builds on the newest read, not on what was las
   // A change that changes nothing wakes no one.
   updateSessions("work", (current) => current);
   expect(told).toBe(1);
+});
+
+test("the menu's rows follow an open chat, keeping what its full session doesn't say", () => {
+  const { cachedLists, rememberLists, rememberSessionRow } = createSessionListCache();
+  const full = (id: string, patch: Partial<Session> = {}) =>
+    row(id, { metadata: {}, titleSource: "user", ...patch } as Partial<Session>);
+  const pinned = { ...sessionListEntry(full("pinned")), pinned: true, unread: true };
+  rememberLists("work", {
+    sessions: { pinned: [pinned], sessions: [sessionListEntry(full("used"))] },
+  });
+  const rows = () => cachedLists("work").sessions!;
+  rememberSessionRow(full("used", { title: "Renamed" }));
+  // The row draws the summary's title, so that is what has to change.
+  expect(rows().sessions[0]).toMatchObject({ id: "used", displayTitle: "Renamed" });
+  rememberSessionRow(full("pinned", { title: "Still pinned" }));
+  expect(rows().pinned[0]).toMatchObject({
+    displayTitle: "Still pinned",
+    pinned: true,
+    unread: true,
+  });
+  // A chat just started joins as a summary row too.
+  rememberSessionRow(full("new", { title: "New chat" }), { created: true });
+  expect(rows().sessions[0]).toMatchObject({ id: "new", displayTitle: "New chat" });
 });

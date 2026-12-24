@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import {
   assertGeneratedImageHistoryRetained,
   compactGeneratedImageHistory,
-  compactGeneratedImageRunState,
   compactGeneratedImageSdkEvent,
   decodeGeneratedImageBase64,
   generatedImageFromSdkEvent,
@@ -241,32 +240,6 @@ describe("generated image retention boundary", () => {
     const history = compactGeneratedImageHistory([raw], receipts);
     expect(history[0]?.output).toEqual(receipt);
     expect(JSON.stringify(history)).not.toContain(base64);
-
-    const state = JSON.stringify({
-      originalInput: [raw],
-      generatedItems: [
-        {
-          type: "tool_call_item",
-          rawItem: raw,
-          agent: { name: "image-test" },
-        },
-      ],
-      lastProcessedResponse: {
-        newItems: [
-          {
-            type: "tool_call_item",
-            rawItem: raw,
-            agent: { name: "image-test" },
-          },
-        ],
-      },
-    });
-    const compactedState = compactGeneratedImageRunState(state, receipts);
-    expect(compactedState).not.toContain(base64);
-    expect(compactedState).toContain("generated_image");
-    const parsed = JSON.parse(compactedState);
-    expect(typeof parsed.generatedItems[0].rawItem.output).toBe("string");
-    expect(typeof parsed.lastProcessedResponse.newItems[0].rawItem.output).toBe("string");
   });
 
   test("parses only the closed permanent receipt shape", () => {

@@ -1549,6 +1549,12 @@ including heartbeat frames and undecoded UTF-8 prefixes. A quiet command can
 therefore drain successive retained batches without restarting from frame zero
 merely because a batch contains no printable stdout or stderr. Failed output
 persistence or a stalled frame frontier still prevents settlement.
+The runner retains every frame of a running command, its heartbeats included,
+so a read from frame zero costs more the longer the command has run. The
+control worker therefore keeps each running command's verified frontier in
+memory between passes (`OpReadCheckpoints`), by exact runner process and
+operation, and only after that read's output was stored. A pass without one
+(a new process, a failed read, a dropped checkpoint) reads from frame zero.
 Stalled or repeated frame frontiers defer recovery; they never license a success result.
 Adoption takes the canonical workspace-control and exact turn-attempt fence, so
 it has a total order with Steer, Pause, terminal Cancel, and session deletion.
@@ -1874,6 +1880,29 @@ control through its own request below; neither needs a reconnect. Updated
 credentials load into the existing process. Renewal of the same credential family
 updates login/relay tokens without replacing its live NATS connections; changes
 to authority or other connection settings still reconcile through link replacement.
+The relay ends a machine's stream connection when its relay token expires, so an open
+stream presents the renewed token on the same connection and carries on. Output the relay
+has not read yet can hold that token up, so the relay reads it first, for at most five
+minutes after the expiry.
+
+A viewer's stream token lasts two minutes. The web client asks for a new one halfway
+(`POST .../viewers/:viewerId/renew-streams`), which runs the same access check as opening
+the stream, and presents it on the open connection: nothing reconnects, and no output or
+input is lost. Someone who lost access gets no new token, and the relay ends their
+connection when the last one expires. While the API cannot be reached the client keeps
+asking; if the token expires first, the stream returns by itself once the API answers.
+This applies to clients that send `renewsStreamTokens` when they attach. The relay does
+not end the connections of other clients at expiry. The terminal and the desktop renew separately,
+so one that is refused does not end the other.
+
+A desktop nobody watches is not captured for long. When its last viewer has been gone for
+`OPENGENI_RELAY_PAIR_TIMEOUT_SECS` (two minutes by default, as long as a viewer's token),
+the relay tells the machine to close the stream, and the capture stops within a few
+seconds. A viewer that returns before that finds the same stream; later it needs a new
+attach. In the React package, Reconnect asks the host for one through `onWarm`. This
+works with every machine agent version, but needs a relay that has it, so update the
+relay before the machines. A terminal keeps running without a viewer.
+
 The signed `/v1/enrollments/renew` and `/v1/enrollments/remove` machine protocol
 is outside the browser API contract-revision fence, like device polling and token
 exchange. Its install-key, enrollment-generation and revocation checks still apply
@@ -2331,8 +2360,9 @@ chat after "off" is a new permission and works. Until then the owner's next
 message in such a chat waits, with **Allow for this chat**. Messages already
 waiting there run, in order, once the chat is allowed or the machine is turned
 on again. A permission for a private chat still counts after its owner shares
-the chat; making a shared chat private ends it. If the machine is removed, the
-chat no longer has one, and a message that waited for it starts without it.
+the chat, also for the sub-chats its agent starts (migration 2202); making a
+shared chat private ends it. If the machine is removed, the chat no longer has
+one, and a message that waited for it starts without it.
 Other people's messages never run on it. The list and switches use the same
 own-resources reach routes as personal logins (see
 `docs/remote-mcp-credentials.md`).
@@ -2698,6 +2728,45 @@ cleanup; repeating its CLI session name does not retain its process. Explicit
 Connected Machine interaction creation must match the source session's current
 placement. Move the session first; a creation mismatch is a 422, while an existing
 resource on a retired placement retains the terminal stale-resource fence.
+
+#### Unused browsers
+
+A managed browser on a machine keeps its tabs and sign-ins until someone ends
+it. A deployment can have the ones agents left behind removed:
+
+| Setting | Helm value | Default |
+| --- | --- | --- |
+| `OPENGENI_BROWSER_CLEANUP_ENABLED` | `browserCleanup.enabled` | `false` |
+| `OPENGENI_BROWSER_CLEANUP_IDLE_DAYS` | `browserCleanup.idleDays` | `30` |
+
+When it is on, the control worker's browser maintenance (every 15 minutes)
+ends a browser that nobody has used for that many days, if all of this holds:
+
+- an agent opened it, and nobody but agents ever used, watched, stopped or
+  answered for it, also not through the desktop its window is on. Using a
+  machine's desktop counts for every browser there that can have a window; when
+  an agent does it, they all stay until its chat is archived. An app or API key
+  counts as a person, because its purpose is unknown. Someone who sits at the
+  machine itself, or uses its desktop from another workspace, is not seen;
+- it does not work from a saved identity, no sign-in run was made in it, and no
+  agent used a saved password or passkey in it. An agent that signed in any
+  other way is not seen;
+- every chat that opened or used it is archived or gone, private chats included.
+  A chat of another workspace that uses it only counts as use;
+- no schedule names the browser, or reuses or names one of those chats, by ID.
+
+`browser_sessions.person_last_used_at` records the first two. Browsers from
+before migration 2174 count as a person's and are never removed.
+
+Every rule is checked again while the browser's row is locked, so a use that
+comes first keeps it. Ending it only changes the record: the machine removes the
+files of its ended browsers itself, an offline one when it is back. An agent
+that asks for a removed browser is told when it was last used and removed, and
+to open a new one.
+
+Migration 2174 withholds the list's runtime grant for one release (see
+[Migrations](migrations-expand-contract.md)). Until a later release grants it,
+the clean-up removes nothing and the worker says so in its log.
 
 Managed Chrome on Linux drains browser stderr through a private launch
 wrapper. The last 64 KiB are retained in the session's owner-only

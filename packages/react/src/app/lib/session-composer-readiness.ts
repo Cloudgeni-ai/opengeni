@@ -4,6 +4,8 @@ import { getComposerSendBlocker, type ComposerSendBlocker } from "./composer-sen
 
 /** What else an open chat's Send waits on, apart from its model choice. */
 export type SessionSendState = {
+  /** The person's role can't send in this chat. */
+  noPermission?: boolean | undefined;
   uploadPending: boolean;
   repositoryError: string | null;
   personalDecision: boolean;
@@ -33,6 +35,7 @@ export function useSessionSendGate(): SessionSendGate {
   const blocker = useCallback(
     (state: SessionSendState) =>
       getComposerSendBlocker({
+        noPermission: state.noPermission,
         uploadPending: state.uploadPending,
         repositoryError: state.repositoryError,
         policyValid: committedPolicyValid,

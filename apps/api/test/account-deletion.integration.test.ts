@@ -8,6 +8,7 @@ import {
   accountDeletionWork,
   claimOrganizationRetentionDeletion,
   completeOrganizationRetentionDeletion,
+  createConnection,
   createDb,
   createOrganizationInvitation,
   createSession,
@@ -15,6 +16,7 @@ import {
   ensureWorkspaceByExternalIdentity,
   failOrganizationRetentionDeletion,
   finalizeOrganizationRetentionDeletion,
+  linkProviderVault,
   listOrganizationRetentionDeletionObjects,
   previewOrganizationRetentionDeletions,
   recordOrganizationRetentionObjectDeleted,
@@ -536,6 +538,76 @@ test("closing an organization erases every stored object, and none another organ
       `${prefix}/app-server-files/${server}`,
       `${prefix}/workspace-artifacts/assets/${asset}`,
     ].sort(),
+  );
+}, 90_000);
+
+test("closing an organization takes the vaults linked through each of its workspaces", async () => {
+  const rt = runtime();
+  const person = await human(rt);
+  const subjectId = `user:${person.userId}`;
+  const accountId = person.organizationId;
+  // The links live in the personal workspace. One team workspace has a lower id
+  // than that one and the other a higher id, so either may be deleted first.
+  for (const start of ["00000000", "ffffffff"]) {
+    const workspaceId = `${start}${crypto.randomUUID().slice(8)}`;
+    await shared.admin`insert into workspaces (id,account_id,name) values (${workspaceId},${accountId},'Team')`;
+    await shared.admin`insert into workspace_inference_controls (workspace_id,account_id) values (${workspaceId},${accountId})`;
+    await shared.admin`insert into workspace_memberships (account_id,workspace_id,subject_id,role,permissions)
+      values (${accountId},${workspaceId},${subjectId},'owner','["workspace:admin"]'::jsonb)`;
+    const connection = await createConnection(client.db, {
+      accountId,
+      workspaceId,
+      subjectId,
+      providerDomain: "1password.com",
+      kind: "api_key",
+      credentialEncrypted: "sealed",
+      grantedScopes: [],
+      expiresAt: null,
+      metadata: { credentialRole: "onepassword_service_account" },
+      createdBySubjectId: subjectId,
+    });
+    await linkProviderVault(
+      client.db,
+      { kind: "subject", accountId, workspaceId, subjectId },
+      {
+        ownerKind: "user",
+        name: `Mine ${start}`,
+        source: "onepassword",
+        providerConnectionId: connection.id,
+        providerVaultRef: "ref",
+        mode: "read_only",
+      },
+    );
+  }
+  const linked = async () =>
+    (
+      await shared.admin`select workspace_id from vaults
+        where account_id=${accountId} and provider_connection_id is not null`
+    ).map((row) => row.workspace_id);
+  expect(await linked()).toEqual([person.personalWorkspaceId, person.personalWorkspaceId]);
+  const started = await request(rt, { cookie: person.cookie }, crypto.randomUUID());
+  expect(started.status).toBe(202);
+  const { request: receipt } = StartAccountDeletionResponse.parse(await started.json());
+  const ticket = await accountDeletionWork(
+    client.db,
+    "ticket",
+    { requestId: receipt.id },
+    z.uuid(),
+  );
+  const status = async () =>
+    (await shared.admin`select status from account_deletion_requests where id=${receipt.id}`)[0]
+      ?.status;
+  for (let index = 0; index < 24 && (await status()) !== "completed"; index++) {
+    const step = await rt.app.request(`/_og/internal/account-deletion/${receipt.id}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${ticket}` },
+    });
+    expect(step.status).toBe(200);
+  }
+  expect(await status()).toBe("completed");
+  expect(await linked()).toEqual([]);
+  expect(await shared.admin`select id from connections where account_id=${accountId}`).toHaveLength(
+    0,
   );
 }, 90_000);
 
