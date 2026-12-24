@@ -124,8 +124,9 @@ dates. Screens only draw it.
   screen and says so. The store binds an answer, a pick and spoken words to the
   version of the card the person had in front of them, and sends none of them
   for another; what they wrote or said stays on the card, unsent.
-- Unsent words belong to a card and stay on the device, also when the app is
-  closed, until they are sent or the card is finished. Signing out of the phone
+- Unsent words belong to a card and stay on the device until the person sends or
+  erases them, or the card is finished: also when the app is closed, the card is
+  put away, or a button or somebody else answered it. Signing out of the phone
   app says how many cards have any, and deletes them.
 - The stack is read with the inbox. Where nobody has cards on, a timer asks only
   every five minutes, and a hint that something changed asks at once.

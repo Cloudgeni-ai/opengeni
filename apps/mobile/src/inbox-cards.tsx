@@ -10,8 +10,8 @@ import { createWebMarkdownRenderer } from "@opengeni/react-native/timeline/markd
 import { useOpenGeniText } from "@opengeni/react/messages";
 import type { DecisionCard } from "@opengeni/sdk";
 import * as Haptics from "expo-haptics";
-import { router, useIsFocused, useLocalSearchParams } from "expo-router";
-import { useCallback, useEffect, useMemo } from "react";
+import { router, useIsFocused } from "expo-router";
+import { useCallback, useMemo } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount } from "@/account";
@@ -19,6 +19,7 @@ import { openLinkFromApp } from "@/app-link-registry";
 import { appSessionPath } from "@/app-links";
 import { ChatsMenuButton } from "@/app-tab-bar";
 import { tabBarHeight } from "@/app-tabs";
+import { useAskedCard } from "@/asked-card";
 import { copyText } from "@/clipboard";
 import { useAppInbox } from "@/inbox-store";
 import { openChatLink } from "@/open-chat-link";
@@ -41,14 +42,7 @@ export function InboxCards({ store }: { store: DecisionStackStore }) {
   const { account, client, workspaceId } = useAccount();
   const focused = useIsFocused();
 
-  // A tapped notification or a line in a chat names its card. Taken off the
-  // address once, so the next tap on the same one counts again.
-  const { card: asked } = useLocalSearchParams<{ card?: string }>();
-  useEffect(() => {
-    if (!asked) return;
-    store.open(asked);
-    router.setParams({ card: undefined });
-  }, [asked, store]);
+  useAskedCard(store);
 
   const onOpenChat = useCallback(
     (card: DecisionCard) =>

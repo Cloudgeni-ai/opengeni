@@ -575,7 +575,9 @@ export class DecisionStackStore {
     };
     this.keep((moves) => [...moves.filter((each) => each.cardId !== card.id), unsent]);
     this.latestId = unsent.id;
-    this.setDraft(card.id, "");
+    // Words that aren't in it stay on the card, also when it is put away or a
+    // button answered it.
+    if (move.kind === "answer" && move.text) this.setDraft(card.id, "");
     if (this.currentId === card.id) this.currentId = next?.id ?? null;
     this.notice = null;
     this.schedule(unsent);
