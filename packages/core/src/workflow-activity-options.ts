@@ -61,6 +61,10 @@ export const SANDBOX_DRAIN_EXTENDED_ACTIVITY_TIMEOUT_MS = 65 * MINUTE;
 export const SANDBOX_REAPER_ACTIVITY_HEARTBEAT_TIMEOUT_MS = 20 * SECOND;
 
 const once = { maximumAttempts: 1 } as const;
+
+/** How often one indexing request may start reading its file (a file may be what kills the worker). */
+export const DOCUMENT_INDEX_READ_ATTEMPTS = 3;
+
 const shortBackoff = {
   initialInterval: SECOND,
   backoffCoefficient: 2,
@@ -81,7 +85,19 @@ const sandboxSweep = (
 
 export const WORKFLOW_ACTIVITY_OPTIONS = {
   // document-index.ts (workflows/activities.ts documentActivity)
-  indexDocument: { startToCloseTimeout: 30 * MINUTE, retry: once },
+  // The activity heartbeats while it reads, so a lost worker's document is read
+  // again within minutes. The last attempt never reads: it ends the document as
+  // failed, since only a failed document can be retried by a person.
+  indexDocument: {
+    startToCloseTimeout: 30 * MINUTE,
+    heartbeatTimeout: 2 * MINUTE,
+    retry: {
+      initialInterval: 30 * SECOND,
+      backoffCoefficient: 2,
+      maximumInterval: 5 * MINUTE,
+      maximumAttempts: DOCUMENT_INDEX_READ_ATTEMPTS + 1,
+    },
+  },
   // knowledge-indexing.ts: the activity heartbeats while it runs, so a lost
   // worker does not hold the fixed-id execution, and every cadence tick, for
   // five minutes. The pass ends itself inside this timeout: see the timing

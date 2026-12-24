@@ -60,7 +60,7 @@ const PINS: Record<string, string> = {
   "browser-deadline-checkpoint.ts":
     "e34ddfb063649ad1fbe3b8e742dfdf98880fef6a24fb566a163988a5ab17ed22",
   "document-index.ts": "40b688b029c59b5063169a330ad7c29a56ad2c69d08adc2832b3f55596470aeb",
-  "file-upload-reaper.ts": "f57d7259b36b371f22f3696bba5db2ee5056f8327ccf06c1367d5e058c75981a",
+  "file-upload-reaper.ts": "c198baabb00555359a6d5f0517a8c346b4dda679b859463a14548eda31ab3829",
   "knowledge-indexing.ts": "c4492d5d9f96c573ce501e881801b573ea52c532fe3927c6b12667a0967283da",
   "org-agent-publish-move.ts": "99815f9833c1691fb66e75c0eda4484b616a54d8a1b82f26cdd07abc960f6942",
   "recordings.ts": "5f65ba49245ee508d16ab5440034ffd2061bc8d4ef6d47adee2f09175bb349a1",

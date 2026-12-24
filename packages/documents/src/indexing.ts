@@ -10,7 +10,7 @@ import {
   withWorkspaceRls,
 } from "@opengeni/db";
 import { type ObjectStorage, retryWhileMissing } from "@opengeni/storage";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { withDocumentRls } from "./access";
 import { knowledgeIndexChunks } from "./knowledge-index";
@@ -157,6 +157,35 @@ export async function indexDocumentNow(
   const updated = await getDocumentForIndexing(db, workspaceId, documentId);
   if (!updated) throw new Error(`Document disappeared after indexing: ${documentId}`);
   return updated;
+}
+
+/**
+ * End a document whose indexing never finished; one that did finish is left
+ * alone. A run that is still reading keeps its claim on the status, so a real
+ * result it stores later still counts.
+ */
+export async function failUnfinishedDocument(
+  db: Database,
+  workspaceId: string,
+  documentId: string,
+  error: string,
+  access?: DocumentAccessFilter,
+): Promise<Document> {
+  await withDocumentRls(db, workspaceId, access, async (scopedDb) => {
+    await scopedDb
+      .update(schema.documents)
+      .set({ status: "failed", error, updatedAt: new Date() })
+      .where(
+        and(
+          eq(schema.documents.workspaceId, workspaceId),
+          eq(schema.documents.id, documentId),
+          inArray(schema.documents.status, ["queued", "indexing"]),
+        ),
+      );
+  });
+  const ended = await getDocumentForIndexing(db, workspaceId, documentId);
+  if (!ended) throw new Error(`Document not found: ${documentId}`);
+  return ended;
 }
 
 export async function requireReadyFile(
