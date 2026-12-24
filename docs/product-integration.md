@@ -978,6 +978,10 @@ const session = await client.createSession(workspace.id, {
 same nested `workspace` with `created: false` and does not overwrite its name,
 slug, or agent instructions with stale retry data.
 
+Use a credential for every workspace here. One limited to selected workspaces
+can create a workspace, but a retry gets 403 because the new workspace isn't one
+of them.
+
 The external source/id pair is unique within the organization. Two organizations
 may independently use the same pair; neither can discover or replay the other's
 workspace through this mapping. Within one organization, retries preserve the

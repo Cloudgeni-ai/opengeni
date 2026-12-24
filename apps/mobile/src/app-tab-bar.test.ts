@@ -1,5 +1,5 @@
 import { expect, mock, test } from "bun:test";
-import type { InboxEntry } from "@opengeni/sdk";
+import { inboxAttention, inboxBadgeCount, type InboxEntry } from "@opengeni/sdk";
 import * as React from "../../../packages/react/node_modules/react";
 import * as JsxDevRuntime from "../../../packages/react/node_modules/react/jsx-dev-runtime";
 import * as JsxRuntime from "../../../packages/react/node_modules/react/jsx-runtime";
@@ -57,8 +57,10 @@ mock.module("react-native-reanimated", () => ({
 mock.module("react-native-worklets", () => ({ scheduleOnRN: () => {} }));
 mock.module("@/keyboard-frame", () => ({ useKeyboardShown: () => false }));
 let items: InboxEntry[] = [];
+let cardsWaiting = 0;
 mock.module("@/inbox-store", () => ({
   useAppInbox: () => ({ data: { items, notices: [] }, refresh: async () => {} }),
+  useInboxAttention: () => cardsWaiting + inboxBadgeCount(inboxAttention(items)),
 }));
 mock.module("@/meetings", () => ({ isCapturing: () => false, useMeetingRecorder: () => null }));
 mock.module("@/navigation", () => ({ dismissToHome: () => {} }));

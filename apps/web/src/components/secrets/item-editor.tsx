@@ -295,8 +295,17 @@ export function ItemEditorPage({
   const generatingKey =
     type === "ssh_key" &&
     drafts.some((draft) => !draft.custom && draft.name === "private key" && draft.generateKey);
+  // 1Password and Proton Pass work it out themselves and refuse another value.
+  const homeDerivesPublicKey = vault.source === "onepassword" || vault.source === "protonpass";
   const visibleDrafts = drafts.filter(
-    (draft) => !draft.removed && !(generatingKey && !draft.custom && draft.name === "public key"),
+    (draft) =>
+      !draft.removed &&
+      !(
+        type === "ssh_key" &&
+        (generatingKey || (homeDerivesPublicKey && !draft.existing)) &&
+        !draft.custom &&
+        draft.name === "public key"
+      ),
   );
 
   function validate(): Errors {
@@ -312,6 +321,13 @@ export function ItemEditorPage({
         if (!fieldName) next.fields[draft.key] = "Name this field.";
         else if (!isValidSecretName(fieldName) || fieldName.toLowerCase() === "otp")
           next.fields[draft.key] = "Use another name. Field names can't contain /, {, }, # or \\.";
+        else if (
+          type === "ssh_key" &&
+          homeDerivesPublicKey &&
+          !draft.existing &&
+          ["public key", "fingerprint"].includes(fieldName.toLowerCase())
+        )
+          next.fields[draft.key] = `${home} fills this in from the private key.`;
         else if (names.has(fieldName.toLowerCase()))
           next.fields[draft.key] = "Another field already has this name.";
         names.add(fieldName.toLowerCase());

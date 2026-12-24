@@ -401,6 +401,10 @@ export const sessionAttemptCodemodeCalls = pgTable(
       or (${table.executionAttemptId} is not null and ${table.executionAttemptGeneration} is not null and ${table.executionAttemptGeneration} > 0 and ${table.executionCatalogDigest} is not null and ${table.executionCatalogDigest} ~ '^[0-9a-f]{64}$')
     ) and (${table.approvalRequestId} is null or (${table.durableApproval} and ${table.effectDigest} is not null and ${table.effectDigest} ~ '^[0-9a-f]{64}$'))`,
     ),
+    // Followed when a chat is deleted (2191-2201).
+    approvalRequestLink: index("session_attempt_codemode_calls_approval_request_fk_idx")
+      .on(table.approvalRequestId)
+      .where(sql`${table.approvalRequestId} is not null`),
     sessionTurn: index("session_attempt_codemode_calls_session_turn_idx").on(
       table.workspaceId,
       table.sessionId,

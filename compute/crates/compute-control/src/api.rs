@@ -9,7 +9,8 @@
 //! - `GET` and `DELETE /v1/sandboxes/{id}`.
 //! - `GET /v1/sandboxes/{id}/state` asks its host how it is now: its level
 //!   and any step under way.
-//! - `POST /v1/sandboxes/{id}/wake`, `/sleep` and `/move`.
+//! - `POST /v1/sandboxes/{id}/wake`, `/sleep` and `/move`. A wake no host
+//!   had room for until its deadline answers `no_capacity`.
 //! - `POST /v1/sandboxes/{id}/resize` gives it a new shape (`vcpus`,
 //!   `memory_mib`, `memory_request_mib`, `cpu_request_millis`, `disk_mib`;
 //!   each omitted keeps its own), keeping its files. It is moved to do so:
@@ -542,7 +543,10 @@ async fn create<S: Store>(
         {
             tracing::warn!(sandbox = %row.id, %failure, "removing a sandbox whose init failed");
         }
-        return Err(error.into());
+        return Err(match error {
+            InitError::Reach(failure) => failure.of_a_made_sandbox().into(),
+            refused @ InitError::Refused(_) => refused.into(),
+        });
     }
     Ok((StatusCode::CREATED, Json(SandboxView::of(service, row))))
 }

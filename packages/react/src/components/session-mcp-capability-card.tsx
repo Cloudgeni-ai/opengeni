@@ -126,6 +126,9 @@ function ScopedCard({
   });
   const reconnecting = Boolean(reconnectConnectionId);
   const { item, personalOnly, busy, waiting, reconciling, connected, ownership, offHere } = flow;
+  const reconnectAccount = flow.reconnectAccount
+    ? connectionAccountLabel(flow.reconnectAccount, "")
+    : "";
   // Until this viewer's state is known the card offers nothing: never a
   // Connect or Reconnect for an account that may already be connected.
   // A first check that failed says so and offers Retry, not Connect.
@@ -265,7 +268,9 @@ function ScopedCard({
   return (
     <SessionCapabilityFrame
       name={item?.name ?? name}
-      subtitle={dialogSubtitle !== undefined ? "" : connectionCardSubtitle(item)}
+      subtitle={
+        dialogSubtitle !== undefined ? "" : reconnectAccount || connectionCardSubtitle(item)
+      }
       logo={logo ?? logoSrc ?? (item ? capabilityLogoFallback(item) : null)}
       icon={presentation?.icon}
       typeLabel={dialogSubtitle ?? (technical ? t("sessionMcpCapabilityCard.mcpServer") : "")}
@@ -363,8 +368,9 @@ function ScopedCard({
           </>
         ) : (
           <>
-            <p>{lead}</p>
-            {abilities.length > 0 ? (
+            {/* Signing in again needs no introduction to the service. */}
+            {reconnecting ? null : <p>{lead}</p>}
+            {abilities.length > 0 && !reconnecting ? (
               <div className="og-session-capability-abilities">
                 <p>{t("sessionMcpCapabilityCard.onceConnectedTheAgentCan")}</p>
                 <ul>

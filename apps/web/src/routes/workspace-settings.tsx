@@ -12,6 +12,7 @@ import { lazy, Suspense, useRef, useState } from "react";
 import { toast } from "sonner";
 import { resolveWorkspaceBusySend } from "@opengeni/contracts";
 
+import { AutoArchiveRow } from "@/components/settings/auto-archive-row";
 import { AgentActivityRow } from "@/components/settings/agent-activity";
 import { interfaceListsSettingsSection } from "@/components/rail/workspace-nav-data";
 import { MeetingDefaultsSection } from "@/components/meetings/meeting-defaults-section";
@@ -574,6 +575,7 @@ function WorkspaceGeneralSettings({
         <>
           <Section title="Chats">
             <BusySendPreferenceRow workspaceId={workspaceId} canManage={canManageSettings} />
+            <AutoArchiveRow workspaceId={workspaceId} canManage={canManageSettings} />
           </Section>
 
           <Section title="Meetings">

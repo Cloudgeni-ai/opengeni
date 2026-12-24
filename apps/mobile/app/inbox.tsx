@@ -1,12 +1,10 @@
-import { NativeInboxList, useNativeTimelineTheme } from "@opengeni/react-native/timeline";
-import type { InboxEntry } from "@opengeni/sdk";
-import * as Haptics from "expo-haptics";
-import { Stack, router, useFocusEffect } from "expo-router";
-import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { RefreshControl, ScrollView } from "react-native";
-import { useAccount } from "@/account";
+import { useNativeTimelineTheme } from "@opengeni/react-native/timeline";
+import { Stack } from "expo-router";
+import type { ReactNode } from "react";
 import { TabScreen, tabHeaderOptions } from "@/app-tab-bar";
-import { useAppInbox } from "@/inbox-store";
+import { InboxCards } from "@/inbox-cards";
+import { InboxList, useInboxWhileShown } from "@/inbox-list";
+import { useAppDecisionCards } from "@/inbox-store";
 import { AppThemeProvider } from "@/theme";
 
 export default function InboxScreen() {
@@ -21,74 +19,27 @@ export default function InboxScreen() {
 
 const themed = (node: ReactNode) => <AppThemeProvider>{node}</AppThemeProvider>;
 
-/* The web Inbox page at phone width. Tapping a row opens its session; the
-   row's buttons approve, deny or answer in place. */
+/* The person's stack of decision cards where a workspace has them turned on,
+   else the inbox's rows. */
 function Inbox() {
-  const theme = useNativeTimelineTheme();
-  const c = theme.colors;
-  const { client, workspaces, workspaceId, setWorkspaceId } = useAccount();
-  // The same inbox as the bar's badge, so both change together.
-  const inbox = useAppInbox();
-  const refreshInbox = inbox.refresh;
-  const [pulling, setPulling] = useState(false);
-  const workspaceNames = useMemo(
-    () => new Map(workspaces.map((workspace) => [workspace.id, workspace.name])),
-    [workspaces],
-  );
-
-  useFocusEffect(
-    useCallback(() => {
-      void refreshInbox();
-      // Re-read more often while the list is on screen.
-      const timer = setInterval(() => void refreshInbox(), 10_000);
-      return () => clearInterval(timer);
-    }, [refreshInbox]),
-  );
-  const open = (item: InboxEntry) => {
-    // A notice about something other than a chat opens its link instead.
-    if (item.sessionId === null) return;
-    if (item.workspaceId !== workspaceId) setWorkspaceId(item.workspaceId);
-    // Opens on the moment the item was raised.
-    router.push(
-      item.eventSequence
-        ? `/session/${item.sessionId}?at=${item.eventSequence}`
-        : `/session/${item.sessionId}`,
-    );
-  };
-
+  const c = useNativeTimelineTheme().colors;
+  const { store, stack } = useAppDecisionCards();
+  useInboxWhileShown();
+  const cards = store !== null && stack?.enabled === true;
   return (
     <>
       <Stack.Screen
         options={{
           title: "Inbox",
+          // The stack draws its own title row: it doubles as the place to undo.
+          headerShown: !cards,
           headerStyle: { backgroundColor: c.bg },
           headerTintColor: c.fg,
           headerShadowVisible: false,
           ...tabHeaderOptions(themed),
         }}
       />
-      <ScrollView
-        style={{ flex: 1, backgroundColor: c.bg }}
-        refreshControl={
-          <RefreshControl
-            refreshing={pulling}
-            onRefresh={() => {
-              setPulling(true);
-              void inbox.refresh().finally(() => setPulling(false));
-            }}
-          />
-        }
-        contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 32 }}
-      >
-        <NativeInboxList
-          client={client}
-          inbox={inbox}
-          workspaceNames={workspaceNames}
-          onOpenSession={open}
-          onNotice={() => void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)}
-          onSwipeThreshold={() => void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)}
-        />
-      </ScrollView>
+      {cards ? <InboxCards store={store} /> : <InboxList />}
     </>
   );
 }

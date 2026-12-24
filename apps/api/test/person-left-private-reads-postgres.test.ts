@@ -36,6 +36,7 @@ import {
   initializeSessionStartAtomically,
   listFilesForSubject,
   saveKnowledgeEntry,
+  removeWorkspaceMember,
   savePersonalInstructions,
   setScheduledTaskEvents,
   updateOrganizationMember,
@@ -89,8 +90,6 @@ beforeAll(async () => {
   const acquired = await acquireRestrictedRuntimeTestDatabase("person-left-requests");
   if (!acquired) throw new Error("Real PostgreSQL is required");
   shared = acquired;
-  // Changing a membership resolves its digest in the product schema.
-  await shared.admin.unsafe(`alter extension pgcrypto set schema ${shared.schema}`);
   client = createDb(shared.appUrl, { searchPath: shared.schema });
 }, 600_000);
 afterAll(async () => {
@@ -129,6 +128,8 @@ const objectStorage = {
   fileExists: async () => true,
 } as unknown as ObjectStorage;
 
+type Leaving = "suspend" | "offboard" | "remove";
+
 /** A colleague's chat where the person wrote last, with a file of theirs. */
 async function fixture(learnsFor: "the person" | "the workspace") {
   const id = crypto.randomUUID();
@@ -147,7 +148,7 @@ async function fixture(learnsFor: "the person" | "the workspace") {
     await shared.admin`insert into workspace_memberships
         (account_id, workspace_id, subject_id, role, permissions)
       values (${scope.accountId}, ${scope.workspaceId}, ${subjectId}, ${role},
-        ${shared.admin.json(PERMISSIONS)})`;
+        ${shared.admin.json([...PERMISSIONS, ...(role === "owner" ? ["workspace:admin"] : [])])})`;
   const join = async (role: "owner" | "member") => {
     const subjectId = `user:${crypto.randomUUID()}`;
     const [personal] = await shared.admin`insert into workspaces
@@ -335,9 +336,17 @@ async function fixture(learnsFor: "the person" | "the workspace") {
   expect(theirs.turn.initiatingHumanSubjectId).toBe(person.subjectId);
 
   /** The person may lose access; then a child of someone's work reports to the chat. */
-  const next = async (kind: "suspend" | "offboard" | null, worksFor: "person" | "colleague") => {
+  const next = async (kind: Leaving | null, worksFor: "person" | "colleague") => {
     await settle(theirs);
-    if (kind) {
+    if (kind === "remove") {
+      expect(
+        await removeWorkspaceMember(client.db, {
+          ...scope,
+          actorSubjectId: colleague.subjectId,
+          targetSubjectId: person.subjectId,
+        }),
+      ).toBe(true);
+    } else if (kind) {
       const operationId = crypto.randomUUID();
       await updateOrganizationMember(client.db, {
         organizationId: scope.accountId,
@@ -380,7 +389,7 @@ async function fixture(learnsFor: "the person" | "the workspace") {
     sharedFact,
     next,
     agent: await agentOf({ ...scope, sessionId, ...theirs }),
-    leave: async (kind: "suspend" | "offboard") => await next(kind, "person"),
+    leave: async (kind: Leaving) => await next(kind, "person"),
     /** Back in the organization, and added to the workspace again. */
     comeBack: async () => {
       const operationId = crypto.randomUUID();
@@ -563,7 +572,7 @@ async function listed(agent: Agent) {
   return (JSON.parse(text) as { files: { id: string }[] }).files.map((file) => file.id).sort();
 }
 
-test.each(["suspend", "offboard"] as const)(
+test.each(["suspend", "offboard", "remove"] as const)(
   "after %s, a chat that learns for the person reads and changes no Knowledge",
   async (kind) => {
     const f = await fixture("the person");
@@ -637,7 +646,7 @@ test("a chat that learns for the workspace never saw personal Knowledge and goes
   expect((await agent.call("knowledge_save", save())).isError).toBe(false);
 });
 
-test.each(["suspend", "offboard"] as const)(
+test.each(["suspend", "offboard", "remove"] as const)(
   "after %s, no file is listed or opened for them, and a read below finds no private one",
   async (kind) => {
     const f = await fixture("the person");

@@ -1328,7 +1328,10 @@ export function NativeMcpCapabilityCard({
     <CapabilityFrame
       name={title}
       logo={logo !== undefined ? logo : bundledConnectionLogos.forItem(item ?? undefined)}
-      subtitle={item?.providerDomain ?? ""}
+      subtitle={
+        (flow.reconnectAccount ? connectionAccountLabel(flow.reconnectAccount, "") : "") ||
+        (item?.providerDomain ?? "")
+      }
       typeLabel={showsMcpServerLabel(item) ? t("sessionMcpCapabilityCard.mcpServer") : ""}
       // While checking, the checking line stands in for the description, as on the web.
       description={
@@ -1767,7 +1770,7 @@ export function NativeAuthNeededRow({
             ) : null}
           </View>
         </View>
-        <Line tone="body" lines={2}>
+        <Line tone="body" lines={presentation.reasonFromAgent ? 2 : undefined}>
           {presentation.reasonLine}
         </Line>
         {presentation.variablesLine ? <Line tone="small">{presentation.variablesLine}</Line> : null}

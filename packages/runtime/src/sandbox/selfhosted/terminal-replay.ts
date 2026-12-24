@@ -84,9 +84,10 @@ export function connectedCommandReplayDeadline(
 }
 
 /** A finite terminal drain: settlement is forbidden until the verified exit
- * frontier has been captured. A fresh collector always replays retained truth;
- * frames an earlier collector already stored cost it only an existence check,
- * so every retry gets further than the one before.
+ * frontier has been captured. A collector without a checkpoint of
+ * an earlier read replays retained truth from its start; frames already stored
+ * cost it only an existence check, so every retry gets further than the one
+ * before.
  *
  * A terminal replay follows ONE attachment until the exit frame or its
  * deadline. Its frames share the runner's output connection with every other

@@ -2,6 +2,7 @@ import {
   antigravitySubscriptionOffersModel,
   canonicalizeConfiguredModelId,
   CLAUDE_CONNECTION_KINDS,
+  providerSendsDeclaredReasoning,
   resolveModelProviderForTurn,
   type ClaudeConnectionCatalog,
   type ConfiguredModel,
@@ -49,6 +50,7 @@ import {
   type WorkspaceModelSelection,
   type WorkspaceModelSelectionInput,
 } from "./model-catalog";
+import { HTTPException } from "hono/http-exception";
 
 import { loadWorkspaceCodexCatalogReadiness } from "./codex-model-availability";
 import {
@@ -107,7 +109,8 @@ export function clampReasoningEffortForConfiguredModel(
  * effort below everything it offers (`none`, `minimal`) is kept, because the
  * model adapters already run those (no thinking, or their lowest level), and
  * raising it would switch thinking on. An effort a caller chose explicitly is
- * never passed through this: a model that cannot run it refuses it.
+ * never passed through this: `assertReasoningEffortOffered` refuses one the
+ * model cannot run.
  */
 export function fitInheritedReasoningEffort(
   settings: Settings,
@@ -128,6 +131,63 @@ function lowerInheritedReasoningEffort(
   return (
     options.filter((option) => REASONING_EFFORT_ORDER.indexOf(option) <= ceiling).at(-1) ?? effort
   );
+}
+
+/**
+ * The efforts the model offers when it cannot run `effort`, else null. Null
+ * too for every effort that runs today without being offered: `none` and
+ * `minimal` (see `fitInheritedReasoningEffort`), any effort on a model that
+ * declares none, and any effort on a provider that fits it when the request is
+ * built.
+ */
+function offeredInsteadOf(
+  settings: Settings,
+  modelId: string,
+  effort: ReasoningEffort,
+): ReasoningEffort[] | null {
+  if (effort === "none" || effort === "minimal") return null;
+  const resolved = resolveModelProviderForTurn(settings, modelId);
+  if (
+    !resolved ||
+    resolved.provider.kind === "antigravity-subscription" ||
+    providerSendsDeclaredReasoning(resolved.provider)
+  ) {
+    return null;
+  }
+  const options = supportedReasoningEfforts(resolved.model);
+  return options.length === 0 || options.includes(effort) ? null : options;
+}
+
+/**
+ * Refuse an effort a caller chose for this model that the model cannot run,
+ * where the choice is made: accepted, it would fail every turn. An absent
+ * effort, or a model the catalog cannot resolve (refused elsewhere), passes.
+ */
+export function assertReasoningEffortOffered(
+  settings: Settings,
+  modelId: string,
+  effort: ReasoningEffort | null | undefined,
+): void {
+  const offered = effort ? offeredInsteadOf(settings, modelId, effort) : null;
+  if (!offered) return;
+  throw new HTTPException(422, {
+    message: `model "${modelId}" does not offer reasoning effort "${effort}" (it offers: ${offered.join(", ")})`,
+  });
+}
+
+/**
+ * An effort saved for later work, or carried over from another model, for the
+ * model it now runs on: unchanged when the model can run it, else brought down
+ * like an inherited one.
+ */
+export function fitSavedReasoningEffort(
+  settings: Settings,
+  modelId: string,
+  effort: ReasoningEffort,
+): ReasoningEffort {
+  return offeredInsteadOf(settings, modelId, effort)
+    ? fitInheritedReasoningEffort(settings, modelId, effort)
+    : effort;
 }
 
 function findSelection(

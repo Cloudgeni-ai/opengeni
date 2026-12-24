@@ -373,8 +373,8 @@ export {
 } from "./model-preparation-diagnostics";
 export {
   CodexSubscriptionUnavailableError,
-  INCOMPLETE_CHAT_COMPLETION_CODE,
-  IncompleteChatCompletionError,
+  INCOMPLETE_MODEL_RESPONSE_CODE,
+  IncompleteModelResponseError,
   OrganizationGatewayUnavailableError,
   OrganizationOpenRouterUnavailableError,
   OrganizationOpperUnavailableError,
@@ -569,6 +569,7 @@ export {
   functionCallResultItem,
   interruptionKindForCallItem,
   invokePreparedAgentTool,
+  prepareAgentToolInvocation,
   protocolItemsFromGeneratedItems,
   type OpenSuffixInterruptionKind,
   type PreparedAgentToolResult,

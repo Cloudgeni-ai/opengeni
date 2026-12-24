@@ -4,7 +4,7 @@ import {
   type CompactionProviderRejection,
   CompactionProviderResponseError,
   EmptyCompactionSummaryError,
-  INCOMPLETE_CHAT_COMPLETION_CODE,
+  INCOMPLETE_MODEL_RESPONSE_CODE,
   type ProviderQuotaScope,
   compactionProviderRejection,
   describeCompactionProviderRejection,
@@ -149,7 +149,7 @@ export const REPLAY_SAFE_CHECKPOINT_TRANSPORT_CODES: ReadonlySet<string> = new S
   "anthropic_stream_interrupted",
   "xai_response_stream_idle_timeout",
   "xai_stream_interrupted",
-  INCOMPLETE_CHAT_COMPLETION_CODE,
+  INCOMPLETE_MODEL_RESPONSE_CODE,
   CODEX_RESPONSE_TIMEOUT_ERROR_TYPE,
 ]);
 

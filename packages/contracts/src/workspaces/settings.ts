@@ -39,6 +39,14 @@ export const WorkspaceDefaultSandboxImage = /* @__PURE__ */ defineSchema(() =>
     .regex(/^[^\s]+$/, "image reference must not contain whitespace"),
 );
 
+/** The most days any deployment or workspace can let a chat stay idle. */
+export const SESSION_ARCHIVE_IDLE_DAYS_MAX = 3650;
+
+/** Whole days a chat may be idle before it is archived. */
+export const WorkspaceSessionArchiveIdleDays = /* @__PURE__ */ defineSchema(() =>
+  z.number().int().min(1).max(SESSION_ARCHIVE_IDLE_DAYS_MAX),
+);
+
 export const WorkspaceSettingsSchema = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -109,6 +117,12 @@ export const WorkspaceSettingsSchema = /* @__PURE__ */ defineSchema(() =>
       realtimeDefaultModel: z.string().nullable().optional().catch(undefined),
       // Meeting recording defaults. Read leniently.
       recordings: WorkspaceRecordingSettings.optional().catch(undefined),
+      // Days a chat in this workspace may be idle before it is archived. Null
+      // or absent follows the deployment's standard. Read leniently through
+      // resolveWorkspaceSessionArchiveIdleDays.
+      sessionArchiveIdleDays: WorkspaceSessionArchiveIdleDays.nullable()
+        .optional()
+        .catch(undefined),
     })
     .passthrough(),
 );
@@ -130,6 +144,31 @@ export function resolveWorkspaceAgentDefaults(settings: unknown): WorkspaceAgent
   if (!parsed.success || parsed.data.sessionAgentDefaults == null) return null;
   const defaults = WorkspaceAgentDefaults.safeParse(parsed.data.sessionAgentDefaults);
   return defaults.success ? defaults.data : null;
+}
+
+/** The workspace's own days before an idle chat is archived, or null when it follows the standard. */
+export function workspaceOwnSessionArchiveIdleDays(settings: unknown): number | null {
+  if (settings === null || typeof settings !== "object") return null;
+  const own = WorkspaceSessionArchiveIdleDays.safeParse(
+    (settings as { sessionArchiveIdleDays?: unknown }).sessionArchiveIdleDays,
+  );
+  return own.success ? own.data : null;
+}
+
+/**
+ * The days a chat in this workspace may be idle before it is archived: the
+ * workspace's own choice, never above the deployment's maximum, or else the
+ * deployment's standard. The archiver applies the same rule in SQL
+ * (opengeni_private.session_archive_candidates, migration 2156). `deployment`
+ * is `clientConfig.sessionArchive` or the server's own settings; a server that
+ * reports no maximum allows none above its standard.
+ */
+export function resolveWorkspaceSessionArchiveIdleDays(
+  settings: unknown,
+  deployment: { idleDays: number; maxIdleDays?: number | undefined },
+): number {
+  const maximum = Math.max(deployment.idleDays, deployment.maxIdleDays ?? deployment.idleDays);
+  return Math.min(workspaceOwnSessionArchiveIdleDays(settings) ?? deployment.idleDays, maximum);
 }
 
 /** The workspace sandbox image override, or null for the deployment image. */
@@ -287,11 +326,32 @@ export const UpdateWorkspaceSettingsRequest = /* @__PURE__ */ defineSchema(() =>
       realtimeDefaultModel: SessionRealtimeModel.nullable().optional(),
       // Meeting recording defaults, replaced as a whole.
       recordings: WorkspaceRecordingSettings.optional(),
+      // Days before an idle chat is archived, at most the deployment's maximum
+      // (`clientConfig.sessionArchive.maxIdleDays`, 422 above it); null follows
+      // the deployment's standard again.
+      sessionArchiveIdleDays: WorkspaceSessionArchiveIdleDays.nullable().optional(),
     })
     .passthrough(),
 );
 
 export type UpdateWorkspaceSettingsRequest = z.infer<typeof UpdateWorkspaceSettingsRequest>;
+
+/**
+ * What an idle time would mean for the workspace's chats now
+ * (`GET /v1/workspaces/:workspaceId/session-archive-preview?idleDays=`): how
+ * many live chats have already been idle that long, so the archiver would take
+ * them soon. A close estimate, counted up to a bound: `more` says there are
+ * more than `chats`.
+ */
+export const SessionArchivePreview = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    idleDays: WorkspaceSessionArchiveIdleDays,
+    chats: z.number().int().nonnegative(),
+    more: primitives.boolean,
+  }),
+);
+
+export type SessionArchivePreview = z.infer<typeof SessionArchivePreview>;
 
 export const SetWorkspaceDefaultRigRequest = /* @__PURE__ */ defineSchema(() =>
   z.object({

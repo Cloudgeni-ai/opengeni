@@ -405,11 +405,14 @@ describe("the inbox links another member's session only when the person can open
     const visible = row("shared", { subjectId: "user:a", label: "Ada" });
     const hidden = row("private", { subjectId: "user:a", label: "Ada" });
     const checked: string[] = [];
-    const unavailable = await itemsWithUnavailableSession([own, visible, hidden], async (item) => {
-      checked.push(item.id);
-      return item.id === "shared";
-    });
-    expect(checked).toEqual(["shared", "private"]);
+    const unavailable = await itemsWithUnavailableSession(
+      [own, visible, hidden],
+      async (_workspaceId, sessionIds) => {
+        checked.push(...sessionIds);
+        return sessionIds.filter((id) => id === visible.sessionId);
+      },
+    );
+    expect(checked).toEqual([visible.sessionId, hidden.sessionId]);
     expect([...unavailable]).toEqual(["private"]);
     expect(presentInboxItem(hidden, "Secret plans", false)).toMatchObject({
       sessionTitle: null,
@@ -422,5 +425,38 @@ describe("the inbox links another member's session only when the person can open
       eventSequence: 7,
       sessionAvailable: true,
     });
+  });
+
+  test("each workspace's sender sessions are checked together, once each and in bounded reads", async () => {
+    const sender = { subjectId: "user:a", label: "Ada" };
+    const [first, second] = [crypto.randomUUID(), crypto.randomUUID()];
+    const repeated = crypto.randomUUID();
+    const rows = [
+      ...Array.from({ length: 25 }, (_, index) => ({
+        ...row(`first-${index}`, sender),
+        workspaceId: first,
+      })),
+      ...["a", "b"].map((id) => ({
+        ...row(id, sender),
+        workspaceId: second,
+        sessionId: repeated,
+      })),
+    ];
+    const reads: [string, number][] = [];
+    let running = 0;
+    const unavailable = await itemsWithUnavailableSession(rows, async (workspaceId, sessionIds) => {
+      running += 1;
+      expect(running).toBe(1);
+      reads.push([workspaceId, sessionIds.length]);
+      await Bun.sleep(1);
+      running -= 1;
+      return workspaceId === first ? sessionIds : [];
+    });
+    expect(reads).toEqual([
+      [first, 20],
+      [first, 5],
+      [second, 1],
+    ]);
+    expect([...unavailable]).toEqual(["a", "b"]);
   });
 });
