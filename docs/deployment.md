@@ -1759,10 +1759,19 @@ When upgrading an existing database that is usually the older release's job; on
 a fresh install it is usually the newer one. Run the failed one again: it
 continues where it stopped and rebuilds an index left invalid.
 
+`db:provision-roles` takes the same lock, because two overlapping permission
+changes can fail with `tuple concurrently updated`. It waits the same way and
+prints `[provision-roles] Waiting for another upgrade of this database to
+finish.` Releases without this message do not take the lock. If an upgrade or
+role provisioning fails while one of them provisions roles, run the failed one
+again.
+
 Point `OPENGENI_MIGRATIONS_DATABASE_URL` directly at PostgreSQL, not at a
 transaction-mode pooler such as PgBouncer. Such a pooler can move the upgrade to
 a server session without the lock, which stops it, and can keep the lock on a
-pooled session after the upgrade has ended.
+pooled session after the upgrade has ended. `db:provision-roles` also needs a
+direct connection, whichever setting it uses: `OPENGENI_MIGRATIONS_DATABASE_URL`,
+`OPENGENI_DATABASE_ADMIN_URL` or `OPENGENI_DATABASE_URL`.
 
 If the upgrade fails with `CONNECTION_ENDED` or `CONNECTION_CLOSED`, it lost its
 database connection. Check the database, then run the upgrade again.
