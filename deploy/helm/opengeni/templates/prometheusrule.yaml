@@ -374,12 +374,13 @@ spec:
             next_step: 'Look for a workspace with fold_error set in opengeni_private.usage_allowance_fold_state, a transaction open for minutes, or slow passes (opengeni_usage_allowance_fold_duration_seconds).'
             description: 'Queued usage is normally folded into the balances every second.'
         - alert: OpenGeniUsageAllowanceFoldSlow
-          # 10 s is a bucket bound, so the ratio is an exact count. The queue
-          # is folded every second; a pass this slow holds a connection and
-          # the locks of the workspaces it folded.
+          # 10 s is a bucket bound, so the difference is an exact count.
+          # Prometheus 2 stores that bound as "10", Prometheus 3 as "10.0". The
+          # queue is folded every second; a pass this slow holds a connection
+          # and the locks of the workspaces it folded.
           expr: |
             sum(increase(opengeni_usage_allowance_fold_duration_seconds_count{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[30m]))
-            - sum(increase(opengeni_usage_allowance_fold_duration_seconds_bucket{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},le="10"}[30m]))
+            - sum(increase(opengeni_usage_allowance_fold_duration_seconds_bucket{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},le=~"10(\\.0)?"}[30m]))
             >= 3
           for: 5m
           labels:
