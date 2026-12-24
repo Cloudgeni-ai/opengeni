@@ -28,6 +28,7 @@ import type {
   SessionLineageResponse,
   SessionListEntryResponse,
   SessionListResponse,
+  SessionProjectChatsResponse,
   SessionScopeSubjectId,
   SessionStatus,
   SessionUsageLimit,
@@ -57,6 +58,9 @@ import type {
 } from "./options";
 import { sessionPath } from "./requests";
 import { SessionSharingApi } from "./session-sharing";
+
+/** Projects one `view=project_chats` request accepts. */
+const PROJECT_CHATS_MAX_PROJECTS = 40;
 
 function sessionListQuery(options: {
   siteAccessId?: string;
@@ -603,6 +607,40 @@ export class SessionsApi extends SessionSharingApi {
       pinned: response.pinned.map(sessionListEntry),
       sessions: response.sessions.map(sessionListEntry),
     };
+  }
+
+  /**
+   * The newest chats of several projects in as few requests as possible: up to
+   * 40 projects each, 1 to 5 chats per project (5 by default). A project that
+   * is empty, unknown or hidden from the caller has no chats. With
+   * `available: false` (an older server, or one still preparing this read)
+   * list each project with `listSessionSummaryPage` instead.
+   */
+  async listProjectChats(
+    workspaceId: string,
+    options: { channelIds: readonly string[]; limit?: number; signal?: AbortSignal },
+  ): Promise<SessionProjectChatsResponse> {
+    // As the server returns them, so one project in two spellings is asked for once.
+    const channelIds = [...new Set(options.channelIds.map((id) => id.toLowerCase()))];
+    const projects: SessionProjectChatsResponse["projects"] = [];
+    for (let start = 0; start < channelIds.length; start += PROJECT_CHATS_MAX_PROJECTS) {
+      const response = await this.requestJson<SessionProjectChatsResponse | Session[]>(
+        "GET",
+        `/v1/workspaces/${workspaceId}/sessions`,
+        undefined,
+        {
+          view: "project_chats",
+          channelIds: channelIds.slice(start, start + PROJECT_CHATS_MAX_PROJECTS).join(","),
+          // Always sent: an older server reads it as the size of its plain list.
+          limit: String(options.limit ?? 5),
+        },
+        { signal: options.signal },
+      );
+      // An older server ignores the view and returns its plain list.
+      if (Array.isArray(response) || !response.available) return { available: false, projects: [] };
+      projects.push(...response.projects);
+    }
+    return { available: true, projects };
   }
 
   private async requestSessionPage(

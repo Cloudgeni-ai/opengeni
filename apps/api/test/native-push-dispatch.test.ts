@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
+import { connect as connectHttp2, createServer as createHttp2Server } from "node:http2";
+import { createServer as createTcpServer, type AddressInfo, type Server } from "node:net";
 import type { ClaimedNativePushDelivery } from "@opengeni/db";
 import {
   createApnsSender,
@@ -360,6 +362,72 @@ describe("native push presentation", () => {
       (result) => expect(result.outcome).toBe("failed"),
     );
   });
+});
+
+describe("APNs sender", () => {
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const credentials = {
+    keyId: "KEY",
+    teamId: "TEAM",
+    privateKey: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+  };
+  const iosDelivery: ClaimedNativePushDelivery = {
+    ...delivery("device-token"),
+    platform: "ios",
+    voipToken: null,
+  };
+  const listen = async (server: Server) => {
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    return (server.address() as AddressInfo).port;
+  };
+
+  test("a connection that never answers settles the push and the next one opens a new connection", async () => {
+    // Accepts the connection and says nothing, like a path that went dead.
+    const sockets = new Set<{ destroy: () => void }>();
+    const silent = createTcpServer((socket) => {
+      sockets.add(socket);
+      socket.on("error", () => {});
+    });
+    const working = createHttp2Server();
+    working.on("stream", (stream) => {
+      stream.resume();
+      stream.respond({ ":status": 200 });
+      stream.end();
+    });
+    const silentPort = await listen(silent);
+    const workingPort = await listen(working as unknown as Server);
+    // TLS to the silent server never completes; the working one is plain HTTP/2.
+    const targets = [`https://127.0.0.1:${silentPort}`, `http://127.0.0.1:${workingPort}`];
+    const opened: Array<ReturnType<typeof connectHttp2>> = [];
+    try {
+      const send = createApnsSender({
+        ...credentials,
+        connect: () => {
+          const connection = connectHttp2(targets[opened.length]!);
+          opened.push(connection);
+          return connection;
+        },
+      });
+      const first = await Promise.race([
+        send(iosDelivery, { deadline: Date.now() + 200 }),
+        Bun.sleep(3_000).then(() => "still sending" as const),
+      ]);
+      expect(first).toMatchObject({ outcome: "retry" });
+      expect(await send(iosDelivery, { deadline: Date.now() + 3_000 })).toEqual({
+        outcome: "delivered",
+      });
+      // A connection that works is reused.
+      expect(await send(iosDelivery, { deadline: Date.now() + 3_000 })).toEqual({
+        outcome: "delivered",
+      });
+      expect(opened).toHaveLength(2);
+    } finally {
+      for (const connection of opened) connection.destroy();
+      for (const socket of sockets) socket.destroy();
+      silent.close();
+      working.close();
+    }
+  }, 15_000);
 });
 
 describe("FCM sender", () => {
