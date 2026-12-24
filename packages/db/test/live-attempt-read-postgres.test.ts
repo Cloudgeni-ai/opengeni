@@ -2,17 +2,27 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { ExternalLinkWorkSnapshot } from "@opengeni/contracts/external-identities";
 import {
+  beginExternalIdentityLink,
   bootstrapWorkspace,
+  captureExternalLinkTurnAuthority,
   claimSessionWorkForAttempt,
+  confirmExternalIdentityLink,
   createDb,
   createSession,
+  createWorkspace,
   type Database,
+  ensureExternalIdentity,
   getActiveSessionTurnForExecution,
   getSessionTurnForAttempt,
+  grantWorkspaceAccess,
   initializeSessionStartAtomically,
+  revokeExternalIdentityLink,
+  withWorkspaceRls,
 } from "../src";
 import * as schema from "../src/schema";
+import { assertAgentCommandAuthorityInTransaction } from "../src/session-control/agent-authority";
 
 // A running turn is checked before nearly every tool call and MCP request, so
 // each statement here is multiplied by every running agent.
@@ -98,4 +108,122 @@ test("a running attempt and its external link are read in one statement", async 
   expect(
     await getSessionTurnForAttempt(db, workspaceId, session.id, crypto.randomUUID()),
   ).toBeNull();
+});
+
+test("every live attempt check accepts an active external link and refuses it once revoked", async () => {
+  const [account] =
+    await shared.admin`insert into managed_accounts(name) values ('Linked live attempt') returning id`;
+  const accountId = account!.id as string;
+  const workspace = await createWorkspace(client.db, { accountId, name: "Linked attempt" });
+  const personal = await createWorkspace(client.db, { accountId, name: "Native owner" });
+  const scope = { accountId, workspaceId: workspace.id };
+  const nativeSubjectId = `user:${crypto.randomUUID()}`;
+  await shared.admin`insert into organization_memberships(account_id, subject_id, role, status, personal_workspace_id, authorization_revision)
+    values (${accountId}, ${nativeSubjectId}, 'member', 'active', ${personal.id}, 1)`;
+  await grantWorkspaceAccess(client.db, {
+    ...scope,
+    subjectId: nativeSubjectId,
+    permissions: ["workspace:admin"],
+  });
+  const identity = await ensureExternalIdentity(client.db, {
+    accountId,
+    externalId: "product-user",
+  });
+  const pending = await beginExternalIdentityLink(client.db, identity, {
+    permissions: ["workspace:admin"],
+  });
+  const link = await confirmExternalIdentityLink(client.db, {
+    accountId,
+    linkId: pending.link.id,
+    nativeSubjectId,
+    request: {
+      challenge: pending.challenge,
+      expectedRevision: 1,
+      permissions: ["workspace:admin"],
+    },
+  });
+  const session = await createSession(client.db, {
+    ...scope,
+    createdBy: { kind: "subject", subjectId: nativeSubjectId },
+    initialMessage: "go",
+    resources: [],
+    metadata: {},
+    model: "scripted-model",
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    sandboxBackend: "none",
+  });
+  await initializeSessionStartAtomically(client.db, {
+    ...scope,
+    sessionId: session.id,
+    reasoningEffortFallback: "low",
+    createdEventPayload: {},
+    goal: null,
+  });
+  const [queued] =
+    await shared.admin`select id from session_turns where session_id = ${session.id}`;
+  await captureExternalLinkTurnAuthority(client.db, {
+    ...scope,
+    sessionId: session.id,
+    turnId: queued!.id,
+    snapshot: ExternalLinkWorkSnapshot.parse({
+      permissionMode: "explicit",
+      identity: { externalId: identity.externalId, source: identity.source },
+      actor: {
+        accountId,
+        authenticatingApiKeyId: crypto.randomUUID(),
+        externalIdentityId: identity.id,
+        externalSubjectId: identity.subjectId,
+        externalAuthorizationRevision: identity.authorizationRevision,
+        effectiveSubjectId: nativeSubjectId,
+        actingMode: "linked_native",
+        linkId: link.id,
+        linkRevision: link.revision,
+      },
+      permissions: ["sessions:read", "sessions:control"],
+    }),
+  });
+  const attemptId = crypto.randomUUID();
+  const claimed = await claimSessionWorkForAttempt(client.db, workspace.id, {
+    sessionId: session.id,
+    workflowId: `session-${session.id}`,
+    workflowRunId: crypto.randomUUID(),
+    attemptId,
+    dispatchId: crypto.randomUUID(),
+    trigger: { kind: "next" },
+  });
+  if (claimed.action !== "claimed") throw new Error("the attempt was not claimed");
+  expect(claimed.turn.id).toBe(queued!.id);
+
+  const byAttempt = () => getSessionTurnForAttempt(client.db, workspace.id, session.id, attemptId);
+  const byExecution = () => getActiveSessionTurnForExecution(client.db, workspace.id, session.id);
+  const command = () =>
+    withWorkspaceRls(client.db, workspace.id, (tx) =>
+      assertAgentCommandAuthorityInTransaction(tx, {
+        workspaceId: workspace.id,
+        actor: {
+          type: "agent_attempt",
+          sessionId: session.id,
+          turnId: claimed.turn.id,
+          attemptId,
+          executionGeneration: claimed.turn.executionGeneration,
+        },
+        targetSessionId: session.id,
+        action: "goal",
+      }),
+    );
+
+  expect((await byAttempt())?.id).toBe(claimed.turn.id);
+  expect((await byExecution())?.id).toBe(claimed.turn.id);
+  await command();
+
+  await revokeExternalIdentityLink(client.db, {
+    accountId,
+    linkId: link.id,
+    subjectId: identity.subjectId,
+    expectedRevision: link.revision,
+  });
+  expect(await byAttempt()).toBeNull();
+  expect(await byExecution()).toBeNull();
+  await expect(command()).rejects.toMatchObject({ code: "CALLER_STALE" });
 });
