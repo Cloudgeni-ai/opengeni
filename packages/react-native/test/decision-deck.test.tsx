@@ -1888,6 +1888,21 @@ describe("a card whose middle the agent drew, on a phone", () => {
     });
   });
 
+  test("so is what stood there at a press that waits for what they have to allow", async () => {
+    allowed = false;
+    await open("drawn-deposit");
+    await tell(share("30", "45,000 (30%)"));
+    await tap("Use this");
+    await tell(share("95", "142,500 (95%)"));
+    await flush(5_000);
+    await answerAsked(true);
+    await flush(6_000);
+    expect(fixture.answers[0]).toMatchObject({
+      fields: { deposit: "30" },
+      fieldsSaid: "Deposit 45,000 (30%)",
+    });
+  });
+
   test("a press the phone called off is over, and the next one reads the card anew", async () => {
     await open("drawn-deposit");
     await tell(share("30", "45,000 (30%)"));
@@ -2193,14 +2208,60 @@ describe("an answer the person has to allow something for first, on a phone", ()
     ]);
   });
 
-  test("of two presses while they are asked, only the last one counts", async () => {
+  /** As a screen reader presses it: also where a finger reaches nothing. */
+  const pressAnyway = (label: string) =>
+    actRun(() => {
+      const target = buttons().find((each) => nameOf(each).startsWith(label));
+      if (!target) throw new Error(`No button ${label} in: ${buttons().map(nameOf)}`);
+      target.click();
+    });
+
+  test("the card takes no touches while they are asked, and does again after Not now", async () => {
     await open();
     await tap("Merge");
     await tapNow("Don't merge");
+    await tapNow("Later");
+    expect(asked).toHaveLength(1);
+    expect(button("Merge")).toBeDefined();
+    await answerAsked(false);
+    await tapNow("Don't merge");
+    await answerAsked(true);
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([{ answer: "no" }]);
+  });
+
+  test("of two presses while they are asked, only the last one counts", async () => {
+    await open();
+    await tap("Merge");
+    await pressAnyway("Don't merge");
     expect(asked).toHaveLength(2);
     await answerAsked(true);
     await flush(6_000);
     expect(fixture.answers).toMatchObject([{ answer: "no" }]);
+  });
+
+  test("put away while they are asked, the card stays away and nothing is answered", async () => {
+    await open();
+    await tap("Merge");
+    await pressAnyway("Later");
+    await pressAnyway("In a week");
+    await answerAsked(true);
+    await flush(6_000);
+    expect(fixture.answers).toEqual([]);
+    expect(store.getSnapshot().away.map((each) => each.title)).toContain(MERGE);
+    expect(topCard().textContent).toContain(USAGE);
+  });
+
+  test("the words that go out are those that stood there at the press", async () => {
+    await open();
+    await tap("Say what you want");
+    await actRun(() => typed!("Merge it after lunch"));
+    await tap("Send");
+    await actRun(() => typed!("Merge it after lunch, but wait, not if supp"));
+    expect(mounted.container.querySelector("textarea")!.value).toBe("Merge it after lunch");
+    await answerAsked(true);
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([{ answer: "words", text: "Merge it after lunch" }]);
   });
 
   test("a card the agent changed meanwhile isn't answered", async () => {
@@ -2282,6 +2343,30 @@ describe("an answer the person has to allow something for first, on a phone", ()
     await flush(600);
     expect(topCard().textContent).toContain(RENEW);
     expect(store.getSnapshot().forYou.map((each) => each.id)).toEqual(["lunch"]);
+  });
+
+  test("an answer that couldn't be taken back from the list says so, and can be tried again", async () => {
+    let offline = true;
+    await open("answered-for-you", (client) => {
+      const send = client.takeBackDecisionCardAnswer.bind(client);
+      client.takeBackDecisionCardAnswer = async (...args) => {
+        if (offline) throw new TypeError("Network request failed");
+        return await send(...args);
+      };
+    });
+    await tap("8 cards are waiting. Show all cards");
+    await tap(`Take back, ${RENEW}`);
+    await flush(500);
+    await answerAsked(true);
+    await flush(20_000);
+    expect(text()).toContain("Couldn't take it back");
+    expect(announced.filter((said) => said.includes("Couldn't take it back"))).toHaveLength(1);
+    expect(store.getSnapshot().forYou).toHaveLength(2);
+    offline = false;
+    await tap("Take back");
+    await flush(600);
+    expect(text()).not.toContain("Couldn't take it back");
+    expect(topCard().textContent).toContain(RENEW);
   });
 
   test("the line about an answer given for them can be pressed again after Not now", async () => {

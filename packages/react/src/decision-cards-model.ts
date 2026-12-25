@@ -1123,7 +1123,15 @@ export class DecisionStackStore {
    * the card's own controls say: always with a yes, and with their own words when
    * they changed something. A no takes nothing along.
    */
-  move = (on: DecisionCard, given: DecisionCardMove): boolean => {
+  move = (on: DecisionCard, given: DecisionCardMove): boolean => this.hold(on, given)?.() ?? false;
+
+  /**
+   * {@link move} in two steps, for an answer that has to wait for something: what the
+   * person pressed is settled now, with the version, the words and the values they
+   * had in front of them, and the returned function answers with exactly that. Null
+   * when the card can't be answered this way.
+   */
+  hold = (on: DecisionCard, given: DecisionCardMove): (() => boolean) | null => {
     const written = this.draft(on.id).trim();
     // The agent may have changed the card while it was pressed.
     const { card, fill } = this.inView(on);
@@ -1131,13 +1139,17 @@ export class DecisionStackStore {
     let move = given;
     if (move.kind === "answer") {
       const yes = move.answer === "yes" || move.answer === "choice";
-      if (yes && decisionCardHeldBack(card, fill)) return false;
+      if (yes && decisionCardHeldBack(card, fill)) return null;
       if (!move.text && written) move = { ...move, text: written };
       if (fill && !fill.failed && (yes || (move.answer === "words" && fill.edited))) {
         const { fields, said } = fill;
         if (Object.keys(fields).length > 0) move = { ...move, fields, fieldsSaid: said };
       }
     }
+    return () => this.goThrough(card, move);
+  };
+
+  private goThrough(card: DecisionCard, move: DecisionCardMove): boolean {
     const known = this.loaded?.cards.find((each) => each.id === card.id);
     if (known && !sameVersion(known, card)) {
       if (wordsOf(move)) this.setDraft(card.id, wordsOf(move));
@@ -1176,7 +1188,7 @@ export class DecisionStackStore {
     this.schedule(unsent);
     this.changed();
     return true;
-  };
+  }
 
   /**
    * Whether the answer to this card went out: true once its chat has it, false

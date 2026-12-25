@@ -10,6 +10,7 @@ import {
 import {
   DECISION_CARD_MIN_HEIGHT,
   decisionCardChoice,
+  decisionCardCouldntWords,
   decisionCardLostWords,
   decisionCardMoveWords,
   decisionCardNo,
@@ -130,8 +131,9 @@ export type NativeDecisionDeckProps = DecisionCardHost & {
   /** Haptics: a swipe is far enough to answer, a card was answered, or picked. */
   onFeedback?: ((event: "ready" | "answered" | "undone" | "picked") => void) | undefined;
   /**
-   * Asked for before a card is answered or an answer is taken back. Meanwhile,
-   * and when they don't allow it, the card stays as it was.
+   * Asked for before a card is answered or an answer is taken back. Meanwhile the
+   * card takes no touches; when they don't allow it, it is as it was. An answer
+   * goes out as it was pressed.
    */
   permission?: DecisionCardPermission | undefined;
 };
@@ -243,15 +245,19 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
       : held
         ? "write"
         : "none";
+  /** The card whose answer waits for what they have to allow first. */
+  const [heldId, setHeldId] = useState<string | null>(null);
+  const waits = heldId !== null && heldId === currentId;
   const setText = useCallback(
     (value: string) => {
-      if (currentId === null) return;
+      // What was pressed goes out with the words that stood there.
+      if (currentId === null || waits) return;
       store.setDraft(currentId, value);
       setWritten({ id: currentId, text: value });
       // The field stays while its last word is deleted.
       if (panel === "write") setOpened({ id: currentId, panel });
     },
-    [currentId, panel, store],
+    [currentId, panel, store, waits],
   );
   const setPanel = useCallback(
     (to: DecisionCardPanel) => {
@@ -262,68 +268,99 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
   );
 
   const { permission } = props;
-  /** The last press; one that waits is let go when another follows. */
+  /** The last press; one that waits is let go when the person does something else. */
   const presses = useRef(0);
-  const mayAnswer = useCallback((): true | Promise<boolean> => {
-    const mine = ++presses.current;
-    if (!permission?.missing()) return true;
-    return permission.ask().then((allowed) => allowed && mine === presses.current);
-  }, [permission]);
+  const letGo = useCallback(() => {
+    presses.current += 1;
+    setHeldId(null);
+  }, []);
+  const mayAnswer = useCallback(
+    (card: DecisionCard): true | Promise<boolean> => {
+      letGo();
+      if (!permission?.missing()) return true;
+      const mine = presses.current;
+      setHeldId(card.id);
+      const settle = (allowed: boolean) => {
+        if (mine !== presses.current) return false;
+        setHeldId(null);
+        return allowed;
+      };
+      return permission.ask().then(settle, () => settle(false));
+    },
+    [letGo, permission],
+  );
 
-  /** Answers `card`, the version the person acted on; false when the agent has changed it since. */
-  const answer = useRef((_card: DecisionCard, _move: DecisionCardMove): boolean => false);
-  answer.current = (card, given) => {
+  /**
+   * The answer as the person gave it to `card`, the version they acted on. Calling it
+   * answers with just that; false when the agent has changed the card since. Null when
+   * there is nothing to answer with.
+   */
+  const pressed = useRef(
+    (_card: DecisionCard, _move: DecisionCardMove): (() => boolean) | null => null,
+  );
+  pressed.current = (card, given) => {
     let move = given;
     if (isRequestCard(card) && given.kind === "answer") {
       // A question or an approval is answered in its own chat, in its own terms.
       const open = given.text ? knownRequest(client, card) : null;
       const words = open && given.text ? requestWordsMove(open, given.text, t) : null;
-      if (!words) return false;
+      if (!words) return null;
       move = words;
     }
-    if (!store.move(card, move)) {
+    const answer = store.hold(card, move);
+    if (!answer) return null;
+    return () => {
+      if (!answer()) {
+        setWritten(null);
+        return false;
+      }
+      const way = decisionCardWay(move);
+      Keyboard.dismiss();
+      setEntering(null);
+      setOpened(null);
       setWritten(null);
-      return false;
-    }
-    const way = decisionCardWay(move);
-    Keyboard.dismiss();
-    setEntering(null);
-    setOpened(null);
-    setWritten(null);
-    setLeaving((now) => [
-      ...now.filter((each) => each.card.id !== card.id),
-      { card, way, panel, text },
-    ]);
-    setTimeout(
-      () => setLeaving((now) => now.filter((each) => each.card.id !== card.id)),
-      leaveDuration(way, calm) + 60,
-    );
-    onFeedback?.("answered");
-    AccessibilityInfo.announceForAccessibility(
-      t("decisionCards.youWhat", {
-        // As it goes out: with what was written on the card.
-        what: decisionCardMoveWords(card, store.getSnapshot().undoable?.move ?? move, t),
-      }),
-    );
-    return true;
+      setLeaving((now) => [
+        ...now.filter((each) => each.card.id !== card.id),
+        { card, way, panel, text },
+      ]);
+      setTimeout(
+        () => setLeaving((now) => now.filter((each) => each.card.id !== card.id)),
+        leaveDuration(way, calm) + 60,
+      );
+      onFeedback?.("answered");
+      AccessibilityInfo.announceForAccessibility(
+        t("decisionCards.youWhat", {
+          // As it goes out: with what was written on the card.
+          what: decisionCardMoveWords(card, store.getSnapshot().undoable?.move ?? move, t),
+        }),
+      );
+      return true;
+    };
   };
-  /** {@link answer}, once it may; false too while they are asked. */
+  /** Answers, once it may; false too while they are asked. */
   const act = useCallback(
     (card: DecisionCard, move: DecisionCardMove): boolean => {
-      // Put away, nothing leaves for the agent.
-      const may = move.kind === "away" || mayAnswer();
-      if (may === true) return answer.current(card, move);
-      void may.then((allowed) => allowed && answer.current(card, move));
+      const answer = pressed.current(card, move);
+      if (!answer) return false;
+      if (move.kind === "away") {
+        // Put away, nothing leaves for the agent.
+        letGo();
+        return answer();
+      }
+      const may = mayAnswer(card);
+      if (may === true) return answer();
+      void may.then((allowed) => allowed && answer());
       return false;
     },
-    [mayAnswer],
+    [letGo, mayAnswer],
   );
 
   /** From a question's or an approval's own buttons, which wait to hear that it counts. */
   const answerRequest = async (card: DecisionCard, move: RequestMove) => {
-    const may = mayAnswer();
+    const answer = pressed.current(card, move);
+    const may = mayAnswer(card);
     if (may !== true && !(await may)) return false;
-    if (!answer.current(card, move)) throw new Error(t("decisionCards.noticeChanged"));
+    if (!answer?.()) throw new Error(t("decisionCards.noticeChanged"));
     if (!(await store.sent(card.id))) throw new Error(t("decisionCards.noticeNotSent"));
     return undefined;
   };
@@ -393,9 +430,14 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
     },
     [store],
   );
+  /** What couldn't be taken back, once the list it was pressed in is gone. */
+  const [couldnt, setCouldnt] = useState<{ key: number; card: DecisionCard; words: string } | null>(
+    null,
+  );
   const takeBack = useCallback(
     async (card: DecisionCard) => {
-      if (permission?.missing()) {
+      const missing = permission?.missing() === true;
+      if (permission && missing) {
         if (listOpen) {
           // An iPhone shows nothing over a sheet that is still there.
           setListOpen(false);
@@ -403,12 +445,21 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
         }
         if (!(await permission.ask())) return;
       }
-      await store.takeBack(card);
+      try {
+        await store.takeBack(card);
+      } catch (error) {
+        if (!missing || !listOpen) throw error;
+        const words = decisionCardCouldntWords("take_back", error, t);
+        AccessibilityInfo.announceForAccessibility(words);
+        setCouldnt({ key: Date.now(), card, words });
+        return;
+      }
+      setCouldnt(null);
       setEntering(null);
       setOpened(null);
       setListOpen(false);
     },
-    [listOpen, permission, store],
+    [listOpen, permission, store, t],
   );
 
   // VoiceOver goes on to the card that came up.
@@ -487,6 +538,19 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
     // Once for each card.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [news?.id]);
+
+  // Unless something else has become of it since.
+  const answeredForThem =
+    couldnt && stack.forYou.some((each) => each.id === couldnt.card.id)
+      ? couldnt.card.answers.at(-1)
+      : undefined;
+  const tellCouldnt = couldnt &&
+    answeredForThem && {
+      ...couldnt,
+      kind: "answered_for_you" as const,
+      answer: answeredForThem.answer,
+      said: answeredForThem.said,
+    };
 
   const mixed = stack.only === null && stack.workspaces.length > 1;
   const host = useMemo<DecisionDeckHost>(
@@ -691,6 +755,14 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
               lost={lostHere}
               onClose={() => store.dismissLost(lostHere.id)}
             />
+          ) : tellCouldnt ? (
+            <NoticeLine
+              key={tellCouldnt.key}
+              notice={tellCouldnt}
+              couldnt={tellCouldnt.words}
+              onClose={() => setCouldnt(null)}
+              onTakeBack={takeBack}
+            />
           ) : news ? (
             <NewsLine
               key={news.id}
@@ -760,6 +832,8 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
               onTouchStart={() => store.press(current)}
               onTouchEnd={store.release}
               onTouchCancel={store.release}
+              pointerEvents={waits ? "none" : "auto"}
+              accessibilityState={{ busy: waits }}
               style={{ flex: 1, minHeight: paged ? cardHeight : 0 }}
             >
               {current ? (
@@ -874,7 +948,12 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
         </View>
         {/* Always as high, so the buttons never move under a finger. */}
         <View pointerEvents="none" style={{ height: HINT_HEIGHT, justifyContent: "flex-end" }}>
-          {hint && !paged ? (
+          {waits ? (
+            // Their press counted; seen only where asking them takes a while.
+            <Animated.View entering={FadeIn.duration(160).delay(400)}>
+              <ActivityIndicator color={c["fg-muted"]} />
+            </Animated.View>
+          ) : hint && !paged ? (
             <Text
               numberOfLines={1}
               maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
