@@ -7,6 +7,7 @@ import {
   countShownHistoryImages,
   HISTORY_IMAGES_KEPT,
   historyImagesToOmit,
+  historyImagesToOmitForTurn,
   type HistoryImageRow,
 } from "./history-omission";
 import {
@@ -25,10 +26,16 @@ function newestStepStart(rows: readonly StoredRow[]): number {
 
 /**
  * The rows whose images become the ordinary omitted-image note, by the rule a
- * turn applies at its start, but keeping every image of the newest step. A row
- * is noted whole or not at all.
+ * turn applies at its start, but keeping every image of the newest step. When
+ * that rule leaves out no more than the refused request already did, every
+ * older image goes: the model has seen them, so they go before any text and
+ * before an unseen image. A row is noted whole, so an image `activeTurnId`'s
+ * rule already left out never comes back when the noted ones stop counting.
  */
-export function olderImageRowsToNote(rows: readonly StoredRow[]): string[] {
+export function olderImageRowsToNote(
+  rows: readonly StoredRow[],
+  activeTurnId?: string | null,
+): string[] {
   const start = newestStepStart(rows);
   let total = 0;
   let newest = 0;
@@ -37,12 +44,15 @@ export function olderImageRowsToNote(rows: readonly StoredRow[]): string[] {
     total += images;
     if (index >= start) newest += images;
   }
-  let remaining = historyImagesToOmit(total, Math.max(HISTORY_IMAGES_KEPT, newest));
+  const omitted = historyImagesToOmitForTurn(rows, undefined, activeTurnId);
+  if (omitted >= total - newest) return [];
+  const batches = historyImagesToOmit(total, Math.max(HISTORY_IMAGES_KEPT, newest));
+  let remaining = batches > omitted ? batches : total - newest;
   const noted: string[] = [];
   for (const row of rows.slice(0, start)) {
+    if (remaining <= 0) break;
     const images = countShownHistoryImages(row);
     if (images === 0) continue;
-    if (images > remaining) break;
     remaining -= images;
     noted.push(row.id);
   }

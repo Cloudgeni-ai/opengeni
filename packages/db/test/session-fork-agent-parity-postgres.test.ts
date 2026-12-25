@@ -562,15 +562,16 @@ describe("a fork is the same agent as its source", () => {
     await completedExchange(org, sourceId);
     await shared.admin`update session_history_items set image_note = 'too_large'
       where session_id = ${sourceId} and position = 1`;
-    const fork = await forkSessionContent(client.db, {
+    const forkRequest = {
       sourceWorkspaceId: org.workspaceId,
       sourceSessionId: sourceId,
       actorSubjectId: org.owner,
       destinationWorkspaceId: org.workspaceId,
-      destinationVisibility: "user_private",
+      destinationVisibility: "user_private" as const,
       workspaceSharedAcknowledged: false,
       operationKey: `fork-${crypto.randomUUID()}`,
-    });
+    };
+    const fork = await forkSessionContent(client.db, forkRequest);
     expect(fork.copiedHistoryItemCount).toBeGreaterThan(0);
     // The fork sends the same images, and the same notes, as its source.
     expect(await imageNotes(sourceId)).toEqual(["too_large", null]);
@@ -585,6 +586,14 @@ describe("a fork is the same agent as its source", () => {
       operationKey: `fork-${crypto.randomUUID()}`,
     });
     expect(await imageNotes(again.sessionId)).toEqual(["too_large", null]);
+    // The source makes room again; a replay leaves the fork as it was sent.
+    await shared.admin`update session_history_items set image_note = 'older'
+      where session_id = ${sourceId} and image_note is null`;
+    expect(await forkSessionContent(client.db, forkRequest)).toMatchObject({
+      sessionId: fork.sessionId,
+      replay: true,
+    });
+    expect(await imageNotes(fork.sessionId)).toEqual(["too_large", null]);
     const { fork: row } = await expectSameAgent(org, sourceId, fork.sessionId, org.owner);
     expect(row.created_by_context).not.toHaveProperty("sourceEventId");
     expect(await mcpServers(fork.sessionId)).toEqual(await mcpServers(sourceId));

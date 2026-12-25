@@ -244,9 +244,11 @@ const OMITTED_IMAGE_PREFIX = "[An earlier image was omitted from the conversatio
 // never suggests repeating the call.
 const OMITTED_IMAGE_NOTE = `${OMITTED_IMAGE_PREFIX} If you need the current state, take a fresh screenshot or observation instead of repeating an action.]`;
 
-// The model never saw these: the images of its newest step didn't fit one request.
-const TOO_LARGE_IMAGE_NOTE =
-  "[This image was not shown: the images returned in this step are too large to send together. If you need it, take a fresh screenshot or observation in a later step instead of repeating an action.]";
+// The model never saw these, and what filled the request may be this step's
+// images or older content, so the note says only that it was too large.
+const NOT_SHOWN_IMAGE_PREFIX =
+  "[The image content of this result was not shown: the request was too large.";
+const NOT_SHOWN_IMAGE_NOTE = `${NOT_SHOWN_IMAGE_PREFIX} If you still need it, get it in a later step without repeating an action.]`;
 
 type HistoryCall = { name: string; args: unknown };
 
@@ -259,26 +261,31 @@ function viewedImagePath(call: HistoryCall | undefined): string | null {
 }
 
 function tooLargeHistoryImageNote(call: HistoryCall | undefined): string {
+  const frames = recordingFramesCall(call);
+  if (frames !== null)
+    return `${NOT_SHOWN_IMAGE_PREFIX} To see these frames, call ${frames} in a later step.]`;
   const path = viewedImagePath(call);
-  return path === null
-    ? TOO_LARGE_IMAGE_NOTE
-    : `[This image was not shown: the images opened in this step are too large to send together. To see it, call view_image with path ${JSON.stringify(path)} in a later step, with fewer images at a time; it shows the file as it is now.]`;
+  if (path !== null)
+    return `${NOT_SHOWN_IMAGE_PREFIX} To see it, call view_image with path ${JSON.stringify(path)} in a later step; it shows the file as it is now.]`;
+  return NOT_SHOWN_IMAGE_NOTE;
 }
 
 function omittedHistoryImageNote(call: HistoryCall | undefined): string {
-  if (!call) return OMITTED_IMAGE_NOTE;
-  const recordingArgs = recordingFramesCallArguments(call);
-  if (recordingArgs !== null) {
-    const args = JSON.stringify(recordingArgs);
-    if (args.length <= 1024) {
-      return `${OMITTED_IMAGE_PREFIX} To see these frames again, call ${RECORDING_FRAMES_TOOL_NAME} with ${args}.]`;
-    }
-  }
+  const frames = recordingFramesCall(call);
+  if (frames !== null) return `${OMITTED_IMAGE_PREFIX} To see these frames again, call ${frames}.]`;
   const path = viewedImagePath(call);
   if (path !== null) {
     return `${OMITTED_IMAGE_PREFIX} To see it again, call view_image with path ${JSON.stringify(path)}; it shows the file as it is now.]`;
   }
   return OMITTED_IMAGE_NOTE;
+}
+
+/** A `recording_frames` call as a note repeats it, or null when it is another tool or too long. */
+function recordingFramesCall(call: HistoryCall | undefined): string | null {
+  const recordingArgs = call ? recordingFramesCallArguments(call) : null;
+  if (recordingArgs === null) return null;
+  const args = JSON.stringify(recordingArgs);
+  return args.length <= 1024 ? `${RECORDING_FRAMES_TOOL_NAME} with ${args}` : null;
 }
 
 /** The arguments of a `recording_frames` call, made directly or through `tool_invoke`. */

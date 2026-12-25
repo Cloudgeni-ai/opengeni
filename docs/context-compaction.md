@@ -303,13 +303,16 @@ after each step, in this order:
 1. **Older images become notes.** Images fill such a request, not text. The rule
    a turn applies to older tool-result images at its start
    (`omitOlderHistoryImages`) is applied now, with the same note, and every image
-   of the newest step stays, because the model hasn't seen those results yet. No
-   text is given up and no summary is requested.
+   of the newest step stays, because the model hasn't seen those results yet.
+   When that rule leaves out no more than the refused request did (fewer than
+   five older images, for example), every older image goes. No text is given up
+   and no summary is requested.
 2. **A newest step too large on its own** keeps its first images and sends a
-   note instead of the ones that don't fit; for `view_image` it names the path to
-   open again. This comes before a checkpoint only for the preflight, whose
+   note instead of the ones that don't fit. The note says only that the request
+   was too large, and for `view_image` and `recording_frames` which call shows
+   them. This comes before a checkpoint only for the preflight, whose
    limit is known, and only when the images of that step alone exceed it.
-3. **A checkpoint** follows when the images free nothing. The worker checkpoints
+3. **A checkpoint** follows when no older image is left to swap. The worker checkpoints
    the largest complete earlier prefix that fits the summary's token budget and
    its byte limit: the full 24 MB after the preflight, at most half the rejected
    body after a real 413, whose limit is unknown. Fitting uses the same
@@ -330,9 +333,9 @@ image. Every later request, also after a restart or on another worker, reads the
 same rows, so the prefix changes once per swap and only grows after it. A
 checkpoint that keeps a step, a fork, and an archived chat that is restored
 carry the notes with the rows. A note is never taken back, also when a turn's
-own rule would show the image, so a recovery that repeats always ends. A tool result with
-several images is noted whole or not at all. A release from before the column
-ignores it and sends the images.
+own rule would show the image, so a recovery that repeats always ends. A tool
+result with several images is noted whole, so an image already left out never
+comes back. A release from before the column ignores it and sends the images.
 
 A turn can make room as often as it needs, but a new size checkpoint requires a
 model response since the last one. The fence keeps that position in logical-turn

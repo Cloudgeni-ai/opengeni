@@ -1982,6 +1982,7 @@ export function prefixChat(
         history.map((item, index) => ({
           id: String(index),
           turnId: rows.get(item)?.turnId ?? null,
+          createdAt: rows.get(item)?.createdAt ?? null,
           imageNote: rows.get(item)?.imageNote ?? null,
           item: item as Record<string, unknown>,
         })),

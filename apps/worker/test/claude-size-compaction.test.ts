@@ -31,6 +31,10 @@ import {
   type CompactionSummarizer,
 } from "../src/activities/context-compaction";
 import { buildCompactionPromptInput } from "@opengeni/runtime";
+import {
+  historyImageOmission,
+  omitOlderHistoryImages,
+} from "../src/activities/retained-screenshots/history-omission";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
@@ -325,6 +329,69 @@ test("each answer of the model allows one more size checkpoint in the same turn"
   expect(await start()).toEqual(exhausted);
   await modelRequest(scope, { phase: "completed", meaningfulOutput: true });
   expect((await start()).recorded).toBe(true);
+  // An answer in another turn of the chat is no progress of this one.
+  const otherTurn = crypto.randomUUID();
+  await shared.admin`insert into session_turns select (jsonb_populate_record(t,
+    jsonb_build_object('id', ${otherTurn}::text, 'position', t.position + 1,
+      'trigger_event_id', gen_random_uuid(), 'active_attempt_id', null,
+      'status', 'completed'))).* from session_turns t where t.id = ${scope.turnId}`;
+  await shared.admin`insert into session_events (account_id, workspace_id, session_id, turn_id,
+      sequence, type, turn_association, payload)
+    select account_id, workspace_id, session_id, ${otherTurn}, last_sequence + 1,
+      'agent.model.request', 'current', '{"phase":"completed"}'::jsonb
+    from session_event_cursors where session_id = ${scope.sessionId}`;
+  expect(await start()).toEqual(exhausted);
+}, 60_000);
+
+test("the history a checkpoint would install is measured with only its stored notes", async () => {
+  const { scope } = await fixture();
+  const image = { type: "input_image", image: "data:image/png;base64,AAAA" };
+  const pictures = Array.from({ length: 25 }, (_, index) => [
+    { type: "function_call", callId: `p-${index}`, name: "view_image", arguments: "{}" },
+    { type: "function_call_result", callId: `p-${index}`, output: [image] },
+  ]).flat();
+  const added = [
+    ...pictures.map((item) => ({ item, turnId: null })),
+    ...[
+      { type: "message", role: "user", content: "Compare the last ones" },
+      { type: "function_call", callId: "last", name: "view_image", arguments: "{}" },
+      { type: "function_call_result", callId: "last", output: [image, image, image, image] },
+    ].map((item) => ({ item, turnId: scope.turnId })),
+  ];
+  await withWorkspaceRls(client.db, scope.workspaceId, async (db) => {
+    await db.insert(schema.sessionHistoryItems).values(
+      added.map(({ item, turnId }, index) => ({
+        accountId: scope.accountId,
+        workspaceId: scope.workspaceId,
+        sessionId: scope.sessionId,
+        turnId,
+        item,
+        position: 100 + index,
+      })),
+    );
+  });
+  const stored = await readActiveSessionHistory(client.db, scope.workspaceId, scope.sessionId);
+  expect(historyImageOmission(stored.items, scope.turnId).omit).toBe(20);
+  const summary = "The earlier pictures were read.";
+  const summarize: CompactionSummarizer = async () => summary;
+  summarize.measureInputBytes = async (_settings, input) =>
+    Buffer.byteLength(JSON.stringify(input));
+  const replacements: unknown[] = [];
+  const result = await maybeCompactContext(client.db, testSettings(), scope, null, summarize, {
+    force: true,
+    trigger: "overflow",
+    requestSizeRecovery: { maxBytes: 1_000_000, size },
+    materializeHistory: async (items, { historyImages }) => {
+      const view = omitOlderHistoryImages(items, historyImages);
+      if (JSON.stringify(items).includes(summary)) replacements.push(view.at(-1)!.output);
+      else if (items.length > 50) expect(historyImages.omit).toBe(20);
+      return view;
+    },
+  });
+  expect(result.compacted).toBe(true);
+  // The kept step's four pictures: the old count would hide the first.
+  expect(replacements.length).toBeGreaterThan(0);
+  for (const output of replacements) expect(output).toEqual([image, image, image, image]);
 }, 60_000);
 
 test("a trimmed checkpoint keeps the newest step, and its image notes, after a size refusal", async () => {

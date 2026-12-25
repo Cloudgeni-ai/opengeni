@@ -23,6 +23,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { testSettings } from "@opengeni/testing/settings";
 import sharp from "sharp";
 import { AnthropicMessagesModel } from "../../../packages/runtime/src/anthropic-messages";
+import { instrumentedModelFetch } from "../../../packages/runtime/src/model-provider-client";
 import { createActivityTestHarness } from "../src/activities";
 
 // One turn that opens many pictures on Claude, through the production worker,
@@ -40,8 +41,7 @@ type Message = { role: string; content: string | Block[] };
 type Sent = { bytes: number; messages: Message[]; checkpoint: boolean; answered: boolean };
 
 const OMITTED = "[An earlier image was omitted from the conversation to save context.";
-const NOT_SHOWN =
-  "[This image was not shown: the images opened in this step are too large to send together.";
+const NOT_SHOWN = "[The image content of this result was not shown: the request was too large.";
 
 /** One storage per test chat, shared by every worker that runs it. */
 function memoryStorage(): ObjectStorage {
@@ -254,7 +254,12 @@ describe("a Claude turn that opens many pictures", () => {
       baseUrl: endpoint.url.origin,
       anthropic: { auth: "api-key" },
     } as unknown as ResolvedModelProvider;
-    const model = new AnthropicMessagesModel(resolved, "claude-opus-4-6", fetch);
+    const model = new AnthropicMessagesModel(
+      resolved,
+      "claude-opus-4-6",
+      // The production transport, so the turn records its model requests.
+      instrumentedModelFetch(resolved.id, fetch),
+    );
     const objectStorage = memoryStorage();
     /** One attempt on a worker of its own: only the database and storage are shared. */
     const run = async () => {
@@ -344,18 +349,23 @@ describe("a Claude turn that opens many pictures", () => {
         trigger: { kind: "next" },
       });
     };
-    const eventTypes = async () => {
-      const types: string[] = [];
+    const events = async () => {
+      const all: Awaited<ReturnType<typeof listSessionEvents>> = [];
       for (let after = 0; ;) {
-        const events = await listSessionEvents(client.db, scope.workspaceId, session.id, {
+        const batch = await listSessionEvents(client.db, scope.workspaceId, session.id, {
           after,
           limit: 1_000,
         });
-        types.push(...events.map((event) => event.type));
-        if (events.length < 1_000) return types;
-        after = events.at(-1)!.sequence;
+        all.push(...batch);
+        if (batch.length < 1_000) return all;
+        after = batch.at(-1)!.sequence;
       }
     };
+    const eventTypes = async () => (await events()).map((event) => event.type);
+    const modelRequests = async () =>
+      (await events())
+        .filter((event) => event.type === "agent.model.request")
+        .map((event) => (event.payload as { phase: string }).phase);
     const notes = async () => {
       const { items } = await readActiveSessionHistory(client.db, scope.workspaceId, session.id);
       return items
@@ -366,7 +376,7 @@ describe("a Claude turn that opens many pictures", () => {
       (await getActiveSessionHistoryItems(client.db, scope.workspaceId, session.id)).map(
         (row) => row.item,
       );
-    return { run, requests, eventTypes, notes, history };
+    return { run, requests, eventTypes, modelRequests, notes, history };
   }
 
   const shownInLastStep = (request: Sent, step: number) =>
@@ -420,7 +430,7 @@ describe("a Claude turn that opens many pictures", () => {
     expect(requests[1]!.bytes).toBeGreaterThan(ANTHROPIC_REQUEST_MAX_BYTES * 0.95);
     expect(JSON.stringify(hidden.at(-1)!.content)).toContain(
       JSON.stringify(
-        '[This image was not shown: the images opened in this step are too large to send together. To see it, call view_image with path "/workspace/0/149.jpg" in a later step, with fewer images at a time; it shows the file as it is now.]',
+        '[The image content of this result was not shown: the request was too large. To see it, call view_image with path "/workspace/0/149.jpg" in a later step; it shows the file as it is now.]',
       ).slice(1, -1),
     );
     expect(shownInLastStep(requests[2]!, 1)).toBe(3);
@@ -432,36 +442,68 @@ describe("a Claude turn that opens many pictures", () => {
     expect(await eventTypes()).not.toContain("session.context.compaction.started");
   }, 300_000);
 
-  test("a checkpoint makes the last room when the swap frees nothing, and later steps swap again", async () => {
+  test("a few older pictures go before any text or any unread picture", async () => {
     const fits = Math.floor(
       (ANTHROPIC_REQUEST_MAX_BYTES - 400_000) / picture.toString("base64").length,
     );
-    // Four older pictures are fewer than the rule swaps; the step alone just fits.
+    // Four older pictures are fewer than one batch of the rule; the step alone just fits.
     const { run, requests, eventTypes } = await chat([4, fits, 20]);
     expect(await run()).toMatchObject({ status: "idle" });
     const types = await eventTypes();
-    expect(types.filter((type) => type === "session.context.compacted")).toHaveLength(1);
+    expect(types).not.toContain("session.context.compaction.started");
     expect(types).not.toContain("turn.failed");
-    expect(requests.map((request) => request.checkpoint)).toEqual([
-      false,
-      false,
-      true,
-      false,
-      false,
-    ]);
-    expect(shownInLastStep(requests[3]!, 1)).toBe(fits);
-    expect(shownInLastStep(requests[4]!, 2)).toBe(20);
+    expect(requests).toHaveLength(4);
+    expect(shownInLastStep(requests[2]!, 0)).toBe(0);
+    expect(shownInLastStep(requests[2]!, 1)).toBe(fits);
+    expect(shownInLastStep(requests[3]!, 2)).toBe(20);
+  }, 300_000);
+
+  const tooLarge = () =>
+    Response.json(
+      { type: "error", error: { type: "request_too_large", message: "too large" } },
+      { status: 413 },
+    );
+
+  test("each answer of the model allows one more checkpoint, and a refused one still goes on", async () => {
+    // About seven pictures fit. Every step needs its pictures halved more than
+    // once, so each time the checkpoint is refused before it could repeat.
+    const { run, requests, eventTypes, modelRequests } = await chat([30, 30, 2], (request) =>
+      request.bytes > 1_500_000 ? tooLarge() : undefined,
+    );
+    expect(await run()).toMatchObject({ status: "idle" });
+    const types = await eventTypes();
+    expect(types).not.toContain("turn.failed");
+    expect(types.filter((type) => type === "session.context.compaction.started")).toHaveLength(2);
+    const answered = requests.filter((request) => request.answered && !request.checkpoint);
+    expect(answered).toHaveLength(4);
+    expect((await modelRequests()).filter((phase) => phase === "completed")).toHaveLength(4);
+    for (const [index, count] of [30, 30].entries()) {
+      const shown = shownInLastStep(answered[index + 1]!, index);
+      expect(shown).toBeGreaterThan(0);
+      expect(shown).toBeLessThan(count);
+    }
+    expect(shownInLastStep(answered[3]!, 2)).toBe(2);
+  }, 300_000);
+
+  test("one picture per step costs no checkpoint at an endpoint with a low limit", async () => {
+    const { run, requests, eventTypes } = await chat(
+      Array.from({ length: 25 }, () => 1),
+      (request) => (request.bytes > 1_500_000 ? tooLarge() : undefined),
+    );
+    expect(await run()).toMatchObject({ status: "idle" });
+    expect(await eventTypes()).not.toContain("session.context.compaction.started");
+    const answered = requests.filter((request) => request.answered);
+    expect(answered).toHaveLength(26);
+    for (const [index, request] of answered.slice(1).entries())
+      expect(shownInLastStep(request, index)).toBe(1);
+    // One refusal per swap.
+    expect(requests.length - answered.length).toBe(rewrites(answered));
   }, 300_000);
 
   test("a request the endpoint refuses even after a checkpoint shows fewer unseen pictures", async () => {
     // A proxy with a limit of its own, far below ours.
     const { run, requests, eventTypes } = await chat([40], (request) =>
-      request.bytes > 5_000_000
-        ? Response.json(
-            { type: "error", error: { type: "request_too_large", message: "too large" } },
-            { status: 413 },
-          )
-        : undefined,
+      request.bytes > 5_000_000 ? tooLarge() : undefined,
     );
     expect(await run()).toMatchObject({ status: "idle" });
     expect(await eventTypes()).not.toContain("turn.failed");

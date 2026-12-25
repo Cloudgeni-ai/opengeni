@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { ANTHROPIC_REQUEST_MAX_BYTES } from "@opengeni/runtime";
+import { sizeCheckpointMaxBytes } from "../src/activities/agent-turn/stream-attempt/request-size";
 import {
   historyImageOmission,
   omitOlderHistoryImages,
@@ -61,8 +63,25 @@ describe("older pictures", () => {
       ...ones(6).map((_, index) => `a-${index}`),
       ...ones(4).map((_, index) => `b-${index}`),
     ]);
-    expect(olderImageRowsToNote([...step("a", ones(4)), ...step("b", ones(100))])).toEqual([]);
     expect(olderImageRowsToNote(step("a", ones(100)))).toEqual([]);
+  });
+
+  test("all go when a batch would free nothing", () => {
+    const rows = [...step("a", ones(4)), ...step("b", ones(100))];
+    const all = ones(4).map((_, index) => `a-${index}`);
+    expect(olderImageRowsToNote(rows)).toEqual(all);
+    expect(olderImageRowsToNote(noted(rows, all, "older"))).toEqual([]);
+  });
+
+  test("all go when the turn's own rule already leaves the batch out", () => {
+    const turn = (rows: Row[], turnId: string): Row[] => rows.map((row) => ({ ...row, turnId }));
+    // The second turn starts with 23 images and leaves out 20 of them itself:
+    // as many as a batch would, so noting only those would change nothing.
+    const rows = [...turn(step("a", ones(23)), "one"), ...turn(step("b", ones(3)), "two")];
+    expect(historyImageOmission(rows, "two").omit).toBe(20);
+    const all = olderImageRowsToNote(rows, "two");
+    expect(all).toEqual(ones(23).map((_, index) => `a-${index}`));
+    expect(olderImageRowsToNote(noted(rows, all, "older"), "two")).toEqual([]);
   });
 
   test("a message that arrived after the newest step leaves its pictures unseen", () => {
@@ -74,10 +93,33 @@ describe("older pictures", () => {
     expect(olderImageRowsToNote([...step("a", ones(30)), steer])).toEqual([]);
   });
 
-  test("a result with several pictures goes whole or not at all", () => {
-    const rows = [...step("a", [4, 4]), ...step("b", ones(3))];
-    // Five may go; the second result would make eight.
-    expect(olderImageRowsToNote(rows)).toEqual(["a-0"]);
+  test("a result with several pictures goes whole, so none of them comes back", () => {
+    const rows = [...step("a", [4, 4, 4]), ...step("b", ones(3))];
+    // Ten may go; the third result holds the ninth to the twelfth.
+    expect(olderImageRowsToNote(rows)).toEqual(["a-0", "a-1", "a-2"]);
+    // Three results of eight, twenty left out by the turn's rule, then 60 new ones.
+    const turn = (part: Row[], turnId: string): Row[] => part.map((row) => ({ ...row, turnId }));
+    const many = [
+      ...turn(
+        ["a", "b", "c"].flatMap((name) => step(name, [8])),
+        "one",
+      ),
+      ...turn(step("d", ones(60)), "two"),
+    ];
+    const shown = (part: Row[]) =>
+      omitOlderHistoryImages(
+        part.map((row) => row.item),
+        historyImageOmission(part, "two"),
+      ).map((item) =>
+        Array.isArray(item.output)
+          ? item.output.filter((entry) => (entry as { type: string }).type === "input_image").length
+          : 0,
+      );
+    const before = shown(many);
+    const after = shown(noted(many, olderImageRowsToNote(many, "two"), "older"));
+    expect(before.some((count) => count > 0 && count < 8 && count !== 1)).toBe(true);
+    for (const [index, count] of after.entries()) expect(count).toBeLessThanOrEqual(before[index]!);
+    expect(after.reduce((sum, count) => sum + count, 0)).toBe(60);
   });
 
   test("noted ones are not counted again", () => {
@@ -117,6 +159,16 @@ describe("unseen pictures", () => {
   });
 });
 
+test("the summary may fill our own limit, but only half of what an endpoint refused", () => {
+  const { requestSize } = refused(130);
+  expect(sizeCheckpointMaxBytes({ requestSize, rejection: "preflight" })).toBe(
+    ANTHROPIC_REQUEST_MAX_BYTES,
+  );
+  expect(sizeCheckpointMaxBytes({ requestSize, rejection: "http_413" })).toBe(
+    requestSize.requestBytes / 2,
+  );
+});
+
 test("each note keeps its own text beside the rule that applies at a turn's start", () => {
   let rows = [
     ...step("a", ones(2)),
@@ -139,13 +191,33 @@ test("each note keeps its own text beside the rule that applies at a turn's star
       });
   expect(shown(0)).toEqual([
     '[An earlier image was omitted from the conversation to save context. To see it again, call view_image with path "/a/0.png"; it shows the file as it is now.]',
-    '[This image was not shown: the images opened in this step are too large to send together. To see it, call view_image with path "/a/1.png" in a later step, with fewer images at a time; it shows the file as it is now.]',
+    '[The image content of this result was not shown: the request was too large. To see it, call view_image with path "/a/1.png" in a later step; it shows the file as it is now.]',
     "input_image",
-    "[This image was not shown: the images returned in this step are too large to send together. If you need it, take a fresh screenshot or observation in a later step instead of repeating an action.]",
+    "[The image content of this result was not shown: the request was too large. If you still need it, get it in a later step without repeating an action.]",
     ...ones(4).map(() => "input_image"),
   ]);
   // The rule counts only what is still shown.
   expect(shown(1).filter((text) => text === "input_image")).toHaveLength(4);
   // Even when every remaining image must stay.
   expect(shown(99).filter((text) => text === "input_image")).toHaveLength(3);
+});
+
+test("a hidden recording frame says which call shows it, made directly or through tool_invoke", () => {
+  const args = { recordingId: "rec-1", at: "12:31" };
+  const [direct, invoked] = [
+    step("a", ones(1), "recording_frames"),
+    step("b", ones(1), "tool_invoke"),
+  ];
+  direct[0]!.item.arguments = JSON.stringify(args);
+  invoked[0]!.item.arguments = JSON.stringify({ name: "recording_frames", arguments: args });
+  const rows = noted([...direct, ...invoked], ["a-0", "b-0"], "too_large");
+  const texts = omitOlderHistoryImages(
+    rows.map((row) => row.item),
+    historyImageOmission(rows, "turn"),
+  )
+    .filter((item) => item.type === "function_call_result")
+    .map((item) => (item.output as Array<{ text?: string }>)[0]!.text);
+  const expected =
+    '[The image content of this result was not shown: the request was too large. To see these frames, call recording_frames with {"recordingId":"rec-1","at":"12:31"} in a later step.]';
+  expect(texts).toEqual([expected, expected]);
 });

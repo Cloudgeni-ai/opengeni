@@ -1,7 +1,6 @@
 import { contextInputBudgetTokens } from "@opengeni/config";
 import { sessionCompactionRequestTrigger } from "@opengeni/db";
 import {
-  ANTHROPIC_REQUEST_MAX_BYTES,
   type AnthropicRequestSizeError,
   AnthropicSizeRecoveryExhaustedError,
   compactionProviderRejection,
@@ -42,7 +41,7 @@ import { waitForTurnOperation } from "../sandbox-provision";
 import { flushHeldSessionUsageReceipts } from "../session-usage-custody";
 import { isCoreSourceLifecycleError } from "../subscription-core-capacity";
 import { prepareRunAttemptInput } from "./model-input";
-import { makeRoomWithImageNotes } from "./request-size";
+import { makeRoomWithImageNotes, sizeCheckpointMaxBytes } from "./request-size";
 import { finishParallelSessionTitle } from "./session-title";
 import type { TurnStream } from "./turn-stream";
 
@@ -110,16 +109,7 @@ async function forceContextCompaction(
         ...(requestSizeError
           ? {
               requestSizeRecovery: {
-                // Our own limit is known, so the summary may fill it. A proxy
-                // may reject below the documented API maximum; after its 413
-                // the summary reads at most half the rejected payload size.
-                maxBytes:
-                  requestSizeError.rejection === "preflight"
-                    ? ANTHROPIC_REQUEST_MAX_BYTES
-                    : Math.min(
-                        ANTHROPIC_REQUEST_MAX_BYTES,
-                        Math.floor(requestSizeError.requestSize.requestBytes / 2),
-                      ),
+                maxBytes: sizeCheckpointMaxBytes(requestSizeError),
                 size: requestSizeError.requestSize,
               },
             }
