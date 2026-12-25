@@ -278,8 +278,16 @@ export {
 export {
   KnowledgeFileRefusedError,
   KnowledgeFileRetryableError,
-  prepareKnowledgeFile,
-} from "./domain/knowledge-files";
+} from "./domain/knowledge-file-errors";
+export {
+  deleteKnowledgeFileText,
+  KNOWLEDGE_FILE_PARSER_VERSION,
+  KNOWLEDGE_FILE_READ_ATTEMPTS,
+  KNOWLEDGE_FILE_READ_MS,
+  type KnowledgeFileReadInput,
+  runKnowledgeFileRead,
+} from "./domain/knowledge-file-reads";
+export { prepareKnowledgeFile } from "./domain/knowledge-files";
 export { prepareKnowledgeSave } from "./domain/knowledge-preparation";
 export {
   KNOWLEDGE_FIND_MAX_CHARS,

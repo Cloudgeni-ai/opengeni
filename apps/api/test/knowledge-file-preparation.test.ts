@@ -1,4 +1,8 @@
-import { DocumentTooLargeToReadError, LiteParseDocumentParser } from "@opengeni/documents";
+import {
+  DocumentTooLargeToReadError,
+  LiteParseDocumentParser,
+  type DocumentParser,
+} from "@opengeni/documents";
 import { readdirSync, readFileSync } from "node:fs";
 import { apiDocumentParserOptions, documentReadingBytes } from "../src/document-reading";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -30,8 +34,21 @@ import {
 } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
-import type { ApiRouteDeps } from "@opengeni/core";
+import {
+  deleteKnowledgeFileText,
+  KNOWLEDGE_FILE_PARSER_VERSION,
+  KNOWLEDGE_FILE_READ_ATTEMPTS,
+  KNOWLEDGE_FILE_READ_MS,
+  prepareKnowledgeFile,
+  runKnowledgeFileRead,
+  type ApiRouteDeps,
+  type KnowledgeFileReadInput,
+} from "@opengeni/core";
+import { WORKFLOW_ACTIVITY_OPTIONS } from "@opengeni/core/workflow-activity-options";
+import type { ObjectStorage } from "@opengeni/storage";
 import { registerKnowledgeRoutes } from "../src/routes/knowledge";
+
+type KnowledgeFileDeps = Parameters<typeof prepareKnowledgeFile>[0];
 
 const SECRET = "knowledge-file-preparation-test";
 let shared: SharedTestDatabase;
@@ -380,6 +397,504 @@ test("an API reads one file at a time and tells the next one to try again", asyn
     await tool.close();
   }
 }, 60_000);
+
+/** An API without the parser, its storage, and the worker that reads for it. */
+async function workerReads(
+  f: Awaited<ReturnType<typeof fixture>>,
+  parse: DocumentParser["parse"] = async () => ({ text: "Acme renews in December." }) as never,
+  place = "original",
+) {
+  const folder = `workspaces/${f.grant.workspaceId}/files/${f.fileId}/`;
+  const original = `${folder}${place}/Acme.pdf`;
+  await shared.admin`UPDATE files SET object_key=${original} WHERE id=${f.fileId}`;
+  const objects = new Map<string, { bytes: Uint8Array; version: number }>();
+  let version = 0;
+  const put = (key: string, bytes: Uint8Array) =>
+    void objects.set(key, { bytes, version: ++version });
+  put(original, new TextEncoder().encode("original PDF bytes"));
+  const storage = {
+    bucket: "test",
+    getObjectBytes: async (key: string) => {
+      const object = objects.get(key);
+      return object ? { bytes: object.bytes, contentType: "application/octet-stream" } : null;
+    },
+    headObject: async (key: string) => {
+      const object = objects.get(key);
+      return object ? { VersionToken: String(object.version) } : null;
+    },
+    putObject: async ({ key, body }: { key: string; body: Uint8Array }) => put(key, body),
+    putObjectIfAbsent: async ({ key, body }: { key: string; body: Uint8Array }) => {
+      if (objects.has(key)) return false;
+      put(key, body);
+      return true;
+    },
+    deleteObject: async (key: string) => void objects.delete(key),
+  } as unknown as ObjectStorage;
+  const starts: KnowledgeFileReadInput[] = [];
+  const deletions: { objectKeys: string[]; deleteAfter: Date }[] = [];
+  const parses = { count: 0 };
+  const parser: DocumentParser = {
+    name: "worker",
+    parse: async (...args) => {
+      parses.count += 1;
+      return await parse(...args);
+    },
+  };
+  const read = (input: KnowledgeFileReadInput, attempt = 1) =>
+    runKnowledgeFileRead(storage, parser, input, { attempt });
+  const state = { workerRuns: true, startFails: false, asked: 0 };
+  const deps: KnowledgeFileDeps = {
+    db: client.db,
+    objectStorage: storage,
+    getDocumentServices: () => ({
+      parser: {
+        name: "none",
+        readsHere: () => false,
+        parse: async () => {
+          throw new Error("The API must not parse");
+        },
+      },
+    }),
+    workflowClient: {
+      scheduleTransientObjectDeletion: async (input: {
+        objectKeys: string[];
+        deleteAfter: Date;
+      }) => {
+        // The deletion is certain before anything of this read is written.
+        const [readId] = /[^/]+(?=\.json$)/u.exec(
+          input.objectKeys.find((key) => !key.endsWith("/read.json"))!,
+        )!;
+        for (const [key, { bytes }] of objects)
+          expect(key + new TextDecoder().decode(bytes)).not.toContain(readId);
+        deletions.push(input);
+      },
+      startKnowledgeFileRead: async (input: KnowledgeFileReadInput) => {
+        if (state.startFails) throw new Error("engine unavailable");
+        state.asked += 1;
+        if (starts.some((start) => start.readId === input.readId)) return;
+        starts.push(input);
+        if (state.workerRuns) void read(input);
+      },
+    },
+  } as unknown as KnowledgeFileDeps;
+  Object.assign(f.deps, deps);
+  const { accountId, workspaceId, metadata } = f.agentGrant;
+  const context: KnowledgeContext = {
+    accountId,
+    workspaceId,
+    actor: { kind: "agent", ...metadata },
+  };
+  const left = () => [...objects.keys()].filter((key) => key !== original);
+  return {
+    objects,
+    storage,
+    original,
+    put,
+    starts,
+    deletions,
+    parses,
+    state,
+    read,
+    left,
+    /** One request that waits only briefly. */
+    ask: (waitMs = 5_000) => prepareKnowledgeFile(deps, context, f.fileId, "evidence", { waitMs }),
+    sources: async () =>
+      Number(
+        (
+          await shared.admin`SELECT count(*)::int AS count FROM knowledge_entries WHERE account_id=${f.grant.accountId}`
+        )[0]!.count,
+      ),
+    age: (minutes: number) => {
+      const key = left().find((name) => name.endsWith("/read.json"))!;
+      const note = JSON.parse(new TextDecoder().decode(objects.get(key)!.bytes));
+      note.startedAt -= minutes * 60_000;
+      put(key, new TextEncoder().encode(JSON.stringify(note)));
+    },
+  };
+}
+
+describe("an API without the parser has the worker read the file", () => {
+  test("saves the worker's text with the caller's rights and leaves nothing behind", async () => {
+    const f = await fixture("review_first");
+    const w = await workerReads(f);
+    const headers = { authorization: await f.authorization() };
+    const response = await f.app.request(f.url, { method: "POST", headers });
+    expect(response.status).toBe(200);
+    const saved = (await response.json()) as KnowledgeFilePreparationResult;
+    expect(saved.status === "retained" && saved.receipt.outcome).toBe("pending");
+    expect(w.left()).toEqual([]);
+    expect(w.deletions).toHaveLength(1);
+    expect(w.deletions[0]!.objectKeys).toHaveLength(2);
+    // Later than the last moment the read could still write its text.
+    expect(w.deletions[0]!.deleteAfter.getTime()).toBeGreaterThan(
+      Date.now() + KNOWLEDGE_FILE_READ_MS + 10 * 60_000,
+    );
+    expect((await f.app.request(f.url, { method: "POST", headers })).status).toBe(200);
+    expect(w.parses.count).toBe(1);
+    expect(await w.sources()).toBe(1);
+  });
+
+  test("says the file is still being read, saves nothing, and saves once when asked again", async () => {
+    const f = await fixture();
+    const gate = Promise.withResolvers<void>();
+    const w = await workerReads(f, async () => {
+      await gate.promise;
+      return { text: "Acme renews in December." } as never;
+    });
+    await expect(w.ask(50)).rejects.toMatchObject({ code: "knowledge_file_reading" });
+    await expect(w.ask(50)).rejects.toMatchObject({ code: "knowledge_file_reading" });
+    expect(await w.sources()).toBe(0);
+    gate.resolve();
+    // Whoever saves first, the others get the same entry and never a refusal.
+    for (const result of await Promise.all([w.ask(), w.ask(), w.ask(), w.ask()]))
+      expect(result).toMatchObject({ status: "retained" });
+    expect(await w.ask()).toMatchObject({ status: "retained" });
+    expect(w.starts).toHaveLength(1);
+    expect(w.parses.count).toBe(1);
+    expect(await w.sources()).toBe(1);
+    expect(w.left()).toEqual([]);
+  });
+
+  test("a request that finds the file saved meanwhile starts no second read", async () => {
+    const f = await fixture();
+    const w = await workerReads(f);
+    const create = w.storage.putObjectIfAbsent!;
+    const held = Promise.withResolvers<void>();
+    const reached = Promise.withResolvers<void>();
+    w.storage.putObjectIfAbsent = async (object) => {
+      w.storage.putObjectIfAbsent = create;
+      reached.resolve();
+      await held.promise;
+      return await create(object);
+    };
+    const late = w.ask();
+    await reached.promise;
+    expect(await w.ask()).toMatchObject({ status: "retained" });
+    held.resolve();
+    expect(await late).toMatchObject({ status: "retained" });
+    expect(w.starts).toHaveLength(1);
+    expect(w.parses.count).toBe(1);
+    expect(await w.sources()).toBe(1);
+    expect(w.left()).toEqual([]);
+  });
+
+  test("checks access on every call, also while the file is being read", async () => {
+    const f = await fixture();
+    const w = await workerReads(f);
+    w.state.workerRuns = false;
+    await expect(w.ask(0)).rejects.toMatchObject({ code: "knowledge_file_reading" });
+    await w.read(w.starts[0]!);
+    const denied = await f.app.request(f.url, {
+      method: "POST",
+      headers: { authorization: await f.authorization(["knowledge_retain_file"], false) },
+    });
+    expect(denied.status).toBe(403);
+    await shared.admin`UPDATE files SET status='deleted' WHERE id=${f.fileId}`;
+    await expect(w.ask(0)).rejects.not.toMatchObject({ code: "knowledge_file_reading" });
+    expect(await w.sources()).toBe(0);
+  });
+
+  test("a file it can't read is refused with the reason, through the API and the tool", async () => {
+    const f = await fixture();
+    const w = await workerReads(f, async () => {
+      throw new Error("PDF error: password required");
+    });
+    const headers = { authorization: await f.authorization() };
+    const response = await f.app.request(f.url, { method: "POST", headers });
+    expect(response.status).toBe(422);
+    const tool = await retainFileTool(f);
+    try {
+      expect(await tool.call()).toMatchObject({
+        isError: true,
+        error: { code: "knowledge_file_password" },
+      });
+    } finally {
+      await tool.close();
+    }
+    // The answer is kept a while, so the same file isn't read over and over.
+    expect(w.parses.count).toBe(1);
+    expect(await w.sources()).toBe(0);
+  });
+
+  test("a read that never ends is a clear failure, and the next call starts a new one", async () => {
+    const f = await fixture();
+    const w = await workerReads(f);
+    w.state.workerRuns = false;
+    await expect(w.ask(0)).rejects.toMatchObject({ code: "knowledge_file_reading" });
+    const lost = w.starts[0]!;
+    w.age(46);
+    // Too late for the worker: its text could outlive the scheduled deletion.
+    await w.read(lost);
+    expect(w.parses.count).toBe(0);
+    w.age(5);
+    await expect(w.ask(0)).rejects.toMatchObject({ code: "knowledge_file_timeout" });
+    expect(w.left()).toEqual([]);
+    w.state.workerRuns = true;
+    expect(await w.ask()).toMatchObject({ status: "retained" });
+    expect(w.starts).toHaveLength(2);
+    // The read that was given up leaves nothing when it wakes up after all.
+    await w.read(lost);
+    expect(w.left()).toEqual([]);
+  });
+
+  test("a start that fails can be asked for again", async () => {
+    const f = await fixture();
+    const w = await workerReads(f);
+    w.state.startFails = true;
+    await expect(w.ask()).rejects.toMatchObject({ code: "knowledge_file_interrupted" });
+    expect(w.left()).toEqual([]);
+    w.state.startFails = false;
+    expect(await w.ask()).toMatchObject({ status: "retained" });
+  });
+
+  test("text of an original that was replaced is not used", async () => {
+    const f = await fixture();
+    const w = await workerReads(f);
+    w.state.workerRuns = false;
+    await expect(w.ask(0)).rejects.toMatchObject({ code: "knowledge_file_reading" });
+    await w.read(w.starts[0]!);
+    w.put(w.original, new TextEncoder().encode("another PDF bytes!"));
+    w.state.workerRuns = true;
+    await w.ask();
+    expect(w.starts).toHaveLength(2);
+    expect(w.parses.count).toBe(2);
+  });
+
+  test("a lost worker is tried again, and the last attempt only reports", async () => {
+    const f = await fixture();
+    let fails = true;
+    const w = await workerReads(f, async () => {
+      if (fails) throw new Error("Reading this file stopped unexpectedly. Try again.");
+      return { text: "Acme renews in December." } as never;
+    });
+    w.state.workerRuns = false;
+    await expect(w.ask(0)).rejects.toMatchObject({ code: "knowledge_file_reading" });
+    const [input] = w.starts;
+    const waiting = w.ask().catch((error: { code: string }) => error.code);
+    while (w.state.asked < 2) await Bun.sleep(1);
+    for (let attempt = 1; attempt <= KNOWLEDGE_FILE_READ_ATTEMPTS; attempt++)
+      await expect(w.read(input!, attempt)).rejects.toThrow("stopped unexpectedly");
+    await w.read(input!, KNOWLEDGE_FILE_READ_ATTEMPTS + 1);
+    expect(w.parses.count).toBe(KNOWLEDGE_FILE_READ_ATTEMPTS);
+    expect(await waiting).toBe("knowledge_file_interrupted");
+    expect(w.left()).toEqual([]);
+    // Nobody waits for the next one's answer, so asking again just starts another.
+    await expect(w.ask(0)).rejects.toMatchObject({ code: "knowledge_file_reading" });
+    await w.read(w.starts[1]!, KNOWLEDGE_FILE_READ_ATTEMPTS + 1);
+    fails = false;
+    w.state.workerRuns = true;
+    expect(await w.ask()).toMatchObject({ status: "retained" });
+    expect(w.starts).toHaveLength(3);
+    expect(WORKFLOW_ACTIVITY_OPTIONS.readKnowledgeFile.retry.maximumAttempts).toBe(
+      KNOWLEDGE_FILE_READ_ATTEMPTS + 1,
+    );
+  });
+
+  test("two requests that find the same unclaimed answer share the next read", async () => {
+    const f = await fixture();
+    const w = await workerReads(f);
+    w.state.workerRuns = false;
+    await expect(w.ask(0)).rejects.toMatchObject({ code: "knowledge_file_reading" });
+    await w.read(w.starts[0]!, KNOWLEDGE_FILE_READ_ATTEMPTS + 1);
+    const load = w.storage.getObjectBytes;
+    const held = Promise.withResolvers<void>();
+    const reached = Promise.withResolvers<void>();
+    // The late request has the old answer in hand while the other one replaces it.
+    w.storage.getObjectBytes = async (key) => {
+      const object = await load(key);
+      if (key.endsWith(`${w.starts[0]!.readId}.json`)) {
+        w.storage.getObjectBytes = load;
+        reached.resolve();
+        await held.promise;
+      }
+      return object;
+    };
+    const late = w.ask();
+    await reached.promise;
+    await expect(w.ask(0)).rejects.toMatchObject({ code: "knowledge_file_reading" });
+    held.resolve();
+    while (w.state.asked < 3) await Bun.sleep(1);
+    await w.read(w.starts[1]!);
+    expect(await late).toMatchObject({ status: "retained" });
+    expect(w.starts).toHaveLength(2);
+    expect(w.left()).toEqual([]);
+  });
+
+  for (const step of ["getObjectBytes", "deleteObject"] as const)
+    test(`an unclaimed answer survives a failed ${step}, and the next request saves the file`, async () => {
+      const f = await fixture();
+      const w = await workerReads(f);
+      w.state.workerRuns = false;
+      await expect(w.ask(0)).rejects.toMatchObject({ code: "knowledge_file_reading" });
+      await w.read(w.starts[0]!, KNOWLEDGE_FILE_READ_ATTEMPTS + 1);
+      w.state.workerRuns = true;
+      const { getObjectBytes: load, deleteObject: remove } = w.storage;
+      let answered = false;
+      let failed = false;
+      const failOnce = (at: typeof step, key: string) => {
+        if (at !== step || failed || !answered || !key.endsWith("/read.json")) return;
+        failed = true;
+        throw new Error("storage is unavailable");
+      };
+      w.storage.getObjectBytes = async (key) => {
+        failOnce("getObjectBytes", key);
+        const object = await load(key);
+        if (key.endsWith(`${w.starts[0]!.readId}.json`)) answered = true;
+        return object;
+      };
+      w.storage.deleteObject = async (key) => {
+        failOnce("deleteObject", key);
+        await remove(key);
+      };
+      await expect(w.ask()).rejects.toMatchObject({ code: "knowledge_file_interrupted" });
+      expect(failed).toBe(true);
+      expect(await w.ask()).toMatchObject({ status: "retained" });
+      expect(w.starts).toHaveLength(2);
+      expect(w.left()).toEqual([]);
+    });
+
+  test("an original replaced while it is read is not saved", async () => {
+    const f = await fixture();
+    const w = await workerReads(f, async () => {
+      w.put(w.original, new TextEncoder().encode("another PDF bytes!"));
+      return { text: "Acme renews in December." } as never;
+    });
+    await expect(w.ask()).rejects.toMatchObject({ code: "knowledge_file_interrupted" });
+    expect(await w.sources()).toBe(0);
+    expect(w.left()).toEqual([]);
+  });
+
+  test("a file deleted while it is read ends the wait and leaves no text", async () => {
+    const f = await fixture();
+    const gate = Promise.withResolvers<void>();
+    const w = await workerReads(f, async () => {
+      await gate.promise;
+      return { text: "Acme renews in December." } as never;
+    });
+    w.state.workerRuns = false;
+    const waiting = w.ask().catch((error: { code: string }) => error.code);
+    while (w.starts.length === 0) await Bun.sleep(1);
+    const reading = w.read(w.starts[0]!);
+    while (w.parses.count === 0) await Bun.sleep(1);
+    await deleteKnowledgeFileText(w.storage, w.original);
+    expect(await waiting).toBe("knowledge_file_interrupted");
+    gate.resolve();
+    await reading;
+    expect(w.left()).toEqual([]);
+  });
+
+  test("a worker with another version of the parser leaves the read to others", async () => {
+    const f = await fixture();
+    const w = await workerReads(f);
+    w.state.workerRuns = false;
+    await expect(w.ask(0)).rejects.toMatchObject({ code: "knowledge_file_reading" });
+    const input = w.starts[0]!;
+    // What an API with another version leaves, seen by this worker.
+    const other = { ...input, parserVersion: "liteparse-other" };
+    for (const key of w.left())
+      w.put(key.replace(input.parserVersion, other.parserVersion), w.objects.get(key)!.bytes);
+    await expect(w.read(other)).rejects.toThrow("another version of the parser");
+    await w.read(other, KNOWLEDGE_FILE_READ_ATTEMPTS + 1);
+    const answer = w
+      .left()
+      .find((key) => key.endsWith(`${other.parserVersion}/${input.readId}.json`));
+    expect(JSON.parse(new TextDecoder().decode(w.objects.get(answer!)!.bytes))).toEqual({
+      code: "knowledge_file_interrupted",
+    });
+    expect(w.parses.count).toBe(0);
+    const { dependencies } = JSON.parse(
+      readFileSync(new URL("../../../packages/documents/package.json", import.meta.url), "utf8"),
+    );
+    expect(KNOWLEDGE_FILE_PARSER_VERSION).toBe(
+      `liteparse-${dependencies["@llamaindex/liteparse"]}`,
+    );
+  });
+
+  test("a worker takes on a few reads and asks for the others to be tried again", async () => {
+    const gate = Promise.withResolvers<void>();
+    const waits = [];
+    const files = [];
+    for (let i = 0; i < 7; i++) {
+      const w = await workerReads(await fixture(), async () => {
+        await gate.promise;
+        return { text: "Acme renews in December." } as never;
+      });
+      files.push(w);
+      waits.push(await w.ask(20).catch((error: { code: string }) => error.code));
+    }
+    expect(waits.slice(0, 6)).toEqual(Array(6).fill("knowledge_file_reading"));
+    expect(waits[6]).toBe("knowledge_file_busy");
+    gate.resolve();
+    for (const w of files) expect(await w.ask()).toMatchObject({ status: "retained" });
+  });
+
+  test("a busy workspace leaves the worker's other places to other workspaces", async () => {
+    const gate = Promise.withResolvers<void>();
+    const parse = async () => {
+      await gate.promise;
+      return { text: "Acme renews in December." } as never;
+    };
+    const busy = await workerReads(await fixture(), parse);
+    await expect(busy.ask(20)).rejects.toMatchObject({ code: "knowledge_file_reading" });
+    const first = busy.starts[0]!;
+    const noteKey = busy.left().find((key) => key.endsWith("/read.json"))!;
+    const note = JSON.parse(new TextDecoder().decode(busy.objects.get(noteKey)!.bytes));
+    // Three more files of the same workspace.
+    const more = [1, 2, 3].map(() => {
+      const input = { ...first, fileId: crypto.randomUUID(), readId: crypto.randomUUID() };
+      const move = (key: string) => key.replace(first.fileId, input.fileId);
+      const file = { ...note.file, id: input.fileId, objectKey: move(busy.original) };
+      busy.put(file.objectKey, busy.objects.get(busy.original)!.bytes);
+      const copy = JSON.stringify({ ...note, readId: input.readId, file });
+      busy.put(move(noteKey), new TextEncoder().encode(copy));
+      const result = () => {
+        const object = busy.objects.get(move(noteKey).replace("read.json", `${input.readId}.json`));
+        return object && JSON.parse(new TextDecoder().decode(object.bytes));
+      };
+      return { done: busy.read(input), result };
+    });
+    await Promise.all([more[1]!.done, more[2]!.done]);
+    expect(more.map(({ result }) => result())).toEqual([
+      undefined,
+      { code: "knowledge_file_busy" },
+      { code: "knowledge_file_busy" },
+    ]);
+    const other = await workerReads(await fixture(), parse);
+    await expect(other.ask(20)).rejects.toMatchObject({ code: "knowledge_file_reading" });
+    gate.resolve();
+    await more[0]!.done;
+    expect(more[0]!.result()).toMatchObject({ text: "Acme renews in December." });
+    expect(await other.ask()).toMatchObject({ status: "retained" });
+    expect(await busy.ask()).toMatchObject({ status: "retained" });
+  });
+
+  test("a file stored in another workspace is never read there", async () => {
+    const f = await fixture();
+    const w = await workerReads(f);
+    const key = `workspaces/${crypto.randomUUID()}/files/${f.fileId}/original/Acme.pdf`;
+    await shared.admin`UPDATE files SET object_key=${key} WHERE id=${f.fileId}`;
+    await expect(w.ask()).rejects.toMatchObject({ code: "knowledge_file_not_read_here" });
+    expect(w.starts).toEqual([]);
+    expect(w.left()).toEqual([]);
+  });
+
+  for (const place of ["original", "sandbox", "tool-results"])
+    test(`deleting a file under ${place}/ deletes its text, and a later read leaves none`, async () => {
+      const f = await fixture();
+      const w = await workerReads(f, undefined, place);
+      w.state.workerRuns = false;
+      await expect(w.ask(0)).rejects.toMatchObject({ code: "knowledge_file_reading" });
+      await w.read(w.starts[0]!);
+      expect(w.left()).toHaveLength(2);
+      // A repeated attempt keeps the answer that is there.
+      await w.read(w.starts[0]!);
+      expect(w.parses.count).toBe(1);
+      await deleteKnowledgeFileText(w.storage, w.original);
+      expect(w.left()).toEqual([]);
+      await w.read(w.starts[0]!);
+      expect(w.left()).toEqual([]);
+    });
+});
 
 /** The process this one started to read a file. */
 function readerProcess(): number | undefined {

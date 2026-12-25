@@ -39,6 +39,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { testSettings } from "@opengeni/testing/settings";
 import type { AppSyncRunAccount } from "../src/app-sync/context";
 import { callAppSyncToolThroughGateway } from "../src/app-sync/tool-routes";
+import { toolServerAccountDigests } from "../src/workspace-tool-gateway/account-digests";
 import {
   approveWorkspaceToolGatewayCall,
   callWorkspaceToolGateway,
@@ -574,18 +575,167 @@ async function withPlainDigest(
   grant: Parameters<typeof prepareWorkspaceToolGatewayForGrant>[1],
   identity: { serverId: string; toolName: string },
 ): Promise<string> {
-  const prepared = await prepareWorkspaceToolGatewayForGrant(deps, grant, [identity]);
-  try {
-    return digestToolGatewayDefinition(
+  return await withPrepared(deps, grant, identity, async (prepared) =>
+    digestToolGatewayDefinition(
       prepared.toolGatewayCatalog,
       prepared.toolGatewayCatalog.entries.find(
         (entry) => entry.identity.toolName === identity.toolName,
       )!,
-    );
+    ),
+  );
+}
+
+async function withPrepared<T>(
+  deps: ApiRouteDeps,
+  grant: Parameters<typeof prepareWorkspaceToolGatewayForGrant>[1],
+  identity: { serverId: string; toolName: string },
+  run: (prepared: Awaited<ReturnType<typeof prepareWorkspaceToolGatewayForGrant>>) => Promise<T>,
+): Promise<T> {
+  const prepared = await prepareWorkspaceToolGatewayForGrant(deps, grant, [identity]);
+  try {
+    return await run(prepared);
   } finally {
     await prepared.close();
   }
 }
+
+// The older approval path pins the catalog, which doesn't cover the account.
+// The value the catalog gave for the account does.
+describe("a reconnect between loading the catalog and approving from it", () => {
+  for (const owner of ["workspace", "person"] as const)
+    for (const reconnect of ["another account", "the same account"] as const)
+      test(`${owner} connection, ${reconnect}`, async () => {
+        if (!client) return;
+        const db = client.db;
+        const sent: string[] = [];
+        const remote = startTestMcpServer({
+          validateAuthorization: (header) => {
+            if (remote.requests.at(-1)?.jsonRpcMethod === "tools/call") sent.push(header ?? "none");
+            return true;
+          },
+        });
+        const mcpUrl = remote.url;
+        const domain = new URL(mcpUrl).hostname;
+        const key = randomBytes(32);
+        const userId = `gateway-catalog-${crypto.randomUUID()}`;
+        const access = await ensureManagedAccessForUser(db, {
+          userId,
+          email: `${userId}@example.test`,
+          name: "Person",
+        });
+        const grant = access.workspaceGrants[0]!;
+        const credential = (token: string) =>
+          encryptEnvironmentValue(
+            key,
+            JSON.stringify({ access_token: token, token_type: "Bearer", mcp_url: mcpUrl }),
+          );
+        const connection = await createConnection(db, {
+          accountId: grant.accountId,
+          workspaceId: grant.workspaceId,
+          subjectId: owner === "person" ? grant.subjectId : null,
+          providerDomain: domain,
+          kind: "oauth2",
+          credentialEncrypted: credential("first-token"),
+          grantedScopes: SCOPES,
+          accountIdentityKey: "1".repeat(64),
+          expiresAt: new Date(Date.now() + 3_600_000),
+          metadata: { mcpUrl },
+          createdBySubjectId: grant.subjectId,
+        });
+        const settings = testSettings({
+          environmentsEncryptionKey: key.toString("base64"),
+          mcpServers: [
+            {
+              id: "documents",
+              url: mcpUrl,
+              cacheToolsList: false,
+              connectionRef: {
+                providerDomain: domain,
+                kind: "oauth2",
+                accountSelection: "all_eligible",
+              },
+            },
+          ],
+        }) as Settings;
+        const deps = { db, settings } as ApiRouteDeps;
+        const identity = {
+          serverId: mcpAccountRouteId("documents", connection.id),
+          toolName: "search_documents",
+        };
+        const catalog = async () =>
+          await withPrepared(deps, grant, identity, async (prepared) => ({
+            digest: prepared.toolGatewayCatalog.digest,
+            account: toolServerAccountDigests(prepared)[identity.serverId]!,
+          }));
+        const approve = async (catalogDigest: string, account?: string) => {
+          const request = {
+            identity,
+            operationId: crypto.randomUUID(),
+            arguments: { query: "test" },
+            catalogDigest,
+          };
+          const { approvalToken } = await withPrepared(deps, grant, identity, (prepared) =>
+            approveWorkspaceToolGatewayCall(
+              prepared,
+              grant,
+              db,
+              request,
+              undefined,
+              undefined,
+              account,
+            ),
+          );
+          return { ...request, approvalToken };
+        };
+        const run = async (request: Awaited<ReturnType<typeof approve>>) =>
+          await withPrepared(deps, grant, identity, (prepared) =>
+            callWorkspaceToolGateway(prepared, grant, request, db),
+          );
+        try {
+          await updateConnectorToolPermissionPolicies(db, {
+            ...grant,
+            connectionId: connection.id,
+            serverId: "documents",
+            toolNames: [identity.toolName],
+            policy: "ask",
+          });
+          const shown = await catalog();
+          expect(shown.account).toMatch(/^[a-f0-9]{64}$/);
+          const same = reconnect === "the same account";
+          await updateConnection(db, {
+            workspaceId: grant.workspaceId,
+            connectionId: connection.id,
+            visibleToSubjectId: grant.subjectId,
+            credentialEncrypted: credential("second-token"),
+            grantedScopes: SCOPES,
+            accountIdentityKey: same ? "1".repeat(64) : "2".repeat(64),
+            updatedBySubjectId: grant.subjectId,
+          });
+          const current = await catalog();
+          expect(current.digest).toBe(shown.digest);
+          if (same) {
+            expect(current.account).toBe(shown.account);
+          } else {
+            expect(current.account).not.toBe(shown.account);
+            await expect(approve(shown.digest, shown.account)).rejects.toMatchObject({
+              status: 409,
+              details: { code: "catalog_stale" },
+            });
+            expect(sent).toEqual([]);
+          }
+          const approved = await approve(current.digest, current.account);
+          expect((await run(approved)).result.isError).not.toBe(true);
+          expect(sent).toEqual(["Bearer second-token"]);
+          // An earlier SDK sends no value, and approves as before.
+          await expect(approve(shown.digest)).resolves.toMatchObject({
+            approvalToken: expect.stringMatching(/^ogta_/),
+          });
+        } finally {
+          remote.close();
+          await deleteWorkspace(db, grant.workspaceId);
+        }
+      }, 60_000);
+});
 
 // A sync reads each page with its own tool call. All of one run's pages come
 // from one account.

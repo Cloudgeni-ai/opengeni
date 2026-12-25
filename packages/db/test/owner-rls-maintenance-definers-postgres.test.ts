@@ -1488,12 +1488,12 @@ test("one owner-only policy per table and command tests the registry", async () 
   const directory = new URL("../drizzle/", import.meta.url);
   const files = (await readdir(directory))
     .filter((name) =>
-      /^\d{4}_(maintenance_claim_(grants|policies_|session_visibility|file_visibility|title_visibility)|owner_rls_maintenance_definers|member_removal_[a-z_]+_owner_rls|editable_artifact[a-z_]*_owner_read|owner_routines_temp_schema_last|archive_candidates_follow_goal_and_wake_rules|retained_media_claim_follows_recording_retention|session_content_garbage_candidates_weekly_pass|owner_routines_catalog_path_temp_last|runtime_role_owner_trigger_execute|access_changes_see_every_session|workspace_session_archive_idle_days)/.test(
+      /^\d{4}_(maintenance_claim_(grants|policies_|session_visibility|file_visibility|title_visibility)|owner_rls_maintenance_definers|member_removal_[a-z_]+_owner_rls|editable_artifact[a-z_]*_owner_read|owner_routines_temp_schema_last|archive_candidates_follow_goal_and_wake_rules|retained_media_claim_follows_recording_retention|session_content_garbage_candidates_weekly_pass|owner_routines_catalog_path_temp_last|runtime_role_owner_trigger_execute|access_changes_see_every_session|keep_recent_model_context_snapshots|workspace_session_archive_idle_days)/.test(
         name,
       ),
     )
     .sort();
-  expect(files).toHaveLength(67);
+  expect(files).toHaveLength(68);
   const migrator = postgres(shared.ownerUrl, {
     max: 1,
     onnotice: () => undefined,

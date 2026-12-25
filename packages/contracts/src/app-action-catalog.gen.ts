@@ -3473,6 +3473,9 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/tools/catalog",
     "request": [],
+    "query": [
+      "accounts"
+    ],
     "response": [
       "ToolGatewayCatalog"
     ],
@@ -8632,6 +8635,9 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "path": "/v1/workspaces/:workspaceId/tools/approvals",
     "request": [
       "ToolGatewayApprovalRequest"
+    ],
+    "query": [
+      "account"
     ],
     "response": [
       "ToolGatewayApprovalResponse",

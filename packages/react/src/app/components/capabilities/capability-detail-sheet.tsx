@@ -1370,7 +1370,7 @@ export function CredentialForm({
           {...analyticsAction(analytics)}
         >
           {busy ? <Loader2Icon className="animate-og-tw-spin" /> : compact ? null : submitIcon}
-          {busy && compact ? "Connecting…" : submitLabel}
+          <span className="truncate">{busy && compact ? "Connecting…" : submitLabel}</span>
         </Button>
       </ConnectionActions>
     </form>
