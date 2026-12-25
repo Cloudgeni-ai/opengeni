@@ -296,6 +296,39 @@ describe("capabilities browser e2e", () => {
     }
   }, 60_000);
 
+  test("the notices on Slack's page have full touch targets on a phone only", async () => {
+    for (const touch of [true, false]) {
+      const context = await browser.newContext({
+        viewport: touch ? { width: 390, height: 844 } : { width: 1280, height: 900 },
+        hasTouch: touch,
+        isMobile: touch,
+      });
+      const page = await context.newPage();
+      const slack = slackFixture();
+      try {
+        await installApi(page, {
+          ...slack,
+          handle: (request, url, json) =>
+            url.pathname.endsWith("/connections/slack-bot/available")
+              ? json({ message: "Unavailable" }, 503)
+              : (slack.handle?.(request, url, json) ?? null),
+        });
+        await page.goto(
+          `${webBaseUrl}/workspaces/${workspaceId}/capabilities?integration=slack&slack=error`,
+        );
+        for (const name of ["Retry", "Dismiss"]) {
+          const button = capabilityPage(page).getByRole("button", { name, exact: true });
+          await expectVisible(button);
+          if (touch) await assertTouchTarget(button);
+          else expect((await button.boundingBox())?.height).toBe(32);
+        }
+        await assertBounded(page);
+      } finally {
+        await context.close();
+      }
+    }
+  }, 60_000);
+
   test("Try again in the chat list, a new chat and a schedule shows that it is trying", async () => {
     const sessions = `/workspaces/${workspaceId}/sessions`;
     const accounts = /\/connections(\/accounts)?$/;

@@ -259,6 +259,17 @@ test("people mentioned in a chat already read it there; anywhere else they may b
   expect(toolReviewReach(direct).complete).toBe(false);
 });
 
+test("an email thread's ID doesn't say who gets the reply", () => {
+  const mentions = [{ a: 1, b: 2 }];
+  for (const [toolName, args] of [
+    ["reply_to_email", { conversation_id: "<CAF1@mail.example.com>", body: "Hi" }],
+    ["reply_to_email", { conversation_id: "CAF1@mail.example.com", body: "Hi" }],
+    ["reply_to_message", { conversation_id: "<CAF1@mail.example.com>", text: "Hi" }],
+    ["send_email", { to: "a@example.com", conversation_id: "c1", body: "Hi", mentions }],
+  ] as const)
+    expect([args, toolReviewReach(saved(toolName, args)).complete]).toEqual([args, false]);
+});
+
 test("a change that emails guests is incomplete when its event couldn't be read", () => {
   for (const [toolName, args] of [
     ["update_event", { eventId: "e1", start: "2027-01-05T10:00", sendUpdates: "all" }],

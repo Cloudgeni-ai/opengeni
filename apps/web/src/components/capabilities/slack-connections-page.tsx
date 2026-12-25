@@ -272,6 +272,7 @@ export function SlackConnectionsPage(props: {
                 <Button
                   variant="ghost"
                   size="sm"
+                  className="pointer-coarse:min-h-11"
                   onClick={() => {
                     setInstallFailure(null);
                     clearSlackInstallResult();
@@ -289,7 +290,12 @@ export function SlackConnectionsPage(props: {
               tone="failed"
               title="Couldn't load all Slack connections"
               action={
-                <Button variant="outline" size="sm" onClick={retryConnections}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="pointer-coarse:min-h-11"
+                  onClick={retryConnections}
+                >
                   Retry
                 </Button>
               }
@@ -327,7 +333,12 @@ export function SlackConnectionsPage(props: {
                 tone={appSetupNotice.tone}
                 title={appSetupNotice.title}
                 action={
-                  <Button variant="ghost" size="sm" onClick={copySlackAppManifest}>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="pointer-coarse:min-h-11"
+                    onClick={copySlackAppManifest}
+                  >
                     Copy manifest
                   </Button>
                 }
@@ -394,6 +405,7 @@ export function SlackConnectionsPage(props: {
                 <Button
                   size="sm"
                   variant="outline"
+                  className="pointer-coarse:min-h-11"
                   onClick={() =>
                     void navigate({
                       to: "/workspaces/$workspaceId/agents",

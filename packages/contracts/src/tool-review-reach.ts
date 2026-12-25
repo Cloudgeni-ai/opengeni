@@ -173,6 +173,8 @@ function actionReach(review: ToolActionReview): ToolReach | null {
 
 type ToolReach = {
   sends: boolean;
+  /** Works on email, where a conversation is a thread that doesn't say who is in it. */
+  mails: boolean;
   invites: boolean;
   shares: boolean;
   involvesPerson: boolean;
@@ -222,6 +224,7 @@ function toolReach(toolName: string, generic = false): ToolReach {
         !SETS_UP.test(phrase) &&
         !has(/^(update|edit|delete|remove|get|list|read|search)$/)) ||
       (send && (message || !(has(NOT_A_MESSAGE) || SERVER_REQUEST.test(phrase)))),
+    mails: has(/^(g?mail|e?mail|sendmail)s?$/),
     invites: has(/^(invite|event|meeting|calendar)s?$/),
     shares: has(/^(permission|share|sharing|collaborator)s?$/) || SHARES_FILE.test(phrase),
     involvesPerson: SHARES_FILE.test(phrase) || INVOLVES_PERSON.test(withoutTakingBack(phrase)),
@@ -337,6 +340,9 @@ export function toolReviewReach(review: ToolActionReview): ToolReviewReach {
     OTHER_PEOPLE_FIELD.test(name(field));
   const isChannel = (field: ReviewField) =>
     CHANNEL_FIELDS.has(name(field)) && !empty(field) && !DELIVERY_KIND.test(field.preview.trim());
+  // A place many people read. "<CAF1@mail.example.com>" is an email thread instead.
+  const isConversation = (field: ReviewField) =>
+    !reach.mails && CONVERSATION_FIELD.test(name(field)) && !/^<.*@.*>$/.test(field.preview.trim());
   const isDestination = (field: ReviewField) =>
     isChannel(field) ||
     (sends &&
@@ -346,12 +352,10 @@ export function toolReviewReach(review: ToolActionReview): ToolReviewReach {
       // "me" and an account's own address say who sends it. A chat's own ID may
       // hold an "@": "19:…@thread.v2" in Teams, "@news" in Telegram.
       !/^(me|primary|default)$/i.test(field.preview.trim()) &&
-      (CONVERSATION_FIELD.test(name(field)) || !field.preview.includes("@")));
+      (isConversation(field) || !field.preview.includes("@")));
   const channel = fields.some(isChannel);
   // Everyone mentioned in a chat or channel already reads it there.
-  const conversation = fields.some(
-    (field) => isDestination(field) && CONVERSATION_FIELD.test(name(field)),
-  );
+  const conversation = fields.some((field) => isDestination(field) && isConversation(field));
   const event = fields.some(isEventRow);
   const aboutEvent = (field: ReviewField) =>
     (event ? isEventRow(field) : reach.namesEvent) &&
