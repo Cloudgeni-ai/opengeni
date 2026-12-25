@@ -257,7 +257,13 @@ export interface VaultService {
    */
   savePasskeyInChosenVault(
     principal: SecretPrincipal,
-    input: { passkey: RegisteredPasskey; name: string; websites: string[] },
+    input: {
+      passkey: RegisteredPasskey;
+      name: string;
+      websites: string[];
+      /** Why this chat's browser couldn't load it from a connected vault. */
+      unusableHere(): Promise<string | null>;
+    },
   ): Promise<ChosenVaultPasskeyResult>;
   moveForAgent(
     principal: SecretPrincipal,
@@ -1896,7 +1902,14 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
           resolveReference: (raw) => resolveTextReference(principal, raw, "browser_passkey"),
         };
         if (!(await passkeyVaultProvider(providerWrites, vault))) return { status: "not_chosen" };
-        const saved = await saveProviderPasskey(providerWrites, { vault, ...input });
+        const reason = await input.unusableHere();
+        if (reason) return refused(reason);
+        const saved = await saveProviderPasskey(providerWrites, {
+          vault,
+          passkey: input.passkey,
+          name: input.name,
+          websites: input.websites,
+        });
         return { status: "saved", itemId: saved.status === "listed" ? saved.itemId : null };
       } catch (error) {
         return refused(isVaultError(error) ? error.message : "saving the passkey there failed");

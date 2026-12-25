@@ -668,6 +668,89 @@ describe("syncBrowserPasskeys", () => {
     expect(client.requests.at(-1)!.credentials).not.toBeNull();
   });
 
+  describe("a passkey saved elsewhere than in the chosen vault", () => {
+    const registered: BrowserPasskeyEvent = {
+      type: "registered",
+      eventId: "99999999-9999-4999-8999-999999999994",
+      occurredAt: "2026-10-12T20:00:00.000Z",
+      targetId: "target-1",
+      origin: "http://localhost:47420",
+      credential: {
+        rpId: "localhost",
+        credentialId: "bmV3L-NyZ_Q=",
+        userHandle: "bmV3",
+        userName: "new-user",
+        userDisplayName: null,
+        privateKey: "cHJpdmF0ZTI=",
+        signCount: 0,
+      },
+      owner: "66666666-6666-4666-8666-666666666666",
+    };
+    const syncWith = (store: InteractionPasskeyStore, client: ReturnType<typeof fakeClient>) => {
+      return (told?: string[]) =>
+        syncBrowserPasskeys({
+          port: { ...port({}), passkeys: store },
+          grant: agentGrant,
+          browserSessionId: BROWSER,
+          controllerGeneration: "controller-1",
+          client,
+          refresh: true,
+          ...(told ? { told } : {}),
+        });
+    };
+
+    test("is told again until the agent has it, and saved once", async () => {
+      const { store, calls } = fakeStore();
+      store.keptHereNotice = async (_principal, itemId) => `kept on ${itemId}`;
+      const client = fakeClient([registered]);
+      const sync = syncWith(store, client);
+      const text = "kept on 88888888-8888-4888-8888-888888888888";
+      const notices = [{ eventId: registered.eventId, text }];
+      expect(await sync()).toEqual({ saved: 1, asserted: 0, notices });
+      // Another process, as after a restart, finds the saved item too.
+      resetPasskeySessionCacheForTests();
+      expect(await sync()).toEqual({ saved: 0, asserted: 0, notices });
+      expect(await sync([registered.eventId])).toEqual({ saved: 0, asserted: 0 });
+      expect(client.requests.at(-1)!.acknowledgeEventIds).toEqual([registered.eventId]);
+      expect(await sync()).toEqual({ saved: 0, asserted: 0 });
+      expect(calls.filter((call) => call.startsWith("save:"))).toHaveLength(1);
+    });
+
+    test("is found in either base64 spelling once a vault lists it", async () => {
+      const { store, calls } = fakeStore();
+      const { lease, saveRegistered } = store;
+      let listed = false;
+      store.saveRegistered = async (principal, input) => {
+        await saveRegistered(principal, input);
+        return { itemId: null };
+      };
+      store.lease = async (...args) =>
+        (await lease(...args))
+          .filter(({ itemId }) => listed || itemId === stored.itemId)
+          .map((entry) => ({
+            ...entry,
+            credentialId: entry.credentialId
+              .replace(/\+/gu, "-")
+              .replace(/\//gu, "_")
+              .replace(/=+$/u, ""),
+          }));
+      const client = fakeClient([
+        {
+          ...registered,
+          credential: { ...registered.credential, credentialId: "bmV3L+NyZ/Q=" },
+        },
+      ]);
+      const sync = syncWith(store, client);
+      expect(await sync()).toEqual({ saved: 1, asserted: 0 });
+      // The browser is the only one that can use it, so its event stays.
+      expect(client.requests.flatMap((request) => request.acknowledgeEventIds)).toEqual([]);
+      listed = true;
+      expect(await sync()).toEqual({ saved: 0, asserted: 0 });
+      expect(client.requests.at(-1)!.acknowledgeEventIds).toEqual([registered.eventId]);
+      expect(calls.filter((call) => call.startsWith("save:"))).toHaveLength(1);
+    });
+  });
+
   test("a refresh before an action leases again even within the renewal minute", async () => {
     const { store, calls } = fakeStore();
     const client = fakeClient([]);

@@ -639,6 +639,12 @@ export function createVaultInteractionSecretsPort(deps: {
             passkey: credential,
             name: passkeyItemName(credential),
             websites,
+            // The browser is about to be given its passkeys anew, and would
+            // lose this one while the site may still ask for it.
+            unusableHere: async () =>
+              (await secretsEnabled(principal))
+                ? null
+                : "this chat may not use secrets from password managers",
           })
         : null;
       if (chosen?.status === "saved") return { itemId: chosen.itemId };

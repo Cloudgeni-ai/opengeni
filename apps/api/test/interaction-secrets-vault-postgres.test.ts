@@ -12,7 +12,7 @@ import {
   referenceKey,
   type SecretPrincipal,
 } from "@opengeni/contracts";
-import { createVaultService, syncLinkedProviderVault } from "@opengeni/core";
+import { createVaultService, syncLinkedProviderVault, toVaultItem } from "@opengeni/core";
 import {
   claimSessionWorkForAttempt,
   createDb,
@@ -20,12 +20,14 @@ import {
   createVault,
   encryptEnvironmentValue,
   ensureManagedAccessForUser,
+  getVault,
   getVaultItem,
   initializeSessionStartAtomically,
   linkProviderVault,
   listVaultItems,
   loadVaultPasskeys,
   setSecretApprovalRules,
+  setSessionVaultPolicy,
   updateVault,
   upsertVaultItem,
   type DbClient,
@@ -232,6 +234,7 @@ async function browserUser() {
     });
   const store = withPort().passkeys!;
   const hosted = await store.saveRegistered(principal, { credential, origin: null });
+  openedFor.length = 0;
   const connect = async () => {
     const vault = await linkProviderVault(db, context, {
       ownerKind: "workspace",
@@ -574,6 +577,202 @@ describe.skipIf(withoutDatabase).each(["item by item", "in one call"])(
       await sync();
       expect(await passkeyItems()).toEqual([]);
       expect(await store.lease(principal, "browser-a", 600)).toEqual([]);
+    });
+
+    test("a new passkey goes to the vault chosen for new secrets, or stays here and says why", async () => {
+      if (!client || !shared) return;
+      const db = client.db;
+      const { principal, subjectId } = await agentAttempt();
+      const scope = { accountId: principal.accountId, workspaceId: principal.workspaceId };
+      const context = { kind: "subject" as const, ...scope, subjectId };
+      const vaults = [
+        {
+          externalVaultId: "mine",
+          name: "Mine",
+          items: [
+            {
+              name: "Site",
+              type: "login" as const,
+              websites: ["https://login.example.test"],
+              fields: [
+                { name: "username", value: "alice" },
+                { name: "password", kind: "concealed" as const, value: "Plain-Password-1" },
+              ],
+            },
+          ],
+        },
+      ];
+      const host = createFakeVaultProvider({
+        capabilities: { passkeys: true },
+        savesPasskeys: true,
+        vaults,
+      });
+      let provider = host;
+      const providers = createVaultProviderRegistry({ host: async () => provider });
+      const vault = await linkProviderVault(db, context, {
+        ownerKind: "user",
+        name: "Mine",
+        source: "host",
+        providerVaultRef: "mine",
+        mode: "read_write",
+      });
+      await syncLinkedProviderVault({ db, context, vaultId: vault.id, providers, force: true });
+      const kept: Array<Record<string, unknown>> = [];
+      const newStore = () =>
+        createVaultInteractionSecretsPort({
+          db,
+          encryptionKey: key,
+          providersFor: () => providers,
+          log: (event, fields) => {
+            if (event === "browser.passkey.kept_here") kept.push(fields);
+          },
+        }).passkeys!;
+      const store = newStore();
+      let made = 0;
+      const register = async (userName: string, from = store) => {
+        made += 1;
+        const fresh = {
+          ...credential,
+          rpId: "example.test",
+          userName,
+          credentialId: `-_${userName}${made}`,
+        };
+        const { itemId } = await from.saveRegistered(principal, {
+          // Browsers report padded standard base64.
+          credential: { ...fresh, credentialId: `+/${userName}${made}==` },
+          origin: "https://app.example.test",
+        });
+        const row = await getVaultItem(db, { kind: "principal", principal }, { itemId: itemId! });
+        return {
+          row,
+          credentialId: fresh.credentialId,
+          notice: await from.keptHereNotice!(principal, row.id),
+        };
+      };
+      const names = async () =>
+        (await host.listItems({ connectionId: null, budget: createProviderCallBudget(5) }, "mine"))
+          .map(({ name, passkeys }) => [name, passkeys?.length ?? 0])
+          .sort();
+
+      // Nothing is chosen yet.
+      const before = await register("before");
+      expect(before.row).toMatchObject({ vaultSource: "opengeni", type: "passkey" });
+      expect(before.notice).toBeNull();
+      const { generation } = await getVault(db, context, { vaultId: vault.id });
+      await updateVault(db, context, {
+        vaultId: vault.id,
+        expectedGeneration: generation,
+        takesNewSecrets: true,
+      });
+
+      // The one login for this site and account takes it, and it loads from there.
+      const onLogin = await register("alice");
+      expect(onLogin.row).toMatchObject({ vaultId: vault.id, name: "Site", type: "login" });
+      expect(onLogin.notice).toBeNull();
+      const leased = await store.lease(principal, "browser-a", 600);
+      expect(leased.find(({ itemId }) => itemId === onLogin.row.id)).toEqual({
+        ...credential,
+        rpId: "example.test",
+        credentialId: onLogin.credentialId,
+        itemId: onLogin.row.id,
+        backupEligibility: false,
+        backupState: false,
+      });
+      // Without one, or when it already holds a passkey, a new login does.
+      const secondOne = await register("alice");
+      expect(secondOne.row).toMatchObject({ vaultId: vault.id, type: "login" });
+      expect(secondOne.row.id).not.toBe(onLogin.row.id);
+      const newLogin = await register("bob");
+      expect(newLogin.row).toMatchObject({
+        vaultId: vault.id,
+        name: "example.test passkey for bob",
+        websites: ["https://app.example.test"],
+      });
+      const inVault = await names();
+      expect(inVault.map(([, passkeys]) => passkeys)).toEqual([1, 1, 1]);
+      // Saving the same one again, as after an unknown outcome, makes no second copy.
+      const again = await store.saveRegistered(principal, {
+        credential: {
+          ...credential,
+          rpId: "example.test",
+          userName: "bob",
+          credentialId: newLogin.credentialId,
+        },
+        origin: "https://app.example.test",
+      });
+      expect(again.itemId).toBe(newLogin.row.id);
+      expect(await names()).toEqual(inVault);
+
+      // Whatever the vault refuses is kept here, with the reason on the item.
+      const keptHere = async (userName: string, reason: string, from = store) => {
+        const { row, notice, credentialId } = await register(userName, from);
+        const whyHere = `New secrets go to Mine, but it didn't take this passkey: ${reason}.`;
+        expect(row).toMatchObject({ vaultSource: "opengeni", type: "passkey" });
+        expect(toVaultItem(row, key).passkey).toMatchObject({ rpId: "example.test", whyHere });
+        expect(notice).toBe(
+          `The passkey just registered for example.test is saved as "${row.name}" in ${row.vaultName}. ${whyHere} It works in this browser as it is. Tell the person where it is; secret_move moves it once that vault can take it.`,
+        );
+        expect(kept.at(-1)).toEqual({ rpId: "example.test", whyHere });
+        const loaded = await from.lease(principal, "browser-a", 600);
+        const mine = loaded.find(({ itemId }) => itemId === row.id);
+        expect(mine?.credentialId).toBe(`+/${credentialId.slice(2)}==`);
+        expect(await names()).toEqual(inVault);
+      };
+      const savePasskey = host.savePasskey!;
+      for (const [code, message] of [
+        ["provider_unavailable", "The server did not answer."],
+        ["provider_permission_denied", "You may only read this folder."],
+      ] as const) {
+        host.savePasskey = async () => {
+          throw new VaultProviderError(code, message);
+        };
+        await keptHere(`carol-${code}`, message.slice(0, -1));
+      }
+      // A vault that says it was saved, but doesn't have it.
+      host.savePasskey = async (_ctx, _vaultId, _input) => {
+        const [first] = await host.listItems(
+          { connectionId: null, budget: createProviderCallBudget(5) },
+          "mine",
+        );
+        return { externalItemId: first!.externalItemId };
+      };
+      await keptHere("dave", "Mine accepted the passkey but did not give the same one back");
+      host.savePasskey = savePasskey;
+
+      await shared.admin`update vaults set mode = 'read_only' where id = ${vault.id}`;
+      await keptHere("erin", "vault is read-only");
+      await shared.admin`update vaults set mode = 'read_write' where id = ${vault.id}`;
+
+      const policy = async (value: Parameters<typeof setSessionVaultPolicy>[2]["policy"]) =>
+        await setSessionVaultPolicy(db, context, { sessionId: principal.sessionId, policy: value });
+      await policy({ mode: "selected", vaultIds: [before.row.vaultId] });
+      await keptHere(
+        "frank",
+        "this chat's own list of vaults leaves it out. The person can add it there, or choose another vault for new secrets",
+      );
+      await policy({ mode: "all" });
+
+      // A chat without secrets never loads a connected passkey: it would be
+      // gone from the browser the moment it was saved there.
+      await shared.admin`
+        update sessions set agent_config = ${shared.admin.json({
+          version: 1,
+          from: "none",
+          capabilities: { ...allAgentCapabilities(), secrets: false },
+          unavailable: [],
+          identity: null,
+          renderer: "opengeni",
+          source: "request",
+        })} where id = ${principal.sessionId}`;
+      await keptHere("grace", "this chat may not use secrets from password managers", newStore());
+      await shared.admin`update sessions set agent_config = null where id = ${principal.sessionId}`;
+
+      // A vault that can't store passkeys at all changes nothing.
+      provider = createFakeVaultProvider({ capabilities: { passkeys: true }, vaults });
+      const plain = await register("heidi");
+      expect(plain.row).toMatchObject({ vaultSource: "opengeni", type: "passkey" });
+      expect(plain.notice).toBeNull();
+      expect(plain.row.fields.map(({ name }) => name)).not.toContain("whyHere");
     });
 
     test("one load opens a connected vault's provider once for all its passkeys", async () => {
