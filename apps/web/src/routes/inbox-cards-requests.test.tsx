@@ -168,6 +168,19 @@ test("a question is answered on its card, and its chat gets the answer", async (
   expect(answers).toEqual([]);
 });
 
+test("where several may be picked and none has to be, none of them is an answer too", async () => {
+  const { chatAnswers } = await open("several");
+  await until(() => named("None of these").length > 0);
+  await pick("Search");
+  expect(named("None of these")).toEqual([]);
+  expect((named("Send answer")[0] as HTMLButtonElement).disabled).toBe(false);
+  await pick("Search");
+  await press("None of these");
+  await until(() => page().textContent!.includes("You: None of these"));
+  await until(() => chatAnswers.length === 1);
+  expect(chatAnswers[0]).toEqual({ outcome: "answered", answers: [] });
+});
+
 test("a choice's whole text stands on its card, and picking it moves nothing but the rows", async () => {
   await open("texts");
   await until(() => card().querySelector("[data-human-input-preview]") !== null);

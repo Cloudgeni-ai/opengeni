@@ -42,6 +42,8 @@ export const DECISION_CARDS_FIXTURE_SCENARIOS = [
   "confirm",
   // Three whole texts to choose between, more than the card can show at once.
   "texts",
+  // Several may be picked, and none has to be.
+  "several",
   "questions",
   "secret",
   "approval",
@@ -415,6 +417,22 @@ const QUESTIONS: Record<string, { questions: HumanInputQuestion[]; allowSkip?: b
       ask({ id: "words", kind: "text", prompt: "What should the subject line say?" }),
     ],
   },
+  several: {
+    questions: [
+      ask({
+        id: "extras",
+        kind: "multi_select",
+        required: false,
+        prompt: "Which of these should the new site have too?",
+        helpText: "The site is ready without them. Each takes about a day.",
+        options: [
+          { id: "search", label: "Search", description: "Finds pages and documents" },
+          { id: "news", label: "Newsletter", description: "Visitors can sign up at the bottom" },
+          { id: "english", label: "The pages in English" },
+        ],
+      }),
+    ],
+  },
   secret: {
     questions: [
       ask({
@@ -510,6 +528,13 @@ const requests: Record<string, () => DecisionCard> = {
       sessionTitle: "Spring race",
       sessionAvatar: { kind: "icon", icon: "megaphone", hue: 20 },
       title: "When should the invitation go out?",
+    }),
+  several: () =>
+    requestCard({
+      id: "several",
+      sessionTitle: "New website",
+      sessionAvatar: { kind: "icon", icon: "globe", hue: 220 },
+      title: "Which of these should the new site have too?",
     }),
   secret: () =>
     requestCard({

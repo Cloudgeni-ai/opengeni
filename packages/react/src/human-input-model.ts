@@ -284,11 +284,28 @@ export function emptyDraft(): HumanInputAnswerDraft {
   return { values: [], other: "", otherSelected: false };
 }
 
+/** Several may be picked, and none has to be: picking none is an answer too. */
+const takesNone = (question: HumanInputQuestion): boolean =>
+  question.kind === "multi_select" &&
+  !question.required &&
+  !((question.validation?.minSelections ?? 0) > 0);
+
+/** Whether an answer without anything in it says "none of these" to the only question. */
+export function humanInputSaysNone(
+  questions: readonly HumanInputQuestion[],
+  drafts: Record<string, HumanInputAnswerDraft> = {},
+): boolean {
+  const [only] = questions;
+  if (questions.length !== 1 || !only || !takesNone(only)) return false;
+  const { otherSelected, values } = drafts[only.id] ?? emptyDraft();
+  return !otherSelected && values.length === 0;
+}
+
 /**
  * Whether the button that sends the answers, or goes on to the next question,
  * has nothing to go on with yet: the question on screen needs an answer, or on
- * the last one nothing was picked or written at all. A secret's field says
- * itself what it is missing.
+ * the last one nothing was picked or written at all, and none of them can be
+ * answered that way. A secret's field says itself what it is missing.
  */
 export function humanInputNothingToSend(
   questions: readonly HumanInputQuestion[],
@@ -302,7 +319,8 @@ export function humanInputNothingToSend(
   };
   const shown = questions[step];
   if (shown?.required && empty(shown)) return true;
-  return step === questions.length - 1 && questions.every(empty);
+  if (step !== questions.length - 1 || !questions.every(empty)) return false;
+  return !questions.some((each) => takesNone(each) && !drafts[each.id]?.otherSelected);
 }
 
 export function formatDeadline(t: OpenGeniText, value: string): string {

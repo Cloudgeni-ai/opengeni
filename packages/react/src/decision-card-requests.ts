@@ -15,7 +15,7 @@ import type {
   ToolReviewEdits,
 } from "@opengeni/sdk";
 import { projectPendingApprovals, type PendingApproval } from "./approvals";
-import { choiceOffersOther } from "./human-input-model";
+import { choiceOffersOther, humanInputSaysNone } from "./human-input-model";
 import type { OpenGeniText } from "./messages/runtime";
 import { toolReviewDraftWords } from "./tool-review-edit-model";
 import { unsentToolReviewCopyText } from "./tool-review-unsent-model";
@@ -348,6 +348,9 @@ export function questionAnswerWords(
     const words = [...picked, ...(other ? [other] : [])].join(", ");
     return words ? [words] : [];
   });
-  const words = said.join(". ") || t("decisionCards.skipped");
+  const nothing = humanInputSaysNone(questions)
+    ? "humanInputModel.noneOfThese"
+    : "decisionCards.skipped";
+  const words = said.join(". ") || t(nothing);
   return words.length > WORDS_MAX ? `${words.slice(0, WORDS_MAX - 1).trimEnd()}…` : words;
 }
