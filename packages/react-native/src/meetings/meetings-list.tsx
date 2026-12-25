@@ -8,6 +8,7 @@ import {
   meetingTitle,
   useRecordingModels,
   useRecordings,
+  useRecordingsClient,
 } from "@opengeni/react/recordings";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
@@ -24,7 +25,8 @@ import { Button, fontStyle, Icon, useNativeTimelineTheme, withAlpha } from "../t
 import * as DocumentPicker from "expo-document-picker";
 import { importAudioFile, showAudioImportError } from "./audio-import";
 import { liveCostHint, meetingDateLabel, phoneUploadLine } from "./phone-text";
-import { isCapturing, useMeetingRecorder, type MeetingRecorder } from "./recorder";
+import { isCapturing, isOnItsWay, useMeetingRecorder, type MeetingRecorder } from "./recorder";
+import { MeetingImageRow } from "./meeting-view-images";
 import { LabelText } from "../timeline/label-text";
 import { LiveRecorderCard, RecorderErrorNote } from "./recorder-controls";
 
@@ -136,6 +138,7 @@ export function MeetingsList({
     ...scope,
     ...(externalRef ? { externalRef } : {}),
   });
+  const { workspaceId: listWorkspaceId } = useRecordingsClient(scope);
   // The live preview is offered only where the workspace has a live model.
   const models = useRecordingModels({
     ...scope,
@@ -222,22 +225,22 @@ export function MeetingsList({
           }
         />
       ) : null}
+      {recorder ? (
+        <UnsentPhotos
+          recorder={recorder}
+          unlisted={(photo) =>
+            !list.loading &&
+            !externalRef &&
+            photo.workspaceId === listWorkspaceId &&
+            !isOnItsWay(recorder, photo.recordingId) &&
+            !list.recordings.some((recording) => recording.id === photo.recordingId)
+          }
+        />
+      ) : null}
       {/* The heading names a list, so it shows only over meetings: never over the
           loading spinner, an empty or failed list, or the host's own states. */}
       {list.recordings.length > 0 ? (
-        <Text
-          accessibilityRole="header"
-          style={{
-            ...fontStyle(theme, 600),
-            fontSize: 12,
-            color: c["fg-muted"],
-            marginTop: 24,
-            marginBottom: 4,
-            paddingHorizontal: 4,
-          }}
-        >
-          {msg("native.meetings.meetingsList.recent")}
-        </Text>
+        <ListHeading>{msg("native.meetings.meetingsList.recent")}</ListHeading>
       ) : null}
       {list.loading && list.recordings.length === 0 ? (
         <ActivityIndicator style={{ marginTop: 24 }} color={c["fg-muted"]} />
@@ -316,6 +319,72 @@ export function MeetingsList({
         />
       ) : null}
     </ScrollView>
+  );
+}
+
+function ListHeading({ children }: { children: string }) {
+  const theme = useNativeTimelineTheme();
+  return (
+    <Text
+      accessibilityRole="header"
+      style={{
+        ...fontStyle(theme, 600),
+        fontSize: 12,
+        color: theme.colors["fg-muted"],
+        marginTop: 24,
+        marginBottom: 4,
+        paddingHorizontal: 4,
+      }}
+    >
+      {children}
+    </Text>
+  );
+}
+
+/* The photos on this phone that need a look: ones that couldn't be uploaded,
+   to send again or remove, and waiting ones no listed meeting shows. A meeting
+   shows its own too, but it may have been deleted since, and a photo with
+   damaged details belongs to none. */
+function UnsentPhotos({
+  recorder,
+  unlisted,
+}: {
+  recorder: MeetingRecorder;
+  /** Whether no meeting on this screen shows the photo. */
+  unlisted: (photo: MeetingRecorder["photos"][number]) => boolean;
+}) {
+  const msg = useOpenGeniText();
+  // One sent again from here stays until it is sent, instead of seeming gone.
+  const [retried, setRetried] = useState<ReadonlySet<string>>(new Set());
+  const photos = recorder.photos.filter(
+    (photo) => photo.failed || retried.has(photo.imageId) || unlisted(photo),
+  );
+  if (photos.length === 0) return null;
+  const { retryPhoto } = recorder;
+  const retry = (imageId: string) => {
+    setRetried((before) => new Set(before).add(imageId));
+    retryPhoto?.call(recorder, imageId);
+  };
+  return (
+    <View>
+      <ListHeading>{msg("native.meetings.photos.notUploadedYet")}</ListHeading>
+      <View style={{ paddingHorizontal: 4 }}>
+        {photos.map((photo) => {
+          const date = meetingDateLabel(msg, photo.capturedAt);
+          return (
+            <MeetingImageRow
+              key={photo.imageId}
+              entry={{ kind: "photo", photo, positionMilliseconds: photo.positionMilliseconds }}
+              label={msg("native.meetings.photos.photoFrom", { date })}
+              heading={date}
+              onOpen={null}
+              onRetry={retryPhoto ? retry : undefined}
+              onRemove={recorder.removePhoto?.bind(recorder)}
+            />
+          );
+        })}
+      </View>
+    </View>
   );
 }
 

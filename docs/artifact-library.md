@@ -107,6 +107,37 @@ only its owner. Agents get the same answer: `editable_artifact_get`, inspect
 and export treat a deleted artifact as missing, and so do the item, `versions`,
 `materializations` and `visibility` routes.
 
+An ordinary published file or image is deleted from the same menu, with
+`DELETE /v1/workspaces/:workspaceId/files/:fileId` (`client.deleteFile`), and
+that is final: its row and its stored bytes go (migration 2218). The rights are
+those of a document: anyone with `artifacts:publish` deletes a shared file,
+only its owner deletes an Only me one, and a file the caller can't see answers
+like a missing one, also for an administrator. An agent is refused. The catalog
+item says `deletable` when the caller may delete a file of that kind. The
+database decides the rest in the deleting transaction:
+
+- Refused with `file_not_deletable`, and offered no **Delete…**: generated
+  images and videos, kept screenshots, saved tool output, recording excerpts and
+  uploads that were never published. They belong to the chat that made them. A
+  generated image's row is also the receipt that stops a repeated turn from
+  generating it, and charging for it, again.
+- Refused with `file_in_use`: a file attached to a chat (each model request reads
+  attachments again), a document or its search chunks, the source of an editable
+  document, a Knowledge source, a kept browser download, a Slack upload on its
+  way, a picture on a decision card that can still be answered, or a file named in
+  stored settings, drafts, queued messages or schedules.
+- A plain link in a message does not hold a file. The message stays as it was.
+  A picture or preview of the file says that it was deleted. A text link becomes
+  plain text with "(deleted or not shared with you)": the link lookup answers the
+  same for both.
+
+Until a migration after 2218 grants the API that routine, no item is `deletable`
+and the route answers `file_deletion_not_available`.
+
+The stored object is recorded in `workspace_deletion_cleanup_outbox` in that
+transaction and removed after the commit by the pass that empties it. A
+`file.deleted` audit event keeps the file's id, audience and size, not its name.
+
 Sites are shared work too. Since migration 0865 anyone with `artifacts:publish`
 who can see a Site manages it like its owner: Site Data and Site SQL,
 publication settings, abuse reports, and taking it down or restoring it. Only an

@@ -230,6 +230,22 @@ them any more. To find them, list the workspace ids under `workspaces/`,
 `editable_artifact_blob_refs.object_reference` still names. There is no command
 for this yet.
 
+## Deleting a published file (2218)
+
+The migration is rolling and needs no configuration. It adds
+`delete_published_file_v1`, which deletes a file a person published to Artifacts,
+and withholds it: the previous release rejects a runtime grant on a routine it
+doesn't know. **Delete…** on files therefore appears once a later migration
+grants it. Until then nothing can delete such a file, as before.
+
+It also replaces `retention_files_named_v1` from 2125, which finds the files that
+chats, turns and schedules name, with a version that gives the same answer without
+collecting every text first. Deleting a member's data uses the same function, in
+the previous release too, and gets the same result sooner. The stored object
+is removed after the commit through `workspace_deletion_cleanup_outbox`, like
+the files of a deleted workspace, so a row there can now belong to a workspace
+that still exists.
+
 ## Azure AI Foundry connections and endpoint request options (2080)
 
 The migration is rolling: it adds two nullable columns (`compatible_auth_header`,

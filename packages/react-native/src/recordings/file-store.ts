@@ -65,6 +65,11 @@ export type FileRecordingChunkStore = RecordingChunkStore & {
   /** The directory one recording's files live in; the native recorder writes its chunks there. */
   directory(recordingId: string): string;
   /**
+   * How many recordings have audio here but details that can't be read, so
+   * `listRecordings` leaves them out.
+   */
+  unreadableRecordings?(): Promise<number>;
+  /**
    * Save what a capture cut short left behind: chunks still being written
    * are kept up to their last whole AAC frame, and every recording's chunk
    * counts cover the chunk files it has. Recordings `skip` names are left alone.
@@ -135,6 +140,17 @@ export function createFileRecordingChunkStore(input: {
         if (recording) recordings.push(recording);
       }
       return recordings;
+    },
+    async unreadableRecordings() {
+      let count = 0;
+      for (const name of await fs.list(root)) {
+        if (await getRecording(name).catch(() => null)) continue;
+        // Without the file the recording was discarded; only leftovers are here.
+        const files = await fs.list(directory(name));
+        if (!files.includes(RECORDING_FILE)) continue;
+        if (files.some((file) => CHUNK.test(file) || PART.test(file))) count += 1;
+      }
+      return count;
     },
     async deleteRecording(recordingId) {
       names.delete(recordingId);
