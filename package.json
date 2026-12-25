@@ -222,7 +222,7 @@
     "metro": "0.82.2",
     "metro-config": "0.82.2",
     "metro-runtime": "0.82.2",
-    "openai": "6.47.0",
+    "openai": "7.80.0",
     "oxc-parser": "0.142.0",
     "playwright": "^1.61.1",
     "postgres": "^3.4.9",
