@@ -745,7 +745,7 @@ const UPDATE_WORD =
 /** Tools that may make something new or write over it. */
 const SAVE_WORD = /^(save|store|put|write|sync|configure|manage)$/;
 /** Tools whose "to" can only be somebody. */
-const MAIL_WORD = /^(g?mail|e?mail|message|draft|forward)s?$/;
+const MAIL_WORD = /^(g?mail|e?mail|message|draft|forward|forwarding|sms|notification|reminder)s?$/;
 const DELIVERS = /^(re)?(send|post|publish|share|forward)$/;
 /** "add_attendees", "set_cc", "guests_remove": changes who gets something. "guest_settings" doesn't. */
 const LIST_CHANGE = "(add|remove|clear|reset|set|update|delete|replace|edit|change)";
@@ -758,7 +758,7 @@ const PEOPLE_LIST = /^((recipient|attendee|guest|invitee|participant|signer)s|b?
 const EVENT_PEOPLE = new Set(["/attendees", "/addAttendees", "/removeAttendees"]);
 /** Others who hear about something or see it. Shown, they say so themselves; left out, nobody knows. */
 const INVOLVED_FIELD = new RegExp(
-  `^(add|remove|notify|share|invite)?(members|users|watchers|followers|subscribers|collaborators|reviewers|viewers|editors|(member|subscriber|collaborator|reviewer)(?=e?mails?|address|ids?)|shared?with)${PERSON_SUFFIX}$`,
+  `^(add|remove|notify|share|invite)?(members|users|assignees|watchers|followers|subscribers|collaborators|reviewers|viewers|editors|(member|assignee|watcher|follower|subscriber|collaborator|reviewer|viewer|editor)(?=e?mails?|address|ids?)|shared?with)${PERSON_SUFFIX}$|^userids$`,
 );
 /** Text that is only addresses, read from its start: a long list says so early. */
 function onlyAddresses(value: unknown): boolean {
@@ -771,6 +771,8 @@ function onlyAddresses(value: unknown): boolean {
 const CONTACT = /[^\s@"'<>/]@[\p{L}\p{N}.-]{1,253}\.\p{L}{2,}|\+\d[\d ().-]{5,}/u;
 /** People named deeper than this are taken as not shown. */
 const PEOPLE_DEPTH = 8;
+/** An argument name longer than this is in no path, or each path under it would repeat it. */
+const PEOPLE_NAME = 256;
 
 const namesNobody = (value: unknown) =>
   value === null ||
@@ -785,22 +787,29 @@ type PeopleArgument = {
   empty: boolean;
   /** Names someone under a field that isn't for recipients: it matters only when its row is left out. */
   other: boolean;
+  /** Under a name too long to look its row up by. */
+  unnamed: boolean;
 };
 
 /** Every argument that names who gets something, wherever the call nests it. */
 function peopleArguments(args: Record<string, unknown>, mails: boolean): PeopleArgument[] {
   const found: PeopleArgument[] = [];
   // `searched`: a "to" above it holds no contact, so nothing in it does either.
-  const open: { value: object; path: string; depth: number; searched: boolean }[] = [
-    { value: args, path: "", depth: 0, searched: false },
-  ];
+  const open: {
+    value: object;
+    path: string;
+    depth: number;
+    searched: boolean;
+    unnamed: boolean;
+  }[] = [{ value: args, path: "", depth: 0, searched: false, unnamed: false }];
   for (let next = open.pop(); next; next = open.pop()) {
     const { value: parent, path: above, depth, searched } = next;
     for (const [name, value] of Object.entries(parent)) {
       const key = Array.isArray(parent) ? "" : plain(name);
       // A sender's own fields and a template's values name no recipient.
       if (SENDER.test(key) || TEMPLATE.test(key)) continue;
-      const deep = depth >= PEOPLE_DEPTH;
+      const unnamed = next.unnamed || name.length > PEOPLE_NAME;
+      const deep = unnamed || depth >= PEOPLE_DEPTH;
       const path = deep ? above : `${above}/${name.replaceAll("~", "~0").replaceAll("/", "~1")}`;
       if (MAIN_PEOPLE_FIELD.test(key) || OTHER_PEOPLE_FIELD.test(key)) {
         // "to" is as often a date, a place or a state; there it is an address
@@ -812,7 +821,7 @@ function peopleArguments(args: Record<string, unknown>, mails: boolean): PeopleA
               (!searched && CONTACT.test(JSON.stringify(value) ?? ""))
             : typeof value !== "boolean" && (typeof value !== "number" || /ids?$/.test(key));
         if (people) {
-          found.push({ path, key, deep, empty: namesNobody(value), other: false });
+          found.push({ path, key, deep, empty: namesNobody(value), other: false, unnamed });
           continue;
         }
       }
@@ -823,11 +832,11 @@ function peopleArguments(args: Record<string, unknown>, mails: boolean): PeopleA
           !namesNobody(value) &&
           (INVOLVED_FIELD.test(key) || (key === "to" && (mails || Array.isArray(value)))))
       ) {
-        found.push({ path, key, deep, empty: false, other: true });
+        found.push({ path, key, deep, empty: false, other: true, unnamed });
         continue;
       }
       if (value !== null && typeof value === "object")
-        open.push({ value, path, depth: depth + 1, searched: searched || key === "to" });
+        open.push({ value, path, depth: depth + 1, searched: searched || key === "to", unnamed });
     }
   }
   return found;
@@ -838,7 +847,12 @@ function changesPeopleByPath(args: Record<string, unknown>): boolean {
   if (typeof args.path !== "string" || /^get$/i.test(String(args.method ?? "").trim()))
     return false;
   const parts = args.path.split(/[?#]/)[0]!.split("/").filter(Boolean);
-  return parts.slice(-2).some((part) => PEOPLE_LIST.test(plain(part)));
+  try {
+    // The server decodes each part before it matches the operation.
+    return parts.slice(-2).some((part) => PEOPLE_LIST.test(plain(decodeURIComponent(part))));
+  } catch {
+    return true;
+  }
 }
 
 /** Each path with everything above it: "/body/to" is under "/body". */
@@ -905,7 +919,8 @@ export function approvalNeedsCard(call: {
     args,
     words.some((word) => MAIL_WORD.test(word)),
   );
-  if (!call.email && named.some(({ path, other }) => other && isCut(path))) return true;
+  if (!call.email && named.some(({ path, other, unnamed }) => other && (unnamed || isCut(path))))
+    return true;
   const people = named.filter(({ other }) => !other);
   if (
     people.some(({ path, key, deep, empty }) => {

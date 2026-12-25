@@ -615,6 +615,10 @@ test("an action that adds, removes or clears people is approved on its card only
     ["reset_attendees", { id: "1" }],
     ["call_change_operation", { method: "PATCH", path: "/me/events/1", body: { attendees: [] } }],
     ["call_change_operation", { method: "DELETE", path: "/events/1/attendees/2" }],
+    ["call_change_operation", { method: "DELETE", path: "/events/1/attendee%73/2" }],
+    ["call_change_operation", { method: "DELETE", path: "/events/1/%zz/2" }],
+    ["update_sms", { id: "1", to: "" }],
+    ["update_notification", { id: "1", to: null }],
     ["call_change_operation", { method: "POST", path: "/events/1/guests?notify=1", body: {} }],
   ];
   for (const [toolName, args, more] of held)
@@ -635,6 +639,10 @@ test("people outside the rows a review keeps hold its Approve back", () => {
     { members: ["U1"] },
     { watchers: ["U1"] },
     { users: ["U1"] },
+    { userIds: ["U1"] },
+    { watcherIds: ["U1"] },
+    { assignees: ["U1"] },
+    { ["x".repeat(300)]: { watchers: ["U1"] } },
     { to: ["U1", "U2"] },
   ])
     expect([cut, needsCard("create_ticket", { ...filler(17), ...cut })]).toEqual([cut, true]);
@@ -744,7 +752,7 @@ test("the server's word holds back the inbox and every notification", () => {
   expect(toolReviewReach(saved("send_email", mail, held)).complete).toBe(false);
 });
 
-test("a deeply nested call or a text of line breaks can't hold the server up", () => {
+test("a deeply nested call, a text of line breaks or a huge name can't hold the server up", () => {
   let nested: unknown = "x".repeat(1_000_000);
   for (let depth = 0; depth < 1_000; depth++) nested = { to: nested };
   const args = { id: "1", ...(nested as Record<string, unknown>) };
@@ -752,6 +760,11 @@ test("a deeply nested call or a text of line breaks can't hold the server up", (
   const start = performance.now();
   approvalNeedsCard({ toolName: "create_record", args, shown: [], all: [] });
   approvalNeedsCard({ toolName: "create_record", args: lines, shown: [], all: [] });
+  const many = Object.fromEntries(
+    Array.from({ length: 3_000 }, (_, at) => [`watchers${at}`, "U1"]),
+  );
+  const long = { ["n".repeat(1_000_000)]: many };
+  approvalNeedsCard({ toolName: "create_record", args: long, shown: [], all: [] });
   expect(performance.now() - start).toBeLessThan(1_500);
   // Someone named far inside is still found.
   expect(needsCard("update_record", { id: "1", to: { to: { to: ann } } })).toBe(true);
