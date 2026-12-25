@@ -1,5 +1,6 @@
 import { z } from "zod";
 import * as primitives from "../primitives";
+import { SessionAvatar } from "../bots";
 import { defineSchema } from "../define-schema";
 import { SessionAutomationWaitSummary } from "../event-triggers";
 import { defineSkillContractSchema } from "../installed-skills/session-skills";
@@ -84,6 +85,10 @@ export const SiteConversationGroup = /* @__PURE__ */ defineSkillContractSchema((
     /** This person pinned the Site in their sidebar. Absent when not pinned. */
     pinned: z.literal(true).optional(),
     pinnedAt: z.string().datetime().nullable().optional(),
+    /** The app's icon. Absent when it has none, or the viewer cannot read the app. */
+    get avatar() {
+      return SessionAvatar.optional();
+    },
   }),
 );
 

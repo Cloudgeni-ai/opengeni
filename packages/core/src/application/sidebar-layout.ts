@@ -326,7 +326,7 @@ async function resolveSidebarLayout(
     apps: [
       ...new Map(
         [...view.apps.values(), ...view.lists.pinned_apps, ...view.lists.recent_apps].map(
-          ({ appId, pinned }) => [appId, { appId, pinned }],
+          ({ appId, pinned, avatar }) => [appId, { appId, pinned, ...(avatar ? { avatar } : {}) }],
         ),
       ).values(),
     ],

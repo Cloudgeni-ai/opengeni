@@ -1,3 +1,4 @@
+import type { SessionAvatar } from "@opengeni/contracts";
 import type { ToolGatewayIdentity } from "./types";
 
 export type WorkspaceArtifactSourceFile = {
@@ -97,6 +98,8 @@ export type WorkspaceArtifact = {
   visibility?: WorkspaceArtifactVisibility;
   /** The person the Site belongs to; only they can change its audience. */
   ownerSubjectId?: string | null;
+  /** How the app looks where it is listed, as for a chat. Absent when it has none. */
+  avatar?: SessionAvatar;
   /** The workspace pinned the app. Only reads of one app say so; lists and older servers don't. */
   pinned?: boolean;
   currentVersion: WorkspaceArtifactVersion | null;
@@ -189,6 +192,8 @@ export type CreateWorkspaceArtifactRequest = {
   requestedTools?: ToolGatewayIdentity[];
   /** Who can see the new Site. Omitted: the whole workspace. */
   visibility?: WorkspaceArtifactVisibility;
+  /** The new app's icon: an emoji, icon or letters on a hue. */
+  avatar?: SessionAvatar | null;
   idempotencyKey: string;
 };
 export type PublishWorkspaceArtifactVersionRequest = {
@@ -198,6 +203,8 @@ export type PublishWorkspaceArtifactVersionRequest = {
   uploadId?: string;
   source?: WorkspaceArtifactSourceBundle;
   requestedTools?: ToolGatewayIdentity[];
+  /** Omitted: the app keeps its icon. Null removes it. */
+  avatar?: SessionAvatar | null;
   expectedCurrentVersionId: string;
   idempotencyKey: string;
 };
@@ -223,5 +230,13 @@ export type UpdateWorkspaceArtifactVisibilityRequest = {
   visibility: WorkspaceArtifactVisibility;
 };
 export type UpdateWorkspaceArtifactVisibilityResponse = {
+  artifact: WorkspaceArtifact;
+};
+/** Set an app's icon, or remove it with null. */
+export type UpdateWorkspaceArtifactAvatarRequest = {
+  /** An emoji, icon or letters on a hue, as for a chat; not an image. */
+  avatar: SessionAvatar | null;
+};
+export type UpdateWorkspaceArtifactAvatarResponse = {
   artifact: WorkspaceArtifact;
 };

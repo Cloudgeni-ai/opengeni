@@ -1,4 +1,5 @@
 import * as primitives from "./primitives";
+import { PortableSessionAvatar, SessionAvatar } from "./bots";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
 import { ToolGatewayIdentity } from "./tool-catalog";
@@ -163,6 +164,12 @@ export const WorkspaceArtifact = /* @__PURE__ */ defineSchema(() =>
     visibility: WorkspaceArtifactVisibility.default("workspace"),
     /** The person the Site belongs to; only they can change its audience. */
     ownerSubjectId: z.string().min(1).max(1024).nullable().default(null),
+    /** How the app looks where it is listed, as for a chat. Absent when it has none. */
+    // A getter, read when parsing: in the web bundle this module's chunk and
+    // the avatar's can import each other, so it may not exist yet while loading.
+    get avatar() {
+      return SessionAvatar.optional();
+    },
     /** The workspace pinned the app. Only reads of one app say so; lists and older servers don't. */
     pinned: primitives.optionalBoolean,
     currentVersion: WorkspaceArtifactVersion.nullable(),
@@ -368,6 +375,10 @@ export const CreateWorkspaceArtifactRequest = /* @__PURE__ */ defineSchema(() =>
       requestedTools: WorkspaceArtifactRequestedTools.optional(),
       /** Who can see the new Site. Omitted: the whole workspace. */
       visibility: WorkspaceArtifactVisibility.optional(),
+      /** The new app's icon: an emoji, icon or letters on a hue. */
+      get avatar() {
+        return PortableSessionAvatar.nullable().optional();
+      },
       idempotencyKey: primitives.string.trim().min(1).max(200),
     })
     .refine((value) => (value.html !== undefined) !== (value.uploadId !== undefined), {
@@ -391,6 +402,10 @@ export const PublishWorkspaceArtifactVersionRequest = /* @__PURE__ */ defineSche
       uploadId: primitives.optionalUuid,
       source: WorkspaceArtifactSourceBundle.optional(),
       requestedTools: WorkspaceArtifactRequestedTools.optional(),
+      /** Omitted: the app keeps its icon. Null removes it. */
+      get avatar() {
+        return PortableSessionAvatar.nullable().optional();
+      },
       expectedCurrentVersionId: primitives.uuid,
       idempotencyKey: primitives.string.trim().min(1).max(200),
     })
@@ -457,6 +472,30 @@ export const UpdateWorkspaceArtifactVisibilityResponse = /* @__PURE__ */ defineS
 );
 export type UpdateWorkspaceArtifactVisibilityResponse = z.infer<
   typeof UpdateWorkspaceArtifactVisibilityResponse
+>;
+
+/** Set an app's icon, or remove it with null. It makes no version. */
+export const UpdateWorkspaceArtifactAvatarRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      /** An emoji, icon or letters on a hue, as for a chat; not an image. */
+      get avatar() {
+        return PortableSessionAvatar.nullable();
+      },
+    })
+    .strict(),
+);
+export type UpdateWorkspaceArtifactAvatarRequest = z.infer<
+  typeof UpdateWorkspaceArtifactAvatarRequest
+>;
+
+export const UpdateWorkspaceArtifactAvatarResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    artifact: WorkspaceArtifact,
+  }),
+);
+export type UpdateWorkspaceArtifactAvatarResponse = z.infer<
+  typeof UpdateWorkspaceArtifactAvatarResponse
 >;
 
 export const WorkspaceArtifactMutationResponse = /* @__PURE__ */ defineSchema(() =>

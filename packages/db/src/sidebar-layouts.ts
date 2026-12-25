@@ -2,7 +2,9 @@
 // workspace default (subject_id NULL) and each person's own changes on top,
 // as JSON the API validates, with a compare-and-set revision. Presentation
 // only: the API resolves every app against the reader's own access.
+import type { SessionAvatar } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
+import { appAvatarField } from "./app-avatar";
 import { withRlsContext, withWorkspaceSubjectRls, type Database } from "./database";
 import type { WorkspaceArtifactViewer } from "./workspace-artifacts";
 
@@ -110,7 +112,12 @@ export async function writeSidebarLayout(
   });
 }
 
-export type SidebarAppSummary = { appId: string; title: string; pinned: boolean };
+export type SidebarAppSummary = {
+  appId: string;
+  title: string;
+  pinned: boolean;
+  avatar?: SessionAvatar;
+};
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -144,8 +151,13 @@ export async function readSidebarApps(
     and (a.visibility = 'workspace_shared'${
       viewerSubject === null ? sql`` : sql` or a.owner_subject_id = ${viewerSubject}::text`
     })`;
-  type AppRow = { id: string; title: string; pinned: boolean };
-  const summary = (row: AppRow) => ({ appId: row.id, title: row.title, pinned: row.pinned });
+  type AppRow = { id: string; title: string; avatar: unknown; pinned: boolean };
+  const summary = (row: AppRow): SidebarAppSummary => ({
+    appId: row.id,
+    title: row.title,
+    pinned: row.pinned,
+    ...appAvatarField(row.avatar),
+  });
   const isPinned = sql`exists (select 1
     from opengeni_private.list_artifact_pins(${scope.accountId}::uuid, ${scope.workspaceId}::uuid) pin
     where pin.kind = 'site' and pin.artifact_id = a.id::text) as pinned`;
@@ -155,11 +167,11 @@ export async function readSidebarApps(
     async (tx) => {
       const [byId, pinned] = await Promise.all([
         ids.length
-          ? tx.execute(sql`select a.id::text as id, a.title, ${isPinned} from workspace_artifacts a
+          ? tx.execute(sql`select a.id::text as id, a.title, a.avatar, ${isPinned} from workspace_artifacts a
               where ${visible} and a.id = any(${`{${ids.join(",")}}`}::uuid[])`)
           : Promise.resolve([]),
         input.pinnedLimit > 0
-          ? tx.execute(sql`select a.id::text as id, a.title, true as pinned from workspace_artifacts a
+          ? tx.execute(sql`select a.id::text as id, a.title, a.avatar, true as pinned from workspace_artifacts a
               join opengeni_private.list_artifact_pins(${scope.accountId}::uuid, ${scope.workspaceId}::uuid) pins
                 on pins.kind = 'site' and pins.artifact_id = a.id::text
               where ${visible}
@@ -185,7 +197,7 @@ export async function readSidebarApps(
           viewerSubject,
           async (tx) =>
             rows<AppRow>(
-              await tx.execute(sql`select a.id::text as id, a.title, ${isPinned} from (
+              await tx.execute(sql`select a.id::text as id, a.title, a.avatar, ${isPinned} from (
                   select touched.site_id, max(touched.at) as at from (
                     select o.site_id, o.opened_at as at from site_opens o
                     where o.workspace_id = ${scope.workspaceId}::uuid and o.subject_id = ${viewerSubject}

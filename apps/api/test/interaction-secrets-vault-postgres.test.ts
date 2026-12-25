@@ -30,6 +30,7 @@ import {
   loadVaultPasskeys,
   setSecretApprovalRules,
   setSessionVaultPolicy,
+  updatePasskeySignCount,
   updateVault,
   upsertVaultItem,
   type DbClient,
@@ -942,6 +943,64 @@ describe.skipIf(withoutDatabase).each(["item by item", "in one call"])(
         kept,
       );
       expect(asked).toBe(1);
+    });
+
+    test("a second copy here is archived once the vault's copy has the higher count", async () => {
+      if (!client) return;
+      const { db, principal, context, host, vault, logged, ...user } = await chosenVaultUser();
+      await user.choose();
+      const store = user.newStore();
+      const savePasskey = host.savePasskey!.bind(host);
+      // Saved there, but the answer never came: both copies exist.
+      host.savePasskey = async (...args) => {
+        await savePasskey(...args);
+        throw new VaultProviderError("provider_unavailable", "no answer");
+      };
+      const fresh = { ...credential, rpId: "example.test", credentialId: "+/9hbGljZQ==" };
+      const input = { credential: fresh, origin: "https://app.example.test" };
+      const { itemId: here } = await store.saveRegistered(principal, input);
+      // Another passkey here has nothing to do with it.
+      host.savePasskey = async () => {
+        throw new VaultProviderError("provider_unavailable", "no answer");
+      };
+      const { itemId: other } = await store.saveRegistered(principal, {
+        credential: { ...fresh, credentialId: "LV9ib2I", userName: "bob" },
+        origin: input.origin,
+      });
+      const hosted = async () => (await user.hostedPasskeys()).map(({ id }) => id).sort();
+      expect(await hosted()).toEqual([here!, other!].sort());
+      await updatePasskeySignCount(db, context, { itemId: here!, count: 7 });
+      const { items } = await listVaultItems(db, context, { vaultId: vault.id });
+      const { id: there } = items.find(({ name }) => name === "Site")!;
+      const again = async () =>
+        await store.finishRegistered!(principal, { ...input, itemId: there });
+
+      const readPasskeys = host.readPasskeys!.bind(host);
+      const refusals: Array<NonNullable<typeof host.readPasskeys>> = [
+        async () => {
+          throw new VaultProviderError("provider_unavailable", "no answer");
+        },
+        async () => [],
+        async (...args) =>
+          (await readPasskeys(...args)).map((passkey) => ({ ...passkey, privateKey: "another" })),
+      ];
+      for (const refusal of refusals) {
+        host.readPasskeys = refusal;
+        expect(await again()).toEqual({ itemId: there });
+        expect(await hosted()).toEqual([here!, other!].sort());
+        expect(logged.at(-1)!.event).toBe("browser.passkey.second_copy_kept");
+      }
+      host.readPasskeys = readPasskeys;
+
+      expect(await again()).toEqual({ itemId: there });
+      expect(await hosted()).toEqual([other!]);
+      const ctx = { connectionId: null, budget: createProviderCallBudget(10) };
+      const [site] = (await host.listItems(ctx, "mine")).filter(({ name }) => name === "Site");
+      expect(await readPasskeys(ctx, "mine", site!.externalItemId)).toMatchObject([
+        { signCount: 7 },
+      ]);
+      expect(await again()).toEqual({ itemId: there });
+      expect(await hosted()).toEqual([other!]);
     });
 
     test("a login that asks before each use gets no new passkey, so the browser keeps it", async () => {

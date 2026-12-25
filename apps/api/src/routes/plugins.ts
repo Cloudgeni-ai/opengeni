@@ -43,7 +43,12 @@ import {
   type ApiRouteDeps,
   type GitHubSkillSourceClient,
 } from "@opengeni/core";
-import { skillInstallerActor, skillRemovalActor } from "./skill-install-authority";
+import { organizationSkillInstallPolicy } from "../http/person-present";
+import {
+  skillInstallerActor,
+  skillInstallRefusal,
+  skillRemovalActor,
+} from "./skill-install-authority";
 import {
   buildConnectionTokenResolver,
   CapabilityComponentVersionConflictError,
@@ -227,6 +232,7 @@ export function registerPluginRoutes(
       });
     const resolved = await resolvePluginPackage({
       skillActor: () => skillInstallerActor(access),
+      skillInstallPolicy: organizationSkillInstallPolicy(c, grant),
       deps,
       github,
       transport,
@@ -360,6 +366,8 @@ export function registerPluginRoutes(
           message: `Plugin component ${activeComponentKey} would change an integration that is already set up. Only an admin can install this plugin.`,
         });
       if (error instanceof HTTPException) throw error;
+      const refusal = skillInstallRefusal(error);
+      if (refusal) throw refusal;
       if (error instanceof CapabilityComponentVersionConflictError) {
         throw new HTTPException(409, {
           message: `Plugin component ${activeComponentKey} is pinned to another version by an installed owner. Update or remove that owner before retrying with the same idempotency key.`,
@@ -446,6 +454,7 @@ async function resolvePluginPackage(input: {
   workspaceId: string;
   subjectId: string;
   skillActor?: () => SkillActor;
+  skillInstallPolicy?: ReturnType<typeof organizationSkillInstallPolicy>;
   url: string;
   /** A member's install: every component is create only (see installApiIntegration). */
   memberCreate?: boolean;
@@ -533,6 +542,7 @@ async function resolvePluginPackage(input: {
           );
           const installed = await installPortableSkill(input.deps.db, {
             skillActor: input.skillActor(),
+            ...input.skillInstallPolicy,
             accountId: input.accountId,
             workspaceId: input.workspaceId,
             subjectId: input.subjectId,

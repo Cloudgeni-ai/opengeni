@@ -50,6 +50,7 @@ export function BundlesSection({
   workspaceId,
   connections,
   canManage,
+  canUpdateOrganizationSkills = false,
   canManagePlugins = canManage,
   canInstallPlugins = canManagePlugins,
   canUpdatePlugins = canManagePlugins,
@@ -86,6 +87,8 @@ export function BundlesSection({
   connections: ConnectionMetadata[] | null;
   /** Skill authority: install, update and remove imported Skills (documents:manage). */
   canManage: boolean;
+  /** Owners and admins of the organization update the Skills that belong to it. */
+  canUpdateOrganizationSkills?: boolean;
   /** Remove plugins (members, connections:write); defaults to canManage. */
   canManagePlugins?: boolean;
   /** Install a plugin that is not installed yet; defaults to canManagePlugins. */
@@ -108,6 +111,7 @@ export function BundlesSection({
     workspaceId,
     connections,
     canManage,
+    canUpdateOrganizationSkills,
     canManagePlugins: canInstallPlugins,
     publicSkillSources,
     onChanged,
@@ -158,6 +162,7 @@ export function BundlesSection({
         importedSkillBundleRow(skill, {
           canManage,
           canUpdate: publicSkillSources,
+          canUpdateOrganizationSkills,
           busy: source.busyKey === `skill:${skill.capabilityId}`,
           onUpdate: () => leaveSheet(() => source.updateSkill(skill)),
           onRemove: () => leaveSheet(() => source.removeSkill(skill)),
@@ -188,6 +193,7 @@ export function BundlesSection({
     canManagePlugins,
     canUpdatePlugins,
     publicSkillSources,
+    canUpdateOrganizationSkills,
   ]);
 
   // Skills are team content (documents:manage); plugins are added by members too.

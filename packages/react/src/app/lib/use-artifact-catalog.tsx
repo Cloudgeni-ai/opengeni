@@ -5,6 +5,7 @@ import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import { artifactKey, type ArtifactCatalogFilters } from "./artifact-catalog";
 import { artifactCatalogs, type CachedArtifactCatalog } from "./artifact-catalog-cache";
 import { retainArtifactsAfterRefreshFailure } from "./artifact-refresh";
+import { withAppChange, type AppChange } from "./app-change";
 
 const FRESH_FOR_MS = 30_000;
 const MAX_CACHED_QUERIES = 40;
@@ -216,13 +217,15 @@ export function useArtifactCatalog(
       await requests.refresh?.();
     },
     loadMore: () => void load(true),
-    /** Shows an app's pin the server just saved, also when the refresh after it fails. */
-    showAppPin: (id: string, pinned: boolean) => {
-      const withPin = (items: ArtifactCatalogItem[]) =>
-        items.map((item) => (item.kind === "site" && item.id === id ? { ...item, pinned } : item));
+    /** Shows an app's pin or icon the server just saved, also when the refresh after it fails. */
+    showAppChange: (change: AppChange) => {
+      const changed = (items: ArtifactCatalogItem[]) =>
+        items.map((item) =>
+          item.kind === "site" && item.id === change.appId ? withAppChange(item, change) : item,
+        );
       if (requests.shown)
-        requests.shown = { ...requests.shown, items: withPin(requests.shown.items) };
-      setState((shown) => shown && { ...shown, items: withPin(shown.items) });
+        requests.shown = { ...requests.shown, items: changed(requests.shown.items) };
+      setState((shown) => shown && { ...shown, items: changed(shown.items) });
     },
   };
 }

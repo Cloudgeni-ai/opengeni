@@ -117,6 +117,7 @@ import {
 } from "../lib/site-live-version";
 import { useSessionListHintRefresh } from "../lib/use-session-list-hint-refresh";
 import { cn } from "../lib/utils";
+import { AppAvatar } from "../components/artifacts/app-avatar";
 import { useWindowBarCarriesBack, useWindowBarTitle } from "../../ui/window-bar-title";
 import { WindowBarEndControls } from "../components/window-bar";
 
@@ -531,6 +532,9 @@ export function SiteViewRoute({
               <>
                 {layout.position === "left" ? showChatButton : null}
                 {backControl}
+                {artifact ? (
+                  <AppAvatar app={artifact} workspaceId={workspaceId} size="sm" className="mr-1" />
+                ) : null}
                 {titleNode}
               </>
             )}

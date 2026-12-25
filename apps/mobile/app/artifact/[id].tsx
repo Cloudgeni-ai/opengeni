@@ -2,6 +2,7 @@ import {
   Button,
   fontStyle,
   IconButton,
+  SessionHeaderTitle,
   useNativeTimelineTheme,
 } from "@opengeni/react-native/timeline";
 import { isDeletedArtifactError } from "@opengeni/react-native/timeline/previews";
@@ -250,10 +251,21 @@ function ArtifactViewer() {
     [menuKey, share, busy],
   );
 
+  // An app with an icon shows it beside its name, as a chat does.
+  const appTitle = item?.avatar
+    ? themed(
+        <SessionHeaderTitle
+          title={item.title}
+          status={null}
+          avatar={{ avatar: item.avatar, name: item.title, workspaceId, seed: item.id }}
+        />,
+      )
+    : null;
   const header = (
     <Stack.Screen
       options={{
         title: item?.title ?? params.title ?? "",
+        ...(appTitle ? { headerTitle: () => appTitle } : {}),
         headerStyle: { backgroundColor: c.bg },
         headerTintColor: c.fg,
         headerShadowVisible: false,

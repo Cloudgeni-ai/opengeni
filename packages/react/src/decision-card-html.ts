@@ -85,7 +85,33 @@ const edited=new Set(SAVED?Object.keys(SAVED):[]);
 let hand=-Infinity,before=null,sent='';
 const tidy=text=>(text||'').trim().replace(/\\s+/g,' ');
 const BOX=/^(checkbox|radio)$/;
-const named=f=>tidy(f.getAttribute('aria-label')||f.labels?.[0]?.querySelector('[data-name]')?.textContent||(f.labels?.[0]?[...f.labels[0].childNodes].filter(n=>!(n instanceof Element)||!n.matches('input,select,textarea,output,.text-muted')).map(n=>n.textContent).join(' '):''));
+// A label's words as they stand on the page: a new line there is a comma here, and
+// elements side by side don't run together. Next to text only the page's own spaces count.
+const FIELD='input,select,textarea,output,script,style',SMALL=',small,.text-small,.text-muted';
+const words=(node,skip)=>[...node.childNodes].map(n=>{
+  if(n.nodeType===3)return n.data.replace(/\\s+/g,' ');
+  if(!(n instanceof Element)||n.matches(skip))return ' ';
+  const display=getComputedStyle(n).display,inline=/^(inline|contents)/.test(display);
+  const edge=beside=>!inline?'\\n':beside instanceof Element&&!n.matches('sup,sub')?' ':'';
+  return n.matches('br')?'\\n':display==='none'?'':edge(n.previousSibling)+words(n,skip)+edge(n.nextSibling);
+}).join('');
+const line=text=>tidy(text.split('\\n').map(tidy).filter(Boolean).reduce((all,next)=>all+(!all||/[:;,.!?(\\u2013-]$/.test(all)||next.startsWith('(')?' ':', ')+next,'').replace(/\\( *\\)/g,'').replace(/ ([,.;:!?)])/g,'$1').replace(/[\\s:,]+$/,''));
+// An output that comes first in a label takes it from the control it tells about.
+const labelOf=f=>{const around=f.closest('label');return f.labels?.[0]??(around?.control?.matches('output')?around:null)};
+const called=(f,brief)=>{
+  const label=labelOf(f),own=label?.querySelector('[data-name]'),given=tidy(f.getAttribute('aria-label'))||own&&line(words(own,FIELD));
+  if(given||!label)return given||'';
+  const whole=line(words(label,FIELD)),short=brief?line(words(label,FIELD+SMALL)):'';
+  return short&&whole.startsWith(short)?short:whole;
+};
+// The small text after a name isn't said, unless it tells two of them apart.
+let names=new Map();
+const nameAll=all=>{
+  const by=new Map();names=new Map();
+  for(const f of all){const short=called(f,true);by.set(short,[...(by.get(short)||[]),f])}
+  for(const [short,same] of by)for(const f of same)names.set(f,same.length<2?short:called(f,false));
+};
+const named=f=>names.get(f)??'';
 const DATES={date:{dateStyle:'medium'},month:{year:'numeric',month:'long'},'datetime-local':{dateStyle:'medium',timeStyle:'short'}};
 const shown=f=>{const own=f.dataset.says??f.getAttribute('aria-valuetext');if(own!=null)return tidy(own);if(!f.value)return '';const how=DATES[f.type],at=how&&new Date(f.valueAsNumber);return at&&!isNaN(at)?at.toLocaleString(undefined,{...how,timeZone:'UTC'}):tidy(f.value)};
 // How far a slider is, for its track.
@@ -94,6 +120,7 @@ const groups=()=>{const by=new Map();for(const f of fields())by.set(f.name,[...(
 const mixed=all=>all.length>1&&!(BOX.test(all[0].type)&&all.every(f=>f.type===all[0].type));
 const read=()=>{
   fill();
+  nameAll(fields());
   const controls=[];
   for(const [name,all] of groups()){
     const f=all[0],base={name,label:named(f),value:f.value,says:'',on:[],off:[]};

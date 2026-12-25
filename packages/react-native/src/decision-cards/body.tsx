@@ -361,7 +361,6 @@ function Rows({ rows, border }: { rows: { label: string; value: string }[]; bord
               fontSize: 15,
               lineHeight: 21,
               color: c.fg,
-              fontVariant: ["tabular-nums"],
             }}
           >
             {value}

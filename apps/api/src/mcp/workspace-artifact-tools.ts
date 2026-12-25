@@ -55,6 +55,7 @@ import {
   projectWorkspaceArtifactMutationProvenance,
   projectWorkspaceArtifactVersionProvenance,
 } from "../workspace-artifact-provenance";
+import { AppAvatarInput, avatarFromToolInput } from "./session-profile-tools";
 import { ToolArgumentError } from "./tool-refusal";
 import { type JsonResult, UUID_TARGET, authorizeFirstPartySession } from "./tool-support";
 
@@ -183,6 +184,7 @@ const artifactsCreateInput = {
     )
     .max(WORKSPACE_ARTIFACT_REQUESTED_TOOLS_MAX)
     .optional(),
+  avatar: AppAvatarInput,
   visibility: z4.enum(["private", "workspace"]).optional(),
   idempotencyKey: z4.string().min(1).max(200),
 };
@@ -192,6 +194,7 @@ const artifactsPublishInput = {
   expectedCurrentVersionId: z4.string().uuid(),
   title: z4.string().min(1).max(120).optional(),
   description: z4.string().max(2000).nullable().optional(),
+  avatar: AppAvatarInput,
   html: z4.string().min(1).max(WORKSPACE_ARTIFACT_HTML_MAX_UTF8_BYTES).optional(),
   uploadId: z4.string().uuid().optional(),
   source: z4
@@ -449,11 +452,13 @@ export function registerWorkspaceArtifactTools(
       html,
       source,
       requestedTools,
+      avatar,
       visibility,
       idempotencyKey,
       uploadId,
     }) => {
       await authorize();
+      const exactAvatar = avatarFromToolInput(avatar);
       const audience = await resolveNewSiteAudience({
         db: deps.db,
         settings: deps.settings,
@@ -476,6 +481,7 @@ export function registerWorkspaceArtifactTools(
                 requestedSlug: slug ?? null,
                 title,
                 description: description ?? null,
+                ...(exactAvatar !== undefined ? { avatar: exactAvatar } : {}),
                 ...audience,
                 ...prepared,
                 ...provenance(idempotencyKey, "artifacts_create"),
@@ -504,9 +510,11 @@ export function registerWorkspaceArtifactTools(
       uploadId,
       source,
       requestedTools,
+      avatar,
       idempotencyKey,
     }) => {
       await authorize();
+      const exactAvatar = avatarFromToolInput(avatar);
 
       const braked = await sitePlatformBrakeToolRefusal(() =>
         requireSiteVersionPublishOpen(
@@ -528,6 +536,7 @@ export function registerWorkspaceArtifactTools(
                 expectedCurrentVersionId,
                 ...(title !== undefined ? { title } : {}),
                 ...(description !== undefined ? { description } : {}),
+                ...(exactAvatar !== undefined ? { avatar: exactAvatar } : {}),
                 ...prepared,
                 ...provenance(idempotencyKey, "artifacts_publish"),
               }),

@@ -88,6 +88,8 @@ export type SkillImportPreview = {
   warnings: string[];
   installed: boolean;
   installationVersion: number | null;
+  /** The installed Skill belongs to the whole organization: its owners and admins update it. */
+  belongsToOrganization?: boolean | undefined;
 };
 
 export type InstallSkillRequest = {
@@ -149,6 +151,8 @@ export type InstalledSkillSummary = {
   installedAt: string;
   updatedAt: string;
   owners: CapabilityComponentOwner[];
+  /** The Skill belongs to the whole organization: its owners and admins update it. */
+  belongsToOrganization?: boolean | undefined;
 };
 
 export type ListInstalledSkillsResponse = {

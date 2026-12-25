@@ -95,6 +95,7 @@ export function CapabilitiesView({
   connectionsRetryable,
   integrationAccess,
   canManageSkills,
+  canUpdateOrganizationSkills,
   teamsBot,
   slackBotMode,
   integrations,
@@ -135,6 +136,7 @@ export function CapabilitiesView({
   connectionsRetryable: boolean;
   integrationAccess: { add: boolean; manage: boolean; change: boolean };
   canManageSkills: boolean;
+  canUpdateOrganizationSkills: boolean;
   teamsBot: IntegrationAdapter & { visible: boolean; sections: ReactNode };
   slackBotMode: boolean;
   integrations: { dialogs: ReactNode; model: IntegrationViewModel }[];
@@ -367,6 +369,7 @@ export function CapabilitiesView({
         canManageSocial={canManageSocial}
         socialSetupAvailable={selectedSocialSetupAvailable}
         canManageSkills={canManageSkills}
+        canUpdateOrganizationSkills={canUpdateOrganizationSkills}
         canTurnOnOrOff={integrationAccess.change}
         onAction={(action) => void handleAction(action)}
         onConnectAccount={() => setAccountConnectOpen(true)}
@@ -912,6 +915,7 @@ export function CapabilitiesView({
                       workspaceId={workspaceId}
                       connections={connections}
                       canManage={canManageSkills}
+                      canUpdateOrganizationSkills={canUpdateOrganizationSkills}
                       canManagePlugins={integrationAccess.manage}
                       canInstallPlugins={integrationAccess.add}
                       canUpdatePlugins={integrationAccess.change}

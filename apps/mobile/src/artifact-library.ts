@@ -124,6 +124,7 @@ export async function loadArtifactItem(
       status: artifact.status,
       ...(artifact.visibility ? { visibility: artifact.visibility } : {}),
       ...(artifact.pinned !== undefined ? { pinned: artifact.pinned } : {}),
+      ...(artifact.avatar ? { avatar: artifact.avatar } : {}),
       ...(artifact.currentVersion ? { versionId: artifact.currentVersion.id } : {}),
     };
   } else if (kind === "file" || kind === "image") {

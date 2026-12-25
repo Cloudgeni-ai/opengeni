@@ -26,6 +26,7 @@ import {
   readProviderItemInventory,
   type ProviderCallBudget,
   type ProviderWriteField,
+  type ProviderPasskey,
   type VaultProvider,
   type VaultProviderContext,
   type VaultProviderRegistry,
@@ -636,9 +637,11 @@ export async function writeProviderVaultItemOutcome(
     change: ProviderItemChange;
     /** Receives the names of fields whose values were generated. */
     generated?: string[];
+    /** Passkeys a new login gets with it; the vault's provider must save them. */
+    passkeys?: readonly ProviderPasskey[];
   },
-): Promise<ProviderWriteOutcome> {
-  const { vault, existing, change } = input;
+): Promise<ProviderWriteOutcome & { providerItemRef: string }> {
+  const { vault, existing, change, passkeys = [] } = input;
   assertProviderVaultWritable(vault);
   const type = change.type ?? existing?.type ?? "login";
   if (type === "passkey") {
@@ -711,6 +714,7 @@ export async function writeProviderVaultItemOutcome(
       websites,
       ...(unchanged ? { unchanged } : {}),
       fields,
+      ...(passkeys.length > 0 ? { passkeys } : {}),
     });
   } catch (error) {
     return await mutationFailure(
@@ -720,7 +724,9 @@ export async function writeProviderVaultItemOutcome(
       existing ? `the change to ${name}` : `saving ${name}`,
     );
   }
-  return await refreshAndFind(deps, vault, storableProviderRef(written.externalItemId));
+  const providerItemRef = written.externalItemId;
+  const outcome = await refreshAndFind(deps, vault, storableProviderRef(providerItemRef));
+  return { ...outcome, providerItemRef };
 }
 
 /** Thrown when a confirmed provider write is not listed yet: it must not be saved again. */

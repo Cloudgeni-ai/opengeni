@@ -313,11 +313,14 @@ function deniedMessage(meta: SecretResolutionMeta): string {
  * Choose one candidate per reference (§10B.2): drop archived items, keep the
  * lowest tier, prefer names over aliases; more than one remaining target is
  * ambiguous and returns ready references to choose from.
+ * With `wholeItem`, the caller acts on the item, not on a value in it, so an
+ * item without a primary field (a passkey) is chosen too.
  */
 export function chooseSecretCandidate(
   reference: SecretReference,
   candidates: readonly SecretReferenceCandidate[],
   meta: SecretResolutionMeta,
+  options: { wholeItem?: boolean } = {},
 ): { candidate: SecretReferenceCandidate } | { failure: SecretReferenceFailure } {
   const live = candidates.filter((candidate) => !candidate.archived);
   if (live.length === 0) {
@@ -351,6 +354,7 @@ export function chooseSecretCandidate(
     };
   }
   const candidate = [...targets.values()][0]!;
+  if (candidate.missing === "primary_field" && options.wholeItem) return { candidate };
   if (candidate.missing === "primary_field") {
     return {
       failure: {

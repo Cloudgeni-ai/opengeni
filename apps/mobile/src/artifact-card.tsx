@@ -1,5 +1,10 @@
 import type { OpenGeniText } from "@opengeni/react/messages";
-import { fontStyle, Icon, useNativeTimelineTheme } from "@opengeni/react-native/timeline";
+import {
+  fontStyle,
+  Icon,
+  SessionAvatar,
+  useNativeTimelineTheme,
+} from "@opengeni/react-native/timeline";
 import type {
   ArtifactCatalogItem,
   ChatClient,
@@ -561,7 +566,17 @@ export const ArtifactCard = memo(function ArtifactCard({
           {item.title}
         </Text>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-          <Icon name={ARTIFACT_KIND_ICON[item.kind]} size={13} color={c["fg-subtle"]} />
+          {item.avatar ? (
+            <SessionAvatar
+              avatar={item.avatar}
+              name={item.title}
+              workspaceId={workspaceId}
+              seed={item.id}
+              size="xs"
+            />
+          ) : (
+            <Icon name={ARTIFACT_KIND_ICON[item.kind]} size={13} color={c["fg-subtle"]} />
+          )}
           <Text
             numberOfLines={1}
             style={{ ...fontStyle(theme), flexShrink: 1, fontSize: 13, color: c["fg-muted"] }}

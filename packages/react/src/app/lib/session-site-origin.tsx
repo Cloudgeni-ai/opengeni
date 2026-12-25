@@ -1,6 +1,11 @@
 import type { Session } from "../types";
-import type { SessionListEntry } from "@opengeni/sdk";
-export type SessionSiteOrigin = { siteId: string; title: string };
+import type { SessionAvatar, SessionListEntry } from "@opengeni/sdk";
+export type SessionSiteOrigin = {
+  siteId: string;
+  title: string;
+  /** The app's icon, on its row in the Sessions list. */
+  avatar?: SessionAvatar | undefined;
+};
 export function sessionSiteOrigin(
   session: Pick<Session, "metadata"> | Pick<SessionListEntry, "siteOrigin">,
 ): SessionSiteOrigin | null {

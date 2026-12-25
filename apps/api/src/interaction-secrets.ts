@@ -71,6 +71,7 @@ export interface InteractionPasskeyStore {
   ): Promise<{ itemId: string | null }>;
   /** Finish a save that stopped halfway, as when the API restarted: the
    * passkey is on `itemId`, but may still belong in the vault the person chose.
+   * If it is in a password manager already, a second copy here is archived.
    * Answers with the item it is on now, like `saveRegistered`. */
   finishRegistered?(
     principal: AttemptSecretPrincipal,

@@ -16,7 +16,7 @@ import { ArtifactLibrary, type ArtifactItemExtras } from "../components/artifact
 import { AvailableApps } from "../components/artifacts/available-apps";
 import { ArtifactSessionPage } from "../components/session/artifact-session-page";
 import { useAppContext } from "../app-context";
-import { updatePin, useAppPinChanges } from "../lib/app-pins";
+import { updatePin, useAppChanges } from "../lib/app-pins";
 import { artifactLibraryFilters, artifactLibrarySearch } from "../lib/artifact-library-navigation";
 import type { ArtifactCatalogFilters } from "../lib/artifact-catalog";
 import { listSearchKey, useListScrollPosition, useListSearch } from "../lib/list-search";
@@ -168,8 +168,8 @@ function AppsPage({
     invalidateArtifactCatalog,
   );
   const canCreate = hasWorkspacePermission(context.accessContext, workspaceId, "sessions:create");
-  useAppPinChanges(workspaceId, async (change) => {
-    catalog.showAppPin(change.appId, change.pinned);
+  useAppChanges(workspaceId, async (change) => {
+    catalog.showAppChange(change);
     invalidateAfterMutation();
     await catalog.refresh();
   });

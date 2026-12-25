@@ -386,6 +386,15 @@ for (const [engine, launch] of Object.entries(engines)) {
       expect(await again!.getByLabel("Other").inputValue()).toBe("Kari");
     }, 180_000);
 
+    test("names read as they stand on the page", async () => {
+      await open(
+        `<label class="form-check"><input class="form-check-input" type="checkbox" name="fjord" checked><span class="form-check-label">Fjord Hotell<br><span class="text-small">412,000 kr</span></span></label>
+        <label class="form-label">Deposit: <output>30 %</output><input type="range" name="deposit" value="30" data-says="30 %"></label>
+        <label style="display:flex;justify-content:space-between"><b>Rent</b><i>12,000 kr per m<sup>2</sup></i><input type="checkbox" name="rent" checked></label>`,
+      );
+      await page.getByText("Fjord Hotell. Deposit 30 %. Rent, 12,000 kr per m2").waitFor();
+    }, 180_000);
+
     test("a long list can be read to its end before answering", async () => {
       const suppliers = Array.from({ length: 41 }, (_, at) => at + 1);
       await open(

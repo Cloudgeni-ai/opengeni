@@ -127,7 +127,9 @@ it also signs in from Bitwarden's own apps and browser extension.
   else to a new login. It is saved in the person's Private vault first, and
   archived there only after it has been read back from the chosen vault. If that
   vault refuses it or can't be reached, it stays in Private with the reason. If
-  the turn ends halfway, it can be in both places; **Move** then puts that right.
+  the turn ends halfway, it can be in both places. **Move** puts that right, and
+  so does the same browser once it has loaded the vault's copy: that copy gets the
+  higher sign-in count and is read back before the Private one is archived.
 - **Existing ones.** **Move** takes a passkey from an Opengeni vault to a
   connected one with the same credential ID, user handle and sign count. The
   original is archived only after the copy has been read back. A passkey can't
@@ -618,6 +620,12 @@ A connected destination does not get the item's expiry date or chosen primary
 field; those stay with the original.
 A passkey item only moves, and only to a vault that
 [saves passkeys](#saving-passkeys-in-a-password-manager).
+A login that holds a passkey moves together with it, to another such vault: both
+are saved in one write, and the original is archived only after the passkey has
+been read back. Any other vault refuses the move before anything is copied,
+Opengeni's own included, since they keep passkeys as items of their own. A copy
+leaves the passkey on the original. Opengeni can't see a passkey on a 1Password
+login, so a move leaves it on the archived original.
 Moving also requires recoverable removal at the source. These operations
 are not a transaction across providers. For a versioned connected source,
 Opengeni first checks that its synced field list matches the provider's current

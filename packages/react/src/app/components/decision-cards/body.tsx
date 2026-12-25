@@ -218,7 +218,7 @@ function Rows(props: {
           )}
         >
           <dt className="text-[13px] text-og-fg-muted">{label}</dt>
-          <dd className="m-0 text-[15px] break-words text-og-fg tabular-nums">{value}</dd>
+          <dd className="m-0 text-[15px] break-words text-og-fg">{value}</dd>
         </div>
       ))}
     </dl>
