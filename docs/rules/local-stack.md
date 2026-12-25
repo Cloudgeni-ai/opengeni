@@ -21,15 +21,7 @@ Manual equivalent for the default `local` sandbox (the Docker sandbox needs `bun
    ```bash
    bun install
    ```
-2. Start infrastructure:
-
-   ```bash
-   docker compose up -d postgres nats temporal garage
-   bun scripts/dev-native-storage.ts provision .
-   bun run db:migrate
-   bun run db:provision-roles
-   ```
-3. Copy `.env.example` to `.env` and configure at least:
+2. Copy `.env.example` to `.env` if it is missing (the next steps read it) and configure at least:
 
    - `OPENGENI_DATABASE_URL`
    - `OPENGENI_NATS_URL`
@@ -38,6 +30,14 @@ Manual equivalent for the default `local` sandbox (the Docker sandbox needs `bun
    - OpenAI or Azure OpenAI credentials
    - `OPENGENI_SANDBOX_BACKEND` (see [`sandboxes.md`](sandboxes.md) for the full backend list; `local` is the default for local dev)
    - sandbox preparation profiles / env allowlist when needed
+3. Start infrastructure:
+
+   ```bash
+   docker compose up -d postgres nats temporal garage
+   bun scripts/dev-native-storage.ts provision .
+   bun run db:migrate
+   bun run db:provision-roles
+   ```
 4. Start long-running processes in separate terminals:
 
    ```bash

@@ -206,6 +206,7 @@ Use this when you want separate terminals for each long-running process:
 
 ```bash
 bun install
+test -f .env || cp .env.example .env
 docker compose up -d postgres nats temporal garage
 bun scripts/dev-native-storage.ts provision .
 bun run db:migrate
