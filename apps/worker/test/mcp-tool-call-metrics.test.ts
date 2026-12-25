@@ -5,6 +5,7 @@ import {
   MCP_LIFECYCLE_PHASES,
   MCP_LIFECYCLE_POLICIES,
   MCP_TOOL_CALL_OUTCOMES,
+  MCP_TOOL_CALL_GROUP_RESULTS,
   MCP_TOOL_CHAT_GROUPS,
   MCP_TOOL_SERVER_GROUPS,
 } from "@opengeni/runtime";
@@ -90,7 +91,11 @@ test("tool calls are counted by fixed groups that exist before the first call", 
     const lines = (await observability.prometheusMetrics())
       .split("\n")
       .filter((line) => line.startsWith("opengeni_mcp_tool_calls_by_group_total{"));
-    expect(lines).toHaveLength(MCP_TOOL_SERVER_GROUPS.length * MCP_TOOL_CHAT_GROUPS.length * 2);
+    expect(lines).toHaveLength(
+      MCP_TOOL_SERVER_GROUPS.length *
+        MCP_TOOL_CHAT_GROUPS.length *
+        MCP_TOOL_CALL_GROUP_RESULTS.length,
+    );
     return lines
       .filter((line) => !line.endsWith(" 0"))
       .map((line) => {
@@ -106,20 +111,28 @@ test("tool calls are counted by fixed groups that exist before the first call", 
   };
   expect(await counted()).toEqual([]);
 
-  const groups = { server: "external-03", chat: "07" };
-  for (const outcome of MCP_TOOL_CALL_OUTCOMES)
-    hooks.onMcpToolCall?.({ outcome, tool: "external", durationSeconds: 1, groups });
+  const group = { server: "external-03", chat: "07", result: "server_fault" } as const;
+  for (const result of [...MCP_TOOL_CALL_GROUP_RESULTS, "server_fault"] as const)
+    hooks.onMcpToolCall?.({
+      outcome: result === "ok" ? "success" : "timeout",
+      tool: "external",
+      durationSeconds: 1,
+      group: { ...group, result },
+    });
   const call = { outcome: "timeout", tool: "external", durationSeconds: 1 } as const;
-  // Customers' own servers, calls outside a chat and unknown groups are left out.
-  hooks.onMcpToolCall?.({ ...call, groups, origin: "customer" });
+  // Customers' own servers, calls that say nothing and unknown labels are left out.
+  hooks.onMcpToolCall?.({ ...call, group, origin: "customer" });
   hooks.onMcpToolCall?.(call);
-  hooks.onMcpToolCall?.({ ...call, groups: { server: "acme.example", chat: "07" } });
-  hooks.onMcpToolCall?.({ ...call, groups: { server: "opengeni", chat: crypto.randomUUID() } });
+  hooks.onMcpToolCall?.({ ...call, group: { ...group, server: "acme.example" } });
+  hooks.onMcpToolCall?.({ ...call, group: { ...group, chat: crypto.randomUUID() } });
 
-  // Every outcome but success, a refusal and a cancellation is a failure.
+  hooks.onMcpToolCall?.({ ...call, group: { ...group, result: "acme broke" as "ok" } });
+
   expect(await counted()).toEqual([
-    ["external-03", "07", "failed", String(MCP_TOOL_CALL_OUTCOMES.length - 3)],
+    ["external-03", "07", "auth_needed", "1"],
     ["external-03", "07", "ok", "1"],
+    ["external-03", "07", "server_fault", "2"],
+    ["external-03", "07", "tool_error", "1"],
   ]);
 });
 

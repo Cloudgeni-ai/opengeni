@@ -112,17 +112,75 @@ export function mcpToolCallGroups(input: {
   };
 }
 
-export const MCP_TOOL_CALL_GROUP_RESULTS = ["ok", "failed"] as const;
+/**
+ * - `ok`: the call worked.
+ * - `server_fault`: the server didn't answer, or answered that it is failing.
+ * - `tool_error`: the call failed and nothing says why, so it may be the
+ *   server or the request.
+ * - `auth_needed`: the account has to be connected again.
+ */
+export const MCP_TOOL_CALL_GROUP_RESULTS = [
+  "ok",
+  "server_fault",
+  "tool_error",
+  "auth_needed",
+] as const;
+export type McpToolCallGroupResult = (typeof MCP_TOOL_CALL_GROUP_RESULTS)[number];
+
+/** What a failed call's typed error says about the cause. Never its text. */
+export type McpToolFailureCause = { status?: number; code?: string };
+
+/** The server is up and refused what this call asked for. */
+const REQUEST_FAULT_STATUSES: ReadonlySet<number> = new Set([400, 404, 410, 422]);
+const REQUEST_FAULT_CODES: ReadonlySet<string> = new Set([
+  "invalid_input",
+  "not_found",
+  "parameter_invalid",
+  "path_parameter_missing",
+]);
+const AUTH_CODES: ReadonlySet<string> = new Set([
+  "authentication_required",
+  "connection_auth_needed",
+]);
+const SERVER_FAULT_CODES: ReadonlySet<string> = new Set([
+  "provider_unavailable",
+  "request_failed",
+  "request_timeout",
+]);
+const SERVER_FAULT_OUTCOMES: ReadonlySet<McpToolCallOutcome> = new Set([
+  "timeout",
+  "outcome_uncertain",
+  "thrown_transport_error",
+]);
 
 /**
- * Whether a call says its server works. A refusal and a cancellation say
- * nothing either way, so they are not counted.
+ * What a call says about its server, or null when it says nothing: a refusal,
+ * a cancellation, or a tool answering that the request was wrong or asked for
+ * something that doesn't exist.
  */
 export function mcpToolCallGroupResult(
   outcome: McpToolCallOutcome,
-): (typeof MCP_TOOL_CALL_GROUP_RESULTS)[number] | null {
+  cause: McpToolFailureCause = {},
+): McpToolCallGroupResult | null {
+  if (outcome === "success") return "ok";
   if (outcome === "rejected" || outcome === "cancelled") return null;
-  return outcome === "success" ? "ok" : "failed";
+  if (outcome === "auth_needed") return "auth_needed";
+  const { status, code } = cause;
+  if (status !== undefined) {
+    if (status === 401) return "auth_needed";
+    if (status >= 500) return "server_fault";
+    // The same status on the request to the MCP server itself can mean that its
+    // address is gone, so only a tool's own answer counts as "asked wrongly".
+    return outcome === "provider_declared_error" && REQUEST_FAULT_STATUSES.has(status)
+      ? null
+      : "tool_error";
+  }
+  if (code !== undefined && outcome === "provider_declared_error") {
+    if (REQUEST_FAULT_CODES.has(code)) return null;
+    if (AUTH_CODES.has(code)) return "auth_needed";
+    if (SERVER_FAULT_CODES.has(code)) return "server_fault";
+  }
+  return SERVER_FAULT_OUTCOMES.has(outcome) ? "server_fault" : "tool_error";
 }
 
 export const MCP_LIFECYCLE_PHASES = ["connect", "close"] as const;
@@ -309,8 +367,11 @@ export type RuntimeMetricsHooks = {
     durationSeconds: number;
     /** Who runs the server; absent from older callers, which means `platform`. */
     origin?: McpServerOrigin;
-    /** Fixed hashed groups of the chat and server; absent outside a chat's turn. */
-    groups?: McpToolCallGroups;
+    /**
+     * What the call says about its server, by fixed hashed groups of the chat and
+     * server. Absent when it says nothing, and outside a chat's turn.
+     */
+    group?: McpToolCallGroups & { result: McpToolCallGroupResult };
   }) => void;
   /**
    * One physical MCP connection lifecycle operation. Labels stay structural:

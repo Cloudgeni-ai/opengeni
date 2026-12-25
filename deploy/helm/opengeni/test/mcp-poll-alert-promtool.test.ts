@@ -126,7 +126,7 @@ test("expected tool waits and retained interactions do not page; failed and unce
       // The same calls by group, spread over three chats; refused ones aren't counted.
       ...["00", "01", "02"].flatMap((chat) =>
         [
-          ["failed", failed],
+          ["tool_error", failed],
           ["ok", success],
         ].map(([result, count]) => ({
           series: `opengeni_mcp_tool_calls_by_group_total{${scopeLabels},server_group="external-00",chat_group="${chat}",result="${result}"}`,

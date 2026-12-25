@@ -136,6 +136,11 @@ describe("first-party tool refusals", () => {
       "quota_exceeded",
       "rate_limited",
     ]);
+    // Work that began before the refusal may have changed something.
+    for (const details of [{ partialRebuild: true }, { outcomeUnknown: true }])
+      expect(
+        appToolErrorResult({ code: "validation", message: "No.", details }),
+      ).not.toHaveProperty("_meta");
   });
 
   for (const [name, build] of Object.entries(servers)) {

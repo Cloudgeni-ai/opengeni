@@ -175,7 +175,13 @@ const APP_REFUSAL_CODES: ReadonlySet<string> = new Set([
   "rate_limited",
 ]);
 
-/** The error result of the app tools, marked when the code is a refusal. */
+/** A refusal's code after the work began: something may have changed. */
+function mayHaveRun(details: unknown): boolean {
+  const { partialRebuild, outcomeUnknown } = (details ?? {}) as Record<string, unknown>;
+  return partialRebuild === true || outcomeUnknown === true;
+}
+
+/** The error result of the app tools, marked when the call was refused. */
 export function appToolErrorResult(error: { code: string; message: string; details: unknown }) {
   const envelope = {
     error: { code: error.code, message: error.message, details: error.details },
@@ -185,5 +191,7 @@ export function appToolErrorResult(error: { code: string; message: string; detai
     structuredContent: envelope,
     isError: true as const,
   };
-  return APP_REFUSAL_CODES.has(error.code) ? markToolRefusal(result) : result;
+  return APP_REFUSAL_CODES.has(error.code) && !mayHaveRun(error.details)
+    ? markToolRefusal(result)
+    : result;
 }

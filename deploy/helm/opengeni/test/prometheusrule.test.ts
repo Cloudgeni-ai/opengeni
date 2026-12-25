@@ -353,13 +353,14 @@ describe("turn-capacity Prometheus alerts", () => {
       ],
       [
         "OpenGeniMcpToolFailureRatio",
-        ["opengeni_mcp_tool_calls_by_group_total", 'result="failed"', "sum by (chat_group)"],
+        ["opengeni_mcp_tool_calls_by_group_total", 'result!="ok"', "sum by (chat_group)"],
       ],
       [
         "OpenGeniMcpToolServerFailing",
         [
           "opengeni_mcp_tool_calls_by_group_total",
-          'result="failed"',
+          'result="server_fault"',
+          'result=~"server_fault|tool_error"',
           "sum by (server_group, chat_group)",
         ],
       ],

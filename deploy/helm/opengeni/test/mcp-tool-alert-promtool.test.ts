@@ -12,7 +12,7 @@ const METRIC = "opengeni_mcp_tool_calls_by_group_total";
 type Calls = {
   server: string;
   chat: string;
-  result: "ok" | "failed";
+  result: "ok" | "server_fault" | "tool_error" | "auth_needed";
   /** Two workers count the same chat when its turns move between them. */
   pod?: string;
   values: string;
@@ -26,17 +26,23 @@ const chats = (count: number, first = 0) =>
 /** Each worker creates every series at zero, so a quiet server's are there too. */
 const zero = (server: string, groups: string[]) =>
   groups.flatMap((chat) =>
-    (["ok", "failed"] as const).map((result) =>
+    (["ok", "server_fault", "tool_error", "auth_needed"] as const).map((result) =>
       series({ server, chat, result, pod: "worker-1", values: "0x40" }),
     ),
   );
-const steady = (server: string, groups: string[], ok: number, failed = 0) =>
+const steady = (
+  server: string,
+  groups: string[],
+  ok: number,
+  failed = 0,
+  result: Calls["result"] = "server_fault",
+) =>
   groups.flatMap((chat) => [
     ...(ok ? [series({ server, chat, result: "ok", values: `0+${ok}x40` })] : []),
-    ...(failed ? [series({ server, chat, result: "failed", values: `0+${failed}x40` })] : []),
+    ...(failed ? [series({ server, chat, result, values: `0+${failed}x40` })] : []),
   ]);
 /** What a plain share of all calls would say. */
-const plainShare = `sum(increase(${METRIC}{result="failed"}[10m])) / sum(increase(${METRIC}[10m])) > bool 0.2`;
+const plainShare = `sum(increase(${METRIC}{result!="ok"}[10m])) / sum(increase(${METRIC}[10m])) > bool 0.2`;
 
 test("one chat in a loop never fires; a tool server's outage does, however few chats use it", async () => {
   const [helm, promtool] = await Promise.all([testTool("helm"), testTool("promtool")]);
@@ -92,10 +98,15 @@ test("one chat in a loop never fires; a tool server's outage does, however few c
       name: "a chat that makes 1,437 failing calls in two minutes, beside 290 good calls per 10 minutes",
       input_series: [
         ...steady("opengeni", chats(8), 3),
-        series({ server: "opengeni", chat: "03", result: "failed", values: "0x9 700 1437x29" }),
+        series({
+          server: "opengeni",
+          chat: "03",
+          result: "server_fault",
+          values: "0x9 700 1437x29",
+        }),
         // An ordinary failure or two elsewhere doesn't tip it over.
-        series({ server: "opengeni", chat: "05", result: "failed", values: "0x9 1x30" }),
-        series({ server: "external-04", chat: "06", result: "failed", values: "0x11 1x28" }),
+        series({ server: "opengeni", chat: "05", result: "server_fault", values: "0x9 1x30" }),
+        series({ server: "external-04", chat: "06", result: "server_fault", values: "0x11 1x28" }),
       ],
       promql_expr_test: [
         { expr: plainShare, eval_time: "15m", exp_samples: [{ labels: "{}", value: 1 }] },
@@ -106,7 +117,7 @@ test("one chat in a loop never fires; a tool server's outage does, however few c
       name: "a chat that makes 1,590 failing calls, beside 1,000 good calls per 10 minutes",
       input_series: [
         ...steady("opengeni", chats(16), 6),
-        series({ server: "opengeni", chat: "11", result: "failed", values: "0x9 1590x30" }),
+        series({ server: "opengeni", chat: "11", result: "server_fault", values: "0x9 1590x30" }),
       ],
       promql_expr_test: [
         { expr: plainShare, eval_time: "15m", exp_samples: [{ labels: "{}", value: 1 }] },
@@ -117,7 +128,7 @@ test("one chat in a loop never fires; a tool server's outage does, however few c
       name: "a chat that fails all the time on several servers and workers, with nobody else about",
       input_series: ["worker-0", "worker-1"].flatMap((pod) =>
         ["opengeni", "external-00", "external-09"].map((group) =>
-          series({ server: group, chat: "02", result: "failed", pod, values: "0+500x40" }),
+          series({ server: group, chat: "02", result: "server_fault", pod, values: "0+500x40" }),
         ),
       ),
       promql_expr_test: quietThroughout,
@@ -128,8 +139,18 @@ test("one chat in a loop never fires; a tool server's outage does, however few c
       input_series: [
         ...steady("opengeni", chats(16), 30),
         ...zero("external-07", chats(16)),
-        series({ server: "external-07", chat: "04", result: "failed", values: "0x14 1 2 3x23" }),
-        series({ server: "external-07", chat: "12", result: "failed", values: "0x15 1 3x23" }),
+        series({
+          server: "external-07",
+          chat: "04",
+          result: "server_fault",
+          values: "0x14 1 2 3x23",
+        }),
+        series({
+          server: "external-07",
+          chat: "12",
+          result: "server_fault",
+          values: "0x15 1 3x23",
+        }),
       ],
       alert_rule_test: [silent(ratio), fires(server, 2, { server_group: "external-07" })],
     },
@@ -146,7 +167,7 @@ test("one chat in a loop never fires; a tool server's outage does, however few c
       input_series: [
         ...zero("external-07", chats(16)),
         ...chats(4).map((chat) =>
-          series({ server: "external-07", chat, result: "failed", values: "0x14 1x25" }),
+          series({ server: "external-07", chat, result: "server_fault", values: "0x14 1x25" }),
         ),
       ],
       alert_rule_test: [fires(server, 4, { server_group: "external-07" })],
@@ -162,12 +183,80 @@ test("one chat in a loop never fires; a tool server's outage does, however few c
       alert_rule_test: [fires(ratio, 1), fires(server, 5, { server_group: "opengeni" })],
     },
     {
+      // A connector's own 404 isn't counted at all; an external server's plain
+      // error is, and says nothing about the cause.
+      name: "two chats that each ask a healthy server for something wrong a few times",
+      input_series: [
+        ...steady("opengeni", chats(16), 30),
+        ...zero("external-07", chats(16)),
+        ...zero("external-08", chats(16)),
+        ...["04", "12"].flatMap((chat) => [
+          series({ server: "external-07", chat, result: "tool_error", values: "0x14 1 2 9x23" }),
+          series({ server: "external-08", chat, result: "tool_error", values: "0x14 1 2x24" }),
+          series({ server: "external-08", chat, result: "ok", values: "0x14 1x25" }),
+        ]),
+      ],
+      promql_expr_test: quietThroughout,
+    },
+    {
+      name: "accounts that must be connected again",
+      input_series: [
+        ...steady("opengeni", chats(16), 30),
+        ...steady("external-07", chats(6), 0, 3, "auth_needed"),
+      ],
+      promql_expr_test: quietThroughout,
+    },
+    {
+      name: "a server whose tools only return errors, in three chats",
+      input_series: [
+        ...steady("opengeni", chats(16), 30),
+        ...zero("external-07", chats(16)),
+        ...chats(3).map((chat) =>
+          series({ server: "external-07", chat, result: "tool_error", values: "0x13 1 2 3x24" }),
+        ),
+      ],
+      alert_rule_test: [silent(ratio), fires(server, 3, { server_group: "external-07" })],
+    },
+    {
+      // The loop's chat also has good calls, so another chat's share is higher.
+      name: "a loop beside another chat whose five calls all failed, with few chats active",
+      input_series: [
+        ...steady("opengeni", chats(4), 3),
+        series({
+          server: "opengeni",
+          chat: "03",
+          result: "tool_error",
+          values: "0x14 700 1437x24",
+        }),
+        series({ server: "opengeni", chat: "07", result: "tool_error", values: "0x14 5x25" }),
+      ],
+      promql_expr_test: quietThroughout,
+    },
+    {
+      name: "two chats with one unanswered call each",
+      input_series: [
+        ...zero("external-07", chats(16)),
+        ...["04", "12"].map((chat) =>
+          series({ server: "external-07", chat, result: "server_fault", values: "0x14 1x25" }),
+        ),
+      ],
+      promql_expr_test: quietThroughout,
+    },
+    {
+      name: "failures in two of every five chats' calls",
+      input_series: [
+        ...steady("opengeni", chats(6), 3),
+        ...steady("opengeni", chats(4, 6), 0, 3, "tool_error"),
+      ],
+      alert_rule_test: [fires(ratio, 0.25), fires(server, 4, { server_group: "opengeni" })],
+    },
+    {
       name: "a single failed call here and there",
       input_series: [
         ...steady("opengeni", chats(6), 5),
-        series({ server: "opengeni", chat: "00", result: "failed", values: "0x9 1x30" }),
-        series({ server: "external-01", chat: "01", result: "failed", values: "0x9 1x30" }),
-        series({ server: "external-01", chat: "02", result: "failed", values: "0x10 1x29" }),
+        series({ server: "opengeni", chat: "00", result: "server_fault", values: "0x9 1x30" }),
+        series({ server: "external-01", chat: "01", result: "server_fault", values: "0x9 1x30" }),
+        series({ server: "external-01", chat: "02", result: "server_fault", values: "0x10 1x29" }),
       ],
       promql_expr_test: quietThroughout,
     },

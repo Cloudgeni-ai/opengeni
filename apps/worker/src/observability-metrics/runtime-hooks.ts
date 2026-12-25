@@ -16,6 +16,7 @@ import {
   isCustomerManagedMetricProvider,
 } from "@opengeni/observability";
 import {
+  MCP_TOOL_CALL_GROUP_RESULTS,
   MCP_TOOL_CHAT_GROUPS,
   MCP_TOOL_METRIC_EXTERNAL_LABEL,
   MCP_TOOL_SERVER_GROUPS,
@@ -28,7 +29,6 @@ import {
   WORKSPACE_CAPTURE_SKIP_REASONS,
   isMcpToolMetricLabel,
   mcpServerOriginLabel,
-  mcpToolCallGroupResult,
 } from "@opengeni/runtime";
 import { completedOperationSpan } from "./values";
 import {
@@ -292,7 +292,7 @@ export function runtimeMetricsHooksForObservability(
         });
       }
     },
-    onMcpToolCall: ({ outcome, tool, durationSeconds, origin, groups }) => {
+    onMcpToolCall: ({ outcome, tool, durationSeconds, origin, group }) => {
       // Re-check the closed label set at the export boundary so a caller can
       // never turn a raw user-defined tool name into a metric series.
       const safeTool = isMcpToolMetricLabel(tool) ? tool : MCP_TOOL_METRIC_EXTERNAL_LABEL;
@@ -306,17 +306,16 @@ export function runtimeMetricsHooksForObservability(
         ...MCP_TOOL_CALLS_METRIC,
         labels: { outcome, tool: safeTool, origin: safeOrigin },
       });
-      const result = mcpToolCallGroupResult(outcome);
       if (
-        groups &&
-        result &&
+        group &&
         safeOrigin === "platform" &&
-        MCP_TOOL_SERVER_GROUPS.includes(groups.server) &&
-        MCP_TOOL_CHAT_GROUPS.includes(groups.chat)
+        MCP_TOOL_SERVER_GROUPS.includes(group.server) &&
+        MCP_TOOL_CHAT_GROUPS.includes(group.chat) &&
+        MCP_TOOL_CALL_GROUP_RESULTS.includes(group.result)
       ) {
         observability.incrementCounter({
           ...MCP_TOOL_CALL_GROUPS_METRIC,
-          labels: { server_group: groups.server, chat_group: groups.chat, result },
+          labels: { server_group: group.server, chat_group: group.chat, result: group.result },
         });
       }
       observability.observeHistogram({
