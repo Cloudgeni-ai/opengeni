@@ -16,7 +16,8 @@ export function forgetDesktopStream(url: string): void {
   lastFrameAt.delete(url);
 }
 
-export function desktopStreamIsLive(url: string): boolean {
+/** How long until the stream counts as silent unless a frame arrives; 0 when it does. */
+export function desktopStreamSilentInMs(url: string): number {
   const at = lastFrameAt.get(url);
-  return at !== undefined && Date.now() - at < LIVE_WINDOW_MS;
+  return at === undefined ? 0 : Math.max(0, at + LIVE_WINDOW_MS - Date.now());
 }
