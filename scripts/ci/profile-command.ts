@@ -765,6 +765,7 @@ async function main(): Promise<void> {
       // init reaps it. Give the complete group one bounded chance to settle on
       // its own before classifying and terminating a persistent orphan.
       const settleStarted = performance.now();
+      const stopped = (): boolean => forwardedSignal !== null;
       const reportAfterMs = Math.min(naturalSettleMs, SLOW_SETTLE_REPORT_MS);
       processGroupSettledNaturally = await waitForProcessGroupExit(runningChild.pid, reportAfterMs);
       if (!processGroupSettledNaturally && naturalSettleMs > reportAfterMs) {
@@ -777,13 +778,16 @@ async function main(): Promise<void> {
           runningChild.pid,
           Math.max(0, naturalSettleMs - (performance.now() - settleStarted)),
         );
-        if (processGroupSettledNaturally) {
+        if (processGroupSettledNaturally && !stopped()) {
           process.stderr.write(
             `[profile] ${name}: the process group ended by itself after ${Math.round(performance.now() - settleStarted)} ms.\n`,
           );
         }
       }
-      if (!processGroupSettledNaturally) {
+      if (stopped()) {
+        // A cancellation or the time limit stopped the group during the wait.
+        processGroupSettledNaturally = false;
+      } else if (!processGroupSettledNaturally) {
         processGroupLeakDetected = true;
         // Name what outlived the command before stopping it, so the failure
         // says which process to fix rather than only that one lingered.

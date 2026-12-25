@@ -67,6 +67,41 @@ describe("Dependabot", () => {
     ]);
   });
 
+  // Bun only warns when a patch no longer matches, and an override wins over the
+  // version a PR asks for, so neither may move in the weekly PR.
+  test("holds every direct dependency that is patched or pinned by an override", () => {
+    const root = new URL("..", import.meta.url).pathname;
+    const manifest = (path: string) => JSON.parse(readFileSync(`${root}/${path}`, "utf8"));
+    const { workspaces, patchedDependencies, overrides } = manifest("package.json");
+    const globs: string[] = workspaces.packages ?? workspaces;
+    const excluded = globs.filter((glob) => glob.startsWith("!")).map((glob) => glob.slice(1));
+    const paths = globs
+      .filter((glob) => !glob.startsWith("!"))
+      .flatMap((glob) => [...new Bun.Glob(`${glob}/package.json`).scanSync(root)])
+      .filter((path) => !excluded.includes(path.replace(/\/package\.json$/, "")));
+    const direct = new Set(
+      ["package.json", ...paths].map(manifest).flatMap((entry) =>
+        Object.keys({
+          ...entry.dependencies,
+          ...entry.devDependencies,
+          ...entry.optionalDependencies,
+          ...entry.peerDependencies,
+        }),
+      ),
+    );
+    const fixed = [
+      ...Object.keys(patchedDependencies).map((key) => key.slice(0, key.lastIndexOf("@"))),
+      ...Object.keys(overrides).filter((name) => typeof overrides[name] === "string"),
+    ].filter((name) => direct.has(name));
+    const held = (bun[0]?.groups?.["bun-held"]?.patterns ?? []).map(
+      (pattern) => new Bun.Glob(pattern),
+    );
+
+    expect(fixed).toContain("zod");
+    expect(fixed).toContain("@grpc/grpc-js");
+    expect(fixed.filter((name) => !held.some((glob) => glob.match(name)))).toEqual([]);
+  });
+
   // Dependabot opens nothing more once the limit is reached, so an open reminder PR
   // must never take the weekly update's place.
   test("leaves every root version group a place under the limit", () => {

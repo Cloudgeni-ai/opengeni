@@ -838,6 +838,62 @@ wait
     });
   });
 
+  test("reports a stop during the wait as a stop, not as a leak or a natural end", async () => {
+    if (process.platform === "win32") return;
+    const run = async (timeoutSeconds: string, cancel: boolean) => {
+      const output = join(mkdtempSync(join(tmpdir(), "opengeni-profile-stop-settle-")), "r.json");
+      const child = Bun.spawn(
+        [
+          "bun",
+          "scripts/ci/profile-command.ts",
+          "--name",
+          "stopped-settle",
+          "--output",
+          output,
+          "--timeout-seconds",
+          timeoutSeconds,
+          "--",
+          "sh",
+          "-c",
+          "sleep 300 >/dev/null 2>&1 &",
+        ],
+        {
+          stdout: "ignore",
+          stderr: "pipe",
+          env: { ...process.env, OPENGENI_PROFILE_NATURAL_SETTLE_MS: "20000" },
+        },
+      );
+      let stderr = "";
+      const decoder = new TextDecoder();
+      for await (const chunk of child.stderr) {
+        stderr += decoder.decode(chunk, { stream: true });
+        if (cancel && stderr.includes("Still running:")) {
+          cancel = false;
+          child.kill("SIGTERM");
+        }
+      }
+      return {
+        exitCode: await child.exited,
+        stderr,
+        profile: JSON.parse(readFileSync(output, "utf8")),
+      };
+    };
+    const [cancelled, timedOut] = await Promise.all([run("60", true), run("2", false)]);
+
+    expect(cancelled.exitCode).toBe(143);
+    expect(timedOut.exitCode).toBe(124);
+    for (const { stderr, profile } of [cancelled, timedOut]) {
+      expect(stderr).toContain("still running 1000 ms later; waiting");
+      expect(stderr).not.toContain("ended by itself");
+      expect(stderr).not.toContain("exit 70");
+      expect(profile).toMatchObject({
+        processGroupSettledNaturally: false,
+        processGroupLeakDetected: false,
+        processGroupSettled: true,
+      });
+    }
+  });
+
   test("only the unit and shared-module shard steps wait longer than the default", () => {
     const steps: string[] = [];
     for (const file of new Bun.Glob("*.yml").scanSync(".github/workflows")) {

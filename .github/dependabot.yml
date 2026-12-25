@@ -22,8 +22,10 @@ updates:
   # JavaScript dependencies (Bun workspaces and the separately locked Expo app).
   # Minor and patch releases arrive as one weekly PR per lockfile, which is the only
   # one to merge as it is.
-  # bun-held lists packages that need their own upgrade work: patched ones, sign-in,
-  # sandbox providers, visible UI and others. Its PR and the bun-majors PR are
+  # bun-held lists packages that need their own upgrade work: sign-in, sandbox
+  # providers, visible UI and others. It must hold every package in the root
+  # package.json's patchedDependencies and overrides, because a new version of those
+  # drops our patch or isn't what gets installed. Its PR and the bun-majors PR are
   # reminders and are never queued as a whole: upgrade a package in its own PR, then remove
   # it from bun-held if it no longer needs that. A package joins the first group it
   # matches, so bun-held must stay before the other two.
@@ -43,7 +45,8 @@ updates:
   # react-native-webrtc and react-native-markdown-display are outside the SDK, so
   # check them by hand. Ignore by update type only, which never holds back
   # security fixes.
-  # Version updates wait until a release is 7 days old; security updates don't.
+  # Version updates wait until a direct dependency's release is 7 days old. Packages it
+  # brings in can be newer, and security updates don't wait.
   # At most three version PRs stay open per lockfile, and each lockfile runs on its
   # own weekend night, so the updates don't take CI runners from the merge queue.
   # Transitive pins live in each package.json `overrides`; keep them at or above
@@ -103,6 +106,8 @@ updates:
           - "@bufbuild/protobuf"
           - "@codemirror/view"
           - "@daytonaio/sdk"
+          - "@grpc/grpc-js"
+          - "@happy-dom/*"
           - "@llamaindex/liteparse"
           - "@microsoft/teams.apps"
           - "@modelcontextprotocol/*"
@@ -123,8 +128,11 @@ updates:
           - "electron-builder"
           - "electron-updater"
           - "expo-modules-core"
+          - "happy-dom"
           - "hermes-parser"
+          - "hono"
           - "jose"
+          - "js-yaml"
           - "katex"
           - "kysely"
           - "lucide*"
@@ -136,7 +144,9 @@ updates:
           - "pg-boss"
           - "playwright"
           - "postcss-selector-parser"
+          - "postgres"
           - "posthog-js"
+          - "protobufjs"
           - "radix-ui"
           - "react"
           - "react-dom"
@@ -149,6 +159,7 @@ updates:
           - "virtua"
           - "vite"
           - "ws"
+          - "zod"
       bun-minor-and-patch:
         applies-to: version-updates
         patterns:
