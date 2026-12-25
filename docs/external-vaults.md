@@ -671,10 +671,12 @@ unknown connection into one shared tenant.
 The source-level receiver examples and tests live in
 `packages/sdk/test/external-vault-receiver.test.ts`.
 
-The native secret ask card still saves atomically to hosted vaults only. A
-host can collect a secret in its own UI and then expose the resulting item
-through its vault provider. This first wave does not turn the ask card into
-a distributed remote write transaction.
+The native secret ask card saves to hosted vaults, or for Only me to the
+connected vault the person chose for new secrets
+([Where new secrets go](secrets.md#agent-tools)). A host can collect a secret
+in its own UI and then expose the resulting item through its vault provider.
+An answer written to a connected vault takes no part in Opengeni's
+transaction.
 
 ## Renewable run credentials stay separate
 

@@ -46,7 +46,7 @@ Fill the remaining question and request fields as the tool schema requires.
 | `website` | the sign-in URL; the card names its site so the user knows whose login to enter |
 | `looksLike` | a hint such as `sk-...` or `6 digits` |
 | `pattern` | a regex for a soft client-side warning |
-| `saveTo` | `user` (Only me, default), `task` (throwaway), `workspace` (team keys) |
+| `saveTo` | `user` (Only me, default; saved in the vault the person chose for new secrets, if any), `task` (throwaway), `workspace` (team keys) |
 | `vault` | a hosted vault in that scope, when not the default |
 | `allowGenerate`, `generate` | show a Generate button for new passwords, with a spec |
 | `autocomplete` | `current-password`, `new-password`, `one-time-code` or `off` |
