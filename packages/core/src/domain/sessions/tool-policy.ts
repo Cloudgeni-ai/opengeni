@@ -51,6 +51,7 @@ import {
 } from "../../session-authorization";
 import { applySessionAgentConfigWriteThrough } from "../agent-config-resolution";
 import { agentSetupChatPermissions } from "../agent-setups";
+import { isConnectorFirstPartyTool } from "../capabilities/connector-first-party-tools";
 import { settingsWithEnabledCapabilityMcpServers } from "../capabilities/runtime-servers";
 import { assertOrgAgentApprovalPolicyNarrows } from "../org-agents";
 import { lapsedPersonalCarriedConnectors } from "../personal-workspace-connectors";
@@ -482,8 +483,15 @@ export async function updateSessionToolPolicy(
       let nextPolicy: SessionToolPolicy;
       // Guaranteed additions belong to the session, not to one tool choice: an
       // explicit edit stops applying them and a reset to defaults restores them.
-      const sessionFirstPartyAdditions = session.toolPolicy.firstPartyAdditions?.length
-        ? { firstPartyAdditions: [...session.toolPolicy.firstPartyAdditions] }
+      // The tools a connector brought leave with the connectors a reset takes out.
+      const keptFirstPartyAdditions = (session.toolPolicy.firstPartyAdditions ?? []).filter(
+        (tool) =>
+          requestedMode !== "workspace_default" ||
+          connectorOnlyEdit ||
+          !isConnectorFirstPartyTool(tool),
+      );
+      const sessionFirstPartyAdditions = keptFirstPartyAdditions.length
+        ? { firstPartyAdditions: keptFirstPartyAdditions }
         : {};
       // A connector edit on a chat that follows the built-in defaults: null
       // when this isn't one, else the tools the connector itself brings.
@@ -574,7 +582,7 @@ export async function updateSessionToolPolicy(
             ? [
                 ...new Set([
                   ...workspaceDefaultFirstPartyTools,
-                  ...(session.toolPolicy.firstPartyAdditions ?? []).filter((tool) =>
+                  ...keptFirstPartyAdditions.filter((tool) =>
                     deploymentFirstPartyMcpToolPolicy.allowed.includes(tool),
                   ),
                 ]),

@@ -213,6 +213,35 @@ describe("connectors and a chat's built-in tools", () => {
     expect(f.builtIns(next)).toEqual(f.builtIns(updated));
   }, 60_000);
 
+  test("a reset to the defaults takes a connector's own built-in tools out again", async () => {
+    const f = await fixture();
+    const reset = async (session: Session) => {
+      const after = await f.update(session, {
+        mode: "workspace_default",
+        expectedVersion: session.toolPolicyVersion,
+      });
+      expect(f.builtIns(after)).toEqual([...TODAY].sort());
+      expect([...after.firstPartyMcpTools].sort()).toEqual([...TODAY].sort());
+      expect(after.toolPolicy.firstPartyAdditions).toBeUndefined();
+    };
+    const connected = async () => {
+      const chat = await f.create();
+      return await f.update(chat, connectors(chat, ["notes"], FIKEN_FIRST_PARTY_TOOLS));
+    };
+    await reset(await connected());
+
+    // The same after a person took those tools out themselves.
+    const chat = await connected();
+    const without = await f.update(chat, {
+      ...connectors(chat, ["notes"]),
+      firstPartyMcpTools: chat.firstPartyMcpTools.filter(
+        (tool) => !FIKEN_FIRST_PARTY_TOOLS.includes(tool),
+      ),
+    } as UpdateSessionToolPolicyRequest);
+    expect(f.builtIns(without)).toEqual([...TODAY].sort());
+    await reset(without);
+  }, 60_000);
+
   test("a child's connector edit keeps its built-in tools too", async () => {
     const f = await fixture();
     const root = await f.create();

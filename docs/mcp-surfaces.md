@@ -1184,7 +1184,7 @@ pinned intent; an explicit child list can only narrow that selection.
 
 An explicit list, including `[]`, remains pinned. **Use workspace defaults**, under
 **Connectors** in the composer's **+** menu, opts an older session into following
-defaults and resets its connectors. The menu shows it once the session has its own
+defaults and resets its connectors, with the built-in tools they brought. The menu shows it once the session has its own
 connector choices. Editing connector exclusions alone preserves its built-in intent.
 
 Adding or removing a connector never changes the built-in tools either. Clients
