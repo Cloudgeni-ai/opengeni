@@ -289,19 +289,43 @@ export function toolReviewFields(
       })),
       moreFields: 0,
     };
+  const affected = affectedReviewFields(context?.affected);
+  if (affected.length > 0) {
+    const rest = toolReviewFields(argumentsValue, { ...context!, affected: undefined }, toolName);
+    // An event's card says which event it is before whom it reaches.
+    const event = rest.fields.filter((field) => field.path.startsWith("/$event/"));
+    const others = rest.fields.filter((field) => !event.includes(field));
+    const fields = [...event, ...affected, ...others];
+    return {
+      fields: fields.slice(0, 16),
+      moreFields: rest.moreFields + Math.max(0, fields.length - 16),
+    };
+  }
   const args = decodeReviewArguments(argumentsValue);
   if (!args) return { fields: [], moreFields: 0 };
   const entries = Object.entries(args);
   if (context?.email) {
     const email = emailReviewFields(context.email);
-    const original = toolReviewFields(args, { ...context, email: undefined });
+    // A call that names its request path carries the message as an object in
+    // `body`; its text and attachments show as rows of their own.
+    const { body, ...outsideBody } = args;
+    const parts = (
+      plainObject(body) && typeof args.path === "string" ? [{ body }, outsideBody] : [args]
+    ).map((part) => toolReviewFields(part, { ...context, email: undefined }));
+    const original = {
+      fields: parts.flatMap((part) => part.fields),
+      moreFields: parts.reduce((total, part) => total + part.moreFields, 0),
+    };
     const fields = [
       ...email,
       ...original.fields.filter(
         (field) =>
-          !EMAIL_ARGUMENT_PATHS.has(field.path) &&
-          // A review saved before the prepared email named it still shows the call's own.
-          (field.path !== "/replyTo" || !context.email?.replyTo?.trim()),
+          // A `body` that is an object also holds the call's own message.
+          (field.path === "/body" && plainObject(body)) ||
+          (!EMAIL_ARGUMENT_PATHS.has(field.path) &&
+            // A review saved before the prepared email named it still shows the call's own.
+            (!["/replyTo", "/body/message/replyTo"].includes(field.path) ||
+              !context.email?.replyTo?.trim())),
       ),
     ];
     return {
@@ -428,6 +452,25 @@ export function toolReviewFields(
       };
     }),
   };
+}
+
+/** Who and what a call with only identifiers reaches, above its own arguments. */
+function affectedReviewFields(affected: ToolReviewContext["affected"]): ToolActionReview["fields"] {
+  if (!affected) return [];
+  return [
+    ...affected.facts.map((fact, index) => ({
+      path: `/$target/${index}`,
+      label: fact.label,
+      preview: fact.value,
+      truncated: false,
+    })),
+    ...(affected.unread ?? []).map((label, index) => ({
+      path: `/$unread/${index}`,
+      label,
+      preview: "Couldn't be loaded",
+      truncated: false,
+    })),
+  ];
 }
 
 /** The tool that runs an app action as the person (see @opengeni/contracts/app-actions). */
@@ -780,6 +823,87 @@ function plainHtml(html: string): boolean {
   return true;
 }
 
+const HTML_PICTURE = /^(?:(?:img|image|picture|svg|video|object|embed)$|v:)/;
+// A style that loads something. "url(#...)" only points inside the message.
+const STYLE_LOADS = /\burl\s*\((?!["'\s]*#)/i;
+const HTML_CONDITION_START = /<!(?:--)?\s*\[if\b/iy;
+// "<!--[if mso]>" hides what follows from other mail apps. "<![if x]>",
+// "<!--[if x]-->" and "<!--[if x]><!-->" leave it readable to them.
+const HTML_CONDITION = /<!(--)?\s*\[if\b([^\]>]*)\]\s*(?:(-->)|>(<!-->|<!--\s*-->)?)/iy;
+const HTML_CONDITION_END = /<!(?:--)?\s*(?:<!)?\[endif\b(\]\s*--!?>)?/gi;
+// Office settings, which no mail app shows.
+const OFFICE_SETTINGS = /<xml(?:\s[^<>]*)?>(?:[^<]|<\/?[a-z]+:[^<>]*>)*<\/xml>/gi;
+
+/**
+ * Whether an HTML message has pictures, or words only some mail apps show,
+ * that its reading leaves out. Read from its markup, so words and links that
+ * merely mention these don't count, and neither does ordinary styling.
+ */
+function htmlBeyondWords(html: string): boolean {
+  // Nothing after the last ">" is a whole tag; looking for one there is slow.
+  const last = html.lastIndexOf(">");
+  for (
+    let index = html.indexOf("<");
+    index >= 0 && index < last;
+    index = html.indexOf("<", index)
+  ) {
+    HTML_CONDITION_START.lastIndex = HTML_CONDITION.lastIndex = index;
+    if (HTML_CONDITION_START.test(html)) {
+      const condition = HTML_CONDITION.exec(html);
+      if (!condition) return true;
+      index += condition[0].length;
+      const readable = !condition[1] || condition[3] || condition[4];
+      // Word's own list numbers, which the reading includes.
+      if (readable && /^\s*!\s*supportLists\s*$/i.test(condition[2]!)) continue;
+      HTML_CONDITION_END.lastIndex = index;
+      const end = HTML_CONDITION_END.exec(html);
+      if (!end) return true;
+      const inside = html.slice(index, end.index);
+      if (
+        inside.length > HTML_READ_LIMIT ||
+        /\[if\b/i.test(inside) ||
+        // A hidden part is one comment: it must end where its condition does.
+        (!readable && (!end[1] || /--!?>/.test(inside))) ||
+        htmlBeyondWords(inside) ||
+        plainText(inside.replace(OFFICE_SETTINGS, ""), "html").whole
+      )
+        return true;
+      index = end.index;
+      continue;
+    }
+    HTML_COMMENT.lastIndex = HTML_BOGUS.lastIndex = HTML_TAG.lastIndex = index;
+    const comment = HTML_COMMENT.exec(html) ?? HTML_BOGUS.exec(html);
+    if (comment) {
+      index += comment[0].length;
+      continue;
+    }
+    const tag = HTML_TAG.exec(html);
+    if (!tag) {
+      index += 1;
+      continue;
+    }
+    index += tag[0].length;
+    if (tag[1]) continue;
+    const name = tag[2]!.toLowerCase();
+    if (HTML_PICTURE.test(name)) return true;
+    for (const [, rawName = "", rawValue = ""] of tag[3]!.matchAll(HTML_ATTRIBUTE)) {
+      const attribute = rawName.toLowerCase();
+      const value = /^["']/.test(rawValue) ? rawValue.slice(1, -1) : rawValue;
+      if (attribute === "background" && value.trim()) return true;
+      if (attribute === "style" && STYLE_LOADS.test(decodeHTMLAttribute(value))) return true;
+    }
+    if (HTML_RAW_TEXT.test(name)) {
+      const close = new RegExp(`</${name}(?=[\\s/>])[^>]*>?`, "ig");
+      close.lastIndex = index;
+      const found = close.exec(html);
+      const content = html.slice(index, found?.index);
+      if (name === "style" && STYLE_LOADS.test(content)) return true;
+      index = found ? found.index + found[0].length : html.length;
+    }
+  }
+  return false;
+}
+
 /**
  * What an email's HTML part says, unless it surely reads like its plain text
  * part. Most mail apps show the HTML part, so a person approving the email
@@ -799,6 +923,14 @@ function differingHtmlMessage(email: {
     (reading.targets ?? []).every((target) => showsTarget(email.textBody, target));
   if (sameWords && plainHtml(email.htmlBody)) return undefined;
   const text = reading.text || "No readable text";
+  // Without a plain text part there is nothing to compare the words with.
+  if (!email.textBody.trim())
+    return {
+      preview: htmlBeyondWords(email.htmlBody)
+        ? `This email has pictures or parts that only some mail apps show. They are not shown here.\n\n${text}`
+        : text,
+      truncated: reading.truncated === true || email.htmlBody.length > HTML_READ_LIMIT,
+    };
   return {
     // Said first, because the words alone would look like a repeat.
     preview: sameWords
@@ -839,6 +971,11 @@ const EMAIL_ARGUMENT_PATHS = new Set([
   "/attachments",
   "/draftId",
   "/replyToMessageId",
+  "/body/message/from",
+  "/body/message/toRecipients",
+  "/body/message/ccRecipients",
+  "/body/message/bccRecipients",
+  "/body/message/subject",
 ]);
 
 /** "248 KB", as a mail program shows an attachment's size. */
@@ -897,7 +1034,10 @@ function emailReviewFields(email: ReviewEmail): ToolActionReview["fields"] {
     ...field(
       "attachments",
       "Attachments",
-      email.attachments.map(({ name, bytes }) => `${name} (${fileSizeText(bytes)})`).join("\n"),
+      email.attachments
+        // 0 also stands for a size the provider didn't give.
+        .map(({ name, bytes }) => (bytes > 0 ? `${name} (${fileSizeText(bytes)})` : name))
+        .join("\n"),
     ).map((entry) => ({ ...entry, count: email.attachments.length })),
   ];
 }

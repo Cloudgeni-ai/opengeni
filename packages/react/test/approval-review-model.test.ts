@@ -550,6 +550,34 @@ test("an update shows the guests it adds, and withholds Approve when they may be
   expect(approvalReach(cut, t).complete).toBe(false);
 });
 
+test("a calendar event is named when its guests are target rows or aren't known", () => {
+  const event = (path: string, label: string, preview: string) => ({
+    path: `/$event/${path}`,
+    label,
+    preview,
+    truncated: false,
+  });
+  const labels = (review: ToolActionReview, row: ReturnType<typeof event>) =>
+    approvalReach({ ...review, fields: [row, ...review.fields] }, t).facts.map((fact) => [
+      fact.label,
+      ...fact.values,
+    ]);
+  const args = { eventId: "e1" };
+  const title = event("title", "Event", "Budget review");
+  for (const guests of ["150 guests", "Guest list not available"])
+    expect(labels(reaching("delete_event", args, [["Guests", guests]]), title)).toEqual([
+      ["Event", "Budget review"],
+      ["Guests", guests],
+    ]);
+  const moved = reaching("update_event", { ...args, start: "2026-12-29T10:00:00Z" }, [
+    ["Guests now", "3 guests"],
+  ]);
+  expect(labels(moved, event("event", "Event", "Budget review"))).toEqual([
+    ["Event", "Budget review"],
+    ["Guests now", "3 guests"],
+  ]);
+});
+
 test("setting up notifications or batches isn't a send, but creating a message is", () => {
   const complete = (tool: string, args: unknown) => approvalReach(saved(tool, args), t).complete;
   for (const tool of [
