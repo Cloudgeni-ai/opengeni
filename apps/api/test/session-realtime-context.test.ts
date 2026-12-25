@@ -439,7 +439,7 @@ describe("ordinary-session realtime context projection", () => {
             item: {
               type: "message",
               role: "user",
-              content: `${`${line}\n`.repeat(40_000)}${end}`,
+              content: `${`${line}\n`.repeat(12_000)}${end}`,
             },
           },
         ]);

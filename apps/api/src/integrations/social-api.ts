@@ -339,7 +339,7 @@ async function socialApiRequest(
     // a rejected refresh asks for a sign-in.
     if (access.refreshPending) {
       throw new Error(
-        `${bundle.provider} API no longer accepts the current access token (HTTP 401), and it could not be refreshed right now; the connection is kept, so try again later`,
+        `${bundle.provider} API no longer accepts the current access token (HTTP 401), and it could not be refreshed right now; try again later`,
       );
     }
     // A 401 after freshSocialAccessToken means the access token the provider
