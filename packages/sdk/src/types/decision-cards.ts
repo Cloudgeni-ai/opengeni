@@ -99,6 +99,8 @@ export type DecisionCard = {
   suggestedChoiceId: string | null;
   link: { url: string; label: string } | null;
   yesLabel: string;
+  /** Only their own words can answer: no yes button. An older server leaves it out. */
+  wordsOnly?: boolean | undefined;
   noLabel: string | null;
   /** What changed since the person's last answer, on a card that came back. */
   changed: string | null;

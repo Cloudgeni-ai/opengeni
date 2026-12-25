@@ -754,6 +754,28 @@ describe("the stack of decision cards on a phone", () => {
     expect(button(night)!.disabled).toBe(false);
   });
 
+  test("a card that only words can answer has no yes button, and a swipe right does nothing", async () => {
+    await open("words");
+    // The hint is for the eyes only, so text() leaves it out.
+    const hinted = () => /Swipe [^”]*”/u.exec(mounted.container.textContent!)?.[0];
+    expect(button("Yes")).toBeUndefined();
+    expect(hinted()).toBeUndefined();
+    await drag(120);
+    await flush(6_000);
+    expect(fixture.answers).toEqual([]);
+    await tap("Your answer");
+    await actRun(() => typed!("Storgata 5, the back door"));
+    await tap("Send");
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([{ answer: "words", text: "Storgata 5, the back door" }]);
+    // The next one can be turned down.
+    expect(button("Yes")).toBeUndefined();
+    expect(hinted()).toBe("Swipe left for “Only the logo”");
+    await drag(-120);
+    await flush(6_000);
+    expect(fixture.answers.at(-1)).toMatchObject({ answer: "no" });
+  });
+
   test("the picked choice is what the button, the swipe and the answer say", async () => {
     await open();
     await tap("Merge");

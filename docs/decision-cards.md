@@ -57,6 +57,18 @@ can't help, answering again with a new id does.
 A queued answer the person takes back is deleted, also when the agent has posted
 the card again meanwhile.
 
+## Only words can answer
+
+An agent posts `yesLabel: null` when no button can hold the answer, such as an
+address. The card then has no yes button, a swipe to the right does nothing, and
+the field for the person's own words is how they answer. A no-button may stand
+beside it. A card with a `draft` can't leave the yes button out, since its text
+goes out on a yes. On an FYI and on a card with choices, null changes nothing.
+
+The server keeps such a card as `wordsOnly`, with `yesLabel` still a string. An
+app from before this draws that button, and pressing it is refused with 422 and
+words that say to answer in words.
+
 ## Going on without an answer
 
 An agent that can carry on says so on the card: `assume` holds what it goes with
@@ -219,6 +231,7 @@ dates. Screens only draw it.
 - A swipe to the right, or its key, sends a choice only once that choice has been
   on screen. Until then it brings the choices into view. The button may answer at
   once, because it names the choice (`decisionCardSwipeShows`).
+- Under a card that only words can answer, the hints name only the ways it has.
 - On a question's card, "Send answer" is off until something is picked or written.
 - Words written on a card go along with whatever button answers it, and the line
   with Undo says both. A person who has written "only after the backup" and
@@ -320,7 +333,7 @@ asked twice.
 | A question the agent can work past | a decision card | a message into the chat |
 | A question the turn waits on (`request_human_input`), also a secret | the request, as today | `user.humanInputResponse` |
 | A tool call that needs approval, also an email | the approval, as today | `user.approvalDecision` |
-| Access an agent waits for | its connection card, as today | connecting |
+| Access an agent asked for, or a call lacked | its connection card, as today | connecting |
 | A goal paused for the person | the inbox item, as today, for people who show paused goals | the chat |
 
 Finished replies, notes from schedules and billing notices stay in the inbox
@@ -342,6 +355,11 @@ request: {
   round: number | null;
 } | null
 ```
+
+Access says why the agent asked, in the reason it gave on its connection card. A call
+that merely failed gives none; the card then says "Something the agent tried in
+this chat needs it", which holds whether the agent waits or has finished
+(`packages/db/src/decision-cards/requests.ts`).
 
 The app reads the rest where the chat reads it: the question from
 `getHumanInputRequest`, the approval from `getToolActionReview`. The stack draws

@@ -246,7 +246,9 @@ function wordsLabel(card: DecisionCard, t: ReturnType<typeof useOpenGeniText>): 
   return t(
     card.request?.kind === "approval"
       ? "decisionCards.sayWhatToChange"
-      : "decisionCards.sayWhatYouWant",
+      : card.wordsOnly
+        ? "decisionCards.yourAnswer"
+        : "decisionCards.sayWhatYouWant",
   );
 }
 
@@ -263,23 +265,32 @@ function Buttons(props: DecisionCardFooterProps) {
   const half = cn(act, "grow", long ? "basis-auto" : "basis-[calc(50%-5px)]");
   return (
     <div className="flex flex-col gap-2.5">
-      <div className={cn("flex gap-2.5", long && "flex-wrap")}>
-        {no ? (
-          <Button type="button" variant="outline" className={half} onClick={() => onMove(no.move)}>
-            {no.label}
-          </Button>
-        ) : null}
-        <Button
-          type="button"
-          className={half}
-          disabled={yes.move === null}
-          onClick={() => {
-            if (yes.move) onMove(yes.move);
-          }}
-        >
-          {yes.label}
-        </Button>
-      </div>
+      {no || !card.wordsOnly ? (
+        <div className={cn("flex gap-2.5", long && "flex-wrap")}>
+          {no ? (
+            <Button
+              type="button"
+              variant="outline"
+              className={half}
+              onClick={() => onMove(no.move)}
+            >
+              {no.label}
+            </Button>
+          ) : null}
+          {card.wordsOnly ? null : (
+            <Button
+              type="button"
+              className={half}
+              disabled={yes.move === null}
+              onClick={() => {
+                if (yes.move) onMove(yes.move);
+              }}
+            >
+              {yes.label}
+            </Button>
+          )}
+        </div>
+      ) : null}
       <div className="flex flex-wrap gap-2.5">
         {onLeave ? (
           <Button type="button" variant="outline" className={act} onClick={onLeave}>
@@ -288,12 +299,7 @@ function Buttons(props: DecisionCardFooterProps) {
         ) : (
           <LaterButton onPanel={onPanel} />
         )}
-        <WordsPill
-          label={t("decisionCards.sayWhatYouWant")}
-          begun={begun}
-          onPanel={onPanel}
-          voice={voice}
-        />
+        <WordsPill label={wordsLabel(card, t)} begun={begun} onPanel={onPanel} voice={voice} />
       </div>
     </div>
   );

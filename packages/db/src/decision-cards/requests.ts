@@ -5,8 +5,9 @@ import {
   type DecisionCardRequestKind,
   decisionCardRequestKind,
   type SessionAvatar,
+  ToolAuthNeededPayload,
 } from "@opengeni/contracts";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { type Database, rawRows, withWorkspaceSubjectRls } from "../database";
 import {
   getInboxItem,
@@ -14,7 +15,12 @@ import {
   listInboxItems,
   updateInboxItemAttention,
 } from "../inbox";
-import { decisionRequestPriorities, sessionHumanInputRequests, sessions } from "../schema";
+import {
+  decisionRequestPriorities,
+  sessionEvents,
+  sessionHumanInputRequests,
+  sessions,
+} from "../schema";
 import { anyOf } from "../sql-arrays";
 import { DecisionCardNotFoundError } from "./errors";
 import { compareInStack, decisionRequestAlerts, type StackScope } from "./order";
@@ -30,6 +36,9 @@ export const DEFAULT_REQUEST_PRIORITY: DecisionCardPriority = 3;
 
 /** Someone who wrote or answered in a chat this recently is working with it. */
 const IN_THE_CHAT_MINUTES = 30;
+
+/** True whether the agent stands still or went on without it. */
+const ACCESS_WITHOUT_REASON = "Something the agent tried in this chat needs it.";
 
 /** Whom a request's own number counts for. */
 const EVERYONE = "";
@@ -103,7 +112,12 @@ async function readRequests(
   const questionIds = asked.flatMap(({ item, kind }) =>
     kind === "question" ? [item.sourceKey] : [],
   );
-  const { chats, priorities, questions } = await withWorkspaceSubjectRls(
+  const accessNotices = asked.flatMap(({ item, kind }) =>
+    kind === "access" && item.eventSequence !== null
+      ? [{ sessionId: item.sessionId, sequence: item.eventSequence }]
+      : [],
+  );
+  const { chats, priorities, questions, accessCards } = await withWorkspaceSubjectRls(
     db,
     workspaceId,
     subjectId,
@@ -150,10 +164,45 @@ async function readRequests(
                   anyOf(sessionHumanInputRequests.id, questionIds),
                 ),
               ),
+      // The card in the chat is written right before its notice.
+      accessCards:
+        accessNotices.length === 0
+          ? []
+          : await tx
+              .select({
+                sessionId: sessionEvents.sessionId,
+                sequence: sessionEvents.sequence,
+                payload: sessionEvents.payload,
+              })
+              .from(sessionEvents)
+              .where(
+                and(
+                  eq(sessionEvents.workspaceId, workspaceId),
+                  eq(sessionEvents.type, "tool.auth_needed"),
+                  or(
+                    ...accessNotices.map((notice) =>
+                      and(
+                        eq(sessionEvents.sessionId, notice.sessionId),
+                        eq(sessionEvents.sequence, notice.sequence - 1),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
     }),
   );
   const chatById = new Map(chats.map((chat) => [chat.id, chat]));
   const expiry = new Map(questions.map((question) => [question.id, question.expiresAt]));
+  /** Why the agent asked for this access, in its own words when it gave a reason. */
+  const accessReason = (item: InboxItemRow): string => {
+    const card = accessCards.find(
+      (each) =>
+        each.sessionId === item.sessionId && each.sequence + 1 === (item.eventSequence ?? 0),
+    );
+    const read = ToolAuthNeededPayload.safeParse(card?.payload);
+    const { capability, setupRequest } = read.data ?? {};
+    return (capability ?? setupRequest)?.rationale.trim() || ACCESS_WITHOUT_REASON;
+  };
   return asked.flatMap(({ item, kind }) => {
     const chat = chatById.get(item.sessionId);
     if (!chat) return [];
@@ -176,7 +225,7 @@ async function readRequests(
         sourceKey: item.sourceKey,
         round: item.serverQuestion?.round ?? null,
         title: item.title,
-        body: item.body,
+        body: kind === "access" ? accessReason(item) : item.body,
         decideBy: expiry.get(item.sourceKey)?.toISOString() ?? null,
         sessionTitle: chat.title,
         sessionAvatar: chat.avatar,

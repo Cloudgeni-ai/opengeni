@@ -1059,6 +1059,8 @@ describe("in the person's own words and calendar", () => {
       choiceId: "a",
     });
     expect(decisionCardYes(card("a", { kind: "fyi" }), null, american).label).toBe("Got it");
+    // One that only words can answer has no yes.
+    expect(decisionCardYes(card("a", { wordsOnly: true }), null, american).move).toBeNull();
     expect(
       decisionCardMoveWords(
         card("a", { noLabel: "Not yet" }),
@@ -1153,6 +1155,10 @@ describe("what a card says about itself", () => {
       { id: "b", label: "Green" },
     ];
     expect(decisionCardSwipeHint(card("a", { choices }), null, t)).toBe("");
+    expect(decisionCardSwipeHint(card("a", { wordsOnly: true }), null, t)).toBe(
+      "Swipe left for “No”",
+    );
+    expect(decisionCardSwipeHint(card("a", { wordsOnly: true, noLabel: null }), null, t)).toBe("");
     expect(decisionCardSwipeHint(card("a", { choices }), "b", t)).toBe(
       "Swipe right for “Green”, left for “No”",
     );

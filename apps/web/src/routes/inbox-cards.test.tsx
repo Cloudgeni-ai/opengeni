@@ -78,11 +78,13 @@ function fixture(
     offline?: boolean;
     empty?: boolean;
     choose?: boolean;
+    scenario?: "words";
   } = {},
 ) {
   const cards = createDecisionCardsFixture({
     ...(options.offline ? { scenario: "offline" as const } : {}),
     ...(options.choose ? { scenario: "choose" as const } : {}),
+    ...(options.scenario ? { scenario: options.scenario } : {}),
     pictures: { "usage-a": "a.webp", "usage-b": "b.webp" },
   });
   const items = options.items ?? [];
@@ -496,6 +498,34 @@ test("picked with a digit, a choice further down is shown before the arrow sends
     expect(current()).not.toBe(USAGE);
   } finally {
     scrolled.mockRestore();
+    await view.unmount();
+  }
+});
+
+test("a card that only words can answer has no yes button, and no key or swipe says yes", async () => {
+  const view = await open({ scenario: "words" });
+  try {
+    expect(current()).toBe("Which address should the chairs go to?");
+    expect(button("Yes")).toBeUndefined();
+    await key("ArrowRight");
+    await key("ArrowLeft");
+    await pull(140);
+    expect(flag()).toBeNull();
+    await point("pointerup", 290);
+    await leavePage();
+    await pass(50);
+    expect(view.answers).toHaveLength(0);
+    expect(current()).toBe("Which address should the chairs go to?");
+    // The next one can be turned down.
+    await key("j");
+    expect(button("Yes")).toBeUndefined();
+    await key("ArrowRight");
+    expect(current()).toBe("What should the sign by the door say?");
+    await key("ArrowLeft");
+    await leavePage();
+    await until(() => view.answers.length === 1);
+    expect(view.answers[0]).toMatchObject({ answer: "no" });
+  } finally {
     await view.unmount();
   }
 });

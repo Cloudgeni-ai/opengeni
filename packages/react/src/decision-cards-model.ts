@@ -87,7 +87,7 @@ export type DecisionCardMove =
 /** What a card offered when it was answered, so that the answer can still be put in words without it. */
 export type DecisionCardAsked = Pick<
   DecisionCard,
-  "title" | "kind" | "yesLabel" | "noLabel" | "suggestedChoiceId"
+  "title" | "kind" | "yesLabel" | "wordsOnly" | "noLabel" | "suggestedChoiceId"
 > & { choices: readonly Pick<DecisionCard["choices"][number], "id" | "label">[] };
 
 const askedBy = (card: DecisionCard): DecisionCardAsked => ({
@@ -1583,7 +1583,11 @@ export function decisionCardPriorityWords(priority: DecisionCardPriority, t: Ope
   return t(PRIORITY_WORDS[priority]);
 }
 
-/** The way to say yes to a card: its button and what it sends. Null while a choice is missing. */
+/**
+ * The way to say yes to a card: its button and what it sends. The move is null
+ * while a choice is missing, and on a card that only words can answer
+ * (`wordsOnly`), which has no such button.
+ */
 export function decisionCardYes(
   card: DecisionCardAsked,
   choiceId: string | null,
@@ -1595,6 +1599,7 @@ export function decisionCardYes(
       move: { kind: "answer", answer: "seen" },
     };
   }
+  if (card.wordsOnly) return { label: "", move: null };
   if (card.choices.length === 0) {
     return { label: card.yesLabel, move: { kind: "answer", answer: "yes" } };
   }
@@ -1698,15 +1703,16 @@ export function decisionCardSwipeAnswer(dx: number, speed: number): "right" | "l
 /** What fits on the one line under the cards. */
 const HINT_FITS = 52;
 
-/** Told until the first swipe: what each way does on this card. Empty while a choice is missing. */
+/** Told until the first swipe: what each way does on this card. Empty when nothing answers. */
 export function decisionCardSwipeHint(
   card: DecisionCard,
   choiceId: string | null,
   t: OpenGeniText,
 ): string {
   const { label: yes, move } = decisionCardYes(card, choiceId, t);
-  if (!move) return "";
   const no = decisionCardNo(card);
+  if (card.wordsOnly && no) return t("decisionCards.swipeHintNo", { no: no.label });
+  if (!move) return "";
   if (!no) return t("decisionCards.swipeHintYes", { yes });
   const hint = t("decisionCards.swipeHint", { yes, no: no.label });
   return hint.length > HINT_FITS ? t("decisionCards.swipeHintShort") : hint;
