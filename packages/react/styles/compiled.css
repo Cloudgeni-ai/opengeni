@@ -9337,6 +9337,11 @@
       }
     }
   }
+:where(.og-root).has-\[\[data-og-settled\]\]\:h-auto,:where(.og-root) .has-\[\[data-og-settled\]\]\:h-auto {
+    &:has(*:is([data-og-settled])) {
+      height: auto;
+    }
+  }
 :where(.og-root).has-\[\[data-row-action\]\:focus-visible\]\:outline-2,:where(.og-root) .has-\[\[data-row-action\]\:focus-visible\]\:outline-2 {
     &:has(*:is([data-row-action]:focus-visible)) {
       outline-style: var(--tw-outline-style);
@@ -13653,6 +13658,13 @@
     @container decision (width >= 28rem) {
       &>button {
         min-width: calc(var(--spacing) * 28);
+      }
+    }
+  }
+:where(.og-root).pointer-coarse\:\[\&\>button\]\:h-11,:where(.og-root) .pointer-coarse\:\[\&\>button\]\:h-11 {
+    @media (pointer: coarse) {
+      &>button {
+        height: calc(var(--spacing) * 11);
       }
     }
   }

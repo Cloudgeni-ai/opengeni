@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import { toolReviewAction, toolReviewFields, type ToolActionReview } from "@opengeni/contracts";
+import {
+  toolReviewAction,
+  toolReviewContextForViewer,
+  toolReviewFields,
+  type ToolActionReview,
+} from "@opengeni/contracts";
 import {
   slackServerQuestion,
   slackToolReviewBlocks,
@@ -258,4 +263,70 @@ test("a first-party call that states its target lists those facts in Slack, not 
       (field) => field.path,
     ),
   ).toEqual(["/repository", "/ref"]);
+});
+
+test("whom a connector call reaches comes under the question in Slack, without names", () => {
+  const deletion = { eventId: "e1" };
+  const context = toolReviewContextForViewer(
+    {
+      kind: "generic",
+      affected: {
+        facts: [
+          { label: "Event", value: "Layoffs" },
+          { label: "Guests", value: "ann@example.com, bob@example.com", shared: "2 guests" },
+        ],
+        unread: ["Organizer"],
+      },
+    },
+    false,
+  );
+  const lines = slackToolReviewBlocks(
+    {
+      ...review,
+      consequence: undefined,
+      effects: [],
+      ...toolReviewAction("delete_event", deletion, context),
+      ...toolReviewFields(deletion, context, "delete_event"),
+      title: "Delete event",
+      accountLabel: "Work calendar",
+      reason: "This action asks first by default.",
+      samples: [],
+    },
+    true,
+  ).flatMap((block) => (block.type === "section" ? block.text.text.split("\n") : []));
+  expect(lines.slice(0, 3)).toEqual(["Delete event", "Guests: 2 guests", "Work calendar"]);
+  expect(lines).toContain("Organizer: Couldn't be loaded");
+  expect(lines).toContain("Event ID: e1");
+  expect(lines.join("\n")).not.toMatch(/Layoffs|@example/u);
+});
+
+test("a calendar event in Slack says which event it is before whom it reaches", () => {
+  const change = { eventId: "e1", title: "Budget" };
+  const context = toolReviewContextForViewer(
+    {
+      kind: "generic",
+      event: { title: "Budget review", when: "Mon 28 Dec 2026, 10:00–11:00" },
+      affected: {
+        facts: [
+          { label: "Organizer", value: "Kari <kari@example.com>" },
+          { label: "Guests now", value: "ann@example.com", shared: "1 guest" },
+        ],
+      },
+    },
+    false,
+  );
+  const text = JSON.stringify(
+    slackToolReviewBlocks(
+      {
+        ...review,
+        ...toolReviewAction("update_event", change, context),
+        ...toolReviewFields(change, context, "update_event"),
+        samples: [],
+      },
+      true,
+    ),
+  );
+  expect(text.indexOf("Event: Budget review")).toBeGreaterThan(-1);
+  expect(text.indexOf("Guests now: 1 guest")).toBeGreaterThan(text.indexOf("Event: Budget review"));
+  expect(text).not.toContain("@example");
 });

@@ -61,6 +61,7 @@ import { CheckboxField, Field, FieldStack, TextInput } from "@opengeni/react/ui/
 import { FormPage } from "@opengeni/react/ui/form-dialog";
 import { HelpLink } from "@opengeni/react/ui/inline-help";
 import { Notice } from "@opengeni/react/ui/notice";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 import { SelectMenu, type SelectOption } from "@opengeni/react/ui/select-menu";
 import type { Agent, AgentChat } from "@opengeni/sdk";
 import { Link } from "@tanstack/react-router";
@@ -1619,14 +1620,7 @@ export function AgentScheduleForm({
                       tone="failed"
                       action={
                         connectionAccounts.accessDenied ? undefined : (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => void connectionAccounts.refresh()}
-                          >
-                            Try again
-                          </Button>
+                          <RetryButton shape="plain" onRetry={() => connectionAccounts.refresh()} />
                         )
                       }
                     >

@@ -230,6 +230,22 @@ them any more. To find them, list the workspace ids under `workspaces/`,
 `editable_artifact_blob_refs.object_reference` still names. There is no command
 for this yet.
 
+## Deleting a published file (2218)
+
+The migration is rolling and needs no configuration. It adds
+`delete_published_file_v1`, which deletes a file a person published to Artifacts,
+and withholds it: the previous release rejects a runtime grant on a routine it
+doesn't know. **Delete…** on files therefore appears once a later migration
+grants it. Until then nothing can delete such a file, as before.
+
+It also replaces `retention_files_named_v1` from 2125, which finds the files that
+chats, turns and schedules name, with a version that gives the same answer without
+collecting every text first. Deleting a member's data uses the same function, in
+the previous release too, and gets the same result sooner. The stored object
+is removed after the commit through `workspace_deletion_cleanup_outbox`, like
+the files of a deleted workspace, so a row there can now belong to a workspace
+that still exists.
+
 ## Azure AI Foundry connections and endpoint request options (2080)
 
 The migration is rolling: it adds two nullable columns (`compatible_auth_header`,
@@ -1138,8 +1154,8 @@ names its flow (`<flow>_oauth_reference`); MCP's is the `mcp_oauth_reference`
 older releases already read. Callbacks still accept a full signed state, so
 grants started before an upgrade finish normally.
 The former `OPENGENI_INTEGRATIONS_OAUTH_SHORT_STATE_ENABLED` switch is retired:
-the API ignores it with a one-time startup warning, so remove it from deployment
-configuration. An API older than migration 0507 cannot read a short reference;
+the API ignores it, so remove it from deployment configuration.
+An API older than migration 0507 cannot read a short reference;
 when upgrading straight from one, a connect started on a new replica whose
 callback lands on an old replica during the rollout fails and the user retries.
 Likewise, an API from before the other flows sent references cannot read
@@ -3060,8 +3076,8 @@ still turn them off. Activation receipts keep only their legacy-lane meaning
 History: the `db:activate-session-tenancy` command (single and
 `--all-organizations`), the 0586 fleet marker procedure, and
 `OPENGENI_ORGANIZATION_TENANCY_CANONICAL_ACTIVATION_ENABLED` with its startup
-interlock are retired; the variable is accepted and ignored with a warning, so
-remove it from Helm values and environments at your convenience.
+interlock are retired; the variable is ignored, so remove it from Helm values
+and environments at your convenience.
 
 Connection-backed MCP servers use ordinary native connections. Host-provenance
 connection refs and the former host credential callback are retired. Integrating
@@ -6298,7 +6314,15 @@ knobs are `OPENGENI_RELAY_RING_FRAMES`, `OPENGENI_RELAY_RING_BYTES`,
 `OPENGENI_RELAY_RATE_BURST_BYTES`, `OPENGENI_RELAY_RATE_BYTES_PER_SEC`, and
 `OPENGENI_RELAY_PAIR_TIMEOUT_SECS`. The two ring settings bound what each channel
 direction keeps for replay after a reconnect: the most recent 1024 frames or
-16 MiB of frame data, whichever is reached first. The two splice settings bound
+16 MiB of frame data, whichever is reached first. A desktop, browser or computer
+view keeps only its newest picture. A terminal that has been both quiet and
+unwatched for the pair timeout (120 seconds) is always cut to its last 64 KiB. When
+all channels together keep more than 256 MiB, terminals that still print but have
+been unwatched for that long are cut the same way, in the workspace that keeps the
+most first; at this step a workspace that keeps no more than an equal share gives up
+nothing. Above 320 MiB shares no longer count and any terminal nobody is watching
+can be cut. Watched terminals and all connections stay as they are.
+`opengeni_relay_replay_bytes` reports the total. The two splice settings bound
 what waits to be written to one connection (256 messages or 4 MiB). At that bound
 a picture stream drops its oldest waiting frames and keeps the newest; terminal
 output and all input are never dropped, and the relay stops reading from the

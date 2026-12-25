@@ -676,8 +676,12 @@ describe("Google Calendar REST bridge", () => {
       before: { values: { title: "Dentist" } },
       // The event's id names it; it isn't a field the update sets.
       after: { values: {}, replaces: ["eventId"] },
+      affected: { facts: [], sha256: expect.stringMatching(/^[0-9a-f]{64}$/) },
     });
-    expect(await instance.reviewContext("delete_event", { eventId: "missing" })).toEqual({});
+    // An event that can't be read is named as such; the person still decides.
+    expect(await instance.reviewContext("delete_event", { eventId: "missing" })).toEqual({
+      affected: { facts: [], unread: ["Event"] },
+    });
     const { instance: denied } = server({
       fetchImpl: () => Response.json({}, { status: 403 }),
     });
@@ -805,5 +809,178 @@ describe("Google Calendar REST bridge", () => {
       removeAttendees: ["g110@x.io"],
     });
     expect(review.before).toBeUndefined();
+  });
+
+  describe("who a change to an event reaches", () => {
+    const meeting = (extra: Record<string, unknown> = {}) =>
+      timed("2026-03-19T14:00:00+01:00", "2026-03-19T15:00:00+01:00", {
+        summary: "Budget review",
+        organizer: { email: "boss@example.com", displayName: "Kari Boss" },
+        attendees: [
+          { email: "me@example.com", self: true, responseStatus: "accepted" },
+          { email: "ann@example.com", displayName: "Doe, Ann", responseStatus: "needsAction" },
+          { email: "bob@example.com", responseStatus: "needsAction" },
+        ],
+        ...extra,
+      });
+    const review = async (
+      event: unknown,
+      args: Record<string, unknown> = {},
+      tool = "delete_event",
+    ) => {
+      const { instance } = server({ fetchImpl: () => Response.json(event) });
+      const context = await instance.reviewContext(tool, { eventId: "evt_1", ...args });
+      return { guests: context.event?.guests, facts: context.affected!.facts };
+    };
+    const names = '"Doe, Ann" <ann@example.com>, bob@example.com';
+
+    test("a deletion names its organizer beside the event's own guests", async () => {
+      expect(await review(meeting())).toEqual({
+        guests: ['"Doe, Ann" <ann@example.com>', "bob@example.com"],
+        facts: [{ label: "Organizer", value: "Kari Boss <boss@example.com>" }],
+      });
+    });
+
+    test("a change names the guests it already has", async () => {
+      expect((await review(meeting(), { title: "Budget" }, "update_event")).facts).toEqual([
+        { label: "Organizer", value: "Kari Boss <boss@example.com>" },
+        { label: "Guests now", value: names, shared: "2 guests" },
+      ]);
+    });
+
+    test("on someone else's calendar, that person is a guest too", async () => {
+      // Google marks the calendar's owner as "self", not the account that asks.
+      const theirs = { calendarId: "me@example.com" };
+      const read = await review(meeting(), theirs);
+      expect(read.facts).toContainEqual({
+        label: "Also invited",
+        value: "me@example.com",
+        shared: "The calendar's owner",
+      });
+      // Everyone who can open the approval sees this list.
+      expect(read.guests).not.toContain("me@example.com");
+      // Named once when they organize it too.
+      const organizer = { email: "me@example.com", self: true };
+      expect((await review(meeting({ organizer }), theirs)).facts).toEqual([
+        { label: "Organizer", value: "me@example.com" },
+      ]);
+    });
+
+    test("a guest list the card can't hold says how many it leaves out", async () => {
+      const own = { organizer: { email: "me@example.com", self: true } };
+      expect(
+        await review(meeting({ ...own, attendeesOmitted: true, attendees: [{ self: true }] })),
+      ).toEqual({
+        guests: undefined,
+        facts: [
+          {
+            label: "Guests",
+            value: "Guest list not available",
+            shared: "Guest list not available",
+          },
+        ],
+      });
+      expect(
+        await review(
+          meeting({ ...own, attendeesOmitted: true, attendees: [{ email: "ann@example.com" }] }),
+        ),
+      ).toEqual({
+        guests: undefined,
+        facts: [
+          {
+            label: "Guests",
+            value: "ann@example.com (the list is incomplete)",
+            shared: "At least 1 guest",
+          },
+        ],
+      });
+      const attendees = Array.from({ length: 200 }, (_, index) => ({
+        email: `guest${index}@example.com`,
+      }));
+      const many = await review(meeting({ ...own, attendees }));
+      expect(many.guests).toBeUndefined();
+      const [guests] = many.facts;
+      expect(guests!.shared).toBe("200 guests");
+      expect(guests!.value.length).toBeLessThanOrEqual(1000);
+      const shown = guests!.value.split(" and ")[0]!.split(", ").length;
+      expect(guests!.value).toEndWith(` and ${200 - shown} more`);
+    });
+
+    test("an approved change runs only while the event is still what was shown", async () => {
+      let event: unknown = meeting();
+      let status = 200;
+      const { instance, requests } = server({
+        fetchImpl: () => Response.json(event, { status }),
+      });
+      const args = { eventId: "evt_1" };
+      const reviewed = {
+        kind: "generic" as const,
+        ...(await instance.reviewContext("delete_event", args)),
+      };
+      const confirm = () => instance.confirmReviewed("delete_event", args, reviewed);
+      expect(await confirm()).toBe("unchanged");
+      // Someone answering the invitation doesn't change what was approved.
+      event = meeting({
+        attendees: [
+          { email: "bob@example.com", responseStatus: "accepted" },
+          { email: "ann@example.com", displayName: "Doe, Ann", responseStatus: "declined" },
+          { email: "me@example.com", self: true, responseStatus: "tentative" },
+        ],
+      });
+      expect(await confirm()).toBe("unchanged");
+      for (const change of [
+        { summary: "Layoffs" },
+        { attendees: [{ email: "ann@example.com" }, { email: "ceo@example.com" }] },
+        { start: { dateTime: "2026-03-20T14:00:00+01:00" } },
+        { recurrence: ["RRULE:FREQ=WEEKLY"] },
+        { location: "Room 2" },
+        { description: "Bring the numbers" },
+      ]) {
+        event = meeting(change);
+        expect(await confirm()).toBe("changed");
+      }
+      status = 503;
+      expect(await confirm()).toBe("unread");
+      expect(requests.every((request) => request.method === "GET")).toBe(true);
+    });
+
+    test("a slow provider never holds up the approval", async () => {
+      const { instance } = server({ fetchImpl: () => new Promise<Response>(() => {}) });
+      const started = Date.now();
+      expect(await instance.reviewContext("delete_event", { eventId: "evt_1" })).toEqual({
+        affected: { facts: [], unread: ["Event"] },
+      });
+      expect(Date.now() - started).toBeLessThan(6_000);
+    }, 10_000);
+
+    test("an update never overwrites a place or description the person didn't see", async () => {
+      const confirm = async (args: Record<string, unknown>, change: Record<string, unknown>) => {
+        let event: unknown = meeting();
+        const { instance } = server({ fetchImpl: () => Response.json(event) });
+        const call = { eventId: "evt_1", ...args };
+        const reviewed = {
+          kind: "generic" as const,
+          ...(await instance.reviewContext("update_event", call)),
+        };
+        event = meeting(change);
+        return await instance.confirmReviewed("update_event", call, reviewed);
+      };
+      expect(await confirm({ location: "Room 3" }, { location: "Room 2" })).toBe("changed");
+      expect(await confirm({ description: "New" }, { description: "Ann's" })).toBe("changed");
+      // A call that leaves them alone overwrites nothing.
+      expect(await confirm({ title: "Plan" }, { location: "Room 2" })).toBe("unchanged");
+      expect(await confirm({ location: "Room 3" }, { description: "Ann's" })).toBe("unchanged");
+    });
+
+    test("a guest list Google left people out of is not compared as if complete", async () => {
+      const { instance } = server({
+        fetchImpl: () => Response.json(meeting({ attendeesOmitted: true })),
+      });
+      const context = await instance.reviewContext("update_event", {
+        eventId: "evt_1",
+        addAttendees: ["new@example.com"],
+      });
+      expect(JSON.stringify([context.before, context.after])).not.toContain("ann@example.com");
+    });
   });
 });

@@ -569,6 +569,15 @@ export function registerEditableArtifactRoutes(
     } catch (error) {
       if (error instanceof HTTPException) throw error;
       if (error instanceof EditableArtifactOfficeImportError) {
+        if (error.code === "busy" || error.code === "interrupted") {
+          throw new ApiHttpError(503, {
+            code: "upstream_unavailable",
+            message: error.reason ?? "The file could not be imported right now. Try again.",
+            retryable: true,
+            outcomeUnknown: false,
+            details: { retryAfterSeconds: 5 },
+          });
+        }
         throw new ApiHttpError(error.code === "source_changed" ? 409 : 422, {
           code: error.code === "source_changed" ? "conflict" : "validation_failed",
           message:

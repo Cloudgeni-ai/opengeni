@@ -203,6 +203,37 @@ without requiring OCR; their empty source text carries `retention: "reference"`.
 Reference files still require nonempty extracted text. Opening a file source
 shows its original preview first with extracted text collapsed below it.
 
+An API without the document parser, as in the hosted images, has a worker read
+PDF, Office and image files. Text files are read by the API itself. The request
+(`POST /v1/workspaces/:workspaceId/knowledge/files/:fileId/prepare`, or the tool)
+waits about 35 seconds and then saves the text with the caller's current access
+and learning settings. If the read isn't finished, nothing is saved and the
+answer says so: ask again in a moment, and that request saves it. Every request
+checks access to the file first.
+
+Answers that may pass later are HTTP 503 `upstream_unavailable` with
+`retryable: true` and the reason in `details.code`; the tool returns the same
+code as an error:
+
+| Code | Meaning |
+| --- | --- |
+| `knowledge_file_reading` | The file is still being read. |
+| `knowledge_file_busy` | Other files are being read first. |
+| `knowledge_file_interrupted` | Reading stopped unexpectedly. |
+
+The SDK reports these errors and does not repeat the request by itself. Trying
+again means a new call: a script that reuses a Codemode call ID gets the answer
+stored for that call. A file that can't be read, or wasn't read in the time
+allowed (`knowledge_file_timeout`, under an hour), is refused with HTTP 422 and
+the reason. A refusal is kept for a while so the same file isn't read over and
+over; after `knowledge_file_timeout`, asking again starts a new read.
+
+The worker keeps the text beside the original in the same object storage, under
+the parser's version, until it is saved. It is never listed or downloadable, and
+is deleted with the file or workspace, and in any case by a deletion scheduled
+before the read starts. An API whose host offers no worker for this answers
+`knowledge_file_not_read_here`.
+
 ### Preparing a save
 
 `knowledge_prepare_save` and

@@ -9,6 +9,7 @@ import {
   type SpreadsheetLossPreservationEnvelope,
   SpreadsheetSecurityError,
   type SpreadsheetXlsxExportOptions,
+  type SpreadsheetXlsxImportLimits,
   type SpreadsheetXlsxImportOptions,
   XLSX_MEDIA_TYPE,
 } from "./spreadsheet-xlsx-api";
@@ -19,6 +20,7 @@ import {
   sameOpaqueContent,
 } from "./spreadsheet-xlsx-codec/loss-preservation";
 import {
+  EXPORTED_XLSX_LIMITS,
   resolveImportLimits,
   validateAttachOptions,
   validateExportOptions,
@@ -50,46 +52,7 @@ export class SpreadsheetXlsxCodec {
     options: SpreadsheetXlsxImportOptions = {},
   ): Promise<Workbook> {
     validateImportOptions(options);
-    const limits = resolveImportLimits(options.limits);
-    const sourceBytes = await toBytes(input, limits.compressedBytes);
-    const preflight = await preflightXlsx(sourceBytes, limits);
-    if (hasOpaqueContent(preflight.opaqueContent) && options.unsupportedContent === "error") {
-      throw new SpreadsheetFidelityError(
-        "The XLSX contains bounded inert OOXML outside the editable spreadsheet model",
-        opaqueContentIssues(preflight.opaqueContent, "error"),
-      );
-    }
-
-    // toBytes always returns an owned, full-span Uint8Array. Hand that buffer to ExcelJS directly;
-    // retaining unsupported OOXML then needs only this one canonical package copy.
-    const excelWorkbook = await loadExcelWorkbook(sourceBytes, preflight.relationships);
-    const workbook = modelOfficeSource(
-      () => importWorkbook(excelWorkbook, preflight.comments),
-      (detail) =>
-        new SpreadsheetSecurityError(
-          `The workbook contains an invalid or unsupported value${detail}`,
-          "invalid-package",
-        ),
-    );
-    recordLeftOut(
-      workbook,
-      leftOutOfWorkbook(excelWorkbook, {
-        comments: preflight.comments.length > 0,
-        shapes: preflight.shapes,
-        namedRanges: preflight.namedRanges,
-        printNames: preflight.printNames,
-        features: preflight.opaqueContent.features,
-        defaultFont: defaultExcelFont(excelWorkbook),
-      }),
-    );
-    LOSS_PRESERVATION.set(workbook, {
-      sourceBytes,
-      sourceDigest: await sha256Hex(sourceBytes),
-      importedRevision: workbook.revision,
-      opaqueContent: cloneOpaqueContent(preflight.opaqueContent),
-      modelDigest: await workbookModelDigest(workbook),
-    });
-    return workbook;
+    return await importWithin(input, resolveImportLimits(options.limits), options);
   }
 
   static async exportXlsx(
@@ -108,7 +71,9 @@ export class SpreadsheetXlsxCodec {
       });
     }
 
-    const issues = this.fidelityReport(workbook).filter((issue) => issue.severity === "error");
+    const issues = spreadsheetFidelityReport(workbook).filter(
+      (issue) => issue.severity === "error",
+    );
     if (issues.length > 0 && options.unsupportedContent !== "discard") {
       throw new SpreadsheetFidelityError(
         'XLSX export would discard unsupported editable content; remove it or explicitly export with unsupportedContent: "discard"',
@@ -185,4 +150,71 @@ export class SpreadsheetXlsxCodec {
       modelDigest: normalizedEnvelope.modelDigest,
     });
   }
+}
+
+/** Reads back a workbook that `exportXlsx` wrote, refusing anything it could not have written. */
+export async function importExportedXlsx(output: Uint8Array): Promise<Workbook> {
+  const { workbook } = await readWorkbook(output, EXPORTED_XLSX_LIMITS, {
+    unsupportedContent: "error",
+  });
+  return workbook;
+}
+
+async function importWithin(
+  input: FileBlob | Blob | ArrayBuffer | Uint8Array,
+  limits: SpreadsheetXlsxImportLimits,
+  options: Pick<SpreadsheetXlsxImportOptions, "unsupportedContent">,
+): Promise<Workbook> {
+  const { workbook, excelWorkbook, preflight, sourceBytes } = await readWorkbook(
+    input,
+    limits,
+    options,
+  );
+  recordLeftOut(
+    workbook,
+    leftOutOfWorkbook(excelWorkbook, {
+      comments: preflight.comments.length > 0,
+      shapes: preflight.shapes,
+      namedRanges: preflight.namedRanges,
+      printNames: preflight.printNames,
+      features: preflight.opaqueContent.features,
+      defaultFont: defaultExcelFont(excelWorkbook),
+    }),
+  );
+  LOSS_PRESERVATION.set(workbook, {
+    sourceBytes,
+    sourceDigest: await sha256Hex(sourceBytes),
+    importedRevision: workbook.revision,
+    opaqueContent: cloneOpaqueContent(preflight.opaqueContent),
+    modelDigest: await workbookModelDigest(workbook),
+  });
+  return workbook;
+}
+
+async function readWorkbook(
+  input: FileBlob | Blob | ArrayBuffer | Uint8Array,
+  limits: SpreadsheetXlsxImportLimits,
+  options: Pick<SpreadsheetXlsxImportOptions, "unsupportedContent">,
+) {
+  const sourceBytes = await toBytes(input, limits.compressedBytes);
+  const preflight = await preflightXlsx(sourceBytes, limits);
+  if (hasOpaqueContent(preflight.opaqueContent) && options.unsupportedContent === "error") {
+    throw new SpreadsheetFidelityError(
+      "The XLSX contains bounded inert OOXML outside the editable spreadsheet model",
+      opaqueContentIssues(preflight.opaqueContent, "error"),
+    );
+  }
+
+  // toBytes always returns an owned, full-span Uint8Array. Hand that buffer to ExcelJS directly;
+  // retaining unsupported OOXML then needs only this one canonical package copy.
+  const excelWorkbook = await loadExcelWorkbook(sourceBytes, preflight.relationships);
+  const workbook = modelOfficeSource(
+    () => importWorkbook(excelWorkbook, preflight.comments),
+    (detail) =>
+      new SpreadsheetSecurityError(
+        `The workbook contains an invalid or unsupported value${detail}`,
+        "invalid-package",
+      ),
+  );
+  return { workbook, excelWorkbook, preflight, sourceBytes };
 }

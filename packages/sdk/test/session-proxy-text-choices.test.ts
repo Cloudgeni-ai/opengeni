@@ -410,6 +410,7 @@ describe("text choices relay", () => {
             generation: 1,
             createdAt: "2026-01-01T00:00:00Z",
             digest,
+            accounts: { [identity.serverId]: digest },
             entries: [
               entry,
               { ...entry, identity: other, codemodePath: ["private", "other"], modelName: "other" },
@@ -460,6 +461,7 @@ describe("text choices relay", () => {
     const catalog = await tools.$catalog();
     expect(catalog.entries).toEqual([entry]);
     expect(catalog).not.toHaveProperty("accountId");
+    expect(catalog).not.toHaveProperty("accounts");
     expect(
       (
         await tools.$manifest!({

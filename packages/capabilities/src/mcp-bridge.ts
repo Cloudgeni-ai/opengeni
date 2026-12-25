@@ -39,6 +39,15 @@ export interface LocalMcpBridgeServer extends MCPServer {
     args: Record<string, unknown>,
   ) => Promise<Partial<import("@opengeni/contracts").ToolReviewContext>>;
   /**
+   * Reads what an approved call reaches again, right before it runs. Called
+   * only for a review whose `affected.sha256` this bridge saved.
+   */
+  confirmReviewed?: (
+    toolName: string,
+    args: Record<string, unknown>,
+    reviewed: import("@opengeni/contracts").ToolReviewContext,
+  ) => Promise<"unchanged" | "changed" | "unread">;
+  /**
    * For a bridge that passes a remote server's tools through
    * (`remote_with_reviewed_extensions`): true for a tool this bridge defines
    * itself, so its listed annotations are Opengeni's rather than the remote's.

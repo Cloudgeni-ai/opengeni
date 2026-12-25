@@ -49,6 +49,7 @@ import {
   updatePendingComposerShadow,
 } from "./stored-operations";
 import type { UseComposerOptions } from "./types";
+import { listenToPage } from "../../lib/page-listener";
 
 /** Sends shown at once and delivered in the background, with their retries. */
 export function useOptimisticSends({
@@ -889,13 +890,13 @@ export function useOptimisticSends({
       serviceRetryTimerRef.current = null;
       processOptimisticSendsRef.current();
     };
-    window.addEventListener("online", nudge);
-    window.addEventListener("pageshow", nudge);
-    document.addEventListener("visibilitychange", nudge);
+    const stops = [
+      listenToPage(window, "online", nudge),
+      listenToPage(window, "pageshow", nudge),
+      listenToPage(document, "visibilitychange", nudge),
+    ];
     return () => {
-      window.removeEventListener("online", nudge);
-      window.removeEventListener("pageshow", nudge);
-      document.removeEventListener("visibilitychange", nudge);
+      for (const stop of stops) stop();
     };
   }, [
     durableDrafts,

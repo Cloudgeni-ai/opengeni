@@ -69,6 +69,28 @@ export {
   type AuthNeededPresentation,
 } from "./auth-needed-presentation";
 
+export { sessionAuthRecommendation } from "./session-auth-recommendation";
+
+/**
+ * Whether an auth notice is about an account or connection that may be signed
+ * in to again from the chat. `sessionAuthRecommendation` then finds its
+ * connector in the workspace's catalog, so a caller has to read that first.
+ */
+export function isInChatReconnect(item: AuthNeededItem): boolean {
+  return (
+    !item.capability &&
+    !item.setupRequest &&
+    item.authoritySource !== "host" &&
+    item.reason !== "unsupported_auth" &&
+    item.reason !== "resource_scope_unavailable" &&
+    item.reason !== "account_scope_fixed" &&
+    // Signing in again gives an automation no access to a person's account.
+    item.reason !== "personal_authority_unavailable" &&
+    // A connected account that needs more access is asked to allow it instead.
+    !(item.reason === "insufficient_scope" && item.connectionId)
+  );
+}
+
 /** Whether the chat shows a request this person might finish in the chat. */
 export function isInChatConnectRequest(item: AuthNeededItem): boolean {
   return isAgentCapabilityRequest(item) || isServerAddRequest(item) || isPreparedMcpSetup(item);

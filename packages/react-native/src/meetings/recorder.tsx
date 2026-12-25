@@ -63,13 +63,16 @@ export type MeetingRecorder = UseRecorderResult & {
    * when nothing is recording or the server can't keep meeting images.
    */
   takePhoto: (() => Promise<MeetingPhotoResult>) | null;
-  /** Send a failed photo again. */
-  retryPhoto: (imageId: string) => void;
-  /** Delete a photo that its meeting doesn't have yet from the phone. */
-  removePhoto: (imageId: string) => void;
+  /** Send a failed photo again. Absent when the app built this object without it. */
+  retryPhoto?: (imageId: string) => void;
+  /**
+   * Delete a photo that its meeting doesn't have yet from the phone. Absent
+   * when the app built this object without it.
+   */
+  removePhoto?: (imageId: string) => void;
 };
 
-type PhotoActions = Pick<MeetingRecorder, "retryPhoto" | "removePhoto">;
+type PhotoActions = Required<Pick<MeetingRecorder, "retryPhoto" | "removePhoto">>;
 
 type RecorderStore = {
   get: () => MeetingRecorder | null;
@@ -375,6 +378,13 @@ export function isCapturing(recorder: MeetingRecorder | null): boolean {
   return (
     state === "starting" || state === "recording" || state === "paused" || state === "stopping"
   );
+}
+
+/** Whether a meeting is still recorded or sent from this phone, so the list may not have it yet. */
+export function isOnItsWay(recorder: MeetingRecorder, recordingId: string): boolean {
+  if (isCapturing(recorder) && recorder.recordingId === recordingId) return true;
+  const upload = recorder.uploads[recordingId];
+  return Boolean(upload && !upload.finalized && !upload.discarded && !upload.failed);
 }
 
 function noopSubscribe(): () => void {

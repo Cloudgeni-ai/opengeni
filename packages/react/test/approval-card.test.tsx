@@ -237,6 +237,39 @@ describe("the standard approval card", () => {
     );
   });
 
+  test("a reply's own message stays visible after all the email's rows", () => {
+    const paths = ["from", "to", "cc", "bcc", "replyTo", "subject"].map(
+      (part) => `/$email/${part}`,
+    );
+    const facts = reviewFacts(
+      hostReview("a", {
+        detailsAvailable: true,
+        fields: [...paths, "/body/comment"].map((path) => ({
+          path,
+          label: path,
+          preview: "x",
+          truncated: false,
+        })),
+      }),
+    );
+    expect(facts.shown.at(-1)?.path).toBe("/body/comment");
+    expect(facts.hiddenFields).toBe(0);
+  });
+
+  test("whom an event reaches stays visible after all the event's rows", () => {
+    const rows = ["event", "title", "when", "location", "description", "sendUpdates"];
+    const facts = reviewFacts(
+      hostReview("a", {
+        detailsAvailable: true,
+        fields: [...rows.map((row) => `/$event/${row}`), "/$target/0", "/conference"].map(
+          (path) => ({ path, label: path, preview: "x", truncated: false }),
+        ),
+      }),
+    );
+    expect(facts.shown.map(({ path }) => path).slice(6)).toEqual(["/$target/0"]);
+    expect(facts.hiddenFields).toBe(1);
+  });
+
   test("a consequence without a hint is a plain note, and mail takes the mail icon", () => {
     const facts = reviewFacts(hostReview("a", { selectionKind: "messages" }));
     expect(facts.sampleIcon).toBe("mail");

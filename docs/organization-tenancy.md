@@ -3585,7 +3585,7 @@ History: 0303-0586 activated session tenancy per organization through a
 drained `db:activate-session-tenancy` command, settled backfill receipts, and
 the `OPENGENI_ORGANIZATION_TENANCY_CANONICAL_ACTIVATION_ENABLED` switch with a
 startup interlock. Migration 0611 made activation universal; the variable is
-now accepted and ignored with a deprecation warning.
+now ignored.
 
 The 0349 (self-service setup) and 0399 (additional organization) helpers still
 append an evidence receipt plus an explicit enabled Only-me setting for a fresh

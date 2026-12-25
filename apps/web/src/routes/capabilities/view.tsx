@@ -227,6 +227,7 @@ export function CapabilitiesView({
     setAccountConnectOpen,
     catalogScroll,
     captureCatalogScroll,
+    rememberOpener,
     sheetOpenerRef,
     integrationOpenerRef,
     capabilityFocusFallbackRef,
@@ -437,28 +438,32 @@ export function CapabilitiesView({
       target: pageSlotTarget,
       openKey,
       open: (key, options) => {
-        const active = document.activeElement;
-        sheetOpenerRef.current =
-          active instanceof HTMLElement && active !== document.body ? active : null;
+        rememberOpener(sheetOpenerRef);
         captureCatalogScroll();
         goTo(key, options?.replace);
       },
       close: (options) => goTo(null, options?.replace),
     }),
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- captureCatalogScroll reads refs only
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- captureCatalogScroll and rememberOpener use refs only
     [pageSlotTarget, openKey, goTo, sheetOpenerRef],
   );
 
-  // Back on the catalog: the same scroll position, focus on the row that opened the page.
+  // Back on the catalog: the same scroll position, and unless something else has focus,
+  // such as the sidebar link that closed the page, focus on the row that opened the page,
+  // or on the catalog itself when there is no such row (a direct link or a reload opened
+  // the page, or connecting moved the row).
   const wasPageOpen = useRef(pageOpen);
   useLayoutEffect(() => {
     if (wasPageOpen.current && !pageOpen) {
       const root = capabilityFocusFallbackRef.current;
       if (root) root.scrollTop = catalogScroll.current;
-      const opener = [sheetOpenerRef.current, integrationOpenerRef.current].find(
-        (element) => element?.isConnected,
+      const openers = [sheetOpenerRef.current, integrationOpenerRef.current].filter(
+        (element) => element !== null,
       );
-      opener?.focus({ preventScroll: true });
+      const active = document.activeElement;
+      const focusLost = active === null || active === document.body;
+      const target = focusLost ? (openers.find((element) => element.isConnected) ?? root) : null;
+      target?.focus({ preventScroll: true });
       sheetOpenerRef.current = null;
       integrationOpenerRef.current = null;
     }

@@ -10,16 +10,6 @@ const RETIRED_DEPLOYMENT_SWITCHES: ReadonlyArray<{
   reason: string;
 }> = [
   {
-    name: "OPENGENI_ORGANIZATION_TENANCY_CANONICAL_ACTIVATION_ENABLED",
-    retiredIn: "2026-10-04",
-    reason: "every organization is session-tenancy activated (migration 0611)",
-  },
-  {
-    name: "OPENGENI_INTEGRATIONS_OAUTH_SHORT_STATE_ENABLED",
-    retiredIn: "2026-10-14",
-    reason: "MCP OAuth always sends the short reference state (migration 0507)",
-  },
-  {
     name: "OPENGENI_AGENT_OP_STREAM_ENABLED",
     retiredIn: "2026-12-01",
     reason: "Connected Machine exec always uses op-stream when the runner advertises it",
@@ -106,6 +96,11 @@ const RETIRED_DEPLOYMENT_SWITCHES: ReadonlyArray<{
     retiredIn: "2026-12-14",
     reason: "the OpenSandbox sandbox backend was removed",
   })),
+  {
+    name: "OPENGENI_GOOGLE_DRIVE_WORKSPACE_EVENTS_ENABLED",
+    retiredIn: "2026-12-24",
+    reason: "nothing used it since the native Google Drive source was removed",
+  },
 ];
 
 /** Env names that are accepted and ignored with a one-time warning. */

@@ -27,6 +27,7 @@ import {
   type ConnectorActionPolicyHooks,
   type ConnectorActionToolCall,
   type ConnectorReadCall,
+  type ToolReviewConfirmer,
   type ToolReviewReader,
   connectorActionBlockedMessage,
   markConnectorActionUncertain,
@@ -47,6 +48,7 @@ export function installAttemptConnectorActionGatewayLifecycle(
   accountLabels?: ReadonlyMap<string, McpAccountRouteLabel>,
   reviewReaders?: ReadonlyMap<string, ToolReviewReader>,
   bridgeListsOnlyReads?: (serverId: string, toolName: string) => boolean,
+  reviewConfirmers?: ReadonlyMap<string, ToolReviewConfirmer>,
 ): AttemptToolDefinition[] {
   const byIdentity = connectorActionBindingsByIdentity(bindings);
   // How a direct call of each tool is checked, so an update's paired read is
@@ -125,6 +127,9 @@ export function installAttemptConnectorActionGatewayLifecycle(
               readCall: (approvalId: string, name: string, args: Record<string, unknown>) =>
                 directCalls.get(identity.serverId)?.get(name)?.(approvalId, args),
             }
+          : {}),
+        ...(reviewConfirmers?.get(identity.serverId)
+          ? { confirmReviewed: reviewConfirmers.get(identity.serverId)! }
           : {}),
         call: (approvalId, arguments_) => ({
           ...call(approvalId, arguments_),
@@ -210,6 +215,7 @@ function connectorActionGatewayLifecycle(input: {
     toolName: string,
     args: Record<string, unknown>,
   ) => ConnectorActionToolCall | "runs" | undefined;
+  confirmReviewed?: ToolReviewConfirmer;
   call: AttemptConnectorActionBinding["call"];
   resultOutcome?: AttemptConnectorActionBinding["resultOutcome"];
   connectorActionPolicy?: ConnectorActionPolicyHooks;
@@ -312,6 +318,28 @@ function connectorActionGatewayLifecycle(input: {
               "not_executed",
             );
           }
+          if (
+            admission.managed &&
+            admission.reviewed?.affected?.sha256 !== undefined &&
+            input.confirmReviewed
+          ) {
+            const refusal = await reviewedTargetRefusal(
+              input.confirmReviewed,
+              connectorCall,
+              admission.reviewed,
+              context.signal,
+            );
+            if (refusal) {
+              // A failed save leaves the action uncertain; it never runs either way.
+              await input
+                .connectorActionPolicy!.complete({
+                  requestId: admission.requestId,
+                  outcome: "not_executed",
+                })
+                .catch(() => undefined);
+              throw new ConnectorActionExecutionError(refusal, "not_executed");
+            }
+          }
           requestId = admission.managed ? admission.requestId : null;
           if (admission.managed && admission.approvedEdits) {
             return { approvedArguments: approvedVersion(admission.approvedEdits) };
@@ -377,6 +405,34 @@ function connectorActionGatewayLifecycle(input: {
       };
     },
   };
+}
+
+/** Why an approved call must not run: what it reaches is no longer what was approved. */
+async function reviewedTargetRefusal(
+  confirm: ToolReviewConfirmer,
+  call: ConnectorActionToolCall,
+  reviewed: import("@opengeni/contracts").ToolReviewContext,
+  signal: AbortSignal | undefined,
+): Promise<string | null> {
+  const stopped = Promise.withResolvers<"stopped">();
+  const stop = () => stopped.resolve("stopped");
+  signal?.addEventListener("abort", stop, { once: true });
+  let state: Awaited<ReturnType<ToolReviewConfirmer>> | "stopped" = "stopped";
+  if (!signal?.aborted) {
+    const confirming = confirm(
+      call.toolName,
+      (call.arguments ?? {}) as Record<string, unknown>,
+      reviewed,
+    ).catch(() => "unread" as const);
+    state = await Promise.race([confirming, stopped.promise]);
+  }
+  signal?.removeEventListener("abort", stop);
+  if (state === "stopped" || signal?.aborted)
+    return "Connector action was not executed: it was stopped before it ran. Nothing was sent or changed.";
+  if (state === "unchanged") return null;
+  return state === "changed"
+    ? "Connector action was not executed: what it affects changed after the person approved it. Nothing was sent or changed. Read it again, then call the tool again so they can approve the current version."
+    : "Connector action was not executed: what it affects could not be read again to check that it is still what the person approved. Nothing was sent or changed. Call the tool again to ask for approval.";
 }
 
 /**

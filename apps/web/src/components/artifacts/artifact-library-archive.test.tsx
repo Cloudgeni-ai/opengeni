@@ -2,8 +2,8 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 // Radix picks its layout effect when it loads, so the DOM exists first.
 if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
 import "@/navigation-host";
-import { beforeAll, expect, mock, test } from "bun:test";
-import type { ArtifactCatalogItem } from "@opengeni/sdk";
+import { beforeAll, expect, mock, spyOn, test } from "bun:test";
+import { OpenGeniApiError, type ArtifactCatalogItem } from "@opengeni/sdk";
 import type { ReactNode } from "react";
 
 mock.module("@opengeni/react/app/app-context", () => ({
@@ -130,6 +130,102 @@ test("Delete… is offered for active documents, spreadsheets and presentations 
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   } finally {
     await act(async () => root.unmount());
+    localStorage.removeItem("opengeni:artifact-library:view:v1");
+    container.remove();
+  }
+});
+
+test("Delete… is offered for a file only when the server allows it, and a refusal gives the reason", async () => {
+  localStorage.setItem("opengeni:artifact-library:view:v1", "list");
+  const toasts = await import("sonner");
+  const shown = spyOn(toasts.toast, "error").mockImplementation(() => 0);
+  const file: ArtifactCatalogItem = {
+    id: "44444444-4444-4444-8444-444444444444",
+    kind: "file",
+    title: "build-1.zip",
+    status: "active",
+    createdAt: "2026-09-01T00:00:00Z",
+    updatedAt: "2026-09-02T00:00:00Z",
+    visibility: "private",
+    ownedByViewer: true,
+    deletable: true,
+  };
+  const { deletable: _deletable, ...rest } = file;
+  const kept: ArtifactCatalogItem = {
+    ...rest,
+    id: "55555555-5555-4555-8555-555555555555",
+    title: "kept.zip",
+  };
+  // Word for word what the API answers.
+  const reason =
+    "Something still uses this file, such as a chat it's attached to, a document or Knowledge, so it can't be deleted.";
+  const asked: string[] = [];
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const settle = async () =>
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+  const openMenu = async (title: string) => {
+    await act(async () => {
+      container
+        .querySelector(`[aria-label="More actions for ${title}"]`)!
+        .dispatchEvent(
+          new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }),
+        );
+    });
+    await settle();
+    return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+  };
+  const named = (entries: HTMLElement[]) =>
+    entries.find((entry) => entry.textContent?.trim() === "Delete…");
+  try {
+    await renderInRouter(root, () => (
+      <ArtifactLibrary
+        workspaceId="workspace"
+        items={[file, kept]}
+        filters={defaultArtifactFilters}
+        onFiltersChange={() => {}}
+        loading={false}
+        onRetry={() => {}}
+        onArchive={async (item) => {
+          asked.push(item.id);
+          throw new OpenGeniApiError(
+            409,
+            JSON.stringify({
+              error: { code: "conflict", message: reason, details: { code: "file_in_use" } },
+            }),
+          );
+        }}
+      />
+    ));
+    expect(named(await openMenu("kept.zip"))).toBeUndefined();
+    await act(async () => {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    });
+    const remove = named(await openMenu("build-1.zip"))!;
+    expect(remove).toBeDefined();
+    await act(async () => remove.click());
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.textContent).toContain("Delete build-1.zip?");
+    expect(dialog.textContent).toContain("its stored copy is deleted. It can't be restored.");
+    expect(asked).toEqual([]);
+    await act(async () =>
+      [...dialog.querySelectorAll("button")]
+        .find((button) => button.textContent === "Delete file")!
+        .click(),
+    );
+    await settle();
+    expect(asked).toEqual([file.id]);
+    expect(shown).toHaveBeenCalledWith("Couldn't delete", { description: reason });
+    // Asking again can't help, so the question doesn't stay behind the reason.
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    shown.mockRestore();
     localStorage.removeItem("opengeni:artifact-library:view:v1");
     container.remove();
   }

@@ -28,7 +28,11 @@ export async function startBuiltWebPreview(input: {
    * takes about a quarter of the time there, which counts in a test with many.
    */
   mode?: "development" | "production";
+  /** Off so a failure names real code. The whole app only passes its own bundle checks minified. */
+  minify?: boolean;
   port?: number;
+  /** Settings the build bakes in, such as `VITE_API_BASE_URL`. */
+  env?: Record<string, string>;
 }): Promise<BuiltWebPreview> {
   const mode = input.mode ?? "development";
   const port = input.port ?? (await freePort());
@@ -41,11 +45,17 @@ export async function startBuiltWebPreview(input: {
   ];
   try {
     const build = await runCommand(
-      vite("build", "--mode", mode, "--minify", "false", "--emptyOutDir"),
-      { cwd: webRoot, env: { NODE_ENV: mode }, timeoutMs: 90_000 },
+      vite(
+        "build",
+        ...["--mode", mode, "--emptyOutDir"],
+        ...(input.minify ? [] : ["--minify", "false"]),
+      ),
+      { cwd: webRoot, env: { ...input.env, NODE_ENV: mode }, timeoutMs: 90_000 },
     );
     if (build.exitCode !== 0) {
-      throw new Error(`Building ${input.page} failed:\n${build.stdout}\n${build.stderr}`);
+      throw new Error(
+        `Building ${input.page || input.config} failed:\n${build.stdout}\n${build.stderr}`,
+      );
     }
     const server = await startProcess(
       vite("preview", "--host", "127.0.0.1", "--port", String(port), "--strictPort"),

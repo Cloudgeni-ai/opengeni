@@ -14,12 +14,20 @@ import type { RecordingChunkStore } from "@opengeni/sdk/recordings";
 
 const RECORDING_DATABASE = "opengeni-recordings";
 
+/** A store that doesn't answer for this long counts as one that can't be read. */
+const READ_MILLISECONDS = 10_000;
+
 /** What the person chose: keep signed in while the upload finishes, or discard and sign out. */
 export type SignOutRecordingsChoice = "wait" | "discard";
 
 /** Asks the person; `recordings` is how many this device still holds for them. */
 export type SignOutRecordingsPrompt = (request: {
   recordings: number;
+  /**
+   * The audio stored on this device can't be read now, so there may be
+   * recordings that aren't uploaded; `recordings` is then 0.
+   */
+  unreadable?: boolean;
 }) => Promise<SignOutRecordingsChoice>;
 
 /** A capture going on in this tab, which discarding stops first. */
@@ -66,6 +74,21 @@ async function mayHoldRecordings(): Promise<boolean> {
   }
 }
 
+/** What `run` resolves to; null when it fails or takes longer than `milliseconds`. */
+async function within<T>(milliseconds: number, run: () => Promise<T>): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), milliseconds);
+  });
+  try {
+    return await Promise.race([run(), late]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Call before signing a person out. `ownerId` is theirs (see
  * {@link recordingOwnerKey}), or null when everyone on this device is signing
@@ -74,26 +97,47 @@ async function mayHoldRecordings(): Promise<boolean> {
  * true means their recordings are gone from this device. `ask: false` (or no
  * prompt shown in this page) discards without asking. `store` and `prompt`
  * replace the browser's IndexedDB store and the page's prompt, as on phones.
- * Never rejects: a store that can't be read holds nothing to keep.
+ * When the store can't be read (or doesn't answer within `readMilliseconds`)
+ * the person is asked too, told that there may be recordings; signing out then
+ * removes what it can. Never rejects.
  */
 export async function prepareRecordingsForSignOut(
   ownerId: string | null,
-  options: { ask?: boolean; store?: RecordingChunkStore; prompt?: SignOutRecordingsPrompt } = {},
+  options: {
+    ask?: boolean;
+    store?: RecordingChunkStore;
+    prompt?: SignOutRecordingsPrompt;
+    readMilliseconds?: number;
+  } = {},
 ): Promise<boolean> {
-  try {
-    if (!options.store && !(await mayHoldRecordings())) return true;
+  const limit = options.readMilliseconds ?? READ_MILLISECONDS;
+  let store = options.store;
+  const read = async () => {
+    if (!store && !(await mayHoldRecordings())) return [];
     const recordings = await import("@opengeni/sdk/recordings");
-    const store = options.store ?? recordings.createIndexedDbRecordingChunkStore();
-    const held = await recordings.localRecordingsOf(store, ownerId);
-    if (held.length === 0) return true;
+    store ??= recordings.createIndexedDbRecordingChunkStore();
+    return await recordings.localRecordingsOf(store, ownerId);
+  };
+  try {
+    const held = await within(limit, read);
+    if (held?.length === 0) return true;
     const ask = options.ask === false ? null : (options.prompt ?? prompt);
-    if (ask && (await ask({ recordings: held.length })) === "wait") return false;
+    const request = held ? { recordings: held.length } : { recordings: 0, unreadable: true };
+    if (ask && (await ask(request)) === "wait") return false;
     // A capture still going would keep writing audio after its record is gone.
     for (const capture of [...captures]) {
       if (ownerId !== null && capture.ownerId !== null && capture.ownerId !== ownerId) continue;
-      await capture.discard().catch(() => undefined);
+      // The store may stop answering at any point; that can't hold up signing out.
+      await within(limit, () => capture.discard());
     }
-    await recordings.discardLocalRecordingsOf(store, ownerId);
+    // Listed again: the store may answer now, or hold what a capture just wrote.
+    const left = (await within(limit, read)) ?? held ?? [];
+    // Each on its own, so one that can't be deleted doesn't keep the others.
+    await Promise.all(
+      left.map(({ recordingId }) =>
+        within(limit, async () => await store?.deleteRecording(recordingId)),
+      ),
+    );
     return true;
   } catch {
     return true;

@@ -969,7 +969,7 @@ export function SessionChatPaneView({
                                   disabled={terminal}
                                   loading={sessionSecrets.loading}
                                   error={sessionSecrets.error}
-                                  onRetry={() => void sessionSecrets.refresh()}
+                                  onRetry={() => sessionSecrets.refresh()}
                                   onPolicyChange={async (policy) => {
                                     await sessionSecrets.api.setSessionVaultPolicy(
                                       props.session.id,

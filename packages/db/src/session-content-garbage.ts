@@ -8,7 +8,9 @@ import { rawRows, withRlsContext, type Database } from "./database";
  * request of that attempt, and every request writes the body chunks the
  * session does not hold yet. Without collection the chunks only a replaced
  * snapshot named stay until the session is archived, which on long attempts is
- * most of what `session_content_blobs` holds. Collection is lossless: a blob
+ * most of what `session_content_blobs` holds. The snapshots of a long
+ * session's earlier attempts, which no reader chooses, go first (migration
+ * 2146). Collection of blobs is lossless: a blob
  * goes only when no snapshot or tool catalog of its session names it, it is
  * older than ten minutes, and the session's content lock is free (writers and
  * snapshot readers hold it shared; see `lockSessionContentShared`). Candidates
