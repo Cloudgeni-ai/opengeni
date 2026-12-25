@@ -183,6 +183,8 @@ caller):
   as `saveWorkspaceSkill`. The version it already has, and a Skill edited since it
   was installed, are kept for anyone. The app offers Update only to an owner or
   admin; `belongsToOrganization` on an installed Skill and an import preview says so.
+  While a version waits, or once it was declined, the installed list and the
+  catalog keep showing the version agents use, so Update is still offered.
 
 A person's own save in the app is unchanged. A connected agent outside Opengeni has
 no chat or turn; its uploads keep following Agent learning.
