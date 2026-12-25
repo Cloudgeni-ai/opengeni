@@ -471,7 +471,10 @@ test("one workspace alone, and back to all of them", async () => {
   expect(waiting.length).toBeLessThan(all);
   const elsewhereButton = () =>
     [...document.querySelectorAll<HTMLButtonElement>("button")].find((each) =>
-      each.textContent?.startsWith(`${elsewhere} more in your other workspaces`),
+      // The number is kept with its word by a space that doesn't break.
+      each.textContent
+        ?.replace(/\s/g, " ")
+        .startsWith(`${elsewhere} more in your other workspaces`),
     );
   await press(waitingCount(waiting.length));
   await until(() => elsewhereButton() !== undefined);
