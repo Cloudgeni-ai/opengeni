@@ -788,6 +788,43 @@ test("a viewport change or reset the page did not take is an unknown outcome, ne
   }
 });
 
+test("a page that draws its new size and only then turns busy is waited for, not sent the size again", async () => {
+  const change = { type: "viewport", width: 390, height: 844, mobile: true } as const;
+  const fixture = await captureFixture();
+  const sizes = () =>
+    fixture.calls.filter((call) => call.method === "Emulation.setDeviceMetricsOverride").length;
+  // The frame at the new size is drawn; the read that checks it is not answered.
+  const turnBusyAtTheCheck = async () => {
+    const before = sizes();
+    fixture.stallNext("Page.createIsolatedWorld", () => sizes() > before);
+    const outcome = dispatchAction(fixture, change).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    await fixture.waitUntilStalled();
+    fixture.setPageBusy(true);
+    return outcome;
+  };
+  try {
+    await fixture.driver.start();
+    const done = turnBusyAtTheCheck();
+    setTimeout(() => fixture.setPageBusy(false), 3_000);
+    expect(await done).toBeNull();
+    expect(sizes()).toBe(1);
+
+    const started = Date.now();
+    expect(await turnBusyAtTheCheck()).toMatchObject({
+      code: "outcome_unknown",
+      message: expect.stringContaining("still busy laying itself out"),
+    });
+    expect(Date.now() - started).toBeLessThan(13_000);
+    expect(sizes()).toBe(2);
+  } finally {
+    fixture.setPageBusy(false);
+    await fixture.driver.close();
+  }
+}, 30_000);
+
 test("a capture right after a viewport change waits for the new surface instead of the old one", async () => {
   const fixture = await captureFixture();
   try {

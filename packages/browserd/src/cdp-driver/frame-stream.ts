@@ -306,14 +306,21 @@ export class BrowserFrameStream extends BrowserViewport {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       await send();
       // A page still laying itself out at the new size can be read only once
-      // that is done. Sending the change again meanwhile would wait on it too.
-      if (!(await this.presentFrame(state, VIEWPORT_LAYOUT_TIMEOUT_MS)))
-        throw new InteractionOutcomeUnknownDriverError(
-          "outcome_unknown",
-          VIEWPORT_PAGE_BUSY_MESSAGE,
-        );
+      // that is done, and one that starts its resize work a moment later can
+      // draw a frame first and then not answer the read. Sending the change
+      // again meanwhile would wait on it too.
+      const deadline = Date.now() + VIEWPORT_LAYOUT_TIMEOUT_MS;
+      let measured: MeasuredViewport | "busy" | null;
+      do {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0 || !(await this.presentFrame(state, remaining)))
+          throw new InteractionOutcomeUnknownDriverError(
+            "outcome_unknown",
+            VIEWPORT_PAGE_BUSY_MESSAGE,
+          );
+        measured = await this.measureViewport(state);
+      } while (measured === "busy");
       // An unreadable page does not confirm the change either.
-      const measured = await this.measureViewport(state);
       if (measured && took(measured)) return;
       // A capture still running would put its emulation back over a resend.
       await this.capturesSettled(state);

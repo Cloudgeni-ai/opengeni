@@ -820,7 +820,8 @@ export class BrowserActions extends BrowserTransfers {
         };
         await this.withFramesPaused(state, async () => {
           if (!state.emulatedViewport) {
-            state.ownViewport = (await this.measureViewport(state)) ?? undefined;
+            const own = await this.measureViewport(state);
+            state.ownViewport = own && own !== "busy" ? own : undefined;
           }
           await this.applyViewportChange(
             state,
