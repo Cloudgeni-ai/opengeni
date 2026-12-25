@@ -39,7 +39,7 @@ RUN rm /usr/bin/containerd /usr/bin/containerd-shim-runc-v2 /usr/bin/ctr \
     /usr/bin/runc /usr/local/lib/docker/cli-plugins/docker-buildx
 # A time of snapshot.ubuntu.com (and of Launchpad's PPA snapshots):
 # Ubuntu's archive, security updates included, as it was then.
-ARG UBUNTU_SNAPSHOT=20261219T180000Z
+ARG UBUNTU_SNAPSHOT=20261223T060000Z
 ARG CONTAINERD_VERSION=2.4.3-1
 ARG DOCKER_VERSION=29.10.2-1
 ARG BUILDX_VERSION=0.39.1-1
