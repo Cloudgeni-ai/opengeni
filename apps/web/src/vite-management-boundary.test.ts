@@ -138,7 +138,7 @@ describe("web management chunk boundary", () => {
     for (const separator of ["/", "\\"]) {
       const moduleId = (relative: string) =>
         path.posix.join("/repo/apps/web/src", relative).replaceAll("/", separator);
-      for (const module of ["diff-view", "revision-history", "error-message"]) {
+      for (const module of ["diff-view", "error-message"]) {
         expect(managementTest.test(moduleId(`components/ui/${module}.tsx`))).toBe(true);
       }
       for (const module of [
@@ -154,6 +154,28 @@ describe("web management chunk boundary", () => {
         new RegExp(`name: "${routeGroup}",[\\s\\S]*?priority: (\\d+),`, "u"),
       )?.[1];
       expect(Number(group?.[1])).toBeGreaterThan(Number(priority));
+    }
+  });
+
+  test("keeps access and revision UI out of the form controls a chat loads", async () => {
+    const config = await readFile(new URL("../vite.config.ts", import.meta.url), "utf8");
+    const chunk = (name: string) => {
+      const group = config.match(new RegExp(`name: "${name}",[\\s\\S]*?priority: (\\d+),`, "u"));
+      const pattern = group?.[0].match(/test: \/(.+)\/,/u)?.[1];
+      expect(pattern).toBeDefined();
+      return { priority: Number(group?.[1]), test: new RegExp(pattern!) };
+    };
+    const access = chunk("management-access-ui");
+    const primitives = chunk("management-ui-primitives");
+    for (const separator of ["/", "\\"]) {
+      for (const module of ["access-list", "revision-history", "role-select"]) {
+        const id = `/repo/apps/web/src/components/ui/${module}.tsx`.replaceAll("/", separator);
+        expect(access.test.test(id)).toBe(true);
+        expect(primitives.test.test(id)).toBe(false);
+      }
+    }
+    for (const routeGroup of ["session", "workspace-members", "workspace-settings"]) {
+      expect(access.priority).toBeGreaterThan(chunk(routeGroup).priority);
     }
   });
 
