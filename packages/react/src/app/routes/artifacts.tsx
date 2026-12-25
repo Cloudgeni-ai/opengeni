@@ -30,6 +30,10 @@ import {
   ArtifactKindTile,
   useArtifactsBackLink,
 } from "../components/artifacts/artifact-page-chrome";
+import {
+  retainedImageCache,
+  retainedImageScope,
+} from "../components/artifacts/retained-image-cache";
 import { artifactKinds, type ArtifactKind } from "../lib/artifact-catalog";
 import { invalidateArtifactCatalog, useArtifactCatalog } from "../lib/use-artifact-catalog";
 import { listSearchKey, useListSearch } from "../lib/list-search";
@@ -321,7 +325,15 @@ function ArtifactListRoute({
             onArchive={
               canPin
                 ? async (item) => {
-                    await context.client.archiveEditableArtifact(workspaceId, item.id);
+                    if (item.kind === "file" || item.kind === "image") {
+                      await context.client.deleteFile(workspaceId, item.id);
+                      // Don't show the picture again from what this page kept.
+                      retainedImageCache(context.client).forget(
+                        retainedImageScope(context.accessKeyVersion, workspaceId, item.id),
+                      );
+                    } else {
+                      await context.client.archiveEditableArtifact(workspaceId, item.id);
+                    }
                     invalidateAfterMutation();
                     // The delete already succeeded; a failed refresh must not report it failed.
                     void catalog.refresh().catch(() => undefined);

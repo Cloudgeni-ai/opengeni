@@ -112,8 +112,9 @@ const IMAGE_GLYPH = <ImageIcon className="size-4 text-og-fg-subtle" aria-hidden 
 
 export type ArtifactPinAction = (item: ArtifactCatalogItem, pinned: boolean) => Promise<void>;
 /**
- * Deletes a document, spreadsheet or presentation (archives it, so it leaves
- * the list and no longer opens), then refreshes the list.
+ * Deletes an artifact, then refreshes the list. A document, spreadsheet or
+ * presentation is archived: it leaves the list and no longer opens. A file or
+ * image is deleted for good, with its stored copy.
  */
 export type ArtifactArchiveAction = (item: ArtifactCatalogItem) => Promise<void>;
 
@@ -369,7 +370,12 @@ function useArtifactOpen({
         : null;
     },
   };
-  const canArchive = Boolean(onArchive && isEditableKind(item.kind) && item.status === "active");
+  const canArchive = Boolean(
+    onArchive &&
+    item.status === "active" &&
+    // The server says which files this person can delete.
+    (isEditableKind(item.kind) || item.deletable),
+  );
   const archive = async () => {
     if (!onArchive) return false;
     try {
@@ -378,8 +384,11 @@ function useArtifactOpen({
       toast(`Deleted ${item.title}`);
       return true;
     } catch (error) {
-      toast.error("Couldn't delete", { description: userErrorText(error) });
-      return false;
+      toast.error("Couldn't delete", {
+        description: userErrorText(error),
+      });
+      // Refused because of the file itself: asking again can't help, so close.
+      return (error as { status?: unknown } | null)?.status === 409;
     }
   };
   const togglePin = async () => {
@@ -471,7 +480,11 @@ function useArtifactOpen({
       open={confirmingArchive}
       onOpenChange={setConfirmingArchive}
       title={`Delete ${item.title}?`}
-      description="It's removed from Artifacts and can't be opened again."
+      description={
+        isEditableKind(item.kind)
+          ? "It's removed from Artifacts and can't be opened again."
+          : "It's removed from Artifacts and its stored copy is deleted. It can't be restored."
+      }
       confirmLabel={`Delete ${artifactKindLabel[item.kind].toLowerCase()}`}
       pendingLabel="Deleting…"
       restoreFocusFallbackRef={focusAfterDelete}

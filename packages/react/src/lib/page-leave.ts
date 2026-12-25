@@ -1,3 +1,5 @@
+import { listenToPage } from "./page-listener";
+
 /**
  * Run `listener` as the page is closed, reloaded or navigated away from. React
  * does not unmount anything then, so an edit still waiting to be saved has to
@@ -8,6 +10,5 @@ export function onPageLeave(listener: () => void): () => void {
   if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
     return () => undefined;
   }
-  window.addEventListener("pagehide", listener);
-  return () => window.removeEventListener("pagehide", listener);
+  return listenToPage(window, "pagehide", listener);
 }

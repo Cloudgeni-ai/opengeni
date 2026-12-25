@@ -23,6 +23,12 @@ export const PRIVATE_FILE_PRESENTATION = {
     "Only its owner can open it, usually because it came from their Only me chat. Ask them to share it with the workspace.",
 } as const;
 
+/** A deleted file is no failure either: say so calmly, with nothing to try. */
+export const DELETED_FILE_PRESENTATION = {
+  title: "This file was deleted",
+  description: "It can't be opened anymore.",
+} as const;
+
 const temporaryPresentation = {
   title: "Couldn't load this file",
   description: "The file could not be loaded. Try again in a moment.",
@@ -42,9 +48,9 @@ function errorStatus(error: unknown): number | null {
   return typeof status === "number" ? status : null;
 }
 
-/** The API's typed "private" answer: the file exists but is Only me for someone else. */
-export function isPrivateFileLoadError(error: unknown): boolean {
-  if (errorStatus(error) !== 403 || !error || typeof error !== "object") return false;
+/** The API's typed answer for a file it doesn't serve, matched by status and reason. */
+function hasUnavailableReason(error: unknown, status: number, reason: string): boolean {
+  if (errorStatus(error) !== status || !error || typeof error !== "object") return false;
   const body = (error as { body?: unknown }).body;
   if (typeof body !== "string" || body.length > 4096) return false;
   try {
@@ -52,10 +58,20 @@ export function isPrivateFileLoadError(error: unknown): boolean {
       available?: unknown | undefined;
       reason?: unknown | undefined;
     };
-    return parsed.available === false && parsed.reason === "private";
+    return parsed.available === false && parsed.reason === reason;
   } catch {
     return false;
   }
+}
+
+/** The file exists but is Only me for someone else. */
+export function isPrivateFileLoadError(error: unknown): boolean {
+  return hasUnavailableReason(error, 403, "private");
+}
+
+/** There is no such file any more. */
+export function isDeletedFileLoadError(error: unknown): boolean {
+  return hasUnavailableReason(error, 404, "deleted");
 }
 
 function isNetworkTypeError(error: unknown): boolean {
@@ -92,9 +108,9 @@ function retryableHttpStatus(status: number): boolean {
 }
 
 /**
- * Route-scoped copy for retained-file loads. A missing file and any other
- * refusal stay indistinguishable; only the API's typed private answer says
- * the file exists and is Only me for someone else. Retry is only for typed
+ * Route-scoped copy for retained-file loads. The API answers for a missing
+ * file as deleted; only its typed private answer says the file exists and is
+ * Only me for someone else. Retry is only for typed
  * transient/network/server failures.
  */
 export function retainedArtifactLoadErrorPresentation(
@@ -115,6 +131,8 @@ export function retainedArtifactLoadErrorPresentation(
       retryable: false,
       supportReference: reference,
     };
+  if (isDeletedFileLoadError(error))
+    return { ...DELETED_FILE_PRESENTATION, retryable: false, supportReference: null };
   if (status === 400 || status === 401 || status === 403 || status === 404) return unavailable;
 
   if (status === 0 || isNetworkTypeError(error)) {

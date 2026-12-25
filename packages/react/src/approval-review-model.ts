@@ -134,10 +134,19 @@ export function reviewFacts(review: ToolActionReview) {
     ? review.fields.filter((field) => !SELECTION_PATHS.has(field.path))
     : review.fields;
   // Every part of an email or event is what the person approves: none waits in Details.
+  const parts = fields.filter(({ path }) => /^\/\$(email|event)\//.test(path));
+  const event = parts.some(({ path }) => path.startsWith("/$event/"));
+  // Whom an event reaches is stated beside the event's own rows.
+  const part = (field: (typeof fields)[number]) =>
+    parts.includes(field) || (event && field.path.startsWith("/$target/"));
+  // A reply's own message can be a row of the call instead, after the email's.
+  const messageElsewhere =
+    parts.length > 0 &&
+    !event &&
+    !parts.some(({ path }) => path === "/$email/textBody" || path === "/$email/htmlBody");
+  const limit = VISIBLE_REVIEW_FIELDS + (messageElsewhere ? parts.length : 0);
   const shown = review.detailsAvailable
-    ? fields.filter(
-        (field, index) => index < VISIBLE_REVIEW_FIELDS || /^\/\$(email|event)\//.test(field.path),
-      )
+    ? fields.filter((field, index) => index < limit || part(field))
     : fields;
   const samples = (review.samples ?? []).slice(0, VISIBLE_REVIEW_SAMPLES);
   return {
@@ -440,7 +449,12 @@ export function approvalReach(
       if (field.truncated) complete = false;
       return [text];
     }
-    if (people && SUBJECT_FIELDS.has(key)) return [text];
+    // An event is named even when only the target rows, or nobody, say who it reaches.
+    if (
+      (people && SUBJECT_FIELDS.has(key)) ||
+      (target && /^\/\$event\/(title|event)$/.test(field.path))
+    )
+      return [text];
     if (channel && !people && (key === "message" || key === "text")) return [text];
     if (!sends || empty(field)) return [];
     if (field.booleanValue !== undefined) {

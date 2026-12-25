@@ -111,6 +111,11 @@ export type UseVoiceInputOptions = {
    * is all that is left of it.
    */
   onAudio?: ((audio: VoiceInputAudio) => void) | undefined;
+  /**
+   * Called just before the text of a dictation that ended early is inserted
+   * (the device couldn't save more of it), for a host that shows no `error`.
+   */
+  onCutShort?: (() => void) | undefined;
   /** A recordings client, such as a host proxy. Built from `client` otherwise. */
   recordings?: Partial<VoiceInputRecordingsClient> | undefined;
   /** How this device records; the browser's by default. */
@@ -640,6 +645,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       }
       const heard = text.trim().length > 0;
       if (insert && heard) {
+        if (dictation.cutShort) latest.current.onCutShort?.();
         insertText(text);
         if (taken) latest.current.onTaken?.(dictation.recordingId);
       }

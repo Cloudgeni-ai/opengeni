@@ -6,6 +6,7 @@ import {
   editedReviewEmail,
   McpConnectionAccountBindings,
   ToolActionReview,
+  toolReviewContextForViewer,
   resolveWorkspaceDecisionCardsEnabled,
   toolReviewContextFromSchema,
   type ToolReviewContext,
@@ -498,7 +499,13 @@ export async function getToolActionReview(
   const changedSinceRequested =
     changes.length > 0 &&
     toolReviewChangedSinceRequested(body, before, waiting ? live?.revision : undefined);
-  const reviewFields = toolReviewFields(args, context, request.toolName);
+  // Names of affected people and events follow the same rule: anyone else, and
+  // a view without a person, gets the shared wording ("3 guests").
+  const reviewFields = toolReviewFields(
+    args,
+    toolReviewContextForViewer(context, readsAsConnection),
+    request.toolName,
+  );
   // Only a person who may approve it, and only where the workspace has
   // decision cards; the setting is read only for an email that could be edited.
   const editableEmail =

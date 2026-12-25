@@ -395,6 +395,14 @@ const markdownComponents: Components = {
     const resolved = useArtifactLinkTarget(parsed);
     if (!showPurchasePrompts && isStripePaymentLink(href)) return null;
     if (resolved.pending) return <span aria-busy="true">{children}</span>;
+    // A definite answer: deleted, or hidden from this person, which the server
+    // doesn't tell apart. Asking again can't help, so there is no link.
+    if ((resolved.error as { status?: unknown } | null)?.status === 404)
+      return (
+        <span data-og-link-unavailable="file">
+          {children} <span className="text-og-fg-muted">{t("markdown.artifactGone")}</span>
+        </span>
+      );
     if (resolved.error) {
       return (
         <ActionMarkdownLink

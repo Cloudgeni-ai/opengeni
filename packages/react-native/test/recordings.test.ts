@@ -251,6 +251,24 @@ describe("file recording store", () => {
     expect((await store.listRecordings()).map((item) => item.recordingId)).toEqual([RECORDING]);
     // The unreadable one is left as it was.
     expect(await readdir(join(root, broken))).toContain("t0-c000000-s0.part");
+    expect(await store.unreadableRecordings?.()).toBe(1);
+  });
+
+  test("recordings with audio but damaged details are counted, not what a discard left", async () => {
+    const { root, store } = await storeIn();
+    const folder = async (name: string, files: Record<string, string | Uint8Array>) => {
+      await mkdir(join(root, name));
+      for (const [file, content] of Object.entries(files)) {
+        await writeFile(join(root, name, file), content);
+      }
+    };
+    expect(await store.unreadableRecordings?.()).toBe(0);
+    await folder("damaged", { "recording.json": '{"workspaceId":', "t0-c000000-s0.part": "a" });
+    await folder("emptied", { "recording.json": "", "t0-c000000-s0.part": "a" });
+    await folder("no-audio", { "recording.json": "" });
+    await folder("leftover", { "t0-c000000-s0.part": "a" });
+    await folder("readable", { "recording.json": "{}", "t0-c000000-s0.part": "a" });
+    expect(await store.unreadableRecordings?.()).toBe(2);
   });
 });
 
