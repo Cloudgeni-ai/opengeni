@@ -776,7 +776,7 @@ describe("what an inbox row leaves out of an action it can approve", () => {
   test("a change of recipients is approved in the chat, which names them all", () => {
     const review = { fields: [to, subject], approveOnCard: true };
     expect(row("send_message", review)).toMatchObject({
-      note: "Some recipients aren't shown here.",
+      note: "See what it changes in the chat",
       approve: "open-session",
       deny: true,
     });

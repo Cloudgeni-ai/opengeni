@@ -657,7 +657,7 @@ const MAKES_NEW =
 const LIST_CHANGE = "(add|remove|clear|reset|set|update|delete|replace|edit|change)";
 const LISTED = "((recipient|attendee|guest|invitee|participant|signer)s?|b?cc)";
 const CHANGES_PEOPLE = new RegExp(
-  `(^| )(${LIST_CHANGE}( [a-z]+){0,3}? ?${LISTED}( (to|from|on|in|for|of|and|list|ids?|e?mails?|address(es)?)( .*)?)?$|${LISTED} ${LIST_CHANGE}( |$))`,
+  `(^| )(${LIST_CHANGE}( [a-z]+){0,3}? ${LISTED}( (to|from|on|in|for|of|and|list|ids?|e?mails?|address(es)?)( .*)?)?$|${LISTED} ${LIST_CHANGE}( |$))`,
 );
 /** An event's own rows list these arguments ("Guests", "Adds guests"). */
 const EVENT_PEOPLE = new Set(["/attendees", "/addAttendees", "/removeAttendees"]);
@@ -672,6 +672,8 @@ function onlyAddresses(value: unknown): boolean {
   const whole = value.length > 2_000 ? listed.slice(0, -1) : listed;
   return whole.length > 0 && whole.every((entry) => ADDRESS.test(entry));
 }
+/** An address or a phone number in a value's text, unlike "+02:00", "now+1h" or "@scope/pkg@2". */
+const CONTACT = /[^\s@"'<>/]@[\p{L}\p{N}.-]{1,253}\.\p{L}{2,}|\+\d[\d ().-]{5,}/u;
 /** People named deeper than this are taken as not shown. */
 const PEOPLE_DEPTH = 8;
 
@@ -709,7 +711,7 @@ function peopleArguments(args: Record<string, unknown>): PeopleArgument[] {
         // or a phone number, or someone emptied it.
         const people =
           key === "to"
-            ? namesNobody(value) || /@|\+\d/.test(JSON.stringify(value))
+            ? namesNobody(value) || CONTACT.test(JSON.stringify(value))
             : typeof value !== "boolean" && (typeof value !== "number" || /ids?$/.test(key));
         if (people) {
           found.push({ path, key, deep, empty: namesNobody(value), other: false });

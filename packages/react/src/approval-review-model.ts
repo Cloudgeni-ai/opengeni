@@ -330,9 +330,11 @@ export function inboxApprovalState(
       note:
         unread.length > 0
           ? t("approvalReach.couldntLoadNames", { names: unread.join(", ") })
-          : review.approveOnCard || facts.some((fact) => fact.people || isTargetFact(fact))
-            ? t("approvalReach.someRecipientsArentShown")
-            : t("approvalReach.couldntLoadTheRecipients"),
+          : review.approveOnCard
+            ? t("approvalReach.seeWhatItChanges")
+            : facts.some((fact) => fact.people || isTargetFact(fact))
+              ? t("approvalReach.someRecipientsArentShown")
+              : t("approvalReach.couldntLoadTheRecipients"),
       approve: "open-session",
       deny,
     };
