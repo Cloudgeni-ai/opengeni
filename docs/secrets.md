@@ -1104,8 +1104,9 @@ Opengeni's account, workspace and user to its own tenant and user on every
 request; a valid signature alone authorizes nothing. Writes are claimed in a
 caller-owned durable store under their idempotency key and never retried; an
 uncertain write returns `provider_outcome_unknown`. Listings carry metadata
-only, in bounded pages from one snapshot. The ask card still saves answers
-into Opengeni-hosted vaults only.
+only, in bounded pages from one snapshot. The ask card saves answers
+into Opengeni-hosted vaults, or for Only me into the connected vault the
+person chose for new secrets.
 
 For local development, `OPENGENI_ONEPASSWORD_FAKE_TOKENS=1` enables the
 in-memory fake provider tokens `ops_fake_healthy` and `ops_fake_sync_error`.

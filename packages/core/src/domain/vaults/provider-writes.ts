@@ -796,7 +796,7 @@ export async function assertProviderVaultAccepts(
       vault,
       operations,
       "writeFiles",
-      `${vault.name} cannot store files here; copy the item into a workspace vault instead`,
+      `${vault.name} cannot store files here, so the item stays where it is`,
     );
   }
   if (item.fields.some((field) => field.kind === "totp") && !operations.createTotp) {
