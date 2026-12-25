@@ -61,6 +61,7 @@ import {
 } from "../src/sandbox";
 import { createSandboxClientForBackend } from "../src/index";
 import { createTurnToolCancellationController } from "../src/sandbox/turn-tool-cancellation";
+import { SUPERVISED_STOP_KILL_AFTER_SECONDS } from "../src/sandbox/durable-shell-process";
 import {
   executeSynchronousCommand,
   type SynchronousCommandPage,
@@ -112,6 +113,13 @@ afterAll(() => {
   if (originalAgentsPython === undefined) delete process.env.OPENAI_AGENTS_PYTHON;
   else process.env.OPENAI_AGENTS_PYTHON = originalAgentsPython;
 });
+
+// Closing a session leaves a shell per command that waits this long before it
+// kills what ignored the stop. Let the last of them finish, or CI reports them
+// as leaked processes when this is the last file of a shard.
+afterAll(async () => {
+  await Bun.sleep(SUPERVISED_STOP_KILL_AFTER_SECONDS * 1_000 + 500);
+}, 30_000);
 
 async function makeBox(): Promise<{ session: LiveLocalSession; root: string }> {
   const settings = testSettings({ sandboxBackend: "local", webSearchEnabled: false });
