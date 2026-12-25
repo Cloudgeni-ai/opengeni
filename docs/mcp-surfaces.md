@@ -1182,9 +1182,22 @@ An already prepared catalog or signed delegation does not gain tools mid-attempt
 Child omission inherits both the parent's effective selection and its default or
 pinned intent; an explicit child list can only narrow that selection.
 
-An explicit list, including `[]`, remains pinned. The existing **Reset to workspace
-defaults** action opts an older session into following defaults; editing connector
-exclusions alone preserves its built-in intent. Legacy sessions without that
+An explicit list, including `[]`, remains pinned. **Use workspace defaults**, under
+**Connectors** in the composer's **+** menu, opts an older session into following
+defaults and resets its connectors, with the built-in tools they brought. The menu shows it once the session has its own
+connector choices. Editing connector exclusions alone preserves its built-in intent.
+
+Adding or removing a connector never changes the built-in tools either. Clients
+send a connector outside the defaults as an `explicit` policy that repeats the
+`firstPartyMcpTools` the chat showed them. For a session that follows the built-in
+defaults the server reads such an update as a connector edit: it keeps
+`firstPartyMode: "workspace_default"` and the stored list, and keeps the tools
+Opengeni's own connectors bring (for example `fiken_*`) in `firstPartyAdditions`.
+An update chooses built-in tools, and pins exactly its list, when it leaves out a
+tool the chat showed, adds one that no connector brings, or repeats the list
+without a connector change.
+
+Legacy sessions without that
 intent remain pinned unless their latest retained tool-policy event proves a full
 reset and still matches the stored selection. Migration does not infer intent from
 connector mode or similarity to today's defaults. Scheduled accepted selections
