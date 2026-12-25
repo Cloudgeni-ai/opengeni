@@ -211,6 +211,12 @@ export const ACTION_CATALOG_BROWSER_ONLY: ReadonlyArray<{
       "a task's usage limit bounds what agents may spend, so only a person in the Opengeni app or the embedding product's server can change it, never an agent",
   },
   {
+    pattern: /^POST \/v1\/workspaces\/:workspaceId\/skills\/content\/:skillId\/approve$/,
+    reason:
+      "a Skill change waits so that the person can look at it first, and an agent can't approve its own",
+    agentAlternative: "The person approves it from its card in the chat or in Knowledge > Review.",
+  },
+  {
     pattern: /^POST \/v1\/\w+\/:\w+\/codex\/accounts\/:accountId\/reset-credits\/prepare$/,
     reason: "it is the web app's confirmation step for redeeming a usage-limit reset",
     agentAlternative:
@@ -223,12 +229,6 @@ export const ACTION_CATALOG_BROWSER_ONLY: ReadonlyArray<{
       "a person's own instructions change in the app by that person; an agent's changes go through the Instructions learning mode",
     agentAlternative:
       'Use instruction_policy_save with target "personal"; it follows the Instructions learning mode.',
-  },
-  {
-    pattern: /^POST \/v1\/workspaces\/:workspaceId\/skills\/content\/:skillId\/approve$/,
-    reason:
-      "a Skill change waits so that the person can look at it first, and an agent can't approve its own",
-    agentAlternative: "The person approves it from its card in the chat or in Knowledge > Review.",
   },
 ];
 
