@@ -539,7 +539,7 @@ jobs:
       # Certificate Profile Signer role on the account.
       - name: Sign in to Azure for code signing
         if: matrix.kind == 'windows' && steps.creds.outputs.has_windows == 'true'
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3
         with:
           client-id: ${{ vars.AZURE_SIGNING_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_SIGNING_TENANT_ID }}
@@ -766,7 +766,7 @@ jobs:
         # This exact action revision creates ordinary releases as drafts, uploads
         # every asset, then publishes once. That boundary is required when
         # repository immutable releases are enabled.
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3
         with:
           tag_name: agent-v${{ needs.guard.outputs.version }}
           # Manual dispatch may publish after main advances; tag the built commit.
