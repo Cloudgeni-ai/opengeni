@@ -88,8 +88,9 @@ describe("React Native text in the web build", () => {
   });
 
   test("no web text is reworded to one that is left out", () => {
+    const isLeftOut = (key: string) => reactNativeTextIn(`"${key}"`).length > 0;
     const leftOut = Object.entries(SINGLE_SEND_WORDING).filter(
-      ([from, to]) => reactNativeTextIn(`"${to}"`).length > 0 && !from.startsWith("native."),
+      ([from, to]) => isLeftOut(to) && !isLeftOut(from),
     );
     expect(leftOut).toEqual([]);
   });
