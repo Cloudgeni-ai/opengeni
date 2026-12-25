@@ -825,6 +825,41 @@ test("a page that draws its new size and only then turns busy is waited for, not
   }
 }, 30_000);
 
+test("a size change the browser answers only after the page's resize work is reported busy in time", async () => {
+  const fixture = await captureFixture();
+  const sent = (method: string) => fixture.calls.filter((call) => call.method === method).length;
+  try {
+    await fixture.driver.start();
+    for (const [method, action] of [
+      [
+        "Emulation.setDeviceMetricsOverride",
+        { type: "viewport", width: 390, height: 844, mobile: true },
+      ],
+      ["Emulation.clearDeviceMetricsOverride", { type: "viewport_reset" }],
+    ] as const) {
+      const before = sent(method);
+      fixture.stallNext(method);
+      const started = Date.now();
+      const outcome = dispatchAction(fixture, action).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      await fixture.waitUntilStalled();
+      // The page answers again, and the held reply comes, only after 15 s.
+      const done = setTimeout(() => fixture.replyToStalled(), 15_000);
+      expect(await outcome).toMatchObject({
+        code: "outcome_unknown",
+        message: expect.stringContaining("still busy laying itself out"),
+      });
+      clearTimeout(done);
+      expect(Date.now() - started).toBeLessThan(13_000);
+      expect(sent(method)).toBe(before + 1);
+    }
+  } finally {
+    await fixture.driver.close();
+  }
+}, 45_000);
+
 test("a capture right after a viewport change waits for the new surface instead of the old one", async () => {
   const fixture = await captureFixture();
   try {
