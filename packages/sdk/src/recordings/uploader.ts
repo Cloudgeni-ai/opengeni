@@ -114,6 +114,8 @@ export class RecordingUploader {
   private readonly pumps = new Map<string, Pump>();
   /** The last metadata write per recording; each write waits for the one before. */
   private readonly writes = new Map<string, Promise<unknown>>();
+  /** Discarded here but not yet on the server, with their workspaces: the next discard asks again. */
+  private readonly undeleted = new Map<string, string>();
   private readonly listeners = new Set<(status: RecordingUploadStatus) => void>();
   private readonly fetchImpl: typeof fetch;
   private readonly sleep: (milliseconds: number) => Promise<void>;
@@ -267,7 +269,11 @@ export class RecordingUploader {
     return await this.settled(recordingId, options.signal, stoppedAtMs);
   }
 
-  /** Throw a recording away: its local chunks and whatever the server already has. */
+  /**
+   * Throw a recording away: its local chunks and whatever the server already
+   * has. When the server can't delete it, this rejects, and calling it again
+   * asks the server again.
+   */
   async discard(recordingId: string): Promise<void> {
     const store = this.options.store;
     const recording = await this.exclusive(recordingId, async () => {
@@ -276,13 +282,13 @@ export class RecordingUploader {
       return current;
     });
     this.pumps.delete(recordingId);
-    if (recording?.created) {
-      await this.options.client
-        .deleteRecording(recording.workspaceId, recordingId)
-        .catch((error: unknown) => {
-          if ((error as { status?: unknown }).status !== 404) throw error;
-        });
-    }
+    if (recording?.created) this.undeleted.set(recordingId, recording.workspaceId);
+    const workspaceId = this.undeleted.get(recordingId);
+    if (workspaceId === undefined) return;
+    await this.options.client.deleteRecording(workspaceId, recordingId).catch((error: unknown) => {
+      if ((error as { status?: unknown }).status !== 404) throw error;
+    });
+    this.undeleted.delete(recordingId);
   }
 
   /**
