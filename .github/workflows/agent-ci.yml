@@ -51,6 +51,9 @@ on:
       - "packages/runtime/src/sandbox/selfhosted/**"
       - "packages/runtime/src/sandbox/stream-port.ts"
       - "test/e2e/opstream-runner.e2e.ts"
+      # What drives the agent's own debug binaries below.
+      - "packages/codemode/test/native-cli-arguments.test.ts"
+      - "packages/runtime/test/selfhosted-native-file-transfer.test.ts"
       - ".bun-version"
       - "bun.lock"
 
@@ -425,6 +428,21 @@ jobs:
           OPENGENI_AGENT_REQUIRE_NATS: ${{ runner.os == 'Linux' && '1' || '' }}
           OPENGENI_AGENT_REQUIRE_MOUNT_NAMESPACE: ${{ runner.os == 'Linux' && '1' || '' }}
         run: cargo test --workspace --all-features
+
+      # The test build above made both binaries; the tests fail without them.
+      - name: Drive the agent's file transfer and Codemode command from TypeScript
+        if: runner.os == 'Linux'
+        working-directory: .
+        timeout-minutes: 4
+        env:
+          OPENGENI_TRANSACTIONAL_FS_FIXTURE: ${{ github.workspace }}/agent/target/debug/examples/transactional-fs-fixture
+          OPENGENI_REQUIRE_NATIVE_FS_TEST: "1"
+          OPENGENI_NATIVE_CODEMODE_FIXTURE: ${{ github.workspace }}/agent/target/debug/opengeni-agent
+          OPENGENI_REQUIRE_NATIVE_CODEMODE_TEST: "1"
+        run: |
+          bun test --max-concurrency=1 --timeout 120000 \
+            ./packages/runtime/test/selfhosted-native-file-transfer.test.ts \
+            ./packages/codemode/test/native-cli-arguments.test.ts
 
       - name: Verify publication receipts, websocket dialing and platform roots across reconnects
         run: cargo test --manifest-path vendor/async-nats/Cargo.toml --locked --lib --no-default-features --features ring,websockets -- flush_custody connector::tests platform_certs_tests

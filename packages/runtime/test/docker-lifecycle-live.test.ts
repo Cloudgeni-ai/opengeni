@@ -33,7 +33,7 @@ const TEST_SANDBOX_CREATE_ADMISSION = {
 
 const execFileAsync = promisify(execFile);
 const enabled = process.env.OPENGENI_DOCKER_LIFECYCLE_LIVE === "1";
-const image = process.env.OPENGENI_DOCKER_LIFECYCLE_IMAGE ?? "alpine:3.20";
+const image = process.env.OPENGENI_DOCKER_LIFECYCLE_IMAGE ?? "opengeni-sandbox:local";
 
 type DockerSession = {
   state: {
@@ -47,6 +47,19 @@ type DockerSession = {
 const cleanupContainers = new Set<string>();
 const cleanupRoots = new Set<string>();
 const cleanupImageTags = new Set<string>();
+
+/** Docker Desktop names this machine; Docker Engine on Linux only gives it an address. */
+async function hostAddressFromContainers(): Promise<string> {
+  if (process.platform !== "linux") return "host.docker.internal";
+  const { stdout } = await execFileAsync("docker", [
+    "network",
+    "inspect",
+    "bridge",
+    "--format",
+    "{{(index .IPAM.Config 0).Gateway}}",
+  ]);
+  return stdout.trim();
+}
 
 afterEach(async () => {
   for (const containerId of cleanupContainers) {
@@ -95,6 +108,7 @@ describe("Docker sandbox lifecycle (live daemon)", () => {
         }),
       });
       const bytes = Buffer.from("docker routed import proof\n", "utf8");
+      const hostAddress = await hostAddressFromContainers();
       const source = Bun.serve({
         hostname: "0.0.0.0",
         port: 0,
@@ -114,7 +128,7 @@ describe("Docker sandbox lifecycle (live daemon)", () => {
             sizeBytes: bytes.byteLength,
             sha256: createHash("sha256").update(bytes).digest("hex"),
             source: {
-              url: `http://host.docker.internal:${source.port}/download?authority=private`,
+              url: `http://${hostAddress}:${source.port}/download?authority=private`,
               expiresAt: new Date(Date.now() + 60_000).toISOString(),
             },
           }),

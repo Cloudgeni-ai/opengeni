@@ -430,6 +430,8 @@ authorization { auth_callout { issuer: ${account.getPublicKey()}, auth_users: [a
       );
       // The recovering transport must keep the native request API's immediate
       // authorization errors instead of turning a denied publish into a timeout.
+      // Nobody publishes the resend subject here: a hello from the live agent
+      // before the refusal would resend, and a refused resend is a timeout.
       const restricted = await createNatsEventBus(url, undefined, {
         connect: (options) => connect({ ...options, token: "test-bearer" }),
       });
@@ -437,7 +439,7 @@ authorization { auth_callout { issuer: ${account.getPublicKey()}, auth_users: [a
         await expect(
           restricted.getRequestConnection().request("forbidden.rpc", new Uint8Array(), {
             timeout: 3_000,
-            resendOn: subject.replace(/\.rpc$/, ".hello"),
+            resendOn: "agent.hx-test-ws.hx-test-agent.connection.unused.hello",
           }),
         ).rejects.toMatchObject({ code: "PERMISSIONS_VIOLATION" });
       } finally {

@@ -1,11 +1,11 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { BrowserActionCommand, BrowserObservation } from "@opengeni/contracts";
 import { BrowserInteractionController } from "@opengeni/interaction";
 import { AgentBrowserDriver, ManagedBrowserRunner } from "../src";
-import { CdpConnection } from "../src/cdp";
+import { CdpCommandTimeoutError, CdpConnection } from "../src/cdp";
 import type { BrowserCdpConnection } from "../src/cdp-driver/types";
 
 const e2e = process.env.OPENGENI_BROWSERD_E2E === "1" ? test : test.skip;
@@ -56,13 +56,12 @@ document.getElementById("delivery").addEventListener("change", (event) => alert(
 </script>`;
 
 /**
- * The driver's own connection, except that each frame tree read first waits
- * for pace(). A page that changes on every pace then changes between any two
- * reads, however quickly the driver reads, so no outline read can settle.
+ * The driver's own connection, except that each command first waits for
+ * before(method), which can also refuse it by throwing.
  */
-function pacedFrameReads(
+function interceptedConnection(
   connection: CdpConnection,
-  pace: () => Promise<unknown> | undefined,
+  before: (method: string, sessionId: string | undefined) => Promise<unknown> | undefined,
 ): BrowserCdpConnection {
   return {
     send: async <T = Record<string, unknown>>(
@@ -70,7 +69,7 @@ function pacedFrameReads(
       params?: Readonly<Record<string, unknown>>,
       options?: { sessionId?: string; timeoutMs?: number; signal?: AbortSignal },
     ) => {
-      if (method === "Page.getFrameTree") await pace();
+      await before(method, options?.sessionId);
       return await connection.send<T>(method, params, options);
     },
     on: connection.on.bind(connection),
@@ -92,8 +91,13 @@ async function withBrowser(
       observationMode?: BrowserActionCommand["observationMode"],
     ) => BrowserActionCommand;
     evaluate: (expression: string) => Promise<unknown>;
-    /** Runs before each of the driver's frame tree reads, until set to null. */
+    /** Runs before each of the driver's frame tree reads, until set to null.
+     * A page that changes on every pace then changes between any two reads,
+     * however quickly the driver reads, so no outline read can settle. */
     paceFrameReads: (pace: (() => Promise<unknown>) | null) => void;
+    /** Lets the action's time run out while the browser scrolls its target
+     * into view for the nth time: that scroll never answers. */
+    runOutOfTimeInScroll: (nth: number) => { reached: () => boolean };
   }) => Promise<void>,
 ): Promise<void> {
   const directory = await mkdtemp("/tmp/ogb-dispatch-outcome-");
@@ -107,12 +111,23 @@ async function withBrowser(
       : {}),
   });
   let pace: (() => Promise<unknown>) | null = null;
+  let scrollsLeft = 0;
+  let clock: { mockRestore: () => void } | null = null;
+  const beforeCommand = async (method: string, session: string | undefined) => {
+    if (method === "Page.getFrameTree") await pace?.();
+    if (method !== "DOM.scrollIntoViewIfNeeded" || scrollsLeft === 0) return;
+    scrollsLeft -= 1;
+    if (scrollsLeft > 0) return;
+    const late = Date.now() + 10 * 60_000;
+    clock = spyOn(Date, "now").mockImplementation(() => late);
+    throw new CdpCommandTimeoutError(method, session);
+  };
   const driver = new AgentBrowserDriver({
     browserSessionId,
     controllerGeneration,
     runner,
     connect: async (endpoint) =>
-      pacedFrameReads(await CdpConnection.connect(endpoint), () => pace?.()),
+      interceptedConnection(await CdpConnection.connect(endpoint), beforeCommand),
   });
   const controller = new BrowserInteractionController({
     browserSessionId,
@@ -161,8 +176,13 @@ async function withBrowser(
       paceFrameReads: (next) => {
         pace = next;
       },
+      runOutOfTimeInScroll: (nth) => {
+        scrollsLeft = nth;
+        return { reached: () => clock !== null };
+      },
     });
   } finally {
+    (clock as { mockRestore: () => void } | null)?.mockRestore();
     await (cdp as CdpConnection | null)?.close();
     await driver.close();
     await rm(directory, { recursive: true, force: true });
@@ -326,3 +346,46 @@ e2e(
   },
   60_000,
 );
+
+// Bringing the target into view is not input. When the action's time runs out
+// during that scroll, the click never happened, and the receipt must say so:
+// "the input was sent, do not repeat it" would leave the click undone.
+for (const { nth, scroll, html } of [
+  {
+    nth: 1,
+    scroll: "the scroll to its target",
+    html: `<!doctype html><title>Orders</title><script>globalThis.clicks = 0</script>
+<button onclick="clicks++">Confirm order</button>`,
+  },
+  {
+    // The page scrolls itself back up once after the target was scrolled to,
+    // so the driver has to bring the target into view a second time.
+    nth: 2,
+    scroll: "a repeated scroll to a target the page moved away",
+    html: `<!doctype html><title>Orders</title><style>body{margin:0;height:6000px}button{position:absolute;top:4000px}</style>
+<button onclick="clicks++">Confirm order</button>
+<script>globalThis.clicks = 0; addEventListener("scroll", () => scrollTo(0, 0), { once: true })</script>`,
+  },
+])
+  e2e(
+    `an action that runs out of time during ${scroll} says nothing was sent`,
+    async () => {
+      await withBrowser(async ({ controller, start, command, evaluate, runOutOfTimeInScroll }) => {
+        const initial = await start(html);
+        const outOfTime = runOutOfTimeInScroll(nth);
+        const result = await controller.run(
+          command(
+            initial,
+            { type: "click", locator: { kind: "role", role: "button", name: "Confirm order" } },
+            "none",
+          ),
+        );
+        expect(outOfTime.reached()).toBe(true);
+        expect(result.state).toBe("failed");
+        expect(result.error?.code).toBe("tab_not_responding");
+        expect(result.error?.message).toContain("nothing was sent");
+        expect(await evaluate("clicks")).toBe(0);
+      });
+    },
+    60_000,
+  );

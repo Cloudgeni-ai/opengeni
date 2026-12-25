@@ -6,7 +6,7 @@
   "workflows": [
     {
       "path": ".github/workflows/agent-ci.yml",
-      "sha256": "5c35cbc1d8ce64ff7b2e53c654a6bdfbbf3f94b4ca4358aba60ed6497dc13332"
+      "sha256": "37ad6c0a326ae97b19f178f84906ce81bf97f1e71b6dcc3af255fb01b85e8e58"
     },
     {
       "path": ".github/workflows/agent-release.yml",
@@ -22,7 +22,7 @@
     },
     {
       "path": ".github/workflows/backup-image.yml",
-      "sha256": "4222e5ab17a8f1650764193c8210e4f3a94eff28713d3b1b8a9309732d7530cc"
+      "sha256": "c2b840b37e99263bd0dd0d0117c8010bad03dcbe3896592cd4b0ca1de14046ba"
     },
     {
       "path": ".github/workflows/bot-pin-pr-queue.yml",
@@ -46,7 +46,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "60774c4465cdb15a3aa95c174e1e8b80ddc3f36f49e5921026ed43981a9f9dbc"
+      "sha256": "d95ad7725d36733fcfc5b75db03366372d4f1675974c44631c97a143e7ce2a99"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -106,7 +106,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "4e326e91bb4137a70f07b047d7b0e33abbedbe82a80602bddef58e862075d9b4"
+      "sha256": "0eefcb32ff00c472d8e4b199f466c048cb116c122f2a2d70662ed95aedbf9494"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -1200,6 +1200,12 @@
       "job": "source-contracts",
       "step": "Check committed Site browser runtime before builds",
       "sha256": "05ad79d8a4f14bc9868e1a2863355bc44441eb00c8703163059a287fee4142b0"
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
+      "job": "source-contracts",
+      "step": "Compute lab and Vue example tests",
+      "sha256": "28770047575e8f454607bd39153cdc2f449baa143e439478ea2c801108528b7b"
     },
     {
       "workflow": ".github/workflows/ci.yml",

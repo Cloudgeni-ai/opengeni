@@ -788,6 +788,78 @@ test("a viewport change or reset the page did not take is an unknown outcome, ne
   }
 });
 
+test("a page that draws its new size and only then turns busy is waited for, not sent the size again", async () => {
+  const change = { type: "viewport", width: 390, height: 844, mobile: true } as const;
+  const fixture = await captureFixture();
+  const sizes = () =>
+    fixture.calls.filter((call) => call.method === "Emulation.setDeviceMetricsOverride").length;
+  // The frame at the new size is drawn; the read that checks it is not answered.
+  const turnBusyAtTheCheck = async () => {
+    const before = sizes();
+    fixture.stallNext("Page.createIsolatedWorld", () => sizes() > before);
+    const outcome = dispatchAction(fixture, change).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    await fixture.waitUntilStalled();
+    fixture.setPageBusy(true);
+    return outcome;
+  };
+  try {
+    await fixture.driver.start();
+    const done = turnBusyAtTheCheck();
+    setTimeout(() => fixture.setPageBusy(false), 3_000);
+    expect(await done).toBeNull();
+    expect(sizes()).toBe(1);
+
+    const started = Date.now();
+    expect(await turnBusyAtTheCheck()).toMatchObject({
+      code: "outcome_unknown",
+      message: expect.stringContaining("still busy laying itself out"),
+    });
+    expect(Date.now() - started).toBeLessThan(13_000);
+    expect(sizes()).toBe(2);
+  } finally {
+    fixture.setPageBusy(false);
+    await fixture.driver.close();
+  }
+}, 30_000);
+
+test("a size change the browser answers only after the page's resize work is reported busy in time", async () => {
+  const fixture = await captureFixture();
+  const sent = (method: string) => fixture.calls.filter((call) => call.method === method).length;
+  try {
+    await fixture.driver.start();
+    for (const [method, action] of [
+      [
+        "Emulation.setDeviceMetricsOverride",
+        { type: "viewport", width: 390, height: 844, mobile: true },
+      ],
+      ["Emulation.clearDeviceMetricsOverride", { type: "viewport_reset" }],
+    ] as const) {
+      const before = sent(method);
+      fixture.stallNext(method);
+      const started = Date.now();
+      const outcome = dispatchAction(fixture, action).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      await fixture.waitUntilStalled();
+      // The page answers again, and the held reply comes, only after 15 s.
+      const done = setTimeout(() => fixture.replyToStalled(), 15_000);
+      expect(await outcome).toMatchObject({
+        code: "outcome_unknown",
+        message: expect.stringContaining("still busy laying itself out"),
+      });
+      clearTimeout(done);
+      expect(Date.now() - started).toBeLessThan(13_000);
+      expect(sent(method)).toBe(before + 1);
+    }
+  } finally {
+    await fixture.driver.close();
+  }
+}, 45_000);
+
 test("a capture right after a viewport change waits for the new surface instead of the old one", async () => {
   const fixture = await captureFixture();
   try {

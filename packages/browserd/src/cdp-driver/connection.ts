@@ -357,6 +357,11 @@ export class BrowserConnection extends BrowserPageDiagnostics {
     // Target.attachToTarget (for example the hidden metadata target, which
     // Chromium reports as "other"). That session belongs to its caller.
     if (info.type !== "page" && !worker) return;
+    // Also reported as "page" while it closes; it needs no page setup.
+    if (this.metadataTargetIds.has(info.targetId)) {
+      await resume();
+      return;
+    }
     if (this.browserContextId !== undefined && info.browserContextId !== this.browserContextId) {
       // Another controller's context: never hold it.
       await resume();
@@ -720,6 +725,7 @@ export class BrowserConnection extends BrowserPageDiagnostics {
     if (typeof created.targetId !== "string") {
       throw new Error("browser could not create a hidden metadata target");
     }
+    this.metadataTargetIds.add(created.targetId);
     let metadata: BrowserUserAgentMetadata | null = null;
     let metadataError: unknown = null;
     try {
