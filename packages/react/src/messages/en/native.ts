@@ -1,4 +1,8 @@
-/** The React Native components. */
+/**
+ * The React Native components. The web app's build leaves this file out
+ * (`apps/web/vite-react-native-text.ts`), so text a web component also shows
+ * belongs in the file of its area.
+ */
 export const nativeMessages = {
   "native.attachments.filePreparationTimedOutRetry":
     "File preparation timed out. Retry the upload.",
@@ -317,17 +321,11 @@ export const nativeMessages = {
   "native.timeline.imageViewer.couldnTShareThisImage": "Couldn't share this image.",
   "native.timeline.imageViewer.doubleTapToZoom": "Double-tap to zoom",
   "native.timeline.imageViewer.share": "Share",
-  "native.timeline.inChatConnect.askedAgain":
-    "The agent asked to connect {name}. It asked again below.",
   "native.timeline.inChatConnect.close": "Close",
   "native.timeline.inChatConnect.couldNotLoad": "Couldn't load this connection. Try again.",
   "native.timeline.landmarks.earlier": "+{count} earlier",
   "native.timeline.machineRequest.allow": "Allow",
   "native.timeline.machineRequest.allowing": "Allowing…",
-  "native.timeline.machineRequest.askedAgain":
-    "The agent asked to use a machine. It asked again below.",
-  "native.timeline.machineRequest.askedAgainChrome":
-    "The agent asked to connect Chrome. It asked again below.",
   "native.timeline.machineRequest.askedForName": "The agent asked to use {name}.",
   "native.timeline.machineRequest.askedOwnMachine":
     "The agent asked to use this machine. Allowing it lets your agents use it in this workspace from now on, and moves this chat here.",
