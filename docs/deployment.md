@@ -6301,7 +6301,7 @@ direction keeps for replay after a reconnect: the most recent 1024 frames or
 16 MiB of frame data, whichever is reached first. A desktop keeps only its newest
 picture. When all channels together keep more than 256 MiB, terminals nobody has
 watched for the pair timeout (120 seconds) are cut to their last 64 KiB, in the
-workspace that keeps the most first; above 384 MiB the same happens to terminals left
+workspace that keeps the most first; above 320 MiB the same happens to terminals left
 more recently. Watched terminals and all connections stay as they are.
 `opengeni_relay_replay_bytes` reports the total. The two splice settings bound
 what waits to be written to one connection (256 messages or 4 MiB). At that bound

@@ -556,7 +556,7 @@ impl ChannelRegistry {
 
     /// Bring the rings back under the budget by cutting the output of terminals nobody
     /// has watched for the pair timeout: a viewer that only lost its connection finds
-    /// everything it missed. Only when that leaves half as much again as the budget are
+    /// everything it missed. Only when that leaves a quarter more than the budget are
     /// terminals left more recently cut too, before the relay runs out of memory.
     ///
     /// Returns the frames, to drop after the lock.
@@ -566,7 +566,7 @@ impl ChannelRegistry {
         now: Instant,
     ) -> Vec<Evicted> {
         let budget = self.replay_budget;
-        let last_resort = budget + budget / 2;
+        let last_resort = budget + budget / 4;
         let mut evicted = self.trim_unwatched_for(channels, now, self.pair_timeout, budget);
         if self.held.get() > last_resort {
             let now_too = Duration::ZERO;
@@ -1677,7 +1677,7 @@ mod tests {
     #[tokio::test]
     async fn over_the_budget_a_viewer_that_lost_its_connection_misses_nothing() {
         let mut relay = Budgeted::new();
-        for id in 1..7 {
+        for id in 1..6 {
             relay.terminal(id, true);
         }
         let agent = relay.attach(0, Role::Agent);
@@ -1702,12 +1702,12 @@ mod tests {
         for id in 0..12 {
             relay.terminal(id, false);
             relay.now += Duration::from_millis(1);
-            assert!(relay.reg.held.get() <= (1536 + 64) * KIB);
+            assert!(relay.reg.held.get() <= (1280 + 64) * KIB);
         }
         // The one left the longest ago first, and no more than needed.
         assert_eq!(relay.kept(0), 64);
         assert_eq!(relay.kept(11), 200);
-        assert!(relay.reg.held.get() > 1280 * KIB);
+        assert!(relay.reg.held.get() > 1024 * KIB);
     }
 
     #[tokio::test]
