@@ -274,6 +274,11 @@ describe("compiled native artifact materializer", () => {
       sheet.getRange("B5003:C5003").values = [["shifted", new Date("2026-03-04T00:00:00.000Z")]];
       sheet.getRange("F1:F40").values = Array.from({ length: 40 }, () => ["x".repeat(30_000)]);
       sheet.getRange("H1:H3").formulas = [["=A2+1"], ["=A3+1"], ["=A4+1"]];
+      // The same column after an empty row, and a wider row right below.
+      sheet.getRange("J1:J3").values = [["one"], ["two"], ["three"]];
+      sheet.getRange("J5:J6").values = [["five"], ["six"]];
+      sheet.getRange("L1:L2").values = [["narrow"], ["narrow too"]];
+      sheet.getRange("L3:M3").values = [["wider", "beside"]];
       workbook.worksheets.add("Wide").getRangeByIndexes(0, 0, 2, 5_000).values = Array.from(
         { length: 2 },
         (_, row) => Array.from({ length: 5_000 }, (_cell, column) => row * 5_000 + column),
