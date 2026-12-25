@@ -49656,6 +49656,7 @@
       "SessionDisplayStatus": "type",
       "sessionStatusItemDisplayStatus": "value",
       "SessionStatusTone": "type",
+      "ShownLearningRefusal": "type",
       "STARTUP_WAIT_TITLES": "value",
       "startupDuration": "value",
       "startupPhaseTitle": "value",

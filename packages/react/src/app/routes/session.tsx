@@ -386,39 +386,13 @@ export function SessionRoute({
         resolveSessionTitle={resolveSessionTitle}
         onOpenSession={openLinkedSession}
         onMemoryClick={openMemory}
-        onLearningRefusalOpen={(place) => {
-          switch (place.kind) {
-            case "skill":
-              // The Skills page opens one Skill from its raw `open` parameter.
-              void navigate({
-                href: `/workspaces/${encodeURIComponent(workspaceId)}/plugins?section=skills&open=${encodeURIComponent(`skill:${place.skillId}`)}`,
-              });
-              return;
-            case "skills":
-              void navigate({
-                to: "/workspaces/$workspaceId/plugins",
-                params: { workspaceId },
-                search: { section: "skills" },
-              });
-              return;
-            case "instructions":
-              void navigate({
-                to: "/workspaces/$workspaceId/state",
-                params: { workspaceId },
-                search: { view: "instructions" },
-              });
-              return;
-            case "knowledge":
-              void navigate({ to: "/workspaces/$workspaceId/state", params: { workspaceId } });
-              return;
-            case "learning-settings":
-              void navigate({
-                to: "/workspaces/$workspaceId/settings",
-                params: { workspaceId },
-                search: { section: "learning" },
-              });
-          }
-        }}
+        onLearningRefusalOpen={() =>
+          void navigate({
+            to: "/workspaces/$workspaceId/settings",
+            params: { workspaceId },
+            search: { section: "learning" },
+          })
+        }
         onNewSession={
           onNewSession ??
           (() =>

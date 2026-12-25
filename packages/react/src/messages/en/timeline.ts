@@ -552,24 +552,15 @@ export const timelineMessages = {
   "timeline.learningRefusal.agentLearningSettings": "Agent learning settings",
   "timeline.learningRefusal.instructionLearningOff":
     "Agent learning for workspace instructions is off where this would be saved. Turn it on in Agent learning settings, then ask again.",
-  "timeline.learningRefusal.instructionNotPermitted":
-    "This chat isn't allowed to change workspace instructions.",
   "timeline.learningRefusal.knowledgeLearningOff":
     "Agent learning for Knowledge is off where this would be saved. Turn it on in Agent learning settings, then ask again.",
-  "timeline.learningRefusal.knowledgeNotPermitted":
-    "This chat isn't allowed to make this change in Knowledge.",
   "timeline.learningRefusal.notSavedToKnowledge": "Not saved to Knowledge",
   "timeline.learningRefusal.notSavedToSkills": "Not saved to Skills",
   "timeline.learningRefusal.notSavedToWorkspaceInstructions": "Not saved to workspace instructions",
-  "timeline.learningRefusal.openKnowledge": "Open Knowledge",
-  "timeline.learningRefusal.openSkill": "Open Skill",
-  "timeline.learningRefusal.openSkills": "Open Skills",
-  "timeline.learningRefusal.openWorkspaceInstructions": "Open workspace instructions",
   "timeline.learningRefusal.siteAgent":
     "This save was refused under the app policy in effect at the time.",
   "timeline.learningRefusal.skillLearningOff":
     "Agent learning for Skills is off where this would be saved. Turn it on in Agent learning settings, then ask again.",
-  "timeline.learningRefusal.skillNotPermitted": "This chat isn't allowed to change this Skill.",
   "timeline.noticePresentation.waitedElapsed": "Waited · {elapsed}",
   "timeline.noticePresentation.waitedForAgentsElapsed_one": "Waited for {count} agent · {elapsed}",
   "timeline.noticePresentation.waitedForAgentsElapsed_other":

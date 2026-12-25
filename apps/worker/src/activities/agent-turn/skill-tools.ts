@@ -64,7 +64,10 @@ import type { AttemptToolDefinition } from "@opengeni/codemode";
 const TELL_PERSON =
   "Tell the person in your reply that it was not saved, why, and what would make it work; your other work can continue.";
 
-/** Plain reasons for the genuine refusals the person is shown. */
+const TELL_PERSON_IF_ASKED =
+  "If the person asked for this change, tell them in your reply that it was not saved and why; your other work can continue.";
+
+/** Plain reasons for the refusals the agent gets and the person isn't shown. */
 const NOT_PERMITTED_REASONS: ReadonlyMap<string, string> = new Map([
   [
     "Skill outside accepted learning scope",
@@ -114,7 +117,7 @@ export function skillRefusalMessage(
     case "learning_off":
       return `Nothing was saved. Agent learning for Skills is Off where this change would be saved (this chat's, the workspace's or the person's own setting). Turning it on in Agent learning settings would let you save it. ${TELL_PERSON}`;
     case "not_permitted":
-      return `Nothing was saved. This chat isn't allowed to make this Skill change: ${NOT_PERMITTED_REASONS.get(error.message) ?? error.message}. ${TELL_PERSON}`;
+      return `Nothing was saved. This chat isn't allowed to make this Skill change: ${NOT_PERMITTED_REASONS.get(error.message) ?? error.message}. ${TELL_PERSON_IF_ASKED}`;
     default:
       return `Nothing was saved: ${error.message}.`;
   }
