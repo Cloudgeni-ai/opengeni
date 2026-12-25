@@ -10,9 +10,9 @@ What the model sees differently, only in a top-level chat of a workspace that tu
 cards on:
 
 - `decision_card`'s `card` takes `html`: "Your own HTML fragment, shown in place of
-  body when picking several of many, setting an amount, reading a chart, changing a
-  text or comparing drawings beats words. Read the visualize Skill first: same page and
-  classes, but no site tools. The title and the buttons are drawn around it, so leave
+  body. Only where words fall short: picking several of many, setting an amount, reading
+  a chart, editing a text, comparing drawings. Read the visualize Skill first: same page
+  and classes, but no site tools. The title and the buttons are drawn around it, so leave
   those out. It is about 320 px wide on a phone. Give each control that goes with their
   yes a name, a label and the value you suggest, and data-says where its value doesn't
   read well. body still says it all in words, for where HTML can't be drawn; a yes
@@ -26,7 +26,7 @@ Size in o200k_base tokens, description and schema together:
 
 | Tool | Before | After |
 | --- | --- | --- |
-| `decision_card` | 2,025 | 2,188 |
+| `decision_card` | 2,025 | 2,192 |
 
 Cache: the schema changes for chats that already have the tool, once, at the release
 that brings it.

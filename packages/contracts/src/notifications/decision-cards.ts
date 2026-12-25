@@ -108,7 +108,7 @@ export const DecisionCardContent = /* @__PURE__ */ defineSchema(() =>
       .nullable()
       .default(null)
       .describe(
-        "Your own HTML fragment, shown in place of body when picking several of many, setting an amount, reading a chart, changing a text or comparing drawings beats words. Read the visualize Skill first: same page and classes, but no site tools. The title and the buttons are drawn around it, so leave those out. It is about 320 px wide on a phone. Give each control that goes with their yes a name, a label and the value you suggest, and data-says where its value doesn't read well. body still says it all in words, for where HTML can't be drawn; a yes without values is a yes to body.",
+        "Your own HTML fragment, shown in place of body. Only where words fall short: picking several of many, setting an amount, reading a chart, editing a text, comparing drawings. Read the visualize Skill first: same page and classes, but no site tools. The title and the buttons are drawn around it, so leave those out. It is about 320 px wide on a phone. Give each control that goes with their yes a name, a label and the value you suggest, and data-says where its value doesn't read well. body still says it all in words, for where HTML can't be drawn; a yes without values is a yes to body.",
       ),
     ifYouWait: line(DECISION_CARD_IF_YOU_WAIT_MAX_CHARS)
       .nullable()
