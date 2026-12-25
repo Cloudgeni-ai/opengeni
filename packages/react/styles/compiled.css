@@ -13653,6 +13653,13 @@
       }
     }
   }
+:where(.og-root).pointer-coarse\:\[\&\>button\]\:h-11,:where(.og-root) .pointer-coarse\:\[\&\>button\]\:h-11 {
+    @media (pointer: coarse) {
+      &>button {
+        height: calc(var(--spacing) * 11);
+      }
+    }
+  }
 :where(.og-root).\[\&\>button\:last-child\]\:w-10,:where(.og-root) .\[\&\>button\:last-child\]\:w-10 {
     &>button:last-child {
       width: calc(var(--spacing) * 10);

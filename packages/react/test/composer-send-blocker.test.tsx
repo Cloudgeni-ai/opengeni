@@ -364,6 +364,29 @@ describe("every blocker is visible", () => {
     }
   });
 
+  test("Try again answers the click for as long as the read takes", async () => {
+    const actions: string[] = [];
+    let settle!: () => void;
+    const container = await mount(
+      <ComposerSendBlockerNotice
+        blocker="model_catalog"
+        onAction={(action) => {
+          actions.push(action);
+          return new Promise<void>((resolve) => (settle = resolve));
+        }}
+      />,
+    );
+    const button = container.querySelector("button")!;
+    expect(button.textContent).toBe("Try again");
+    await act(async () => button.click());
+    await act(async () => button.click());
+    expect(actions).toEqual(["retry"]);
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 450)));
+    expect(button.textContent).toBe("Trying again…");
+    await act(async () => settle());
+    expect(button.textContent).toBe("Try again");
+  });
+
   test("a host that explains a blocker itself hides the line", async () => {
     const container = await mount(
       <ComposerSendBlockerNotice blocker="accounts" explained={["accounts"]} />,

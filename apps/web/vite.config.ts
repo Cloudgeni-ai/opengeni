@@ -855,7 +855,7 @@ const config = defineConfig({
               // rendered by the session retention control, so they stay out of
               // this group; pinning them here loads the whole group with chats.
               name: "management-ui-primitives",
-              test: /(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]components|packages[\\/]react[\\/]src)[\\/]ui[\\/](?:access-list|choice-cards|collapsible|content-layout|copy-field|destructive-confirm|detail-page|detail-sheet|diff-view|disclosure|error-message|field|flush-form-page|form-dialog|list-row|page-actions|page-header|retry-button|revision-history|role-select|secret-field|section|segmented-control|select|select-menu|settings-nav|sheet|status-badge|usage-meter)\.tsx$/,
+              test: /(?:(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]components|packages[\\/]react[\\/]src)[\\/]ui[\\/](?:access-list|choice-cards|collapsible|content-layout|copy-field|destructive-confirm|detail-page|detail-sheet|diff-view|disclosure|error-message|field|flush-form-page|form-dialog|list-row|page-actions|page-header|retry-button|revision-history|role-select|secret-field|section|segmented-control|select|select-menu|settings-nav|sheet|status-badge|usage-meter)\.tsx|packages[\\/]react[\\/]src[\\/]lib[\\/]retry-state\.tsx)$/,
               includeDependenciesRecursively: false,
               priority: 19,
             },
