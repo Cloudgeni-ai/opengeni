@@ -436,8 +436,8 @@ async function main(): Promise<void> {
     );
     process.exit(1);
   }
-  // Pushes are main and the batches about to become it; a pull request's own
-  // build says nothing about what is queued beside it.
+  // Only pushes (batches, main and release branches): a pull request's own build
+  // says nothing about what is queued beside it.
   const { GITHUB_EVENT_NAME, GITHUB_STEP_SUMMARY } = process.env;
   const lowRoom = lowRoomSummary({ pages, firstLoadFileGzip, lazyChunk, cssGzip });
   if (lowRoom && GITHUB_STEP_SUMMARY && GITHUB_EVENT_NAME === "push") {
