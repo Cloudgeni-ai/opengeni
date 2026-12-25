@@ -57,7 +57,8 @@ pub struct RelayConfig {
     #[arg(long, env = "OPENGENI_RELAY_TOKEN_SECRET", default_value = "")]
     pub relay_token_secret: String,
 
-    /// The per-channel-direction replay ring capacity (frames retained for resume).
+    /// The replay ring capacity of each direction of a terminal (frames retained for
+    /// resume). Other streams carry whole pictures and keep only the newest.
     #[arg(long, env = "OPENGENI_RELAY_RING_FRAMES", default_value_t = 1024)]
     pub ring_frames: usize,
 

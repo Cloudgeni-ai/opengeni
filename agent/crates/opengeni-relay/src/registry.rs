@@ -778,12 +778,9 @@ impl ChannelRegistry {
             }
             self.metrics.channel_closed();
         }
-        // Viewers may have left, or other streams ended, since the last trim.
-        if self.held.get() > self.replay_budget {
-            evicted.append(&mut self.trim_unwatched(&mut channels, now));
-        } else {
-            self.trim_above.store(self.replay_budget, Ordering::Relaxed);
-        }
+        // Viewers may have left, or other streams ended, since the last trim: let the
+        // next output over the budget look again.
+        self.trim_above.store(self.replay_budget, Ordering::Relaxed);
         // Other connections need not wait while the memory is returned.
         drop(channels);
         drop(evicted);
@@ -1820,7 +1817,11 @@ mod tests {
         let agents: Vec<_> = (0..8).map(|id| relay.terminal(id, true)).collect();
         relay.wait();
         relay.reg.reap_half_open(relay.now);
-        assert!((0..8).all(|id| relay.kept(id) == 200));
+        relay.print(0, agents[0], 25);
+        assert_eq!(relay.kept(0), 208);
+        assert!((1..8).all(|id| relay.kept(id) == 200));
+        // With nothing to cut, it does not look again for every message.
+        assert!(relay.reg.trim_above.load(Ordering::Relaxed) > relay.reg.held.get());
         // Every message also waits for its viewer: nothing live was dropped.
         for rx in relay.receivers.iter_mut().skip(1).step_by(2) {
             for expected in 0..25 {
@@ -1834,7 +1835,7 @@ mod tests {
                 .reg
                 .close(&Budgeted::key(id), Role::Agent, agent, close);
         }
-        assert_eq!(relay.reg.held.get(), 200 * KIB);
+        assert_eq!(relay.reg.held.get(), 208 * KIB);
         relay.reg.reap_half_open(relay.now);
         assert_eq!(relay.reg.trim_above.load(Ordering::Relaxed), 1024 * KIB);
     }
