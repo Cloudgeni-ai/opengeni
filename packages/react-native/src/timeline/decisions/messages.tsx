@@ -43,6 +43,7 @@ export function QuestionText({
   tone,
   prefix,
   suffix,
+  maxFontSizeMultiplier,
 }: {
   text: string;
   style: TextStyle;
@@ -50,6 +51,8 @@ export function QuestionText({
   /** Plain lead-in kept outside the Markdown, such as a "2. " step number. */
   prefix?: string;
   suffix?: ReactNode;
+  /** For a heading: how far it follows the phone's text size. */
+  maxFontSizeMultiplier?: number;
 }) {
   const render = useContext(QuestionMarkdownContext);
   // Callers build the style inline; keep it stable for the Markdown renderer.
@@ -58,7 +61,7 @@ export function QuestionText({
   const textStyle = useMemo(() => style, [styleKey]);
   if (!render || !MARKDOWN_SYNTAX.test(text))
     return (
-      <Text style={style}>
+      <Text style={style} maxFontSizeMultiplier={maxFontSizeMultiplier}>
         {prefix}
         {text}
         {suffix}
@@ -66,9 +69,17 @@ export function QuestionText({
     );
   return (
     <View style={{ flexDirection: "row", alignItems: "flex-start" }}>
-      {prefix ? <Text style={style}>{prefix}</Text> : null}
+      {prefix ? (
+        <Text style={style} maxFontSizeMultiplier={maxFontSizeMultiplier}>
+          {prefix}
+        </Text>
+      ) : null}
       <View style={{ flexShrink: 1, minWidth: 0 }}>{render(text, { tone, textStyle })}</View>
-      {suffix ? <Text style={style}>{suffix}</Text> : null}
+      {suffix ? (
+        <Text style={style} maxFontSizeMultiplier={maxFontSizeMultiplier}>
+          {suffix}
+        </Text>
+      ) : null}
     </View>
   );
 }

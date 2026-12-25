@@ -46,7 +46,12 @@ import {
   type SessionAvatarClient,
   type SessionAvatarSize,
 } from "../timeline/session-avatar";
-import { fontStyle, useNativeTimelineTheme } from "../timeline/theme";
+import {
+  CARD_CONTROL_MAX_FONT_SCALE,
+  fontStyle,
+  HEADING_MAX_FONT_SCALE,
+  useNativeTimelineTheme,
+} from "../timeline/theme";
 
 export type DecisionCardClient = SessionAvatarClient &
   SessionAgentClient &
@@ -149,7 +154,7 @@ export function DecisionCardWho(props: {
   const { mixed, onOpenChat, workspaceName } = useDecisionCardHost();
   const asker = useDecisionCardAsker(card);
   const workspace = mixed ? (workspaceName?.(card.workspaceId) ?? null) : null;
-  const text: TextStyle = { ...fontStyle(theme), fontSize: 13, lineHeight: 24 };
+  const text: TextStyle = { ...fontStyle(theme), fontSize: 13, lineHeight: 18 };
   const strong: TextStyle = { ...text, ...fontStyle(theme, 500), color: c.fg };
   return (
     <Pressable
@@ -176,10 +181,16 @@ export function DecisionCardWho(props: {
     >
       <DecisionCardAvatar card={card} asker={asker} />
       {asker.name ? (
-        <LabelText style={{ ...strong, flexShrink: asker.chat ? 0 : 1 }}>{asker.name}</LabelText>
+        <LabelText
+          maxFontSizeMultiplier={CARD_CONTROL_MAX_FONT_SCALE}
+          style={{ ...strong, flexShrink: asker.chat ? 0 : 1 }}
+        >
+          {asker.name}
+        </LabelText>
       ) : null}
       {asker.chat ? (
         <LabelText
+          maxFontSizeMultiplier={CARD_CONTROL_MAX_FONT_SCALE}
           style={
             asker.name
               ? { ...text, flexShrink: 1, color: c["fg-muted"] }
@@ -191,6 +202,7 @@ export function DecisionCardWho(props: {
       ) : null}
       {workspace && width >= NARROW ? (
         <LabelText
+          maxFontSizeMultiplier={CARD_CONTROL_MAX_FONT_SCALE}
           style={{ ...text, flexShrink: 0, maxWidth: 96, marginLeft: -4, color: c["fg-muted"] }}
         >
           {`\u00b7 ${workspace}`}
@@ -569,6 +581,7 @@ export function DecisionCardTitle(props: {
     <Text
       ref={props.ref}
       accessibilityRole="header"
+      maxFontSizeMultiplier={HEADING_MAX_FONT_SCALE}
       style={{
         ...fontStyle(theme, 600),
         fontSize: 20,

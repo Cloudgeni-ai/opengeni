@@ -44,6 +44,7 @@ type Pan = {
   onEnd: (event: PanEvent, finished: boolean) => void;
 };
 type HostProps = {
+  maxFontSizeMultiplier?: number;
   children?: ReactNode;
   accessibilityLabel?: string;
   accessibilityRole?: string;
@@ -82,6 +83,7 @@ function host(tag: string) {
         "data-page": props.scrollsToTop === false ? "" : undefined,
         "data-scrolls": props.scrollEnabled ? "" : undefined,
         "data-bottom": bottomPadding(props.style),
+        "data-max-scale": props.maxFontSizeMultiplier,
         "data-direction": (props.style as { flexDirection?: string } | null)?.flexDirection,
       },
       props.children,
@@ -949,6 +951,28 @@ describe("the stack of decision cards on a phone", () => {
         (node) => node.children.length === 0 && node.textContent === "If you wait",
       )!;
       expect(label.parentElement!.getAttribute("data-direction")).toBe(stands);
+    });
+
+  for (const [scenario, title, controls] of [
+    [
+      "everything",
+      "Send this reply to Nordlys Hosting?",
+      ["Send it", "Don't send", "Later", "Say what you want"],
+    ],
+    [
+      "question",
+      "Which server should the new site run on?",
+      ["Send answer", "Later", "Let the agent decide"],
+    ],
+  ] as const)
+    test(`in large text, "${title}" and its buttons leave room for the rest`, async () => {
+      await open(scenario);
+      const scales = (words: string) =>
+        [...topCard().querySelectorAll("[data-max-scale]")]
+          .filter((node) => node.textContent === words)
+          .map((node) => Number(node.getAttribute("data-max-scale")));
+      expect(scales(title)).toEqual([2]);
+      for (const control of controls) expect(scales(control)).toContain(1.5);
     });
 
   test("without room for both, the page scrolls to the card under the notice", async () => {
