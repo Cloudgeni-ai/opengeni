@@ -7,6 +7,7 @@ import {
   defaultHumanInputFormMessages,
   emptyDraft,
   humanInputNothingToSend,
+  humanInputSaysNone,
   humanInputAgentMayDecide,
   humanInputHeading,
   initialDrafts,
@@ -461,9 +462,11 @@ function HumanInputForm({
                 ? t("humanInputForm.next")
                 : busy
                   ? messages.submitting
-                  : total === 1
-                    ? (messages.submitOne ?? messages.submit)
-                    : messages.submit
+                  : framed && humanInputSaysNone(questions, drafts)
+                    ? t("humanInputModel.noneOfThese")
+                    : total === 1
+                      ? (messages.submitOne ?? messages.submit)
+                      : messages.submit
             }
             busy={last && busy}
             // On a card a press that sends nothing looks like one that did.

@@ -4,6 +4,7 @@ import { decisionCardSwipeShows } from "@opengeni/react/decision-cards-model";
 import type { DecisionCard } from "@opengeni/sdk";
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
 import { useWindowDimensions, type LayoutRectangle, type ScrollView } from "react-native";
+import { useStandsStill } from "./in-place";
 
 /** Room above and below the choices when they are brought into view. */
 const MARGIN = 12;
@@ -41,6 +42,12 @@ export function useChoicesSeen(props: {
     rows: new Map<string, Box>(),
   });
   const version = `${card.id}:${card.revision}`;
+  /**
+   * A card the agent changed is drawn before its rows say where they are now, and
+   * a row that hasn't moved never says so again. Until it has stood for a moment,
+   * what is known may be the version before.
+   */
+  const stands = useStandsStill(whole, version);
   const [seen, setSeen] = useState<{ version: string; ids: ReadonlySet<string> }>({
     version,
     ids: new Set(),
@@ -58,7 +65,7 @@ export function useChoicesSeen(props: {
   );
   const { choices } = card;
   const look = useCallback(() => {
-    if (!whole) return;
+    if (!stands) return;
     const { offset, view } = known.current;
     const now = choices.flatMap(({ id }) => {
       const name = nameAt(id);
@@ -69,7 +76,7 @@ export function useChoicesSeen(props: {
       if (before.version === version && now.every((id) => ids.has(id))) return before;
       return { version, ids: new Set([...ids, ...now]) };
     });
-  }, [choices, nameAt, version, whole]);
+  }, [choices, nameAt, stands, version]);
   useEffect(look, [look]);
   const latest = useRef(look);
   latest.current = look;

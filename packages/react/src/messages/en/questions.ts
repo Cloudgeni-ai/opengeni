@@ -145,6 +145,8 @@ export const questionsMessages = {
     "You save new secrets in {vault}, but this chat's own list of vaults leaves it out. Choose another place here.",
   "humanInputModel.newSecretsVaultReadOnly":
     "You save new secrets in {vault}, but it is read-only. Choose another place here.",
+  /** Answers a question where several may be picked, with none of them. */
+  "humanInputModel.noneOfThese": "None of these",
   "humanInputModel.optional": "Optional",
   "humanInputModel.other": "Other",
   "humanInputModel.password": "Password",

@@ -35,6 +35,7 @@ import {
   defaultHumanInputFormMessages,
   humanInputAgentMayDecide,
   humanInputNothingToSend,
+  humanInputSaysNone,
   mergeHumanInputFormMessages,
   emptyDraft,
   initialDrafts,
@@ -972,7 +973,9 @@ function HumanInputRequestForm({
                   ? messages.submitting
                   : multi && step < lastStep
                     ? t("humanInputForm.next")
-                    : resolvedSubmitLabel}
+                    : frame !== null && humanInputSaysNone(request.questions, drafts)
+                      ? t("humanInputModel.noneOfThese")
+                      : resolvedSubmitLabel}
               </AnswerButton>
             </DecisionActions>
           </footer>

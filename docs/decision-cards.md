@@ -230,9 +230,12 @@ dates. Screens only draw it.
   600 ms when it began. The second half of a double press answers nothing.
 - A swipe to the right, or its key, sends a choice only once that choice has been
   on screen. Until then it brings the choices into view. The button may answer at
-  once, because it names the choice (`decisionCardSwipeShows`).
+  once, because it names the choice (`decisionCardSwipeShows`). When the agent
+  changes the card, its choices have to be on screen anew.
 - Under a card that only words can answer, the hints name only the ways it has.
 - On a question's card, "Send answer" is off until something is picked or written.
+  Where several may be picked and none has to be, it says "None of these" until
+  then, and sends an answer with nothing picked (`humanInputSaysNone`).
 - Words written on a card go along with whatever button answers it, and the line
   with Undo says both. A person who has written "only after the backup" and
   presses yes must not have said yes without it.

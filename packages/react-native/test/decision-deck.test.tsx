@@ -853,6 +853,53 @@ describe("the stack of decision cards on a phone", () => {
     expect(fixture.answers).toMatchObject([{ answer: "choice", choiceId: "night" }]);
   });
 
+  const REWRITTEN = "Now, and delete the old one";
+  const rewrite = (body: string) =>
+    change("move", {
+      body,
+      suggestedChoiceId: "night",
+      choices: [
+        { id: "sun", label: "Sunday at 06:00" },
+        { id: "night", label: REWRITTEN },
+      ],
+    });
+  const ROWS: [number, number][] = [
+    [0, 48],
+    [56, 64],
+  ];
+
+  test("a choice the agent rewrote and moved off the screen isn't sent before it has been there", async () => {
+    await open("choose");
+    await layOut(400, [100, 120], ROWS);
+    await flush(1_000);
+    await rewrite("Everything is down for forty minutes. ".repeat(20));
+    expect(topCard().textContent).toContain(REWRITTEN);
+    // Drawn, but the rows have yet to say that they are further down now.
+    await layOut(400, [900, 120], ROWS);
+    await flush(1_000);
+    await drag(120);
+    await flush(6_000);
+    expect(fixture.answers).toEqual([]);
+    expect(scrolledTo).toBe(18 + 900 + 120 + 12 - 400);
+    await scrollCard(scrolledTo!);
+    await flush(1_000);
+    await drag(120);
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([{ answer: "choice", choiceId: "night" }]);
+  });
+
+  test("a choice the agent rewrote where it stood can be sent, though its row never says so", async () => {
+    await open("choose");
+    await layOut(400, [100, 120], ROWS);
+    await flush(1_000);
+    await rewrite("Everything is down for forty minutes.");
+    expect(topCard().textContent).toContain(REWRITTEN);
+    await flush(1_000);
+    await drag(120);
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([{ answer: "choice", choiceId: "night" }]);
+  });
+
   test("written words are sent as they are, and stay on the card until then", async () => {
     await open();
     await tap("Say what you want");
@@ -1229,6 +1276,19 @@ describe("questions and approvals in the stack on a phone", () => {
     await flush(6_000);
     expect(fixture.chatAnswers).toMatchObject([{ outcome: "answered" }]);
     expect(fixture.answers).toEqual([]);
+  });
+
+  test("where several may be picked and none has to be, none of them is an answer too", async () => {
+    await open("several");
+    expect(button("Send answer")).toBeUndefined();
+    await tap("Search");
+    expect(button("None of these")).toBeUndefined();
+    expect(button("Send answer")!.disabled).toBe(false);
+    await tap("Search");
+    await tap("None of these");
+    expect(text()).toContain("You: None of these");
+    await flush(6_000);
+    expect(fixture.chatAnswers).toEqual([{ outcome: "answered", answers: [] }]);
   });
 
   test("a choice's whole text stands on its card, not in a box that scrolls", async () => {
