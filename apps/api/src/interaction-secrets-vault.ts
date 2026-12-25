@@ -172,7 +172,7 @@ export function passkeyKeptHereNotice(input: {
   return `The passkey just registered for ${input.rpId} is saved as "${input.item}" in ${input.vault}. ${input.whyHere} It works in this browser as it is. Tell the person where it is; secret_move moves it once that vault can take it.`;
 }
 
-const WHY_HERE_MAX_CHARS = 500;
+const WHY_HERE_MAX_CHARS = 400;
 
 function whyHereText(vaultName: string, reason: string): string {
   return cutText(

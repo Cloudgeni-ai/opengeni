@@ -1898,7 +1898,7 @@ describe("BrowserSession route discipline", () => {
     expect(route).toContain("onUsed: signedIn");
     // Passkeys sync before (taking over the principal's lease, settled before
     // dispatch) and after the action, never instead of it.
-    expect(route.match(/passkeySync\((?:true|false)\)/g)?.length).toBe(2);
+    expect(route.match(/passkeySync\((?:true|false, told)\)/g)?.length).toBe(2);
     expect(route.indexOf("const passkeyTakeover = passkeySync(true)")).toBeLessThan(
       route.indexOf("await passkeyTakeover"),
     );
@@ -1906,7 +1906,7 @@ describe("BrowserSession route discipline", () => {
       route.indexOf("sessionClient.action("),
     );
     expect(route.indexOf("sessionClient.action(")).toBeLessThan(
-      route.indexOf("void passkeySync(false)"),
+      route.indexOf("void passkeySync(false, told)"),
     );
     // The response is the controller receipt; the side map is never echoed.
     expect(route).not.toContain("secretValues: request");
@@ -3150,7 +3150,7 @@ describe("an announced agent update that closes a Connected Machine's browsers",
     ]) {
       const handler = route(path);
       expect(handler).toContain("agentBrowserClosingNotice(deps.db, grant, workspaceId, record)");
-      expect(handler).toContain("withObservationNotice(");
+      expect(handler).toMatch(/\bwithObservationNotice\b/u);
     }
   });
 });
