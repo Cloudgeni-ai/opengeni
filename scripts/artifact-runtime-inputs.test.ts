@@ -87,7 +87,7 @@ describe("macOS build inputs", () => {
     const check = (...paths: string[]) =>
       assertCompiledFilesAreInputs(`${target}/out.so: ${paths.join(" ")}\n`, "/repo", target);
     const listed = "/repo/packages/artifact-tool/kernel/src/lib.rs";
-    expect(() => check(listed, `${target}/build/generated.rs`, "/home/x/dep.rs")).not.toThrow();
+    expect(() => check(listed, `${target}/build/generated.rs`, "/opt/cargo/dep.rs")).not.toThrow();
     expect(() => check(listed, "/repo/packages/fonts/font.ttf")).toThrow(
       "Add these compiled files to MAC_BUILD_INPUTS in scripts/artifact-runtime-inputs.ts: packages/fonts/font.ttf",
     );
