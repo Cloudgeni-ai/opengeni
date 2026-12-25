@@ -218,13 +218,11 @@ for (const [engine, launch] of Object.entries(engines)) {
     }, 180_000);
 
     test("a page that gives way to the words answers nothing", async () => {
-      const never = "https://never.example/**";
-      let letGo = () => {};
-      const held = new Promise<void>((resolve) => (letGo = resolve));
-      await context.route(never, (route) => held.then(() => route.abort()).catch(() => {}));
+      // It takes the call and never says a word, so the page's script stays on its way.
+      const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
       await page?.close();
       page = await context.newPage();
-      const html = `${FORM}<script type="module" src="https://never.example/a.js"></script>`;
+      const html = `${FORM}<script type="module" src="https://127.0.0.1:${silent.port}/a.js"></script>`;
       await page.goto(`${server.url}?${new URLSearchParams({ html })}`);
       const field = page.frameLocator("iframe").last().locator("[name=deposit]");
       await field.click();
@@ -234,8 +232,7 @@ for (const [engine, launch] of Object.entries(engines)) {
       await press("ArrowRight", "ArrowRight");
       expect(await answers()).toBe(0);
       expect(await page.getByRole("button", { name: "Use this" }).isEnabled()).toBe(true);
-      letGo();
-      await context.unroute(never);
+      silent.stop(true);
     }, 180_000);
 
     test("a card changed to words while they write in it answers nothing", async () => {
