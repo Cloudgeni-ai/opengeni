@@ -6423,7 +6423,10 @@ describe("workflow contracts", () => {
       },
     });
     const shardStep = shards.steps.find((step: any) => step.name === "Unit test shard");
-    expect(shardStep.env).toEqual({ OPENGENI_REQUIRE_REAL_DB: "1" });
+    expect(shardStep.env).toEqual({
+      OPENGENI_REQUIRE_REAL_DB: "1",
+      OPENGENI_PROFILE_NATURAL_SETTLE_MS: "7000",
+    });
     expect(shardStep.run).toContain("scripts/ci/profile-command.ts");
     expect(shardStep.run).toContain("scripts/ci/run-unit-shard.ts");
 

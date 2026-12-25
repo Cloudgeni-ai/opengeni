@@ -917,6 +917,10 @@ jobs:
         env:
           # The per-subject FORCE-RLS/OCC suite remains fail-closed on every shard.
           OPENGENI_REQUIRE_REAL_DB: "1"
+          # The sandbox shell code under test leaves timers that end by themselves within
+          # 5 s: the stop timer (SUPERVISED_STOP_KILL_AFTER_SECONDS) and the transfer
+          # heartbeat (HEARTBEAT_SECONDS). Anything longer still fails.
+          OPENGENI_PROFILE_NATURAL_SETTLE_MS: "7000"
         run: >-
           bun scripts/ci/profile-command.ts
           --name unit-${{ matrix.number }}

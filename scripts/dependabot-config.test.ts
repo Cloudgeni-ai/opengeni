@@ -8,6 +8,7 @@ type Update = {
   directories?: string[];
   "exclude-paths"?: string[];
   schedule: { interval: string; day?: string; time?: string; timezone?: string };
+  cooldown?: Record<string, unknown>;
   "open-pull-requests-limit"?: number;
   groups?: Record<
     string,
@@ -40,13 +41,17 @@ describe("Dependabot", () => {
   });
 
   // A dependency joins the first group it matches, so the order matters.
-  test("keeps the patched Agents SDK out of the weekly root group", () => {
-    expect(Object.entries(bun[0]?.groups ?? {})).toEqual([
+  test("keeps held packages and majors out of the weekly root group", () => {
+    const { "bun-held": held, ...others } = bun[0]?.groups ?? {};
+    expect(Object.keys(bun[0]?.groups ?? {}).slice(0, 2)).toEqual(["bun-security", "bun-held"]);
+    // No update types: the reminder also takes the majors of these packages.
+    expect(Object.keys(held ?? {}).sort()).toEqual(["applies-to", "patterns"]);
+    expect(held?.["applies-to"]).toBe("version-updates");
+    expect(held?.patterns).toContain("@openai/agents*");
+    expect(held?.patterns).toContain("openai");
+    expect(held?.patterns).not.toContain("*");
+    expect(Object.entries(others)).toEqual([
       ["bun-security", { "applies-to": "security-updates", patterns: ["*"] }],
-      [
-        "bun-agents-sdk",
-        { "applies-to": "version-updates", patterns: ["@openai/agents*", "openai"] },
-      ],
       [
         "bun-minor-and-patch",
         {
@@ -55,6 +60,65 @@ describe("Dependabot", () => {
           "update-types": ["minor", "patch"],
         },
       ],
+      [
+        "bun-majors",
+        { "applies-to": "version-updates", patterns: ["*"], "update-types": ["major"] },
+      ],
+    ]);
+  });
+
+  // Bun only warns when a patch no longer matches, and an override wins over the
+  // version a PR asks for, so neither may move in the weekly PR.
+  test("holds every direct dependency that is patched or pinned by an override", () => {
+    const root = new URL("..", import.meta.url).pathname;
+    const manifest = (path: string) => JSON.parse(readFileSync(`${root}/${path}`, "utf8"));
+    const { workspaces, patchedDependencies, overrides } = manifest("package.json");
+    const globs: string[] = workspaces.packages ?? workspaces;
+    const excluded = globs.filter((glob) => glob.startsWith("!")).map((glob) => glob.slice(1));
+    const paths = globs
+      .filter((glob) => !glob.startsWith("!"))
+      .flatMap((glob) => [...new Bun.Glob(`${glob}/package.json`).scanSync(root)])
+      .filter((path) => !excluded.includes(path.replace(/\/package\.json$/, "")));
+    const direct = new Set(
+      ["package.json", ...paths].map(manifest).flatMap((entry) =>
+        Object.keys({
+          ...entry.dependencies,
+          ...entry.devDependencies,
+          ...entry.optionalDependencies,
+          ...entry.peerDependencies,
+        }),
+      ),
+    );
+    const fixed = [
+      ...Object.keys(patchedDependencies).map((key) => key.slice(0, key.lastIndexOf("@"))),
+      ...Object.keys(overrides).filter((name) => typeof overrides[name] === "string"),
+    ].filter((name) => direct.has(name));
+    const held = (bun[0]?.groups?.["bun-held"]?.patterns ?? []).map(
+      (pattern) => new Bun.Glob(pattern),
+    );
+
+    expect(fixed).toContain("zod");
+    expect(fixed).toContain("@grpc/grpc-js");
+    expect(fixed.filter((name) => !held.some((glob) => glob.match(name)))).toEqual([]);
+  });
+
+  // Dependabot opens nothing more once the limit is reached, so an open reminder PR
+  // must never take the weekly update's place.
+  test("leaves every root version group a place under the limit", () => {
+    const groups = Object.values(bun[0]?.groups ?? {}).filter(
+      (group) => group["applies-to"] === "version-updates",
+    );
+    expect(groups).toHaveLength(bun[0]?.["open-pull-requests-limit"] ?? 0);
+  });
+
+  test("waits 7 days before a version update of an action or package", () => {
+    const updated = updates.filter((update) =>
+      ["bun", "github-actions"].includes(update["package-ecosystem"]),
+    );
+    expect(updated.map((update) => update.cooldown)).toEqual([
+      { "default-days": 7 },
+      { "default-days": 7 },
+      { "default-days": 7 },
     ]);
   });
 
