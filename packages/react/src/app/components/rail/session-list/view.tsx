@@ -8,6 +8,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../../../../ui/dropdown-menu";
+import { RetryLink } from "../../../../ui/retry-button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../../ui/tooltip";
 import type { AppContextValue } from "../../../app-context";
 import type { NavigateFunction } from "../../../lib/navigation";
@@ -385,14 +386,7 @@ export function SessionListView({
               <SessionListSkeleton />
             ) : error && allSessions.length === 0 ? (
               <div role="alert" className="px-2 py-3 text-xs text-og-fg-subtle">
-                Session history is unavailable.{" "}
-                <button
-                  type="button"
-                  className="underline hover:text-og-fg"
-                  onClick={() => void refresh()}
-                >
-                  Retry
-                </button>
+                Session history is unavailable. <RetryLink onRetry={() => refresh()} />
               </div>
             ) : flat.length === 0 &&
               !showEmptyGroups &&
