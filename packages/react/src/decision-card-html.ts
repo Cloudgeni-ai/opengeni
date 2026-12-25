@@ -54,7 +54,7 @@ function look(input: {
     // app the card hears it by itself, and iOS would keep it from the card with `pan-y`.
     `html>body{touch-action:${input.seal === undefined ? "manipulation" : "pan-y"}}` +
     "html>body{padding:3px;overflow:hidden;-webkit-tap-highlight-color:transparent;-webkit-font-smoothing:antialiased;overflow-wrap:break-word}" +
-    "#og-card{display:grid;gap:14px;margin:0;min-width:0}#og-card>*{min-width:0}" +
+    "#og-card{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;margin:0;min-width:0}#og-card>*{min-width:0}" +
     // The controls at the size of the card's own text, in line with it.
     ".form-check{gap:12px;padding-inline:0;cursor:pointer}.form-check-label{display:block;min-width:0;min-height:0}" +
     ".form-check:not(.form-switch) .form-check-input{width:20px;height:20px}.form-check:not(.form-switch) .form-check-input[type=checkbox]{border-radius:6px}" +
@@ -137,13 +137,19 @@ const places=()=>{
   const now=JSON.stringify(held);if(now!==where){where=now;tell({type:'opengeni.card.holds',held})}
 };
 // In the phone app nothing around the page hears what it tells its own window.
+// Large text is as large as the page has the width for.
+const fit=()=>{
+  if(!(SCALE>1))return;
+  const size=document.documentElement.style;
+  for(let s=SCALE;;s-=.1){size.webkitTextSizeAdjust=Math.max(s,1)*100+'%';if(s<=1||root.scrollWidth<=root.clientWidth)return}
+};
 let high=0;
 const tall=()=>{if(!native)return;const now=Math.ceil(root.getBoundingClientRect().height);if(now!==high){high=now;tell({type:'opengeni.card.height',height:now})}};
 if(native)addEventListener('message',e=>{if(e.data?.type==='opengeni.preview.failed')tell(e.data)});
 addEventListener('DOMContentLoaded',()=>{
   root=document.body;
   if(SAVED)restore();
-  grow();places();read();tall();
+  fit();grow();places();read();tall();
   new ResizeObserver(()=>{grow();places();tall()}).observe(root);
   new MutationObserver(()=>{soon();places()}).observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['value','data-says','aria-valuetext','disabled','hidden']});
 });
@@ -214,9 +220,12 @@ export function decisionCardHtmlDocument(input: {
   /** How much larger than usual the person reads text. */
   textScale?: number | undefined;
 }): string {
-  const known = JSON.stringify([input.saved, input.seal ?? null]).replaceAll("<", "\\u003c");
+  const known = JSON.stringify([input.saved, input.seal ?? null, input.textScale ?? 1]).replaceAll(
+    "<",
+    "\\u003c",
+  );
   return inlineHtmlDocument(
-    `${look(input)}<script>(()=>{const [SAVED,SEAL]=${known};${SCRIPT}})();</script>` +
+    `${look(input)}<script>(()=>{const [SAVED,SEAL,SCALE]=${known};${SCRIPT}})();</script>` +
       `<div id="og-card">${input.html}</div>`,
   );
 }
