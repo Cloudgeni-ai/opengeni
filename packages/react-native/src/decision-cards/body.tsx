@@ -283,24 +283,28 @@ function Again({ card }: { card: DecisionCard }) {
   );
 }
 
-/** Labels in one column, what they say beside them. */
+/** From this text size a label no longer fits its column in whole words. */
+const ROWS_STACK_FROM = 1.35;
+
+/** Labels in one column, what they say beside them, or below them in large text. */
 function Rows({ rows, border }: { rows: { label: string; value: string }[]; border?: boolean }) {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
+  const stacked = useWindowDimensions().fontScale >= ROWS_STACK_FROM;
   if (rows.length === 0) return null;
   return (
     <View
       style={{
-        gap: 8,
+        gap: stacked ? 12 : 8,
         ...(border ? { paddingTop: 14, borderTopWidth: 1, borderTopColor: c.border } : {}),
       }}
     >
       {rows.map(({ label, value }) => (
-        <View key={label} accessible style={{ flexDirection: "row", gap: 12 }}>
+        <View key={label} accessible style={stacked ? null : { flexDirection: "row", gap: 12 }}>
           <Text
             style={{
               ...fontStyle(theme),
-              width: 82,
+              ...(stacked ? {} : { width: 82 }),
               fontSize: 13,
               lineHeight: 21,
               color: c["fg-muted"],
@@ -311,7 +315,7 @@ function Rows({ rows, border }: { rows: { label: string; value: string }[]; bord
           <Text
             style={{
               ...fontStyle(theme),
-              flex: 1,
+              ...(stacked ? {} : { flex: 1 }),
               fontSize: 15,
               lineHeight: 21,
               color: c.fg,

@@ -82,6 +82,7 @@ function host(tag: string) {
         "data-page": props.scrollsToTop === false ? "" : undefined,
         "data-scrolls": props.scrollEnabled ? "" : undefined,
         "data-bottom": bottomPadding(props.style),
+        "data-direction": (props.style as { flexDirection?: string } | null)?.flexDirection,
       },
       props.children,
     );
@@ -935,6 +936,20 @@ describe("the stack of decision cards on a phone", () => {
     await tap("Dismiss");
     expect(store.getSnapshot().lost).toEqual([]);
   });
+
+  for (const [size, stands] of [
+    [1, "row"],
+    [1.35, null],
+  ] as const)
+    test(`at text size ${size} a label stands ${stands ? "beside" : "above"} what it says`, async () => {
+      fontScale = size;
+      await open("everything");
+      fontScale = 1;
+      const label = [...mounted.container.querySelectorAll("*")].find(
+        (node) => node.children.length === 0 && node.textContent === "If you wait",
+      )!;
+      expect(label.parentElement!.getAttribute("data-direction")).toBe(stands);
+    });
 
   test("without room for both, the page scrolls to the card under the notice", async () => {
     await open("answered-elsewhere");
