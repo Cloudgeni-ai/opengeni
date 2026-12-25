@@ -1265,7 +1265,8 @@ const fileRow = workspaceRow(
             fileReadableById(),
             or(
               isNull(schema.files.privateOwnerSubjectIds),
-              eq(schema.files.ownerSubjectId, where.subjectId),
+              // Not `ownerSubjectId`: files from before owners were recorded don't have one.
+              sql`${where.subjectId} = any(${schema.files.privateOwnerSubjectIds})`,
             ),
           ),
         )

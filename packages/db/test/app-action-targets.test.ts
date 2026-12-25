@@ -973,6 +973,13 @@ test("a file is named only to someone who can see it", async () => {
     return id;
   };
   const [everyones, own] = [await file("Q3 report.pdf", null), await file("Salary.pdf", person)];
+  // An Only me file from before owners were recorded.
+  const old = await file("Old contract.pdf", person);
+  await shared!.admin.begin(async (tx) => {
+    // Triggers keep new files from losing their owner; the old ones never had one.
+    await tx`set local session_replication_role = replica`;
+    await tx`update files set owner_subject_id = null where id = ${old}`;
+  });
   const read = async (subjectId: string, fileId: string) =>
     (
       await resolveAppActionTargets(
@@ -994,8 +1001,12 @@ test("a file is named only to someone who can see it", async () => {
     name: "Salary.pdf",
     facts: [{ label: "Who can see it", value: "Only you" }, { label: "Added" }],
   });
+  expect(await read(person, old)).toMatchObject({
+    name: "Old contract.pdf",
+    facts: [{ label: "Who can see it", value: "Only you" }, { label: "Added" }],
+  });
   // To an administrator too, someone else's Only me file reads like a missing one.
-  expect(await read(colleague, own)).toEqual({ kind: "file" });
+  for (const theirs of [own, old]) expect(await read(colleague, theirs)).toEqual({ kind: "file" });
   expect(await read(colleague, crypto.randomUUID())).toEqual({ kind: "file" });
   // Without files:read nothing is said about it at all.
   expect(await read(outsider, everyones)).toBeUndefined();
