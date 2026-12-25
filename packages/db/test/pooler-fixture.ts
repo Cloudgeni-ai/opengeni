@@ -22,9 +22,6 @@ export type TestPooler = {
   show(command: string): Promise<Record<string, string | null>[]>;
   metrics(): Promise<string>;
   agentLog(): string;
-  /** Holds the agent still, so a test decides what it finds when it looks next. */
-  pauseAgent(): void;
-  resumeAgent(): void;
   /** What a stopping pod does: the agent gets SIGTERM and stops the pooler. */
   drain(): Promise<void>;
   /** What losing the node does. */
@@ -64,7 +61,7 @@ async function reservePorts() {
   throw new Error("no free ports for a test pooler");
 }
 
-export async function until(what: string, ready: () => Promise<boolean>, timeoutMs = 60_000) {
+async function until(what: string, ready: () => Promise<boolean>, timeoutMs = 60_000) {
   const deadline = Date.now() + timeoutMs;
   while (!(await ready().catch(() => false))) {
     if (Date.now() > deadline) throw new Error(`timed out waiting until ${what}`);
@@ -178,12 +175,15 @@ export async function startTestPooler(
     if (binary) bouncer.kill(`SIG${signal}`);
     else await exited(spawn("docker", ["kill", `--signal=${signal}`, container]));
   };
-  const kill = async () => {
-    agent.kill("SIGKILL");
-    await signalBouncer("KILL");
-    await Promise.all([exited(agent), exited(bouncer)]);
-    await release();
-  };
+  let killed: Promise<void> | undefined;
+  // Once only: afterwards another test process may have a pooler on these ports.
+  const kill = () =>
+    (killed ??= (async () => {
+      agent.kill("SIGKILL");
+      await signalBouncer("KILL");
+      await Promise.all([exited(agent), exited(bouncer)]);
+      await release();
+    })());
   await until("the pooler answers", async () => Boolean(await metrics())).catch(async (error) => {
     await kill();
     throw new Error(`${String(error)}\n${log}`);
@@ -194,8 +194,6 @@ export async function startTestPooler(
     show,
     metrics,
     agentLog: () => log,
-    pauseAgent: () => void agent.kill("SIGSTOP"),
-    resumeAgent: () => void agent.kill("SIGCONT"),
     drain: async () => {
       agent.kill("SIGTERM");
       await Promise.all([exited(agent), exited(bouncer)]);

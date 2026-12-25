@@ -19,7 +19,7 @@ import {
   type Database,
 } from "../src/database";
 import { bootstrapWorkspace, createSession } from "../src/index";
-import { startTestPooler, startTestService, until, type TestPooler } from "./pooler-fixture";
+import { startTestPooler, startTestService, type TestPooler } from "./pooler-fixture";
 
 // Opengeni's own clients through a real PgBouncer in transaction mode with the
 // real agent beside it: what the chart's pgbouncer pod runs.
@@ -242,15 +242,6 @@ async function storedIds(table: string): Promise<Set<string>> {
   return new Set(rows.map((row) => row.id as string));
 }
 
-/** Returns once no application is connected to this pooler. */
-const applicationsLeave = (pooler: TestPooler) =>
-  until("every application has left the pooler", async () =>
-    (await pooler.show("SHOW CLIENTS")).every(
-      (client) =>
-        client.database === "pgbouncer" || client.application_name?.startsWith("database-pooler:"),
-    ),
-  );
-
 describe("the pooler restarts while clients work", () => {
   test("a planned restart loses no transaction", async () => {
     await probeTable("pooler_drain_probe");
@@ -284,18 +275,22 @@ describe("the pooler restarts while clients work", () => {
     }
   }, 120_000);
 
-  // The agent looks for its replacement twice a second. Clients may all have
-  // moved there by themselves between two looks, and then it never asks.
+  // The agent looks for its replacement twice a second, but only while it has
+  // clients. When they have all moved there by themselves first, it never sees it.
   for (const clientsMoveFirst of [false, true]) {
     const order = clientsMoveFirst ? "clients have moved to it" : "it sees it";
     test(`an evicted pooler serves until its replacement does and ${order}`, async () => {
       const table = `pooler_evict_probe_${clientsMoveFirst ? "moved" : "seen"}`;
       await probeTable(table);
       const service = await startTestService(0);
-      const address = { OPENGENI_POOLER_SERVICE_ADDRESS: `127.0.0.1:${service.port}` };
-      const first = await startTestPooler(shared.appUrl, address);
+      // Where the agent looks. For clients that move first, it stays on the first pooler.
+      const agentService = clientsMoveFirst ? await startTestService(0) : service;
+      const first = await startTestPooler(shared.appUrl, {
+        OPENGENI_POOLER_SERVICE_ADDRESS: `127.0.0.1:${agentService.port}`,
+      });
       // While no pod is ready, Kubernetes keeps sending connections to the stopping one.
       service.pointTo(first.port);
+      agentService.pointTo(first.port);
       const clients = [0, 1].map(() =>
         openClient(through(shared.appUrl, service.port), 6, { maxLifetimeSeconds: 1 }),
       );
@@ -313,18 +308,11 @@ describe("the pooler restarts while clients work", () => {
         const during = work.acknowledged.size;
         await Bun.sleep(1_000);
         expect(work.acknowledged.size).toBeGreaterThan(during);
-        expect(first.agentLog()).not.toContain("drained");
-        second = await startTestPooler(shared.appUrl, address);
-        if (clientsMoveFirst) {
-          first.pauseAgent();
-          // A connection the agent has just opened still reaches the first pooler.
-          await Bun.sleep(100);
-        }
+        // The drain starts by closing idle clients, and logs only when it is done.
+        const config = await first.show("SHOW CONFIG");
+        expect(config.find((row) => row.key === "client_idle_timeout")?.value).toBe("0");
+        second = await startTestPooler(shared.appUrl);
         service.pointTo(second.port);
-        if (clientsMoveFirst) {
-          await applicationsLeave(first);
-          first.resumeAgent();
-        }
         await drained;
         expect(first.agentLog()).toContain(
           clientsMoveFirst ? '"remaining":0,"nextPooler":false' : '"nextPooler":true',
@@ -338,6 +326,7 @@ describe("the pooler restarts while clients work", () => {
       } finally {
         await Promise.all([...clients, staying].map((client) => client.close()));
         await service.close();
+        if (agentService !== service) await agentService.close();
         await Promise.all([first.close(), second?.close()]);
       }
     }, 120_000);
