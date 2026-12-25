@@ -487,6 +487,7 @@ export function SiteViewRoute({
         <SiteActionsMenu
           workspaceId={workspaceId}
           origin={{ siteId, title: artifact.title }}
+          pinned={artifact.pinned}
           hasVersion={Boolean(artifact.currentVersion)}
           onReload={reload}
           screen={screen}

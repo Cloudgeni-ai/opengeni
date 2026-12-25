@@ -82,6 +82,12 @@ changed (the default, or the person's own items) is dropped to make room, and
 those links don't come back on restore. A person's change doesn't drop the
 default's archived links, so a default group that is full stays full for them.
 
+The response's `apps` says for each app the items name whether the workspace
+pinned it. With it, the web sidebar's app links and live lists have **Pin
+app** and **Unpin app** in their menu for people who can publish, the same pin
+as on the app's page and in Apps; a change in one place shows in the others at
+once. Agents don't get `apps` in the tools' answers.
+
 The built-in default is one **Pinned apps** live list (`pinned_apps`, id
 `pinned-apps`). A live list with no apps is left out of the sidebar, as is a
 group left with only such lists (the Sidebar page still lists them), so a

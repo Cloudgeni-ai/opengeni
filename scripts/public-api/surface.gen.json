@@ -35797,6 +35797,10 @@
       ],
       "shape": {
         "$": "object",
+        "$.apps": "array?",
+        "$.apps[]": "object",
+        "$.apps[].appId": "string!",
+        "$.apps[].pinned": "boolean!",
         "$.hidden": "array!",
         "$.hidden[]": "object",
         "$.hidden[].item": "ref(ResolvedSidebarItem)!",
@@ -40775,6 +40779,7 @@
         "$.description": "string! null",
         "$.id": "string!",
         "$.ownerSubjectId": "string! null",
+        "$.pinned": "boolean?",
         "$.slug": "string!",
         "$.status": "ref(TaskNoteStatus)!",
         "$.title": "string!",

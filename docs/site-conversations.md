@@ -163,7 +163,9 @@
     Site's view links to its Settings, where it can be restored.
   - The header is one slim row on the page, without a frame around the
     Site: back, title, version, the publication control and the Site's "…"
-    (full screen, Reload, Pin, Settings, Archive). In the macOS app the
+    (full screen, Reload, Pin, Settings). Pin there is the app's own pin,
+    shared by the workspace ([Artifact library](artifact-library.md)), with
+    or without conversations. In the macOS app the
     title is the window bar's and the controls join the bar, above the
     Site's column. The chat panel's header moves the chat to the other
     side, opens the conversation as a full chat, or hides the chat, in one
@@ -218,17 +220,21 @@
   conversations a row has no count and nothing to disclose; it opens the
   Site view. Conversations someone moved to another project nest under a row
   for the Site in that project, and the Site keeps its row in its own one.
-- Every sidebar row has Pin and Archive one click away (hover or keyboard
+- Every chat row has Pin and Archive one click away (hover or keyboard
   focus shows them over the row's time; right-click and the touch overflow
-  menu offer them too). For a Site row both are personal sidebar state
+  menu offer them too). A Site row has **Pin chats** and **Hide chats** in
+  the same places (**Pin in list** and **Hide from list** while it has no
+  conversations): they are about its row in this list, and the app's own pin
+  is changed on its page, in Apps and in the sidebar. Both are personal state
   (`site_sidebar_states`, `PUT
   /v1/workspaces/:workspaceId/published-artifacts/:artifactId/sidebar`,
   `updateSiteSidebarState` in the SDK, `artifacts:read`, refused on a Site
   origin) and never change the Site or anyone else's sidebar. Pin moves the
-  row, with its conversations, into Pinned, once across projects. Archive
-  hides the row and its conversations from this person's sidebar only; the
-  Site stays published and others still see it. Undo, or opening the Site
-  again, restores it; a pin is kept. Archived Sites are not listed under the
+  row, with its conversations, into Pinned, once across projects. Hide
+  (`archived` in the API) hides the row and its conversations from this
+  person's list only; the Site stays published, others still see it, and its
+  links in the sidebar and its place in Pinned apps and Recent apps stay.
+  Undo, or opening the Site again, shows it; the row's pin is kept. Archived Sites are not listed under the
   Archived filter. Archive on a spawned chat's row archives its workstream,
   since archive belongs to the top-level chat.
 - A Site row in a project moves like a chat row: "Move to project" in its
