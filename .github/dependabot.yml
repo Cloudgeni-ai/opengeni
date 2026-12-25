@@ -24,7 +24,10 @@ updates:
   # "!apps/mobile" workspace pattern, then fails to find the app in the root
   # bun.lock. The app has its own entry so the exclusion applies only to the root.
   # Expo and React Native majors are ignored: they must move together in an Expo SDK
-  # upgrade. Ignore them by update type only, which never holds back security fixes.
+  # upgrade. For the 0.x packages listed by name a minor is such an upgrade too.
+  # react-native-webrtc and react-native-markdown-display are outside the SDK, so
+  # check their majors by hand. Ignore by update type only, which never holds back
+  # security fixes.
   # At most three version PRs stay open per lockfile, and each lockfile runs on its
   # own weekend night, so the updates don't take CI runners from the merge queue.
   # Transitive pins live in each package.json `overrides`; keep them at or above
@@ -52,9 +55,16 @@ updates:
       - dependency-name: "react-native"
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: "react-native-*"
         update-types:
           - version-update:semver-major
+      - dependency-name: "react-native-reanimated"
+        update-types:
+          - version-update:semver-minor
+      - dependency-name: "react-native-worklets"
+        update-types:
+          - version-update:semver-minor
       - dependency-name: "@react-native/*"
         update-types:
           - version-update:semver-major
@@ -95,9 +105,16 @@ updates:
       - dependency-name: "react-native"
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: "react-native-*"
         update-types:
           - version-update:semver-major
+      - dependency-name: "react-native-reanimated"
+        update-types:
+          - version-update:semver-minor
+      - dependency-name: "react-native-worklets"
+        update-types:
+          - version-update:semver-minor
       - dependency-name: "@react-native/*"
         update-types:
           - version-update:semver-major
