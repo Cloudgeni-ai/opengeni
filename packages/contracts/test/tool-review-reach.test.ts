@@ -614,6 +614,8 @@ test("an action that adds, removes or clears people is approved on its card only
     ["save_draft", { id: "1", to: [] }],
     ["reset_attendees", { id: "1" }],
     ["call_change_operation", { method: "PATCH", path: "/me/events/1", body: { attendees: [] } }],
+    ["call_change_operation", { method: "DELETE", path: "/events/1/attendees/2" }],
+    ["call_change_operation", { method: "POST", path: "/events/1/guests?notify=1", body: {} }],
   ];
   for (const [toolName, args, more] of held)
     expect([toolName, args, needsCard(toolName, args, more)]).toEqual([toolName, args, true]);
@@ -632,6 +634,7 @@ test("people outside the rows a review keeps hold its Approve back", () => {
     { notifyEmails: `${ann}, bob@example.com` },
     { members: ["U1"] },
     { watchers: ["U1"] },
+    { users: ["U1"] },
     { to: ["U1", "U2"] },
   ])
     expect([cut, needsCard("create_ticket", { ...filler(17), ...cut })]).toEqual([cut, true]);
@@ -642,8 +645,14 @@ test("people outside the rows a review keeps hold its Approve back", () => {
     { watchers: [] },
     { to: "Done" },
     { from: ann },
+    { image: "@2x" },
+    { host: "root@10.0.0.1" },
+    { package: "left-pad@1.3.0" },
+    { editor: "vscode" },
   ])
     expect([cut, needsCard("create_ticket", { ...filler(17), ...cut })]).toEqual([cut, false]);
+  // A message's "to" is somebody, also when it is only an ID.
+  expect(needsCard("post_message", { ...filler(17), to: "U123" })).toBe(true);
   // In an API integration's request, the body's rows are cut the same way.
   const api = { kind: "api" } as Parameters<typeof toolReviewFields>[1];
   const request = { path: { id: "1" }, body: late };
@@ -673,6 +682,16 @@ test("an action without recipients, or that names all of them, keeps Approve", (
     ["update_event", { eventId: "e1", title: "Planning" }, { event: true }],
     ["update_issue", { id: "1", to: "Done" }],
     ["update_silence", { id: "1", to: "2026-01-03T00:00:00+02:00" }],
+    ["edit_file", { path: "a.ts", edits: [{ from: "x", to: "" }] }],
+    ["generate_report", { from: null, to: null }],
+    ["update_schedule", { id: "1", from: "2026-01-02", to: null }],
+    ["close_issue", { id: "1", cc: null }],
+    ["move_card", { id: "1", to: null }],
+    ["delete_logs", { from: null, to: null }],
+    ["sync_data", { from: null, to: null }],
+    ["call_change_operation", { method: "PATCH", path: "/plans/1", body: { to: null } }],
+    ["call_change_operation", { method: "DELETE", path: "/events/1" }],
+    ["call_change_operation", { method: "PATCH", path: "/attendees/1/badges/2", body: {} }],
     ["update_dashboard", { id: "1", from: "now", to: "now+1h" }],
     ["update_dependency", { name: "pkg", to: "@scope/pkg@2" }],
     ["update_workflow", { id: "1", edges: [{ from: { node: "a" }, to: { node: "b" } }] }],
@@ -723,4 +742,17 @@ test("the server's word holds back the inbox and every notification", () => {
   const mail = { to: [ann], subject: "Hi" };
   expect(toolReviewReach(saved("send_email", mail)).complete).toBe(true);
   expect(toolReviewReach(saved("send_email", mail, held)).complete).toBe(false);
+});
+
+test("a deeply nested call or a text of line breaks can't hold the server up", () => {
+  let nested: unknown = "x".repeat(1_000_000);
+  for (let depth = 0; depth < 1_000; depth++) nested = { to: nested };
+  const args = { id: "1", ...(nested as Record<string, unknown>) };
+  const lines = { crew: Array.from({ length: 1_000 }, () => `${"\n".repeat(1_990)}a@b`) };
+  const start = performance.now();
+  approvalNeedsCard({ toolName: "create_record", args, shown: [], all: [] });
+  approvalNeedsCard({ toolName: "create_record", args: lines, shown: [], all: [] });
+  expect(performance.now() - start).toBeLessThan(1_500);
+  // Someone named far inside is still found.
+  expect(needsCard("update_record", { id: "1", to: { to: { to: ann } } })).toBe(true);
 });

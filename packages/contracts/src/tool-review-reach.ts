@@ -574,6 +574,8 @@ export function splitRecipients(text: string): string[] {
   let part = "";
   let quoted = false;
   let address = false;
+  // Where the text goes on after its line breaks, read once however many there are.
+  let resumes = 0;
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index]!;
     if (quoted && char === "\\") {
@@ -585,7 +587,11 @@ export function splitRecipients(text: string): string[] {
     else if (char === "<" && !quoted) address = true;
     else if (char === ">" && !quoted) address = false;
     // A line break separates people too, unless it only wraps one before their address.
-    const newLine = char === "\n" && !/^\s*</.test(text.slice(index + 1));
+    if (char === "\n" && resumes <= index) {
+      resumes = index + 1;
+      while (resumes < text.length && /\s/.test(text[resumes]!)) resumes += 1;
+    }
+    const newLine = char === "\n" && text[resumes] !== "<";
     if ((char === "," || char === ";" || newLine) && !quoted && !address) {
       parts.push(part);
       part = "";
@@ -649,28 +655,30 @@ export function approvableUnseen(review: ToolActionReview): boolean {
 /** Tools that change what is already there, where a list of people replaces the current one. */
 const UPDATE_WORD =
   /^(update(?!s$|d$|rs?$)[a-z]*|patch(?!es$)[a-z]*|edit|modify|replace|overwrite|upsert|change|clear|reset|set)$/;
+/** Tools that may make something new or write over it. */
+const SAVE_WORD = /^(save|store|put|write|sync|configure|manage)$/;
+/** Tools whose "to" can only be somebody. */
+const MAIL_WORD = /^(g?mail|e?mail|message|draft|forward)s?$/;
 const DELIVERS = /^(re)?(send|post|publish|share|forward)$/;
 /** "add_attendees", "set_cc", "guests_remove": changes who gets something. "guest_settings" doesn't. */
-/** Makes something new, where an empty list of people clears nobody. */
-const MAKES_NEW =
-  /^(create[a-z]*|add|insert|make|schedule|book|open|start|submit|compose|register|log|raise|invite)$/;
 const LIST_CHANGE = "(add|remove|clear|reset|set|update|delete|replace|edit|change)";
 const LISTED = "((recipient|attendee|guest|invitee|participant|signer)s?|b?cc)";
 const CHANGES_PEOPLE = new RegExp(
   `(^| )(${LIST_CHANGE}( [a-z]+){0,3}? ${LISTED}( (to|from|on|in|for|of|and|list|ids?|e?mails?|address(es)?)( .*)?)?$|${LISTED} ${LIST_CHANGE}( |$))`,
 );
+const PEOPLE_LIST = /^((recipient|attendee|guest|invitee|participant|signer)s|b?cc)$/;
 /** An event's own rows list these arguments ("Guests", "Adds guests"). */
 const EVENT_PEOPLE = new Set(["/attendees", "/addAttendees", "/removeAttendees"]);
 /** Others who hear about something or see it. Shown, they say so themselves; left out, nobody knows. */
 const INVOLVED_FIELD = new RegExp(
-  `^(add|remove|notify|share|invite)?((member|watcher|follower|subscriber|collaborator|reviewer|viewer|editor)s?|shared?with)${PERSON_SUFFIX}$`,
+  `^(add|remove|notify|share|invite)?(members|users|watchers|followers|subscribers|collaborators|reviewers|viewers|editors|(member|subscriber|collaborator|reviewer)(?=e?mails?|address|ids?)|shared?with)${PERSON_SUFFIX}$`,
 );
 /** Text that is only addresses, read from its start: a long list says so early. */
 function onlyAddresses(value: unknown): boolean {
   if (typeof value !== "string" || !value.includes("@")) return false;
   const listed = splitRecipients(value.slice(0, 2_000));
   const whole = value.length > 2_000 ? listed.slice(0, -1) : listed;
-  return whole.length > 0 && whole.every((entry) => ADDRESS.test(entry));
+  return whole.length > 0 && whole.every((entry) => ADDRESS.test(entry) && CONTACT.test(entry));
 }
 /** An address or a phone number in a value's text, unlike "+02:00", "now+1h" or "@scope/pkg@2". */
 const CONTACT = /[^\s@"'<>/]@[\p{L}\p{N}.-]{1,253}\.\p{L}{2,}|\+\d[\d ().-]{5,}/u;
@@ -693,13 +701,14 @@ type PeopleArgument = {
 };
 
 /** Every argument that names who gets something, wherever the call nests it. */
-function peopleArguments(args: Record<string, unknown>): PeopleArgument[] {
+function peopleArguments(args: Record<string, unknown>, mails: boolean): PeopleArgument[] {
   const found: PeopleArgument[] = [];
-  const open: { value: object; path: string; depth: number }[] = [
-    { value: args, path: "", depth: 0 },
+  // `searched`: a "to" above it holds no contact, so nothing in it does either.
+  const open: { value: object; path: string; depth: number; searched: boolean }[] = [
+    { value: args, path: "", depth: 0, searched: false },
   ];
   for (let next = open.pop(); next; next = open.pop()) {
-    const { value: parent, path: above, depth } = next;
+    const { value: parent, path: above, depth, searched } = next;
     for (const [name, value] of Object.entries(parent)) {
       const key = Array.isArray(parent) ? "" : plain(name);
       // A sender's own fields and a template's values name no recipient.
@@ -708,10 +717,12 @@ function peopleArguments(args: Record<string, unknown>): PeopleArgument[] {
       const path = deep ? above : `${above}/${name.replaceAll("~", "~0").replaceAll("/", "~1")}`;
       if (MAIN_PEOPLE_FIELD.test(key) || OTHER_PEOPLE_FIELD.test(key)) {
         // "to" is as often a date, a place or a state; there it is an address
-        // or a phone number, or someone emptied it.
+        // or a phone number, or an emptied list. Not set, it is somebody only
+        // where a message is changed.
         const people =
           key === "to"
-            ? namesNobody(value) || CONTACT.test(JSON.stringify(value))
+            ? (namesNobody(value) && (mails || Array.isArray(value))) ||
+              (!searched && CONTACT.test(JSON.stringify(value) ?? ""))
             : typeof value !== "boolean" && (typeof value !== "number" || /ids?$/.test(key));
         if (people) {
           found.push({ path, key, deep, empty: namesNobody(value), other: false });
@@ -723,15 +734,24 @@ function peopleArguments(args: Record<string, unknown>): PeopleArgument[] {
         (typeof value !== "boolean" &&
           typeof value !== "number" &&
           !namesNobody(value) &&
-          (INVOLVED_FIELD.test(key) || (key === "to" && Array.isArray(value))))
+          (INVOLVED_FIELD.test(key) || (key === "to" && (mails || Array.isArray(value)))))
       ) {
         found.push({ path, key, deep, empty: false, other: true });
         continue;
       }
-      if (value !== null && typeof value === "object") open.push({ value, path, depth: depth + 1 });
+      if (value !== null && typeof value === "object")
+        open.push({ value, path, depth: depth + 1, searched: searched || key === "to" });
     }
   }
   return found;
+}
+
+/** "DELETE /events/1/attendees/2": only the path says whom it adds or removes. */
+function changesPeopleByPath(args: Record<string, unknown>): boolean {
+  if (typeof args.path !== "string" || /^get$/i.test(String(args.method ?? "").trim()))
+    return false;
+  const parts = args.path.split(/[?#]/)[0]!.split("/").filter(Boolean);
+  return parts.slice(-2).some((part) => PEOPLE_LIST.test(plain(part)));
 }
 
 /** Each path with everything above it: "/body/to" is under "/body". */
@@ -778,6 +798,7 @@ export function approvalNeedsCard(call: {
     .filter(Boolean);
   const generic = GENERIC_CHANGE.test(toolName);
   if (CHANGES_PEOPLE.test(words.join(" "))) return true;
+  if (generic && changesPeopleByPath(args)) return true;
 
   const kept = new Set(call.shown.map((field) => field.path));
   const cut = call.all.filter((field) => !kept.has(field.path));
@@ -793,7 +814,10 @@ export function approvalNeedsCard(call: {
       if (cutRows.has(path.slice(0, end))) return true;
     return false;
   };
-  const named = peopleArguments(args);
+  const named = peopleArguments(
+    args,
+    words.some((word) => MAIL_WORD.test(word)),
+  );
   if (!call.email && named.some(({ path, other }) => other && isCut(path))) return true;
   const people = named.filter(({ other }) => !other);
   if (
@@ -814,13 +838,9 @@ export function approvalNeedsCard(call: {
           words[index - 1] !== "create" &&
           !words.slice(0, index).some((earlier) => DELIVERS.test(earlier)),
       );
-  // An empty list may clear the current one, unless the call makes or sends something.
-  const clears =
-    !generic &&
-    !words.some((word) => MAKES_NEW.test(word) || DELIVERS.test(word)) &&
-    !READS.test(words.join(" ")) &&
-    !toolReach(toolName, { namesSomeone: true }).sends;
-  if (!updates && !clears) return false;
+  // Saving over what is there clears a list the call sends empty.
+  const saves = !generic && words.some((word) => SAVE_WORD.test(word));
+  if (!updates && !saves) return false;
   // Leaving out a draft's recipients removes them, which only its current ones show.
   const draft =
     !generic &&
