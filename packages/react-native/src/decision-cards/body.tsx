@@ -58,6 +58,7 @@ import {
   useNativeTimelineTheme,
 } from "../timeline/theme";
 import type { DecisionCardCaret } from "./caret";
+import { useSlow } from "./slow";
 
 export type DecisionCardClient = SessionAvatarClient &
   SessionAgentClient &
@@ -677,6 +678,9 @@ export function DecisionCardBody(props: {
   const { renderHtml } = useDecisionCardHost();
   const [drawn, setDrawn] = useState<number | null>(null);
   const html = card.html && renderHtml && !fill?.failed ? renderHtml : null;
+  /** What stands below the page waits for its height, so nothing jumps. */
+  const settling = html !== null && drawn !== card.revision;
+  const slow = useSlow(settling, 250);
   const { onFill } = props;
   const undrawable = Boolean(card.html) && !renderHtml && !fill;
   useEffect(() => {
@@ -795,6 +799,13 @@ export function DecisionCardBody(props: {
       <DecisionCardTitle ref={props.titleRef}>{card.title}</DecisionCardTitle>
       {html ? (
         <View ref={props.frameRef} collapsable={false}>
+          {slow ? (
+            <ActivityIndicator
+              size="small"
+              color={c["fg-muted"]}
+              style={{ position: "absolute", top: 0, left: 0 }}
+            />
+          ) : null}
           {html({
             card,
             fill,
@@ -807,12 +818,7 @@ export function DecisionCardBody(props: {
       ) : (
         <DecisionCardText card={card} />
       )}
-      {card.html ? (
-        // Waits for the page's height, so nothing jumps.
-        <View style={{ gap: 14, opacity: html && drawn !== card.revision ? 0 : 1 }}>{below}</View>
-      ) : (
-        below
-      )}
+      {card.html ? <View style={{ gap: 14, opacity: settling ? 0 : 1 }}>{below}</View> : below}
     </>
   );
 }

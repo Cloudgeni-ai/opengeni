@@ -250,28 +250,36 @@ settings.
 
 `html` on a card is the agent's own HTML fragment, shown in place of `body`:
 picking several of many, setting an amount, reading a chart, changing a text,
-comparing drawings. The system still draws everything around it: who asks, the
-title, the buttons, the swipe, speech, Later and Undo. `body` has to say the same
-in words; it shows where the HTML can't be drawn or breaks.
+comparing drawings. **Nothing that comes from it can answer the card.** A yes, a
+no and Later come only from what the system draws around it, by the person's own
+hand: who asks, the title, the buttons, the swipe, speech, Later and Undo. `body`
+has to say the same in words; it shows where the HTML can't be drawn or breaks.
 
 - **The page** is the one an inline visualization gets (`inlineHtmlDocument`), in
   the same sandbox and without site tools. `decisionCardHtmlDocument` adds the
   card's colors, text size and one script. The next card's page loads before it
   is reached.
+- **What the page tells** is how high it is and what its controls say. In the phone
+  app also where a finger holds a control, which can only keep the card from
+  moving, and which line the person writes on. The agent's scripts run in the same
+  page and can tell all of it too, so no message may ever answer, not even one
+  that says what a finger or a key did.
 - **Controls only fill in the answer.** Each named control's value goes with a yes
   or a choice as `fields`, and in words as `fieldsSaid`, which the person reads
   above the buttons first. With their own words the values go only when the person
   changed something, and the panel says so. A no takes none. A yes waits until the
-  controls are there and valid. Nothing in the page can answer the card.
-- **The agent's scripts can't answer for the person.** The page's own script runs
-  first, removes itself, and passes on only what the browser marks as the
-  person's own (`isTrusted`). What it tells about a finger or a key carries a
-  value the card made for this page, which no later script can read.
-- **A finger** on a control moves that; anywhere else on the page it moves the
-  card. In a browser the page passes the drag on. In the phone app the card hears
-  it itself, and the page tells it where the controls are.
+  page has said what its controls are and they are valid. A page that hasn't said
+  so in eight seconds gives way to `body`.
+- **A finger** beside the page moves the card. On the page it moves the card only
+  in the phone app, where the app's own gesture recognizer sees it; a browser
+  gives the frame its fingers, so there it does nothing.
+- **The stack's keys** sleep once the keyboard has been in the page, since a page
+  can hand its focus back while the person types. They wake when the person
+  presses, or moves the keyboard to, something outside it.
+- **Links** open from the person's own touch only.
 - **What the person set** stays on the device until the card is finished, like
-  words they wrote, and belongs to that version of the card.
+  words they wrote, and belongs to that version of the card. A page the phone
+  ended to save memory is drawn again with it.
 - **The phone app** needs `react-native-webview` for it: pass
   `renderDecisionCardHtml` from `@opengeni/react-native/decision-cards/html` to
   the deck as `renderHtml`. Without it, the words show.

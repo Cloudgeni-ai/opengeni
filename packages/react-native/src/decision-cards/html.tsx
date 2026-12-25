@@ -1,7 +1,8 @@
 // @opengeni/react-native/decision-cards/html: the agent's own HTML in the
 // middle of a card (docs/decision-cards.md). An entry of its own, for apps with
-// `react-native-webview`; give it to the deck as `renderHtml`. It answers
-// nothing: it tells the card what its controls say, and the card's button sends that.
+// `react-native-webview`; give it to the deck as `renderHtml`. Nothing its page
+// tells can answer the card: the card's button does, and the finger the card
+// itself follows. The page can only say where a finger must leave the card alone.
 import { readDecisionCardControls } from "@opengeni/react/decision-cards-model";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import {
@@ -17,8 +18,13 @@ import type { DecisionCardHtmlProps, DecisionCardHold } from "./body";
 
 /** The HTML never grows past this; the rest is cut. */
 const MAX_HEIGHT = 6_000;
-/** Without a sign of life by then, the card says it in words. */
-const DRAWN_WITHIN_MS = 8_000;
+/** Until it has told what its controls say; then the card says it in words. */
+const TELLS_WITHIN_MS = 8_000;
+/** The phone may end a page to save memory, and it is drawn again. One that ends this soon, this often, breaks. */
+const ENDS_SOON_MS = 60_000;
+const ENDS_SOON_MAX = 2;
+/** A link opens from the person's own touch; a page that opens one by itself gets nowhere. */
+const OPENS_WITHIN_MS = 1_000;
 /** Room around the page's text for its focus rings. */
 const GUTTER = 3;
 
@@ -39,8 +45,14 @@ export function DecisionCardHtml(props: DecisionCardHtmlProps) {
   const version = `${card.id}@${card.revision}`;
   const place = `${version}:${Math.round(width)}:${fontScale}`;
   const [height, setHeight] = useState(() => heights.get(place));
-  /** The page itself has answered, also when its height was known before. */
-  const [here, setHere] = useState<string | null>(null);
+  /** Each page there has been: a new one after the phone has ended the last. */
+  const [attempt, setAttempt] = useState(0);
+  const drawing = `${version}:${attempt}`;
+  /** The page that has told what its controls say. */
+  const [told, setTold] = useState<string | null>(null);
+  const began = useRef(0);
+  const endedSoon = useRef(0);
+  const touched = useRef(-Infinity);
 
   const c = theme.colors;
   const page = useMemo(() => {
@@ -65,19 +77,22 @@ export function DecisionCardHtml(props: DecisionCardHtmlProps) {
       // Android's web view follows the person's text size by itself.
       textScale: Platform.OS === "ios" ? PixelRatio.getFontScale() : 1,
     });
-    // Drawn again for a new version, other colors or another text size only.
+    // Drawn again for a new version, other colors, another text size or a lost page only.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
-  }, [version, theme.scheme, c, fontScale]);
+  }, [version, theme.scheme, c, fontScale, attempt]);
 
   const drawn = height !== undefined;
   useEffect(() => {
     if (drawn) latest.current.onDrawn();
   }, [drawn, version]);
   useEffect(() => {
-    if (here === version) return;
-    const timer = setTimeout(() => latest.current.onFill(null), DRAWN_WITHIN_MS);
+    began.current = Date.now();
+  }, [drawing]);
+  useEffect(() => {
+    if (told === drawing) return;
+    const timer = setTimeout(() => latest.current.onFill(null), TELLS_WITHIN_MS);
     return () => clearTimeout(timer);
-  }, [here, version]);
+  }, [told, drawing]);
   useEffect(
     () => () => {
       latest.current.onHolds([]);
@@ -85,6 +100,15 @@ export function DecisionCardHtml(props: DecisionCardHtmlProps) {
     },
     [],
   );
+
+  /** iOS ends a page when memory is short, Android also when it breaks. */
+  const lost = () => {
+    props.onHolds([]);
+    props.onCaret(null);
+    endedSoon.current = Date.now() - began.current < ENDS_SOON_MS ? endedSoon.current + 1 : 0;
+    if (told === drawing && endedSoon.current <= ENDS_SOON_MAX) setAttempt(attempt + 1);
+    else props.onFill(null);
+  };
 
   const hear = (event: WebViewMessageEvent) => {
     let message: Record<string, unknown> | null;
@@ -100,10 +124,11 @@ export function DecisionCardHtml(props: DecisionCardHtmlProps) {
       const now = Math.min(MAX_HEIGHT, said);
       heights.set(place, now);
       setHeight(now);
-      setHere(version);
     } else if (type === "opengeni.card.controls") {
       const filled = readDecisionCardControls(message, t);
-      if (filled) latest.current.onFill(filled);
+      if (!filled) return;
+      setTold(drawing);
+      latest.current.onFill(filled);
     } else if (type === "opengeni.card.holds" && Array.isArray(message!["held"])) {
       latest.current.onHolds(message!["held"].filter(isHold));
     } else if (type === "opengeni.card.caret") {
@@ -115,19 +140,26 @@ export function DecisionCardHtml(props: DecisionCardHtmlProps) {
     }
   };
 
+  const touch = () => {
+    touched.current = Date.now();
+  };
   return (
-    <View style={{ height: Math.max(0, (height ?? 0) - 2 * GUTTER) }}>
+    <View
+      style={{ height: Math.max(0, (height ?? 0) - 2 * GUTTER) }}
+      onTouchStart={touch}
+      onTouchEnd={touch}
+    >
       <WebView
+        key={attempt}
         source={{ html: page }}
         originWhitelist={["*"]}
         onMessage={hear}
         onError={() => props.onFill(null)}
-        // iOS ends a page's process when memory is short, Android when it breaks.
-        onContentProcessDidTerminate={() => props.onFill(null)}
-        onRenderProcessGone={() => props.onFill(null)}
+        onContentProcessDidTerminate={lost}
+        onRenderProcessGone={lost}
         onShouldStartLoadWithRequest={({ url, navigationType }) => {
           const outside = opensOutside(url, navigationType);
-          if (outside) openLink(url);
+          if (outside && Date.now() - touched.current < OPENS_WITHIN_MS) openLink(url);
           return !outside && url.startsWith("about:");
         }}
         accessibilityLabel={card.title}

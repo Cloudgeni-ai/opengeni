@@ -690,6 +690,8 @@ export function createDecisionCardsFixture(options: {
   pictures: Readonly<Record<string, string>>;
   /** Who reads the stack; {@link DECISION_CARDS_FIXTURE_SUBJECT} when absent. */
   subjectId?: string | undefined;
+  /** Drawn in the middle of each card that has HTML, instead of the sample's own. */
+  html?: string | undefined;
 }): DecisionCardsFixture {
   const reader = {
     subjectId: options.subjectId ?? DECISION_CARDS_FIXTURE_SUBJECT,
@@ -715,7 +717,10 @@ export function createDecisionCardsFixture(options: {
                 : scenario === "assumed"
                   ? [...samples().slice(0, 1), assumed()]
                   : scenario.startsWith("drawn")
-                    ? drawn(scenario.split("-")[1])
+                    ? drawn(scenario.split("-")[1]).map((card) => ({
+                        ...card,
+                        html: options.html ?? card.html,
+                      }))
                     : scenario === "approvals"
                       ? [requests.approval!(), secondApproval(), ...samples().slice(0, 1)]
                       : scenario.startsWith("email-")

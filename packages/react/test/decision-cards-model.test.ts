@@ -318,9 +318,11 @@ describe("a card with controls in its own HTML", () => {
     ]);
   });
 
-  test("HTML without controls holds nothing back", async () => {
+  test("HTML without controls holds a yes back only until it is drawn", async () => {
     const chart = drawn({ html: "<svg></svg>" });
     const store = await open(server([chart]));
+    expect(store.move(chart, yes)).toBe(false);
+    store.fill(chart, { fields: {}, said: "", problem: null, edited: false });
     expect(store.move(chart, yes)).toBe(true);
   });
 

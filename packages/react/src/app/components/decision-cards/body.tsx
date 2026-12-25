@@ -2,7 +2,7 @@
 // pictures and choices, and what the agent suggests.
 import type { DecisionCard, DecisionCardChoice, DecisionCardPicture } from "@opengeni/sdk";
 import { ChevronRightIcon, ExternalLinkIcon, LoaderCircleIcon, RotateCcwIcon } from "lucide-react";
-import { lazy, Suspense, useCallback, useId, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { Markdown } from "../../../components/markdown";
 import {
@@ -14,6 +14,7 @@ import {
 import { useOpenGeniText } from "../../../messages";
 import { readStoredFilePreviewUrl, useStoredFilePreview } from "../../../stored-file-preview";
 import { useLightbox, useLightboxGalleryItem } from "../../../timeline/screenshot-lightbox";
+import { useDelayedFlag } from "../../../ui/content-swap";
 import { useAppContext } from "../../app-context";
 import { Link, useNavigate } from "../../lib/navigation";
 import { useWorkspaceAppLinkResolver } from "../../lib/session-artifact-navigation";
@@ -24,10 +25,75 @@ import {
   useDecisionCardAsker,
   useDecisionDeckHost,
 } from "./host";
-import type { FrameDrag } from "./html";
 
-/** The agent's own HTML: only a stack that has some loads what draws it. */
-const DecisionCardHtml = lazy(() => import("./html"));
+type OwnHtmlProps = {
+  card: DecisionCard;
+  fill: DecisionCardFill | null;
+  /** Null when it can't be drawn. */
+  onFill: (filled: DecisionCardFilled | null) => void;
+  /** Its height is known: what comes below it can take its place. */
+  onDrawn: () => void;
+};
+
+/** Until it has told what its controls say; then the card says it in words. */
+const TELLS_WITHIN_MS = 8_000;
+/** What draws an agent's HTML: only a stack that has some loads it. */
+let drawer: ((props: OwnHtmlProps) => ReactNode) | null = null;
+
+/** The agent's own HTML, or a sign that it is on its way. One for each version of a card. */
+function OwnHtml(props: OwnHtmlProps) {
+  const latest = useRef(props);
+  latest.current = props;
+  const [Drawer, setDrawer] = useState(() => drawer);
+  const [told, setTold] = useState(false);
+  const [drawn, setDrawn] = useState(false);
+  const slow = useDelayedFlag(!drawn);
+  useEffect(() => {
+    if (Drawer) return;
+    let here = true;
+    const load = async () => {
+      try {
+        drawer = (await import("./html")).default;
+        if (here) setDrawer(() => drawer);
+      } catch {
+        // The words show; the next card asks for it again.
+        if (here) latest.current.onFill(null);
+      }
+    };
+    void load();
+    return () => {
+      here = false;
+    };
+  }, [Drawer]);
+  useEffect(() => {
+    if (told) return;
+    const timer = setTimeout(() => latest.current.onFill(null), TELLS_WITHIN_MS);
+    return () => clearTimeout(timer);
+  }, [told]);
+  return (
+    <div aria-busy={drawn ? undefined : "true"}>
+      {slow ? (
+        <LoaderCircleIcon
+          aria-hidden="true"
+          className="absolute size-[18px] text-og-fg-muted motion-safe:animate-og-tw-spin"
+        />
+      ) : null}
+      {Drawer ? (
+        <Drawer
+          {...props}
+          onFill={(filled) => {
+            setTold(true);
+            props.onFill(filled);
+          }}
+          onDrawn={() => {
+            setDrawn(true);
+            props.onDrawn();
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
 
 /** How the card's question looks, also when its chat's own form asks it. */
 export const CARD_TITLE =
@@ -335,7 +401,6 @@ export function DecisionCardBody(props: {
   /** What its own controls say; null until its HTML is drawn. */
   fill: DecisionCardFill | null;
   onFill: (filled: DecisionCardFilled | null) => void;
-  onFrameDrag: (drag: FrameDrag) => void;
 }) {
   const { card, choiceId, fill, live } = props;
   const t = useOpenGeniText();
@@ -380,15 +445,13 @@ export function DecisionCardBody(props: {
       </h2>
       {html ? (
         <div data-decision-card-own className={across}>
-          <Suspense fallback={null}>
-            <DecisionCardHtml
-              card={card}
-              fill={fill}
-              onFill={props.onFill}
-              onDrag={props.onFrameDrag}
-              onDrawn={() => setDrawn(card.revision)}
-            />
-          </Suspense>
+          <OwnHtml
+            key={card.revision}
+            card={card}
+            fill={fill}
+            onFill={props.onFill}
+            onDrawn={() => setDrawn(card.revision)}
+          />
         </div>
       ) : card.body ? (
         <div className={cn("max-w-[62ch]", across)}>

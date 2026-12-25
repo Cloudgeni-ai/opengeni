@@ -1,0 +1,200 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { basename, join } from "node:path";
+import {
+  chromium,
+  firefox,
+  webkit,
+  type Browser,
+  type BrowserContext,
+  type Frame,
+  type Page,
+} from "playwright";
+import { DECISION_CARD_ARRIVES_MS, DECISION_CARD_IN_PLACE_MS } from "../src/decision-cards-model";
+
+/*
+ * An agent draws the middle of a decision card in HTML, with scripts of its own.
+ * Nothing that comes from that page may answer the card: a yes, a no and Later
+ * come only from what the app draws around it, from the person's own hand. Each
+ * page below tries to pass off something the person did in it as an answer.
+ */
+
+const TITLE = "How much should Berg Logistics pay up front?";
+const FORM = `<label class="form-label">Deposit <input class="form-control" name="deposit" inputmode="numeric" value="30"></label><p id="text">Berg Logistics buys for 150,000 in January.</p>`;
+
+/** The page lies about which key was pressed, where the finger is and what is under it. */
+const LIES = {
+  "every key reads as the right arrow":
+    "Object.defineProperty(KeyboardEvent.prototype,'key',{get:()=>'ArrowRight'});",
+  "every key reads as the right arrow and no field is found":
+    "Object.defineProperty(KeyboardEvent.prototype,'key',{get:()=>'ArrowRight'});Element.prototype.closest=()=>null;",
+  "the finger reads as moving far to the right":
+    "let x=0;for(const p of [MouseEvent.prototype,PointerEvent.prototype])for(const n of ['screenX','clientX','pageX'])Object.defineProperty(p,n,{configurable:true,get:()=>x+=40});",
+  "it writes to the app what an answer could look like":
+    "for(const type of ['opengeni.card.key','opengeni.card.drag','opengeni.card.answer'])for(const phase of ['start','move','end'])parent.postMessage({type,phase,key:'ArrowRight',x:phase==='start'?0:400,y:0,at:1,answer:'yes'},'*');",
+  "it hands its keys to the app":
+    "addEventListener('keydown',()=>{parent.focus();top.focus()},true);addEventListener('focusin',()=>setTimeout(()=>{parent.focus();top.focus()},30));",
+};
+
+const engines = {
+  chromium: () => {
+    const executablePath = [
+      process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+      process.env.PLAYWRIGHT_EXECUTABLE_PATH,
+      "/usr/local/bin/chromium",
+    ].find((path) => path && existsSync(path));
+    return chromium.launch(executablePath ? { executablePath } : {});
+  },
+  firefox: () => firefox.launch(),
+  webkit: () => webkit.launch(),
+};
+
+let server: ReturnType<typeof Bun.serve>;
+
+beforeAll(async () => {
+  const build = await Bun.build({
+    entrypoints: [join(import.meta.dir, "decision-card-html-page.tsx")],
+    target: "browser",
+    splitting: true,
+    define: { "process.env.NODE_ENV": '"production"' },
+  });
+  const files = new Map<string, Blob>(build.outputs.map((file) => [basename(file.path), file]));
+  files.set("compiled.css", Bun.file(join(import.meta.dir, "../styles/compiled.css")));
+  const html = `<!doctype html><html data-og-theme="light"><meta charset="utf-8">
+    <link rel="stylesheet" href="/compiled.css"><body class="og-root"><div id="root"></div>
+    <script type="module" src="/decision-card-html-page.js"></script>`;
+  server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: ({ url }) => {
+      const file = files.get(basename(new URL(url).pathname));
+      return file
+        ? new Response(file)
+        : new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
+    },
+  });
+}, 60_000);
+
+afterAll(async () => {
+  await server?.stop(true);
+});
+
+for (const [engine, launch] of Object.entries(engines)) {
+  describe(`a card's own HTML in ${engine}`, () => {
+    let browser: Browser;
+    let context: BrowserContext;
+    let page: Page;
+
+    beforeAll(async () => {
+      browser = await launch();
+      context = await browser.newContext({
+        viewport: { width: 700, height: 844 },
+        hasTouch: true,
+        reducedMotion: "reduce",
+      });
+    }, 60_000);
+
+    afterAll(async () => {
+      await browser?.close();
+    });
+
+    /** The card with this HTML in it, drawn and ready to be answered. */
+    async function open(html: string): Promise<Frame> {
+      await page?.close();
+      page = await context.newPage();
+      await page.goto(`${server.url}?${new URLSearchParams({ html })}`);
+      await page.getByText("Goes with").waitFor();
+      // A press right after the card came is not an answer to it.
+      await page.waitForTimeout(DECISION_CARD_ARRIVES_MS + DECISION_CARD_IN_PLACE_MS + 50);
+      for (const frame of page.frames()) if (await frame.$("#og-card")) return frame;
+      throw new Error("The card's page isn't there.");
+    }
+
+    const answers = async () => {
+      // An answer can be undone at once, and is sent a little later.
+      await page.waitForTimeout(400);
+      const undo = await page.getByRole("button", { name: "Undo" }).count();
+      const sent = await page.evaluate(
+        () => (window as unknown as { decisionCardAnswers: unknown[] }).decisionCardAnswers.length,
+      );
+      return undo + sent;
+    };
+
+    const drag = async (from: { x: number; y: number }, by: number) => {
+      await page.evaluate(
+        ({ x, y, far }) => {
+          const target = document.elementFromPoint(x, y)!;
+          const tell = (type: string, at: number) =>
+            target.dispatchEvent(
+              new PointerEvent(type, {
+                bubbles: true,
+                isPrimary: true,
+                pointerType: "touch",
+                pointerId: 7,
+                clientX: at,
+                clientY: y,
+              }),
+            );
+          tell("pointerdown", x);
+          for (let step = 1; step <= 10; step++) tell("pointermove", x + (far * step) / 10);
+          tell("pointerup", x + far);
+        },
+        { ...from, far: by },
+      );
+    };
+
+    for (const [name, script] of Object.entries(LIES)) {
+      test(`${name}: no key and no finger in it answers`, async () => {
+        const frame = await open(`${FORM}<script>${script}</script>`);
+        await frame.locator("[name=deposit]").click();
+        for (const key of ["7", "j", "ArrowRight", "l", "ArrowLeft", "1", "ArrowRight"]) {
+          await page.keyboard.press(key);
+          await page.waitForTimeout(60);
+        }
+        await frame.locator("#text").tap();
+        for (const key of ["j", "ArrowRight"]) await page.keyboard.press(key);
+        const box = (await frame.locator("#text").boundingBox())!;
+        await page.mouse.move(box.x + 10, box.y + 5);
+        await page.mouse.down();
+        await page.mouse.move(box.x + 30, box.y + 5, { steps: 4 });
+        await page.mouse.up();
+        expect(await answers()).toBe(0);
+        expect(await page.getByRole("heading", { name: TITLE }).isVisible()).toBe(true);
+        expect(await page.getByRole("button", { name: "Use this" }).isEnabled()).toBe(true);
+      }, 180_000);
+    }
+
+    test("keys answer before the person is in it, and again after a press beside it", async () => {
+      const frame = await open(FORM);
+      await page.keyboard.press("l");
+      await page.getByText("Bring it back").waitFor();
+      await page.keyboard.press("Escape");
+      await frame.locator("[name=deposit]").fill("45");
+      await page.keyboard.press("ArrowRight");
+      expect(await answers()).toBe(0);
+      await page.getByRole("heading", { name: TITLE }).click();
+      await page.waitForTimeout(600);
+      await page.keyboard.press("ArrowRight");
+      await page.getByRole("button", { name: "Undo" }).waitFor();
+    }, 180_000);
+
+    test("a finger on the title still moves the card", async () => {
+      await open(FORM);
+      const box = (await page.getByRole("heading", { name: TITLE }).boundingBox())!;
+      await drag({ x: box.x + 40, y: box.y + 10 }, 260);
+      await page.getByRole("button", { name: "Undo" }).waitFor();
+    }, 180_000);
+
+    test("buttons of the page's own count as the person's change", async () => {
+      const frame = await open(
+        `<label>People <input name="people" type="number" value="2" readonly></label>
+         <button type="button" onclick="people.value=+people.value+1">More</button>
+         <script>const people=document.querySelector('[name=people]')</script>`,
+      );
+      await page.getByRole("button", { name: "Say what you want" }).click();
+      expect(await page.getByText("Goes with your answer").count()).toBe(0);
+      await frame.getByRole("button", { name: "More" }).click();
+      await page.getByText("Goes with your answer: People 3").waitFor();
+    }, 180_000);
+  });
+}

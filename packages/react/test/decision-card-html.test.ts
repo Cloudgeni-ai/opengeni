@@ -1,7 +1,6 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
-  decisionCardHasControls,
   readDecisionCardControls,
   type DecisionCardFieldValues,
 } from "../src/decision-card-controls";
@@ -20,22 +19,15 @@ const COLORS = {
   accentFg: "#ffffff",
   danger: "#cc0000",
 };
-const SEAL = "only-the-card-knows";
 
-const whole = (html: string, saved: DecisionCardFieldValues | null = null, seal?: string) =>
-  decisionCardHtmlDocument({
-    html,
-    saved,
-    colors: COLORS,
-    scheme: "light",
-    ...(seal ? { seal } : {}),
-  });
+const whole = (html: string, saved: DecisionCardFieldValues | null = null) =>
+  decisionCardHtmlDocument({ html, saved, colors: COLORS, scheme: "light" });
 
 /** The card's own script in a page, the first one there. */
 const ownScript = (page: string) =>
   [...page.matchAll(/<script>([\s\S]*?)<\/script>/gu)]
     .map((each) => each[1]!)
-    .find((code) => code.includes("[SAVED,SEAL,SCALE]"))!;
+    .find((code) => code.includes("[SAVED,SCALE]"))!;
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 
@@ -59,7 +51,7 @@ async function draw(
     value: { remove: () => (removed += 1) },
   });
   document.body.innerHTML = `<div id="og-card">${html}</div>`;
-  const code = ownScript(whole(html, saved, frame ? SEAL : undefined));
+  const code = ownScript(whole(html, saved));
   // oxlint-disable-next-line no-new-func -- the page runs it as its first script
   new Function("parent", code)({ postMessage: (message: never) => void told.push(message) });
   window.dispatchEvent(new Event("DOMContentLoaded"));
@@ -119,7 +111,7 @@ describe("what a card's own controls say", () => {
     expect(JSON.stringify(told)).not.toContain("secret");
   });
 
-  test("only the person's own hand counts as a change", async () => {
+  test("only what the person's own hand changes counts as a change", async () => {
     await draw(`<label>Share <input name="share" type="number" value="30"></label>`);
     field("share").value = "35";
     field("share").dispatchEvent(new Event("input", { bubbles: true }));
@@ -128,6 +120,36 @@ describe("what a card's own controls say", () => {
     field("share").value = "40";
     await byHand(field("share"), new Event("input", { bubbles: true }));
     expect(filled()).toMatchObject({ fields: { share: "40" }, edited: true, said: "Share 40" });
+  });
+
+  test("so does what the page's own buttons change, without an event or as a new control", async () => {
+    await draw(`<label>People <input name="people" type="number" value="2"></label>
+      <button id="more" type="button">More</button><button id="plain" type="button">Show why</button>`);
+    const press = (id: string) =>
+      byHand(document.querySelector(`#${id}`)!, new MouseEvent("click", { bubbles: true }));
+    await press("plain");
+    expect(filled().edited).toBe(false);
+    document.querySelector("#more")!.addEventListener("click", () => {
+      field("people").value = "3";
+      document
+        .querySelector("#og-card")!
+        .insertAdjacentHTML("beforeend", `<input type="hidden" name="guest" value="Kari">`);
+    });
+    await press("more");
+    expect(last("opengeni.card.controls")!["controls"]).toEqual([
+      expect.objectContaining({ name: "people", value: "3", edited: true }),
+      expect.objectContaining({ name: "guest", value: "Kari", edited: true }),
+    ]);
+  });
+
+  test("what a script sets later is told too, and nothing is told twice", async () => {
+    await draw(`<label>Share <input name="share" type="number" value="30"></label>`);
+    const times = () => told.filter((each) => each["type"] === "opengeni.card.controls").length;
+    const before = times();
+    field("share").value = "31";
+    await new Promise((resolve) => setTimeout(resolve, 1_300));
+    expect(filled()).toMatchObject({ fields: { share: "31" }, edited: false });
+    expect(times()).toBe(before + 1);
   });
 
   test("drawn again, it shows what the person had set and tells the agent's own script", async () => {
@@ -160,28 +182,42 @@ describe("what a card's own controls say", () => {
       t,
     );
     expect(read).toEqual({ fields: { list: ["a"] }, said: "A", problem: null, edited: false });
-    const long = readDecisionCardControls(
-      { controls: [{ name: "text", kind: "text", value: "x".repeat(20_001), says: "x" }] },
-      t,
-    )!;
-    expect(long.problem).toBeTruthy();
   });
 
-  test("only HTML with a named control waits for what it says", () => {
-    expect(decisionCardHasControls('<input type="range" name="share">')).toBe(true);
-    expect(decisionCardHasControls("<textarea rows=2 name = 'text'></textarea>")).toBe(true);
-    expect(decisionCardHasControls('<input type="search"><p name="x">Chart</p>')).toBe(false);
+  test("what the server wouldn't take is a problem the person sees", () => {
+    const problem = (...controls: Record<string, unknown>[]) =>
+      readDecisionCardControls(
+        { controls: controls.map((each) => ({ kind: "text", value: "x", ...each })) },
+        t,
+      )!.problem;
+    const many = (count: number) => Array.from({ length: count }, (_, at) => ({ name: `n${at}` }));
+    expect(problem(...many(60))).toBeNull();
+    expect(problem(...many(61))).toBeTruthy();
+    expect(problem({ name: "n".repeat(60) })).toBeNull();
+    expect(problem({ name: "n".repeat(61) })).toBeTruthy();
+    const picked = (count: number) => ({
+      name: "who",
+      kind: "many",
+      value: Array.from({ length: count }, String),
+    });
+    expect(problem(picked(200))).toBeNull();
+    expect(problem(picked(201))).toBeTruthy();
+    expect(problem({ name: "text", value: "x".repeat(20_001) })).toBeTruthy();
   });
 });
 
 describe("a card's page", () => {
-  test("its own script comes first and removes itself, with the seal in it", async () => {
-    const page = whole(`<script>window.agent = 1</script>`, null, SEAL);
-    expect(page.indexOf(SEAL)).toBeGreaterThan(-1);
-    expect(page.indexOf(SEAL)).toBeLessThan(page.indexOf("window.agent"));
-    expect(page.split(SEAL).length).toBe(2);
+  test("its own script comes first and removes itself", async () => {
+    const page = whole(`<script>window.agent = 1</script>`);
+    expect(page.indexOf("[SAVED,SCALE]")).toBeGreaterThan(-1);
+    expect(page.indexOf("[SAVED,SCALE]")).toBeLessThan(page.indexOf("window.agent"));
     await draw("<p>Chart</p>", { frame: true });
     expect(removed).toBe(1);
+  });
+
+  test("it says that it has no controls, so that the card can stop waiting", async () => {
+    await draw("<p>Chart</p>", { frame: true });
+    expect(filled()).toEqual({ fields: {}, said: "", problem: null, edited: false });
   });
 
   test("what the person wrote can't end the script it is kept in", () => {
@@ -189,20 +225,16 @@ describe("a card's page", () => {
     expect(page).not.toContain("<script>alert(1)");
   });
 
-  test("in a frame, a finger or a key counts only when it is the person's", async () => {
-    await draw("<p id=text>Chart</p>", { frame: true });
-    const down = () => new PointerEvent("pointerdown", { isPrimary: true, bubbles: true });
-    const key = () => new KeyboardEvent("keydown", { key: "y", bubbles: true });
-    const target = document.querySelector("#text")!;
-    target.dispatchEvent(down());
-    target.dispatchEvent(key());
-    await settle();
-    expect(last("opengeni.card.drag")).toBeUndefined();
-    expect(last("opengeni.card.key")).toBeUndefined();
-    await byHand(target, down());
-    await byHand(target, key());
-    expect(last("opengeni.card.drag")).toMatchObject({ seal: SEAL, phase: "start" });
-    expect(last("opengeni.card.key")).toMatchObject({ seal: SEAL, key: "y" });
+  test("nothing it tells is about a finger or a key", async () => {
+    await draw(`<p id=text>Chart</p>`, { frame: true });
+    const text = document.querySelector("#text")!;
+    const pointer = (type: string, screenX: number) =>
+      byHand(text, new PointerEvent(type, { isPrimary: true, bubbles: true, screenX }));
+    await pointer("pointerdown", 10);
+    await pointer("pointermove", 300);
+    await pointer("pointerup", 300);
+    await byHand(text, new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(new Set(told.map((each) => each["type"]))).toEqual(new Set(["opengeni.card.controls"]));
   });
 
   test("letting go of a card that was dragged doesn't press what was under the finger", async () => {

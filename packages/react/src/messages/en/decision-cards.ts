@@ -34,7 +34,7 @@ export const decisionCardsMessages = {
   "decisionCards.close": "Close",
   "decisionCards.comingBack": "Coming back",
   "decisionCards.controlOff": "{label}: no",
-  "decisionCards.controlsTooLong": "There is too much text on the card to send.",
+  "decisionCards.controlsTooMuch": "There is too much on this card to send.",
   "decisionCards.goesWith": "Goes with “{button}”:",
   "decisionCards.goesWithWords": "Goes with your answer:",
   "decisionCards.listAnd": "{first} and {last}",

@@ -30,6 +30,7 @@ import {
 import { humanInputAgentMayDecide } from "../../../human-input-model";
 import { useOpenGeniText } from "../../../messages";
 import { Button } from "../../../ui/button";
+import { useDelayedFlag } from "../../../ui/content-swap";
 import { useAppContext } from "../../app-context";
 import { Link } from "../../lib/navigation";
 import { cn } from "../../lib/utils";
@@ -298,6 +299,8 @@ function Buttons(props: DecisionCardFooterProps) {
   const yes = decisionCardYes(card, choiceId, t, decisionCardHeldBack(card, fill));
   const no = decisionCardNo(card);
   const begun = text.trim();
+  const drawing = Boolean(card.html) && !fill;
+  const slow = useDelayedFlag(drawing, 1_000);
   // Halves while both labels fit in one; a longer one takes the room it needs.
   const long = !wide && Math.max(yes.label.length, no?.label.length ?? 0) > HALF_FITS;
   const half = cn(act, "grow", long ? "basis-auto" : "basis-[calc(50%-5px)]");
@@ -313,7 +316,7 @@ function Buttons(props: DecisionCardFooterProps) {
         <Button
           type="button"
           // Not dimmed for the moment before the card's own HTML is here.
-          className={cn(half, card.html && !fill && "disabled:opacity-100")}
+          className={cn(half, drawing && !slow && "disabled:opacity-100")}
           disabled={yes.move === null}
           onClick={() => {
             if (yes.move) onMove(yes.move);

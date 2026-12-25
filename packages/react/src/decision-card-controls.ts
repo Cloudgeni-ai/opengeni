@@ -38,12 +38,9 @@ const SAID_MAX_CHARS = 1_000;
 const FIELDS_MAX = 60;
 const FIELDS_MAX_CHARS = 20_000;
 const NAME_MAX_CHARS = 60;
+const PICKED_MAX = 200;
 /** From here a list of what is on is told by what is left out, or the other way around. */
 const TELLS_ALL_BELOW = 4;
-
-/** Whether the HTML has controls whose values go with an answer. */
-export const decisionCardHasControls = (html: string): boolean =>
-  /<(?:input|select|textarea)\b[^>]*\sname\s*=/iu.test(html);
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
 const texts = (value: unknown): string[] =>
@@ -58,19 +55,25 @@ export function readDecisionCardControls(
   const { controls, problem } = message as { controls?: unknown; problem?: unknown };
   if (!Array.isArray(controls)) return null;
   const read: DecisionCardControl[] = [];
+  // What the server wouldn't take is said, never left out.
+  let tooMuch = controls.length > FIELDS_MAX;
   for (const each of controls.slice(0, FIELDS_MAX) as unknown[]) {
     if (!each || typeof each !== "object") continue;
     const control = each as Record<string, unknown>;
-    const name = text(control["name"]).slice(0, NAME_MAX_CHARS);
+    const name = text(control["name"]);
     const kind = control["kind"];
     if (!name || (kind !== "many" && kind !== "one" && kind !== "value" && kind !== "text")) {
       continue;
     }
+    const value = Array.isArray(control["value"])
+      ? texts(control["value"])
+      : text(control["value"]);
+    tooMuch ||= name.length > NAME_MAX_CHARS || (Array.isArray(value) && value.length > PICKED_MAX);
     read.push({
       name,
       kind,
       label: text(control["label"]),
-      value: Array.isArray(control["value"]) ? texts(control["value"]) : text(control["value"]),
+      value,
       says: text(control["says"]),
       on: texts(control["on"]),
       off: texts(control["off"]),
@@ -78,12 +81,12 @@ export function readDecisionCardControls(
     });
   }
   const fields = Object.fromEntries(read.map(({ name, value }) => [name, value]));
-  const tooLong = JSON.stringify(fields).length > FIELDS_MAX_CHARS;
+  tooMuch ||= JSON.stringify(fields).length > FIELDS_MAX_CHARS;
   return {
     fields,
     said: decisionCardControlsWords(read, t).slice(0, SAID_MAX_CHARS),
-    problem: tooLong
-      ? t("decisionCards.controlsTooLong")
+    problem: tooMuch
+      ? t("decisionCards.controlsTooMuch")
       : text(problem).trim().slice(0, 200) || null,
     edited: read.some((control) => control.edited),
   };

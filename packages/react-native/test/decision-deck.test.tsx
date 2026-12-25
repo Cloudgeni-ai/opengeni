@@ -56,6 +56,7 @@ type HostProps = {
   pointerEvents?: string;
   scrollEnabled?: boolean;
   scrollsToTop?: boolean;
+  onTouchEnd?: () => void;
   style?: unknown;
   onLayout?: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
 };
@@ -88,6 +89,7 @@ function host(tag: string) {
         "data-scrolls": props.scrollEnabled ? "" : undefined,
         "data-bottom": bottomPadding(props.style),
         "data-max-scale": props.maxFontSizeMultiplier,
+        onTouchEnd: props.onTouchEnd,
         "data-direction": (props.style as { flexDirection?: string } | null)?.flexDirection,
       },
       props.children,
@@ -95,6 +97,7 @@ function host(tag: string) {
   };
 }
 const announced: string[] = [];
+const links: string[] = [];
 /** Told when the app goes to the background or comes back. */
 const appStates = new Set<(state: string) => void>();
 const setApp = (state: string) =>
@@ -210,7 +213,7 @@ mock.module("react-native", () => {
       metrics: () => keyboard,
     },
     KeyboardAvoidingView: host("div"),
-    Linking: { openURL: async () => {} },
+    Linking: { openURL: async (url: string) => void links.push(url) },
     Modal: host("div"),
     PixelRatio: { get: () => 3, getFontScale: () => 1, roundToNearestPixel: (n: number) => n },
     Platform: {
@@ -314,16 +317,28 @@ mock.module("../src/timeline/sheet", () => ({
 mock.module("../src/timeline/image-viewer", () => ({ NativeImageViewer: () => null }));
 
 /** The web view of each card with its own HTML, by the card's title. */
-const pages = new Map<string, { html: string; tell: (message: unknown) => void }>();
+type WebPage = {
+  html: string;
+  tell: (message: unknown) => void;
+  /** The phone ends its process. */
+  end: () => void;
+  /** Asks to go somewhere, as a link or a script does. */
+  go: (url: string) => boolean;
+};
+const pages = new Map<string, WebPage>();
 mock.module("react-native-webview", () => ({
   WebView: (props: {
     source: { html: string };
     accessibilityLabel: string;
     onMessage: (event: { nativeEvent: { data: string } }) => void;
+    onContentProcessDidTerminate: () => void;
+    onShouldStartLoadWithRequest: (request: { url: string; navigationType: string }) => boolean;
   }) => {
     pages.set(props.accessibilityLabel, {
       html: props.source.html,
       tell: (message) => props.onMessage({ nativeEvent: { data: JSON.stringify(message) } }),
+      end: props.onContentProcessDidTerminate,
+      go: (url) => props.onShouldStartLoadWithRequest({ url, navigationType: "other" }),
     });
     return createElement("div", { "data-web-view": props.accessibilityLabel });
   },
@@ -509,6 +524,7 @@ beforeEach(() => {
   drawsHtml = true;
   pages.clear();
   opened.length = 0;
+  links.length = 0;
   copied.length = 0;
   announced.length = 0;
   clearToolReviewDrafts();
@@ -1557,6 +1573,56 @@ describe("a card whose middle the agent drew, on a phone", () => {
     await flush(6_000);
     expect(fixture.answers[0]).toMatchObject({ answer: "yes" });
     expect(fixture.answers[0]!.fields).toBeUndefined();
+  });
+
+  test("a page that never says what its controls are gives way to the words", async () => {
+    await open("drawn-deposit");
+    await tell({ type: "opengeni.card.height", height: 158 });
+    await flush(1_000);
+    // It has waited long enough to show that it waits.
+    expect(button("Use this")!.disabled).toBe(true);
+    await flush(7_000);
+    expect(topCard().textContent).toContain("I suggest 30%");
+    expect(button("Use this")!.disabled).toBe(false);
+  });
+
+  test("a page the phone ended comes back with what the person had set", async () => {
+    await open("drawn-deposit");
+    await tell(share("40", "60,000 (40%)"));
+    expect(page().html).not.toContain('{"deposit":"40"}');
+    await actRun(() => page().end());
+    expect(page().html).toContain('{"deposit":"40"}');
+    expect(topCard().textContent).not.toContain("I suggest 30%");
+    expect(text()).toContain("Goes with “Use this”: Deposit 60,000 (40%)");
+    // Ended before it said anything, it won't get further the next time either.
+    await actRun(() => page().end());
+    expect(topCard().textContent).toContain("I suggest 30%");
+    await close();
+    // The next time the app starts, it is tried again.
+    await open("drawn-deposit");
+    expect(topCard().textContent).not.toContain("I suggest 30%");
+  });
+
+  test("a page that keeps ending gives way to the words", async () => {
+    await open("drawn-deposit");
+    for (let time = 0; time < 3; time++) {
+      await tell(share("30", "45,000 (30%)", false));
+      expect(topCard().textContent).not.toContain("I suggest 30%");
+      await actRun(() => page().end());
+    }
+    expect(topCard().textContent).toContain("I suggest 30%");
+  });
+
+  test("a link in the page opens from a touch, never by itself", async () => {
+    await open("drawn-deposit");
+    await tell(share("30", "45,000 (30%)", false));
+    const go = () => page().go("https://example.com/");
+    expect(go()).toBe(false);
+    expect(links).toEqual([]);
+    const view = mounted.container.querySelector("[data-web-view]")!;
+    await actRun(() => void view.dispatchEvent(new Event("touchend", { bubbles: true })));
+    expect(go()).toBe(false);
+    expect(links).toEqual(["https://example.com/"]);
   });
 
   test("an app without a web view shows the words at once", async () => {

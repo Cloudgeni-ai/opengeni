@@ -33,11 +33,7 @@ import {
   rememberedDecisionCards,
   type DecisionCardStorage,
 } from "./decision-cards-enabled";
-import {
-  decisionCardHasControls,
-  type DecisionCardFieldValues,
-  type DecisionCardFilled,
-} from "./decision-card-controls";
+import { type DecisionCardFieldValues, type DecisionCardFilled } from "./decision-card-controls";
 import type { OpenGeniText } from "./messages/runtime";
 import { settleEditConflict } from "./tool-review-conflict";
 import { settleToolReviewDraft } from "./tool-review-edit-model";
@@ -335,9 +331,9 @@ export function decisionCardFill(
   return card.html && fill?.revision === card.revision ? fill : null;
 }
 
-/** Whether a yes has to wait: its controls aren't drawn yet, or one of them isn't filled in. */
+/** Whether a yes has to wait: its own HTML isn't drawn yet, or a control in it isn't filled in. */
 export function decisionCardHeldBack(card: DecisionCard, fill: DecisionCardFill | null): boolean {
-  if (!card.html || card.kind === "fyi" || !decisionCardHasControls(card.html)) return false;
+  if (!card.html || card.kind === "fyi") return false;
   return fill === null || (!fill.failed && fill.problem !== null);
 }
 
@@ -943,7 +939,8 @@ export class DecisionStackStore {
 
   /**
    * What the controls in the card's own HTML say now; null when it couldn't be
-   * drawn. What the person set is kept on the device until the card is finished.
+   * drawn. What the person set is kept on the device until the card is finished,
+   * also when it couldn't be drawn this time.
    */
   fill = (card: DecisionCard, said: DecisionCardFilled | null): void => {
     const known = decisionCardFill(card, { filled: this.filled });
@@ -957,7 +954,7 @@ export class DecisionStackStore {
     };
     if (JSON.stringify(known) === JSON.stringify(now)) return;
     this.filled = new Map(this.filled).set(card.id, now);
-    if (edited) {
+    if (edited && said) {
       this.write((stored) => ({ ...stored, filled: { ...stored.filled, [card.id]: now } }));
     }
     this.changed();

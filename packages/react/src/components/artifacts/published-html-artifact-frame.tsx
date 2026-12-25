@@ -9,7 +9,7 @@ import {
   type SiteBridgeViewerHandlers,
 } from "@opengeni/sdk/site-bridge-host";
 import type { OpenGeniSiteSignInResult, OpenGeniSiteViewer } from "@opengeni/sdk/site";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { resolveSiteClientScript } from "@opengeni/sdk/site-document";
 import { resolveSiteUiStylesheet } from "@opengeni/sdk/site-ui";
 import { HTML_FRAME_HOST_SANDBOX } from "@opengeni/contracts/html-frame-host";
@@ -136,6 +136,12 @@ export function siteFrameLocation(href: string | undefined): OpenGeniSiteLocatio
 }
 
 /**
+ * In place before the browser can run the page that was just put in the frame:
+ * a small page says how high it is at once, and an ordinary effect can be later.
+ */
+const useListenerEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
+
+/**
  * Render exact published HTML in an opaque-origin iframe. Artifact scripts,
  * external resources, forms, popups, downloads, and the host-filtered tool
  * bridge work without granting parent-origin authority, shared cookies/storage,
@@ -182,7 +188,7 @@ export function PublishedHtmlArtifactFrame(props: PublishedHtmlArtifactFrameProp
   const onMessageRef = useRef(props.onMessage);
   onMessageRef.current = props.onMessage;
   const listens = props.onMessage !== undefined;
-  useEffect(() => {
+  useListenerEffect(() => {
     if (!listens) return;
     const receive = (event: MessageEvent) => {
       if (event.source !== frameRef.current?.contentWindow) return;
@@ -191,7 +197,7 @@ export function PublishedHtmlArtifactFrame(props: PublishedHtmlArtifactFrameProp
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
   }, [listens]);
-  useEffect(() => {
+  useListenerEffect(() => {
     if (!listensForHeight) return;
     const receive = (event: MessageEvent) => {
       if (event.source !== frameRef.current?.contentWindow) return;

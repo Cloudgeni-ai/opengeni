@@ -48,6 +48,7 @@ import {
 import type { NativeVoiceInput } from "../voice-input";
 import { useDecisionCardHost } from "./body";
 import { useInPlace } from "./in-place";
+import { useSlow } from "./slow";
 
 /** A filled control's edge: in the dark theme its fill alone barely shows on a card. */
 function tileEdge(theme: ReturnType<typeof useNativeTimelineTheme>): ViewStyle {
@@ -406,6 +407,8 @@ function Buttons(props: DecisionCardFooterProps) {
   const t = useOpenGeniText();
   const yes = decisionCardYes(card, choiceId, t, decisionCardHeldBack(card, fill));
   const no = decisionCardNo(card);
+  const drawing = Boolean(card.html) && fill === null;
+  const slow = useSlow(drawing, 1_000);
   // Halves while both labels fit in one; a longer one takes the room it needs.
   const scale = textScale(useWindowDimensions().fontScale, CARD_CONTROL_MAX_FONT_SCALE);
   const long = Math.max(yes.label.length, no?.label.length ?? 0) * scale > HALF_FITS;
@@ -419,7 +422,7 @@ function Buttons(props: DecisionCardFooterProps) {
           primary
           label={yes.label}
           // Not dimmed for the moment before the card's own HTML is here.
-          disabled={yes.move === null && (!card.html || fill !== null)}
+          disabled={yes.move === null && (!drawing || slow)}
           onPress={() => {
             if (yes.move) onMove(yes.move);
           }}

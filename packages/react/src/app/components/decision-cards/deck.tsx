@@ -359,10 +359,53 @@ export function DecisionDeck(props: DecisionDeckProps) {
     if (hasRequests) void loadRequestBody().catch(nothing);
   }, [hasRequests]);
 
+  // The page of an agent's own HTML can hand its keys to this one: a key that was
+  // meant for a field in it must not answer the card. So the stack's keys sleep from
+  // when the keyboard was there until the person is somewhere else by their own hand.
+  const asleep = useRef(false);
+  useEffect(() => {
+    let pressedAt = -Infinity;
+    const inHtml = (at: EventTarget | null) =>
+      at instanceof Element && at.closest("[data-decision-card-html]") !== null;
+    const look = () => {
+      if (inHtml(document.activeElement)) asleep.current = true;
+    };
+    const left = () => {
+      look();
+      // Some browsers say where the keyboard went only a moment later.
+      setTimeout(look);
+    };
+    // The keyboard is back in this page without a press in it. Where it was isn't
+    // always told: a press in the HTML may have been what brought the window up.
+    const returned = () => {
+      const drawn = top.current?.querySelector("[data-decision-card-html]");
+      if (drawn && performance.now() - pressedAt > 500) asleep.current = true;
+    };
+    const pressed = () => {
+      pressedAt = performance.now();
+      asleep.current = false;
+    };
+    const focused = ({ target }: FocusEvent) => {
+      if (inHtml(target)) asleep.current = true;
+      // The card itself only gets the keyboard from here, never from the person.
+      else if (target !== top.current) asleep.current = false;
+    };
+    window.addEventListener("blur", left);
+    window.addEventListener("focus", returned);
+    document.addEventListener("pointerdown", pressed, true);
+    document.addEventListener("focusin", focused);
+    return () => {
+      window.removeEventListener("blur", left);
+      window.removeEventListener("focus", returned);
+      document.removeEventListener("pointerdown", pressed, true);
+      document.removeEventListener("focusin", focused);
+    };
+  }, []);
+
   const onKey = useRef(nothing as (event: KeyboardEvent) => void);
   onKey.current = (event) => {
     if (event.defaultPrevented || event.isComposing) return;
-    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.metaKey || event.ctrlKey || event.altKey || asleep.current) return;
     const { target } = event;
     if (target !== document.body && !page.current?.contains(target as Node)) return;
     if (layerOpen()) return;
