@@ -17,6 +17,7 @@ import {
   REVIEW_READ_TIMEOUT_MS,
   withinReviewTime,
 } from "./review-facts";
+import { bearerTokenRefused } from "@opengeni/network";
 import { canonicalJson, immutableRevisionId, sha256Hex, stableToolId } from "./revision";
 import { DISPLAY_TITLE_META_KEY, displayTitleMeta } from "./operation-titles";
 import type { GenericPathOperation } from "./integration-definitions";
@@ -643,7 +644,8 @@ async function sendReviewedOperation(
   let response = await sendOpenApiRequest(options, binding, args, firstCredential, signal);
   if (response.status === 401 && options.credentialResolver && options.authority.connectionRef) {
     const refreshed = await resolveOpenApiCredential(options, binding, toolId, args, true);
-    if (isReplaySafeMethod(binding.method) && refreshed) {
+    // A change is sent again only when the provider clearly refused its token.
+    if ((isReplaySafeMethod(binding.method) || bearerTokenRefused(response)) && refreshed) {
       await response.body?.cancel().catch(() => undefined);
       credential = refreshed;
       startedAt = Date.now();

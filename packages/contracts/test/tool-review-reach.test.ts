@@ -570,3 +570,124 @@ test("invites and shares are recognised by any usual name, and look-alikes are n
   expect(held.filter(unseen)).toEqual([]);
   expect(free.filter((toolName) => !unseen(toolName))).toEqual([]);
 });
+
+test("a conversation ID is a chat only where the tool says so: it may be an email thread", () => {
+  for (const [toolName, args, complete] of [
+    ["reply_to_message", { conversation_id: "CAF1@mail.example.com" }, false],
+    ["reply_to_message", { conversation_id: "c1" }, false],
+    ["send_reply", { conversationId: "c1" }, false],
+    ["reply_to_conversation", { conversation_id: "c1" }, false],
+    // It also goes to whoever is in the thread, not only to these.
+    ["reply_to_message", { to: "kari@example.com", conversation_id: "c1" }, false],
+    // The user may be who writes, or whose mailbox it is.
+    ["reply_to_message", { conversation_id: "c1", user_id: "456" }, false],
+    ["reply_to_conversation", { conversation_id: "c1", session_id: "s1" }, false],
+    // The tool or the field names a chat.
+    ["msteams_reply", { conversation_id: "19:a@thread.v2" }, true],
+    ["microsoftteams_send_message", { conversation_id: "19:a@thread.v2" }, true],
+    ["googlechat_send_message", { conversation_id: "c1" }, true],
+    ["send_direct_message", { conversation_id: "c1" }, true],
+    ["reply_to_message", { conversation_id: "c1", chat_id: "4712@c.us" }, true],
+    ["reply_to_message", { user_id: "456" }, true],
+    ["slack_send_message", { conversation_id: "C1" }, true],
+    ["teams_reply_to_message", { conversation_id: "19:a@thread.v2" }, true],
+    ["reply_to_message", { chat_id: "4712@c.us" }, true],
+    ["reply_to_message", { channel_id: "C1" }, true],
+    ["chats_createmessages", { path: { "chat-id": "19:a@thread.v2" } }, true],
+  ] as const) {
+    const reach = toolReviewReach(saved(toolName, { ...args, text: "Hi" }));
+    expect([toolName, args, reach.complete]).toEqual([toolName, args, complete]);
+    // Held or not, the ID it names is shown.
+    expect([toolName, reach.facts.length > 0]).toEqual([toolName, true]);
+  }
+});
+
+test("a send is recognised when its name is one word or names only the provider", () => {
+  const unseen = (toolName: string) =>
+    approvableUnseen(saved(toolName, { conversation_id: "c1", body: "Hi" }));
+  const offered = (toolName: string) =>
+    toolReviewReach(saved(toolName, { conversation_id: "c1", body: "Hi" })).complete;
+  const sends = [
+    "sendemail",
+    "emailsend",
+    "replyemail",
+    "forwardemail",
+    "sendmessage",
+    "postmessage",
+    "sendreply",
+    "outlook_reply",
+    "outlook_forward",
+    "outlookreply",
+    "outlook_replyall",
+    "acme_reply",
+    "acme_sendemail",
+    "sendemail_to_list",
+    "sendemailv2",
+    "outlook_reply_v2",
+    "reply_thread",
+    "reply_ticket",
+    "replytothread",
+    "forward_conversation",
+    "sendpushnotification",
+    "check_and_reply",
+    "generate_and_reply",
+    "outlook_reply_v2beta",
+    "sendemailsms",
+    // Leaving out the version never makes a send look like something else.
+    "send_request_v2",
+    "send_v2_request",
+    "send_api_v2_request",
+    "create_message_v2_batch",
+  ];
+  expect(sends.filter(unseen)).toEqual([]);
+  expect(sends.filter(offered)).toEqual([]);
+  // These work in chats, so the conversation says where it goes.
+  const chats = ["teams_reply", "slack_reply", "sendsms"];
+  expect(chats.filter(unseen)).toEqual([]);
+  expect(chats.filter((toolName) => !offered(toolName))).toEqual([]);
+});
+
+test("a name that only looks like a send stays approvable", () => {
+  const free = [
+    "listsentemails",
+    "get_sendemail_status",
+    "search_replies",
+    "port_forward",
+    "browser_forward",
+    "suggest_reply",
+    "disable_auto_reply",
+    "reply_to_comment",
+    "x_reply",
+    "postpone_task",
+    "resender_update",
+    "forwarder_restart",
+    "wait_for_reply",
+    "check_reply",
+    "hide_reply",
+    "resolve_reply",
+    "roll_forward_to_version",
+    "carry_forward",
+    "dns_forward",
+    "comment_and_reply",
+    "resolve_review_thread_and_reply",
+    "create_domain_forward",
+    "url_forward",
+  ];
+  expect(
+    free.filter((toolName) => !approvableUnseen(saved(toolName, { id: "1", body: "Hi" }))),
+  ).toEqual([]);
+});
+
+test("a name of many joined words is read quickly", () => {
+  const started = performance.now();
+  for (const piece of [
+    "sendmail",
+    "emails",
+    "templated",
+    "replyall",
+    "invitations",
+    "sendtemplatedmsteams",
+  ])
+    for (const times of [30, 300]) toolReviewReach(saved(`${piece.repeat(times)}x`, {}));
+  expect(performance.now() - started).toBeLessThan(1_000);
+});

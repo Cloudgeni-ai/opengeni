@@ -652,7 +652,7 @@ describe("Slack API-backed MCP pilot", () => {
     },
   );
 
-  test.each(["http", "json", "transport", "body", "server", "internal_error", "fatal_error"])(
+  test.each(["http", "invalid", "transport", "body", "server", "internal_error", "fatal_error"])(
     "never replays a submitted mutation after %s failure",
     async (failure) => {
       const refreshes: boolean[] = [];
@@ -668,7 +668,7 @@ describe("Slack API-backed MCP pilot", () => {
           if (failure === "transport")
             throw new Error("transport failed with confidential response data");
           if (failure === "http") return new Response(null, { status: 401 });
-          if (failure === "json") return Response.json({ ok: false, error: "token_expired" });
+          if (failure === "invalid") return Response.json({ ok: false, error: "invalid_auth" });
           if (failure === "body") return new Response("<invalid response>");
           if (failure === "internal_error" || failure === "fatal_error")
             return Response.json({ ok: false, error: failure });
@@ -685,6 +685,78 @@ describe("Slack API-backed MCP pilot", () => {
       });
       expect(sends).toBe(1);
       expect(refreshes).toEqual([false, false]);
+    },
+  );
+
+  const expiredToken = {
+    http: () =>
+      new Response(null, {
+        status: 401,
+        headers: { "www-authenticate": 'Bearer error="invalid_token"' },
+      }),
+    json: () => Response.json({ ok: false, error: "token_expired" }),
+  };
+
+  test.each(["http", "json"] as const)(
+    "sends a change once more after a clear %s token refusal",
+    async (kind) => {
+      const refreshes: boolean[] = [];
+      let sends = 0;
+      const slack = server({
+        resolveCredential: async (input) => {
+          refreshes.push(input.forceRefresh === true);
+          return { status: "ok", connectionId: "conn_1", headers: {}, grantedScopes: allScopes };
+        },
+        fetchImpl: async (url) => {
+          if (method(url) === "auth.test") return Response.json(identity);
+          return ++sends === 1
+            ? expiredToken[kind]()
+            : Response.json({ ok: true, channel: "C123", ts: "1.2" });
+        },
+      });
+      const result = await slack.callToolResult("slack_send_message", {
+        channel: "C123",
+        text: "hello",
+      });
+      expect(result.isError).not.toBe(true);
+      expect(sends).toBe(2);
+      expect(refreshes).toEqual([false, false, true]);
+    },
+  );
+
+  test.each(["refused", "auth_needed", "failed", "transport"] as const)(
+    "a change stays uncertain when its renewed sign-in is %s",
+    async (renewal) => {
+      const reported: unknown[] = [];
+      let sends = 0;
+      const slack = server({
+        onAuthNeeded: (payload) => {
+          reported.push(payload);
+        },
+        resolveCredential: async (input) => {
+          if (input.forceRefresh && renewal === "failed") throw new Error("refresh failed");
+          if (input.forceRefresh && renewal === "auth_needed")
+            return { status: "auth_needed", reason: "expired", providerDomain: "slack.com" };
+          return { status: "ok", connectionId: "conn_1", headers: {}, grantedScopes: allScopes };
+        },
+        fetchImpl: async (url) => {
+          if (method(url) === "auth.test") return Response.json(identity);
+          sends++;
+          if (renewal === "transport" && sends === 2) throw new Error("connection reset");
+          return expiredToken.json();
+        },
+      });
+      await expect(
+        slack.callToolResult("slack_send_message", { channel: "C123", text: "hello" }),
+      ).rejects.toMatchObject({
+        code: "slack_mutation_outcome_unknown",
+        outcome: "unknown",
+        message: expect.stringContaining(
+          renewal === "transport" ? "submission failed" : "authentication failed",
+        ),
+      });
+      expect(sends).toBe(renewal === "refused" || renewal === "transport" ? 2 : 1);
+      expect(reported).toHaveLength(renewal === "failed" || renewal === "transport" ? 0 : 1);
     },
   );
 

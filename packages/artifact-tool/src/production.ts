@@ -1,3 +1,4 @@
+import type { EditableArtifactImportFormulaValues } from "@opengeni/contracts/editable-artifacts";
 import type { FileBlob } from "./file-blob";
 import {
   Document as ReferenceDocument,
@@ -18,7 +19,7 @@ import {
 } from "./document";
 import { DOCUMENT_LOSS_PRESERVATION } from "./document-docx-state";
 import { NativeDocumentSession, NativePresentationSession } from "./native";
-import { leftOutOnImport } from "./office-left-out";
+import { formulaValuesOnImport, leftOutOnImport } from "./office-left-out";
 import {
   Presentation as ReferencePresentation,
   PresentationChart,
@@ -459,6 +460,13 @@ export function officeImportLeftOut(
   artifact: ReferenceWorkbook | ReferenceDocument | ReferencePresentation,
 ): readonly string[] {
   return leftOutOnImport(requireCompositeState(artifact).rawRoot());
+}
+
+/** The cells whose formula importing this workbook replaced with the value saved in the file. */
+export function officeImportFormulaValues(
+  artifact: ReferenceWorkbook | ReferenceDocument | ReferencePresentation,
+): EditableArtifactImportFormulaValues | undefined {
+  return formulaValuesOnImport(requireCompositeState(artifact).rawRoot());
 }
 
 /** Idempotently closes the exact native session owned by a facade artifact. */

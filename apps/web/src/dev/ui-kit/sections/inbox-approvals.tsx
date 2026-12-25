@@ -303,6 +303,22 @@ export default function InboxApprovalsSection() {
             )}
           />
         </StateCell>
+        <StateCell label="Reply that may go to an email thread" align="stretch">
+          <ApprovalRow
+            item={approval("m5", "Reply to message", "Front")}
+            outcome={call(
+              "reply_to_message",
+              { conversation_id: "CAF1@mail.example.com", text: "Thursday works for us." },
+              {},
+            )}
+          />
+        </StateCell>
+        <StateCell label="Reply that names only its app" align="stretch">
+          <ApprovalRow
+            item={approval("m6", "Reply", "Outlook Mail")}
+            outcome={call("outlook_reply", { text: "Thursday works for us." }, {})}
+          />
+        </StateCell>
       </StatesGrid>
       <StatesGrid title="After" columns={1}>
         <StateCell label="Gmail, several messages" align="stretch">

@@ -30,6 +30,7 @@ import type {
   ContentTypeDeclaration,
   InspectedRelationship,
   LegacyCommentRecord,
+  SavedFormulaResults,
   WorkbookSheetBinding,
 } from "./xml-inspection";
 
@@ -48,6 +49,8 @@ export async function preflightXlsx(
   /** Whether the workbook names ranges, and whether it sets what to print. */
   namedRanges: boolean;
   printNames: boolean;
+  /** Saved formula results ExcelJS misreads, by worksheet part. */
+  formulaResults: ReadonlyMap<string, SavedFormulaResults>;
 }> {
   if (bytes.byteLength > limits.compressedBytes) {
     throw securityError(
@@ -99,6 +102,7 @@ export async function preflightXlsx(
   let shapes = false;
   let namedRanges = false;
   let printNames = false;
+  const formulaResults = new Map<string, SavedFormulaResults>();
   for (const entry of entries) {
     if (entry.directory) {
       await verifyBoundedZipEntry(bytes, entry, 0, xlsxZipFailure);
@@ -212,6 +216,7 @@ export async function preflightXlsx(
     const counts = inspectXml(xml, entry.name, limits, entryNames);
     namedRanges ||= counts.namedRanges;
     printNames ||= counts.printNames;
+    if (counts.formulaResults.size > 0) formulaResults.set(entry.name, counts.formulaResults);
     xmlAttributes += counts.attributes;
     xmlElements += counts.elements;
     xmlTextCharacters += counts.textCharacters;
@@ -376,6 +381,7 @@ export async function preflightXlsx(
     shapes,
     namedRanges,
     printNames,
+    formulaResults,
   };
 }
 

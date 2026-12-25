@@ -72,6 +72,7 @@ import {
   slackReactionInboxEntry,
   verifySlackRequestSignature,
 } from "./events";
+import { slackChannelType } from "./channel-type";
 import { isSlackInfoCommand, slackInfoCommandResponse, usableSlackAgentsFor } from "./info-command";
 import { linkUrl } from "./links";
 import { boundedString, boundedText, record } from "./text";
@@ -116,6 +117,7 @@ export function registerSlackInteractionRoutes(app: Hono, deps: ApiRouteDeps): v
     // workspaces its organization shares it with record channel activity for
     // automations. Conversations below never depend on them, and Slack's
     // acknowledgement never waits on the shared workspaces' deliveries.
+    let resend = false;
     try {
       const recorded = await recordSlackEvent({
         db: deps.db,
@@ -125,14 +127,21 @@ export function registerSlackInteractionRoutes(app: Hono, deps: ApiRouteDeps): v
         connectionId: installation.connectionId,
         teamId,
         body: signed.rawBytes,
+        channelType: (channelId) => slackChannelType(deps, installation, channelId),
       });
       void recorded.shared;
+      resend = recorded.resend;
     } catch (error) {
       console.error("[slack-interactions] recording the Slack event failed", {
         workspaceId: installation.workspaceId,
         error: errorMessage(error),
       });
     }
+    // Everything below still runs when recording failed for a moment, and is
+    // keyed by Slack's event id like the recording is, so sending the callback
+    // again only fills in what is missing.
+    const acknowledge = () =>
+      resend ? c.json({ error: "temporarily unavailable" }, 503) : c.json({ ok: true });
     const event = record(payload.event);
     const appHomeEvent = slackAppHomeOpenedEvent(payload);
     if (appHomeEvent) {
@@ -145,7 +154,7 @@ export function registerSlackInteractionRoutes(app: Hono, deps: ApiRouteDeps): v
         providerEventId: appHomeEvent.eventId,
         providerViewHash: appHomeEvent.viewHash,
       });
-      return c.json({ ok: true });
+      return acknowledge();
     }
     if (event?.type === "reaction_added") {
       const [workspace, connection] = await Promise.all([
@@ -153,7 +162,7 @@ export function registerSlackInteractionRoutes(app: Hono, deps: ApiRouteDeps): v
         getConnectionMetadata(deps.db, installation.workspaceId, installation.connectionId, null),
       ]);
       if (!workspace || !connection || !hasOpenGeniSlackReactionScope(connection.grantedScopes)) {
-        return c.json({ ok: true });
+        return acknowledge();
       }
       const reactionEntry = slackReactionInboxEntry(
         payload,
@@ -163,11 +172,11 @@ export function registerSlackInteractionRoutes(app: Hono, deps: ApiRouteDeps): v
       if (reactionEntry) {
         await enqueueNormalizedSlackInteraction(deps, installation, reactionEntry);
       }
-      return c.json({ ok: true });
+      return acknowledge();
     }
     const entry = slackEventInboxEntry(payload, installation);
     if (entry) await enqueueNormalizedSlackInteraction(deps, installation, entry);
-    return c.json({ ok: true });
+    return acknowledge();
   });
 
   app.post("/v1/integrations/slack/commands", async (c) => {

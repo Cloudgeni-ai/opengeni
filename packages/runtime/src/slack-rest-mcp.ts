@@ -17,6 +17,7 @@ import {
   type LocalMcpBridgeServer,
 } from "@opengeni/capabilities";
 import {
+  bearerTokenRefused,
   readResponseBodyBounded,
   readResponseJsonBounded,
   type FetchLike,
@@ -666,9 +667,27 @@ export class SlackRestMcpServer implements LocalMcpBridgeServer {
       response.status === 401 ||
       (payload.ok === false && AUTH_ERRORS.has(String(payload.error)))
     ) {
-      if (!plan.mutation && !refreshed) {
+      if (!refreshed && !plan.mutation) {
         const renewed = await this.resolve(plan.method, toolName, true);
         return await this.request(plan, renewed, toolName, true);
+      }
+      const uncertain = () =>
+        new SlackMutationOutcomeUnknownError(
+          "Slack authentication failed after submission; outcome is uncertain. Check Slack before sending again.",
+        );
+      // A change is sent again only when Slack clearly refused its expired token.
+      if (!refreshed && (bearerTokenRefused(response) || payload.error === "token_expired")) {
+        try {
+          const renewed = await this.resolve(plan.method, toolName, true);
+          return await this.request(plan, renewed, toolName, true);
+        } catch (error) {
+          if (
+            error instanceof SlackProviderError ||
+            error instanceof SlackMutationOutcomeUnknownError
+          )
+            throw error;
+          throw uncertain();
+        }
       }
       await this.reportAuthNeeded(
         {
@@ -679,10 +698,7 @@ export class SlackRestMcpServer implements LocalMcpBridgeServer {
         },
         toolName,
       ).catch(() => undefined);
-      if (plan.mutation)
-        throw new SlackMutationOutcomeUnknownError(
-          "Slack authentication failed after submission; outcome is uncertain. Check Slack before sending again.",
-        );
+      if (plan.mutation) throw uncertain();
       throw new SlackAuthError("Authentication required for Slack. Reconnect your account.");
     }
     if (!response.ok || payload.ok !== true) {

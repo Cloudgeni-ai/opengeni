@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { readSlackDelivery, slackEventTypeCatalog, WebhookBodyError } from "../src";
+import {
+  readSlackDelivery,
+  slackEventTypeCatalog,
+  slackReactionChannelId,
+  WebhookBodyError,
+  withSlackChannelType,
+} from "../src";
 
 const encoder = new TextEncoder();
 const receivedAt = new Date("2026-10-24T08:00:00.000Z");
@@ -110,22 +116,51 @@ describe("Slack event callbacks", () => {
     ).toBe("ignored");
   });
 
-  test("reactions in channels are events; direct messages and mentions are not", () => {
-    expect(
-      only(
-        callback({
-          type: "reaction_added",
-          user: "U1",
-          reaction: "ticket",
-          item_user: "U2",
-          item: { type: "message", channel: "C1", ts: "1761200000.000100" },
-          event_ts: "1761200003.000100",
-        }),
-      ),
-    ).toMatchObject({
+  test("a reaction reads its channel's type, never a guess from the id", () => {
+    const reaction = (extra: Record<string, unknown>) =>
+      callback({
+        type: "reaction_added",
+        user: "U1",
+        reaction: "ticket",
+        item_user: "U2",
+        item: { type: "message", channel: "C1", ts: "1761200000.000100" },
+        event_ts: "1761200003.000100",
+        ...extra,
+      });
+    const channelOf = (extra: Record<string, unknown>) =>
+      (only(reaction(extra)).data as { channel: unknown }).channel;
+    expect(only(reaction({ channel_type: "channel" }))).toMatchObject({
       type: "reaction.added",
       data: { reaction: "ticket", item_user: "U2", channel: { id: "C1", type: "public" } },
     });
+    expect(channelOf({ channel_type: "group" })).toEqual({ id: "C1", type: "private" });
+    expect(reaction({ channel_type: "mpim" }).kind).toBe("ignored");
+    // A delivery stored before the type was looked up still replays.
+    expect(channelOf({})).toEqual({ id: "C1" });
+  });
+
+  test("a reaction's body carries the looked-up type, so a replay reads the same", () => {
+    const body = encoder.encode(
+      JSON.stringify({
+        type: "event_callback",
+        event_id: "Ev1",
+        event: { type: "reaction_added", reaction: "eyes", item: { channel: "C1", ts: "1.1" } },
+      }),
+    );
+    expect(slackReactionChannelId(body)).toBe("C1");
+    const read = readSlackDelivery({ body: withSlackChannelType(body, "group"), receivedAt });
+    expect(only(read)).toMatchObject({
+      externalId: "Ev1",
+      data: { reaction: "eyes", channel: { id: "C1", type: "private" } },
+    });
+    const other = (event: unknown) =>
+      slackReactionChannelId(encoder.encode(JSON.stringify({ type: "event_callback", event })));
+    expect(other({ type: "reaction_added", item: { channel: "D1" } })).toBeNull();
+    expect(other({ type: "message", channel: "C1" })).toBeNull();
+    expect(slackReactionChannelId(encoder.encode("nope"))).toBeNull();
+  });
+
+  test("direct messages and mentions are not events", () => {
     expect(
       callback({
         type: "reaction_added",

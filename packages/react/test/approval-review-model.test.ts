@@ -798,3 +798,13 @@ test("reading a review settles to what its card can show", () => {
     ),
   ).toEqual(["legacy", "denied", "denied", "failed", "failed"]);
 });
+
+test("a reply that may go to an email thread is approved in the chat, a chat's own isn't", () => {
+  const state = (toolName: string, args: object) =>
+    inboxApprovalState({ kind: "review", review: saved(toolName, args) }, t);
+  for (const toolName of ["reply_to_message", "sendemail", "outlook_reply"])
+    expect(state(toolName, { conversation_id: "CAF1@mail.example.com", body: "Hi" })).toMatchObject(
+      { approve: "open-session", deny: true, note: "Couldn't load the recipients." },
+    );
+  expect(state("teams_reply", { chat_id: "19:a@thread.v2", body: "Hi" }).approve).toBe("offered");
+});
