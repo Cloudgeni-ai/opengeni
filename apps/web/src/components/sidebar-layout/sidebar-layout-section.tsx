@@ -18,7 +18,13 @@ import {
 } from "lucide-react";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import type { ResolvedSidebarChild, ResolvedSidebarItem, SidebarLayoutChange } from "@opengeni/sdk";
+import type {
+  ArtifactCatalogItem,
+  ResolvedSidebarChild,
+  ResolvedSidebarItem,
+  SessionAvatar as SessionAvatarValue,
+  SidebarLayoutChange,
+} from "@opengeni/sdk";
 import {
   flattenSidebarItemsForMobile,
   NewSidebarItem,
@@ -41,6 +47,7 @@ import {
   APP_HREF_DRAG_TYPE,
   SESSION_WORKSPACE_DRAG_TYPE,
 } from "@opengeni/react/app/lib/workbench";
+import { AppAvatar } from "@opengeni/react/app/components/artifacts/app-avatar";
 import { SessionAvatar } from "@opengeni/react/app/components/session/session-avatar";
 import { cn } from "@opengeni/react/app/lib/utils";
 import {
@@ -62,7 +69,7 @@ import { appPageLocation, appPagePathname, appRowActive } from "./app-page-locat
 import { MoveToGroupMenu, type SidebarGroupChoice } from "./group-menu";
 import { inAppLinkPath } from "./in-app-link";
 import { IconMenu, SidebarIcon, useLinkIcon } from "./sidebar-icons";
-import { useSidebarLayout } from "./use-sidebar-layout";
+import { listedApp, useSidebarLayout } from "./use-sidebar-layout";
 
 const GROUPS_OPEN_KEY = "opengeni.rail.sidebar-groups";
 
@@ -126,6 +133,8 @@ type RowActions = {
   parentOf?: (id: string) => string | null;
   /** Whether the workspace pinned an app; undefined when the server didn't say. */
   pinned: (appId: string) => boolean | undefined;
+  /** The app's own icon, when it has one. */
+  avatar: (appId: string) => SessionAvatarValue | undefined;
 };
 
 /** Whether this person edits the item itself (their own), rather than hiding it. */
@@ -313,7 +322,7 @@ function RenameRow({
 /** Apps to add, by title; the newest first until the person types. */
 function useAppSearch(workspaceId: string, query: string, enabled: boolean) {
   const { client } = useAppContext();
-  const [apps, setApps] = useState<{ id: string; title: string }[]>([]);
+  const [apps, setApps] = useState<ArtifactCatalogItem[]>([]);
   useEffect(() => {
     if (!enabled) return;
     const abort = new AbortController();
@@ -327,7 +336,7 @@ function useAppSearch(workspaceId: string, query: string, enabled: boolean) {
           ...(query.trim() ? { q: query.trim() } : {}),
           signal: abort.signal,
         })
-        .then((page) => setApps(page.items.map((app) => ({ id: app.id, title: app.title }))))
+        .then((page) => setApps(page.items))
         .catch(() => undefined);
     }, 150);
     return () => {
@@ -383,7 +392,12 @@ function AddAppButton({ group, actions }: { group: ResolvedSidebarItem; actions:
               ])
             }
           >
-            <AppWindowIcon aria-hidden="true" className="size-4" />
+            <AppAvatar
+              app={app}
+              workspaceId={rail.workspaceId}
+              size="xs"
+              fallback={<AppWindowIcon aria-hidden="true" className="size-4" />}
+            />
             <span className="min-w-0 flex-1 truncate">{app.title}</span>
           </DropdownMenuItem>
         ))}
@@ -524,6 +538,7 @@ function AppRow({
   path,
   label,
   icon,
+  avatar,
   pathname,
   menu,
   indent,
@@ -532,7 +547,9 @@ function AppRow({
   appId: string;
   path: string | null;
   label: string;
+  /** The link's own icon; without one the app's shows. */
   icon?: string | undefined;
+  avatar?: SessionAvatarValue | undefined;
   pathname: string;
   menu?: React.ReactNode;
   indent?: boolean | undefined;
@@ -572,7 +589,16 @@ function AppRow({
           event.dataTransfer.effectAllowed = "move";
         }}
       >
-        <SidebarIcon name={icon} fallback={AppWindowIcon} />
+        {icon ? (
+          <SidebarIcon name={icon} fallback={AppWindowIcon} />
+        ) : (
+          <AppAvatar
+            app={{ id: appId, title: label, avatar }}
+            workspaceId={workspaceId}
+            size="xs"
+            fallback={<AppWindowIcon aria-hidden="true" className="size-4 shrink-0" />}
+          />
+        )}
         <span className="min-w-0 flex-1 truncate">{label}</span>
         {badge ? <CountBadge count={badge.count} dot={badge.dot} /> : null}
       </Link>
@@ -651,6 +677,7 @@ function ListedAppRow({
       appId={app.appId}
       path={null}
       label={app.title}
+      avatar={actions.avatar(app.appId)}
       pathname={pathname}
       indent={indent}
       menu={
@@ -798,6 +825,7 @@ function ChildRows({
         path={item.path}
         label={item.label}
         icon={item.icon}
+        avatar={actions.avatar(item.appId)}
         pathname={pathname}
         menu={menu}
         indent={indent}
@@ -1268,8 +1296,8 @@ export function useSidebarLayoutRows(): SidebarLayoutRows {
     neighbors,
     groups,
     parentOf,
-    pinned: (appId) =>
-      layout?.apps?.find((app) => app.appId.toLowerCase() === appId.toLowerCase())?.pinned,
+    pinned: (appId) => listedApp(layout, appId)?.pinned,
+    avatar: (appId) => listedApp(layout, appId)?.avatar,
   };
   const shown = (key: string) => {
     const id = sidebarNavItemId(key);

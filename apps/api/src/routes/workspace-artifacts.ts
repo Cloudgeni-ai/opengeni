@@ -11,6 +11,8 @@ import {
   SiteSidebarStateResponse,
   UpdateSiteProjectRequest,
   UpdateSiteSidebarStateRequest,
+  UpdateWorkspaceArtifactAvatarRequest,
+  UpdateWorkspaceArtifactAvatarResponse,
   UpdateWorkspaceArtifactVisibilityRequest,
   UpdateWorkspaceArtifactVisibilityResponse,
   WORKSPACE_ARTIFACT_TITLE_MAX_CHARS,
@@ -59,6 +61,7 @@ import {
   publishWorkspaceArtifactVersion,
   rollbackWorkspaceArtifact,
   setWorkspaceArtifactStatus,
+  updateWorkspaceArtifactAvatar,
   WorkspaceArtifactConflictError,
   WorkspaceArtifactNotFoundError,
   WorkspaceArtifactOperationError,
@@ -498,6 +501,7 @@ export function registerWorkspaceArtifactRoutes(app: Hono, deps: ApiRouteDeps): 
             requestedSlug: request.slug ?? null,
             title: request.title,
             description: request.description ?? null,
+            ...(request.avatar !== undefined ? { avatar: request.avatar } : {}),
             ...content,
             ...provenance(grant.subjectId, request.idempotencyKey),
           }),
@@ -708,6 +712,7 @@ export function registerWorkspaceArtifactRoutes(app: Hono, deps: ApiRouteDeps): 
               expectedCurrentVersionId: request.expectedCurrentVersionId,
               ...(request.title !== undefined ? { title: request.title } : {}),
               ...(request.description !== undefined ? { description: request.description } : {}),
+              ...(request.avatar !== undefined ? { avatar: request.avatar } : {}),
               ...content,
               ...provenance(grant.subjectId, request.idempotencyKey),
             }),
@@ -835,6 +840,31 @@ export function registerWorkspaceArtifactRoutes(app: Hono, deps: ApiRouteDeps): 
             }),
           ),
         ),
+      );
+    } catch (error) {
+      return workspaceArtifactErrorResponse(context, error);
+    }
+  });
+
+  // The app's icon. Whoever may publish the app may change it; it makes no
+  // version and doesn't count as an update.
+  app.put(`${base}/:artifactId/avatar`, async (context) => {
+    const workspaceId = context.req.param("workspaceId");
+    const grant = await requireAccessGrant(context, deps, workspaceId, "artifacts:publish");
+    const request = await body(context, UpdateWorkspaceArtifactAvatarRequest);
+    try {
+      const artifact = await updateWorkspaceArtifactAvatar(deps.db, {
+        workspaceId,
+        artifactId: artifactId(context),
+        viewer: await siteViewerForGrant(deps.db, grant),
+        avatar: request.avatar,
+      });
+      const projected = await projectWorkspaceArtifactDetailProvenance(
+        { artifact, versions: [], events: [], versionsTruncated: false, eventsTruncated: false },
+        (sessionId) => canReadProvenanceSession(deps, grant, sessionId),
+      );
+      return context.json(
+        UpdateWorkspaceArtifactAvatarResponse.parse({ artifact: projected.artifact }),
       );
     } catch (error) {
       return workspaceArtifactErrorResponse(context, error);

@@ -1465,5 +1465,8 @@ test("every place that keeps attachments as JSON was considered", async () => {
     "sessions.avatar",
     "sessions.resources",
     "slack_agent_proposals.avatar",
+    // An emoji, icon or letters: an image can't be an app's icon, so it names no
+    // file. If apps ever get images, retention_files_named_v1 must read it.
+    "workspace_artifacts.avatar",
   ]);
 });

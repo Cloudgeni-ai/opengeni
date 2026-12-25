@@ -43,6 +43,7 @@ import {
   publishWorkspaceArtifactVersion,
   rollbackWorkspaceArtifact,
   setWorkspaceArtifactStatus,
+  updateWorkspaceArtifactAvatar,
   WorkspaceArtifactNotFoundError,
   SITE_CONVERSATION_GROUP_LIMIT,
   withWorkspaceSessionActivityRls,
@@ -2922,18 +2923,18 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
         await tx`update sessions set updated_at = ${at} where id = ${sessionId}`;
       });
     await setUpdatedAt(chat.id, "2025-12-01T00:00:00.000Z");
-    const sites = async (viewer = subjectId) =>
+    const siteGroups = async (viewer = subjectId) =>
       (
-        (
-          await listSessionEntriesForSubject(db, workspace.workspaceId, {
-            subjectId: viewer,
-            parentSessionId: null,
-            siteConversations: "group",
-            includePinned: false,
-            limit: 10,
-          })
-        ).siteGroups ?? []
-      ).map((group) => [group.siteId, group.updatedAt]);
+        await listSessionEntriesForSubject(db, workspace.workspaceId, {
+          subjectId: viewer,
+          parentSessionId: null,
+          siteConversations: "group",
+          includePinned: false,
+          limit: 10,
+        })
+      ).siteGroups ?? [];
+    const sites = async (viewer = subjectId) =>
+      (await siteGroups(viewer)).map((group) => [group.siteId, group.updatedAt]);
     const untouched = [
       [newer.siteId, "2026-02-01T00:00:00.000Z"],
       [older.siteId, "2026-01-01T00:00:00.000Z"],
@@ -2969,7 +2970,13 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
         operationKey: crypto.randomUUID(),
       });
     await admin`update workspace_artifacts set updated_at = now() where id = ${older.siteId}`;
+    // Its icon comes with the row, and setting it is not activity either.
+    const avatar = { kind: "letters", letters: "NL", hue: 120 } as const;
+    await updateWorkspaceArtifactAvatar(db, { ...change, avatar });
     expect(await sites()).toEqual(untouched);
+    const listed = new Map((await siteGroups()).map((group) => [group.siteId, group]));
+    expect(listed.get(older.siteId)?.avatar).toEqual(avatar);
+    expect(listed.get(newer.siteId)).not.toHaveProperty("avatar");
 
     // Opening it is not activity, for the person who opens it or anyone else.
     await recordSiteOpened(db, {

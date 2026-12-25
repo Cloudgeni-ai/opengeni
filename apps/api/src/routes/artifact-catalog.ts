@@ -38,6 +38,7 @@ import {
   listArtifactCatalogCandidates,
   listSessionTreeIds,
   nestedPostgresSqlState,
+  appAvatarField,
   updateArtifactPin,
   withSessionRlsActorContext,
   type ArtifactCatalogCandidate,
@@ -551,8 +552,10 @@ async function projectCandidate(
     ...(row.pinned !== undefined ? { pinned: row.pinned } : {}),
   };
   if (row.version_id) item.versionId = row.version_id;
-  if (row.kind === "site")
+  if (row.kind === "site") {
     item.visibility = row.visibility === "user_private" ? "private" : "workspace";
+    Object.assign(item, appAvatarField(row.avatar));
+  }
   if (editableKinds.has(row.kind)) {
     const scope = editableArtifactScope({
       accountId: grant.accountId,

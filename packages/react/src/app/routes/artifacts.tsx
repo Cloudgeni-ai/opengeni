@@ -23,6 +23,7 @@ import {
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { toast } from "../lib/toast";
 
+import { AppAvatar } from "../components/artifacts/app-avatar";
 import { ArtifactLibrary } from "../components/artifacts/artifact-library";
 import { useCopyArtifactLink } from "../components/artifacts/copy-artifact-link";
 import {
@@ -731,7 +732,16 @@ function ArtifactDetailPage({
           activationMode="manual"
         >
           <DetailPageHeader
-            leading={<ArtifactKindTile kind="site" />}
+            leading={
+              <AppAvatar
+                app={artifact}
+                workspaceId={workspaceId}
+                // As large as the tile it replaces.
+                size="lg"
+                className="size-10"
+                fallback={<ArtifactKindTile kind="site" />}
+              />
+            }
             title={artifact.title}
             chips={
               <>

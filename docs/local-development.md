@@ -196,7 +196,8 @@ Default URLs:
 - API health: `http://127.0.0.1:8000/healthz`
 - NATS monitor: `http://127.0.0.1:8222`
 - Object storage: Garage `http://127.0.0.1:3900` for fresh Docker/native projects,
-  or MinIO `http://127.0.0.1:9000` for existing/explicit MinIO projects
+  or MinIO `http://127.0.0.1:9000` for existing native MinIO data or
+  `OPENGENI_OBJECT_STORAGE_FIXTURE=minio`
 - Temporal gRPC: `127.0.0.1:7233`
 - Native Temporal UI: `http://127.0.0.1:8233`
 

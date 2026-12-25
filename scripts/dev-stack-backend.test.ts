@@ -28,7 +28,7 @@ async function resolveBackend(
     `#!/bin/sh
 [ "\${1:-}" = version ] || exit 99
 [ "\${2:-}" = --format ] || exit 99
-${dockerDelaySeconds ? `sleep ${dockerDelaySeconds}` : ""}
+${dockerDelaySeconds ? `exec sleep ${dockerDelaySeconds}` : ""}
 exit ${dockerExitCode}
 `,
   );

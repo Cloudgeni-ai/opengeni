@@ -112,6 +112,18 @@ test("pins win; projects split Site rows only when the rail shows projects", () 
   expect(placed.metadata._opengeniSiteOrigin).toBeDefined();
 });
 
+test("a Site row has the app's icon when the server lists one", () => {
+  const avatar = { kind: "icon", icon: "rocket", hue: 300 } as const;
+  const rows = railRoots(
+    buildPinnedRailSections([], new Date(), {
+      siteGroups: [siteGroup({ avatar }), siteGroup({ siteId: otherSiteId, title: "Budget" })],
+    }),
+  );
+  const origin = (id: string) => rows.find((row) => row.siteGroup?.siteId === id)?.siteGroup;
+  expect(origin(siteId)?.avatar).toEqual(avatar);
+  expect(origin(otherSiteId)).not.toHaveProperty("avatar");
+});
+
 test("Site rows are complete from the server and never depend on the open session", () => {
   const ordinary = session("ordinary", {
     metadata: {},

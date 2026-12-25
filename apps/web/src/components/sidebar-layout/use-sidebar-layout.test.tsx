@@ -18,7 +18,7 @@ mock.module("@opengeni/react/app/app-context", () => ({ useAppContext: () => con
 const { useSidebarLayout, resetSidebarLayoutCache, SIDEBAR_OPTIONS_WAIT_MS } =
   await import("./use-sidebar-layout");
 
-const { updatePin } = await import("@opengeni/react/app/lib/app-pins");
+const { updateAppAvatar, updatePin } = await import("@opengeni/react/app/lib/app-pins");
 
 registerDom();
 afterEach(() => {
@@ -151,12 +151,12 @@ describe("useSidebarLayout", () => {
       }
     });
 
-    test("a pin stays shown when the read after it fails", async () => {
+    test("a pin or icon stays shown when the read after it fails", async () => {
       let reads = 0;
       const client = {
         getSidebarLayout: mock(async () => {
           reads += 1;
-          if (reads === 2) throw new Error("synthetic failure");
+          if (reads === 2 || reads === 3) throw new Error("synthetic failure");
           return withApps("start", false, false);
         }),
         updateArtifactPin: mock(async () => ({})),
@@ -168,6 +168,17 @@ describe("useSidebarLayout", () => {
         await actRun(async () => updatePin(client, "w", { kind: "site", id: "app-1" }, true));
         expect(reads).toBe(2);
         expect(pins(hook.result.current.layout)).toEqual([true, false]);
+        const avatar = { kind: "emoji", emoji: "📈", hue: 150 } as const;
+        const saveIcon = { updateWorkspaceArtifactAvatar: async () => ({ artifact: { avatar } }) };
+        await actRun(
+          async () => void (await updateAppAvatar(saveIcon as never, "w", "app-1", avatar)),
+        );
+        expect(reads).toBe(3);
+        expect(hook.result.current.layout?.apps?.[0]).toEqual({
+          appId: "app-1",
+          pinned: true,
+          avatar,
+        });
         // Unpinned elsewhere since: the next read decides.
         await actRun(async () => hook.result.current.reload());
         expect(pins(hook.result.current.layout)).toEqual([false, false]);

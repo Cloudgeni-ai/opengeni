@@ -1,3 +1,4 @@
+import type { SessionAvatar } from "@opengeni/contracts";
 import type { EditableArtifactMaterializationFormat } from "./editable-artifact-resources";
 import type { RetainedArtifactReference } from "./types";
 
@@ -19,6 +20,8 @@ export type ArtifactCatalogItem = {
   status: "active" | "archived";
   /** Shared workspace pin; absent on older servers. Never grants content access. */
   pinned?: boolean;
+  /** Apps: how it looks in lists. Absent when it has none, and from older servers. */
+  avatar?: SessionAvatar;
   /** Sites, files and documents: "private" when only its owner (the viewer) can see it. */
   visibility?: "private" | "workspace";
   /** Files and documents: the viewer owns it, so they can share or limit it. */

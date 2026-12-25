@@ -77,6 +77,30 @@ test("a check reads only the Site's current version, and its history only when t
   }
 });
 
+test("an icon someone else set shows at the next check, without a new version", async () => {
+  const { client } = site();
+  let avatar: unknown;
+  const withAvatar = (detail: WorkspaceArtifactDetailResponse) =>
+    (avatar
+      ? { ...detail, artifact: { ...detail.artifact, avatar } }
+      : detail) as WorkspaceArtifactDetailResponse;
+  const icons = {
+    getWorkspaceArtifact: async () => withAvatar(await client.getWorkspaceArtifact()),
+    getWorkspaceArtifactCurrent: async () => ({ artifact: withAvatar(detailAt(4)).artifact }),
+  };
+  const hook = await renderHook(() => useSiteLiveVersion(icons, "space", "site"), undefined);
+  try {
+    await settle();
+    expect(hook.result.current.detail?.artifact.avatar).toBeUndefined();
+    avatar = { kind: "emoji", emoji: "📊", hue: 210 };
+    await actRun(() => hook.result.current.check());
+    await settle();
+    expect(hook.result.current.detail?.artifact.avatar).toEqual(avatar as never);
+  } finally {
+    await hook.unmount();
+  }
+});
+
 test("against a server without the cheap check, every check reads the history", async () => {
   const { state, client } = site();
   state.check = async () => {

@@ -8,7 +8,8 @@ import type {
 import type { OpenGeniSiteDataChange } from "@opengeni/sdk/site";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { useAppPinChanges, type AppPinChange } from "./app-pins";
+import { withAppChange, type AppChange } from "./app-change";
+import { useAppChanges } from "./app-pins";
 
 /** How soon an open Site view first checks for versions published elsewhere. */
 export const SITE_VERSION_POLL_MS = 5_000;
@@ -61,6 +62,7 @@ function headSignature(artifact: WorkspaceArtifact): string {
     artifact.title,
     artifact.status,
     artifact.pinned ?? null,
+    artifact.avatar ?? null,
     artifact.currentVersion?.id ?? null,
     artifact.updatedAt,
   ]);
@@ -73,19 +75,21 @@ function signature(detail: WorkspaceArtifactDetailResponse): string {
     artifact.title,
     artifact.status,
     artifact.pinned ?? null,
+    artifact.avatar ?? null,
     artifact.currentVersion?.id ?? null,
     detail.versions.map((version) => version.id),
     detail.events.map((event) => event.id),
   ]);
 }
 
-/** The Site with a pin the server just saved; unchanged where the server sends no pin. */
-function withPin(
+/** The Site with what the server just saved. */
+function withChange(
   detail: WorkspaceArtifactDetailResponse,
-  pinned: boolean,
+  change: AppChange,
 ): WorkspaceArtifactDetailResponse {
-  if (detail.artifact.pinned === undefined) return detail;
-  return { ...detail, artifact: { ...detail.artifact, pinned } };
+  // A server that sends no pin here keeps the page without one.
+  if (detail.artifact.pinned === undefined && change.pinned !== undefined) return detail;
+  return { ...detail, artifact: withAppChange(detail.artifact, change) };
 }
 
 function errorStatus(error: unknown): number | null {
@@ -115,7 +119,7 @@ export function useSiteLiveVersion(
   const [watch, setWatch] = useState<"live" | "reconnecting">("live");
   const [attempt, setAttempt] = useState(0);
   const read = useRef<() => void>(() => {});
-  const pinSaved = useRef<(change: AppPinChange) => void>(() => {});
+  const saved = useRef<(change: AppChange) => void>(() => {});
   const dataListeners = useRef(new Set<(change: OpenGeniSiteDataChange) => void>());
   useEffect(() => {
     const abort = new AbortController();
@@ -124,8 +128,8 @@ export function useSiteLiveVersion(
     let shown: string | null = null;
     let head: string | null = null;
     let latest: WorkspaceArtifactDetailResponse | null = null;
-    /** The last pin saved from this browser. */
-    let pin: AppPinChange | null = null;
+    /** The pins and icons saved from this browser, in order. */
+    const changes: AppChange[] = [];
     // An older server without the cheap check answers it 404 or 405.
     let cheap = typeof client.getWorkspaceArtifactCurrent === "function";
     let gone = false;
@@ -142,13 +146,13 @@ export function useSiteLiveVersion(
       }
     };
     const readDetail = async () => {
-      const pinBefore = pin;
+      const changesBefore = changes.length;
       const next = await client.getWorkspaceArtifact(workspaceId, siteId, {
         signal: abort.signal,
       });
       if (abort.signal.aborted) return;
-      // An answer that may be from before a pin was saved never brings the old one back.
-      show(pin && pin !== pinBefore ? withPin(next, pin.pinned) : next);
+      // An answer that may be from before a change was saved never brings the old value back.
+      show(changes.slice(changesBefore).reduce(withChange, next));
     };
     const changed = async (): Promise<boolean> => {
       if (!cheap || head === null || !client.getWorkspaceArtifactCurrent) return true;
@@ -220,9 +224,9 @@ export function useSiteLiveVersion(
       schedule();
     };
     read.current = () => void check(false);
-    pinSaved.current = (change) => {
-      pin = change;
-      if (latest) show(withPin(latest, change.pinned));
+    saved.current = (change) => {
+      changes.push(change);
+      if (latest) show(withChange(latest, change));
       void check(false);
     };
     void check(false);
@@ -258,7 +262,7 @@ export function useSiteLiveVersion(
       abort.abort();
       stopLive();
       read.current = () => {};
-      pinSaved.current = () => {};
+      saved.current = () => {};
       if (timer !== null) window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("online", onVisible);
@@ -266,8 +270,8 @@ export function useSiteLiveVersion(
     };
   }, [attempt, client, siteId, workspaceId]);
   const check = useCallback(() => read.current(), []);
-  useAppPinChanges(workspaceId, (change) => {
-    if (change.appId === siteId) pinSaved.current(change);
+  useAppChanges(workspaceId, (change) => {
+    if (change.appId === siteId) saved.current(change);
   });
   const retry = useCallback(() => setAttempt((value) => value + 1), []);
   const subscribeDataChanges = useCallback((listener: (change: OpenGeniSiteDataChange) => void) => {

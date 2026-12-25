@@ -146,7 +146,7 @@ describe("compiled CSS contract", () => {
     parsed.walkRules((rule) => {
       if (!rule.selector.includes('[hidden]:not([hidden="until-found"])')) return;
       rule.walkDecls("display", (decl) => {
-        hidden = decl.value === "none" && decl.important;
+        hidden = decl.value === "none" && decl.important === true;
       });
     });
     expect(hidden).toBe(true);

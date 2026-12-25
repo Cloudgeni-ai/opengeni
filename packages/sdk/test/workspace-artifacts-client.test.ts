@@ -119,6 +119,28 @@ test("Site audience changes go through the owner's visibility route", async () =
   expect(calls[0]!.actor).not.toBeNull();
 });
 
+test("an app's icon is set and removed by its own route", async () => {
+  const calls: { path: string; method: string | undefined; body: unknown }[] = [];
+  const client = new OpenGeniClient({
+    baseUrl: "https://fixture.invalid",
+    apiKey: "synthetic",
+    fetch: async (url, init) => {
+      const body = JSON.parse(String(init?.body));
+      calls.push({ path: new URL(String(url)).pathname, method: init?.method, body });
+      return Response.json({ artifact: { id: "site/one", avatar: body.avatar ?? undefined } });
+    },
+  });
+  const avatar = { kind: "emoji", emoji: "📊", hue: 210 } as const;
+  const set = await client.updateWorkspaceArtifactAvatar("space/one", "site/one", { avatar });
+  expect(set.artifact.avatar).toEqual(avatar);
+  await client.updateWorkspaceArtifactAvatar("space/one", "site/one", { avatar: null });
+  const path = "/v1/workspaces/space%2Fone/published-artifacts/site%2Fone/avatar";
+  expect(calls).toEqual([
+    { path, method: "PUT", body: { avatar } },
+    { path, method: "PUT", body: { avatar: null } },
+  ]);
+});
+
 test("a published file is deleted by its own route", async () => {
   const calls: { path: string; method: string | undefined; body: unknown }[] = [];
   const client = new OpenGeniClient({

@@ -9,6 +9,10 @@ type Update = {
   "exclude-paths"?: string[];
   schedule: { interval: string; day?: string; time?: string; timezone?: string };
   "open-pull-requests-limit"?: number;
+  groups?: Record<
+    string,
+    { "applies-to"?: string; patterns?: string[]; "update-types"?: string[] }
+  >;
   ignore?: { "dependency-name"?: string; "update-types"?: string[]; versions?: string[] }[];
 };
 
@@ -32,6 +36,25 @@ describe("Dependabot", () => {
     expect(bun.map((update) => update.schedule)).toEqual([
       { interval: "weekly", day: "sunday", time: "03:00", timezone: "Europe/Oslo" },
       { interval: "weekly", day: "saturday", time: "03:00", timezone: "Europe/Oslo" },
+    ]);
+  });
+
+  // A dependency joins the first group it matches, so the order matters.
+  test("keeps the patched Agents SDK out of the weekly root group", () => {
+    expect(Object.entries(bun[0]?.groups ?? {})).toEqual([
+      ["bun-security", { "applies-to": "security-updates", patterns: ["*"] }],
+      [
+        "bun-agents-sdk",
+        { "applies-to": "version-updates", patterns: ["@openai/agents*", "openai"] },
+      ],
+      [
+        "bun-minor-and-patch",
+        {
+          "applies-to": "version-updates",
+          patterns: ["*"],
+          "update-types": ["minor", "patch"],
+        },
+      ],
     ]);
   });
 

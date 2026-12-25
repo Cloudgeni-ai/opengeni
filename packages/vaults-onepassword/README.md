@@ -2,7 +2,7 @@
 
 The 1Password provider for Opengeni vaults. It implements `VaultProvider` from
 `@opengeni/vaults` on a 1Password service account, using the pinned
-`@1password/sdk` 0.5.0 (a WASM core of about 14 MB).
+`@1password/sdk` 0.6.0 (a WASM core of about 15 MB).
 
 Load it only with a dynamic `import()` from the API or the worker; nothing
 else may import it or the SDK (`test/import-guard.test.ts`).

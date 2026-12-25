@@ -124,9 +124,9 @@
     "sharp": "^0.35.6"
   },
   "devDependencies": {
-    "jszip": "^3.10.1",
+    "jszip": "^3.10.2",
     "tsup": "^8.5.0",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   },
   "engines": {
     "node": "^18.17.0 || ^20.3.0 || >=21.0.0"
