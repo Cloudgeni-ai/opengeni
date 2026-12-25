@@ -3,11 +3,15 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { AppContextValue } from "@opengeni/react/app/app-context";
 import type { DecisionCardsFixtureScenario } from "@opengeni/react/testing/decision-cards";
-import { pressCardsAtOnce } from "../../../../packages/react/test/decision-cards-in-place";
+import {
+  choicesOnScreen,
+  pressCardsAtOnce,
+} from "../../../../packages/react/test/decision-cards-in-place";
 import { actRun, registerDom, renderComponent } from "../../../../packages/react/test/render-hook";
 
 registerDom();
 pressCardsAtOnce();
+choicesOnScreen();
 const { createMemoryHistory, createRootRoute, createRouter, RouterProvider } =
   await import("@tanstack/react-router");
 const { AppContext } = await import("@opengeni/react/app/app-context");
@@ -149,7 +153,12 @@ const MERGE = "Merge the fix for messages that vanish when a phone loses signal?
 
 test("a question is answered on its card, and its chat gets the answer", async () => {
   const { chatAnswers, answers } = await open("question");
+  await until(() => named("Send answer").length > 0);
+  const send = () => named("Send answer")[0] as HTMLButtonElement;
+  // Nothing is picked or written, so there is nothing to send.
+  expect(send().disabled).toBe(true);
   await pick("The small one");
+  expect(send().disabled).toBe(false);
   await press("Send answer");
   await until(() => heading() === MERGE);
   expect(page().textContent).toContain("You: The small one");
@@ -157,6 +166,42 @@ test("a question is answered on its card, and its chat gets the answer", async (
   await until(() => chatAnswers.length === 1);
   expect(chatAnswers[0]).toMatchObject({ outcome: "answered" });
   expect(answers).toEqual([]);
+});
+
+test("where several may be picked and none has to be, none of them is an answer too", async () => {
+  const { chatAnswers } = await open("several");
+  await until(() => named("None of these").length > 0);
+  await pick("Search");
+  expect(named("None of these")).toEqual([]);
+  expect((named("Send answer")[0] as HTMLButtonElement).disabled).toBe(false);
+  await pick("Search");
+  await press("None of these");
+  await until(() => page().textContent!.includes("You: None of these"));
+  await until(() => chatAnswers.length === 1);
+  expect(chatAnswers[0]).toEqual({ outcome: "answered", answers: [] });
+});
+
+test("a choice's whole text stands on its card, and picking it moves nothing but the rows", async () => {
+  await open("texts");
+  await until(() => card().querySelector("[data-human-input-preview]") !== null);
+  const previews = [...card().querySelectorAll<HTMLElement>("[data-human-input-preview]")];
+  expect(previews).toHaveLength(3);
+  expect(previews[2]!.textContent).toEndWith("See you soon,\nThe board");
+  for (const each of previews) expect(each.className).not.toMatch(/max-h|overflow-(auto|y)/);
+  // A browser scrolls to a hidden radio that takes the focus. The nearest box it is placed
+  // against has to be the one that scrolls, or the card itself jumps and its buttons with it.
+  for (const radio of card().querySelectorAll<HTMLElement>("input[type=radio]")) {
+    expect(radio.closest("[class~=relative]")?.className).toContain("overflow-y-auto");
+  }
+  // Scrolled, what is gone above ends at a line under the chat's name.
+  const asked = card().querySelector<HTMLElement>("[data-human-input-request]")!;
+  const line = () => asked.parentElement!.className.includes("border-og-border");
+  expect(line()).toBe(false);
+  await actRun(() => {
+    asked.scrollTop = 40;
+    asked.dispatchEvent(new Event("scroll"));
+  });
+  expect(line()).toBe(true);
 });
 
 test("Undo brings the question back as it was, and nothing is sent", async () => {
@@ -454,7 +499,7 @@ test("what an agent went on without can still be changed, or left as it is", asy
   await actRun(() => store.change(chosen));
   await until(() => heading() === chosen.title);
   await pick("Session");
-  await press("Pick Session");
+  await press("Session");
   await until(() => heading() === MERGE);
   await until(() => answers.length === 1);
   const session = chosen.choices.find((each) => each.label === "Session")!;

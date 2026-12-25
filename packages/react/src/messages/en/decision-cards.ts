@@ -99,7 +99,8 @@ export const decisionCardsMessages = {
   "decisionCards.openPicture": "See large: {label}",
   "decisionCards.personSaid": "{name} said “{said}”",
   "decisionCards.personWhat": "{name}: {what}",
-  "decisionCards.pickLabel": "Pick {label}",
+  /** The button that answers with a choice: the choice's own words ("Buy it, pay by card"). */
+  "decisionCards.pickLabel": "{label}",
   "decisionCards.previousMonth": "Previous month",
   "decisionCards.priorityBecause": "Moved by an agent: {because}",
   "decisionCards.priorityIs": "Priority: {priority}",

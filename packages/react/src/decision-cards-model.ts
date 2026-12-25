@@ -34,6 +34,7 @@ import {
   type DecisionCardStorage,
 } from "./decision-cards-enabled";
 import type { OpenGeniText } from "./messages/runtime";
+import { notificationPlainText } from "./notification-text";
 import { settleEditConflict } from "./tool-review-conflict";
 import { settleToolReviewDraft } from "./tool-review-edit-model";
 import { dismissUnsentToolReview } from "./tool-review-unsent-model";
@@ -1606,6 +1607,19 @@ export function decisionCardYes(
     : { label: t("decisionCards.noAnswerYet"), move: null };
 }
 
+/**
+ * The choice that has to have been on screen before a swipe to the right (or
+ * its key) answers: the one it would send, or the first while none is picked.
+ * The button names its choice, so it never waits.
+ */
+export function decisionCardSwipeShows(
+  card: DecisionCardAsked,
+  choiceId: string | null,
+): string | null {
+  if (card.kind !== "decision") return null;
+  return (card.choices.find((each) => each.id === choiceId) ?? card.choices[0])?.id ?? null;
+}
+
 /** The way to say no, when the card has one. */
 export function decisionCardNo(
   card: DecisionCard,
@@ -1733,6 +1747,17 @@ export function decisionCardAdvice(
   }
   if (card.ifYouWait) rows.push({ label: t("decisionCards.ifYouWait"), value: card.ifYouWait });
   return rows;
+}
+
+/**
+ * What stands under a waiting card's title in the list: what waiting costs, or
+ * the card's text as one plain line, without the marks of its headings and
+ * quotes.
+ */
+export function decisionCardListLine(card: Pick<DecisionCard, "body" | "ifYouWait">): string {
+  if (card.ifYouWait !== null) return card.ifYouWait;
+  const unmarked = card.body.replace(/^[ \t]{0,3}(?:(?:>|#{1,6}(?=[ \t]))[ \t]*)+/gmu, "");
+  return notificationPlainText(unmarked).replace(/\s+/gu, " ").trim();
 }
 
 /** Above a card that came back: what was answered last time, and by whom. */

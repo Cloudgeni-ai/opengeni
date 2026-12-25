@@ -216,6 +216,13 @@ dates. Screens only draw it.
   they dismiss it. Where both don't fit, the next card waits behind it.
 - A press, a swipe or a key counts only on a card that had been in its place for
   600 ms when it began. The second half of a double press answers nothing.
+- A swipe to the right, or its key, sends a choice only once that choice has been
+  on screen. Until then it brings the choices into view. The button may answer at
+  once, because it names the choice (`decisionCardSwipeShows`). When the agent
+  changes the card, its choices have to be on screen anew.
+- On a question's card, "Send answer" is off until something is picked or written.
+  Where several may be picked and none has to be, it says "None of these" until
+  then, and sends an answer with nothing picked (`humanInputSaysNone`).
 - Words written on a card go along with whatever button answers it, and the line
   with Undo says both. A person who has written "only after the backup" and
   presses yes must not have said yes without it.
@@ -234,7 +241,10 @@ dates. Screens only draw it.
   waits. If somebody else decided first, or the agent changed the email, the
   person is told and keeps their words.
 - What isn't a card (finished replies, billing, notifications) stays one tap away
-  and says so above the cards. Nothing counts twice.
+  and says so above the cards. Nothing counts twice. An unread note an agent
+  called `time_sensitive` shows its title there, since it can't wait to be found.
+- A choice's `preview` stands in full on a question's card, and the card scrolls.
+  In a chat a long one scrolls in a box of its own, as before.
 
 The phone app's Inbox is the stack where cards are on
 (`packages/react-native/src/decision-cards/`, `apps/mobile/app/inbox.tsx`). A

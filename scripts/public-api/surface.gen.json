@@ -43283,6 +43283,7 @@
       "inboxResponseAttention": "value",
       "InboxSettings": "type",
       "InboxTidyPolicy": "type",
+      "inboxUrgentNote": "value",
       "InferenceFeatureAvailability": "type",
       "InferenceFeatureId": "type",
       "InitiatingHuman": "type",
@@ -45348,7 +45349,8 @@
       "inboxBadgeCount": "value",
       "inboxEntryNeedsYou": "value",
       "inboxHasUpdates": "value",
-      "inboxResponseAttention": "value"
+      "inboxResponseAttention": "value",
+      "inboxUrgentNote": "value"
     },
     "@opengeni/sdk/insights-usage": {
       "InsightsCall": "type",
@@ -48075,6 +48077,7 @@
       "decisionCardEarlierWords": "value",
       "DecisionCardInstead": "type",
       "decisionCardLastWords": "value",
+      "decisionCardListLine": "value",
       "DecisionCardLost": "type",
       "decisionCardLostWords": "value",
       "decisionCardMonth": "value",
@@ -48094,6 +48097,7 @@
       "decisionCardsUnsentWords": "value",
       "decisionCardSwipeAnswer": "value",
       "decisionCardSwipeHint": "value",
+      "decisionCardSwipeShows": "value",
       "decisionCardTime": "value",
       "decisionCardWay": "value",
       "DecisionCardWay": "type",
@@ -49489,6 +49493,8 @@
       "HumanInputAnswerDraft": "type",
       "HumanInputFormMessages": "type",
       "humanInputHeading": "value",
+      "humanInputNothingToSend": "value",
+      "humanInputSaysNone": "value",
       "initialDrafts": "value",
       "isActionableHumanInputRequest": "value",
       "isAgentMember": "value",

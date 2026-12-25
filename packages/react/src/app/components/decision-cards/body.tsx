@@ -293,7 +293,12 @@ function ChoiceRow(props: {
         )}
       />
       <span className="min-w-0 flex-1 break-words">
-        <span className="block text-[15px] leading-5 font-medium text-og-fg">{choice.label}</span>
+        <span
+          data-decision-choice={choice.id}
+          className="block text-[15px] leading-5 font-medium text-og-fg"
+        >
+          {choice.label}
+        </span>
         {suggested || choice.note ? (
           <span className="block text-[13px] leading-[18px] text-og-fg-muted">
             {suggested ? (

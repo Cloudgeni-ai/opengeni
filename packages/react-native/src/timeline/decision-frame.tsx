@@ -88,7 +88,7 @@ export function FramedDecision(props: {
     },
     [],
   );
-  const { more, onLayout, onScroll, onContentSizeChange } = useMoreBelow();
+  const { more, above, onLayout, onScroll, onContentSizeChange } = useMoreBelow();
   // Too early a touch goes to the scroller, which still scrolls.
   const touches = frame?.early ? "none" : "auto";
   /** The keyboard takes room from the page: the field being written in stays in sight. */
@@ -110,7 +110,14 @@ export function FramedDecision(props: {
     );
   };
   return (
-    <View style={{ flex: 1 }}>
+    <View
+      style={{
+        flex: 1,
+        // What is gone above ends at a line, as it does at the buttons below.
+        borderTopWidth: 1,
+        borderTopColor: above ? c.border : "transparent",
+      }}
+    >
       <ScrollView
         nestedScrollEnabled
         scrollEnabled={frame?.scrolls ?? true}
@@ -139,7 +146,7 @@ export function FramedDecision(props: {
           pointerEvents={touches}
           collapsable={false}
           onFocus={follow}
-          style={{ gap: 14, paddingHorizontal: 20, paddingTop: 14, paddingBottom: 20 }}
+          style={{ gap: 14, paddingHorizontal: 20, paddingTop: 5, paddingBottom: 20 }}
         >
           <CaretScrollProvider frame={view} reveal={reveal}>
             {props.children}

@@ -107,7 +107,7 @@ export function DecisionCardRequest(props: DecisionCardRequestProps) {
       nestedScrollEnabled
       scrollEnabled={scrolls}
       alwaysBounceVertical={false}
-      contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 14, paddingBottom: 20 }}
+      contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 6, paddingBottom: 20 }}
     >
       <InPlace style={{ alignItems: "flex-start", gap: 14 }}>
         <DecisionCardTitle>{card.title}</DecisionCardTitle>

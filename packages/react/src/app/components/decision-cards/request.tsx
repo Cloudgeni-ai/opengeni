@@ -29,7 +29,11 @@ const frame = (wide: boolean): DecisionFrame => {
   const pad = wide ? "px-7" : "px-5";
   return {
     surface: cn(
-      "@container/decision box-border min-h-0 w-full min-w-0 flex-1 overflow-y-auto overscroll-contain text-og-fg group-data-below/page:overflow-y-hidden",
+      // `relative`: the visually hidden radios scroll with their rows. Placed against the card
+      // instead, the browser scrolls the card itself to the one that takes the focus.
+      "@container/decision relative box-border min-h-0 w-full min-w-0 flex-1 overflow-y-auto overscroll-contain text-og-fg group-data-below/page:overflow-y-hidden",
+      // The rest of the distance to the chat's name stands above the line there.
+      "[&>header]:pt-[5px]",
       // The card's own sizes: 15 px to read, 13 px for labels.
       "[--og-font-size-sm:15px] [--og-line-height-sm:22px] [--og-font-size-xs:13px] [--og-line-height-xs:18px]",
     ),
@@ -38,6 +42,8 @@ const frame = (wide: boolean): DecisionFrame => {
     // The card's own panel (later, or a few words) takes the place of these buttons.
     footer: cn(
       "sticky bottom-0 z-[1] mt-auto shrink-0 border-t border-transparent bg-og-surface-1 pt-3 pb-1.5 transition-colors duration-[120ms]",
+      // At 150% a browser can place it a third of a pixel too high, and a dark line shows below.
+      "shadow-[0_1px_0_0_var(--og-color-surface-1)]",
       "group-data-[more=true]/request:border-og-border group-data-[panel=true]/card:hidden",
       // In line with the card's own buttons below them.
       wide ? pad : "px-4",
@@ -61,7 +67,7 @@ export type RequestBodyProps = {
 export default function RequestBody(props: RequestBodyProps) {
   const { wide } = useDecisionDeckHost();
   const around = useRef<HTMLDivElement>(null);
-  const more = useMoreBelow(
+  const { more, above } = useMoreBelow(
     useCallback(
       () =>
         around.current?.querySelector("[data-human-input-request], [data-og-tool-review]") ?? null,
@@ -74,7 +80,11 @@ export default function RequestBody(props: RequestBodyProps) {
       <div
         ref={around}
         data-more={more ? "true" : undefined}
-        className="group/request flex min-h-0 flex-1 flex-col"
+        className={cn(
+          "group/request flex min-h-0 flex-1 flex-col border-t transition-colors duration-[120ms]",
+          // What is gone above ends at a line, as it does at the buttons below.
+          above ? "border-og-border" : "border-transparent",
+        )}
       >
         {props.open.kind === "question" ? (
           <Question {...props} request={props.open.request} />

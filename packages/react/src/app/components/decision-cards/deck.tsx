@@ -22,6 +22,7 @@ import {
   decisionCardChoice,
   decisionCardNo,
   decisionCardSwipeHint,
+  decisionCardSwipeShows,
   decisionCardsUnsentWords,
   decisionCardWay,
   decisionCardYes,
@@ -47,6 +48,7 @@ import { useWindowBarTitle } from "../../../ui/window-bar-title";
 import { useAppContext } from "../../app-context";
 import { cn } from "../../lib/utils";
 import { DecisionCardView, loadRequestBody, type CardMode, type SwipeSide } from "./card";
+import { useChoicesSeen } from "./choices-seen";
 import { DecisionCardFooter, type DecisionCardPanel } from "./footer";
 import { DecisionDeckHostProvider } from "./host";
 import { createInPlace } from "./in-place";
@@ -357,6 +359,22 @@ export function DecisionDeck(props: DecisionDeckProps) {
     if (hasRequests) void loadRequestBody().catch(nothing);
   }, [hasRequests]);
 
+  const choices = useChoicesSeen(top, current, wide);
+  const shows =
+    current && !isRequestCard(current)
+      ? decisionCardSwipeShows(current, decisionCardChoice(current, stack))
+      : null;
+  /** What a swipe to the right, or its key, does until what it would send has been on screen. */
+  const showChoices =
+    shows === null || choices.seen(shows)
+      ? undefined
+      : () => {
+          // They move under the finger, so nothing there counts for a moment.
+          inPlace.begin();
+          reach();
+          choices.show(shows);
+        };
+
   const onKey = useRef(nothing as (event: KeyboardEvent) => void);
   onKey.current = (event) => {
     if (event.defaultPrevented || event.isComposing) return;
@@ -407,6 +425,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
     }
     if (key === "ArrowRight" || key === "ArrowLeft") {
       const right = key === "ArrowRight" || current.kind === "fyi";
+      if (right && showChoices) return run(showChoices);
       const move = right
         ? decisionCardYes(current, decisionCardChoice(current, stack), t).move
         : (decisionCardNo(current)?.move ?? null);
@@ -787,13 +806,16 @@ export function DecisionDeck(props: DecisionDeckProps) {
                     const swipes = !isRequestCard(card);
                     const yes = decisionCardYes(card, choiceId, t);
                     const no = swipes ? decisionCardNo(card) : null;
+                    const live = mode === "current";
+                    const first = live ? showChoices : undefined;
                     const right: SwipeSide =
-                      !swipes || !yes.move
+                      !swipes || !(yes.move || first)
                         ? null
                         : {
                             label: yes.label,
                             icon: "check",
-                            onAnswer: swipe(yes.move),
+                            onAnswer: yes.move ? swipe(yes.move) : () => false,
+                            first,
                           };
                     const left: SwipeSide = no
                       ? { label: no.label, icon: "x", onAnswer: swipe(no.move) }
@@ -801,7 +823,6 @@ export function DecisionDeck(props: DecisionDeckProps) {
                         card.kind === "fyi"
                         ? right
                         : null;
-                    const live = mode === "current";
                     return (
                       <DecisionCardView
                         key={card.id}

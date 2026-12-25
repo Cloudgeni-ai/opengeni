@@ -5767,6 +5767,10 @@
     }
     box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
   }
+:where(.og-root).shadow-\[0_1px_0_0_var\(--og-color-surface-1\)\],:where(.og-root) .shadow-\[0_1px_0_0_var\(--og-color-surface-1\)\] {
+    --tw-shadow: 0 1px 0 0 var(--tw-shadow-color, var(--og-color-surface-1));
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  }
 :where(.og-root).shadow-\[0_1px_2px_rgb\(0_0_0\/0\.2\)\],:where(.og-root) .shadow-\[0_1px_2px_rgb\(0_0_0\/0\.2\)\] {
     --tw-shadow: 0 1px 2px var(--tw-shadow-color, rgb(0 0 0/0.2));
     box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
@@ -13776,6 +13780,11 @@
 :where(.og-root).\[\&\>form\>header\]\:pt-4,:where(.og-root) .\[\&\>form\>header\]\:pt-4 {
     &>form>header {
       padding-top: calc(var(--spacing) * 4);
+    }
+  }
+:where(.og-root).\[\&\>header\]\:pt-\[5px\],:where(.og-root) .\[\&\>header\]\:pt-\[5px\] {
+    &>header {
+      padding-top: 5px;
     }
   }
 :where(.og-root).\[\&\>img\]\:size-full,:where(.og-root) .\[\&\>img\]\:size-full {

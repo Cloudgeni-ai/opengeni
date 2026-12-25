@@ -109,7 +109,7 @@ export {
   type NativeInboxClient,
   type NativeInboxListProps,
 } from "./inbox";
-export { nativeInboxHasUpdates } from "./inbox-state";
+export { nativeInboxHasUpdates, nativeInboxUrgentTitle } from "./inbox-state";
 export type { ButtonVariant } from "./controls";
 export { NativeMessageAttachments } from "./message-attachments";
 export { NativeImageViewer } from "./image-viewer";

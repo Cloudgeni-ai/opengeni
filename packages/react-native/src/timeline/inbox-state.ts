@@ -2,7 +2,7 @@
 // shared (the app's badge and its Inbox screen) and tested on its own.
 import type { ChatClient } from "@opengeni/sdk";
 import type { InboxEntry, ListInboxResponse, OpenGeniClient } from "@opengeni/sdk";
-import { inboxAttention, inboxBadgeCount, inboxHasUpdates } from "@opengeni/sdk";
+import { inboxAttention, inboxBadgeCount, inboxHasUpdates, inboxUrgentNote } from "@opengeni/sdk";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 
@@ -66,6 +66,13 @@ export function nativeInboxAttentionCount(
 /** Whether the Inbox shows its dot: unread notes, replies or notices, never counted. */
 export function nativeInboxHasUpdates(data: NativeInboxView | ListInboxResponse | null): boolean {
   return data ? inboxHasUpdates(nativeAttention(data)) : false;
+}
+
+/** The title of the newest unread note an agent called time-sensitive; null when there is none. */
+export function nativeInboxUrgentTitle(
+  data: NativeInboxView | ListInboxResponse | null,
+): string | null {
+  return data ? (inboxUrgentNote(data.items)?.title ?? null) : null;
 }
 
 function nativeAttention(data: NativeInboxView | ListInboxResponse) {

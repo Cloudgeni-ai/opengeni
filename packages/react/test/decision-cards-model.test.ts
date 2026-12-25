@@ -25,6 +25,7 @@ import {
   decisionCardCouldntWords,
   decisionCardAnsweredForYou,
   decisionCardLastWords,
+  decisionCardListLine,
   decisionCardLostWords,
   decisionCardMonth,
   decisionCardMoveWords,
@@ -1051,7 +1052,7 @@ describe("in the person's own words and calendar", () => {
     ];
     expect(decisionCardYes(card("a", { choices }), null, american).move).toBeNull();
     const suggested = card("a", { choices, suggestedChoiceId: "b" });
-    expect(decisionCardYes(suggested, null, american).label).toBe("Pick Green");
+    expect(decisionCardYes(suggested, null, american).label).toBe("Green");
     expect(decisionCardYes(suggested, "a", american).move).toEqual({
       kind: "answer",
       answer: "choice",
@@ -1153,7 +1154,7 @@ describe("what a card says about itself", () => {
     ];
     expect(decisionCardSwipeHint(card("a", { choices }), null, t)).toBe("");
     expect(decisionCardSwipeHint(card("a", { choices }), "b", t)).toBe(
-      "Swipe right for “Pick Green”, left for “No”",
+      "Swipe right for “Green”, left for “No”",
     );
     expect(decisionCardSwipeHint(card("a", { kind: "fyi", noLabel: null }), null, t)).toBe(
       "Swipe right for “Got it”",
@@ -1823,6 +1824,19 @@ describe("an answer an agent gave for the person", () => {
       "Couldn't bring it back. You can only read this chat.",
     ]);
   });
+});
+
+test("a card's line in the list is one plain line, without the marks of its text", () => {
+  const line = (over: Partial<DecisionCard>) => decisionCardListLine(card("a", over));
+  expect(line({ ifYouWait: "The offer ends.", body: "# Text" })).toBe("The offer ends.");
+  expect(
+    line({
+      ifYouWait: null,
+      body: "## What is new\n\n> **Faster** search\n> > and [a new page](https://example.com)",
+    }),
+  ).toBe("What is new Faster search and a new page");
+  // Neither a heading nor a quote.
+  expect(line({ ifYouWait: null, body: "#4 is done, 3 > 2" })).toBe("#4 is done, 3 > 2");
 });
 
 describe("the order, one workspace, and news", () => {
