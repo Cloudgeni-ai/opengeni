@@ -49,6 +49,7 @@ import {
   DecisionCardWho,
   type OpenDecisionCardPicture,
 } from "./body";
+import { useChoicesSeen } from "./choices-seen";
 import { InPlace, InPlaceProvider, useStandsStill } from "./in-place";
 import { DecisionCardPriorityButton } from "./priority";
 import { DecisionCardRequest } from "./request";
@@ -64,6 +65,8 @@ const EDGE_ON_CARD = 12;
 const SWIPE_SLOP = 10;
 /** How far it may go up or down before that; then it scrolls. */
 const SCROLL_SLOP = 12;
+/** Above and below what the card says. */
+const TOP = 18;
 /** How far a card gives when there is nothing to answer that way. */
 const RESISTANCE = 0.18;
 
@@ -151,6 +154,8 @@ export type DecisionCardViewProps = {
   swipes: boolean;
   yes: SwipeSide;
   no: SwipeSide;
+  /** Brings all of the card on screen. */
+  onReach: () => void;
   onReady: () => void;
   choiceId: string | null;
   onPick: (choiceId: string) => void;
@@ -243,7 +248,17 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   const dimmed = useAnimatedStyle(() => ({ opacity: lit.value }));
   const yesFlag = useAnimatedStyle(() => ({ opacity: flagShown(x.value) }));
   const noFlag = useAnimatedStyle(() => ({ opacity: flagShown(-x.value) }));
-  const { yes, no } = props;
+  const { no } = props;
+  const choices = useChoicesSeen({
+    card,
+    choiceId: props.choiceId,
+    whole: mode === "current" && props.scrolls,
+    from: TOP,
+    calm,
+  });
+  /** A swipe to the right brings up the choices until the one it would send has been there. */
+  const shows = props.swipes && choices.first !== null;
+  const yes = shows ? null : props.yes;
   const who = useAnimatedStyle(() => {
     const flagged = x.value > 0 ? yes !== null : no !== null;
     return {
@@ -254,6 +269,8 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   const [ready, setReady] = useState(false);
   const latest = useRef(props);
   latest.current = props;
+  const first = useRef(choices.first);
+  first.current = choices.first;
   const setAnswers = useCallback((now: boolean) => {
     setReady(now);
     if (now) latest.current.onReady();
@@ -262,6 +279,10 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   const dragged = useRef(props.card);
   const hold = useCallback(() => {
     dragged.current = latest.current.card;
+  }, []);
+  const showChoices = useCallback(() => {
+    if (!latest.current.scrolls) latest.current.onReach();
+    first.current?.();
   }, []);
   const answer = useCallback((to: "right" | "left", inFlight: boolean) => {
     const side = to === "right" ? latest.current.yes : latest.current.no;
@@ -282,7 +303,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   /** Whether a press counts now, and whether the swipe going on began when it did. */
   const still = useStandsStill(
     mode === "current",
-    `${card.revision}:${card.request?.round ?? 0}:${props.below ?? ""}`,
+    `${card.revision}:${card.request?.round ?? 0}:${props.below ?? ""}:${choices.shown}`,
   );
   const takes = useSharedValue(false);
   const counts = useSharedValue(false);
@@ -351,6 +372,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
           answers.value = false;
           if (!to || !leads) runOnJS(setAnswers)(false);
         }
+        if (shows && to === "right") runOnJS(showChoices)();
         if (!to || !leads) return settle();
         if (!calm) {
           const end = to === "right" ? gone.value : -gone.value;
@@ -360,7 +382,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
       });
     // The shared values never change.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
-  }, [answer, calm, hold, left, live, right, setAnswers]);
+  }, [answer, calm, hold, left, live, right, setAnswers, showChoices, shows]);
 
   // More text below the fold draws a line above the buttons.
   const { more, onContentSizeChange, onLayout, onScroll } = useMoreBelow();
@@ -429,10 +451,11 @@ export function DecisionCardView(props: DecisionCardViewProps) {
                 </>
               ) : (
                 <ScrollView
+                  ref={choices.scroller}
                   style={{ flex: 1 }}
                   contentContainerStyle={{
                     paddingHorizontal: 20,
-                    paddingTop: 18,
+                    paddingTop: TOP,
                     paddingBottom: 20,
                   }}
                   keyboardShouldPersistTaps="handled"
@@ -446,9 +469,13 @@ export function DecisionCardView(props: DecisionCardViewProps) {
                     // The tallest it has been: the keyboard shouldn't make pictures jump.
                     setViewHeight((before) => Math.max(before, height));
                     onLayout(event);
+                    choices.onView(height);
                   }}
                   onContentSizeChange={onContentSizeChange}
-                  onScroll={onScroll}
+                  onScroll={(event) => {
+                    onScroll(event);
+                    choices.onOffset(event.nativeEvent.contentOffset.y);
+                  }}
                 >
                   <InPlace style={{ gap: 14 }}>
                     <DecisionCardBody
@@ -459,6 +486,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
                       onPick={props.onPick}
                       onOpenPicture={props.onOpenPicture}
                       onPictureUrl={props.onPictureUrl}
+                      laidOut={choices.laidOut}
                       titleRef={props.titleRef}
                     />
                   </InPlace>

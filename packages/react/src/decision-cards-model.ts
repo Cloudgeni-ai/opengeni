@@ -1607,6 +1607,19 @@ export function decisionCardYes(
     : { label: t("decisionCards.noAnswerYet"), move: null };
 }
 
+/**
+ * The choice that has to have been on screen before a swipe to the right (or
+ * its key) answers: the one it would send, or the first while none is picked.
+ * The button names its choice, so it never waits.
+ */
+export function decisionCardSwipeShows(
+  card: DecisionCardAsked,
+  choiceId: string | null,
+): string | null {
+  if (card.kind !== "decision") return null;
+  return (card.choices.find((each) => each.id === choiceId) ?? card.choices[0])?.id ?? null;
+}
+
 /** The way to say no, when the card has one. */
 export function decisionCardNo(
   card: DecisionCard,

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { act, createElement, useState, type ReactNode } from "react";
+import { act, createElement, useImperativeHandle, useState, type ReactNode, type Ref } from "react";
 import {
   createDecisionCardsFixture,
   DECISION_CARDS_FIXTURE_SUBJECT,
@@ -53,10 +53,18 @@ type HostProps = {
   scrollEnabled?: boolean;
   scrollsToTop?: boolean;
   style?: unknown;
-  onLayout?: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
+  onLayout?: (event: {
+    nativeEvent: { layout: { width: number; height: number; y?: number } };
+  }) => void;
+  onScroll?: (event: unknown) => void;
+  ref?: Ref<{ scrollTo: (to: { y: number }) => void }>;
 };
 /** What asked how large it became. */
 const layouts = new WeakMap<Element, NonNullable<HostProps["onLayout"]>>();
+
+/** What scrolls, and where the app scrolled it to last. */
+const scrolls = new WeakMap<Element, (y: number) => void>();
+let scrolledTo: number | null = null;
 
 /** The gesture of each card on screen, by the element around it. */
 const pans = new WeakMap<Element, Pan>();
@@ -89,6 +97,33 @@ function host(tag: string) {
       props.children,
     );
   };
+}
+const Plain = host("div");
+function Scroller(props: HostProps) {
+  useImperativeHandle(props.ref, () => ({
+    scrollTo: ({ y }) => {
+      scrolledTo = y;
+    },
+  }));
+  return createElement(
+    "div",
+    {
+      "data-scroller": "",
+      ref: (node: Element | null) => {
+        if (!node || !props.onScroll) return;
+        scrolls.set(node, (y) =>
+          props.onScroll!({
+            nativeEvent: {
+              contentOffset: { x: 0, y },
+              contentSize: { width: 366, height: 1_000 },
+              layoutMeasurement: { width: 366, height: 400 },
+            },
+          }),
+        );
+      },
+    },
+    createElement(Plain, props),
+  );
 }
 const announced: string[] = [];
 /** Told when the app goes to the background or comes back. */
@@ -135,10 +170,14 @@ mock.module("react-native", () => {
     accessibilityLabel?: string;
     accessibilityRole?: string;
     accessibilityState?: { checked?: boolean };
+    onLayout?: HostProps["onLayout"];
   }) {
     return createElement(
       "button",
       {
+        ref: (node: Element | null) => {
+          if (node && props.onLayout) layouts.set(node, props.onLayout);
+        },
         type: "button",
         disabled: props.disabled,
         onClick: () => props.onPress?.(),
@@ -217,7 +256,7 @@ mock.module("react-native", () => {
       select: (options: Record<string, unknown>) => options[platform] ?? options.default,
     },
     Pressable,
-    ScrollView: host("div"),
+    ScrollView: Scroller,
     Share: { share: async () => ({}) },
     StatusBar: { currentHeight: 24 },
     TurboModuleRegistry: { get: () => ({ getConstants: () => ({ isEdgeToEdge: true }) }) },
@@ -490,6 +529,7 @@ beforeEach(() => {
   opened.length = 0;
   copied.length = 0;
   announced.length = 0;
+  scrolledTo = null;
   clearToolReviewDrafts();
   clearUnsentToolReviews();
 });
@@ -722,6 +762,73 @@ describe("the stack of decision cards on a phone", () => {
     await tap("Day by day");
     await flush(6_000);
     expect(fixture.answers.at(-1)).toMatchObject({ answer: "choice", choiceId: "b" });
+  });
+
+  /** Lays out the card on top: what shows of it, and where its choices are in it. */
+  const layOut = (
+    view: number,
+    group: [y: number, height: number],
+    rows: [y: number, height: number][],
+  ) =>
+    actRun(() => {
+      const tell = (node: Element, y: number, height: number) =>
+        layouts.get(node)!({ nativeEvent: { layout: { width: 326, y, height } } });
+      const choices = topCard().querySelector('[data-role="radiogroup"]')!;
+      tell(choices.closest("[data-scroller]")!.firstElementChild!, 0, view);
+      tell(choices, ...group);
+      choices
+        .querySelectorAll('[data-role="radio"]')
+        .forEach((row, index) => tell(row, ...rows[index]!));
+    });
+  const scrollCard = (y: number) =>
+    actRun(() => scrolls.get(topCard().querySelector("[data-scroller]")!)!(y));
+
+  const NIGHT = "Tonight at 03:00";
+
+  test("a swipe right brings up the choices until the one it would send has been on screen", async () => {
+    await open("choose");
+    // The second is under the fold: 18 to the card's words, 300 to the choices.
+    await layOut(
+      400,
+      [300, 120],
+      [
+        [0, 48],
+        [56, 64],
+      ],
+    );
+    await tap(`${NIGHT}, About 30 people online`);
+    // The button names it, so it may answer at once.
+    expect(button(NIGHT)!.disabled).toBe(false);
+    await drag(120);
+    await flush(6_000);
+    expect(fixture.answers).toEqual([]);
+    // Both, with room under them.
+    expect(scrolledTo).toBe(18 + 300 + 120 + 12 - 400);
+    await scrollCard(scrolledTo!);
+    await drag(120);
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([{ answer: "choice", choiceId: "night" }]);
+  });
+
+  test("with choices taller than the card, a swipe right brings up the one it would send", async () => {
+    await open("choose");
+    await layOut(
+      200,
+      [300, 400],
+      [
+        [0, 48],
+        [340, 60],
+      ],
+    );
+    await tap(`${NIGHT}, About 30 people online`);
+    await drag(120);
+    expect(scrolledTo).toBe(18 + 300 + 340 + 60 + 12 - 200);
+    // Scrolled past on the way counts: it has been there.
+    await scrollCard(scrolledTo!);
+    await scrollCard(0);
+    await drag(120);
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([{ answer: "choice", choiceId: "night" }]);
   });
 
   test("written words are sent as they are, and stay on the card until then", async () => {
@@ -1088,7 +1195,10 @@ describe("questions and approvals in the stack on a phone", () => {
   test("a question is answered on its card, and its chat gets the answer", async () => {
     await open("question");
     expect(topCard().textContent).toContain(SERVER);
+    // Nothing is picked or written, so there is nothing to send.
+    expect(button("Send answer")!.disabled).toBe(true);
     await tap("The small one");
+    expect(button("Send answer")!.disabled).toBe(false);
     await tap("Send answer");
     expect(topCard().textContent).toContain(MERGE);
     expect(text()).toContain("You: The small one");

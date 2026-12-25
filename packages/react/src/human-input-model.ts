@@ -284,6 +284,27 @@ export function emptyDraft(): HumanInputAnswerDraft {
   return { values: [], other: "", otherSelected: false };
 }
 
+/**
+ * Whether the button that sends the answers, or goes on to the next question,
+ * has nothing to go on with yet: the question on screen needs an answer, or on
+ * the last one nothing was picked or written at all. A secret's field says
+ * itself what it is missing.
+ */
+export function humanInputNothingToSend(
+  questions: readonly HumanInputQuestion[],
+  drafts: Record<string, HumanInputAnswerDraft>,
+  step: number,
+): boolean {
+  const empty = (question: HumanInputQuestion) => {
+    if (question.kind === "secret") return false;
+    const { other, otherSelected, values } = drafts[question.id] ?? emptyDraft();
+    return !(otherSelected && other.trim()) && !values.some((value) => value.trim());
+  };
+  const shown = questions[step];
+  if (shown?.required && empty(shown)) return true;
+  return step === questions.length - 1 && questions.every(empty);
+}
+
 export function formatDeadline(t: OpenGeniText, value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;

@@ -49,6 +49,8 @@ export type SwipeSide = {
   icon: "check" | "x";
   /** `card` as it was when the finger took hold of it; false when it answers nothing. */
   onAnswer: (card: DecisionCard) => boolean;
+  /** What it does instead, until what it would send has been on screen. */
+  first?: (() => void) | undefined;
 } | null;
 
 const AWAY: Record<DecisionCardWay, string> = {
@@ -205,6 +207,8 @@ type Drag = {
 
 export function DecisionCardView(props: DecisionCardViewProps) {
   const { card, enter, inPlace, mode, way } = props;
+  /** What a swipe to the right answers now. */
+  const yes = props.yes?.first ? null : props.yes;
   const { wide } = useDecisionDeckHost();
   const root = useRef<HTMLElement | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -224,7 +228,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   const place = (dx: number) => {
     const node = root.current;
     if (!node) return;
-    const side = dx > 0 ? props.yes : props.no;
+    const side = dx > 0 ? yes : props.no;
     const shown = side ? dx : dx * RESISTANCE;
     const span = DECISION_CARD_SWIPE_ANSWER_SHOWN - DECISION_CARD_SWIPE_NAME_GONE;
     const past = (Math.abs(dx) - DECISION_CARD_SWIPE_NAME_GONE) / span;
@@ -325,7 +329,8 @@ export function DecisionCardView(props: DecisionCardViewProps) {
     setDragging(false);
     const speed = now.dx / Math.max(1, event.timeStamp - now.at);
     const to = cancelled ? null : decisionCardSwipeAnswer(now.dx, speed);
-    const side = to === "right" ? props.yes : to === "left" ? props.no : null;
+    const side = to === "right" ? yes : to === "left" ? props.no : null;
+    if (to === "right") props.yes?.first?.();
     if (!side?.onAnswer(now.card)) place(0);
   };
 
@@ -376,7 +381,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
           : "transition-[transform,scale] duration-[240ms] ease-og-out",
       )}
     >
-      <Flag side="right" swipe={props.yes} ready={ready} />
+      <Flag side="right" swipe={yes} ready={ready} />
       <Flag side="left" swipe={props.no} ready={ready} />
       <div
         className={cn(

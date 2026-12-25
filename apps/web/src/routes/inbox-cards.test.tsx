@@ -2,11 +2,15 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import type { ReactNode } from "react";
 import type { InboxItem } from "@opengeni/sdk";
 import type { AppContextValue } from "@opengeni/react/app/app-context";
-import { pressCardsAtOnce } from "../../../../packages/react/test/decision-cards-in-place";
+import {
+  choicesOnScreen,
+  pressCardsAtOnce,
+} from "../../../../packages/react/test/decision-cards-in-place";
 import { actRun, registerDom, renderComponent } from "../../../../packages/react/test/render-hook";
 
 registerDom();
 pressCardsAtOnce();
+const screen = choicesOnScreen();
 const { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } =
   await import("@tanstack/react-router");
 const { AppContext } = await import("@opengeni/react/app/app-context");
@@ -144,6 +148,11 @@ async function until(what: () => boolean) {
 /** The card on screen, by its question. */
 const current = () =>
   document.querySelector('[data-decision-card][data-mode="current"] h2')?.textContent ?? null;
+
+/** What letting go to the right would answer. */
+const flag = () =>
+  document.querySelector('[data-decision-card][data-mode="current"] > .left-3\\.5')?.textContent ??
+  null;
 
 const button = (label: string) =>
   [...document.querySelectorAll<HTMLButtonElement>("button")].find(
@@ -437,6 +446,56 @@ test("the arrows look through the cards, and a digit picks a choice", async () =
     await until(() => view.answers.length === 1);
     expect(view.answers[0]).toMatchObject({ answer: "choice", choiceId: "b" });
   } finally {
+    await view.unmount();
+  }
+});
+
+test("a swipe or its key answers with a choice only once that choice has been on screen", async () => {
+  const view = await open();
+  const scrolled = spyOn(Element.prototype, "scrollBy").mockImplementation(() => undefined);
+  try {
+    screen.below.add("a");
+    await key("j");
+    expect(current()).toBe(USAGE);
+    // It gives a little and says nothing, and the choices come up instead.
+    await pull(140);
+    expect(flag()).toBeNull();
+    await point("pointerup", 290);
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    await key("ArrowRight");
+    expect(scrolled).toHaveBeenCalledTimes(2);
+    expect(current()).toBe(USAGE);
+    // The button names its choice, and a no has nothing to see first.
+    expect(button("What's left")?.disabled).toBe(false);
+    await actRun(() => screen.scroll());
+    await pull(140);
+    expect(flag()).toBe("What's left");
+    await point("pointerup", 290);
+    expect(current()).not.toBe(USAGE);
+    await leavePage();
+    await until(() => view.answers.length === 1);
+    expect(view.answers[0]).toMatchObject({ answer: "choice", choiceId: "a" });
+  } finally {
+    scrolled.mockRestore();
+    await view.unmount();
+  }
+});
+
+test("picked with a digit, a choice further down is shown before the arrow sends it", async () => {
+  const view = await open();
+  const scrolled = spyOn(Element.prototype, "scrollBy").mockImplementation(() => undefined);
+  try {
+    screen.below.add("b");
+    await key("j");
+    await key("2");
+    await key("ArrowRight");
+    expect(current()).toBe(USAGE);
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    await actRun(() => screen.scroll());
+    await key("ArrowRight");
+    expect(current()).not.toBe(USAGE);
+  } finally {
+    scrolled.mockRestore();
     await view.unmount();
   }
 });

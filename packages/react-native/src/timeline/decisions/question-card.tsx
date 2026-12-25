@@ -6,6 +6,7 @@ import {
   answersFromDrafts,
   defaultHumanInputFormMessages,
   emptyDraft,
+  humanInputNothingToSend,
   humanInputAgentMayDecide,
   humanInputHeading,
   initialDrafts,
@@ -465,7 +466,8 @@ function HumanInputForm({
                     : messages.submit
             }
             busy={last && busy}
-            disabled={busy}
+            // On a card a press that sends nothing looks like one that did.
+            disabled={busy || (framed && humanInputNothingToSend(questions, drafts, current))}
             onPress={last ? send : next}
           />
         )

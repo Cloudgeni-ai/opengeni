@@ -2,9 +2,11 @@
 // the clock as it is: the second half of a double press answers nothing.
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { AppContextValue } from "@opengeni/react/app/app-context";
+import { choicesOnScreen } from "../../../../packages/react/test/decision-cards-in-place";
 import { actRun, registerDom, renderComponent } from "../../../../packages/react/test/render-hook";
 
 registerDom();
+choicesOnScreen();
 const { createMemoryHistory, createRootRoute, createRouter, RouterProvider } =
   await import("@tanstack/react-router");
 const { AppContext } = await import("@opengeni/react/app/app-context");

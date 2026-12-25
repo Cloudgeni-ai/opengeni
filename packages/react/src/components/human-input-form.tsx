@@ -34,6 +34,7 @@ import {
   choiceOffersOther,
   defaultHumanInputFormMessages,
   humanInputAgentMayDecide,
+  humanInputNothingToSend,
   mergeHumanInputFormMessages,
   emptyDraft,
   initialDrafts,
@@ -960,7 +961,11 @@ function HumanInputRequestForm({
                 decides={
                   multi && step < lastStep ? ["next", request.id, step] : ["send", request.id]
                 }
-                disabled={busy}
+                // On a card a press that sends nothing looks like one that did.
+                disabled={
+                  busy ||
+                  (frame !== null && humanInputNothingToSend(request.questions, drafts, step))
+                }
                 busy={busy}
               >
                 {busy

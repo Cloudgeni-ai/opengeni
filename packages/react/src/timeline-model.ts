@@ -121,6 +121,7 @@ export {
   defaultHumanInputFormMessages,
   mergeHumanInputFormMessages,
   emptyDraft,
+  humanInputNothingToSend,
   formatDeadline,
   humanInputAgentMayDecide,
   humanInputHeading,

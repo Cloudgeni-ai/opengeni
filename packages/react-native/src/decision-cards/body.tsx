@@ -35,8 +35,10 @@ import {
   Text,
   useWindowDimensions,
   View,
+  type LayoutRectangle,
   type TextStyle,
 } from "react-native";
+import type { ChoicesLaidOut } from "./choices-seen";
 import { useOpenNativeLink } from "../links";
 import { Icon } from "../timeline/icon";
 import { LabelText } from "../timeline/label-text";
@@ -520,6 +522,7 @@ function ChoiceRow(props: {
   suggested: boolean;
   on: boolean;
   boxed: boolean;
+  onLayout: (box: LayoutRectangle) => void;
   onPick: () => void;
 }) {
   const theme = useNativeTimelineTheme();
@@ -533,6 +536,7 @@ function ChoiceRow(props: {
       accessibilityState={{ checked: on }}
       accessibilityLabel={[choice.label, suggested, choice.note].filter(Boolean).join(", ")}
       onPress={props.onPick}
+      onLayout={(event) => props.onLayout(event.nativeEvent.layout)}
       style={({ pressed }) => ({
         minHeight: 48,
         flexDirection: "row",
@@ -636,9 +640,11 @@ export function DecisionCardBody(props: {
   onPick: (choiceId: string) => void;
   onOpenPicture: OpenDecisionCardPicture;
   onPictureUrl: (fileId: string, url: string) => void;
+  /** Told where the choices are. */
+  laidOut: ChoicesLaidOut;
   titleRef?: Ref<ComponentRef<typeof Text>> | undefined;
 }) {
-  const { card, choiceId } = props;
+  const { card, choiceId, laidOut } = props;
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
@@ -673,11 +679,18 @@ export function DecisionCardBody(props: {
         </Columns>
       ) : null}
       {card.choices.length > 0 ? (
-        <View accessibilityRole="radiogroup">
+        <View
+          accessibilityRole="radiogroup"
+          onLayout={(event) => laidOut.onGroup(event.nativeEvent.layout)}
+        >
           {pictured ? (
             <Columns>
               {card.choices.map((choice) => (
-                <View key={choice.id} style={{ ...column(card.choices.length), gap: 8 }}>
+                <View
+                  key={choice.id}
+                  onLayout={(event) => laidOut.onCell(choice.id, event.nativeEvent.layout)}
+                  style={{ ...column(card.choices.length), gap: 8 }}
+                >
                   {choice.picture ? (
                     <Picture
                       card={card}
@@ -692,6 +705,7 @@ export function DecisionCardBody(props: {
                     choice={choice}
                     suggested={choice.id === card.suggestedChoiceId}
                     boxed={false}
+                    onLayout={(box) => laidOut.onRow(choice.id, box)}
                     on={choice.id === choiceId}
                     onPick={() => props.onPick(choice.id)}
                   />
@@ -706,6 +720,7 @@ export function DecisionCardBody(props: {
                   choice={choice}
                   suggested={choice.id === card.suggestedChoiceId}
                   boxed
+                  onLayout={(box) => laidOut.onCell(choice.id, box)}
                   on={choice.id === choiceId}
                   onPick={() => props.onPick(choice.id)}
                 />

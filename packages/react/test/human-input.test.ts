@@ -15,7 +15,7 @@ import {
 import type { SessionHumanInputRequest } from "@opengeni/sdk";
 import { registerDom, renderComponent, type RenderedComponent } from "./render-hook";
 import { createOpenGeniText } from "../src/messages/runtime";
-import { secretAnswerLabel } from "../src/human-input-model";
+import { humanInputNothingToSend, secretAnswerLabel } from "../src/human-input-model";
 
 const englishText = createOpenGeniText();
 
@@ -192,6 +192,28 @@ describe("structured human-input projection", () => {
       ]),
     ).toEqual([]);
   });
+});
+
+test("there is nothing to send until something is picked or written", () => {
+  const ask = (id: string, kind: "text" | "single_select" | "secret", required: boolean) =>
+    ({ id, kind, required, prompt: id, options: [] }) as unknown as HumanInputQuestion;
+  const draft = (over: object) => ({ values: [], other: "", otherSelected: false, ...over });
+  const one = [ask("a", "single_select", false)];
+  expect(humanInputNothingToSend(one, {}, 0)).toBe(true);
+  expect(humanInputNothingToSend(one, { a: draft({ values: ["x"] }) }, 0)).toBe(false);
+  expect(humanInputNothingToSend(one, { a: draft({ otherSelected: true, other: " " }) }, 0)).toBe(
+    true,
+  );
+  expect(humanInputNothingToSend(one, { a: draft({ otherSelected: true, other: "z" }) }, 0)).toBe(
+    false,
+  );
+  // One that may be left out doesn't stop the way to the next.
+  const two = [ask("a", "text", false), ask("b", "text", true)];
+  expect(humanInputNothingToSend(two, {}, 0)).toBe(false);
+  expect(humanInputNothingToSend(two, { a: draft({ values: ["x"] }) }, 1)).toBe(true);
+  expect(humanInputNothingToSend(two, { b: draft({ values: ["x"] }) }, 1)).toBe(false);
+  // What a secret holds is never drafted; its field says what is missing.
+  expect(humanInputNothingToSend([ask("a", "secret", true)], {}, 0)).toBe(false);
 });
 
 describe("answersFromDrafts", () => {

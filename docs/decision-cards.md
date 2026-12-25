@@ -216,6 +216,10 @@ dates. Screens only draw it.
   they dismiss it. Where both don't fit, the next card waits behind it.
 - A press, a swipe or a key counts only on a card that had been in its place for
   600 ms when it began. The second half of a double press answers nothing.
+- A swipe to the right, or its key, sends a choice only once that choice has been
+  on screen. Until then it brings the choices into view. The button may answer at
+  once, because it names the choice (`decisionCardSwipeShows`).
+- On a question's card, "Send answer" is off until something is picked or written.
 - Words written on a card go along with whatever button answers it, and the line
   with Undo says both. A person who has written "only after the backup" and
   presses yes must not have said yes without it.

@@ -3,11 +3,15 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { AppContextValue } from "@opengeni/react/app/app-context";
 import type { DecisionCardsFixtureScenario } from "@opengeni/react/testing/decision-cards";
-import { pressCardsAtOnce } from "../../../../packages/react/test/decision-cards-in-place";
+import {
+  choicesOnScreen,
+  pressCardsAtOnce,
+} from "../../../../packages/react/test/decision-cards-in-place";
 import { actRun, registerDom, renderComponent } from "../../../../packages/react/test/render-hook";
 
 registerDom();
 pressCardsAtOnce();
+choicesOnScreen();
 const { createMemoryHistory, createRootRoute, createRouter, RouterProvider } =
   await import("@tanstack/react-router");
 const { AppContext } = await import("@opengeni/react/app/app-context");
@@ -149,7 +153,12 @@ const MERGE = "Merge the fix for messages that vanish when a phone loses signal?
 
 test("a question is answered on its card, and its chat gets the answer", async () => {
   const { chatAnswers, answers } = await open("question");
+  await until(() => named("Send answer").length > 0);
+  const send = () => named("Send answer")[0] as HTMLButtonElement;
+  // Nothing is picked or written, so there is nothing to send.
+  expect(send().disabled).toBe(true);
   await pick("The small one");
+  expect(send().disabled).toBe(false);
   await press("Send answer");
   await until(() => heading() === MERGE);
   expect(page().textContent).toContain("You: The small one");
