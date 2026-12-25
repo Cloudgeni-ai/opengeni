@@ -3189,7 +3189,9 @@ connections and continuation remain separate. Other providers are unchanged.
 See [design and live measurements](design/codex-cache-affinity.md).
 Each worker process keeps one socket per conversation and handshake identity;
 concurrent cold callers share one handshake and credential changes retire the
-old idle connection. Only explicitly scoped main-turn requests own that pool,
+old idle connection. So does a change of model: a provider can keep answering
+with the model a connection first carried, whatever a later request names, so a
+connection carries requests for one model only. Only explicitly scoped main-turn requests own that pool,
 including on Codex: a session-affinity header alone is not socket ownership.
 Titles explicitly leave the main conversation scope and use HTTP with unchanged
 authentication, affinity, request content and custody. They cannot retire a
