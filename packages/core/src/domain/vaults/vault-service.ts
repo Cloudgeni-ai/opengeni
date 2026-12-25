@@ -1228,6 +1228,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
   async function agentItemByReference(
     principal: SecretPrincipal,
     raw: string,
+    options: { wholeItem?: boolean } = {},
   ): Promise<{
     itemId: string;
     fieldId: string | null;
@@ -1237,7 +1238,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
     actingSubjectId: string | null;
   }> {
     const { reference, candidates, meta } = await agentReferenceCandidates(principal, raw);
-    const outcome = chooseSecretCandidate(reference, candidates, meta);
+    const outcome = chooseSecretCandidate(reference, candidates, meta, options);
     if ("failure" in outcome) throw new SecretReferenceError([outcome.failure], null);
     return {
       itemId: outcome.candidate.itemId,
@@ -1265,7 +1266,9 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
     if (isOwnVault(vault)) return;
     if (vault.ownerKind === "task" && item.createdBySubjectId !== null) {
       const reference = formatSecretReference({ itemId });
-      const { actingSubjectId } = await agentItemByReference(principal, reference);
+      const { actingSubjectId } = await agentItemByReference(principal, reference, {
+        wholeItem: true,
+      });
       if (item.createdBySubjectId === actingSubjectId) return;
     }
     throw ownLoginsOnly();
@@ -1990,7 +1993,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
 
     async moveForAgent(principal, input, grant) {
       const context = principalContext(principal);
-      const target = await agentItemByReference(principal, input.reference);
+      const target = await agentItemByReference(principal, input.reference, { wholeItem: true });
       const vault = await agentVault(principal, input.toVault);
       if (!mayChangeEveryReachableVault(grant) && !isOwnVault(vault)) throw ownLoginsOnly();
       await requireAgentItemChange(principal, grant, target.itemId);
@@ -2038,7 +2041,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
         principal,
         input.reference,
       );
-      const outcome = chooseSecretCandidate(reference, candidates, meta);
+      const outcome = chooseSecretCandidate(reference, candidates, meta, { wholeItem: true });
       if ("failure" in outcome) {
         // Erase asked for an item this chat created and archived already: say
         // so, instead of not found. Archiving an archived item changes
