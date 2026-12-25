@@ -1566,12 +1566,12 @@ describe("questions and approvals in the stack on a phone", () => {
   const MY_VERSION = [{ decision: "approve", edits: { fields: { body: [{ text: MINE }] } } }];
 
   test("access allowed in the chat isn't asked for again, and the person's version is what goes out", async () => {
-    let allowed = false;
+    let connected = false;
     await openApproval((client) => {
       const read = client.getToolActionReview.bind(client);
-      client.getToolActionReview = async (...asked) => ({
-        ...(await read(...asked)),
-        ...(allowed ? {} : { accessNeeded: NEEDS_GMAIL }),
+      client.getToolActionReview = async (...args) => ({
+        ...(await read(...args)),
+        ...(connected ? {} : { accessNeeded: NEEDS_GMAIL }),
       });
     });
     await tap("Edit");
@@ -1581,7 +1581,7 @@ describe("questions and approvals in the stack on a phone", () => {
     expect(opened).toEqual([fixtureId("approval")]);
     expect(fixture.chatAnswers).toEqual([]);
     // Back from the chat: the stack stood behind it all along.
-    allowed = true;
+    connected = true;
     await tap(APPROVE);
     await flush(6_000);
     expect(opened).toHaveLength(1);
