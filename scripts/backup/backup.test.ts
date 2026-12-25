@@ -31,7 +31,7 @@ import {
   tableLines,
   tablesCheck,
 } from "./tables";
-import { fanout, ordered as joinInOrder, run as runCommands } from "./process";
+import { concatenate, fanout, ordered as joinInOrder, run as runCommands } from "./process";
 import { parseRelationSizes, recordMetrics, renderMetrics } from "./metrics";
 
 const config: BackupConfig = parseConfig({
@@ -396,6 +396,48 @@ test("a failed consumer stops every running range read at once", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+test("a writer cut off by a reader that has all it needs is not a failure, however it ends", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "opengeni-concatenate-"));
+  const output = join(directory, "output");
+  const sh = (script: string) => ({ binary: "sh", args: ["-c", script] });
+  const consumer = { binary: "sh", args: ["-c", 'cat > "$1"', "sh", output] };
+  // Like restic: a failed write to its output is an ordinary error exit, not SIGPIPE.
+  const endless = sh("trap '' PIPE; cat /dev/zero; exit 1");
+  const last = [sh("printf last")];
+  try {
+    await concatenate(
+      [[{ ...endless, outputMayClose: true }, sh("head -c 5 | tr '\\0' a")], last],
+      consumer,
+    );
+    expect(readFileSync(output, "utf8")).toBe("aaaaalast");
+    await concatenate(
+      [[{ ...sh("cat /dev/zero"), outputMayClose: true }, sh("head -c 5 | tr '\\0' b")], last],
+      consumer,
+    );
+    expect(readFileSync(output, "utf8")).toBe("bbbbblast");
+
+    // Only a command that allows it, and only once its reader has left.
+    await expect(concatenate([[endless, sh("head -c 5")], last], consumer)).rejects.toThrow(
+      "sh failed (1)",
+    );
+    await expect(
+      concatenate(
+        [[{ ...sh("printf partial; exit 4"), outputMayClose: true }, sh("cat")], last],
+        consumer,
+      ),
+    ).rejects.toThrow("sh failed (4)");
+    // The reader's own failure still counts.
+    await expect(
+      concatenate(
+        [[{ ...endless, outputMayClose: true }, sh("head -c 5 >/dev/null; exit 3")], last],
+        consumer,
+      ),
+    ).rejects.toThrow("sh failed (3)");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("ordered joins outputs in order, pauses waiting ones at the limit, and fails on any failed part", async () => {
   const read = async (stream: NodeJS.ReadableStream) => {
     const chunks: Buffer[] = [];

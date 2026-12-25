@@ -14,8 +14,8 @@ export type Command = {
   input?: Buffer;
   /**
    * In a pipeline: the next command may stop reading once it has what it needs,
-   * so this command ending on a closed output is not a failure. The next
-   * command's own exit status still decides the result.
+   * so this command failing after its output was closed is not a failure. The
+   * next command's own exit status still decides the result.
    */
   outputMayClose?: boolean;
 };
@@ -102,9 +102,14 @@ async function settle(
  * it has parsed what it needs (pg_restore stops after the last archive block),
  * so a closed input only stops copying to that reader. When every reader has
  * left while the writer still has data, the writer's output is closed, so it
- * fails on its next write instead of blocking.
+ * fails on its next write instead of blocking; `closing` runs just before that.
  */
-async function distribute(from: Readable, to: Writable[], end = true): Promise<void> {
+async function distribute(
+  from: Readable,
+  to: Writable[],
+  end = true,
+  closing: () => void = () => undefined,
+): Promise<void> {
   for (const reader of to) reader.on("error", () => undefined);
   const open = () => to.filter((reader) => !reader.destroyed && !reader.writableEnded);
   const drained = (reader: Writable) =>
@@ -119,6 +124,7 @@ async function distribute(from: Readable, to: Writable[], end = true): Promise<v
     for await (const chunk of from) {
       const readers = open();
       if (readers.length === 0) {
+        closing();
         from.destroy();
         return;
       }
@@ -316,20 +322,20 @@ export async function concatenate(parts: Command[][], consumer: Command): Promis
       const children = part.map(start);
       all.push(...children);
       send(children[0]!, part[0]!);
+      // Writers whose output was closed because the next command stopped reading.
+      // How such a writer ends depends on timing: SIGPIPE, or its own error exit
+      // when a blocked write is reset instead.
+      const closed = new Set<number>();
       const steps: Promise<unknown>[] = children.map((child, i) =>
         exited(child, part[i]!).catch((error: unknown) => {
-          if (
-            part[i]!.outputMayClose &&
-            i < children.length - 1 &&
-            error instanceof CommandError &&
-            error.signal === "SIGPIPE"
-          )
-            return;
+          if (part[i]!.outputMayClose && closed.has(i)) return;
           throw error;
         }),
       );
       for (let i = 0; i < children.length - 1; i++)
-        steps.push(distribute(children[i]!.stdout!, [children[i + 1]!.stdin!]));
+        steps.push(
+          distribute(children[i]!.stdout!, [children[i + 1]!.stdin!], true, () => closed.add(i)),
+        );
       steps.push(distribute(children.at(-1)!.stdout!, [sink.stdin!], false));
       await Promise.all(steps);
       if (sink.stdin!.destroyed) throw new CommandError(consumer.binary, null, "input closed");
