@@ -55,7 +55,7 @@ export function skillInstallRefusal(error: unknown): HTTPException | null {
     message: error.message.startsWith("Organization Skill changes require")
       ? "This Skill belongs to the whole organization. Only an owner or admin of the organization can install another version."
       : error.message.startsWith("Learning is Off")
-        ? "Agent learning is off for Skills here, so nothing was installed. A person can install it in the app."
+        ? "Agent learning is off for Skills here, so this version wasn't installed. A person can install it in the app."
         : "Skill change is not permitted for this actor or scope.",
     cause: error,
   });

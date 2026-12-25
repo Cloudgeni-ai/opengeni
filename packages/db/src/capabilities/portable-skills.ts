@@ -6,7 +6,6 @@ import {
   stableJson,
 } from "@opengeni/contracts";
 import { and, asc, eq, sql } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
 import { createHash, randomUUID } from "node:crypto";
 import * as schema from "../schema";
 import {
@@ -844,18 +843,12 @@ export async function listInstalledPortableSkills(
   });
 }
 
-/**
- * Return secret-free lifecycle summaries from the authoritative Skill ledger.
- * An installed version of an organization Skill can wait for approval, or have
- * been declined; the summary describes the version agents use.
- */
+/** Return secret-free lifecycle summaries from the authoritative Skill ledger. */
 export async function listInstalledSkills(
   db: Database,
   workspaceId: string,
 ): Promise<InstalledSkillSummary[]> {
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const usedFacet = alias(schema.capabilitySkillFacets, "used_skill_facet");
-    const usedVersion = alias(schema.capabilityPluginVersions, "used_plugin_version");
     const rows = await scopedDb
       .select({
         facetInstallationId: schema.capabilityFacetInstallations.id,
@@ -882,16 +875,6 @@ export async function listInstalledSkills(
         ownerId: schema.capabilityComponentOwners.ownerId,
         ownerRemovable: schema.capabilityComponentOwners.removable,
         skillScope: schema.preferenceRegistryPreferences.scope,
-        usedVersion: usedVersion.version,
-        used: {
-          sourceUrl: usedFacet.sourceUrl,
-          sourceCommit: usedFacet.sourceCommit,
-          sourcePath: usedFacet.sourcePath,
-          contentSha256: usedFacet.contentSha256,
-          fileCount: usedFacet.fileCount,
-          totalBytes: usedFacet.totalBytes,
-          license: usedFacet.license,
-        },
       })
       .from(schema.capabilityPluginInstallations)
       .innerJoin(
@@ -934,23 +917,6 @@ export async function listInstalledSkills(
         schema.preferenceRegistryPreferences,
         eq(schema.preferenceRegistryPreferences.id, schema.skillSourceBindings.preferenceId),
       )
-      .leftJoin(
-        schema.preferenceRegistryRevisions,
-        and(
-          eq(schema.preferenceRegistryPreferences.scope, "organization"),
-          eq(
-            schema.preferenceRegistryRevisions.id,
-            schema.preferenceRegistryPreferences.activeRevisionId,
-          ),
-          eq(schema.preferenceRegistryRevisions.provenanceSource, "portable_skill"),
-        ),
-      )
-      .leftJoin(
-        usedFacet,
-        sql`${usedFacet.facetId} = ${schema.preferenceRegistryRevisions.provenanceSourceId}::uuid`,
-      )
-      .leftJoin(schema.capabilityFacets, eq(schema.capabilityFacets.id, usedFacet.facetId))
-      .leftJoin(usedVersion, eq(usedVersion.id, schema.capabilityFacets.pluginVersionId))
       .where(
         and(
           eq(schema.capabilityPluginInstallations.workspaceId, workspaceId),
@@ -984,7 +950,6 @@ export async function listInstalledSkills(
       }
       const repositoryUrl = row.manifest.repositoryUrl;
       const sourceProvenance = row.manifest.sourceProvenance;
-      const version = row.used && row.usedVersion ? row.used : row;
       summaries.set(row.facetInstallationId, {
         capabilityId: row.capabilityId,
         pluginKey: row.pluginKey,
@@ -998,18 +963,18 @@ export async function listInstalledSkills(
             ? sourceProvenance
             : row.provenance,
         source,
-        version: row.usedVersion ?? row.version,
-        sourceUrl: version.sourceUrl,
+        version: row.version,
+        sourceUrl: row.sourceUrl,
         repositoryUrl:
           typeof repositoryUrl === "string" && repositoryUrl.length > 0
             ? repositoryUrl
-            : version.sourceUrl,
-        sourceCommit: version.sourceCommit,
-        sourcePath: version.sourcePath,
-        contentSha256: version.contentSha256,
-        fileCount: version.fileCount,
-        totalBytes: version.totalBytes,
-        license: version.license,
+            : row.sourceUrl,
+        sourceCommit: row.sourceCommit,
+        sourcePath: row.sourcePath,
+        contentSha256: row.contentSha256,
+        fileCount: row.fileCount,
+        totalBytes: row.totalBytes,
+        license: row.license,
         installedAt: row.installedAt.toISOString(),
         updatedAt: row.updatedAt.toISOString(),
         owners: [owner],
