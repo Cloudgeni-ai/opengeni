@@ -210,7 +210,7 @@ function Panel(props: DecisionCardFooterProps) {
       return <WritePanel {...props} />;
     case "speak":
       return props.voice ? (
-        <SpeakPanel onPanel={props.onPanel} voice={props.voice} />
+        <SpeakPanel {...props} voice={props.voice} />
       ) : (
         <WritePanel {...props} />
       );
@@ -351,13 +351,17 @@ function InChat({ card, onPanel }: DecisionCardFooterProps) {
   );
 }
 
-/** What the card's own controls say, so the person sees what a yes takes along. */
-function GoesWith({ button, fill }: { button: string; fill: DecisionCardFill | null }) {
+/**
+ * What the card's own controls say, so the person sees what a yes takes along.
+ * Without a button, what goes with their own words: only what they changed.
+ */
+function GoesWith({ button, fill }: { button?: string; fill: DecisionCardFill | null }) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
-  const problem = fill?.failed ? null : fill?.problem;
-  const said = fill?.failed ? "" : (fill?.said ?? "");
+  const goes = fill !== null && !fill.failed && (button !== undefined || fill.edited);
+  const problem = goes && button !== undefined ? fill.problem : null;
+  const said = goes ? fill.said : "";
   if (!problem && !said) return null;
   return (
     <Text
@@ -365,7 +369,7 @@ function GoesWith({ button, fill }: { button: string; fill: DecisionCardFill | n
       numberOfLines={3}
       style={{
         ...fontStyle(theme),
-        paddingHorizontal: 4,
+        paddingHorizontal: button === undefined ? 0 : 4,
         fontSize: 14,
         lineHeight: 19,
         color: problem ? c.danger : c.fg,
@@ -375,7 +379,11 @@ function GoesWith({ button, fill }: { button: string; fill: DecisionCardFill | n
         problem
       ) : (
         <>
-          <Text style={{ color: c["fg-muted"] }}>{t("decisionCards.goesWith", { button })} </Text>
+          <Text style={{ color: c["fg-muted"] }}>
+            {button === undefined
+              ? t("decisionCards.goesWithWords")
+              : t("decisionCards.goesWith", { button })}{" "}
+          </Text>
           {said}
         </>
       )}
@@ -632,7 +640,7 @@ function Calendar({ from, onPick }: { from: Date; onPick: (day: Date) => void })
 }
 
 function WritePanel(props: DecisionCardFooterProps) {
-  const { card, focusPanel, onMove, onPanel, onText, text, voice } = props;
+  const { card, fill, focusPanel, onMove, onPanel, onText, text, voice } = props;
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const selection = useTextFieldSelectionColors();
@@ -652,6 +660,7 @@ function WritePanel(props: DecisionCardFooterProps) {
           onPanel("none");
         }}
       />
+      {card.html ? <GoesWith fill={fill} /> : null}
       <View
         style={{
           minHeight: 48,
@@ -754,9 +763,11 @@ function Levels({ level, tick }: { level: number | null; tick: number }) {
 }
 
 function SpeakPanel({
+  card,
+  fill,
   onPanel,
   voice,
-}: Pick<DecisionCardFooterProps, "onPanel"> & { voice: DecisionCardVoice }) {
+}: DecisionCardFooterProps & { voice: DecisionCardVoice }) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
@@ -810,6 +821,7 @@ function SpeakPanel({
   }
   return (
     <View style={{ gap: 10 }}>
+      {card.html ? <GoesWith fill={fill} /> : null}
       <View
         accessible
         accessibilityLiveRegion="polite"

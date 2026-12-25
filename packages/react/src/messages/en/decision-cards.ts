@@ -36,6 +36,7 @@ export const decisionCardsMessages = {
   "decisionCards.controlOff": "{label}: no",
   "decisionCards.controlsTooLong": "There is too much text on the card to send.",
   "decisionCards.goesWith": "Goes with “{button}”:",
+  "decisionCards.goesWithWords": "Goes with your answer:",
   "decisionCards.listAnd": "{first} and {last}",
   "decisionCards.noneOf": "None of the {count}",
   "decisionCards.someNot": "{on} of {count}. Not {names}",

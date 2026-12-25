@@ -52,6 +52,7 @@ import {
   type SessionAvatarSize,
 } from "../timeline/session-avatar";
 import { fontStyle, useNativeTimelineTheme } from "../timeline/theme";
+import type { DecisionCardCaret } from "./caret";
 
 export type DecisionCardClient = SessionAvatarClient &
   SessionAgentClient &
@@ -87,6 +88,8 @@ export type DecisionCardHtmlProps = {
   /** Null when it can't be drawn. */
   onFill: (filled: DecisionCardFilled | null) => void;
   onHolds: (holds: readonly DecisionCardHold[]) => void;
+  /** The line the person writes on in it; null when they write in none. */
+  onCaret: (caret: DecisionCardCaret | null) => void;
   /** Its height is known: what comes below it can take its place. */
   onDrawn: () => void;
 };
@@ -648,6 +651,8 @@ export function DecisionCardBody(props: {
   fill: DecisionCardFill | null;
   onFill: (filled: DecisionCardFilled | null) => void;
   onHolds: (holds: readonly DecisionCardHold[]) => void;
+  /** The line the person writes on in it; null when they write in none. */
+  onCaret: (caret: DecisionCardCaret | null) => void;
   /** Where the page is on the screen, for the finger that moves the card. */
   frameRef: Ref<ComponentRef<typeof View>>;
 }) {
@@ -778,6 +783,7 @@ export function DecisionCardBody(props: {
             fill,
             onFill,
             onHolds: props.onHolds,
+            onCaret: props.onCaret,
             onDrawn: () => setDrawn(card.revision),
           })}
         </View>

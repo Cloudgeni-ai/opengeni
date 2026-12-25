@@ -999,8 +999,8 @@ export class DecisionStackStore {
    *
    * What they had written on the card goes along with a button, so nobody says
    * yes to something with a condition that the agent never gets. So does what
-   * the card's own controls say: always with a yes, and with any other answer
-   * when the person changed them.
+   * the card's own controls say: always with a yes, and with their own words when
+   * they changed something. A no takes nothing along.
    */
   move = (card: DecisionCard, given: DecisionCardMove): boolean => {
     const written = this.draft(card.id).trim();
@@ -1010,7 +1010,7 @@ export class DecisionStackStore {
       const yes = move.answer === "yes" || move.answer === "choice";
       if (yes && decisionCardHeldBack(card, fill)) return false;
       if (!move.text && written) move = { ...move, text: written };
-      if (fill && !fill.failed && move.answer !== "seen" && (yes || fill.edited)) {
+      if (fill && !fill.failed && (yes || (move.answer === "words" && fill.edited))) {
         const { fields, said } = fill;
         if (Object.keys(fields).length > 0) move = { ...move, fields, fieldsSaid: said };
       }

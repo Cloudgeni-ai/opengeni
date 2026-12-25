@@ -26,6 +26,7 @@ const css = (value: string): string => value.replaceAll(/[<>{};]/gu, "");
 
 function look(input: {
   colors: DecisionCardHtmlColors;
+  seal?: string;
   scheme: "light" | "dark";
   font?: { faces: string; family: string } | undefined;
   textScale?: number | undefined;
@@ -49,7 +50,10 @@ function look(input: {
     color("destructive", c.danger) +
     `--font-size-base:15px;--font-weight-normal:400;${font ? `--font-sans:${css(font.family)};` : ""}}` +
     // Focus rings need a little room; the frame is that much wider than the card's text.
-    "html>body{padding:3px;overflow:hidden;touch-action:pan-y;-webkit-tap-highlight-color:transparent;-webkit-font-smoothing:antialiased;overflow-wrap:break-word}" +
+    // In a frame, this page hears a sideways finger and tells the card. In the phone
+    // app the card hears it by itself, and iOS would keep it from the card with `pan-y`.
+    `html>body{touch-action:${input.seal === undefined ? "manipulation" : "pan-y"}}` +
+    "html>body{padding:3px;overflow:hidden;-webkit-tap-highlight-color:transparent;-webkit-font-smoothing:antialiased;overflow-wrap:break-word}" +
     "#og-card{display:grid;gap:14px;margin:0;min-width:0}#og-card>*{min-width:0}" +
     // The controls at the size of the card's own text, in line with it.
     ".form-check{gap:12px;padding-inline:0;cursor:pointer}.form-check-label{display:block;min-width:0;min-height:0}" +
@@ -143,23 +147,46 @@ addEventListener('DOMContentLoaded',()=>{
   new ResizeObserver(()=>{grow();places();tall()}).observe(root);
   new MutationObserver(()=>{soon();places()}).observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['value','data-says','aria-valuetext','disabled','hidden']});
 });
+// Which line the person writes on, for the phone's card to scroll to above the keyboard.
+const caret=()=>{
+  const f=document.activeElement;
+  if(!f?.matches('textarea,input:not([type=checkbox],[type=radio],[type=range]),[contenteditable]'))return tell({type:'opengeni.card.caret',at:null});
+  let {top,bottom}=f.getBoundingClientRect();
+  if(f.matches('textarea')){
+    // Written again as far as they are, a text ends on that line.
+    const s=getComputedStyle(f),copy=document.createElement('div');
+    for(const p of ['boxSizing','width','padding','border','font','letterSpacing'])copy.style[p]=s[p];
+    copy.style.cssText+=';position:absolute;visibility:hidden;white-space:pre-wrap;overflow-wrap:break-word';
+    copy.textContent=f.value.slice(0,f.selectionEnd)+'\\u200b';
+    document.documentElement.append(copy);
+    bottom=top+copy.offsetHeight-parseFloat(s.paddingBottom);top=bottom-(parseFloat(s.lineHeight)||20);
+    copy.remove();
+  }
+  tell({type:'opengeni.card.caret',at:[top+scrollY,bottom+scrollY]});
+};
+if(native){for(const n of ['focusin','focusout','input'])addEventListener(n,()=>setTimeout(caret,0));document.addEventListener('selectionchange',caret)}
+const sideways=e=>{for(let n=e;n&&n!==root;n=n.parentElement)if(n.scrollWidth>n.clientWidth+1&&/auto|scroll/.test(getComputedStyle(n).overflowX))return true;return false};
+// Whether the card follows a finger that comes down here.
+const free=e=>e.pointerType!=='mouse'&&!e.target.closest?.(HOLDS)&&!sideways(e.target);
+// Letting go of the card doesn't press what was under the finger. The phone's card
+// is off after 10, and takes the page along: from then on the finger stands still here.
+let from=null;
+addEventListener('pointerdown',e=>{if(e.isPrimary)from=free(e)?{x:e.screenX,moved:false}:null});
+addEventListener('pointermove',e=>{if(from&&e.isPrimary&&Math.abs(e.screenX-from.x)>(native?8:10))from.moved=true});
+addEventListener('click',e=>{if(from?.moved&&e.isTrusted&&e.detail){from=null;e.preventDefault();e.stopPropagation()}},true);
 if(!native){
-  let held=null,moved=false;
-  const sideways=e=>{for(let n=e;n&&n!==root;n=n.parentElement)if(n.scrollWidth>n.clientWidth+1&&/auto|scroll/.test(getComputedStyle(n).overflowX))return true;return false};
+  let held=null;
   const drag=(phase,e)=>tell({type:'opengeni.card.drag',seal:SEAL,phase,x:e.screenX,y:e.screenY,at:e.timeStamp});
   addEventListener('pointerdown',e=>{
     if(!e.isTrusted)return;
-    moved=false;
-    if(!e.isPrimary){if(held)drag('cancel',e);held=null;return}
-    if(e.pointerType==='mouse'||e.target.closest?.(HOLDS)||sideways(e.target))return;
-    held={id:e.pointerId,x:e.screenX};drag('start',e);
+    if(!e.isPrimary){if(held!==null)drag('cancel',e);held=null;return}
+    if(!free(e))return;
+    held=e.pointerId;drag('start',e);
   });
-  const follow=(phase,over)=>e=>{if(!e.isTrusted||held?.id!==e.pointerId)return;if(Math.abs(e.screenX-held.x)>10)moved=true;if(over)held=null;drag(phase,e)};
+  const follow=(phase,over)=>e=>{if(!e.isTrusted||held!==e.pointerId)return;if(over)held=null;drag(phase,e)};
   addEventListener('pointermove',follow('move'));
   addEventListener('pointerup',follow('end',true));
   addEventListener('pointercancel',follow('cancel',true));
-  // Letting go of the card doesn't press what was under the finger.
-  addEventListener('click',e=>{if(moved&&e.isTrusted){moved=false;e.preventDefault();e.stopPropagation()}},true);
   // The stack's keys keep working, except where a control uses them itself.
   addEventListener('keydown',e=>{
     if(!e.isTrusted||e.defaultPrevented||e.metaKey||e.ctrlKey||e.altKey||e.isComposing)return;
@@ -176,7 +203,10 @@ export function decisionCardHtmlDocument(input: {
   html: string;
   /** What the person had set, when this page replaces an earlier one. */
   saved: DecisionCardFieldValues | null;
-  /** Marks what a finger or a key did in a browser's frame, so the card can tell it from a script. */
+  /**
+   * Marks what a finger or a key did in a browser's frame, so the card can tell
+   * it from a script. Not given in the phone app, where the page tells neither.
+   */
   seal?: string;
   colors: DecisionCardHtmlColors;
   scheme: "light" | "dark";

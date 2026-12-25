@@ -1,5 +1,6 @@
 // @opengeni/react-native/decision-cards: the person's stack of decision cards
 // (docs/decision-cards.md) for a phone.
+export type { DecisionCardCaret } from "./caret";
 export { NativeDecisionDeck } from "./deck";
 export type { NativeDecisionDeckProps, UseDecisionCardVoice } from "./deck";
 export type {

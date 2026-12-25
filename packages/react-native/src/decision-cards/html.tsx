@@ -78,7 +78,13 @@ export function DecisionCardHtml(props: DecisionCardHtmlProps) {
     const timer = setTimeout(() => latest.current.onFill(null), DRAWN_WITHIN_MS);
     return () => clearTimeout(timer);
   }, [here, version]);
-  useEffect(() => () => latest.current.onHolds([]), []);
+  useEffect(
+    () => () => {
+      latest.current.onHolds([]);
+      latest.current.onCaret(null);
+    },
+    [],
+  );
 
   const hear = (event: WebViewMessageEvent) => {
     let message: Record<string, unknown> | null;
@@ -100,6 +106,10 @@ export function DecisionCardHtml(props: DecisionCardHtmlProps) {
       if (filled) latest.current.onFill(filled);
     } else if (type === "opengeni.card.holds" && Array.isArray(message!["held"])) {
       latest.current.onHolds(message!["held"].filter(isHold));
+    } else if (type === "opengeni.card.caret") {
+      const at = message!["at"];
+      const lines = Array.isArray(at) && typeof at[0] === "number" && typeof at[1] === "number";
+      latest.current.onCaret(lines ? [at[0], at[1]] : null);
     } else if (type === "opengeni.preview.failed" && message!["failed"] === true) {
       latest.current.onFill(null);
     }

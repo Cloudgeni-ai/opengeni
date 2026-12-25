@@ -54,6 +54,7 @@ import {
   type DecisionCardHold,
   type OpenDecisionCardPicture,
 } from "./body";
+import { useCaretInView } from "./caret";
 import { InPlace, InPlaceProvider, useStandsStill } from "./in-place";
 import { DecisionCardPriorityButton } from "./priority";
 import { DecisionCardRequest } from "./request";
@@ -395,7 +396,8 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   const [viewHeight, setViewHeight] = useState(0);
   const asks = answeredOnCard(card);
   // While an answer is typed, its field and its own buttons need all the room there is.
-  const typing = useKeyboardUp() && asks && !props.panelOpen;
+  const { scroll, scrolled, writing, follow, onCaret } = useCaretInView(frame, calm);
+  const typing = useKeyboardUp() && (asks || writing) && !props.panelOpen;
 
   const hidden = mode !== "current";
   const top = (
@@ -455,6 +457,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
                 </>
               ) : (
                 <ScrollView
+                  ref={scroll}
                   style={{ flex: 1 }}
                   contentContainerStyle={{
                     paddingHorizontal: 20,
@@ -472,9 +475,16 @@ export function DecisionCardView(props: DecisionCardViewProps) {
                     // The tallest it has been: the keyboard shouldn't make pictures jump.
                     setViewHeight((before) => Math.max(before, height));
                     onLayout(event);
+                    follow();
                   }}
-                  onContentSizeChange={onContentSizeChange}
-                  onScroll={onScroll}
+                  onContentSizeChange={(width, height) => {
+                    onContentSizeChange(width, height);
+                    follow();
+                  }}
+                  onScroll={(event) => {
+                    scrolled.current = event.nativeEvent.contentOffset.y;
+                    onScroll(event);
+                  }}
                 >
                   <InPlace style={{ gap: 14 }}>
                     <DecisionCardBody
@@ -488,6 +498,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
                       onHolds={(now) => {
                         holds.value = now;
                       }}
+                      onCaret={onCaret}
                       frameRef={frame}
                       onOpenPicture={props.onOpenPicture}
                       onPictureUrl={props.onPictureUrl}

@@ -245,12 +245,16 @@ function InChat({ card, onPanel }: DecisionCardFooterProps) {
   );
 }
 
-/** What the card's own controls say, so the person sees what a yes takes along. */
-function GoesWith({ button, fill }: { button: string; fill: DecisionCardFill | null }) {
+/**
+ * What the card's own controls say, so the person sees what a yes takes along.
+ * Without a button, what goes with their own words: only what they changed.
+ */
+function GoesWith({ button, fill }: { button?: string; fill: DecisionCardFill | null }) {
   const t = useOpenGeniText();
   const { wide } = useDecisionDeckHost();
-  const problem = fill?.failed ? null : fill?.problem;
-  const said = fill?.failed ? "" : (fill?.said ?? "");
+  const goes = fill !== null && !fill.failed && (button !== undefined || fill.edited);
+  const problem = goes && button !== undefined ? fill.problem : null;
+  const said = goes ? fill.said : "";
   // Always there, or a screen reader isn't told what changes in it.
   return (
     <p
@@ -258,14 +262,18 @@ function GoesWith({ button, fill }: { button: string; fill: DecisionCardFill | n
       data-decision-card-goes-with
       className={cn(
         "line-clamp-3 text-[14px] leading-[19px] break-words text-og-fg empty:hidden",
-        !wide && "px-1",
+        button !== undefined && !wide && "px-1",
       )}
     >
       {problem ? (
         <span className="text-og-danger">{problem}</span>
       ) : said ? (
         <>
-          <span className="text-og-fg-muted">{t("decisionCards.goesWith", { button })} </span>
+          <span className="text-og-fg-muted">
+            {button === undefined
+              ? t("decisionCards.goesWithWords")
+              : t("decisionCards.goesWith", { button })}{" "}
+          </span>
           {said}
         </>
       ) : null}
@@ -520,7 +528,7 @@ function Calendar({ from, onPick }: { from: Date; onPick: (day: Date) => void })
 }
 
 function WritePanel(props: DecisionCardFooterProps) {
-  const { card, focusPanel, onMove, onPanel, onText, text, voice } = props;
+  const { card, fill, focusPanel, onMove, onPanel, onText, text, voice } = props;
   const t = useOpenGeniText();
   const input = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
@@ -548,6 +556,7 @@ function WritePanel(props: DecisionCardFooterProps) {
           onPanel("none");
         }}
       />
+      {card.html ? <GoesWith fill={fill} /> : null}
       <div className="flex min-h-12 items-end gap-2 rounded-[24px] border border-og-border-strong pr-1.5 pl-[18px] transition-colors duration-[120ms] focus-within:border-og-accent">
         <textarea
           ref={input}
@@ -655,7 +664,8 @@ function Levels({ level, on }: { level: () => number | null; on: boolean }) {
   );
 }
 
-function SpeakPanel({ onPanel, voice }: DecisionCardFooterProps & { voice: DecisionCardVoice }) {
+function SpeakPanel(props: DecisionCardFooterProps & { voice: DecisionCardVoice }) {
+  const { card, fill, onPanel, voice } = props;
   const t = useOpenGeniText();
   const act = useAct();
   const { status } = voice;
@@ -709,6 +719,7 @@ function SpeakPanel({ onPanel, voice }: DecisionCardFooterProps & { voice: Decis
   }
   return (
     <div className={PANEL}>
+      {card.html ? <GoesWith fill={fill} /> : null}
       <div className={line}>
         {status === "writing" ? (
           <p role="status" className="flex items-center gap-3 text-og-fg-muted">
