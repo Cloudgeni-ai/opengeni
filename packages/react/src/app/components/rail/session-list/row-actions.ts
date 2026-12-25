@@ -7,6 +7,7 @@ import { requestSessionArchive } from "../../../lib/archive-session";
 import type { NavigateFunction } from "../../../lib/navigation";
 import type { RailSession as Session } from "../../../lib/session-list-entry";
 import { notifySessionListChanged } from "../../../lib/session-list-invalidation";
+import { useAppChanges } from "../../../lib/app-pins";
 import { applySessionArchiveProjection } from "../../../lib/session-pagination";
 import { sessionDisplayTitle } from "../../../lib/session-rename";
 import type { SessionSiteOrigin } from "../../../lib/session-site-origin";
@@ -47,6 +48,8 @@ export function useRailRowActions({
 }) {
   const { sidebarApps } = browsing;
   const { setArchivedSiteIds, sessionPendingDelete, refreshSessionPages } = pages;
+  // An app's row shows its icon. Not awaited: whoever changed it needn't wait for the list.
+  useAppChanges(rail.workspaceId, () => void refreshSessionPages());
   const { setGroupContinuations, setArchiveOverrides, deletedRootIds, announcePinResult } = windows;
   const {
     fillTargetsRef,

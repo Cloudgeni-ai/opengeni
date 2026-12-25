@@ -232,7 +232,10 @@ function AccountSessionsMenu(props: SessionsMenuProps) {
     if (!sidebarKey) return;
     return subscribeSidebarLayout(sidebarKey, setSidebar);
   }, [sidebarKey]);
-  const sidebarSections = useMemo(() => sidebarMenuSections(sidebar?.items), [sidebar]);
+  const sidebarSections = useMemo(
+    () => sidebarMenuSections(sidebar?.items, sidebar?.apps),
+    [sidebar],
+  );
   const automationsHidden = useMemo(
     () => sidebarHiddenEntries(sidebar).includes("automations"),
     [sidebar],

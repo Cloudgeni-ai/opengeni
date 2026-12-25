@@ -1887,11 +1887,22 @@ export const SidebarLayoutResponse = /* @__PURE__ */ defineSchema(() =>
      */
     options: ResolvedSidebarLayoutOptions.optional(),
     /**
-     * Each app the items name, with whether the workspace pinned it. Beside
+     * Each app the items name, with whether the workspace pinned it and its
+     * icon when it has one. Beside
      * the items, since a live list's entries take no new fields. Absent from
      * older servers.
      */
-    apps: z.array(z.object({ appId: z.string().uuid(), pinned: z.boolean() })).optional(),
+    apps: z
+      .array(
+        z.object({
+          appId: z.string().uuid(),
+          pinned: z.boolean(),
+          get avatar() {
+            return SessionAvatar.optional();
+          },
+        }),
+      )
+      .optional(),
   }),
 );
 export type SidebarLayoutResponse = z.infer<typeof SidebarLayoutResponse>;

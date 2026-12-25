@@ -204,6 +204,7 @@ export async function exportAppPackage(
     app: {
       title: artifact.title,
       description: artifact.description,
+      ...(artifact.avatar ? { avatar: artifact.avatar } : {}),
       html: content.html,
       // An HTML-only app has no retained source of its own.
       ...(ref.sourceKey && withFiles ? { source: content.source } : {}),
@@ -779,6 +780,7 @@ export async function installAppPackage(
       requestedSlug: null,
       title,
       description: pkg.app.description,
+      avatar: pkg.app.avatar ?? null,
       ...(await prepareWorkspaceArtifactPublication(deps, grant, {
         html: pkg.app.html,
         ...(pkg.app.source ? { source: pkg.app.source } : {}),

@@ -491,6 +491,8 @@ export type SiteConversationGroup = {
   /** This person pinned the Site in their sidebar. Absent when not pinned. */
   pinned?: true;
   pinnedAt?: string | null;
+  /** The app's icon. Absent when it has none, or the viewer cannot read the app. */
+  avatar?: SessionAvatar;
 };
 
 export type SessionListResponse<S extends ChatSession = Session> = {

@@ -21,10 +21,11 @@ in Artifacts. The sidebar shows those pins through a **Pinned apps** list.
 
 App links, outside links and groups take an optional `icon`: a lucide icon name from
 `SIDEBAR_ITEM_ICONS` in `@opengeni/contracts/sidebar-layout` (for example
-`rocket`, `book-open`, `chart-line`). Without one, an app shows the app icon,
-a group its chevron, and an outside link the site's own icon (see API). An
-icon a reader doesn't know is ignored and the item still shows. Apps have no
-icon of their own; the icon belongs to the sidebar item.
+`rocket`, `book-open`, `chart-line`). Without one, an app shows its
+[own icon](artifact-library.md#app-icons) or else the app symbol, a group its
+chevron, and an outside link the site's own icon (see API). An icon a reader
+doesn't know is ignored and the item still shows. This `icon` belongs to the
+sidebar item and doesn't change the app's own.
 
 An Apps section is an ordinary item: a group holding a `recent_apps` or
 `pinned_apps` list, which can be moved, renamed, given a `limit` or removed
@@ -83,7 +84,7 @@ those links don't come back on restore. A person's change doesn't drop the
 default's archived links, so a default group that is full stays full for them.
 
 The response's `apps` says for each app the items name whether the workspace
-pinned it. With it, the web sidebar's app links and live lists have **Pin
+pinned it, and the app's own icon (`avatar`) when it has one. With it, the web sidebar's app links and live lists have **Pin
 app** and **Unpin app** in their menu for people who can publish, the same pin
 as on the app's page and in Apps; a change in one place shows in the others at
 once. Agents don't get `apps` in the tools' answers.

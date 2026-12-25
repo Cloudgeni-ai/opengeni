@@ -12297,6 +12297,11 @@
       order: 9999;
     }
   }
+:where(.og-root).pointer-coarse\:-mx-3\.5,:where(.og-root) .pointer-coarse\:-mx-3\.5 {
+    @media (pointer: coarse) {
+      margin-inline: calc(var(--spacing) * -3.5);
+    }
+  }
 :where(.og-root).pointer-coarse\:-mx-\[19px\],:where(.og-root) .pointer-coarse\:-mx-\[19px\] {
     @media (pointer: coarse) {
       margin-inline: calc(19px * -1);

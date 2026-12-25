@@ -117,6 +117,29 @@ const SIZE: Record<SessionAvatarSize, { box: string; icon: string; text: string;
 
 export { sessionAvatarFallbackHue, sessionAvatarInitials };
 
+/**
+ * Whether two avatars look the same. Compared field by field, the way the
+ * dialog writes them (letters upper-cased), so an avatar an agent stored as
+ * "ux" doesn't count as changed when only the description is edited.
+ */
+export function sameAvatar(a: SessionAvatarValue | null, b: SessionAvatarValue | null): boolean {
+  if (a === null || b === null) return a === b;
+  switch (a.kind) {
+    case "emoji":
+      return b.kind === "emoji" && a.emoji === b.emoji && a.hue === b.hue;
+    case "icon":
+      return b.kind === "icon" && a.icon === b.icon && a.hue === b.hue;
+    case "letters":
+      return (
+        b.kind === "letters" &&
+        a.letters.toUpperCase() === b.letters.toUpperCase() &&
+        a.hue === b.hue
+      );
+    case "image":
+      return b.kind === "image" && a.artifactId === b.artifactId;
+  }
+}
+
 function solid(hue: number): CSSProperties {
   return { background: sessionAvatarTileCss("solid", hue) };
 }

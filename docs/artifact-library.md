@@ -152,6 +152,24 @@ can see a Site (the whole workspace or "Only me"): from the Site page, with
 or through an agent turn acting for them with `sandbox_file_publish` and the
 Site's `artifactId`, as for a file. The Site keeps its link.
 
+## App icons
+
+An app can have an icon: an emoji, one of the chat avatars' icons, or one or two
+letters, on a hue. It is stored as `workspace_artifacts.avatar` (migration 2270)
+and returned as `avatar` by reads of apps, the catalog, the sidebar layout's
+`apps` and the Sessions list's app rows; the field is absent when the app has
+none, and the app then shows as before. People choose it under **Icon** in the
+app's Settings, with the picker chats use. An image can't be an app's icon: it
+opens with each viewer's own access and stays in its workspace.
+
+`client.updateWorkspaceArtifactAvatar(workspaceId, artifactId, { avatar })`
+(`PUT /v1/workspaces/:workspaceId/published-artifacts/:artifactId/avatar`,
+`artifacts:publish`) sets it, and `null` removes it. It makes no version and
+leaves `updatedAt` as it is. Creating an app and publishing a version take the
+same `avatar`, as do the agents' tools `artifacts_create` and
+`artifacts_publish`; a version without it keeps the icon. A duplicate and an
+[app package](app-packages.md) carry it.
+
 ## Who can open a file
 
 Files have the same two audiences as Sites and chats: **Only me**

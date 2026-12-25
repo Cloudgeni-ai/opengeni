@@ -526,6 +526,8 @@ export {
   SiteSidebarStateResponse,
   UpdateSiteProjectRequest,
   UpdateSiteSidebarStateRequest,
+  UpdateWorkspaceArtifactAvatarRequest,
+  UpdateWorkspaceArtifactAvatarResponse,
   UpdateWorkspaceArtifactVisibilityRequest,
   UpdateWorkspaceArtifactVisibilityResponse,
   WorkspaceArtifact,

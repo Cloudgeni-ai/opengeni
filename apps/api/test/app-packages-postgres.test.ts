@@ -477,6 +477,43 @@ test("an exported app installs into another workspace and works there, with empt
   expect(original.json.collections.find((c: any) => c.name === "tasks").recordCount).toBe(2);
 }, 120_000);
 
+test("a package carries the app's icon; an upgrade keeps the one the app has", async () => {
+  const f = await fixture();
+  const appId = await buildBoard(f);
+  const setIcon = (avatar: unknown) =>
+    f.call(f.author, "PUT", `${f.appBase(f.source.id, appId)}/avatar`, { avatar });
+  const plain = (await f.exportApp(appId)).json.package as AppPackage;
+  expect(plain.app).not.toHaveProperty("avatar");
+  const avatar = { kind: "emoji", emoji: "🗂️", hue: 45 } as const;
+  const set = await setIcon(avatar);
+  expect(set.status, set.text).toBe(200);
+  const pkg = (await f.exportApp(appId)).json.package as AppPackage;
+  expect(pkg.app.avatar).toEqual(avatar);
+  const installed = await f.install({ package: pkg });
+  expect(installed.status, installed.text).toBe(201);
+  expect(installed.json.app.avatar).toEqual(avatar);
+  expect(installed.json.notInstalled).toEqual([]);
+
+  // One this version can't read, or an image from another workspace, is left out.
+  for (const unreadable of [{ kind: "hologram" }, { kind: "image", artifactId: appId }]) {
+    const lenient = await f.install({
+      package: { ...pkg, app: { ...pkg.app, avatar: unreadable } } as never,
+    });
+    expect(lenient.status, lenient.text).toBe(201);
+    expect(lenient.json.app).not.toHaveProperty("avatar");
+  }
+
+  // Someone's own choice stays when the app is upgraded from a package.
+  const mine = { kind: "letters", letters: "TB", hue: 200 };
+  await setIcon(mine);
+  const upgraded = await upgrade(f, appId, {
+    package: { ...pkg, app: { ...pkg.app, html: "<!doctype html><h1>Next</h1>" } } as never,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(upgraded.status, upgraded.text).toBe(200);
+  expect(upgraded.json.app.avatar).toEqual(mine);
+}, 120_000);
+
 test("members-only data is never packaged as demo data", async () => {
   const f = await fixture();
   const appId = await buildBoard(f);
