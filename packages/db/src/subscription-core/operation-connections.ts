@@ -151,6 +151,8 @@ export type SubscriptionCoreConnectionProbeDeps = {
    * a model group reaches each listed model. Absent: no catalog.
    */
   modelIds?: readonly string[];
+  /** The read follows a limit reset the provider just settled (`usageReadLimitsCleared`). */
+  afterLimitReset?: boolean;
 };
 
 class ProbeUnavailable extends Error {}
@@ -512,7 +514,7 @@ export const subscriptionCoreOperationConnections = memoByProvider(
           scope,
           connectionId,
           quota,
-          subscriptionCoreUsageMergeOptions(provider.adapter, response),
+          subscriptionCoreUsageMergeOptions(provider.adapter, response, deps.afterLimitReset),
         )
         .catch((error: unknown) => {
           writeError = error;

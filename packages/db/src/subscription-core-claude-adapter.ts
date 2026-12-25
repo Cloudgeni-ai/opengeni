@@ -46,6 +46,8 @@ import {
   decodeSubscriptionCoreClaudeUsage,
   fetchSubscriptionCoreClaudeUsage,
   subscriptionCoreClaudeUsageConfirmsAvailability,
+  subscriptionCoreClaudeUsageLimitsCleared,
+  subscriptionCoreClaudeUsageRequestedAt,
   subscriptionCoreClaudeUsageEndsClaimedBlock,
 } from "./subscription-core-claude-usage";
 import { type SubscriptionCoreClaudeCredential } from "./subscription-core-claude-quota";
@@ -221,6 +223,8 @@ export function subscriptionCoreClaudeAdapter(
     usageReadConfirmsAvailability: (response) =>
       subscriptionCoreClaudeUsageConfirmsAvailability(response),
     usageReadEndsClaimedBlock: (response) => subscriptionCoreClaudeUsageEndsClaimedBlock(response),
+    usageReadRequestedAt: (response) => subscriptionCoreClaudeUsageRequestedAt(response),
+    usageReadLimitsCleared: (response) => subscriptionCoreClaudeUsageLimitsCleared(response),
   };
 }
 

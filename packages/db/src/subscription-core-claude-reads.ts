@@ -256,7 +256,8 @@ function unreadableClaudeUsage(
  * is at least as current. Every check that ends `unavailable` is logged with
  * its cause (`logClaudeUsageCheckFailure`).
  * `deps.force` reads live whatever the throttle says: a limit reset claim
- * has just changed the provider's answer.
+ * has just changed the provider's answer. `deps.afterLimitReset` says the
+ * provider settled that claim (`subscriptionCoreClaudeUsageLimitsCleared`).
  */
 export async function refreshSubscriptionCoreClaudeWorkspaceUsage(
   db: Database,
@@ -270,6 +271,7 @@ export async function refreshSubscriptionCoreClaudeWorkspaceUsage(
   deps: Pick<SubscriptionCoreConnectionProbeDeps, "fetchImpl" | "requestFetch" | "resolver"> & {
     now?: () => number;
     force?: boolean;
+    afterLimitReset?: boolean;
   } = {},
 ): Promise<{ usage: ClaudeSubscriptionUsage; recovered: boolean }> {
   const { target } = input;
@@ -295,7 +297,11 @@ export async function refreshSubscriptionCoreClaudeWorkspaceUsage(
             subjectId: input.subjectId,
           },
           target.connectionId,
-          { ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}), modelIds },
+          {
+            ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+            ...(deps.afterLimitReset ? { afterLimitReset: true } : {}),
+            modelIds,
+          },
         );
       return await subscriptionCoreOperationConnections(
         binding,
@@ -313,6 +319,7 @@ export async function refreshSubscriptionCoreClaudeWorkspaceUsage(
           ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
           ...(deps.requestFetch ? { requestFetch: deps.requestFetch } : {}),
           ...(deps.resolver ? { resolver: deps.resolver } : {}),
+          ...(deps.afterLimitReset ? { afterLimitReset: true } : {}),
           modelIds,
         },
       );
@@ -348,6 +355,7 @@ export async function refreshSubscriptionCoreClaudeOrganizationUsage(
     fetchImpl?: SubscriptionCoreConnectionProbeDeps["fetchImpl"];
     now?: () => number;
     force?: boolean;
+    afterLimitReset?: boolean;
   } = {},
 ): Promise<{ usage: ClaudeSubscriptionUsage; recovered: boolean }> {
   return await refreshClaudeUsage({
@@ -376,6 +384,7 @@ export async function refreshSubscriptionCoreClaudeOrganizationUsage(
         input.row.id,
         {
           ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+          ...(deps.afterLimitReset ? { afterLimitReset: true } : {}),
           modelIds: [
             ...new Set(models.map((model) => `${ORGANIZATION_PREFIX}/${model.upstreamModelId}`)),
           ].sort(),
