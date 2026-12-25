@@ -196,6 +196,7 @@ describe("unknown elements in a sheet's data", () => {
       "",
     ],
     ["a row in a text", `${row(1, inline("A1", "<r><row/><t>a</t></r>"))}${day(2)}`, ""],
+    ["a run in a run", `${row(1, inline("A1", "<r><rPr><r/></rPr><t>a</t></r>"))}${day(2)}`, ""],
     ["sheet data after the data", day(1), "<extLst><ext><sheetData/></ext></extLst>"],
     ["a second sheet data", day(1), "<sheetData/>"],
     ["a worksheet in a worksheet", day(1), "<extLst><worksheet/></extLst>"],

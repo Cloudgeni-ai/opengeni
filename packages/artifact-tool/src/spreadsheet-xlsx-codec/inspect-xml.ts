@@ -329,7 +329,8 @@ export function inspectXml(
       hasSheetData = true;
     }
     if (isWorksheet && (skipped || (readDepth > 0 && stack.length > readDepth + 1))) {
-      if (localName === "row" || localName === "c") {
+      // In rich text, ExcelJS ends the text at an inner run and loses what follows.
+      if (localName === "row" || localName === "c" || (!skipped && tag.name === "r")) {
         throw securityError(
           "Spreadsheet cells are inside unsupported markup",
           "invalid-package",
