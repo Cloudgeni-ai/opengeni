@@ -251,8 +251,6 @@ if command -v jq >/dev/null; then
     "$(upgrade_after "deployed failed" "$before" "new canary-new" old)" "stopped delete job"
   grep -qF "to new canary-new and apply" "$w/upgrade.log" || fail "the stop names the version that needs no check"
   grep -qF "describe pod og-opengeni-postgres-0" "$w/upgrade.log" || fail "the stop says where to look"
-  is "a newer version the operator vouched for (deploy/README.md) while the database doesn't answer" \
-    "$(upgrade_after "deployed failed" "$after" "newer canary-newer" newer)" "upgrade newer"
   rm "$w/no-database"
   echo 0002_b.sql >"$w/committing"
   is "the old version while a migration still commits" \

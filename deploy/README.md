@@ -208,14 +208,8 @@ the timer again only once the applied settings name the version you want.
 
 If the log says the machine can't check the database, PostgreSQL usually isn't
 running: look at `sudo kubectl -n opengeni describe pod
-og-opengeni-postgres-0`. If only a newer version can fix that, apply the newer
-version, and tell the machine to install it without the check. Do this only
-when you are sure the version is newer than the unfinished one; an older one
-can damage the data:
-
-```bash
-echo '<opengeni_ref> <opengeni_tag>' | sudo tee /root/stack/upgrading
-```
+og-opengeni-postgres-0` and get that pod running first, for example by freeing
+disk space. The next run then checks the database and continues by itself.
 
 `terraform destroy` removes everything a root created. Chart upgrades, backups and
 troubleshooting: `docs/self-hosting.md#upgrade-and-roll-back`,

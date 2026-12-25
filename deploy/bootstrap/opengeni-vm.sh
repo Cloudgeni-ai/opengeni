@@ -85,7 +85,7 @@ clear_interrupted_upgrade() {
       # is checked by that commit, even when opengeni_ref names another.
       [[ ! $OG_TAG =~ (^|[^0-9a-f])([0-9a-f]{40})$ ]] || runs=${BASH_REMATCH[2]}
       if ! applied=$(applied_migrations) || ! known=$(known_migrations "$runs"); then
-        log "stopped: can't check whether $OG_TAG can use the database. See the error above; the next run tries again. If PostgreSQL doesn't start, look at: sudo kubectl -n $ns describe pod $full-postgres-0.${was:+ To finish the install that was cut off: set opengeni_ref and the image tags to $was and apply.} To install a newer version without this check: deploy/README.md"
+        log "stopped: can't check whether $OG_TAG can use the database. See the error above; the next run tries again. If PostgreSQL doesn't run, get it running first: sudo kubectl -n $ns describe pod $full-postgres-0.${was:+ To finish the install that was cut off: set opengeni_ref and the image tags to $was and apply.}"
         return 1
       fi
       unknown=$(comm -23 <(echo "$applied") <(echo "$known") | sed '/^$/d')
