@@ -50,6 +50,9 @@ export function importLeftOutLine(
     ...(formulas?.empty.cells.length
       ? [t("artifacts.importLeftOut.noSavedValues", { cells: cellList(t, formulas.empty) })]
       : []),
+    ...(formulas?.dates?.cells.length
+      ? [t("artifacts.importLeftOut.unclearDates", { cells: cellList(t, formulas.dates) })]
+      : []),
   ];
   return sentences.length > 0 ? sentences.join(" ") : null;
 }

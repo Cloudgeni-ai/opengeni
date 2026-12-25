@@ -13,11 +13,13 @@ import {
   type SpreadsheetXlsxImportLimits,
 } from "../spreadsheet-xlsx-api";
 import { inspectContentTypeTag } from "./content-types";
+import { parseIsoDate } from "./iso-date";
 import { detectOpaqueXmlFeature } from "./opaque-features";
 import { assertSafeFormula, securityError } from "./package-parts";
 import { inspectRelationshipTag } from "./relationships";
 import {
   type LegacyCommentRecord,
+  type MisreadValue,
   UNSUPPORTED_FORMULAS,
   type XmlInspection,
   localAttributes,
@@ -70,6 +72,7 @@ export function inspectXml(
     worksheetCells: 0,
     worksheetMergeCells: 0,
     worksheetValidationAddresses: 0,
+    worksheetArrayCells: 0,
     worksheetColumns: 0,
     formulas: 0,
     formulaBytes: 0,
@@ -80,7 +83,7 @@ export function inspectXml(
     namedRanges: false,
     printNames: false,
     comments: [],
-    formulaResults: new Map(),
+    misreadValues: new Map(),
     relationships: [],
     contentTypes: [],
     opaqueFeatures: [],
@@ -90,15 +93,24 @@ export function inspectXml(
   const relationshipTags: Array<ReadonlyMap<string, string>> = [];
   const stack: string[] = [];
   const isWorksheet = /^xl\/worksheets\/[^/]+\.xml$/i.test(entryName);
+  // ExcelJS reads the unprefixed rows and cells of a sheet, in this order.
+  let rowIndex = -1;
+  let cellIndex = -1;
+  let rowNumber = 0;
   let cellColumn = 0;
   let cell: {
+    key: string | null;
+    row: number;
+    column: number;
     reference: string;
     type: string;
     hasFormula: boolean;
     frozen: boolean;
     result: string | null;
   } | null = null;
-  const formulaResults = new Map<string, "shared" | "empty" | Date>();
+  const misreadValues = new Map<string, MisreadValue>();
+  /** The last row an array formula fills in each column it reaches. */
+  const arrayRows = new Map<number, number>();
   let activeFormula: { name: string; text: string } | null = null;
   let activeMetadata: { name: string; text: string } | null = null;
   let activeComment: LegacyCommentRecord | null = null;
@@ -125,7 +137,6 @@ export function inspectXml(
       }
     }
     if (activeMetadata) activeMetadata.text += text;
-    if (cell?.result != null && stack.at(-1) === "v") cell.result += text;
     if (activeComment && stack.at(-1) === "t") activeComment.text += text;
   };
 
@@ -150,8 +161,12 @@ export function inspectXml(
     }
     chargeText(text);
   });
-  parser.on("text", chargeText);
-  parser.on("cdata", chargeText);
+  const readText = (text: string): void => {
+    chargeText(text);
+    if (cell?.result != null && stack.at(-1) === "v") cell.result += text;
+  };
+  parser.on("text", readText);
+  parser.on("cdata", readText);
   parser.on("opentag", (tag: SaxesTagNS) => {
     const localName = tag.local;
     if (activeFormula) {
@@ -252,9 +267,17 @@ export function inspectXml(
       activeComment = { cell: formatCellAddress(range), text: "" };
     }
 
+    if (isWorksheet && localName === "sheetData") {
+      rowIndex = -1;
+      misreadValues.clear();
+    }
     if (isWorksheet && localName === "row") {
       cellColumn = 0;
-      assertWorksheetIndex(attributes.get("r"), EXCEL_MAX_ROWS, "row", entryName);
+      rowNumber = assertWorksheetIndex(attributes.get("r"), EXCEL_MAX_ROWS, "row", entryName);
+      if (tag.prefix === "") {
+        rowIndex += 1;
+        cellIndex = -1;
+      }
     }
     if (isWorksheet && localName === "col") {
       for (const name of ["min", "max"]) {
@@ -279,7 +302,12 @@ export function inspectXml(
         result.worksheetColumns,
         Math.min(cellColumn, EXCEL_MAX_COLUMNS),
       );
+      const isRead = tag.prefix === "";
+      if (isRead) cellIndex += 1;
       cell = {
+        key: isRead ? `${rowIndex}:${cellIndex}` : null,
+        row: rowNumber,
+        column: cellColumn,
         reference: attributes.get("r") ?? "",
         type: attributes.get("t") ?? "",
         hasFormula: false,
@@ -298,6 +326,27 @@ export function inspectXml(
         );
       }
       cell.hasFormula = true;
+      if (attributes.get("t") === "array" || attributes.get("t") === "dataTable") {
+        const range = resultRange(attributes.get("ref"), cell.reference, entryName);
+        if (range) {
+          const area = range.rowCount * range.colCount;
+          result.worksheetArrayCells += area;
+          assertCoveredCells(
+            result.worksheetArrayCells,
+            limits.worksheetCellsPerPart,
+            "array formulas",
+            entryName,
+          );
+          if (area > 1) {
+            // Its other cells hold plain values, so the formula cannot stay live in the first.
+            cell.frozen = true;
+            const last = range.row + range.rowCount;
+            for (let column = range.col + 1; column <= range.col + range.colCount; column += 1) {
+              arrayRows.set(column, Math.max(arrayRows.get(column) ?? 0, last));
+            }
+          }
+        }
+      }
     }
     if (isWorksheet && tag.prefix === "") {
       if (localName === "mergeCell") {
@@ -435,12 +484,15 @@ export function inspectXml(
       activeFormula = null;
     }
     if (cell && tag.local === "c") {
-      if (cell.frozen && cell.type === "s" && cell.result) {
-        formulaResults.set(cell.reference, "shared");
-      } else if (cell.frozen && cell.type === "str" && cell.result === "") {
-        formulaResults.set(cell.reference, "empty");
-      } else if (cell.frozen && cell.type === "d" && cell.result) {
-        formulaResults.set(cell.reference, isoDate(cell.result));
+      const { key, type, frozen } = cell;
+      const inArray = !cell.hasFormula && cell.row <= (arrayRows.get(cell.column) ?? 0);
+      if (key !== null) {
+        if (frozen && type === "s" && cell.result) misreadValues.set(key, "shared");
+        else if ((frozen || inArray) && type === "str" && cell.result === "") {
+          misreadValues.set(key, "empty");
+        } else if ((frozen || !cell.hasFormula) && type === "d" && cell.result) {
+          misreadValues.set(key, parseIsoDate(cell.result) ?? { text: cell.result });
+        }
       }
       cell = null;
     }
@@ -485,16 +537,8 @@ export function inspectXml(
     inspectRelationshipTag(attributes, entryName, entryNames),
   );
   result.opaqueFeatures = [...features].sort();
-  result.formulaResults = formulaResults;
+  result.misreadValues = misreadValues;
   return result;
-}
-
-/** A saved ISO 8601 date, which is in no time zone unless it names one. */
-function isoDate(text: string): Date {
-  const value = text.trim();
-  // Longer than any ISO date, so not worth searching.
-  if (value.length > 64) return new Date(Number.NaN);
-  return new Date(/T[^Z+-]*$/iu.test(value) ? `${value}Z` : value);
 }
 
 function isSupportedFormula(formula: string): boolean {
@@ -567,31 +611,58 @@ function chargeWorksheetRangeArea(
   }
   let total = charged;
   for (const text of ranges) {
-    let range: RangeAddress;
-    try {
-      range = parseRangeAddress(text);
-    } catch (error) {
-      const failure = securityError(
-        "Worksheet range reference is invalid",
-        "invalid-package",
-        entryName,
-      );
-      Object.defineProperty(failure, "cause", {
-        value: error,
-        enumerable: false,
-      });
-      throw failure;
-    }
+    const range = parseWorksheetRange(text, entryName);
     total += range.rowCount * range.colCount;
-    if (total > limit) {
+    assertCoveredCells(total, limit, label, entryName);
+  }
+  return total;
+}
+
+function assertCoveredCells(total: number, limit: number, label: string, entryName: string): void {
+  if (total <= limit) return;
+  throw securityError(
+    `Worksheet ${label} exceed the ${limit} covered-address limit`,
+    "limit-exceeded",
+    entryName,
+  );
+}
+
+function parseWorksheetRange(text: string, entryName: string): RangeAddress {
+  try {
+    return parseRangeAddress(text);
+  } catch (error) {
+    const failure = securityError(
+      "Worksheet range reference is invalid",
+      "invalid-package",
+      entryName,
+    );
+    Object.defineProperty(failure, "cause", {
+      value: error,
+      enumerable: false,
+    });
+    throw failure;
+  }
+}
+
+/** The cells an array formula or data table fills, which start at the cell that holds it. */
+function resultRange(
+  reference: string | undefined,
+  cell: string,
+  entryName: string,
+): RangeAddress | undefined {
+  if (!reference) return undefined;
+  const range = parseWorksheetRange(reference, entryName);
+  if (cell) {
+    const start = parseWorksheetRange(cell, entryName);
+    if (start.row !== range.row || start.col !== range.col) {
       throw securityError(
-        `Worksheet ${label} exceed the ${limit} covered-address limit`,
-        "limit-exceeded",
+        "Array formula range does not start at its cell",
+        "invalid-package",
         entryName,
       );
     }
   }
-  return total;
+  return range;
 }
 
 const ACTIVE_ELEMENTS: ReadonlySet<string> = new Set([

@@ -467,7 +467,11 @@ function jsonResult(value: unknown) {
 }
 
 /** Cell names hold sheet names from the file, so they are quoted as data. */
-function formulaValueSentences({ saved, empty }: EditableArtifactImportFormulaValues): string[] {
+function formulaValueSentences({
+  saved,
+  empty,
+  dates,
+}: EditableArtifactImportFormulaValues): string[] {
   const list = ({ cells, more }: EditableArtifactImportFormulaValues["saved"]) =>
     `${JSON.stringify(cells)}${more > 0 ? ` and ${more} more ${more === 1 ? "cell" : "cells"}` : ""}`;
   return [
@@ -479,6 +483,11 @@ function formulaValueSentences({ saved, empty }: EditableArtifactImportFormulaVa
     ...(empty.cells.length > 0
       ? [
           `These cells had a formula with no saved value in the file, so they are empty: ${list(empty)}.`,
+        ]
+      : []),
+    ...(dates?.cells.length
+      ? [
+          `These cells hold a date as text, as the file writes it, because it is not a clear date: ${list(dates)}.`,
         ]
       : []),
   ];

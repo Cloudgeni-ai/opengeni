@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test as bunTest } from "bun:test";
 import ExcelJS from "exceljs";
+import JSZip from "jszip";
 import { decodeEditableArtifactCausalFrontier } from "@opengeni/contracts/editable-artifact-causal-frontier";
 
 import {
@@ -271,6 +272,49 @@ describe("production facade over the real native addon", () => {
       imported.getRange("A1").values = [[20]];
       expect(imported.getRange("B1").values).toEqual([[21]]);
       expect(createArtifactSnapshot(production).modality).toBe("spreadsheet");
+    } finally {
+      disposeArtifact(production);
+    }
+  });
+
+  test("keeps dates saved in ISO form and the values of dynamic arrays when exported", async () => {
+    const source = new ExcelJS.Workbook();
+    source.addWorksheet("S");
+    const zip = await JSZip.loadAsync(await source.xlsx.writeBuffer());
+    const path = "xl/worksheets/sheet1.xml";
+    const xml = await zip.file(path)!.async("text");
+    zip.file(
+      path,
+      xml.replace(
+        "<sheetData/>",
+        '<sheetData><row r="1"><c r="A1" t="d"><v>2025-03-04</v></c><c r="B1" t="d"><v>2025-03-04T13:45:30.250</v></c><c r="C1" t="d"><v>13:45:30</v></c><c r="D1" t="d"><v>2025-02-30</v></c></row><row r="2"><c r="A2"><f t="array" ref="A2:B2">_xlfn._xlws.FILTER(A9:B9,1)</f><v>5</v></c><c r="B2"><v>6</v></c><c r="C2"><f>B2+1</f><v>7</v></c></row></sheetData>',
+      ),
+    );
+    const production = await SpreadsheetFile.importXlsx(
+      await zip.generateAsync({ type: "uint8array" }),
+    );
+    const values = [
+      [
+        new Date("2025-03-04T00:00:00.000Z"),
+        new Date("2025-03-04T13:45:30.250Z"),
+        new Date("1899-12-30T13:45:30.000Z"),
+        "2025-02-30",
+      ],
+      [5, 6, 7, null],
+    ];
+    try {
+      expect(officeImportFormulaValues(production)).toEqual({
+        saved: { cells: ["S!A2:B2"], more: 0 },
+        empty: { cells: [], more: 0 },
+        dates: { cells: ["S!D1"], more: 0 },
+      });
+      expect(production.worksheets.getItem("S").getRange("A1:D2").values).toEqual(values);
+      const reopened = await ReferenceSpreadsheetFile.importXlsx(
+        await SpreadsheetFile.exportXlsx(production),
+      );
+      const sheet = reopened.worksheets.getItem("S");
+      expect(sheet.getRange("A1:D2").values).toEqual(values);
+      expect(sheet.getRange("A2:C2").formulas).toEqual([[null, null, "=B2+1"]]);
     } finally {
       disposeArtifact(production);
     }

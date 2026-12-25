@@ -484,12 +484,15 @@ export type EditableArtifactImportFormulaCells = Readonly<{
 }>;
 
 /**
- * Cells of an imported workbook whose formula the editable copy does not hold: `saved` ones hold
- * the value saved in the file, and `empty` ones had none there.
+ * Cells of an imported workbook that the editable copy holds differently. It does not hold the
+ * formula of `saved` ones, which hold the value saved in the file, or of `empty` ones, which had
+ * none there. `dates` ones hold, as text, a date the file does not write clearly.
  */
 export type EditableArtifactImportFormulaValues = Readonly<{
   saved: EditableArtifactImportFormulaCells;
   empty: EditableArtifactImportFormulaCells;
+  /** Absent when there are none, and from older servers. */
+  dates?: EditableArtifactImportFormulaCells;
 }>;
 
 /** Reads the cells an import note names; undefined when there are none or they are malformed. */
@@ -500,8 +503,10 @@ export function parseEditableArtifactImportFormulaValues(
   const record = value as Record<string, unknown>;
   const saved = parseImportFormulaCells(record.saved);
   const empty = parseImportFormulaCells(record.empty);
-  if (!saved || !empty || saved.cells.length + empty.cells.length === 0) return undefined;
-  return Object.freeze({ saved, empty });
+  const dates = record.dates === undefined ? undefined : parseImportFormulaCells(record.dates);
+  if (!saved || !empty || (record.dates !== undefined && !dates)) return undefined;
+  if (dates?.cells.length) return Object.freeze({ saved, empty, dates });
+  return saved.cells.length + empty.cells.length > 0 ? Object.freeze({ saved, empty }) : undefined;
 }
 
 function parseImportFormulaCells(value: unknown): EditableArtifactImportFormulaCells | undefined {
