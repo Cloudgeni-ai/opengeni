@@ -954,6 +954,64 @@ test("documents follow the document routes' authority, wherever they were added"
   expect((await named(elsewhere))?.name).toBeUndefined();
 });
 
+test("a file is named only to someone who can see it", async () => {
+  if (!client) return;
+  const org = await organization("Cloudgeni");
+  const [person, colleague, outsider] = [
+    await member(org.accountId, org.workspaceId, "member", ["files:read"]),
+    await member(org.accountId, org.workspaceId, "admin", ["workspace:admin"]),
+    await member(org.accountId, org.workspaceId, "member", ["workspace:read"]),
+  ];
+  const file = async (filename: string, owner: string | null) => {
+    const id = crypto.randomUUID();
+    await shared!.admin`
+      insert into files (id, account_id, workspace_id, status, filename, safe_filename, content_type,
+        size_bytes, sha256, bucket, object_key, private_owner_subject_ids, owner_subject_id, created_at)
+      values (${id}, ${org.accountId}, ${org.workspaceId}, 'ready', ${filename}, 'file.pdf',
+        'application/pdf', 4, ${"a".repeat(64)}, 'files', ${`files/${id}`},
+        ${owner ? [owner] : null}, ${owner}, '2026-10-14T07:41:00Z')`;
+    return id;
+  };
+  const [everyones, own] = [await file("Q3 report.pdf", null), await file("Salary.pdf", person)];
+  // An Only me file from before owners were recorded.
+  const old = await file("Old contract.pdf", person);
+  await shared!.admin.begin(async (tx) => {
+    // Triggers keep new files from losing their owner; the old ones never had one.
+    await tx`set local session_replication_role = replica`;
+    await tx`update files set owner_subject_id = null where id = ${old}`;
+  });
+  const read = async (subjectId: string, fileId: string) =>
+    (
+      await resolveAppActionTargets(
+        client!.db,
+        { accountId: org.accountId, workspaceId: org.workspaceId, subjectId },
+        { id: "deleteFile", pathParameters: { workspaceId: org.workspaceId, fileId } },
+      )
+    ).fileId;
+  for (const subjectId of [person, colleague])
+    expect(await read(subjectId, everyones)).toMatchObject({
+      kind: "file",
+      name: "Q3 report.pdf",
+      facts: [
+        { label: "Who can see it", value: "Everyone in this workspace" },
+        { label: "Added", value: expect.stringContaining("2026") },
+      ],
+    });
+  expect(await read(person, own)).toMatchObject({
+    name: "Salary.pdf",
+    facts: [{ label: "Who can see it", value: "Only you" }, { label: "Added" }],
+  });
+  expect(await read(person, old)).toMatchObject({
+    name: "Old contract.pdf",
+    facts: [{ label: "Who can see it", value: "Only you" }, { label: "Added" }],
+  });
+  // To an administrator too, someone else's Only me file reads like a missing one.
+  for (const theirs of [own, old]) expect(await read(colleague, theirs)).toEqual({ kind: "file" });
+  expect(await read(colleague, crypto.randomUUID())).toEqual({ kind: "file" });
+  // Without files:read nothing is said about it at all.
+  expect(await read(outsider, everyones)).toBeUndefined();
+});
+
 test("an integration missing from the catalog stays unresolved, and a suspended member sees nothing", async () => {
   if (!client) return;
   const org = await organization("Cloudgeni");

@@ -529,6 +529,11 @@ export function appActionConfirmationTitle(
         : body?.visibility === "private"
           ? `Make ${chat} visible only to you?`
           : `Change who can see ${chat}?`;
+    case "deleteFile": {
+      // Final, unlike most removals, so the question itself says so.
+      const elsewhere = path?.workspaceId === here.workspaceId ? "" : ` in ${workspace}`;
+      return `Delete ${named("fileId", "the file", "a file")}${elsewhere}? It can't be restored.`;
+    }
     case "createSessionShareLink":
       return `Create a link to ${chat}? Anyone with the link can read the conversation up to now.`;
     case "revokeSessionShareLink":

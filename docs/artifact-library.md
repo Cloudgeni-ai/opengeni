@@ -112,7 +112,10 @@ An ordinary published file or image is deleted from the same menu, with
 that is final: its row and its stored bytes go (migration 2218). The rights are
 those of a document: anyone with `artifacts:publish` deletes a shared file,
 only its owner deletes an Only me one, and a file the caller can't see answers
-like a missing one, also for an administrator. An agent is refused. The catalog
+like a missing one, also for an administrator. An agent deletes one only as the
+person it acts for, with the app action `deleteFile`: in a chat the person first
+confirms a question that names the file and says that it can't be restored, unless
+they gave the chat full access. An agent's own token is refused. The catalog
 item says `deletable` when the caller may delete a file of that kind. The
 database decides the rest in the deleting transaction:
 

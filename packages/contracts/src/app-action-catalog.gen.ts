@@ -2123,7 +2123,6 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "DeleteFileResponse"
     ],
-    "browserOnly": "deleting a published file removes its stored copy for good, so a person does it in Artifacts",
     "permission": "artifacts:publish"
   },
   {
