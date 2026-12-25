@@ -34,7 +34,7 @@
     "prepublishOnly": "bash ../../scripts/prepublish-guard"
   },
   "dependencies": {
-    "@keeper-security/secrets-manager-core": "17.6.0",
+    "@keeper-security/secrets-manager-core": "18.1.0",
     "@opengeni/contracts": "workspace:*",
     "@opengeni/vaults": "workspace:*"
   },
