@@ -13556,6 +13556,160 @@ describe("Slack event source", () => {
     expect(private_!.count).toBe(0);
   }, 90_000);
 
+  test("a callback lost to a brief database failure is sent again without duplicates", async () => {
+    if (!available) return;
+    const channelId = "C_RESEND";
+    const timestamp = "1761300000.000100";
+    const value = await fixture({
+      eventTriggers: true,
+      grantedScopes: [...OPENGENI_SLACK_BOT_REQUESTED_SCOPES],
+      slackReactionSummon: {
+        enabled: true,
+        emoji: "genie",
+        channelPolicy: { mode: "allowlist", channelIds: [channelId] },
+      },
+    });
+    const source = await createSlackEventSource({
+      db: client.db,
+      accountId: value.owner.accountId,
+      workspaceId: value.owner.workspaceId,
+      createdBySubjectId: value.owner.subjectId,
+    });
+    value.slack.reactionContexts.set(`${channelId}:${timestamp}`, {
+      messages: [{ ts: timestamp, user: value.ownerSlackUserId, text: "Why did the export fail?" }],
+    });
+    const failDeliveries = async (sqlState: string) =>
+      await shared!.admin.unsafe(`
+        create or replace function public.test_fail_slack_delivery() returns trigger
+        language plpgsql as $$
+        begin
+          if new.source_id = '${source.id}' then
+            raise exception 'test failure' using errcode = '${sqlState}';
+          end if;
+          return new;
+        end $$;
+        create or replace trigger test_fail_slack_delivery before insert on event_deliveries
+          for each row execute function public.test_fail_slack_delivery();`);
+    const stopFailing = async () =>
+      await shared!.admin.unsafe(`
+        drop trigger if exists test_fail_slack_delivery on event_deliveries;
+        drop function if exists public.test_fail_slack_delivery();`);
+    const recorded = async () => {
+      const [row] = await shared!.admin<{ deliveries: number; events: number; inbox: number }[]>`
+        select
+          (select count(*)::int from event_deliveries where source_id = ${source.id}) as deliveries,
+          (select count(*)::int from inbound_events where source_id = ${source.id}) as events,
+          (select count(*)::int from slack_interaction_inbox
+            where workspace_id = ${value.owner.workspaceId}) as inbox`;
+      return row!;
+    };
+    const summon = reactionEvent({
+      teamId: value.teamId,
+      eventId: "Ev_resend_reaction",
+      userId: value.ownerSlackUserId,
+      channelId,
+      timestamp,
+    });
+    const message = {
+      teamId: value.teamId,
+      eventId: "Ev_resend_message",
+      event: {
+        type: "message",
+        channel: channelId,
+        channel_type: "channel",
+        user: value.otherSlackUserId,
+        text: "Still broken",
+        ts: "1761300001.000100",
+      },
+    };
+    try {
+      await failDeliveries("57P01");
+      expect((await postEvent(value.app, summon)).status).toBe(503);
+      expect((await postEvent(value.app, message)).status).toBe(503);
+      // The person's chat still starts: only the automation event is missing.
+      expect(await recorded()).toEqual({ deliveries: 0, events: 0, inbox: 1 });
+      await drainAll(value.deps);
+      expect(await interactions(value.owner.workspaceId)).toHaveLength(1);
+
+      await stopFailing();
+      for (const callback of [summon, message, summon, message]) {
+        expect((await postEvent(value.app, callback)).status).toBe(200);
+      }
+      await drainAll(value.deps);
+      expect(await recorded()).toEqual({ deliveries: 2, events: 2, inbox: 1 });
+      const started = await interactions(value.owner.workspaceId);
+      expect(started).toHaveLength(1);
+      const [messages] = await shared!.admin<{ count: number }[]>`
+        select count(*)::int as count from session_events
+        where session_id = ${started[0]!.session_id} and type = 'user.message'`;
+      expect(messages!.count).toBe(1);
+
+      // A failure that won't pass is not worth sending again.
+      await failDeliveries("23514");
+      const refused = await postEvent(value.app, { ...message, eventId: "Ev_refused" });
+      expect(refused.status).toBe(200);
+    } finally {
+      await stopFailing();
+    }
+  }, 90_000);
+
+  test("a reaction is recorded with its channel's real kind, and never from a group direct message", async () => {
+    if (!available) return;
+    const value = await fixture({ eventTriggers: true, mpimChannels: ["C_GROUP_DM"] });
+    const source = await createSlackEventSource({
+      db: client.db,
+      accountId: value.owner.accountId,
+      workspaceId: value.owner.workspaceId,
+      createdBySubjectId: value.owner.subjectId,
+    });
+    const react = async (channelId: string, eventId = `Ev_${channelId}`) =>
+      (
+        await postEvent(
+          value.app,
+          reactionEvent({
+            teamId: value.teamId,
+            eventId,
+            userId: value.ownerSlackUserId,
+            channelId,
+            timestamp: "1761400000.000100",
+            reaction: "ticket",
+          }),
+        )
+      ).status;
+    const channels = async () =>
+      (
+        await listInboundEvents(client.db, value.owner.workspaceId, {
+          sourceIds: [source.id],
+          limit: 10,
+        })
+      ).events
+        .map((event) => (event.data as { channel: { id: string; type?: string } }).channel)
+        .sort((left, right) => left.id.localeCompare(right.id));
+
+    expect(await react("C_OPEN")).toBe(200);
+    expect(await react("G_CLOSED")).toBe(200);
+    expect(await react("C_GROUP_DM")).toBe(200);
+    // Slack refuses to say: the reaction may be from a group direct message.
+    value.slack.channelAccessFailures.set("C_REFUSED", { error: "missing_scope" });
+    expect(await react("C_REFUSED")).toBe(200);
+    // Slack can't say right now: it sends the callback again.
+    value.slack.channelAccessFailures.set("C_LATER", { status: 500 });
+    expect(await react("C_LATER")).toBe(503);
+    const beforeRecovery = [
+      { id: "C_OPEN", type: "public" },
+      { id: "G_CLOSED", type: "private" },
+    ];
+    expect(await channels()).toEqual(beforeRecovery);
+    value.slack.channelAccessFailures.delete("C_LATER");
+    expect(await react("C_LATER")).toBe(200);
+    expect(await channels()).toEqual([{ id: "C_LATER", type: "public" }, ...beforeRecovery]);
+    // Nothing about the group direct message is stored.
+    const [group] = await shared!.admin<{ count: number }[]>`
+      select count(*)::int as count from event_deliveries
+      where source_id = ${source.id} and convert_from(body, 'UTF8') like '%C_GROUP_DM%'`;
+    expect(group!.count).toBe(0);
+  }, 90_000);
+
   test("reaches the workspaces the organization shares the bot with, until sharing stops", async () => {
     if (!available) return;
     const value = await fixture({ eventTriggers: true, routedWorkspaceName: "Support" });

@@ -4,8 +4,13 @@ import {
   createEventSource,
   findAppEventSource,
   getConnectionMetadata,
+  isDatabaseConnectionLoss,
+  isRetryableDatabaseTransportFailure,
+  isRetryablePersistenceSqlState,
   listSlackInstallationBindings,
+  nestedPostgresSqlState,
   recordEventDelivery,
+  retryDatabaseConnectionLoss,
   sharedOrganizationSlackBots,
   sharedSlackEventSources,
   type Database,
@@ -15,6 +20,7 @@ import { errorMessage } from "@opengeni/contracts/values";
 import { HTTPException } from "hono/http-exception";
 import { bodyDigestDedupe, readDelivery, sha256Hex } from "./delivery-intake";
 import { eventMatchesTrigger } from "./matching";
+import { slackReactionChannelId, withSlackChannelType, type SlackChannelType } from "./slack-events";
 
 /**
  * The Slack source: the Slack app's event callbacks, for a workspace the
@@ -233,7 +239,30 @@ export type SlackEventRecording = {
    * rejects; the events receiver acknowledges Slack without waiting for it.
    */
   shared: Promise<void>;
+  /**
+   * The home workspace's delivery wasn't recorded because of a failure that
+   * passes, such as a lost database connection. Recording is keyed by Slack's
+   * event id, so Slack should send the callback again.
+   */
+  resend: boolean;
 };
+
+/** Slack could not say what kind of channel this is right now; a later try may. */
+export class SlackChannelTypeUnavailableError extends Error {
+  constructor(options?: ErrorOptions) {
+    super("Slack did not say what kind of channel this is", options);
+    this.name = "SlackChannelTypeUnavailableError";
+  }
+}
+
+function passingFailure(error: unknown): boolean {
+  return (
+    error instanceof SlackChannelTypeUnavailableError ||
+    isDatabaseConnectionLoss(error) ||
+    isRetryableDatabaseTransportFailure(error) ||
+    isRetryablePersistenceSqlState(nestedPostgresSqlState(error))
+  );
+}
 
 /**
  * Record one verified Slack event callback as events of the Slack source of
@@ -246,6 +275,11 @@ export type SlackEventRecording = {
  * workspaces' are found in one statement that returns what recording needs,
  * then written a few at a time in `shared`, so their number never delays the
  * reply to Slack.
+ *
+ * Slack leaves the channel's type out of reactions. `channelType` supplies it,
+ * and the stored body carries it so a replay reads the same. It returns null
+ * when the type can't be known, and the reaction is then not recorded, since it
+ * may be from a group direct message.
  */
 export async function recordSlackEvent(input: {
   db: Database;
@@ -257,12 +291,24 @@ export async function recordSlackEvent(input: {
   teamId: string;
   body: Uint8Array;
   receivedAt?: Date;
+  channelType?: (channelId: string) => Promise<SlackChannelType | null>;
 }): Promise<SlackEventRecording> {
-  if (input.settings.eventTriggersEnabled !== true) return { shared: Promise.resolve() };
+  if (input.settings.eventTriggersEnabled !== true) {
+    return { shared: Promise.resolve(), resend: false };
+  }
   const externalKey = slackTeamSourceKey(input.teamId);
   const receivedAt = input.receivedAt ?? new Date();
-  const bodySha256 = sha256Hex(input.body);
+  const reactionChannelId = slackReactionChannelId(input.body);
+  // Asked only once a source exists.
+  const readBody = async (): Promise<Uint8Array | null> => {
+    if (!reactionChannelId) return input.body;
+    const type = (await input.channelType?.(reactionChannelId)) ?? null;
+    return type ? withSlackChannelType(input.body, type) : null;
+  };
   const deliver = async (target: SlackDeliveryTarget) => {
+    const body = await readBody();
+    if (!body) return;
+    const bodySha256 = sha256Hex(body);
     const outcome = readDelivery({
       source: {
         kind: "slack",
@@ -273,7 +319,7 @@ export async function recordSlackEvent(input: {
       },
       settings: input.settings,
       headers: new Headers(),
-      body: input.body,
+      body,
       receivedAt,
       refire: false,
     });
@@ -285,8 +331,8 @@ export async function recordSlackEvent(input: {
       sourceId: target.sourceId,
       ...outcome,
       ...(eventId ? { dedupeKey: `slack:${eventId}` } : bodyDigestDedupe(bodySha256)),
-      body: input.body,
-      bodyBytes: input.body.byteLength,
+      body,
+      bodyBytes: body.byteLength,
       bodySha256,
       headers: {},
       match: eventMatchesTrigger,
@@ -294,10 +340,15 @@ export async function recordSlackEvent(input: {
   };
   const onError = (target: SlackDeliveryTarget, error: unknown) =>
     logRecordingFailure(target.workspaceId, error);
+  let resend = false;
+  const onHomeError = (error: unknown) => {
+    logRecordingFailure(input.workspaceId, error);
+    resend = passingFailure(error);
+  };
 
   const home = await findAppEventSource(input.db, input.workspaceId, "slack", externalKey).catch(
     (error: unknown) => {
-      logRecordingFailure(input.workspaceId, error);
+      onHomeError(error);
       return null;
     },
   );
@@ -313,28 +364,46 @@ export async function recordSlackEvent(input: {
         },
       ],
       deliver,
-      onError,
+      (_target, error) => onHomeError(error),
     );
   }
+  // Slack is answered before these finish, so it can't be asked to send again:
+  // a brief failure is retried here instead.
   const shared = (async () => {
-    const targets = await sharedSlackEventSources(input.db, {
-      accountId: input.accountId,
-      homeWorkspaceId: input.workspaceId,
-      connectionId: input.connectionId,
-      externalKey,
-    });
+    const targets = await retryDatabaseConnectionLoss(() =>
+      sharedSlackEventSources(input.db, {
+        accountId: input.accountId,
+        homeWorkspaceId: input.workspaceId,
+        connectionId: input.connectionId,
+        externalKey,
+      }),
+    );
     await forEachSlackSource(
       targets
         .filter((target) => target.workspaceId !== input.workspaceId)
         .map((target) => ({ ...target, accountId: input.accountId })),
-      deliver,
+      (target) => retryDatabaseConnectionLoss(() => retryChannelType(() => deliver(target))),
       onError,
       SHARED_SLACK_DELIVERY_CONCURRENCY,
     );
   })().catch((error: unknown) => logRecordingFailure(input.workspaceId, error));
   sharedRecordings.add(shared);
   void shared.finally(() => sharedRecordings.delete(shared));
-  return { shared };
+  return { shared, resend };
+}
+
+const CHANNEL_TYPE_RETRY_DELAYS_MS = [1_000, 5_000] as const;
+
+async function retryChannelType<T>(step: () => Promise<T>): Promise<T> {
+  for (const delayMs of CHANNEL_TYPE_RETRY_DELAYS_MS) {
+    try {
+      return await step();
+    } catch (error) {
+      if (!(error instanceof SlackChannelTypeUnavailableError)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  return await step();
 }
 
 function logRecordingFailure(workspaceId: string, error: unknown): void {
