@@ -1411,6 +1411,7 @@ describe("first-party MCP tool visibility policy", () => {
         attempt: () => {
           throw new Error("unused");
         },
+        reach: null,
         json: () => ({ content: [] }),
       });
       return description;

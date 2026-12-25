@@ -342,6 +342,7 @@ export function buildOpenGeniMcpServer(
         await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
       },
       attempt: () => exactAgentCommandContext(grant, sessionId),
+      reach: sessionAdminReach,
       json,
     });
   }

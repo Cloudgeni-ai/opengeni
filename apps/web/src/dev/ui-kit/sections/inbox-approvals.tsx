@@ -1,4 +1,4 @@
-import type { InboxItem, ToolActionReview } from "@opengeni/sdk";
+import { toolReviewFields, type InboxItem, type ToolActionReview } from "@opengeni/sdk";
 import type { ApprovalReviewOutcome } from "@opengeni/react/approval-review-model";
 import { CheckIcon, XIcon } from "lucide-react";
 import { DropdownMenuItem } from "@opengeni/react/ui/dropdown-menu";
@@ -78,6 +78,24 @@ function email(
 }
 
 const colleagues = Array.from({ length: 12 }, (_, index) => `person${index + 1}@example.com`);
+
+/** A tool call's saved review, built from its arguments the way the server does. */
+function call(
+  toolName: string,
+  args: unknown,
+  context: Partial<Parameters<typeof toolReviewFields>[1]>,
+): ApprovalReviewOutcome {
+  return email([], {
+    toolName,
+    ...toolReviewFields(args, { kind: "api", title: toolName, ...context }, toolName),
+  });
+}
+
+const outlookEvent = [
+  { label: "Event", value: "Budget review" },
+  { label: "When now", value: "Tue 2027-01-05 10:00 to 11:00 (UTC)" },
+  { label: "Guests now", value: "kari@example.com, ola@example.com" },
+];
 
 /** The inbox's own approval row, for what reading its review came to. */
 function ApprovalRow(props: {
@@ -195,6 +213,95 @@ export default function InboxApprovalsSection() {
         </StateCell>
         <StateCell label="No access" align="stretch">
           <ApprovalRow item={approval("e5", "Send draft", "Gmail")} outcome={{ kind: "denied" }} />
+        </StateCell>
+        <StateCell label="Long addresses" align="stretch">
+          <ApprovalRow
+            item={approval("e7", "Send email", "Gmail")}
+            outcome={email([
+              [
+                "to",
+                "To",
+                "kari.nordmann@northwind-consulting.example.com, Ola Berg <ola.berg@example.com>",
+              ],
+              [
+                "cc",
+                "Cc",
+                "accounts.payable.nordics@international-shipping.example.com, eva@example.com",
+              ],
+              ["subject", "Subject", "Invoice 2041"],
+            ])}
+          />
+        </StateCell>
+      </StatesGrid>
+      <StatesGrid title="What a meeting or message says" columns={1}>
+        <StateCell label="Google event, new time and title" align="stretch">
+          <ApprovalRow
+            item={approval("m1", "Update event", "Google Calendar")}
+            outcome={call(
+              "update_event",
+              { eventId: "e1", title: "Budget review, part 2", start: "2027-01-06T10:00" },
+              {
+                event: {
+                  title: "Budget review",
+                  when: "Tue 5 Jan 2027, 10:00–11:00",
+                  movesTo: "Wed 6 Jan 2027, 10:00–11:00",
+                  emails: "all",
+                },
+                affected: {
+                  facts: [{ label: "Guests now", value: "kari@example.com, ola@example.com" }],
+                },
+              },
+            )}
+          />
+        </StateCell>
+        <StateCell label="Google event without guests" align="stretch">
+          <ApprovalRow
+            item={approval("m2", "Update event", "Google Calendar")}
+            outcome={call(
+              "update_event",
+              { eventId: "e1", start: "2027-01-06T10:00" },
+              {
+                event: {
+                  title: "Focus time",
+                  when: "Tue 5 Jan 2027, 10:00–11:00",
+                  movesTo: "Wed 6 Jan 2027, 10:00–11:00",
+                },
+              },
+            )}
+          />
+        </StateCell>
+        <StateCell label="Outlook event, new time and title" align="stretch">
+          <ApprovalRow
+            item={approval("m3", "Update event", "Outlook Calendar")}
+            outcome={call(
+              "me_updateevents",
+              {
+                path: { "event-id": "e1" },
+                body: {
+                  subject: "Budget review, part 2",
+                  start: { dateTime: "2027-01-06T10:00:00", timeZone: "Europe/Oslo" },
+                  end: { dateTime: "2027-01-06T11:00:00", timeZone: "Europe/Oslo" },
+                },
+              },
+              { affected: { facts: outlookEvent } },
+            )}
+          />
+        </StateCell>
+        <StateCell label="Teams message with a mention" align="stretch">
+          <ApprovalRow
+            item={approval("m4", "Send message", "Microsoft Teams")}
+            outcome={call(
+              "chats_createmessages",
+              {
+                path: { "chat-id": "19:launch@thread.v2" },
+                body: {
+                  body: { content: "Hi Kari" },
+                  mentions: [{ id: 0, mentionText: "Kari" }],
+                },
+              },
+              {},
+            )}
+          />
         </StateCell>
       </StatesGrid>
       <StatesGrid title="After" columns={1}>

@@ -13261,6 +13261,45 @@ for (const audience of ["private", "shared"] as const) {
     expect(rendered).toContain("Move to Trash");
     expect(rendered).not.toContain("mcp_");
     const approve = await pendingHandle(post, "approval_approve");
+    // Another version wrote this post's intent with other wording, then
+    // stopped. Either way the person ends up with exactly one card and the
+    // conversation moves on.
+    const [cursor] = await shared!
+      .admin`select last_delivered_session_event_sequence as sequence from slack_interactions where id = ${route.id}`;
+    for (const stopped of ["before Slack was called", "after Slack was called"] as const) {
+      const sent = value.slack.posts.length;
+      if (stopped === "before Slack was called") {
+        value.slack.posts.pop();
+        await shared!.admin`update slack_bot_post_operations
+          set request_digest = repeat('e', 64), status = 'pending', completed_at = null,
+              slack_channel_id = null, slack_message_timestamp = null, claim_mode = null,
+              claim_holder_id = null, claim_expires_at = null
+          where operation_id = ${post.clientMessageId!}`;
+      } else {
+        value.slack.posts.at(-1)!.text = "Another version's wording";
+        await shared!.admin`update slack_bot_post_operations
+          set request_digest = repeat('e', 64), status = 'provider_started', completed_at = null,
+              slack_channel_id = null, slack_message_timestamp = null, claim_mode = 'send',
+              claim_holder_id = ${crypto.randomUUID()}, claim_expires_at = now() - interval '1 second'
+          where operation_id = ${post.clientMessageId!}`;
+      }
+      await shared!.admin`update slack_interactions
+        set last_delivered_session_event_sequence = 0, delivery_claim_holder_id = null,
+            delivery_claim_expires_at = null, delivery_retry_at = null
+        where id = ${route.id}`;
+      await drainAll(value.deps);
+      const [operation] = await shared!
+        .admin`select status from slack_bot_post_operations where operation_id = ${post.clientMessageId!}`;
+      const [after] = await shared!
+        .admin`select last_delivered_session_event_sequence as sequence, delivery_retry_at from slack_interactions where id = ${route.id}`;
+      expect({ stopped, status: operation!.status, sequence: after!.sequence }).toEqual({
+        stopped,
+        status: "completed",
+        sequence: cursor!.sequence,
+      });
+      expect(after!.delivery_retry_at).toBeNull();
+      expect(value.slack.posts.length).toBe(sent);
+    }
     const press = (userId = value.ownerSlackUserId, posted = post) =>
       pressSlackButton(value, {
         post: posted,

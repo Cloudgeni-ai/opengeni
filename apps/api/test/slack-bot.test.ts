@@ -6004,6 +6004,58 @@ describe("Opengeni Slack bot connection", () => {
     ).toBe(true);
   });
 
+  test("changed content takes over a post Slack was never asked to send and only reconciles one it was", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const connected = await connectBot(workspace, fakeSlack().fetch);
+    const operation = {
+      ...workspace,
+      connectionId: connected.body.connection.id as string,
+      operationId: crypto.randomUUID(),
+    };
+    const claim = (digest: string, claimHolderId: string, options = {}) =>
+      claimSlackBotPostOperation(client.db, {
+        ...operation,
+        targetKind: "channel",
+        targetId: "C_MEMBER",
+        requestDigest: digest.repeat(64),
+        claimHolderId,
+        claimLeaseMs: 30_000,
+        ...options,
+      });
+    const expire = () => shared!.admin`
+      update slack_bot_post_operations set claim_expires_at = now() - interval '1 second'
+      where workspace_id = ${operation.workspaceId} and operation_id = ${operation.operationId}`;
+    const started = (claimHolderId: string) =>
+      markSlackBotPostOperationProviderStarted(client.db, { ...operation, claimHolderId });
+    const changed = { acceptChangedContent: true };
+    const [first, second, third] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+
+    expect(await claim("a", first)).toMatchObject({ kind: "claimed" });
+    // The first attempt still holds the post, so it is left alone.
+    expect(await claim("b", second, changed)).toMatchObject({
+      kind: "in_progress",
+      operation: { requestDigest: "a".repeat(64), claimHolderId: first },
+    });
+    await expire();
+    expect(await claim("b", second)).toEqual({ kind: "conflict" });
+    expect(await claim("b", second, { ...changed, targetId: "C_OTHER" })).toEqual({
+      kind: "conflict",
+    });
+    expect(await claim("b", second, changed)).toMatchObject({
+      kind: "claimed",
+      operation: { requestDigest: "b".repeat(64), claimMode: "send" },
+    });
+    // The attempt that lost its claim can no longer send.
+    expect(await started(first)).toBe(false);
+    expect(await started(second)).toBe(true);
+    await expire();
+    expect(await claim("c", third, changed)).toMatchObject({
+      kind: "reconcile",
+      operation: { requestDigest: "b".repeat(64), status: "outcome_unknown" },
+    });
+  });
+
   test("rolls back completion when the success audit fails, then converges on retry", async () => {
     if (!available) return;
     const workspace = await freshWorkspace();

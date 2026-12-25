@@ -28,6 +28,12 @@ const NEAR_SCREEN = 200;
 /** A host whose client can't read details decides from the row's title, as it always has. */
 const WITHOUT_DETAILS: InboxApprovalState = { facts: [], approve: "offered", deny: true };
 
+/** Which of a row's facts show everyone they name, by the fact's path. */
+export type ExpandedFacts = {
+  has: (path: string) => boolean;
+  toggle: (path: string) => void;
+};
+
 /**
  * An approval's row, with its review read once it is on screen (or about to
  * be) and kept while the row stays, so refreshing the inbox doesn't read it
@@ -42,13 +48,21 @@ export function InboxApproval({
   client: NativeInboxClient;
   item: InboxEntry;
   scrollOffset: Animated.Value | undefined;
-  children: (state: InboxApprovalState) => ReactNode;
+  children: (state: InboxApprovalState, expanded: ExpandedFacts) => ReactNode;
 }) {
   const t = useOpenGeniText();
   const { height: screen } = useWindowDimensions();
   const ref = useRef<ComponentRef<typeof View>>(null);
   const [near, setNear] = useState(scrollOffset === undefined);
   const [outcome, setOutcome] = useState<ApprovalReviewOutcome>();
+  const [open, setOpen] = useState<readonly string[]>([]);
+  const expanded: ExpandedFacts = {
+    has: (path) => open.includes(path),
+    toggle: (path) =>
+      setOpen((paths) =>
+        paths.includes(path) ? paths.filter((each) => each !== path) : [...paths, path],
+      ),
+  };
   const check = useCallback(() => {
     ref.current?.measureInWindow((_x, y, _width, height) => {
       // A row that can't be measured reads its details rather than waiting for good.
@@ -90,7 +104,10 @@ export function InboxApproval({
         if (!near) check();
       }}
     >
-      {children(readsDetails ? inboxApprovalState(outcome, t, { changed }) : WITHOUT_DETAILS)}
+      {children(
+        readsDetails ? inboxApprovalState(outcome, t, { changed }) : WITHOUT_DETAILS,
+        expanded,
+      )}
     </View>
   );
 }
@@ -103,9 +120,35 @@ function startOf(fact: ApprovalReachFact) {
   return { names: shown.join(", "), more };
 }
 
+/** What shows or hides the rest of a fact, in words that also make sense away from it. */
+function expander(t: OpenGeniText, fact: ApprovalReachFact, expanded: ExpandedFacts) {
+  if (!fact.people && !isTargetFact(fact)) return null;
+  const { more } = startOf(fact);
+  if (more === 0) return null;
+  const open = expanded.has(fact.path);
+  return {
+    name: `expand:${fact.path}`,
+    label: open
+      ? t("approvalReach.labelShowLess", { label: fact.label })
+      : t("approvalReach.labelAndMore", { label: fact.label, more }),
+    open,
+    more,
+    onPress: () => expanded.toggle(fact.path),
+  };
+}
+
+/** The "and 9 more" buttons of a row, as a screen reader's actions on it. */
+export function inboxApprovalExpanders(
+  t: OpenGeniText,
+  state: InboxApprovalState,
+  expanded: ExpandedFacts,
+) {
+  return state.facts.flatMap((fact) => expander(t, fact, expanded) ?? []);
+}
+
 /**
- * The facts and lines as VoiceOver hears them with the row. Everyone is named:
- * the button that shows the rest can't be reached inside the row.
+ * The facts and lines as VoiceOver hears them with the row. Everyone is named,
+ * whether or not the row shows them all.
  */
 export function inboxApprovalSpoken(t: OpenGeniText, state: InboxApprovalState): string[] {
   return [
@@ -123,11 +166,10 @@ const underlined = (color: string) => ({
   textDecorationColor: withAlpha(color, 0.4),
 });
 
-function FactValue({ fact }: { fact: ApprovalReachFact }) {
+function FactValue({ fact, expanded }: { fact: ApprovalReachFact; expanded: ExpandedFacts }) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
-  const [open, setOpen] = useState(false);
   const text = { ...fontStyle(theme), fontSize: 13, lineHeight: 20, color: c.fg };
   // Never clipped when it may list people.
   if (!fact.people && !isTargetFact(fact)) {
@@ -141,21 +183,17 @@ function FactValue({ fact }: { fact: ApprovalReachFact }) {
       />
     );
   }
-  const { names, more } = startOf(fact);
+  const rest = expander(t, fact, expanded);
   return (
     <>
-      <Text style={text}>{open ? fact.values.join(", ") : names}</Text>
-      {more > 0 ? (
+      <Text style={text}>{rest?.open ? fact.values.join(", ") : startOf(fact).names}</Text>
+      {rest ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={
-            open
-              ? t("approvalReach.labelShowLess", { label: fact.label })
-              : t("approvalReach.labelAndMore", { label: fact.label, more })
-          }
-          accessibilityState={{ expanded: open }}
+          accessibilityLabel={rest.label}
+          accessibilityState={{ expanded: rest.open }}
           hitSlop={TEXT_CONTROL_SLOP}
-          onPress={() => setOpen(!open)}
+          onPress={rest.onPress}
           style={({ pressed }) => ({ alignSelf: "flex-start", opacity: pressed ? 0.7 : 1 })}
         >
           <Text
@@ -165,7 +203,9 @@ function FactValue({ fact }: { fact: ApprovalReachFact }) {
               ...underlined(c["fg-muted"]),
             }}
           >
-            {open ? t("toolActionReview.showLess") : t("approvalReach.andMore", { more })}
+            {rest.open
+              ? t("toolActionReview.showLess")
+              : t("approvalReach.andMore", { more: rest.more })}
           </Text>
         </Pressable>
       ) : null}
@@ -176,9 +216,11 @@ function FactValue({ fact }: { fact: ApprovalReachFact }) {
 /** Who the action reaches, what it warns of, why Approve isn't offered and what the row leaves out. */
 export function InboxApprovalFacts({
   state,
+  expanded,
   onOpen,
 }: {
   state: InboxApprovalState;
+  expanded: ExpandedFacts;
   /** Opens the chat; without it nothing leads there. */
   onOpen: (() => void) | undefined;
 }) {
@@ -199,7 +241,7 @@ export function InboxApprovalFacts({
                 {fact.label}
               </Text>
               <View style={{ flex: 1, minWidth: 0 }}>
-                <FactValue fact={fact} />
+                <FactValue fact={fact} expanded={expanded} />
               </View>
             </View>
           ))}

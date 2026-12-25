@@ -35,6 +35,7 @@ export {
   verifiedDelegatedHumanAuthorizationForRequest,
   isVerifiedDelegatedHumanAuthorization,
   delegatedHumanAccessSetting,
+  verifiedPersonWorkspaceGrants,
 } from "./delegated-human";
 export {
   isDeveloperSetupApiKeyContext,

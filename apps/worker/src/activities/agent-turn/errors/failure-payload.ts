@@ -41,6 +41,7 @@ import {
   isMcpTransportConnectivityError,
   isModalCommandStartOutcomeUnknownError,
   isModalTaskExecStartPreDispatchUnavailableError,
+  isModelWithoutProviderError,
   isProviderCommandObservationUnavailableError,
   isRoutingMutationOutcomeUnknownError,
   isRoutingMutationOutputRejectedError,
@@ -998,6 +999,18 @@ export function baseAgentRunFailurePayload(
       };
     }
     return { error: message, code: "provider_unavailable", retryable: true };
+  }
+  // OpenRouter found no provider serving the model. Retrying the same turn
+  // can't help, so say what does; its own text stays in `detail`. A tool's
+  // provider says nothing about the chat's model.
+  if (isModelWithoutProviderError(error) && !isFunctionToolProviderFailure(error)) {
+    return {
+      error:
+        "This model has no working provider right now. Choose another model, or try again later.",
+      code: "provider_request_rejected",
+      retryable: false,
+      detail: message,
+    };
   }
   return { error: message };
 }

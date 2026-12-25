@@ -172,6 +172,22 @@ test("a recipient list that was cut names only whole recipients and is not compl
   expect(facts[0]!.values).toEqual(to.slice(0, facts[0]!.values.length));
 });
 
+test("a draft's added and removed recipients read one by one", () => {
+  const review = saved("update_draft", { draftId: "d1", to: ["new@example.com"] });
+  const fields = review.fields.map((field) => {
+    if (field.key !== "to") return field;
+    // As the review names them for the person who asked: no count of its own.
+    const { count: _count, ...row } = field;
+    return { ...row, preview: "Added new@example.com\nRemoved old@example.com" };
+  });
+  const reach = approvalReach({ ...review, fields }, t);
+  expect(reach.facts.find((fact) => fact.label === "To")?.values).toEqual([
+    "Added new@example.com",
+    "Removed old@example.com",
+  ]);
+  expect(reach.complete).toBe(true);
+});
+
 test("a send that names nobody is not complete, and an action that sends nothing is", () => {
   const draft = saved("me_messages_message_send", { path: { "message-id": "AAMk" } });
   expect(approvalReach(draft, t)).toEqual({ facts: [], complete: false, unread: [] });
@@ -424,7 +440,7 @@ test("an empty list names nobody and hides nobody", () => {
   ]);
   expect(reaches("send_email", mail).complete).toBe(true);
   expect(approvalReach(saved("create_event", { title: "Focus", attendees: [] }), t)).toEqual({
-    facts: [],
+    facts: [{ path: "/title", label: "Title", values: ["Focus"], people: false, about: true }],
     complete: true,
     unread: [],
   });
@@ -679,6 +695,10 @@ test("a meeting's times read as dates in the event's own zone", () => {
     "Tue 5 Jan 2027, 10:00 Oslo time",
   ]);
   expect(times({ start: "2027-01-05T10:00", timeZone: null })).toEqual(["Tue 5 Jan 2027, 10:00"]);
+  // Google's own API nests each time with its zone.
+  const nested = { start: { dateTime: "2027-01-05T10:00:00", timeZone: "Europe/Oslo" } };
+  expect(times(nested)).toEqual(["Tue 5 Jan 2027, 10:00 Oslo time"]);
+  expect(times({ start: { date: "2027-01-05" } })).toEqual(["5 Jan 2027"]);
   // Outlook keeps a zone in each time; a title is never read as one.
   const outlook = {
     body: {

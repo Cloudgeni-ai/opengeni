@@ -11,7 +11,7 @@ import { useState } from "react";
 import { Pressable } from "react-native";
 import { Icon } from "../timeline/icon";
 import { LabelText } from "../timeline/label-text";
-import { fontStyle, useNativeTimelineTheme } from "../timeline/theme";
+import { CARD_CONTROL_MAX_FONT_SCALE, fontStyle, useNativeTimelineTheme } from "../timeline/theme";
 import { useDecisionCardHost } from "./body";
 import { PickSheet } from "./pick-sheet";
 
@@ -46,6 +46,7 @@ export function DecisionCardPriorityButton({ card }: { card: DecisionCard }) {
         })}
       >
         <LabelText
+          maxFontSizeMultiplier={CARD_CONTROL_MAX_FONT_SCALE}
           style={{
             ...fontStyle(theme),
             flexShrink: 1,

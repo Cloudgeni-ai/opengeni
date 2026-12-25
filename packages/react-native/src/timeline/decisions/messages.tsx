@@ -9,7 +9,7 @@ import {
   defaultHumanInputFormMessages,
 } from "@opengeni/react/timeline-model";
 import { type ReactNode, createContext, useContext, useMemo } from "react";
-import { Text, type TextStyle, View } from "react-native";
+import { Text, type TextStyle, useWindowDimensions, View } from "react-native";
 import type { ApprovalReviewLoader } from "../approval-reviews";
 import type { NativeMarkdownRenderer } from "../message-timeline/types";
 import { type SecretFieldMessages, defaultSecretFieldMessages } from "../secret-field-model";
@@ -43,6 +43,7 @@ export function QuestionText({
   tone,
   prefix,
   suffix,
+  maxFontSizeMultiplier,
 }: {
   text: string;
   style: TextStyle;
@@ -50,15 +51,28 @@ export function QuestionText({
   /** Plain lead-in kept outside the Markdown, such as a "2. " step number. */
   prefix?: string;
   suffix?: ReactNode;
+  /** For a heading: how far it follows the phone's text size. */
+  maxFontSizeMultiplier?: number;
 }) {
   const render = useContext(QuestionMarkdownContext);
+  const { fontScale } = useWindowDimensions();
+  // The Markdown renderer has no limit of its own, so its sizes carry it.
+  const held = Math.min(1, (maxFontSizeMultiplier ?? fontScale) / fontScale);
   // Callers build the style inline; keep it stable for the Markdown renderer.
   const styleKey = JSON.stringify(style);
-  // oxlint-disable-next-line react-hooks/exhaustive-deps -- keyed on the style's content
-  const textStyle = useMemo(() => style, [styleKey]);
+  const textStyle = useMemo(() => {
+    const { fontSize, lineHeight } = style;
+    if (held === 1) return style;
+    return {
+      ...style,
+      ...(fontSize ? { fontSize: fontSize * held } : {}),
+      ...(lineHeight ? { lineHeight: lineHeight * held } : {}),
+    };
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- keyed on the style's content
+  }, [styleKey, held]);
   if (!render || !MARKDOWN_SYNTAX.test(text))
     return (
-      <Text style={style}>
+      <Text style={style} maxFontSizeMultiplier={maxFontSizeMultiplier}>
         {prefix}
         {text}
         {suffix}
@@ -66,9 +80,17 @@ export function QuestionText({
     );
   return (
     <View style={{ flexDirection: "row", alignItems: "flex-start" }}>
-      {prefix ? <Text style={style}>{prefix}</Text> : null}
+      {prefix ? (
+        <Text style={style} maxFontSizeMultiplier={maxFontSizeMultiplier}>
+          {prefix}
+        </Text>
+      ) : null}
       <View style={{ flexShrink: 1, minWidth: 0 }}>{render(text, { tone, textStyle })}</View>
-      {suffix ? <Text style={style}>{suffix}</Text> : null}
+      {suffix ? (
+        <Text style={style} maxFontSizeMultiplier={maxFontSizeMultiplier}>
+          {suffix}
+        </Text>
+      ) : null}
     </View>
   );
 }

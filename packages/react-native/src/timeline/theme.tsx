@@ -147,6 +147,12 @@ export const BAR_MAX_FONT_SCALE = 1.2;
 export const HEADING_MAX_FONT_SCALE = 2;
 
 /**
+ * The largest text-size multiplier for a decision card's own buttons and chips.
+ * They always show, so past this they would take the room of what is asked.
+ */
+export const CARD_CONTROL_MAX_FONT_SCALE = 1.5;
+
+/**
  * The text-size multiplier where accessibility sizes begin: iOS's largest
  * ordinary size is about 1.35 and its first accessibility size about 1.8;
  * Android's largest is 2.

@@ -186,6 +186,7 @@ function apiToolConfigs(): Map<string, Parameters<McpServer["registerTool"]>[1]>
     sessionId: "",
     authorize: async () => {},
     attempt: () => ({}) as never,
+    reach: null,
     json,
   });
   return configs;

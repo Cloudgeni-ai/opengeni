@@ -6,6 +6,7 @@ import {
   type AppActionTargets,
 } from "../src/app-actions";
 import {
+  toolReviewAddressChange,
   toolReviewBeforeValues,
   toolReviewChangeFacts,
   toolReviewChangeSummary,
@@ -541,4 +542,34 @@ test("a long list of other fields still fits the saved card line", () => {
     ToolReviewContext.safeParse({ kind: "generic", title: "t", targetFacts: facts }).success,
   ).toBe(true);
   expect(toolReviewFieldList(["A", "B"])).toBe("A, B");
+});
+
+test("a list of addresses names whom it gains and loses", () => {
+  const named = (before: unknown, after: unknown) =>
+    toolReviewChanges({ to: after }, { values: { to: before } }).map(toolReviewAddressChange)[0];
+  expect(named(["bob@x.com", "kept@x.com"], ["kept@x.com", "ann@x.com", "cat@x.com"])).toBe(
+    "Added ann@x.com\nAdded cat@x.com\nRemoved bob@x.com",
+  );
+  expect(named([], ["ann@x.com"])).toBe("Added ann@x.com");
+  expect(named(["bob@x.com"], [])).toBe("Removed bob@x.com");
+  const many = Array.from({ length: 30 }, (_, index) => `guest${index}@x.com`);
+  const lines = named(["bob@x.com"], many)!.split("\n");
+  expect(lines).toHaveLength(12);
+  expect(lines.slice(9)).toEqual(["Added guest9@x.com", "Added 20 more", "Removed bob@x.com"]);
+  expect(named([], many.slice(0, 11))!.split("\n")).toHaveLength(11);
+  // Anything but whole addresses keeps its count, as does a mere reorder.
+  expect(named(["a.pdf"], ["b.pdf"])).toBeUndefined();
+  expect(named(["ann@x.com"], ["Ann <ann@x.com>"])).toBeUndefined();
+  expect(named([], [`${"a".repeat(300)}@x.com`])).toBeUndefined();
+  // Nor characters nobody sees, or masked addresses that can read the same.
+  expect(named([], ["ann@x.com\u202e"])).toBeUndefined();
+  for (const blank of ["\u200b", "\u3164", "\u2800", "\u034f"])
+    expect(named([], [`a${blank}nn@x.com`])).toBeUndefined();
+  expect(named(["[Protected value]@x.com"], ["ann@x.com"])).toBeUndefined();
+  expect(named(["a@x.com", "b@x.com"], ["b@x.com", "a@x.com"])).toBeUndefined();
+  const huge = Array.from({ length: 5000 }, (_, index) => `guest${index}@example.com`);
+  expect(named([], huge)).toBeUndefined();
+  // The saved line, which everyone in the chat sees, still only counts.
+  const changes = toolReviewChanges({ to: ["ann@x.com"] }, { values: { to: ["bob@x.com"] } });
+  expect(toolReviewChangeFacts(changes)).toEqual([{ label: "To", value: "+1 −1 items" }]);
 });
