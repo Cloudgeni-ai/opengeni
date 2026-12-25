@@ -165,11 +165,11 @@ saved, and the agent is told why.
 Creating, moving, restoring and removing an organization Skill stay outside
 `skill_save`.
 
-An agent that runs app actions as the person meets the same rule, so no action is a
-way round it. The person counts as there when they sent the turn's message
-themselves in a chat they gave full access, or confirmed that exact action in the
-chat (`apps/api/src/http/person-present.ts`; the server marks the request, never
-the caller):
+An agent that runs app actions as the person meets the same rule. The person counts
+as there when they sent the turn's message themselves in a chat they gave full
+access, or confirmed that exact action in the chat
+(`apps/api/src/http/person-present.ts`; the server marks the request, never the
+caller):
 
 - `saveWorkspaceSkill` on an existing organization Skill applies at once when they
   confirmed it. With full access and their own message it follows Agent learning,
