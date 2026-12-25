@@ -199,6 +199,18 @@ export function parseMcpOAuthChallenge(header: string | null): McpOAuthChallenge
   );
 }
 
+/**
+ * Whether a provider clearly refused a request because of its access token
+ * (RFC 6750 `invalid_token`: expired, revoked or otherwise invalid). Such a
+ * request was not carried out, so even a change may be sent again with a renewed
+ * token. A 401 that says nothing more is no proof of that.
+ */
+export function bearerTokenRefused(response: Pick<Response, "status" | "headers">): boolean {
+  if (response.status !== 401) return false;
+  const challenge = parseMcpOAuthChallenge(response.headers.get("www-authenticate"));
+  return challenge.scheme === "bearer" && challenge.error === "invalid_token";
+}
+
 function parseOAuthChallenge(challenge: {
   scheme: string;
   parameterParts: string[];
