@@ -521,7 +521,13 @@ export function RootRouteComponent() {
     browserAccountsConfigured && !browserAccountsEnabled ? (
       <LoadingPanel />
     ) : (
-      <NativeSignInProvider value={{ client, email: authSession.user.email, handleManagedSignOut }}>
+      <NativeSignInProvider
+        value={{
+          client,
+          email: authSession.user.email,
+          signOutHere: () => handleManagedSignOut({ stayOnPage: true }),
+        }}
+      >
         <Outlet />
       </NativeSignInProvider>
     )
