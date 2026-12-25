@@ -27,7 +27,9 @@ integration(
     const invoke = (binary: string, args: string[], env = process.env) =>
       execFileSync(binary, args, { env, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
     try {
+      // A throwaway server: nothing here tests a crash, so skip the disk syncs.
       invoke("initdb", [
+        "--no-sync",
         "-D",
         data,
         "-A",
@@ -44,7 +46,7 @@ integration(
         "-l",
         join(root, "postgres.log"),
         "-o",
-        `-h '' -k ${socket} -p 5432`,
+        `-h '' -k ${socket} -p 5432 -c fsync=off -c full_page_writes=off -c synchronous_commit=off`,
         "-w",
         "start",
       ]);
@@ -62,8 +64,10 @@ integration(
           "-v",
           "ON_ERROR_STOP=1",
           "-c",
-          // About 26 MB of varied rows, so restic's content-defined chunks can deduplicate.
-          "CREATE ROLE backup_reader; CREATE ROLE backup_owner; CREATE TABLE records (id integer primary key, body text); INSERT INTO records SELECT i, (SELECT string_agg(md5(i::text || '-' || j), '') FROM generate_series(1,20) j) FROM generate_series(1,40000) i; ALTER TABLE records OWNER TO backup_owner; ALTER TABLE records ENABLE ROW LEVEL SECURITY; ALTER TABLE records FORCE ROW LEVEL SECURITY; CREATE POLICY records_reader ON records FOR SELECT TO backup_reader USING (true); GRANT SELECT ON records TO backup_reader; CREATE FUNCTION recovery_owner() RETURNS name LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS 'SELECT current_user'; ALTER FUNCTION recovery_owner() OWNER TO backup_owner;",
+          // About 39 MB of varied rows, so restic's content-defined chunks can deduplicate.
+          // Each repository draws its own chunk boundaries (0.5 to 8 MB apart), so the
+          // sizes below vary by run: this much data keeps them clear of their limits.
+          "CREATE ROLE backup_reader; CREATE ROLE backup_owner; CREATE TABLE records (id integer primary key, body text); INSERT INTO records SELECT i, (SELECT string_agg(md5(i::text || '-' || j), '') FROM generate_series(1,20) j) FROM generate_series(1,60000) i; ALTER TABLE records OWNER TO backup_owner; ALTER TABLE records ENABLE ROW LEVEL SECURITY; ALTER TABLE records FORCE ROW LEVEL SECURITY; CREATE POLICY records_reader ON records FOR SELECT TO backup_reader USING (true); GRANT SELECT ON records TO backup_reader; CREATE FUNCTION recovery_owner() RETURNS name LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS 'SELECT current_user'; ALTER FUNCTION recovery_owner() OWNER TO backup_owner;",
         ],
         pgEnv,
       );
@@ -168,7 +172,7 @@ integration(
           ["-d", "recovery", "-Atc", "SELECT count(*),sum(length(body)) FROM records"],
           pgEnv,
         ).trim(),
-      ).toBe("40000|25600001");
+      ).toBe("60000|38400001");
       expect(
         invoke(
           "psql",
@@ -192,7 +196,7 @@ integration(
           ],
           pgEnv,
         ).trim(),
-      ).toBe("backup_owner|t|t\nbackup_owner\nSET\n40000");
+      ).toBe("backup_owner|t|t\nbackup_owner\nSET\n60000");
       // A target that already holds data is refused.
       expect(cli("restore", restoreArgs).status).not.toBe(0);
 
@@ -352,11 +356,11 @@ integration(
           "-v",
           "ON_ERROR_STOP=1",
           "-c",
-          "DELETE FROM events WHERE session <= 100; DELETE FROM events_physical WHERE session <= 100",
+          "DELETE FROM events WHERE session <= 20; DELETE FROM events_physical WHERE session <= 20",
           "-c",
           "VACUUM events, events_physical",
           "-c",
-          "INSERT INTO events (session, seq, body) SELECT s, q, (SELECT string_agg(md5(s || '/' || q || '/' || j), '') FROM generate_series(1, 12) j) FROM generate_series(1, 100) q, generate_series(2001, 2100) s ORDER BY q, s; UPDATE events SET body = body || '!' WHERE seq = 100 AND session % 1000 = 0; INSERT INTO events_physical (session, seq, body) SELECT session, seq, body FROM ONLY events WHERE session > 2000 ORDER BY seq, session; UPDATE events_physical SET body = body || '!' WHERE seq = 100 AND session % 1000 = 0;",
+          "INSERT INTO events (session, seq, body) SELECT s, q, (SELECT string_agg(md5(s || '/' || q || '/' || j), '') FROM generate_series(1, 12) j) FROM generate_series(1, 100) q, generate_series(2001, 2020) s ORDER BY q, s; UPDATE events SET body = body || '!' WHERE seq = 100 AND session % 1000 = 0; INSERT INTO events_physical (session, seq, body) SELECT session, seq, body FROM ONLY events WHERE session > 2000 ORDER BY seq, session; UPDATE events_physical SET body = body || '!' WHERE seq = 100 AND session % 1000 = 0;",
         ],
         pgEnv,
       );

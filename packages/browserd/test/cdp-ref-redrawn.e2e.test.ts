@@ -29,9 +29,11 @@ const redraw = () => {
   document.getElementById("draws").textContent = "Drawn " + ++draws + " times";
 };
 redraw();
-// Shortly after loading, the list redraws twice, then holds still.
-setTimeout(redraw, 300);
-setTimeout(redraw, 400);
+// Once the test has read the page, the list redraws twice, then holds still.
+fetch("/redraw").then(() => {
+  redraw();
+  setTimeout(() => { redraw(); fetch("/redrawn"); }, 100);
+});
 rows.addEventListener("click", (event) => {
   const target = event.target.closest("button");
   if (target) document.getElementById("log").textContent =
@@ -42,10 +44,21 @@ rows.addEventListener("click", (event) => {
 e2e(
   "a ref the page redrew acts on the identical element when it is the only one",
   async () => {
+    // The page redraws when the test says so, however slow the machine is.
+    let read = Promise.withResolvers<void>();
+    let redrawn = Promise.withResolvers<void>();
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      fetch: () => new Response(page, { headers: { "content-type": "text/html" } }),
+      idleTimeout: 0,
+      fetch: async (request) => {
+        const { pathname } = new URL(request.url);
+        if (pathname === "/redraw") await read.promise;
+        if (pathname === "/redrawn") redrawn.resolve();
+        return pathname === "/"
+          ? new Response(page, { headers: { "content-type": "text/html" } })
+          : new Response(null, { status: 204 });
+      },
     });
     const directory = await mkdtemp("/tmp/ogb-ref-redrawn-");
     const runner = await ManagedBrowserRunner.create({
@@ -88,10 +101,13 @@ e2e(
       const origin = `http://127.0.0.1:${server.port}/`;
       // Read before the redraws, then act once they are done.
       const readBeforeRedraw = async (url: string) => {
+        read = Promise.withResolvers<void>();
+        redrawn = Promise.withResolvers<void>();
         const opened = await driver.openTarget(url);
         const seen = await driver.observe(opened.target.id);
         expect(JSON.stringify(seen)).toContain("Drawn 1 times");
-        await Bun.sleep(700);
+        read.resolve();
+        await redrawn.promise;
         return seen;
       };
 
