@@ -102,7 +102,7 @@ List a new one in `PR_SOURCE_TREE_TESTS` with the paths it reads.
 `run-test-shard.ts` uses deterministic longest-first placement, then runs each
 shard's files serially in path order. Timing weights affect placement only: they
 never change the impact plan, test assertions, engine matrix, eight-shard ceiling,
-or the 720-second E2E deadline.
+or the 900-second E2E deadline.
 
 `e2e-shard-profile.json` records completed CI file durations. Its evidence names
 the exact source and jobs; a duration includes every browser engine and child
