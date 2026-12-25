@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   OPENGENI_CLI_PACKAGE_NAME,
+  PUBLISHED_DEP_FIELDS,
   isBestEffortPublication,
   isPublishedPackageName,
   npmTarballStem,
@@ -68,5 +69,26 @@ describe("published package names", () => {
         .map((pkg) => pkg.name)
         .filter((name) => name !== OPENGENI_CLI_PACKAGE_NAME),
     );
+  });
+
+  test("published packages keep accepting the zod version customers already use", () => {
+    // A customer combines our schemas with their own zod, which only works while
+    // both resolve to one copy. A range that leaves out their version installs a
+    // second copy, so their z.toJSONSchema and type checks fail on our schemas.
+    // Security fixes go in our lockfile; raising this minimum is a breaking change.
+    const oldestSupportedZod = "4.2.1";
+    const ranges = publishableWorkspacePackages().flatMap((pkg) =>
+      PUBLISHED_DEP_FIELDS.flatMap((field) => {
+        const range = pkg.packageJson[field]?.zod;
+        return range === undefined ? [] : [{ name: pkg.name, range }];
+      }),
+    );
+    expect(ranges.map(({ name }) => name)).toContain("@opengeni/contracts");
+    expect(
+      ranges
+        .filter(({ range }) => !Bun.semver.satisfies(oldestSupportedZod, range))
+        .map(({ name }) => name),
+      // The runtime pins one exact zod and brings its own copy.
+    ).toEqual(["@opengeni/runtime"]);
   });
 });

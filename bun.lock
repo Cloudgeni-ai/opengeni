@@ -491,7 +491,7 @@
       "dependencies": {
         "@opengeni/contracts": "workspace:*",
         "@opengeni/network": "workspace:*",
-        "zod": "^4.6.6",
+        "zod": "^4.2.1",
       },
       "devDependencies": {
         "tsup": "^8.5.0",
@@ -506,7 +506,7 @@
         "@opengeni/codex": "workspace:*",
         "@opengeni/contracts": "workspace:*",
         "@opengeni/xai-subscription": "workspace:*",
-        "zod": "^4.6.6",
+        "zod": "^4.2.1",
       },
       "devDependencies": {
         "tsup": "^8.5.0",
@@ -528,7 +528,7 @@
         "@noble/hashes": "^1.8.0",
         "entities": "^7.0.1",
         "yaml": "2.9.1",
-        "zod": "^4.6.6",
+        "zod": "^4.2.1",
       },
       "devDependencies": {
         "tsup": "^8.5.0",
@@ -556,7 +556,7 @@
         "@opengeni/vaults": "workspace:*",
         "@opengeni/xai-subscription": "workspace:*",
         "hono": "^4.13.17",
-        "zod": "^4.6.6",
+        "zod": "^4.2.1",
       },
       "devDependencies": {
         "better-auth": "^1.7.16",
@@ -1113,7 +1113,7 @@
       "dependencies": {
         "@opengeni/contracts": "workspace:*",
         "@opengeni/vaults": "workspace:*",
-        "zod": "^4.6.6",
+        "zod": "^4.2.1",
       },
       "devDependencies": {
         "tsup": "^8.5.0",
