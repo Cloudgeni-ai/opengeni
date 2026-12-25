@@ -241,7 +241,7 @@ export interface SubscriptionCoreAdapter<Credential = unknown> {
    */
   usageReadRequestedAt?(response: unknown): number | null;
   /**
-   * For a reading made right after the provider settled a limit reset: the
+   * For a reading made right after a limit reset claim reached the provider: the
    * limits the provider itself says are not spent, as of the request. Used
    * only then (`afterLimitReset`), because an answer may leave a cleared
    * window out, which says nothing in an ordinary reading. Null: it says

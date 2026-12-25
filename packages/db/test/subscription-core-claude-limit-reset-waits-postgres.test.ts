@@ -68,7 +68,7 @@ function claude(claim: unknown, usage: () => Response = () => Response.json(afte
         return Response.json({ organization: { uuid: ORGANIZATION_UUID } });
       if (url.endsWith(`/${ORGANIZATION_UUID}/reset_rate_limits`) && init?.method === "POST") {
         sent.push("claim");
-        return Response.json(claim);
+        return claim instanceof Function ? claim() : Response.json(claim);
       }
       throw new Error(`unexpected request ${url}`);
     },
@@ -350,6 +350,28 @@ describe.skipIf(!realDb)("a used Claude limit reset", () => {
     );
     expect(blocked((await stored(connectionId)).quota)).toBe(false);
   });
+
+  for (const route of ["organization", "workspace", "personal"] as const)
+    test(`${route} route: a reset whose answer is lost still frees the chats`, async () => {
+      const org = await fixture.organization();
+      const connectionId = await connect(org, route);
+      const lost = () => new Response("", { status: 503 });
+      // Claude's reset status still lists the limit: the grant was not used.
+      await atLimit(org, connectionId, { windowIds: ["five_hour"] });
+      const unused = claude(lost, () => Response.json(afterReset({ cedar_ember: spentFiveHour })));
+      expect(await claimReset(org, route, connectionId, unused)).toMatchObject({
+        claim: { result: "error", retryable: true },
+        recovered: false,
+      });
+      expect(blocked((await stored(connectionId)).quota)).toBe(true);
+      // The grant was used: the reading shows it, so nobody is offered a retry.
+      await atLimit(org, connectionId, { windowIds: ["five_hour"] });
+      expect(await claimReset(org, route, connectionId, claude(lost))).toMatchObject({
+        claim: { result: "error", retryable: true },
+        recovered: true,
+      });
+      expect(blocked((await stored(connectionId)).quota)).toBe(false);
+    });
 
   const spentFiveHour = {
     ...afterReset().cedar_ember,

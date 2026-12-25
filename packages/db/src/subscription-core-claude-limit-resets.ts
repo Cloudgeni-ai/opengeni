@@ -17,13 +17,14 @@
  * again, so a reading alone would never end them.
  *
  * After every claim that reached the provider the connection's usage is then
- * read again, past the refresh throttle. After a settled claim (`reset` or
- * `already_used`) that reading also ends the older blocks of each limit
- * Claude's own reset status says is not spent
- * (`subscriptionCoreClaudeUsageLimitsCleared`). That covers an answer that
- * named no cleared limit, and a retry after a lost answer: nothing says when
- * an already used grant was used, so only the reading decides there. The
- * caller wakes waiters after every settled claim.
+ * read again, past the refresh throttle. That reading also ends the older
+ * blocks of each limit Claude's own reset status says is not spent
+ * (`subscriptionCoreClaudeUsageLimitsCleared`). That covers a `reset` that
+ * named no cleared limit, `already_used` (nothing says when the grant was
+ * used), and a lost answer: Claude may have used the grant all the same, and
+ * the reading then shows it as used, so nobody is offered the retry. The
+ * caller wakes waiters after every settled claim, and after any other whose
+ * reading ended a block.
  */
 import type { Settings } from "@opengeni/config";
 import { CLAUDE_OAUTH_PROFILE_URL, parseClaudeLimitResetClaim } from "@opengeni/config";
@@ -353,7 +354,7 @@ export async function claimSubscriptionCoreClaudeWorkspaceLimitReset(
       subjectId: input.subjectId,
       target: input.target,
     },
-    { ...deps, force: reachedProvider(claim), afterLimitReset: settled(claim) },
+    { ...deps, force: reachedProvider(claim), afterLimitReset: reachedProvider(claim) },
   );
   return { claim, usage: refreshed.usage, recovered: settled(claim) || refreshed.recovered };
 }
@@ -404,7 +405,7 @@ export async function claimSubscriptionCoreClaudeOrganizationLimitReset(
     db,
     settings,
     { organizationId: input.organizationId, subjectId: input.subjectId, row: input.row },
-    { ...deps, force: reachedProvider(claim), afterLimitReset: settled(claim) },
+    { ...deps, force: reachedProvider(claim), afterLimitReset: reachedProvider(claim) },
   );
   return { claim, usage: refreshed.usage, recovered: settled(claim) || refreshed.recovered };
 }

@@ -257,7 +257,7 @@ function unreadableClaudeUsage(
  * its cause (`logClaudeUsageCheckFailure`).
  * `deps.force` reads live whatever the throttle says: a limit reset claim
  * has just changed the provider's answer. `deps.afterLimitReset` says the
- * provider settled that claim (`subscriptionCoreClaudeUsageLimitsCleared`).
+ * read follows such a claim (`subscriptionCoreClaudeUsageLimitsCleared`).
  */
 export async function refreshSubscriptionCoreClaudeWorkspaceUsage(
   db: Database,

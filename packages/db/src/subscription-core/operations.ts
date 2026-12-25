@@ -209,7 +209,7 @@ export type SubscriptionCoreUsageMergeOptions = {
   endsClaimedBlock?: ((block: SubscriptionQuotaBlock) => boolean) | undefined;
   /** The adapter's `usageReadRequestedAt` for the response that was decoded. */
   requestedAt?: number | null | undefined;
-  /** For a reading right after a settled limit reset: the adapter's `usageReadLimitsCleared`. */
+  /** For a reading right after a limit reset claim: the adapter's `usageReadLimitsCleared`. */
   limitsCleared?: QuotaLimitsCleared | null | undefined;
 };
 
@@ -980,7 +980,7 @@ export const subscriptionCoreOperations = memoByProvider((provider: Subscription
     const clearedAt = quotaLimitsClearedAt(stored);
     if (clearedAt !== null && options.requestedAt != null && options.requestedAt < clearedAt)
       return null;
-    // Right after a settled limit reset, what the provider says is not spent
+    // Right after a limit reset claim, what the provider says is not spent
     // is cleared first; the reading then merges as any other.
     const current =
       stored && options.limitsCleared && stored.observedRefreshGeneration === refreshGeneration

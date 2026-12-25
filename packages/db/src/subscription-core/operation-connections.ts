@@ -151,7 +151,7 @@ export type SubscriptionCoreConnectionProbeDeps = {
    * a model group reaches each listed model. Absent: no catalog.
    */
   modelIds?: readonly string[];
-  /** The read follows a limit reset the provider just settled (`usageReadLimitsCleared`). */
+  /** The read follows a limit reset claim that reached the provider (`usageReadLimitsCleared`). */
   afterLimitReset?: boolean;
 };
 

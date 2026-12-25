@@ -123,7 +123,7 @@ export type SubscriptionCoreAdministeredProbeDeps = {
   fetchImpl?: SubscriptionCoreFetch | SubscriptionCoreAdministeredJoinedFetch;
   /** As for the workspace probe: the product models the connection can serve. */
   modelIds?: readonly string[];
-  /** As for the workspace probe: the read follows a settled limit reset. */
+  /** As for the workspace probe: the read follows a limit reset claim. */
   afterLimitReset?: boolean;
   refresh?: SubscriptionCoreConnectionRefreshDeps;
 };
