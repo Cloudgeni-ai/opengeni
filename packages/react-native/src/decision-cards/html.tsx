@@ -39,6 +39,8 @@ export function DecisionCardHtml(props: DecisionCardHtmlProps) {
   const version = `${card.id}@${card.revision}`;
   const place = `${version}:${Math.round(width)}:${fontScale}`;
   const [height, setHeight] = useState(() => heights.get(place));
+  /** The page itself has answered, also when its height was known before. */
+  const [here, setHere] = useState<string | null>(null);
 
   const c = theme.colors;
   const page = useMemo(() => {
@@ -69,10 +71,13 @@ export function DecisionCardHtml(props: DecisionCardHtmlProps) {
 
   const drawn = height !== undefined;
   useEffect(() => {
-    if (drawn) return latest.current.onDrawn();
+    if (drawn) latest.current.onDrawn();
+  }, [drawn, version]);
+  useEffect(() => {
+    if (here === version) return;
     const timer = setTimeout(() => latest.current.onFill(null), DRAWN_WITHIN_MS);
     return () => clearTimeout(timer);
-  }, [drawn, version]);
+  }, [here, version]);
   useEffect(() => () => latest.current.onHolds([]), []);
 
   const hear = (event: WebViewMessageEvent) => {
@@ -89,6 +94,7 @@ export function DecisionCardHtml(props: DecisionCardHtmlProps) {
       const now = Math.min(MAX_HEIGHT, said);
       heights.set(place, now);
       setHeight(now);
+      setHere(version);
     } else if (type === "opengeni.card.controls") {
       const filled = readDecisionCardControls(message, t);
       if (filled) latest.current.onFill(filled);

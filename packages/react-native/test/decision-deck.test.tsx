@@ -1494,7 +1494,8 @@ describe("a card whose middle the agent drew, on a phone", () => {
     expect(topCard().textContent).toContain("I suggest 30%");
     expect(button("Use this")!.disabled).toBe(false);
     await tap("Use this");
-    expect(topCard().textContent).not.toContain("I suggest 30%");
+    await flush(6_000);
+    expect(fixture.answers[0]).toMatchObject({ answer: "yes" });
   });
 
   test("the next card's page is there before the card is reached", async () => {

@@ -160,6 +160,8 @@ export default function DecisionCardHtml(props: {
   const version = `${card.id}@${card.revision}`;
   const [page, setPage] = useState<Page | null>(null);
   const [drawn, setDrawn] = useState(heights.has(version));
+  /** The page itself has answered, also when its height was known before. */
+  const [here, setHere] = useState<string | null>(null);
 
   // Drawn again for a new version or other colors, with what the person had set.
   useEffect(() => {
@@ -186,10 +188,13 @@ export default function DecisionCardHtml(props: {
   }, [face, scheme, version]);
 
   useEffect(() => {
-    if (drawn) return latest.current.onDrawn();
+    if (drawn) latest.current.onDrawn();
+  }, [drawn, version]);
+  useEffect(() => {
+    if (here === version) return;
     const timer = setTimeout(() => latest.current.onFill(null), DRAWN_WITHIN_MS);
     return () => clearTimeout(timer);
-  }, [drawn, version]);
+  }, [here, version]);
 
   const hear = (message: Record<string, unknown>) => {
     if (message["type"] === "opengeni.preview.height") {
@@ -197,6 +202,7 @@ export default function DecisionCardHtml(props: {
       if (typeof height !== "number" || !(height > 0)) return;
       heights.set(version, Math.min(MAX_HEIGHT, height));
       setDrawn(true);
+      setHere(version);
     } else if (message["type"] === "opengeni.card.controls") {
       const filled = readDecisionCardControls(message, t);
       if (filled) latest.current.onFill(filled);
