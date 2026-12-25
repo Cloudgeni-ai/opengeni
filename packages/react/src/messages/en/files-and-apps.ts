@@ -2,6 +2,11 @@
 export const artifactsMessages = {
   "artifacts.importLeftOut.line": "Left out on import: {kinds}.",
   "artifacts.importLeftOut.nowVisible": "Hidden rows, columns and sheets are now visible.",
+  "artifacts.importLeftOut.savedValues":
+    "These cells show the value saved in the file and don't update: {cells}.",
+  "artifacts.importLeftOut.noSavedValues":
+    "These cells are empty because the file had no saved value for their formula: {cells}.",
+  "artifacts.importLeftOut.moreCells": "{count} more",
   "artifacts.importLeftOut.tableFeatures": "table features",
   "artifacts.importLeftOut.comments": "comments",
   "artifacts.importLeftOut.charts": "charts",
@@ -17,7 +22,7 @@ export const artifactsMessages = {
   "artifacts.importLeftOut.namedRanges": "named ranges",
   "artifacts.importLeftOut.groups": "row and column groups",
   "artifacts.importLeftOut.clickableLinks": "clickable links",
-  "artifacts.importLeftOut.formulas": "filled-down formulas",
+  "artifacts.importLeftOut.formulas": "some formulas",
   "artifacts.importLeftOut.typography": "kerning and ligatures",
   "artifacts.importLeftOut.language": "proofing language",
   "artifacts.importLeftOut.eastAsianFonts": "East Asian fonts",

@@ -62,9 +62,14 @@ describe("editable artifact Office import adapter", () => {
       },
     });
     expect(result.originalImport).not.toHaveProperty("leftOut");
+    expect(result.originalImport).not.toHaveProperty("formulaValues");
   });
 
   test("passes on what the import left out", async () => {
+    const formulaValues = {
+      saved: { cells: ["Budget!D2:D50"], more: 3 },
+      empty: { cells: [], more: 0 },
+    };
     const adapter = new EditableArtifactOfficeImportAdapter({
       db: {} as never,
       objectStorage: storage(),
@@ -72,12 +77,16 @@ describe("editable artifact Office import adapter", () => {
       sourceObjects: writer("source-ref", []),
       snapshotObjects: writer("snapshot-ref", []),
       readFiles: async () => [file()],
-      prepareOffice: async () => ({ ...prepared(), leftOut: ["comments", "charts"] }),
+      prepareOffice: async () => ({
+        ...prepared(),
+        leftOut: ["comments", "charts"],
+        formulaValues,
+      }),
     });
-    expect((await adapter.prepare(request())).originalImport.leftOut).toEqual([
-      "comments",
-      "charts",
-    ]);
+    expect((await adapter.prepare(request())).originalImport).toMatchObject({
+      leftOut: ["comments", "charts"],
+      formulaValues,
+    });
   });
 
   test("fails before native import when the object generation changes", async () => {

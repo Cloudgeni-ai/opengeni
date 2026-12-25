@@ -1,5 +1,6 @@
 import { SaxesParser, type SaxesTagNS } from "saxes";
 import { boundedUtf8ByteLength } from "../raster-image";
+import { isActiveFormula, validateSupportedFormula } from "../spreadsheet-formula";
 import {
   EXCEL_MAX_COLUMNS,
   EXCEL_MAX_ROWS,
@@ -15,7 +16,12 @@ import { inspectContentTypeTag } from "./content-types";
 import { detectOpaqueXmlFeature } from "./opaque-features";
 import { assertSafeFormula, securityError } from "./package-parts";
 import { inspectRelationshipTag } from "./relationships";
-import { type LegacyCommentRecord, type XmlInspection, localAttributes } from "./xml-inspection";
+import {
+  type LegacyCommentRecord,
+  UNSUPPORTED_FORMULAS,
+  type XmlInspection,
+  localAttributes,
+} from "./xml-inspection";
 
 const FORMULA_ELEMENTS = new Set([
   "f",
@@ -74,6 +80,7 @@ export function inspectXml(
     namedRanges: false,
     printNames: false,
     comments: [],
+    formulaResults: new Map(),
     relationships: [],
     contentTypes: [],
     opaqueFeatures: [],
@@ -84,6 +91,14 @@ export function inspectXml(
   const stack: string[] = [];
   const isWorksheet = /^xl\/worksheets\/[^/]+\.xml$/i.test(entryName);
   let cellColumn = 0;
+  let cell: {
+    reference: string;
+    type: string;
+    hasFormula: boolean;
+    frozen: boolean;
+    result: string | null;
+  } | null = null;
+  const formulaResults = new Map<string, "shared" | "empty" | Date>();
   let activeFormula: { name: string; text: string } | null = null;
   let activeMetadata: { name: string; text: string } | null = null;
   let activeComment: LegacyCommentRecord | null = null;
@@ -110,6 +125,7 @@ export function inspectXml(
       }
     }
     if (activeMetadata) activeMetadata.text += text;
+    if (cell?.result != null && stack.at(-1) === "v") cell.result += text;
     if (activeComment && stack.at(-1) === "t") activeComment.text += text;
   };
 
@@ -123,7 +139,17 @@ export function inspectXml(
   parser.on("processinginstruction", () => {
     throw securityError("OOXML processing instructions are unsupported", "unsafe-xml", entryName);
   });
-  parser.on("comment", chargeText);
+  parser.on("comment", (text) => {
+    // Readers skip comments, so the formula they read is not the one checked here.
+    if (activeFormula) {
+      throw securityError(
+        "Spreadsheet formula elements cannot contain comments",
+        "unsafe-xml",
+        entryName,
+      );
+    }
+    chargeText(text);
+  });
   parser.on("text", chargeText);
   parser.on("cdata", chargeText);
   parser.on("opentag", (tag: SaxesTagNS) => {
@@ -253,6 +279,25 @@ export function inspectXml(
         result.worksheetColumns,
         Math.min(cellColumn, EXCEL_MAX_COLUMNS),
       );
+      cell = {
+        reference: attributes.get("r") ?? "",
+        type: attributes.get("t") ?? "",
+        hasFormula: false,
+        frozen: false,
+        result: null,
+      };
+    }
+    if (cell && localName === "v") cell.result ??= "";
+    if (cell && localName === "f") {
+      // ExcelJS joins them into one formula, which was not checked.
+      if (cell.hasFormula) {
+        throw securityError(
+          "Spreadsheet cell has more than one formula",
+          "invalid-package",
+          entryName,
+        );
+      }
+      cell.hasFormula = true;
     }
     if (isWorksheet && tag.prefix === "") {
       if (localName === "mergeCell") {
@@ -365,6 +410,8 @@ export function inspectXml(
   parser.on("closetag", (tag: SaxesTagNS) => {
     if (activeFormula && activeFormula.name === tag.local) {
       const formula = activeFormula.text.trim();
+      const isCellFormula = cell !== null && tag.local === "f" && stack.at(-2) === "c";
+      let supported = false;
       if (formula.length > 0) {
         const formulaBytes = boundedUtf8ByteLength(formula, 8_192);
         result.formulaBytes += formulaBytes;
@@ -376,9 +423,26 @@ export function inspectXml(
           );
         }
         const inert = activeFormula.name === "definedName" && PLAIN_RANGES.test(formula);
-        if (!inert) assertSafeFormula(formula, entryName);
+        supported = inert || isSupportedFormula(formula);
+        if (!supported) {
+          // Rules have no saved value to fall back to, so they are refused with the workbook.
+          const isRule = tag.local.startsWith("formula") || (isWorksheet && !isCellFormula);
+          if (isRule || isActiveFormula(formula)) assertSafeFormula(formula, entryName);
+          if (isCellFormula) features.add(UNSUPPORTED_FORMULAS);
+        }
       }
+      if (cell && isCellFormula && !supported) cell.frozen = true;
       activeFormula = null;
+    }
+    if (cell && tag.local === "c") {
+      if (cell.frozen && cell.type === "s" && cell.result) {
+        formulaResults.set(cell.reference, "shared");
+      } else if (cell.frozen && cell.type === "str" && cell.result === "") {
+        formulaResults.set(cell.reference, "empty");
+      } else if (cell.frozen && cell.type === "d" && cell.result) {
+        formulaResults.set(cell.reference, isoDate(cell.result));
+      }
+      cell = null;
     }
     if (activeMetadata && activeMetadata.name === tag.local) {
       const value = activeMetadata.text.trim();
@@ -421,7 +485,25 @@ export function inspectXml(
     inspectRelationshipTag(attributes, entryName, entryNames),
   );
   result.opaqueFeatures = [...features].sort();
+  result.formulaResults = formulaResults;
   return result;
+}
+
+/** A saved ISO 8601 date, which is in no time zone unless it names one. */
+function isoDate(text: string): Date {
+  const value = text.trim();
+  // Longer than any ISO date, so not worth searching.
+  if (value.length > 64) return new Date(Number.NaN);
+  return new Date(/T[^Z+-]*$/iu.test(value) ? `${value}Z` : value);
+}
+
+function isSupportedFormula(formula: string): boolean {
+  try {
+    validateSupportedFormula(formula);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

@@ -77,6 +77,7 @@ function routeFixture(
     /** Formats the deployment's export service serves per artifact type. */
     exportFormats?: Readonly<Record<string, readonly string[] | undefined>>;
     importLeftOut?: readonly string[];
+    importFormulaValues?: object;
     materializerDeployed?: boolean;
   }> = {},
 ): RecordedApplication {
@@ -146,6 +147,9 @@ function routeFixture(
       return {
         ...(artifactResult(modality) as object),
         ...(options.importLeftOut ? { importLeftOut: options.importLeftOut } : {}),
+        ...(options.importFormulaValues
+          ? { importFormulaValues: options.importFormulaValues }
+          : {}),
       } as never;
     },
     mintLiveTicket: async (input) => {
@@ -658,14 +662,18 @@ describe("editable artifact create/open routes", () => {
   test("says what the Office import left out, only when something was", async () => {
     const path = `http://api.test/v1/workspaces/${WORKSPACE_ID}/editable-artifacts/${ARTIFACT_ID}?replicaId=${REPLICA_ID}`;
     const headers = { authorization: await bearer() };
-    const imported = routeFixture({ importLeftOut: ["comments", "charts"] });
-    expect((await (await imported.app.request(path, { headers })).json()).importLeftOut).toEqual([
-      "comments",
-      "charts",
-    ]);
-    expect(await (await routeFixture().app.request(path, { headers })).json()).not.toHaveProperty(
-      "importLeftOut",
-    );
+    const importFormulaValues = {
+      saved: { cells: ["Budget!D2:D50"], more: 3 },
+      empty: { cells: [], more: 0 },
+    };
+    const imported = routeFixture({ importLeftOut: ["comments", "charts"], importFormulaValues });
+    expect(await (await imported.app.request(path, { headers })).json()).toMatchObject({
+      importLeftOut: ["comments", "charts"],
+      importFormulaValues,
+    });
+    const plain = await (await routeFixture().app.request(path, { headers })).json();
+    expect(plain).not.toHaveProperty("importLeftOut");
+    expect(plain).not.toHaveProperty("importFormulaValues");
   });
 
   test("reports the formats a download can produce for each artifact type", async () => {

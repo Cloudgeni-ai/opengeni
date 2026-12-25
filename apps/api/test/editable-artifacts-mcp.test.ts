@@ -16,14 +16,18 @@ const artifactId = "a".repeat(32);
 
 describe("editable artifact MCP surface", () => {
   test("tells the agent what an import left out, only when something was", async () => {
-    const importWith = async (importLeftOut?: readonly string[]) => {
+    const importWith = async (importLeftOut?: readonly string[], importFormulaValues?: object) => {
       const server = new McpServer({ name: "artifact-import-left-out", version: "1" });
       registerEditableArtifactAgentTools({
         server,
         deps: {
           editableArtifactAgent: {
             async import() {
-              return { ...metadata("spreadsheet"), ...(importLeftOut ? { importLeftOut } : {}) };
+              return {
+                ...metadata("spreadsheet"),
+                ...(importLeftOut ? { importLeftOut } : {}),
+                ...(importFormulaValues ? { importFormulaValues } : {}),
+              };
             },
           },
         } as never,
@@ -62,6 +66,19 @@ describe("editable artifact MCP surface", () => {
     expect(await told("hidden_state")).toBe("Hidden rows, columns and sheets are now visible.");
     expect(await told("charts", "hidden_state")).toBe(
       "Left out on import: charts. The source file still has them. Hidden rows, columns and sheets are now visible.",
+    );
+    const frozen = await importWith(["formulas"], {
+      saved: { cells: ["Budget!D2:D50", "'Q1 \"A\"'!B3"], more: 3 },
+      empty: { cells: ["Budget!E2"], more: 0 },
+    });
+    expect(frozen.isError).toBeFalsy();
+    expect(frozen.structuredContent).toEqual(plain.structuredContent);
+    expect((frozen.content as { text: string }[])[1]!.text).toBe(
+      [
+        "Left out on import: formulas. The source file still has them.",
+        `These cells hold the value saved in the file in place of a formula and do not recalculate: ["Budget!D2:D50","'Q1 \\"A\\"'!B3"] and 3 more cells.`,
+        `These cells had a formula with no saved value in the file, so they are empty: ["Budget!E2"].`,
+      ].join(" "),
     );
   });
 

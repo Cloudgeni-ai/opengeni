@@ -24,6 +24,10 @@ const { modelSchemaVersion, snapshotVersion } = currentEditableArtifactCompatibi
  * Stands in for the verified runtime. The "file" is JSON that says what the
  * import does; the snapshot bytes are the id of the process that ran it.
  */
+const FORMULA_VALUES = {
+  saved: { cells: ["Budget!D2:D50"], more: 3 },
+  empty: { cells: ["Budget!E2"], more: 0 },
+};
 const FACADE = `
 import { writeFileSync } from "node:fs";
 export const FileBlob = { fromBytes: (bytes) => JSON.parse(new TextDecoder().decode(bytes)) };
@@ -41,6 +45,7 @@ export const DocumentFile = {
   },
 };
 export const officeImportLeftOut = () => ["comments"];
+export const officeImportFormulaValues = () => (${JSON.stringify(FORMULA_VALUES)});
 export const disposeArtifact = () => {};
 export const createArtifactSnapshot = (work) => {
   if (work.broken) throw new TypeError("snapshot broken");
@@ -101,6 +106,7 @@ describe("Office import in its own process", () => {
       snapshot: { ...expected.snapshot, bytes: null },
     });
     expect(result.leftOut).toEqual(["comments"]);
+    expect(result.formulaValues).toEqual(FORMULA_VALUES);
   });
 
   test("runs elsewhere, so this process keeps working meanwhile", async () => {

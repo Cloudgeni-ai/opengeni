@@ -2923,6 +2923,10 @@ describe("Postgres editable artifact authority", () => {
       throw new Error("spreadsheet import fixture returned another modality");
     }
     const frontier = [{ replicaId: "1234567890abcdef", counter: 4 }] as const;
+    const formulaValues = {
+      saved: { cells: ["Budget!D2:D50"], more: 3 },
+      empty: { cells: ["Budget!E2"], more: 0 },
+    };
     const imported = await store.createArtifact({
       ...base,
       operationKind: "import",
@@ -2935,15 +2939,20 @@ describe("Postgres editable artifact authority", () => {
         contentHash: hash("a"),
         mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         leftOut: ["comments", "charts"],
+        formulaValues,
       },
     });
     if (imported.kind !== "result") throw new Error("scope-authorized import was fenced");
     expect(imported.value.creationReceipt.operationKind).toBe("import");
     expect(imported.value.artifact.importLeftOut).toEqual(["comments", "charts"]);
-    expect((await store.getArtifact(scope, artifactId))?.importLeftOut).toEqual([
-      "comments",
-      "charts",
-    ]);
+    expect(await store.getArtifact(scope, artifactId)).toMatchObject({
+      importLeftOut: ["comments", "charts"],
+      importFormulaValues: formulaValues,
+    });
+    // Servers from before the cells were kept read only the text entries.
+    const [stored] = await shared.admin<Array<{ entries: unknown[] }>>`
+      select import_left_out as entries from editable_artifacts where id = ${artifactId}`;
+    expect(stored!.entries).toEqual(["comments", "charts", { formulaValues }]);
     expect(spreadsheetArtifact(imported.value.artifact).causalFrontier).toEqual(frontier);
     expect(imported.value.genesisSnapshot).toMatchObject({
       coveredHeadSequence: 0,
@@ -2998,6 +3007,13 @@ describe("Postgres editable artifact authority", () => {
       update editable_artifacts set import_left_out = '[{"kind":"charts"},"tables",7]'::jsonb
       where id = ${artifactId}`;
     expect((await store.getArtifact(scope, artifactId))?.importLeftOut).toEqual(["tables"]);
+    await shared.admin`
+      update editable_artifacts
+      set import_left_out = '["charts",{"formulaValues":{"saved":"D2"}}]'::jsonb
+      where id = ${artifactId}`;
+    const unreadable = await store.getArtifact(scope, artifactId);
+    expect(unreadable?.importLeftOut).toEqual(["charts"]);
+    expect(unreadable).not.toHaveProperty("importFormulaValues");
     await shared.admin`
       update editable_artifacts set import_left_out = '{"charts":true}'::jsonb
       where id = ${artifactId}`;

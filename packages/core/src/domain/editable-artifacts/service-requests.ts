@@ -5,6 +5,8 @@ import {
   EDITABLE_ARTIFACT_INTENT_MAX_UNDO_TARGETS,
   EDITABLE_ARTIFACT_INTENT_PROTOCOL_VERSION,
   EDITABLE_ARTIFACT_INTENT_VERSION,
+  type EditableArtifactImportFormulaValues,
+  parseEditableArtifactImportFormulaValues,
 } from "@opengeni/contracts/editable-artifacts";
 import {
   type ApplyEditableArtifactTransactionRequest,
@@ -73,7 +75,7 @@ export function normalizeOriginalImport(
   const record = plainDataRecord(input, "artifact original import");
   rejectUnknownKeys(
     record,
-    ["fileId", "blobReference", "byteSize", "contentHash", "mimeType", "leftOut"],
+    ["fileId", "blobReference", "byteSize", "contentHash", "mimeType", "leftOut", "formulaValues"],
     "artifact original import",
   );
   const fileId = dataProperty(record, "fileId", true);
@@ -82,6 +84,7 @@ export function normalizeOriginalImport(
   const contentHash = dataProperty(record, "contentHash", true);
   const mimeType = dataProperty(record, "mimeType", true);
   const leftOut = normalizeImportLeftOut(dataProperty(record, "leftOut", false));
+  const formulaValues = normalizeImportFormulaValues(dataProperty(record, "formulaValues", false));
   const expectedMimeType =
     modality === "spreadsheet"
       ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -110,6 +113,7 @@ export function normalizeOriginalImport(
     contentHash: editableArtifactContentHash(contentHash),
     mimeType: expectedMimeType,
     ...(leftOut.length > 0 ? { leftOut } : {}),
+    ...(formulaValues ? { formulaValues } : {}),
   });
 }
 
@@ -123,6 +127,15 @@ function normalizeImportLeftOut(value: unknown): readonly string[] {
     throw new TypeError("Artifact original import left-out content is malformed");
   }
   return Object.freeze([...value] as string[]);
+}
+
+function normalizeImportFormulaValues(
+  value: unknown,
+): EditableArtifactImportFormulaValues | undefined {
+  if (value === undefined) return undefined;
+  const values = parseEditableArtifactImportFormulaValues(value);
+  if (!values) throw new TypeError("Artifact original import formula cells are malformed");
+  return values;
 }
 
 export function normalizeBoundaryContext(input: {
