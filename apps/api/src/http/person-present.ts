@@ -38,6 +38,22 @@ export function organizationSkillPresence(
   return presence.get(c.req.raw) ?? "absent";
 }
 
+/**
+ * What an install sends for an organization Skill, by the rule an agent's save
+ * follows: with full access within Agent learning, waiting when nobody is
+ * there, and as the person's own when they asked or confirmed it. Connected
+ * agents outside Opengeni follow Agent learning.
+ */
+export function organizationSkillInstallPolicy(
+  c: Context,
+  grant: AccessGrant,
+): { learningPolicy?: "follow" | "review" } {
+  if (outsideAgentReach(grant)) return { learningPolicy: "follow" };
+  const present = organizationSkillPresence(c, grant);
+  if (present === "full_access") return { learningPolicy: "follow" };
+  return present === "absent" ? { learningPolicy: "review" } : {};
+}
+
 /** Restoring, moving, turning off or changing the reach of one has no waiting state. */
 export function requirePersonForOrganizationSkill(
   c: Context,

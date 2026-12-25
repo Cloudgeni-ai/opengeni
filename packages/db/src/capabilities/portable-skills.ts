@@ -59,6 +59,8 @@ export type InstallPortableSkillInput = {
   }>;
   owner?: PortableSkillOwner;
   expectedInstallationVersion?: number;
+  /** For an organization Skill only; as on SkillSaveInput. Not part of the request identity. */
+  learningPolicy?: "follow" | "review";
 };
 
 export type InstalledPortableSkill = {
@@ -115,6 +117,8 @@ export type InstalledSkillSummary = {
   installedAt: string;
   updatedAt: string;
   owners: PortableSkillOwner[];
+  /** Set when the Skill now belongs to the whole organization. */
+  belongsToOrganization?: boolean;
 };
 
 export type PortableSkillOwner = {
@@ -215,6 +219,7 @@ export async function replayPortableSkillInstall(
     actor: SkillActor;
     operationId: string;
     requestIdentity: Record<string, unknown>;
+    learningPolicy?: "follow" | "review";
   },
 ): Promise<InstalledPortableSkill | null> {
   return withWorkspaceRls(db, input.workspaceId, async (tx) => {
@@ -259,6 +264,7 @@ export async function replayPortableSkillInstall(
       skillFacetId: envelope.result.facetId,
       reason: "Install portable Skill through the unified registry head",
       portableInstall: envelope,
+      ...(input.learningPolicy ? { learningPolicy: input.learningPolicy } : {}),
     });
     return { ...envelope.result, skillReceipt };
   });
@@ -299,6 +305,7 @@ async function installPortableSkillRows(
     skillActor: _actor,
     skillOperationId: _operation,
     skillRequestIdentity: originalIdentity,
+    learningPolicy,
     ...resolvedIdentity
   } = input;
   const requestIdentity = originalIdentity ?? resolvedIdentity;
@@ -317,6 +324,7 @@ async function installPortableSkillRows(
           actor: skillActor,
           operationId: skillOperationId,
           requestIdentity,
+          ...(learningPolicy ? { learningPolicy } : {}),
         });
         if (replay) return replay;
         const now = new Date();
@@ -682,6 +690,7 @@ async function installPortableSkillRows(
               requestHash: createHash("sha256").update(stableJson(requestIdentity)).digest("hex"),
               result,
             },
+            ...(learningPolicy ? { learningPolicy } : {}),
           },
         );
         return {
@@ -865,6 +874,7 @@ export async function listInstalledSkills(
         ownerKind: schema.capabilityComponentOwners.ownerKind,
         ownerId: schema.capabilityComponentOwners.ownerId,
         ownerRemovable: schema.capabilityComponentOwners.removable,
+        skillScope: schema.preferenceRegistryPreferences.scope,
       })
       .from(schema.capabilityPluginInstallations)
       .innerJoin(
@@ -895,6 +905,17 @@ export async function listInstalledSkills(
           schema.capabilityComponentOwners.facetInstallationId,
           schema.capabilityFacetInstallations.id,
         ),
+      )
+      .leftJoin(
+        schema.skillSourceBindings,
+        and(
+          eq(schema.skillSourceBindings.workspaceId, workspaceId),
+          eq(schema.skillSourceBindings.skillFacetId, schema.capabilityFacetInstallations.facetId),
+        ),
+      )
+      .leftJoin(
+        schema.preferenceRegistryPreferences,
+        eq(schema.preferenceRegistryPreferences.id, schema.skillSourceBindings.preferenceId),
       )
       .where(
         and(
@@ -957,6 +978,7 @@ export async function listInstalledSkills(
         installedAt: row.installedAt.toISOString(),
         updatedAt: row.updatedAt.toISOString(),
         owners: [owner],
+        ...(row.skillScope === "organization" ? { belongsToOrganization: true } : {}),
       });
     }
     return [...summaries.values()];
