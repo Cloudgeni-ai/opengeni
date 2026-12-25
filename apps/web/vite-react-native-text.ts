@@ -9,7 +9,11 @@ const PLURAL_SUFFIX = /_(?:zero|one|two|few|many|other)$/;
 const nativeKeys = Object.keys(nativeMessages);
 const requestedKeys = new Set(nativeKeys.flatMap((key) => [key, key.replace(PLURAL_SUFFIX, "")]));
 
-/** The React Native-only keys this source names, whole or as the start of a template. */
+/**
+ * The React Native-only keys this source names, whole or as the start of a
+ * template. It reads text, not types: a key joined with `+` or kept in parts is
+ * missed, and a key in a comment or a type counts as named.
+ */
 export function reactNativeTextIn(code: string): string[] {
   const found = new Set<string>();
   for (const [, key] of code.matchAll(/["'`](native\.[\w.]+)["'`]/g)) {
@@ -44,12 +48,13 @@ export function reactNativeTextPlugin(): Plugin {
           leftOut = true;
           return { code: "export const nativeMessages = {};", map: null };
         }
-        // The rest of the catalog only maps these keys to other words.
+        // The rest of the catalog only maps these keys to other words; the test
+        // checks that it never maps a web key to one that is left out.
         if (CATALOG.test(file)) return null;
         const used = reactNativeTextIn(code);
         if (used.length > 0) {
           this.error(
-            `${file} shows text the web app leaves out: ${used.join(", ")}. Move it from packages/react/src/messages/en/native.ts to the file of its area.`,
+            `${file} names text the web app leaves out: ${used.join(", ")}. If the web app shows it, move it from packages/react/src/messages/en/native.ts to the file of its area. If it is only in a comment, a type or React Native code, reword it or move it to a module the web app does not load.`,
           );
         }
         return null;

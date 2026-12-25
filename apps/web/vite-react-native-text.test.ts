@@ -7,6 +7,7 @@ import { createOpenGeniText, englishMessages } from "@opengeni/react/messages";
 import { build } from "vite";
 
 import { nativeMessages } from "../../packages/react/src/messages/en/native";
+import { SINGLE_SEND_WORDING } from "../../packages/react/src/messages/single-send";
 import { reactNativeTextIn, reactNativeTextPlugin } from "./vite-react-native-text";
 
 const CATALOG = "packages/react/src/messages/en";
@@ -84,5 +85,12 @@ describe("React Native text in the web build", () => {
     expect(text("native.timeline.inChatConnect.askedAgain", { name: "Slack" })).toBe(
       "The agent asked to connect Slack. It asked again below.",
     );
+  });
+
+  test("no web text is reworded to one that is left out", () => {
+    const leftOut = Object.entries(SINGLE_SEND_WORDING).filter(
+      ([from, to]) => reactNativeTextIn(`"${to}"`).length > 0 && !from.startsWith("native."),
+    );
+    expect(leftOut).toEqual([]);
   });
 });
