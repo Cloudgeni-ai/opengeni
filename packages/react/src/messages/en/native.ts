@@ -520,6 +520,7 @@ export const nativeMessages = {
   "native.timeline.previews.generationStoppedBeforeThePreview":
     "Generation stopped before the preview was ready.",
   "native.timeline.previews.image": "Image",
+  "native.timeline.previews.imageDeleted": "This image was deleted.",
   "native.timeline.previews.imageUnavailable": "Image unavailable",
   "native.timeline.previews.loadingSite": "Loading app…",
   "native.timeline.previews.open": "Open",

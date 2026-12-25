@@ -4577,6 +4577,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "credit_ledger_account_totals",
     // The plan routines' check looks for all of its tables once one is here.
     "organization_plans",
+    "workspace_deletion_cleanup_outbox",
   ];
   // Private tables runtime definers own (RUNTIME_DEFINER_ROUTINE_TABLES names them with their schema).
   const definerPrivateTables = [
@@ -4774,6 +4775,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "unused_agent_browsers_v1(bigint, integer, uuid)",
       "list_verifying_rig_changes_v1(uuid, integer)",
       "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)",
+      "delete_published_file_v1(uuid, uuid, uuid)",
     ]);
     expect(runtimePosture.DEFERRED_RUNTIME_PRIVATE_ROUTINES).toEqual([
       "session_machine_owner_subject_v1(uuid, uuid, uuid)",

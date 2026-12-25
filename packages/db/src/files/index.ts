@@ -1,3 +1,4 @@
+export { deletePublishedFile, type PublishedFileDeletionResult } from "./delete";
 export {
   updateFileVisibility,
   type FileReachChangeResult,

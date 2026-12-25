@@ -4,6 +4,7 @@ import {
   IconButton,
   useNativeTimelineTheme,
 } from "@opengeni/react-native/timeline";
+import { isDeletedArtifactError } from "@opengeni/react-native/timeline/previews";
 import type { ArtifactCatalogItem, ArtifactCatalogKind } from "@opengeni/sdk";
 import * as Crypto from "expo-crypto";
 import * as Haptics from "expo-haptics";
@@ -97,6 +98,7 @@ function ArtifactViewer() {
     workspaceId ? cachedArtifact(client, workspaceId, kind, params.id) : null,
   );
   const [problem, setProblem] = useState<string | null>(null);
+  const [deleted, setDeleted] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [webFileMissing, setWebFileMissing] = useState(false);
   /* One download at a time, stopped when the screen loses focus (Open chat
@@ -108,10 +110,12 @@ function ArtifactViewer() {
     if (!workspaceId) return;
     let active = true;
     setProblem(null);
+    setDeleted(false);
     void loadArtifactItem(client, workspaceId, item?.kind ?? kind, params.id, params.title)
       .then((next) => active && setItem(next))
       .catch((caught: unknown) => {
         if (!active) return;
+        setDeleted(isDeletedArtifactError(caught));
         // A row already shown stays; only a first open says it couldn't.
         setProblem(caught instanceof Error ? caught.message : "This artifact couldn't open.");
       });
@@ -277,7 +281,9 @@ function ArtifactViewer() {
 
   let content: React.ReactNode;
   if (!item) {
-    content = problem ? (
+    content = deleted ? (
+      <Problem message="This file was deleted. It can't be opened anymore." />
+    ) : problem ? (
       <Problem message={problem} onRetry={() => setAttempt((value) => value + 1)} />
     ) : (
       <ActivityIndicator style={{ marginTop: 48 }} color={c["fg-muted"]} />

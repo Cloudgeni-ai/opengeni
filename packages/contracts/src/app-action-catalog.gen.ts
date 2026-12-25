@@ -2116,6 +2116,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": []
   },
   {
+    "id": "deleteFile",
+    "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/files/:fileId",
+    "request": [],
+    "response": [
+      "DeleteFileResponse"
+    ],
+    "browserOnly": "deleting a published file removes its stored copy for good, so a person does it in Artifacts",
+    "permission": "artifacts:publish"
+  },
+  {
     "id": "deleteGoal",
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/goal",

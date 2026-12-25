@@ -84,9 +84,10 @@ export const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * archives in the quarantine ledger, the workspaces with rows due, claiming
  * and settling a deletion, pruning tombstones and the ledger summary (2036),
  * the control worker's check of allowance balances against the credit
- * ledger, which returns totals and the workspaces that are wrong (2148), and
- * its list of agents' unused browsers, ids only (2174), and its list of
- * decision cards whose agent goes on without an answer, ids only (2233). Each is
+ * ledger, which returns totals and the workspaces that are wrong (2148),
+ * its list of agents' unused browsers, ids only (2174), its list of
+ * decision cards whose agent goes on without an answer, ids only (2233), and
+ * deleting a published file for a person (2218). Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
  * DEFERRED_RUNTIME_PRIVATE_ROUTINES.
@@ -166,6 +167,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "unused_agent_browsers_v1(bigint, integer, uuid)",
   "list_verifying_rig_changes_v1(uuid, integer)",
   "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)",
+  "delete_published_file_v1(uuid, uuid, uuid)",
 ] as const;
 
 /**
@@ -254,6 +256,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * verifying until someone verifies it again (as before).
  * 2217 withholds the passkey load that returns nothing when nothing changed;
  * until it is granted, every browser action loads the person's passkeys.
+ * 2218 withheld deleting a published file and 2248 granted it.
  * 2233 withholds the list of decision cards whose agent goes on without an
  * answer; until it is granted, only the agent itself closes one that way.
  */
@@ -518,6 +521,9 @@ export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "connections",
     "sessions",
   ],
+  // It also deletes the file and its pin, and reads what may use the file; those
+  // tables have checks of their own.
+  "delete_published_file_v1(uuid, uuid, uuid)": ["workspace_deletion_cleanup_outbox"],
   "maintain_activity_hours_v1()": [
     "opengeni_private.activity_seed",
     "opengeni_private.activity_model_hours",
