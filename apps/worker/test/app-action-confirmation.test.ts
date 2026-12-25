@@ -93,6 +93,10 @@ test("reads, full access, and whatever the API refuses run without a card", asyn
     ["read_only", invite],
     ["confirm", { id: "createApiKey", pathParameters: { workspaceId: "ws-1" } }],
     ["unavailable", invite],
+    // An action that doesn't exist, or no action at all.
+    ["confirm", { id: "deletePublishedFile", pathParameters: { workspaceId: "ws-1" } }],
+    ["confirm", { id: "DELETE /v1/workspaces/:workspaceId/no-such-thing/:id" }],
+    ["confirm", {}],
     // Opening a checkout charges nothing: the page itself asks.
     ["confirm", { id: "createBillingCheckout", body: { amountUsd: 20 } }],
     ["confirm", { id: "POST /v1/billing/subscription/checkout", body: {} }],
