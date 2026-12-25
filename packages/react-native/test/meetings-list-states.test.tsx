@@ -150,7 +150,8 @@ mock.module(new URL("../src/timeline/index.ts", import.meta.url).pathname, () =>
 registerDom();
 
 const { MeetingsList } = await import("../src/meetings/meetings-list");
-const { MeetingRecorderProvider } = await import("../src/meetings/recorder");
+const { isOnItsWay, MeetingRecorderProvider } = await import("../src/meetings/recorder");
+const { OpenGeniProvider } = await import("../../react/src/provider");
 const { LiveRecorderCard } = await import("../src/meetings/recorder-controls");
 
 /**
@@ -433,6 +434,42 @@ describe("photos not uploaded yet", () => {
     const elsewhere = await renderPhotos([phonePhoto("a", { workspaceId: "ws-2" })]);
     expect(elsewhere.text()).not.toContain(HEADING);
     await elsewhere.view.unmount();
+  });
+
+  test("the provider's workspace counts when the list gets none", async () => {
+    phonePhotos = [phonePhoto("a", { workspaceId: "ws-2" })];
+    const sdk = client(["one"]);
+    const view = await renderComponent(
+      <OpenGeniProvider client={sdk as never} workspaceId="ws-1">
+        <MeetingRecorderProvider storeScope="account">
+          <MeetingsList onOpen={() => {}} liveTranscript={false} />
+        </MeetingRecorderProvider>
+      </OpenGeniProvider>,
+    );
+    try {
+      await waitFor(() => (view.container.textContent ?? "").includes("Weekly planning"));
+      expect(view.container.textContent).not.toContain(HEADING);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a meeting counts as on its way only until its upload has ended", () => {
+    const upload = { finalized: false, discarded: false, failed: null };
+    const recorder = (state: string, status?: object) =>
+      ({
+        state,
+        recordingId: "rec",
+        uploads: status ? { rec: status } : {},
+      }) as unknown as MeetingRecorder;
+    expect(isOnItsWay(recorder("recording"), "rec")).toBe(true);
+    expect(isOnItsWay(recorder("stopped", upload), "rec")).toBe(true);
+    // The recorder keeps the last meeting's id and upload.
+    expect(isOnItsWay(recorder("stopped"), "rec")).toBe(false);
+    for (const ended of [{ finalized: true }, { discarded: true }, { failed: "refused" }]) {
+      expect(isOnItsWay(recorder("stopped", { ...upload, ...ended }), "rec")).toBe(false);
+    }
+    expect(isOnItsWay(recorder("recording"), "another")).toBe(false);
   });
 
   test("they show where recording is turned off, and not when the meeting has them", async () => {

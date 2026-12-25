@@ -8,6 +8,7 @@ import {
   meetingTitle,
   useRecordingModels,
   useRecordings,
+  useRecordingsClient,
 } from "@opengeni/react/recordings";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
@@ -24,7 +25,7 @@ import { Button, fontStyle, Icon, useNativeTimelineTheme, withAlpha } from "../t
 import * as DocumentPicker from "expo-document-picker";
 import { importAudioFile, showAudioImportError } from "./audio-import";
 import { liveCostHint, meetingDateLabel, phoneUploadLine } from "./phone-text";
-import { isCapturing, useMeetingRecorder, type MeetingRecorder } from "./recorder";
+import { isCapturing, isOnItsWay, useMeetingRecorder, type MeetingRecorder } from "./recorder";
 import { MeetingImageRow } from "./meeting-view-images";
 import { LabelText } from "../timeline/label-text";
 import { LiveRecorderCard, RecorderErrorNote } from "./recorder-controls";
@@ -137,6 +138,7 @@ export function MeetingsList({
     ...scope,
     ...(externalRef ? { externalRef } : {}),
   });
+  const { workspaceId: listWorkspaceId } = useRecordingsClient(scope);
   // The live preview is offered only where the workspace has a live model.
   const models = useRecordingModels({
     ...scope,
@@ -229,10 +231,8 @@ export function MeetingsList({
           unlisted={(photo) =>
             !list.loading &&
             !externalRef &&
-            photo.workspaceId === (workspaceId ?? photo.workspaceId) &&
-            // One recorded on this phone just now may not be in the list yet.
-            photo.recordingId !== recorder.recordingId &&
-            !recorder.uploads[photo.recordingId] &&
+            photo.workspaceId === listWorkspaceId &&
+            !isOnItsWay(recorder, photo.recordingId) &&
             !list.recordings.some((recording) => recording.id === photo.recordingId)
           }
         />

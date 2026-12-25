@@ -380,6 +380,13 @@ export function isCapturing(recorder: MeetingRecorder | null): boolean {
   );
 }
 
+/** Whether a meeting is still recorded or sent from this phone, so the list may not have it yet. */
+export function isOnItsWay(recorder: MeetingRecorder, recordingId: string): boolean {
+  if (isCapturing(recorder) && recorder.recordingId === recordingId) return true;
+  const upload = recorder.uploads[recordingId];
+  return Boolean(upload && !upload.finalized && !upload.discarded && !upload.failed);
+}
+
 function noopSubscribe(): () => void {
   return () => {};
 }
