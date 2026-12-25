@@ -898,6 +898,8 @@ export type {
   SiteSidebarStateResponse,
   UpdateSiteProjectRequest,
   UpdateSiteSidebarStateRequest,
+  UpdateWorkspaceArtifactAvatarRequest,
+  UpdateWorkspaceArtifactAvatarResponse,
   UpdateWorkspaceArtifactVisibilityRequest,
   UpdateWorkspaceArtifactVisibilityResponse,
   WorkspaceArtifactVisibility,

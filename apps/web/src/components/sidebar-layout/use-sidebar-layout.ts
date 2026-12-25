@@ -11,7 +11,8 @@ import {
   type ResolvedSidebarLayoutOptions,
 } from "@opengeni/contracts/sidebar-layout";
 import { useAppContext } from "@opengeni/react/app/app-context";
-import { useAppPinChanges, type AppPinChange } from "@opengeni/react/app/lib/app-pins";
+import { withAppChange, type AppChange } from "@opengeni/react/app/lib/app-change";
+import { useAppChanges } from "@opengeni/react/app/lib/app-pins";
 
 type Entry = { layout: SidebarLayoutResponse | null; failed: boolean; loading: boolean };
 
@@ -28,11 +29,15 @@ const generations = new Map<string, number>();
  * build on what the others saved, never on a stale copy.
  */
 const composed = new Map<string, Promise<unknown>>();
-/** The latest pin of each app saved from this browser, and which pin it was. */
-const savedPins = new Map<string, Map<string, { pinned: boolean; order: number }>>();
-let pinOrder = 0;
-/** The latest pin's read, shared by every user of the layout. */
-const pinReads = new Map<string, { change: AppPinChange; read: Promise<void> }>();
+/** The app pins and icons saved from this browser, in order. */
+const savedChanges = new Map<string, AppChange[]>();
+/** The latest such change's read, shared by every user of the layout. */
+const changeReads = new Map<string, { change: AppChange; read: Promise<void> }>();
+
+/** What the layout says about one app: its pin and its icon. */
+export function listedApp(layout: SidebarLayoutResponse | null | undefined, appId: string) {
+  return layout?.apps?.find((app) => app.appId.toLowerCase() === appId.toLowerCase());
+}
 
 function emit() {
   for (const listener of listeners) listener();
@@ -123,36 +128,33 @@ function show(key: string, layout: SidebarLayoutResponse): boolean {
   return true;
 }
 
-/** The layout with the pins saved after `since`, which an answer from before them lacks. */
-function withPinsSince(key: string, layout: SidebarLayoutResponse, since: number) {
-  const pins = savedPins.get(key);
-  if (!pins || !Array.isArray(layout.apps)) return layout;
+/** The layout with app changes an answer from before them lacks. */
+function withAppChanges(layout: SidebarLayoutResponse, changes: readonly AppChange[]) {
+  if (changes.length === 0 || !Array.isArray(layout.apps)) return layout;
   return {
     ...layout,
-    apps: layout.apps.map((app) => {
-      const saved = pins.get(app.appId.toLowerCase());
-      return saved && saved.order > since ? { ...app, pinned: saved.pinned } : app;
-    }),
+    apps: layout.apps.map((app) =>
+      changes
+        .filter((change) => change.appId.toLowerCase() === app.appId.toLowerCase())
+        .reduce(withAppChange, app),
+    ),
   };
 }
 
 type Client = ReturnType<typeof useAppContext>["client"];
 
-/** Show a pin that was just saved, then read again: once per change, whoever hears of it. */
-function appPinSaved(client: Client, key: string, workspaceId: string, change: AppPinChange) {
-  const latest = pinReads.get(key);
+/** Show a pin or icon that was just saved, then read again: once per change, whoever hears of it. */
+function appChangeSaved(client: Client, key: string, workspaceId: string, change: AppChange) {
+  const latest = changeReads.get(key);
   if (latest?.change === change) return latest.read;
-  const before = pinOrder;
-  const pins = savedPins.get(key) ?? new Map<string, { pinned: boolean; order: number }>();
-  pins.set(change.appId.toLowerCase(), { pinned: change.pinned, order: ++pinOrder });
-  savedPins.set(key, pins);
+  savedChanges.set(key, [...(savedChanges.get(key) ?? []), change]);
   const entry = entries.get(key);
-  if (entry?.layout) set(key, { ...entry, layout: withPinsSince(key, entry.layout, before) });
-  // Never the answer of a read that began before the pin was saved.
+  if (entry?.layout) set(key, { ...entry, layout: withAppChanges(entry.layout, [change]) });
+  // Never the answer of a read that began before the change was saved.
   generations.set(key, (generations.get(key) ?? 0) + 1);
   inFlight.delete(key);
   const read = load(client, key, workspaceId);
-  pinReads.set(key, { change, read });
+  changeReads.set(key, { change, read });
   return read;
 }
 
@@ -224,12 +226,10 @@ export function useSidebarLayout(workspaceId: string, enabled = true) {
   }, [client, enabled, key, workspaceId]);
   const update = useCallback(
     async (request: UpdateSidebarLayoutRequest) => {
-      const pinsBefore = pinOrder;
+      const changesBefore = savedChanges.get(key)?.length ?? 0;
       const answer = normalize(await client.updateSidebarLayout(workspaceId, request));
-      const layout = withPinsSince(key, answer, pinsBefore);
-      const pinned = [...(savedPins.get(key)?.values() ?? [])].some(
-        (pin) => pin.order > pinsBefore,
-      );
+      const meanwhile = savedChanges.get(key)?.slice(changesBefore) ?? [];
+      const layout = withAppChanges(answer, meanwhile);
       // Any read still running started before this answer: drop it.
       generations.set(key, (generations.get(key) ?? 0) + 1);
       inFlight.delete(key);
@@ -237,8 +237,8 @@ export function useSidebarLayout(workspaceId: string, enabled = true) {
       // An update's answer carries the other scope as it was before the
       // write, so when it's kept out (it may still be newer in its own
       // scope), a fresh read shows both scopes as they are now. So does one
-      // after a pin saved meanwhile, whose own read was just dropped.
-      if (!show(key, layout) || pinned) void load(client, key, workspaceId);
+      // after an app change saved meanwhile, whose own read was just dropped.
+      if (!show(key, layout) || meanwhile.length > 0) void load(client, key, workspaceId);
       return layout;
     },
     [client, key, workspaceId],
@@ -276,8 +276,8 @@ export function useSidebarLayout(workspaceId: string, enabled = true) {
     [key, update],
   );
   const reload = useCallback(() => load(client, key, workspaceId), [client, key, workspaceId]);
-  useAppPinChanges(workspaceId, (change) =>
-    enabled ? appPinSaved(client, key, workspaceId, change) : undefined,
+  useAppChanges(workspaceId, (change) =>
+    enabled ? appChangeSaved(client, key, workspaceId, change) : undefined,
   );
   const options = useSidebarOptions(key, enabled, entry);
   return { ...entry, options, update, updateFrom, reload };
@@ -310,8 +310,8 @@ export function resetSidebarLayoutCache() {
   entries.clear();
   inFlight.clear();
   generations.clear();
-  savedPins.clear();
-  pinReads.clear();
+  savedChanges.clear();
+  changeReads.clear();
   cachedOptions.clear();
   emit();
 }

@@ -2,6 +2,7 @@ import {
   WorkspaceArtifactRequestedTools,
   type McpConnectionAccountBinding,
   type AppServerManifest,
+  type SessionAvatar,
   type SiteAssetManifest,
   type ToolGatewayIdentity,
   type WorkspaceArtifact,
@@ -13,6 +14,7 @@ import {
 import { parseVerifiedAttemptToolCatalog } from "@opengeni/codemode";
 import { and, desc, eq, lt, or, sql } from "drizzle-orm";
 import { isDeepStrictEqual } from "node:util";
+import { appAvatarField } from "./app-avatar";
 import type { Database } from "./database";
 import { withRlsContext, withWorkspaceRls, withWorkspaceSubjectRls } from "./database";
 import type { PrivateSubjectId } from "./private-subject";
@@ -443,6 +445,7 @@ function artifactFromRow(row: ArtifactRow, version: VersionRow | null): Workspac
     status: row.status,
     visibility: row.visibility === "user_private" ? "private" : "workspace",
     ownerSubjectId: row.ownerSubjectId,
+    ...appAvatarField(row.avatar),
     currentVersion: version ? versionFromRow(version) : null,
     createdBySubjectId: row.createdBySubjectId,
     createdAt: iso(row.createdAt),
@@ -1139,6 +1142,7 @@ function assertCreateReplayMatchesInput(
     slug: string;
     title: string;
     description: string | null;
+    avatar?: SessionAvatar | null;
     requestedSlug?: string | null;
   },
 ): void {
@@ -1262,6 +1266,7 @@ export async function createWorkspaceArtifact(
     slug: string;
     title: string;
     description: string | null;
+    avatar?: SessionAvatar | null;
     requestedSlug?: string | null;
     /** Who can see it; `user_private` needs an owner. */
     visibility: "workspace_shared" | "user_private";
@@ -1302,6 +1307,7 @@ export async function createWorkspaceArtifact(
               slug: input.slug,
               title: input.title,
               description: input.description,
+              avatar: input.avatar ?? null,
               createdBySubjectId: input.actorSubjectId,
               visibility: input.visibility,
               ownerSubjectId: input.ownerSubjectId,
@@ -1463,6 +1469,7 @@ export async function duplicateWorkspaceArtifact(
             slug: input.slugFor(title, input.artifactId),
             title,
             description: original.description,
+            avatar: original.avatar,
             createdBySubjectId: input.actorSubjectId,
             visibility: audience.visibility,
             ownerSubjectId: audience.ownerSubjectId,
@@ -1531,6 +1538,8 @@ export async function publishWorkspaceArtifactVersion(
     expectedCurrentVersionId: string;
     title?: string;
     description?: string | null;
+    /** Omitted: the app keeps the one it has. Null removes it. */
+    avatar?: SessionAvatar | null;
     viewer: WorkspaceArtifactViewer;
   },
 ): Promise<WorkspaceArtifactMutationResponse> {
@@ -1627,6 +1636,7 @@ export async function publishWorkspaceArtifactVersion(
           };
           if (input.title !== undefined) update.title = input.title;
           if (input.description !== undefined) update.description = input.description;
+          if (input.avatar !== undefined) update.avatar = input.avatar;
           const [updated] = await tx
             .update(schema.workspaceArtifacts)
             .set(update)
@@ -1914,6 +1924,42 @@ export async function updateWorkspaceArtifactVisibility(
               ),
             )
             .returning();
+    return artifactFromRow(updated!, await currentVersion(scopedDb, updated!));
+  });
+}
+
+/**
+ * Set or remove (null) an app's avatar. Display metadata: it makes no version
+ * and doesn't count as an update. The caller has checked the publish permission.
+ */
+export async function updateWorkspaceArtifactAvatar(
+  db: Database,
+  input: {
+    workspaceId: string;
+    artifactId: string;
+    viewer: WorkspaceArtifactViewer;
+    avatar: SessionAvatar | null;
+  },
+): Promise<WorkspaceArtifact> {
+  return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+    const artifact = await artifactRow(
+      scopedDb,
+      input.workspaceId,
+      input.artifactId,
+      input.viewer,
+      true,
+    );
+    if (!artifact) throw new WorkspaceArtifactNotFoundError("Artifact not found");
+    const [updated] = await scopedDb
+      .update(schema.workspaceArtifacts)
+      .set({ avatar: input.avatar })
+      .where(
+        and(
+          eq(schema.workspaceArtifacts.workspaceId, input.workspaceId),
+          eq(schema.workspaceArtifacts.id, artifact.id),
+        ),
+      )
+      .returning();
     return artifactFromRow(updated!, await currentVersion(scopedDb, updated!));
   });
 }

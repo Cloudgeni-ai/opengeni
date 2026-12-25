@@ -110,7 +110,7 @@ test("a returning library reloads retained pages even with a fresh partial viewe
   }
 });
 
-test("an app's saved pin shows at once and stays when the refresh fails", async () => {
+test("an app's saved pin and icon show at once and stay when the refresh fails", async () => {
   requests = [];
   const container = document.createElement("div");
   document.body.append(container);
@@ -123,11 +123,17 @@ test("an app's saved pin shows at once and stays when the refresh fails", async 
     ];
     await act(async () => requests[0]!.resolve({ items: apps, nextCursor: null }));
     const pins = () => catalog.items.map((entry) => entry.pinned);
-    await act(async () => catalog.showAppPin("Mine", true));
+    const icons = () => catalog.items.map((entry) => entry.avatar);
+    const avatar = { kind: "emoji", emoji: "📈", hue: 150 } as const;
+    await act(async () => catalog.showAppChange({ appId: "Mine", pinned: true }));
+    await act(async () => catalog.showAppChange({ appId: "Mine", avatar }));
     expect(pins()).toEqual([true, false]);
     await act(async () => void catalog.refresh());
     await act(async () => requests[1]!.reject(new TypeError("Failed to fetch")));
     expect(pins()).toEqual([true, false]);
+    expect(icons()).toEqual([avatar, undefined]);
+    await act(async () => catalog.showAppChange({ appId: "Mine", avatar: null }));
+    expect(icons()).toEqual([undefined, undefined]);
   } finally {
     await act(async () => root.unmount());
     container.remove();

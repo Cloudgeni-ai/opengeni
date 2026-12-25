@@ -28,6 +28,7 @@ import { cn } from "../lib/utils";
 import { PaneChromeContext, paneDragProps, usePaneChrome } from "../lib/workbench-pane";
 import { PaneCloseButton } from "../components/rail/pane-close-button";
 import { PANE_TITLE_CLASS } from "../components/rail/pane-title-header";
+import { AppAvatar } from "../components/artifacts/app-avatar";
 import { useWindowBarTitle } from "../../ui/window-bar-title";
 import { appPageLocation } from "../lib/workbench-layout";
 
@@ -243,6 +244,9 @@ export function AppPage({
             className="flex min-h-14 shrink-0 items-center gap-1 border-b border-og-border bg-og-canvas/80 px-[clamp(0.5rem,2.5vw,1.25rem)] pt-1.5 pb-1"
           >
             {artifact ? (
+              <AppAvatar app={artifact} workspaceId={workspaceId} size="sm" className="mr-1" />
+            ) : null}
+            {artifact ? (
               renderTitle?.(
                 <span
                   tabIndex={0}
@@ -270,6 +274,7 @@ export function AppPage({
             data-app-page-header=""
             className="flex h-10 shrink-0 items-center gap-1 bg-og-canvas px-3"
           >
+            <AppAvatar app={artifact} workspaceId={workspaceId} size="sm" className="mr-1" />
             {/* Focusable, so the menu key or Shift+F10 opens its menu. */}
             {renderTitle?.(
               <span

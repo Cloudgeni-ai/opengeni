@@ -24,7 +24,7 @@ One JSON file, named `<title>.opengeni-app.json`:
 | `packageId` | The app's id across its packages (see [Provenance](#provenance)) |
 | `packageVersion` | Optional version label, numbers only (`1.2.0`); compared number by number to offer [updates](#updates-and-going-back) |
 | `exportedAt` | ISO time of the export |
-| `app` | `title`, `description`, `html` of the current version, its retained editable `source` when it has one, a [multi-file](published-sites.md) build's `assets` (`{ files: [{ path, base64 }] }`, the same shape as an asset upload), and its [server code](#server-code) as `server` |
+| `app` | `title`, `description`, `avatar` (the app's icon, when it has one; an upgrade keeps the icon the app has), `html` of the current version, its retained editable `source` when it has one, a [multi-file](published-sites.md) build's `assets` (`{ files: [{ path, base64 }] }`, the same shape as an asset upload), and its [server code](#server-code) as `server` |
 | `tools` | The tools the version requests ([requested tools](published-sites.md)), as connector-level entries: the author's account routes become their connector (`connectorToolIdentities` in `apps/api/src/site-tool-routing.ts`) |
 | `data.collections` | Site Data collection definitions (name, access mode, schema, `audience`), no records |
 | `sql.audience` | Who the app's database is for (`app` or `members`; see [Who data is for](#who-data-is-for)) |

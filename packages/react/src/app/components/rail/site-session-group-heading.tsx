@@ -19,6 +19,7 @@ import { useAppBadge } from "../../lib/app-badges";
 import { toast } from "../../lib/toast";
 import { userErrorText } from "../../../ui/api-error";
 import { CountBadge, countBadgeLabel } from "./count-badge";
+import { AppAvatar } from "../artifacts/app-avatar";
 import { OpenPublishedSiteItem, useSiteActions, type SiteActions } from "../artifacts/site-actions";
 import { RailTrailingMetadata } from "./session-row-content";
 import {
@@ -177,7 +178,8 @@ export function SiteSessionGroupHeading({
             aria-label={`${expanded ? "Collapse" : "Expand"} ${conversations} from ${origin.title}`}
             aria-expanded={expanded}
             onClick={onToggle}
-            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-og-md text-og-fg-muted outline-hidden hover:text-og-fg focus-visible:ring-1 focus-visible:ring-og-accent pointer-coarse:h-11 pointer-coarse:w-11"
+            // The touch area is centred on the arrow, so it doesn't push it onto the icon.
+            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-og-md text-og-fg-muted outline-hidden hover:text-og-fg focus-visible:ring-1 focus-visible:ring-og-accent pointer-coarse:-mx-3.5 pointer-coarse:h-11 pointer-coarse:w-11"
           >
             <ChevronRightIcon
               className={cn("size-3 shrink-0 transition-transform", expanded && "rotate-90")}
@@ -214,7 +216,14 @@ export function SiteSessionGroupHeading({
         }}
         className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-og-sm outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40 focus-visible:ring-offset-1 focus-visible:ring-offset-og-surface-1"
       >
-        <PanelsTopLeftIcon aria-hidden="true" className="size-3.5 shrink-0 text-og-fg-muted" />
+        <AppAvatar
+          app={{ id: origin.siteId, title: origin.title, avatar: origin.avatar }}
+          workspaceId={workspaceId}
+          size="xs"
+          fallback={
+            <PanelsTopLeftIcon aria-hidden="true" className="size-3.5 shrink-0 text-og-fg-muted" />
+          }
+        />
         <span className="min-w-0 truncate">{origin.title}</span>
         {count > 0 ? (
           <span aria-hidden="true" className="shrink-0 text-xs tabular-nums text-og-fg-subtle">

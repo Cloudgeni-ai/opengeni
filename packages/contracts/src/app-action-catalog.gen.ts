@@ -12431,6 +12431,18 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "sessions:create"
   },
   {
+    "id": "updateWorkspaceArtifactAvatar",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/avatar",
+    "request": [
+      "UpdateWorkspaceArtifactAvatarRequest"
+    ],
+    "response": [
+      "UpdateWorkspaceArtifactAvatarResponse"
+    ],
+    "permission": "artifacts:publish"
+  },
+  {
     "id": "updateWorkspaceArtifactVisibility",
     "method": "PUT",
     "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/visibility",

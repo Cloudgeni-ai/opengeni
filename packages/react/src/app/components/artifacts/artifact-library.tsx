@@ -96,6 +96,7 @@ import {
 import { useSimplifiedInterface } from "../../lib/simplified-interface";
 import { cn } from "../../lib/utils";
 import type { ArtifactReturnSearch } from "../../lib/routes";
+import { AppAvatar } from "./app-avatar";
 import { ArtifactKindTile, ArtifactTypeIcon } from "./artifact-page-chrome";
 import { useCopyArtifactLink } from "./copy-artifact-link";
 
@@ -585,7 +586,12 @@ export function ArtifactRow({
           item.kind === "image" ? (
             <ImageTile workspaceId={workspaceId} item={item} />
           ) : (
-            <ArtifactKindTile kind={item.kind} seed={extras?.seed ?? item.id} />
+            <AppAvatar
+              app={item}
+              workspaceId={workspaceId}
+              size="md"
+              fallback={<ArtifactKindTile kind={item.kind} seed={extras?.seed ?? item.id} />}
+            />
           )
         }
         title={item.title}
@@ -1234,6 +1240,7 @@ export function ArtifactCard({
           quiet ? "px-1 pt-2 pb-1.5" : "px-3.5 pt-3 pb-3.5",
         )}
       >
+        <AppAvatar app={item} workspaceId={workspaceId} size="sm" />
         <div className="min-w-0 flex-1">
           {link ? (
             <a {...actionProps} data-card-action="" href={link.href} onClick={link.onClick}>

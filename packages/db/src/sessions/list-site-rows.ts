@@ -1,5 +1,6 @@
 import type { SiteConversationGroup } from "@opengeni/contracts";
 import { type SQL, sql } from "drizzle-orm";
+import { appAvatarField } from "../app-avatar";
 import * as schema from "../schema";
 import { sessionActivityAtSql } from "../session-activity-sql";
 import { SITE_CONVERSATION_GROUP_LIMIT, compareCodePoints } from "./list-filters";
@@ -133,10 +134,11 @@ export function siteRowCtes(
         coalesce(site.published_at, key.first_created_at) as "updatedAt",
         coalesce(key.created_at, site.created_at) as "createdAt",
         sidebar.pinned_at is not null as pinned, sidebar.pinned_at as "pinnedAt",
-        greatest(site.published_at, key.activity_at, key.first_created_at) as "rankAt"
+        greatest(site.published_at, key.activity_at, key.first_created_at) as "rankAt",
+        site.avatar
       from site_keys key
       left join lateral (
-        select artifact.title, artifact.status, artifact.created_at,
+        select artifact.title, artifact.status, artifact.created_at, artifact.avatar,
           (select version.created_at from ${schema.workspaceArtifactVersions} version
             where version.workspace_id = ${workspaceId} and version.artifact_id = artifact.id
             order by version.revision desc limit 1) as published_at
@@ -158,8 +160,9 @@ export function siteRowCtes(
     )`;
 }
 
-export type SiteRow = Omit<SiteConversationGroup, "pinned"> & {
+export type SiteRow = Omit<SiteConversationGroup, "pinned" | "avatar"> & {
   pinned?: boolean;
+  avatar?: unknown;
   rankAt?: string | null;
 };
 
@@ -170,8 +173,9 @@ export function listedSiteRows(sites: readonly SiteRow[]): SiteConversationGroup
   // time, the newest publish.
   return sites
     .slice(0, SITE_CONVERSATION_GROUP_LIMIT)
-    .map(({ pinned, pinnedAt, rankAt: _rankAt, ...site }) => ({
+    .map(({ pinned, pinnedAt, avatar, rankAt: _rankAt, ...site }) => ({
       ...site,
+      ...appAvatarField(avatar),
       updatedAt: iso(site.updatedAt)!,
       createdAt: iso(site.createdAt)!,
       attentionSince: iso(site.attentionSince),

@@ -441,6 +441,7 @@ export {
   type SubscriptionAuthorityCarrier,
 } from "./subscription-core-acceptance-authority";
 export { SessionMessageSearchCursorError } from "./session-message-search";
+export * from "./app-avatar";
 export * from "./artifact-catalog";
 export * from "./site-data";
 export * from "./site-data-badges";
