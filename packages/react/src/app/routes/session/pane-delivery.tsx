@@ -88,7 +88,7 @@ export function usePaneDelivery({
           ? undefined
           : (action) => {
               if (action === "fix_model_settings") chooseCoveredModel(model);
-              else if (visibleSendBlocker === "accounts") void connectionAccounts.refresh();
+              else if (visibleSendBlocker === "accounts") return connectionAccounts.refresh();
             }
       }
     />

@@ -56,6 +56,7 @@ export { ConnectPopupClosedError, findConnectRecoveryAccount } from "@opengeni/c
 export { findConnectRecoveryTarget } from "./app/lib/connect-recovery-account";
 export {
   ConnectionStepUpNotFinishedError,
+  moreAccessFailure,
   stepUpFromCard,
   type CardStepUpOutcome,
 } from "./app/lib/connection-step-up";

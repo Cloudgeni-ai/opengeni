@@ -484,7 +484,8 @@ function formulaOf(value: ExcelJS.CellValue): string | null {
 }
 
 function exportComments(workbook: Workbook, worksheet: Worksheet, target: ExcelJS.Worksheet): void {
-  for (const comment of workbook.toJSON().comments) {
+  for (const thread of workbook.comments.items) {
+    const comment = thread.serialize();
     if (comment.sheetId !== worksheet.id || comment.comments.length === 0) continue;
     target.getCell(comment.cell.row + 1, comment.cell.col + 1).note = comment.comments
       .map((item) => item.text)

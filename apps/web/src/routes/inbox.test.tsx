@@ -1109,12 +1109,25 @@ test("an email approval says who gets it and its subject before Approve", async 
   });
 });
 
+test("the row says what the action's card warns of or explains", async () => {
+  const review = emailReview([], {
+    toolName: "admin_action_call",
+    consequence: "Sent by the agent: role admin.",
+  });
+  await withApproval(review, async (view) => {
+    expect(view.container.textContent).toContain("Sent by the agent: role admin.");
+    expect(approveButton()).toBeDefined();
+  });
+});
+
 test("a long recipient list says exactly how many more there are and shows them all on request", async () => {
   const everyone = Array.from({ length: 12 }, (_, index) => `person${index + 1}@example.com`);
   const review = emailReview([field("to", "To", everyone.join(", ")), toKari[2]]);
   await withApproval(review, async (view) => {
-    expect(factsOf(view.container)[0]).toBe(`To: ${everyone.slice(0, 3).join(", ")} and 9 more`);
-    const more = actionButton("and 9 more")!;
+    expect(factsOf(view.container)[0]).toBe(
+      `To: ${everyone.slice(0, 3).join(", ")} and 9\u00a0more`,
+    );
+    const more = actionButton("and 9\u00a0more")!;
     expect(more.getAttribute("aria-expanded")).toBe("false");
     await actRun(() => more.click());
     expect(factsOf(view.container)[0]).toBe(`To: ${everyone.join(", ")} Show less`);
@@ -1266,6 +1279,18 @@ test("an approval's details are read when its row is near the screen, and once",
   );
 });
 
+test("a row that can approve an email leads to its message in the chat", async () => {
+  await withApproval(emailReview(toKari), async (view, { decisions }) => {
+    expect(approveButton().disabled).toBe(false);
+    await actRun(() => actionButton("Read the message in the chat")!.click());
+    await settle();
+    expect(decisions).toEqual([]);
+    expect(view.router.state.location.pathname).toBe(
+      `/workspaces/${workspaceId}/sessions/${sendEmail.sessionId}`,
+    );
+  });
+});
+
 test("an email the person already changed is sent from its chat, never from a row that shows the old one", async () => {
   const waiting = emailReview(toKari, {
     editable: { kind: "email", to: ["kari@example.com"], cc: [], bcc: [], subject: [], body: [] },
@@ -1280,7 +1305,12 @@ test("an email the person already changed is sent from its chat, never from a ro
   await card.unmount();
   try {
     await withApproval(waiting, async (view, { decisions }) => {
-      await actRun(() => approveButton().click());
+      expect(approveButton()).toBeUndefined();
+      expect(view.container.textContent).toContain(
+        "You changed this email. Open the chat to read and send your version.",
+      );
+      expect(factsOf(view.container)).toEqual([]);
+      await actRun(() => actionButton("Open session")!.click());
       await settle();
       expect(decisions).toEqual([]);
       expect(view.router.state.location.pathname).toBe(

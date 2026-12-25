@@ -1,4 +1,4 @@
-import { describe, expect, test as bunTest } from "bun:test";
+import { describe, expect, spyOn, test as bunTest } from "bun:test";
 import ExcelJS from "exceljs";
 import { decodeEditableArtifactCausalFrontier } from "@opengeni/contracts/editable-artifact-causal-frontier";
 
@@ -200,6 +200,37 @@ describe("production facade over the real native addon", () => {
     sheet.getCell("A1").note = "Check this";
     expect(await leftOut()).toEqual(["comments"]);
   });
+
+  test("writes neighbouring imported rows to the engine together", async () => {
+    const reference = ReferenceWorkbook.create();
+    reference.worksheets.add("Rows").getRange("A1:B5000").values = Array.from(
+      { length: 5_000 },
+      (_, row) => [row, `Row ${row}`],
+    );
+    const source = await ReferenceSpreadsheetFile.exportXlsx(reference);
+    const author = spyOn(NativeSpreadsheetSession.prototype, "authorCommands");
+    try {
+      const production = await SpreadsheetFile.importXlsx(source);
+      try {
+        const writes = author.mock.calls
+          .flatMap(([request]) => request.commands.commands)
+          .filter((command) => command.kind === "cells.set");
+        expect(writes.reduce((sum, command) => sum + command.cells.length, 0)).toBe(10_000);
+        expect(writes.length).toBeLessThanOrEqual(4);
+        const sheet = production.worksheets.getItem("Rows");
+        sheet.getRange("B2500").values = [["Changed"]];
+        expect(sheet.getRange("A2499:B2501").values).toEqual([
+          [2498, "Row 2498"],
+          [2499, "Changed"],
+          [2500, "Row 2500"],
+        ]);
+      } finally {
+        disposeArtifact(production);
+      }
+    } finally {
+      author.mockRestore();
+    }
+  }, 30_000);
 
   test("rejects fractional imported pixel dimensions instead of discarding geometry", async () => {
     const reference = ReferenceWorkbook.create();

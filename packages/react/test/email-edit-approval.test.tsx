@@ -323,6 +323,43 @@ describe("editing an email before approving it", () => {
     expect(sent.map((entry) => entry.edits?.fields.body)).toEqual([[{ text: "Mine" }]]);
   });
 
+  test("after the access is given, Try again sends the changed text without asking for it again", async () => {
+    let asked = 0;
+    let fail = true;
+    const { sent, show } = await surface(
+      [
+        email("a", {
+          accessNeeded: {
+            connectionId: "c1",
+            providerDomain: "gmail.com",
+            scopes: ["compose"],
+          } as unknown as NonNullable<ToolActionReview["accessNeeded"]>,
+        }),
+      ],
+      {
+        allow: async () => {
+          asked += 1;
+          return true;
+        },
+        send: async () => {
+          if (fail) throw new Error("offline");
+        },
+      },
+    );
+    await show(["a"]);
+    await press("Edit");
+    await type("body", "First version");
+    await press("Send email");
+    expect(asked).toBe(1);
+    expect(root().textContent).toContain("Couldn't approve");
+    expect(input("body")!.value).toBe("First version");
+    await type("body", "Second version");
+    fail = false;
+    await press("Try again");
+    expect(asked).toBe(1);
+    expect(sent.map((entry) => entry.edits?.fields.body)).toEqual([[{ text: "Second version" }]]);
+  });
+
   test("the agent's reference stays one; the same characters typed are text", async () => {
     const key = reference("Door/code");
     const { sent, show } = await surface([

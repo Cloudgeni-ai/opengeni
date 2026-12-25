@@ -1270,6 +1270,26 @@ describe("XLSX security preflight", () => {
     });
   });
 
+  test("lets one sheet use the whole package's attribute budget", async () => {
+    const rows = 5_100;
+    const body = Array.from({ length: rows }, (_row, row) => {
+      const cells = Array.from(
+        { length: 20 },
+        (_cell, column) =>
+          `<c r="${String.fromCharCode(65 + column)}${row + 1}"><v>${row * 20 + column}</v></c>`,
+      );
+      return `<row r="${row + 1}">${cells.join("")}</row>`;
+    });
+    const large = await xlsxWithSheets([`<sheetData>${body.join("")}</sheetData>`]);
+    const imported = await SpreadsheetFile.importXlsx(large);
+    expect(imported.worksheets.getItem("Sheet1").getRange(`T${rows}`).values).toEqual([
+      [rows * 20 - 1],
+    ]);
+    await expect(
+      SpreadsheetFile.importXlsx(large, { limits: { xmlAttributes: 100_000 } }),
+    ).rejects.toMatchObject({ code: "limit-exceeded" });
+  });
+
   test("bounds compact XML node and worksheet-cell bombs before ExcelJS", async () => {
     const plain = await plainXlsx();
     const cells = Array.from(

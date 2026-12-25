@@ -10,6 +10,7 @@ import {
 import {
   accessNeededWording,
   approvalAccessMissing,
+  type InboxApprovalState,
   settleToolReviewDraft,
   toolReviewDraftEdits,
 } from "@opengeni/react/approval-review-model";
@@ -30,6 +31,7 @@ import {
 import { useOpenNativeLink } from "../links";
 import { Button } from "./controls";
 import { Icon, type NativeIconName } from "./icon";
+import { InboxApproval, InboxApprovalFacts, inboxApprovalSpoken } from "./inbox-approval";
 import { inboxRowMeta, inboxRowSpokenLabel, inboxRowWhen } from "./inbox-row-text";
 import { withAlpha } from "./primitives";
 import { SectionLabel } from "./session-list";
@@ -391,6 +393,11 @@ export interface NativeInboxListProps {
   onNotice?: ((message: string) => void) | undefined;
   /** A light haptic when a swipe passes the point where letting go acts. */
   onSwipeThreshold?: (() => void) | undefined;
+  /**
+   * How far the screen around the list is scrolled, so an approval's details
+   * are read only once its row is near the screen. Read at once without it.
+   */
+  scrollOffset?: Animated.Value | undefined;
 }
 
 /** The Inbox's sections and rows; the host supplies the screen around it. */
@@ -401,6 +408,7 @@ export function NativeInboxList({
   workspaceNames,
   onNotice,
   onSwipeThreshold,
+  scrollOffset,
 }: NativeInboxListProps) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
@@ -641,7 +649,7 @@ export function NativeInboxList({
   const meta = (item: InboxEntry): string =>
     inboxRowMeta(t, item, spansWorkspaces ? workspaceNames?.get(item.workspaceId) : undefined);
 
-  const actions = (item: InboxEntry) => {
+  const actions = (item: InboxEntry, approval?: InboxApprovalState) => {
     const pending = busy[item.id];
     if (item.kind === "approval" && item.serverQuestion) {
       // A plain confirmation is answered here; fields are filled in the session.
@@ -678,29 +686,49 @@ export function NativeInboxList({
         </>
       );
     }
-    if (item.kind === "approval") {
+    if (approval) {
+      const opens = approval.approve === "open-session" && item.sessionAvailable !== false;
+      if (approval.approve === "none" && !approval.deny) return null;
+      if (approval.approve === "open-session" && !opens && !approval.deny) return null;
+      // Each control keeps its own identity, so a press never lands on what replaced it.
       return (
         <>
-          <Button
-            label={
-              pending === "reject"
-                ? t("native.timeline.inbox.denying")
-                : t("native.timeline.inbox.deny")
-            }
-            icon="x"
-            disabled={Boolean(pending)}
-            onPress={() => decide(item, "reject")}
-          />
-          <Button
-            label={
-              pending === "approve"
-                ? t("native.timeline.inbox.approving")
-                : t("native.timeline.inbox.approve")
-            }
-            icon="check"
-            disabled={Boolean(pending)}
-            onPress={() => decide(item, "approve")}
-          />
+          {approval.deny ? (
+            <Button
+              key="deny"
+              label={
+                pending === "reject"
+                  ? t("native.timeline.inbox.denying")
+                  : t("native.timeline.inbox.deny")
+              }
+              icon="x"
+              disabled={Boolean(pending)}
+              onPress={() => decide(item, "reject")}
+            />
+          ) : null}
+          {approval.approve === "offered" || approval.approve === "loading" ? (
+            <Button
+              key="approve"
+              label={
+                pending === "approve"
+                  ? t("native.timeline.inbox.approving")
+                  : t("native.timeline.inbox.approve")
+              }
+              icon="check"
+              // Waits until the row says who it reaches.
+              busy={approval.approve === "loading"}
+              disabled={approval.approve === "loading" || Boolean(pending)}
+              onPress={() => decide(item, "approve")}
+            />
+          ) : null}
+          {opens ? (
+            <Button
+              key="open"
+              label={t("native.timeline.inbox.openSession")}
+              disabled={Boolean(pending)}
+              onPress={() => open(item)}
+            />
+          ) : null}
         </>
       );
     }
@@ -732,9 +760,9 @@ export function NativeInboxList({
     return null;
   };
 
-  const row = (item: InboxEntry, index: number) => {
+  const row = (item: InboxEntry, index: number, approval?: InboxApprovalState) => {
     const unread = !isNeedsYouKind(item.kind) && (item.unread || shownUnread.current.has(item.id));
-    const rowActions = actions(item);
+    const rowActions = actions(item, approval);
     return (
       <View key={item.id}>
         {index > 0 ? (
@@ -761,7 +789,13 @@ export function NativeInboxList({
         >
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={inboxRowSpokenLabel(t, item, meta(item), inboxRowWhen(t, item))}
+            accessibilityLabel={inboxRowSpokenLabel(
+              t,
+              item,
+              meta(item),
+              inboxRowWhen(t, item),
+              approval ? inboxApprovalSpoken(t, approval) : [],
+            )}
             accessibilityHint={t("native.timeline.inbox.opensTheSession")}
             accessibilityActions={[
               {
@@ -877,6 +911,11 @@ export function NativeInboxList({
                 >
                   {notificationPlainText(item.body)}
                 </Text>
+              ) : approval ? (
+                <InboxApprovalFacts
+                  state={approval}
+                  onOpen={item.sessionAvailable === false ? undefined : () => open(item)}
+                />
               ) : null}
               {meta(item) ? (
                 <LabelText
@@ -947,7 +986,15 @@ export function NativeInboxList({
         <View style={{ paddingHorizontal: 2 }}>
           <SectionLabel>{title}</SectionLabel>
         </View>
-        {list.map(row)}
+        {list.map((item, index) =>
+          item.kind === "approval" && !item.serverQuestion ? (
+            <InboxApproval key={item.id} client={client} item={item} scrollOffset={scrollOffset}>
+              {(approval) => row(item, index, approval)}
+            </InboxApproval>
+          ) : (
+            row(item, index)
+          ),
+        )}
       </View>
     );
 

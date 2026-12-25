@@ -180,6 +180,132 @@ describe("capabilities browser e2e", () => {
     }
   }, 60_000);
 
+  test("Back returns focus to the row that opened Slack, or to the catalog when no row did", async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await context.newPage();
+    try {
+      await installApi(page, slackFixture());
+      await openCatalog(page);
+      const detail = capabilityPage(page);
+      const row = catalogRow(page, "Slack");
+      await row.focus();
+      await page.keyboard.press("Enter");
+      // From Slack's own page on to one of its two ways to connect, then Back twice.
+      const mode = detail.getByRole("button", { name: "Add Opengeni to Slack" });
+      await mode.focus();
+      await page.keyboard.press("Enter");
+      await expectHidden(mode);
+      await page.goBack();
+      await expectVisible(mode);
+      await page.goBack();
+      await expectHidden(detail);
+      await expectFocused(row);
+
+      // Leaving by the sidebar keeps focus there, also with the row still in the catalog.
+      const sidebarLink = page.getByRole("link", { name: "Capabilities", exact: true });
+      for (const viaMode of [false, true]) {
+        await row.focus();
+        await page.keyboard.press("Enter");
+        await expectVisible(mode);
+        if (viaMode) {
+          await mode.click();
+          await expectHidden(mode);
+        }
+        await sidebarLink.focus();
+        await page.keyboard.press("Enter");
+        await expectHidden(detail);
+        await expectFocused(sidebarLink);
+      }
+      await row.focus();
+
+      // A reload forgets the row, and a direct link never had one.
+      await page.keyboard.press("Enter");
+      await expectVisible(mode);
+      await page.reload();
+      await expectVisible(mode);
+      await page.goBack();
+      await expectHidden(detail);
+      await expectFocused(page.getByRole("region", { name: "Capabilities", exact: true }));
+
+      await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/capabilities?integration=slack`);
+      await expectVisible(detail.getByRole("heading", { name: "Slack", exact: true }));
+      await detail.getByRole("button", { name: "Slack", exact: true }).click();
+      await detail.getByRole("button", { name: "Capabilities", exact: true }).click();
+      await expectHidden(detail);
+      await expectFocused(page.getByRole("region", { name: "Capabilities", exact: true }));
+    } finally {
+      await context.close();
+    }
+  }, 60_000);
+
+  test("the API key form's button is a full touch target on a phone only", async () => {
+    for (const touch of [true, false]) {
+      const context = await browser.newContext({
+        viewport: touch ? { width: 390, height: 844 } : { width: 1280, height: 900 },
+        hasTouch: touch,
+        isMobile: touch,
+      });
+      const page = await context.newPage();
+      try {
+        await installApi(page, {
+          catalog: () => [{ ...capability(false), authKind: "api_key" }],
+        });
+        await openCatalog(page);
+        await catalogRow(page, capabilityName).click();
+        const connect = capabilityPage(page).getByRole("button", {
+          name: `Connect ${capabilityName}`,
+        });
+        await expectVisible(connect);
+        if (touch) await assertTouchTarget(connect);
+        else expect((await connect.boundingBox())?.height).toBe(36);
+      } finally {
+        await context.close();
+      }
+    }
+  }, 60_000);
+
+  test("Try again in the chat list, a new chat and a schedule shows that it is trying", async () => {
+    const sessions = `/workspaces/${workspaceId}/sessions`;
+    const accounts = /\/connections(\/accounts)?$/;
+    const places = [
+      { path: sessions, fails: /\/sessions$/, message: "Session history is unavailable." },
+      { path: sessions, fails: accounts, message: "Couldn't load your connected accounts." },
+      { path: `/workspaces/${workspaceId}/schedules/new`, fails: accounts, tab: "Settings" },
+    ];
+    for (const { path, fails, message, tab } of places) {
+      const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+      const page = await context.newPage();
+      const held: (() => void)[] = [];
+      let hold = false;
+      try {
+        await installApi(page, {
+          catalog: () => [capability(true), mobbinCapability("connected")],
+          connections: () => mobbinConnections("connected"),
+          handle: (_request, url, json) => {
+            const answer = chatFixture(url, json);
+            if (!fails.test(url.pathname)) return answer;
+            const refuse = () => json({ message: "Synthetic refusal" }, 422);
+            if (!hold) return refuse();
+            return new Promise<void>((resolve) => held.push(() => resolve(refuse())));
+          },
+        });
+        await page.goto(`${webBaseUrl}${path}`);
+        if (tab) await page.getByText(tab, { exact: true }).last().click();
+        if (message) await expectVisible(page.getByText(message).first());
+        const retry = page.getByRole("button", { name: "Try again", exact: true });
+        await expectVisible(retry);
+        hold = true;
+        await retry.click();
+        await expectVisible(page.getByRole("button", { name: "Trying again…", exact: true }));
+        hold = false;
+        for (const release of held) release();
+        await expectVisible(retry);
+      } finally {
+        await context.close();
+      }
+    }
+  }, 60_000);
+
   test("the catalog and a capability page stay accessible and bounded at every width", async () => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
@@ -577,6 +703,22 @@ async function assertAccessibleAndBounded(page: Page, selector: string): Promise
 }
 
 async function assertBounded(page: Page): Promise<void> {
+  // After a resize the sidebar changes form a moment later, so let the layout settle first.
+  await page
+    .waitForFunction(
+      () => {
+        const region = document.querySelector('[role="region"][aria-label="Capabilities"]');
+        return (
+          document.documentElement.scrollWidth <= window.innerWidth &&
+          document.body.scrollWidth <= window.innerWidth &&
+          region !== null &&
+          region.scrollWidth <= region.clientWidth
+        );
+      },
+      undefined,
+      { timeout: 5_000 },
+    )
+    .catch(() => undefined);
   expect(
     await page.evaluate(
       () =>
@@ -660,6 +802,102 @@ function enableFixture(state: EnableState): ApiFixture {
       });
     },
   };
+}
+
+/** Slack with both ways to connect: the workspace's bot and a person's own account. */
+function slackFixture(): ApiFixture {
+  const provider = (id: string) => ({
+    id,
+    label: id,
+    family: "slack",
+    readiness: "available",
+    ownership: ["workspace", "personal"],
+    setup: ["oauth"],
+  });
+  const slackTools = {
+    ...capability(false),
+    id: "mcp:slack-tools",
+    name: "Slack",
+    providerDomain: "slack.com",
+    mcpUrl: "https://mcp.slack.com/mcp",
+    endpointUrl: "https://mcp.slack.com/mcp",
+  };
+  return {
+    catalog: () => [capability(false), slackTools],
+    handle: (_request, url, json) => {
+      if (url.pathname.endsWith("/connect/catalog")) {
+        return json([provider("slack-bot"), provider("slack-personal")]);
+      }
+      if (url.pathname.endsWith("/connections/slack-bot/bindings")) return json({ bindings: [] });
+      if (url.pathname.endsWith("/connections/slack-bot/available")) {
+        return json({ connections: [], organizationSharedConnectionIds: [] });
+      }
+      return null;
+    },
+  };
+}
+
+/** What a new chat and the schedule form read besides the capabilities answers. */
+function chatFixture(url: URL, json: Json): Promise<void> | null {
+  const permissions = [
+    "workspace:admin",
+    "workspace:read",
+    "capabilities:manage",
+    "connections:read",
+    "connections:write",
+    "sessions:create",
+    "sessions:control",
+    "sessions:read",
+    "vaults:read",
+    "secrets:read",
+    "scheduled_tasks:manage",
+  ];
+  const subjectId = "browser-focus-subject";
+  if (url.pathname === "/v1/access/me") {
+    return json({
+      mode: "configured",
+      subjectId,
+      subjectLabel: "Browser focus test",
+      accountGrants: [
+        { accountId, subjectId, role: "owner", permissions: ["account:admin", ...permissions] },
+      ],
+      workspaceGrants: [{ workspaceId, accountId, subjectId, permissions }],
+      defaultAccountId: accountId,
+      defaultWorkspaceId: workspaceId,
+    });
+  }
+  if (url.pathname.endsWith("/new-session-draft")) {
+    return json({
+      revision: 0,
+      text: "",
+      resources: [],
+      tools: [],
+      toolsProvided: false,
+      model: "gpt-5.6-sol",
+      reasoningEffort: "low",
+      latencyMode: "standard",
+      options: {},
+      selectionHistory: { projects: [] },
+      updatedAt: null,
+    });
+  }
+  if (url.pathname.endsWith("/session-tenancy/capabilities")) {
+    return json({
+      activated: true,
+      canCreatePrivate: false,
+      reason: "not_activated",
+      defaultVisibility: "workspace",
+    });
+  }
+  if (url.pathname.endsWith("/machines")) return json({ machines: [] });
+  if (url.pathname.endsWith("/vaults")) return json([]);
+  if (url.pathname.endsWith("/usage/me")) {
+    return json({ error: { code: "not_found", message: "none" } }, 404);
+  }
+  if (url.pathname.endsWith("/agent-learning/read")) {
+    return json({ settings: {}, version: 1, ownerKey: `workspace:${workspaceId}` });
+  }
+  return null;
 }
 
 async function installApi(page: Page, fixture: ApiFixture): Promise<void> {

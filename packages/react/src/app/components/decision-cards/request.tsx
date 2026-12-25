@@ -9,6 +9,7 @@ import { ApprovalSurface } from "../../../components/approval-surface";
 import { DecisionFrameProvider, type DecisionFrame } from "../../../components/decision-card";
 import { HumanInputForm } from "../../../components/human-input-form";
 import type { ToolReviewDetailsLoader } from "../../../components/tool-action-review";
+import { accessAllowedSince } from "../../../decision-card-open-request";
 import {
   editedApprovalMove,
   questionMove,
@@ -164,8 +165,10 @@ function Approval({ approval, card, onMove }: RequestBodyProps & { approval: Pen
         onReject={() =>
           onMove({ kind: "approval", decision: "reject", said: said(t("decisionCards.declined")) })
         }
-        // Asking the account's provider for more is the chat's to do.
+        // Asking the account's provider for more is the chat's to do, unless it
+        // was allowed since this card was read, as in another tab.
         onAllowAccess={async () => {
+          if (await accessAllowedSince(client, card, approval.id)) return true;
           await navigate(decisionCardChat(card));
           return false;
         }}

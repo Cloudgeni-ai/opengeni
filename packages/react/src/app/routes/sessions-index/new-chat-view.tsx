@@ -4,6 +4,7 @@ import { NewSessionRealtimeControl } from "../../../realtime";
 import { LightboxProvider } from "../../../timeline";
 import { Button } from "../../../ui/button";
 import { Notice } from "../../../ui/notice";
+import { RetryButton } from "../../../ui/retry-button";
 import type { AppContextValue } from "../../app-context";
 import { ConsoleComposer } from "../../components/Composer";
 import { ComposerCapabilitiesChip } from "../../components/composer-capabilities-chip";
@@ -506,7 +507,7 @@ export function NewChatView({
                               disabled={setupDisabled}
                               loading={draftVaults.loading}
                               error={draftVaults.error}
-                              onRetry={() => void draftVaults.refresh()}
+                              onRetry={() => draftVaults.refresh()}
                               onPolicyChange={(policy) =>
                                 setDraft((current) => {
                                   const { vaultPolicy: _previous, ...rest } = current;
@@ -631,8 +632,8 @@ export function NewChatView({
             className="mt-3"
             onAction={(action) => {
               if (action === "fix_model_settings") chooseCoveredModel(context.model);
-              else if (sendBlocker === "model_catalog") void modelCatalog.refresh();
-              else if (sendBlocker === "accounts") void connectionAccounts.refresh();
+              else if (sendBlocker === "model_catalog") return modelCatalog.refresh();
+              else if (sendBlocker === "accounts") return connectionAccounts.refresh();
             }}
           />
 
@@ -644,20 +645,14 @@ export function NewChatView({
                 tone="waiting"
                 action={
                   accountsFailure && !connectionAccounts.accessDenied ? (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => void connectionAccounts.refresh()}
-                    >
-                      Retry
-                    </Button>
+                    <RetryButton shape="plain" onRetry={() => connectionAccounts.refresh()} />
                   ) : undefined
                 }
               >
                 {accountsFailure
                   ? connectionAccounts.accessDenied
                     ? connectionAccounts.error
-                    : "Couldn't send your message. Try again."
+                    : "Couldn't load your connected accounts."
                   : connectionAccounts.accountChoiceMessage}
               </Notice>
             </div>

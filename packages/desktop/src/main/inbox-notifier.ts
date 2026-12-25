@@ -6,6 +6,7 @@ import type {
   OpenGeniClient,
 } from "@opengeni/sdk";
 import { inboxBadgeCount, inboxResponseAttention } from "@opengeni/sdk/inbox-attention";
+import { approvableUnseen } from "@opengeni/sdk/tool-review-reach";
 
 import { cardBanner, cardsBadgeCount, diffCards, type CardsSeen } from "./card-model";
 import { actOnInboxItem } from "./inbox-actions";
@@ -15,6 +16,8 @@ import { within } from "./within";
 const POLL_MS = 30_000;
 /** A read that takes longer is given up, so the next poll reads again. */
 const READ_TIMEOUT_MS = 30_000;
+/** An approval is announced without Approve when its details take longer. */
+const REVIEW_TIMEOUT_MS = 5_000;
 /** Where nobody has decision cards on, how often the timer asks again. */
 const CARDS_OFF_RECHECK_MS = 5 * 60_000;
 
@@ -185,8 +188,29 @@ export class InboxNotifier {
       for (const id of cardsDiff.retract) closeBanner(state, cardBannerKey(id));
     }
     if (!Notification.isSupported()) return;
-    for (const item of diff.announce) this.announce(account.id, account.label, item, state);
+    for (const item of diff.announce) {
+      if (item.kind === "approval" && !item.serverQuestion && item.sessionId !== null)
+        void this.announceApproval(client, account, item, state);
+      else this.announce(account.id, account.label, item, state);
+    }
     for (const card of cardsDiff?.announce ?? []) this.announceCard(account, card, state);
+  }
+
+  /** An approval says whether it can be approved here only once its details are read. */
+  private async announceApproval(
+    client: OpenGeniClient,
+    account: { id: string; label: string | null },
+    item: InboxEntry & { sessionId: string },
+    state: AccountInbox,
+  ): Promise<void> {
+    const approvable = await within(
+      Math.min(this.deps.readTimeoutMs ?? REVIEW_TIMEOUT_MS, REVIEW_TIMEOUT_MS),
+      client.getToolActionReview(item.workspaceId, item.sessionId, item.sourceKey),
+    ).then(approvableUnseen, () => false);
+    // Decided, changed or signed out meanwhile: another read announces what is left.
+    if (this.inboxes.get(account.id) !== state || state.seen?.get(item.id) !== item.updatedAt)
+      return;
+    this.announce(account.id, account.label, item, state, approvable);
   }
 
   private async listCards(client: OpenGeniClient): Promise<ListDecisionCardsResponse> {
@@ -222,8 +246,9 @@ export class InboxNotifier {
     label: string | null,
     item: InboxEntry,
     state: AccountInbox,
+    approvable = false,
   ): void {
-    const plan = notificationPlan(item, label);
+    const plan = notificationPlan(item, label, { approvable });
     closeBanner(state, item.id);
     const banner = new Notification({
       title: plan.title,

@@ -6,6 +6,7 @@ import type {
   AuthNeededRecoveryOptions,
   AuthNeededRecoveryResult,
 } from "../../../components/auth-needed-row";
+import { accessNeededWording } from "../../../auth-needed-presentation";
 import type { AuthNeededItem } from "../../../session";
 import { userErrorText } from "../../../ui/api-error";
 import type { AppContextValue } from "../../app-context";
@@ -562,7 +563,10 @@ export function useRouteConnections({
         toast.error(t("connectWindowHost.allowPopups"));
         return false;
       }
-      const outcome = await running;
+      const outcome = await running.catch(async (error: unknown) => {
+        const { moreAccessFailure } = await import("../../lib/connection-step-up");
+        throw moreAccessFailure(t, error, accessNeededWording(t, access).consent);
+      });
       if (outcome.status === "resume_in_dialog") {
         // The person finishes it there; closing it leaves the action waiting.
         const { request } = outcome;

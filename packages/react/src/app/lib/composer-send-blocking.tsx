@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { Button } from "../../ui/button";
 import { Notice } from "../../ui/notice";
+import { RetryButton } from "../../ui/retry-button";
 import type { LatencyMode, ReasoningEffort } from "@opengeni/sdk";
 import {
   effortOptionsForModel,
@@ -190,11 +191,11 @@ export function composerSendBlockerNotice(
     case "model_unavailable":
       return { message: "This model isn't available. Choose another one.", action: null };
     case "model_catalog":
-      return { message: "Couldn't load models.", action: { kind: "retry", label: "Retry" } };
+      return { message: "Couldn't load models.", action: { kind: "retry", label: "Try again" } };
     case "accounts":
       return {
         message: "Couldn't load your connected accounts.",
-        action: { kind: "retry", label: "Retry" },
+        action: { kind: "retry", label: "Try again" },
       };
     case "accounts_denied":
       return {
@@ -286,7 +287,8 @@ export function ComposerSendBlockerNotice({
   blocker: ComposerSendBlocker | null;
   /** Blockers another surface on this page already explains. */
   explained?: readonly ComposerSendBlocker[] | undefined;
-  onAction?: ((action: ComposerSendBlockerAction) => void) | undefined;
+  /** Runs the fix. For "retry", return the read's promise. */
+  onAction?: ((action: ComposerSendBlockerAction) => unknown) | undefined;
   className?: string | undefined;
 }): ReactNode {
   const notice =
@@ -298,8 +300,10 @@ export function ComposerSendBlockerNotice({
       <Notice
         tone="waiting"
         action={
-          action ? (
-            <Button variant="outline" size="sm" onClick={() => onAction?.(action.kind)}>
+          action?.kind === "retry" ? (
+            <RetryButton shape="plain" onRetry={async () => void (await onAction?.(action.kind))} />
+          ) : action ? (
+            <Button variant="outline" size="sm" onClick={() => void onAction?.(action.kind)}>
               {action.label}
             </Button>
           ) : undefined

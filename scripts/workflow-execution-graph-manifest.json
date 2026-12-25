@@ -38,7 +38,7 @@
     },
     {
       "path": ".github/workflows/ci-e2e-shards.yml",
-      "sha256": "48aa3eb2babc719ad9723fb8d96c9beaeb54cb001681c2145f62eef8142fbfea"
+      "sha256": "d14e79058e974d6c2bc2edff2e3d901dfc8fb093aa5205af6035cb1040b02971"
     },
     {
       "path": ".github/workflows/ci-integration-shards-postgres-orchestrator.yml",
@@ -46,7 +46,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "6f5e249b667d74b8444d829086ea770e9b85e8c99f430c19da75e3955f75dcc6"
+      "sha256": "574db67bed7515837e6a6f8f214646a9f79b6edf2f87634f7ee271ecba56301d"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -106,7 +106,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "af3a962d86e54be650da71dbd6c4e2de04f380d21bbc9e15ab91d2f63f1fd6d2"
+      "sha256": "dcd82ce251c9b5a4483a1fbd31260efe75c236ce2824ef617f290e6149081162"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -1157,7 +1157,7 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "plan",
       "step": "Build fail-closed impact plan",
-      "sha256": "575d706ae5ae15b713f947fedb5da71f8c437bc1535bc2d75e30e25d29c0affc"
+      "sha256": "77f351abb0bb66f7a174917e772aab225ada6119ee3492246d8ee8763de20043"
     },
     {
       "workflow": ".github/workflows/ci.yml",

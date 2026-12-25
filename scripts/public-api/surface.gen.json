@@ -46302,6 +46302,12 @@
       "verifyToolRequest": "value",
       "VerifyToolRequestOptions": "type"
     },
+    "@opengeni/sdk/tool-review-reach": {
+      "approvableUnseen": "value",
+      "toolReviewReach": "value",
+      "ToolReviewReach": "type",
+      "ToolReviewReachFact": "type"
+    },
     "@opengeni/sdk/usage-allowances": {
       "AllowanceExhaustedRefusal": "type",
       "clearWorkspaceAllowance": "value",
@@ -47378,7 +47384,11 @@
       "dismissUnsentToolReview": "value",
       "editedToolReview": "value",
       "fitsBesideLabel": "value",
+      "followApprovalReview": "value",
       "formatApprovalToolName": "value",
+      "inboxApprovalState": "value",
+      "InboxApprovalState": "type",
+      "isTargetFact": "value",
       "pendingApprovalReview": "value",
       "REVIEW_CLAMP_LINES": "value",
       "reviewConsequenceIcon": "value",
@@ -47390,6 +47400,7 @@
       "reviewUndecidable": "value",
       "settleEditConflict": "value",
       "settleToolReviewDraft": "value",
+      "shortRecipients": "value",
       "showToolReviewProblem": "value",
       "splitRecipients": "value",
       "ToolReviewDraft": "type",
@@ -47410,11 +47421,13 @@
       "unchangedApproval": "value",
       "unsentToolReviewCopyText": "value",
       "unsentToolReviewText": "value",
+      "useChangedToolReviews": "value",
       "useToolReviewEdit": "value",
       "useToolReviewPartsState": "value",
       "useUnsentToolReviews": "value",
       "VISIBLE_REVIEW_FIELDS": "value",
-      "VISIBLE_REVIEW_SAMPLES": "value"
+      "VISIBLE_REVIEW_SAMPLES": "value",
+      "wordedToolActionReview": "value"
     },
     "@opengeni/react/artifacts": {
       "ArtifactBadge": "value",
@@ -48026,6 +48039,7 @@
     },
     "@opengeni/react/connect.css": {},
     "@opengeni/react/decision-card-open-request": {
+      "accessAllowedSince": "value",
       "answeredOnCard": "value",
       "DecisionCardRequestsClient": "type",
       "editedApprovalMove": "value",
@@ -48172,6 +48186,7 @@
       "isServerAddRequest": "value",
       "McpCapabilityConnect": "type",
       "McpCapabilityConnectInput": "type",
+      "moreAccessFailure": "value",
       "providerLabel": "value",
       "reconnectCandidate": "value",
       "sessionAuthRecommendation": "value",
