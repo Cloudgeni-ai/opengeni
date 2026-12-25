@@ -629,8 +629,35 @@ test("installing a version of an organization Skill needs an owner or admin: lib
   const waiting = await installReceipt(await skills.installLibrary("absent"));
   expect(waiting.outcome).toBe("pending");
   expect(await activeRevision(old.skillId)).toBe(old.revisionId);
-  expect((await approveInstall(person, waiting, old.revisionId)).outcome).toBe("applied");
-  expect(await activeRevision(old.skillId)).toBe(waiting.revisionId!);
+  // While it waits, and once it is declined, the version in use is the installed
+  // one, so the catalog still offers the update.
+  const stillOld = async () =>
+    expect(await skills.installed(skills.libraryId)).toMatchObject({
+      version: "0.0.0-old",
+      sourceCommit: "e".repeat(40),
+      belongsToOrganization: true,
+    });
+  await stillOld();
+  const declined = await person.send(`/${waiting.skillId}/reject`, {
+    operationId: randomUUID(),
+    revisionId: waiting.revisionId,
+    expectedRevisionId: old.revisionId,
+    expectedScopeVersion: 2,
+    reason: "Review",
+  });
+  expect(declined.status, await declined.clone().text()).toBe(200);
+  await stillOld();
+
+  // The owner can still install that version there.
+  const applied = await installReceipt(await skills.installLibrary());
+  expect(applied.outcome).toBe("applied");
+  expect(await activeRevision(old.skillId)).toBe(applied.revisionId!);
+  const { entry } = loadSkillLibrarySkill(skills.libraryId.slice("skill:".length));
+  expect(await skills.installed(skills.libraryId)).toMatchObject({
+    version: entry.version,
+    sourceCommit: entry.sourceCommit,
+    contentSha256: entry.contentSha256,
+  });
 }, 120_000);
 
 test("installing a version of an organization Skill needs an owner or admin: public source", async () => {
