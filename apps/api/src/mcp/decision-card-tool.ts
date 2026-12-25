@@ -16,7 +16,10 @@ import {
   stableJson,
 } from "@opengeni/contracts";
 import {
+  acceptSessionUserMessage,
   type ApiRouteDeps,
+  DECISION_CARD_ANSWER_EVENT_PREFIX,
+  decisionCardAnswerContext,
   decisionCardAnswerWords,
   decisionCardLabels,
   requireSessionAuthorizations,
@@ -24,6 +27,7 @@ import {
 } from "@opengeni/core";
 import {
   assumeDecisionCardInTransaction,
+  compareInStack,
   type Database,
   type DecisionCardAnswerRow,
   DecisionCardConflictError,
@@ -48,13 +52,22 @@ import {
   type StackItem,
   type StackRequestRow,
   withdrawDecisionCardInTransaction,
+  withWorkspaceSubjectRls,
+  WORKSPACE_CONTENT_FLOW_REFUSED_MESSAGE,
   writeDecisionCardForAttempt,
 } from "@opengeni/db";
 import { appendAndPublishTurnEventsFenced } from "@opengeni/events";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { HTTPException } from "hono/http-exception";
 import * as z from "zod/v4";
+import {
+  type CardsElsewhere,
+  EVERY_WORKSPACE,
+  readableCardWorkspaces,
+  requireCardWorkspace,
+} from "./decision-cards-elsewhere";
 import { requireMember } from "./notification-tools";
+import type { SessionAdminReach } from "./session-admin-access-tools";
 import { ToolArgumentError, ToolRefusal } from "./tool-refusal";
 import type { exactAgentCommandContext, JsonResult } from "./tool-support";
 
@@ -80,38 +93,63 @@ export function registerDecisionCardTool(input: {
   authorize: () => Promise<void>;
   /** The calling attempt; cards are fenced to it. */
   attempt: () => ReturnType<typeof exactAgentCommandContext>;
+  /** What full access lets this turn do in the person's other workspaces. */
+  reach: SessionAdminReach | null;
   json: JsonResult;
 }): void {
-  const { server, deps, grant, sessionId, authorize, attempt, json } = input;
+  const { server, deps, grant, sessionId, authorize, attempt, reach, json } = input;
   const { accountId, workspaceId } = grant;
   const { db } = deps;
   const tools = grant.metadata?.["firstPartyMcpTools"];
   const asksForSecrets = Array.isArray(tools) && tools.includes("secret_search");
 
   /**
-   * Everything the agent may know about its person's stack: what waits for them
-   * in this workspace, cards and requests, never in another one.
+   * Everything the agent may know about its person's stack in one workspace,
+   * cards and requests: this one, or another that full access opened.
    */
-  const readStack = async (subjectId: string) => {
-    const [items, audience] = await Promise.all([
-      readStackItems(db, { accountId, subjectId, workspaceId }),
-      decisionCardChatAudience(db, { accountId, workspaceId, sessionId, subjectIds: [subjectId] }),
+  const readStack = async (subjectId: string, there: AccessGrant = grant) => {
+    const [items, inPrivate] = await Promise.all([
+      readStackItems(db, { accountId, subjectId, workspaceId: there.workspaceId }),
+      chatIsPrivate(subjectId),
     ]);
     // What others in this chat could read must be theirs to read already: a
     // shared chat learns only of what waits in shared chats.
-    const visible = items.filter((item) => audience.private || !item.sessionPrivate);
-    const readable = await readableChats(visible.map((item) => item.sessionId));
+    const visible = items.filter((item) => inPrivate || !item.sessionPrivate);
+    const readable = await readableChats(
+      visible.map((item) => item.sessionId),
+      there,
+    );
     const shown = visible.filter((item) => readable.has(item.sessionId));
-    return { items, shown, inPrivate: audience.private };
+    return { items, shown, inPrivate };
   };
 
+  const chatIsPrivate = async (subjectId: string): Promise<boolean> =>
+    (
+      await decisionCardChatAudience(db, {
+        accountId,
+        workspaceId,
+        sessionId,
+        subjectIds: [subjectId],
+      })
+    ).private;
+
+  const elsewhere = async (subjectId: string): Promise<CardsElsewhere> => ({
+    here: grant,
+    inPrivate: await chatIsPrivate(subjectId),
+    reach,
+    subjectId,
+  });
+
   /** Which of these chats this agent may read. */
-  const readableChats = async (chats: readonly string[]): Promise<Set<string>> => {
+  const readableChats = async (
+    chats: readonly string[],
+    there: AccessGrant = grant,
+  ): Promise<Set<string>> => {
     const others = [...new Set(chats)].filter((chat) => chat !== sessionId);
     const decisions =
       others.length === 0
         ? []
-        : await requireSessionAuthorizations(deps, grant, {
+        : await requireSessionAuthorizations(deps, there, {
             sessionIds: others,
             operation: "session.read",
             surface: "first_party_mcp",
@@ -173,8 +211,10 @@ export function registerDecisionCardTool(input: {
   const writeForAttempt = async (
     subjectId: string,
     write: (tx: Database) => Promise<void>,
+    /** The transaction it belongs to, when there is one already. */
+    within: Database = db,
   ): Promise<void> => {
-    const saved = await writeDecisionCardForAttempt(db, { ...attempt(), subjectId }, write);
+    const saved = await writeDecisionCardForAttempt(within, { ...attempt(), subjectId }, write);
     if (!saved) throw new ToolRefusal(REPLACED);
   };
 
@@ -222,6 +262,13 @@ export function registerDecisionCardTool(input: {
         action: z.enum(["post", "priority", "withdraw", "list", "answer"]),
         key: z.string().trim().min(1).max(DECISION_CARD_KEY_MAX_CHARS).optional(),
         cardId: z.string().max(60).optional().describe("As list returned it."),
+        workspaceId: z
+          .string()
+          .max(60)
+          .optional()
+          .describe(
+            "Only in a private chat with full access. For list: another workspace's id, or all for every workspace in one order. For priority and answer: as list returned it. Omit for this workspace.",
+          ),
         card: DecisionCardDraft.optional().describe("With post: the whole card."),
         priority: DecisionCardPriority.optional().describe("Omit to keep what the card has."),
         because: z
@@ -269,6 +316,8 @@ export function registerDecisionCardTool(input: {
         throw new ToolRefusal("This chat works for no person, so there is nobody to ask.");
       }
       try {
+        if (args.workspaceId === workspaceId) args.workspaceId = undefined;
+        requireWorkspaceFits(args);
         switch (args.action) {
           case "post": {
             const read: AnswersRead = {};
@@ -277,7 +326,7 @@ export function registerDecisionCardTool(input: {
           case "withdraw":
             return json(await asItIsNow(() => withdraw(args)));
           case "list":
-            return json(await list(owner.subjectId));
+            return json(await list(owner.subjectId, args.workspaceId));
           case "priority":
             return json(await prioritise(owner.subjectId, args));
           case "answer":
@@ -318,6 +367,7 @@ export function registerDecisionCardTool(input: {
   type Args = {
     key?: string | undefined;
     cardId?: string | undefined;
+    workspaceId?: string | undefined;
     card?: z.infer<typeof DecisionCardDraft> | undefined;
     priority?: DecisionCardPriority | undefined;
     because?: string | undefined;
@@ -341,10 +391,10 @@ export function registerDecisionCardTool(input: {
     ...(place.priorityReason ? { priorityBecause: place.priorityReason.because } : {}),
   });
 
-  /** Where a card stands among what waits for the person in this workspace now. */
-  const standing = async (subjectId: string, cardId: string) => {
+  /** Where a card stands among what waits for the person in its workspace now. */
+  const standing = async (subjectId: string, cardId: string, there = workspaceId) => {
     const now = Date.now();
-    const items = await readStackItems(db, { accountId, subjectId, workspaceId });
+    const items = await readStackItems(db, { accountId, subjectId, workspaceId: there });
     const mine = items.find((each) => each.id === cardId);
     const awake = items.filter(
       (each) => each.awayUntil === null || Date.parse(each.awayUntil) <= now,
@@ -527,16 +577,24 @@ export function registerDecisionCardTool(input: {
     throw new DecisionCardConflictError(answered ? "answered" : "changed", card.id);
   };
 
-  const list = async (subjectId: string) => {
-    const [{ items, shown, inPrivate }, own] = await Promise.all([
-      readStack(subjectId),
-      listSessionDecisionCards(db, {
-        workspaceId,
-        sessionId,
-        limit: OWN_CARDS_SHOWN,
-        answers: ANSWERS_SHOWN,
-      }),
+  const list = async (subjectId: string, asked: string | undefined) => {
+    const others = asked
+      ? await readableCardWorkspaces(deps, await elsewhere(subjectId), asked)
+      : { open: [], refused: [] };
+    const names = new Map(others.open.map((each) => [each.grant.workspaceId, each.name]));
+    const stacks = await Promise.all([
+      ...(asked && asked !== EVERY_WORKSPACE ? [] : [readStack(subjectId)]),
+      ...others.open.map((each) => readStack(subjectId, each.grant)),
     ]);
+    const items = stacks.flatMap((each) => each.items);
+    const shown = stacks.flatMap((each) => each.shown).sort(compareInStack);
+    const inPrivate = stacks.every((each) => each.inPrivate);
+    const own = await listSessionDecisionCards(db, {
+      workspaceId,
+      sessionId,
+      limit: OWN_CARDS_SHOWN,
+      answers: ANSWERS_SHOWN,
+    });
     const top = shown.slice(0, STACK_SHOWN);
     const [placed, labels] = await Promise.all([
       readPlacedDecisionCards(
@@ -583,6 +641,9 @@ export function registerDecisionCardTool(input: {
             : card
               ? { key: card.key }
               : { chat: "this chat" }),
+          ...(row.workspaceId === workspaceId
+            ? {}
+            : { workspaceId: row.workspaceId, workspace: names.get(row.workspaceId) }),
           kind: row.kind,
           ...priority(row),
           title: row.title,
@@ -595,6 +656,14 @@ export function registerDecisionCardTool(input: {
       }),
       ...(shown.length > STACK_SHOWN ? { moreBelow: shown.length - STACK_SHOWN } : {}),
       ...(items.length > shown.length ? { notShownHere: items.length - shown.length } : {}),
+      ...(others.refused.length > 0
+        ? {
+            leftOut: {
+              workspaces: others.refused,
+              because: WORKSPACE_CONTENT_FLOW_REFUSED_MESSAGE,
+            },
+          }
+        : {}),
       yourCards: own.cards.map((card) => ({
         key: card.key,
         cardId: card.id,
@@ -614,11 +683,12 @@ export function registerDecisionCardTool(input: {
   const target = async (
     subjectId: string,
     args: Args,
+    there?: AccessGrant,
   ): Promise<{ request: StackRequestRow } | { card: PlacedDecisionCardRow; own: boolean }> => {
     if ((args.key === undefined) === (args.cardId === undefined)) {
       throw new ToolArgumentError("Name the card by key (yours) or by cardId (another chat's)");
     }
-    const { shown } = await readStack(subjectId);
+    const { shown } = await readStack(subjectId, there);
     const item = shown.find((each) =>
       args.key
         ? each.sessionId === sessionId && each.card?.key === args.key
@@ -641,13 +711,16 @@ export function registerDecisionCardTool(input: {
   const prioritise = async (subjectId: string, args: Args) => {
     const { because, key, priority } = args;
     if (!priority) throw new ToolArgumentError("priority needs priority");
+    const there = args.workspaceId
+      ? await requireCardWorkspace(deps, await elsewhere(subjectId), args.workspaceId, "read")
+      : null;
     if (key !== undefined && args.cardId === undefined) {
       const card = await ownCard(key);
       if (!card) throw new ToolArgumentError(`This chat has no card with the key ${key}`);
       await changePriority(subjectId, card.id, priority);
       return { ok: true, cardId: card.id, key, ...(await standing(subjectId, card.id)) };
     }
-    const found = await target(subjectId, args);
+    const found = await target(subjectId, args, there?.grant);
     const cardId = "request" in found ? found.request.id : found.card.id;
     if ("own" in found && found.own) await changePriority(subjectId, cardId, priority);
     else {
@@ -657,7 +730,7 @@ export function registerDecisionCardTool(input: {
         );
       }
       const reason = { agentSessionId: sessionId, because };
-      await writeForAttempt(subjectId, (tx) =>
+      const write = (tx: Database) =>
         "request" in found
           ? setStackRequestPriorityInTransaction(tx, found.request, {
               subjectId,
@@ -667,21 +740,27 @@ export function registerDecisionCardTool(input: {
             })
           : setDecisionCardPriorityForPersonInTransaction(tx, {
               accountId,
-              workspaceId,
+              workspaceId: there?.grant.workspaceId ?? workspaceId,
               cardId,
               subjectId,
               priority,
               reason,
-            }),
+            });
+      await writeForAttempt(subjectId, (tx) =>
+        there ? withWorkspaceSubjectRls(tx, there.grant.workspaceId, subjectId, write) : write(tx),
       );
     }
-    return { ok: true, cardId, ...(await standing(subjectId, cardId)) };
+    return { ok: true, cardId, ...(await standing(subjectId, cardId, there?.grant.workspaceId)) };
   };
 
   const answer = async (subjectId: string, args: Args) => {
     const given = args.answer;
     if (!given) throw new ToolArgumentError("answer needs answer");
-    const found = (await assumedCard(subjectId, args)) ?? (await target(subjectId, args));
+    const there = args.workspaceId
+      ? await requireCardWorkspace(deps, await elsewhere(subjectId), args.workspaceId, "write")
+      : null;
+    const found =
+      (await assumedCard(subjectId, args)) ?? (await target(subjectId, args, there?.grant));
     if ("request" in found) {
       throw new ToolRefusal(
         "Only the person can answer a question or an approval themselves, in their stack or in that chat.",
@@ -697,7 +776,7 @@ export function registerDecisionCardTool(input: {
     const settle = (tx: Database, turnId: string | null) =>
       settleDecisionCardInTransaction(tx, {
         accountId,
-        workspaceId,
+        workspaceId: card.workspaceId,
         cardId: card.id,
         revision: card.revision,
         answerId,
@@ -713,6 +792,26 @@ export function registerDecisionCardTool(input: {
       await writeForAttempt(subjectId, (tx) => settle(tx, attempt().callerTurnId));
       return { ok: true, cardId: card.id, recorded: true };
     }
+    if (there) {
+      // Agents message each other only within a workspace, so there it is the
+      // person's own message, as when they answer the card themselves.
+      await acceptSessionUserMessage(deps, there.grant, card.workspaceId, card.sessionId, {
+        text: said,
+        modelContext: decisionCardAnswerContext(
+          card,
+          "in another chat, and that chat's agent passes it on",
+        ),
+        clientEventId: `${DECISION_CARD_ANSWER_EVENT_PREFIX}${answerId}`,
+        delivery: "add_or_send",
+        origin: "operator",
+        withAcceptedTurn: async (tx, turnId) => {
+          // Still the calling turn's to do, though the message is another chat's.
+          await writeForAttempt(subjectId, async () => {}, tx);
+          await settle(tx, turnId);
+        },
+      });
+      return { ok: true, cardId: card.id, recorded: true, sentTo: card.sessionTitle };
+    }
     await sendAgentSessionMessage(deps, attempt(), {
       targetSessionId: card.sessionId,
       text: `The person you work for answered your decision card ${JSON.stringify(card.title)} (key ${JSON.stringify(card.key)}) in another chat, and that chat's agent passes it on.\n\n${said}`,
@@ -721,6 +820,24 @@ export function registerDecisionCardTool(input: {
     });
     return { ok: true, cardId: card.id, recorded: true, sentTo: card.sessionTitle };
   };
+}
+
+/** Another workspace is only for what `list` shows there, by its id. */
+function requireWorkspaceFits(args: {
+  action: string;
+  key?: string | undefined;
+  workspaceId?: string | undefined;
+}): void {
+  const { action, key, workspaceId } = args;
+  if (workspaceId === undefined || action === "list") return;
+  if (action !== "priority" && action !== "answer") {
+    throw new ToolArgumentError(`${action} works only on this chat's own cards: omit workspaceId`);
+  }
+  if (workspaceId === EVERY_WORKSPACE || key !== undefined) {
+    throw new ToolArgumentError(
+      `${action} needs the workspaceId and cardId of one card, as list gave them`,
+    );
+  }
 }
 
 /** What the card says happens without an answer. */

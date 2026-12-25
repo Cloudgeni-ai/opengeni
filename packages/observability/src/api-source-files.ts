@@ -68,6 +68,7 @@ export const API_SOURCE_FILES = [
   "apps/api/src/mcp/contract-input.ts",
   "apps/api/src/mcp/database-tool-failure.ts",
   "apps/api/src/mcp/decision-card-tool.ts",
+  "apps/api/src/mcp/decision-cards-elsewhere.ts",
   "apps/api/src/mcp/documents.ts",
   "apps/api/src/mcp/editable-artifact-query-schema.ts",
   "apps/api/src/mcp/editable-artifacts.ts",

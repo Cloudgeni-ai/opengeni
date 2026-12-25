@@ -3,6 +3,7 @@ import { ToolGatewayInvokeResponse } from "@opengeni/contracts";
 import type { Database, WorkspaceContentFlowEnd } from "@opengeni/db";
 import * as z4 from "zod/v4";
 
+import type { OrganizationActionContext } from "../organization-mcp/caller";
 import { runOrganizationAction } from "../organization-mcp/run";
 import type { SessionAdminReach } from "./session-admin-access-tools";
 import {
@@ -78,12 +79,33 @@ const WORKSPACE_NOT_REACHABLE =
   "There is no workspace with that id that the person who gave this session full access can use.";
 const NOT_REACHABLE =
   "Session not found or access denied: there is no chat with that id in that workspace that the person who gave this session full access can open.";
-const NO_FULL_ACCESS =
-  "Session tools reach only chats in this workspace: this session has no full access, which is what reaches chats in other workspaces. The person who started this session can give it full access from the session's menu in the app, if their organization allows it.";
-const ENDED =
-  "This session no longer has full access, so session tools reach only chats in this workspace. The person who started it can give it again from the session's menu in the app.";
-const NOT_THIS_TURN =
-  "This session still has full access, but this turn can't use it, so session tools reach only chats in this workspace right now: this turn has no record that the person who gave that access sent it, signed in. A message they send in this chat can use it; nothing needs to be turned on.";
+/** What reaches how far without full access, as it stands inside a sentence. */
+type Reaching = { reach: string; things: "chats" | "cards" };
+const SESSION_TOOLS: Reaching = { reach: "session tools reach", things: "chats" };
+
+const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+const noFullAccess = ({ reach, things }: Reaching) =>
+  `${capitalized(reach)} only ${things} in this workspace: this session has no full access, which is what reaches ${things} in other workspaces. The person who started this session can give it full access from the session's menu in the app, if their organization allows it.`;
+const ended = ({ reach, things }: Reaching) =>
+  `This session no longer has full access, so ${reach} only ${things} in this workspace. The person who started it can give it again from the session's menu in the app.`;
+const notThisTurn = ({ reach, things }: Reaching) =>
+  `This session still has full access, but this turn can't use it, so ${reach} only ${things} in this workspace right now: this turn has no record that the person who gave that access sent it, signed in. A message they send in this chat can use it; nothing needs to be turned on.`;
+
+/**
+ * The person whose full access this turn can use in other workspaces, or why
+ * there is none. With `worksFor`, only when it is that person's.
+ */
+export async function personWithFullAccess(
+  reach: SessionAdminReach | null,
+  what: Reaching = SESSION_TOOLS,
+  worksFor?: string,
+): Promise<{ person: OrganizationActionContext } | { refused: string }> {
+  if (!reach) return { refused: noFullAccess(what) };
+  const person = await reach.fullAccessPerson();
+  const whose = person?.caller.kind === "person" ? person.caller.subjectId : null;
+  if (person && (worksFor === undefined || whose === worksFor)) return { person };
+  return { refused: ((await reach.sessionHasFullAccess()) ? notThisTurn : ended)(what) };
+}
 
 function refusal(message: string): CallToolResult {
   return { content: [{ type: "text", text: message }], isError: true };
@@ -164,14 +186,12 @@ export async function reachSessionInOtherWorkspace(input: {
   arguments: Record<string, unknown>;
   adjust?: (value: unknown) => Promise<unknown>;
 }): Promise<CallToolResult> {
-  if (!input.reach) return refusal(NO_FULL_ACCESS);
+  if (!input.reach) return refusal(noFullAccess(SESSION_TOOLS));
   if (input.toolName === "session_get" && input.arguments["sessionId"] === undefined)
     return refusal("Pass sessionId with workspaceId: it names a chat in that workspace.");
   const notReachable = input.toolName === "sessions_list" ? WORKSPACE_NOT_REACHABLE : NOT_REACHABLE;
-  const actingPerson = await input.reach.fullAccessPerson();
-  if (!actingPerson) {
-    return refusal((await input.reach.sessionHasFullAccess()) ? NOT_THIS_TURN : ENDED);
-  }
+  const acting = await personWithFullAccess(input.reach);
+  if ("refused" in acting) return refusal(acting.refused);
   const contentFlow = {
     here: input.here,
     thereWorkspaceId: input.workspaceId,
@@ -179,7 +199,7 @@ export async function reachSessionInOtherWorkspace(input: {
   };
   const refused = await otherWorkspaceContentRefusal(input.db, contentFlow);
   if (refused) return refused;
-  const outcome = await runOrganizationAction(actingPerson, {
+  const outcome = await runOrganizationAction(acting.person, {
     id: INVOKE_ACTION,
     pathParameters: { workspaceId: input.workspaceId },
     query: {},
