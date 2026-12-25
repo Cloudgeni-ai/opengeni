@@ -58,6 +58,7 @@ type HostProps = {
   scrollsToTop?: boolean;
   onTouchStart?: () => void;
   onTouchEnd?: () => void;
+  onTouchCancel?: () => void;
   style?: unknown;
   onLayout?: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
 };
@@ -92,6 +93,7 @@ function host(tag: string) {
         "data-max-scale": props.maxFontSizeMultiplier,
         onTouchStart: props.onTouchStart,
         onTouchEnd: props.onTouchEnd,
+        onTouchCancel: props.onTouchCancel,
         "data-direction": (props.style as { flexDirection?: string } | null)?.flexDirection,
       },
       props.children,
@@ -1510,6 +1512,24 @@ describe("a card whose middle the agent drew, on a phone", () => {
       fields: { deposit: "30" },
       fieldsSaid: "Deposit 45,000 (30%)",
     });
+  });
+
+  test("a press the phone called off is over, and the next one reads the card anew", async () => {
+    await open("drawn-deposit");
+    await tell(share("30", "45,000 (30%)"));
+    await settled();
+    const finger = (type: string) =>
+      actRun(() => {
+        button("Use this")!.dispatchEvent(new Event(type, { bubbles: true }));
+      });
+    await finger("touchstart");
+    await finger("touchcancel");
+    await tell(share("60", "90,000 (60%)"));
+    await flush(1_000);
+    // As a screen reader presses it, without a finger.
+    await tapNow("Use this");
+    await flush(6_000);
+    expect(fixture.answers[0]).toMatchObject({ fields: { deposit: "60" } });
   });
 
   test("a long list says how many there are, and opens before they answer", async () => {

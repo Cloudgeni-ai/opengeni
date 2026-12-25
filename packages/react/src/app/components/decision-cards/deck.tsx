@@ -186,6 +186,16 @@ export function DecisionDeck(props: DecisionDeckProps) {
     return () => watch.disconnect();
   }, []);
 
+  // A press that began on the card can end anywhere.
+  useEffect(() => {
+    window.addEventListener("pointerup", store.release, true);
+    window.addEventListener("pointercancel", store.release, true);
+    return () => {
+      window.removeEventListener("pointerup", store.release, true);
+      window.removeEventListener("pointercancel", store.release, true);
+    };
+  }, [store]);
+
   const currentId = current?.id ?? null;
   const text =
     currentId === null ? "" : written?.id === currentId ? written.text : store.draft(currentId);
@@ -778,8 +788,6 @@ export function DecisionDeck(props: DecisionDeckProps) {
                 <div
                   ref={deck}
                   onPointerDownCapture={() => store.press(current)}
-                  onPointerUpCapture={store.release}
-                  onPointerCancelCapture={store.release}
                   onKeyDownCapture={() => store.press(null)}
                   className={cn("relative flex-1", paged ? "min-h-[320px] shrink-0" : "min-h-0")}
                 >

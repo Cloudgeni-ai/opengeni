@@ -383,6 +383,45 @@ describe("a card with controls in its own HTML", () => {
     expect(spoken).toMatchObject(went("30"));
   });
 
+  test("a card the agent changed while it was pressed isn't answered", async () => {
+    const api = server([drawn()]);
+    const store = await open(api);
+    store.fill(drawn(), share("30"));
+    store.press(drawn());
+    const changed = drawn({ revision: 2, title: "Pay everything up front?" });
+    api.cards = [changed];
+    await store.refresh();
+    store.fill(changed, share("100"));
+    store.release();
+    expect(store.move(changed, yes)).toBe(false);
+    expect(store.getSnapshot().lost).toHaveLength(1);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(api.answers).toEqual([]);
+    // They have seen it now.
+    store.press(changed);
+    store.release();
+    expect(store.move(changed, yes)).toBe(true);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(api.answers).toEqual([
+      expect.objectContaining({ revision: 2, fields: { share: "100" } }),
+    ]);
+  });
+
+  test("a swipe answers what stood there when it began, however long it lasts", async () => {
+    const api = server([drawn()]);
+    const store = await open(api);
+    store.fill(drawn(), share("30"));
+    store.press(drawn());
+    // The phone calls the press off when the finger begins to move the card.
+    store.release();
+    store.swiping(true);
+    store.fill(drawn(), share("95"));
+    await pass(3_000);
+    expect(store.move(drawn(), yes)).toBe(true);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(api.answers[0]).toMatchObject({ fields: { share: "30" } });
+  });
+
   test("a no takes nothing along, own words only what the person changed", async () => {
     expect((await say({ answer: "no" }, true)).fields).toBeUndefined();
     const words = { answer: "words", text: "Ask them first" } as const;

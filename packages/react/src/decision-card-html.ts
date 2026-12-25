@@ -90,14 +90,14 @@ const DATES={date:{dateStyle:'medium'},month:{year:'numeric',month:'long'},'date
 const shown=f=>{const own=f.dataset.says??f.getAttribute('aria-valuetext');if(own!=null)return tidy(own);if(!f.value)return '';const how=DATES[f.type],at=how&&new Date(f.valueAsNumber);return at&&!isNaN(at)?at.toLocaleString(undefined,{...how,timeZone:'UTC'}):tidy(f.value)};
 // How far a slider is, for its track.
 const fill=()=>{for(const f of root.querySelectorAll('input[type=range]')){const low=+(f.min||0),high=+(f.max||100);f.style.setProperty('--at',high>low?(f.valueAsNumber-low)/(high-low)*100+'%':'0%')}};
+const groups=()=>{const by=new Map();for(const f of fields())by.set(f.name,[...(by.get(f.name)||[]),f]);return by};
+const mixed=all=>all.length>1&&!(BOX.test(all[0].type)&&all.every(f=>f.type===all[0].type));
 const read=()=>{
   fill();
-  const groups=new Map();
-  for(const f of fields())groups.set(f.name,[...(groups.get(f.name)||[]),f]);
   const controls=[];
-  for(const [name,all] of groups){
+  for(const [name,all] of groups()){
     const f=all[0],base={name,label:named(f),value:f.value,says:'',on:[],off:[]};
-    if(all.length>1&&!(BOX.test(f.type)&&all.every(x=>x.type===f.type))){
+    if(mixed(all)){
       // Fields that share a name: all of what they say, as a form sends it.
       const go=all.filter(x=>!BOX.test(x.type)||x.checked);
       controls.push({...base,kind:'many',value:go.map(x=>x.value),says:go.filter(x=>x.value).map(x=>[named(x)||name,shown(x)||x.value].join(': ')).join(', ')});
@@ -136,12 +136,22 @@ const grow=()=>{for(const f of root.querySelectorAll('textarea')){f.style.height
 addEventListener('input',e=>{if(e.target.matches?.('textarea'))grow()});
 // A form sends nowhere: the card's own button does.
 addEventListener('submit',e=>e.preventDefault(),true);
-const restore=()=>{const at={};for(const f of fields()){
-  const v=SAVED[f.name];if(v===undefined)continue;
-  if(f.type==='checkbox')f.checked=v.includes(f.value);
-  else if(f.type==='radio')f.checked=f.value===v;
-  else if(f.type==='select-multiple')for(const o of f.options)o.selected=v.includes(o.value);
-  else{const n=at[f.name]=(at[f.name]??-1)+1;f.value=Array.isArray(v)?v[n]??'':v}
+const restore=()=>{for(const [name,all] of groups()){
+  const v=SAVED[name];if(v===undefined)continue;
+  const list=Array.isArray(v),has=value=>list?v.includes(value):v===value;
+  if(list&&mixed(all)){
+    // In the order they were read. A field always has a value there, a choice only when
+    // it is on, so the values left must be more than the fields left.
+    let at=0,left=all.filter(f=>!BOX.test(f.type)).length;
+    for(const f of all){
+      if(!BOX.test(f.type)){left--;f.value=v[at++]??''}
+      else if(f.checked=v[at]===f.value&&v.length-at>left)at++;
+    }
+  }else for(const f of all){
+    if(BOX.test(f.type))f.checked=has(f.value);
+    else if(f.type==='select-multiple')for(const o of f.options)o.selected=has(o.value);
+    else f.value=list?v[0]??'':v;
+  }
 }
   // The agent's own scripts draw from its controls: what the person had set is told to them.
   for(const f of fields())if(f.name in SAVED)f.dispatchEvent(new Event('input',{bubbles:true}));

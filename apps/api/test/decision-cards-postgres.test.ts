@@ -1597,6 +1597,12 @@ describe("a card that says what its agent goes on with", () => {
     const tooMany = Object.fromEntries(Array.from({ length: 61 }, (_, at) => [`f${at}`, "1"]));
     const refused = await answer(sales, cardId, { answer: "yes", fields: tooMany });
     expect(refused.status).toBe(422);
+    // Each fits by itself, but not together: said so, and the card still waits.
+    const long = { fields: { deposit: "40" }, fieldsSaid: "d".repeat(10_000) };
+    const both = await answer(sales, cardId, { answer: "yes", text: "w".repeat(11_000), ...long });
+    expect(both.status).toBe(422);
+    expect(JSON.stringify(both)).toContain("too long to send");
+    expect((await stack())[0]).toMatchObject({ id: cardId, state: "waiting" });
     const given = { answer: "yes", text: "If they sign now.", ...filled };
     expect((await answer(sales, cardId, given)).status).toBe(200);
     const [message] = await sales.messages();

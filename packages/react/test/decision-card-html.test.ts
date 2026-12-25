@@ -250,6 +250,28 @@ Thank you.</textarea></label>
     expect(filled().fields).toEqual({ guest: ["Kari", "Per"] });
   });
 
+  test("a choice and a field that share a name each come back as they were", async () => {
+    const kinds = (type: string, other = "") => `
+      <label><input type="${type}" name="who" value="Berg">Berg</label>
+      <label><input type="${type}" name="who" value="Dahl">Dahl</label>
+      <label>Other <input name="who" value="${other}"></label>`;
+    const boxes = () => [...document.querySelectorAll<HTMLInputElement>("[name=who]")];
+    const back = async (type: string, saved: string[]) => {
+      await draw(kinds(type), { saved: { who: saved } });
+      expect(filled().fields).toEqual({ who: saved });
+      const [berg, dahl, other] = boxes();
+      return [berg!.checked, dahl!.checked, other!.value];
+    };
+    for (const type of ["radio", "checkbox"]) {
+      expect(await back(type, ["Dahl", "Kari"])).toEqual([false, true, "Kari"]);
+      expect(await back(type, ["Dahl", ""])).toEqual([false, true, ""]);
+      // Nothing was picked: the name in the field is theirs, not the choice.
+      expect(await back(type, ["Dahl"])).toEqual([false, false, "Dahl"]);
+      expect(await back(type, ["Dahl", "Dahl"])).toEqual([false, true, "Dahl"]);
+    }
+    expect(await back("checkbox", ["Berg", "Dahl", "Kari"])).toEqual([true, true, "Kari"]);
+  });
+
   test("every control is in the words, however many there are", async () => {
     await draw(
       Array.from(

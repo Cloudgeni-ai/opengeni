@@ -713,6 +713,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
             <View
               onTouchStart={() => store.press(current)}
               onTouchEnd={store.release}
+              onTouchCancel={store.release}
               style={{ flex: 1, minHeight: paged ? cardHeight : 0 }}
             >
               {current ? (
@@ -788,6 +789,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
                     yes={right}
                     no={left}
                     onReady={() => onFeedback?.("ready")}
+                    onSwiping={store.swiping}
                     choiceId={choiceId}
                     onPick={(picked) => {
                       onFeedback?.("picked");

@@ -158,6 +158,8 @@ export type DecisionCardViewProps = {
   yes: SwipeSide;
   no: SwipeSide;
   onReady: () => void;
+  /** The finger moves the card, which ends the press under it; false when it goes back. */
+  onSwiping: (on: boolean) => void;
   choiceId: string | null;
   onPick: (choiceId: string) => void;
   /** What the controls in its own HTML say; null until that is drawn. */
@@ -271,12 +273,15 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   const dragged = useRef(props.card);
   const hold = useCallback(() => {
     dragged.current = latest.current.card;
+    latest.current.onSwiping(true);
   }, []);
+  const letGo = useCallback(() => latest.current.onSwiping(false), []);
   const answer = useCallback((to: "right" | "left", inFlight: boolean) => {
     const side = to === "right" ? latest.current.yes : latest.current.no;
     swiped.current = inFlight;
     if (side && latest.current.mode === "current" && side.onAnswer(dragged.current)) return;
     // Answered or changed in the meantime: the card takes its place again.
+    latest.current.onSwiping(false);
     swiped.current = false;
     setReady(false);
     x.value = withTiming(0, { duration: 280, easing: SETTLE });
@@ -380,7 +385,10 @@ export function DecisionCardView(props: DecisionCardViewProps) {
           answers.value = false;
           if (!to || !leads) runOnJS(setAnswers)(false);
         }
-        if (!to || !leads) return settle();
+        if (!to || !leads) {
+          runOnJS(letGo)();
+          return settle();
+        }
         if (!calm) {
           const end = to === "right" ? gone.value : -gone.value;
           x.value = withTiming(end, flight(end - x.value, speed));
@@ -389,7 +397,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
       });
     // The shared values never change.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
-  }, [answer, calm, drawn, hold, left, live, right, setAnswers]);
+  }, [answer, calm, drawn, hold, left, letGo, live, right, setAnswers]);
 
   // More text below the fold draws a line above the buttons.
   const { more, onContentSizeChange, onLayout, onScroll } = useMoreBelow();

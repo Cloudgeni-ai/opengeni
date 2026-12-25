@@ -492,7 +492,13 @@ export class DecisionStackStore {
     send: { fill: DecisionCardFill | null } | null;
   } | null = null;
   /** What a card's controls said when the press or swipe on it began. */
-  private pressed: { cardId: string; fill: DecisionCardFill | null; until: number } | null = null;
+  private pressed: {
+    /** The card as it stood there. */
+    card: DecisionCard;
+    fill: DecisionCardFill | null;
+    until: number;
+    swiping?: boolean;
+  } | null = null;
   /** What the person wrote on a card and has not sent. */
   private drafts: Map<string, string>;
   /** A card an address or a notification named, and the last read that may not have it yet. */
@@ -970,12 +976,12 @@ export class DecisionStackStore {
   };
 
   /**
-   * The person's press or swipe on this card begins. What its controls say now is
-   * what they read, so that is sent, also when the press itself makes the page
-   * change them. Null for a key, which acts at once.
+   * The person's press or swipe on this card begins. The card and what its controls
+   * say now is what they read, so that is what they answer, also when the press itself
+   * makes the page change them. Null for a key, which acts at once.
    */
   press = (card: DecisionCard | null): void => {
-    this.pressed = card && { cardId: card.id, fill: this.fillNow(card), until: Infinity };
+    this.pressed = card && { card, fill: this.fillNow(card), until: Infinity };
   };
 
   /** Their finger is up; what it did comes right after. */
@@ -983,16 +989,23 @@ export class DecisionStackStore {
     if (this.pressed) this.pressed.until = Date.now() + PRESS_LASTS_MS;
   };
 
+  /** A phone calls the press off when it becomes a swipe, which can last longer. */
+  swiping = (on: boolean): void => {
+    if (!this.pressed) return;
+    this.pressed.swiping = on;
+    if (!on) this.release();
+  };
+
   private fillNow(card: DecisionCard): DecisionCardFill | null {
     return decisionCardFill(card, { filled: this.filled });
   }
 
-  /** What the card's controls said when the person last looked before acting. */
-  private fillRead(card: DecisionCard): DecisionCardFill | null {
+  /** The card and what its controls said when the person last looked before acting. */
+  private inView(card: DecisionCard): { card: DecisionCard; fill: DecisionCardFill | null } {
     const { pressed } = this;
-    return pressed?.cardId === card.id && Date.now() <= pressed.until
-      ? pressed.fill
-      : this.fillNow(card);
+    return pressed?.card.id === card.id && (pressed.swiping || Date.now() <= pressed.until)
+      ? pressed
+      : { card, fill: this.fillNow(card) };
   }
 
   /** The person starts speaking an answer to this card. */
@@ -1002,7 +1015,7 @@ export class DecisionStackStore {
 
   /** What they are saying goes out once it is written down. */
   sendSpeech = (): void => {
-    if (this.speech) this.speech.send = { fill: this.fillRead(this.speech.card) };
+    if (this.speech) this.speech.send = { fill: this.inView(this.speech.card).fill };
   };
 
   /** They left it, or threw it away: what is still written down stays on the card. */
@@ -1018,7 +1031,11 @@ export class DecisionStackStore {
     const { speech } = this;
     if (!speech?.send || speech.card.id !== cardId) return null;
     this.speech = null;
-    this.pressed = { cardId, fill: speech.send.fill, until: Date.now() + PRESS_LASTS_MS };
+    this.pressed = {
+      card: speech.card,
+      fill: speech.send.fill,
+      until: Date.now() + PRESS_LASTS_MS,
+    };
     return speech.card;
   };
 
@@ -1026,8 +1043,8 @@ export class DecisionStackStore {
    * Answer a card or put it away. It leaves the stack at once and is sent when
    * the time to undo it has passed; the one before it is sent now.
    *
-   * `card` is the version the person had in front of them. When the agent has
-   * changed it since, nothing is sent: what they wrote stays on the card, they
+   * `on` is the version the person had in front of them, or the one they pressed
+   * just before. When the agent has changed it since, nothing is sent: what they wrote stays on the card, they
    * are told, and this returns false.
    *
    * What they had written on the card goes along with a button, so nobody says
@@ -1035,9 +1052,10 @@ export class DecisionStackStore {
    * the card's own controls say: always with a yes, and with their own words when
    * they changed something. A no takes nothing along.
    */
-  move = (card: DecisionCard, given: DecisionCardMove): boolean => {
-    const written = this.draft(card.id).trim();
-    const fill = this.fillRead(card);
+  move = (on: DecisionCard, given: DecisionCardMove): boolean => {
+    const written = this.draft(on.id).trim();
+    // The agent may have changed the card while it was pressed.
+    const { card, fill } = this.inView(on);
     this.pressed = null;
     let move = given;
     if (move.kind === "answer") {

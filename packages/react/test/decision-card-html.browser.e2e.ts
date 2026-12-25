@@ -323,6 +323,42 @@ for (const [engine, launch] of Object.entries(engines)) {
       expect(sent).toMatchObject({ fields: { deposit: "30" }, fieldsSaid: "Deposit: 30" });
     }, 180_000);
 
+    test("a press that ends outside the card is over", async () => {
+      const frame = await open(FORM);
+      const yes = page.getByRole("button", { name: "Use this" });
+      const box = (await yes.boundingBox())!;
+      await page.mouse.move(box.x + 20, box.y + 20);
+      await page.mouse.down();
+      await page.mouse.move(20, 20);
+      await page.mouse.up();
+      await frame.locator("[name=deposit]").fill("60");
+      await page.getByText("Deposit: 60").waitFor();
+      await page.waitForTimeout(600);
+      // As a screen reader presses it, without a pointer.
+      await yes.evaluate((node: HTMLElement) => node.click());
+      await page.getByText("Use this. Deposit: 60").waitFor();
+    }, 180_000);
+
+    test("after Undo, a choice and a field that share a name are as the person left them", async () => {
+      const choice = (name: string) =>
+        `<label><input type="radio" name="who" value="${name}">${name}</label>`;
+      const frame = await open(
+        `${choice("Berg")}${choice("Dahl")}<label>Other <input name="who"></label><input name="note" value="x">`,
+      );
+      await frame.getByLabel("Dahl").check();
+      await frame.getByLabel("Other").fill("Kari");
+      await page.getByText("Kari").waitFor();
+      await page.getByRole("button", { name: "Use this" }).click();
+      await page.getByRole("button", { name: "Undo" }).click();
+      let again: Frame | undefined;
+      for (let tries = 0; !again && tries < 50; tries++) {
+        await page.waitForTimeout(100);
+        for (const each of page.frames()) if (await each.$("#og-card input")) again = each;
+      }
+      expect(await again!.getByLabel("Dahl").isChecked()).toBe(true);
+      expect(await again!.getByLabel("Other").inputValue()).toBe("Kari");
+    }, 180_000);
+
     test("a long list can be read to its end before answering", async () => {
       const suppliers = Array.from({ length: 41 }, (_, at) => at + 1);
       await open(

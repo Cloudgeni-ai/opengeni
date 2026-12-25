@@ -140,6 +140,9 @@ export function presentStackRequest(request: StackRequestRow, now = Date.now()):
   });
 }
 
+/** What one answer can hold: the button, what the controls say and their own words. */
+const ANSWER_SAID_MAX_CHARS = 20_500;
+
 export type DecisionCardAnswerGiven = Pick<
   AnswerDecisionCardRequest,
   "answer" | "choiceId" | "text" | "fields" | "fieldsSaid"
@@ -278,6 +281,11 @@ export async function answerDecisionCard(
   }
   if (card.revision !== request.revision) throw new DecisionCardConflictError("changed", cardId);
   const { said, how } = decisionCardAnswerWords(card, request);
+  if (said.length > ANSWER_SAID_MAX_CHARS) {
+    throw new HTTPException(422, {
+      message: "Your answer is too long to send together with what is on the card. Shorten it.",
+    });
+  }
   const settle = (tx: Database, turnId: string | null) =>
     settleDecisionCardInTransaction(tx, {
       accountId: card.accountId,
