@@ -145,10 +145,14 @@ export function importedSkillBundleRow(
      * be refused, so the sheet offers Remove alone.
      */
     canUpdate?: boolean;
+    /** Owners and admins of the organization update the Skills that belong to it. */
+    canUpdateOrganizationSkills?: boolean;
     onUpdate: () => void;
     onRemove: () => void;
   },
 ): BundleRow {
+  const updateLocked =
+    skill.belongsToOrganization === true && options.canUpdateOrganizationSkills !== true;
   const chip: IntegrationChip = { label: "Installed", tone: "ok" };
   const name = skill.name;
   const rawDescription = skill.description ?? "";
@@ -179,12 +183,15 @@ export function importedSkillBundleRow(
           { label: "Content digest", value: skill.contentSha256.slice(0, 12) },
           { label: "Reviewed files", value: String(skill.fileCount) },
           { label: "Installation version", value: String(skill.installationVersion) },
+          ...(updateLocked
+            ? [{ label: "Updates", value: "By an owner or admin of the organization" }]
+            : []),
         ],
         options: [],
         footer: options.canManage
           ? {
               kind: "actions",
-              ...(options.canUpdate === false
+              ...(options.canUpdate === false || updateLocked
                 ? {}
                 : { primary: { label: "Check for update", onClick: options.onUpdate } }),
               secondary: { label: "Remove", onClick: options.onRemove, destructive: true },

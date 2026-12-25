@@ -55,6 +55,10 @@ import {
 } from "./catalog-connected-accounts";
 import type { AccountOriginWorkspace } from "@opengeni/react/app/components/capabilities/connection-account-rows";
 import { MoreMenu, RowButton } from "@opengeni/react/ui/page-actions";
+import {
+  belongsToOrganization,
+  ORGANIZATION_SKILL_UPDATE_NOTICE,
+} from "@opengeni/react/app/lib/organization-skill-updates";
 import { Button } from "@opengeni/react/ui/button";
 import { ChoiceCard, ChoiceCards } from "@opengeni/react/ui/choice-cards";
 import { DetailSection } from "@opengeni/react/ui/detail-sheet";
@@ -104,6 +108,7 @@ export function CatalogItemPage({
   socialConnections,
   canManageSocial,
   canManageSkills,
+  canUpdateOrganizationSkills = false,
   canTurnOnOrOff,
   onAction,
   onConnectAccount,
@@ -127,6 +132,8 @@ export function CatalogItemPage({
   socialConnections: SocialConnection[];
   canManageSocial: boolean;
   canManageSkills: boolean;
+  /** Owners and admins of the organization update the Skills that belong to it. */
+  canUpdateOrganizationSkills?: boolean;
   /**
    * Turning an integration off for everyone in this workspace, or an
    * organization connector back on, is integration admin work (capabilities:manage).
@@ -272,9 +279,11 @@ export function CatalogItemPage({
   // --- Header actions: at most one primary, then the ⋯ menu. -----------------
   let primary: ReactNode = null;
   const menu: ReactNode[] = [];
+  const organizationUpdateLocked =
+    isSkill && item.enabled && belongsToOrganization(item) && !canUpdateOrganizationSkills;
   if (isSkill) {
     const updateAvailable = item.metadata.updateAvailable === true;
-    if (!item.enabled || updateAvailable) {
+    if (!item.enabled || (updateAvailable && !organizationUpdateLocked)) {
       primary = (
         <Button
           type="button"
@@ -798,6 +807,9 @@ export function CatalogItemPage({
           <p className="mt-4 mb-0 text-xs leading-4.5 text-fg-muted">
             Skills add instructions only. They never get credentials or connect accounts.
             {!canManageSkills ? " Only workspace admins can install or remove skills." : ""}
+            {canManageSkills && organizationUpdateLocked && item.metadata.updateAvailable === true
+              ? ` ${ORGANIZATION_SKILL_UPDATE_NOTICE}`
+              : ""}
           </p>
         ) : null}
         {item.surfaceType === "codex_apps" ? (

@@ -9,6 +9,7 @@ import {
   TechnicalDetails,
 } from "@opengeni/react/ui/capability-page";
 import { humanizeName, skillBody, skillSummary } from "@opengeni/react/app/lib/skill-names";
+import { ORGANIZATION_SKILL_UPDATE_NOTICE } from "@opengeni/react/app/lib/organization-skill-updates";
 import { RowButton } from "@opengeni/react/ui/page-actions";
 import { Button } from "@opengeni/react/ui/button";
 import { DetailSection } from "@opengeni/react/ui/detail-sheet";
@@ -45,6 +46,7 @@ export function SkillSourcePage({
   error,
   validationError,
   canManage,
+  updateLocked = false,
   onInstall,
   onRetry,
   onBack,
@@ -56,6 +58,8 @@ export function SkillSourcePage({
   error: string | null;
   validationError: string | null;
   canManage: boolean;
+  /** The Skill belongs to the organization, and this person can't update it. */
+  updateLocked?: boolean;
   onInstall: () => void;
   onRetry: () => void;
   onBack: () => void;
@@ -76,7 +80,7 @@ export function SkillSourcePage({
       status={preview?.installed ? "Installed" : undefined}
       meta={[from, "Skill"]}
       actions={
-        preview ? (
+        preview && !updateLocked ? (
           <Button
             type="button"
             size="sm"
@@ -153,7 +157,9 @@ export function SkillSourcePage({
               Skills add instructions only. They never get credentials or connect accounts.
               {!canManage
                 ? " You need permission to manage workspace documents to install skills."
-                : ""}
+                : updateLocked
+                  ? ` ${ORGANIZATION_SKILL_UPDATE_NOTICE}`
+                  : ""}
             </p>
             {validationError ? (
               <p className="mt-3 mb-0 text-xs leading-4.5 text-danger">{validationError}</p>
