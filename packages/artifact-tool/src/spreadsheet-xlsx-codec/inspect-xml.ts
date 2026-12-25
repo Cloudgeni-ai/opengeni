@@ -91,9 +91,14 @@ export function inspectXml(
   const stack: string[] = [];
   const isWorksheet = /^xl\/worksheets\/[^/]+\.xml$/i.test(entryName);
   let cellColumn = 0;
-  let cell: { reference: string; type: string; frozen: boolean; result: string | null } | null =
-    null;
-  const formulaResults = new Map<string, "shared" | "empty">();
+  let cell: {
+    reference: string;
+    type: string;
+    hasFormula: boolean;
+    frozen: boolean;
+    result: string | null;
+  } | null = null;
+  const formulaResults = new Map<string, "shared" | "empty" | Date>();
   let activeFormula: { name: string; text: string } | null = null;
   let activeMetadata: { name: string; text: string } | null = null;
   let activeComment: LegacyCommentRecord | null = null;
@@ -134,7 +139,17 @@ export function inspectXml(
   parser.on("processinginstruction", () => {
     throw securityError("OOXML processing instructions are unsupported", "unsafe-xml", entryName);
   });
-  parser.on("comment", chargeText);
+  parser.on("comment", (text) => {
+    // Readers skip comments, so the formula they read is not the one checked here.
+    if (activeFormula) {
+      throw securityError(
+        "Spreadsheet formula elements cannot contain comments",
+        "unsafe-xml",
+        entryName,
+      );
+    }
+    chargeText(text);
+  });
   parser.on("text", chargeText);
   parser.on("cdata", chargeText);
   parser.on("opentag", (tag: SaxesTagNS) => {
@@ -267,11 +282,23 @@ export function inspectXml(
       cell = {
         reference: attributes.get("r") ?? "",
         type: attributes.get("t") ?? "",
+        hasFormula: false,
         frozen: false,
         result: null,
       };
     }
     if (cell && localName === "v") cell.result ??= "";
+    if (cell && localName === "f") {
+      // ExcelJS joins them into one formula, which was not checked.
+      if (cell.hasFormula) {
+        throw securityError(
+          "Spreadsheet cell has more than one formula",
+          "invalid-package",
+          entryName,
+        );
+      }
+      cell.hasFormula = true;
+    }
     if (isWorksheet && tag.prefix === "") {
       if (localName === "mergeCell") {
         // ExcelJS creates a real cell for every merged address, so merged areas are charged
@@ -412,6 +439,8 @@ export function inspectXml(
         formulaResults.set(cell.reference, "shared");
       } else if (cell.frozen && cell.type === "str" && cell.result === "") {
         formulaResults.set(cell.reference, "empty");
+      } else if (cell.frozen && cell.type === "d" && cell.result) {
+        formulaResults.set(cell.reference, isoDate(cell.result));
       }
       cell = null;
     }
@@ -458,6 +487,12 @@ export function inspectXml(
   result.opaqueFeatures = [...features].sort();
   result.formulaResults = formulaResults;
   return result;
+}
+
+/** A saved ISO 8601 date, which is in no time zone unless it names one. */
+function isoDate(text: string): Date {
+  const value = text.trim();
+  return new Date(/T[^Z+-]*$/iu.test(value) ? `${value}Z` : value);
 }
 
 function isSupportedFormula(formula: string): boolean {

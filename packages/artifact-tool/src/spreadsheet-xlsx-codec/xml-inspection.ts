@@ -18,9 +18,10 @@ export type LegacyCommentRecord = { cell: string; text: string };
 
 /**
  * Saved formula results ExcelJS misreads, by cell reference: an index into the shared strings,
- * which it takes for a number, or empty text, which it takes for no result.
+ * which it takes for a number, empty text, which it takes for no result, or a date in ISO form,
+ * of which it reads only the year.
  */
-export type SavedFormulaResults = ReadonlyMap<string, "shared" | "empty">;
+export type SavedFormulaResults = ReadonlyMap<string, "shared" | "empty" | Date>;
 
 /** The opaque feature of a workbook with formulas the editable model cannot hold. */
 export const UNSUPPORTED_FORMULAS = "unsupported-formulas";

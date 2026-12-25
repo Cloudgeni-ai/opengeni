@@ -469,7 +469,7 @@ function jsonResult(value: unknown) {
 /** Cell names hold sheet names from the file, so they are quoted as data. */
 function formulaValueSentences({ saved, empty }: EditableArtifactImportFormulaValues): string[] {
   const list = ({ cells, more }: EditableArtifactImportFormulaValues["saved"]) =>
-    `${JSON.stringify(cells)}${more > 0 ? ` and ${more} more cells` : ""}`;
+    `${JSON.stringify(cells)}${more > 0 ? ` and ${more} more ${more === 1 ? "cell" : "cells"}` : ""}`;
   return [
     ...(saved.cells.length > 0
       ? [

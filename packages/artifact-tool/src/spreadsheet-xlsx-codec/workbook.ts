@@ -61,7 +61,7 @@ type ExcelRelationship = { Id: string; Type: string; Target: string };
 /** ExcelJS's ValueType.Formula. */
 const EXCEL_FORMULA = 6 as ExcelJS.ValueType;
 
-type ExcelSavedResult = string | number | boolean | { error: string };
+type ExcelSavedResult = string | number | boolean | Date | { error: string };
 
 type ExcelCellModel = {
   address: string;
@@ -207,6 +207,18 @@ function holdFormulaResults(
   misread: ReadonlyMap<string, SavedFormulaResults>,
 ): () => void {
   const held: Array<{ cell: ExcelCellModel; result: ExcelSavedResult }> = [];
+  // Many cells can share one rich text, so its parts are joined once.
+  const joined = new Map<number, string | undefined>();
+  const sharedText = (index: number): string | undefined => {
+    if (!joined.has(index)) {
+      const text = model.sharedStrings?.getString(index);
+      joined.set(
+        index,
+        typeof text === "object" ? text.richText.map((part) => part.text).join("") : text,
+      );
+    }
+    return joined.get(index);
+  };
   for (const [partName, sheet] of Object.entries(model.worksheetHash)) {
     const results = misread.get(partName);
     // Rows and cells are sparse arrays; forEach skips their holes.
@@ -216,10 +228,8 @@ function holdFormulaResults(
         const saved = results?.get(cell.address);
         if (saved === "empty") cell.result = "";
         else if (saved === "shared" && typeof cell.result === "number") {
-          const text = model.sharedStrings?.getString(cell.result);
-          cell.result =
-            typeof text === "object" ? text.richText.map((part) => part.text).join("") : text;
-        }
+          cell.result = sharedText(cell.result);
+        } else if (saved instanceof Date) cell.result = saved;
         if (cell.result === undefined || typeof cell.result === "number") return;
         held.push({ cell, result: cell.result });
         cell.result = undefined;
@@ -402,7 +412,7 @@ export function importWorkbook(
             if (formula === null || !frozenFormulas.supports(formula)) {
               formula = null;
               value = readCellValue(savedResult(cell));
-              frozenFormulas.add(rowIndex, columnIndex, value !== null);
+              frozenFormulas.add(rowIndex, columnIndex, value !== null, resultRangeOf(content));
             }
           } else value = readCellValue(content);
           worksheet.setCell(
@@ -530,6 +540,13 @@ function importCellValue(value: ExcelJS.CellValue): CellValue {
 function formulaOf(value: ExcelJS.CellValue): string | null {
   if (typeof value !== "object" || value === null || !("formula" in value)) return null;
   return value.formula?.trim() ? normalizeFormula(value.formula) : null;
+}
+
+/** The cells an array formula or data table fills. Only its first cell holds the formula. */
+function resultRangeOf(value: ExcelJS.CellValue): string | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { shareType, ref } = value as { shareType?: string; ref?: string };
+  return shareType === "array" || shareType === "dataTable" ? ref : undefined;
 }
 
 /** The value a file saved for a formula. `cell.value` leaves out 0, false and empty text. */
