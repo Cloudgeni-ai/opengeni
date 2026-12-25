@@ -127,7 +127,7 @@ describe("choosing the main run", () => {
     expect((await find([run(2, null), run(1)], jobs)).id).toBe(1);
   });
 
-  test("a macOS job being rerun stops reuse only if it failed before", async () => {
+  test("a rerun that has not passed stops reuse only if the attempt before it failed", async () => {
     const rerunning = passed();
     rerunning[0] = makeJob(rerunning[0]!.name, null);
     const failed = passed();
@@ -144,9 +144,14 @@ describe("choosing the main run", () => {
         },
         NOW,
       );
+    // Run 51463603863: the build failed, then its rerun lost the runner.
+    const lost = passed();
+    lost[0] = makeJob(lost[0]!.name, "cancelled", { steps: ["success", null] });
     // GitHub may not list the rerun's jobs before they start.
-    for (const latest of [rerunning, []])
-      await expect(findWith(failed, latest)).rejects.toThrow("concluded failure on main");
+    for (const latest of [rerunning, [], lost])
+      await expect(findWith(failed, latest)).rejects.toThrow(
+        "concluded failure on main (attempt 2 of ",
+      );
     // main-ci-cadence cancels some pushes before they build and reruns them later.
     expect((await findWith([])).id).toBe(1);
   });
@@ -351,7 +356,16 @@ describe("GitHub reads", () => {
 
   test("reads an earlier attempt only when its job listing is complete", async () => {
     const jobs = passed();
-    expect(await answering({ total_count: 3, jobs }).jobs(1, 2)).toEqual(jobs);
+    const urls: string[] = [];
+    const fetcher = async (url: string) => {
+      urls.push(url);
+      return Response.json({ total_count: 3, jobs });
+    };
+    const github = githubReads("o/r", "token", fetcher as never, { delaysMs: [] });
+    expect(await github.jobs(1, 2)).toEqual(jobs);
+    expect(urls).toEqual([
+      "https://api.github.com/repos/o/r/actions/runs/1/attempts/2/jobs?per_page=100",
+    ]);
     await expect(answering({ total_count: 4, jobs }).jobs(1, 2)).rejects.toThrow("incomplete");
     await expect(answering({}).jobs(1, 2)).rejects.toThrow("incomplete");
   });

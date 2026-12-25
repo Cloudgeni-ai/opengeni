@@ -103,7 +103,7 @@ function macAndAssemblyJobs(run: MainRun, jobs: MainJob[]): (MainJob | undefined
  * the job reports a failure: the running step stays in progress. That says
  * nothing about the build, so an older run may still do.
  */
-function stopIfFailed(run: MainRun, jobs: (MainJob | undefined)[]): void {
+function stopIfFailed(run: MainRun, attempt: number, jobs: (MainJob | undefined)[]): void {
   const failed = jobs.find(
     (job) =>
       job?.status === "completed" &&
@@ -111,7 +111,9 @@ function stopIfFailed(run: MainRun, jobs: (MainJob | undefined)[]): void {
       (job.steps?.some(({ conclusion }) => !PASSED.includes(conclusion ?? "success")) ?? true),
   );
   if (failed)
-    throw new BuildInstead(`'${failed.name}' concluded ${failed.conclusion} on main (${run.url})`);
+    throw new BuildInstead(
+      `'${failed.name}' concluded ${failed.conclusion} on main (attempt ${attempt} of ${run.url})`,
+    );
 }
 
 /** The newest main run whose macOS output may be reused. */
@@ -125,10 +127,13 @@ export async function findDonor(
   });
   for (const run of pushes.slice(0, MAX_RUNS)) {
     const relevant = macAndAssemblyJobs(run, await reads.jobs(run.id));
-    stopIfFailed(run, relevant);
-    // A rerun hides what the attempt before it reported until it finishes.
-    if (run.attempt > 1 && relevant.some((job) => job?.status !== "completed"))
-      stopIfFailed(run, macAndAssemblyJobs(run, await reads.jobs(run.id, run.attempt - 1)));
+    stopIfFailed(run, run.attempt, relevant);
+    // A rerun that has not passed, or lost its runner, hides a failure in the
+    // attempt before it. Attempts before that one are not read.
+    if (run.attempt > 1 && relevant.some((job) => job?.conclusion !== "success")) {
+      const earlier = run.attempt - 1;
+      stopIfFailed(run, earlier, macAndAssemblyJobs(run, await reads.jobs(run.id, earlier)));
+    }
     if (run.conclusion !== null && !["success", "cancelled"].includes(run.conclusion)) continue;
     if (!relevant.every((job) => job?.status === "completed" && job.conclusion === "success"))
       continue;
