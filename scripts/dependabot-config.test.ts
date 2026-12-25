@@ -44,7 +44,12 @@ describe("Dependabot", () => {
   // group's PR is open it skips every package in that group, so only one may use "*".
   test("keeps held packages out of the weekly root group", () => {
     const { "bun-held": held, ...others } = bun[0]?.groups ?? {};
-    expect(Object.keys(bun[0]?.groups ?? {}).slice(0, 2)).toEqual(["bun-security", "bun-held"]);
+    // Dependabot opens group PRs in this order, so the weekly one gets a place first.
+    expect(Object.keys(bun[0]?.groups ?? {})).toEqual([
+      "bun-security",
+      "bun-minor-and-patch",
+      "bun-held",
+    ]);
     // No update types: the reminder also takes the majors of these packages.
     expect(Object.keys(held ?? {}).sort()).toEqual(["applies-to", "patterns"]);
     expect(held?.["applies-to"]).toBe("version-updates");

@@ -97,6 +97,14 @@ updates:
         applies-to: security-updates
         patterns:
           - "*"
+      # Before bun-held, so it gets a place first when few are left.
+      bun-minor-and-patch:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
       bun-held:
         applies-to: version-updates
         patterns:
@@ -179,13 +187,6 @@ updates:
           - "vite"
           - "ws"
           - "zod"
-      bun-minor-and-patch:
-        applies-to: version-updates
-        patterns:
-          - "*"
-        update-types:
-          - minor
-          - patch
 
   - package-ecosystem: bun
     directory: "/apps/mobile"
