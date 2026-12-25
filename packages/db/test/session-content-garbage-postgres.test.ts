@@ -979,8 +979,9 @@ describe("session content garbage since an earlier pass", () => {
   test("a later pass leaves nothing a complete pass would delete and reads a fraction", async () => {
     if (!shared) return;
     const scope = await fixture();
-    const [current, ...ended] = (await copyAttempts(scope, 61)) as [string, ...string[]];
-    // A long session: every ended attempt kept its last request.
+    const [current, ...ended] = (await copyAttempts(scope, 30)) as [string, ...string[]];
+    // A long session: every ended attempt kept its last request, and there are
+    // too few of them for the collector to delete the older ones.
     for (const [index, attemptId] of ended.entries()) {
       await persistModelContextSnapshot(client.db, {
         ...scope,
@@ -1509,6 +1510,237 @@ describe("session content garbage since an earlier pass", () => {
  * the row it was chosen from (migration 2134). Neither the planner's
  * statistics nor a transaction left open elsewhere multiplies that work.
  */
+describe("snapshots no reader can choose", () => {
+  /** One snapshot per attempt, captured a second apart, each with its own body. */
+  async function persistOnePerAttempt(
+    scope: Scope,
+    attempts: string[],
+    second = (index: number) => index,
+  ) {
+    for (const [index, attemptId] of attempts.entries()) {
+      await persistModelContextSnapshot(client.db, {
+        ...scope,
+        attemptId,
+        snapshot: {
+          ...snapshotFixture(1, conversation(400, 0, `attempt-${index}`)),
+          capturedAt: new Date(Date.UTC(2026, 9, 8, 12, 0, second(index))).toISOString(),
+        },
+      });
+    }
+  }
+
+  async function snapshotAttempts(scope: Scope): Promise<string[]> {
+    const rows = await shared!.admin<{ attempt_id: string }[]>`
+      select attempt_id from session_attempt_model_context_snapshots
+      where workspace_id = ${scope.workspaceId} and session_id = ${scope.sessionId}
+      order by captured_at, attempt_id`;
+    return rows.map((row) => row.attempt_id);
+  }
+
+  const due = async (scope: Scope) =>
+    (await listSessionContentGarbageCandidates(client.db, 1_000)).some(
+      (candidate) => candidate.sessionId === scope.sessionId,
+    );
+
+  test("at 32 the ones before the 16 latest go, with the blobs only they named", async () => {
+    if (!shared) return;
+    await grantDeferredRuntimeAccess(shared.admin);
+    const scope = await fixture();
+    const attempts = [scope.attemptId, ...(await copyAttempts(scope, 31))];
+    // The 16th latest was captured at the same time as the one before it.
+    await persistOnePerAttempt(scope, attempts.slice(0, 31), (index) =>
+      index === 16 ? 15 : index,
+    );
+    await age(scope, "1 hour");
+    const blobs = await blobDigests(scope);
+    // 31 are too few. The pass records that the session is collected.
+    expect(await collectSessionContentGarbage(client.db, scope, 10_000)).toBe(0);
+    expect(await snapshotAttempts(scope)).toHaveLength(31);
+    expect(await blobDigests(scope)).toEqual(blobs);
+
+    // The next run is the 32nd.
+    await persistModelContextSnapshot(client.db, {
+      ...scope,
+      attemptId: attempts[31]!,
+      snapshot: {
+        ...snapshotFixture(1, conversation(400, 0, "attempt-31")),
+        capturedAt: new Date(Date.UTC(2026, 9, 8, 12, 0, 31)).toISOString(),
+      },
+    });
+    const latest = await getLatestSessionModelContext(client.db, scope);
+    expect(latest.attemptId).toBe(attempts[31]!);
+    const deleted = await collectSessionContentGarbage(client.db, scope, 10_000);
+
+    // Second 16 has no snapshot, so the 16th latest is one of the two of
+    // second 15, and both stay.
+    expect((await snapshotAttempts(scope)).sort()).toEqual(attempts.slice(15).sort());
+    expect(await getLatestSessionModelContext(client.db, scope)).toEqual(latest);
+    // Every blob the deleted ones named is from before the last pass.
+    expect(deleted).toBeGreaterThan(0);
+    expect(await blobDigests(scope)).toEqual(await referencedDigests(scope));
+  });
+
+  test("only a long session's older snapshots and the blobs they alone named go; every other row stays", async () => {
+    if (!shared) return;
+    await grantDeferredRuntimeAccess(shared.admin);
+    /** Every row of every table, except what the collector may touch. */
+    const otherTables = async () => {
+      const tables = await shared!.admin<{ name: string }[]>`
+        select format('%I.%I', schemaname, tablename) as name from pg_tables
+        where schemaname not in ('pg_catalog', 'information_schema')
+          and tablename not in ('session_attempt_model_context_snapshots',
+            'session_content_blobs', 'session_content_collections')
+        order by 1`;
+      expect(tables.length).toBeGreaterThan(100);
+      const contents: Record<string, string> = {};
+      for (const { name } of tables) {
+        const [row] = await shared!.admin.unsafe(
+          `select count(*) || ':' || coalesce(md5(string_agg(value, '' order by value)), '') as value
+           from (select t::text as value from ${name} t) rows`,
+        );
+        contents[name] = row!.value;
+      }
+      return contents;
+    };
+    const rows = async (table: string, scope?: Scope) =>
+      (
+        await shared!.admin.unsafe(
+          `select t::text as value from ${table} t
+           where ($1::uuid is null or session_id = $1::uuid) order by 1`,
+          [scope?.sessionId ?? null],
+        )
+      ).map((row) => row.value as string);
+    const snapshots = "session_attempt_model_context_snapshots";
+    const blobs = "session_content_blobs";
+
+    // One session just below the limit, which a pass must leave as it is.
+    const short = await fixture();
+    await persistOnePerAttempt(short, [short.attemptId, ...(await copyAttempts(short, 30))]);
+    await age(short, "1 hour");
+    for (const count of [32, 33, 47, 64]) {
+      const scope = await fixture();
+      await persistCatalog(scope);
+      const attempts = [scope.attemptId, ...(await copyAttempts(scope, count - 1))];
+      // Captured in another order than the attempts were made.
+      const second = (index: number) => (index * 7) % count;
+      await persistOnePerAttempt(scope, attempts, second);
+      await age(scope, "1 hour");
+      const latest = attempts
+        .map((id, index) => ({ id, second: second(index) }))
+        .sort((left, right) => left.second - right.second)
+        .slice(-16)
+        .map(({ id }) => id);
+      const before = {
+        other: await otherTables(),
+        snapshots: await rows(snapshots),
+        ownSnapshots: await rows(snapshots, scope),
+        blobs: await rows(blobs),
+        ownBlobs: await rows(blobs, scope),
+        latest: await getLatestSessionModelContext(client.db, scope),
+      };
+      expect(before.ownSnapshots).toHaveLength(count);
+
+      const deleted = await collectSessionContentGarbage(client.db, scope, 10_000);
+      expect(deleted).toBeGreaterThan(0);
+      expect(await collectSessionContentGarbage(client.db, short, 10_000)).toBe(0);
+
+      expect(await snapshotAttempts(scope)).toEqual(latest);
+      expect(await getLatestSessionModelContext(client.db, scope)).toEqual(before.latest);
+      expect(await blobDigests(scope)).toEqual(await referencedDigests(scope));
+      // What is left is unchanged, and what went belonged to this session.
+      const gone = (from: string[], left: string[]) => {
+        const kept = new Set(left);
+        expect(left.filter((row) => !from.includes(row))).toEqual([]);
+        return from.filter((row) => !kept.has(row));
+      };
+      const goneSnapshots = gone(before.snapshots, await rows(snapshots));
+      expect(goneSnapshots).toHaveLength(count - 16);
+      expect(goneSnapshots.filter((row) => !before.ownSnapshots.includes(row))).toEqual([]);
+      const goneBlobs = gone(before.blobs, await rows(blobs));
+      expect(goneBlobs).toHaveLength(deleted);
+      expect(goneBlobs.filter((row) => !before.ownBlobs.includes(row))).toEqual([]);
+      expect(await otherTables()).toEqual(before.other);
+    }
+  });
+
+  test("a pass that can't take the content lock leaves the session due, and a later one finds the blobs", async () => {
+    if (!shared) return;
+    await grantDeferredRuntimeAccess(shared.admin);
+    const scope = await fixture();
+    const attempts = [scope.attemptId, ...(await copyAttempts(scope, 31))];
+    await persistOnePerAttempt(scope, attempts.slice(0, 31));
+    await age(scope, "1 hour");
+    await collectSessionContentGarbage(client.db, scope, 10_000);
+    expect(await due(scope)).toBe(false);
+    await persistOnePerAttempt(scope, attempts);
+    await age(scope, "1 hour");
+    const blobs = await blobDigests(scope);
+
+    const reader = postgres(shared.adminUrl, { max: 1 });
+    try {
+      await reader.begin(async (tx) => {
+        await tx`select pg_advisory_xact_lock_shared(hashtextextended(${contentLockKey(scope)}, 0))`;
+        expect(await collectSessionContentGarbage(client.db, scope, 10_000)).toBe(0);
+      });
+    } finally {
+      await reader.end();
+    }
+    expect(await snapshotAttempts(scope)).toEqual(attempts.slice(16));
+    expect(await blobDigests(scope)).toEqual(blobs);
+    expect(await due(scope)).toBe(true);
+
+    // A full batch doesn't record the session as collected either.
+    expect(await collectSessionContentGarbage(client.db, scope, 1)).toBe(1);
+    expect(await due(scope)).toBe(true);
+    expect(await collectSessionContentGarbage(client.db, scope, 10_000)).toBeGreaterThan(0);
+    expect(await due(scope)).toBe(false);
+    expect(await blobDigests(scope)).toEqual(await referencedDigests(scope));
+  });
+
+  test("a writer whose snapshot was deleted stores it again with everything it names", async () => {
+    if (!shared) return;
+    await grantDeferredRuntimeAccess(shared.admin);
+    const scope = await fixture();
+    const attempts = [scope.attemptId, ...(await copyAttempts(scope, 32))];
+    await persistOnePerAttempt(scope, attempts);
+    await age(scope, "1 hour");
+    await collectSessionContentGarbage(client.db, scope, 10_000);
+    expect(await snapshotAttempts(scope)).not.toContain(attempts[0]!);
+
+    const again: ModelContextSnapshot = {
+      ...snapshotFixture(2, conversation(400, 0, "attempt-0")),
+      capturedAt: new Date(Date.UTC(2026, 9, 8, 13)).toISOString(),
+    };
+    await persistModelContextSnapshot(client.db, {
+      ...scope,
+      attemptId: attempts[0]!,
+      snapshot: again,
+    });
+    await age(scope, "1 hour");
+    await collectSessionContentGarbage(client.db, scope, 10_000);
+    expect((await getLatestSessionModelContext(client.db, scope)).snapshot).toEqual(again);
+  });
+
+  test("a collected session that holds 32 is due, one that holds 31 is not", async () => {
+    if (!shared) return;
+    await grantDeferredRuntimeAccess(shared.admin);
+    for (const count of [31, 32]) {
+      const scope = await fixture();
+      await persistOnePerAttempt(scope, [
+        scope.attemptId,
+        ...(await copyAttempts(scope, count - 1)),
+      ]);
+      await shared.admin`
+        insert into opengeni_private.session_content_collections
+          (data_schema, session_id, workspace_id, collected_before, complete_at)
+        values (current_schema(), ${scope.sessionId}, ${scope.workspaceId}, now(), now())`;
+      expect(await due(scope)).toBe(count === 32);
+      await collectSessionContentGarbage(client.db, scope, 10_000);
+      expect(await due(scope)).toBe(false);
+    }
+  });
+});
+
 describe("session content garbage under the content lock", () => {
   /** One collector pass as the table owner; how many blocks of `relations` it read. */
   async function passReading(scope: Scope, relations: string) {
@@ -1970,11 +2202,15 @@ describe("session content garbage under the content lock", () => {
       expect(await collectSessionContentGarbage(client.db, scope, 10_000)).toBeGreaterThan(0);
       expect(await blobDigests(scope)).toEqual(await referencedDigests(scope));
     } finally {
-      await shared.admin
-        .unsafe(await read("2134_session_content_collection_bounded_delete.sql"))
-        .simple();
+      for (const file of [
+        "2134_session_content_collection_bounded_delete.sql",
+        "2146_keep_recent_model_context_snapshots.sql",
+      ]) {
+        await shared.admin.unsafe(await read(file)).simple();
+      }
     }
     expect(await collector()).toContain("delete_session_content_garbage_v3(");
+    expect(await collector()).toContain("DELETE FROM session_attempt_model_context_snapshots");
     expect(await access()).toEqual(before);
     const scope = await fixture();
     await replacedThenPartlyReused(scope);
