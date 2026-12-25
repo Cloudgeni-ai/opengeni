@@ -18,7 +18,7 @@ import { DecisionRowButton } from "@opengeni/react/ui/decision-row-button";
 import { cn } from "@opengeni/react/app/lib/utils";
 import { RowButton } from "@opengeni/react/ui/page-actions";
 import { ArrowRightIcon, CheckIcon, Loader2Icon, XIcon } from "lucide-react";
-import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 
 import { InboxRow } from "./inbox-row";
 
@@ -64,6 +64,29 @@ function useApprovalReview(client: ApprovalClient, item: InboxEntry) {
 const INLINE_LINK =
   "pointer-events-auto relative z-10 rounded-[4px] font-medium text-fg-muted underline decoration-border-strong underline-offset-4 transition-colors duration-[120ms] hover:text-fg hover:decoration-current focus-visible:outline-2 focus-visible:outline-brand/55 pointer-coarse:after:absolute pointer-coarse:after:-inset-x-2 pointer-coarse:after:-inset-y-3";
 
+/**
+ * Text with addresses in it. An address stays on one line while it fits, and
+ * otherwise breaks after its "@" or before a dot, not inside a word.
+ */
+function AddressText({ text }: { text: string }) {
+  return text.split(/(\s+)/).map((word, index) =>
+    word.includes("@") ? (
+      // oxlint-disable-next-line react/no-array-index-key -- words of one static text
+      <span key={index} className="inline-block max-w-full">
+        {word.match(/\.+[^.@]*@?|[^.@]+@?|@/g)?.map((part, at) => (
+          // oxlint-disable-next-line react/no-array-index-key -- parts of one static word
+          <Fragment key={at}>
+            {at > 0 ? <wbr /> : null}
+            {part}
+          </Fragment>
+        ))}
+      </span>
+    ) : (
+      word
+    ),
+  );
+}
+
 function Recipients({ label, values }: { label: string; values: string[] }) {
   const [open, setOpen] = useState(false);
   const short = shortRecipients(values);
@@ -71,7 +94,7 @@ function Recipients({ label, values }: { label: string; values: string[] }) {
   const { more } = short;
   return (
     <>
-      {shown.join(", ")}
+      <AddressText text={shown.join(", ")} />
       {short.more > 0 ? (
         <>
           {" "}
@@ -106,7 +129,7 @@ function ReachFacts({ facts }: { facts: ApprovalReachFact[] }) {
             ) : (
               // Never clipped when it may list people.
               <span className={isTargetFact(fact) ? undefined : "line-clamp-3"}>
-                {fact.values.join(", ")}
+                <AddressText text={fact.values.join(", ")} />
               </span>
             )}
           </dd>

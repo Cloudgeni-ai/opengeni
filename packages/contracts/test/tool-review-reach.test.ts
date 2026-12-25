@@ -8,6 +8,7 @@ function saved(
   toolName: string,
   args: unknown,
   fields: Partial<ToolActionReview> = {},
+  presentation?: Parameters<typeof toolReviewFields>[1],
 ): ToolActionReview {
   return {
     version: 1,
@@ -18,7 +19,7 @@ function saved(
     title: "Run",
     toolName,
     effects: [],
-    ...toolReviewFields(args, undefined, toolName),
+    ...toolReviewFields(args, presentation, toolName),
     reason: "",
     createdAt: "2026-12-24T00:00:00.000Z",
     updatedAt: "2026-12-24T00:00:00.000Z",
@@ -111,6 +112,9 @@ const calendar = (
 };
 const GUESTS = { guests: ["a@example.com", "b@example.com"], emails: "all" };
 
+const said = (review: ToolActionReview) =>
+  toolReviewReach(review).facts.map((fact) => [fact.label, ...fact.values]);
+
 test("a new or deleted event names its guests, and one without guests reaches nobody", () => {
   for (const [toolName, args] of [
     ["create_event", { title: "Planning", start: "2027-01-05T10:00" }],
@@ -120,13 +124,18 @@ test("a new or deleted event names its guests, and one without guests reaches no
     expect(toolReviewReach(meeting)).toMatchObject({
       facts: [
         { label: "Event", values: ["Planning"] },
+        { label: "When", values: ["Tue 5 Jan 2027, 10:00–11:00"] },
         { label: "Guests", values: ["a@example.com", "b@example.com"], people: true },
       ],
       complete: true,
     });
     expect(approvableUnseen(meeting)).toBe(false);
     const alone = calendar(toolName, args, {});
-    expect(toolReviewReach(alone)).toEqual({ facts: [], complete: true, unread: [] });
+    expect(said(alone)).toEqual([
+      ["Event", "Planning"],
+      ["When", "Tue 5 Jan 2027, 10:00–11:00"],
+    ]);
+    expect(toolReviewReach(alone).complete).toBe(true);
     expect(approvableUnseen(alone)).toBe(true);
   }
 });
@@ -138,12 +147,19 @@ test("a change that emails guests is complete only once it names who they are", 
       { eventId: "e1", title: "New" },
       { ...GUESTS, emails },
     );
-    expect(toolReviewReach(renamed)).toEqual({ facts: [], complete: false, unread: [] });
+    expect(said(renamed)).toEqual([
+      ["Event", "Planning · Tue 5 Jan 2027, 10:00–11:00"],
+      ["Title", "New"],
+    ]);
+    expect(toolReviewReach(renamed).complete).toBe(false);
     expect(approvableUnseen(renamed)).toBe(false);
   }
   const adds = { eventId: "e1", addAttendees: ["c@example.com"] };
   expect(toolReviewReach(calendar("update_event", adds, GUESTS))).toMatchObject({
-    facts: [{ label: "Add guests", values: ["c@example.com"] }],
+    facts: [
+      { label: "Event", values: ["Planning · Tue 5 Jan 2027, 10:00–11:00"] },
+      { label: "Add guests", values: ["c@example.com"] },
+    ],
     complete: false,
   });
   const now = [row("/$target/0", "Guests now", "a@example.com, b@example.com")];
@@ -159,6 +175,88 @@ test("a change nobody is emailed about can be approved in its row, but not unsee
   expect(toolReviewReach(quiet).complete).toBe(true);
   expect(approvableUnseen(quiet)).toBe(false);
   expect(approvableUnseen(calendar("update_event", args, {}))).toBe(true);
+});
+
+test("a changed event says its new title and time, whoever its guests are", () => {
+  const moved = { ...GUESTS, movesTo: "Wed 6 Jan 2027, 10:00–11:00", emails: "none" };
+  const args = { eventId: "e1", title: "New", start: "2027-01-06T10:00", description: "Notes" };
+  const changes = [
+    ["Event", "Planning · Tue 5 Jan 2027, 10:00–11:00"],
+    ["Title", "New"],
+    ["When", "Wed 6 Jan 2027, 10:00–11:00"],
+  ];
+  const now = [row("/$target/0", "Guests now", "a@example.com, b@example.com")];
+  const guests = calendar("update_event", args, moved, now);
+  expect(said(guests)).toEqual([...changes, ["Guests now", "a@example.com", "b@example.com"]]);
+  expect(approvableUnseen(guests)).toBe(false);
+  const alone = calendar("update_event", args, { movesTo: moved.movesTo });
+  expect(said(alone)).toEqual(changes);
+  expect(approvableUnseen(alone)).toBe(true);
+});
+
+test("an event only its call describes says its new title and time", () => {
+  const time = (hour: string) => ({ dateTime: `2027-01-06T${hour}:00`, timeZone: "Europe/Oslo" });
+  const outlook = saved(
+    "me_updateevents",
+    {
+      path: { "event-id": "m1" },
+      body: { subject: "New", start: time("10:00"), end: time("11:00") },
+    },
+    {},
+    { kind: "api" },
+  );
+  outlook.fields.unshift(row("/$target/0", "Event", "Planning"));
+  expect(said(outlook)).toEqual([
+    ["Event", "Planning"],
+    ["Subject", "New"],
+    ["Starts", "2027-01-06 10:00 (Europe/Oslo)"],
+    ["Ends", "2027-01-06 11:00 (Europe/Oslo)"],
+  ]);
+  const google = { id: "e1", summary: "New", start: time("10:00"), sendUpdates: "none" };
+  expect(said(saved("events_patch", google))).toEqual([
+    ["Summary", "New"],
+    ["Start · Date time", "2027-01-06T10:00:00"],
+  ]);
+  // Nothing here is an event's own title or time.
+  for (const [toolName, args] of [
+    ["create_issue", { title: "Meeting", start: "2027-01-06" }],
+    ["list_events", { start: "2027-01-06", end: "2027-01-07" }],
+    ["create_event_type", { title: "Webinar" }],
+  ] as const)
+    expect([toolName, said(saved(toolName, args))]).toEqual([toolName, []]);
+  const repeats = {
+    eventId: "e1",
+    recurrence: { range: { type: "endDate" }, start: "x", end: "y" },
+  };
+  expect(said(saved("update_event", repeats))).toEqual([]);
+});
+
+test("people mentioned in a chat already read it there; anywhere else they may be missing", () => {
+  const message = (path: object, tool = "chats_createmessages") =>
+    saved(
+      tool,
+      { path, body: { body: { content: "Hi" }, mentions: [{ id: 0, mentionText: "Kari" }] } },
+      {},
+      { kind: "api" },
+    );
+  const chat = message({ "chat-id": "19:launch@thread.v2" });
+  expect(said(chat)).toEqual([["Chat ID", "19:launch@thread.v2"]]);
+  expect(toolReviewReach(chat).complete).toBe(true);
+  expect(approvableUnseen(chat)).toBe(false);
+  const channel = message({ "team-id": "t1", "channel-id": "c1" }, "teams_channels_createmessages");
+  expect(toolReviewReach(channel).complete).toBe(true);
+  // No chat is shown.
+  expect(toolReviewReach(message({})).complete).toBe(false);
+  // The chat's members couldn't be loaded, or the review left fields out.
+  const unread = [row("/$unread/0", "Chat members", "Couldn't be loaded"), ...chat.fields];
+  expect(toolReviewReach({ ...chat, fields: unread })).toMatchObject({
+    complete: false,
+    unread: ["Chat members"],
+  });
+  expect(toolReviewReach({ ...chat, moreFields: 1 }).complete).toBe(false);
+  // Sent to one person: a mention may name someone else.
+  const direct = saved("send_message", { user_id: "U1", text: "Hi", mentions: [{ a: 1, b: 2 }] });
+  expect(toolReviewReach(direct).complete).toBe(false);
 });
 
 test("a change that emails guests is incomplete when its event couldn't be read", () => {

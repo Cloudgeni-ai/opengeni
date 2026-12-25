@@ -29,6 +29,10 @@ const SHARE_FIELD = /^(type|roles?|scope|domain|allowfilediscovery)$/;
 const PUBLIC_REPLY_FIELD = /^(text|inreplytoid)$/;
 /** What the people named are sent or invited to. */
 const SUBJECT_FIELDS = new Set(["subject", "title", "start", "end"]);
+/** What an event is called and when it is, as calendar tools name them. */
+const EVENT_ABOUT_FIELD = /^(title|subject|summary|when|(start|end)(s|time|date|datetime|at)?)$/;
+/** A place many people read, unlike one person's ID or number. */
+const CONVERSATION_FIELD = /channel|chat|space|room|conversation/;
 const SENDER_FIELD =
   "(from|sender|mailfrom|sendas|onbehalfof|account|mailbox|inbox)(id|name|user|e?mail|address|e?mailaddress)?|phonenumberid";
 const SENDER = new RegExp(`^(${SENDER_FIELD})$`);
@@ -122,6 +126,10 @@ const CHANGES_EVENT = new RegExp(
     .map((part) => `(^| )${part}( |$)`)
     .join("|"),
 );
+/** "create event", "schedule meeting", "createevents": makes one. */
+const MAKES_EVENT = new RegExp(
+  `(^| )(create|add|insert|schedule|book|make|new)(( .*)? )?${EVENT_NOUN}( |$)|(^| )${EVENT_NOUN} (create|add|insert|schedule|book)( |$)`,
+);
 const READS = /(^| )(get|list|read|search|find|fetch|export|track|log|capture|replay)( |$)/;
 /** "update event type", "delete meeting notes": no calendar event is changed. */
 const NO_EVENT_CHANGE =
@@ -169,6 +177,8 @@ type ToolReach = {
   shares: boolean;
   involvesPerson: boolean;
   changesEvent: boolean;
+  /** Makes, changes or answers an event, so its title and time say what it does. */
+  namesEvent: boolean;
   /** Works on an event without changing it: reads, tracks or logs it. */
   readsEvent: boolean;
   answersInvite: boolean;
@@ -195,6 +205,9 @@ function toolReach(toolName: string, generic = false): ToolReach {
   const readsEvent = READS.test(phrase) && !has(/^(and|or)$/);
   const send = has(/^(re)?send$/) && (generic || !TAKES_BACK.test(phrase));
   const answers = generic || send || has(/^and$/) || !KEEPS_ANSWER.test(phrase);
+  const onEvent = (pattern: RegExp) =>
+    pattern.test(phrase) && (generic || !(readsEvent || NO_EVENT_CHANGE.test(phrase)));
+  const changesEvent = onEvent(CHANGES_EVENT);
   const repliesToAll = answers && (has(/^replyall$/) || /(^| )reply all( |$)/.test(phrase));
   const replies = repliesToAll || (answers && message && has(/^reply$/));
   return {
@@ -212,8 +225,8 @@ function toolReach(toolName: string, generic = false): ToolReach {
     invites: has(/^(invite|event|meeting|calendar)s?$/),
     shares: has(/^(permission|share|sharing|collaborator)s?$/) || SHARES_FILE.test(phrase),
     involvesPerson: SHARES_FILE.test(phrase) || INVOLVES_PERSON.test(withoutTakingBack(phrase)),
-    changesEvent:
-      CHANGES_EVENT.test(phrase) && (generic || !(readsEvent || NO_EVENT_CHANGE.test(phrase))),
+    changesEvent,
+    namesEvent: changesEvent || onEvent(MAKES_EVENT),
     readsEvent,
     answersInvite: has(/^((tentatively)?accept|decline|respond|rsvp)$/),
     bodyNamesPeople: generic && BODY_NAMES_PEOPLE.test(phrase),
@@ -230,6 +243,8 @@ export type ToolReviewReachFact = {
   /** Everyone the field names, or its text as one value. */
   values: string[];
   people: boolean;
+  /** Says what an event is called or when it is, not who it reaches. */
+  about?: true;
 };
 
 type ReviewField = ToolActionReview["fields"][number];
@@ -328,9 +343,25 @@ export function toolReviewReach(review: ToolActionReview): ToolReviewReach {
       DESTINATION_FIELD.test(name(field)) &&
       !quiet(field) &&
       !empty(field) &&
-      // "me" and an account's own address say who sends it.
-      !/^(me|primary|default)$|@/i.test(field.preview.trim()));
+      // "me" and an account's own address say who sends it. A chat's own ID may
+      // hold an "@": "19:…@thread.v2" in Teams, "@news" in Telegram.
+      !/^(me|primary|default)$/i.test(field.preview.trim()) &&
+      (CONVERSATION_FIELD.test(name(field)) || !field.preview.includes("@")));
   const channel = fields.some(isChannel);
+  // Everyone mentioned in a chat or channel already reads it there.
+  const conversation = fields.some(
+    (field) => isDestination(field) && CONVERSATION_FIELD.test(name(field)),
+  );
+  const event = fields.some(isEventRow);
+  const aboutEvent = (field: ReviewField) =>
+    (event ? isEventRow(field) : reach.namesEvent) &&
+    (EVENT_ABOUT_FIELD.test(name(field)) ||
+      // Google's own API nests the time: "/start/dateTime".
+      /\/(start|end)\/date(time)?$/i.test(field.path) ||
+      field.path === "/$event/event") &&
+    !within(field, /^recurrence$/) &&
+    !empty(field) &&
+    !unreadable(field);
   const people = fields.some((field) => namesPeople(field) && !empty(field));
   let complete =
     unread.length === 0 &&
@@ -383,6 +414,7 @@ export function toolReviewReach(review: ToolActionReview): ToolReviewReach {
       (target && /^\/\$event\/(title|event)$/.test(field.path))
     )
       return [text];
+    if (!sends && aboutEvent(field)) return [{ ...text, about: true }];
     if (channel && !people && (key === "message" || key === "text")) return [text];
     if (!sends || empty(field)) return [];
     if (field.booleanValue !== undefined) {
@@ -396,6 +428,7 @@ export function toolReviewReach(review: ToolActionReview): ToolReviewReach {
         complete = false;
       return [];
     }
+    if (conversation && key === "mentions" && unreadable(field)) return [];
     // A cut subject still hides nobody; any other cut field may.
     if (field.truncated && !SUBJECT_FIELDS.has(key) && !HARMLESS_LIST.test(key)) complete = false;
     return [text];
@@ -403,7 +436,6 @@ export function toolReviewReach(review: ToolActionReview): ToolReviewReach {
   // A change, deletion or answer may notify the people an event already has.
   // Only the event itself says who they are; the call names it by ID, and at
   // most the guests it adds or removes.
-  const event = fields.some(isEventRow);
   const emailsGuests = event
     ? fields.some((field) => field.path === GUEST_EMAILS && !NOBODY.test(field.preview.trim()))
     : !target &&
@@ -528,5 +560,6 @@ export function approvableUnseen(review: ToolActionReview): boolean {
   // Nothing says whether the event it changes has guests.
   if (reach.changesEvent && !review.fields.some(isEventRow)) return false;
   const { facts, complete } = toolReviewReach(review);
-  return complete && facts.length === 0;
+  // An event's own title and time reach nobody.
+  return complete && facts.every((fact) => fact.about);
 }

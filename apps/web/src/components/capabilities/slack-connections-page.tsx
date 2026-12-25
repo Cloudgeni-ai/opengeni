@@ -222,11 +222,17 @@ export function SlackConnectionsPage(props: {
                   <Button
                     size="sm"
                     variant="outline"
+                    className="pointer-coarse:min-h-11"
                     onClick={() => connect("slack-personal", selectedPersonal)}
                   >
                     Reconnect
                   </Button>
-                  <Button size="sm" variant="ghost" onClick={() => setRemove(selectedPersonal)}>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="pointer-coarse:min-h-11"
+                    onClick={() => setRemove(selectedPersonal)}
+                  >
                     Remove
                   </Button>
                 </div>
@@ -296,11 +302,21 @@ export function SlackConnectionsPage(props: {
             description="Posts as Opengeni and responds to you in Slack."
             action={
               appSetup ? (
-                <Button size="sm" variant="outline" onClick={createSlackApp}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="pointer-coarse:min-h-11"
+                  onClick={createSlackApp}
+                >
                   Create Slack app
                 </Button>
               ) : canInstallBot ? (
-                <Button size="sm" variant="outline" onClick={() => connect("slack-bot")}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="pointer-coarse:min-h-11"
+                  onClick={() => connect("slack-bot")}
+                >
                   Add Slack workspace
                 </Button>
               ) : undefined
@@ -397,7 +413,12 @@ export function SlackConnectionsPage(props: {
             description="Reads and sends messages as you."
             action={
               canWrite ? (
-                <Button size="sm" variant="outline" onClick={() => connect("slack-personal")}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="pointer-coarse:min-h-11"
+                  onClick={() => connect("slack-personal")}
+                >
                   Add account
                 </Button>
               ) : undefined

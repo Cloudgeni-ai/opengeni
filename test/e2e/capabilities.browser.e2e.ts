@@ -264,6 +264,38 @@ describe("capabilities browser e2e", () => {
     }
   }, 60_000);
 
+  test("a connected account's buttons are full touch targets on a phone only", async () => {
+    for (const touch of [true, false]) {
+      const context = await browser.newContext({
+        viewport: touch ? { width: 390, height: 844 } : { width: 1280, height: 900 },
+        hasTouch: touch,
+        isMobile: touch,
+      });
+      const page = await context.newPage();
+      try {
+        await installApi(page, {
+          catalog: () => [mobbinCapability("connected")],
+          connections: () =>
+            mobbinConnections("connected").map((each) => ({
+              ...each,
+              subjectId: null,
+            })),
+        });
+        await openCatalog(page);
+        await catalogRow(page, "Mobbin").click();
+        for (const name of [/^Add account/, /^Rename /, /^Remove /]) {
+          const button = capabilityPage(page).getByRole("button", { name });
+          await expectVisible(button);
+          if (touch) await assertTouchTarget(button);
+          else expect((await button.boundingBox())?.height).toBe(36);
+        }
+        await assertBounded(page);
+      } finally {
+        await context.close();
+      }
+    }
+  }, 60_000);
+
   test("Try again in the chat list, a new chat and a schedule shows that it is trying", async () => {
     const sessions = `/workspaces/${workspaceId}/sessions`;
     const accounts = /\/connections(\/accounts)?$/;
