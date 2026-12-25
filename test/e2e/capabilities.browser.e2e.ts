@@ -577,6 +577,22 @@ async function assertAccessibleAndBounded(page: Page, selector: string): Promise
 }
 
 async function assertBounded(page: Page): Promise<void> {
+  // After a resize the sidebar changes form a moment later, so let the layout settle first.
+  await page
+    .waitForFunction(
+      () => {
+        const region = document.querySelector('[role="region"][aria-label="Capabilities"]');
+        return (
+          document.documentElement.scrollWidth <= window.innerWidth &&
+          document.body.scrollWidth <= window.innerWidth &&
+          region !== null &&
+          region.scrollWidth <= region.clientWidth
+        );
+      },
+      undefined,
+      { timeout: 5_000 },
+    )
+    .catch(() => undefined);
   expect(
     await page.evaluate(
       () =>
