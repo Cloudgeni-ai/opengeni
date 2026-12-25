@@ -788,6 +788,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
                     swipes={swipes && panel === "none"}
                     yes={right}
                     no={left}
+                    onReach={() => page.current?.scrollToEnd()}
                     onReady={() => onFeedback?.("ready")}
                     onSwiping={store.swiping}
                     choiceId={choiceId}

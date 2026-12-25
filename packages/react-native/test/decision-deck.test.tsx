@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { act, createElement, useState, type ReactNode } from "react";
+import { act, createElement, useImperativeHandle, useState, type ReactNode, type Ref } from "react";
 import {
   createDecisionCardsFixture,
   DECISION_CARDS_FIXTURE_SUBJECT,
@@ -60,10 +60,18 @@ type HostProps = {
   onTouchEnd?: () => void;
   onTouchCancel?: () => void;
   style?: unknown;
-  onLayout?: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
+  onLayout?: (event: {
+    nativeEvent: { layout: { width: number; height: number; y?: number } };
+  }) => void;
+  onScroll?: (event: unknown) => void;
+  ref?: Ref<{ scrollTo: (to: { y: number }) => void }>;
 };
 /** What asked how large it became. */
 const layouts = new WeakMap<Element, NonNullable<HostProps["onLayout"]>>();
+
+/** What scrolls, and where the app scrolled it to last. */
+const scrolls = new WeakMap<Element, (y: number) => void>();
+let scrolledTo: number | null = null;
 
 /** The gesture of each card on screen, by the element around it. */
 const pans = new WeakMap<Element, Pan>();
@@ -99,6 +107,33 @@ function host(tag: string) {
       props.children,
     );
   };
+}
+const Plain = host("div");
+function Scroller(props: HostProps) {
+  useImperativeHandle(props.ref, () => ({
+    scrollTo: ({ y }) => {
+      scrolledTo = y;
+    },
+  }));
+  return createElement(
+    "div",
+    {
+      "data-scroller": "",
+      ref: (node: Element | null) => {
+        if (!node || !props.onScroll) return;
+        scrolls.set(node, (y) =>
+          props.onScroll!({
+            nativeEvent: {
+              contentOffset: { x: 0, y },
+              contentSize: { width: 366, height: 1_000 },
+              layoutMeasurement: { width: 366, height: 400 },
+            },
+          }),
+        );
+      },
+    },
+    createElement(Plain, props),
+  );
 }
 const announced: string[] = [];
 const links: string[] = [];
@@ -146,10 +181,14 @@ mock.module("react-native", () => {
     accessibilityLabel?: string;
     accessibilityRole?: string;
     accessibilityState?: { checked?: boolean };
+    onLayout?: HostProps["onLayout"];
   }) {
     return createElement(
       "button",
       {
+        ref: (node: Element | null) => {
+          if (node && props.onLayout) layouts.set(node, props.onLayout);
+        },
         type: "button",
         disabled: props.disabled,
         onClick: () => props.onPress?.(),
@@ -228,7 +267,7 @@ mock.module("react-native", () => {
       select: (options: Record<string, unknown>) => options[platform] ?? options.default,
     },
     Pressable,
-    ScrollView: host("div"),
+    ScrollView: Scroller,
     Share: { share: async () => ({}) },
     StatusBar: { currentHeight: 24 },
     TurboModuleRegistry: { get: () => ({ getConstants: () => ({ isEdgeToEdge: true }) }) },
@@ -438,8 +477,12 @@ function Deck() {
     ...(drawsHtml ? { renderHtml: renderDecisionCardHtml } : {}),
   } as never);
 }
-async function open(scenario?: Parameters<typeof createDecisionCardsFixture>[0]["scenario"]) {
+async function open(
+  scenario?: Parameters<typeof createDecisionCardsFixture>[0]["scenario"],
+  prepare?: (client: typeof fixture.client) => void,
+) {
   fixture = createDecisionCardsFixture({ scenario, pictures: { "usage-a": "a", "usage-b": "b" } });
+  prepare?.(fixture.client);
   const environment = adapters(storage);
   mounted = await renderComponent(
     <OpenGeniReactNativeProvider adapters={environment}>
@@ -450,8 +493,8 @@ async function open(scenario?: Parameters<typeof createDecisionCardsFixture>[0][
 }
 
 /** What an approval does is read after the card itself. */
-async function openApproval() {
-  await open("approval");
+async function openApproval(prepare?: (client: typeof fixture.client) => void) {
+  await open("approval", prepare);
   await flush(600);
 }
 
@@ -474,7 +517,11 @@ const buttons = (within: ParentNode = mounted.container) =>
 /** Its name as a screen reader says it; numbers keep their word on one line. */
 const nameOf = (each: Element) =>
   (each.getAttribute("aria-label") ?? each.textContent ?? "").replaceAll("\u00a0", " ").trim();
-const button = (label: string) => buttons().find((each) => nameOf(each) === label);
+const button = (label: string) => {
+  const named = buttons().filter((each) => nameOf(each) === label);
+  // The button that answers with a choice says the choice's own words, as its row does.
+  return named.find((each) => each.dataset.role !== "radio") ?? named[0];
+};
 /** A finger that comes down on it now; nothing happens where touches go through. */
 const tapNow = async (label: string) => {
   const target = button(label);
@@ -532,6 +579,7 @@ beforeEach(() => {
   links.length = 0;
   copied.length = 0;
   announced.length = 0;
+  scrolledTo = null;
   clearToolReviewDrafts();
   clearUnsentToolReviews();
 });
@@ -603,7 +651,7 @@ describe("the stack of decision cards on a phone", () => {
     await change("merge", { state: "withdrawn" });
     expect(topCard().textContent).toContain(USAGE);
     // The panel was the other card's.
-    expect(button("Pick What's left")).toBeDefined();
+    expect(button("What's left")).toBeDefined();
     await actRun(() => writtenDown("Yes, go ahead"));
     await flush(6_000);
     expect(fixture.answers).toEqual([]);
@@ -613,7 +661,7 @@ describe("the stack of decision cards on a phone", () => {
     await open("choose");
     const night = "Tonight at 03:00";
     await tap(`${night}, About 30 people online`);
-    expect(button(`Pick ${night}`)).toBeDefined();
+    expect(button(night)).toBeDefined();
     await change("move", { title: "Which server should go first?" });
     expect(button("Pick one first")!.disabled).toBe(true);
     await drag(120);
@@ -652,7 +700,7 @@ describe("the stack of decision cards on a phone", () => {
     await flush(500);
     expect(fixture.answers).toHaveLength(1);
     fixture.setOnline(false);
-    await tap("Pick What's left");
+    await tap("What's left");
     await setApp("background");
     await flush(500);
     expect(text()).toContain("not sent yet");
@@ -753,7 +801,29 @@ describe("the stack of decision cards on a phone", () => {
     await flush(6_000);
     expect(fixture.answers).toEqual([]);
     await tap(`${night}, About 30 people online`);
-    expect(button(`Pick ${night}`)!.disabled).toBe(false);
+    expect(button(night)!.disabled).toBe(false);
+  });
+
+  test("a card that only words can answer has no yes button, and a swipe right does nothing", async () => {
+    await open("words");
+    // The hint is for the eyes only, so text() leaves it out.
+    const hinted = () => /Swipe [^”]*”/u.exec(mounted.container.textContent!)?.[0];
+    expect(button("Yes")).toBeUndefined();
+    expect(hinted()).toBeUndefined();
+    await drag(120);
+    await flush(6_000);
+    expect(fixture.answers).toEqual([]);
+    await tap("Your answer");
+    await actRun(() => typed!("Storgata 5, the back door"));
+    await tap("Send");
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([{ answer: "words", text: "Storgata 5, the back door" }]);
+    // The next one can be turned down.
+    expect(button("Yes")).toBeUndefined();
+    expect(hinted()).toBe("Swipe left for “Only the logo”");
+    await drag(-120);
+    await flush(6_000);
+    expect(fixture.answers.at(-1)).toMatchObject({ answer: "no" });
   });
 
   test("the picked choice is what the button, the swipe and the answer say", async () => {
@@ -761,9 +831,123 @@ describe("the stack of decision cards on a phone", () => {
     await tap("Merge");
     await tap("Day by day, A chart");
     expect(button("Day by day, A chart")!.dataset.checked).toBe("");
-    await tap("Pick Day by day");
+    await tap("Day by day");
     await flush(6_000);
     expect(fixture.answers.at(-1)).toMatchObject({ answer: "choice", choiceId: "b" });
+  });
+
+  /** Lays out the card on top: what shows of it, and where its choices are in it. */
+  const layOut = (
+    view: number,
+    group: [y: number, height: number],
+    rows: [y: number, height: number][],
+  ) =>
+    actRun(() => {
+      const tell = (node: Element, y: number, height: number) =>
+        layouts.get(node)!({ nativeEvent: { layout: { width: 326, y, height } } });
+      const choices = topCard().querySelector('[data-role="radiogroup"]')!;
+      tell(choices.closest("[data-scroller]")!.firstElementChild!, 0, view);
+      tell(choices, ...group);
+      choices
+        .querySelectorAll('[data-role="radio"]')
+        .forEach((row, index) => tell(row, ...rows[index]!));
+    });
+  const scrollCard = (y: number) =>
+    actRun(() => scrolls.get(topCard().querySelector("[data-scroller]")!)!(y));
+
+  const NIGHT = "Tonight at 03:00";
+
+  test("a swipe right brings up the choices until the one it would send has been on screen", async () => {
+    await open("choose");
+    // The second is under the fold: 18 to the card's words, 300 to the choices.
+    await layOut(
+      400,
+      [300, 120],
+      [
+        [0, 48],
+        [56, 64],
+      ],
+    );
+    await tap(`${NIGHT}, About 30 people online`);
+    // The button names it, so it may answer at once.
+    expect(button(NIGHT)!.disabled).toBe(false);
+    await drag(120);
+    await flush(6_000);
+    expect(fixture.answers).toEqual([]);
+    // Both, with room under them.
+    expect(scrolledTo).toBe(18 + 300 + 120 + 12 - 400);
+    await scrollCard(scrolledTo!);
+    await drag(120);
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([{ answer: "choice", choiceId: "night" }]);
+  });
+
+  test("with choices taller than the card, a swipe right brings up the one it would send", async () => {
+    await open("choose");
+    await layOut(
+      200,
+      [300, 400],
+      [
+        [0, 48],
+        [340, 60],
+      ],
+    );
+    await tap(`${NIGHT}, About 30 people online`);
+    await drag(120);
+    expect(scrolledTo).toBe(18 + 300 + 340 + 60 + 12 - 200);
+    // Scrolled past on the way counts: it has been there.
+    await scrollCard(scrolledTo!);
+    await scrollCard(0);
+    await drag(120);
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([{ answer: "choice", choiceId: "night" }]);
+  });
+
+  const REWRITTEN = "Now, and delete the old one";
+  const rewrite = (body: string) =>
+    change("move", {
+      body,
+      suggestedChoiceId: "night",
+      choices: [
+        { id: "sun", label: "Sunday at 06:00" },
+        { id: "night", label: REWRITTEN },
+      ],
+    });
+  const ROWS: [number, number][] = [
+    [0, 48],
+    [56, 64],
+  ];
+
+  test("a choice the agent rewrote and moved off the screen isn't sent before it has been there", async () => {
+    await open("choose");
+    await layOut(400, [100, 120], ROWS);
+    await flush(1_000);
+    await rewrite("Everything is down for forty minutes. ".repeat(20));
+    expect(topCard().textContent).toContain(REWRITTEN);
+    // Drawn, but the rows have yet to say that they are further down now.
+    await layOut(400, [900, 120], ROWS);
+    await flush(1_000);
+    await drag(120);
+    await flush(6_000);
+    expect(fixture.answers).toEqual([]);
+    expect(scrolledTo).toBe(18 + 900 + 120 + 12 - 400);
+    await scrollCard(scrolledTo!);
+    await flush(1_000);
+    await drag(120);
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([{ answer: "choice", choiceId: "night" }]);
+  });
+
+  test("a choice the agent rewrote where it stood can be sent, though its row never says so", async () => {
+    await open("choose");
+    await layOut(400, [100, 120], ROWS);
+    await flush(1_000);
+    await rewrite("Everything is down for forty minutes.");
+    expect(topCard().textContent).toContain(REWRITTEN);
+    await flush(1_000);
+    await drag(120);
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([{ answer: "choice", choiceId: "night" }]);
   });
 
   test("written words are sent as they are, and stay on the card until then", async () => {
@@ -975,7 +1159,7 @@ describe("the stack of decision cards on a phone", () => {
     await open("answered-elsewhere");
     await tap("Merge");
     await flush(6_000);
-    await tap("Pick What's left");
+    await tap("What's left");
     await flush(6_000);
     const next = store.getSnapshot().lost[1]!;
     expect(next.asked.title).toBe(USAGE);
@@ -1053,9 +1237,9 @@ describe("the stack of decision cards on a phone", () => {
     await measured(page().parentElement!, 540);
     expect(page().getAttribute("data-scrolls")).toBe("");
     // It moved, so a press meant for what stood there before doesn't answer it.
-    await tapNow("Pick What's left");
+    await tapNow("What's left");
     expect(topCard().textContent).toContain(USAGE);
-    await tap("Pick What's left");
+    await tap("What's left");
     expect(topCard().textContent).not.toContain(USAGE);
     expect(text()).toContain(LOST);
 
@@ -1076,14 +1260,14 @@ describe("the stack of decision cards on a phone", () => {
         pan.onEnd({ absoluteX: 360, velocityX: 0 }, true);
       });
     await flush(DECISION_CARD_ARRIVES_MS + DECISION_CARD_IN_PLACE_MS - 100);
-    await tapNow("Pick What's left");
+    await tapNow("What's left");
     await act(async () => pan.onBegin({ absoluteX: 200, velocityX: 0 }));
     // The finger came down too early, whenever it is lifted.
     await flush(1_000);
     await swipe();
     expect(topCard().textContent).toContain(USAGE);
-    expect(button("Pick What's left")!.disabled).toBe(false);
-    await tapNow("Pick What's left");
+    expect(button("What's left")!.disabled).toBe(false);
+    await tapNow("What's left");
     expect(topCard().textContent).not.toContain(USAGE);
   });
 
@@ -1130,7 +1314,10 @@ describe("questions and approvals in the stack on a phone", () => {
   test("a question is answered on its card, and its chat gets the answer", async () => {
     await open("question");
     expect(topCard().textContent).toContain(SERVER);
+    // Nothing is picked or written, so there is nothing to send.
+    expect(button("Send answer")!.disabled).toBe(true);
     await tap("The small one");
+    expect(button("Send answer")!.disabled).toBe(false);
     await tap("Send answer");
     expect(topCard().textContent).toContain(MERGE);
     expect(text()).toContain("You: The small one");
@@ -1139,6 +1326,31 @@ describe("questions and approvals in the stack on a phone", () => {
     await flush(6_000);
     expect(fixture.chatAnswers).toMatchObject([{ outcome: "answered" }]);
     expect(fixture.answers).toEqual([]);
+  });
+
+  test("where several may be picked and none has to be, none of them is an answer too", async () => {
+    await open("several");
+    expect(button("Send answer")).toBeUndefined();
+    await tap("Search");
+    expect(button("None of these")).toBeUndefined();
+    expect(button("Send answer")!.disabled).toBe(false);
+    await tap("Search");
+    await tap("None of these");
+    expect(text()).toContain("You: None of these");
+    await flush(6_000);
+    expect(fixture.chatAnswers).toEqual([{ outcome: "answered", answers: [] }]);
+  });
+
+  test("a choice's whole text stands on its card, not in a box that scrolls", async () => {
+    await open("texts");
+    const last = [...topCard().querySelectorAll<HTMLElement>("span")].find((each) =>
+      each.textContent?.startsWith("Hi,\n\nThe hall is closed from 4 to 8 January while the floor"),
+    );
+    expect(last).toBeDefined();
+    const box = [...topCard().querySelectorAll<HTMLElement>("div")].filter(
+      (each) => each.style.maxHeight === "160px",
+    );
+    expect(box).toEqual([]);
   });
 
   test("Undo brings the question back as it was, and nothing is sent", async () => {
@@ -1324,6 +1536,75 @@ describe("questions and approvals in the stack on a phone", () => {
     ]);
   });
 
+  const NEEDS_GMAIL = {
+    connectionId: "connection-1",
+    providerDomain: "gmail.googleapis.com",
+    scopes: ["https://www.googleapis.com/auth/gmail.compose"],
+    consent: "Google" as const,
+    product: "Gmail",
+    capability: "",
+  };
+  const MY_VERSION = [{ decision: "approve", edits: { fields: { body: [{ text: MINE }] } } }];
+
+  test("access allowed in the chat isn't asked for again, and the person's version is what goes out", async () => {
+    let allowed = false;
+    await openApproval((client) => {
+      const read = client.getToolActionReview.bind(client);
+      client.getToolActionReview = async (...asked) => ({
+        ...(await read(...asked)),
+        ...(allowed ? {} : { accessNeeded: NEEDS_GMAIL }),
+      });
+    });
+    await tap("Edit");
+    await actRun(() => typed!(MINE));
+    await tap(APPROVE);
+    await flush(600);
+    expect(opened).toEqual([fixtureId("approval")]);
+    expect(fixture.chatAnswers).toEqual([]);
+    // Back from the chat: the stack stood behind it all along.
+    allowed = true;
+    await tap(APPROVE);
+    await flush(6_000);
+    expect(opened).toHaveLength(1);
+    expect(fixture.chatAnswers).toMatchObject(MY_VERSION);
+  });
+
+  test("a version that couldn't be sent goes out as it was written when it is sent again", async () => {
+    await openApproval();
+    await tap("Edit");
+    await actRun(() => typed!(MINE));
+    await tap(APPROVE);
+    fixture.setOnline(false);
+    await flush(7_000);
+    expect(fixture.chatAnswers).toEqual([]);
+    fixture.setOnline(true);
+    await actRun(() => store.show(fixtureId("approval")));
+    await flush(600);
+    // The review couldn't be read either while the phone was offline.
+    await tap("Try again");
+    await flush(600);
+    expect(topCard().textContent).toContain("Three months, please.");
+    await tap(APPROVE);
+    await flush(6_000);
+    expect(fixture.chatAnswers).toMatchObject(MY_VERSION);
+  });
+
+  test("approving while the review can't be read never sends the agent's version instead", async () => {
+    await openApproval();
+    await tap("Edit");
+    await actRun(() => typed!(MINE));
+    await tap(APPROVE);
+    fixture.setOnline(false);
+    await flush(7_000);
+    fixture.setOnline(true);
+    await actRun(() => store.show(fixtureId("approval")));
+    await flush(600);
+    expect(topCard().textContent).toContain("Couldn't load the summary");
+    await tap("Approve");
+    await flush(6_000);
+    expect(fixture.chatAnswers).toMatchObject(MY_VERSION);
+  });
+
   test("on Android, Back never throws words on an approval away", async () => {
     platform = "android";
     await openApproval();
@@ -1405,7 +1686,7 @@ describe("questions and approvals in the stack on a phone", () => {
 
     await changeIt();
     await tap("Session");
-    await tap("Pick Session");
+    await tap("Session");
     expect(topCard().textContent).toContain(MERGE);
     await flush(6_000);
     const session = chosen.choices.find((each) => each.label === "Session")!;
@@ -1493,6 +1774,54 @@ describe("a card whose middle the agent drew, on a phone", () => {
         fieldsSaid: "Deposit 60,000 (40%)",
       }),
     ]);
+  });
+
+  test("choices under the page count as seen where they stand once it is drawn", async () => {
+    await open("choose");
+    const { id, title } = store.getSnapshot().current!;
+    await change(id, { html: "<p>Both, on a line of time</p>", suggestedChoiceId: "night" });
+    const choices = () => topCard().querySelector('[data-role="radiogroup"]')!;
+    const stand = async (y: number) => {
+      const tellLayout = (node: Element, top: number, height: number) =>
+        layouts.get(node)!({ nativeEvent: { layout: { width: 326, y: top, height } } });
+      await actRun(() => {
+        tellLayout(choices().closest("[data-scroller]")!.firstElementChild!, 0, 400);
+        tellLayout(choices(), 0, 120);
+        choices()
+          .querySelectorAll('[data-role="radio"]')
+          .forEach((row, index) => tellLayout(row, index * 56, 48));
+        tellLayout(choices().parentElement!, y, 300);
+      });
+    };
+    // Hidden just under the title for as long as the page is on its way.
+    await stand(60);
+    await flush(1_500);
+    await actRun(() => page(title).tell({ type: "opengeni.card.height", height: 500 }));
+    await actRun(() =>
+      page(title).tell({ type: "opengeni.card.controls", problem: null, controls: [] }),
+    );
+    await stand(574);
+    await flush(1_000);
+    await drag(120);
+    await flush(6_000);
+    expect(fixture.answers).toEqual([]);
+    expect(scrolledTo).toBe(18 + 574 + 120 + 12 - 400);
+    await actRun(() => scrolls.get(topCard().querySelector("[data-scroller]")!)!(scrolledTo!));
+    await flush(1_000);
+    await drag(120);
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([{ answer: "choice", choiceId: "night" }]);
+  });
+
+  test("where only words can answer, what the controls say goes with those", async () => {
+    await open("drawn-deposit");
+    await change("deposit", { wordsOnly: true, yesLabel: "Yes" });
+    await tell({ type: "opengeni.card.height", height: 158 });
+    await tell(share("40", "60,000 (40%)"));
+    expect(button("Yes")).toBeUndefined();
+    expect(text()).not.toContain("Goes with");
+    await tap("Your answer");
+    expect(text()).toContain("Goes with your answer: Deposit 60,000 (40%)");
   });
 
   test("what stood there when the finger came down is what goes along", async () => {

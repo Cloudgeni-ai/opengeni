@@ -75,17 +75,20 @@ const MAX_HEIGHT = 220;
 export function MeetingImageRow({
   entry,
   label,
+  heading = formatClock(entry.positionMilliseconds),
   onOpen,
   onRetry,
   onRemove,
 }: {
   entry: MeetingViewImage;
   label: string;
+  /** Above the picture; its time in the meeting by default. */
+  heading?: string;
   onOpen: (() => void) | null;
-  /** Send a failed photo again. */
-  onRetry: (imageId: string) => void;
-  /** Delete a failed photo from the phone. */
-  onRemove: (imageId: string) => void;
+  /** Send a failed photo again; without it that isn't offered. */
+  onRetry?: ((imageId: string) => void) | undefined;
+  /** Delete a failed photo from the phone; without it that isn't offered. */
+  onRemove?: ((imageId: string) => void) | undefined;
 }) {
   const msg = useOpenGeniText();
   const theme = useNativeTimelineTheme();
@@ -97,7 +100,7 @@ export function MeetingImageRow({
   const height = (entry.kind === "image" ? entry.image.height : entry.photo.height) ?? 3;
   const scale = Math.min(MAX_WIDTH / width, MAX_HEIGHT / height);
   const caption = entry.kind === "image" ? meetingImageCaption(entry.image.context) : null;
-  const askToRemove = (imageId: string) =>
+  const askToRemove = (imageId: string, remove: (imageId: string) => void) =>
     Alert.alert(
       msg("native.meetings.photos.removeThisPhoto"),
       msg("native.meetings.photos.itIsOnlyOnThisPhone"),
@@ -106,7 +109,7 @@ export function MeetingImageRow({
         {
           text: msg("native.presentation.remove"),
           style: "destructive",
-          onPress: () => onRemove(imageId),
+          onPress: () => remove(imageId),
         },
       ],
     );
@@ -122,7 +125,7 @@ export function MeetingImageRow({
             fontVariant: ["tabular-nums"],
           }}
         >
-          {formatClock(entry.positionMilliseconds)}
+          {heading}
         </Text>
         {caption ? (
           <Text
@@ -180,19 +183,23 @@ export function MeetingImageRow({
           </View>
         ) : null}
       </Pressable>
-      {failed ? (
+      {failed && (onRetry || onRemove) ? (
         <View style={{ flexDirection: "row", gap: 8 }}>
-          <Button
-            label={msg("native.timeline.messages.retry")}
-            accessibilityLabel={`${msg("native.timeline.messages.retry")}: ${label}`}
-            onPress={() => onRetry(failed.imageId)}
-          />
-          <Button
-            label={msg("native.presentation.remove")}
-            accessibilityLabel={`${msg("native.presentation.remove")}: ${label}`}
-            variant="ghost"
-            onPress={() => askToRemove(failed.imageId)}
-          />
+          {onRetry && !failed.unreadable ? (
+            <Button
+              label={msg("native.timeline.messages.retry")}
+              accessibilityLabel={`${msg("native.timeline.messages.retry")}: ${label}`}
+              onPress={() => onRetry(failed.imageId)}
+            />
+          ) : null}
+          {onRemove ? (
+            <Button
+              label={msg("native.presentation.remove")}
+              accessibilityLabel={`${msg("native.presentation.remove")}: ${label}`}
+              variant="ghost"
+              onPress={() => askToRemove(failed.imageId, onRemove)}
+            />
+          ) : null}
         </View>
       ) : null}
     </View>

@@ -5,6 +5,7 @@
 // Where a person has decision cards, the Inbox is their stack of cards, and
 // what isn't a card yet is one click away (`view=more`).
 import {
+  inboxUrgentNote,
   openGeniConsolePath,
   type BillingCreditNotification,
   type InboxEntry,
@@ -29,6 +30,7 @@ import {
   ArrowRightIcon,
   ArrowUpRightIcon,
   BellIcon,
+  BellRingIcon,
   CheckIcon,
   ChevronRightIcon,
   InboxIcon,
@@ -293,16 +295,32 @@ function CardsInbox(props: {
         })
       }
       actions={<InboxSettingsButton workspaceId={workspaceId} />}
-      above={<MoreInInbox workspaceId={workspaceId} count={count} updates={updates} />}
+      above={
+        <MoreInInbox
+          workspaceId={workspaceId}
+          count={count}
+          updates={updates}
+          urgent={(data && inboxUrgentNote(data.items)?.title) ?? null}
+        />
+      }
       moreWaiting={count > 0}
     />
   );
 }
 
 /** What waits or is new outside the stack; nothing shows when there is none. */
-function MoreInInbox(props: { workspaceId: string; count: number; updates: number }) {
-  const { count, updates } = props;
+function MoreInInbox(props: {
+  workspaceId: string;
+  count: number;
+  updates: number;
+  /** An unread note that can't wait: its title stands here instead of "New updates". */
+  urgent: string | null;
+}) {
+  const { count, updates, urgent } = props;
   if (count === 0 && updates === 0) return null;
+  const more =
+    count === 0 ? null : count === 1 ? "1 more thing needs you" : `${count} more things need you`;
+  const Bell = urgent ? BellRingIcon : BellIcon;
   return (
     <Link
       to="/workspaces/$workspaceId/inbox"
@@ -310,16 +328,15 @@ function MoreInInbox(props: { workspaceId: string; count: number; updates: numbe
       search={{ view: "more" }}
       className={cn(
         "mb-2.5 flex min-h-11 items-center gap-2.5 rounded-[14px] bg-surface-2 px-3.5 py-2 text-[14px] leading-[19px] no-underline transition-colors duration-[120ms] hover:bg-surface-3",
-        count > 0 ? "font-medium text-fg" : "text-fg-muted",
+        urgent || count > 0 ? "font-medium text-fg" : "text-fg-muted",
       )}
     >
-      <BellIcon aria-hidden="true" className="size-4 shrink-0" />
+      <Bell aria-hidden="true" className={cn("size-4 shrink-0", urgent && "text-status-waiting")} />
       <span className="min-w-0 flex-1">
-        {count === 0
-          ? "New updates"
-          : count === 1
-            ? "1 more thing needs you"
-            : `${count} more things need you`}
+        <span className="line-clamp-2 break-words">{urgent ?? more ?? "New updates"}</span>
+        {urgent && more ? (
+          <span className="block text-[13px] leading-[18px] font-normal text-fg-muted">{more}</span>
+        ) : null}
       </span>
       <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-fg-muted" />
     </Link>

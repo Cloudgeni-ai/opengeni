@@ -100,12 +100,12 @@ jobs:
           browsers: chromium firefox webkit
 
       - name: Run exactly the impacted E2E tests
-        timeout-minutes: 13
+        timeout-minutes: 16
         run: >-
           bun scripts/ci/profile-command.ts
           --name e2e-${{ matrix.number }}
           --output ci-profile/e2e-${{ matrix.number }}.json
-          --timeout-seconds 720
+          --timeout-seconds 900
           -- bun scripts/ci/run-test-shard.ts --plan impact-plan.json --tier e2e
           --shard ${{ matrix.index }} --shards ${{ matrix.total }}
           --file-profile ci-profile/e2e-${{ matrix.number }}-files.json

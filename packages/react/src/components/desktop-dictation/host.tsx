@@ -75,6 +75,8 @@ type Current = {
   declined: boolean;
   /** Speech the app kept, transcribed again rather than recorded. */
   again: boolean;
+  /** The recording ended early, so its text may miss the rest. */
+  cutShort?: boolean;
 };
 
 /** What the next render starts: a recording, or kept speech to transcribe. */
@@ -135,14 +137,20 @@ export function DesktopDictationHost(props: DesktopDictationHostProps): null {
     enabled: voiceInput?.enabled ?? false,
     // The text goes to the app, never into a draft here.
     value: "",
+    onCutShort: () => {
+      if (current.current) current.current.cutShort = true;
+    },
     setValue: (text) => {
       const active = current.current;
       if (!active) return;
+      const notice = active.cutShort
+        ? { notice: t("composerTranscriptionControl.recordingCutShort") }
+        : {};
       current.current = null;
       const audio = kept.current?.id === active.id ? kept.current.audio : null;
       kept.current = null;
       if (!audio) {
-        report({ dictationId: active.id, phase: "done", text });
+        report({ dictationId: active.id, phase: "done", text, ...notice });
         return;
       }
       void audio.then((speech) =>
@@ -150,6 +158,7 @@ export function DesktopDictationHost(props: DesktopDictationHostProps): null {
           dictationId: active.id,
           phase: "done",
           text,
+          ...notice,
           ...(speech ? { audio: speech } : {}),
         }),
       );

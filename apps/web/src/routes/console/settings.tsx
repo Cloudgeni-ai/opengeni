@@ -191,7 +191,7 @@ function AuditLog() {
           })}
         </RowList>
         {log.moreError ? (
-          <ConsoleLoadError error={log.moreError} onRetry={() => void log.loadMore()} />
+          <ConsoleLoadError error={log.moreError} onRetry={() => log.loadMore()} />
         ) : log.nextCursor ? (
           <div className="flex justify-center">
             <Button

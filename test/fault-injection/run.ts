@@ -418,13 +418,15 @@ async function main(): Promise<number> {
     let settledAt: number | null = null;
     // The bound runs from the end of faults, or from the last open timer's
     // deadline when that is later (a timer may start late: its turn waited),
-    // or from the expiry of a job a killed worker still holds.
+    // or from the expiry of a job a killed worker still holds, or from the
+    // time the last run-once job is due.
     for (;;) {
       const settleDeadline =
         Math.max(
           faultsStoppedAt,
           await checker.openWaitDeadline().catch(() => 0),
           await checker.activeJobExpiry().catch(() => 0),
+          checker.onceJobDeadline(),
         ) + settleBoundMs;
       if (Date.now() >= settleDeadline) break;
       const pending = await checker.checkStuck(0, false);

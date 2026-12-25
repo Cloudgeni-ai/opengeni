@@ -8,6 +8,7 @@ import {
   LockKeyholeIcon,
   Maximize2Icon,
   RefreshCwIcon,
+  Trash2Icon,
 } from "lucide-react";
 import { useAppContext } from "../app-context";
 import { useNavigate } from "../lib/navigation";
@@ -33,6 +34,8 @@ import {
 import { userErrorText } from "../../ui/api-error";
 import { saveRetainedArtifact } from "../lib/retained-artifact-download";
 import {
+  DELETED_FILE_PRESENTATION,
+  isDeletedFileLoadError,
   isPrivateFileLoadError,
   retainedArtifactLoadErrorPresentation,
 } from "../lib/retained-artifact-load-error";
@@ -103,6 +106,7 @@ export function RetainedFileView({
     artifact?: RetainedArtifactReference | undefined;
     filename?: string | undefined;
     failed?: boolean | undefined;
+    deleted?: boolean | undefined;
   } | null>(null);
   useEffect(() => {
     let current = true;
@@ -118,8 +122,9 @@ export function RetainedFileView({
         const own = file?.id === artifactId && file.workspaceId === workspaceId ? file : undefined;
         setState({ key, client, artifact, filename: own?.filename });
       })
-      .catch(() => {
-        if (current) setState({ key, client, failed: true });
+      .catch((error: unknown) => {
+        if (current)
+          setState({ key, client, failed: true, deleted: isDeletedFileLoadError(error) });
       });
     return () => {
       current = false;
@@ -137,6 +142,12 @@ export function RetainedFileView({
     return (
       <p role="status" className="p-4 text-sm text-og-fg-muted">
         Loading…
+      </p>
+    );
+  if (loaded.deleted)
+    return (
+      <p role="status" className="p-4 text-sm text-og-fg-muted">
+        {DELETED_FILE_PRESENTATION.title}. {DELETED_FILE_PRESENTATION.description}
       </p>
     );
   if (!loaded.artifact)
@@ -486,11 +497,14 @@ function RetainedArtifactLoadError({ error, onRetry }: { error: Error; onRetry: 
   // Someone else's Only me file is not a failure: it is private, and its
   // owner can share it. Nothing about the file itself is shown.
   const privateFile = isPrivateFileLoadError(error);
+  const deletedFile = isDeletedFileLoadError(error);
+  const calm = privateFile || deletedFile;
   return (
     <Notice
-      tone={privateFile ? "info" : "failed"}
-      live={privateFile ? "polite" : "assertive"}
+      tone={calm ? "info" : "failed"}
+      live={calm ? "polite" : "assertive"}
       {...(privateFile ? { icon: <LockKeyholeIcon className="size-4" aria-hidden /> } : {})}
+      {...(deletedFile ? { icon: <Trash2Icon className="size-4" aria-hidden /> } : {})}
       title={presentation.title}
       actionLayout="responsive"
       action={

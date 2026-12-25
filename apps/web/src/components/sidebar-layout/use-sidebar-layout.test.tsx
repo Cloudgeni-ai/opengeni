@@ -75,6 +75,37 @@ describe("useSidebarLayout", () => {
     }
   });
 
+  test("reading again reports when the read is done, so Try again can show it", async () => {
+    const answer = deferred<SidebarLayoutResponse>();
+    let reads = 0;
+    context.client = {
+      getSidebarLayout: mock(async () => {
+        reads += 1;
+        if (reads === 1) throw new Error("synthetic failure");
+        return answer.promise;
+      }),
+    };
+    const hook = await renderHook(() => useSidebarLayout("w"), {});
+    try {
+      await flush();
+      expect(hook.result.current.layout).toBeNull();
+      let done = false;
+      let read!: Promise<unknown>;
+      await actRun(() => {
+        read = Promise.resolve(hook.result.current.reload()).then(() => (done = true));
+      });
+      await flush();
+      expect(done).toBe(false);
+      await actRun(async () => {
+        answer.resolve(layout("again", 1, 0));
+        await read;
+      });
+      expect(labels(hook.result.current.layout)).toEqual(["again"]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("queued changes go one at a time, each made from what the one before saved", async () => {
     const answers = [deferred<SidebarLayoutResponse>(), deferred<SidebarLayoutResponse>()];
     let call = 0;

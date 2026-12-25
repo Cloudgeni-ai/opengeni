@@ -15,8 +15,11 @@ type Measured = {
   ) => void;
 } | null;
 
-export function useCaretInView(page: RefObject<ComponentRef<typeof View> | null>, calm: boolean) {
-  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
+export function useCaretInView(
+  page: RefObject<ComponentRef<typeof View> | null>,
+  scroll: RefObject<ComponentRef<typeof ScrollView> | null>,
+  calm: boolean,
+) {
   const scrolled = useRef(0);
   const caret = useRef<DecisionCardCaret | null>(null);
   const [writing, setWriting] = useState(false);
@@ -35,7 +38,7 @@ export function useCaretInView(page: RefObject<ComponentRef<typeof View> | null>
         view?.scrollTo({ y: Math.max(0, scrolled.current + by), animated: !calm });
       });
     });
-  }, [calm, page]);
+  }, [calm, page, scroll]);
   const onCaret = useCallback(
     (now: DecisionCardCaret | null) => {
       caret.current = now;
@@ -44,5 +47,5 @@ export function useCaretInView(page: RefObject<ComponentRef<typeof View> | null>
     },
     [follow],
   );
-  return { scroll, scrolled, writing, follow, onCaret };
+  return { scrolled, writing, follow, onCaret };
 }

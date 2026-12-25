@@ -238,6 +238,11 @@ describe("Slack API-backed personal OAuth", () => {
       await provider.callback(second.state);
       const secondAccount = (await provider.read(second.attempt.id)).account;
       expect(secondAccount.id).not.toBe(firstAccount.id);
+      // A finished sign-in names whose account it is, not the service's address.
+      expect([firstAccount.label, secondAccount.label]).toEqual([
+        "member · Internal",
+        "member · Community",
+      ]);
       const accounts = await listConnectionsMetadata(
         client.db,
         provider.identity.personalWorkspaceId,

@@ -18,7 +18,8 @@ import { dropSiteSqlDatabases } from "./site-sql/manage";
  * stored files. The deletion transaction records them in
  * `workspace_deletion_cleanup_outbox`. The request that deleted the workspace
  * removes the ones it claimed (Site SQL, app package and Site Data files) right
- * after the commit; a pump removes the rest and retries what failed.
+ * after the commit; a pump removes the rest and retries what failed. The pump
+ * also removes the stored copy of a file a person deleted from Artifacts.
  */
 
 type WorkspaceDeletionCleanupDependencies = {
@@ -263,7 +264,7 @@ export async function processWorkspaceDeletionCleanupClaims(
       const attempts = new Map(group.map((claim) => [claim.id, claim.attemptCount]));
       for (const failure of outcome.failed)
         onRetryAt?.(Date.now() + retryMs(attempts.get(failure.id) ?? 1));
-      deps.observability?.warn("A deleted workspace's objects will be removed later", {
+      deps.observability?.warn("Deleted stored objects will be removed later", {
         workspaceId: first.workspaceId,
         failed: outcome.failed.length,
         firstError: outcome.failed[0]!.error,

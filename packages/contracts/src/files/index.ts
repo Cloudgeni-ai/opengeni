@@ -12,6 +12,7 @@ export {
   CompleteFileUploadResponse,
   UpdateFileVisibilityResponse,
   UpdateFileReachResponse,
+  DeleteFileResponse,
   FileDownloadUrlResponse,
 } from "./files";
 export {

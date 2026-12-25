@@ -38,6 +38,7 @@ const client = {
 
 const {
   ConsoleContext,
+  ConsoleLoadError,
   invalidateConsoleReads,
   useConsolePagedRead,
   useConsoleQuery,
@@ -526,5 +527,39 @@ describe("Console reads keep what is right to keep", () => {
     });
     await wait(0);
     expect(latest!.items).toEqual(["z"]);
+  });
+
+  test("Try again answers the click until a failed list is read again", async () => {
+    clearSharedQueries(readClient);
+    let reads = 0;
+    let fail: (() => void) | null = null;
+    function List() {
+      const paged = useConsolePagedRead(
+        "failing",
+        [],
+        async () => {
+          reads += 1;
+          if (reads > 1) await new Promise<void>((resolve) => (fail = resolve));
+          throw new Error("synthetic failure");
+        },
+        { items: () => [] as string[], next: () => null },
+      );
+      return paged.first.error
+        ? createElement(ConsoleLoadError, { error: paged.first.error, onRetry: paged.first.reload })
+        : null;
+    }
+    await render(createElement(List));
+    const button = () =>
+      [...document.querySelectorAll("button")].find((each) =>
+        /^Try(ing)? again/.test(each.textContent ?? ""),
+      )!;
+    expect(button().textContent).toBe("Try again");
+    await act(async () => button().click());
+    await wait(450);
+    expect(reads).toBe(2);
+    expect(button().textContent).toBe("Trying again…");
+    await act(async () => fail!());
+    await wait(0);
+    expect(button().textContent).toBe("Try again");
   });
 });

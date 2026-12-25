@@ -12,7 +12,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useOpenGeni, type ClientOverride } from "../provider";
 import { sandboxAcceptsLiveIo } from "../lib/sandbox-liveness";
-import { desktopStreamIsLive } from "../lib/live-desktop-streams";
+import { desktopStreamSilentInMs } from "../lib/live-desktop-streams";
 import { terminalCanAcquirePty } from "../lib/terminal-capability";
 import { normalizeError } from "../lib/error-message";
 import { usePageLiveActivity } from "./internal";
@@ -380,6 +380,7 @@ export function useSessionCapabilities(
     let idleDrainMs: number | null = null;
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
     let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
+    let silenceTimer: ReturnType<typeof setTimeout> | null = null;
     const renewalTimers: Partial<Record<RenewedPlane, ReturnType<typeof setTimeout>>> = {};
     terminalRetryRef.current = { active: false, wanted: false };
     let localViewerId: string | null = null;
@@ -396,9 +397,11 @@ export function useSessionCapabilities(
     const clearTimers = () => {
       if (pollTimer !== null) clearTimeout(pollTimer);
       if (heartbeatTimer !== null) clearTimeout(heartbeatTimer);
+      if (silenceTimer !== null) clearTimeout(silenceTimer);
       for (const timer of Object.values(renewalTimers)) clearTimeout(timer);
       pollTimer = null;
       heartbeatTimer = null;
+      silenceTimer = null;
     };
 
     const settle = (caps: SessionCapabilities) => {
@@ -431,8 +434,23 @@ export function useSessionCapabilities(
     // answers alive:false. Attaching again would replace a running desktop stream
     // with a new one. A renewal checks the same access an attach does, so only a
     // stream the server renews is kept.
-    const desktopStillRunning = () =>
-      desktopStreamUrl !== null && !personIsAway() && desktopStreamIsLive(desktopStreamUrl);
+    const desktopSilentInMs = () =>
+      desktopStreamUrl === null || personIsAway() ? 0 : desktopStreamSilentInMs(desktopStreamUrl);
+
+    // A stream that froze just before the heartbeat still looks live to it, so look
+    // once more when its last frame is too old instead of at the next heartbeat.
+    const reacquireUnlessRunning = () => {
+      const silentInMs = desktopSilentInMs();
+      if (silentInMs === 0) {
+        reacquire();
+        return;
+      }
+      if (silenceTimer !== null) clearTimeout(silenceTimer);
+      silenceTimer = setTimeout(() => {
+        silenceTimer = null;
+        if (!cancelled && localViewerId && desktopSilentInMs() === 0) reacquire();
+      }, silentInMs + 100);
+    };
 
     const startHeartbeat = (caps: SessionCapabilities) => {
       if (!localViewerId || heartbeatTimer !== null) return;
@@ -450,9 +468,7 @@ export function useSessionCapabilities(
             .then((res) => {
               // alive:false ⇒ the holder was reaped or the epoch moved under us;
               // re-negotiate to re-acquire against the new owner.
-              if (!res.alive && !cancelled && !desktopStillRunning()) {
-                reacquire();
-              }
+              if (!res.alive && !cancelled) reacquireUnlessRunning();
             })
             .catch((cause) => {
               if (cancelled) return;

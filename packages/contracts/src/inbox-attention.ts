@@ -93,3 +93,21 @@ export function inboxBadgeCount(attention: InboxAttention): number {
 export function inboxHasUpdates(attention: InboxAttention): boolean {
   return attention.updates > 0;
 }
+
+/**
+ * The newest unread note an agent called time-sensitive, or null. Where updates
+ * stand behind one row, this one shows its title there: it can't wait for the
+ * person to look through them.
+ */
+export function inboxUrgentNote<
+  Entry extends AttentionEntry & { urgency?: string | undefined; createdAt: string },
+>(entries: Iterable<Entry>, now: number = Date.now()): Entry | null {
+  let newest: Entry | null = null;
+  for (const entry of entries) {
+    if (entry.kind !== "notification" || entry.urgency !== "time_sensitive") continue;
+    if (!entry.unread || (entry.needsYou ?? inboxEntryNeedsYou(entry))) continue;
+    if (entry.snoozedUntil !== null && Date.parse(entry.snoozedUntil) > now) continue;
+    if (!newest || Date.parse(entry.createdAt) > Date.parse(newest.createdAt)) newest = entry;
+  }
+  return newest;
+}

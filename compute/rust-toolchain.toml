@@ -3,6 +3,6 @@
 # Dependabot proposes each new Rust release as a pull request, which runs
 # Compute CI. Merge those: they also carry Rust's security fixes.
 [toolchain]
-channel = "1.100.1"
+channel = "1.101.0"
 components = ["rustfmt", "clippy"]
 targets = ["x86_64-unknown-linux-musl"]

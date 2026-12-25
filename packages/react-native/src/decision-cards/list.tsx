@@ -5,12 +5,12 @@ import {
   decisionCardCouldntWords,
   decisionCardLastWords,
   decisionCardPriority,
+  decisionCardListLine,
   decisionCardPriorityWords,
   decisionCardWhen,
   type DecisionStackSnapshot,
 } from "@opengeni/react/decision-cards-model";
 import { useOpenGeniText } from "@opengeni/react/messages";
-import { notificationPlainText } from "@opengeni/react/timeline-model";
 import type { DecisionCard } from "@opengeni/sdk";
 import { useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -230,7 +230,7 @@ export function DecisionCardList(props: {
                       key={card.id}
                       card={card}
                       current={card.id === stack.current?.id}
-                      line={card.ifYouWait ?? notificationPlainText(card.body)}
+                      line={decisionCardListLine(card)}
                       onPress={() => props.onShow(card)}
                     />
                   ))}

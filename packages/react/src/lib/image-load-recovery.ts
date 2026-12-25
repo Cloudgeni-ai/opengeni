@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { listenToPage } from "./page-listener";
 
 /**
  * Images (agent icons, avatars, logos, attachment thumbnails) that fail to
@@ -34,11 +35,11 @@ function syncListeners() {
     const onVisible = () => {
       if (!pageHidden()) wakeAll();
     };
-    window.addEventListener("online", wakeAll);
-    document.addEventListener("visibilitychange", onVisible);
+    const stopOnline = listenToPage(window, "online", wakeAll);
+    const stopVisibility = listenToPage(document, "visibilitychange", onVisible);
     detachListeners = () => {
-      window.removeEventListener("online", wakeAll);
-      document.removeEventListener("visibilitychange", onVisible);
+      stopOnline();
+      stopVisibility();
     };
   } else if (wakers.size === 0 && detachListeners) {
     detachListeners();

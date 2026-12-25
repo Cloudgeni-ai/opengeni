@@ -69,6 +69,7 @@ export const timelineMessages = {
   "machineInputDisplay.videoUpdatesCount_other": "{count} video updates",
   "machineInputDisplay.waitEnded": "Wait ended",
   "machineInputDisplay.waitsEndedCount_other": "{count} waits ended",
+  "markdown.artifactGone": "(deleted or not shared with you)",
   "markdown.artifactUnavailable": "(artifact unavailable)",
   "markdown.closeFindToShowThe": "Close Find to show the formatted message",
   "markdown.copyCode": "Copy code",

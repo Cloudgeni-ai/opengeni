@@ -147,6 +147,7 @@ export function CapabilitiesBody({
   const dialogs = useCapabilitiesDialogs({ workspaceCatalog, navigation });
   const {
     captureCatalogScroll,
+    rememberOpener,
     sheetOpenerRef,
     integrationOpenerRef,
     setSheetError,
@@ -300,8 +301,7 @@ export function CapabilitiesBody({
     });
   };
   const openIntegrationFrom = () => {
-    integrationOpenerRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    rememberOpener(integrationOpenerRef);
     captureCatalogScroll();
   };
   const allConnectionServices = mergeConnectionServices([
@@ -589,9 +589,7 @@ export function CapabilitiesBody({
   // snapshot until persisted); the add-custom flow passes it explicitly for a
   // just-created item whose row may not be in `items` yet.
   function openItem(item: CapabilityCatalogItem, registry = false, snapshotFallback = registry) {
-    const active = document.activeElement;
-    sheetOpenerRef.current =
-      active instanceof HTMLElement && active !== document.body ? active : null;
+    rememberOpener(sheetOpenerRef);
     setSheetError(null);
     captureCatalogScroll();
     setSelected({ id: item.id, registry, snapshotFallback, snapshot: item });

@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { type Database, rawRows, withSessionActivityRlsContext } from "../database";
+import { cardsTurnedOn } from "../decision-cards/read";
 
 /** The preview stops counting here and says there are more. */
 export const SESSION_ARCHIVE_PREVIEW_LIMIT = 1_000;
@@ -45,6 +46,10 @@ export async function countSessionsIdleFor(
               select 1 from session_goals g
               where g.workspace_id = s.workspace_id and g.session_id = s.id
                 and g.status = 'active' and s.status <> 'failed')
+            and not exists (
+              select 1 from decision_cards d join workspaces on workspaces.id = d.workspace_id
+              where d.workspace_id = s.workspace_id and d.session_id = s.id
+                and d.kind = 'decision' and d.state = 'waiting' and ${cardsTurnedOn})
             and not exists (
               select 1 from scheduled_tasks k
               where k.workspace_id = s.workspace_id and k.reusable_session_id = s.id

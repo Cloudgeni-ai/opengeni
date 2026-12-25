@@ -27,7 +27,7 @@ Size in o200k_base tokens, description and schema together:
 
 | Tool | Before | After |
 | --- | --- | --- |
-| `decision_card` | 2,025 | 2,192 |
+| `decision_card` | 2,080 | 2,247 |
 
 Cache: the schema changes for chats that already have the tool, once, at the release
 that brings it.

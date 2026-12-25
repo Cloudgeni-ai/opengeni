@@ -24,6 +24,7 @@ import {
   prepareBrowserSessionSuspend,
   type DbClient,
 } from "../src";
+import { dropCachedPlans } from "./helpers/owner-posture";
 
 // Six SECURITY DEFINER maintenance routines read and update every tenant's
 // rows. Under the owner posture docs/deployment.md describes (NOSUPERUSER
@@ -118,6 +119,7 @@ async function rolledBack<T>(body: (tx: postgres.TransactionSql) => Promise<T>):
   let result: T | undefined;
   await shared.admin
     .begin(async (tx) => {
+      await dropCachedPlans(tx);
       // The runtime's own protocol marker (lossless-json.ts); session reads need it.
       await tx`set local application_name = 'opengeni-lossless-v1-session-variable-sets-v1'`;
       await tx`set local role opengeni_app`;

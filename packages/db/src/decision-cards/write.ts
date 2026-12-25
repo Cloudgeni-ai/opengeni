@@ -1,9 +1,10 @@
-import type {
-  DecisionCardAnswerKind,
-  DecisionCardAssumed,
-  DecisionCardDraft,
-  DecisionCardPriority,
-  DecisionCardPriorityReason,
+import {
+  type DecisionCardAnswerKind,
+  type DecisionCardAssumed,
+  type DecisionCardDraft,
+  type DecisionCardPriority,
+  type DecisionCardPriorityReason,
+  decisionCardContentOf,
 } from "@opengeni/contracts";
 import { and, desc, eq, inArray, isNotNull, notInArray, or, sql } from "drizzle-orm";
 import { type Database, rawRows, withWorkspaceSubjectRls } from "../database";
@@ -195,7 +196,8 @@ export async function postDecisionCardInTransaction(
 ): Promise<{ revision: number; alerted: string[] }> {
   const now = input.now ?? new Date();
   const deciders = [...new Set(input.deciders)].sort();
-  const { kind, title, decideBy, ...content } = input.draft;
+  const { kind, title, decideBy } = input.draft;
+  const content = decisionCardContentOf(input.draft);
   const assumeAt = content.assume?.at === undefined ? null : new Date(content.assume.at);
   const deadline = decideBy === null ? null : new Date(decideBy);
   const values = {
@@ -531,6 +533,38 @@ export async function settleDecisionCardInTransaction(
     .set({ state: "answered", answerId: input.answerId, settledAt: now, updatedAt: now })
     .where(cardIs(input, input.cardId));
   await closePlaces(tx, input, input.cardId, now);
+}
+
+/**
+ * Take several waiting cards back, each at the revision that was read. False,
+ * with nothing changed, when one of them moved on. All cards are locked before
+ * any stack, as everywhere else.
+ */
+export async function withdrawDecisionCardsInTransaction(
+  tx: Database,
+  scope: DecisionCardScope,
+  cards: readonly { id: string; revision: number }[],
+  because: string,
+): Promise<boolean> {
+  const ids = cards.map((card) => card.id);
+  const locked = await tx
+    .select({ id: decisionCards.id, revision: decisionCards.revision })
+    .from(decisionCards)
+    .where(
+      and(
+        eq(decisionCards.workspaceId, scope.workspaceId),
+        inArray(decisionCards.id, ids),
+        eq(decisionCards.state, "waiting"),
+      ),
+    )
+    .orderBy(decisionCards.id)
+    .for("update");
+  const revisions = new Map(locked.map((card) => [card.id, card.revision]));
+  if (!cards.every((card) => revisions.get(card.id) === card.revision)) return false;
+  await lockStacksOf(tx, scope, ids);
+  for (const cardId of ids)
+    await withdrawDecisionCardInTransaction(tx, { ...scope, cardId, because });
+  return true;
 }
 
 /**

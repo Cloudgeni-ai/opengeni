@@ -27,6 +27,8 @@ export const DECISION_CARDS_FIXTURE_SCENARIOS = [
   "one",
   // Two choices, and the agent suggests neither.
   "choose",
+  // Two that only the person's own words can answer; the second can be turned down.
+  "words",
   "long",
   "empty",
   "loading",
@@ -41,6 +43,10 @@ export const DECISION_CARDS_FIXTURE_SCENARIOS = [
   "everything",
   "question",
   "confirm",
+  // Three whole texts to choose between, more than the card can show at once.
+  "texts",
+  // Several may be picked, and none has to be.
+  "several",
   "questions",
   "secret",
   "approval",
@@ -332,6 +338,9 @@ const ask = (over: Partial<HumanInputQuestion> & Pick<HumanInputQuestion, "id" |
   ...over,
 });
 
+const letter = (...body: string[]) =>
+  ["Hi,", "", ...body, "", "See you soon,", "The board"].join("\n");
+
 /** The questions behind the cards that are requests, by the card's id. */
 const QUESTIONS: Record<string, { questions: HumanInputQuestion[]; allowSkip?: boolean }> = {
   question: {
@@ -366,6 +375,44 @@ const QUESTIONS: Record<string, { questions: HumanInputQuestion[]; allowSkip?: b
       }),
     ],
   },
+  texts: {
+    questions: [
+      ask({
+        id: "text",
+        prompt: "Which text should go to the members?",
+        helpText: "I send the one you pick to all 214 of them.",
+        options: [
+          {
+            id: "short",
+            label: "Short and plain",
+            recommended: true,
+            preview: letter("The hall is closed from 4 to 8 January while the floor is laid."),
+          },
+          {
+            id: "warm",
+            label: "Warm",
+            preview: letter(
+              "We finally get the new floor! It means that the hall has to stay closed from 4 to 8 January, and we can't wait to show it to you.",
+            ),
+          },
+          {
+            id: "full",
+            label: "With all the details",
+            description: "Says where each group trains while the hall is closed",
+            preview: letter(
+              "The hall is closed from 4 to 8 January while the floor is laid.",
+              "",
+              "Children under 12: the school hall, at the usual times.",
+              "Youth: the school hall, one hour later than usual.",
+              "Adults: no training on Tuesday. On Thursday we run together from the clubhouse at 18:30.",
+              "",
+              "Lockers must be empty by 3 January. What is left is put in the clubhouse, where you can pick it up until the end of the month.",
+            ),
+          },
+        ],
+      }),
+    ],
+  },
   questions: {
     allowSkip: true,
     questions: [
@@ -388,6 +435,22 @@ const QUESTIONS: Record<string, { questions: HumanInputQuestion[]; allowSkip?: b
         ],
       }),
       ask({ id: "words", kind: "text", prompt: "What should the subject line say?" }),
+    ],
+  },
+  several: {
+    questions: [
+      ask({
+        id: "extras",
+        kind: "multi_select",
+        required: false,
+        prompt: "Which of these should the new site have too?",
+        helpText: "The site is ready without them. Each takes about a day.",
+        options: [
+          { id: "search", label: "Search", description: "Finds pages and documents" },
+          { id: "news", label: "Newsletter", description: "Visitors can sign up at the bottom" },
+          { id: "english", label: "The pages in English" },
+        ],
+      }),
     ],
   },
   secret: {
@@ -470,6 +533,14 @@ const requests: Record<string, () => DecisionCard> = {
       sessionAvatar: { kind: "icon", icon: "rocket", hue: 255 },
       title: "Restart the message service now?",
     }),
+  texts: () =>
+    requestCard({
+      id: "texts",
+      workspaceId: "fixture-club",
+      sessionTitle: "Letter to the members",
+      sessionAvatar: { kind: "icon", icon: "mail", hue: 45 },
+      title: "Which text should go to the members?",
+    }),
   questions: () =>
     requestCard({
       id: "questions",
@@ -477,6 +548,13 @@ const requests: Record<string, () => DecisionCard> = {
       sessionTitle: "Spring race",
       sessionAvatar: { kind: "icon", icon: "megaphone", hue: 20 },
       title: "When should the invitation go out?",
+    }),
+  several: () =>
+    requestCard({
+      id: "several",
+      sessionTitle: "New website",
+      sessionAvatar: { kind: "icon", icon: "globe", hue: 220 },
+      title: "Which of these should the new site have too?",
     }),
   secret: () =>
     requestCard({
@@ -646,6 +724,29 @@ const long = (): DecisionCard =>
     noLabel: "Leave the 12 out for now",
   });
 
+const words = (): DecisionCard[] => [
+  sample({
+    id: "address",
+    sessionTitle: "Chairs for the office",
+    sessionAvatar: { kind: "icon", icon: "receipt", hue: 45 },
+    title: "Which address should the chairs go to?",
+    body: "Everything else is filled in. The shop needs a street and a door it can carry them through.",
+    ifYouWait: `The shop gives the chairs to the next customer on ${day(3)}.`,
+    wordsOnly: true,
+    noLabel: null,
+  }),
+  sample({
+    id: "sign",
+    sessionTitle: "The new entrance",
+    sessionAvatar: { kind: "icon", icon: "pen-tool", hue: 200 },
+    title: "What should the sign by the door say?",
+    body: "There is room for 30 letters.",
+    ifYouWait: `It is printed with only the logo on ${day(6)}.`,
+    wordsOnly: true,
+    noLabel: "Only the logo",
+  }),
+];
+
 const offline = () => new TypeError("Network request failed");
 
 export type DecisionCardsFixture = {
@@ -708,26 +809,28 @@ export function createDecisionCardsFixture(options: {
           ? samples().flatMap((card) =>
               card.id === "move" ? [{ ...card, suggestedChoiceId: null, suggestion: null }] : [],
             )
-          : scenario === "long"
-            ? [long(), ...samples()]
-            : scenario === "everything"
-              ? everything()
-              : scenario === "answered-for-you" || scenario === "answered-anew"
-                ? [...samples(), ...forYou()]
-                : scenario === "assumed"
-                  ? [...samples().slice(0, 1), assumed()]
-                  : scenario.startsWith("drawn")
-                    ? drawn(scenario.split("-")[1]).map((card) => ({
-                        ...card,
-                        html: options.html ?? card.html,
-                      }))
-                    : scenario === "approvals"
-                      ? [requests.approval!(), secondApproval(), ...samples().slice(0, 1)]
-                      : scenario.startsWith("email-")
-                        ? [requests.approval!(), ...samples().slice(0, 1)]
-                        : requests[scenario]
-                          ? [requests[scenario](), ...samples().slice(0, 1)]
-                          : samples();
+          : scenario === "words"
+            ? [...words(), ...samples().slice(0, 1)]
+            : scenario === "long"
+              ? [long(), ...samples()]
+              : scenario === "everything"
+                ? everything()
+                : scenario === "answered-for-you" || scenario === "answered-anew"
+                  ? [...samples(), ...forYou()]
+                  : scenario === "assumed"
+                    ? [...samples().slice(0, 1), assumed()]
+                    : scenario.startsWith("drawn")
+                      ? drawn(scenario.split("-")[1]).map((card) => ({
+                          ...card,
+                          html: options.html ?? card.html,
+                        }))
+                      : scenario === "approvals"
+                        ? [requests.approval!(), secondApproval(), ...samples().slice(0, 1)]
+                        : scenario.startsWith("email-")
+                          ? [requests.approval!(), ...samples().slice(0, 1)]
+                          : requests[scenario]
+                            ? [requests[scenario](), ...samples().slice(0, 1)]
+                            : samples();
   cards = cards.map((card) => ({
     ...card,
     answers: card.answers.map((answer) =>

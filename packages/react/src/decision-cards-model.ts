@@ -35,6 +35,7 @@ import {
 } from "./decision-cards-enabled";
 import { type DecisionCardFieldValues, type DecisionCardFilled } from "./decision-card-controls";
 import type { OpenGeniText } from "./messages/runtime";
+import { notificationPlainText } from "./notification-text";
 import { settleEditConflict } from "./tool-review-conflict";
 import { settleToolReviewDraft } from "./tool-review-edit-model";
 import { dismissUnsentToolReview } from "./tool-review-unsent-model";
@@ -94,7 +95,7 @@ export type DecisionCardMove =
 /** What a card offered when it was answered, so that the answer can still be put in words without it. */
 export type DecisionCardAsked = Pick<
   DecisionCard,
-  "title" | "kind" | "yesLabel" | "noLabel" | "suggestedChoiceId"
+  "title" | "kind" | "yesLabel" | "wordsOnly" | "noLabel" | "suggestedChoiceId"
 > & { choices: readonly Pick<DecisionCard["choices"][number], "id" | "label">[] };
 
 const askedBy = (card: DecisionCard): DecisionCardAsked => ({
@@ -1728,7 +1729,11 @@ export function decisionCardPriorityWords(priority: DecisionCardPriority, t: Ope
   return t(PRIORITY_WORDS[priority]);
 }
 
-/** The way to say yes to a card: its button and what it sends. Null while a choice is missing. */
+/**
+ * The way to say yes to a card: its button and what it sends. The move is null
+ * while a choice is missing, and on a card that only words can answer
+ * (`wordsOnly`), which has no such button.
+ */
 export function decisionCardYes(
   card: DecisionCardAsked,
   choiceId: string | null,
@@ -1742,6 +1747,7 @@ export function decisionCardYes(
       move: { kind: "answer", answer: "seen" },
     };
   }
+  if (card.wordsOnly) return { label: "", move: null };
   if (card.choices.length === 0) {
     return { label: card.yesLabel, move: heldBack ? null : { kind: "answer", answer: "yes" } };
   }
@@ -1752,6 +1758,19 @@ export function decisionCardYes(
         move: heldBack ? null : { kind: "answer", answer: "choice", choiceId: choice.id },
       }
     : { label: t("decisionCards.noAnswerYet"), move: null };
+}
+
+/**
+ * The choice that has to have been on screen before a swipe to the right (or
+ * its key) answers: the one it would send, or the first while none is picked.
+ * The button names its choice, so it never waits.
+ */
+export function decisionCardSwipeShows(
+  card: DecisionCardAsked,
+  choiceId: string | null,
+): string | null {
+  if (card.kind !== "decision") return null;
+  return (card.choices.find((each) => each.id === choiceId) ?? card.choices[0])?.id ?? null;
 }
 
 /** The way to say no, when the card has one. */
@@ -1834,7 +1853,7 @@ export function decisionCardSwipeAnswer(dx: number, speed: number): "right" | "l
 /** What fits on the one line under the cards. */
 const HINT_FITS = 52;
 
-/** Told until the first swipe: what each way does on this card. Empty while a choice is missing. */
+/** Told until the first swipe: what each way does on this card. Empty when nothing answers. */
 export function decisionCardSwipeHint(
   card: DecisionCard,
   choiceId: string | null,
@@ -1842,8 +1861,9 @@ export function decisionCardSwipeHint(
   heldBack = false,
 ): string {
   const { label: yes, move } = decisionCardYes(card, choiceId, t, heldBack);
-  if (!move) return "";
   const no = decisionCardNo(card);
+  if (card.wordsOnly && no) return t("decisionCards.swipeHintNo", { no: no.label });
+  if (!move) return "";
   if (!no) return t("decisionCards.swipeHintYes", { yes });
   const hint = t("decisionCards.swipeHint", { yes, no: no.label });
   return hint.length > HINT_FITS ? t("decisionCards.swipeHintShort") : hint;
@@ -1884,6 +1904,17 @@ export function decisionCardAdvice(
   }
   if (card.ifYouWait) rows.push({ label: t("decisionCards.ifYouWait"), value: card.ifYouWait });
   return rows;
+}
+
+/**
+ * What stands under a waiting card's title in the list: what waiting costs, or
+ * the card's text as one plain line, without the marks of its headings and
+ * quotes.
+ */
+export function decisionCardListLine(card: Pick<DecisionCard, "body" | "ifYouWait">): string {
+  if (card.ifYouWait !== null) return card.ifYouWait;
+  const unmarked = card.body.replace(/^[ \t]{0,3}(?:(?:>|#{1,6}(?=[ \t]))[ \t]*)+/gmu, "");
+  return notificationPlainText(unmarked).replace(/\s+/gu, " ").trim();
 }
 
 /** Above a card that came back: what was answered last time, and by whom. */

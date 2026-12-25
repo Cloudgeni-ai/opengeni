@@ -8,12 +8,12 @@ import {
   decisionCardCouldntWords,
   decisionCardLastWords,
   decisionCardPriority,
+  decisionCardListLine,
   decisionCardPriorityWords,
   decisionCardWhen,
   type DecisionStackSnapshot,
 } from "../../../decision-cards-model";
 import { useOpenGeniText } from "../../../messages";
-import { notificationPlainText } from "../../../notification-text";
 import { Button } from "../../../ui/button";
 import { Link } from "../../lib/navigation";
 import { cn } from "../../lib/utils";
@@ -162,7 +162,7 @@ export function DecisionCardList(props: {
                         key={card.id}
                         card={card}
                         current={card.id === stack.current?.id}
-                        line={card.ifYouWait ?? notificationPlainText(card.body)}
+                        line={decisionCardListLine(card)}
                         onShow={() => props.onShow(card)}
                       />
                     ))}

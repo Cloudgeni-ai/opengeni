@@ -40,8 +40,10 @@ import {
   Text,
   useWindowDimensions,
   View,
+  type LayoutRectangle,
   type TextStyle,
 } from "react-native";
+import type { ChoicesLaidOut } from "./choices-seen";
 import { useOpenNativeLink } from "../links";
 import { Icon } from "../timeline/icon";
 import { LabelText } from "../timeline/label-text";
@@ -548,6 +550,7 @@ function ChoiceRow(props: {
   suggested: boolean;
   on: boolean;
   boxed: boolean;
+  onLayout: (box: LayoutRectangle) => void;
   onPick: () => void;
 }) {
   const theme = useNativeTimelineTheme();
@@ -561,6 +564,7 @@ function ChoiceRow(props: {
       accessibilityState={{ checked: on }}
       accessibilityLabel={[choice.label, suggested, choice.note].filter(Boolean).join(", ")}
       onPress={props.onPick}
+      onLayout={(event) => props.onLayout(event.nativeEvent.layout)}
       style={({ pressed }) => ({
         minHeight: 48,
         flexDirection: "row",
@@ -664,6 +668,8 @@ export function DecisionCardBody(props: {
   onPick: (choiceId: string) => void;
   onOpenPicture: OpenDecisionCardPicture;
   onPictureUrl: (fileId: string, url: string) => void;
+  /** Told where the choices are. */
+  laidOut: ChoicesLaidOut;
   titleRef?: Ref<ComponentRef<typeof Text>> | undefined;
   fill: DecisionCardFill | null;
   onFill: (filled: DecisionCardFilled | null) => void;
@@ -673,7 +679,7 @@ export function DecisionCardBody(props: {
   /** Where the page is on the screen, for the finger that moves the card. */
   frameRef: Ref<ComponentRef<typeof View>>;
 }) {
-  const { card, choiceId, fill } = props;
+  const { card, choiceId, fill, laidOut } = props;
   const { renderHtml } = useDecisionCardHost();
   const [drawn, setDrawn] = useState<number | null>(null);
   const html = card.html && renderHtml && !fill?.failed ? renderHtml : null;
@@ -717,11 +723,18 @@ export function DecisionCardBody(props: {
         </Columns>
       ) : null}
       {card.choices.length > 0 ? (
-        <View accessibilityRole="radiogroup">
+        <View
+          accessibilityRole="radiogroup"
+          onLayout={(event) => laidOut.onGroup(event.nativeEvent.layout)}
+        >
           {pictured ? (
             <Columns>
               {card.choices.map((choice) => (
-                <View key={choice.id} style={{ ...column(card.choices.length), gap: 8 }}>
+                <View
+                  key={choice.id}
+                  onLayout={(event) => laidOut.onCell(choice.id, event.nativeEvent.layout)}
+                  style={{ ...column(card.choices.length), gap: 8 }}
+                >
                   {choice.picture ? (
                     <Picture
                       card={card}
@@ -736,6 +749,7 @@ export function DecisionCardBody(props: {
                     choice={choice}
                     suggested={choice.id === card.suggestedChoiceId}
                     boxed={false}
+                    onLayout={(box) => laidOut.onRow(choice.id, box)}
                     on={choice.id === choiceId}
                     onPick={() => props.onPick(choice.id)}
                   />
@@ -750,6 +764,7 @@ export function DecisionCardBody(props: {
                   choice={choice}
                   suggested={choice.id === card.suggestedChoiceId}
                   boxed
+                  onLayout={(box) => laidOut.onCell(choice.id, box)}
                   on={choice.id === choiceId}
                   onPick={() => props.onPick(choice.id)}
                 />
@@ -809,7 +824,16 @@ export function DecisionCardBody(props: {
       ) : (
         <DecisionCardText card={card} />
       )}
-      {card.html ? <View style={{ gap: 14, opacity: settling ? 0 : 1 }}>{below}</View> : below}
+      {card.html ? (
+        <View
+          onLayout={(event) => laidOut.onBelow(event.nativeEvent.layout)}
+          style={{ gap: 14, opacity: settling ? 0 : 1 }}
+        >
+          {below}
+        </View>
+      ) : (
+        below
+      )}
     </>
   );
 }

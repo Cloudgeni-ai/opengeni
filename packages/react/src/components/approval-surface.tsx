@@ -291,6 +291,8 @@ function WaitingApprovals({
   // the same decision again.
   const [decisionError, setDecisionError] = useState<{
     cause: unknown;
+    /** Why the provider's access wasn't given, in the host's words. */
+    reason?: string | undefined;
     id: string;
     decision: "approve" | "reject";
     retry: (() => void) | null;
@@ -529,6 +531,8 @@ function WaitingApprovals({
     if (consent) consentRef.current = consent;
     setPending({ id: approval.id, decision, consent: consentFirst?.consent });
     setDecisionError(null);
+    // Trying again after the provider allowed the access never asks it again.
+    let askOnRetry = access;
     try {
       // Synchronously in the click: the host may open the provider's window.
       if (consentFirst && consent) {
@@ -547,6 +551,7 @@ function WaitingApprovals({
           }
           return;
         }
+        askOnRetry = undefined;
         const granted = consentFirst.needed;
         setAllowedAccess((current) => ({
           ...current,
@@ -566,7 +571,9 @@ function WaitingApprovals({
       settleToolReviewDraft(approval.id);
     } catch (cause) {
       if (consent?.controller.signal.aborted) return;
-      if (consent && consentRef.current === consent) consentRef.current = null;
+      // Still asking the provider: the host's own words say why it ended.
+      const whileAsking = consent !== undefined && consentRef.current === consent;
+      if (whileAsking) consentRef.current = null;
       // The card waits for its removal, like one decided here.
       if (edits && (await conflicted(approval, cause))) return;
       if (pendingRef.current === approval.id) {
@@ -574,6 +581,9 @@ function WaitingApprovals({
         setPending(null);
         setDecisionError({
           cause,
+          ...(whileAsking && cause instanceof Error && cause.message
+            ? { reason: cause.message }
+            : {}),
           id: approval.id,
           decision,
           // An edit made to what the action was is never sent again as it is;
@@ -588,7 +598,7 @@ function WaitingApprovals({
                       ? toolReviewDraftEdits(approval.id)
                       : { ok: true as const, edits: null };
                   if (!version.ok) return showToolReviewProblem(approval.id, version.problem);
-                  void decide(approval, decision, answer, access, version.edits ?? undefined);
+                  void decide(approval, decision, answer, askOnRetry, version.edits ?? undefined);
                 },
         });
       }
@@ -709,7 +719,7 @@ function WaitingApprovals({
   const errorText = decisionError
     ? failureInCard
       ? null
-      : formatError(decisionError.cause)
+      : (decisionError.reason ?? formatError(decisionError.cause))
     : shownFailures.length
       ? null
       : error instanceof Error
@@ -823,18 +833,19 @@ function WaitingApprovals({
       className="m-0 text-og-sm leading-relaxed text-og-status-failed"
       data-og-approval-send-failed=""
     >
-      {t(
-        failureInCard.decision === "approve"
-          ? "approvalSurface.couldntSendApproval"
-          : "approvalSurface.couldntSendDecline",
-        { error: formatError(failureInCard.cause) },
-      )}{" "}
+      {failureInCard.reason ??
+        t(
+          failureInCard.decision === "approve"
+            ? "approvalSurface.couldntSendApproval"
+            : "approvalSurface.couldntSendDecline",
+          { error: formatError(failureInCard.cause) },
+        )}{" "}
       {failureInCard.retry ? (
         <DecideButton
           disabled={bulkBusy}
           decides={["retry", failureInCard.decision, selected]}
           onDecide={failureInCard.retry}
-          className="min-h-8 font-medium text-og-fg underline underline-offset-4 disabled:opacity-55 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40"
+          className="-my-2 min-h-8 font-medium text-og-fg underline underline-offset-4 disabled:opacity-55 [@media(pointer:coarse)]:-my-3 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40"
         >
           {t("approvalSurface.tryAgain")}
         </DecideButton>

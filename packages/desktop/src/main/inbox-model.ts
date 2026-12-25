@@ -7,6 +7,7 @@ import { OPENGENI_WEB_PATHS, type AppWebPaths } from "@opengeni/sdk/app-links";
 export type InboxAction =
   | { kind: "approve" }
   | { kind: "deny" }
+  | { kind: "open" }
   | { kind: "choose"; choiceId: string; label: string }
   | { kind: "reply"; text: string };
 
@@ -29,7 +30,16 @@ export function plainText(markdown: string): string {
     .trim();
 }
 
-export function notificationPlan(item: InboxEntry, accountLabel: string | null): NotificationPlan {
+/**
+ * What a notification says and offers. `approvable` says the action reaches
+ * nobody, so it can be approved from here; otherwise the item opens, where who
+ * it reaches is shown in full (a banner has little room and can be cut off).
+ */
+export function notificationPlan(
+  item: InboxEntry,
+  accountLabel: string | null,
+  { approvable = false }: { approvable?: boolean } = {},
+): NotificationPlan {
   const context = [item.sender?.label, item.sessionTitle, accountLabel].filter(Boolean).join(" · ");
   const plan: NotificationPlan = {
     title: item.title,
@@ -40,7 +50,10 @@ export function notificationPlan(item: InboxEntry, accountLabel: string | null):
   };
   if (item.kind === "approval") {
     plan.buttons = [
-      { label: "Approve", action: { kind: "approve" } },
+      // A server's question is asked whole in the title.
+      approvable || item.serverQuestion
+        ? { label: "Approve", action: { kind: "approve" } }
+        : { label: "Open session", action: { kind: "open" } },
       { label: "Deny", action: { kind: "deny" } },
     ];
   } else if (item.kind === "question") {

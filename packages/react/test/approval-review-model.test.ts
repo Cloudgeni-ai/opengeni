@@ -1,10 +1,11 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { ToolActionReview } from "@opengeni/sdk";
 import { toolReviewFields } from "@opengeni/contracts/tool-review-presentation";
 import {
   approvalArgumentsText,
   approvalReach,
   approvalReviewOutcome,
+  inboxApprovalState,
   pendingApprovalReview,
   splitRecipients,
 } from "../src/approval-review-model";
@@ -169,6 +170,22 @@ test("a recipient list that was cut names only whole recipients and is not compl
   expect(complete).toBe(false);
   expect(facts[0]!.values.length).toBeGreaterThan(10);
   expect(facts[0]!.values).toEqual(to.slice(0, facts[0]!.values.length));
+});
+
+test("a draft's added and removed recipients read one by one", () => {
+  const review = saved("update_draft", { draftId: "d1", to: ["new@example.com"] });
+  const fields = review.fields.map((field) => {
+    if (field.key !== "to") return field;
+    // As the review names them for the person who asked: no count of its own.
+    const { count: _count, ...row } = field;
+    return { ...row, preview: "Added new@example.com\nRemoved old@example.com" };
+  });
+  const reach = approvalReach({ ...review, fields }, t);
+  expect(reach.facts.find((fact) => fact.label === "To")?.values).toEqual([
+    "Added new@example.com",
+    "Removed old@example.com",
+  ]);
+  expect(reach.complete).toBe(true);
 });
 
 test("a send that names nobody is not complete, and an action that sends nothing is", () => {
@@ -423,7 +440,7 @@ test("an empty list names nobody and hides nobody", () => {
   ]);
   expect(reaches("send_email", mail).complete).toBe(true);
   expect(approvalReach(saved("create_event", { title: "Focus", attendees: [] }), t)).toEqual({
-    facts: [],
+    facts: [{ path: "/title", label: "Title", values: ["Focus"], people: false, about: true }],
     complete: true,
     unread: [],
   });
@@ -550,6 +567,34 @@ test("an update shows the guests it adds, and withholds Approve when they may be
   expect(approvalReach(cut, t).complete).toBe(false);
 });
 
+test("a calendar event is named when its guests are target rows or aren't known", () => {
+  const event = (path: string, label: string, preview: string) => ({
+    path: `/$event/${path}`,
+    label,
+    preview,
+    truncated: false,
+  });
+  const labels = (review: ToolActionReview, row: ReturnType<typeof event>) =>
+    approvalReach({ ...review, fields: [row, ...review.fields] }, t).facts.map((fact) => [
+      fact.label,
+      ...fact.values,
+    ]);
+  const args = { eventId: "e1" };
+  const title = event("title", "Event", "Budget review");
+  for (const guests of ["150 guests", "Guest list not available"])
+    expect(labels(reaching("delete_event", args, [["Guests", guests]]), title)).toEqual([
+      ["Event", "Budget review"],
+      ["Guests", guests],
+    ]);
+  const moved = reaching("update_event", { ...args, start: "2026-12-29T10:00:00Z" }, [
+    ["Guests now", "3 guests"],
+  ]);
+  expect(labels(moved, event("event", "Event", "Budget review"))).toEqual([
+    ["Event", "Budget review"],
+    ["Guests now", "3 guests"],
+  ]);
+});
+
 test("setting up notifications or batches isn't a send, but creating a message is", () => {
   const complete = (tool: string, args: unknown) => approvalReach(saved(tool, args), t).complete;
   for (const tool of [
@@ -650,6 +695,10 @@ test("a meeting's times read as dates in the event's own zone", () => {
     "Tue 5 Jan 2027, 10:00 Oslo time",
   ]);
   expect(times({ start: "2027-01-05T10:00", timeZone: null })).toEqual(["Tue 5 Jan 2027, 10:00"]);
+  // Google's own API nests each time with its zone.
+  const nested = { start: { dateTime: "2027-01-05T10:00:00", timeZone: "Europe/Oslo" } };
+  expect(times(nested)).toEqual(["Tue 5 Jan 2027, 10:00 Oslo time"]);
+  expect(times({ start: { date: "2027-01-05" } })).toEqual(["5 Jan 2027"]);
   // Outlook keeps a zone in each time; a title is never read as one.
   const outlook = {
     body: {
@@ -663,6 +712,79 @@ test("a meeting's times read as dates in the event's own zone", () => {
     "2027-01-05",
     "Tue 5 Jan 2027, 10:00 Oslo time",
   ]);
+});
+
+describe("what an inbox row leaves out of an action it can approve", () => {
+  const field = (path: string, preview: string, more = {}) => ({
+    path,
+    key: path.split("/").pop()!,
+    label: "",
+    preview,
+    truncated: false,
+    ...more,
+  });
+  const to = field("/$email/to", "kari@example.com");
+  const subject = field("/$email/subject", "Offer");
+  const read = "Read the message in the chat";
+  const see = "See what it changes in the chat";
+  const base = { fields: [], samples: [], moreFields: 0, availableActions: ["approve", "reject"] };
+  const row = (tool: string, review: object, changed = false) =>
+    inboxApprovalState(
+      {
+        kind: "review",
+        review: { ...saved(tool, {}), ...base, ...review } as unknown as ToolActionReview,
+      },
+      t,
+      { changed },
+    );
+
+  test.each([
+    ["an email's message", "send_message", { fields: [to, field("/$email/textBody", "Hi")] }, read],
+    [
+      "an email's attachments",
+      "send_message",
+      { fields: [to, field("/$email/attachments", "offer.pdf (12 KB)")] },
+      read,
+    ],
+    [
+      "the rest of a cut subject",
+      "send_message",
+      { fields: [to, field("/$email/subject", "Offer", { truncated: true })] },
+      read,
+    ],
+    ["fields the review only counts", "save_issue", { moreFields: 2 }, see],
+    ["which messages it moves", "trash_messages", { selectionCount: 3 }, see],
+    ["a field nobody is reached by", "save_issue", { fields: [field("/title", "Late")] }, see],
+    [
+      "nothing",
+      "send_message",
+      { fields: [field("/$email/from", "me@example.com"), to, subject] },
+      undefined,
+    ],
+    [
+      "nothing, with an empty message",
+      "send_message",
+      { fields: [to, field("/$email/textBody", "")] },
+      undefined,
+    ],
+    ["nothing at all to say", "save_issue", {}, undefined],
+  ] as [string, string, object, string | undefined][])("%s", (_name, tool, review, more) => {
+    expect(row(tool, review)).toMatchObject({ approve: "offered", deny: true });
+    expect(row(tool, review).more).toBe(more);
+  });
+
+  test("a version the person changed is approved in the chat, which shows it", () => {
+    const review = { fields: [to, subject], consequence: "It can't be unsent." };
+    expect(row("send_message", review, true)).toEqual({
+      facts: [],
+      consequence: "It can't be unsent.",
+      note: "You changed this email. Open the chat to read and send your version.",
+      approve: "open-session",
+      deny: true,
+    });
+    // One that was decided elsewhere has nothing left to open.
+    expect(row("send_message", { ...review, status: "completed" }, true).approve).toBe("none");
+  });
 });
 
 test("reading a review settles to what its card can show", () => {

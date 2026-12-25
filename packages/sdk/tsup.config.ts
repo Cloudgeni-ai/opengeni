@@ -71,6 +71,7 @@ export default defineConfig({
     "src/model-display.ts",
     "src/secret-use-approval.ts",
     "src/inbox-attention.ts",
+    "src/tool-review-reach.ts",
   ],
   format: ["esm"],
   target: "es2022",
@@ -104,6 +105,7 @@ export default defineConfig({
     "@opengeni/contracts/external-member-defaults",
     "@opengeni/contracts/values",
     "@opengeni/contracts/inbox-attention",
+    "@opengeni/contracts/tool-review-reach",
     "@opengeni/contracts/notification-origin",
   ],
 });

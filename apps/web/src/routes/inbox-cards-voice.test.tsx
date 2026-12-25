@@ -5,11 +5,15 @@ import {
   fakePlatform,
   resumableCapability,
 } from "../../../../packages/react/test/voice-input-fakes";
-import { pressCardsAtOnce } from "../../../../packages/react/test/decision-cards-in-place";
+import {
+  choicesOnScreen,
+  pressCardsAtOnce,
+} from "../../../../packages/react/test/decision-cards-in-place";
 import { actRun, registerDom, renderComponent } from "../../../../packages/react/test/render-hook";
 
 registerDom();
 pressCardsAtOnce();
+choicesOnScreen();
 
 // The microphone and the recordings server; everything else is the real page.
 const server = new FakeServer();

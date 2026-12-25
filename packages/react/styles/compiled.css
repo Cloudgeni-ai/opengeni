@@ -1309,6 +1309,9 @@
 :where(.og-root).-my-1\.5,:where(.og-root) .-my-1\.5 {
     margin-block: calc(var(--spacing) * -1.5);
   }
+:where(.og-root).-my-2,:where(.og-root) .-my-2 {
+    margin-block: calc(var(--spacing) * -2);
+  }
 :where(.og-root).-my-3,:where(.og-root) .-my-3 {
     margin-block: calc(var(--spacing) * -3);
   }
@@ -5767,6 +5770,10 @@
     }
     box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
   }
+:where(.og-root).shadow-\[0_1px_0_0_var\(--og-color-surface-1\)\],:where(.og-root) .shadow-\[0_1px_0_0_var\(--og-color-surface-1\)\] {
+    --tw-shadow: 0 1px 0 0 var(--tw-shadow-color, var(--og-color-surface-1));
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  }
 :where(.og-root).shadow-\[0_1px_2px_rgb\(0_0_0\/0\.2\)\],:where(.og-root) .shadow-\[0_1px_2px_rgb\(0_0_0\/0\.2\)\] {
     --tw-shadow: 0 1px 2px var(--tw-shadow-color, rgb(0 0 0/0.2));
     box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
@@ -9338,6 +9345,11 @@
       @supports (color: color-mix(in lab, red, red)) {
         outline-color: color-mix(in oklab, var(--og-color-accent) 55%, transparent);
       }
+    }
+  }
+:where(.og-root).has-\[\[data-og-settled\]\]\:h-auto,:where(.og-root) .has-\[\[data-og-settled\]\]\:h-auto {
+    &:has(*:is([data-og-settled])) {
+      height: auto;
     }
   }
 :where(.og-root).has-\[\[data-row-action\]\:focus-visible\]\:outline-2,:where(.og-root) .has-\[\[data-row-action\]\:focus-visible\]\:outline-2 {
@@ -13674,6 +13686,13 @@
       }
     }
   }
+:where(.og-root).pointer-coarse\:\[\&\>button\]\:h-11,:where(.og-root) .pointer-coarse\:\[\&\>button\]\:h-11 {
+    @media (pointer: coarse) {
+      &>button {
+        height: calc(var(--spacing) * 11);
+      }
+    }
+  }
 :where(.og-root).\[\&\>button\:last-child\]\:w-10,:where(.og-root) .\[\&\>button\:last-child\]\:w-10 {
     &>button:last-child {
       width: calc(var(--spacing) * 10);
@@ -13779,6 +13798,11 @@
 :where(.og-root).\[\&\>form\>header\]\:pt-4,:where(.og-root) .\[\&\>form\>header\]\:pt-4 {
     &>form>header {
       padding-top: calc(var(--spacing) * 4);
+    }
+  }
+:where(.og-root).\[\&\>header\]\:pt-\[5px\],:where(.og-root) .\[\&\>header\]\:pt-\[5px\] {
+    &>header {
+      padding-top: 5px;
     }
   }
 :where(.og-root).\[\&\>img\]\:size-full,:where(.og-root) .\[\&\>img\]\:size-full {
@@ -13977,6 +14001,11 @@
       &[data-highlighted] {
         opacity: 100%;
       }
+    }
+  }
+:where(.og-root).\[\@media\(pointer\:coarse\)\]\:-my-3,:where(.og-root) .\[\@media\(pointer\:coarse\)\]\:-my-3 {
+    @media (pointer:coarse) {
+      margin-block: calc(var(--spacing) * -3);
     }
   }
 :where(.og-root).\[\@media\(pointer\:coarse\)\]\:-mb-2,:where(.og-root) .\[\@media\(pointer\:coarse\)\]\:-mb-2 {

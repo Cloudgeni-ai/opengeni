@@ -6,7 +6,9 @@ import {
   editedReviewEmail,
   McpConnectionAccountBindings,
   ToolActionReview,
+  toolReviewContextForViewer,
   resolveWorkspaceDecisionCardsEnabled,
+  type ToolReviewAccessNeeded,
   toolReviewContextFromSchema,
   type ToolReviewContext,
   type ToolReviewReasonCode,
@@ -20,6 +22,7 @@ import {
   toolReviewChangedSinceRequested,
   toolReviewOtherFields,
   toolReviewChangeSummary,
+  toolReviewAddressChange,
   TOOL_REVIEW_CHANGED,
   type ToolReviewChange,
 } from "@opengeni/contracts";
@@ -30,7 +33,9 @@ import {
   findAppAction,
 } from "@opengeni/contracts/app-actions";
 import { resolveAppActionTargets } from "./app-action-targets";
-import { type Database, withRlsContext } from "./database";
+import { getConnectionMetadata } from "./connection-metadata";
+import { missingRequestedScopes } from "./connection-token-resolver/binding";
+import { type Database, withRlsContext, withWorkspaceSubjectRls } from "./database";
 import { hasEncodedNames, withReadableNames } from "./connections/readable-email-names";
 import * as schema from "./schema";
 import { hydrateStoredAttemptToolCatalog } from "./session-content-blobs";
@@ -377,6 +382,52 @@ async function decisionCardsOn(db: Database, scope: ReviewScope): Promise<boolea
   });
 }
 
+/**
+ * The approvals a pause asks for, read as the person its push goes to. Null
+ * when they can't all be named.
+ */
+export async function listPauseApprovals(
+  db: Database,
+  input: { workspaceId: string; subjectId: string; sessionId: string; sequence: number },
+): Promise<{ accountId: string; approvalIds: string[] } | null> {
+  const [event] = await withWorkspaceSubjectRls(
+    db,
+    input.workspaceId,
+    input.subjectId,
+    async (tx) =>
+      await tx
+        .select({
+          accountId: schema.sessionEvents.accountId,
+          payload: schema.sessionEvents.payload,
+          payloadCodecVersion: schema.sessionEvents.payloadCodecVersion,
+        })
+        .from(schema.sessionEvents)
+        .where(
+          and(
+            eq(schema.sessionEvents.workspaceId, input.workspaceId),
+            eq(schema.sessionEvents.sessionId, input.sessionId),
+            eq(schema.sessionEvents.sequence, input.sequence),
+            eq(schema.sessionEvents.type, "session.requiresAction"),
+          ),
+        )
+        .limit(1),
+    undefined,
+    "none",
+  );
+  if (!event) return null;
+  const payload = fromPostgresLosslessJson(event.payload, event.payloadCodecVersion) as {
+    approvals?: unknown;
+  } | null;
+  if (!Array.isArray(payload?.approvals) || payload.approvals.length === 0) return null;
+  const approvalIds: string[] = [];
+  for (const approval of payload.approvals) {
+    const id = approvalIdentifier(approval);
+    if (id === null) return null;
+    approvalIds.push(id);
+  }
+  return { accountId: event.accountId, approvalIds };
+}
+
 /** The HTTP/core caller must independently authorize this session. RLS remains active here. */
 export async function getToolActionReview(
   db: Database,
@@ -498,7 +549,29 @@ export async function getToolActionReview(
   const changedSinceRequested =
     changes.length > 0 &&
     toolReviewChangedSinceRequested(body, before, waiting ? live?.revision : undefined);
-  const reviewFields = toolReviewFields(args, context, request.toolName);
+  // Names of affected people and events follow the same rule: anyone else, and
+  // a view without a person, gets the shared wording ("3 guests").
+  const reviewFields = toolReviewFields(
+    args,
+    toolReviewContextForViewer(context, readsAsConnection),
+    request.toolName,
+  );
+  // Only a viewer who could approve is asked for the provider's access. Access
+  // allowed since the action was saved is not asked for again while it waits.
+  // It stays after the decision, and always without a viewer, so a surface
+  // that renders this review once (a Slack message, retried under one id)
+  // shows the same content again.
+  const accessNeeded =
+    !viewerIsNotAccountOwner &&
+    request.reviewArguments !== null &&
+    context?.accessNeeded &&
+    !(
+      waiting &&
+      viewerSubjectId !== undefined &&
+      (await accessAllowedSince(db, scope, turn, context.accessNeeded, viewerSubjectId))
+    )
+      ? context.accessNeeded
+      : undefined;
   // Only a person who may approve it, and only where the workspace has
   // decision cards; the setting is read only for an email that could be edited.
   const editableEmail =
@@ -530,7 +603,18 @@ export async function getToolActionReview(
     ...reviewFields,
     // The card's saved lines say only "Changed" for a short value; this
     // viewer may see what it changes from and to.
-    ...(changes.length > 0 ? { fields: withChangeValues(reviewFields.fields, changes) } : {}),
+    ...(changes.length > 0
+      ? withChangeValues(
+          reviewFields,
+          changes,
+          // An event's card already has its own rows for guests who leave.
+          context?.event
+            ? []
+            : changes.filter(
+                (change) => change.after === null && !Object.hasOwn(Object(body), change.key),
+              ),
+        )
+      : {}),
     ...toolReviewReason(status, request.policySource, request.agentRule),
     createdAt: request.createdAt.toISOString(),
     updatedAt: (operation?.updatedAt ?? request.updatedAt).toISOString(),
@@ -544,12 +628,7 @@ export async function getToolActionReview(
       : approvedByViewer
         ? { approvedBy: "you" }
         : {}),
-    // Only a viewer who could approve is asked for the provider's access. It
-    // stays after the decision, so a surface that renders this review once
-    // (a Slack message, retried under one id) shows the same content again.
-    ...(!viewerIsNotAccountOwner && request.reviewArguments !== null && context?.accessNeeded
-      ? { accessNeeded: context.accessNeeded }
-      : {}),
+    ...(accessNeeded ? { accessNeeded } : {}),
     ...(changes.length > 0 ? { changes } : {}),
     ...(otherFields.length > 0 ? { otherFields } : {}),
     ...(changedSinceRequested ? { changedSinceRequested: true } : {}),
@@ -560,11 +639,52 @@ export async function getToolActionReview(
   });
 }
 
-/** Card lines that say only "Changed", with the change's old and new value. */
-function withChangeValues<
-  Field extends { label: string; preview: string; key?: string | undefined },
->(fields: readonly Field[], changes: readonly ToolReviewChange[]): Field[] {
-  return fields.map((field) => {
+/**
+ * Whether the action's account now holds the access its saved review asked
+ * for. Read as the viewer in the workspace the account lives in, which the
+ * turn froze; an account that can't be read, or has to sign in again, still
+ * asks.
+ */
+async function accessAllowedSince(
+  db: Database,
+  scope: ReviewScope,
+  turn: typeof schema.sessionTurns.$inferSelect,
+  needed: ToolReviewAccessNeeded,
+  viewerSubjectId: string,
+): Promise<boolean> {
+  if (!UUID_PATTERN.test(needed.connectionId)) return false;
+  const bindings = McpConnectionAccountBindings.safeParse(turn.mcpAccountBindings);
+  const binding = bindings.success
+    ? bindings.data.find((item) => item.connectionId === needed.connectionId)
+    : undefined;
+  const connection = await getConnectionMetadata(
+    db,
+    binding?.originWorkspaceId ?? scope.workspaceId,
+    needed.connectionId,
+    viewerSubjectId,
+  );
+  return (
+    connection?.status === "active" &&
+    missingRequestedScopes(needed.scopes, connection.grantedScopes, connection.providerDomain)
+      .length === 0
+  );
+}
+
+/** At most this many rows, as `toolReviewFields` returns. */
+const REVIEW_ROWS_MAX = 16;
+
+/**
+ * Card lines that say only "Changed", with the change's old and new value, and
+ * whom a list of addresses gains and loses. `leftOut` are the changes made by
+ * leaving an argument out (a draft written without its Cc): no row stands for
+ * them, so removed addresses get one.
+ */
+function withChangeValues(
+  { fields, moreFields }: Pick<ToolActionReview, "fields" | "moreFields">,
+  changes: readonly ToolReviewChange[],
+  leftOut: readonly ToolReviewChange[],
+): Pick<ToolActionReview, "fields" | "moreFields"> {
+  const rows = fields.map((field) => {
     // An app action's saved line says "Changed"; another tool's argument
     // row is the field the change is keyed by.
     const change =
@@ -573,14 +693,44 @@ function withChangeValues<
         : field.key !== undefined
           ? changes.find((entry) => entry.key === field.key)
           : undefined;
-    return change
-      ? {
-          ...field,
-          preview: toolReviewChangeSummary(change),
-          ...("truncated" in field ? { truncated: false } : {}),
-        }
-      : field;
+    if (!change) return field;
+    const named = toolReviewAddressChange(change);
+    if (named === undefined)
+      return { ...field, preview: toolReviewChangeSummary(change), truncated: false };
+    // The count is of the addresses sent, not of the lines shown.
+    const { count: _count, ...row } = field;
+    return { ...row, preview: named, truncated: false };
   });
+  const left = leftOut.flatMap((change) => {
+    if (fields.some((field) => field.key === change.key)) return [];
+    const preview = toolReviewAddressChange(change);
+    return preview === undefined
+      ? []
+      : [
+          {
+            path: `/${change.key}`,
+            key: change.key,
+            label: change.label,
+            preview,
+            truncated: false,
+          },
+        ];
+  });
+  // Beside the other recipients, or first: the card may show only the first rows.
+  // On a full card they are counted instead: a row that names whom the action
+  // reaches must stay, or the action could be approved without showing them.
+  const at = rows
+    .map((row) =>
+      changes.some(
+        (change) => change.key === row.key && toolReviewAddressChange(change) !== undefined,
+      ),
+    )
+    .lastIndexOf(true);
+  const shown = left.slice(0, Math.max(0, REVIEW_ROWS_MAX - rows.length));
+  return {
+    fields: [...rows.slice(0, at + 1), ...shown, ...rows.slice(at + 1)],
+    moreFields: moreFields + left.length - shown.length,
+  };
 }
 
 /**

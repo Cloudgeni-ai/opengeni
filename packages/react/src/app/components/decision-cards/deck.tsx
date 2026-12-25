@@ -24,6 +24,7 @@ import {
   decisionCardHeldBack,
   decisionCardNo,
   decisionCardSwipeHint,
+  decisionCardSwipeShows,
   decisionCardsUnsentWords,
   decisionCardWay,
   decisionCardYes,
@@ -49,6 +50,7 @@ import { useWindowBarTitle } from "../../../ui/window-bar-title";
 import { useAppContext } from "../../app-context";
 import { cn } from "../../lib/utils";
 import { DecisionCardView, loadRequestBody, type CardMode, type SwipeSide } from "./card";
+import { useChoicesSeen } from "./choices-seen";
 import { DecisionCardFooter, type DecisionCardPanel } from "./footer";
 import { DecisionDeckHostProvider } from "./host";
 import { createInPlace } from "./in-place";
@@ -400,6 +402,24 @@ export function DecisionDeck(props: DecisionDeckProps) {
     };
   }, [drawn, keysOff]);
 
+  // Nothing under the agent's own page shows before that page does.
+  const drawing = current !== null && Boolean(current.html) && !decisionCardFill(current, stack);
+  const choices = useChoicesSeen(top, drawing ? null : current, wide);
+  const shows =
+    current && !isRequestCard(current)
+      ? decisionCardSwipeShows(current, decisionCardChoice(current, stack))
+      : null;
+  /** What a swipe to the right, or its key, does until what it would send has been on screen. */
+  const showChoices =
+    shows === null || choices.seen(shows)
+      ? undefined
+      : () => {
+          // They move under the finger, so nothing there counts for a moment.
+          inPlace.begin();
+          reach();
+          choices.show(shows);
+        };
+
   const onKey = useRef(nothing as (event: KeyboardEvent) => void);
   onKey.current = (event) => {
     if (event.defaultPrevented || event.isComposing) return;
@@ -451,6 +471,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
     }
     if (key === "ArrowRight" || key === "ArrowLeft") {
       const right = key === "ArrowRight" || current.kind === "fyi";
+      if (right && showChoices) return run(showChoices);
       const move = right
         ? decisionCardYes(
             current,
@@ -512,6 +533,11 @@ export function DecisionDeck(props: DecisionDeckProps) {
           decisionCardHeldBack(current, decisionCardFill(current, stack)),
         )
       : null;
+  // The keys that answer this card, for the ways it has.
+  const answerKeys =
+    current && !isRequestCard(current)
+      ? [...(decisionCardNo(current) ? ["←"] : []), ...(current.wordsOnly ? [] : ["→"])]
+      : [];
   const undoCard =
     undoable &&
     (stack.withAgents.find((card) => card.id === undoable.cardId) ??
@@ -849,13 +875,16 @@ export function DecisionDeck(props: DecisionDeckProps) {
                       decisionCardHeldBack(card, fill),
                     );
                     const no = swipes ? decisionCardNo(card) : null;
+                    const live = mode === "current";
+                    const first = live ? showChoices : undefined;
                     const right: SwipeSide =
-                      !swipes || !yes.move
+                      !swipes || !(yes.move || first)
                         ? null
                         : {
                             label: yes.label,
                             icon: "check",
-                            onAnswer: swipe(yes.move),
+                            onAnswer: yes.move ? swipe(yes.move) : () => false,
+                            first,
                           };
                     const left: SwipeSide = no
                       ? { label: no.label, icon: "x", onAnswer: swipe(no.move) }
@@ -863,7 +892,6 @@ export function DecisionDeck(props: DecisionDeckProps) {
                         card.kind === "fyi"
                         ? right
                         : null;
-                    const live = mode === "current";
                     return (
                       <DecisionCardView
                         key={card.id}
@@ -931,13 +959,9 @@ export function DecisionDeck(props: DecisionDeckProps) {
                 <p className="flex items-center justify-center gap-3.5 pointer-coarse:hidden">
                   {panel === "none" ? (
                     <>
-                      {isRequestCard(current) ? null : (
-                        <Key
-                          // One answer, one key.
-                          keys={decisionCardNo(current) ? ["←", "→"] : ["→"]}
-                          does={t("decisionCards.hintAnswer")}
-                        />
-                      )}
+                      {answerKeys.length > 0 ? (
+                        <Key keys={answerKeys} does={t("decisionCards.hintAnswer")} />
+                      ) : null}
                       {voice && takesWords ? (
                         <Key keys={["M"]} does={t("decisionCards.hintSpeak")} />
                       ) : null}

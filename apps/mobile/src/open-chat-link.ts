@@ -55,6 +55,13 @@ export function openChatLink(
   })
     .then(open)
     .catch((error: unknown) =>
-      Alert.alert(from.failedTitle, error instanceof Error ? error.message : String(error)),
+      Alert.alert(
+        from.failedTitle,
+        (error as { status?: unknown } | null)?.status === 404
+          ? "It was deleted, or it isn't shared with you."
+          : error instanceof Error
+            ? error.message
+            : String(error),
+      ),
     );
 }

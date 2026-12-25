@@ -5,6 +5,7 @@
 import type { DecisionCard } from "@opengeni/sdk";
 import { useCallback, useEffect, useState } from "react";
 
+import { approvalAccessMissing } from "./approval-review-model";
 import {
   isRequestCard,
   readDecisionCardRequest,
@@ -34,6 +35,21 @@ const READS_MAX = 50;
 const reads = new WeakMap<DecisionCardRequestsClient, Map<string, Read>>();
 
 const keyOf = (card: DecisionCard) => `${card.id}:${card.request?.round ?? 0}`;
+
+/**
+ * Whether the account now has the access its card asked for. A read that fails
+ * says no, and the chat asks.
+ */
+export async function accessAllowedSince(
+  client: Pick<DecisionCardRequestsClient, "getToolActionReview">,
+  card: Pick<DecisionCard, "workspaceId" | "sessionId">,
+  approvalId: string,
+): Promise<boolean> {
+  return await approvalAccessMissing(client, { ...card, approvalId }).then(
+    (missing) => missing === null,
+    () => false,
+  );
+}
 
 /** Whether this item is answered on the card, as a question and an approval are. */
 export function answeredOnCard(card: DecisionCard): boolean {

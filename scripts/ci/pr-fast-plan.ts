@@ -314,15 +314,15 @@ export const PR_CLOSURE_SUITE_DISTANCE = 4;
  * fill at most one shard. Batch still runs the complete impacted set.
  *
  * A shard's measured time has run up to about 1.6 times its profile estimate
- * (slower runners, timings measured on older trees), so the target is half
+ * (slower runners, timings measured on older trees), so the target is under half
  * the shard deadline: a PR shard must not time out on estimate error alone.
  */
 /** At most this many PR E2E shard jobs; Batch uses up to eight. */
 export const PR_E2E_SHARD_CAP = 4;
 /** The E2E shard deadline (ci-e2e-shards.yml `--timeout-seconds`). */
-export const E2E_SHARD_DEADLINE_SECONDS = 720;
+export const E2E_SHARD_DEADLINE_SECONDS = 900;
 /** Target estimated seconds per PR E2E shard. */
-export const PR_E2E_SHARD_TARGET_SECONDS = E2E_SHARD_DEADLINE_SECONDS / 2;
+export const PR_E2E_SHARD_TARGET_SECONDS = 360;
 export const PR_E2E_BUDGET_SECONDS = PR_E2E_SHARD_CAP * PR_E2E_SHARD_TARGET_SECONDS;
 export const PR_E2E_DIRECT_BUDGET_SECONDS = PR_E2E_SHARD_TARGET_SECONDS;
 type Input = Pick<ImpactPlan, "schemaVersion" | "mode" | "changedFiles" | "unitTests" | "reasons"> &

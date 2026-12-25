@@ -23,7 +23,7 @@ mock.module("react-native", () => ({
     },
   },
 }));
-let store: RecordingChunkStore;
+let store: RecordingChunkStore & { unreadableRecordings?: () => Promise<number> };
 let photos = 0;
 mock.module("@opengeni/react-native/recordings", () => ({
   expoRecordingChunkStore: () => store,
@@ -100,7 +100,64 @@ test("photos that can't be counted are asked about too", async () => {
   expect(alerts.map((alert) => alert.title)).toEqual([
     "Photos may not have been uploaded",
     "Photos may not have been uploaded",
-    "Recordings and photos haven't been uploaded",
+    "Recordings are still uploading",
+  ]);
+  expect(alerts.at(-1)!.message).toBe(
+    "A recording on this device hasn't finished uploading, and meeting photos can't be checked right now. Signing out now deletes anything that hasn't been uploaded.",
+  );
+  expect(stays.at(-1)).toBe("Stay signed in");
+});
+
+test("recordings that can't be read are asked about before they are deleted", async () => {
+  const listed = store;
+  // Damaged details leave a recording out of the list; an older store doesn't count them.
+  store = { ...listed, unreadableRecordings: async () => 1 };
+  expect(await prepareAccountRecordingsForSignOut("work", true)).toBe(false);
+  await record("rec");
+  expect(await prepareAccountRecordingsForSignOut("work", true)).toBe(false);
+  // The whole folder can't be read.
+  const unreadable = async () => {
+    throw new Error("can't be read");
+  };
+  store = { ...listed, listRecordings: unreadable, unreadableRecordings: unreadable };
+  expect(await prepareAccountRecordingsForSignOut("work", true)).toBe(false);
+  photos = 1;
+  expect(await prepareAccountRecordingsForSignOut("work", true)).toBe(false);
+  expect(alerts.map((alert) => alert.title)).toEqual([
+    "Recordings may not have been uploaded",
+    "Recordings are still uploading",
+    "Recordings may not have been uploaded",
+    "A photo hasn't been uploaded",
+  ]);
+  // What is known to be lost comes first, then what can't be checked.
+  expect(alerts[1]!.message).toBe(
+    "A recording on this device hasn't finished uploading, and some recordings can't be checked right now. Signing out now deletes anything that hasn't been uploaded.",
+  );
+  expect(alerts[3]!.message).toBe(
+    "A meeting photo is only on this device, and some recordings can't be checked right now. Signing out now deletes anything that hasn't been uploaded.",
+  );
+  expect(new Set(stays)).toEqual(new Set(["Stay signed in"]));
+  answer = "discard";
+  expect(await prepareAccountRecordingsForSignOut("work", true)).toBe(true);
+  expect(alerts).toHaveLength(5);
+  photos = -1;
+  await prepareAccountRecordingsForSignOut("work", true);
+  expect(alerts.at(-1)!.title).toBe("Recordings and photos may not have been uploaded");
+});
+
+test("storage that never answers is asked about, and doesn't hold up signing out", async () => {
+  const never = () => new Promise<never>(() => {});
+  store = { ...store, listRecordings: never, unreadableRecordings: never };
+  expect(await prepareAccountRecordingsForSignOut("work", true, 10)).toBe(false);
+  answer = "discard";
+  expect(await prepareAccountRecordingsForSignOut("work", true, 10)).toBe(true);
+  // Only the check for damaged details hangs.
+  store = { ...createMemoryRecordingChunkStore(), unreadableRecordings: never };
+  expect(await prepareAccountRecordingsForSignOut("work", true, 10)).toBe(true);
+  expect(alerts.map((alert) => alert.title)).toEqual([
+    "Recordings may not have been uploaded",
+    "Recordings may not have been uploaded",
+    "Recordings may not have been uploaded",
   ]);
 });
 

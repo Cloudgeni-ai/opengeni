@@ -65,6 +65,7 @@ import { userErrorText } from "@opengeni/react/ui/api-error";
 import { Field, TextInput } from "@opengeni/react/ui/field";
 import { MoreMenu, RowButton } from "@opengeni/react/ui/page-actions";
 import { PageHeader } from "@opengeni/react/ui/page-header";
+import { RetryLink } from "@opengeni/react/ui/retry-button";
 import { Section } from "@opengeni/react/ui/section";
 import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { SelectMenu } from "@opengeni/react/ui/select-menu";
@@ -916,9 +917,7 @@ export function SidebarCustomizeRoute({ workspaceId }: { workspaceId: string }) 
         ) : failed ? (
           <p className="text-sm text-fg-muted">
             {"Couldn't load the sidebar. "}
-            <button type="button" className="og-link" onClick={reload}>
-              Try again
-            </button>
+            <RetryLink onRetry={reload} />
           </p>
         ) : null}
         {effectiveScope === "personal" && layout && layout.hidden.length > 0 ? (

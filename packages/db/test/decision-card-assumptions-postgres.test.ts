@@ -282,6 +282,123 @@ describe("a card whose time comes", () => {
   });
 });
 
+describe("in a workspace that turned cards off", () => {
+  const because = "Decision cards were turned off before this was answered.";
+
+  async function turnedOff() {
+    const rig = await setup();
+    await shared!.admin.unsafe(`grant execute on function ${LIST} to opengeni_app`);
+    const turn = async (settings: Record<string, boolean>) =>
+      void (await shared!.admin`
+        update workspaces set settings = ${shared!.admin.json(settings)}
+        where id = ${rig.scope.workspaceId}`);
+    const listed = async () =>
+      (await listDueDecisionCards(client.db, 100)).filter(
+        (card) => card.workspaceId === rig.scope.workspaceId,
+      );
+    return { ...rig, turn, listed };
+  }
+
+  test("every waiting decision is taken back, with a time or without, and each chat hears it once", async () => {
+    const { chat, ask, passes, post, read, updates, openFor, turn, listed } = await turnedOff();
+    const [several, one] = [await chat(), await chat("user_private")];
+    const due = await ask(several.id, "Due", minutes(5));
+    const later = await ask(several.id, "Later", minutes(60));
+    const must = await ask(several.id, "Must wait", null);
+    const news = await post(several.id, "News", {
+      draft: draft("News", { kind: "fyi", ifYouWait: null, suggestion: null }),
+    });
+    const alone = await ask(one.id, "Alone", null);
+    await passes(due.cardId);
+    expect((await listed()).map((card) => card.cardId)).toEqual([due.cardId]);
+
+    await turn({});
+    const found = await listed();
+    expect(found.map((card) => card.cardId).sort()).toEqual(
+      [due, later, must, alone].map((card) => card.cardId).sort(),
+    );
+    // Two workers that listed the same cards.
+    await Promise.all([...found, ...found].map((card) => settleDueDecisionCard(client.db, card)));
+    for (const { cardId } of [due, later, must, alone])
+      expect(await read(cardId)).toMatchObject({
+        state: "withdrawn",
+        assumed: null,
+        withdrawnBecause: because,
+      });
+    expect((await read(news.cardId)).state).toBe("waiting");
+    expect(await listed()).toEqual([]);
+
+    const told = await updates(several.id);
+    expect(told).toHaveLength(1);
+    for (const title of ["Due", "Later", "Must wait"])
+      expect(told[0]!.summary).toContain(`"${title}" (key `);
+    expect(told[0]!.summary).toContain(" are closed. ");
+    expect(told[0]!.payload.decisionCard).toBeUndefined();
+    const { key } = await read(alone.cardId);
+    expect((await updates(one.id)).map((each) => each.summary)).toEqual([
+      `Decision cards were turned off in this workspace, so your card "Alone" (key ${JSON.stringify(key)}) is closed. The person may not have been able to answer, and nothing was decided. Don't go on with anything you said you would do without an answer: ask them in your reply first.`,
+    ]);
+
+    // They don't come back.
+    await turn({ decisionCardsEnabled: true });
+    expect(await openFor()).toEqual([news.cardId]);
+  });
+
+  test("turned on again before the worker gets there, they wait as before", async () => {
+    const { chat, ask, passes, read, updates, turn, listed } = await turnedOff();
+    const session = await chat();
+    const timed = await ask(session.id, "Timed", minutes(60));
+    const must = await ask(session.id, "Must wait", null);
+    await turn({ decisionCardsEnabled: false });
+    const found = await listed();
+    expect(found).toHaveLength(2);
+    await turn({ decisionCardsEnabled: true });
+    for (const card of found) expect(await settleDueDecisionCard(client.db, card)).toBeNull();
+    for (const { cardId } of [timed, must]) expect((await read(cardId)).state).toBe("waiting");
+    expect(await updates(session.id)).toEqual([]);
+    expect(await listed()).toEqual([]);
+    await passes(timed.cardId);
+    expect((await listed()).map((card) => card.cardId)).toEqual([timed.cardId]);
+    await settleDueDecisionCard(client.db, (await listed())[0]!);
+    expect((await read(timed.cardId)).state).toBe("assumed");
+  });
+
+  test("a card asked anew meanwhile holds the whole chat's until the next look", async () => {
+    const { chat, ask, read, updates, turn, listed } = await turnedOff();
+    const session = await chat();
+    const { cardId } = await ask(session.id, "Which box?", null, { key: "box" });
+    await turn({});
+    const [stale] = await listed();
+    await ask(session.id, "Which box now?", null, { key: "box", cardId, replaces: 1 });
+    expect(await settleDueDecisionCard(client.db, stale!)).toBeNull();
+    expect((await read(cardId)).state).toBe("waiting");
+    expect(await updates(session.id)).toEqual([]);
+    await settleDueDecisionCard(client.db, (await listed())[0]!);
+    expect((await read(cardId)).state).toBe("withdrawn");
+    expect(await updates(session.id)).toHaveLength(1);
+  });
+
+  test("a cancelled chat's close without waking it, an archived chat's wait for it to come back", async () => {
+    const { chat, ask, due, read, updates, turn, listed, scope, ada } = await turnedOff();
+    const [cancelled, archived] = [await chat(), await chat()];
+    const over = await ask(cancelled.id, "Over?", null);
+    const stored = await ask(archived.id, "Stored?", null);
+    await shared!.admin`update sessions set status = 'cancelled' where id = ${cancelled.id}`;
+    await requestSessionArchive(client.db, { ...scope, sessionId: archived.id, subjectId: ada });
+    await turn({});
+    expect((await listed()).map((card) => card.cardId)).toEqual([over.cardId]);
+    expect(await settleDueDecisionCard(client.db, due(cancelled.id, over.cardId))).toEqual([]);
+    expect(await read(over.cardId)).toMatchObject({
+      state: "withdrawn",
+      withdrawnBecause: because,
+    });
+    expect(await updates(cancelled.id)).toEqual([]);
+    expect(await settleDueDecisionCard(client.db, due(archived.id, stored.cardId))).toBeNull();
+    await unarchiveSession(client.db, { ...scope, sessionId: archived.id });
+    expect((await listed()).map((card) => card.cardId)).toEqual([stored.cardId]);
+  });
+});
+
 describe("an answer", () => {
   test("in the same second counts, whichever lands first", async () => {
     const { chat, ask, passes, due, read, updates, settle } = await setup();

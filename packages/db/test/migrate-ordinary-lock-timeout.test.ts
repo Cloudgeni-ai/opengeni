@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { acquireBlankTestDatabase, type BlankTestDatabase } from "@opengeni/testing/shared-pg";
+import { readFileSync } from "node:fs";
 import postgres from "postgres";
 import { executeMigrationFile } from "../src/migrate";
 import { LOCK_FIRST_MIGRATIONS } from "../src/migration-lock-plans";
@@ -364,6 +365,53 @@ ALTER TABLE retry_blocked ADD COLUMN applied integer;`,
     expect(sent[0]).toEndWith(`;\nLOCK TABLE "sessions" IN ACCESS EXCLUSIVE MODE;\nSELECT 1;`);
     expect(sent[1]).not.toContain("LOCK TABLE");
   });
+
+  test("the shipped 1941 lets a turn that read its row write it, and applies", async () => {
+    const file = "1941_session_turn_live_subscription_authority.sql";
+    const body = readFileSync(new URL(`../drizzle/${file}`, import.meta.url), "utf8");
+    const app = postgres(blank.databaseUrl, { max: 1 });
+    const runner = postgres(blank.databaseUrl, { max: 1 });
+    const observer = postgres(blank.databaseUrl, { max: 1 });
+    try {
+      // Only what 1941 names: the columns it checks and the two fences it pauses.
+      await runner.unsafe(`
+        CREATE SCHEMA IF NOT EXISTS opengeni_private;
+        CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY);
+        CREATE TABLE session_turns (
+          id integer PRIMARY KEY, status text NOT NULL, subscription_authority jsonb,
+          source text NOT NULL, initiator_kind text NOT NULL,
+          initiator_subject_id text NOT NULL, initiator_context jsonb NOT NULL
+        );
+        CREATE TRIGGER session_tenancy_workspace_fence BEFORE UPDATE ON session_turns
+          FOR EACH ROW EXECUTE FUNCTION suppress_redundant_updates_trigger();
+        CREATE TRIGGER scheduled_turn_execution_immutable BEFORE UPDATE ON session_turns
+          FOR EACH ROW EXECUTE FUNCTION suppress_redundant_updates_trigger();
+        INSERT INTO session_turns VALUES (1, 'running', NULL, 'user', 'subject', 'a', '{}');
+      `);
+      let migration: Promise<void> | undefined;
+      await app.begin(async (tx) => {
+        await tx`SELECT status FROM session_turns WHERE id = 1`;
+        migration = executeMigrationFile(runner, file, body, { recordApplied: true });
+        // Settled below; keep a rejection from surfacing as unhandled first.
+        migration.catch(() => {});
+        await waitForLockRequest(observer, "session_turns", "AccessExclusiveLock");
+        // PostgreSQL aborted this write (40P01) while the file created its
+        // trigger before its ALTER TABLE.
+        await tx`UPDATE session_turns SET status = 'completed' WHERE id = 1`;
+      });
+      await migration;
+      expect([...(await observer`SELECT status FROM session_turns`)]).toEqual([
+        { status: "completed" },
+      ]);
+      expect([
+        ...(await observer`SELECT name FROM schema_migrations WHERE name = ${file}`),
+      ]).toEqual([{ name: file }]);
+    } finally {
+      await observer.end();
+      await runner.end();
+      await app.end();
+    }
+  }, 180_000);
 
   test("a migration-specific SET LOCAL overrides the default within its body", async () => {
     const runner = postgres(blank.databaseUrl, { max: 1 });

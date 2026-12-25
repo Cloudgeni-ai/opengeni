@@ -2,7 +2,7 @@
 // answer the card: it says how high it is and what its controls say, and the
 // card's button sends that.
 import type { DecisionCard } from "@opengeni/sdk";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { PublishedHtmlArtifactFrame } from "../../../components/artifacts/published-html-artifact-frame";
 import { decisionCardHtmlDocument, type DecisionCardHtmlColors } from "../../../decision-card-html";
@@ -165,10 +165,13 @@ export default function DecisionCardHtml(props: {
     });
   }, [face, scheme, version]);
 
-  useEffect(() => {
+  // Before the next frame, so nothing below it is taken for seen while it is hidden.
+  useLayoutEffect(() => {
     if (drawn) latest.current.onDrawn();
   }, [drawn, version]);
 
+  /** What the controls said before the page had its height: until then nobody sees them. */
+  const early = useRef<DecisionCardFilled | null>(null);
   const hear = (message: Record<string, unknown>) => {
     if (message["type"] === "opengeni.preview.height") {
       const height = message["height"];
@@ -176,9 +179,13 @@ export default function DecisionCardHtml(props: {
       heights.set(version, Math.min(MAX_HEIGHT, height));
       setDrawn(true);
       latest.current.onHere();
+      if (early.current) latest.current.onFill(early.current);
+      early.current = null;
     } else if (message["type"] === "opengeni.card.controls") {
       const filled = readDecisionCardControls(message, t);
-      if (filled) latest.current.onFill(filled);
+      if (!filled) return;
+      if (heights.has(version)) latest.current.onFill(filled);
+      else early.current = filled;
     }
   };
 

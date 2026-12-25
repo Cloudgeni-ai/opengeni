@@ -5,6 +5,7 @@ import {
   checkBudgets,
   FILE_MEASUREMENTS,
   KIB,
+  lowRoomSummary,
   PAGE_GRAPHS,
   pageFiles,
   pageKeys,
@@ -88,6 +89,27 @@ describe("web bundle budget", () => {
   test("2% growth on any page fails", () => {
     const failures = checkBudgets({ pages: measuredPages(1.02), ...files });
     expect(failures.filter((line) => line.includes("raw bytes"))).toHaveLength(PAGE_GRAPHS.length);
+  });
+
+  test("a build close to a limit is reported without failing", () => {
+    expect(lowRoomSummary({ pages: measuredPages(), ...files })).toBeNull();
+    const limit = budgetFor(FILE_MEASUREMENTS.firstLoadFileGzip);
+    const near = (room: number) => ({
+      pages: measuredPages(),
+      ...files,
+      firstLoadFileGzip: limit - room,
+    });
+    expect(lowRoomSummary(near(2 * KIB + 1))).toBeNull();
+    expect(checkBudgets(near(512))).toEqual([]);
+    expect(lowRoomSummary(near(512))).toContain(
+      `| largest first-load file gzip | ${((limit - 512) / KIB).toFixed(1)} KiB | ${limit / KIB}.0 KiB | 0.5 KiB |`,
+    );
+    const pages = measuredPages();
+    const first = PAGE_GRAPHS[0]!;
+    pages.set(first.name, { ...first.measured, files: first.measured.files + 3 });
+    expect(lowRoomSummary({ pages, ...files })).toContain(
+      `| first load files | ${first.measured.files + 3} | ${first.measured.files + 3} | 0 |`,
+    );
   });
 
   test("every page the eager-graph check gates has a byte budget with the same routes", async () => {

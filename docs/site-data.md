@@ -638,6 +638,10 @@ seconds into the request or into a retry pass, across all the workspaces in
 it, so a large workspace or an object store that does not answer cannot hold
 the request or the pump; what was not started is released at once.
 
+Since migration 2218 a file a person deletes from Artifacts is recorded in the
+same outbox, in the transaction that deletes its row, and the same pass removes
+it. Its workspace still exists.
+
 A record is deleted once its object is gone. A reset counts only when the
 gateway confirms that no copy is left (`x-og-site-db-legacy-erase: erased`):
 when the database's frozen legacy (pre-EU) copy could not be erased yet

@@ -56,6 +56,7 @@ export async function postDelivery(
     slackPostSeed(interaction, `slack-delivery:${interaction.id}:${event.sequence}:${kind}`),
   ),
   blocks?: SlackMessageBlock[],
+  options: { acceptChangedContent?: boolean } = {},
 ) {
   // The agent's own words post under a bot chat's name and avatar; system
   // notices (approvals, limits, failures) stay the app's.
@@ -70,6 +71,7 @@ export async function postDelivery(
       threadTimestamp: interaction.slackThreadTs,
       text: rendered.text,
       ...(rendered.blocks ? { blocks: rendered.blocks } : {}),
+      ...options,
       ...(identity ? { identity } : {}),
     });
   };

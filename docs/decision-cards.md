@@ -57,6 +57,18 @@ can't help, answering again with a new id does.
 A queued answer the person takes back is deleted, also when the agent has posted
 the card again meanwhile.
 
+## Only words can answer
+
+An agent posts `yesLabel: null` when no button can hold the answer, such as an
+address. The card then has no yes button, a swipe to the right does nothing, and
+the field for the person's own words is how they answer. A no-button may stand
+beside it. A card with a `draft` can't leave the yes button out, since its text
+goes out on a yes. On an FYI and on a card with choices, null changes nothing.
+
+The server keeps such a card as `wordsOnly`, with `yesLabel` still a string. An
+app from before this draws that button, and pressing it is refused with 422 and
+words that say to answer in words.
+
 ## Going on without an answer
 
 An agent that can carry on says so on the card: `assume` holds what it goes with
@@ -78,6 +90,12 @@ Time never gives permission. A card with a `draft` can't have `assume`, and the
 agent can't pass `chose` for one. An archived chat's cards wait until it is
 restored; a cancelled chat's close without waking anything. When the person has
 stopped the chat, the update waits and reaches the agent with its next turn.
+
+Where a workspace turns cards off, nobody can see, answer or withdraw one any
+more. Every decision that still waits there is then taken back at the worker's
+next look, with or without a time, and its agent is told once per chat that
+nothing was decided and to ask in the chat before it goes on. Turning cards on
+again before that leaves them waiting; afterwards they don't come back.
 
 The worker asks for the cards that are due every ten seconds
 (`decision-card-assumptions`). The routine that lists them is installed without
@@ -184,6 +202,14 @@ run it, because the release before it would not start next to one that can run.
 Phones are alerted once a later release grants it; until then cards wait in the
 stack without a phone alert.
 
+## Archiving
+
+Archiving a chat takes its cards out of every stack, and restoring it brings the
+waiting ones back. A chat with a waiting decision is never archived for being
+idle: it stays until the card is answered or withdrawn, like a chat with a
+pending question. An FYI asks nothing and holds nothing back, and neither does a
+card where cards are turned off.
+
 ## On the person's screens
 
 `packages/react/src/decision-cards-model.ts` holds what every screen agrees on:
@@ -202,6 +228,14 @@ dates. Screens only draw it.
   they dismiss it. Where both don't fit, the next card waits behind it.
 - A press, a swipe or a key counts only on a card that had been in its place for
   600 ms when it began. The second half of a double press answers nothing.
+- A swipe to the right, or its key, sends a choice only once that choice has been
+  on screen. Until then it brings the choices into view. The button may answer at
+  once, because it names the choice (`decisionCardSwipeShows`). When the agent
+  changes the card, its choices have to be on screen anew.
+- Under a card that only words can answer, the hints name only the ways it has.
+- On a question's card, "Send answer" is off until something is picked or written.
+  Where several may be picked and none has to be, it says "None of these" until
+  then, and sends an answer with nothing picked (`humanInputSaysNone`).
 - Words written on a card go along with whatever button answers it, and the line
   with Undo says both. A person who has written "only after the backup" and
   presses yes must not have said yes without it.
@@ -220,7 +254,10 @@ dates. Screens only draw it.
   waits. If somebody else decided first, or the agent changed the email, the
   person is told and keeps their words.
 - What isn't a card (finished replies, billing, notifications) stays one tap away
-  and says so above the cards. Nothing counts twice.
+  and says so above the cards. Nothing counts twice. An unread note an agent
+  called `time_sensitive` shows its title there, since it can't wait to be found.
+- A choice's `preview` stands in full on a question's card, and the card scrolls.
+  In a chat a long one scrolls in a box of its own, as before.
 
 The phone app's Inbox is the stack where cards are on
 (`packages/react-native/src/decision-cards/`, `apps/mobile/app/inbox.tsx`). A
@@ -344,7 +381,7 @@ asked twice.
 | A question the agent can work past | a decision card | a message into the chat |
 | A question the turn waits on (`request_human_input`), also a secret | the request, as today | `user.humanInputResponse` |
 | A tool call that needs approval, also an email | the approval, as today | `user.approvalDecision` |
-| Access an agent waits for | its connection card, as today | connecting |
+| Access an agent asked for, or a call lacked | its connection card, as today | connecting |
 | A goal paused for the person | the inbox item, as today, for people who show paused goals | the chat |
 
 Finished replies, notes from schedules and billing notices stay in the inbox
@@ -366,6 +403,11 @@ request: {
   round: number | null;
 } | null
 ```
+
+Access says why the agent asked, in the reason it gave on its connection card. A call
+that merely failed gives none; the card then says "Something the agent tried in
+this chat needs it", which holds whether the agent waits or has finished
+(`packages/db/src/decision-cards/requests.ts`).
 
 The app reads the rest where the chat reads it: the question from
 `getHumanInputRequest`, the approval from `getToolActionReview`. The stack draws

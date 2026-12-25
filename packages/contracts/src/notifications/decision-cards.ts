@@ -154,6 +154,11 @@ export const DecisionCardContent = /* @__PURE__ */ defineSchema(() =>
       .nullable()
       .default(null),
     yesLabel: line(DECISION_CARD_BUTTON_MAX_CHARS).default("Yes"),
+    /**
+     * Only their own words can answer: the card has no yes button. `yesLabel`
+     * stays a string beside it, for readers from before this.
+     */
+    wordsOnly: z.boolean().default(false),
     noLabel: line(DECISION_CARD_BUTTON_MAX_CHARS).nullable().default(null),
     changed: line(400).nullable().default(null),
   }),
@@ -161,43 +166,71 @@ export const DecisionCardContent = /* @__PURE__ */ defineSchema(() =>
 
 export type DecisionCardContent = z.infer<typeof DecisionCardContent>;
 
-/** A card as an agent writes it. */
+/** A card as an agent writes it. `decisionCardContentOf` makes the content that is kept of it. */
 export const DecisionCardDraft = /* @__PURE__ */ defineSchema(() =>
-  DecisionCardContent.extend({
-    kind: DecisionCardKind.default("decision"),
-    title: line(DECISION_CARD_TITLE_MAX_CHARS),
-    decideBy: instant().nullable().default(null).describe("When an answer comes too late."),
-  }).superRefine((card, context) => {
-    const problem = (path: string, message: string) =>
-      context.addIssue({ code: "custom", path: [path], message });
-    if (card.html && !card.body) {
-      problem("body", "Say in body what html shows, for where it can't be drawn");
-    }
-    if (card.kind === "decision" && !card.ifYouWait && !card.assume) {
-      problem("ifYouWait", "A decision says what happens if the person waits, or what you assume");
-    }
-    if (card.assume && card.kind === "fyi") {
-      problem("assume", "An FYI asks for nothing, so there is nothing to assume");
-    }
-    if (card.assume && card.draft) {
-      problem("assume", "Text goes out only on the person's yes, never on an assumption");
-    }
-    if (card.kind === "fyi" && (card.choices.length > 0 || card.noLabel)) {
-      problem("kind", "An FYI asks for nothing, so it has no choices or no-button");
-    }
-    if (card.choices.length === 1) problem("choices", "Give at least two choices, or none");
-    const ids = card.choices.map((choice) => choice.id);
-    if (new Set(ids).size !== ids.length) problem("choices", "Choice ids must be different");
-    if (card.suggestedChoiceId && !ids.includes(card.suggestedChoiceId)) {
-      problem("suggestedChoiceId", "The suggested choice is not one of the choices");
-    }
-    if (card.assume?.choiceId && !ids.includes(card.assume.choiceId)) {
-      problem("assume", "The assumed choice is not one of the choices");
-    }
-  }),
+  DecisionCardContent.omit({ wordsOnly: true })
+    .extend({
+      yesLabel: line(DECISION_CARD_BUTTON_MAX_CHARS)
+        .nullable()
+        .default("Yes")
+        .describe("null when only their own words can answer: no yes button"),
+      kind: DecisionCardKind.default("decision"),
+      title: line(DECISION_CARD_TITLE_MAX_CHARS),
+      decideBy: instant().nullable().default(null).describe("When an answer comes too late."),
+    })
+    .superRefine((card, context) => {
+      const problem = (path: string, message: string) =>
+        context.addIssue({ code: "custom", path: [path], message });
+      if (card.html && !card.body) {
+        problem("body", "Say in body what html shows, for where it can't be drawn");
+      }
+      if (card.kind === "decision" && !card.ifYouWait && !card.assume) {
+        problem(
+          "ifYouWait",
+          "A decision says what happens if the person waits, or what you assume",
+        );
+      }
+      if (card.assume && card.kind === "fyi") {
+        problem("assume", "An FYI asks for nothing, so there is nothing to assume");
+      }
+      if (card.assume && card.draft) {
+        problem("assume", "Text goes out only on the person's yes, never on an assumption");
+      }
+      if (card.yesLabel === null && card.draft) {
+        problem(
+          "yesLabel",
+          "Text goes out only on the person's yes, so this card needs a yes button",
+        );
+      }
+      if (card.kind === "fyi" && (card.choices.length > 0 || card.noLabel)) {
+        problem("kind", "An FYI asks for nothing, so it has no choices or no-button");
+      }
+      if (card.choices.length === 1) problem("choices", "Give at least two choices, or none");
+      const ids = card.choices.map((choice) => choice.id);
+      if (new Set(ids).size !== ids.length) problem("choices", "Choice ids must be different");
+      if (card.suggestedChoiceId && !ids.includes(card.suggestedChoiceId)) {
+        problem("suggestedChoiceId", "The suggested choice is not one of the choices");
+      }
+      if (card.assume?.choiceId && !ids.includes(card.assume.choiceId)) {
+        problem("assume", "The assumed choice is not one of the choices");
+      }
+    }),
 );
 
 export type DecisionCardDraft = z.infer<typeof DecisionCardDraft>;
+
+/**
+ * What a card keeps of what its agent wrote. Without a yes label a decision
+ * takes only words; an FYI and a card with choices have a button all the same.
+ */
+export function decisionCardContentOf(draft: DecisionCardDraft): DecisionCardContent {
+  const { kind, title: _title, decideBy: _decideBy, yesLabel, ...content } = draft;
+  return {
+    ...content,
+    yesLabel: yesLabel ?? "Yes",
+    wordsOnly: yesLabel === null && kind === "decision" && content.choices.length === 0,
+  };
+}
 
 /** Where a card stands for the person who reads it. */
 export const DecisionCardState = /* @__PURE__ */ defineSchema(() =>

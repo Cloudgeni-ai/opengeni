@@ -183,6 +183,7 @@ export function decisionCardAnswerWords(
     case "yes":
       if (card.kind === "fyi") throw refuse("An FYI asks nothing");
       if (content.choices.length > 0) throw refuse("Pick one of the card's choices");
+      if (content.wordsOnly) throw refuse("This card has no yes button. Answer it in words");
       return pressed(content.yesLabel, `with the yes button, "${content.yesLabel}"`);
     case "no": {
       if (card.kind === "fyi") throw refuse("An FYI asks nothing");

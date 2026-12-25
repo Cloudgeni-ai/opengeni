@@ -735,7 +735,10 @@ For several nodes and uptime through node maintenance, run Opengeni with the
 chart's highly available defaults and keep its state outside the release:
 
 - Postgres 17 or 18 with pgvector, managed by your cloud (RDS, Cloud SQL,
-  Azure Database for PostgreSQL).
+  Azure Database for PostgreSQL). Use the latest minor release. On versions
+  before 17.11 or 18.6, restart the API and worker pods after you change a
+  database role's attributes or memberships, so that open connections are
+  replaced.
 - Object storage: S3, GCS or Azure Blob.
 - Temporal and NATS from their official charts, with the production overlays
   in [deploy/stacks](../deploy/stacks): `official-temporal.production.values.yaml`

@@ -6,6 +6,7 @@ import {
 } from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
 import { bootstrapWorkspace, createDb, createSession, type DbClient } from "../src";
+import { dropCachedPlans } from "./helpers/owner-posture";
 
 // Twenty-four SECURITY DEFINER routines read (and the claimers update) every
 // tenant's rows without opening a capability, or without one that admits
@@ -101,6 +102,7 @@ async function rolledBack<T>(body: (tx: postgres.TransactionSql) => Promise<T>):
   let result: T | undefined;
   await shared.admin
     .begin(async (tx) => {
+      await dropCachedPlans(tx);
       // The runtime's own protocol marker (lossless-json.ts); session reads need it.
       await tx`set local application_name = 'opengeni-lossless-v1-session-variable-sets-v1'`;
       await tx`set local role opengeni_app`;
@@ -113,7 +115,10 @@ async function rolledBack<T>(body: (tx: postgres.TransactionSql) => Promise<T>):
   return result as T;
 }
 
-/** Run `body` once per owner posture, ending without BYPASSRLS as the harness set it up. */
+/**
+ * Run `body` once per owner posture, ending without BYPASSRLS as the harness
+ * set it up. `body` drops the cached plans of each connection it reuses.
+ */
 async function underEachPosture<T>(
   body: () => Promise<T>,
 ): Promise<Record<"nobypassrls" | "bypassrls", T>> {
@@ -1268,6 +1273,7 @@ test("the Slack binding trigger and the browser hold listers see every tenant's 
     connection: { search_path: SCHEMA },
   });
   const artifactRows = async () => {
+    await dropCachedPlans(owner);
     const [ownerRow] = await owner<{ artifacts: number }[]>`
       select count(*)::int as artifacts from editable_artifacts
       where id = any(${[a.artifact, b.artifact]})`;
@@ -1488,12 +1494,12 @@ test("one owner-only policy per table and command tests the registry", async () 
   const directory = new URL("../drizzle/", import.meta.url);
   const files = (await readdir(directory))
     .filter((name) =>
-      /^\d{4}_(maintenance_claim_(grants|policies_|session_visibility|file_visibility|title_visibility)|owner_rls_maintenance_definers|member_removal_[a-z_]+_owner_rls|editable_artifact[a-z_]*_owner_read|owner_routines_temp_schema_last|archive_candidates_follow_goal_and_wake_rules|retained_media_claim_follows_recording_retention|session_content_garbage_candidates_weekly_pass|owner_routines_catalog_path_temp_last|runtime_role_owner_trigger_execute|access_changes_see_every_session|keep_recent_model_context_snapshots|workspace_session_archive_idle_days)/.test(
+      /^\d{4}_(maintenance_claim_(grants|policies_|session_visibility|file_visibility|title_visibility)|owner_rls_maintenance_definers|member_removal_[a-z_]+_owner_rls|editable_artifact[a-z_]*_owner_read|owner_routines_temp_schema_last|archive_candidates_follow_goal_and_wake_rules|retained_media_claim_follows_recording_retention|session_content_garbage_candidates_weekly_pass|owner_routines_catalog_path_temp_last|runtime_role_owner_trigger_execute|access_changes_see_every_session|keep_recent_model_context_snapshots|workspace_session_archive_idle_days|decision_card_alerts_and_archive)/.test(
         name,
       ),
     )
     .sort();
-  expect(files).toHaveLength(68);
+  expect(files).toHaveLength(69);
   const migrator = postgres(shared.ownerUrl, {
     max: 1,
     onnotice: () => undefined,
@@ -1534,6 +1540,7 @@ async function overheadsOf(list: Call[]): Promise<Record<string, number>> {
     connection: { search_path: SCHEMA, jit: "off" },
   });
   const measure = async () => {
+    await dropCachedPlans(single);
     const spent: Record<string, number> = {};
     for (const [index, call] of list.entries()) {
       let measured = Number.POSITIVE_INFINITY;

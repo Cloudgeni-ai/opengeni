@@ -3,9 +3,12 @@ import { connect, type ClientHttp2Session } from "node:http2";
 import type { Settings } from "@opengeni/config";
 import { withoutProviderTrackingInText } from "@opengeni/contracts/citation-urls";
 import { withoutProviderCitationHandles } from "@opengeni/contracts/provider-citation-handles";
+import { approvableUnseen } from "@opengeni/contracts/tool-review-reach";
 import {
   claimNativePushDeliveries,
   decisionCardAlertStands,
+  getToolActionReview,
+  listPauseApprovals,
   listSessionHumanInputRequests,
   nativePushReplyRead,
   pruneNativePushDeliveries,
@@ -35,6 +38,8 @@ const SEND_LEASE_MARGIN_MS = 10_000;
 /** The longest one provider request (or FCM token exchange) may take. */
 const PROVIDER_REQUEST_MS = 10_000;
 const MAX_ATTEMPTS = 6;
+/** The longest an approval push waits to learn whether it may offer Approve. */
+const APPROVE_CHECK_MS = 3_000;
 /** Settled deliveries are pruned about every ten minutes. */
 const PRUNE_EVERY_MS = 600_000;
 /** How a reply push that is not sent because its person already read the answer is settled. */
@@ -70,6 +75,8 @@ const LEASE_ENDED: NativePushSendResult = {
 export type NativePushPayload = ClaimedNativePushDelivery["payload"] & {
   secretQuestion?: boolean;
   secretUseApproval?: boolean;
+  /** The approval may only be given where its card shows what it does and whom it reaches. */
+  approveOnCard?: boolean;
   /** A notice's `link` as an absolute web address the app opens on tap. */
   url?: string;
 };
@@ -179,6 +186,69 @@ function replyReadCheck(db: Database): (delivery: ClaimedNativePushDelivery) => 
 }
 
 /**
+ * Mark an iPhone approval push that must not offer Approve: the action
+ * reaches people the notification doesn't show, or can be changed on its
+ * card. The phone holds such an approval back too (`approvableUnseen`), so its
+ * button would only open the app. A pause with several approvals keeps
+ * Approve only when each may be approved unseen. One that can't be checked in
+ * time is marked, and the push still goes out. Android shows no actions.
+ */
+function approveOnCardMark(
+  db: Database,
+  limitMs = APPROVE_CHECK_MS,
+): (delivery: ClaimedNativePushDelivery) => Promise<ClaimedNativePushDelivery> {
+  const checks = new Map<string, Promise<boolean>>();
+  return async (delivery) => {
+    const { payload } = delivery;
+    if (
+      delivery.platform !== "ios" ||
+      payload.eventType !== "session.requiresAction" ||
+      // An MCP server's question offers no action in any case.
+      payload.serverQuestionKind
+    ) {
+      return delivery;
+    }
+    const key = `${payload.workspaceId}:${payload.subjectId}:${payload.sessionId}:${payload.sequence}`;
+    let check = checks.get(key);
+    if (!check) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      check = Promise.race([
+        everyApprovalApprovableUnseen(db, payload).catch(() => false),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), limitMs);
+        }),
+      ]).finally(() => clearTimeout(timer));
+      checks.set(key, check);
+    }
+    if (await check) return delivery;
+    const marked: NativePushPayload = { ...payload, approveOnCard: true };
+    return { ...delivery, payload: marked };
+  };
+}
+
+async function everyApprovalApprovableUnseen(
+  db: Database,
+  payload: ClaimedNativePushDelivery["payload"],
+): Promise<boolean> {
+  const { workspaceId, subjectId, sessionId, sequence } = payload;
+  if (!sessionId || typeof sequence !== "number") return false;
+  const pause = await listPauseApprovals(db, { workspaceId, subjectId, sessionId, sequence });
+  if (!pause) return false;
+  for (const approvalId of pause.approvalIds) {
+    const review = await getToolActionReview(db, {
+      accountId: pause.accountId,
+      workspaceId,
+      sessionId,
+      approvalId,
+      viewerSubjectId: subjectId,
+      viewerIsSignedInPerson: true,
+    });
+    if (!review || !approvableUnseen(review)) return false;
+  }
+  return true;
+}
+
+/**
  * Why a push must not go out after all, or null when it may. A decision card's
  * push is checked against the card's alert at the last moment, as its person: a
  * deleted chat, or someone who left the workspace, leaves its push queued. A
@@ -217,6 +287,8 @@ export type NativePushDispatchDeps = {
   settings: Settings;
   observability?: Pick<Observability, "info" | "warn" | "error">;
   senders?: Partial<Record<"ios" | "android", NativePushSender>>;
+  /** Overrides how long an approval push waits for its approvals; tests shorten it. */
+  approveCheckMs?: number;
 };
 
 /**
@@ -444,13 +516,14 @@ export function nativeFcmMessage(
  * The notification category the app registers actions for: an approval can be
  * approved (behind device unlock) or denied, a question answered inline. An
  * MCP server's question opens the app: an approval must name the question it
- * answers, which a lock-screen action cannot do.
+ * answers, which a lock-screen action cannot do. So does an approval whose
+ * card has more to show than the notification (`approveOnCard`).
  */
 export function nativePushCategory(
   payload: NativePushPayload,
 ): "og.approval" | "og.question" | undefined {
   if (payload.secretQuestion || payload.secretUseApproval) return undefined;
-  if (payload.serverQuestionKind) return undefined;
+  if (payload.serverQuestionKind || payload.approveOnCard) return undefined;
   if (payload.eventType === "session.requiresAction") return "og.approval";
   if (payload.eventType === "session.humanInput.requested") return "og.question";
   return undefined;
@@ -765,6 +838,7 @@ export async function drainNativePushDeliveries(deps: NativePushDispatchDeps): P
     deps.settings.webBaseUrl ?? deps.settings.publicBaseUrl,
   );
   const alreadyRead = replyReadCheck(deps.db);
+  const markApproveOnCard = approveOnCardMark(deps.db, deps.approveCheckMs);
   let delivered = 0;
   const retryAts = new Set<number>();
   await Promise.all(
@@ -791,7 +865,7 @@ export async function drainNativePushDeliveries(deps: NativePushDispatchDeps): P
         const refusal = await decisionCardPushRefusal(deps.db, delivery);
         if (refusal) return { outcome: "failed", error: refusal };
         return sender
-          ? await sender(delivery, { deadline })
+          ? await sender(await markApproveOnCard(delivery), { deadline })
           : { outcome: "failed", error: `No ${delivery.platform} push credentials configured` };
       };
       const result = await send().catch((error: unknown) => ({

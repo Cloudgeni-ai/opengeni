@@ -16,9 +16,11 @@ export const questionsMessages = {
     "{provider} hasn't given {product} access for this yet; you'll be asked to allow it.",
   /** The person closed or declined the provider's page; {consent} as "Google". */
   "approvalSurface.accessNotAllowed":
-    "{consent} didn't give {product} the access, so nothing was done. You can try again.",
-  "approvalSurface.accessCouldNotBeAsked":
-    "{product} couldn't ask {consent} for the access. Try again.",
+    "{consent} didn't give {product} the access, so nothing was done.",
+  /** They signed in as someone else on the provider's page; {account} as "alice@example.com". */
+  "approvalSurface.accessOtherAccount":
+    "That was a different account, so nothing was done. Choose {account} on {consent}'s page.",
+  "approvalSurface.accessCouldNotBeAsked": "{product} couldn't ask {consent} for the access.",
   "approvalSurface.accessNeedsWeb":
     "This access can't be allowed here. Open the chat on a computer to allow it.",
   "approvalSurface.approveAction": "Approve action",
@@ -143,6 +145,8 @@ export const questionsMessages = {
     "You save new secrets in {vault}, but this chat's own list of vaults leaves it out. Choose another place here.",
   "humanInputModel.newSecretsVaultReadOnly":
     "You save new secrets in {vault}, but it is read-only. Choose another place here.",
+  /** Answers a question where several may be picked, with none of them. */
+  "humanInputModel.noneOfThese": "None of these",
   "humanInputModel.optional": "Optional",
   "humanInputModel.other": "Other",
   "humanInputModel.password": "Password",
@@ -219,6 +223,17 @@ export const questionsMessages = {
   "secretRefChip.secret": "Secret:",
   "secretRefChip.secretFile": "Secret file:",
   "secretReferenceLabel.secret": "Secret",
+  "approvalReach.andMore": "and {more} more",
+  "approvalReach.couldntLoadNames": "Couldn't load: {names}.",
+  "approvalReach.couldntLoadTheRecipients": "Couldn't load the recipients.",
+  "approvalReach.labelAndMore": "{label}: and {more} more",
+  "approvalReach.labelShowLess": "{label}: show less",
+  /** Under a row that can approve but leaves something out; pressing it opens the chat. */
+  "approvalReach.readTheMessage": "Read the message in the chat",
+  "approvalReach.seeWhatItChanges": "See what it changes in the chat",
+  "approvalReach.someRecipientsArentShown": "Some recipients aren't shown here.",
+  "approvalReach.youChangedThisEmail":
+    "You changed this email. Open the chat to read and send your version.",
   "toolActionReview.accessUnavailable": "Access unavailable",
   "toolActionReview.allValues": "all values",
   "toolActionReview.alsoChanges": "Also changes",

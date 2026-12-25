@@ -13,7 +13,7 @@ test("new-session connector menu and notice distinguish denied access from a ret
     "connectionAccounts.error !== null && !connectionAccounts.unavailable",
   );
   expect(newSession).toMatch(
-    /accountsFailure\s*\? connectionAccounts\.accessDenied\s*\? connectionAccounts\.error\s*: "Couldn't send your message\. Try again\."/,
+    /accountsFailure\s*\? connectionAccounts\.accessDenied\s*\? connectionAccounts\.error\s*: "Couldn't load your connected accounts\."/,
   );
 });
 

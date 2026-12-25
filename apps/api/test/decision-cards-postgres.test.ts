@@ -20,6 +20,7 @@ import {
   grantSessionAdminAccess,
   initializeSessionStartAtomically,
   listDueDecisionCards,
+  listInboxItems,
   listSessionEvents,
   PERSONAL_WORKSPACE_EXTERNAL_SOURCE,
   registerNativePushDevice,
@@ -31,6 +32,7 @@ import {
   setStackRequestPriorityInTransaction,
   settleDueDecisionCard,
   synchronizeCanonicalHumanLoginBindings,
+  withConnectionCardNotice,
   withWorkspaceSubjectRls,
 } from "@opengeni/db";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -903,6 +905,54 @@ describe("the agent's tool", () => {
       changed: "Named the version",
       answers: [{ said: "Which version?" }],
     });
+  });
+
+  test("one that only words can answer has no yes, for the person, an older app or an agent", async () => {
+    const { agent, stack, answer } = await team();
+    const release = await agent();
+    const asks = card("Which address?", { yesLabel: null });
+    const { cardId } = await release.tool({ action: "post", key: "r", card: asks });
+    // An older app draws the yes button it knows, and reads why it doesn't count.
+    expect((await stack())[0]).toMatchObject({ yesLabel: "Yes", wordsOnly: true });
+    expect(await release.tool({ action: "post", key: "r", card: asks })).toMatchObject({
+      unchanged: true,
+    });
+    const refused = await answer(release, cardId, { answer: "yes" });
+    expect([refused.status, JSON.stringify(refused.json)]).toEqual([
+      422,
+      expect.stringContaining("no yes button"),
+    ]);
+    await expect(
+      release.tool({
+        action: "answer",
+        key: "r",
+        answer: { answer: "yes", theirWords: "Storgata 5" },
+      }),
+    ).rejects.toThrow("no yes button");
+    expect((await stack())[0]).toMatchObject({ state: "waiting" });
+    const sent = await answer(release, cardId, { answer: "words", text: "Storgata 5" });
+    expect(sent.json.answers[0]).toMatchObject({ answer: "words", said: "Storgata 5" });
+
+    // Choices and an FYI have their own button, and a text goes out on a yes.
+    const choices = [
+      { id: "a", label: "Office" },
+      { id: "b", label: "Home" },
+    ];
+    await release.tool({
+      action: "post",
+      key: "c",
+      card: card("Where to?", { yesLabel: null, choices }),
+    });
+    expect((await stack()).find((each) => each.title === "Where to?")).toMatchObject({
+      wordsOnly: false,
+    });
+    await expect(
+      release.tool({
+        action: "post",
+        key: "d",
+        card: card("Send it?", { yesLabel: null, draft: { text: "Hello" } }),
+      }),
+    ).rejects.toThrow("yes button");
   });
 
   test("it says what waiting costs, and the person's own priority stays", async () => {
@@ -2254,6 +2304,54 @@ describe("questions and approvals in the stack", () => {
     // Without decision cards nothing changes: every one alerts.
     await admin`update workspaces set settings = '{}'::jsonb where id = ${asks.workspaceId}`;
     expect([await question(), await approval()]).toEqual([true, true]);
+  });
+
+  test("an account to connect says why the agent asked, or else only that the chat needs it", async () => {
+    const { ada, agent, wholeStack } = await team();
+    const asks = await agent();
+    const post = async (needed: Record<string, unknown>) =>
+      await appendSessionEvents(
+        client.db,
+        asks.workspaceId,
+        asks.session.id,
+        withConnectionCardNotice([
+          {
+            type: "tool.auth_needed",
+            payload: { serverId: "gmail", providerDomain: "gmailmcp.googleapis.com", ...needed },
+          },
+        ]),
+      );
+    const wanted = (rationale: string) => ({
+      reason: "missing_connection",
+      capability: {
+        id: "mcp:gmail",
+        name: "Gmail",
+        kind: "mcp",
+        source: "library",
+        action: "connect",
+        rationale,
+      },
+    });
+    await post(wanted("Your order receipts are in Gmail."));
+    await post({ providerDomain: "linear.app", toolName: "list_issues", reason: "expired" });
+    const said = async () =>
+      Object.fromEntries((await wholeStack()).map((each) => [each.title, each.body]));
+    expect(await said()).toEqual({
+      "Connect Gmail": "Your order receipts are in Gmail.",
+      "Reconnect Linear": "Something the agent tried in this chat needs it.",
+    });
+    // Asked again, the card says the newest reason.
+    await post(wanted("The delivery date is in Gmail."));
+    expect((await said())["Connect Gmail"]).toBe("The delivery date is in Gmail.");
+    // The list outside the stack is as it was.
+    const items = await listInboxItems(client.db, {
+      accountId: asks.session.accountId,
+      subjectId: ada,
+    });
+    expect(items.map((item) => item.body)).toEqual([
+      "The agent is waiting for you in this chat.",
+      "The agent is waiting for you in this chat.",
+    ]);
   });
 
   test("one in a chat the person can no longer see isn't listed", async () => {

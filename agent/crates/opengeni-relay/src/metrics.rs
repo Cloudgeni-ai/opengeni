@@ -14,7 +14,7 @@
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use crate::ring::RingDepth;
+use crate::ring::{HeldBytes, RingDepth};
 
 /// Process-wide relay metrics. Cheap to clone (an `Arc` over atomics) so every
 /// connection + the HTTP handler share one instance.
@@ -51,6 +51,8 @@ struct Inner {
     buffer_high_water: AtomicU64,
     /// The high-water mark of buffered frame data across any single channel direction.
     buffer_high_water_bytes: AtomicU64,
+    /// The frame data all replay buffers hold together now.
+    replay_bytes: HeldBytes,
     /// Currently-live channels (paired or half-open). A gauge, not a counter.
     live_channels: AtomicI64,
 }
@@ -124,6 +126,11 @@ impl RelayMetrics {
         self.inner
             .buffer_high_water_bytes
             .fetch_max(depth.bytes as u64, Ordering::Relaxed);
+    }
+
+    /// The total the replay buffers count towards.
+    pub(crate) fn replay_bytes(&self) -> &HeldBytes {
+        &self.inner.replay_bytes
     }
 
     pub(crate) fn channel_opened(&self) {
@@ -268,6 +275,13 @@ impl RelayMetrics {
             "Max buffered frame data on any single channel direction.",
             "gauge",
             u(&i.buffer_high_water_bytes),
+        );
+        line(
+            &mut out,
+            "opengeni_relay_replay_bytes",
+            "Frame data all replay buffers hold together.",
+            "gauge",
+            i64::try_from(i.replay_bytes.get()).unwrap_or(i64::MAX),
         );
         line(
             &mut out,

@@ -334,6 +334,14 @@ async function socialApiRequest(
       });
   if (response.status === 401) {
     await response.body?.cancel().catch(() => undefined);
+    // The provider could not refresh this token a moment ago, so its refusal
+    // says nothing about the refresh token. The next call refreshes first, and
+    // a rejected refresh asks for a sign-in.
+    if (access.refreshPending) {
+      throw new Error(
+        `${bundle.provider} API no longer accepts the current access token (HTTP 401), and it could not be refreshed right now; try again later`,
+      );
+    }
     // A 401 after freshSocialAccessToken means the access token the provider
     // just vouched for is no longer honored — the grant itself is gone.
     // A reconnect, renewal or disconnect that finished meanwhile stays as it is.

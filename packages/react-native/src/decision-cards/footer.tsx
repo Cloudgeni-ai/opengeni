@@ -245,7 +245,9 @@ function wordsLabel(card: DecisionCard, t: ReturnType<typeof useOpenGeniText>): 
   return t(
     card.request?.kind === "approval"
       ? "decisionCards.sayWhatToChange"
-      : "decisionCards.sayWhatYouWant",
+      : card.wordsOnly
+        ? "decisionCards.yourAnswer"
+        : "decisionCards.sayWhatYouWant",
   );
 }
 
@@ -490,20 +492,24 @@ function Buttons(props: DecisionCardFooterProps) {
   const half: ViewStyle = { flexGrow: 1, flexBasis: long ? "auto" : "45%" };
   return (
     <View style={{ gap: 10 }}>
-      {card.html ? <GoesWith button={yes.label} fill={fill} /> : null}
-      <View style={LINE}>
-        {no ? <CardButton label={no.label} onPress={() => onMove(no.move)} style={half} /> : null}
-        <CardButton
-          primary
-          label={yes.label}
-          // Not dimmed for the moment before the card's own HTML is here.
-          disabled={yes.move === null && (!drawing || slow)}
-          onPress={() => {
-            if (yes.move) onMove(yes.move);
-          }}
-          style={half}
-        />
-      </View>
+      {card.html && !card.wordsOnly ? <GoesWith button={yes.label} fill={fill} /> : null}
+      {no || !card.wordsOnly ? (
+        <View style={LINE}>
+          {no ? <CardButton label={no.label} onPress={() => onMove(no.move)} style={half} /> : null}
+          {card.wordsOnly ? null : (
+            <CardButton
+              primary
+              label={yes.label}
+              // Not dimmed for the moment before the card's own HTML is here.
+              disabled={yes.move === null && (!drawing || slow)}
+              onPress={() => {
+                if (yes.move) onMove(yes.move);
+              }}
+              style={half}
+            />
+          )}
+        </View>
+      ) : null}
       <View style={LINE}>
         {onLeave ? (
           <CardButton label={t("decisionCards.leaveIt")} onPress={onLeave} />
@@ -511,7 +517,7 @@ function Buttons(props: DecisionCardFooterProps) {
           <LaterButton onPanel={onPanel} />
         )}
         <WordsPill
-          label={t("decisionCards.sayWhatYouWant")}
+          label={wordsLabel(card, t)}
           begun={text.trim()}
           onPanel={onPanel}
           voice={voice}
