@@ -477,6 +477,11 @@ export function DecisionDeck(props: DecisionDeckProps) {
     current && !swiped && !isRequestCard(current)
       ? decisionCardSwipeHint(current, decisionCardChoice(current, stack), t)
       : null;
+  // The keys that answer this card, for the ways it has.
+  const answerKeys =
+    current && !isRequestCard(current)
+      ? [...(decisionCardNo(current) ? ["←"] : []), ...(current.wordsOnly ? [] : ["→"])]
+      : [];
   const undoCard =
     undoable &&
     (stack.withAgents.find((card) => card.id === undoable.cardId) ??
@@ -887,13 +892,9 @@ export function DecisionDeck(props: DecisionDeckProps) {
                 <p className="flex items-center justify-center gap-3.5 pointer-coarse:hidden">
                   {panel === "none" ? (
                     <>
-                      {isRequestCard(current) ? null : (
-                        <Key
-                          // One answer, one key.
-                          keys={decisionCardNo(current) ? ["←", "→"] : ["→"]}
-                          does={t("decisionCards.hintAnswer")}
-                        />
-                      )}
+                      {answerKeys.length > 0 ? (
+                        <Key keys={answerKeys} does={t("decisionCards.hintAnswer")} />
+                      ) : null}
                       {voice && takesWords ? (
                         <Key keys={["M"]} does={t("decisionCards.hintSpeak")} />
                       ) : null}

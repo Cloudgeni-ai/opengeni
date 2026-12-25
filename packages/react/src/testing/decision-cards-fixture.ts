@@ -26,6 +26,8 @@ export const DECISION_CARDS_FIXTURE_SCENARIOS = [
   "one",
   // Two choices, and the agent suggests neither.
   "choose",
+  // Two that only the person's own words can answer; the second can be turned down.
+  "words",
   "long",
   "empty",
   "loading",
@@ -704,6 +706,29 @@ const long = (): DecisionCard =>
     noLabel: "Leave the 12 out for now",
   });
 
+const words = (): DecisionCard[] => [
+  sample({
+    id: "address",
+    sessionTitle: "Chairs for the office",
+    sessionAvatar: { kind: "icon", icon: "receipt", hue: 45 },
+    title: "Which address should the chairs go to?",
+    body: "Everything else is filled in. The shop needs a street and a door it can carry them through.",
+    ifYouWait: `The shop gives the chairs to the next customer on ${day(3)}.`,
+    wordsOnly: true,
+    noLabel: null,
+  }),
+  sample({
+    id: "sign",
+    sessionTitle: "The new entrance",
+    sessionAvatar: { kind: "icon", icon: "pen-tool", hue: 200 },
+    title: "What should the sign by the door say?",
+    body: "There is room for 30 letters.",
+    ifYouWait: `It is printed with only the logo on ${day(6)}.`,
+    wordsOnly: true,
+    noLabel: "Only the logo",
+  }),
+];
+
 const offline = () => new TypeError("Network request failed");
 
 export type DecisionCardsFixture = {
@@ -764,21 +789,23 @@ export function createDecisionCardsFixture(options: {
           ? samples().flatMap((card) =>
               card.id === "move" ? [{ ...card, suggestedChoiceId: null, suggestion: null }] : [],
             )
-          : scenario === "long"
-            ? [long(), ...samples()]
-            : scenario === "everything"
-              ? everything()
-              : scenario === "answered-for-you" || scenario === "answered-anew"
-                ? [...samples(), ...forYou()]
-                : scenario === "assumed"
-                  ? [...samples().slice(0, 1), assumed()]
-                  : scenario === "approvals"
-                    ? [requests.approval!(), secondApproval(), ...samples().slice(0, 1)]
-                    : scenario.startsWith("email-")
-                      ? [requests.approval!(), ...samples().slice(0, 1)]
-                      : requests[scenario]
-                        ? [requests[scenario](), ...samples().slice(0, 1)]
-                        : samples();
+          : scenario === "words"
+            ? [...words(), ...samples().slice(0, 1)]
+            : scenario === "long"
+              ? [long(), ...samples()]
+              : scenario === "everything"
+                ? everything()
+                : scenario === "answered-for-you" || scenario === "answered-anew"
+                  ? [...samples(), ...forYou()]
+                  : scenario === "assumed"
+                    ? [...samples().slice(0, 1), assumed()]
+                    : scenario === "approvals"
+                      ? [requests.approval!(), secondApproval(), ...samples().slice(0, 1)]
+                      : scenario.startsWith("email-")
+                        ? [requests.approval!(), ...samples().slice(0, 1)]
+                        : requests[scenario]
+                          ? [requests[scenario](), ...samples().slice(0, 1)]
+                          : samples();
   cards = cards.map((card) => ({
     ...card,
     answers: card.answers.map((answer) =>

@@ -239,7 +239,9 @@ function wordsLabel(card: DecisionCard, t: ReturnType<typeof useOpenGeniText>): 
   return t(
     card.request?.kind === "approval"
       ? "decisionCards.sayWhatToChange"
-      : "decisionCards.sayWhatYouWant",
+      : card.wordsOnly
+        ? "decisionCards.yourAnswer"
+        : "decisionCards.sayWhatYouWant",
   );
 }
 
@@ -367,18 +369,22 @@ function Buttons(props: DecisionCardFooterProps) {
   const half: ViewStyle = { flexGrow: 1, flexBasis: long ? "auto" : "45%" };
   return (
     <View style={{ gap: 10 }}>
-      <View style={LINE}>
-        {no ? <CardButton label={no.label} onPress={() => onMove(no.move)} style={half} /> : null}
-        <CardButton
-          primary
-          label={yes.label}
-          disabled={yes.move === null}
-          onPress={() => {
-            if (yes.move) onMove(yes.move);
-          }}
-          style={half}
-        />
-      </View>
+      {no || !card.wordsOnly ? (
+        <View style={LINE}>
+          {no ? <CardButton label={no.label} onPress={() => onMove(no.move)} style={half} /> : null}
+          {card.wordsOnly ? null : (
+            <CardButton
+              primary
+              label={yes.label}
+              disabled={yes.move === null}
+              onPress={() => {
+                if (yes.move) onMove(yes.move);
+              }}
+              style={half}
+            />
+          )}
+        </View>
+      ) : null}
       <View style={LINE}>
         {onLeave ? (
           <CardButton label={t("decisionCards.leaveIt")} onPress={onLeave} />
@@ -386,7 +392,7 @@ function Buttons(props: DecisionCardFooterProps) {
           <LaterButton onPanel={onPanel} />
         )}
         <WordsPill
-          label={t("decisionCards.sayWhatYouWant")}
+          label={wordsLabel(card, t)}
           begun={text.trim()}
           onPanel={onPanel}
           voice={voice}

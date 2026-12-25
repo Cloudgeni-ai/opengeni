@@ -120,6 +120,7 @@ export const decisionCardsMessages = {
   "decisionCards.subject": "Subject",
   "decisionCards.suggested": "Suggested",
   "decisionCards.swipeHint": "Swipe right for “{yes}”, left for “{no}”",
+  "decisionCards.swipeHintNo": "Swipe left for “{no}”",
   "decisionCards.swipeHintShort": "Swipe right for yes, left for no",
   "decisionCards.swipeHintYes": "Swipe right for “{yes}”",
   "decisionCards.takeBack": "Take back",
