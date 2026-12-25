@@ -46,7 +46,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "59055ce0a97d51e336d6484fffb6a38b354e3c08e94be79ab66b09f40449a91a"
+      "sha256": "60774c4465cdb15a3aa95c174e1e8b80ddc3f36f49e5921026ed43981a9f9dbc"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -106,7 +106,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "52dcd3b6cd1238e226706cf6a07a8a6a1301ac07fe41140d9225c720d8337eb9"
+      "sha256": "4e326e91bb4137a70f07b047d7b0e33abbedbe82a80602bddef58e862075d9b4"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -1889,7 +1889,7 @@
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "shared",
       "step": "Test the shared modules' direct unit files",
-      "sha256": "56c4ab53234bc310a5c3209fe4da5df1f3db241afbe6e212f22c23fbcdf34652"
+      "sha256": "b436c4e83fb0651344595b0d74759cc04a6f066bcf20d6e8aec88f4ea6115a86"
     },
     {
       "workflow": ".github/workflows/production-pr-heads.yml",

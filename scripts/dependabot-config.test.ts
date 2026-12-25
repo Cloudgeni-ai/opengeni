@@ -8,6 +8,7 @@ type Update = {
   directories?: string[];
   "exclude-paths"?: string[];
   schedule: { interval: string; day?: string; time?: string; timezone?: string };
+  cooldown?: Record<string, unknown>;
   "open-pull-requests-limit"?: number;
   groups?: Record<
     string,
@@ -40,13 +41,17 @@ describe("Dependabot", () => {
   });
 
   // A dependency joins the first group it matches, so the order matters.
-  test("keeps the patched Agents SDK out of the weekly root group", () => {
-    expect(Object.entries(bun[0]?.groups ?? {})).toEqual([
+  test("keeps held packages and majors out of the weekly root group", () => {
+    const { "bun-held": held, ...others } = bun[0]?.groups ?? {};
+    expect(Object.keys(bun[0]?.groups ?? {}).slice(0, 2)).toEqual(["bun-security", "bun-held"]);
+    // No update types: the reminder also takes the majors of these packages.
+    expect(Object.keys(held ?? {}).sort()).toEqual(["applies-to", "patterns"]);
+    expect(held?.["applies-to"]).toBe("version-updates");
+    expect(held?.patterns).toContain("@openai/agents*");
+    expect(held?.patterns).toContain("openai");
+    expect(held?.patterns).not.toContain("*");
+    expect(Object.entries(others)).toEqual([
       ["bun-security", { "applies-to": "security-updates", patterns: ["*"] }],
-      [
-        "bun-agents-sdk",
-        { "applies-to": "version-updates", patterns: ["@openai/agents*", "openai"] },
-      ],
       [
         "bun-minor-and-patch",
         {
@@ -55,6 +60,30 @@ describe("Dependabot", () => {
           "update-types": ["minor", "patch"],
         },
       ],
+      [
+        "bun-majors",
+        { "applies-to": "version-updates", patterns: ["*"], "update-types": ["major"] },
+      ],
+    ]);
+  });
+
+  // Dependabot opens nothing more once the limit is reached, so an open reminder PR
+  // must never take the weekly update's place.
+  test("leaves every root version group a place under the limit", () => {
+    const groups = Object.values(bun[0]?.groups ?? {}).filter(
+      (group) => group["applies-to"] === "version-updates",
+    );
+    expect(groups).toHaveLength(bun[0]?.["open-pull-requests-limit"] ?? 0);
+  });
+
+  test("waits 7 days before a version update of an action or package", () => {
+    const updated = updates.filter((update) =>
+      ["bun", "github-actions"].includes(update["package-ecosystem"]),
+    );
+    expect(updated.map((update) => update.cooldown)).toEqual([
+      { "default-days": 7 },
+      { "default-days": 7 },
+      { "default-days": 7 },
     ]);
   });
 

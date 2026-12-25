@@ -18,6 +18,8 @@ import { dirname, join, posix } from "node:path";
 
 const RESOURCE_PREFIX = "[profile-resource] ";
 const RESOURCE_INTERVAL_MS = 1000;
+// Whatever the settle limit, a process still running this long after the command is named.
+const SLOW_SETTLE_REPORT_MS = 1000;
 const RESOURCE_RECORD_BYTES = 1024;
 const RESOURCE_RECORDS = 1024;
 const RESOURCE_LIFECYCLE_RESERVE = 64;
@@ -550,6 +552,18 @@ function processGroupMembers(pgid: number): ProcessGroupMember[] | null {
   return parseProcessGroupMembers(listed.stdout, pgid);
 }
 
+function formatProcessGroupMembers(members: ProcessGroupMember[] | null): string {
+  if (members === null) return "  (ps unavailable)\n";
+  return (
+    members
+      .map(
+        (member) =>
+          `  pid ${member.pid} (parent ${member.ppid}, state ${member.state}, running ${member.elapsed}): ${member.command}\n`,
+      )
+      .join("") || "  (no member listed; it exited while being listed)\n"
+  );
+}
+
 async function waitForProcessGroupExit(pid: number, timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (processGroupExists(pid) && Date.now() < deadline) await Bun.sleep(25);
@@ -750,26 +764,32 @@ async function main(): Promise<void> {
       // just-exited grandchild may remain visible as a zombie until the runner
       // init reaps it. Give the complete group one bounded chance to settle on
       // its own before classifying and terminating a persistent orphan.
-      processGroupSettledNaturally = await waitForProcessGroupExit(
-        runningChild.pid,
-        naturalSettleMs,
-      );
+      const settleStarted = performance.now();
+      const reportAfterMs = Math.min(naturalSettleMs, SLOW_SETTLE_REPORT_MS);
+      processGroupSettledNaturally = await waitForProcessGroupExit(runningChild.pid, reportAfterMs);
+      if (!processGroupSettledNaturally && naturalSettleMs > reportAfterMs) {
+        // A longer limit must not hide who needs it.
+        processGroupLeftovers = processGroupMembers(runningChild.pid);
+        process.stderr.write(
+          `[profile] ${name}: the command exited but its process group was still running ${reportAfterMs} ms later; waiting up to ${naturalSettleMs} ms in total. Still running:\n${formatProcessGroupMembers(processGroupLeftovers)}`,
+        );
+        processGroupSettledNaturally = await waitForProcessGroupExit(
+          runningChild.pid,
+          Math.max(0, naturalSettleMs - (performance.now() - settleStarted)),
+        );
+        if (processGroupSettledNaturally) {
+          process.stderr.write(
+            `[profile] ${name}: the process group ended by itself after ${Math.round(performance.now() - settleStarted)} ms.\n`,
+          );
+        }
+      }
       if (!processGroupSettledNaturally) {
         processGroupLeakDetected = true;
         // Name what outlived the command before stopping it, so the failure
         // says which process to fix rather than only that one lingered.
         processGroupLeftovers = processGroupMembers(runningChild.pid);
         process.stderr.write(
-          `[profile] ${name}: the command exited but its process group was still running ${naturalSettleMs} ms later; stopping it and failing with exit 70. Still running:\n${
-            processGroupLeftovers === null
-              ? "  (ps unavailable)\n"
-              : processGroupLeftovers
-                  .map(
-                    (member) =>
-                      `  pid ${member.pid} (parent ${member.ppid}, state ${member.state}, running ${member.elapsed}): ${member.command}\n`,
-                  )
-                  .join("") || "  (no member listed; it exited while being listed)\n"
-          }`,
+          `[profile] ${name}: the command exited but its process group was still running ${naturalSettleMs} ms later; stopping it and failing with exit 70. Still running:\n${formatProcessGroupMembers(processGroupLeftovers)}`,
         );
         try {
           live?.emit("signal", {

@@ -6,6 +6,8 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     ignore:
       # changesets/action v2 needs @changesets/cli v3 and renames its inputs, so it
       # moves together with the CLI upgrade rather than in the weekly bump.
@@ -18,12 +20,16 @@ updates:
           - "*"
 
   # JavaScript dependencies (Bun workspaces and the separately locked Expo app).
-  # Minor and patch releases arrive as one weekly PR per lockfile. Majors stay
-  # separate so each can be reviewed on its own.
-  # The Agents SDK is patched (patches/) and needs its own upgrade work, so it gets its
-  # own group, together with the openai client it requires. That group also takes
-  # majors, because the two can need a new major together. A package joins the first
-  # group it matches, so that group must stay first.
+  # Minor and patch releases arrive as one weekly PR per lockfile, which is the only
+  # one to merge as it is.
+  # bun-held lists packages that need their own upgrade work: patched ones, sign-in,
+  # sandbox providers, visible UI and others. Its PR and the bun-majors PR are
+  # reminders and are never queued as a whole: upgrade a package in its own PR, then remove
+  # it from bun-held if it no longer needs that. A package joins the first group it
+  # matches, so bun-held must stay before the other two.
+  # The root has three version groups that together take every update, and a limit of
+  # three open PRs, so the reminders can't keep the weekly one from opening. Raise the
+  # limit when adding a group. The mobile app's majors open one PR each.
   # The root entry must exclude apps/mobile: Dependabot ignores the
   # "!apps/mobile" workspace pattern, then fails to find the app in the root
   # bun.lock. The app has its own entry so the exclusion applies only to the root.
@@ -37,6 +43,7 @@ updates:
   # react-native-webrtc and react-native-markdown-display are outside the SDK, so
   # check them by hand. Ignore by update type only, which never holds back
   # security fixes.
+  # Version updates wait until a release is 7 days old; security updates don't.
   # At most three version PRs stay open per lockfile, and each lockfile runs on its
   # own weekend night, so the updates don't take CI runners from the merge queue.
   # Transitive pins live in each package.json `overrides`; keep them at or above
@@ -50,6 +57,8 @@ updates:
       day: sunday
       time: "03:00"
       timezone: Europe/Oslo
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 3
     ignore:
       - dependency-name: "expo"
@@ -85,11 +94,61 @@ updates:
         applies-to: security-updates
         patterns:
           - "*"
-      bun-agents-sdk:
+      bun-held:
         applies-to: version-updates
         patterns:
+          - "@aws-sdk/*"
+          - "@axe-core/playwright"
+          - "@azure/*"
+          - "@bufbuild/protobuf"
+          - "@codemirror/view"
+          - "@daytonaio/sdk"
+          - "@llamaindex/liteparse"
+          - "@microsoft/teams.apps"
+          - "@modelcontextprotocol/*"
           - "@openai/agents*"
+          - "@pierre/diffs"
+          - "@react-native/*"
+          - "@simplewebauthn/*"
+          - "@tailwindcss/*"
+          - "@tanstack/*"
+          - "@temporalio/*"
+          - "@trycua/cua-driver"
+          - "@types/react"
+          - "@types/react-dom"
+          - "better-auth"
+          - "docx"
+          - "drizzle-orm"
+          - "e2b"
+          - "electron-builder"
+          - "electron-updater"
+          - "expo-modules-core"
+          - "hermes-parser"
+          - "jose"
+          - "katex"
+          - "kysely"
+          - "lucide*"
+          - "metro*"
+          - "modal"
           - "openai"
+          - "oxc-parser"
+          - "pdfjs-dist"
+          - "pg-boss"
+          - "playwright"
+          - "postcss-selector-parser"
+          - "posthog-js"
+          - "radix-ui"
+          - "react"
+          - "react-dom"
+          - "react-native-*"
+          - "react-resizable-panels"
+          - "tailwind-merge"
+          - "tailwindcss"
+          - "thinking-orbs"
+          - "ts-proto"
+          - "virtua"
+          - "vite"
+          - "ws"
       bun-minor-and-patch:
         applies-to: version-updates
         patterns:
@@ -97,6 +156,12 @@ updates:
         update-types:
           - minor
           - patch
+      bun-majors:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - major
 
   - package-ecosystem: bun
     directory: "/apps/mobile"
@@ -105,6 +170,8 @@ updates:
       day: saturday
       time: "03:00"
       timezone: Europe/Oslo
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 3
     ignore:
       - dependency-name: "expo"

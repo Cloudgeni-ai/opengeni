@@ -284,6 +284,10 @@ jobs:
           SHARD_INDEX: ${{ matrix.index }}
           SHARD_TOTAL: ${{ matrix.total }}
           SHARD_SECONDS: ${{ matrix.total > 6 && 1200 || 840 }}
+          # The sandbox shell code under test leaves timers that end by themselves within
+          # 5 s: the stop timer (SUPERVISED_STOP_KILL_AFTER_SECONDS) and the transfer
+          # heartbeat (HEARTBEAT_SECONDS). Anything longer still fails.
+          OPENGENI_PROFILE_NATURAL_SETTLE_MS: "7000"
         run: |
           set -euo pipefail
           jq '{schemaVersion, unitTests: .prSharedUnitTests}' "$RUNNER_TEMP/pr-plan/pr-plan.json" > "$RUNNER_TEMP/pr-shared-plan.json"
