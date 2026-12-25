@@ -6,6 +6,7 @@ import {
   editedReviewEmail,
   McpConnectionAccountBindings,
   ToolActionReview,
+  toolReviewContextForViewer,
   resolveWorkspaceDecisionCardsEnabled,
   type ToolReviewAccessNeeded,
   toolReviewContextFromSchema,
@@ -501,7 +502,13 @@ export async function getToolActionReview(
   const changedSinceRequested =
     changes.length > 0 &&
     toolReviewChangedSinceRequested(body, before, waiting ? live?.revision : undefined);
-  const reviewFields = toolReviewFields(args, context, request.toolName);
+  // Names of affected people and events follow the same rule: anyone else, and
+  // a view without a person, gets the shared wording ("3 guests").
+  const reviewFields = toolReviewFields(
+    args,
+    toolReviewContextForViewer(context, readsAsConnection),
+    request.toolName,
+  );
   // Only a viewer who could approve is asked for the provider's access. Access
   // allowed since the action was saved is not asked for again while it waits.
   // It stays after the decision, and always without a viewer, so a surface

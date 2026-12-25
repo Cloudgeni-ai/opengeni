@@ -271,3 +271,42 @@ test("an approval saved before current values existed reads as it did", async ()
   expect(asked).not.toHaveProperty("changedSinceRequested");
   expect(asked?.fields.find((field) => field.key === "state")?.preview).toBe("In Progress");
 }, 180_000);
+
+test("whom a call reaches shows by name only to the person whose account it was read with", async () => {
+  if (!shared) return;
+  const { alice, bob, review } = await waitingApproval({
+    serverId: "calendar",
+    toolName: "delete_event",
+    connectionId: crypto.randomUUID(),
+    arguments: { eventId: "e1" },
+    reviewContext: () => ({
+      kind: "generic",
+      title: "Delete event",
+      affected: {
+        facts: [
+          { label: "Event", value: "Layoffs" },
+          { label: "Guests", value: "ann@example.com", shared: "1 guest" },
+        ],
+        unread: ["Organizer"],
+        sha256: "a".repeat(64),
+      },
+    }),
+  });
+  const rows = async (viewer?: string) =>
+    (await review(viewer))?.fields.map((field) => `${field.label}: ${field.preview}`);
+  expect(await rows(alice)).toEqual([
+    "Event: Layoffs",
+    "Guests: ann@example.com",
+    "Organizer: Couldn't be loaded",
+    "Event ID: e1",
+  ]);
+  // Bob, and a post without a viewer such as Slack's, learn only how many.
+  for (const viewer of [bob, undefined]) {
+    expect(await rows(viewer)).toEqual([
+      "Guests: 1 guest",
+      "Organizer: Couldn't be loaded",
+      "Event ID: e1",
+    ]);
+    expect(JSON.stringify(await review(viewer))).not.toMatch(/Layoffs|ann@example/u);
+  }
+}, 180_000);

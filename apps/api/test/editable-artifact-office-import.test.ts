@@ -1,12 +1,18 @@
 import { createHash } from "node:crypto";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import {
   ArtifactOfficeSourceUnsupportedError,
   type PreparedArtifactOfficeImport,
 } from "@opengeni/artifact-tool/office-import";
 import { EditableArtifactOfficeImportError } from "@opengeni/core/editable-artifacts";
+import {
+  FairTurns,
+  IsolatedProcessLimitError,
+  IsolatedProcessStoppedError,
+} from "@opengeni/documents";
 import type { BoundedImmutableObjectWritePort, ObjectStorage } from "@opengeni/storage";
 
+import { apiDocumentParserOptions } from "../src/document-reading";
 import { EditableArtifactOfficeImportAdapter } from "../src/editable-artifact-office-import";
 
 const FILE_ID = "60000000-0000-4000-8000-000000000006";
@@ -209,6 +215,183 @@ describe("editable artifact Office import adapter", () => {
     const internal = await refusal("TypeError", "undefined is not an object");
     expect(internal.message).toBe("unsupported_content");
     expect(internal.reason).toBeUndefined();
+  });
+
+  test("says when an import went over a limit or stopped", async () => {
+    const importWith = (error: Error) =>
+      new EditableArtifactOfficeImportAdapter({
+        db: {} as never,
+        objectStorage: storage(),
+        runtime: runtime(),
+        sourceObjects: writer("unused", []),
+        snapshotObjects: writer("unused", []),
+        readFiles: async () => [file()],
+        prepareOffice: async () => {
+          throw error;
+        },
+      }).prepare(request());
+    await expect(importWith(new IsolatedProcessLimitError("memory"))).rejects.toMatchObject({
+      code: "unsupported_content",
+      reason: "The file is too large or complex. Split it into smaller files.",
+    });
+    const logged = spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await expect(importWith(new IsolatedProcessStoppedError())).rejects.toMatchObject({
+        code: "interrupted",
+        reason: "The import stopped unexpectedly. Try again.",
+      });
+      expect(logged).toHaveBeenCalledTimes(1);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  for (const [failing, answer] of [
+    ["import", "The import stopped unexpectedly. Try again."],
+    ["file read", "The file could not be read. Try again."],
+  ] as const) {
+    test(`keeps the text of an unexpected ${failing} failure out of the answer`, async () => {
+      const fail = async () => {
+        throw new Error("connect ECONNREFUSED storage.internal");
+      };
+      const objectStorage = storage();
+      if (failing === "file read") objectStorage.getFileRange = fail;
+      const adapter = new EditableArtifactOfficeImportAdapter({
+        db: {} as never,
+        objectStorage,
+        runtime: runtime(),
+        sourceObjects: writer("unused", []),
+        snapshotObjects: writer("unused", []),
+        readFiles: async () => [file()],
+        prepareOffice: fail,
+      });
+      const logged = spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        await expect(adapter.prepare(request())).rejects.toEqual(
+          new EditableArtifactOfficeImportError("interrupted", answer),
+        );
+        expect(JSON.stringify(logged.mock.calls[0]?.[1])).toContain("ECONNREFUSED");
+      } finally {
+        logged.mockRestore();
+      }
+    });
+  }
+
+  for (const ending of ["the time limit", "a cancelled request"]) {
+    test(`a file read that never ends gives its turn back after ${ending}`, async () => {
+      const logged = spyOn(console, "error").mockImplementation(() => undefined);
+      const turns = new FairTurns(1);
+      const reading = Promise.withResolvers<void>();
+      const stalled = storage();
+      stalled.getFileRange = () => {
+        reading.resolve();
+        return new Promise<never>(() => undefined);
+      };
+      const adapter = (objectStorage: ObjectStorage, sourceReadMs: number) =>
+        new EditableArtifactOfficeImportAdapter({
+          db: {} as never,
+          objectStorage,
+          runtime: runtime(),
+          sourceObjects: writer("source-ref", []),
+          snapshotObjects: writer("snapshot-ref", []),
+          readFiles: async () => [file()],
+          prepareOffice: async () => prepared(),
+          turns,
+          wait: { milliseconds: 2_000, inLine: 5, inLinePerKey: 5 },
+          sourceReadMs,
+        });
+      const cancelled = ending === "a cancelled request";
+      const request1 = new AbortController();
+      const first = adapter(stalled, cancelled ? 60_000 : 50)
+        .prepare({ ...request(), signal: request1.signal })
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+      await reading.promise;
+      const second = adapter(storage(), 60_000).prepare({
+        ...request(),
+        scope: { accountId: "account", workspaceId: "other" } as never,
+      });
+      if (cancelled) request1.abort(new Error("cancelled"));
+      expect((await second).originalImport.blobReference).toBe("source-ref");
+      expect(await first).toEqual(
+        cancelled
+          ? new Error("cancelled")
+          : new EditableArtifactOfficeImportError(
+              "interrupted",
+              "The file could not be read in time. Try again.",
+            ),
+      );
+      expect(logged).toHaveBeenCalledTimes(cancelled ? 0 : 1);
+      logged.mockRestore();
+    });
+  }
+
+  test("a file that finds no free turn is refused before it is read", async () => {
+    let reads = 0;
+    const objectStorage = storage();
+    const read = objectStorage.getFileRange;
+    objectStorage.getFileRange = async (...args) => {
+      reads += 1;
+      return await read(...args);
+    };
+    const turns = new FairTurns(1);
+    const adapter = new EditableArtifactOfficeImportAdapter({
+      db: {} as never,
+      objectStorage,
+      runtime: runtime(),
+      sourceObjects: writer("source-ref", []),
+      snapshotObjects: writer("snapshot-ref", []),
+      readFiles: async () => [file()],
+      prepareOffice: async () => prepared(),
+      turns,
+      wait: { milliseconds: 20, inLine: 5, inLinePerKey: 5 },
+    });
+    const gate = Promise.withResolvers<void>();
+    const other = turns.run("other", {}, () => gate.promise);
+    await expect(adapter.prepare(request())).rejects.toMatchObject({
+      code: "busy",
+      reason: "Other files are being imported right now. Try again in a moment.",
+    });
+    expect(reads).toBe(0);
+    gate.resolve();
+    await other;
+    await adapter.prepare(request());
+    expect(reads).toBe(1);
+  });
+
+  test("takes turns with the documents this API reads", async () => {
+    const importing = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const adapter = new EditableArtifactOfficeImportAdapter({
+      db: {} as never,
+      objectStorage: storage(),
+      runtime: runtime(),
+      sourceObjects: writer("source-ref", []),
+      snapshotObjects: writer("snapshot-ref", []),
+      readFiles: async () => [file()],
+      prepareOffice: async () => {
+        started.resolve();
+        await importing.promise;
+        return prepared();
+      },
+    });
+    const imported = adapter.prepare(request());
+    await started.promise;
+    let reading = false;
+    const { signal } = new AbortController();
+    const turn = Promise.resolve(apiDocumentParserOptions().memory!.take(1, signal)).then(
+      (done) => {
+        reading = true;
+        return done;
+      },
+    );
+    await Bun.sleep(20);
+    expect(reading).toBe(false);
+    importing.resolve();
+    await imported;
+    (await turn)();
   });
 
   for (const condition of [

@@ -122,6 +122,17 @@ export type SessionWorkflowClient = {
     objectKeys: string[];
     deleteAfter: Date;
   }) => Promise<void>;
+  /**
+   * Durably reads one file's text in the worker (domain/knowledge-file-reads.ts).
+   * Repeating one read is a no-op. Optional for embedded clients; without it the
+   * caller reads the file itself.
+   */
+  startKnowledgeFileRead?: (input: {
+    workspaceId: string;
+    fileId: string;
+    readId: string;
+    parserVersion: string;
+  }) => Promise<void>;
   startAccountDeletion?: (requestId: string) => Promise<void>;
   /**
    * Durably runs the step after an Archive's undo window (stopping the chat's

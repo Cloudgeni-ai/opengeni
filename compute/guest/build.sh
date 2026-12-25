@@ -67,10 +67,11 @@ versions=$(printf 'envd %s %s\nbash %s\n' "$ENVD_VERSION" "$ENVD_COMMIT" "$BASH_
 for tool in cargo git curl strip; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
+# In compute/, where rustup picks the toolchain rust-toolchain.toml pins.
 if command -v rustup >/dev/null &&
-  ! rustup target list --installed | grep -x x86_64-unknown-linux-musl >/dev/null; then
+  ! (cd "$here/.." && rustup target list --installed) | grep -x x86_64-unknown-linux-musl >/dev/null; then
   log "adding the x86_64-unknown-linux-musl target"
-  rustup target add x86_64-unknown-linux-musl
+  (cd "$here/.." && rustup target add x86_64-unknown-linux-musl)
 fi
 
 log "compute-guest"

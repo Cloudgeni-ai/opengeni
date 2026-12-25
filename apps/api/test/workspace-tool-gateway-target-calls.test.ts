@@ -2272,6 +2272,7 @@ describe("Site tool consent", () => {
             reviewed.push({ identity, args });
             if (fail === true) throw new Error("the draft is gone");
             if (fail) throw fail;
+            if (args.unread) return { affected: { facts: [], unread: [args.unread as string] } };
             return { protectedFields: ["raw"], email };
           },
         }),
@@ -2316,6 +2317,17 @@ describe("Site tool consent", () => {
       );
       expect(bare.review).toBeNull();
       expect(reviewed).toHaveLength(1);
+      const unread = (label: string) =>
+        describeWorkspaceSiteToolConsent(
+          f.deps,
+          targetAuthorization(),
+          { ...site, identity: canonical, arguments: { unread: label } },
+          reviewing,
+        );
+      // An email whose recipients are unknown is never asked about; a call the
+      // frame says nothing more about anyway keeps its own wording.
+      await expectHttpStatus(unread("Recipients"), 422, "site_tool_review_unavailable");
+      expect((await unread("Event")).review).toBeNull();
       // A provider that cannot read what the call would do refuses.
       fail = true;
       await expectHttpStatus(

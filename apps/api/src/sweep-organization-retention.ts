@@ -19,6 +19,7 @@ import type {
   OrganizationRetentionDeletionPreview,
   OrganizationRetentionDeletionResult,
 } from "@opengeni/contracts";
+import { deleteKnowledgeFileText } from "@opengeni/core";
 import { createObjectStorage } from "@opengeni/storage";
 import { dropSiteSqlDatabases } from "./site-sql/manage";
 
@@ -244,6 +245,7 @@ async function main(): Promise<void> {
           if (objectBucket !== storage!.bucket) {
             throw new Error("Retention object bucket does not match configured storage");
           }
+          await deleteKnowledgeFileText(storage!, objectKey);
           await storage!.deleteObject(objectKey);
         },
         recordObjectDeleted: async (request) =>

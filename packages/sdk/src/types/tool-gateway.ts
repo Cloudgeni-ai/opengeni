@@ -27,6 +27,11 @@ export type ToolGatewayCatalog = {
   digest: string;
   createdAt: string;
   entries: ToolGatewayCatalogEntry[];
+  /**
+   * An opaque value per server id for the account its tools use. It changes
+   * when a different account is connected. Missing from older servers.
+   */
+  accounts?: Record<string, string> | undefined;
 };
 
 export type ToolGatewayResult = {

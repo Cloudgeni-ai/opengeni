@@ -42,6 +42,13 @@ updates:
           - minor
           - patch
 
+  # The Rust version of compute/. rust-toolchain.toml is its only source, so the
+  # pull request moves local builds, Compute CI and releases together.
+  - package-ecosystem: rust-toolchain
+    directory: "/compute"
+    schedule:
+      interval: weekly
+
   # Rust workspaces. agent/vendor/async-nats is a patched vendored crate
   # (agent/vendor/async-nats/OPENGENI-PATCH.md) and is updated by hand.
   - package-ecosystem: cargo

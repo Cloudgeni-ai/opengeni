@@ -700,12 +700,38 @@ mod tests {
         serving.abort();
     }
 
+    /// UDP and TCP on one local port: `port`, or any other when it is 0 or
+    /// taken. A port free on UDP can be in use on TCP.
+    async fn udp_and_tcp(mut port: u16) -> (UdpSocket, TcpListener) {
+        for _ in 0..100 {
+            let bound = async {
+                let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).await?;
+                let tcp = TcpListener::bind(udp.local_addr()?).await?;
+                std::io::Result::Ok((udp, tcp))
+            };
+            match bound.await {
+                Ok(both) => return both,
+                Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse, "{error}"),
+            }
+            port = 0;
+        }
+        panic!("no port was free on both UDP and TCP");
+    }
+
+    #[tokio::test]
+    async fn an_upstream_takes_another_port_when_its_tcp_port_is_taken() {
+        let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let taken = other.local_addr().unwrap();
+        let (udp, tcp) = udp_and_tcp(taken.port()).await;
+        assert_eq!(udp.local_addr().unwrap(), tcp.local_addr().unwrap());
+        assert_ne!(tcp.local_addr().unwrap(), taken);
+    }
+
     /// An upstream on UDP and TCP that answers every query with answer
     /// code `code` and `marker` after it.
     async fn upstream_answering(code: u8, marker: &'static [u8]) -> SocketAddr {
-        let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let (udp, tcp) = udp_and_tcp(0).await;
         let at = udp.local_addr().unwrap();
-        let tcp = TcpListener::bind(at).await.unwrap();
         let answer = move |query: &[u8]| {
             let mut answer = query.to_vec();
             answer[2] |= 0x80;

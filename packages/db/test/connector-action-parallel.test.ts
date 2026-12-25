@@ -239,6 +239,36 @@ describe("parallel connector-backed tool calls", () => {
     expect(Number(row?.count)).toBe(12 * 9);
   });
 
+  test("an approved call gets back what the person was shown", async () => {
+    const { identity, serverId } = await claimedAttempt();
+    const call = {
+      approvalId: "approved-with-review",
+      connectionId: `connection-${crypto.randomUUID()}`,
+      serverId,
+      toolName: "delete_event",
+      arguments: { eventId: "e1" },
+      defaultDecision: "ask" as const,
+      reviewContext: {
+        kind: "generic" as const,
+        affected: { facts: [{ label: "Event", value: "Budget" }], sha256: "a".repeat(64) },
+      },
+    };
+    expect(await prepareConnectorActionApproval(client.db, identity, call)).toMatchObject({
+      decision: "ask",
+    });
+    await shared.admin`
+      update connector_action_requests
+      set status = 'approved', decision = 'approve',
+        decision_by_subject_id = ${identity.initiator.subjectId},
+        decision_event_id = ${crypto.randomUUID()}, decided_at = now()
+      where turn_id = ${identity.turnId} and approval_id = ${call.approvalId}`;
+    expect(await beginConnectorActionExecution(client.db, identity, call)).toMatchObject({
+      allowed: true,
+      managed: true,
+      reviewed: { affected: call.reviewContext.affected },
+    });
+  });
+
   test("settlement retries its idempotent transaction after a deadlock", async () => {
     const { identity, connectionId, serverId } = await claimedAttempt();
     const call = {

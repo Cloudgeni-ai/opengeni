@@ -73,7 +73,7 @@ export async function loadSessionRealtimeContext(
 const BYTES_PER_ESTIMATED_TOKEN = 4;
 const HISTORY_TRUNCATION_MARKER = "…[earlier content truncated]\n";
 const MESSAGE_SENT_AT_PATTERN = /^\[Message sent [^\]\n]+\]$/;
-const REALTIME_CHAT_CONTEXT_PLACEHOLDER = "{{ chat_transcript }}";
+const TRANSCRIPT_PLACEHOLDER = "{{ transcript }}";
 /**
  * The chat before the call, as context. Replayed as user and assistant items
  * it was a conversation the voice joined mid-way: it took the person's last
@@ -87,7 +87,7 @@ This is the chat between the person and the agent before this call started: what
 The agent has already received every message in it, so never hand any of them to the agent again, and do not answer or continue them on your own. Hand work to the agent only for what the person says in this call. When the person refers to it in this call (for example "do what I asked earlier"), delegate what they say now; the agent has the context.
 
 <chat_transcript>
-${REALTIME_CHAT_CONTEXT_PLACEHOLDER}
+${TRANSCRIPT_PLACEHOLDER}
 </chat_transcript>`;
 const REALTIME_CONTINUITY_PROMPT = `## Conversation continuity
 
@@ -96,7 +96,7 @@ You are resuming an existing voice conversation after a pause. The transcript be
 This transcript ended before the current realtime session and is not a new user message. Do not greet the user, acknowledge the resumed session, answer the transcript, or continue it on your own because of it. Speak only when something new arrives in this session: a user message, a speakable execution result, or speakable session context, such as a call you placed being answered, which you then follow.
 
 <recent_voice_transcript>
-{{ recent_voice_transcript }}
+${TRANSCRIPT_PLACEHOLDER}
 </recent_voice_transcript>`;
 /**
  * Replayed history keeps only complete messages, so after a Stop the newest
@@ -164,18 +164,12 @@ export function projectSessionRealtimeInitialItems(
   if (options.lastRequestStopped && messages.some((message) => message.role === "user")) {
     trailing.push({ role: "developer", text: REALTIME_STOPPED_REQUEST_PROMPT });
   }
-  if (continuityEntries.length > 0) {
-    const transcript = continuityEntries
-      .map((entry) => `${entry.role === "user" ? "USER" : "ASSISTANT"}: ${entry.text}`)
-      .join("\n");
-    // Developer, not user: a voice provider treats user items as speech it may
-    // act on (Codex Live delegates them to the agent), so a user-role prompt
-    // was replayed into the chat as if the user had said it.
-    trailing.push({
-      role: "developer",
-      text: REALTIME_CONTINUITY_PROMPT.replace("{{ recent_voice_transcript }}", transcript),
-    });
-  }
+  const continuity = transcriptItem(
+    REALTIME_CONTINUITY_PROMPT,
+    continuityEntries,
+    CODEX_REALTIME_INITIAL_ITEMS_MAX_TOKENS * BYTES_PER_ESTIMATED_TOKEN,
+  );
+  if (continuity) trailing.push(continuity);
   const selected: CodexRealtimeInitialItem[] = [];
   let remainingTokens = CODEX_REALTIME_INITIAL_ITEMS_MAX_TOKENS;
 
@@ -188,18 +182,15 @@ export function projectSessionRealtimeInitialItems(
       remainingTokens -= tokens;
       continue;
     }
-    // If the newest item alone exceeds the entire provider budget, preserve
-    // its newest UTF-8 tail with an explicit marker. Otherwise stop at the last
-    // complete item rather than manufacturing a partial older one.
-    if (selected.length === 0) {
-      const text = truncateTextTail(message.text, remainingTokens * BYTES_PER_ESTIMATED_TOKEN);
-      if (text) selected.push({ ...message, text });
-    }
     complete = false;
     break;
   }
   if (complete && messages.length > 0 && remainingTokens > 0) {
-    const chat = chatContextItem(messages, remainingTokens * BYTES_PER_ESTIMATED_TOKEN);
+    const chat = transcriptItem(
+      REALTIME_CHAT_CONTEXT_PROMPT,
+      messages,
+      remainingTokens * BYTES_PER_ESTIMATED_TOKEN,
+    );
     if (chat) selected.push(chat);
   }
 
@@ -207,23 +198,24 @@ export function projectSessionRealtimeInitialItems(
 }
 
 /**
- * The chat as one developer item within `maxBytes`: the newest messages that
- * fit whole, or the newest message's tail when even that one does not.
+ * A chat or voice transcript in its prompt, as one developer item within
+ * `maxBytes`: the newest messages that fit whole, or the newest message's tail
+ * when even that one does not. Developer, not user: a voice provider treats
+ * user items as speech it may act on (Codex Live delegates them to the agent).
  */
-function chatContextItem(
-  messages: readonly CodexRealtimeInitialItem[],
+function transcriptItem(
+  prompt: string,
+  messages: readonly { role: string; text: string }[],
   maxBytes: number,
 ): CodexRealtimeInitialItem | null {
-  const frameBytes = utf8ByteLength(
-    REALTIME_CHAT_CONTEXT_PROMPT.replace(REALTIME_CHAT_CONTEXT_PLACEHOLDER, ""),
-  );
+  const frameBytes = utf8ByteLength(prompt.replace(TRANSCRIPT_PLACEHOLDER, ""));
   let remainingBytes = maxBytes - frameBytes;
   const lines: string[] = [];
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!;
     const label = `${message.role === "user" ? "USER" : "ASSISTANT"}: `;
-    const text = escapedChatText(message.text);
-    const line = `${label}${indentedChatText(text)}`;
+    const text = escapedTranscriptText(message.text);
+    const line = `${label}${indentedTranscriptText(text)}`;
     const lineBytes = utf8ByteLength(line) + (lines.length > 0 ? 1 : 0);
     if (lineBytes <= remainingBytes) {
       lines.unshift(line);
@@ -236,10 +228,10 @@ function chatContextItem(
       // cut moves earlier until the indented tail fits.
       const budget = remainingBytes - utf8ByteLength(label);
       let tailBytes = budget;
-      let tail = indentedChatText(truncateTextTail(text, tailBytes));
+      let tail = indentedTranscriptText(truncateTextTail(text, tailBytes));
       while (tail && utf8ByteLength(tail) > budget) {
         tailBytes -= utf8ByteLength(tail) - budget;
-        tail = indentedChatText(truncateTextTail(text, tailBytes));
+        tail = indentedTranscriptText(truncateTextTail(text, tailBytes));
       }
       if (tail) lines.unshift(`${label}${tail}`);
     }
@@ -249,21 +241,23 @@ function chatContextItem(
   const transcript = lines.join("\n");
   return {
     role: "developer",
-    // A function keeps `$&` and similar in the chat from acting as patterns.
-    text: REALTIME_CHAT_CONTEXT_PROMPT.replace(REALTIME_CHAT_CONTEXT_PLACEHOLDER, () => transcript),
+    // A function keeps `$&` and similar in the text from acting as patterns.
+    text: prompt.replace(TRANSCRIPT_PLACEHOLDER, () => transcript),
   };
 }
 
 /**
- * Chat text that cannot pose as transcript structure: a tag closing or
- * opening the transcript is escaped, and (once indented) each of its own
+ * Chat or voice text that cannot pose as transcript structure: a tag closing or
+ * opening a transcript is escaped, and (once indented) each of its own
  * lines sits under its message's label.
  */
-function escapedChatText(text: string): string {
-  return text.replaceAll(/\r\n?/g, "\n").replaceAll(/<(\/?chat_transcript)/gi, "&lt;$1");
+function escapedTranscriptText(text: string): string {
+  return text
+    .replaceAll(/\r\n?/g, "\n")
+    .replaceAll(/<(\/?(?:chat|recent_voice)_transcript)/gi, "&lt;$1");
 }
 
-function indentedChatText(text: string): string {
+function indentedTranscriptText(text: string): string {
   return text.replaceAll("\n", "\n  ");
 }
 
