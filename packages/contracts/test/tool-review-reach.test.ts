@@ -605,6 +605,12 @@ test("an action that adds, removes or clears people is approved on its card only
     ["update_event", { eventId: "e1", attendees: [] }, { event: true }],
     ["update_record", { id: "1", recipients: null }],
     ["update_record", { id: "1", to: [] }],
+    ["update_mail", { id: "1", to: "" }],
+    ["update_mail", { id: "1", to: null }],
+    ["upsert_deal", { id: "1", participants: [] }],
+    ["save_ticket", { id: "1", ccEmails: [] }],
+    ["save_draft", { id: "1", to: [] }],
+    ["reset_attendees", { id: "1" }],
     ["call_change_operation", { method: "PATCH", path: "/me/events/1", body: { attendees: [] } }],
   ];
   for (const [toolName, args, more] of held)
@@ -615,6 +621,27 @@ test("people outside the rows a review keeps hold its Approve back", () => {
   const late = { ...filler(16), recipient: ann };
   expect(needsCard("create_record", late)).toBe(true);
   expect(needsCard("create_record", { ...filler(15), recipient: ann })).toBe(false);
+  // Whatever the field that names them is called.
+  for (const cut of [
+    { emails: [ann] },
+    { sharedWith: [ann] },
+    { assigneeEmail: ann },
+    { crew: [{ contact: `Ann <${ann}>` }] },
+    { notifyEmails: `${ann}, bob@example.com` },
+    { members: ["U1"] },
+    { watchers: ["U1"] },
+    { to: ["U1", "U2"] },
+  ])
+    expect([cut, needsCard("create_ticket", { ...filler(17), ...cut })]).toEqual([cut, true]);
+  // Text that mentions an address, a count or a sender names nobody.
+  for (const cut of [
+    { notes: `Ask ${ann} about it` },
+    { members: 5 },
+    { watchers: [] },
+    { to: "Done" },
+    { from: ann },
+  ])
+    expect([cut, needsCard("create_ticket", { ...filler(17), ...cut })]).toEqual([cut, false]);
   // In an API integration's request, the body's rows are cut the same way.
   const api = { kind: "api" } as Parameters<typeof toolReviewFields>[1];
   const request = { path: { id: "1" }, body: late };
@@ -643,6 +670,17 @@ test("an action without recipients, or that names all of them, keeps Approve", (
     ["set_guest_count", { id: "1", count: 4 }],
     ["update_event", { eventId: "e1", title: "Planning" }, { event: true }],
     ["update_issue", { id: "1", to: "Done" }],
+    ["update_transition", { id: "1", to: { id: "31" } }],
+    ["update_email_template_draft", { id: "1", name: "Welcome" }],
+    // Making or sending something with an empty list clears nobody.
+    ["create_ticket", { title: "x", cc: [] }],
+    ["me_createevents", { subject: "x", attendees: [] }],
+    ["reply_to_email", { messageId: "1", cc: [] }],
+    ["email_customer", { text: "x", cc: [] }],
+    ["modify_message", { id: "1", addLabelIds: ["STARRED"] }, { gmail: true }],
+    ["batch_modify_messages", { ids: ["1"], removeLabelIds: ["INBOX"] }, { gmail: true }],
+    ["modify_thread", { id: "1", addLabelIds: ["TRASH"] }, { gmail: true }],
+    ["update_label", { labelId: "1", name: "Bills" }, { gmail: true }],
     ["move_card", { id: "1", from: "Todo", to: "Done" }],
     ["send_message", { to: [ann], cc: [], subject: "Hi" }],
     ["create_event", { title: "Planning", attendees: [ann] }],

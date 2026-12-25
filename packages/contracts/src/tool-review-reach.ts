@@ -648,28 +648,47 @@ export function approvableUnseen(review: ToolActionReview): boolean {
 
 /** Tools that change what is already there, where a list of people replaces the current one. */
 const UPDATE_WORD =
-  /^(update(?!s$|d$|rs?$)[a-z]*|patch(?!es$)[a-z]*|edit|modify|replace|change|clear|set)$/;
+  /^(update(?!s$|d$|rs?$)[a-z]*|patch(?!es$)[a-z]*|edit|modify|replace|overwrite|upsert|change|clear|reset|set)$/;
 const DELIVERS = /^(re)?(send|post|publish|share|forward)$/;
 /** "add_attendees", "set_cc", "guests_remove": changes who gets something. "guest_settings" doesn't. */
-const LIST_CHANGE = "(add|remove|clear|set|update|delete|replace|edit|change)";
+/** Makes something new, where an empty list of people clears nobody. */
+const MAKES_NEW =
+  /^(create[a-z]*|add|insert|make|schedule|book|open|start|submit|compose|register|log|raise|invite)$/;
+const LIST_CHANGE = "(add|remove|clear|reset|set|update|delete|replace|edit|change)";
 const LISTED = "((recipient|attendee|guest|invitee|participant|signer)s?|b?cc)";
 const CHANGES_PEOPLE = new RegExp(
   `(^| )(${LIST_CHANGE}( [a-z]+){0,3}? ?${LISTED}( (to|from|on|in|for|of|and|list|ids?|e?mails?|address(es)?)( .*)?)?$|${LISTED} ${LIST_CHANGE}( |$))`,
 );
 /** An event's own rows list these arguments ("Guests", "Adds guests"). */
 const EVENT_PEOPLE = new Set(["/attendees", "/addAttendees", "/removeAttendees"]);
+/** Others who hear about something or see it. Shown, they say so themselves; left out, nobody knows. */
+const INVOLVED_FIELD = new RegExp(
+  `^(add|remove|notify|share|invite)?((member|watcher|follower|subscriber|collaborator|reviewer|viewer|editor)s?|shared?with)${PERSON_SUFFIX}$`,
+);
+/** Text that is only addresses, read from its start: a long list says so early. */
+function onlyAddresses(value: unknown): boolean {
+  if (typeof value !== "string" || !value.includes("@")) return false;
+  const listed = splitRecipients(value.slice(0, 2_000));
+  const whole = value.length > 2_000 ? listed.slice(0, -1) : listed;
+  return whole.length > 0 && whole.every((entry) => ADDRESS.test(entry));
+}
 /** People named deeper than this are taken as not shown. */
 const PEOPLE_DEPTH = 8;
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
 const namesNobody = (value: unknown) =>
   value === null ||
   value === undefined ||
   (typeof value === "string" && value.trim() === "") ||
   (typeof value === "object" && Object.keys(value as object).length === 0);
 
-type PeopleArgument = { path: string; key: string; deep: boolean; empty: boolean };
+type PeopleArgument = {
+  path: string;
+  key: string;
+  deep: boolean;
+  empty: boolean;
+  /** Names someone under a field that isn't for recipients: it matters only when its row is left out. */
+  other: boolean;
+};
 
 /** Every argument that names who gets something, wherever the call nests it. */
 function peopleArguments(args: Record<string, unknown>): PeopleArgument[] {
@@ -687,17 +706,25 @@ function peopleArguments(args: Record<string, unknown>): PeopleArgument[] {
       const path = deep ? above : `${above}/${name.replaceAll("~", "~0").replaceAll("/", "~1")}`;
       if (MAIN_PEOPLE_FIELD.test(key) || OTHER_PEOPLE_FIELD.test(key)) {
         // "to" is as often a date, a place or a state; there it is an address
-        // or a phone number, or a list someone emptied.
+        // or a phone number, or someone emptied it.
         const people =
           key === "to"
-            ? Array.isArray(value)
-              ? value.length === 0 || /@|\+\d/.test(JSON.stringify(value))
-              : isRecord(value) || (typeof value === "string" && /@|\+\d/.test(value))
+            ? namesNobody(value) || /@|\+\d/.test(JSON.stringify(value))
             : typeof value !== "boolean" && (typeof value !== "number" || /ids?$/.test(key));
         if (people) {
-          found.push({ path, key, deep, empty: namesNobody(value) });
+          found.push({ path, key, deep, empty: namesNobody(value), other: false });
           continue;
         }
+      }
+      if (
+        (!QUIET_FIELD.test(key) && onlyAddresses(value)) ||
+        (typeof value !== "boolean" &&
+          typeof value !== "number" &&
+          !namesNobody(value) &&
+          (INVOLVED_FIELD.test(key) || (key === "to" && Array.isArray(value))))
+      ) {
+        found.push({ path, key, deep, empty: false, other: true });
+        continue;
       }
       if (value !== null && typeof value === "object") open.push({ value, path, depth: depth + 1 });
     }
@@ -730,7 +757,7 @@ export function approvalNeedsCard(call: {
   /** The review lists a prepared email's or an event's people in rows of their own. */
   email?: boolean;
   event?: boolean;
-  /** The call writes a Gmail draft as a whole: what it leaves out is cleared. */
+  /** Gmail's own tools, which write a draft as a whole: what a call leaves out is cleared. */
   gmail?: boolean;
   /** What changes, and which current values were read; absent when this viewer may not see it. */
   changes?: readonly { key: string }[] | undefined;
@@ -756,7 +783,17 @@ export function approvalNeedsCard(call: {
   const shownPaths = pathsWithParents(call.shown);
   const cutPaths = pathsWithParents(cut);
 
-  const people = peopleArguments(args);
+  const cutRows = new Set(cut.map((field) => field.path));
+  // Its own row is left out, or the one that holds it.
+  const isCut = (path: string) => {
+    if (cutPaths.has(path)) return true;
+    for (let end = path.length; end > 0; end = path.lastIndexOf("/", end - 1))
+      if (cutRows.has(path.slice(0, end))) return true;
+    return false;
+  };
+  const named = peopleArguments(args);
+  if (!call.email && named.some(({ path, other }) => other && isCut(path))) return true;
+  const people = named.filter(({ other }) => !other);
   if (
     people.some(({ path, key, deep, empty }) => {
       if (empty) return false;
@@ -775,19 +812,26 @@ export function approvalNeedsCard(call: {
           words[index - 1] !== "create" &&
           !words.slice(0, index).some((earlier) => DELIVERS.test(earlier)),
       );
-  if (!updates) return false;
+  // An empty list may clear the current one, unless the call makes or sends something.
+  const clears =
+    !generic &&
+    !words.some((word) => MAKES_NEW.test(word) || DELIVERS.test(word)) &&
+    !READS.test(words.join(" ")) &&
+    !toolReach(toolName, { namesSomeone: true }).sends;
+  if (!updates && !clears) return false;
   // Leaving out a draft's recipients removes them, which only its current ones show.
   const draft =
     !generic &&
-    (call.gmail ||
-      (words.some((word) => /^drafts?$/.test(word)) &&
-        words.some((word) => /^(e?mail|gmail|message)s?$/.test(word))));
+    words.some((word) => /^drafts?$/.test(word)) &&
+    !words.some((word) => /^templates?$/.test(word)) &&
+    (call.gmail || words.some((word) => /^(e?mail|gmail|message)s?$/.test(word)));
   const readRecipients =
     changes !== undefined && current.some((key) => /^(to|b?cc)$/.test(plain(key)));
-  if (draft && !readRecipients) return true;
+  if (updates && draft && !readRecipients) return true;
   // The list replaces the current one. Only a current one read as the same
   // shows that nobody is added or removed.
   return people.some(({ path, key, empty }) => {
+    if (!updates && !empty) return false;
     if (empty && (/^(add|remove)/.test(key) || (draft && readRecipients))) return false;
     const read = current.some(
       (name) => path === `/${name.replaceAll("~", "~0").replaceAll("/", "~1")}`,
