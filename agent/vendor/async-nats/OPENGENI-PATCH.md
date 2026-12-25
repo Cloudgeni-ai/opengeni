@@ -88,3 +88,6 @@ The package is excluded from the workspace's member set. Native CI runs its
 focused library tests explicitly; unrelated upstream server integration tests
 are not part of the agent suite. Remove this vendored copy when an upstream
 release compatible with the supported Rust minimum provides these guarantees.
+
+`scripts/check-public-repo-hygiene.ts` pins the exact size and hash of
+`lib.rs`. Renew that pin with every change to the file, including an upgrade.

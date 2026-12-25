@@ -9,9 +9,10 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::watch;
 
 /// The credential lifetime the broker reports for the first pair of sockets.
-/// The swap starts at three quarters of it, which leaves the old socket three
-/// seconds to finish and one to spare.
-const FIRST_LIFETIME: Duration = Duration::from_secs(16);
+/// The swap starts at three quarters of it, which leaves the old socket six
+/// seconds to finish and two to spare. That outlasts the three seconds an agent
+/// may wait before it reconnects or tries a replacement again.
+const FIRST_LIFETIME: Duration = Duration::from_secs(32);
 
 /// One proxied connection. While held, what the server sends stays in `held`.
 #[derive(Default)]
@@ -140,14 +141,10 @@ impl SwapProxy {
         self.wires.borrow()[number].clone()
     }
 
-    fn dials(&self) -> usize {
-        self.wires.borrow().len()
-    }
-
     /// The first connection from number `from` on whose request subscription
     /// the broker has processed. Everything the broker sends it is held back.
     async fn replacement(&self, from: usize) -> Arc<Wire> {
-        let wire = tokio::time::timeout(Duration::from_secs(20), async {
+        let wire = tokio::time::timeout(Duration::from_secs(40), async {
             loop {
                 let ready = self.wires.borrow().iter().skip(from).find_map(|wire| {
                     (*wire.subscribed.borrow() && !wire.held.lock().unwrap().is_empty())
@@ -195,7 +192,7 @@ impl DesktopBackend for CountedInput {
     }
 }
 
-/// A connected agent whose first pair of sockets has [`FIRST_LIFETIME`].
+/// A connected agent whose sockets the broker expires after set lifetimes.
 struct Swap {
     _server: it::NatsServerGuard,
     _directory: tempfile::TempDir,
@@ -212,7 +209,8 @@ struct Swap {
 }
 
 impl Swap {
-    /// `later` are the lifetimes of the following pairs, then an hour each. The
+    /// The first pair of sockets has [`FIRST_LIFETIME`]. `later` are the
+    /// lifetimes of the following pairs, then an hour each. The
     /// broker cannot tell for a zero one, which fails that replacement.
     async fn start(name: &str, later: &[Duration]) -> Option<Self> {
         let Some(bin) = it::find_nats_server() else {
@@ -470,7 +468,10 @@ async fn losing_the_old_socket_does_not_disturb_the_new_one() {
         "the old socket was lost",
     )
     .await;
-    assert_eq!(swap.proxy.dials(), 4, "nothing was dialed again");
+    for number in 2..4 {
+        let closed = *swap.proxy.wire(number).closed.borrow();
+        assert!(!closed, "the new sockets stay");
+    }
 
     swap.input.release.send_replace(true);
     swap.send_inputs(1).await;
@@ -497,11 +498,13 @@ async fn a_request_given_to_both_sockets_runs_once() {
     swap.send_inputs(5).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(old.holds("answers."), "the old socket was given them too");
-    old.hold.send_replace(false);
     old.hold_agent.send_replace(false);
+    let open = !closes_within(&old, Duration::from_millis(100)).await;
+    assert!(open, "the old socket still waits for its last requests");
+    old.hold.send_replace(false);
 
     assert_eq!(swap.answered(5).await, inputs(5));
-    assert!(closes_within(&old, Duration::from_secs(4)).await);
+    assert!(closes_within(&old, Duration::from_secs(1)).await);
     assert_eq!(swap.executions(), 5);
     swap.stop().await;
 }

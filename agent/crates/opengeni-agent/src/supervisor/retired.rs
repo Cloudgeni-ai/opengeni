@@ -68,7 +68,7 @@ impl<P: Platform + 'static> Supervisor<P> {
         } = retired;
         let answered = tokio::select! {
             biased;
-            () = self.link_stop_notified(link) => false,
+            () = self.link_stop_notified(link) => return,
             () = control.transport_lost.notified() => false,
             () = tokio::time::sleep_until(until) => false,
             answered = self.answer_rest(
