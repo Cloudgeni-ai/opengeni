@@ -13,6 +13,7 @@ import {
   initializeSessionStartAtomically,
   installPortableSkill,
   saveAgentLearningSettings,
+  SkillLifecycleRefusedError,
   type DbClient,
 } from "@opengeni/db";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -22,6 +23,7 @@ import { createApp } from "../src/app";
 import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 import { stampActionAuditProvenance } from "../src/http/disconnect-audit-actor";
 import { stampPersonPresent, type PersonPresence } from "../src/http/person-present";
+import { skillInstallRefusal } from "../src/routes/skill-install-authority";
 import { registerSkillRoutes } from "../src/routes/skills";
 
 /* An agent's change to an organization Skill waits for a person who manages
@@ -615,8 +617,35 @@ test("installing a version of an organization Skill needs an owner or admin: lib
   const waiting = await installReceipt(await skills.installLibrary("absent"));
   expect(waiting.outcome).toBe("pending");
   expect(await activeRevision(old.skillId)).toBe(old.revisionId);
-  expect((await approveInstall(person, waiting, old.revisionId)).outcome).toBe("applied");
-  expect(await activeRevision(old.skillId)).toBe(waiting.revisionId!);
+  // While it waits, and once it is declined, the version in use is the installed
+  // one, so the catalog still offers the update.
+  const stillOld = async () =>
+    expect(await skills.installed(skills.libraryId)).toMatchObject({
+      version: "0.0.0-old",
+      sourceCommit: "e".repeat(40),
+      belongsToOrganization: true,
+    });
+  await stillOld();
+  const declined = await person.send(`/${waiting.skillId}/reject`, {
+    operationId: randomUUID(),
+    revisionId: waiting.revisionId,
+    expectedRevisionId: old.revisionId,
+    expectedScopeVersion: 2,
+    reason: "Review",
+  });
+  expect(declined.status, await declined.clone().text()).toBe(200);
+  await stillOld();
+
+  // The owner can still install that version there.
+  const applied = await installReceipt(await skills.installLibrary());
+  expect(applied.outcome).toBe("applied");
+  expect(await activeRevision(old.skillId)).toBe(applied.revisionId!);
+  const { entry } = loadSkillLibrarySkill(skills.libraryId.slice("skill:".length));
+  expect(await skills.installed(skills.libraryId)).toMatchObject({
+    version: entry.version,
+    sourceCommit: entry.sourceCommit,
+    contentSha256: entry.contentSha256,
+  });
 }, 120_000);
 
 test("installing a version of an organization Skill needs an owner or admin: public source", async () => {
@@ -663,6 +692,14 @@ test("a workspace Skill's installs need no organization role and no approval", a
     skills.release();
   }
 }, 120_000);
+
+test("an install refused while Agent learning is off says so for any Skill", () => {
+  const message = "Learning is Off; durable Skill changes are refused";
+  const off = new SkillLifecycleRefusedError("42501", message, { cause: null });
+  expect(skillInstallRefusal(off)?.message).toBe(
+    "Agent learning is off for Skills here, so nothing was installed. A person can install it in the app.",
+  );
+});
 
 test("an agent's install of an organization Skill follows Agent learning, unless confirmed", async () => {
   for (const mode of ["review_first", "off"] as const) {
