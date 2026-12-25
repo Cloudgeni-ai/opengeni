@@ -30,6 +30,7 @@ import {
   archiveVaultItem,
   type Database,
   decryptEnvironmentValue,
+  ensureDefaultVault,
   getProviderVaultItemRef,
   getProviderVaultItemRefs,
   getProviderVaultSyncTarget,
@@ -40,6 +41,7 @@ import {
   leaseVaultPasskeys,
   loadVaultPasskeys,
   listSecretApprovalRules,
+  listVaultItems,
   readVaultFieldCiphertexts,
   releaseVaultPasskeyLeases,
   resolveSecretReferenceCandidates,
@@ -686,6 +688,76 @@ export function createVaultInteractionSecretsPort(deps: {
     return itemId;
   }
 
+  /** The person's own passkey items in Private that are this very passkey. */
+  async function privateCopies(
+    principal: AttemptSecretPrincipal,
+    credential: BrowserPasskeyCredentialMaterial,
+  ): Promise<BrowserPasskeyCredential[]> {
+    const { id: vaultId } = await ensureDefaultVault(deps.db, context(principal), {
+      workspaceId: principal.workspaceId,
+      ownerKind: "user",
+    });
+    const rows: VaultItemRow[] = [];
+    let cursor: string | null = null;
+    do {
+      const page: Awaited<ReturnType<typeof listVaultItems>> = await listVaultItems(
+        deps.db,
+        context(principal),
+        { vaultId, type: "passkey", limit: 200, ...(cursor === null ? {} : { cursor }) },
+      );
+      rows.push(...page.items);
+      cursor = page.nextCursor;
+    } while (cursor !== null);
+    const id = base64url(credential.credentialId);
+    const sameId = rows.filter((row) =>
+      passkeyFields(row).some(
+        ({ name, field }) =>
+          name === "credentialId" &&
+          field.valueEncrypted &&
+          base64url(decryptEnvironmentValue(requireKey(), field.valueEncrypted)) === id,
+      ),
+    );
+    if (sameId.length === 0) return [];
+    const stored = await storedPasskeyFields(principal, sameId);
+    return sameId
+      .map((row) => credentialFromItem(row, stored.values))
+      .filter(
+        (copy): copy is BrowserPasskeyCredential =>
+          copy?.rpId === credential.rpId &&
+          base64url(copy.privateKey) === base64url(credential.privateKey),
+      );
+  }
+
+  /**
+   * Archive the Private copy of a passkey that the browser loaded from a
+   * password manager: the two would count their sign-ins apart, and a site may
+   * refuse the lower count. The password manager's copy first gets the higher
+   * count and is read back. Whatever stops it leaves both.
+   */
+  async function archivePrivateCopies(
+    principal: AttemptSecretPrincipal,
+    credential: BrowserPasskeyCredentialMaterial,
+    itemId: string,
+  ): Promise<void> {
+    try {
+      const copies = await privateCopies(principal, credential);
+      if (copies.length === 0) return;
+      const registry = await providerRegistry(principal);
+      if (!registry) return;
+      const signCount = Math.max(credential.signCount, ...copies.map((copy) => copy.signCount));
+      await createVaultService({
+        db: deps.db,
+        encryptionKey,
+        providers: registry,
+      }).confirmConnectedPasskey(principal, { itemId, passkey: { ...credential, signCount } });
+      for (const copy of copies) {
+        await archiveVaultItem(deps.db, context(principal), { itemId: copy.itemId });
+      }
+    } catch (error) {
+      deps.log?.("browser.passkey.second_copy_kept", { itemId, message: errorMessage(error) });
+    }
+  }
+
   const passkeys: InteractionPasskeyStore = {
     async lease(principal, holder, ttlSeconds) {
       const { credentials } = await leaseUnlessHeld(principal, holder, ttlSeconds, null);
@@ -740,11 +812,11 @@ export function createVaultInteractionSecretsPort(deps: {
     },
     async finishRegistered(principal, { credential, origin, itemId }) {
       const row = await getVaultItem(deps.db, context(principal), { itemId });
-      if (
-        row.vaultSource !== "opengeni" ||
-        row.type !== "passkey" ||
-        toVaultItem(row, encryptionKey).passkey?.whyHere
-      ) {
+      if (row.vaultSource !== "opengeni") {
+        await archivePrivateCopies(principal, credential, itemId);
+        return { itemId };
+      }
+      if (row.type !== "passkey" || toVaultItem(row, encryptionKey).passkey?.whyHere) {
         return { itemId };
       }
       const signCount = Math.max(credential.signCount, row.passkeySignCount ?? 0);

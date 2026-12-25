@@ -161,6 +161,40 @@ describe("saving a passkey in Bitwarden", () => {
     expect(fake.ciphers.get(id)).toEqual(before);
   });
 
+  test("a new login arrives with its passkeys, or not at all", async () => {
+    const { provider, read, item, writes } = await setup();
+    const login = {
+      name: "Shop",
+      type: "login" as const,
+      websites: ["https://shop.test"],
+      fields: [
+        { name: "username", kind: "text" as const, value: "person@example.test" },
+        { name: "password", kind: "concealed" as const, value: "pw" },
+      ],
+    };
+    const passkeys = [
+      passkey(),
+      passkey({ userName: "second", backupEligibility: false, backupState: false }),
+    ];
+    const { externalItemId: id } = await provider.writeItem(context(), PERSONAL_VAULT_ID, {
+      ...login,
+      passkeys,
+    });
+    expect(await read(id)).toEqual(passkeys);
+    expect((await item(id)).fields.map(({ name }) => name)).toEqual(["username", "password"]);
+    const before = writes().length;
+    const other = generateKeyPairSync("ed25519").privateKey.export({
+      format: "der",
+      type: "pkcs8",
+    });
+    const refused = provider.writeItem(context(), PERSONAL_VAULT_ID, {
+      ...login,
+      passkeys: [passkey({ privateKey: other.toString("base64url") })],
+    });
+    await expect(refused).rejects.toThrow("P-256");
+    expect(writes()).toHaveLength(before);
+  });
+
   test("saving the same passkey again makes no second copy", async () => {
     const { save, read, writes } = await setup();
     const saved = passkey();

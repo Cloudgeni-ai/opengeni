@@ -283,7 +283,7 @@ export function createFakeVaultProvider(
           category: null,
           websites: [],
           fields: [],
-          passkeys: [],
+          passkeys: (input.passkeys ?? []).map((passkey) => ({ ...passkey })),
           version: 0,
           archived: false,
           archivedAt: null,
