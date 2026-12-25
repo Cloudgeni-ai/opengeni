@@ -1657,6 +1657,11 @@ jobs:
               bun packages/browserd/scripts/install-headless-shell.ts "$shell_directory" && break
               [ "$attempt" -lt 3 ]
             done
+            # This test starts the shell as the product does, with its sandbox,
+            # which needs the user namespaces Ubuntu's AppArmor default denies.
+            if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+              sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            fi
             OPENGENI_BROWSERD_HEADLESS_SHELL_DIRECTORY="$shell_directory/bundle" \
               bun run --cwd packages/browserd test:e2e:headless-shell
           else
