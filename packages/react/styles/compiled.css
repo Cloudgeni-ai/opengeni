@@ -10569,6 +10569,11 @@
       display: none;
     }
   }
+:where(.og-root).max-\[13rem\]\:min-w-0,:where(.og-root) .max-\[13rem\]\:min-w-0 {
+    @media (width < 13rem) {
+      min-width: calc(var(--spacing) * 0);
+    }
+  }
 :where(.og-root).min-\[400px\]\:hidden,:where(.og-root) .min-\[400px\]\:hidden {
     @media (width >= 400px) {
       display: none;

@@ -99,6 +99,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
   let apiBaseUrl: string;
   let webBaseUrl: string;
   let bus: MemoryEventBus;
+  let http2BaseUrl: string;
   let http2Proxy: StartedProcess | undefined;
   let tlsDirectory: string | undefined;
 
@@ -125,8 +126,6 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     apiBaseUrl = `http://127.0.0.1:${apiPort}`;
     const webPort = await freePort();
     webBaseUrl = `http://127.0.0.1:${webPort}`;
-    const http2Port = process.env.OPENGENI_TEST_LIST_HTTP2 === "1" ? await freePort() : undefined;
-    if (http2Port) apiBaseUrl = webBaseUrl = `https://127.0.0.1:${http2Port}`;
     const webEnv = {
       NODE_ENV: "production",
       VITE_API_BASE_URL: apiBaseUrl,
@@ -198,51 +197,52 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         timeoutMs: 45_000,
       },
     );
-    if (http2Port) {
-      tlsDirectory = await mkdtemp(join(tmpdir(), "opengeni-sidebar-tls-"));
-      const key = join(tlsDirectory, "key.pem");
-      const cert = join(tlsDirectory, "cert.pem");
-      const generated = await runCommand(
-        [
-          "openssl",
-          "req",
-          "-x509",
-          "-newkey",
-          "rsa:2048",
-          "-nodes",
-          "-keyout",
-          key,
-          "-out",
-          cert,
-          "-days",
-          "1",
-          "-subj",
-          "/CN=localhost",
-          "-addext",
-          "subjectAltName=IP:127.0.0.1",
-        ],
-        { cwd: repoRoot, timeoutMs: 10_000 },
-      );
-      if (generated.exitCode !== 0) throw new Error("Fixture TLS certificate generation failed");
-      http2Proxy = await startProcess(
-        [
-          "node",
-          "test/e2e/fixtures/http2-proxy.mjs",
-          String(http2Port),
-          String(apiPort),
-          String(webPort),
-          key,
-          cert,
-        ],
-        {
-          cwd: repoRoot,
-          ready: async () =>
-            (await fetch(webBaseUrl, { tls: { rejectUnauthorized: false } }).catch(() => null))
-              ?.ok === true,
-          timeoutMs: 10_000,
-        },
-      );
-    }
+    // The same build over HTTP/2, as in production, for the idle sidebar.
+    const http2Port = await freePort();
+    http2BaseUrl = `https://127.0.0.1:${http2Port}`;
+    tlsDirectory = await mkdtemp(join(tmpdir(), "opengeni-sidebar-tls-"));
+    const key = join(tlsDirectory, "key.pem");
+    const cert = join(tlsDirectory, "cert.pem");
+    const generated = await runCommand(
+      [
+        "openssl",
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-keyout",
+        key,
+        "-out",
+        cert,
+        "-days",
+        "1",
+        "-subj",
+        "/CN=localhost",
+        "-addext",
+        "subjectAltName=IP:127.0.0.1",
+      ],
+      { cwd: repoRoot, timeoutMs: 10_000 },
+    );
+    if (generated.exitCode !== 0) throw new Error("Fixture TLS certificate generation failed");
+    http2Proxy = await startProcess(
+      [
+        "node",
+        "test/e2e/fixtures/http2-proxy.mjs",
+        String(http2Port),
+        String(apiPort),
+        String(webPort),
+        key,
+        cert,
+      ],
+      {
+        cwd: repoRoot,
+        ready: async () =>
+          (await fetch(http2BaseUrl, { tls: { rejectUnauthorized: false } }).catch(() => null))
+            ?.ok === true,
+        timeoutMs: 10_000,
+      },
+    );
     // OPENGENI_TEST_CHROMIUM points at a system Chromium where Playwright's
     // own build can't load (NixOS, for example), as other browser tests allow.
     browser = await chromium.launch(
@@ -265,12 +265,19 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     if (tlsDirectory) await rm(tlsDirectory, { recursive: true });
   }, 60_000);
 
-  for (const platform of ["browser", "macos"] as const)
-    test(`commit hints keep an idle ${platform} sidebar quiet and refresh remote edits`, async () => {
+  // Over HTTP/2 the server tells the sidebar what changed, so an idle one reads
+  // nothing. HTTP/1.1 allows too few connections for that, so there it polls.
+  for (const { platform, protocol, idle } of [
+    { platform: "browser", protocol: "http/1.1", idle: "polling" },
+    { platform: "macos", protocol: "h2", idle: "quiet" },
+  ] as const)
+    test(`an idle ${platform} sidebar over ${protocol} keeps ${idle} and refreshes remote edits`, async () => {
+      const baseUrl = protocol === "h2" ? http2BaseUrl : webBaseUrl;
       const fixtureSessionIds: string[] = [];
       const context = await configuredContext(browser, {
         viewport: { width: 1280, height: 800 },
         extraHTTPHeaders: ownerHeaders,
+        ignoreHTTPSErrors: protocol === "h2",
       });
       if (platform === "macos")
         await context.addInitScript(() => {
@@ -287,7 +294,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         });
       const page = await context.newPage();
       try {
-        await page.goto(webBaseUrl);
+        await page.goto(baseUrl);
         const workspaceId = await workspaceFromPage(page);
         const accessResponse = await page.request.get(`${apiBaseUrl}/v1/access/me`);
         expect(accessResponse.ok()).toBe(true);
@@ -363,8 +370,14 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         page.on("request", countRead);
         const started = performance.now();
         const quietExpected =
-          process.env.OPENGENI_TEST_LIST_NOTIFICATIONS !== "0" &&
-          process.env.OPENGENI_TEST_LIST_HTTP2 === "1";
+          process.env.OPENGENI_TEST_LIST_NOTIFICATIONS !== "0" && protocol === "h2";
+        expect(
+          await page.evaluate(
+            () =>
+              (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming)
+                .nextHopProtocol,
+          ),
+        ).toBe(protocol);
         // Proving quiet takes the whole window; proving that polling goes on
         // only takes until the first poll.
         if (quietExpected) await page.waitForTimeout(31_000);
@@ -376,11 +389,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
             platform,
             idleReads,
             idleSeconds,
-            protocol: await page.evaluate(
-              () =>
-                (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming)
-                  .nextHopProtocol,
-            ),
+            protocol,
           }),
         );
         if (quietExpected) expect(idleReads).toBe(0);
@@ -5019,7 +5028,6 @@ async function configuredContext(
   options: BrowserContextOptions,
 ): Promise<BrowserContext> {
   const context = await browser.newContext({
-    ignoreHTTPSErrors: process.env.OPENGENI_TEST_LIST_HTTP2 === "1",
     ...options,
   });
   const diagnostics: string[] = [];

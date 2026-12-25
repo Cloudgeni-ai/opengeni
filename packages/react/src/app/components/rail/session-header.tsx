@@ -171,10 +171,11 @@ export const CALM_HEADER_MENU_PARTS: ReadonlySet<SessionHeaderPart> = new Set([
 ]);
 
 /**
- * What stays in the calm header's row at every width: who can see the chat
- * (a lock or people) and its agent beside the title, a subscription chat's
- * account control, and the panel button. The title truncates first; they
- * never move into "…", which holds actions only.
+ * What stays in the calm header's row: who can see the chat (a lock or
+ * people) and its agent beside the title, a subscription chat's account
+ * control, and the panel button. The title truncates first, so they don't
+ * move into "…", which holds actions only. The one exception is a viewport
+ * below 13rem, where who can see the chat and the panel button move there.
  */
 export const CALM_HEADER_PINNED_PARTS: ReadonlySet<SessionHeaderPart> = new Set([
   "panel",
@@ -490,12 +491,12 @@ export function SessionHeader({
       : overflow.collapsed.has(part);
   const part = overflow.partRef;
   const backInRow = hasBack && !inMenu("back");
-  // A subscription chat's account control, the panel button and "…" don't fit
-  // beside the navigation button below 13rem (a 320px phone at 200% zoom):
-  // there the panel button moves into "…", so "…" (with the way back) stays
-  // on screen. The account control can't go into a menu, so it stays.
-  const panelYieldsWhenTiny = calm && isSubscriptionRail;
-  const panelInMenuWhenTiny = useTinyViewport(panelYieldsWhenTiny);
+  // Who can see the chat, the panel button and "…" don't fit beside the
+  // navigation button below 13rem (a 320px phone at 200% zoom): there the
+  // first two move into "…", so nothing lies over the title and every
+  // control stays on screen. A subscription chat's account control can't go
+  // into a menu, so it stays.
+  const tiny = useTinyViewport(calm);
   // "Rename" from the ⌘K menu or the desktop menu bar edits this title.
   const startRenaming = rename.startEditing;
   useEffect(() => {
@@ -588,7 +589,7 @@ export function SessionHeader({
                   ? "min-w-4 shrink-[100] sm:min-w-20"
                   : backInRow
                     ? "min-w-10 shrink-[100] sm:min-w-20"
-                    : "min-w-16 shrink-[100] sm:min-w-20"),
+                    : "min-w-16 shrink-[100] max-[13rem]:min-w-0 sm:min-w-20"),
               rename.editing && "flex-1",
             )}
           >
@@ -630,7 +631,10 @@ export function SessionHeader({
             />
           )}
           {accessSlot && !inMenu("access") ? (
-            <span ref={part("access")} className="flex shrink-0 items-center">
+            <span
+              ref={part("access")}
+              className={cn("flex shrink-0 items-center", calm && "max-[13rem]:hidden")}
+            >
               {accessSlot}
             </span>
           ) : null}
@@ -942,10 +946,7 @@ export function SessionHeader({
               (inspectorOpen ? "Hide workspace" : "Open workspace") +
               (panelKeys ? ` (${panelKeys.label})` : "")
             }
-            className={cn(
-              "relative pointer-coarse:size-11",
-              panelYieldsWhenTiny && "max-[13rem]:hidden",
-            )}
+            className={cn("relative pointer-coarse:size-11", calm && "max-[13rem]:hidden")}
             data-inspector-hint={inspectorHint && !inspectorOpen ? "" : undefined}
           >
             {inspectorOpen ? (
@@ -984,7 +985,7 @@ export function SessionHeader({
                 error={lineageError}
               />
             ) : null}
-            {onToggleInspector && (inMenu("panel") || panelInMenuWhenTiny) ? (
+            {onToggleInspector && (inMenu("panel") || tiny) ? (
               <DropdownMenuItem
                 aria-keyshortcuts={panelKeys?.ariaKeys}
                 onSelect={() => {
@@ -1095,7 +1096,7 @@ export function SessionHeader({
               </div>
             ) : null}
             {/* Parts with no room in the header row (SESSION_HEADER_PARTS). */}
-            {accessSlot && inMenu("access") ? (
+            {accessSlot && (inMenu("access") || tiny) ? (
               <MenuControlRow
                 data-session-menu-access=""
                 className="justify-between text-og-fg-muted"

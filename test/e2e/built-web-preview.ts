@@ -77,3 +77,26 @@ export async function startBuiltWebPreview(input: {
     throw error;
   }
 }
+
+/**
+ * Builds and serves the whole web app as people get it, for tests that answer
+ * its API requests themselves at `apiBaseUrl`.
+ */
+export async function startBuiltWebApp(input: { apiBaseUrl: string }): Promise<BuiltWebPreview> {
+  // The app's build packs the browser extension's archive.
+  const extension = await runCommand(["bun", "run", "build"], {
+    cwd: `${webRoot}/../browser-extension`,
+    timeoutMs: 60_000,
+  });
+  if (extension.exitCode !== 0) {
+    throw new Error(`Building the browser extension failed:\n${extension.stderr}`);
+  }
+  const app = await startBuiltWebPreview({
+    config: "vite.config.ts",
+    mode: "production",
+    minify: true,
+    page: "",
+    env: { VITE_API_BASE_URL: input.apiBaseUrl },
+  });
+  return { ...app, url: app.url.replace(/\/$/, "") };
+}
