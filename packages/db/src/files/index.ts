@@ -1,8 +1,4 @@
-export {
-  deletePublishedFile,
-  publishedFileDeletionAvailable,
-  type PublishedFileDeletionResult,
-} from "./delete";
+export { deletePublishedFile, type PublishedFileDeletionResult } from "./delete";
 export {
   updateFileVisibility,
   type FileReachChangeResult,

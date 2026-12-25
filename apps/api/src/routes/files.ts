@@ -697,12 +697,6 @@ export function registerFileRoutes(app: Hono, deps: ApiRouteDeps): void {
           message: "This file belongs to the chat that made it, so it can't be deleted on its own.",
           details: { code: "file_not_deletable" },
         });
-      case "not_available":
-        throw new ApiHttpError(409, {
-          code: "conflict",
-          message: "Files can't be deleted here until the next update of this installation.",
-          details: { code: "file_deletion_not_available" },
-        });
     }
   });
 

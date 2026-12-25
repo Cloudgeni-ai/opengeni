@@ -4802,7 +4802,6 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_verifying_rig_changes_v1(uuid, integer)",
       "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)",
       "list_due_decision_cards_v1(integer)",
-      "delete_published_file_v1(uuid, uuid, uuid)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(

@@ -31,17 +31,8 @@ import {
 let database: OwnerPostureDatabase;
 beforeAll(async () => {
   database = await acquireOwnerPostureDatabase("published-file-deletion");
-  await allow(true);
 }, 180_000);
 afterAll(async () => await database?.release(), 180_000);
-
-/** Withheld until a later release grants it; every test but one runs with the grant. */
-const allow = async (granted: boolean) =>
-  await database.admin.unsafe(
-    `${granted ? "grant" : "revoke"} execute on function
-      opengeni_private.delete_published_file_v1(uuid, uuid, uuid)
-      ${granted ? "to" : "from"} opengeni_app`,
-  );
 
 type Fixture = Awaited<ReturnType<typeof provision>>;
 
@@ -190,20 +181,6 @@ for (const posture of ownerPostures)
         });
         expect(await failed.catch((error: Error) => error.message)).toBe("rolled back");
         expect(await remains(next!.id, next!.key)).toEqual(whole);
-      });
-    }, 180_000);
-
-    test("deletes nothing while the database withholds it", async () => {
-      await underOwnerPosture(database, posture, async (client) => {
-        const on = await provision(client);
-        const file = await seed(async (tx) => await published(tx, on));
-        await allow(false);
-        try {
-          expect(await remove(on, file.id)).toEqual({ kind: "not_available" });
-          expect(await remains(file.id, file.key)).toEqual(whole);
-        } finally {
-          await allow(true);
-        }
       });
     }, 180_000);
 

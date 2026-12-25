@@ -13,29 +13,13 @@ export type PublishedFileDeletionResult =
   /** Something still uses it: a chat it's attached to, a document, Knowledge. */
   | { kind: "in_use" }
   /** Not a file that was published to Artifacts; it belongs to its chat. */
-  | { kind: "not_deletable" }
-  /** The database doesn't let this release delete files yet. */
-  | { kind: "not_available" };
+  | { kind: "not_deletable" };
 
-const DELETE_ROUTINE = "opengeni_private.delete_published_file_v1(uuid, uuid, uuid)";
-/** SQLSTATEs it raises (migration 2218). */
+/** SQLSTATEs `delete_published_file_v1` raises (migration 2218). */
 const NOT_DELETABLE = "55000";
 const IN_USE = "55006";
 /** A reference made while the deletion ran, refused by its foreign key. */
 const FOREIGN_KEY = "23503";
-
-/**
- * Whether this release may delete files. False while its runtime EXECUTE on the
- * routine is withheld (DEFERRED_RUNTIME_PRIVATE_ROUTINES) or it is absent.
- */
-export async function publishedFileDeletionAvailable(db: Database): Promise<boolean> {
-  const [routine] = await rawRows<{ granted: boolean | null }>(
-    db,
-    sql`select has_function_privilege(to_regprocedure(${DELETE_ROUTINE})::oid, 'EXECUTE')
-      as granted`,
-  );
-  return routine?.granted === true;
-}
 
 /**
  * Delete one published file for a person: its row, its place in Artifacts and
@@ -80,7 +64,6 @@ export async function deletePublishedFile(
           (input.actorSubjectId === null || mapFile(row).ownerSubjectId !== input.actorSubjectId)
         )
           return { kind: "not_found" };
-        if (!(await publishedFileDeletionAvailable(tx))) return { kind: "not_available" };
         const [result] = await rawRows<{ deleted: boolean }>(
           tx,
           sql`select opengeni_private.delete_published_file_v1(${input.accountId}::uuid,

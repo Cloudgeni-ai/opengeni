@@ -406,6 +406,10 @@ browser created before it as a person's, because processes of the release before
 with the same caller check: until a later migration grants it, every
 organization is checked in turn, 50 a minute, as before. Where the runtime role
 owns the function, the list is used at once.
+2218 created the deletion of one published file withheld, with the same caller
+check, and 2248 grants it; the same release's application change removes the
+check and the "not yet" answer. It ships once both the pinned previous release
+and production contain 2218.
 Pin only the binary production really runs
 (its healthz `deploymentRevision`), never one that merely reached staging.
 

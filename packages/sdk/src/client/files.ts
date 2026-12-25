@@ -320,8 +320,7 @@ export class FilesApi extends EventSourcesApi {
    * Only me file can; a shared one needs `artifacts:publish`. A 409 with
    * `details.code` `file_in_use` means something still uses it (a chat it's
    * attached to, a document or Knowledge); `file_not_deletable` means it
-   * belongs to the chat that made it, such as a generated image, and
-   * `file_deletion_not_available` that this installation can't delete files yet.
+   * belongs to the chat that made it, such as a generated image.
    */
   async deleteFile(
     workspaceId: string,

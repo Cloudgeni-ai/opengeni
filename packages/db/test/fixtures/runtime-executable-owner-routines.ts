@@ -387,6 +387,7 @@ export const RUNTIME_EXECUTABLE_OWNER_DEFINERS: readonly string[] = [
   "opengeni_private.count_session_recovery_backlog()",
   "opengeni_private.credit_balance_by_account()",
   "opengeni_private.credit_grant_totals()",
+  "opengeni_private.delete_published_file_v1(uuid,uuid,uuid)",
   "opengeni_private.disconnect_subscription_core_connection(text,uuid,uuid,text,uuid)",
   "opengeni_private.dismiss_inbox_notification_v1(uuid,uuid,text)",
   "opengeni_private.document_migration_capability_active(text)",

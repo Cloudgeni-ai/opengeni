@@ -29,21 +29,12 @@ beforeAll(async () => {
   const acquired = await acquireRestrictedRuntimeTestDatabase("file-delete", "public");
   if (!acquired) throw new Error("File deletion tests require real PostgreSQL");
   shared = acquired;
-  await allow(true);
   client = createDb(shared.appUrl);
 }, 180_000);
 afterAll(async () => {
   await client?.close();
   await shared?.release();
 }, 180_000);
-
-/** Withheld until a later release grants it; every test but one runs with the grant. */
-const allow = async (granted: boolean) =>
-  await shared.admin.unsafe(
-    `${granted ? "grant" : "revoke"} execute on function
-      opengeni_private.delete_published_file_v1(uuid, uuid, uuid)
-      ${granted ? "to" : "from"} opengeni_app`,
-  );
 
 const everything: AccessGrant["permissions"] = [
   "workspace:read",
@@ -252,21 +243,6 @@ test("a deleted file leaves the list, its link and object storage", async () => 
   }
   const again = await f.call(f.grantOf(f.member), "DELETE", `/files/${gone.id}`);
   expect(again.status).toBe(404);
-}, 180_000);
-
-test("nobody is offered it while the database withholds it", async () => {
-  const f = await fixture();
-  const file = await f.file();
-  await allow(false);
-  try {
-    expect(await f.deletable(f.grantOf(f.member))).toEqual({ [file.id]: null });
-    expect(
-      await answer(await f.call(f.grantOf(f.member), "DELETE", `/files/${file.id}`)),
-    ).toMatchObject({ status: 409, details: { code: "file_deletion_not_available" } });
-    expect(await f.exists(file.id)).toBe(true);
-  } finally {
-    await allow(true);
-  }
 }, 180_000);
 
 test("only its owner deletes an Only me file, and to others it is missing", async () => {

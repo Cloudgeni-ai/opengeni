@@ -131,9 +131,6 @@ database decides the rest in the deleting transaction:
   plain text with "(deleted or not shared with you)": the link lookup answers the
   same for both.
 
-Until a migration after 2218 grants the API that routine, no item is `deletable`
-and the route answers `file_deletion_not_available`.
-
 The stored object is recorded in `workspace_deletion_cleanup_outbox` in that
 transaction and removed after the commit by the pass that empties it. A
 `file.deleted` audit event keeps the file's id, audience and size, not its name.

@@ -256,8 +256,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * verifying until someone verifies it again (as before).
  * 2217 withholds the passkey load that returns nothing when nothing changed;
  * until it is granted, every browser action loads the person's passkeys.
- * 2218 withholds deleting a published file; until it is granted, nobody is
- * offered Delete on a file.
+ * 2218 withheld deleting a published file and 2248 granted it.
  * 2233 withholds the list of decision cards whose agent goes on without an
  * answer; until it is granted, only the agent itself closes one that way.
  */
@@ -286,7 +285,6 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "list_verifying_rig_changes_v1(uuid, integer)",
   "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)",
   "list_due_decision_cards_v1(integer)",
-  "delete_published_file_v1(uuid, uuid, uuid)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**

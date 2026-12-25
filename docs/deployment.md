@@ -235,8 +235,9 @@ for this yet.
 The migration is rolling and needs no configuration. It adds
 `delete_published_file_v1`, which deletes a file a person published to Artifacts,
 and withholds it: the previous release rejects a runtime grant on a routine it
-doesn't know. **Delete…** on files therefore appears once a later migration
-grants it. Until then nothing can delete such a file, as before.
+doesn't know. 2248 grants it, and **Delete…** on files appears. 2248 ships only
+once the release before it contains 2218. A rollback to that release keeps
+working: it offers the button only while the grant is there.
 
 It also replaces `retention_files_named_v1` from 2125, which finds the files that
 chats, turns and schedules name, with a version that gives the same answer without

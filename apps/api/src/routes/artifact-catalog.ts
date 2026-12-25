@@ -31,7 +31,6 @@ import {
 } from "@opengeni/core";
 import {
   getFilesForSubject,
-  publishedFileDeletionAvailable,
   getGeneratedImageArtifacts,
   getSessionAuthorityProjections,
   isWorkspaceArtifactVisible,
@@ -460,7 +459,7 @@ export function registerArtifactCatalogRoutes(app: Hono, deps: Dependencies): vo
 type CandidateFiles = {
   files: Map<string, FileAsset>;
   generated: Map<string, GeneratedImageArtifact>;
-  /** The viewer may delete published files, and the database lets this release do it (2218). */
+  /** The viewer may delete published files. */
   deletion: boolean;
 };
 
@@ -526,10 +525,7 @@ async function loadCandidateFiles(
   );
   // The same rule as DELETE .../files/:fileId.
   const deletion =
-    !grantHasAgentAttemptAuthority(grant) &&
-    hasPermission(grant.permissions, "artifacts:publish") &&
-    candidates.some((candidate) => candidate.origin === "sandbox_file") &&
-    (await publishedFileDeletionAvailable(deps.db));
+    !grantHasAgentAttemptAuthority(grant) && hasPermission(grant.permissions, "artifacts:publish");
   return { files, generated, deletion };
 }
 
