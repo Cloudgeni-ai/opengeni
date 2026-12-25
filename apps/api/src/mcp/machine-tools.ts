@@ -51,7 +51,12 @@ import {
   connectedMachineCardReadyMessage,
   personConnectedMachines,
 } from "./connected-machine-card";
-import { ToolArgumentError, ToolRefusal } from "./tool-refusal";
+import {
+  ToolArgumentError,
+  ToolRefusal,
+  isSecretReferenceRefusal,
+  markToolRefusal,
+} from "./tool-refusal";
 import {
   type JsonResult,
   UUID_TARGET,
@@ -318,7 +323,11 @@ export function registerFleetTools(
         );
       } catch (error) {
         if (isSecretReferenceError(error)) {
-          return { isError: true, content: [{ type: "text", text: error.toModelOutput() }] };
+          const result = {
+            isError: true,
+            content: [{ type: "text" as const, text: error.toModelOutput() }],
+          };
+          return isSecretReferenceRefusal(error) ? markToolRefusal(result) : result;
         }
         throw error;
       }

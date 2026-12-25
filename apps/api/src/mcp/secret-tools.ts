@@ -136,7 +136,8 @@ export function registerSecretTools(
               ? { retryAt: new Date(Date.now() + error.retryAfterMs).toISOString() }
               : {}),
           },
-          isVaultRefusalCode(code),
+          // The turn's own limit on vault requests, not a vault that is busy.
+          error.attemptLimit !== undefined || isVaultRefusalCode(code),
         );
       }
       const vaultError = isVaultError(error) ? error : vaultErrorFromDatabase(error);

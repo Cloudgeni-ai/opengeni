@@ -1042,18 +1042,23 @@ An external server's JSON-RPC error `-32602` (Invalid params) in response to
 `tools/call` also counts as `outcome="rejected"`. A client-generated validation
 error is not the same as a server response. Either signal only changes
 metrics: it does not change the result, protocol error, or retry behavior.
-The failure-ratio alert excludes rejections from both the failure count and
+The tool failure alerts exclude rejections from both the failure count and
 the total. An unmarked `isError` result remains `provider_declared_error`.
 Do not use the mark for downstream failures or when the outcome is unknown.
 
 Opengeni's own tools follow the same rule from one place, the shared
 first-party MCP server (`FirstPartyMcpServer` in
 `apps/api/src/mcp/database-tool-failure.ts`). A tool that refuses a call
-throws `ToolRefusal`, or `ToolArgumentError` for its arguments
+throws `ToolRefusal`, or `ToolArgumentError` for its arguments, and one that
+builds its own error result marks it with `markToolRefusal`
 (`apps/api/src/mcp/tool-refusal.ts`); typed refusals from the shared session
 code (a reused operation key, a changed goal revision or control state, a
 stale or unauthorized caller, a session the caller cannot see) and API
-400/404/410/422 errors count too. A 409 is not a refusal by itself, because
+400/404/410/422 errors count too. So do an app action that nobody signed in
+is there to run or confirm, one the route answers with 403, and a command
+whose secret reference is wrong, needs approval, or goes beyond the turn's own
+allowance of vault requests. A vault that is down, limits requests itself or
+needs signing in is a failure. A 409 is not a refusal by itself, because
 a conflict can also report an unknown outcome. Missing configuration, an
 unavailable dependency, a missing grant and any other unexpected error stay
 failures. The result text and `isError` are exactly what the tool would

@@ -19,6 +19,7 @@ import {
   SITE_AGENT_MANAGEMENT_MESSAGE,
   type SiteAgentDataResolution,
 } from "../site-publishing/agent-data-tools";
+import { appToolErrorResult } from "./tool-refusal";
 
 type JsonResult = (value: unknown) => {
   content: Array<{ type: "text"; text: string }>;
@@ -167,14 +168,7 @@ export function registerAppSyncTools(
         return json(await fn(args));
       } catch (error) {
         if (!(error instanceof SiteDataError)) throw error;
-        const envelope = {
-          error: { code: error.code, message: error.message, details: error.details },
-        };
-        return {
-          content: [{ type: "text" as const, text: JSON.stringify(envelope, null, 2) }],
-          structuredContent: envelope,
-          isError: true as const,
-        };
+        return appToolErrorResult(error);
       }
     };
 
