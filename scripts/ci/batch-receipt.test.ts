@@ -600,6 +600,7 @@ describe("ci.yml records the batch result", () => {
           "automation-admission",
           "main-ci-cadence",
           "batch-receipt",
+          "mac-runtime-reuse",
           "plan",
           "test",
           "merge-content",

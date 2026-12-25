@@ -18,7 +18,7 @@
     },
     {
       "path": ".github/workflows/artifact-runtime.yml",
-      "sha256": "ee661eca9aac1545daece0e948bb46f978f6a12a2c6f5658f04bbe2255e567ad"
+      "sha256": "48b5d25bf05cd83c1c840cfbb5d5a9ebb64df24ea1ed98ebb4d53e20dab7f07d"
     },
     {
       "path": ".github/workflows/backup-image.yml",
@@ -46,7 +46,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "59055ce0a97d51e336d6484fffb6a38b354e3c08e94be79ab66b09f40449a91a"
+      "sha256": "f548d66a8a1725a41e92b372026cf79875fdd1d892ea1c808556f1570fc07453"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -134,7 +134,7 @@
     },
     {
       "path": ".github/workflows/publish-desktop-image.yml",
-      "sha256": "c911970bf14ec7eab0e430c290e44636c6befdd3cdc71710ea9aa764fa1af159"
+      "sha256": "6969697e09cc9bf3103baaaa81548d33969067d4ab39216da760cb19b9ae369d"
     },
     {
       "path": ".github/workflows/publish-packages.yml",
@@ -166,7 +166,7 @@
     },
     {
       "path": ".github/workflows/release-candidate.yml",
-      "sha256": "9486ee52bd4019254da76e104544fba92fd099f21acf2f6836eddc28097495e1"
+      "sha256": "f50648a6354e72e8224e6b6dc4d7dfe75e895693a7c81277b6f02411234d29ff"
     },
     {
       "path": ".github/workflows/release-embedded.yml",
@@ -622,6 +622,12 @@
     {
       "workflow": ".github/workflows/artifact-runtime.yml",
       "job": "aggregate",
+      "step": "Name the main run the macOS files came from",
+      "sha256": "66041900343ad547d26991bdc7733cc7d30239eed7d0f53c4ecf42d14b4086ae"
+    },
+    {
+      "workflow": ".github/workflows/artifact-runtime.yml",
+      "job": "aggregate",
       "step": "Prove Docker target mapping and doctor on both architectures",
       "sha256": "c6c898f9f9ff191938adac8fc05bc641842861aa402f1fa2035250aaf531f7b9"
     },
@@ -1026,6 +1032,12 @@
       "job": "integration-shards",
       "step": "Install dependencies",
       "sha256": "65141fa57adc4b2d61605a21690d287eb6b334ed6033355d6809e2bc8fef7258"
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
+      "job": "mac-runtime-reuse",
+      "step": "Find, download and check main's macOS files",
+      "sha256": "5c4d56bc51136079496fb487398af1b677e861548b04e01ac15af994ce026975"
     },
     {
       "workflow": ".github/workflows/ci.yml",

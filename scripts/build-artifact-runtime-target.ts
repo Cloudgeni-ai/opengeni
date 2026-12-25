@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 
-import { copyFile, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import {
@@ -15,6 +15,7 @@ import {
   resolveArtifactKernelRustToolchain,
   runArtifactKernelRustTool,
 } from "./artifact-kernel-rust";
+import { assertCompiledFilesAreInputs } from "./artifact-runtime-inputs";
 
 type TargetDefinition = Readonly<{
   target: ArtifactRuntimeTarget;
@@ -102,13 +103,20 @@ async function buildNativeTarget(
       ensure: false,
     },
   );
+  const cargoTarget = join(napiRoot, "target");
+  const release = join(cargoTarget, definition.rustTarget, "release");
+  // Cargo's Windows dependency file quotes paths differently, and the sources
+  // are the same on every target.
+  if (definition.os !== "win32")
+    assertCompiledFilesAreInputs(
+      await readFile(join(release, "libopengeni_artifact_kernel_napi.d"), "utf8"),
+      resolve(import.meta.dir, ".."),
+      cargoTarget,
+    );
   const targetRoot = join(outputRoot, "native", definition.target);
   await mkdir(targetRoot, { recursive: true });
   const nativeOutput = join(targetRoot, "opengeni_artifact_kernel.node");
-  await copyFile(
-    join(napiRoot, "target", definition.rustTarget, "release", nativeLibraryName(definition)),
-    nativeOutput,
-  );
+  await copyFile(join(release, nativeLibraryName(definition)), nativeOutput);
   await run(["bun", "run", join(napiRoot, "scripts", "smoke.mjs")], {
     OPENGENI_ARTIFACT_KERNEL_NATIVE_PATH: nativeOutput,
   });
