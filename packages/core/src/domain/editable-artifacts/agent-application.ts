@@ -150,12 +150,16 @@ export type EditableArtifactAudienceResolver = (
 export type EditableArtifactOfficeImportErrorCode =
   | "invalid_source"
   | "source_changed"
-  | "unsupported_content";
+  | "unsupported_content"
+  /** Too many imports are waiting. This one never started. */
+  | "busy"
+  /** The import ended without an answer, which says nothing about the file. */
+  | "interrupted";
 
 export class EditableArtifactOfficeImportError extends Error {
   constructor(
     readonly code: EditableArtifactOfficeImportErrorCode,
-    /** What in the file was refused, as one short line of plain text. It can quote the file. */
+    /** What was refused or happened, as one short line of plain text. It can quote the file. */
     readonly reason?: string,
   ) {
     super(reason ? `${code}: ${reason}` : code);

@@ -68,7 +68,7 @@ function fixture(
     apiKey: "host-credential-must-not-cross",
     toolGatewayMode: options.apiMode ?? "target",
     fetch: (async (input, init) => {
-      const path = String(input).split("/").at(-1)!;
+      const path = new URL(String(input)).pathname.split("/").at(-1)!;
       const body = init?.body ? JSON.parse(String(init.body)) : {};
       apiPaths.push(path);
       if (path === "resolve") return Response.json(resolved());

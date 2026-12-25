@@ -232,7 +232,22 @@ are older than ten minutes, and records how far the session is collected in
 `opengeni_private.session_content_collections` once a call deletes fewer than
 `limit` rows.
 
-Collection is lossless. Every blob writer and every snapshot reader holds the
+A session keeps one snapshot per attempt, and before migration 2146 those of
+its earlier attempts stayed until it was archived. The one place that shows a
+snapshot, `GET .../sessions/:sessionId/model-context`, chooses the latest from
+the 16 most recently captured (`getLatestSessionModelContext`) and never reads
+the others, yet each of them kept its body chunks. Now, once a session holds 32
+snapshots, a call first deletes those captured before the 16th most recent one
+(one captured at the same time as that stays), so what a reader chooses from is
+unchanged. What they named can be older than any horizon described below, so the
+session's collection record goes too: the pass judges every blob, and the
+session stays due until a pass has finished. Waiting for 32 makes that one
+trim in 16 attempts. Discovery lists every session that holds 32, also one that
+has been quiet since it was collected or came back from an archive. Deleted
+snapshots can't be brought back, and an archive made later holds only the ones
+left.
+
+Collection of blobs is lossless. Every blob writer and every snapshot reader holds the
 session's content advisory lock shared for its whole transaction. The collector
 chooses its candidates without that lock, so writers and readers never wait
 while it reads the session's references: in one statement it lists the

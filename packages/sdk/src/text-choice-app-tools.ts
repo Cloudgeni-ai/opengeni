@@ -67,6 +67,8 @@ export async function prepareAppTool(
         project(value) {
           const {
             accountId: _account,
+            // Only for approvals, which this proxy never makes.
+            accounts: _accounts,
             entries,
             ...catalog
           } = readResponse(ToolGatewayCatalog, value);
