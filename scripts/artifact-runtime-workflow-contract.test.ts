@@ -116,13 +116,36 @@ bun test --timeout 30000 ./apps/api/test/native-report-delivery.test.ts \\
     const source = await readFile(resolve(root, ".github/workflows/artifact-runtime.yml"), "utf8");
     const parsed = Bun.YAML.parse(source) as {
       permissions: Record<string, string>;
-      jobs: Record<string, { needs?: string[]; strategy?: { failFast?: boolean } }>;
+      jobs: Record<
+        string,
+        {
+          needs?: string[];
+          "runs-on"?: string;
+          strategy?: { failFast?: boolean; matrix?: { target?: string } };
+        }
+      >;
     };
 
     expect(parsed.permissions).toEqual({ contents: "read" });
     expect(source).not.toContain("secrets.");
     expect(source).not.toContain("pull_request_target");
-    expect(source.match(/target: (?:darwin|linux|win32)-[a-z0-9-]+$/gmu)).toHaveLength(7);
+    // Only a batch passes files reused from main (scripts/ci/reuse-mac-runtime.ts),
+    // and only the two macOS builds may be left out for them.
+    const linuxAndWindows = '"linux-x64-gnu","linux-arm64-gnu","win32-x64-msvc"';
+    expect(parsed.jobs.native?.strategy?.matrix?.target).toBe(
+      `\${{ fromJSON(inputs.reused_mac_artifact == '' && '["darwin-x64","darwin-arm64",${linuxAndWindows}]' || '[${linuxAndWindows}]') }}`,
+    );
+    const runners = /fromJSON\('(.+)'\)\[matrix\.target\]/u.exec(
+      parsed.jobs.native?.["runs-on"] ?? "",
+    );
+    expect(JSON.parse(runners![1]!)).toEqual({
+      "darwin-x64": "macos-26-intel",
+      "darwin-arm64": "macos-26",
+      "linux-x64-gnu": "ubuntu-24.04",
+      "linux-arm64-gnu": "ubuntu-24.04-arm",
+      "win32-x64-msvc": "windows-latest",
+    });
+    expect(source.match(/target: linux-[a-z0-9]+-musl$/gmu)).toHaveLength(2);
     expect(source).toContain("bun scripts/build-artifact-runtime-target.ts --target wasm-web");
     expect(source).toContain('--target "$TARGET" --output /output/runtime');
     expect(source).toContain("path: ${{ runner.temp }}/artifact-runtime-assets/runtime");

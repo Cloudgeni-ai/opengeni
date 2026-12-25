@@ -174,7 +174,11 @@ above).
    lanes (in its own `batch-api-image` job) instead of waiting for the
    release-approval gate. The sandbox and desktop images build every layer
    that does not need the artifact runtime while it is still being produced,
-   then add its verified inputs. A batch passes only
+   then add its verified inputs. The macOS runtime files come from a `main` run
+   of the last 24 hours when none of their inputs differ
+   (`scripts/ci/reuse-mac-runtime.ts`); otherwise the batch builds them on
+   macOS. The run summary names the `main` run they came from. `main` and
+   release candidates always build them. A batch passes only
    when `Typecheck and unit tests`, `Deployment artifacts` and
    `Workload image builds` all passed, the same jobs canary admission requires
    on a `main` SHA. Failed jobs are retried once to absorb flaky tests. A run

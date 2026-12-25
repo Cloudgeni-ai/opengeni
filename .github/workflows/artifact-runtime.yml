@@ -7,6 +7,13 @@ on:
         description: Exact source SHA whose native runtime is being assembled.
         required: true
         type: string
+      reused_mac_artifact:
+        description: >-
+          Run-local artifact with macOS files main already built from the same
+          inputs (scripts/ci/reuse-mac-runtime.ts). Empty builds them on macOS.
+        required: false
+        default: ""
+        type: string
     outputs:
       artifact_name:
         description: Run-local artifact containing verified amd64/arm64 Docker inputs.
@@ -21,22 +28,12 @@ jobs:
   # builds wait until then.
   native:
     name: Native smoke receipt (${{ matrix.target }})
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ fromJSON('{"darwin-x64":"macos-26-intel","darwin-arm64":"macos-26","linux-x64-gnu":"ubuntu-24.04","linux-arm64-gnu":"ubuntu-24.04-arm","win32-x64-msvc":"windows-latest"}')[matrix.target] }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: darwin-x64
-            runner: macos-26-intel
-          - target: darwin-arm64
-            runner: macos-26
-          - target: linux-x64-gnu
-            runner: ubuntu-24.04
-          - target: linux-arm64-gnu
-            runner: ubuntu-24.04-arm
-          - target: win32-x64-msvc
-            runner: windows-latest
+        target: ${{ fromJSON(inputs.reused_mac_artifact == '' && '["darwin-x64","darwin-arm64","linux-x64-gnu","linux-arm64-gnu","win32-x64-msvc"]' || '["linux-x64-gnu","linux-arm64-gnu","win32-x64-msvc"]') }}
     steps:
       - name: Check out exact source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -253,6 +250,25 @@ jobs:
           pattern: artifact-runtime-target-${{ inputs.source_sha }}-*
           path: ${{ runner.temp }}/artifact-runtime-assets
           merge-multiple: true
+
+      - name: Download the macOS files reused from main
+        if: ${{ inputs.reused_mac_artifact != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.reused_mac_artifact }}
+          path: ${{ runner.temp }}/artifact-runtime-assets
+
+      - name: Name the main run the macOS files came from
+        if: ${{ inputs.reused_mac_artifact != '' }}
+        env:
+          ASSET_ROOT: ${{ runner.temp }}/artifact-runtime-assets
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          jq -er --arg sha "$SOURCE_SHA" '
+            select(.batchSha == $sha) | .source |
+            "macOS runtime files reused from main at \(.commit): \(.runUrl)"
+          ' "$ASSET_ROOT/mac-reuse.json" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Require the complete target receipt matrix
         env:

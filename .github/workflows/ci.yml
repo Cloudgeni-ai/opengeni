@@ -1945,13 +1945,51 @@ jobs:
           terraform -chdir=deploy/terraform/azure-vm test
           bash deploy/bootstrap/tests/test.sh
 
+  # A batch may use the macOS files main built from the same inputs in the last
+  # 24 hours instead of waiting for macOS runners. Every other push builds them,
+  # so main keeps proving them on a real Mac. When this finds nothing to reuse,
+  # fails or runs out of time, its output is empty and the batch builds them too.
+  mac-runtime-reuse:
+    name: Reuse macOS runtime files
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/batch/') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read # main's runs, their jobs and their macOS artifacts
+    outputs:
+      artifact_name: ${{ steps.upload.outcome == 'success' && format('artifact-runtime-mac-reuse-{0}', github.sha) || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - name: Find, download and check main's macOS files
+        id: reuse
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bun scripts/ci/reuse-mac-runtime.ts "$RUNNER_TEMP/mac-runtime"
+      - name: Upload the checked files for this run
+        id: upload
+        if: ${{ steps.reuse.outputs.reused == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: artifact-runtime-mac-reuse-${{ github.sha }}
+          path: ${{ runner.temp }}/mac-runtime
+          if-no-files-found: error
+          retention-days: 3
+
   artifact-runtime:
     name: Build exact artifact runtime inputs
-    needs: [automation-admission, plan]
+    needs: [automation-admission, plan, mac-runtime-reuse]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.artifact_runtime_required == 'true' && (github.event_name != 'workflow_dispatch' || needs.automation-admission.result == 'success') }}
     uses: ./.github/workflows/artifact-runtime.yml
     with:
       source_sha: ${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      reused_mac_artifact: ${{ needs.mac-runtime-reuse.outputs.artifact_name }}
 
   release-image-validation:
     name: Validation before release image
