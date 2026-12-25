@@ -503,8 +503,8 @@ export function parseEditableArtifactImportFormulaValues(
   const record = value as Record<string, unknown>;
   const saved = parseImportFormulaCells(record.saved);
   const empty = parseImportFormulaCells(record.empty);
-  const dates = record.dates === undefined ? undefined : parseImportFormulaCells(record.dates);
-  if (!saved || !empty || (record.dates !== undefined && !dates)) return undefined;
+  const dates = parseImportFormulaCells(record.dates);
+  if (!saved || !empty) return undefined;
   if (dates?.cells.length) return Object.freeze({ saved, empty, dates });
   return saved.cells.length + empty.cells.length > 0 ? Object.freeze({ saved, empty }) : undefined;
 }

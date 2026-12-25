@@ -288,6 +288,10 @@ export function inspectXml(
       }
     }
     if (isWorksheet && localName === "c") {
+      // ExcelJS can skip the inner cell and read on in the outer one, which was no longer checked.
+      if (cell) {
+        throw securityError("Spreadsheet cells cannot be nested", "invalid-package", entryName);
+      }
       result.worksheetCells += 1;
       if (result.worksheetCells > limits.worksheetCellsPerPart) {
         throw securityError(

@@ -572,6 +572,13 @@ describe("dynamic arrays", () => {
           ),
         ).join(""),
       ],
+      [
+        "invalid-package",
+        row(
+          1,
+          `<c r="A1"><r><x:c xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/></r><f t="array" ref="A1:CV100000">1+1</f><v>2</v></c>`,
+        ),
+      ],
     ];
     for (const [code, sheetData] of cases) {
       const source = await withMetadata(sheetData);

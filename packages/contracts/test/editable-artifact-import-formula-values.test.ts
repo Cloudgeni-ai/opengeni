@@ -25,6 +25,9 @@ test("reads the unclear dates, which older servers do not send", () => {
   expect(
     parseEditableArtifactImportFormulaValues({ saved, empty: none, dates: none }),
   ).toStrictEqual({ saved, empty: none });
+  expect(
+    parseEditableArtifactImportFormulaValues({ saved, empty: none, dates: { cells: [7] } }),
+  ).toStrictEqual({ saved, empty: none });
 });
 
 test("skips a note that names no cell or is malformed", () => {
