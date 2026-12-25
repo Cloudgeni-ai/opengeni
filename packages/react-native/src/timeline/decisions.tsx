@@ -19,6 +19,7 @@ import {
   toolReviewDraftEdits,
   type ToolReviewEdit,
   unchangedApproval,
+  wordedToolActionReview,
   useToolReviewEdit,
 } from "@opengeni/react/approval-review-model";
 import { useOpenGeniText } from "@opengeni/react/messages";
@@ -432,15 +433,15 @@ function WaitingApprovals({
   const answer = approvalAnswerLabels(t, toolName);
   const read = reviews.state(approval);
   const loading = read.status === "loading";
-  const fallback = pendingApprovalReview(approval, {
+  const titleOnly = loading && !showArgumentsWhileLoading;
+  const pendingReview = pendingApprovalReview(approval, {
     formatToolName: messages.formatToolName,
     approveLabel: answer?.approve ?? messages.approve,
-    titleOnly:
-      loading && !showArgumentsWhileLoading
-        ? { t, hasHostFormatter: Boolean(overrides?.formatToolName) }
-        : undefined,
+    titleOnly: titleOnly ? { t, hasHostFormatter: Boolean(overrides?.formatToolName) } : undefined,
   });
-  const loaded = read.status === "loaded" ? read.review : undefined;
+  const fallback = titleOnly ? pendingReview : wordedToolActionReview(pendingReview, t);
+  // In the web card's words: an event's times read as dates in its own zone.
+  const loaded = read.status === "loaded" ? wordedToolActionReview(read.review, t) : undefined;
   // An app action's question keeps its Allow / Cancel answers.
   const review = loaded
     ? answer
@@ -516,8 +517,16 @@ function WaitingApprovals({
       : null;
   const send = (edit: ToolReviewEdit | null) => {
     if (!answering) {
-      const version = edit?.resolve() ?? { ok: true as const, edits: null };
-      if (!version.ok) return;
+      // Without its review the card can't show the person's version, but it is kept,
+      // and the agent's must never go out in its place.
+      const version =
+        edit?.resolve() ??
+        (loaded ? { ok: true as const, edits: null } : versionToSend(approval.id, "approve"));
+      if (!version.ok) {
+        // Shown on the email's fields, which come with the review.
+        if (!loaded) reviews.retry(approval.id);
+        return;
+      }
       return void decide(
         approval.id,
         "approve",

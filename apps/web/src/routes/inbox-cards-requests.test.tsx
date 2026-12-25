@@ -100,11 +100,15 @@ const pick = async (label: string) => {
   await actRun(() => choice()!.querySelector("input")!.click());
 };
 
-async function open(scenario: DecisionCardsFixtureScenario) {
+async function open(
+  scenario: DecisionCardsFixtureScenario,
+  prepare?: (client: ReturnType<typeof createDecisionCardsFixture>["client"]) => void,
+) {
   const fixture = createDecisionCardsFixture({
     scenario,
     pictures: { "usage-a": "a.webp", "usage-b": "b.webp" },
   });
+  prepare?.(fixture.client);
   const context = {
     client: fixture.client,
     clientConfig: { voiceInput: { available: false }, mcpServers: [] },
@@ -276,6 +280,36 @@ test("an email changed on its card goes out as the person wrote it, after the ti
   await pass(600);
   expect(chatAnswers).toHaveLength(1);
   expect(page().textContent).not.toContain("wasn't sent");
+});
+
+test("access allowed since the card was read isn't asked for again, and the person's version is what goes out", async () => {
+  let allowed = false;
+  const { chatAnswers } = await open("approval", (client) => {
+    const read = client.getToolActionReview.bind(client);
+    client.getToolActionReview = async (...asked) => ({
+      ...(await read(...asked)),
+      ...(allowed
+        ? {}
+        : {
+            accessNeeded: {
+              connectionId: "connection-1",
+              providerDomain: "gmail.googleapis.com",
+              scopes: ["https://www.googleapis.com/auth/gmail.compose"],
+              consent: "Google" as const,
+              product: "Gmail",
+              capability: "",
+            },
+          }),
+    });
+  });
+  await until(() => offers("Edit"));
+  allowed = true;
+  await sendChanged(MINE);
+  await until(() => chatAnswers.length === 1);
+  expect(chatAnswers[0]).toMatchObject({
+    decision: "approve",
+    edits: { actionDigest: "digest", fields: { body: [{ text: MINE }] } },
+  });
 });
 
 test("a key, another card and a read leave what the person is changing alone", async () => {

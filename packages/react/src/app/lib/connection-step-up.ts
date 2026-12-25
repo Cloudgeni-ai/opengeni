@@ -1,11 +1,13 @@
 import {
   authorizeConnectAttempt,
+  ConnectPopupClosedError,
   type ConnectAttempt,
   type ConnectNavigation,
   type ConnectTransport,
 } from "@opengeni/connect";
 
 import { connectProviderAcceptsRequestedScopes } from "@opengeni/contracts/connect";
+import type { OpenGeniText } from "../../messages/runtime";
 import type { ConnectRecoveryTarget } from "./connect-recovery-account";
 import {
   cancelLeftover,
@@ -32,6 +34,32 @@ export class ConnectionStepUpNotFinishedError extends Error {
     this.name = "ConnectionStepUpNotFinishedError";
   }
 }
+
+/**
+ * What to tell the person when asking for more access ended without it:
+ * `consent` ("Google") said no, said why, or couldn't be asked at all.
+ */
+export function moreAccessFailure(t: OpenGeniText, error: unknown, consent: string): Error {
+  const attempt = error instanceof ConnectionStepUpNotFinishedError ? error.attempt : null;
+  const failure = attempt?.error;
+  const account = attempt?.account?.label;
+  const text = () => {
+    if (failure?.code === "account_mismatch" && account)
+      return t("approvalSurface.accessOtherAccount", { account, consent });
+    // A permission left unticked on the provider's page: say what to tick.
+    if (failure && LEFT_UNTICKED.has(failure.code))
+      return t("connectSetup.notEveryPermissionAllowed");
+    if (failure && attempt.state !== "cancelled") return failure.message;
+    const refused = attempt !== null || error instanceof ConnectPopupClosedError;
+    return t(
+      refused ? "approvalSurface.accessNotAllowed" : "approvalSurface.accessCouldNotBeAsked",
+      { consent },
+    );
+  };
+  return new Error(text(), { cause: error });
+}
+
+const LEFT_UNTICKED = new Set(["insufficient_scope", "scope_not_granted"]);
 
 const ENDED = new Set<ConnectAttempt["state"]>(["cancelled", "expired", "failed", "uncertain"]);
 

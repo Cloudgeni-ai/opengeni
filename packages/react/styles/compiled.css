@@ -1306,6 +1306,9 @@
 :where(.og-root).-my-1\.5,:where(.og-root) .-my-1\.5 {
     margin-block: calc(var(--spacing) * -1.5);
   }
+:where(.og-root).-my-2,:where(.og-root) .-my-2 {
+    margin-block: calc(var(--spacing) * -2);
+  }
 :where(.og-root).-my-3,:where(.og-root) .-my-3 {
     margin-block: calc(var(--spacing) * -3);
   }
@@ -13968,6 +13971,11 @@
       &[data-highlighted] {
         opacity: 100%;
       }
+    }
+  }
+:where(.og-root).\[\@media\(pointer\:coarse\)\]\:-my-3,:where(.og-root) .\[\@media\(pointer\:coarse\)\]\:-my-3 {
+    @media (pointer:coarse) {
+      margin-block: calc(var(--spacing) * -3);
     }
   }
 :where(.og-root).\[\@media\(pointer\:coarse\)\]\:-mb-2,:where(.og-root) .\[\@media\(pointer\:coarse\)\]\:-mb-2 {

@@ -141,6 +141,22 @@ export function toolReviewDraftEdits(reviewId: string): ToolReviewDraftEdits {
   return { ok: true, edits: null };
 }
 
+/**
+ * Whether the person has changed the action with this id and not sent it yet,
+ * for a list that shows the agent's version of it. Follows what they write.
+ */
+export function useChangedToolReviews(): (reviewId: string) => boolean {
+  const all = useSyncExternalStore(subscribe, snapshot, snapshot);
+  return useMemo(() => {
+    const changed = new Set(
+      [...all.values()]
+        .filter((entry) => !entry.settled && changedFields(entry).length > 0)
+        .map((entry) => entry.reviewId),
+    );
+    return (reviewId) => changed.has(reviewId);
+  }, [all]);
+}
+
 /** What the person has written in the fields they changed, also after a decision. */
 export function toolReviewDraftWords(reviewId: string): ToolReviewUnsentField[] {
   const entry = [...drafts.values()].reverse().find((one) => one.reviewId === reviewId);

@@ -2,27 +2,25 @@
 // Approve: an email's recipients and subject, a meeting's guests, a channel.
 // The facts come from the action's saved review, which the chat's card shows
 // too, so both say the same, and only to people who can read that chat.
-import type { InboxEntry, OpenGeniClient, ToolActionReview } from "@opengeni/sdk";
+import type { InboxEntry, OpenGeniClient } from "@opengeni/sdk";
 import { t } from "@opengeni/react/app/lib/console-text";
 import { inboxItemSessionId } from "@opengeni/react/app/lib/inbox";
 import {
-  approvalReach,
-  approvalReviewOutcome,
-  reviewUndecidable,
+  followApprovalReview,
+  inboxApprovalState,
+  isTargetFact,
+  shortRecipients,
+  useChangedToolReviews,
   type ApprovalReachFact,
   type ApprovalReviewOutcome,
 } from "@opengeni/react/approval-review-model";
 import { DecisionRowButton } from "@opengeni/react/ui/decision-row-button";
+import { cn } from "@opengeni/react/app/lib/utils";
 import { RowButton } from "@opengeni/react/ui/page-actions";
 import { ArrowRightIcon, CheckIcon, Loader2Icon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 
 import { InboxRow } from "./inbox-row";
-
-/** A longer list starts with this many recipients, and says how many more there are. */
-const VISIBLE_RECIPIENTS = 3;
-/** Quiet re-reads of a review that couldn't be loaded, or offers no decision yet. */
-const RETRY_DELAYS_MS = [3_000, 10_000, 30_000];
 
 type ApprovalClient = Pick<OpenGeniClient, "getToolActionReview">;
 
@@ -54,123 +52,41 @@ function useApprovalReview(client: ApprovalClient, item: InboxEntry) {
   const sessionId = inboxItemSessionId(item);
   useEffect(() => {
     if (!near) return;
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const read = async (attempt: number) => {
-      const next = await client.getToolActionReview(workspaceId, sessionId, sourceKey).then(
-        (review) => approvalReviewOutcome(sourceKey, { review }),
-        (error: unknown) =>
-          approvalReviewOutcome(sourceKey, {
-            status: (error as { status?: number } | null)?.status,
-          }),
-      );
-      if (stopped) return;
-      setOutcome(next);
-      const again =
-        next.kind === "failed" || (next.kind === "review" && reviewUndecidable(next.review));
-      const delay = RETRY_DELAYS_MS[attempt];
-      if (again && delay !== undefined) timer = setTimeout(() => void read(attempt + 1), delay);
-    };
-    void read(0);
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-    };
+    return followApprovalReview(
+      sourceKey,
+      () => client.getToolActionReview(workspaceId, sessionId, sourceKey),
+      setOutcome,
+    );
   }, [client, near, workspaceId, sessionId, sourceKey]);
   return { ref, outcome };
 }
 
-type RowState = {
-  facts: ApprovalReachFact[];
-  /** Why Approve isn't offered. */
-  note?: string;
-  approve: "loading" | "offered" | "open-session" | "none";
-  deny: boolean;
-};
-
-/** What a row says and offers for what its review's read came to. */
-function rowState(outcome: ApprovalReviewOutcome | undefined): RowState {
-  if (!outcome) return { facts: [], approve: "loading", deny: true };
-  if (outcome.kind === "denied") {
-    return {
-      facts: [],
-      note: t("approvalSurface.youDonTHaveAccess"),
-      approve: "none",
-      deny: false,
-    };
-  }
-  if (outcome.kind !== "review") {
-    return {
-      facts: [],
-      note: t("toolActionReview.couldnTLoadTheseDetails"),
-      approve: "open-session",
-      deny: true,
-    };
-  }
-  const { review } = outcome;
-  const { facts, complete, unread } = approvalReach(review, t);
-  if (review.status !== "pending") return { facts, approve: "none", deny: false };
-  if (review.availableActions.length === 0) {
-    return {
-      facts,
-      note: t("approvalSurface.thisActionCanTBeDecided"),
-      approve: "open-session",
-      deny: false,
-    };
-  }
-  const deny = review.availableActions.includes("reject");
-  if (!review.availableActions.includes("approve")) {
-    return { facts, note: declineOnlyNote(review), approve: "open-session", deny };
-  }
-  if (!complete) {
-    return {
-      facts,
-      note:
-        unread.length > 0
-          ? `Couldn't load: ${unread.join(", ")}.`
-          : facts.some((fact) => fact.people || isTarget(fact))
-            ? "Some recipients aren't shown here."
-            : "Couldn't load the recipients.",
-      approve: "open-session",
-      deny,
-    };
-  }
-  return { facts, approve: "offered", deny };
-}
-
-/** What the review read from the provider: an event and its guests, a chat and its members. */
-function isTarget(fact: ApprovalReachFact): boolean {
-  return fact.path.startsWith("/$target/");
-}
-
-function declineOnlyNote(review: ToolActionReview): string {
-  if (review.approvedBy !== "account_owner") return t("toolActionReview.theDetailsOfThisOlder");
-  return review.accountOwnerLabel
-    ? t("toolActionReview.onlyNameCanApprove", { name: review.accountOwnerLabel })
-    : t("toolActionReview.onlyTheAccountOwnerCanApprove");
-}
+const INLINE_LINK =
+  "pointer-events-auto relative z-10 rounded-[4px] font-medium text-fg-muted underline decoration-border-strong underline-offset-4 transition-colors duration-[120ms] hover:text-fg hover:decoration-current focus-visible:outline-2 focus-visible:outline-brand/55 pointer-coarse:after:absolute pointer-coarse:after:-inset-x-2 pointer-coarse:after:-inset-y-3";
 
 function Recipients({ label, values }: { label: string; values: string[] }) {
   const [open, setOpen] = useState(false);
-  // Never a button that only hides one name.
-  const long = values.length > VISIBLE_RECIPIENTS + 1;
-  const shown = long && !open ? values.slice(0, VISIBLE_RECIPIENTS) : values;
+  const short = shortRecipients(values);
+  const shown = open ? values : short.shown;
+  const { more } = short;
   return (
     <>
       {shown.join(", ")}
-      {long ? (
+      {short.more > 0 ? (
         <>
           {" "}
           <button
             type="button"
             aria-expanded={open}
             aria-label={
-              open ? `${label}: show less` : `${label}: and ${values.length - shown.length} more`
+              open
+                ? t("approvalReach.labelShowLess", { label })
+                : t("approvalReach.labelAndMore", { label, more })
             }
             onClick={() => setOpen(!open)}
-            className="pointer-events-auto relative z-10 whitespace-nowrap rounded-[4px] font-medium text-fg-muted underline decoration-border-strong underline-offset-4 transition-colors duration-[120ms] hover:text-fg hover:decoration-current focus-visible:outline-2 focus-visible:outline-brand/55 pointer-coarse:after:absolute pointer-coarse:after:-inset-x-2 pointer-coarse:after:-inset-y-3"
+            className={cn(INLINE_LINK, "whitespace-nowrap")}
           >
-            {open ? "Show less" : `and ${values.length - shown.length} more`}
+            {open ? t("toolActionReview.showLess") : t("approvalReach.andMore", { more })}
           </button>
         </>
       ) : null}
@@ -189,7 +105,7 @@ function ReachFacts({ facts }: { facts: ApprovalReachFact[] }) {
               <Recipients label={fact.label} values={fact.values} />
             ) : (
               // Never clipped when it may list people.
-              <span className={isTarget(fact) ? undefined : "line-clamp-3"}>
+              <span className={isTargetFact(fact) ? undefined : "line-clamp-3"}>
                 {fact.values.join(", ")}
               </span>
             )}
@@ -197,6 +113,17 @@ function ReachFacts({ facts }: { facts: ApprovalReachFact[] }) {
         </div>
       ))}
     </dl>
+  );
+}
+
+/** Leads to the card in the chat, which shows the rest. */
+function MoreInChat({ label, onOpen }: { label: string; onOpen: () => void }) {
+  return (
+    <p className="mb-1 text-[0.8125rem] leading-5">
+      <button type="button" onClick={onOpen} className={INLINE_LINK}>
+        {label}
+      </button>
+    </p>
   );
 }
 
@@ -215,13 +142,18 @@ export function InboxApprovalRowView({
   pending,
   onDecide,
   rowRef,
+  changed,
   ...row
 }: ApprovalRowProps & {
   outcome: ApprovalReviewOutcome | undefined;
+  /** The person changed it on its card and hasn't sent it. */
+  changed?: boolean | undefined;
   rowRef?: InboxRowProps["rowRef"];
 }) {
-  const { facts, note, approve, deny } = rowState(outcome);
+  const state = inboxApprovalState(outcome, t, { changed });
+  const { facts, consequence, note, approve, deny } = state;
   const canOpen = item.sessionAvailable !== false;
+  const more = canOpen ? state.more : undefined;
   const decides = (decision: "approve" | "reject") => ({
     id: item.id,
     decision,
@@ -258,10 +190,16 @@ export function InboxApprovalRowView({
       {...row}
       {...(rowRef ? { rowRef } : {})}
       details={
-        facts.length > 0 || note ? (
+        facts.length > 0 || consequence || note || more ? (
           <>
             {facts.length > 0 ? <ReachFacts facts={facts} /> : null}
+            {consequence ? (
+              <p className="text-[0.8125rem] leading-5 text-fg [overflow-wrap:anywhere]">
+                {consequence}
+              </p>
+            ) : null}
             {note ? <p className="text-[0.8125rem] leading-5 text-fg-muted">{note}</p> : null}
+            {more ? <MoreInChat label={more} onOpen={row.onOpen} /> : null}
           </>
         ) : undefined
       }
@@ -293,5 +231,6 @@ export function InboxApprovalRow({
   ...row
 }: ApprovalRowProps & { client: ApprovalClient }) {
   const { ref, outcome } = useApprovalReview(client, row.item);
-  return <InboxApprovalRowView {...row} outcome={outcome} rowRef={ref} />;
+  const changed = useChangedToolReviews()(row.item.sourceKey);
+  return <InboxApprovalRowView {...row} outcome={outcome} changed={changed} rowRef={ref} />;
 }

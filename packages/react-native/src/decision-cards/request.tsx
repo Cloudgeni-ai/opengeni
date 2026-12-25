@@ -1,6 +1,7 @@
 // The middle and the buttons of a question or an approval in the stack: the
 // same components as in its chat, so the two never say different things.
 import {
+  accessAllowedSince,
   editedApprovalMove,
   questionMove,
   useOpenRequest,
@@ -183,8 +184,10 @@ function Open(props: {
             onMove(editedApprovalMove(id, edits, said(t("decisionCards.approved")), t))
           }
           loadReview={loadReview}
-          // Asking the account's provider for more is the chat's to do.
+          // Asking the account's provider for more is the chat's to do. The stack
+          // stays behind that chat, so its card may still ask for what was allowed there.
           onAllowAccess={async () => {
+            if (await accessAllowedSince(client, card, open.approval.id)) return true;
             onOpenChat(card);
             return false;
           }}

@@ -2,10 +2,9 @@
 // provider's own consent page in the system sign-in browser, in one press.
 // The approval card and the "allow more access" card both use it.
 import {
-  ConnectPopupClosedError,
-  ConnectionStepUpNotFinishedError,
   findConnectRecoveryAccount,
   findConnectRecoveryTarget,
+  moreAccessFailure,
   stepUpFromCard,
 } from "@opengeni/react/in-chat-connect-model";
 import type { OpenGeniText } from "@opengeni/react/messages";
@@ -63,16 +62,7 @@ export async function allowMoreAccess({
       signal,
     });
   } catch (error) {
-    if (error instanceof ConnectionStepUpNotFinishedError && error.attempt.error?.message)
-      throw new Error(error.attempt.error.message, { cause: error });
-    const refused =
-      error instanceof ConnectPopupClosedError || error instanceof ConnectionStepUpNotFinishedError;
-    throw new Error(
-      t(refused ? "approvalSurface.accessNotAllowed" : "approvalSurface.accessCouldNotBeAsked", {
-        consent,
-      }),
-      { cause: error },
-    );
+    throw moreAccessFailure(t, error, consent);
   }
   // The phone has no setup dialog to finish the rest in.
   if (outcome.status !== "allowed") throw new Error(t("approvalSurface.accessNeedsWeb"));
