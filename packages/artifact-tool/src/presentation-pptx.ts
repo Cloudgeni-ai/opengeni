@@ -20,6 +20,7 @@ import {
 } from "./presentation-pptx-api";
 import { presentationModelDigest, sha256Hex } from "./presentation-pptx-state-digest";
 import { presentationLossState } from "./presentation-pptx-state";
+import { keepPptxText } from "./zip-text";
 
 export { importPresentationPptx } from "./presentation-pptx-import";
 
@@ -119,6 +120,7 @@ export async function exportPresentationPptx(
     if (slide.notes.toString().length > 0) target.addNotes(slide.notes.toString());
   }
 
+  keepPptxText(pptx);
   const output = await pptx.write({ outputType: "arraybuffer" });
   const bytes =
     output instanceof Uint8Array
@@ -182,12 +184,14 @@ async function repairParagraphProperties(source: GeneratedZip & EditableZip): Pr
     const xml = new TextDecoder().decode(await entry.async("uint8array"));
     source.file(
       entry.name,
-      xml.replace(/(<\/a:r>|<a:br\/>|<\/a:fld>)<a:pPr\b[^>]*?(?:\/>|>[\s\S]*?<\/a:pPr>)/gu, "$1"),
+      new TextEncoder().encode(
+        xml.replace(/(<\/a:r>|<a:br\/>|<\/a:fld>)<a:pPr\b[^>]*?(?:\/>|>[\s\S]*?<\/a:pPr>)/gu, "$1"),
+      ),
     );
   }
 }
 
-type EditableZip = { file(name: string, data: string): unknown };
+type EditableZip = { file(name: string, data: Uint8Array): unknown };
 
 async function canonicalizeGeneratedZip(
   source: GeneratedZip,
