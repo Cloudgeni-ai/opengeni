@@ -1056,6 +1056,15 @@ describe("editable artifact Office import route", () => {
     expect((await importArtifact(changed, await bearer())).status).toBe(409);
     expect(changed.importCalls).toHaveLength(0);
 
+    for (const code of ["busy", "interrupted"] as const) {
+      const again = routeFixture();
+      again.officeImportError.value = new EditableArtifactOfficeImportError(code, "Try again.");
+      const againResponse = await importArtifact(again, await bearer());
+      expect(againResponse.status).toBe(503);
+      expect(await againResponse.text()).toBe("Try again.");
+      expect(again.importCalls).toHaveLength(0);
+    }
+
     const legacyShape = routeFixture();
     const body = JSON.parse(importBody()) as Record<string, unknown>;
     body.snapshot = { blobReference: "private/arbitrary" };

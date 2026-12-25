@@ -226,6 +226,11 @@ const toolGatewayCatalogOf = (entry: z.ZodType<ToolGatewayCatalogEntry>) =>
       digest: sha256,
       createdAt: primitives.string.datetime({ offset: true }),
       entries: z.array(entry).max(ATTEMPT_TOOL_CATALOG_MAX_ENTRIES),
+      /**
+       * An opaque value per server for the account its tools use, sent only
+       * with `?accounts=1`. Not part of `digest`.
+       */
+      accounts: z.record(z.string(), sha256).optional(),
     })
     .strict()
     .superRefine(refuseRepeatedTools("duplicate tool path"));

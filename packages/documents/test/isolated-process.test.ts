@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, readdir, realpath, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { IsolatedProcessStoppedError, runIsolatedProcess } from "../src/isolated-process";
@@ -242,6 +242,50 @@ describe("isolated process", () => {
         const ids = await processIds(file);
         parent.kill("SIGKILL");
         for (const pid of ids) await gone(pid);
+      });
+    },
+    40_000,
+  );
+
+  const node = Bun.which("node");
+  test.skipIf(!node)(
+    "a Node host gets the result, the error and the crash of work that takes a while",
+    async () => {
+      await inScratch(async (scratch) => {
+        const built = await Bun.build({
+          entrypoints: [new URL("../src/isolated-process.ts", import.meta.url).pathname],
+          target: "node",
+          outdir: scratch,
+          naming: "isolated-process.mjs",
+        });
+        expect(built.success).toBe(true);
+        const main = join(scratch, "main.mjs");
+        const after = (work: string) =>
+          `export default async ({ write }) => {
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            ${work}
+          };`;
+        await writeFile(
+          main,
+          `import { runIsolatedProcess } from "./isolated-process.mjs";
+          const outcomes = await Promise.all(${JSON.stringify([
+            after(`write("done");`),
+            after(`throw new Error("refused");`),
+            after(`setTimeout(() => { throw new Error("crash"); }); await new Promise(() => {});`),
+          ])}.map((script) =>
+            runIsolatedProcess({ script, limits: ${JSON.stringify({ ...limits, milliseconds: 5_000 })} }).then(
+              (bytes) => new TextDecoder().decode(bytes),
+              (error) => error.name + ": " + error.message,
+            ),
+          ));
+          process.stdout.write(JSON.stringify(outcomes));`,
+        );
+        const run = Bun.spawn([node!, main], { env: parentEnvironment(scratch) });
+        expect(JSON.parse(await new Response(run.stdout).text())).toEqual([
+          "done",
+          "Error: refused",
+          "IsolatedProcessStoppedError: The isolated process stopped unexpectedly",
+        ]);
       });
     },
     40_000,

@@ -32,12 +32,19 @@ import {
   Pressable,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
   type ViewStyle,
 } from "react-native";
+import { textScale } from "../text-scale";
 import { CardButton } from "../timeline/card-button";
 import { Icon, type NativeIconName } from "../timeline/icon";
-import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "../timeline/theme";
+import {
+  CARD_CONTROL_MAX_FONT_SCALE,
+  fontStyle,
+  useNativeTimelineTheme,
+  useTextFieldSelectionColors,
+} from "../timeline/theme";
 import type { NativeVoiceInput } from "../voice-input";
 import { useDecisionCardHost } from "./body";
 import { useInPlace } from "./in-place";
@@ -127,6 +134,7 @@ function PanelHead(props: {
     <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
       <Text
         accessibilityRole="header"
+        maxFontSizeMultiplier={CARD_CONTROL_MAX_FONT_SCALE}
         style={{
           ...fontStyle(theme, 600),
           flex: 1,
@@ -152,7 +160,7 @@ function PanelHead(props: {
       >
         {discards ? (
           <Text
-            maxFontSizeMultiplier={1.6}
+            maxFontSizeMultiplier={CARD_CONTROL_MAX_FONT_SCALE}
             style={{
               ...fontStyle(theme, 500),
               fontSize: 15,
@@ -278,6 +286,7 @@ function WordsPill(
         {/* Words begun and not sent stay in sight, so nobody thinks they are gone. */}
         <Text
           numberOfLines={begun ? 1 : undefined}
+          maxFontSizeMultiplier={CARD_CONTROL_MAX_FONT_SCALE}
           style={{
             ...fontStyle(theme),
             paddingVertical: 6,
@@ -367,6 +376,7 @@ function GoesWith({ button, fill }: { button?: string; fill: DecisionCardFill | 
     <Text
       accessibilityLiveRegion="polite"
       numberOfLines={3}
+      maxFontSizeMultiplier={CARD_CONTROL_MAX_FONT_SCALE}
       style={{
         ...fontStyle(theme),
         paddingHorizontal: button === undefined ? 0 : 4,
@@ -397,7 +407,8 @@ function Buttons(props: DecisionCardFooterProps) {
   const yes = decisionCardYes(card, choiceId, t, decisionCardHeldBack(card, fill));
   const no = decisionCardNo(card);
   // Halves while both labels fit in one; a longer one takes the room it needs.
-  const long = Math.max(yes.label.length, no?.label.length ?? 0) > HALF_FITS;
+  const scale = textScale(useWindowDimensions().fontScale, CARD_CONTROL_MAX_FONT_SCALE);
+  const long = Math.max(yes.label.length, no?.label.length ?? 0) * scale > HALF_FITS;
   const half: ViewStyle = { flexGrow: 1, flexBasis: long ? "auto" : "45%" };
   return (
     <View style={{ gap: 10 }}>
@@ -482,10 +493,16 @@ function LaterPanel({ card, onMove, onPanel }: DecisionCardFooterProps) {
               ...tileEdge(theme),
             })}
           >
-            <Text style={{ ...fontStyle(theme, 500), fontSize: 15, lineHeight: 20, color: c.fg }}>
+            <Text
+              maxFontSizeMultiplier={CARD_CONTROL_MAX_FONT_SCALE}
+              style={{ ...fontStyle(theme, 500), fontSize: 15, lineHeight: 20, color: c.fg }}
+            >
               {t(OPTION_LABEL[option.key])}
             </Text>
-            <Text style={{ ...small, color: option.tooLate ? c.danger : c["fg-muted"] }}>
+            <Text
+              maxFontSizeMultiplier={CARD_CONTROL_MAX_FONT_SCALE}
+              style={{ ...small, color: option.tooLate ? c.danger : c["fg-muted"] }}
+            >
               {option.tooLate
                 ? t("decisionCards.tooLateBy")
                 : option.key === "week" || option.key === "month"
@@ -509,6 +526,7 @@ function LaterPanel({ card, onMove, onPanel }: DecisionCardFooterProps) {
         })}
       >
         <Text
+          maxFontSizeMultiplier={CARD_CONTROL_MAX_FONT_SCALE}
           style={{ ...fontStyle(theme, 500), flex: 1, fontSize: 15, lineHeight: 20, color: c.fg }}
         >
           {t("decisionCards.anotherDay")}
@@ -685,7 +703,7 @@ function WritePanel(props: DecisionCardFooterProps) {
           accessibilityLabel={t("decisionCards.yourAnswer")}
           placeholder={t("decisionCards.writeAnything")}
           placeholderTextColor={c["fg-muted"]}
-          maxFontSizeMultiplier={1.6}
+          maxFontSizeMultiplier={CARD_CONTROL_MAX_FONT_SCALE}
           style={{
             ...fontStyle(theme),
             flex: 1,

@@ -43,7 +43,11 @@ import {
   updateConnection,
 } from "@opengeni/db";
 import * as schema from "@opengeni/db/schema";
-import { OpenGeniApiError } from "@opengeni/sdk";
+import {
+  OpenGeniApiError,
+  OpenGeniClient,
+  OpenGeniToolReapprovalRequiredError,
+} from "@opengeni/sdk";
 import { createSiteToolBridge } from "@opengeni/sdk/site";
 import { ToolGatewayApprovalRequiredError } from "@opengeni/tool-gateway";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
@@ -1040,6 +1044,106 @@ describe("targeted tool fence on PostgreSQL", () => {
       expect(provider.server.calls).toHaveLength(1);
       // A repeated delivery of the same confirmed operation never runs it again.
       await invoke(sent, approvalToken);
+      expect(provider.server.calls).toHaveLength(1);
+    } finally {
+      provider.server.close();
+    }
+  }, 120_000);
+
+  // The real SDK against the real routes.
+  test("the SDK's $approve covers only the account in the catalog it loaded", async () => {
+    if (!shared) return;
+    const provider = startProvider();
+    try {
+      const settings = providerSettings(provider, { productAccessMode: "local" });
+      const access = await bootstrapWorkspace(seed!.db, {
+        accountExternalSource: "opengeni:local",
+        accountExternalId: "default",
+        accountName: "Local",
+        workspaceExternalSource: "opengeni:local",
+        workspaceExternalId: "default",
+        workspaceName: "Local",
+        subjectId: "dev",
+        subjectLabel: "Local dev",
+      });
+      const grant = access.workspaceGrants[0]!;
+      const connection = await createConnection(seed!.db, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId,
+        providerDomain: "127.0.0.1",
+        kind: "api_key",
+        credentialEncrypted: providerCredential(settings),
+        metadata: { displayName: "Catalog Grafana" },
+        createdBySubjectId: grant.subjectId,
+      });
+      const identity = {
+        serverId: mcpAccountRouteId("grafana", connection.id),
+        toolName: "search_documents",
+      };
+      await updateConnectorToolPermissionPolicies(seed!.db, {
+        ...grant,
+        connectionId: connection.id,
+        serverId: "grafana",
+        toolNames: [identity.toolName],
+        policy: "ask",
+      });
+      const replica = createApp({
+        settings,
+        db,
+        bus: {} as never,
+        workflowClient: {} as never,
+        objectStorage: null,
+      });
+      // An SDK that doesn't ask gets exactly the fields it knows.
+      const plain = await replica.request(
+        `http://localhost/v1/workspaces/${grant.workspaceId}/tools/catalog`,
+      );
+      expect(plain.status).toBe(200);
+      expect(Object.keys((await plain.json()) as object).sort()).toEqual([
+        "accountId",
+        "createdAt",
+        "digest",
+        "entries",
+        "generation",
+        "version",
+        "workspaceId",
+      ]);
+      const approvals: number[] = [];
+      const client = new OpenGeniClient({
+        baseUrl: "http://localhost",
+        toolGatewayMode: "catalog",
+        fetch: (async (input, init) => {
+          const request = new Request(input, init);
+          const answer = await replica.request(request);
+          if (new URL(request.url).pathname.endsWith("/tools/approvals"))
+            approvals.push(answer.status);
+          return answer;
+        }) as typeof fetch,
+      });
+      const tools = client.tools.forWorkspace(grant.workspaceId);
+      const args = { query: "vector(1)" };
+      const shown = await tools.$catalog();
+      expect(shown.accounts?.[identity.serverId]).toMatch(/^[a-f0-9]{64}$/);
+      provider.reset();
+      await updateConnection(seed!.db, {
+        workspaceId: grant.workspaceId,
+        connectionId: connection.id,
+        visibleToSubjectId: grant.subjectId,
+        credentialEncrypted: providerCredential(settings),
+        updatedBySubjectId: grant.subjectId,
+      });
+      const caught = await tools.$approve(identity, args).catch((error: unknown) => error);
+      expect(caught).toBeInstanceOf(OpenGeniToolReapprovalRequiredError);
+      expect(caught).toMatchObject({ reason: "account_changed", identity });
+      expect(approvals).toEqual([409]);
+      // Asked again, the person approves the account connected now.
+      const approval = await tools.$approve(identity, args);
+      expect(approvals).toEqual([409, 201]);
+      expect(provider.server.calls).toHaveLength(0);
+      await tools.$call(identity, args, {
+        operationId: approval.operationId,
+        approvalToken: approval.approvalToken,
+      });
       expect(provider.server.calls).toHaveLength(1);
     } finally {
       provider.server.close();

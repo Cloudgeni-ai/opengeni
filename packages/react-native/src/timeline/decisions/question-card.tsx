@@ -62,7 +62,12 @@ import {
 } from "../secret-field-model";
 import { Selector } from "../selector";
 import { NativeSkillReview, type NativeSkillReviewLoader } from "../skill-review";
-import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "../theme";
+import {
+  HEADING_MAX_FONT_SCALE,
+  fontStyle,
+  useNativeTimelineTheme,
+  useTextFieldSelectionColors,
+} from "../theme";
 import {
   HumanInputMessagesContext,
   QuestionMarkdownContext,
@@ -515,6 +520,7 @@ function HumanInputForm({
           <QuestionText
             text={heading.title}
             tone="body"
+            maxFontSizeMultiplier={HEADING_MAX_FONT_SCALE}
             style={{
               ...fontStyle(theme, 600),
               fontSize: 20,
@@ -559,6 +565,7 @@ function HumanInputForm({
           <QuestionText
             text={heading.title}
             tone="body"
+            maxFontSizeMultiplier={HEADING_MAX_FONT_SCALE}
             style={{
               ...fontStyle(theme, 600),
               fontSize: theme.size.md,
