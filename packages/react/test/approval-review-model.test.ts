@@ -440,7 +440,7 @@ test("an empty list names nobody and hides nobody", () => {
   ]);
   expect(reaches("send_email", mail).complete).toBe(true);
   expect(approvalReach(saved("create_event", { title: "Focus", attendees: [] }), t)).toEqual({
-    facts: [],
+    facts: [{ path: "/title", label: "Title", values: ["Focus"], people: false, about: true }],
     complete: true,
     unread: [],
   });
@@ -695,6 +695,10 @@ test("a meeting's times read as dates in the event's own zone", () => {
     "Tue 5 Jan 2027, 10:00 Oslo time",
   ]);
   expect(times({ start: "2027-01-05T10:00", timeZone: null })).toEqual(["Tue 5 Jan 2027, 10:00"]);
+  // Google's own API nests each time with its zone.
+  const nested = { start: { dateTime: "2027-01-05T10:00:00", timeZone: "Europe/Oslo" } };
+  expect(times(nested)).toEqual(["Tue 5 Jan 2027, 10:00 Oslo time"]);
+  expect(times({ start: { date: "2027-01-05" } })).toEqual(["5 Jan 2027"]);
   // Outlook keeps a zone in each time; a title is never read as one.
   const outlook = {
     body: {

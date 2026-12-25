@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 import type { ReactNode } from "react";
-import type { InboxItem, ListInboxResponse, ToolActionReview } from "@opengeni/sdk";
+import {
+  toolReviewFields,
+  type InboxItem,
+  type ListInboxResponse,
+  type ToolActionReview,
+} from "@opengeni/sdk";
 import type { AppContextValue } from "@opengeni/react/app/app-context";
 import { actRun, registerDom, renderComponent } from "../../../../packages/react/test/render-hook";
 
@@ -1132,6 +1137,33 @@ test("a long recipient list says exactly how many more there are and shows them 
     await actRun(() => more.click());
     expect(factsOf(view.container)[0]).toBe(`To: ${everyone.join(", ")} Show less`);
     expect(actionButton("Show less")!.getAttribute("aria-expanded")).toBe("true");
+  });
+});
+
+test("an address may break after its @ or before a dot, and nowhere else", async () => {
+  const to = "kari.nordmann@mail.example.com, Ola Berg <ola@example.com>";
+  await withApproval(emailReview([field("to", "To", to), toKari[2]]), async (view) => {
+    expect(factsOf(view.container)[0]).toBe(`To: ${to}`);
+    const addresses = [...view.container.querySelectorAll("dd span:has(> wbr)")];
+    expect(addresses.map((each) => each.innerHTML)).toEqual([
+      "kari<wbr>.nordmann@<wbr>mail<wbr>.example<wbr>.com,",
+      "&lt;ola@<wbr>example<wbr>.com&gt;",
+    ]);
+  });
+});
+
+test("an event update says its new title and time before Approve", async () => {
+  const saved = toolReviewFields(
+    { eventId: "e1", title: "Budget review, part 2", start: "2027-01-06T10:00" },
+    { kind: "api", title: "Update event" },
+    "update_event",
+  );
+  const review = emailReview([], { ...saved, toolName: "update_event", title: "Update event" });
+  await withApproval(review, async (view) => {
+    expect(factsOf(view.container).map((fact) => fact.replace(/\s/g, " "))).toEqual([
+      "Title: Budget review, part 2",
+      "Start: Wed 6 Jan 2027, 10:00",
+    ]);
   });
 });
 

@@ -54,8 +54,8 @@ function reasonText(t: OpenGeniText, code: ToolReviewReasonCode): string {
   }
 }
 
-/** An event's start and end, as calendar tools name them. */
-const EVENT_TIME_ARGUMENTS = new Set(["start", "end"]);
+/** An event's start and end, as calendar tools name them: "/start", or Google's "/start/dateTime". */
+const EVENT_TIME_PATH = /\/(start|end)(\/date(Time)?)?$/;
 
 /** An event's start or end as a readable time in the event's own zone; other text as it is. */
 function fieldText(
@@ -64,12 +64,7 @@ function fieldText(
   t: OpenGeniText,
 ): string {
   const parent = field.path.slice(0, field.path.lastIndexOf("/") + 1);
-  if (
-    !EVENT_TIME_ARGUMENTS.has(field.path.slice(parent.length)) ||
-    field.protected ||
-    field.truncated
-  )
-    return field.preview;
+  if (!EVENT_TIME_PATH.test(field.path) || field.protected || field.truncated) return field.preview;
   const zone = fields.find(
     (other) =>
       other.path.startsWith(parent) &&
