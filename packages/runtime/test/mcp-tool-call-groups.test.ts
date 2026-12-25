@@ -109,7 +109,7 @@ describe("MCP tool-call groups", () => {
     expect(Math.max(...chats.values(), ...servers.values())).toBeLessThan(200);
   });
 
-  test("a result says whether the server is at fault, and nothing when the request was", () => {
+  test("a failure is the server's fault only when it didn't answer or says so itself", () => {
     const results = (cause?: McpToolFailureCause) =>
       Object.fromEntries(
         MCP_TOOL_CALL_OUTCOMES.map((outcome) => [outcome, mcpToolCallGroupResult(outcome, cause)]),
@@ -124,15 +124,11 @@ describe("MCP tool-call groups", () => {
     expect(results()).toEqual({ ...always, ...unanswered, provider_declared_error: "tool_error" });
     const every = (result: string) =>
       Object.fromEntries(Object.keys(unanswered).map((outcome) => [outcome, result]));
-    for (const status of [400, 404, 410, 422])
-      expect(results({ status, code: "x" })).toEqual({
-        ...always,
-        ...every("tool_error"),
-        provider_declared_error: null,
-      });
     for (const [status, result] of [
+      [400, "tool_error"],
       [401, "auth_needed"],
       [403, "tool_error"],
+      [404, "tool_error"],
       [429, "tool_error"],
       [500, "server_fault"],
       [503, "server_fault"],
@@ -143,8 +139,7 @@ describe("MCP tool-call groups", () => {
         provider_declared_error: result,
       });
     for (const [code, result] of [
-      ["invalid_input", null],
-      ["not_found", null],
+      ["not_found", "tool_error"],
       ["authentication_required", "auth_needed"],
       ["provider_unavailable", "server_fault"],
       ["tool_failed", "tool_error"],
@@ -185,11 +180,10 @@ describe("MCP tool-call groups", () => {
 
   // The real connector: Google's answer decides, whatever the agent reads.
   for (const [status, result] of [
-    [404, undefined],
-    [400, undefined],
+    [404, "tool_error"],
     [503, "server_fault"],
   ] as const)
-    test(`a calendar answering ${status} counts as ${result ?? "nothing"}`, async () => {
+    test(`a calendar answering ${status} counts as ${result}`, async () => {
       const seen: unknown[] = [];
       configureRuntimeMetricsHooks({
         onMcpToolCall: ({ outcome, group }) => void seen.push([outcome, group?.result]),

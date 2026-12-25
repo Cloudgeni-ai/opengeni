@@ -31,7 +31,7 @@ export const MCP_TOOL_CALLS_METRIC = {
 
 export const MCP_TOOL_CALL_GROUPS_METRIC = {
   name: "opengeni_mcp_tool_calls_by_group_total",
-  help: "Physical tool calls to MCP servers Opengeni runs or brokers by what they say about the server (ok, server_fault, tool_error or auth_needed) and by a fixed hashed group of the server (Opengeni's own has its own group) and of the chat. Refused and cancelled calls, and errors about the request itself, are not counted.",
+  help: "Physical tool calls to MCP servers Opengeni runs or brokers by what they say about the server (ok, server_fault, tool_error or auth_needed) and by a fixed hashed group of the server (Opengeni's own has its own group) and of the chat. Refused and cancelled calls are not counted.",
 } as const;
 
 export function initializeWorkerOutcomeMetrics(observability: Observability): void {

@@ -806,16 +806,13 @@ counts each `platform` call in
   - `ok`: it worked.
   - `server_fault`: the server didn't answer (a timeout, a lost connection, an
     uncertain outcome) or answered with HTTP 5xx.
-  - `tool_error`: any other failure. Nothing says whether the server or the
-    request was wrong, as with an external server's plain `isError`.
+  - `tool_error`: any other failure, such as a 404 or a plain `isError`. Either
+    the server or the request can be wrong.
   - `auth_needed`: the account has to be connected again.
 
   Refused (`rejected`) and cancelled calls say nothing about the server and
-  aren't counted. Neither is a tool's error that says the request was wrong or
-  asked for something that doesn't exist: status 400, 404, 410 or 422, or a code
-  such as `not_found`, in `structuredContent.error`. It stays
-  `provider_declared_error` in `opengeni_mcp_tool_calls_total`. The cause is
-  read only from typed fields, never from the text.
+  aren't counted. The cause is read only from typed fields (the thrown error, or
+  `status` and `code` in `structuredContent.error`), never from the text.
 
 The labels name nobody, and there are always 1,088 series per worker, all of
 them zero from the start.
@@ -833,14 +830,14 @@ them zero from the start.
   `serverGroup`. There is one line per server and turn, with `serverId` and the
   outcome.
 
-Both need failures in two groups, so one chat can never set them off. The other
-side of that: an outage only one chat meets doesn't warn, and neither does one
-met only by chats that happen to share a group (for two chats, 1 in 16). Two
-chats with one failed call each, or one with two and one with a single call,
-don't warn either, nor does an outage only two chats meet if the server answers
-every call with a plain tool error. A
-healthy server in the same server group hides an outage only from chat groups
-that use the healthy one more.
+The first needs failures in three groups and the second in two, so one chat can
+never set them off. The other side of that: an outage only one chat meets
+doesn't warn, and neither does one met only by chats that happen to share a
+group (for two chats, 1 in 16). Two chats with one failed call each, or one with
+two and one with a single call, don't warn either, nor does an outage only two
+chats meet if the server answers every call with a plain tool error. A healthy
+server in the same server group hides an outage only from chat groups that use
+the healthy one more.
 
 Turn attribution uses the accepted execution policy's upstream payer identity
 and the typed failure committed by the winning settlement. It never infers

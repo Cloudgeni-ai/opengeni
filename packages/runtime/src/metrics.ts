@@ -115,8 +115,9 @@ export function mcpToolCallGroups(input: {
 /**
  * - `ok`: the call worked.
  * - `server_fault`: the server didn't answer, or answered that it is failing.
- * - `tool_error`: the call failed and nothing says why, so it may be the
- *   server or the request.
+ * - `tool_error`: the call failed for another reason, so it may be the server
+ *   or the request. A 404 is one too: usually the chat asked for something that
+ *   doesn't exist, but a connector that sends broken requests gets it as well.
  * - `auth_needed`: the account has to be connected again.
  */
 export const MCP_TOOL_CALL_GROUP_RESULTS = [
@@ -130,14 +131,6 @@ export type McpToolCallGroupResult = (typeof MCP_TOOL_CALL_GROUP_RESULTS)[number
 /** What a failed call's typed error says about the cause. Never its text. */
 export type McpToolFailureCause = { status?: number; code?: string };
 
-/** The server is up and refused what this call asked for. */
-const REQUEST_FAULT_STATUSES: ReadonlySet<number> = new Set([400, 404, 410, 422]);
-const REQUEST_FAULT_CODES: ReadonlySet<string> = new Set([
-  "invalid_input",
-  "not_found",
-  "parameter_invalid",
-  "path_parameter_missing",
-]);
 const AUTH_CODES: ReadonlySet<string> = new Set([
   "authentication_required",
   "connection_auth_needed",
@@ -154,9 +147,8 @@ const SERVER_FAULT_OUTCOMES: ReadonlySet<McpToolCallOutcome> = new Set([
 ]);
 
 /**
- * What a call says about its server, or null when it says nothing: a refusal,
- * a cancellation, or a tool answering that the request was wrong or asked for
- * something that doesn't exist.
+ * What a call says about its server, or null when it says nothing: a refusal
+ * or a cancellation.
  */
 export function mcpToolCallGroupResult(
   outcome: McpToolCallOutcome,
@@ -168,15 +160,9 @@ export function mcpToolCallGroupResult(
   const { status, code } = cause;
   if (status !== undefined) {
     if (status === 401) return "auth_needed";
-    if (status >= 500) return "server_fault";
-    // The same status on the request to the MCP server itself can mean that its
-    // address is gone, so only a tool's own answer counts as "asked wrongly".
-    return outcome === "provider_declared_error" && REQUEST_FAULT_STATUSES.has(status)
-      ? null
-      : "tool_error";
+    return status >= 500 ? "server_fault" : "tool_error";
   }
   if (code !== undefined && outcome === "provider_declared_error") {
-    if (REQUEST_FAULT_CODES.has(code)) return null;
     if (AUTH_CODES.has(code)) return "auth_needed";
     if (SERVER_FAULT_CODES.has(code)) return "server_fault";
   }

@@ -183,8 +183,7 @@ test("one chat in a loop never fires; a tool server's outage does, however few c
       alert_rule_test: [fires(ratio, 1), fires(server, 5, { server_group: "opengeni" })],
     },
     {
-      // A connector's own 404 isn't counted at all; an external server's plain
-      // error is, and says nothing about the cause.
+      // Such as an ID that doesn't exist: a 404, or an error without a cause.
       name: "two chats that each ask a healthy server for something wrong a few times",
       input_series: [
         ...steady("opengeni", chats(16), 30),

@@ -1034,7 +1034,7 @@ spec:
             value: '{{ "{{ $value | humanizePercentage }}" }} of a typical chat''s calls failed (10 min)'
             user_impact: 'Agents hit errors when using tools, so tasks take longer or fail.'
             next_step: 'Split opengeni_mcp_tool_calls_total by outcome in Grafana: auth_needed means users must reconnect; timeouts or transport errors point at a tool server outage.'
-            description: Every chat is counted in one of 16 fixed groups. The value is the average failure share of the groups that called tools, without the two worst groups, so one chat in a loop can't raise it. Includes provider-declared, authentication, timeout, uncertain, transport, and protocol outcomes on servers Opengeni runs or brokers. User cancellation, calls a tool refused as designed (outcome rejected) and a connector answering that the request was wrong or asked for something that doesn't exist remain visible in Grafana but do not page operators.
+            description: Every chat is counted in one of 16 fixed groups. The value is the average failure share of the groups that called tools, without the two worst groups, so one chat in a loop can't raise it. Includes provider-declared, authentication, timeout, uncertain, transport, and protocol outcomes on servers Opengeni runs or brokers. User cancellation and calls a tool refused as designed (outcome rejected, not a tool failure) remain visible in Grafana but do not page operators.
         - alert: OpenGeniMcpToolServerFailing
           # Chat groups where most calls to the server group fail. Two are enough when
           # the server doesn't answer or says it is failing, with two such calls beyond
@@ -1080,7 +1080,7 @@ spec:
             value: '{{ "{{ printf `%.0f` $value }}" }} of 16 chat groups mostly fail (10 min)'
             user_impact: 'Agents can''t use the tools of one server, so tasks that need them fail.'
             next_step: 'Search the worker logs for "first failed tool call to a server" with serverGroup {{ "{{ $labels.server_group }}" }}: the line names the server and what failed. The group opengeni is Opengeni''s own server.'
-            description: Catches an outage of a server few chats use, which disappears among all other calls in OpenGeniMcpToolFailureRatio. Servers are counted in fixed groups by host, so a group can hold more than one server; the log line tells them apart. Two chat groups are enough when the server doesn't answer or says it is failing, three when its tools only return errors. Refused and cancelled calls, accounts that must be connected again and errors about the request itself are not counted.
+            description: Catches an outage of a server few chats use, which disappears among all other calls in OpenGeniMcpToolFailureRatio. Servers are counted in fixed groups by host, so a group can hold more than one server; the log line tells them apart. Two chat groups are enough when the server doesn't answer or says it is failing, three when its tools only return errors. Refused and cancelled calls and accounts that must be connected again are not counted.
         - alert: OpenGeniMcpToolOutcomeUncertain
           expr: |
             sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin!="customer",outcome="outcome_uncertain"}[5m])) > 0
