@@ -680,19 +680,25 @@ const OPENROUTER_WRAPPED_REFUSAL = "Provider returned error";
 /**
  * Whether OpenRouter answered that no provider serves the requested model: its
  * own "No endpoints found for <model>" 404, or its wrapper around a 404 from
- * the provider it chose (`metadata.provider_name`). A 404 from any other
- * provider, such as a wrong base URL, is not matched.
+ * the provider it chose (`metadata.provider_name`). A refusal inside a stream
+ * that already started has no HTTP status, only the body's `code`. A 404 from
+ * any other provider, such as a wrong base URL, or for the person's own
+ * provider key (`is_byok`) is not matched.
  */
 export function isModelWithoutProviderError(error: unknown): boolean {
   try {
     let current: unknown = error;
     for (let depth = 0; depth < 6 && current && typeof current === "object"; depth += 1) {
       if (current instanceof APIError) {
-        if (current.status !== 404) return false;
         const body = current.error as
-          | { message?: unknown; metadata?: { provider_name?: unknown } | null }
+          | {
+              message?: unknown;
+              code?: unknown;
+              metadata?: { provider_name?: unknown; is_byok?: unknown } | null;
+            }
           | null
           | undefined;
+        if ((current.status ?? body?.code) !== 404) return false;
         const message = body?.message;
         if (typeof message !== "string") return false;
         if (NO_MODEL_ENDPOINT_TEXT.test(message.slice(0, MAX_FIELD_CHARS).trim())) return true;
@@ -700,7 +706,8 @@ export function isModelWithoutProviderError(error: unknown): boolean {
         return (
           message === OPENROUTER_WRAPPED_REFUSAL &&
           typeof providerName === "string" &&
-          providerName.length > 0
+          providerName.length > 0 &&
+          body?.metadata?.is_byok !== true
         );
       }
       current = (current as { cause?: unknown }).cause;

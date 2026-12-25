@@ -432,6 +432,7 @@ const wrappedOpenRouter404 = {
 for (const body of [
   wrappedOpenRouter404,
   { message: "No endpoints found for some/model:free.", code: 404 },
+  { message: "No endpoints found for nvidia/nemotron-3-ultra-550b-a55b:free.", code: 404 },
 ]) {
   test(`an OpenRouter model nobody serves suggests another model: ${body.message}`, () => {
     const payload = agentRunFailurePayload(
@@ -467,12 +468,30 @@ for (const body of [
     // The provider's own short text follows; its raw body is never copied.
     expect(copy.reason).toContain(body.message);
     expect(JSON.stringify(payload)).not.toContain("Function 'x'");
+    // Inside a stream that already started, only the body carries the 404.
+    expect(
+      agentRunFailurePayload(new APIError(undefined, body, undefined, new Headers())),
+    ).toMatchObject({ error: payload.error, code: payload.code, retryable: false });
   });
 }
 
 test("other 404s and other statuses keep their own classification", () => {
+  const toolFailure = new ToolCallError(
+    "Failed to run function tools",
+    openRouterRefusal(404, wrappedOpenRouter404),
+  );
+  toolFailure.cause = toolFailure.error;
   for (const error of [
     openRouterRefusal(404, { message: "Provider returned error", code: 404 }),
+    openRouterRefusal(404, { ...wrappedOpenRouter404, message: "File not found" }),
+    openRouterRefusal(404, {
+      ...wrappedOpenRouter404,
+      metadata: { ...wrappedOpenRouter404.metadata, is_byok: true },
+    }),
+    openRouterRefusal(404, {
+      message: "No endpoints found for some/model:free matching your settings.",
+      code: 404,
+    }),
     openRouterRefusal(404, { message: "The model `x` does not exist", code: "model_not_found" }),
     openRouterRefusal(404, { message: "No endpoints found that support tool use.", code: 404 }),
     openRouterRefusal(404, {
@@ -484,8 +503,9 @@ test("other 404s and other statuses keep their own classification", () => {
       code: 404,
     }),
     openRouterRefusal(400, { ...wrappedOpenRouter404, code: 400 }),
+    new APIError(undefined, { ...wrappedOpenRouter404, code: 400 }, undefined, new Headers()),
     // A tool's own provider says nothing about the chat's model.
-    new ToolCallError("Failed to run function tools", openRouterRefusal(404, wrappedOpenRouter404)),
+    toolFailure,
   ])
     expect(agentRunFailurePayload(error).code).toBeUndefined();
   expect(agentRunFailurePayload(openRouterRefusal(503, wrappedOpenRouter404))).toMatchObject({
