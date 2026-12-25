@@ -51,7 +51,7 @@
  */
 import { sql } from "drizzle-orm";
 import type { Settings } from "@opengeni/config";
-import type { SubscriptionCoreConnectionRead, SubscriptionQuota } from "@opengeni/subscriptions";
+import type { QuotaLimitsCleared, SubscriptionCoreConnectionRead } from "@opengeni/subscriptions";
 import { rawRows, withRlsContext, type Database } from "../database";
 import {
   resolveSubscriptionAdministration,
@@ -76,10 +76,11 @@ import {
   type SubscriptionCoreConnectionRefreshOutcome,
   type SubscriptionCoreFetch,
   type SubscriptionCoreStoredQuotaRow,
-  type SubscriptionCoreUsageMergeOptions,
-  subscriptionCoreUsageMergeSkipped,
+  subscriptionCoreLimitsClearedChange,
+  type SubscriptionCoreQuotaChange,
   subscriptionCoreUsageNotRecorded,
   type SubscriptionCoreUsageRecord,
+  writeSubscriptionCoreSharedQuota,
 } from "./operations";
 import {
   memoByProvider,
@@ -122,6 +123,8 @@ export type SubscriptionCoreAdministeredProbeDeps = {
   fetchImpl?: SubscriptionCoreFetch | SubscriptionCoreAdministeredJoinedFetch;
   /** As for the workspace probe: the product models the connection can serve. */
   modelIds?: readonly string[];
+  /** As for the workspace probe: the read follows a limit reset claim. */
+  afterLimitReset?: boolean;
   refresh?: SubscriptionCoreConnectionRefreshDeps;
 };
 
@@ -174,11 +177,10 @@ type Access = {
     tx: Database,
     request: SubscriptionRefreshClaimRequest,
   ): Promise<SubscriptionRefreshClaimOutcome>;
-  /** Record one usage observation, fenced on the refresh generation. */
-  record(
+  /** Make one change to the stored quota, fenced on the refresh generation. */
+  writeQuota(
     tx: Database,
-    observation: SubscriptionQuota,
-    options?: SubscriptionCoreUsageMergeOptions,
+    change: SubscriptionCoreQuotaChange,
   ): Promise<SubscriptionCoreUsageRecord>;
 };
 
@@ -249,41 +251,18 @@ export const subscriptionCoreAdministeredConnections = memoByProvider(
         credentialRow,
         claim: (tx, request) =>
           claimSubscriptionRefreshAsAdministrator(tx, connectionId, request, target),
-        async record(tx, observation, options) {
+        async writeQuota(tx, change) {
           const connection = await credentialRow(tx);
           if (!connection) return subscriptionCoreUsageNotRecorded("not_visible");
-          const refreshGeneration = Number(connection.refresh_generation);
-          const [row] = await rawRows<SubscriptionCoreStoredQuotaRow>(
+          return await writeSubscriptionCoreSharedQuota(
             tx,
-            sql`select quota, revision as quota_revision,
-              observed_refresh_generation as quota_observed_refresh_generation,
-              updated_at as quota_updated_at
-            from subscription_connection_quota
-            where account_id = ${scope.accountId}::uuid and connection_id = ${connectionId}::uuid
-            for update`,
+            {
+              accountId: scope.accountId,
+              connectionId,
+              refreshGeneration: Number(connection.refresh_generation),
+            },
+            change,
           );
-          const write = operations().mergeSubscriptionCoreUsageObservation(
-            row ?? null,
-            refreshGeneration,
-            observation,
-            options,
-          );
-          if (!write) return subscriptionCoreUsageMergeSkipped(refreshGeneration, observation);
-          await tx.execute(
-            sql`insert into subscription_connection_quota (
-              account_id, connection_id, quota, observed_refresh_generation, revision, updated_at
-            ) values (
-              ${scope.accountId}::uuid, ${connectionId}::uuid, ${JSON.stringify(write.stored)}::jsonb,
-              ${refreshGeneration}, 1, ${new Date(write.observedAt).toISOString()}::timestamptz
-            )
-            on conflict (connection_id) do update
-              set quota = excluded.quota,
-                  observed_refresh_generation = excluded.observed_refresh_generation,
-                  revision = subscription_connection_quota.revision + 1,
-                  updated_at = excluded.updated_at
-              where subscription_connection_quota.account_id = excluded.account_id`,
-          );
-          return { applied: true, recovered: write.recovered };
         },
       };
     }
@@ -338,7 +317,7 @@ export const subscriptionCoreAdministeredConnections = memoByProvider(
                 }
               : null;
           }),
-        async record(tx, observation, options) {
+        async writeQuota(tx, change) {
           // Fenced on the generation and on the revision merged from. The
           // other paths merge under the quota row lock; this one merges from
           // the owner reader, so a reading that raced another quota write
@@ -351,13 +330,8 @@ export const subscriptionCoreAdministeredConnections = memoByProvider(
             if (generation !== null && refreshGeneration !== generation)
               return subscriptionCoreUsageNotRecorded("credential_changed");
             generation = refreshGeneration;
-            const write = operations().mergeSubscriptionCoreUsageObservation(
-              row,
-              refreshGeneration,
-              observation,
-              options,
-            );
-            if (!write) return subscriptionCoreUsageMergeSkipped(refreshGeneration, observation);
+            const write = change(row, refreshGeneration);
+            if (!("stored" in write)) return write;
             const [recorded] = await rawRows<{ recorded: boolean }>(
               tx,
               sql`select opengeni_private.record_subscription_core_owned_connection_quota(${owner},
@@ -542,7 +516,11 @@ export const subscriptionCoreAdministeredConnections = memoByProvider(
           recovered: false,
           notApplied: "no_reading",
         };
-      const options = subscriptionCoreUsageMergeOptions(provider.adapter, response);
+      const options = subscriptionCoreUsageMergeOptions(
+        provider.adapter,
+        response,
+        deps.afterLimitReset,
+      );
       let writeError: unknown;
       const recorded = await scoped
         .scoped(db, async (tx) => {
@@ -553,7 +531,10 @@ export const subscriptionCoreAdministeredConnections = memoByProvider(
             providerId,
             quota,
           );
-          return await scoped.record(tx, quota, options);
+          return await scoped.writeQuota(
+            tx,
+            operations().subscriptionCoreUsageChange(quota, options),
+          );
         })
         .catch((error: unknown) => {
           writeError = error;
@@ -595,6 +576,21 @@ export const subscriptionCoreAdministeredConnections = memoByProvider(
       } catch (error) {
         return { kind: "fetch_error", error };
       }
+    }
+
+    /** Record limits the provider confirmed as cleared, before usage is read again. */
+    async function recordSubscriptionCoreAdministeredLimitsCleared(
+      db: Database,
+      scope: SubscriptionCoreAdministeredScope,
+      connectionId: string,
+      cleared: QuotaLimitsCleared,
+    ): Promise<SubscriptionCoreUsageRecord> {
+      const scoped = access(scope, connectionId);
+      const recorded = await scoped.scoped(
+        db,
+        async (tx) => await scoped.writeQuota(tx, subscriptionCoreLimitsClearedChange(cleared)),
+      );
+      return recorded?.value ?? subscriptionCoreUsageNotRecorded("not_visible");
     }
 
     /** A connection read in an administered scope; the first bearer is resolved before any call. */
@@ -713,6 +709,7 @@ export const subscriptionCoreAdministeredConnections = memoByProvider(
     return {
       probeSubscriptionCoreAdministeredConnectionUsage,
       runSubscriptionCoreAdministeredConnectionRead,
+      recordSubscriptionCoreAdministeredLimitsCleared,
     };
   },
 );
