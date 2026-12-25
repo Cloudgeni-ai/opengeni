@@ -4,7 +4,7 @@ import {
   type AppActionTargets,
 } from "@opengeni/contracts/app-actions";
 import { connectionAccountLabel } from "@opengeni/contracts/connection-account-label";
-import type { ToolReviewContext } from "@opengeni/contracts";
+import { personalInstructionChangeText, type ToolReviewContext } from "@opengeni/contracts";
 import { scheduleSummary, targetDay, targetMoment } from "@opengeni/contracts/target-wording";
 import { CONSOLE_TEST_CHAT_SUBJECT_PREFIX } from "@opengeni/contracts/organization-agents";
 import { and, eq, isNull, or, sql, type AnyColumn } from "drizzle-orm";
@@ -31,7 +31,13 @@ import {
   listSelfOrganizationMemberships,
 } from "./organization-membership-lifecycle";
 import { accountPermissionsForOrganizationRole } from "./organization-role-permissions";
+import {
+  getPersonalInstructionChange,
+  PersonalInstructionNotFoundError,
+} from "./personal-instructions";
 import { membershipOutsidePersonalWorkspace } from "./personal-workspace-membership";
+import { ownPrivateSubject } from "./private-subject";
+import { readAntigravityAccounts } from "./subscription-core-antigravity";
 import { getVault, getVaultItem, VaultError, type VaultDbContext } from "./vaults";
 import { normalizeWorkspaceMembershipPermissions } from "./workspace-membership-permissions";
 import * as schema from "./schema";
@@ -1484,6 +1490,62 @@ const subscriptionAccountLookup: Lookup = async (where) => {
   };
 };
 
+/**
+ * The person's own Google Antigravity account. Its routes work from any
+ * workspace where they manage connections, on accounts kept in their own
+ * Personal workspace, so it is read there, by the routes' own list.
+ */
+const antigravityAccountLookup: Lookup = async (where) => {
+  await workspaceAccess(where, where.ids.workspaceId, "connections:write");
+  canonicalUuid(where.id);
+  const { personalWorkspaceId } = await where.organizationMembership();
+  if (!personalWorkspaceId) unresolved();
+  const accounts = await readAntigravityAccounts(where.db, {
+    accountId: where.accountId,
+    workspaceId: personalWorkspaceId,
+    subjectId: where.subjectId,
+  });
+  const row = accounts.find((account) => account.id === where.id);
+  if (!row) return missing("Google Antigravity account");
+  const email = row.account_email?.trim();
+  return {
+    kind: "Google Antigravity account",
+    name: row.label?.trim() || email || "Google Antigravity account",
+    ...(email ? { account: email } : {}),
+    facts: facts(
+      ["Plan", row.plan_type],
+      ["Status", row.status === "active" ? undefined : row.status],
+    ),
+  };
+};
+
+/** One change to the person's own instructions: what undoing or dismissing it does to the text. */
+const personalInstructionChangeLookup: Lookup = async (where) => {
+  const workspaceId = await workspaceAccess(where, where.ids.workspaceId, "sessions:create");
+  canonicalUuid(where.id);
+  let change: Awaited<ReturnType<typeof getPersonalInstructionChange>>;
+  try {
+    change = await getPersonalInstructionChange(where.db, {
+      workspaceId,
+      subjectId: ownPrivateSubject(where.subjectId),
+      revisionId: where.id,
+    });
+  } catch (error) {
+    if (error instanceof PersonalInstructionNotFoundError) return missing("change");
+    throw error;
+  }
+  const text = personalInstructionChangeText(change.previousContent, change.revision.content);
+  const undo = where.segments.at(-1) === "undo";
+  return {
+    kind: "change",
+    name: "your personal instructions",
+    facts: facts(
+      [undo ? "Removes" : "Would have added", text.added],
+      [undo ? "Puts back" : "Would have removed", text.removed],
+    ),
+  };
+};
+
 const githubInstallationLookup: Lookup = async (where) => {
   const workspaceId = await workspaceAccess(where, where.ids.workspaceId, "github:use");
   // As the route reads it: digits, as a number ("0042" is installation 42).
@@ -1645,6 +1707,8 @@ const LOOKUPS: Record<string, Lookup> = {
   "codex/accounts/:accountId": subscriptionAccountLookup,
   "claude/accounts/:accountId": subscriptionAccountLookup,
   "supergrok/accounts/:accountId": subscriptionAccountLookup,
+  "antigravity/accounts/:accountId": antigravityAccountLookup,
+  "personal-instructions/changes/:revisionId": personalInstructionChangeLookup,
   "github/installations/:installationId": githubInstallationLookup,
   "integrations/:capabilityId": capabilityLookup("integration"),
   "capabilities/:capabilityId": capabilityLookup("integration"),

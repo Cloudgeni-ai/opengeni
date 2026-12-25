@@ -1,7 +1,16 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 
-import { createAgent, createDb, createRig, createWorkspace, type DbClient } from "../src";
+import {
+  connectSubscriptionCoreAntigravityConnection,
+  createAgent,
+  createDb,
+  createRig,
+  createWorkspace,
+  ownPrivateSubject,
+  savePersonalInstructions,
+  type DbClient,
+} from "../src";
 import {
   resolveAppActionTargets,
   savedAppActionApprovalCard,
@@ -1010,6 +1019,82 @@ test("a file is named only to someone who can see it", async () => {
   expect(await read(colleague, crypto.randomUUID())).toEqual({ kind: "file" });
   // Without files:read nothing is said about it at all.
   expect(await read(outsider, everyones)).toBeUndefined();
+});
+
+test("a person's own Antigravity account and instruction changes are named only to them", async () => {
+  if (!client) return;
+  const org = await organization("Vera");
+  const may = ["workspace:read", "connections:write", "sessions:create"];
+  const owner = await member(org.accountId, org.workspaceId, "member", may);
+  const colleague = await member(org.accountId, org.workspaceId, "member", may);
+  const [personal] = await shared!.admin<{ id: string }[]>`
+    select personal_workspace_id as id from organization_memberships
+    where account_id = ${org.accountId} and subject_id = ${owner}`;
+  const connected = await connectSubscriptionCoreAntigravityConnection(client.db, {
+    accountId: org.accountId,
+    workspaceId: personal!.id,
+    subjectId: owner,
+    encryptionKey: new Uint8Array(32).fill(7),
+    signIn: {
+      subject: crypto.randomUUID(),
+      email: "vera@example.test",
+      plan: "standard",
+      modelIds: [],
+      tokens: {
+        accessToken: "access",
+        refreshToken: "refresh",
+        projectId: "project",
+      },
+      expiresAt: new Date(Date.now() + 3_600_000),
+    },
+  });
+  if (connected.kind !== "connected") throw new Error("account not connected");
+  const name = async (subjectId: string, id: string, ids: Record<string, string>) =>
+    await resolveAppActionTargets(
+      client!.db,
+      { ...org, subjectId },
+      { id, pathParameters: { workspaceId: org.workspaceId, ...ids } },
+    );
+  const account = { accountId: connected.id };
+  expect((await name(owner, "disconnectAntigravityAccount", account)).accountId).toMatchObject({
+    kind: "Google Antigravity account",
+    account: "vera@example.test",
+  });
+  expect(await name(colleague, "disconnectAntigravityAccount", account)).toEqual({
+    accountId: { kind: "Google Antigravity account" },
+  });
+
+  const mine = {
+    accountId: org.accountId,
+    workspaceId: org.workspaceId,
+    subjectId: ownPrivateSubject(owner),
+  };
+  await savePersonalInstructions(client.db, {
+    ...mine,
+    content: "Be brief.",
+    expectedVersion: 0,
+    source: "human",
+    status: "applied",
+  });
+  const { revision } = await savePersonalInstructions(client.db, {
+    ...mine,
+    content: "Be brief.\nAnswer in French.",
+    expectedVersion: 1,
+    source: "agent",
+    status: "pending",
+    operationId: crypto.randomUUID(),
+  });
+  const change = "POST /v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId";
+  expect(await name(owner, `${change}/dismiss`, { revisionId: revision.id })).toEqual({
+    revisionId: {
+      kind: "change",
+      name: "your personal instructions",
+      facts: [{ label: "Would have added", value: "Answer in French." }],
+    },
+  });
+  expect(await name(colleague, `${change}/dismiss`, { revisionId: revision.id })).toEqual({
+    revisionId: { kind: "change" },
+  });
 });
 
 test("an integration missing from the catalog stays unresolved, and a suspended member sees nothing", async () => {

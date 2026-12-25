@@ -7,7 +7,13 @@ import { z } from "zod";
 import { disconnectAuditActor } from "../../http/disconnect-audit-actor";
 import { parseRequestJson } from "../../http/request-body";
 import { teamsBotConfigured } from "../teams-protocol";
-import { browserHuman, linkTeamsAccount, startTeamsLinkSignIn, teamsLinker } from "./account-link";
+import {
+  browserHuman,
+  linkTeamsAccount,
+  requireTeamsRemover,
+  startTeamsLinkSignIn,
+  teamsLinker,
+} from "./account-link";
 import { ENDPOINT } from "./context";
 import { runtime, status } from "./runtime";
 import { completeTeamsSetup, startTeamsSetupSignIn } from "./setup";
@@ -89,7 +95,7 @@ export function registerTeamsBotRoutes(app: Hono, deps: ApiRouteDeps): void {
     );
   });
   app.delete(`${ROOT}/bot`, async (c) => {
-    await browserHuman(c, deps);
+    await requireTeamsRemover(c, deps);
     const grant = await requireAccessGrant(c, deps, c.req.param("workspaceId"), "workspace:admin");
     const i = await getWorkspaceTeamsInstallation(deps.db, grant.workspaceId);
     if (i)
@@ -121,7 +127,7 @@ export function registerTeamsBotRoutes(app: Hono, deps: ApiRouteDeps): void {
     return c.json({ ok: true });
   });
   app.delete(`${ROOT}/link`, async (c) => {
-    await browserHuman(c, deps);
+    await requireTeamsRemover(c, deps);
     const grant = await requireAccessGrant(c, deps, c.req.param("workspaceId"), "sessions:read");
     const i = await getWorkspaceTeamsInstallation(deps.db, grant.workspaceId);
     if (i) await removeTeamsLink(deps.db, i, grant.subjectId);

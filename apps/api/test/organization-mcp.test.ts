@@ -301,26 +301,21 @@ describe("organization MCP action catalog", () => {
         "POST /v1/workspaces/:workspaceId/identity-links/:linkId",
         "GET /v1/workspaces/:workspaceId/identity-links/:linkId/:operation",
         "POST /v1/workspaces/:workspaceId/identity-links/:linkId/:operation",
-        // The personal Antigravity OAuth flow is bound to the owner's browser session.
-        "GET /v1/workspaces/:workspaceId/antigravity/accounts",
+        // The Google sign-in is bound to the owner's browser session.
         "POST /v1/workspaces/:workspaceId/antigravity/connect/start",
         "POST /v1/workspaces/:workspaceId/antigravity/connect/complete",
-        "PATCH /v1/workspaces/:workspaceId/antigravity/accounts/:accountId",
-        "PATCH /v1/workspaces/:workspaceId/antigravity/accounts/:accountId/allocator",
-        "DELETE /v1/workspaces/:workspaceId/antigravity/accounts/:accountId",
         // Teams setup and account linking require the person's verified browser.
         "PUT /v1/workspaces/:workspaceId/integrations/teams/bot",
         "POST /v1/workspaces/:workspaceId/integrations/teams/bot/microsoft-sign-in",
-        "DELETE /v1/workspaces/:workspaceId/integrations/teams/bot",
         "POST /v1/workspaces/:workspaceId/integrations/teams/link",
         "POST /v1/workspaces/:workspaceId/integrations/teams/link/microsoft-sign-in",
-        "DELETE /v1/workspaces/:workspaceId/integrations/teams/link",
         // a task's usage limit bounds agent spending; agents never change it.
         "PUT /v1/workspaces/:workspaceId/sessions/:sessionId/usage-limit",
         // The web app's confirmation step: an agent redeems a reset in one call.
         "POST /v1/organizations/:organizationId/codex/accounts/:accountId/reset-credits/prepare",
         "POST /v1/workspaces/:workspaceId/codex/accounts/:accountId/reset-credits/prepare",
-        // A person's own instructions: agents change them under the Instructions learning mode.
+        // A person's own instructions: agents change them under the Instructions learning
+        // mode, and the shared decision route can accept a suggestion for them.
         "PUT /v1/workspaces/:workspaceId/personal-instructions",
         "POST /v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/:action",
       ].sort(),

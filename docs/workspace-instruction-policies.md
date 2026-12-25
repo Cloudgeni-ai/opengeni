@@ -453,10 +453,12 @@ pending suggestion with Apply and Dismiss (on the card and on the Personal
 tab; a suggestion made against text that changed since is shown as
 superseded), Off saves nothing and is reported as not saved, never turned into
 a Skill. The HTTP write routes need `sessions:create` and refuse agent tokens,
-so agents change the text only through those tools. Undo restores the
-replaced text as a new revision while the change is still current. Existing
-personal preference Skills are not moved; a person can ask the agent to move
-one.
+so agents write the text only through those tools. An agent acting as the
+person can also undo the latest change or dismiss a suggestion, as app actions
+that ask in the chat first; accepting a suggestion stays with the person. Undo
+restores the replaced text as a new revision while the change is still
+current. Existing personal preference Skills are not moved; a person can ask
+the agent to move one.
 
 ## Running chats keep their prompt
 

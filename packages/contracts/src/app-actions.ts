@@ -558,6 +558,29 @@ export function appActionConfirmationTitle(
         : `Turn off video for every chat in ${workspace}?`;
     }
     default: {
+      const inOther = path?.workspaceId === here.workspaceId ? "" : ` in ${workspace}`;
+      if (entry.path.includes("/antigravity/accounts/:accountId")) {
+        const account = named(
+          "accountId",
+          "your Google Antigravity account",
+          "your Google Antigravity account",
+        );
+        if (entry.method === "DELETE") return `Disconnect ${account}?`;
+        if (!entry.path.endsWith("/allocator")) return `Rename ${account}?`;
+        return body?.enabled === true
+          ? `Use ${account} for new work?`
+          : body?.enabled === false
+            ? `Stop using ${account} for new work?`
+            : `Change ${account}?`;
+      }
+      if (entry.path.endsWith("/integrations/teams/bot") && entry.method === "DELETE")
+        return `Disconnect the Teams bot from ${workspace}? It stops accepting work there; existing chats remain.`;
+      if (entry.path.endsWith("/integrations/teams/link") && entry.method === "DELETE")
+        return `Unlink your Teams account${inOther}? The bot stops accepting work as you until you link it again.`;
+      if (entry.path.endsWith("/personal-instructions/changes/:revisionId/undo"))
+        return `Undo the latest change to your personal instructions${inOther}?`;
+      if (entry.path.endsWith("/personal-instructions/changes/:revisionId/dismiss"))
+        return `Dismiss the suggested change to your personal instructions${inOther}?`;
       if (entry.path.endsWith("/codex/accounts/:accountId/reset-credits/redeem")) {
         const account = targets?.accountId ? targetLabel(targets.accountId) : undefined;
         return `Redeem a usage-limit reset for ${account ? `“${account}”` : "this ChatGPT account"}?`;
