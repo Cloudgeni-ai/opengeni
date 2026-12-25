@@ -427,6 +427,34 @@ describe("ordinary-session realtime context projection", () => {
     );
   });
 
+  test("fills the budget with an oversized newest message, however short its lines", () => {
+    const limit = CODEX_REALTIME_INITIAL_ITEMS_MAX_TOKENS * 4;
+    for (const line of ["", "a", "🙂", "item", "a much longer line of text ".repeat(20)]) {
+      // Shift the cut through every position of a line and its indent.
+      for (let shift = 0; shift < 8; shift += 1) {
+        const end = `${"z".repeat(shift)} the request`;
+        const projected = projectSessionRealtimeInitialItems([
+          {
+            position: 0,
+            item: {
+              type: "message",
+              role: "user",
+              content: `${`${line}\n`.repeat(40_000)}${end}`,
+            },
+          },
+        ]);
+        const bytes = Buffer.byteLength(projected[0]!.text);
+        expect(bytes).toBeLessThanOrEqual(limit);
+        expect(bytes).toBeGreaterThan(limit - 4);
+        const [first, ...rest] = chatTranscript(projected)!.split("\n");
+        expect(first).toBe("USER: …[earlier content truncated]");
+        expect(rest.every((part) => part.startsWith("  "))).toBe(true);
+        expect(rest.at(-1)).toBe(`  ${end}`);
+        expect(projected[0]!.text).not.toContain("�");
+      }
+    }
+  });
+
   test("chat text cannot end the transcript or pose as another message", () => {
     const projected = projectSessionRealtimeInitialItems([
       {

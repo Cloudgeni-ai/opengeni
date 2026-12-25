@@ -601,6 +601,11 @@ export type SocialAccess = {
   bundle: SocialCredentialBundle;
   /** The stored form of `bundle`, to tell whether the connection still holds it. */
   credentialEncrypted: string;
+  /**
+   * The access token was due for a refresh the provider could not do right
+   * now. If it is refused, the refresh token may still work.
+   */
+  refreshPending?: true;
 };
 
 /**
@@ -669,6 +674,7 @@ export async function freshSocialAccessToken(
           connection: loaded.connection,
           bundle,
           credentialEncrypted: loaded.credentialEncrypted,
+          refreshPending: true,
         };
       }
       // The stored grant may be fine. Fail this call without poisoning
