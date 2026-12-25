@@ -415,7 +415,9 @@ export function DecisionCardView(props: DecisionCardViewProps) {
             <Animated.View style={[{ flex: 1 }, dimmed]}>
               {asks ? (
                 <>
-                  <InPlace style={{ paddingHorizontal: 20, paddingTop: 18 }}>{top}</InPlace>
+                  <InPlace style={{ paddingHorizontal: 20, paddingTop: 18, paddingBottom: 8 }}>
+                    {top}
+                  </InPlace>
                   <DecisionCardRequest
                     card={card}
                     attempt={props.attempt}

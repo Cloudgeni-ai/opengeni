@@ -171,6 +171,15 @@ test("a choice's whole text stands on its card, and picking it moves nothing but
   for (const radio of card().querySelectorAll<HTMLElement>("input[type=radio]")) {
     expect(radio.closest("[class~=relative]")?.className).toContain("overflow-y-auto");
   }
+  // Scrolled, what is gone above ends at a line under the chat's name.
+  const asked = card().querySelector<HTMLElement>("[data-human-input-request]")!;
+  const line = () => asked.parentElement!.className.includes("border-og-border");
+  expect(line()).toBe(false);
+  await actRun(() => {
+    asked.scrollTop = 40;
+    asked.dispatchEvent(new Event("scroll"));
+  });
+  expect(line()).toBe(true);
 });
 
 test("Undo brings the question back as it was, and nothing is sent", async () => {

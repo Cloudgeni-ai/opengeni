@@ -116,7 +116,7 @@ function RequestMiddle(props: {
     <div
       aria-busy={state === "loading" ? "true" : undefined}
       className={cn(
-        "flex min-h-0 flex-1 flex-col items-start gap-3.5 overflow-y-auto overscroll-contain pt-3.5 pb-5 group-data-below/page:overflow-y-hidden",
+        "flex min-h-0 flex-1 flex-col items-start gap-3.5 overflow-y-auto overscroll-contain pt-1.5 pb-5 group-data-below/page:overflow-y-hidden",
         wide ? "px-7" : "px-5",
       )}
     >
@@ -213,7 +213,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   const caught = useRef<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [ready, setReady] = useState(false);
-  const more = useMoreBelow(useCallback(() => scroller.current, []));
+  const { more } = useMoreBelow(useCallback(() => scroller.current, []));
   const asks = answeredOnCard(card);
   const only = useOnlyInPlace(inPlace);
   const round = card.request?.round;
@@ -386,7 +386,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
       >
         {asks ? (
           <>
-            <div className={cn("shrink-0", wide ? "px-7 pt-6" : "px-5 pt-[18px]")}>{who}</div>
+            <div className={cn("shrink-0 pb-2", wide ? "px-7 pt-6" : "px-5 pt-[18px]")}>{who}</div>
             <RequestMiddle card={card} attempt={props.attempt} onMove={props.onRequestMove} />
           </>
         ) : (
