@@ -29,6 +29,9 @@ export type MisreadValues = ReadonlyMap<string, MisreadValue>;
 /** The opaque feature of a workbook with formulas the editable model cannot hold. */
 export const UNSUPPORTED_FORMULAS = "unsupported-formulas";
 
+/** The opaque feature of a workbook with input rules the reader cannot keep as they are. */
+export const UNSUPPORTED_INPUT_RULES = "unsupported-input-rules";
+
 export type XmlInspection = {
   attributes: number;
   elements: number;
@@ -53,6 +56,8 @@ export type XmlInspection = {
   printNames: boolean;
   comments: LegacyCommentRecord[];
   misreadValues: MisreadValues;
+  /** The part as ExcelJS has to be given it, if it would misread the part as it is. */
+  readerXml?: string;
   relationships: InspectedRelationship[];
   contentTypes: ContentTypeDeclaration[];
   opaqueFeatures: string[];
