@@ -246,6 +246,36 @@ phone. The line opens the card while it still waits for the person reading it.
 One setting: a workspace admin turns cards on under the workspace's General
 settings.
 
+## A middle the agent draws itself
+
+`html` on a card is the agent's own HTML fragment, shown in place of `body`:
+picking several of many, setting an amount, reading a chart, changing a text,
+comparing drawings. The system still draws everything around it: who asks, the
+title, the buttons, the swipe, speech, Later and Undo. `body` has to say the same
+in words; it shows where the HTML can't be drawn or breaks.
+
+- **The page** is the one an inline visualization gets (`inlineHtmlDocument`), in
+  the same sandbox and without site tools. `decisionCardHtmlDocument` adds the
+  card's colors, text size and one script. The next card's page loads before it
+  is reached.
+- **Controls only fill in the answer.** Each named control's value goes with a yes
+  or a choice as `fields`, and in words as `fieldsSaid`, which the person reads
+  above the buttons first. With their own words the values go only when the person
+  changed something, and the panel says so. A no takes none. A yes waits until the
+  controls are there and valid. Nothing in the page can answer the card.
+- **The agent's scripts can't answer for the person.** The page's own script runs
+  first, removes itself, and passes on only what the browser marks as the
+  person's own (`isTrusted`). What it tells about a finger or a key carries a
+  value the card made for this page, which no later script can read.
+- **A finger** on a control moves that; anywhere else on the page it moves the
+  card. In a browser the page passes the drag on. In the phone app the card hears
+  it itself, and the page tells it where the controls are.
+- **What the person set** stays on the device until the card is finished, like
+  words they wrote, and belongs to that version of the card.
+- **The phone app** needs `react-native-webview` for it: pass
+  `renderDecisionCardHtml` from `@opengeni/react-native/decision-cards/html` to
+  the deck as `renderHtml`. Without it, the words show.
+
 ## The agent's tool
 
 `decision_card` has five actions: `post`, `priority`, `withdraw`, `list` and

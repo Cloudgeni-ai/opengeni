@@ -1484,8 +1484,40 @@ describe("a card whose middle the agent drew, on a phone", () => {
     expect(text()).toContain(DEPOSIT);
     await tap("No deposit");
     await flush(6_000);
-    // They had changed something, so the agent hears of that too.
-    expect(fixture.answers[0]).toMatchObject({ answer: "no", fields: { deposit: "" } });
+    expect(fixture.answers[0]).toMatchObject({ answer: "no" });
+    expect(fixture.answers[0]!.fields).toBeUndefined();
+  });
+
+  test("their own words take along what they changed, and say so before they are sent", async () => {
+    await open("drawn-deposit");
+    await tell(share("30", "45,000 (30%)", false));
+    await tap("Say what you want");
+    expect(text()).not.toContain("Goes with your answer");
+    await tell(share("40", "60,000 (40%)"));
+    expect(text()).toContain("Goes with your answer: Deposit 60,000 (40%)");
+    await actRun(() => typed!("Only if they sign this week"));
+    await tap("Send");
+    await flush(6_000);
+    expect(fixture.answers).toEqual([
+      expect.objectContaining({
+        answer: "words",
+        text: "Only if they sign this week",
+        fields: { deposit: "40" },
+        fieldsSaid: "Deposit 60,000 (40%)",
+      }),
+    ]);
+  });
+
+  test("while they write in the page, the buttons make room for the keyboard", async () => {
+    await open("drawn-deposit");
+    await tell(share("30", "45,000 (30%)", false));
+    await tell({ type: "opengeni.card.caret", at: [60, 80] });
+    expect(button("Use this")).toBeDefined();
+    await setKeyboard({ screenY: 508, height: 336 });
+    expect(button("Use this")).toBeUndefined();
+    await setKeyboard(undefined);
+    await tell({ type: "opengeni.card.caret", at: null });
+    expect(button("Use this")!.disabled).toBe(false);
   });
 
   test("a finger on a control moves that, and beside it the card", async () => {

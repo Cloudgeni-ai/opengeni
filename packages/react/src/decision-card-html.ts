@@ -146,6 +146,7 @@ const fit=()=>{
 let high=0;
 const tall=()=>{if(!native)return;const now=Math.ceil(root.getBoundingClientRect().height);if(now!==high){high=now;tell({type:'opengeni.card.height',height:now})}};
 if(native)addEventListener('message',e=>{if(e.data?.type==='opengeni.preview.failed')tell(e.data)});
+let wide=innerWidth;addEventListener('resize',()=>{if(root&&innerWidth!==wide){wide=innerWidth;fit()}});
 addEventListener('DOMContentLoaded',()=>{
   root=document.body;
   if(SAVED)restore();

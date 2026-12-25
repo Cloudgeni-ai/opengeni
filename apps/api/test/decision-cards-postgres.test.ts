@@ -1581,6 +1581,35 @@ describe("a card that says what its agent goes on with", () => {
     expect((await answer(release, cardId, { answer: "choice", choiceId: "s" })).status).toBe(409);
   });
 
+  test("what the controls in a card's own HTML say goes along with the answer", async () => {
+    const { agent, stack, answer } = await team();
+    const sales = await agent();
+    const html = '<label>Deposit <input type="range" name="deposit" value="30"></label>';
+    const post = (key: string, over: Record<string, unknown>) =>
+      sales.tool({ action: "post", key, card: card("How much up front?", over) });
+    await expect(post("words", { html, body: "" })).rejects.toThrow("Say in body what html shows");
+    const { cardId } = await post("deposit", { html, body: "I suggest 30%." });
+    expect((await stack())[0]).toMatchObject({ id: cardId, html, body: "I suggest 30%." });
+
+    const filled = { fields: { deposit: "40", who: ["a", "b"] }, fieldsSaid: "Deposit 40%" };
+    const tooMany = Object.fromEntries(Array.from({ length: 61 }, (_, at) => [`f${at}`, "1"]));
+    const refused = await answer(sales, cardId, { answer: "yes", fields: tooMany });
+    expect(refused.status).toBe(422);
+    const given = { answer: "yes", text: "If they sign now.", ...filled };
+    expect((await answer(sales, cardId, given)).status).toBe(200);
+    const [message] = await sales.messages();
+    expect(message!.payload).toMatchObject({
+      text: expect.stringMatching(/\n\nDeposit 40%\n\nIf they sign now\.$/u),
+      modelContext: expect.stringContaining(
+        'The card\'s own controls said {"deposit":"40","who":["a","b"]}.',
+      ),
+    });
+
+    const plain = await post("plain", {});
+    expect((await stack()).find((each) => each.id === plain.cardId)).toMatchObject({ html: null });
+    expect((await answer(sales, plain.cardId, { answer: "yes", ...filled })).status).toBe(422);
+  });
+
   test("a time is refused while nothing here can keep it", async () => {
     const { agent, stack } = await team();
     const release = await agent();

@@ -14306,6 +14306,12 @@
         "$.choiceId": "string?",
         "$.dictationRecordingIds": "array?",
         "$.dictationRecordingIds[]": "string",
+        "$.fields": "object?",
+        "$.fields{}": "union=[\"0\",\"1\"]",
+        "$.fields{}|0": "string",
+        "$.fields{}|1": "array",
+        "$.fields{}|1[]": "string",
+        "$.fieldsSaid": "string?",
         "$.revision": "integer!",
         "$.text": "string?",
         "$.timeZone": "string?"
@@ -21148,6 +21154,7 @@
         "$.facts[].label": "string!",
         "$.facts[].value": "string!",
         "$.failed": "boolean!",
+        "$.html": "string? null",
         "$.id": "string!",
         "$.ifYouWait": "string? null",
         "$.kind": "ref(DecisionCardKind)!",
@@ -48037,6 +48044,10 @@
       "decisionCardCouldntWords": "value",
       "decisionCardEarlierAnswer": "value",
       "decisionCardEarlierWords": "value",
+      "decisionCardFill": "value",
+      "DecisionCardFill": "type",
+      "DecisionCardFilled": "type",
+      "decisionCardHeldBack": "value",
       "DecisionCardInstead": "type",
       "decisionCardLastWords": "value",
       "DecisionCardLost": "type",
@@ -48068,6 +48079,7 @@
       "DecisionStackStore": "value",
       "entriesBesideCards": "value",
       "nextDecisionCard": "value",
+      "readDecisionCardControls": "value",
       "UnsentDecisionCardMove": "type"
     },
     "@opengeni/react/desktop": {
@@ -48507,6 +48519,8 @@
       "withDistinctLabels": "value"
     },
     "@opengeni/react/native-previews": {
+      "DecisionCardHtmlColors": "type",
+      "decisionCardHtmlDocument": "value",
       "inlineHtmlDocument": "value",
       "interactivePreviewKind": "value",
       "InteractivePreviewKind": "type",

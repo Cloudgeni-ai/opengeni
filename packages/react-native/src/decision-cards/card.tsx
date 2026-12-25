@@ -329,12 +329,12 @@ export function DecisionCardView(props: DecisionCardViewProps) {
         if (!touch || holds.value.length === 0) return;
         const at = measure(frame);
         if (!at) return;
-        const left = touch.absoluteX - at.pageX;
-        const top = touch.absoluteY - at.pageY;
-        const held = holds.value.some(
-          (hold) => left >= hold[0] && top >= hold[1] && left <= hold[2] && top <= hold[3],
+        const across = touch.absoluteX - at.pageX;
+        const down = touch.absoluteY - at.pageY;
+        const onControl = holds.value.some(
+          (area) => across >= area[0] && down >= area[1] && across <= area[2] && down <= area[3],
         );
-        if (held) manager.fail();
+        if (onControl) manager.fail();
       });
     }
     return gesture
