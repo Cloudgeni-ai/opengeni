@@ -123,9 +123,11 @@ it also signs in from Bitwarden's own apps and browser extension.
 - **New ones.** With such a vault chosen under
   [Where new secrets go](secrets.md#agent-tools), a passkey registered in
   an agent's browser is added to the only login for the same site and account,
-  if that login has no passkey yet, else to a new login. Opengeni reads it back
-  before it counts as saved. If the vault refuses it or can't be reached, the
-  passkey stays in the person's Private vault with the reason.
+  if that login has no passkey yet and doesn't need approval before each use,
+  else to a new login. It is saved in the person's Private vault first, and
+  archived there only after it has been read back from the chosen vault. If that
+  vault refuses it or can't be reached, it stays in Private with the reason. If
+  the turn ends halfway, it can be in both places; **Move** then puts that right.
 - **Existing ones.** **Move** takes a passkey from an Opengeni vault to a
   connected one with the same credential ID, user handle and sign count. The
   original is archived only after the copy has been read back. A passkey can't

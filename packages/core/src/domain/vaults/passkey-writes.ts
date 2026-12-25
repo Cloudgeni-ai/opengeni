@@ -1,4 +1,10 @@
-import { VaultError, type VaultRow } from "@opengeni/db";
+import {
+  getProviderVaultItemRef,
+  isVaultError,
+  listItemsNeedingApproval,
+  VaultError,
+  type VaultRow,
+} from "@opengeni/db";
 import type { ProviderPasskey, VaultProvider } from "@opengeni/vaults";
 import {
   assertProviderVaultWritable,
@@ -37,6 +43,36 @@ export async function passkeyVaultProvider(
 }
 
 /**
+ * Logins that ask a person before each use, as the vault's provider names them.
+ * A browser never loads a passkey from one, so a new passkey there would be out
+ * of reach at once.
+ */
+async function loginsThatAsk(deps: ProviderWriteDeps, vault: VaultRow): Promise<string[]> {
+  const scope = deps.context.kind === "principal" ? deps.context.principal : deps.context;
+  const itemIds = await listItemsNeedingApproval(
+    deps.db,
+    { accountId: scope.accountId, workspaceId: scope.workspaceId },
+    vault.id,
+  );
+  const refs = await Promise.all(
+    itemIds.map(async (itemId) => {
+      try {
+        const ref = await getProviderVaultItemRef(deps.db, deps.context, {
+          vaultId: vault.id,
+          itemId,
+        });
+        return [ref.providerItemRef];
+      } catch (error) {
+        // The rule outlived its item.
+        if (isVaultError(error) && error.code === "vault_item_not_found") return [];
+        throw error;
+      }
+    }),
+  );
+  return refs.flat();
+}
+
+/**
  * Keeps a passkey in a connected vault and reads it back from there, so that a
  * caller holding the only other copy knows it may let go of it. Like every
  * provider write it is never retried: an unknown outcome is thrown as such.
@@ -72,12 +108,14 @@ export async function saveProviderPasskey(
     );
   }
   const vaultRef = vault.providerVaultRef ?? "";
+  const notOn = await loginsThatAsk(deps, vault);
   let itemRef: string;
   try {
     const saved = await provider.savePasskey(mutationContext(deps, vault), vaultRef, {
       passkey,
       name,
       websites,
+      ...(notOn.length > 0 ? { notOn } : {}),
     });
     itemRef = saved.externalItemId;
   } catch (error) {

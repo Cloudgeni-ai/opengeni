@@ -270,11 +270,17 @@ export interface VaultProvider {
    * unclear answer makes no second copy. A key the provider can't hold is
    * refused with `provider_conflict` before anything is written. Absent when
    * the provider can't store passkeys: they stay in Opengeni's own vaults.
+   * `notOn` names items that never take a new passkey, whatever they match.
    */
   savePasskey?(
     ctx: VaultProviderContext,
     externalVaultId: string,
-    input: { passkey: ProviderPasskey; name: string; websites: string[] },
+    input: {
+      passkey: ProviderPasskey;
+      name: string;
+      websites: string[];
+      notOn?: readonly string[];
+    },
   ): Promise<{ externalItemId: string }>;
   writeItem(
     ctx: VaultProviderContext,

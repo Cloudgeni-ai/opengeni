@@ -417,7 +417,12 @@ export function createFakeVaultProvider(
           async savePasskey(
             ctx: VaultProviderContext,
             externalVaultId: string,
-            input: { passkey: ProviderPasskey; name: string; websites: string[] },
+            input: {
+              passkey: ProviderPasskey;
+              name: string;
+              websites: string[];
+              notOn?: readonly string[];
+            },
           ) {
             charge(
               ctx,
@@ -432,12 +437,14 @@ export function createFakeVaultProvider(
             );
             if (item) return { externalItemId: item.externalItemId };
             item = loginForPasskey(
-              logins.map((login) => ({
-                websites: login.websites,
-                username: login.fields.find(({ name }) => name === "username")?.value ?? null,
-                hasPasskey: login.passkeys.length > 0,
-                login,
-              })),
+              logins
+                .filter(({ externalItemId }) => !input.notOn?.includes(externalItemId))
+                .map((login) => ({
+                  websites: login.websites,
+                  username: login.fields.find(({ name }) => name === "username")?.value ?? null,
+                  hasPasskey: login.passkeys.length > 0,
+                  login,
+                })),
               passkey,
             )?.login;
             if (!item) {

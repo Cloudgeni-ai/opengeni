@@ -917,11 +917,13 @@ settings can make the same choice for you:
 - An answer to a secret question that goes to Only me is saved there too.
 - A passkey a page registers in an agent's browser is saved there too, when
   Opengeni can save passkeys in that vault (Bitwarden and Vaultwarden): on the
-  only login for the same site and account if it has no passkey yet, else as a
-  new login. The site already counts on the passkey by then, so when the vault
-  can't take it, it is kept in the person's Private vault instead. The agent is
-  told, and the item's page says why. **Move** puts it in the chosen vault
-  later. With any other connected vault, new passkeys go to Private as before.
+  only login for the same site and account if it has no passkey yet and doesn't
+  need approval before each use, else as a new login. The site already counts on
+  the passkey by then, so it is saved in the person's Private vault first and
+  archived there once the chosen vault has it. When that vault can't take it, it
+  stays in Private, the agent is told, and the item's page says why. **Move**
+  puts it in the chosen vault later. With any other connected vault, new
+  passkeys go to Private as before.
 
 With `secrets:personal` alone, `secret_save` also stores a value in the task
 vault, and changes there only what the same person saved. A save that has no

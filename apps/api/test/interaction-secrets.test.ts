@@ -749,6 +749,30 @@ describe("syncBrowserPasskeys", () => {
       expect(client.requests.at(-1)!.acknowledgeEventIds).toEqual([registered.eventId]);
       expect(calls.filter((call) => call.startsWith("save:"))).toHaveLength(1);
     });
+
+    test("is finished by the next sync when its save was cut short", async () => {
+      const { store, calls } = fakeStore();
+      const { credential } = registered;
+      // Saved, but the API restarted before the event was acknowledged.
+      await store.saveRegistered(
+        { kind: "attempt" } as Parameters<typeof store.saveRegistered>[0],
+        { credential, origin: registered.origin },
+      );
+      const finished: string[] = [];
+      store.finishRegistered = async (_principal, { itemId }) => {
+        finished.push(itemId);
+        return { itemId: "88888888-8888-4888-8888-888888888889" };
+      };
+      store.keptHereNotice = async (_principal, itemId) => `on ${itemId}`;
+      const sync = syncWith(store, fakeClient([registered]));
+      expect(await sync()).toEqual({
+        saved: 1,
+        asserted: 0,
+        notices: [{ eventId: registered.eventId, text: "on 88888888-8888-4888-8888-888888888889" }],
+      });
+      expect(finished).toEqual(["88888888-8888-4888-8888-888888888888"]);
+      expect(calls.filter((call) => call.startsWith("save:"))).toHaveLength(1);
+    });
   });
 
   test("a refresh before an action leases again even within the renewal minute", async () => {

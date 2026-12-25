@@ -252,8 +252,8 @@ export interface VaultService {
   /**
    * Keeps a passkey an agent's browser registered in the connected vault the
    * person chose for new secrets. The site already knows the passkey, so a
-   * vault that can't take it is an answer here, never an error: the caller
-   * then keeps it in an Opengeni vault, with the reason.
+   * vault that can't take it is an answer here, never an error. The caller has
+   * it in an Opengeni vault first, and lets go of that copy only on `saved`.
    */
   savePasskeyInChosenVault(
     principal: SecretPrincipal,
@@ -1256,8 +1256,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
    * Where a save without a named vault goes: the connected vault the person
    * chose for new secrets, else the default vault. An item the default vault
    * already has stays there, so one name never means two items. A passkey is
-   * put in the chosen vault by `savePasskeyInChosenVault`; one saved here is
-   * one that vault could not take.
+   * saved here first, and put in the chosen vault by `savePasskeyInChosenVault`.
    */
   async function saveTarget(
     context: VaultDbContext,

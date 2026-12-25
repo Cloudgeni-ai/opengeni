@@ -1470,12 +1470,14 @@ export function createBitwardenVaultProvider(
       );
       if (holder) return { externalItemId: holder.meta.externalItemId };
       const login = loginForPasskey(
-        active.map(({ cipher, meta }) => ({
-          websites: meta.websites,
-          username: meta.username ?? null,
-          hasPasskey: (meta.passkeys?.length ?? 0) > 0,
-          cipher,
-        })),
+        active
+          .filter(({ meta }) => !input.notOn?.includes(meta.externalItemId))
+          .map(({ cipher, meta }) => ({
+            websites: meta.websites,
+            username: meta.username ?? null,
+            hasPasskey: (meta.passkeys?.length ?? 0) > 0,
+            cipher,
+          })),
         passkey,
       );
       const { userId } = await account(ctx);

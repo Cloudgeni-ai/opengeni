@@ -145,6 +145,22 @@ describe("saving a passkey in Bitwarden", () => {
     expect(await read(id)).toEqual([saved]);
   });
 
+  test("makes a new login when the one that fits is not to take it", async () => {
+    const { fake, provider, read, item } = await setup();
+    const id = fake.addCipher(fake.login("Shop", SHOP));
+    const before = structuredClone(fake.ciphers.get(id)!);
+    const saved = passkey();
+    const input = { passkey: saved, name: "shop.test passkey", websites: ["https://shop.test"] };
+    const { externalItemId } = await provider.savePasskey!(context(), PERSONAL_VAULT_ID, {
+      ...input,
+      notOn: [id],
+    });
+    expect(externalItemId).not.toBe(id);
+    expect(await read(externalItemId)).toEqual([saved]);
+    expect(await item(externalItemId)).toMatchObject({ name: "shop.test passkey" });
+    expect(fake.ciphers.get(id)).toEqual(before);
+  });
+
   test("saving the same passkey again makes no second copy", async () => {
     const { save, read, writes } = await setup();
     const saved = passkey();

@@ -69,6 +69,17 @@ export interface InteractionPasskeyStore {
     principal: AttemptSecretPrincipal,
     input: { credential: BrowserPasskeyCredentialMaterial; origin: string | null },
   ): Promise<{ itemId: string | null }>;
+  /** Finish a save that stopped halfway, as when the API restarted: the
+   * passkey is on `itemId`, but may still belong in the vault the person chose.
+   * Answers with the item it is on now, like `saveRegistered`. */
+  finishRegistered?(
+    principal: AttemptSecretPrincipal,
+    input: {
+      credential: BrowserPasskeyCredentialMaterial;
+      origin: string | null;
+      itemId: string;
+    },
+  ): Promise<{ itemId: string | null }>;
   /** What to tell the agent about a passkey saved elsewhere than in the vault
    * the person chose for new secrets; null when there is nothing to tell. */
   keptHereNotice?(principal: AttemptSecretPrincipal, itemId: string): Promise<string | null>;
@@ -538,17 +549,23 @@ async function syncBrowserPasskeysNow(input: PasskeySyncInput): Promise<PasskeyS
             continue;
           }
           const key = credentialIdKey(event.credential.credentialId);
-          let itemId = itemByCredential.get(key) ?? null;
-          if (itemId === null) {
-            const result = await store.saveRegistered(principal, {
-              credential: event.credential,
-              origin: event.origin,
-            });
+          const { credential, origin } = event;
+          const loadedFrom = itemByCredential.get(key) ?? null;
+          let itemId = loadedFrom;
+          if (loadedFrom === null) {
+            ({ itemId } = await store.saveRegistered(principal, { credential, origin }));
+          } else if (store.finishRegistered) {
+            ({ itemId } = await store.finishRegistered(principal, {
+              credential,
+              origin,
+              itemId: loadedFrom,
+            }));
+          }
+          if (itemId === null || itemId !== loadedFrom) {
             saved += 1;
             // Saved, but in no set the browser could load yet: it keeps the
             // passkey itself for as long as the event is not acknowledged.
-            if (result.itemId === null) continue;
-            itemId = result.itemId;
+            if (itemId === null) continue;
             itemByCredential.set(key, itemId);
           }
           if (!input.told?.includes(event.eventId)) {
