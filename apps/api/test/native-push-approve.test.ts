@@ -11,6 +11,7 @@ import {
   nativePushCategory,
   nativePushData,
   nativePushInterruptionLevel,
+  REQUEST_ALREADY_ANSWERED,
   type NativePushPayload,
 } from "../src/native-push-dispatch";
 
@@ -59,7 +60,12 @@ const review = {
 /** Drains these pushes and returns what each phone's sender was given. */
 async function drain(
   claimed: ClaimedNativePushDelivery[],
-  reads: { pause?: () => Promise<unknown>; review?: () => Promise<unknown> } = {},
+  reads: {
+    pause?: () => Promise<unknown>;
+    review?: () => Promise<unknown>;
+    alert?: () => Promise<boolean>;
+    waits?: () => Promise<boolean>;
+  } = {},
 ) {
   const pause = spyOn(db, "listPauseApprovals").mockImplementation(
     (reads.pause ?? (async () => ({ accountId: "account", approvalIds: ["call-1"] }))) as never,
@@ -67,26 +73,36 @@ async function drain(
   const saved = spyOn(db, "getToolActionReview").mockImplementation(
     (reads.review ?? (async () => review)) as never,
   );
+  const waits = spyOn(db, "requestStillWaits").mockImplementation(
+    reads.waits ?? (async () => true),
+  );
+  const settle = spyOn(db, "settleNativePushDelivery").mockResolvedValue(undefined as never);
   spies.push(
     pause,
     saved,
+    waits,
+    settle,
     spyOn(db, "claimNativePushDeliveries").mockResolvedValue(claimed),
-    spyOn(db, "requestAlertStands").mockResolvedValue(true),
-    spyOn(db, "settleNativePushDelivery").mockResolvedValue(undefined as never),
+    spyOn(db, "requestAlertStands").mockImplementation(reads.alert ?? (async () => true)),
   );
   const sent = new Map<string, NativePushPayload>();
   const sender = async (push: ClaimedNativePushDelivery) => {
     sent.set(push.deliveryId, push.payload);
     return { outcome: "delivered" as const };
   };
+  const warned: unknown[] = [];
   await drainNativePushDeliveries({
     db: {} as Database,
+    observability: { warn: (...said: unknown[]) => void warned.push(said) } as never,
     settings: testSettings(),
     senders: { ios: sender, android: sender },
     approveCheckMs: 50,
   });
-  const categories = claimed.map(({ deliveryId }) => nativePushCategory(sent.get(deliveryId)!));
-  return { sent, pause, saved, categories };
+  const categories = claimed.map(({ deliveryId }) => {
+    const payload = sent.get(deliveryId);
+    return payload ? nativePushCategory(payload) : "not sent";
+  });
+  return { sent, pause, saved, waits, settle, warned, categories };
 }
 
 test("a push offers Approve only when the shared rule lets its approval be given unseen", async () => {
@@ -118,6 +134,40 @@ test("a push whose approval can't be read, or not in time, is still sent, withou
   const older = approvalPush(1);
   delete older.payload.sequence;
   expect((await drain([older])).categories).toEqual([undefined]);
+});
+
+test("a push that can't learn in time whether to alert goes out, without Approve", async () => {
+  const never = () => new Promise<never>(() => {});
+  const failed = async () => {
+    throw new Error("down");
+  };
+  const question = approvalPush(2, { eventType: "session.humanInput.requested" });
+  for (const waits of [async () => true, failed, never]) {
+    const { categories, pause } = await drain([approvalPush(1), question], { alert: never, waits });
+    expect(categories).toEqual([undefined, "og.question"]);
+    // Its Approve is gone already, so nothing more is waited for.
+    expect(pause).not.toHaveBeenCalled();
+    for (const spy of spies.splice(0)) spy.mockRestore();
+  }
+  // One that fails at once is sent as before.
+  expect((await drain([approvalPush(1)], { alert: failed })).categories).toEqual(["og.approval"]);
+});
+
+test("a request answered while its alert was checked is not pushed", async () => {
+  const never = () => new Promise<never>(() => {});
+  const question = approvalPush(2, { eventType: "session.humanInput.requested" });
+  const { categories, settle, warned } = await drain([approvalPush(1), question], {
+    alert: never,
+    waits: async () => false,
+  });
+  expect(categories).toEqual(["not sent", "not sent"]);
+  expect(settle).toHaveBeenCalledTimes(2);
+  for (const [, said] of settle.mock.calls)
+    expect(said).toMatchObject({ outcome: "failed", error: REQUEST_ALREADY_ANSWERED });
+  expect(warned).toEqual([]);
+  for (const spy of spies.splice(0)) spy.mockRestore();
+  // An alert checked in time costs no second look.
+  expect((await drain([approvalPush(1)])).waits).not.toHaveBeenCalled();
 });
 
 test("a person's phones share one check, and only an iPhone approval needs one", async () => {

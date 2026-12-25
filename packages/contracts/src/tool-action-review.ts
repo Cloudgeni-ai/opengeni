@@ -527,6 +527,11 @@ export const ToolActionReview = /* @__PURE__ */ defineSchema(() =>
       editable: ToolReviewEditable.optional(),
       /** A person changed it before approving: the review shows their version. */
       edited: primitives.optionalBoolean,
+      /**
+       * Changes whom something reaches, or names people its rows leave out:
+       * only the full card offers Approve, never the inbox or a notification.
+       */
+      approveOnCard: primitives.optionalBoolean,
     })
     .strict(),
 );

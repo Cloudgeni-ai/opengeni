@@ -38,6 +38,7 @@ export {
   listStackRequests,
   readStackItems,
   requestAlertStands,
+  requestStillWaits,
   requestsInStack,
   setStackRequestPriorityInTransaction,
   updateStackRequest,
