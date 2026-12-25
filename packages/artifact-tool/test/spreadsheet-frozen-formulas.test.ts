@@ -293,6 +293,7 @@ describe("formulas an editable workbook cannot hold", () => {
       "'C:\\Files\\[Book.xlsx]Sheet1'!A1",
       "WEB<!-- -->SERVICE(A2)",
       "WEB</f><f>SERVICE(A2)",
+      'SUM(<![CDATA["]]>[1]Sheet1!A1<![CDATA["]]>)',
     ]) {
       await expect(
         SpreadsheetFile.importXlsx(await xlsx(row(1, `<c r="A1"><f>${formula}</f><v>1</v></c>`))),

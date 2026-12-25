@@ -166,7 +166,13 @@ export function inspectXml(
     if (cell?.result != null && stack.at(-1) === "v") cell.result += text;
   };
   parser.on("text", readText);
-  parser.on("cdata", readText);
+  parser.on("cdata", (text) => {
+    // ExcelJS skips it, so the formula it reads is not the one checked here.
+    if (activeFormula) {
+      throw securityError("Spreadsheet formula elements cannot use CDATA", "unsafe-xml", entryName);
+    }
+    readText(text);
+  });
   parser.on("opentag", (tag: SaxesTagNS) => {
     const localName = tag.local;
     if (activeFormula) {
