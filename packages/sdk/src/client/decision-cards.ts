@@ -14,13 +14,20 @@ export class DecisionCardsApi extends InboxApi {
    * their workspaces: waiting cards in order, then those answered lately.
    * With `requests`, also what waits on them in chats: questions, approvals,
    * accounts to connect and paused goals, each with `card.request` set.
+   * With `skillChanges` too, Skill changes agents made for them that wait for
+   * their approval: approve or decline one with `approveWorkspaceSkill` or
+   * `rejectWorkspaceSkill` and the reference in `card.request.skill`.
    */
   async listDecisionCards(
-    options: { requests?: boolean } = {},
+    options: { requests?: boolean; skillChanges?: boolean } = {},
   ): Promise<ListDecisionCardsResponse> {
     return await this.requestJson<ListDecisionCardsResponse>(
       "GET",
-      options.requests ? "/v1/decision-cards?requests=true" : "/v1/decision-cards",
+      options.requests
+        ? options.skillChanges
+          ? "/v1/decision-cards?requests=true&skillChanges=true"
+          : "/v1/decision-cards?requests=true"
+        : "/v1/decision-cards",
     );
   }
 

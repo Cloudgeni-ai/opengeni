@@ -1,18 +1,20 @@
-// Questions and approvals that stand among a person's decision cards
-// (docs/decision-cards.md). Their chat owns them: they are read there, answered
-// through its own routes, and only their place in the stack is the stack's.
+// Questions, approvals and Skill changes that stand among a person's decision
+// cards (docs/decision-cards.md). Their chat, or the Skill, owns them: they are read
+// there, answered through its own routes, and only their place in the stack is the
+// stack's.
 // No DOM and no React Native, so web, desktop and phone behave alike.
-import type {
-  DecisionCard,
-  DecisionCardRequest,
-  HumanInputQuestion,
-  HumanInputResponse,
-  McpElicitationAnswer,
-  OpenGeniClient,
-  SessionHumanInputRequest,
-  SubmitHumanInputResponseRequest,
-  ToolActionReview,
-  ToolReviewEdits,
+import {
+  OpenGeniApiError,
+  type DecisionCard,
+  type DecisionCardRequest,
+  type HumanInputQuestion,
+  type HumanInputResponse,
+  type McpElicitationAnswer,
+  type OpenGeniClient,
+  type SessionHumanInputRequest,
+  type SubmitHumanInputResponseRequest,
+  type ToolActionReview,
+  type ToolReviewEdits,
 } from "@opengeni/sdk";
 import { projectPendingApprovals, type PendingApproval } from "./approvals";
 import { choiceOffersOther, humanInputSaysNone } from "./human-input-model";
@@ -28,7 +30,32 @@ export type DecisionCardRequestsClient = Pick<
   | "getToolActionReview"
   | "sendApprovalDecision"
   | "listEventPage"
+> &
+  /** For Skill changes. A client without all three isn't sent any. */
+  Partial<
+    Pick<OpenGeniClient, "readWorkspaceSkill" | "approveWorkspaceSkill" | "rejectWorkspaceSkill">
+  >;
+
+type SkillClient = Required<
+  Pick<
+    DecisionCardRequestsClient,
+    "readWorkspaceSkill" | "approveWorkspaceSkill" | "rejectWorkspaceSkill"
+  >
 >;
+
+/** The exact version of a Skill that a change would put in use. */
+type SkillReviewReference = NonNullable<DecisionCardRequest["skill"]>;
+
+/** Whether this client can show a Skill change and settle it. */
+export function decidesSkillChanges<Client extends Partial<SkillClient>>(
+  client: Client,
+): client is Client & SkillClient {
+  return (
+    typeof client.readWorkspaceSkill === "function" &&
+    typeof client.approveWorkspaceSkill === "function" &&
+    typeof client.rejectWorkspaceSkill === "function"
+  );
+}
 
 /** A card in the stack whose record is a request in its chat. */
 export type RequestCard = DecisionCard & { request: DecisionCardRequest };
@@ -37,10 +64,82 @@ export function isRequestCard(card: DecisionCard): card is RequestCard {
   return Boolean(card.request);
 }
 
+/** Whether this item is answered on the card, as a question, an approval and a Skill change are. */
+export function answeredOnCard(card: DecisionCard): boolean {
+  const kind = card.request?.kind;
+  return kind === "question" || kind === "approval" || kind === "skill_change";
+}
+
 /** What a request asks, as its own chat shows it. */
 export type OpenDecisionCardRequest =
   | { kind: "question"; request: SessionHumanInputRequest }
   | { kind: "approval"; approval: PendingApproval };
+
+/** A Skill change as the question its own agent would have asked: the same form, one press each. */
+function skillChangeQuestion(card: RequestCard, skill: SkillReviewReference) {
+  const removal = Boolean(skill.removalOperationId);
+  const question: HumanInputQuestion = {
+    id: `skill:${skill.revisionId}`,
+    kind: "single_select",
+    confirm: true,
+    label: card.title,
+    prompt: card.body,
+    options: [
+      { id: "save", label: removal ? "Permanently delete" : "Save" },
+      { id: "skip", label: removal ? "Keep Skill" : "Don't save" },
+    ],
+    required: true,
+    allowOther: false,
+    skillReview: skill,
+  };
+  return {
+    id: card.id,
+    workspaceId: card.workspaceId,
+    sessionId: card.sessionId,
+    // It belongs to no turn: the agent went on without it.
+    turnId: card.id,
+    turnGeneration: 1,
+    creationAttemptId: card.id,
+    toolCallId: card.id,
+    status: "pending",
+    questions: [question],
+    allowSkip: false,
+    response: null,
+    respondedBy: null,
+    respondedAt: null,
+    expiresAt: null,
+    createdAt: card.createdAt,
+    updatedAt: card.updatedAt,
+  } satisfies SessionHumanInputRequest;
+}
+
+/** What became of one version of a Skill; null while it waits. */
+async function skillChangeOutcome(
+  client: DecisionCardRequestsClient,
+  workspaceId: string,
+  skill: SkillReviewReference,
+): Promise<DecisionCardRequestOutcome | null> {
+  if (!decidesSkillChanges(client)) return { kind: "gone" };
+  const decided = (decision: "approve" | "reject"): DecisionCardRequestOutcome => ({
+    kind: "answered",
+    by: null,
+    answer: { decision },
+  });
+  const removal = Boolean(skill.removalOperationId);
+  const now = await client
+    .readWorkspaceSkill(workspaceId, skill.skillId, skill.revisionId)
+    .catch((error: unknown) => {
+      if (error instanceof OpenGeniApiError && error.status === 404) return null;
+      throw error;
+    });
+  // Nothing of a deleted Skill is left, also not the suggestion to delete it.
+  if (!now) return removal ? decided("approve") : { kind: "gone" };
+  if (now.activeRevisionId === skill.revisionId) return decided("approve");
+  if (now.pendingRevisionIds.includes(skill.revisionId)) return null;
+  const replaced =
+    now.pendingRevisionIds.length > 0 || now.activeRevisionId !== skill.expectedRevisionId;
+  return replaced ? { kind: "gone" } : decided("reject");
+}
 
 /** Read a question or approval from its chat; null when it no longer waits. */
 export async function readDecisionCardRequest(
@@ -52,6 +151,11 @@ export async function readDecisionCardRequest(
   if (kind === "question") {
     const request = await client.getHumanInputRequest(workspaceId, sessionId, sourceKey);
     return request.status === "pending" ? { kind, request } : null;
+  }
+  if (kind === "skill_change" && card.request.skill) {
+    const { skill } = card.request;
+    const outcome = await skillChangeOutcome(client, workspaceId, skill);
+    return outcome ? null : { kind: "question", request: skillChangeQuestion(card, skill) };
   }
   if (kind !== "approval") return null;
   const { events } = await client.listEventPage(workspaceId, sessionId, {
@@ -106,6 +210,9 @@ export async function readDecisionCardRequestOutcome(
     if (request.status === "cancelled" || !request.response) return { kind: "gone" };
     const { questions, response, respondedBy: by } = request;
     return { kind: "answered", by, answer: { questions, response } };
+  }
+  if (kind === "skill_change" && at.request.skill) {
+    return await skillChangeOutcome(client, workspaceId, at.request.skill);
   }
   if (kind !== "approval") return { kind: "gone" };
   return approvalOutcome(await client.getToolActionReview(workspaceId, sessionId, sourceKey));
@@ -236,6 +343,10 @@ export function sentOnce(move: { kind: string; once?: boolean | undefined }): bo
   return move.kind === "approval" || move.once === true;
 }
 
+/** Whether an answer to a Skill change saves it, or deletes the Skill where that was suggested. */
+const savesSkill = ({ response }: Extract<RequestMove, { kind: "question" }>): boolean =>
+  response.outcome === "answered" && response.answers[0]?.values[0] === "save";
+
 /** Answer a request in its chat. False when an answer from elsewhere stands instead. */
 export async function sendRequestMove(
   client: DecisionCardRequestsClient,
@@ -244,7 +355,26 @@ export async function sendRequestMove(
   id: string,
 ): Promise<boolean> {
   const { workspaceId, sessionId } = at;
-  const { sourceKey } = at.request;
+  const { skill, sourceKey } = at.request;
+  if (skill) {
+    if (move.kind !== "question" || !decidesSkillChanges(client)) return false;
+    const save = savesSkill(move);
+    // The same id again gets the receipt of the first time.
+    const request = {
+      operationId: id,
+      revisionId: skill.revisionId,
+      expectedRevisionId: skill.expectedRevisionId,
+      expectedScopeVersion: skill.expectedScopeVersion,
+      ...(skill.removalOperationId ? { removalOperationId: skill.removalOperationId } : {}),
+      reason: `${save ? "Approve" : "Decline"} exact Skill revision from the person's stack`,
+    };
+    const receipt = save
+      ? await client.approveWorkspaceSkill(workspaceId, skill.skillId, request)
+      : await client.rejectWorkspaceSkill(workspaceId, skill.skillId, request);
+    return save
+      ? receipt.outcome === "applied" && receipt.decision !== "rejected"
+      : receipt.decision === "rejected";
+  }
   const event =
     move.kind === "question"
       ? await client.submitHumanInputResponse(workspaceId, sessionId, sourceKey, move.response, {
@@ -292,6 +422,7 @@ export function isOwnOutcome(
   const { answer, by } = outcome;
   // An edited version was never what they approved here: their own is told apart before this.
   if ("decision" in answer) {
+    if (move.kind === "question") return savesSkill(move) === (answer.decision === "approve");
     return move.kind === "approval" && move.decision === answer.decision && !answer.edited;
   }
   return (

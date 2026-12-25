@@ -45,6 +45,7 @@ import { disconnectAuditActor } from "../http/disconnect-audit-actor";
 import {
   organizationSkillPresence,
   requirePersonForOrganizationSkill,
+  withActingChat,
 } from "../http/person-present";
 
 /**
@@ -169,11 +170,11 @@ export function registerSkillContentRoutes(app: Hono, deps: ApiRouteDeps): void 
         deps,
         access,
         request,
-        {
+        withActingChat(c, access.grant, {
           kind: "human",
           principalKind: "human_session",
           subjectId: access.grant.subjectId,
-        },
+        }),
         { presence: organizationSkillPresence(c, access.grant) },
       ),
     );

@@ -1,4 +1,4 @@
-import type { AccessGrant, PreferenceRegistryScope } from "@opengeni/contracts";
+import type { AccessGrant, PreferenceRegistryScope, SkillActor } from "@opengeni/contracts";
 import { outsideAgentReach } from "@opengeni/core";
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
@@ -36,6 +36,18 @@ export function organizationSkillPresence(
   if (disconnectAuditActor(c, grant).source !== "agent" || outsideAgentReach(grant))
     return undefined;
   return presence.get(c.req.raw) ?? "absent";
+}
+
+/** Names the chat whose agent acts as this person, so what waits can be reviewed there. */
+export function withActingChat<Actor extends SkillActor>(
+  c: Context,
+  grant: AccessGrant,
+  actor: Actor,
+): Actor {
+  const { sessionId, source } = disconnectAuditActor(c, grant);
+  if (actor.kind !== "human" || source !== "agent" || !sessionId || outsideAgentReach(grant))
+    return actor;
+  return { ...actor, sessionId };
 }
 
 /**

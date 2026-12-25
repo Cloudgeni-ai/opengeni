@@ -81,6 +81,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/decision-cards/order.ts",
   "packages/db/src/decision-cards/read.ts",
   "packages/db/src/decision-cards/requests.ts",
+  "packages/db/src/decision-cards/skill-changes.ts",
   "packages/db/src/decision-cards/write.ts",
   "packages/db/src/editable-artifacts/actors.ts",
   "packages/db/src/editable-artifacts/audience.ts",

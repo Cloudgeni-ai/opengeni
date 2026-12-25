@@ -10,6 +10,7 @@ import {
 } from "@opengeni/core";
 import {
   appendSessionEvents,
+  applySkillLifecycle,
   applySessionTurnSettlement,
   claimSessionWorkForAttempt,
   createDb,
@@ -22,12 +23,14 @@ import {
   listDueDecisionCards,
   listInboxItems,
   listSessionEvents,
+  listSkillRecords,
   PERSONAL_WORKSPACE_EXTERNAL_SOURCE,
   registerNativePushDevice,
   requestAlertStands,
   requestStillWaits,
   resolveSessionAppActionAuthority,
   revokeSessionAdminAccess,
+  saveAgentLearningSettings,
   sessionToolFacts,
   setMemberNotificationsAllowed,
   setStackRequestPriorityInTransaction,
@@ -2927,5 +2930,387 @@ describe("the person's cards in their other workspaces", () => {
     const listed = await planner.tool({ action: "list", workspaceId: "all" });
     expect(listed).not.toHaveProperty("leftOut");
     expect(listed.stack).toHaveLength(4);
+  });
+});
+
+describe("Skill changes in the stack", () => {
+  type Team = Awaited<ReturnType<typeof team>>;
+  type Chat = Awaited<ReturnType<Team["agent"]>>;
+  const files = (body: string) => [
+    { path: "SKILL.md", content: `---\nname: packing\ndescription: Packing\n---\n${body}` },
+  ];
+  /** Ada's workspace asks before an agent's Skill change counts, and she may approve one. */
+  const reviewed = async () => {
+    const all = await team();
+    await saveAgentLearningSettings(
+      client.db,
+      {
+        accountId: all.accountId,
+        workspaceId: all.main,
+        actor: {
+          kind: "human",
+          principalKind: "human_session",
+          subjectId: all.ada,
+          writeScopes: ["workspace"],
+          settingsScopes: ["workspace"],
+          review: true,
+        },
+      },
+      {
+        scope: "workspace",
+        operationId: crypto.randomUUID(),
+        expectedVersion: 0,
+        settings: { knowledge: "automatic", instructions: "review_first", skills: "review_first" },
+      },
+    );
+    const may = async (subjectId: string, permissions: Permission[]) =>
+      await shared!.admin`update workspace_memberships
+        set permissions = ${shared!.admin.json(permissions)}
+        where workspace_id = ${all.main} and subject_id = ${subjectId}`;
+    await may(all.ada, [...PERSON, "documents:manage"]);
+    const scope = { accountId: all.accountId, workspaceId: all.main };
+    const read = async (path: string, subjectId = all.ada) => {
+      const listed = await all.http(subjectId, "GET", `/v1/decision-cards${path}`);
+      expect(listed.status).toBe(200);
+      return listed.json.cards as Record<string, any>[];
+    };
+    /** As the agent's own tools send it. */
+    const byAgent = async (chat: Chat, request: Record<string, unknown>) =>
+      await applySkillLifecycle(
+        client.db,
+        {
+          ...scope,
+          actor: {
+            kind: "agent",
+            sessionId: chat.session.id,
+            turnId: chat.turnId,
+            attemptId: chat.attemptId,
+            executionGeneration: 1,
+          },
+        },
+        { operationId: crypto.randomUUID(), reason: "Improve it", ...request },
+      );
+    const saved = {
+      operation: "save",
+      expectedRevisionId: null,
+      expectedScopeVersion: 1,
+      stableKey: "packing",
+      files: files("Use small boxes."),
+    };
+    /** A Skill in use, made by Ada herself. */
+    const skill = async (where: "workspace" | "organization" = "workspace") => {
+      const skillId = crypto.randomUUID();
+      const receipt = await applySkillLifecycle(
+        client.db,
+        { ...scope, actor: { kind: "human", subjectId: all.ada, principalKind: "human_session" } },
+        {
+          ...saved,
+          operationId: crypto.randomUUID(),
+          skillId,
+          scope: where,
+          stableKey: `packing-${skillId}`,
+          reason: "Create",
+        },
+      );
+      expect(receipt.outcome).toBe("applied");
+      return { skillId, expectedRevisionId: receipt.revisionId };
+    };
+    const change = async (
+      chat: Chat,
+      of: { skillId: string; expectedRevisionId: string | null },
+      body: string,
+    ) => {
+      const receipt = await byAgent(chat, { ...saved, ...of, files: files(body) });
+      expect(receipt.outcome).toBe("pending");
+      return receipt.revisionId;
+    };
+    const decide = async (how: "approve" | "reject", asked: Record<string, any>) => {
+      const { skillId, sourceOperationId: _source, ...version } = asked.request.skill;
+      return await all.http(
+        all.ada,
+        "POST",
+        `/v1/workspaces/${all.main}/skills/content/${skillId}/${how}`,
+        { ...version, operationId: crypto.randomUUID(), reason: "From the stack" },
+      );
+    };
+    const changes = async (subjectId = all.ada) =>
+      (await read("?requests=true&skillChanges=true", subjectId)).filter(
+        (each) => each.request?.kind === "skill_change",
+      );
+    return { ...all, scope, may, read, byAgent, skill, change, decide, changes };
+  };
+
+  test("one waits for whoever it was made for, only in a client that asks for them", async () => {
+    const { accountId, ada, bea, agent, change, changes, may, read, skill } = await reviewed();
+    const chat = await agent();
+    const of = await skill();
+    const revisionId = await change(chat, of, "Use large boxes.");
+    const [waits, ...others] = await changes();
+    expect(others).toEqual([]);
+    expect(waits).toMatchObject({
+      id: revisionId,
+      sessionId: chat.session.id,
+      kind: "decision",
+      state: "waiting",
+      priority: 2,
+      title: "Save the changes to “packing”?",
+      body: "An agent suggests them. Until you save, agents use the Skill as it is now.",
+      request: {
+        kind: "skill_change",
+        sourceKey: revisionId,
+        round: null,
+        skill: {
+          skillId: of.skillId,
+          revisionId,
+          expectedRevisionId: of.expectedRevisionId,
+          expectedScopeVersion: 1,
+        },
+      },
+    });
+    // An app from before them, and one that only asks for cards.
+    expect(await read("?requests=true")).toEqual([]);
+    expect(await read("")).toEqual([]);
+    expect(await read("?skillChanges=true")).toEqual([]);
+    // No inbox item, so no alert either, and the agent isn't told of it.
+    expect(await listInboxItems(client.db, { accountId, subjectId: ada })).toEqual([]);
+    expect((await chat.tool({ action: "list" })).stack).toEqual([]);
+
+    // A teammate who may approve it still isn't the one it was made for.
+    await may(bea, [...PERSON, "documents:manage"]);
+    expect(await changes(bea)).toEqual([]);
+    // Ada may no longer approve one herself.
+    await may(ada, PERSON);
+    expect(await changes()).toEqual([]);
+    await may(ada, [...PERSON, "documents:manage"]);
+    expect(await changes()).toHaveLength(1);
+    await shared!.admin`update workspaces set settings = '{"decisionCardsEnabled": false}'
+      where account_id = ${accountId}`;
+    expect(await changes()).toEqual([]);
+  });
+
+  test("saved, declined or replaced anywhere, it leaves the stack", async () => {
+    const { agent, byAgent, change, changes, decide, skill } = await reviewed();
+    const [chat, other] = [await agent(), await agent()];
+    const [kept, dropped] = [await skill(), await skill()];
+    await change(chat, kept, "Use large boxes.");
+    const newer = await change(other, kept, "Use crates.");
+    await change(chat, dropped, "Use bags.");
+    const both = await changes();
+    // Only the newest version of a Skill can be saved.
+    expect(both.map((each) => each.sessionId).sort()).toEqual(
+      [chat.session.id, other.session.id].sort(),
+    );
+    const replacing = both.find((each) => each.id === newer)!;
+    expect((await decide("approve", replacing)).json).toMatchObject({ outcome: "applied" });
+    expect((await changes()).map((each) => each.request.skill.skillId)).toEqual([dropped.skillId]);
+    const [declined] = await changes();
+    expect((await decide("reject", declined!)).json).toMatchObject({ decision: "rejected" });
+    expect(await changes()).toEqual([]);
+
+    // A new Skill, and one an agent wants to delete.
+    await change(chat, { skillId: crypto.randomUUID(), expectedRevisionId: null }, "New.");
+    await byAgent(chat, {
+      operation: "remove",
+      skillId: dropped.skillId,
+      expectedRevisionId: dropped.expectedRevisionId,
+      expectedScopeVersion: 1,
+    });
+    const last = await changes();
+    expect(last.map((each) => each.title).sort()).toEqual([
+      "Permanently delete the Skill “packing”?",
+      "Save the new Skill “packing”?",
+    ]);
+    for (const each of last) expect((await decide("approve", each)).status).toBe(200);
+    expect(await changes()).toEqual([]);
+  });
+
+  test("a Skill that is turned off, moved or replaced asks only what can be answered", async () => {
+    const { ada, agent, byAgent, change, changes, decide, http, main, skill } = await reviewed();
+    const chat = await agent();
+    type Made = Awaited<ReturnType<typeof skill>>;
+    const toSkill = async (of: Made, how: string, body: Record<string, unknown>) => {
+      const done = await http(
+        ada,
+        "POST",
+        `/v1/workspaces/${main}/preferences/${of.skillId}/${how}`,
+        {
+          expectedScopeVersion: 1,
+          reason: "Tidy up",
+          ...body,
+        },
+      );
+      expect(done.status).toBe(200);
+    };
+    const asItIs = (of: Made) => ({ expectedCurrentRevisionId: of.expectedRevisionId });
+    const deletion = async (of: Made) =>
+      expect(
+        (await byAgent(chat, { operation: "remove", ...of, expectedScopeVersion: 1 })).outcome,
+      ).toBe("pending");
+
+    // Turned off: the card says that Save turns it on again.
+    const off = await skill();
+    await change(chat, off, "Use large boxes.");
+    const [before] = await changes();
+    await toSkill(off, "deactivate", asItIs(off));
+    const [turnedOff] = await changes();
+    expect(turnedOff).toMatchObject({
+      title: "Save the changes to “packing” and turn it on?",
+      body: "An agent suggests them. The Skill is turned off, and no agent uses it until you save.",
+      request: { skill: { expectedRevisionId: null } },
+    });
+    // An answer to the card from before is refused.
+    expect((await decide("approve", before!)).status).toBe(409);
+    expect((await decide("approve", turnedOff!)).json).toMatchObject({ outcome: "applied" });
+    expect(await changes()).toEqual([]);
+
+    // A deletion was suggested for the Skill as it was then.
+    const [offLater, moved, replaced, by] = [
+      await skill(),
+      await skill(),
+      await skill(),
+      await skill(),
+    ];
+    for (const each of [offLater, moved]) await deletion(each);
+    await change(chat, replaced, "Use bags.");
+    expect(await changes()).toHaveLength(3);
+    await toSkill(offLater, "deactivate", asItIs(offLater));
+    await toSkill(moved, "scope", { scope: "user" });
+    await toSkill(replaced, "supersede", {
+      ...asItIs(replaced),
+      replacementPreferenceId: by.skillId,
+    });
+    expect(await changes()).toEqual([]);
+
+    // An edit of a Skill that moved can still be answered.
+    const kept = await skill();
+    await change(chat, kept, "Use crates.");
+    await toSkill(kept, "scope", { scope: "user" });
+    const [edit] = await changes();
+    expect((await decide("approve", edit!)).json).toMatchObject({ outcome: "applied" });
+  });
+
+  test("the person moves it and puts it away; a chat that is archived keeps it waiting", async () => {
+    const { ada, agent, change, changes, http, main, skill } = await reviewed();
+    const chat = await agent();
+    const id = await change(chat, await skill(), "Use large boxes.");
+    const patch = async (body: unknown, subjectId = ada) =>
+      await http(subjectId, "PATCH", `/v1/workspaces/${main}/decision-cards/${id}`, body);
+    const awayUntil = new Date(Date.now() + 3_600_000).toISOString();
+    expect((await patch({ awayUntil })).json).toMatchObject({ state: "away", priority: 2 });
+    expect((await patch({ priority: 4 })).json).toMatchObject({ state: "away", priority: 4 });
+    expect((await changes())[0]).toMatchObject({ state: "away", awayUntil, priority: 4 });
+    expect((await patch({ awayUntil: null })).json).toMatchObject({
+      state: "waiting",
+      priority: 4,
+    });
+    await shared!.admin`update sessions set archived_at = now() where id = ${chat.session.id}`;
+    expect(await changes()).toHaveLength(1);
+    await change(await agent(), await skill(), "Another.");
+    expect((await changes()).map((each) => each.priority)).toEqual([4, 2]);
+  });
+
+  test("one for the whole organization is only for its owners and admins", async () => {
+    const { accountId, ada, agent, change, changes, may, skill } = await reviewed();
+    const role = async (name: string) =>
+      await shared!.admin`update organization_memberships set role = ${name}
+        where account_id = ${accountId} and subject_id = ${ada}`;
+    await role("admin");
+    await change(await agent(), await skill("organization"), "Use large boxes.");
+    // The organization's Skills don't follow the workspace's permission.
+    await may(ada, PERSON);
+    expect(await changes()).toHaveLength(1);
+    await role("member");
+    expect(await changes()).toEqual([]);
+  });
+
+  test("one saved through an app action is asked about in its chat too", async () => {
+    const { ada, agent, change, changes, scope, skill } = await reviewed();
+    const chat = await agent();
+    const of = await skill();
+    const inChat = async () =>
+      (
+        await listSkillRecords(
+          client.db,
+          { ...scope, subjectId: ada as never },
+          { sessionId: chat.session.id },
+        )
+      ).flatMap((each) => each.pendingRevisionIds);
+    const receipt = await applySkillLifecycle(
+      client.db,
+      {
+        ...scope,
+        actor: {
+          kind: "human",
+          subjectId: ada,
+          principalKind: "human_session",
+          sessionId: chat.session.id,
+        },
+      },
+      {
+        operation: "save",
+        operationId: crypto.randomUUID(),
+        ...of,
+        expectedScopeVersion: 1,
+        scope: "workspace",
+        stableKey: "packing",
+        files: files("Use crates."),
+        reason: "Improve it",
+        learningPolicy: "review",
+      },
+    );
+    expect(receipt.outcome).toBe("pending");
+    expect((await changes()).map((each) => [each.id, each.sessionId])).toEqual([
+      [receipt.revisionId, chat.session.id],
+    ]);
+    expect(await inChat()).toEqual([receipt.revisionId]);
+    // Another chat's newer change takes its place in both.
+    const newer = await change(await agent(), of, "Use bags.");
+    expect((await changes()).map((each) => each.id)).toEqual([newer]);
+    expect(await inChat()).toEqual([]);
+  });
+
+  test("it is asked about once, and hides no paused goal", async () => {
+    const { accountId, ada, agent, change, changes, main, read, skill } = await reviewed();
+    const chat = await agent();
+    await shared!.admin`select opengeni_private.open_inbox_item_v1(
+      ${accountId}::uuid, ${main}::uuid, ${chat.session.id}::uuid, ${ada},
+      'goal_paused', 'goal', 'Paused', '', 'normal', '[]'::jsonb)`;
+    const revisionId = await change(chat, await skill(), "Use large boxes.");
+    expect(
+      (await read("?requests=true&skillChanges=true")).map((each) => each.request.kind),
+    ).toEqual(["goal_paused", "skill_change"]);
+    // Its agent asks "Save this Skill?" in the chat, and waits for the answer.
+    const questionId = await chat.pause({ question: "Save this Skill?" });
+    await shared!.admin`update session_human_input_requests
+      set questions = jsonb_set(questions, '{0,skillReview}',
+        ${shared!.admin.json({ revisionId })}) where id = ${questionId}`;
+    expect(await changes()).toEqual([]);
+  });
+
+  test("the open apps of whoever it was made for hear of it, and of its end", async () => {
+    const { ada, agent, change, changes, decide, main, skill } = await reviewed();
+    const chat = await agent();
+    const of = await skill();
+    const heard: Array<Record<string, unknown>> = [];
+    const listening = await shared!.admin.listen("opengeni_session_lists", (payload) => {
+      const hint = JSON.parse(payload) as Record<string, unknown>;
+      if (hint.inbox && hint.sessionId === null) heard.push(hint);
+    });
+    const hears = async (count: number) => {
+      for (let tries = 0; heard.length < count && tries < 100; tries += 1) await Bun.sleep(20);
+      expect(heard).toEqual(
+        Array.from({ length: count }, () =>
+          expect.objectContaining({ workspaceId: main, subjectId: ada }),
+        ),
+      );
+    };
+    try {
+      await change(chat, of, "Use large boxes.");
+      await hears(1);
+      await decide("reject", (await changes())[0]!);
+      await hears(2);
+    } finally {
+      await listening.unlisten();
+    }
   });
 });

@@ -45,6 +45,12 @@ export {
   updateStackRequest,
 } from "./requests";
 export {
+  type StackSkillChangeRow,
+  getStackSkillChange,
+  listStackSkillChanges,
+  updateStackSkillChange,
+} from "./skill-changes";
+export {
   type PostDecisionCardInput,
   type SettleDecisionCardInput,
   assumeDecisionCardInTransaction,

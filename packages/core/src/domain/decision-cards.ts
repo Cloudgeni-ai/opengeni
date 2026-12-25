@@ -21,6 +21,7 @@ import {
   SessionCommandIdempotencyError,
   settleDecisionCardInTransaction,
   type StackRequestRow,
+  type StackSkillChangeRow,
   takeBackDecisionCardAnswerInTransaction,
   withWorkspaceSubjectRls,
 } from "@opengeni/db";
@@ -111,8 +112,11 @@ export function presentDecisionCard(
   });
 }
 
-/** A question, approval or other request from a chat, as a card in the stack. */
-export function presentStackRequest(request: StackRequestRow, now = Date.now()): DecisionCard {
+/** A question, approval, Skill change or other request from a chat, as a card in the stack. */
+export function presentStackRequest(
+  request: StackRequestRow | StackSkillChangeRow,
+  now = Date.now(),
+): DecisionCard {
   const away = request.awayUntil !== null && Date.parse(request.awayUntil) > now;
   return DecisionCard.parse({
     ...DecisionCardContent.parse({}),
@@ -132,7 +136,12 @@ export function presentStackRequest(request: StackRequestRow, now = Date.now()):
     revision: request.round ?? 1,
     awayUntil: away ? request.awayUntil : null,
     failed: false,
-    request: { kind: request.kind, sourceKey: request.sourceKey, round: request.round },
+    request: {
+      kind: request.kind,
+      sourceKey: request.sourceKey,
+      round: request.round,
+      ...("skill" in request ? { skill: request.skill } : {}),
+    },
     answers: [],
     eventSequence: request.eventSequence,
     createdAt: request.createdAt,

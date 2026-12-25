@@ -46,7 +46,7 @@ import {
   skillInstallRefusal,
   skillRemovalActor,
 } from "./skill-install-authority";
-import { organizationSkillInstallPolicy } from "../http/person-present";
+import { organizationSkillInstallPolicy, withActingChat } from "../http/person-present";
 import { parseRequestJson } from "../http/request-body";
 
 export type SkillRouteOverrides = Readonly<{
@@ -104,7 +104,7 @@ export function registerSkillRoutes(
     const workspaceId = c.req.param("workspaceId");
     const access = await requireAccessGrantAuthorization(c, deps, workspaceId, "documents:manage");
     const { grant } = access;
-    const skillActor = skillInstallerActor(access);
+    const skillActor = withActingChat(c, grant, skillInstallerActor(access));
     const libraryId = decodeURIComponent(c.req.param("libraryId"));
     const payload = await parseRequestJson(c, InstallLibrarySkillRequest);
     let loaded: ReturnType<typeof loadSkillLibrarySkill>;
@@ -193,7 +193,7 @@ export function registerSkillRoutes(
     const workspaceId = c.req.param("workspaceId");
     const access = await requireAccessGrantAuthorization(c, deps, workspaceId, "documents:manage");
     const { grant } = access;
-    const skillActor = skillInstallerActor(access);
+    const skillActor = withActingChat(c, grant, skillInstallerActor(access));
     const payload = await parseRequestJson(c, InstallSkillRequest);
     requirePublicSkillSources(deps.settings);
     const resolved = await resolveForRoute(payload.url, github);

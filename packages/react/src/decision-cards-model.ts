@@ -14,6 +14,8 @@ import {
   type OpenGeniClient,
 } from "@opengeni/sdk";
 import {
+  answeredOnCard,
+  decidesSkillChanges,
   isOwnOutcome,
   isRequestCard,
   readDecisionCardRequestOutcome,
@@ -268,7 +270,10 @@ const requestKey = (card: RequestCard): string => `${card.id}:${card.request.rou
 
 /** Whether two copies of a card ask the same thing in the same words. */
 const sameVersion = (a: DecisionCard, b: DecisionCard): boolean =>
-  a.revision === b.revision && a.request?.round === b.request?.round;
+  a.revision === b.revision &&
+  a.request?.round === b.request?.round &&
+  a.request?.skill?.expectedRevisionId === b.request?.skill?.expectedRevisionId &&
+  a.request?.skill?.expectedScopeVersion === b.request?.skill?.expectedScopeVersion;
 
 /** The levels a card can stand at, the most pressing first. */
 export const DECISION_CARD_PRIORITIES = [5, 4, 3, 2, 1] as const satisfies DecisionCardPriority[];
@@ -852,6 +857,7 @@ export class DecisionStackStore {
     try {
       const { answered, cards, enabled } = await this.options.client.listDecisionCards({
         requests: true,
+        skillChanges: decidesSkillChanges(this.options.client),
       });
       if (this.outdated(read)) return;
       const shown = this.getSnapshot().current;
@@ -1662,7 +1668,7 @@ export class DecisionStackStore {
   /** The question or approval on screen left without the person: its chat knows why. */
   private async tellWhatBecameOfRequest(shown: RequestCard): Promise<void> {
     // The others leave when the person does what they ask, wherever they do it.
-    if (shown.request.kind !== "question" && shown.request.kind !== "approval") return;
+    if (!answeredOnCard(shown)) return;
     const { client, subjectId } = this.options;
     const outcome = await readDecisionCardRequestOutcome(client, shown).catch(() => null);
     if (!outcome || this.stopped) return;

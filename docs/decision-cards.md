@@ -391,12 +391,13 @@ asked twice.
 | A tool call that needs approval, also an email | the approval, as today | `user.approvalDecision` |
 | Access an agent asked for, or a call lacked | its connection card, as today | connecting |
 | A goal paused for the person | the inbox item, as today, for people who show paused goals | the chat |
+| A Skill change an agent made for the person | the pending Skill revision, as today | approving or declining that revision |
 
 Finished replies, notes from schedules and billing notices stay in the inbox
 list below the stack.
 
 Only the first row is a decision card. The others are already inbox items
-(`needsYou`), and stay the only record of themselves: the stack reads them and
+(`needsYou`), except a Skill change, and stay the only record of themselves: the stack reads them and
 shows them as cards. `GET /v1/decision-cards` returns them in the same list and
 order as cards, with `request` set. Only a client that asks for them gets them
 (`?requests=true`), since an older one would answer a request as if it were a
@@ -404,13 +405,30 @@ card:
 
 ```ts
 request: {
-  kind: "question" | "approval" | "access" | "goal_paused";
+  kind: "question" | "approval" | "access" | "goal_paused" | "skill_change";
   /** The request or approval to answer, through the chat's own route. */
   sourceKey: string;
   /** Which of the call's questions this is, when an MCP server asks. */
   round: number | null;
+  /** On a Skill change: the exact version to read, approve or decline. */
+  skill?: SkillReviewReference;
 } | null
 ```
+
+A Skill change that waits (`docs/skills-lifecycle.md`) has no inbox item and
+alerts nobody: the agent went on without it. It starts at priority 2. Only a client
+that also asks for `skillChanges=true` gets it, since an older one has no way to
+show what changes. It is there for the person the agent worked for, while they may
+approve it, with the change itself on the card, and Save is off until the exact
+files have been read. The Skill's own history says whether it still waits
+(`packages/db/src/decision-cards/skill-changes.ts`), so the stack, the card in
+its chat and Knowledge > Review are settled together, and one that is replaced
+leaves. So does one nobody could answer any more: its Skill was replaced by
+another, or it is a deletion and the Skill was moved or turned off since. An edit
+of a Skill that is turned off says that saving turns it on. It stays when its chat is archived, as it does under Review. Not there: one
+its agent already asks about in the chat, one whose chat was deleted, and one
+uploaded from outside Opengeni, which has no chat. Agents don't see any of them in
+`list`, and an agent never approves one.
 
 Access says why the agent asked, in the reason it gave on its connection card. A call
 that merely failed gives none; the card then says "Something the agent tried in
@@ -549,7 +567,8 @@ The badge counts what waits in the stack and needs an answer.
 | Someone else it asks answers first | "Bea answered: Ship it" | gets one answer |
 | A question expires | It leaves, with "It went on without an answer" | gets `expired`, as today |
 | The chat is stopped, or a message replaces the turn | The items leave | gets nothing more |
-| The chat is archived | Its items leave; restoring brings cards back, not a turn's questions | |
+| The chat is archived | Its items leave, except a Skill change; restoring brings cards back, not a turn's questions | |
+| A newer version of a Skill change is suggested | The newer one takes its place | |
 | The agent takes a card back | "No longer needed", with the reason | |
 | The turn moves to another machine | Nothing changes | keeps the same request |
 | Offline | Answers to cards and questions are kept and sent later; an approval can't be decided | |

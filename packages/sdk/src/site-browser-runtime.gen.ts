@@ -6040,7 +6040,7 @@ export const SITE_BROWSER_RUNTIME: string = [
   "async listDecisionCards(options={",
   "}",
   "){",
-  "return await this.requestJson(\"GET\",options.requests?\"/v1/decision-cards?requests=true\":\"/v1/decision-cards\")}",
+  "return await this.requestJson(\"GET\",options.requests?options.skillChanges?\"/v1/decision-cards?requests=true&skillChanges=true\":\"/v1/decision-cards?requests=true\":\"/v1/decision-cards\")}",
   "async answerDecisionCard(card,request){",
   "return await this.requestJson(\"POST\",`/v1/workspaces/${",
   "card.workspaceId}",

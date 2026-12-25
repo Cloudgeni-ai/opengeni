@@ -9,6 +9,7 @@ import type { SkillRecord } from "@opengeni/sdk";
 import { useEffect, useMemo, useState } from "react";
 import { ScrollView, Text, useWindowDimensions, View, type TextStyle } from "react-native";
 import { DecisionLink } from "./decision-card";
+import { useDecisionFrame } from "./decision-frame";
 import { NativeReviewChanges } from "./review-changes";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
 
@@ -40,6 +41,7 @@ export function NativeSkillReview({
   const t = useOpenGeniText();
   // In-chat cards stay compact: what it saves takes under a third of the screen.
   const { height: windowHeight } = useWindowDimensions();
+  const framed = useDecisionFrame() !== null;
   const small: TextStyle = { ...fontStyle(theme), fontSize: theme.size.sm, lineHeight: 18 };
   const [loaded, setLoaded] = useState<Loaded>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
@@ -144,7 +146,12 @@ export function NativeSkillReview({
           <DecisionLink label={t("skillReview.retry")} onPress={retry} />
         </View>
       ) : null}
-      <ScrollView nestedScrollEnabled style={{ maxHeight: Math.round(windowHeight * 0.3) }}>
+      <ScrollView
+        nestedScrollEnabled
+        // On a card in the stack all of it stands there, and the card scrolls.
+        scrollEnabled={!framed}
+        style={framed ? undefined : { maxHeight: Math.round(windowHeight * 0.3) }}
+      >
         {!compared ? (
           // A new Skill, or one that couldn't be compared: its files as they are.
           <View style={{ gap: 10 }}>

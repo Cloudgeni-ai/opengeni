@@ -337,6 +337,13 @@ function HumanInputForm({
   // The agent asked for a yes/no decision in its own words: two buttons, the
   // action first and the way out second.
   const confirm = confirmDecision(questions);
+  const confirmId = confirm?.question.id;
+  const confirmVerified = useCallback(
+    (verified: boolean) => {
+      if (confirmId) skillVerified(confirmId, verified);
+    },
+    [confirmId, skillVerified],
+  );
   const [choice, setChoice] = useState<string | null>(null);
   const decide = (optionId: string) => {
     if (!confirm) return;
@@ -405,6 +412,13 @@ function HumanInputForm({
             ) : null,
           )
         : null}
+      {confirm?.question.skillReview && loadSkillReview ? (
+        <NativeSkillReview
+          reference={confirm.question.skillReview}
+          load={loadSkillReview}
+          onVerified={confirmVerified}
+        />
+      ) : null}
       {questions.map((question, index) => (
         <View key={question.id} style={index === current && !confirm ? null : { display: "none" }}>
           <QuestionControls
@@ -458,7 +472,13 @@ function HumanInputForm({
             kind="primary"
             label={confirm.accept.label}
             busy={busy && choice === confirm.accept.id}
-            disabled={busy}
+            // Never saved before its files have been read.
+            disabled={
+              busy ||
+              (Boolean(confirm.question.skillReview) &&
+                Boolean(loadSkillReview) &&
+                !verifiedSkills[confirm.question.id])
+            }
             onPress={() => decide(confirm.accept.id)}
           />
         ) : (
@@ -646,7 +666,6 @@ function confirmDecision(questions: readonly HumanInputQuestion[]): {
     !question ||
     question.confirm !== true ||
     question.kind !== "single_select" ||
-    question.skillReview ||
     question.options.length !== 2
   )
     return null;
@@ -773,7 +792,7 @@ function QuestionControls({
   return (
     <View style={{ gap: 10 }}>
       {help ? <QuestionText text={help} tone="muted" style={secondary} /> : null}
-      {question.skillReview && loadSkillReview ? (
+      {question.skillReview && !question.confirm && loadSkillReview ? (
         <NativeSkillReview
           reference={question.skillReview}
           load={loadSkillReview}

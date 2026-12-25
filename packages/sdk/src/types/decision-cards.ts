@@ -2,7 +2,11 @@
 // across their workspaces. Answering a card sends its chat an ordinary message.
 
 import type { SessionAvatar } from "@opengeni/contracts";
-import type { HumanInputQuestionKind, HumanInputResponse } from "./human-input";
+import type {
+  HumanInputQuestionKind,
+  HumanInputResponse,
+  SkillReviewReference,
+} from "./human-input";
 
 export type DecisionCardKind = "decision" | "fyi";
 /**
@@ -55,17 +59,25 @@ export type DecisionCardAnswer = {
 /**
  * What else than an agent's card can stand in the stack: a question the agent's
  * turn waits on, a tool call that waits for approval, an account the agent waits
- * to be connected, or a goal paused until the person acts.
+ * to be connected, a goal paused until the person acts, or a Skill change an
+ * agent made for the person.
  */
-export type DecisionCardRequestKind = "question" | "approval" | "access" | "goal_paused";
+export type DecisionCardRequestKind =
+  | "question"
+  | "approval"
+  | "access"
+  | "goal_paused"
+  | "skill_change";
 
 /** The record behind such a card. It is read and answered through its chat, as before. */
 export type DecisionCardRequest = {
   kind: DecisionCardRequestKind;
-  /** The question's or approval's id, or the connection card's key. */
+  /** The question's or approval's id, the connection card's key, or the Skill's version. */
   sourceKey: string;
   /** Which of the call's questions this is, when an MCP server asks. */
   round: number | null;
+  /** Set on a Skill change: the exact version to read, approve or decline. */
+  skill?: SkillReviewReference | undefined;
 };
 
 export type DecisionCard = {
