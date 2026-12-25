@@ -127,9 +127,9 @@ const REVIEWED_UPSTREAM_LICENSE_CONTACT_MATCHES: Record<
   { bytes: number; sha256: string; offsets: readonly number[] }
 > = {
   "packages/runtime/THIRD_PARTY_NOTICES": {
-    bytes: 158_973,
-    sha256: "54a7182675be3447e930b6618ba90d5aa77fc087db9f01396697ecfa1381b44b",
-    offsets: [89_475, 106_321, 107_207, 129_103, 158_251],
+    bytes: 158_971,
+    sha256: "3dd81c0555e5965461ac53da0da6b954488cd70ea55cce99ba9f9c617344e07f",
+    offsets: [89_473, 106_319, 107_205, 129_101, 158_249],
   },
 };
 const RUST_SIGNED_BYTE_TYPE = ["i", "8"].join("");
