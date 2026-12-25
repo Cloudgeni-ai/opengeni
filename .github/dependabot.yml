@@ -22,8 +22,7 @@ updates:
   # are grouped the same way. Majors stay separate so each can be reviewed on its own.
   # The root entry must exclude apps/mobile: Dependabot ignores the
   # "!apps/mobile" workspace pattern, then fails to find the app in the root
-  # bun.lock. The app needs its own entry, because the same exclusion there would
-  # make Dependabot use the root lockfile.
+  # bun.lock. The app has its own entry so the exclusion applies only to the root.
   # Transitive pins live in each package.json `overrides`; keep them at or above
   # the fixed versions when a group updates their parents.
   - package-ecosystem: bun

@@ -18,7 +18,7 @@
     },
     {
       "path": ".github/workflows/artifact-runtime.yml",
-      "sha256": "593207bf697c2ffa1b8e22548dd3fad566bd64c3f55cb3922bd434be573943ce"
+      "sha256": "ee661eca9aac1545daece0e948bb46f978f6a12a2c6f5658f04bbe2255e567ad"
     },
     {
       "path": ".github/workflows/backup-image.yml",
@@ -46,7 +46,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "43aaf5ee168b9085a3641a3f770cd95760544817ff3d5a830056099c2c8978e7"
+      "sha256": "95eb8bd91274421146493c33fca148f8ce4982818b776c1f55f4816e70a482db"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -134,7 +134,7 @@
     },
     {
       "path": ".github/workflows/publish-desktop-image.yml",
-      "sha256": "219689825b038fe8d028e1c419fd349760994e078cc17e6e568a9b1c16e5e0fe"
+      "sha256": "c911970bf14ec7eab0e430c290e44636c6befdd3cdc71710ea9aa764fa1af159"
     },
     {
       "path": ".github/workflows/publish-packages.yml",
@@ -166,7 +166,7 @@
     },
     {
       "path": ".github/workflows/release-candidate.yml",
-      "sha256": "4b71925f9bfdb26583fe5fa3b44ae01042c6fff2097db853b0b524b2d75f169f"
+      "sha256": "9486ee52bd4019254da76e104544fba92fd099f21acf2f6836eddc28097495e1"
     },
     {
       "path": ".github/workflows/release-embedded.yml",
