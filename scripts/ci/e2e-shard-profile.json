@@ -4,9 +4,9 @@
   "units": "milliseconds",
   "evidence": {
     "repository": "Cloudgeni-ai/opengeni",
-    "targetSha": "20d8a7aac2a0491368963eff64b9ee1a17c68c6d",
+    "targetSha": "0b016a7eac5e17605cfd3a0d4d5e24c28e3a8f2c",
     "measurement": "Elapsed log timestamps between successive file starts or the shard pass marker; includes every browser engine and runner overhead. Only files in successful shard jobs that completed every file are used; killed or failed files are never used.",
-    "selection": "Every successful Impacted E2E shard job of six merge-batcher batches on Dec 25 whose source has this file's exact content and the same bun.lock, .bun-version and browser runner. Each weight is the lower-median observed interval for that file; fileSources names the job that observed it.",
+    "selection": "Every successful Impacted E2E shard job of seven merge-batcher batches on Dec 25 whose source has this file's exact content and the same bun.lock, .bun-version and browser runner. Each weight is the lower-median observed interval for that file; fileSources names the job that observed it.",
     "sources": [
       {
         "runId": 51716903769,
@@ -47,9 +47,21 @@
         "attempt": 1,
         "sourceSha": "20d8a7aac2a0491368963eff64b9ee1a17c68c6d",
         "jobIds": [159933840874, 159933840942, 159933840974, 159933840980, 159933840990]
+      },
+      {
+        "runId": 51787926325,
+        "attempt": 1,
+        "sourceSha": "0b016a7eac5e17605cfd3a0d4d5e24c28e3a8f2c",
+        "jobIds": [
+          160103007021, 160103007094, 160103007103, 160103007132, 160103007138, 160103007279
+        ]
       }
     ],
     "fileSources": {
+      "packages/react/test/decision-card-html.browser.e2e.ts": {
+        "jobId": 160103007021,
+        "observations": 1
+      },
       "packages/react/test/rolling-activity-reel.browser.e2e.ts": {
         "jobId": 159874796962,
         "observations": 6
@@ -113,6 +125,14 @@
       "test/e2e/browser-viewer-fit.browser.e2e.ts": {
         "jobId": 159887687601,
         "observations": 6
+      },
+      "test/e2e/browser.e2e.ts": {
+        "jobId": 160103007132,
+        "observations": 1
+      },
+      "test/e2e/capabilities.browser.e2e.ts": {
+        "jobId": 160103007279,
+        "observations": 1
       },
       "test/e2e/capability-catalog.browser.e2e.ts": {
         "jobId": 159887687580,
@@ -214,6 +234,10 @@
         "jobId": 159874796829,
         "observations": 6
       },
+      "test/e2e/fleet-policy.browser.e2e.ts": {
+        "jobId": 160103007021,
+        "observations": 1
+      },
       "test/e2e/form-page-footer.browser.e2e.ts": {
         "jobId": 159893809075,
         "observations": 6
@@ -298,6 +322,10 @@
         "jobId": 159887687544,
         "observations": 6
       },
+      "test/e2e/react-demo-mobile.browser.e2e.ts": {
+        "jobId": 160103007021,
+        "observations": 1
+      },
       "test/e2e/restored-attachment-preview.browser.e2e.ts": {
         "jobId": 159893809192,
         "observations": 6
@@ -321,6 +349,10 @@
       "test/e2e/session-conversation-controller.browser.e2e.ts": {
         "jobId": 159874796829,
         "observations": 6
+      },
+      "test/e2e/session-header.browser.e2e.ts": {
+        "jobId": 160103007094,
+        "observations": 1
       },
       "test/e2e/session-lazy-panels.browser.e2e.ts": {
         "jobId": 159893809192,
@@ -386,6 +418,10 @@
         "jobId": 159933840974,
         "observations": 6
       },
+      "test/e2e/slack-settings.browser.e2e.ts": {
+        "jobId": 160103007138,
+        "observations": 1
+      },
       "test/e2e/teams-approval.browser.e2e.ts": {
         "jobId": 159904966647,
         "observations": 6
@@ -394,9 +430,17 @@
         "jobId": 159893809192,
         "observations": 5
       },
+      "test/e2e/transcription.browser.e2e.ts": {
+        "jobId": 160103007103,
+        "observations": 1
+      },
       "test/e2e/usage-allowances.browser.e2e.ts": {
         "jobId": 159904966697,
         "observations": 5
+      },
+      "test/e2e/voice-recording-storage.browser.e2e.ts": {
+        "jobId": 160103007138,
+        "observations": 1
       },
       "test/e2e/workspace-pause-timers.browser.e2e.ts": {
         "jobId": 159874796962,
@@ -406,8 +450,7 @@
         "jobId": 159887687544,
         "observations": 6
       }
-    },
-    "provisional": "Files without a fileSources entry are newly run or changed and were timed in a development sandbox, until a CI run measures them."
+    }
   },
   "environment": {
     "platform": "linux",
@@ -418,6 +461,10 @@
     "browserRunnerSha256": "77318e7ebc44f9dc96cd4f002d55069188a587522f4917648e5faa62563999c6"
   },
   "entries": {
+    "packages/react/test/decision-card-html.browser.e2e.ts": {
+      "sha256": "c53a4377cae441d52b015c748f2625ada2f31555b61dfcbc372631643e02e73f",
+      "planningWeight": 244826
+    },
     "packages/react/test/rolling-activity-reel.browser.e2e.ts": {
       "sha256": "59372d5ad192ba345190356b6b6cc8bf2f09efad49bf0bb02f3dcab0a5853ac6",
       "planningWeight": 10429
@@ -484,7 +531,11 @@
     },
     "test/e2e/browser.e2e.ts": {
       "sha256": "556a755bad06d7d9526c1f1853e88572a26718a442e48a5c1d281e9b03130052",
-      "planningWeight": 200000
+      "planningWeight": 118971
+    },
+    "test/e2e/capabilities.browser.e2e.ts": {
+      "sha256": "4d8977f9bfe4449b0d17ab1f7fe99b432cf05d72a0e895c49dfc5e3c444e95bf",
+      "planningWeight": 56343
     },
     "test/e2e/capability-catalog.browser.e2e.ts": {
       "sha256": "ee27b243f609080b775ade67117ea4c8c9c9e60e3c7f0f1756c7000dba93ba16",
@@ -588,7 +639,7 @@
     },
     "test/e2e/fleet-policy.browser.e2e.ts": {
       "sha256": "6703a5096e47259b5a4be38ad9facb8b8f43cadeb9f1f94841a87769cb4a6f75",
-      "planningWeight": 30000
+      "planningWeight": 7647
     },
     "test/e2e/form-page-footer.browser.e2e.ts": {
       "sha256": "ef22859cb8fc175a4ef0c3a198d2f4ccc560429c404c9aa3686c13da5ba96015",
@@ -675,8 +726,8 @@
       "planningWeight": 1749
     },
     "test/e2e/react-demo-mobile.browser.e2e.ts": {
-      "sha256": "980587139a8f5d3abaade8f8bc0e6b95bdffbe25860bfb066a760c1f4b962619",
-      "planningWeight": 120000
+      "sha256": "c624c6f15c0cb496d800f282cc3478b6a5201ed5c46fc97bdccc9f6f11c605b4",
+      "planningWeight": 70679
     },
     "test/e2e/restored-attachment-preview.browser.e2e.ts": {
       "sha256": "a3d3f7393f5ded775f3c3161dfe3f9fd8280690d7452661eaa1ca632f48425be",
@@ -704,7 +755,7 @@
     },
     "test/e2e/session-header.browser.e2e.ts": {
       "sha256": "955bccecb095fe2058e305779a8a0e65409dc5965ef5cbc05531fe22ccc40893",
-      "planningWeight": 172000
+      "planningWeight": 93223
     },
     "test/e2e/session-lazy-panels.browser.e2e.ts": {
       "sha256": "0f2e80e08b238cc91f3b0e54d929af73f76a9a233f32b5d3acc96089d1e09c67",
@@ -772,7 +823,7 @@
     },
     "test/e2e/slack-settings.browser.e2e.ts": {
       "sha256": "540d85174097c076cad0d319f77953a98ac06e83dd1048d608c0194fb320c0f1",
-      "planningWeight": 88000
+      "planningWeight": 32985
     },
     "test/e2e/teams-approval.browser.e2e.ts": {
       "sha256": "a25e79fd70ee396931f6803154941ff0644490347b846f7ef57fd9013f277f4d",
@@ -783,8 +834,8 @@
       "planningWeight": 14938
     },
     "test/e2e/transcription.browser.e2e.ts": {
-      "sha256": "080aa70c4339a69a953748aa0b27e1d2725fff8f40421602a227ac4cdb00dc18",
-      "planningWeight": 52000
+      "sha256": "f4fa8a723b92d4366eb75c694e60252528296fac76cc9455df16b970bd708fc8",
+      "planningWeight": 32905
     },
     "test/e2e/usage-allowances.browser.e2e.ts": {
       "sha256": "86e39b1619d010e0b63c80d4978c70b89df9a7ab2c504b09904556be33bc021d",
@@ -792,7 +843,7 @@
     },
     "test/e2e/voice-recording-storage.browser.e2e.ts": {
       "sha256": "0f4d823bb4f898b01c7ad313a3557d0c99e6a848464b6da139d45db975c1cd4e",
-      "planningWeight": 2000
+      "planningWeight": 346
     },
     "test/e2e/workspace-pause-timers.browser.e2e.ts": {
       "sha256": "39ac9a8d9ac5b065565314b4cce56df2b8b3dee8dc8e406df0f679c949736cea",
