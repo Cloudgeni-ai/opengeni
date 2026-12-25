@@ -12,6 +12,7 @@ const { createRoot } = await import("react-dom/client");
 const { SessionGroup } = await import("../app/components/rail/session-list/group");
 const { DisabledReason, ReasonTooltip } = await import("./disabled-reason");
 const { StatusBadge } = await import("./status-badge");
+const { NavItem } = await import("./settings-nav");
 const { TooltipProvider } = await import("./tooltip");
 
 afterAll(() => GlobalRegistrator.unregister());
@@ -96,6 +97,14 @@ describe("an open tooltip doesn't repeat a control's own description", () => {
     expect(described(button)).toEqual(["Everything for launch."]);
     await act(async () => button.click());
     expect(toggle).toHaveBeenCalledTimes(1);
+  });
+
+  test("a collapsed nav item isn't described by its own name", async () => {
+    await render(<NavItem href="/schedules" label="Schedules" icon={<svg />} collapsed />);
+    const link = container.querySelector("a")!;
+    await openTooltip(link);
+    expect(link.textContent).toBe("Schedules");
+    expect(link.hasAttribute("aria-describedby")).toBe(false);
   });
 
   test("a control without a description still gets the tooltip's, with its ref and clicks", async () => {

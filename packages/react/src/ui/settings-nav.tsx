@@ -9,6 +9,7 @@ import {
 import { Slot } from "radix-ui";
 
 import { ReasonTooltip } from "./disabled-reason";
+import { OwnDescription } from "./own-description";
 import { Skeleton } from "./skeleton";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./tooltip";
 import { cn } from "../lib/cn";
@@ -175,7 +176,9 @@ export const NavItem = /* @__PURE__ */ forwardRef<HTMLAnchorElement, NavItemProp
   return (
     <TooltipProvider delayDuration={300}>
       <Tooltip>
-        <TooltipTrigger asChild>{item}</TooltipTrigger>
+        <TooltipTrigger asChild>
+          <OwnDescription>{item}</OwnDescription>
+        </TooltipTrigger>
         <TooltipContent side="right" sideOffset={8}>
           {textLabel(label) ?? label}
         </TooltipContent>
