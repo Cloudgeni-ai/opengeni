@@ -23,9 +23,9 @@ updates:
   # Minor and patch releases arrive as one weekly PR per lockfile, which is the only
   # one to merge as it is.
   # bun-held lists packages that need their own upgrade work: sign-in, sandbox
-  # providers, visible UI and others. It must hold every package in the root
-  # package.json's patchedDependencies and overrides, because a new version of those
-  # drops our patch or isn't what gets installed. Its PR and the bun-majors PR are
+  # providers, visible UI and others. It must hold every direct dependency that the root
+  # package.json patches or pins in `overrides`, because a new version of those drops
+  # our patch or isn't what gets installed. Its PR and the bun-majors PR are
   # reminders and are never queued as a whole: upgrade a package in its own PR, then remove
   # it from bun-held if it no longer needs that. A package joins the first group it
   # matches, so bun-held must stay before the other two.
