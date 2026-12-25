@@ -589,6 +589,7 @@ export {
   PROVIDER_QUOTA_RETRY_HINT_MS,
   classifyProviderAccountRefusal,
   classifyProviderAccountRefusalError,
+  isModelWithoutProviderError,
   classifyProviderQuotaError,
   classifyProviderQuotaRefusal,
   providerMessageRetryHintMs,
