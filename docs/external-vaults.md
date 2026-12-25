@@ -618,6 +618,12 @@ A connected destination does not get the item's expiry date or chosen primary
 field; those stay with the original.
 A passkey item only moves, and only to a vault that
 [saves passkeys](#saving-passkeys-in-a-password-manager).
+A login that holds a passkey moves together with it, to another such vault: both
+are saved in one write, and the original is archived only after the passkey has
+been read back. Any other vault refuses the move before anything is copied,
+Opengeni's own included, since they keep passkeys as items of their own. A copy
+leaves the passkey on the original. Opengeni can't see a passkey on a 1Password
+login, so a move leaves it on the archived original.
 Moving also requires recoverable removal at the source. These operations
 are not a transaction across providers. For a versioned connected source,
 Opengeni first checks that its synced field list matches the provider's current

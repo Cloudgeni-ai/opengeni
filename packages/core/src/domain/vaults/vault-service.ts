@@ -99,6 +99,7 @@ import {
   createProviderCallBudget,
   EMPTY_VAULT_PROVIDER_REGISTRY,
   isVaultProviderError,
+  type ProviderPasskey,
 } from "@opengeni/vaults";
 import { hasLiteralPermission, hasPermission } from "../../access/index";
 import {
@@ -135,6 +136,8 @@ import {
   type ProviderWriteOutcome,
 } from "./provider-writes";
 import {
+  assertPasskeyStored,
+  passkeysToMove,
   passkeyVaultProvider,
   raiseProviderSignCount,
   saveProviderPasskey,
@@ -818,6 +821,21 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
         { itemId: source.id, vaultId: target.id },
       );
     }
+    // A login in a password manager can hold passkeys. A copy leaves them on
+    // the original; a move takes them along, or archiving would lose them.
+    const holdsPasskeys = input.mode === "move" && (source.providerPasskeys?.length ?? 0) > 0;
+    if (
+      holdsPasskeys &&
+      (source.type !== "login" ||
+        target.source === "opengeni" ||
+        !(await passkeyVaultProvider(input.providerWrites, target)))
+    ) {
+      throw new VaultError(
+        "vault_operation_unsupported",
+        `${source.name} holds a passkey, which Opengeni can't save with it in ${target.name}, so nothing was moved. A copy leaves the passkey on the original.`,
+        { itemId: source.id, vaultId: target.id },
+      );
+    }
     if (target.source !== "opengeni" && !isPasskey) {
       await assertProviderVaultAccepts(input.providerWrites, target, source);
     }
@@ -897,26 +915,36 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
     let created: VaultItemRow | null = null;
     let notListed: Extract<ProviderWriteOutcome, { status: "saved_not_listed" }> | null = null;
     const passkey = isPasskey ? hostedPasskey(source, fields) : null;
-    let passkeyItemRef: string | null = null;
+    let loginPasskeys: ProviderPasskey[] = [];
+    if (holdsPasskeys) {
+      const { providerItemRef } = await getProviderVaultItemRef(deps.db, input.context, {
+        vaultId: sourceVault.id,
+        itemId: source.id,
+      });
+      loginPasskeys = await passkeysToMove(
+        input.providerWrites,
+        sourceVault,
+        source,
+        providerItemRef,
+      );
+    }
+    let savedItemRef: string | null = null;
     if (target.source !== "opengeni") {
       // A failed or unknown target write throws here, before the original is touched.
-      let outcome: ProviderWriteOutcome;
-      if (passkey) {
-        const saved = await saveProviderPasskey(input.providerWrites, {
-          vault: target,
-          passkey,
-          name,
-          websites: source.websites,
-        });
-        passkeyItemRef = saved.providerItemRef;
-        outcome = saved;
-      } else {
-        outcome = await writeProviderVaultItemOutcome(input.providerWrites, {
-          vault: target,
-          existing: null,
-          change,
-        });
-      }
+      const outcome = passkey
+        ? await saveProviderPasskey(input.providerWrites, {
+            vault: target,
+            passkey,
+            name,
+            websites: source.websites,
+          })
+        : await writeProviderVaultItemOutcome(input.providerWrites, {
+            vault: target,
+            existing: null,
+            change,
+            passkeys: loginPasskeys,
+          });
+      savedItemRef = outcome.providerItemRef;
       if (outcome.status === "listed") {
         created = await getVaultItem(deps.db, input.context, { itemId: outcome.itemId });
       } else {
@@ -937,18 +965,33 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       });
     }
     if (input.mode === "move") {
+      const movedPasskeys = passkey ? [passkey] : loginPasskeys;
+      const provider =
+        movedPasskeys.length > 0 ? await passkeyVaultProvider(input.providerWrites, target) : null;
+      let unconfirmed = false;
       try {
-        if (passkey && passkeyItemRef) {
+        if (provider && savedItemRef) {
+          const itemRef = savedItemRef;
+          unconfirmed = loginPasskeys.length > 0;
+          for (const each of loginPasskeys) {
+            await assertPasskeyStored(input.providerWrites, {
+              vault: target,
+              provider,
+              itemRef,
+              passkey: each,
+            });
+          }
+          unconfirmed = false;
           // A browser may have signed in with the original meanwhile.
           const now = await getVaultItem(deps.db, input.context, { itemId: source.id });
           const signCount = Number(now.passkeySignCount ?? 0);
-          const provider = await passkeyVaultProvider(input.providerWrites, target);
-          if (provider && signCount > passkey.signCount) {
+          for (const each of movedPasskeys) {
+            if (signCount <= each.signCount) continue;
             await raiseProviderSignCount(input.providerWrites, {
               vault: target,
               provider,
-              itemRef: passkeyItemRef,
-              passkey: { ...passkey, signCount },
+              itemRef,
+              passkey: { ...each, signCount },
             });
           }
         }
@@ -965,9 +1008,11 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
         const changed = isVaultError(error) && error.details?.sourceChanged === true;
         throw new VaultError(
           isVaultError(error) ? error.code : "provider_outcome_unknown",
-          changed
-            ? `Saved ${name} in ${target.name} with the values that were read, but the original in ${sourceVault.name} ${error.message}, so it was kept. Do not move it again: compare the two, then update the copy or archive the original in ${sourceVault.name}.`
-            : `Saved ${name} in ${target.name}, but archiving the original in ${sourceVault.name} did not complete${isVaultError(error) ? ` (${error.message})` : ""}. Do not move it again: check ${sourceVault.name} and archive the original there if it is still listed.`,
+          unconfirmed
+            ? `Saved ${name} in ${target.name}, but could not confirm its passkey there${isVaultError(error) ? ` (${error.message})` : ""}, so the original in ${sourceVault.name} was kept. Do not move it again: archive the copy in ${target.name} first.`
+            : changed
+              ? `Saved ${name} in ${target.name} with the values that were read, but the original in ${sourceVault.name} ${error.message}, so it was kept. Do not move it again: compare the two, then update the copy or archive the original in ${sourceVault.name}.`
+              : `Saved ${name} in ${target.name}, but archiving the original in ${sourceVault.name} did not complete${isVaultError(error) ? ` (${error.message})` : ""}. Do not move it again: check ${sourceVault.name} and archive the original there if it is still listed.`,
           {
             saved: true,
             sourceArchived: false,

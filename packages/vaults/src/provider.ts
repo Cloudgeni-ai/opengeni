@@ -156,6 +156,11 @@ export interface ProviderWriteItem {
    */
   unchanged?: { name?: true; websites?: true };
   fields: ProviderWriteField[];
+  /**
+   * Passkeys a new login holds from the start, so that it and they arrive in
+   * one write or not at all. Only for a provider with `savePasskey`.
+   */
+  passkeys?: readonly ProviderPasskey[];
 }
 export type ProviderCallOperation = "list" | "read" | "write" | "admin";
 export interface ProviderCallBudget {

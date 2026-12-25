@@ -653,24 +653,18 @@ export function createPasskeyRequest(
   encryptedFor: string,
 ): Json {
   const { passkey, name } = input;
-  const body = createRequest(
+  return createRequest(
     {
       type: "login",
       name,
       websites: input.websites,
       fields: passkey.userName ? [{ name: "username", kind: "text", value: passkey.userName }] : [],
+      passkeys: [passkey],
     },
     key,
     organizationId,
     encryptedFor,
   );
-  return {
-    ...body,
-    ...(passkey.backupEligibility === true
-      ? {}
-      : { fields: [passkeyMarkerEntry([passkey.credentialId], key)] }),
-    login: { ...json(body.login), fido2Credentials: [passkeyEntry(passkey, key)] },
-  };
 }
 
 /**
@@ -891,6 +885,18 @@ export function createRequest(
     }
   }
   checkSshKey(sections.sshKey);
+  const passkeys = write.passkeys ?? [];
+  if (passkeys.length > 0) {
+    if (!sections.login) {
+      throw new WriteRefused("provider_conflict", "Only Bitwarden logins hold passkeys");
+    }
+    sections.login.fido2Credentials = passkeys.map((passkey) => passkeyEntry(passkey, key));
+    const notBackedUp = passkeys.filter(({ backupEligibility }) => backupEligibility !== true);
+    if (notBackedUp.length > 0) {
+      const ids = notBackedUp.map(({ credentialId }) => credentialId);
+      fields.push(passkeyMarkerEntry(ids, key));
+    }
+  }
   return {
     type: cipherType,
     organizationId,
