@@ -749,7 +749,7 @@ describe("Postgres orchestrator", () => {
       // The claim that takes the first timer's row also says when the next one
       // is due, counted from its own now(). Its commit can wait for the disk
       // long after that, and that wait must not be added to the next timer.
-      const heldMs = 500;
+      const heldMs = 1_000;
       const taskQueue = `pg-orch-${crypto.randomUUID()}`;
       const { promise: allStarted, resolve: setDeadlines } = Promise.withResolvers<void>();
       const deadlines = new Map<string, number>();
