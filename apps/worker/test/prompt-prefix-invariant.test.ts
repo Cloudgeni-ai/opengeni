@@ -1675,6 +1675,11 @@ for (const wire of WIRES) {
       expect(question(chat.requests[0])).toContain("questions");
       expect(question(chat.requests[0])).not.toContain("decision_card");
       expect(question(chat.requests[1])).toBe(question(chat.requests[0]));
+      // Where to ask stands in the system prompt, which a chat keeps the same way.
+      const asksOnCard = (request: CapturedRequest | undefined) =>
+        systemPrompt(request!).includes("ask with decision_card");
+      expect(chat.requests.map(asksOnCard)).toEqual([false, false]);
+      expect(born.requests.map(asksOnCard)).toEqual([true, true]);
       expect(prefixBreaks(chat.requests[0]!, chat.requests[1]!)).toEqual([]);
       // A chat that starts with them on is told, and keeps that when they go off.
       expect(question(born.requests[0])).toContain("decision_card");
