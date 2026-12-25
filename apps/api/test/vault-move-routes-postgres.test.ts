@@ -530,7 +530,7 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
           details: Record<string, unknown>;
         };
         expect(body.message).toBe(
-          "Saved Shop in Remote, but could not confirm its passkey there (Remote accepted the passkey but did not give the same one back), so the original in Other was kept. Do not move it again: archive the copy in Remote first.",
+          "Saved Shop in Remote, but could not confirm its passkey there (Remote accepted the passkey but did not give the same one back), so the original in Other was kept. Before moving it again, archive the copy in Remote.",
         );
         expect(body.details).toMatchObject({ saved: true, sourceArchived: false });
         expect(f.archives()).toEqual([]);

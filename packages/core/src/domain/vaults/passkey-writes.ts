@@ -43,6 +43,26 @@ export async function passkeyVaultProvider(
   return provider.savePasskey && provider.readPasskeys ? (provider as PasskeyVaultProvider) : null;
 }
 
+/** A registered passkey as a password manager holds it. */
+function asProviderPasskey(passkey: RegisteredPasskey): ProviderPasskey {
+  return {
+    ...passkey,
+    credentialId: base64url(passkey.credentialId),
+    userHandle: passkey.userHandle && base64url(passkey.userHandle),
+    privateKey: base64url(passkey.privateKey),
+    backupEligibility: passkey.backupEligibility ?? false,
+    backupState: passkey.backupState ?? false,
+  };
+}
+
+function noPasskeysIn(vault: VaultRow): VaultError {
+  return new VaultError(
+    "vault_operation_unsupported",
+    `Opengeni can't save passkeys in ${vault.name}`,
+    { vaultId: vault.id, itemType: "passkey" },
+  );
+}
+
 /**
  * Logins that ask a person before each use, as the vault's provider names them.
  * A browser never loads a passkey from one, so a new passkey there would be out
@@ -83,23 +103,10 @@ export async function saveProviderPasskey(
   input: { vault: VaultRow; passkey: RegisteredPasskey; name: string; websites: string[] },
 ): Promise<ProviderWriteOutcome & { providerItemRef: string }> {
   const { vault, name, websites } = input;
-  const passkey: ProviderPasskey = {
-    ...input.passkey,
-    credentialId: base64url(input.passkey.credentialId),
-    userHandle: input.passkey.userHandle && base64url(input.passkey.userHandle),
-    privateKey: base64url(input.passkey.privateKey),
-    backupEligibility: input.passkey.backupEligibility ?? false,
-    backupState: input.passkey.backupState ?? false,
-  };
+  const passkey = asProviderPasskey(input.passkey);
   assertProviderVaultWritable(vault);
   const provider = await passkeyVaultProvider(deps, vault);
-  if (!provider) {
-    throw new VaultError(
-      "vault_operation_unsupported",
-      `Opengeni can't save passkeys in ${vault.name}`,
-      { vaultId: vault.id, itemType: "passkey" },
-    );
-  }
+  if (!provider) throw noPasskeysIn(vault);
   const operations = effectiveProviderOperations(vault, provider);
   if (!operations.updateItem || !operations.createItemTypes.includes("login")) {
     throw new VaultError(
@@ -153,6 +160,21 @@ export async function assertPasskeyStored(
       { vaultId: vault.id },
     );
   }
+}
+
+/** Raises the count of a passkey `itemRef` holds if it is behind, then checks
+ * that the vault gives the same passkey back. */
+export async function confirmProviderPasskey(
+  deps: ProviderWriteDeps,
+  input: { vault: VaultRow; itemRef: string; passkey: RegisteredPasskey },
+): Promise<void> {
+  const { vault, itemRef } = input;
+  assertProviderVaultWritable(vault);
+  const provider = await passkeyVaultProvider(deps, vault);
+  if (!provider) throw noPasskeysIn(vault);
+  const passkey = asProviderPasskey(input.passkey);
+  await raiseProviderSignCount(deps, { vault, provider, itemRef, passkey });
+  await assertPasskeyStored(deps, { vault, provider, itemRef, passkey });
 }
 
 /**

@@ -127,7 +127,9 @@ it also signs in from Bitwarden's own apps and browser extension.
   else to a new login. It is saved in the person's Private vault first, and
   archived there only after it has been read back from the chosen vault. If that
   vault refuses it or can't be reached, it stays in Private with the reason. If
-  the turn ends halfway, it can be in both places; **Move** then puts that right.
+  the turn ends halfway, it can be in both places. **Move** puts that right, and
+  so does the same browser once it has loaded the vault's copy: that copy gets the
+  higher sign-in count and is read back before the Private one is archived.
 - **Existing ones.** **Move** takes a passkey from an Opengeni vault to a
   connected one with the same credential ID, user handle and sign count. The
   original is archived only after the copy has been read back. A passkey can't

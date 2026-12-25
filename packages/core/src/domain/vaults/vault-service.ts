@@ -137,6 +137,7 @@ import {
 } from "./provider-writes";
 import {
   assertPasskeyStored,
+  confirmProviderPasskey,
   passkeysToMove,
   passkeyVaultProvider,
   raiseProviderSignCount,
@@ -268,6 +269,15 @@ export interface VaultService {
       unusableHere(): Promise<string | null>;
     },
   ): Promise<ChosenVaultPasskeyResult>;
+  /**
+   * Makes sure the connected login `itemId` holds this very passkey, with a
+   * count at least as high, so that the caller may let go of a second copy.
+   * Throws when it doesn't, or when that can't be told.
+   */
+  confirmConnectedPasskey(
+    principal: SecretPrincipal,
+    input: { itemId: string; passkey: RegisteredPasskey },
+  ): Promise<void>;
   moveForAgent(
     principal: SecretPrincipal,
     input: SecretMoveInput,
@@ -814,22 +824,22 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
         { itemId: source.id },
       );
     }
-    if (isPasskey && !(await passkeyVaultProvider(input.providerWrites, target))) {
+    // A login in a password manager can hold passkeys. A copy leaves them on
+    // the original; a move takes them along, or archiving would lose them.
+    const holdsPasskeys = input.mode === "move" && (source.providerPasskeys?.length ?? 0) > 0;
+    // Looked up once, so what allowed the write also checks it afterwards.
+    const passkeyProvider =
+      isPasskey || (holdsPasskeys && source.type === "login" && target.source !== "opengeni")
+        ? await passkeyVaultProvider(input.providerWrites, target)
+        : null;
+    if (isPasskey && !passkeyProvider) {
       throw new VaultError(
         "vault_operation_unsupported",
         `Opengeni can't save passkeys in ${target.name}, so this one stays in ${sourceVault.name}`,
         { itemId: source.id, vaultId: target.id },
       );
     }
-    // A login in a password manager can hold passkeys. A copy leaves them on
-    // the original; a move takes them along, or archiving would lose them.
-    const holdsPasskeys = input.mode === "move" && (source.providerPasskeys?.length ?? 0) > 0;
-    if (
-      holdsPasskeys &&
-      (source.type !== "login" ||
-        target.source === "opengeni" ||
-        !(await passkeyVaultProvider(input.providerWrites, target)))
-    ) {
+    if (holdsPasskeys && !passkeyProvider) {
       throw new VaultError(
         "vault_operation_unsupported",
         `${source.name} holds a passkey, which Opengeni can't save with it in ${target.name}, so nothing was moved. A copy leaves the passkey on the original.`,
@@ -966,17 +976,15 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
     }
     if (input.mode === "move") {
       const movedPasskeys = passkey ? [passkey] : loginPasskeys;
-      const provider =
-        movedPasskeys.length > 0 ? await passkeyVaultProvider(input.providerWrites, target) : null;
       let unconfirmed = false;
       try {
-        if (provider && savedItemRef) {
+        if (passkeyProvider && savedItemRef) {
           const itemRef = savedItemRef;
           unconfirmed = loginPasskeys.length > 0;
           for (const each of loginPasskeys) {
             await assertPasskeyStored(input.providerWrites, {
               vault: target,
-              provider,
+              provider: passkeyProvider,
               itemRef,
               passkey: each,
             });
@@ -989,7 +997,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
             if (signCount <= each.signCount) continue;
             await raiseProviderSignCount(input.providerWrites, {
               vault: target,
-              provider,
+              provider: passkeyProvider,
               itemRef,
               passkey: { ...each, signCount },
             });
@@ -1009,7 +1017,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
         throw new VaultError(
           isVaultError(error) ? error.code : "provider_outcome_unknown",
           unconfirmed
-            ? `Saved ${name} in ${target.name}, but could not confirm its passkey there${isVaultError(error) ? ` (${error.message})` : ""}, so the original in ${sourceVault.name} was kept. Do not move it again: archive the copy in ${target.name} first.`
+            ? `Saved ${name} in ${target.name}, but could not confirm its passkey there${isVaultError(error) ? ` (${error.message})` : ""}, so the original in ${sourceVault.name} was kept. Before moving it again, archive the copy in ${target.name}.`
             : changed
               ? `Saved ${name} in ${target.name} with the values that were read, but the original in ${sourceVault.name} ${error.message}, so it was kept. Do not move it again: compare the two, then update the copy or archive the original in ${sourceVault.name}.`
               : `Saved ${name} in ${target.name}, but archiving the original in ${sourceVault.name} did not complete${isVaultError(error) ? ` (${error.message})` : ""}. Do not move it again: check ${sourceVault.name} and archive the original there if it is still listed.`,
@@ -1958,6 +1966,26 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       } catch (error) {
         return refused(isVaultError(error) ? error.message : "saving the passkey there failed");
       }
+    },
+
+    async confirmConnectedPasskey(principal, { itemId, passkey }) {
+      const context = principalContext(principal);
+      const { vaultId } = await getVaultItem(deps.db, context, { itemId });
+      const vault = await getVault(deps.db, context, { vaultId });
+      const { providerItemRef } = await getProviderVaultItemRef(deps.db, context, {
+        vaultId,
+        itemId,
+      });
+      await confirmProviderPasskey(
+        {
+          db: deps.db,
+          context,
+          providers: deps.providers ?? EMPTY_VAULT_PROVIDER_REGISTRY,
+          encryptionKey: deps.encryptionKey,
+          resolveReference: (raw) => resolveTextReference(principal, raw, "browser_passkey"),
+        },
+        { vault, itemRef: providerItemRef, passkey },
+      );
     },
 
     async moveForAgent(principal, input, grant) {
