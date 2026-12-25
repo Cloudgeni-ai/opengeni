@@ -418,7 +418,8 @@ export const TOOL_REVIEW_HIDDEN = "Hidden";
 
 /** At most this many added, and as many removed, addresses are named on a card. */
 const NAMED_ADDRESSES_MAX = 10;
-const ONE_ADDRESS = /^[^\s@,<>…]{1,128}@[^\s@,<>…]{1,255}$/;
+// Characters nobody sees, or that turn text around, could disguise an address.
+const ONE_ADDRESS = /^[^\s\p{C}@,<>…]{1,128}@[^\s\p{C}@,<>…]{1,255}$/u;
 
 /**
  * Whom a list of addresses gains and loses, one per line so each reads on its
@@ -430,6 +431,8 @@ export function toolReviewAddressChange(change: ToolReviewChange): string | unde
   if (change.format !== "list") return undefined;
   // Cut text ends inside its last address.
   if (change.before?.endsWith("…") || change.after?.endsWith("…")) return undefined;
+  // Two different masked addresses can read the same.
+  if (`${change.before}\n${change.after}`.includes("[Protected value]")) return undefined;
   const entries = (text: string | null) => new Set(text ? text.split("\n") : []);
   const before = entries(change.before);
   const after = entries(change.after);

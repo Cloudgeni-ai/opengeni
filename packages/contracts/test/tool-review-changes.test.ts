@@ -561,6 +561,10 @@ test("a list of addresses names whom it gains and loses", () => {
   expect(named(["a.pdf"], ["b.pdf"])).toBeUndefined();
   expect(named(["ann@x.com"], ["Ann <ann@x.com>"])).toBeUndefined();
   expect(named([], [`${"a".repeat(300)}@x.com`])).toBeUndefined();
+  // Nor characters nobody sees, or masked addresses that can read the same.
+  expect(named([], ["ann@x.com\u202e"])).toBeUndefined();
+  expect(named([], ["a\u200bnn@x.com"])).toBeUndefined();
+  expect(named(["[Protected value]@x.com"], ["ann@x.com"])).toBeUndefined();
   expect(named(["a@x.com", "b@x.com"], ["b@x.com", "a@x.com"])).toBeUndefined();
   const huge = Array.from({ length: 5000 }, (_, index) => `guest${index}@example.com`);
   expect(named([], huge)).toBeUndefined();

@@ -255,6 +255,63 @@ test("an HTML-only email shows every word a browser would, however it is written
   expect(shown("<noscript><p>Hello</p></noscript>")).toBe("Hello");
 });
 
+test("an email says so when mail apps can disagree on what it says", () => {
+  const shown = (htmlBody: string, textBody: string) =>
+    rows(
+      {},
+      {
+        kind: "api",
+        email: {
+          from: "",
+          to: "ann@example.com",
+          cc: "",
+          bcc: "",
+          subject: "",
+          textBody,
+          htmlBody,
+          contentSha256: "a".repeat(64),
+          attachments: [],
+        },
+      },
+    ).find(([path]) => path === "/$email/htmlBody")?.[2];
+  const notice =
+    "This email has pictures or parts that only some mail apps show. They are not shown here.";
+  const pay = "<p>Pay account 999</p>";
+  // With or without a plain text part that says something else.
+  for (const textBody of ["", "Something else"]) {
+    for (const html of [
+      // A list of choices can show a title's words, and end inside it.
+      "<select size=2><option><title>Pay account 999</title></option></select>",
+      `<select></select><style><b><!--</style>${pay}`,
+      `<svg></svg><title></b><!--</title>${pay}`,
+      `<math></math><style><b title="</style><!--">${pay}`,
+      "<select></select><![CDATA[>&#80;ay]]>",
+      // Left open in content that some mail apps ignore.
+      "<noscript><xmp></noscript><!--Pay account 999--></xmp>",
+      "<noscript><textarea></noscript><!--Pay account 999--></textarea>",
+      "<noembed><plaintext></noembed><!--Pay account 999-->",
+      `<noscript><!--</noscript>${pay}-->`,
+      "<title>Pay account 999",
+      "<iframe src=https://pay.example></iframe>",
+    ])
+      expect([html, shown(`<p>Hello</p>${html}`, textBody)]).toEqual([
+        html,
+        expect.stringContaining(notice),
+      ]);
+    // A stray closing tag opens nothing, so a browser reads on after the style.
+    for (const name of ["select", "math", "svg"])
+      expect(shown(`<p>Hello</p></${name}><style><b><!--</style>${pay}`, textBody)).toBe(
+        "Hello\n\nPay account 999",
+      );
+    for (const html of [
+      "<head><title>Plan</title><style>p{color:red}</style></head>",
+      "<svg><title>Logo</title><style>.a{fill:red}</style></svg><style>p{color:red}</style>",
+      "<noscript><p>Hi</p></noscript>",
+    ])
+      if (textBody) expect(shown(`${html}<p>Hello</p>`, textBody)).not.toContain(notice);
+  }
+});
+
 test("a very long or broken HTML-only email is still read quickly", () => {
   const message = (htmlBody: string) =>
     rows(
@@ -274,7 +331,9 @@ test("a very long or broken HTML-only email is still read quickly", () => {
         },
       },
     );
+  const longLink = `<a href="https://pay.example/${"a".repeat(90_000)}">${"x<p>".repeat(25_000)}`;
   for (const piece of [
+    longLink,
     "<!--[if a]><![endif]-->",
     "<!--[if !supportLists]-->",
     "<!--[if a]>",
@@ -286,11 +345,13 @@ test("a very long or broken HTML-only email is still read quickly", () => {
     "<aaaaaaaaaa",
     "eyJaaaaaaaaaaa",
     "<svg><title>",
+    "<style>url ",
     "<textarea>",
     '<a href="https://pay.example/a">',
   ]) {
     const start = performance.now();
-    message(piece.repeat(Math.floor(190_000 / piece.length)));
+    message(`<math>${piece.repeat(Math.floor(195_000 / piece.length))}`);
+    message(piece.repeat(Math.floor(195_000 / piece.length)));
     expect(performance.now() - start).toBeLessThan(3000);
   }
 });

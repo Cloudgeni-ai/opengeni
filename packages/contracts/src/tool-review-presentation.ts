@@ -587,7 +587,7 @@ const HTML_LITERAL_TEXT = /^(textarea|xmp)$/;
 // Some mail apps show their content and some don't, but none reads it past the
 // literal closing tag.
 const HTML_FALLBACK = /^(noscript|iframe|noembed|noframes)$/;
-// Inside these a browser reads tags in a title, style or script as tags.
+// Inside these a browser reads what other elements hold as ordinary markup.
 const HTML_OTHER_RULES = /^(svg|math|select)$/;
 const HTML_SPACE = /[\t\n\f\r ]/;
 const HTML_TAG_NAME = /<(\/?)([a-z][^\t\n\f\r />]*)/iy;
@@ -599,6 +599,8 @@ const HTML_ANY_TARGET =
   /(?:^|[\s"'/<])(?:(?:xlink:)?href|action|formaction)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>][^\s>]*))/gi;
 /** Enough HTML for the text a card previews; the full value stays in Details. */
 const HTML_READ_LIMIT = 200_000;
+const PARTS_NOT_SHOWN =
+  "This email has pictures or parts that only some mail apps show. They are not shown here.";
 
 type HtmlTag = {
   /** Where the tag ends, after its ">". */
@@ -722,6 +724,8 @@ function plainText(
   const pieces: string[] = [];
   let out = "";
   let link: { target: string | undefined; continued: boolean } | undefined;
+  let repeated = 0;
+  let unread = false;
   const flush = () => {
     pieces.push(decodeHTML(out).replace(/[\u0000-\u0002]/g, ""));
     out = "";
@@ -736,7 +740,9 @@ function plainText(
     const shown = text.trim();
     if (!target) return void pieces.push(text);
     shownTargets.add(target);
-    if (shown === target) pieces.push(text);
+    if (continued && shown) repeated += target.length;
+    // Repeating a target past what any preview holds only costs memory.
+    if (shown === target || repeated > HTML_READ_LIMIT) pieces.push(text);
     else if (shown) {
       // The target follows the words, before any space after them.
       const words = text.trimEnd();
@@ -755,8 +761,12 @@ function plainText(
   const literal = (text: string) => {
     out += text.replaceAll("&", "&amp;");
   };
-  let otherRules = false;
-  const read = (html: string) => {
+  // Where one of those elements ends depends on the reader, so what follows it
+  // is shown under both rules or brings up the notice.
+  const otherRules = new Set<string>();
+  // `fallback` is the content of an element some mail apps ignore: what is left
+  // open in it goes on after it there.
+  const read = (html: string, fallback = false) => {
     const closingTag = closingTags(html);
     let index = 0;
     while (index < html.length) {
@@ -764,7 +774,8 @@ function plainText(
       if (next < 0) break;
       out += html.slice(index, next);
       index = next;
-      if (otherRules && html.startsWith("<![CDATA[", next)) {
+      if (otherRules.size > 0 && html.startsWith("<![CDATA[", next)) {
+        unread = true;
         const end = html.indexOf("]]>", next);
         literal(html.slice(next + 9, end < 0 ? undefined : end));
         index = end < 0 ? html.length : end + 3;
@@ -774,6 +785,8 @@ function plainText(
       const comment = HTML_COMMENT.exec(html) ?? HTML_BOGUS.exec(html);
       if (comment) {
         index = next + comment[0].length;
+        if (fallback && !(comment[0].startsWith("<!--") ? /--!?>$/ : />$/).test(comment[0]))
+          unread = true;
         continue;
       }
       const tag = readTag(html, next);
@@ -784,32 +797,38 @@ function plainText(
         continue;
       }
       // What follows would be lost in a browser, so it shows as written.
-      if (tag === "unfinished") break;
+      if (tag === "unfinished") {
+        if (fallback) unread = true;
+        break;
+      }
       index = tag.end;
       const { closing, name, odd } = tag;
       // Shown whole, so nothing inside it is taken for a tag or a comment.
       if (odd) out += html.slice(next, tag.end);
-      if (HTML_OTHER_RULES.test(name)) otherRules = true;
-      if (!closing && name === "plaintext") {
-        literal(html.slice(index));
-        index = html.length;
-      } else if (!closing && HTML_LITERAL_TEXT.test(name)) {
-        const end = closingTag(name, index);
+      if (!closing && HTML_OTHER_RULES.test(name)) otherRules.add(name);
+      if (
+        !closing &&
+        (name === "plaintext" ||
+          HTML_LITERAL_TEXT.test(name) ||
+          HTML_RAW_TEXT.test(name) ||
+          HTML_FALLBACK.test(name))
+      ) {
+        const end = name === "plaintext" ? undefined : closingTag(name, index);
+        const raw = HTML_RAW_TEXT.test(name);
+        if (end === undefined && (raw || fallback)) unread = true;
+        if (name === "iframe") unread = true;
+        if (end === undefined && (HTML_FALLBACK.test(name) || (raw && otherRules.size > 0))) {
+          if (otherRules.size > 0) unread = true;
+          continue;
+        }
         const inside = html.slice(index, end);
+        if (otherRules.size > 0 && inside.includes("<")) unread = true;
+        // A list of choices shows even a title's plain words.
+        if (raw && otherRules.has("select") && inside.trim()) unread = true;
         if (name === "textarea") out += inside;
-        else literal(inside);
+        else if (HTML_FALLBACK.test(name)) read(inside, true);
+        else if (!raw || odd || (otherRules.size > 0 && /<\/?[a-z]/i.test(inside))) literal(inside);
         index = end === undefined ? html.length : afterTag(html, end);
-      } else if (!closing && HTML_RAW_TEXT.test(name)) {
-        const end = closingTag(name, index);
-        const inside = html.slice(index, end);
-        if (otherRules && (end === undefined || /<\/?[a-z]/i.test(inside))) continue;
-        if (odd) literal(inside);
-        index = end === undefined ? html.length : afterTag(html, end);
-      } else if (!closing && HTML_FALLBACK.test(name)) {
-        const end = closingTag(name, index);
-        if (end === undefined) continue;
-        read(html.slice(index, end));
-        index = afterTag(html, end);
       } else if (odd) continue;
       else if (name === "a") {
         closeLink();
@@ -872,6 +891,7 @@ function plainText(
     truncated: preview !== text || more > 0,
     targets: [...targets],
     whole: text,
+    unread,
   };
 }
 
@@ -957,6 +977,11 @@ const HTML_CONDITION_END = /<!(?:--)?\s*(?:<!)?\[endif\b(\]\s*--!?>)?/gi;
 // Office settings, which no mail app shows.
 const OFFICE_SETTINGS = /<xml(?:\s[^<>]*)?>(?:[^<]|<\/?[a-z]+:[^<>]*>)*<\/xml>/gi;
 
+function saysAnything(html: string): boolean {
+  const { whole, unread } = plainText(html, "html");
+  return Boolean(whole || unread);
+}
+
 /**
  * Whether an HTML message has pictures, or words only some mail apps show,
  * that its reading leaves out. Read from its markup, so words and links that
@@ -964,7 +989,6 @@ const OFFICE_SETTINGS = /<xml(?:\s[^<>]*)?>(?:[^<]|<\/?[a-z]+:[^<>]*>)*<\/xml>/g
  */
 function htmlBeyondWords(html: string): boolean {
   const closingTag = closingTags(html);
-  let otherRules = false;
   // Nothing after the last ">" is a whole tag.
   const last = html.lastIndexOf(">");
   for (
@@ -990,7 +1014,7 @@ function htmlBeyondWords(html: string): boolean {
         // A hidden part is one comment: it must end where its condition does.
         (!readable && (!end[1] || /--!?>/.test(inside))) ||
         htmlBeyondWords(inside) ||
-        plainText(inside.replace(OFFICE_SETTINGS, ""), "html").whole
+        saysAnything(inside.replace(OFFICE_SETTINGS, ""))
       )
         return true;
       index = end.index;
@@ -1011,7 +1035,6 @@ function htmlBeyondWords(html: string): boolean {
     if (tag === "unfinished") return false;
     index = tag.end;
     const { name } = tag;
-    if (HTML_OTHER_RULES.test(name)) otherRules = true;
     if (tag.closing) continue;
     if (HTML_PICTURE.test(name)) return true;
     for (const [attribute, value] of tag.attributes) {
@@ -1025,7 +1048,6 @@ function htmlBeyondWords(html: string): boolean {
     const end = closingTag(name, index);
     const inside = html.slice(index, end);
     if (name === "style" && STYLE_LOADS.test(inside)) return true;
-    if (hidden && otherRules && (end === undefined || /<\/?[a-z]/i.test(inside))) continue;
     if (end === undefined) {
       if (fallback) continue;
       // Everything after it is hidden here, but maybe not in every mail app.
@@ -1059,27 +1081,28 @@ function differingHtmlMessage(email: {
   // Without a plain text part there is nothing to compare the words with.
   if (!email.textBody.trim())
     return {
-      preview: htmlBeyondWords(email.htmlBody)
-        ? `This email has pictures or parts that only some mail apps show. They are not shown here.\n\n${text}`
-        : text,
+      preview:
+        reading.unread || htmlBeyondWords(email.htmlBody) ? `${PARTS_NOT_SHOWN}\n\n${text}` : text,
       truncated: reading.truncated === true || email.htmlBody.length > HTML_READ_LIMIT,
     };
   return {
     // Said first, because the words alone would look like a repeat.
     preview: sameWords
       ? `Same words, but pictures, styling or hidden parts can make it look different.\n\n${text}`
-      : text,
+      : reading.unread
+        ? `${PARTS_NOT_SHOWN}\n\n${text}`
+        : text,
     truncated: reading.truncated === true || email.htmlBody.length > HTML_READ_LIMIT,
   };
 }
 
 type ReviewEmail = NonNullable<ToolReviewContext["email"]>;
 
-/** Everything an HTML message says as plain text, or undefined when it is too long to read whole. */
+/** Everything an HTML message says as plain text, or undefined when it can't be read whole. */
 export function emailMessageText(html: string): string | undefined {
   if (html.length > HTML_READ_LIMIT) return undefined;
   const reading = plainText(html, "html", true, HTML_READ_LIMIT);
-  return reading.truncated === true ? undefined : reading.text;
+  return reading.truncated || reading.unread ? undefined : reading.text;
 }
 
 /** Enough for almost any email whole: its text is what a person approves. */
@@ -1354,6 +1377,8 @@ type ApiReading = {
   targets?: string[];
   /** An HTML message's text before it was cut to its preview. */
   whole?: string;
+  /** Mail apps can disagree on what an HTML message says, so its text may leave some out. */
+  unread?: boolean;
 };
 
 /** A message body: its text and how it is written ({ content, contentType }). */
@@ -1367,7 +1392,12 @@ function messageContent(value: unknown): { content: string; contentType: unknown
 
 function apiValueReading(value: unknown): ApiReading | undefined {
   const message = messageContent(value);
-  if (message) return plainText(message.content, message.contentType);
+  if (message) {
+    const reading = plainText(message.content, message.contentType);
+    return reading.unread
+      ? { ...reading, text: `${PARTS_NOT_SHOWN.replace("email", "message")}\n\n${reading.text}` }
+      : reading;
+  }
   const text = apiValueText(value);
   return text === undefined ? undefined : { text };
 }
