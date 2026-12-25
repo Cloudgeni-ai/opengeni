@@ -1,7 +1,5 @@
-import {
-  NOTIFICATION_SUBTITLE_MAX_CHARS,
-  type SessionNotificationPostedPayload,
-} from "./notifications/notifications";
+import { NOTIFICATION_SUBTITLE_MAX_CHARS } from "./notifications/limits";
+import type { SessionNotificationPostedPayload } from "./notifications/notifications";
 import type { ToolAuthNeededPayload } from "./sessions/event-payloads";
 import { platformNotificationOrigin } from "./notification-origin";
 
