@@ -12,6 +12,7 @@ use tracing::{debug, error, info, warn};
 use super::lanes::{follow_compute_relay, publish_bulk_lane, ServingControl, BULK_CHANNEL_DEPTH};
 use super::links::WorkspaceLink;
 use super::liveness::server_silent;
+use super::retired::{answer_until, RetiredControl};
 use super::signals::{transport_loss_outcome, TransportLossKind, TransportLossSignal};
 use super::{ConnectionOutcome, Supervisor, SupervisorError, DEFAULT_HEARTBEAT};
 
@@ -102,13 +103,21 @@ pub(super) struct PreparedNats {
     pub(super) control: ConnectedNats,
     pub(super) bulk: ConnectedNats,
     pub(super) subscriptions: NatsSubscriptions,
-    pub(super) rotate_at: Option<tokio::time::Instant>,
+    pub(super) lifetime: Option<CredentialLifetime>,
 }
 
-pub(super) async fn nats_rotation_at(
+/// When a socket's credential is due for replacement, and when the broker
+/// disconnects it. Neither is ever later than the broker's own deadline.
+#[derive(Clone, Copy)]
+pub(super) struct CredentialLifetime {
+    pub(super) rotate_at: tokio::time::Instant,
+    pub(super) expires_at: tokio::time::Instant,
+}
+
+pub(super) async fn credential_lifetime(
     client: &async_nats::Client,
     inbox_prefix: &str,
-) -> Option<tokio::time::Instant> {
+) -> Option<CredentialLifetime> {
     #[derive(serde::Deserialize)]
     struct Info {
         data: UserInfo,
@@ -140,7 +149,10 @@ pub(super) async fn nats_rotation_at(
     let margin = NATS_ROTATION_MARGIN.min(remaining / 4);
     // Older servers without permission for USER.INFO keep the existing
     // expiry recovery. A zero/absent deadline is not a reason to spin.
-    (!remaining.is_zero()).then(|| started + remaining - margin)
+    (!remaining.is_zero()).then(|| CredentialLifetime {
+        rotate_at: started + remaining - margin,
+        expires_at: started + remaining,
+    })
 }
 
 /// The generation owns the socket, not the last RPC holding a client clone.
@@ -165,7 +177,31 @@ pub(super) struct GenerationEnds<'a> {
 
 pub(super) enum NatsRotation {
     Discover(async_nats::Client),
-    Scheduled(tokio::time::Instant),
+    Scheduled(CredentialLifetime),
+}
+
+impl NatsRotation {
+    /// A compute link dials its host without a credential, so nothing expires.
+    fn plan<P: Platform>(
+        link: &WorkspaceLink<P>,
+        lifetime: Option<CredentialLifetime>,
+        bulk: &async_nats::Client,
+    ) -> Option<Self> {
+        link.compute
+            .is_none()
+            .then(|| lifetime.map_or_else(|| Self::Discover(bulk.clone()), Self::Scheduled))
+    }
+}
+
+/// The outcome for a pair that has already lost one of its sockets.
+fn already_lost(
+    control: &TransportLossSignal,
+    bulk: &TransportLossSignal,
+) -> Option<ConnectionOutcome> {
+    [("control", control), ("bulk", bulk)]
+        .into_iter()
+        .find(|(_, lost)| lost.is_requested())
+        .map(|(lane, lost)| transport_loss_outcome(lane, lost))
 }
 
 /// Ending either half retires the generation, rather than silently serving
@@ -206,50 +242,43 @@ impl<P: Platform + 'static> Supervisor<P> {
         backoff: &mut Backoff,
         reconnect: &mut tokio::sync::watch::Receiver<u64>,
         prepared: Option<Box<PreparedNats>>,
+        retired: &tokio::sync::mpsc::UnboundedSender<RetiredControl>,
     ) -> ConnectionOutcome {
-        let prepared = if let Some(prepared) = prepared {
-            *prepared
-        } else {
-            match self.establish_generation(link, reconnect).await {
-                Ok(prepared) => prepared,
-                Err(outcome) => return outcome,
-            }
+        let established = match prepared {
+            Some(prepared) => Ok(*prepared),
+            None => self.establish_generation(link, reconnect).await,
         };
         let PreparedNats {
             control,
             bulk,
             subscriptions,
-            rotate_at,
-        } = prepared;
-        let ConnectedNats {
-            client,
-            transport_lost: control_transport_lost,
-            owner: _control_owner,
-        } = control;
+            lifetime,
+        } = match established {
+            Ok(prepared) => prepared,
+            Err(outcome) => return outcome,
+        };
+        let client = control.client.clone();
+        let control_transport_lost = control.transport_lost.clone();
         let ConnectedNats {
             client: bulk_client,
             transport_lost: bulk_transport_lost,
             owner: bulk_owner,
         } = bulk;
-        let NatsSubscriptions { rpc, replay, ack } = subscriptions;
-        let subscription = rpc_messages(rpc, replay);
+        let NatsSubscriptions {
+            mut rpc,
+            mut replay,
+            ack,
+        } = subscriptions;
+        let mut rpc_tasks = JoinSet::new();
 
         if self.link_stop_requested(link) {
             self.announce_going_offline(link, &client).await;
             return ConnectionOutcome::CleanShutdown;
         }
-        if control_transport_lost.is_requested() {
-            return transport_loss_outcome("control", &control_transport_lost);
+        if let Some(outcome) = already_lost(&control_transport_lost, &bulk_transport_lost) {
+            return outcome;
         }
-        if bulk_transport_lost.is_requested() {
-            return transport_loss_outcome("bulk", &bulk_transport_lost);
-        }
-        let rotation = link.compute.is_none().then(|| {
-            rotate_at.map_or_else(
-                || NatsRotation::Discover(bulk_client.clone()),
-                NatsRotation::Scheduled,
-            )
-        });
+        let rotation = NatsRotation::plan(link, lifetime, &bulk_client);
 
         // Following the relay credential before the hello means the first
         // stream Opengeni asks for finds it.
@@ -283,8 +312,9 @@ impl<P: Platform + 'static> Supervisor<P> {
             self.serve_connection_generation(
                 link,
                 &client,
-                subscription,
+                rpc_messages(&mut rpc, &mut replay),
                 ack,
+                &mut rpc_tasks,
                 GenerationEnds {
                     control_lost: control_transport_lost,
                     bulk_lost: bulk_transport_lost,
@@ -301,8 +331,20 @@ impl<P: Platform + 'static> Supervisor<P> {
         *link.bulk_tx.write().expect("bulk lock") = None;
         publisher.abort();
         drop(bulk_owner);
-        if !matches!(&outcome, ConnectionOutcome::CleanShutdown) {
-            client.close();
+        match &outcome {
+            ConnectionOutcome::CleanShutdown => {}
+            // The successor takes new work; this socket still owes answers.
+            ConnectionOutcome::RotateTo { expires_at, .. } => {
+                let _ = retired.send(RetiredControl {
+                    control,
+                    rpc,
+                    replay,
+                    rpc_tasks,
+                    queue: link.rpc_queue.lock().expect("rpc queue lock").clone(),
+                    until: answer_until(*expires_at),
+                });
+            }
+            _ => client.close(),
         }
         if let Err(error) = publisher.await {
             if !error.is_cancelled() {
@@ -381,7 +423,7 @@ impl<P: Platform + 'static> Supervisor<P> {
             control,
             bulk,
             subscriptions,
-            rotate_at: None,
+            lifetime: None,
         })
     }
 
@@ -410,36 +452,43 @@ impl<P: Platform + 'static> Supervisor<P> {
         Ok(NatsSubscriptions { rpc, replay, ack })
     }
 
-    pub(super) async fn pair_rotation_at(
+    /// The shorter lifetime of the two sockets, which are replaced together.
+    pub(super) async fn pair_lifetime(
         control: &async_nats::Client,
         bulk: &async_nats::Client,
         prefix: &str,
-    ) -> Option<tokio::time::Instant> {
-        let (control_at, bulk_at) = tokio::join!(
-            nats_rotation_at(control, prefix),
-            nats_rotation_at(bulk, prefix)
+    ) -> Option<CredentialLifetime> {
+        let (control, bulk) = tokio::join!(
+            credential_lifetime(control, prefix),
+            credential_lifetime(bulk, prefix)
         );
-        Some(control_at?.min(bulk_at?))
+        let (control, bulk) = (control?, bulk?);
+        Some(CredentialLifetime {
+            rotate_at: control.rotate_at.min(bulk.rotate_at),
+            expires_at: control.expires_at.min(bulk.expires_at),
+        })
     }
 
+    /// Resolves with the replacement pair once the current one is due, and
+    /// with when the current one expires.
     pub(super) async fn prepare_rotation(
         &self,
         link: &WorkspaceLink<P>,
         control: &async_nats::Client,
         rotation: Option<NatsRotation>,
-    ) -> Box<PreparedNats> {
+    ) -> (Box<PreparedNats>, tokio::time::Instant) {
         let prefix = link.subject_prefix();
-        let at = match rotation {
-            Some(NatsRotation::Scheduled(at)) => Some(at),
+        let current = match rotation {
+            Some(NatsRotation::Scheduled(lifetime)) => Some(lifetime),
             Some(NatsRotation::Discover(bulk)) => {
-                Self::pair_rotation_at(control, &bulk, &prefix).await
+                Self::pair_lifetime(control, &bulk, &prefix).await
             }
             None => None,
         };
-        let Some(at) = at else {
+        let Some(current) = current else {
             return std::future::pending().await;
         };
-        tokio::time::sleep_until(at).await;
+        tokio::time::sleep_until(current.rotate_at).await;
         let mut backoff = Backoff::standard();
         loop {
             let bearer = link.nats_bearer.borrow().clone();
@@ -449,12 +498,19 @@ impl<P: Platform + 'static> Supervisor<P> {
                     self.connect_with_bearer(link, &bearer),
                 )
                 .map_err(|e| e.to_string())?;
-                let subscriptions = Self::subscribe_generation(link, &control.client).await?;
-                // A broker response on the control socket also proves it has
-                // processed all the preceding SUBs. A local flush alone does not.
-                let rotate_at = Self::pair_rotation_at(&control.client, &bulk.client, &prefix)
+                let lifetime = Self::pair_lifetime(&control.client, &bulk.client, &prefix)
                     .await
                     .ok_or("could not confirm replacement credentials with the broker")?;
+                // Last, because from here on the broker gives this pair
+                // requests, and an attempt abandoned later would lose them.
+                let subscriptions = Self::subscribe_generation(link, &control.client).await?;
+                // The broker's answer proves it has processed the SUBs. A
+                // local flush alone does not.
+                control
+                    .client
+                    .round_trip()
+                    .await
+                    .map_err(|e| format!("could not confirm replacement subscriptions: {e}"))?;
                 if control.transport_lost.is_requested() || bulk.transport_lost.is_requested() {
                     return Err("replacement socket disconnected before handoff".to_string());
                 }
@@ -462,11 +518,11 @@ impl<P: Platform + 'static> Supervisor<P> {
                     control,
                     bulk,
                     subscriptions,
-                    rotate_at: Some(rotate_at),
+                    lifetime: Some(lifetime),
                 }))
             };
             match tokio::time::timeout(NATS_ROTATION_MARGIN, Box::pin(prepare)).await {
-                Ok(Ok(prepared)) => return prepared,
+                Ok(Ok(prepared)) => return (prepared, current.expires_at),
                 Ok(Err(error)) => {
                     warn!(connection_id = %link.connection_id, %error, "could not prepare fresh NATS sockets; retaining current sockets");
                 }
@@ -479,7 +535,7 @@ impl<P: Platform + 'static> Supervisor<P> {
     }
 
     /// Serves one subscribed NATS generation until shutdown or disconnect. Host
-    /// work lives in `rpc_tasks`; this loop owns only control liveness and
+    /// work is awaited in `rpc_tasks`; this loop owns only control liveness and
     /// dispatch, so platform latency cannot delay a heartbeat.
     pub(super) async fn serve_connection_generation(
         &self,
@@ -487,6 +543,7 @@ impl<P: Platform + 'static> Supervisor<P> {
         client: &async_nats::Client,
         mut subscription: impl futures::Stream<Item = async_nats::Message> + Unpin,
         mut ack_subscription: async_nats::Subscriber,
+        rpc_tasks: &mut JoinSet<()>,
         ends: GenerationEnds<'_>,
     ) -> ConnectionOutcome {
         let GenerationEnds {
@@ -501,7 +558,6 @@ impl<P: Platform + 'static> Supervisor<P> {
         let mut heartbeat = tokio::time::interval(DEFAULT_HEARTBEAT);
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut hb_seq: u64 = 0;
-        let mut rpc_tasks = JoinSet::new();
 
         let outcome = loop {
             // Prioritize already-latched shutdown and transport loss before
@@ -510,11 +566,8 @@ impl<P: Platform + 'static> Supervisor<P> {
             if self.link_stop_requested(link) {
                 break ConnectionOutcome::CleanShutdown;
             }
-            if control_transport_lost.is_requested() {
-                break transport_loss_outcome("control", &control_transport_lost);
-            }
-            if bulk_transport_lost.is_requested() {
-                break transport_loss_outcome("bulk", &bulk_transport_lost);
+            if let Some(outcome) = already_lost(&control_transport_lost, &bulk_transport_lost) {
+                break outcome;
             }
             tokio::select! {
                 biased;
@@ -532,8 +585,8 @@ impl<P: Platform + 'static> Supervisor<P> {
                 Ok(()) = reconnect.changed() => {
                     break ConnectionOutcome::Reconnect;
                 }
-                prepared = &mut rotation => {
-                    break ConnectionOutcome::RotateTo(prepared);
+                (next, expires_at) = &mut rotation => {
+                    break ConnectionOutcome::RotateTo { next, expires_at };
                 }
                 () = &mut silent => {
                     break ConnectionOutcome::Disconnected(
@@ -584,7 +637,7 @@ impl<P: Platform + 'static> Supervisor<P> {
                 // inline; everything else runs on its own task through engine
                 // admission (fair ordering + derived breakers — never a cap).
                 msg = subscription.next() => match msg {
-                    Some(message) => self.route_message(link, client, message, &mut rpc_tasks).await,
+                    Some(message) => self.route_message(link, client, message, rpc_tasks).await,
                     None => {
                         break ConnectionOutcome::Disconnected(
                             "rpc subscription ended".to_string(),
@@ -593,6 +646,11 @@ impl<P: Platform + 'static> Supervisor<P> {
                 }
             }
         };
+
+        // A planned swap keeps the waiters: the retired socket answers them.
+        if matches!(&outcome, ConnectionOutcome::RotateTo { .. }) {
+            return outcome;
+        }
 
         // This count covers generation waiters, not the accepted workers. Those
         // workers keep executing and settle on their original client. Established

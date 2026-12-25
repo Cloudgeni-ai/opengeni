@@ -58,6 +58,14 @@ its connection ends; a replacement connection cannot answer it. Its tests in
 `flush_custody_tests.rs` use real TCP fixtures that hold back the PONG or
 drop the connection that carried the PUB.
 
+`lib.rs` also changes `Subscriber::drain` to end the subscription on the
+server's PONG behind its UNSUB. Upstream removes it as soon as the UNSUB is
+written, so a message the server had already sent was discarded on arrival, and
+a planned socket swap lost that request. When the connection ends during a
+drain the subscription ends too, rather than being subscribed again on the
+replacement. Draining the whole client is unchanged. Its tests in
+`flush_custody_tests.rs` hold back the PONG and close the socket.
+
 A separate local change in `tls.rs` reads the platform trust store on the
 blocking pool and keeps its first successful result for the process, instead
 of reading it on the async worker for every dial. On macOS that read can block
@@ -80,3 +88,6 @@ The package is excluded from the workspace's member set. Native CI runs its
 focused library tests explicitly; unrelated upstream server integration tests
 are not part of the agent suite. Remove this vendored copy when an upstream
 release compatible with the supported Rust minimum provides these guarantees.
+
+`scripts/check-public-repo-hygiene.ts` pins the exact size and hash of
+`lib.rs`. Renew that pin with every change to the file, including an upgrade.

@@ -34,6 +34,8 @@ use crate::uploads::update_drain::UpdateReservation;
 #[cfg(unix)]
 use opengeni_agent_platform::UpdateBlocker;
 
+mod rotation;
+
 #[test]
 fn update_cleanup_failure_names_the_producer_and_recovery() {
     let drain = std::sync::Arc::new(UpdateDrain::default());
@@ -2341,11 +2343,13 @@ async fn bulk_transport_loss_ends_the_connection_generation() {
         .expect("subscribe ack");
 
     let mut reconnect = supervisor.reconnect.subscribe();
+    let mut rpc_tasks = tokio::task::JoinSet::new();
     let generation = supervisor.serve_connection_generation(
         &link,
         &control_client,
         subscription,
         ack_subscription,
+        &mut rpc_tasks,
         GenerationEnds {
             control_lost: control_transport_lost,
             bulk_lost: bulk_transport_lost.clone(),
@@ -2423,11 +2427,13 @@ async fn control_transport_loss_ends_the_connection_generation() {
 
     let control_to_sever = control_client.clone();
     let mut reconnect = supervisor.reconnect.subscribe();
+    let mut rpc_tasks = tokio::task::JoinSet::new();
     let generation = supervisor.serve_connection_generation(
         &link,
         &control_client,
         subscription,
         ack_subscription,
+        &mut rpc_tasks,
         GenerationEnds {
             control_lost: control_transport_lost,
             bulk_lost: bulk_transport_lost,
@@ -5470,12 +5476,53 @@ mod it {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
+
+        /// A server whose credential-lifetime subject is an ordinary one, so
+        /// a test client can answer it and choose when sockets are swapped.
+        /// It picks its own port, so two tests never share one server and
+        /// each other's lifetimes. Returns that port too.
+        pub async fn spawn_answering_user_info(bin: &Path, directory: &Path) -> (Self, u16) {
+            let config = directory.join("nats.conf");
+            std::fs::write(&config, "listen: 127.0.0.1:-1\nno_system_account: true\n")
+                .expect("write nats config");
+            let server = Self(
+                Command::new(bin)
+                    .arg("-c")
+                    .arg(&config)
+                    .arg("--ports_file_dir")
+                    .arg(directory)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .expect("spawn nats-server"),
+            );
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Some(port) = listening_port(directory) {
+                    return (server, port);
+                }
+                assert!(Instant::now() < deadline, "nats-server named no port");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
     }
 
     impl Drop for NatsServerGuard {
         fn drop(&mut self) {
             self.stop();
         }
+    }
+
+    /// The port in the `*.ports` file a server wrote to `directory`, once it
+    /// is there and complete: `{"nats":["nats://127.0.0.1:43083"]}`.
+    fn listening_port(directory: &Path) -> Option<u16> {
+        let file = std::fs::read_dir(directory)
+            .expect("read server directory")
+            .map(|entry| entry.expect("server directory entry").path())
+            .find(|path| path.extension().is_some_and(|kind| kind == "ports"))?;
+        let ports: serde_json::Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+        ports["nats"][0].as_str()?.rsplit(':').next()?.parse().ok()
     }
 
     /// Connects, retrying until the just-spawned server is ready.

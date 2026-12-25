@@ -112,8 +112,8 @@ const REVIEWED_UPSTREAM_LABEL_MATCHES: Record<
     offsets: "all",
   },
   "agent/vendor/async-nats/src/lib.rs": {
-    bytes: 63_354,
-    sha256: "f57fc545dc1573c820d1176660cf18c668c75eb4be1e7f232f8b0e13dc06b00d",
+    bytes: 63_766,
+    sha256: "05bfb0391395c3cced6a6343f2fffb01c4b79fc6d59909ed4d69dcf77b759c01",
     // Only the signed-byte field primitive, not a string or comment.
     offsets: [9_379],
   },
