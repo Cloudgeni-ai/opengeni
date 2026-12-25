@@ -340,6 +340,8 @@ const ACTIVE_VALUE = new RegExp(
 const FUNCTION_VALUES = /(?<![\p{L}\p{N}_])(?:LET|LAMBDA)\s*\(|_xleta\.|\)\s*\(/iu;
 /** The column part of a table reference, such as `[Open (USD)]`. */
 const TABLE_COLUMN = /\[[^[\]]*\]/gu;
+/** A text, a quoted sheet name, or a table column up to a quote in it (`[It's`). */
+const TEXT_NAME_OR_QUOTED_COLUMN = /"(?:[^"]|"")*(?:"|$)|'(?:[^']|'')*(?:'|$)|\[[^[\]]*['"]/gu;
 /**
  * `[1]Sheet1!A1`, `[1]Jan:Mar!A1`, `[1]S-1!A1` and `[1]!Name`: another workbook, by number or
  * file name.
@@ -355,7 +357,7 @@ const EXTERNAL_REFERENCE =
 export function isActiveFormula(formula: string): boolean {
   const functionValues = FUNCTION_VALUES.test(formula);
   // Inside a table reference neither `'` nor `"` delimits a name or text, so do not split there.
-  if (/\[[^[\]]*['"]/u.test(formula)) {
+  if (formula.match(TEXT_NAME_OR_QUOTED_COLUMN)?.some((token) => token.startsWith("["))) {
     return isActiveFormulaCode(formula, formula, functionValues);
   }
   let active = false;

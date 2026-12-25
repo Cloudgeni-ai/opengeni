@@ -333,6 +333,9 @@ test("tells formulas that reach outside a workbook from other unsupported ones",
     "XLOOKUP(5,'Run (old)'!A:A,'Run (old)'!A:A)",
     "'My Sheet'!A1+SUM(T[Open (USD)])",
     "LET(x,AI$1,x+A1)",
+    'LET(x,A1,x&" ["&B1&"] | "&C1)',
+    'TEXTJOIN(" | ",TRUE,A1:C1)&" ["&B1&"]"',
+    'LET(n,A1,"Open ("&n&") ["&B1&"]")',
   ]) {
     expect(() => validateSupportedFormula(formula)).toThrow();
     expect([formula, isActiveFormula(formula)]).toEqual([formula, false]);
@@ -351,6 +354,8 @@ test("tells formulas that reach outside a workbook from other unsupported ones",
     "LET(f,WEBSERVICE,f('Open Orders'!A1))",
     "'a'&WEBSERVICE(A1)&'b'!A1",
     'SUM(T[a"b])&WEBSERVICE("x")',
+    '" ["&T[a"b]&WEBSERVICE("x")',
+    "'It''s ['!A1&T['#a]&WEBSERVICE(A1)",
     '_x0057_EBSERVICE("x")',
     '_xldudf_Addin("x")',
     'SQL.EXEC.QUERY("a","b")',
