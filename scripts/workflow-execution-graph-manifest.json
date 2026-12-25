@@ -6,7 +6,7 @@
   "workflows": [
     {
       "path": ".github/workflows/agent-ci.yml",
-      "sha256": "e859a23702657303cf9562d2e6fb327f4c56ac6e6dd776318f80e365192c0021"
+      "sha256": "b3eb6adf0237b60cd81eda2f6910398e41912a5a7609769c161b1b23526a3d5a"
     },
     {
       "path": ".github/workflows/agent-release.yml",
@@ -106,7 +106,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "6dda8a9f1e643a4665258bda7753e93b4bca51a94e3a66e14a9d629bd2a4a14d"
+      "sha256": "63e8d60347ee549f50d235af4cbc4e502234089aacf693b139f3512b47297cf8"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",

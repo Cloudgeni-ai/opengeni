@@ -39,11 +39,19 @@ on:
       - "packages/browserd/package.json"
       # What the op-stream test below runs against the built agent.
       - "packages/agent-proto/**"
+      - "packages/events/package.json"
       - "packages/events/src/**"
+      - "packages/runtime/src/sandbox/browser-control-http.ts"
+      - "packages/runtime/src/sandbox/git-config-environment.ts"
       - "packages/runtime/src/sandbox/op-correlation.ts"
+      - "packages/runtime/src/sandbox/output-truncation.ts"
+      - "packages/runtime/src/sandbox/secret-delivery.ts"
       - "packages/runtime/src/sandbox/selfhosted*"
       - "packages/runtime/src/sandbox/selfhosted/**"
+      - "packages/runtime/src/sandbox/stream-port.ts"
       - "test/e2e/opstream-runner.e2e.ts"
+      - ".bun-version"
+      - "bun.lock"
 
 concurrency:
   group: agent-ci-${{ github.ref }}
