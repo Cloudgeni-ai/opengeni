@@ -151,6 +151,13 @@ class AgentMemoryReadOnlyError extends Error {
   }
 }
 
+/** A refused write into the agent's Memory, or by a chat that saves no Knowledge. */
+function memoryWriteRefused(access: AgentMemoryAccess): AgentMemoryReadOnlyError {
+  return new AgentMemoryReadOnlyError(
+    `${agentMemoryReadOnlyMessage(access)} ${TELL_PERSON_IF_ASKED}`,
+  );
+}
+
 const knowledgePrepareSaveInput = KnowledgeSavePreparationRequest.shape;
 
 const knowledgeSearchInput = KnowledgeSearchToolRequest.omit({ rootOnly: true }).shape;
@@ -395,7 +402,7 @@ export function registerKnowledgeEntryTools(
     const access = await agentMemoryState();
     if (!access) return;
     if (!access.saveKnowledge && target.kind === "save") {
-      throw new AgentMemoryReadOnlyError(agentMemoryReadOnlyMessage(access));
+      throw memoryWriteRefused(access);
     }
     const collection = access.collectionId;
     if (!collection || access.write) return;
@@ -405,7 +412,7 @@ export function registerKnowledgeEntryTools(
       (target.entryId
         ? await withinCollection(context, await entryGroups(context, target.entryId), collection)
         : false);
-    if (touches) throw new AgentMemoryReadOnlyError(agentMemoryReadOnlyMessage(access));
+    if (touches) throw memoryWriteRefused(access);
   }
   /** Refuse reading the agent's collection while its Memory is off (or from a shared chat with an Only me agent). */
   async function requireAgentMemoryRead(target: {
