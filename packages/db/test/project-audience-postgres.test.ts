@@ -12,6 +12,7 @@ import {
   createSession,
   deleteChannel,
   getChannel,
+  getSession,
   listChannels,
   moveSiteToProject,
   reorderChannels,
@@ -115,6 +116,33 @@ async function filedIn(sessionId: string): Promise<string | null> {
     select channel_id::text as channel from sessions where id = ${sessionId}`;
   return row?.channel ?? null;
 }
+
+/** A published Site, Only me when it has an owner. */
+async function siteOf(ws: Workspace, owner: string | null) {
+  const id = crypto.randomUUID();
+  const versionId = crypto.randomUUID();
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`insert into workspace_artifacts (id, account_id, workspace_id, slug, title,
+        current_version_id, created_by_subject_id, visibility, owner_subject_id)
+      values (${id}, ${ws.accountId}, ${ws.workspaceId}, ${`site-${id.slice(0, 8)}`}, 'Page',
+        ${versionId}, ${ws.owner},
+        ${owner ? "user_private" : "workspace_shared"}, ${owner})`;
+    await tx`insert into workspace_artifact_versions (id, account_id, workspace_id, artifact_id,
+        revision, content_key, content_sha256, size_bytes, operation_key, source_session_id,
+        source_turn_id, source_attempt_id, source_execution_generation, created_by_subject_id)
+      values (${versionId}, ${ws.accountId}, ${ws.workspaceId}, ${id}, 1, ${`blob-${id}`},
+        ${"a".repeat(64)}, 10, ${`op-${id}`}, ${crypto.randomUUID()}, ${crypto.randomUUID()},
+        ${crypto.randomUUID()}, 1, ${ws.owner})`;
+  });
+  return id;
+}
+
+const placedIn = async (siteId: string) =>
+  (
+    await shared.admin<{ channelId: string | null }[]>`
+      select channel_id::text as "channelId" from site_project_placements where site_id = ${siteId}`
+  )[0]?.channelId;
 
 const names = (projects: readonly { name: string }[]) => projects.map((p) => p.name).sort();
 
@@ -315,30 +343,7 @@ test("an Only me project holds only its owner's Only me Sites, and a Site shared
   const mine = await as(ws.owner, () =>
     project(ws, "Mine", { visibility: "user_private", ownerSubjectId: ws.owner }),
   );
-  const site = async (owner: string | null) => {
-    const id = crypto.randomUUID();
-    const versionId = crypto.randomUUID();
-    await shared.admin.begin(async (tx) => {
-      await tx`set local session_replication_role = replica`;
-      await tx`insert into workspace_artifacts (id, account_id, workspace_id, slug, title,
-          current_version_id, created_by_subject_id, visibility, owner_subject_id)
-        values (${id}, ${ws.accountId}, ${ws.workspaceId}, ${`site-${id.slice(0, 8)}`}, 'Page',
-          ${versionId}, ${ws.owner},
-          ${owner ? "user_private" : "workspace_shared"}, ${owner})`;
-      await tx`insert into workspace_artifact_versions (id, account_id, workspace_id, artifact_id,
-          revision, content_key, content_sha256, size_bytes, operation_key, source_session_id,
-          source_turn_id, source_attempt_id, source_execution_generation, created_by_subject_id)
-        values (${versionId}, ${ws.accountId}, ${ws.workspaceId}, ${id}, 1, ${`blob-${id}`},
-          ${"a".repeat(64)}, 10, ${`op-${id}`}, ${crypto.randomUUID()}, ${crypto.randomUUID()},
-          ${crypto.randomUUID()}, 1, ${ws.owner})`;
-    });
-    return id;
-  };
-  const placedIn = async (siteId: string) =>
-    (
-      await shared.admin<{ channelId: string | null }[]>`
-        select channel_id::text as "channelId" from site_project_placements where site_id = ${siteId}`
-    )[0]?.channelId;
+  const site = (owner: string | null) => siteOf(ws, owner);
   const move = (siteId: string) =>
     as(ws.owner, () =>
       moveSiteToProject(app.db, {
@@ -368,4 +373,107 @@ test("an Only me project holds only its owner's Only me Sites, and a Site shared
   await shared.admin`update workspace_artifacts
     set visibility = 'workspace_shared', owner_subject_id = null where id = ${ownSite}`;
   expect(await placedIn(ownSite)).toBeUndefined();
+}, 120_000);
+
+/** Files chats in a project, each as its own owner. */
+async function file(
+  ws: Workspace,
+  channelId: string | null,
+  chats: ReadonlyArray<readonly [by: string, sessionId: string]>,
+) {
+  for (const [by, sessionId] of chats)
+    expect(
+      await as(by, () =>
+        setSessionChannel(app.db, { workspaceId: ws.workspaceId, sessionId, channelId }),
+      ),
+    ).toBe(true);
+}
+
+/** A chat's own project and activity stamp, next to the copy its lists read. */
+async function mirrored(sessionId: string) {
+  const [row] = await shared.admin<
+    Array<{ channel: string | null; key: string | null; stamped: boolean; at: string }>
+  >`
+    select session.channel_id::text as channel, cursor.project_list_key as key,
+      session.activity_xid = cursor.activity_xid as stamped, cursor.activity_at::text as at
+    from sessions session join session_event_cursors cursor on cursor.session_id = session.id
+    where session.id = ${sessionId}`;
+  return row!;
+}
+
+test("deleting a shared project unfiles a colleague's Only me chat without revealing it", async () => {
+  const ws = await workspace();
+  const roadmap = await as(ws.owner, () => project(ws, "Roadmap"));
+  const hidden = await chat(ws, ws.colleague, true);
+  const visible = await chat(ws, ws.owner, false);
+  await file(ws, roadmap.id, [
+    [ws.colleague, hidden.id],
+    [ws.owner, visible.id],
+  ]);
+  const hiddenSite = await siteOf(ws, ws.colleague);
+  await shared.admin`insert into site_project_placements (account_id, workspace_id, site_id, channel_id, placed_by_subject_id)
+    values (${ws.accountId}, ${ws.workspaceId}, ${hiddenSite}, ${roadmap.id}, ${ws.colleague})`;
+  const before = await mirrored(hidden.id);
+  const visibleBefore = await mirrored(visible.id);
+  expect(before.key).toStartWith(`${roadmap.id}:`);
+
+  const hints: string[] = [];
+  const listening = await shared.admin.listen("opengeni_session_lists", (hint) => {
+    hints.push(hint);
+  });
+  expect(await as(ws.owner, () => deleteChannel(app.db, ws.workspaceId, roadmap.id))).toBe(true);
+  await shared.admin`select pg_notify('opengeni_session_lists', 'last')`;
+  while (!hints.includes("last")) await Bun.sleep(5);
+  await listening.unlisten();
+  expect(hints.length).toBeGreaterThan(1);
+  for (const secret of [hidden.id, ws.colleague, hiddenSite])
+    expect(hints.filter((hint) => hint.includes(secret))).toEqual([]);
+
+  // Leaving a project is not activity: the chat keeps its place in every list.
+  for (const [id, at] of [
+    [hidden.id, before.at],
+    [visible.id, visibleBefore.at],
+  ] as const)
+    expect(await mirrored(id)).toEqual({ channel: null, key: null, stamped: true, at });
+  const [owned] = await shared.admin<Array<{ visibility: string; owner: string }>>`
+    select visibility, owner_subject_id as owner from sessions where id = ${hidden.id}`;
+  expect(owned).toEqual({ visibility: "user_private", owner: ws.colleague });
+  expect(await as(ws.owner, () => getSession(app.db, ws.workspaceId, hidden.id))).toBeNull();
+  expect((await as(ws.colleague, () => getSession(app.db, ws.workspaceId, hidden.id)))?.id).toBe(
+    hidden.id,
+  );
+  const [stays] = await shared.admin<Array<{ owner: string }>>`
+    select owner_subject_id as owner from workspace_artifacts where id = ${hiddenSite}`;
+  expect(stays?.owner).toBe(ws.colleague);
+  expect(await placedIn(hiddenSite)).toBeNull();
+}, 120_000);
+
+test("filing, moving and unfiling a chat still reach its lists", async () => {
+  const ws = await workspace();
+  const first = await as(ws.owner, () => project(ws, "First"));
+  const second = await as(ws.owner, () => project(ws, "Second"));
+  for (const onlyMe of [false, true]) {
+    const { id } = await chat(ws, ws.owner, onlyMe);
+    for (const channel of [first.id, second.id, null, first.id]) {
+      await file(ws, channel, [[ws.owner, id]]);
+      const row = await mirrored(id);
+      expect(row).toMatchObject({ channel, stamped: true });
+      expect(row.key?.split(":")[0] ?? null).toBe(channel);
+    }
+  }
+}, 120_000);
+
+test("a chat whose event cursor is really missing still fails to change project", async () => {
+  const ws = await workspace();
+  const roadmap = await as(ws.owner, () => project(ws, "Roadmap"));
+  const own = await chat(ws, ws.owner, false);
+  await file(ws, roadmap.id, [[ws.owner, own.id]]);
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`delete from session_event_cursors where session_id = ${own.id}`;
+  });
+  await expect(
+    as(ws.owner, () => deleteChannel(app.db, ws.workspaceId, roadmap.id)),
+  ).rejects.toMatchObject({ cause: { code: "55000" } });
+  expect(await filedIn(own.id)).toBe(roadmap.id);
 }, 120_000);

@@ -1771,6 +1771,7 @@ describe("text choices relay", () => {
             fields: [{ ...fields[0], preview: hidden }],
             consequence: hidden,
             consequenceKind: savedWarning,
+            ...(savedWarning ? { approveOnCard: true } : {}),
             approvedBy: "account_owner",
             accountOwnerLabel: hidden,
             availableActions: settled ? [] : ["reject"],
@@ -1807,6 +1808,7 @@ describe("text choices relay", () => {
     };
     const card = await page();
     expect(reads).toBe(1);
+    expect(card).not.toHaveProperty("approveOnCard");
     expect(ToolActionReview.parse(card)).toEqual({
       ...wording,
       actionDigest: "a".repeat(64),
@@ -1826,6 +1828,8 @@ describe("text choices relay", () => {
     delete wording.consequence;
     const warned = await page();
     expect(warned.consequenceKind).toBe("irreversible");
+    // The host's own wording doesn't say whom the action reaches; the server does.
+    expect(warned.approveOnCard).toBe(true);
     expect(warned).not.toHaveProperty("consequence");
     wording.availableActions = ["approve"];
     expect(await page()).toMatchObject({ status: "pending", availableActions: [] });

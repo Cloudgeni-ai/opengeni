@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { chown, chmod, mkdtemp, rm, stat } from "node:fs/promises";
-import { createConnection, createServer, type Socket } from "node:net";
+import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -29,12 +29,36 @@ export type TestPooler = {
   close(): Promise<void>;
 };
 
-async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as { port: number };
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return port;
+// PgBouncer opens its port itself, some time after the test chose it. A port the
+// system handed out could be handed out again in between, also to an outgoing
+// connection. These lie below the range systems hand out (from 32768 on Linux and
+// 49152 on macOS), three per pooler: the first stays open here for as long as the
+// pooler runs, which keeps test processes beside this one off the other two.
+const [FIRST_PORT, PORT_BLOCKS] = [17_000, 300];
+
+const listenOn = (port: number) =>
+  new Promise<Server | undefined>((resolve) => {
+    const server = createServer((socket) => socket.destroy());
+    server.once("error", () => resolve(undefined));
+    server.listen(port, () => resolve(server));
+  });
+const stopListening = (server: Server | undefined) =>
+  new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
+
+async function reservePorts() {
+  const start = Math.floor(Math.random() * PORT_BLOCKS);
+  for (let block = 0; block < PORT_BLOCKS; block += 1) {
+    const held = FIRST_PORT + ((start + block) % PORT_BLOCKS) * 3;
+    const holder = await listenOn(held);
+    if (!holder) continue;
+    const probes = [await listenOn(held + 1), await listenOn(held + 2)];
+    await Promise.all(probes.map(stopListening));
+    if (probes.every(Boolean)) {
+      return { port: held + 1, metricsPort: held + 2, release: () => stopListening(holder) };
+    }
+    await stopListening(holder);
+  }
+  throw new Error("no free ports for a test pooler");
 }
 
 async function until(what: string, ready: () => Promise<boolean>, timeoutMs = 60_000) {
@@ -50,7 +74,7 @@ export async function startTestPooler(
   environment: Record<string, string> = {},
 ): Promise<TestPooler> {
   const directory = await mkdtemp(join(tmpdir(), "og-pooler-"));
-  const [port, metricsPort] = [await freePort(), await freePort()];
+  const { port, metricsPort, release } = await reservePorts();
   // PgBouncer refuses to run as root, and its console admits only its own user
   // id, so under root both processes run as nobody.
   const root = process.getuid!() === 0;
@@ -83,7 +107,9 @@ export async function startTestPooler(
   );
   const exists = (name: string) => stat(join(directory, name)).then(() => true);
   await until("the agent has written the configuration", () => exists(POOLER_CONFIG_FILE)).catch(
-    (error) => {
+    async (error) => {
+      agent.kill("SIGKILL");
+      await release();
       throw new Error(`${String(error)}\n${log}`);
     },
   );
@@ -149,11 +175,15 @@ export async function startTestPooler(
     if (binary) bouncer.kill(`SIG${signal}`);
     else await exited(spawn("docker", ["kill", `--signal=${signal}`, container]));
   };
-  const kill = async () => {
-    agent.kill("SIGKILL");
-    await signalBouncer("KILL");
-    await Promise.all([exited(agent), exited(bouncer)]);
-  };
+  let killed: Promise<void> | undefined;
+  // Once only: afterwards another test process may have a pooler on these ports.
+  const kill = () =>
+    (killed ??= (async () => {
+      agent.kill("SIGKILL");
+      await signalBouncer("KILL");
+      await Promise.all([exited(agent), exited(bouncer)]);
+      await release();
+    })());
   await until("the pooler answers", async () => Boolean(await metrics())).catch(async (error) => {
     await kill();
     throw new Error(`${String(error)}\n${log}`);

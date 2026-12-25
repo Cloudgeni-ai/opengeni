@@ -284,6 +284,8 @@ export function toolReviewFields(
   argumentsValue: unknown,
   context?: ToolReviewContext,
   toolName?: string,
+  /** How many rows a review keeps; a check of the whole call reads them all. */
+  rowLimit = 16,
 ): { fields: ToolActionReview["fields"]; moreFields: number } {
   // An app action's card lists what it changes, as the server found it, and
   // says what it does in one plain line (its consequence); its raw arguments
@@ -303,14 +305,19 @@ export function toolReviewFields(
     };
   const affected = affectedReviewFields(context?.affected);
   if (affected.length > 0) {
-    const rest = toolReviewFields(argumentsValue, { ...context!, affected: undefined }, toolName);
+    const rest = toolReviewFields(
+      argumentsValue,
+      { ...context!, affected: undefined },
+      toolName,
+      rowLimit,
+    );
     // An event's card says which event it is before whom it reaches.
     const event = rest.fields.filter((field) => field.path.startsWith("/$event/"));
     const others = rest.fields.filter((field) => !event.includes(field));
     const fields = [...event, ...affected, ...others];
     return {
-      fields: fields.slice(0, 16),
-      moreFields: rest.moreFields + Math.max(0, fields.length - 16),
+      fields: fields.slice(0, rowLimit),
+      moreFields: rest.moreFields + Math.max(0, fields.length - rowLimit),
     };
   }
   const args = decodeReviewArguments(argumentsValue);
@@ -323,7 +330,7 @@ export function toolReviewFields(
     const { body, ...outsideBody } = args;
     const parts = (
       plainObject(body) && typeof args.path === "string" ? [{ body }, outsideBody] : [args]
-    ).map((part) => toolReviewFields(part, { ...context, email: undefined }));
+    ).map((part) => toolReviewFields(part, { ...context, email: undefined }, undefined, rowLimit));
     const original = {
       fields: parts.flatMap((part) => part.fields),
       moreFields: parts.reduce((total, part) => total + part.moreFields, 0),
@@ -341,14 +348,19 @@ export function toolReviewFields(
       ),
     ];
     return {
-      fields: fields.slice(0, 16),
-      moreFields: original.moreFields + Math.max(0, fields.length - 16),
+      fields: fields.slice(0, rowLimit),
+      moreFields: original.moreFields + Math.max(0, fields.length - rowLimit),
     };
   }
   // The label a call changes or deletes, by its name instead of its id.
   const labelled = typeof args.labelId === "string" ? labelName(context, args.labelId) : undefined;
   if (labelled !== undefined) {
-    const original = toolReviewFields(args, { ...context!, labelNames: undefined }, toolName);
+    const original = toolReviewFields(
+      args,
+      { ...context!, labelNames: undefined },
+      toolName,
+      rowLimit,
+    );
     return {
       ...original,
       fields: original.fields.map((field) =>
@@ -358,7 +370,7 @@ export function toolReviewFields(
   }
   if (context?.event) {
     const event = eventReviewFields(context.event, args, toolName);
-    const original = toolReviewFields(args, { ...context, event: undefined });
+    const original = toolReviewFields(args, { ...context, event: undefined }, undefined, rowLimit);
     // A time the calendar would refuse has no plain reading: it shows as sent.
     const unread = toolName === "update_event" && context.event.movesTo === undefined;
     const fields = [
@@ -373,11 +385,11 @@ export function toolReviewFields(
         .map((field) => (field.path === "/calendarId" ? { ...field, label: "Calendar" } : field)),
     ];
     return {
-      fields: fields.slice(0, 16),
-      moreFields: original.moreFields + Math.max(0, fields.length - 16),
+      fields: fields.slice(0, rowLimit),
+      moreFields: original.moreFields + Math.max(0, fields.length - rowLimit),
     };
   }
-  const api = apiEnvelopeReviewFields(args, context);
+  const api = apiEnvelopeReviewFields(args, context, rowLimit);
   if (api) return api;
   const labelFor = (key: string) =>
     (context?.fieldLabels && Object.hasOwn(context.fieldLabels, key)
@@ -425,8 +437,8 @@ export function toolReviewFields(
     rows.push({ key, value, path, label });
   });
   return {
-    moreFields: Math.max(0, rows.length - 16),
-    fields: rows.slice(0, 16).map(({ key, value, path, label, nested }) => {
+    moreFields: Math.max(0, rows.length - rowLimit),
+    fields: rows.slice(0, rowLimit).map(({ key, value, path, label, nested }) => {
       const hidden = protectedReviewField(key, context?.protectedFields);
       const safe = hidden ? "[Protected value]" : value;
       const count = !hidden && Array.isArray(value) ? value.length : undefined;
@@ -1410,6 +1422,7 @@ function apiValueReading(value: unknown): ApiReading | undefined {
 function apiEnvelopeReviewFields(
   args: Record<string, unknown>,
   context: ToolReviewContext | undefined,
+  rowLimit: number,
 ): { fields: ToolActionReview["fields"]; moreFields: number } | null {
   // Only an API integration's arguments are an HTTP request; another tool's
   // `body` or `query` argument means what that tool says it means.
@@ -1492,7 +1505,10 @@ function apiEnvelopeReviewFields(
         : text.length > limit || (structured && read === undefined && compactList === undefined),
     };
   });
-  return { fields: fields.slice(0, 16), moreFields: Math.max(0, fields.length - 16) };
+  return {
+    fields: fields.slice(0, rowLimit),
+    moreFields: Math.max(0, fields.length - rowLimit),
+  };
 }
 // Bookkeeping and opaque identifiers say nothing a person can check.
 const APP_ACTION_UNREADABLE_KEY =

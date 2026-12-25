@@ -463,3 +463,53 @@ export async function requestAlertStands(
     "none",
   );
 }
+
+/**
+ * Whether the question or approval an event asks for is still unanswered: the
+ * question is pending, or one of the event's approvals has no decision yet.
+ * Anything else, and an event this person can't see, counts as waiting.
+ */
+export async function requestStillWaits(
+  db: Database,
+  input: { workspaceId: string; subjectId: string; sessionId: string; sequence: number },
+): Promise<boolean> {
+  return await withWorkspaceSubjectRls(
+    db,
+    input.workspaceId,
+    input.subjectId,
+    async (tx) => {
+      const [found] = await rawRows<{ waits: boolean }>(
+        tx,
+        sql`select case event.type
+              when 'session.humanInput.requested' then not exists (
+                select 1 from ${sessionHumanInputRequests} request
+                where request.workspace_id = event.workspace_id
+                  and request.session_id = event.session_id
+                  and request.id::text = event.payload #>> '{request,id}'
+                  and request.status <> 'pending')
+              when 'session.requiresAction' then
+                jsonb_typeof(event.payload -> 'approvals') is distinct from 'array'
+                or event.payload -> 'approvals' = '[]'::jsonb
+                or exists (
+                  select 1 from jsonb_array_elements(case
+                    when jsonb_typeof(event.payload -> 'approvals') = 'array'
+                    then event.payload -> 'approvals' else '[]'::jsonb end) approval
+                  where not exists (
+                    select 1 from session_events decided
+                    where decided.workspace_id = event.workspace_id
+                      and decided.session_id = event.session_id
+                      and decided.sequence > event.sequence
+                      and decided.type = 'user.approvalDecision'
+                      and decided.payload ->> 'approvalId' = approval.value ->> 'id'))
+              else true end as waits
+          from session_events event
+          where event.workspace_id = ${input.workspaceId}::uuid
+            and event.session_id = ${input.sessionId}::uuid
+            and event.sequence = ${input.sequence}::integer`,
+      );
+      return found?.waits ?? true;
+    },
+    undefined,
+    "none",
+  );
+}
