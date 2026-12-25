@@ -16,6 +16,7 @@ import {
   initializeSessionStartAtomically,
   installTeamsBot,
   linkTeamsActor,
+  listPersonalInstructionHistory,
   ownPrivateSubject,
   savePersonalInstructions,
   type DbClient,
@@ -201,7 +202,7 @@ test("an agent removes Teams as its person can: their own link, and the bot only
   expect((await installation()).active).toBe(true);
 
   // Someone else's agent unlinks only its own person.
-  expect(await f.agentOf(f.administrator)(UNLINK)).toContain('"ok":true');
+  expect(await f.agentOf(f.administrator)(UNLINK)).toContain('"removed":true');
   expect(await linked()).toBe(f.member);
 
   const member = f.agentOf(f.member);
@@ -214,10 +215,24 @@ test("an agent removes Teams as its person can: their own link, and the bot only
   expect(await readOnly(REMOVE_BOT)).toContain("read only");
   expect((await installation()).active).toBe(true);
 
-  expect(await member(UNLINK)).toContain('"ok":true');
+  // Unlinking takes the access linking does, not only reading chats.
+  const reader = f.agentOf(f.member, {
+    preset: "custom",
+    permissions: ["account:read", "workspace:read", "sessions:read", "files:upload"],
+    workspaceScope: { kind: "all" },
+  });
+  expect(await reader(UNLINK)).toContain("sessions:create");
+  expect(await linked()).toBe(f.member);
+
+  // The answer says whether something was removed.
+  expect(await member(UNLINK)).toContain('"removed":true');
   expect(await linked()).toBeNull();
-  expect(await f.agentOf(f.administrator)(REMOVE_BOT)).toContain('"ok":true');
+  expect(await member(UNLINK)).toContain('"removed":false');
+  expect(await f.agentOf(f.administrator)(REMOVE_BOT)).toContain('"removed":true');
   expect((await installation()).active).toBe(false);
+  expect(await f.agentOf(f.administrator)(REMOVE_BOT)).toContain('"removed":false');
+  const elsewhere = await fixture();
+  expect(await elsewhere.agentOf(elsewhere.administrator)(UNLINK)).toContain('"removed":false');
 
   // Connecting and linking stay with the person.
   for (const id of [
@@ -236,13 +251,18 @@ test("an agent undoes or dismisses a change to its person's instructions, and ne
     workspaceId: f.workspaceId,
     subjectId: ownPrivateSubject(f.member),
   };
-  const save = async (content: string, expectedVersion: number, status: "applied" | "pending") =>
+  const save = async (
+    content: string,
+    expectedVersion: number,
+    status: "applied" | "pending",
+    source: "agent" | "human" = "agent",
+  ) =>
     (
       await savePersonalInstructions(client.db, {
         ...mine,
         content,
         expectedVersion,
-        source: "agent",
+        source,
         status,
         operationId: crypto.randomUUID(),
       })
@@ -270,6 +290,23 @@ test("an agent undoes or dismisses a change to its person's instructions, and ne
   expect(await text()).toBe("Be brief. Answer in French.");
   expect(await agent(UNDO, { revisionId: applied })).toContain('"state":"undone"');
   expect(await text()).toBe("Be brief.");
+  // History says an agent undid it.
+  const history = async () =>
+    (await listPersonalInstructionHistory(client.db, mine)).revisions.map(
+      ({ source, content, undoneByAgent }) => ({ source, content, undoneByAgent }),
+    );
+  expect((await history())[0]).toEqual({
+    source: "undo",
+    content: "Be brief.",
+    undoneByAgent: true,
+  });
+  // What the person removed stays removed, and an Undo isn't undone.
+  const undo = (await getPersonalInstructions(client.db, mine)).revisionId!;
+  expect(await agent(UNDO, { revisionId: undo })).toContain("only undo a change an agent made");
+  const cleared = await save("", 3, "applied", "human");
+  expect(await agent(UNDO, { revisionId: cleared })).toContain("only undo a change an agent made");
+  expect(await text()).toBe("");
+  await save("Be brief.", 4, "applied", "human");
 
   const version = (await getPersonalInstructions(client.db, mine)).version;
   const suggested = await save("Be brief. Answer in German.", version, "pending");

@@ -34,6 +34,8 @@ export const PersonalInstructionRevision = /* @__PURE__ */ defineSchema(() =>
     reason: primitives.string.nullable(),
     createdAt: primitives.string,
     decidedAt: primitives.string.nullable(),
+    /** An Undo an agent made for the person, not the person themselves. */
+    undoneByAgent: z.boolean().optional(),
   }),
 );
 export type PersonalInstructionRevision = z.infer<typeof PersonalInstructionRevision>;

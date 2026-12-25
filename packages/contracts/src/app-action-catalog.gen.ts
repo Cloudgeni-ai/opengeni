@@ -1906,8 +1906,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/integrations/teams/link",
     "request": [],
-    "response": [],
-    "permission": "sessions:read"
+    "response": []
   },
   {
     "id": "DELETE /v1/workspaces/:workspaceId/published-artifacts/:artifactId/publication",

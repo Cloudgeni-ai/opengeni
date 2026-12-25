@@ -1,10 +1,15 @@
 import {
+  APP_ACTION_ROUTE_TARGET,
   appActionCallPathIds,
   type AppActionTarget,
   type AppActionTargets,
 } from "@opengeni/contracts/app-actions";
 import { connectionAccountLabel } from "@opengeni/contracts/connection-account-label";
-import { personalInstructionChangeText, type ToolReviewContext } from "@opengeni/contracts";
+import {
+  personalInstructionChangeText,
+  type PersonalInstructionChange,
+  type ToolReviewContext,
+} from "@opengeni/contracts";
 import { scheduleSummary, targetDay, targetMoment } from "@opengeni/contracts/target-wording";
 import { CONSOLE_TEST_CHAT_SUBJECT_PREFIX } from "@opengeni/contracts/organization-agents";
 import { and, eq, isNull, or, sql, type AnyColumn } from "drizzle-orm";
@@ -38,6 +43,7 @@ import {
 import { membershipOutsidePersonalWorkspace } from "./personal-workspace-membership";
 import { readPrivateSubject } from "./private-subject";
 import { readAntigravityAccounts } from "./subscription-core-antigravity";
+import { getOwnTeamsLink, getWorkspaceTeamsInstallation } from "./teams-conversations";
 import { getVault, getVaultItem, VaultError, type VaultDbContext } from "./vaults";
 import { normalizeWorkspaceMembershipPermissions } from "./workspace-membership-permissions";
 import * as schema from "./schema";
@@ -99,11 +105,17 @@ export async function resolveAppActionTargets(
   // workspace authority, as the API reads it: nothing is named for them.
   if ((await organizationMembership()).inactive) return {};
   const found = await Promise.all(
-    Object.entries(call.ids).map(async ([parameter, id]) => {
+    [
+      ...Object.entries(call.ids),
+      ...(ROUTE_LOOKUPS[routeWords(segments)] ? [[APP_ACTION_ROUTE_TARGET, ""] as const] : []),
+    ].map(async ([parameter, id]) => {
       // The chat's own workspace reads as "this workspace"; nothing to look up.
       if (parameter === "workspaceId" && id === scope.workspaceId) return null;
       if (scope.only !== undefined && parameter !== scope.only) return null;
-      const lookup = lookupFor(segments, parameter);
+      const lookup =
+        parameter === APP_ACTION_ROUTE_TARGET
+          ? ROUTE_LOOKUPS[routeWords(segments)]
+          : lookupFor(segments, parameter);
       if (!lookup) return null;
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -250,7 +262,7 @@ function canonicalUuid(id: string): void {
 }
 export { scheduleSummary, targetDay, targetMoment };
 
-type Fact = { label: string; value: string };
+type Fact = NonNullable<AppActionTarget["facts"]>[number];
 function facts(...entries: Array<[string, string | null | undefined]>): Fact[] {
   return entries.flatMap(([label, value]) =>
     typeof value === "string" && value.trim() ? [{ label, value: value.trim() }] : [],
@@ -1540,15 +1552,65 @@ const personalInstructionChangeLookup: Lookup = async (where) => {
     if (error instanceof PersonalInstructionNotFoundError) return missing("change");
     throw error;
   }
-  const text = personalInstructionChangeText(change.previousContent, change.revision.content);
   const undo = where.segments.at(-1) === "undo";
+  const target = { kind: "change", name: "your personal instructions" };
+  const noEffect = undo ? cannotUndo(change) : cannotDismiss(change);
+  if (noEffect) return { ...target, noEffect };
+  const text = personalInstructionChangeText(change.previousContent, change.revision.content);
   return {
-    kind: "change",
-    name: "your personal instructions",
+    ...target,
     facts: facts(
       [undo ? "Removes" : "Would have added", text.added],
       [undo ? "Puts back" : "Would have removed", text.removed],
-    ),
+    ).map((fact) => ({ ...fact, text: true })),
+  };
+};
+
+/** Why an agent's undo of this change would be refused, or undefined. */
+function cannotUndo({ revision, state }: PersonalInstructionChange): string | undefined {
+  if (revision.status !== "applied") return "It can't be undone: it was never applied.";
+  if (state === "undone") return "It was already undone.";
+  if (state !== "applied") return "It can't be undone: a newer change has replaced it.";
+  if (revision.source !== "agent")
+    return "An agent can't undo it: only a change an agent made can be undone this way.";
+  return undefined;
+}
+
+/** Why dismissing this change would be refused, or undefined. */
+function cannotDismiss({ revision }: PersonalInstructionChange): string | undefined {
+  if (revision.status === "applied") return "It can't be dismissed: it was already applied.";
+  if (revision.status === "dismissed") return "It was already dismissed.";
+  return undefined;
+}
+
+/** The Teams bot of the workspace the call names. */
+const teamsBotLookup: Lookup = async (where) => {
+  const workspaceId = await workspaceAccess(where, where.ids.workspaceId, "workspace:admin");
+  const installation = await getWorkspaceTeamsInstallation(where.db, workspaceId);
+  return {
+    kind: "Teams bot",
+    ...(installation?.active
+      ? {}
+      : { noEffect: "No Teams bot is connected there, so nothing would change." }),
+  };
+};
+
+/** The person's own Teams link with the bot of the workspace the call names. */
+const teamsLinkLookup: Lookup = async (where) => {
+  const workspaceId = await workspaceAccess(where, where.ids.workspaceId, "sessions:create");
+  const installation = await getWorkspaceTeamsInstallation(where.db, workspaceId);
+  const link = installation
+    ? await getOwnTeamsLink(where.db, installation, where.subjectId)
+    : undefined;
+  return {
+    kind: "Teams account",
+    ...(link
+      ? {}
+      : {
+          noEffect: installation
+            ? "Your account isn't linked there, so nothing would change."
+            : "No Teams bot is connected there, so nothing would change.",
+        }),
   };
 };
 
@@ -1721,6 +1783,17 @@ const LOOKUPS: Record<string, Lookup> = {
   "plugins/:pluginKey": pluginLookup,
 };
 
+/** Lookups for what a workspace route without an id of its own changes. */
+const ROUTE_LOOKUPS: Record<string, Lookup> = {
+  "integrations/teams/bot": teamsBotLookup,
+  "integrations/teams/link": teamsLinkLookup,
+};
+
+/** What follows the workspace in a route ("integrations/teams/bot"). */
+function routeWords(segments: readonly string[]): string {
+  return segments.slice(4).join("/");
+}
+
 const KNOWN_PARENTS = new Set([
   ":workspaceId",
   ":organizationId",
@@ -1772,7 +1845,7 @@ export async function savedAppActionApprovalCard(
 ): Promise<
   | {
       title: string;
-      targetFacts: Fact[];
+      targetFacts: Array<{ label: string; value: string }>;
       before?: NonNullable<ToolReviewContext["before"]>;
       after?: NonNullable<ToolReviewContext["after"]>;
     }

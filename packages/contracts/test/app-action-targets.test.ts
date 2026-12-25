@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   ACTION_CATALOG,
+  APP_ACTION_ROUTE_TARGET,
   appActionCallNeedsConfirmation,
   appActionCallPathIds,
   appActionNeedsConfirmation,
@@ -275,6 +276,46 @@ test("a person's own accounts, Teams and instructions are asked about in the app
       },
     }),
   ).toEqual([{ label: "Removes", value: "Always answer in French." }]);
+  // A long change is shown at length, and says how much is left out.
+  const removes = (value: string) =>
+    appActionTargetFacts(call(`POST ${change}/undo`, undefined, { revisionId: "change-1" }), here, {
+      revisionId: {
+        kind: "change",
+        name: "your personal instructions",
+        facts: [{ label: "Removes", value, text: true }],
+      },
+    })[0]!.value;
+  const sentence = "Write to the team every Monday with the numbers for all the projects. ";
+  expect(removes(`${sentence}${sentence}Never ask first.`)).toEndWith("Never ask first.");
+  const cut = removes("🙂".repeat(1500));
+  expect(cut).toBe(`${"🙂".repeat(100)}… (1,400 more characters)`);
+  expect(cut.length).toBeLessThanOrEqual(240);
+});
+
+test("the question says when the change would do nothing", () => {
+  const root = "/v1/workspaces/:workspaceId";
+  const change = `${root}/personal-instructions/changes/:revisionId`;
+  const question = (id: string, targets: AppActionTargets) =>
+    appActionConfirmationTitle(
+      { id, pathParameters: { workspaceId: "ws-1", revisionId: "change-1" } },
+      here,
+      targets,
+    );
+  const nothing = "No Teams bot is connected there, so nothing would change.";
+  const teams = { [APP_ACTION_ROUTE_TARGET]: { kind: "Teams bot", noEffect: nothing } };
+  expect(question(`DELETE ${root}/integrations/teams/bot`, teams)).toBe(
+    `Disconnect the Teams bot from this workspace? ${nothing}`,
+  );
+  expect(question(`DELETE ${root}/integrations/teams/link`, teams)).toBe(
+    `Unlink your Teams account? ${nothing}`,
+  );
+  const decided = (noEffect: string) => ({ revisionId: { kind: "change", noEffect } });
+  expect(question(`POST ${change}/undo`, decided("It was already undone."))).toBe(
+    "Undo a change to your personal instructions? It was already undone.",
+  );
+  expect(question(`POST ${change}/dismiss`, decided("It was already dismissed."))).toBe(
+    "Dismiss a change to your personal instructions? It was already dismissed.",
+  );
 });
 
 test("an app action's target is the last id in its route", () => {

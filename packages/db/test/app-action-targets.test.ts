@@ -7,8 +7,14 @@ import {
   createDb,
   createRig,
   createWorkspace,
+  decidePendingPersonalInstruction,
+  getPersonalInstructions,
+  getWorkspaceTeamsInstallation,
+  installTeamsBot,
+  linkTeamsActor,
   ownPrivateSubject,
   savePersonalInstructions,
+  undoPersonalInstructionChange,
   type DbClient,
 } from "../src";
 import {
@@ -1089,12 +1095,62 @@ test("a person's own Antigravity account and instruction changes are named only 
     revisionId: {
       kind: "change",
       name: "your personal instructions",
-      facts: [{ label: "Would have added", value: "Answer in French." }],
+      facts: [{ label: "Would have added", value: "Answer in French.", text: true }],
     },
   });
+  const noEffect = async (action: string, revisionId: string) =>
+    (await name(owner, `${change}/${action}`, { revisionId })).revisionId?.noEffect;
+  const current = async () => (await getPersonalInstructions(client!.db, mine)).revisionId!;
+  // The question says when the change can't be undone or dismissed.
+  const first = await current();
+  expect(await noEffect("undo", first)).toContain("only a change an agent made");
+  expect(await noEffect("undo", revision.id)).toContain("never applied");
+  expect(await noEffect("dismiss", first)).toContain("already applied");
+  await decidePendingPersonalInstruction(client.db, {
+    ...mine,
+    revisionId: revision.id,
+    decision: "apply",
+  });
+  expect(await noEffect("undo", first)).toContain("a newer change");
+  expect(await noEffect("undo", revision.id)).toBeUndefined();
+  await undoPersonalInstructionChange(client.db, { ...mine, revisionId: revision.id });
+  expect(await noEffect("undo", revision.id)).toBe("It was already undone.");
   expect(await name(colleague, `${change}/dismiss`, { revisionId: revision.id })).toEqual({
     revisionId: { kind: "change" },
   });
+});
+
+test("removing Teams says when there is nothing to remove", async () => {
+  if (!client) return;
+  const org = await organization("Teams");
+  const admin = await member(org.accountId, org.workspaceId, "member", ["workspace:admin"]);
+  const person = await member(org.accountId, org.workspaceId, "member", ["sessions:create"]);
+  const read = async (subjectId: string, what: "bot" | "link") =>
+    await resolveAppActionTargets(
+      client!.db,
+      { ...org, subjectId },
+      { id: `DELETE /v1/workspaces/:workspaceId/integrations/teams/${what}` },
+    );
+  const none = "No Teams bot is connected there, so nothing would change.";
+  expect(await read(admin, "bot")).toEqual({ $route: { kind: "Teams bot", noEffect: none } });
+  expect(await read(person, "link")).toEqual({ $route: { kind: "Teams account", noEffect: none } });
+  await installTeamsBot(client.db, {
+    ...org,
+    actorId: crypto.randomUUID(),
+    tenantId: crypto.randomUUID(),
+    subjectId: admin,
+    nonce: crypto.randomUUID(),
+  });
+  expect(await read(admin, "bot")).toEqual({ $route: { kind: "Teams bot" } });
+  expect((await read(person, "link")).$route?.noEffect).toContain("isn't linked there");
+  await linkTeamsActor(
+    client.db,
+    (await getWorkspaceTeamsInstallation(client.db, org.workspaceId))!,
+    { actorId: crypto.randomUUID(), subjectId: person, nonce: crypto.randomUUID() },
+  );
+  expect(await read(person, "link")).toEqual({ $route: { kind: "Teams account" } });
+  // Someone who can't remove the bot isn't told about it.
+  expect(await read(person, "bot")).toEqual({});
 });
 
 test("an integration missing from the catalog stays unresolved, and a suspended member sees nothing", async () => {

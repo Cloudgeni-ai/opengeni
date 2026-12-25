@@ -119,7 +119,7 @@ workspace, or selected ones). The connection then acts as that person:
   turn off and disconnect the person's Antigravity accounts, disconnect the
   Teams bot and unlink their Teams account. Accepting a suggested change to the
   person's own instructions stays theirs; an agent can undo the latest change
-  or dismiss a suggestion.
+  when an agent made it, or dismiss a suggestion.
   A personal API key (`ogp_…`) calls the same server as its owner, exactly
   like a connected agent with the key's access setting. Organization API keys
   may call it too and act as the organization.

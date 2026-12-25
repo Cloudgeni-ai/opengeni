@@ -18,6 +18,7 @@ import {
 } from "@opengeni/db";
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
+import { isAgentActingAsPerson } from "../http/acting-person";
 import { parseRequestBody } from "../http/request-body";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -120,7 +121,11 @@ export function registerPersonalInstructionRoutes(app: Hono, deps: ApiRouteDeps)
     const id = revisionId(c);
     const change = await mapErrors(() =>
       action === "undo"
-        ? undoPersonalInstructionChange(deps.db, { ...key, revisionId: id })
+        ? undoPersonalInstructionChange(deps.db, {
+            ...key,
+            revisionId: id,
+            byAgent: isAgentActingAsPerson(c),
+          })
         : decidePendingPersonalInstruction(deps.db, { ...key, revisionId: id, decision: action }),
     );
     return c.json(PersonalInstructionChange.parse(change));

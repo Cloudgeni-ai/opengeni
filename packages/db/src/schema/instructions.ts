@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  boolean,
   foreignKey,
   index,
   integer,
@@ -30,6 +31,8 @@ export const personalInstructionRevisions = pgTable(
     reason: text("reason"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     decidedAt: timestamp("decided_at", { withTimezone: true }),
+    /** On an Undo: an agent made it for the person. */
+    undoneByAgent: boolean("undone_by_agent"),
   },
   (table) => [
     index("personal_instruction_revisions_subject_idx").on(

@@ -125,19 +125,19 @@ const RULES: Rule[] = [
     method: "DELETE",
     pattern: /\/integrations\/teams\/bot$/,
     text: () =>
-      "Disconnect the Microsoft Teams bot from a workspace: it stops accepting work there, and existing chats remain. Needs a workspace admin; connecting it again needs a Microsoft sign-in.",
+      "Disconnect the Microsoft Teams bot from a workspace: it stops accepting work there, and existing chats remain. Needs a workspace admin; connecting it again needs a Microsoft sign-in. `removed: false` means no bot was connected there.",
   },
   {
     method: "DELETE",
     pattern: /\/integrations\/teams\/link$/,
     text: () =>
-      "Unlink the person's own Microsoft Teams account: the bot stops accepting work as them until they link it again. Other people's links remain.",
+      "Unlink the person's own Microsoft Teams account: the bot stops accepting work as them until they link it again. Other people's links remain. `removed: false` means they had no link in that workspace; the bot is connected to one workspace, so name that one.",
   },
   {
     method: "POST",
     pattern: /\/personal-instructions\/changes\/:revisionId\/undo$/,
     text: () =>
-      "Undo the latest change to the person's own instructions, putting back the text it replaced. An older change can't be undone.",
+      "Undo the latest change to the person's own instructions, putting back the text it replaced. Only a change an agent made, and only while it is the latest.",
   },
   {
     method: "POST",

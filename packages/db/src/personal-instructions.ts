@@ -56,6 +56,7 @@ function mapRevision(row: RevisionRow): PersonalInstructionRevision {
     reason: row.reason,
     createdAt: row.createdAt.toISOString(),
     decidedAt: row.decidedAt?.toISOString() ?? null,
+    ...(row.undoneByAgent ? { undoneByAgent: true } : {}),
   };
 }
 
@@ -281,11 +282,17 @@ export async function savePersonalInstructions(
 
 /**
  * Undo one applied change while it is still current: the text it replaced
- * becomes current again, as a new revision.
+ * becomes current again, as a new revision. An agent undoes only what an agent
+ * changed: it never puts back text the person removed themselves.
  */
 export async function undoPersonalInstructionChange(
   db: Database,
-  input: PersonKey & { accountId: string; revisionId: string },
+  input: PersonKey & {
+    accountId: string;
+    revisionId: string;
+    /** An agent undoes it for the person; saved with the Undo. */
+    byAgent?: boolean;
+  },
 ): Promise<PersonalInstructionChange> {
   await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
     const head = await readHead(tx, input, true);
@@ -294,6 +301,10 @@ export async function undoPersonalInstructionChange(
     if (head?.revisionId !== target.id)
       throw new PersonalInstructionsConflictError(
         "This change is no longer current, so it can't be undone here. Edit your instructions instead.",
+      );
+    if (input.byAgent && target.source !== "agent")
+      throw new PersonalInstructionsConflictError(
+        "An agent can only undo a change an agent made. The person can restore an earlier version in History, under Knowledge > Instructions > Personal.",
       );
     const base = target.baseRevisionId
       ? await readRevision(tx, input, target.baseRevisionId)
@@ -307,6 +318,7 @@ export async function undoPersonalInstructionChange(
         subjectId: input.subjectId,
         content: base?.content ?? "",
         source: "undo",
+        undoneByAgent: input.byAgent ? true : null,
         status: "applied",
         baseRevisionId: target.id,
         decidedAt: new Date(),
