@@ -419,7 +419,8 @@ export const TOOL_REVIEW_HIDDEN = "Hidden";
 /** At most this many added, and as many removed, addresses are named on a card. */
 const NAMED_ADDRESSES_MAX = 10;
 // Characters nobody sees, or that turn text around, could disguise an address.
-const ONE_ADDRESS = /^[^\s\p{C}@,<>…]{1,128}@[^\s\p{C}@,<>…]{1,255}$/u;
+const ONE_ADDRESS =
+  /^[^\s\p{C}\p{Default_Ignorable_Code_Point}\u2800@,<>…]{1,128}@[^\s\p{C}\p{Default_Ignorable_Code_Point}\u2800@,<>…]{1,255}$/u;
 
 /**
  * Whom a list of addresses gains and loses, one per line so each reads on its

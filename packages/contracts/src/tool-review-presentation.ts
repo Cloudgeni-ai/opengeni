@@ -625,6 +625,7 @@ function readTag(html: string, index: number): HtmlTag | "text" | "unfinished" {
   if (!start) return "text";
   const attributes: HtmlTag["attributes"] = [];
   let odd = false;
+  let quoteEnd = -1;
   let at = HTML_TAG_NAME.lastIndex;
   const skipSpace = () => {
     while (at < html.length && HTML_SPACE.test(html[at]!)) at += 1;
@@ -642,7 +643,8 @@ function readTag(html: string, index: number): HtmlTag | "text" | "unfinished" {
       };
     HTML_ATTRIBUTE_NAME.lastIndex = at;
     const name = HTML_ATTRIBUTE_NAME.exec(html)![0];
-    if (/["'<]|^=/.test(name)) odd = true;
+    // Quotes right after a quoted value are a common slip: width="600"".
+    if ((at === quoteEnd ? /<|^=/ : /["'<]|^=/).test(name)) odd = true;
     at += name.length;
     skipSpace();
     let value = "";
@@ -654,7 +656,7 @@ function readTag(html: string, index: number): HtmlTag | "text" | "unfinished" {
         const end = html.indexOf(quote, at + 1);
         if (end < 0) return "unfinished";
         value = html.slice(at + 1, end);
-        at = end + 1;
+        at = quoteEnd = end + 1;
       } else {
         HTML_UNQUOTED_VALUE.lastIndex = at;
         value = HTML_UNQUOTED_VALUE.exec(html)![0];
@@ -822,9 +824,12 @@ function plainText(
           continue;
         }
         const inside = html.slice(index, end);
-        if (otherRules.size > 0 && inside.includes("<")) unread = true;
-        // A list of choices shows even a title's plain words.
-        if (raw && otherRules.has("select") && inside.trim()) unread = true;
+        // What fallback content leaves open is checked as it is read.
+        if (otherRules.size > 0 && inside.includes("<") && !HTML_FALLBACK.test(name)) unread = true;
+        // A list of choices shows even a title's plain words, and a drawing
+        // shows what follows a self-closed "<title/>".
+        const wordsShow = otherRules.has("select") || html[index - 2] === "/";
+        if (raw && otherRules.size > 0 && wordsShow && inside.trim()) unread = true;
         if (name === "textarea") out += inside;
         else if (HTML_FALLBACK.test(name)) read(inside, true);
         else if (!raw || odd || (otherRules.size > 0 && /<\/?[a-z]/i.test(inside))) literal(inside);

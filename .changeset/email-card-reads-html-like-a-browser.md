@@ -1,4 +1,5 @@
 ---
+"@opengeni/api-router": patch
 "@opengeni/contracts": patch
 "@opengeni/db": patch
 "@opengeni/sdk": patch

@@ -708,6 +708,6 @@ test("keys and tokens in text are masked wherever they start, and long runs are 
     "id eyJabcdefghijklm-[Protected value]",
   );
   const start = performance.now();
-  withoutTextSecrets("eyJaaaaaaaaaaa".repeat(14_000));
+  withoutTextSecrets("eyJaaaaaaaaaaa-".repeat(26_000));
   expect(performance.now() - start).toBeLessThan(1500);
 });

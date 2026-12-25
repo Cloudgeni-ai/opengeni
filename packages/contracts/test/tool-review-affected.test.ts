@@ -252,6 +252,13 @@ test("an HTML-only email shows every word a browser would, however it is written
   // Ordinary parts of an email still read as before.
   expect(shown("<head><title>Plan</title><style>p{}</style></head><p>Hello</p>")).toBe("Hello");
   expect(shown("<p>1 < 2 & a &lt;b&gt;</p>")).toBe("1 < 2 & a <b>");
+  // A quote typed twice is an ordinary slip.
+  expect(shown('<table><tr><td width="600"" align="center">Hello</td></tr></table>')).toBe("Hello");
+  expect(shown('<p>See <a href="https://x.example/plan"">the plan</a> today</p>')).toBe(
+    "See the plan (https://x.example/plan) today",
+  );
+  expect(shown('<p style="font-family:"Arial";color:red">Hello</p>')).toBe("Hello");
+  expect(shown('<img alt="Logo""/><p>Hello</p>')).toEndWith("\n\nHello");
   expect(shown("<noscript><p>Hello</p></noscript>")).toBe("Hello");
 });
 
@@ -286,6 +293,8 @@ test("an email says so when mail apps can disagree on what it says", () => {
       `<svg></svg><title></b><!--</title>${pay}`,
       `<math></math><style><b title="</style><!--">${pay}`,
       "<select></select><![CDATA[>&#80;ay]]>",
+      '<svg><text y="20"><style/>Pay account 999</style></text></svg>',
+      "<svg><title/>Pay account 999</title></svg>",
       // Left open in content that some mail apps ignore.
       "<noscript><xmp></noscript><!--Pay account 999--></xmp>",
       "<noscript><textarea></noscript><!--Pay account 999--></textarea>",
@@ -307,6 +316,7 @@ test("an email says so when mail apps can disagree on what it says", () => {
       "<head><title>Plan</title><style>p{color:red}</style></head>",
       "<svg><title>Logo</title><style>.a{fill:red}</style></svg><style>p{color:red}</style>",
       "<noscript><p>Hi</p></noscript>",
+      '<svg><title>Logo</title></svg><noscript><img src="https://x.example/a.png"></noscript>',
     ])
       if (textBody) expect(shown(`${html}<p>Hello</p>`, textBody)).not.toContain(notice);
   }
