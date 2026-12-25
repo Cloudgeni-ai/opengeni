@@ -29,13 +29,11 @@ import {
   releaseSlackInteractionDelivery,
   scheduledTurnWasReplacedByNewerRun,
 } from "@opengeni/db";
-import { SlackBotOperationConflictError } from "../slack-bot/api";
 import { type SlackMessageBlock } from "../slack-bot/messages";
 import { createOpenGeniSlackBotInteractionClient } from "../slack-bot/create-client";
 import { postSlackAgentSuggestionAfterAnswer } from "./agent-handoff";
 import { slackChannelChatIsPrivate } from "./channel-chat-access";
 import {
-  legacySlackApprovalCard,
   slackApprovalCard,
   slackChildRequiresActionCard,
   slackHumanInputCard,
@@ -330,49 +328,18 @@ export async function deliverSlackSessionEvents(
         requester.mention,
         requester.authorized,
       );
-      try {
-        await postDelivery(
-          client,
-          interaction,
-          event,
-          card.text,
-          "approval",
-          card.operationId,
-          card.blocks,
-        );
-      } catch (error) {
-        // The ledger refused changed bytes before any provider write. Preserve
-        // an existing old post identity across upgrade; never mint a new id
-        // and accidentally send a second approval card. Fresh posts always use
-        // the shared facts above. The legacy renderer is repair-only.
-        if (!(error instanceof SlackBotOperationConflictError)) throw error;
-        const prior = await getSlackBotPostOperation(
-          deps.db,
-          interaction.workspaceId,
-          interaction.connectionId,
-          card.operationId,
-        );
-        // A completed server-owned event delivery needs no new provider write,
-        // even when an older renderer used different bytes. The provider client
-        // above already rechecked current connection/channel authority.
-        if (prior?.status === "completed") continue;
-        const legacy = await legacySlackApprovalCard(
-          deps,
-          interaction,
-          event,
-          requester.mention,
-          requester.authorized,
-        );
-        await postDelivery(
-          client,
-          interaction,
-          event,
-          legacy.text,
-          "approval",
-          legacy.operationId,
-          legacy.blocks,
-        );
-      }
+      // A card drawn from the saved review can differ between versions. The post
+      // keeps its identity, so a retry finishes it and never sends a second card.
+      await postDelivery(
+        client,
+        interaction,
+        event,
+        card.text,
+        "approval",
+        card.operationId,
+        card.blocks,
+        { acceptChangedContent: true },
+      );
     } else if (event.type === "session.humanInput.requested") {
       await withSlackPreviousContinuationCopy(
         slackChannelIsDirectMessage(interaction.slackChannelId),
