@@ -270,7 +270,10 @@ const requestKey = (card: RequestCard): string => `${card.id}:${card.request.rou
 
 /** Whether two copies of a card ask the same thing in the same words. */
 const sameVersion = (a: DecisionCard, b: DecisionCard): boolean =>
-  a.revision === b.revision && a.request?.round === b.request?.round;
+  a.revision === b.revision &&
+  a.request?.round === b.request?.round &&
+  a.request?.skill?.expectedRevisionId === b.request?.skill?.expectedRevisionId &&
+  a.request?.skill?.expectedScopeVersion === b.request?.skill?.expectedScopeVersion;
 
 /** The levels a card can stand at, the most pressing first. */
 export const DECISION_CARD_PRIORITIES = [5, 4, 3, 2, 1] as const satisfies DecisionCardPriority[];

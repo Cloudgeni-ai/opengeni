@@ -1411,6 +1411,27 @@ describe("questions and approvals in the stack on a phone", () => {
     expect(fixture.chatAnswers).toEqual([]);
   });
 
+  test("a Skill that is turned off meanwhile is read again before it can be saved", async () => {
+    await open("skill");
+    await flush(600);
+    expect(button("Save")!.disabled).toBe(false);
+    const shown = store.getSnapshot().current!;
+    const { request } = shown;
+    fixture.change(shown.id, {
+      revision: shown.revision,
+      request: { ...request!, skill: { ...request!.skill!, expectedRevisionId: null } },
+    });
+    await actRun(() => void store.refresh());
+    // The server's answer is in, the files as they are now are not.
+    await flush(300);
+    expect(button("Save")?.disabled ?? true).toBe(true);
+    await flush(600);
+    expect(button("Save")!.disabled).toBe(false);
+    await tap("Save");
+    await flush(6_000);
+    expect(fixture.skillDecisions).toMatchObject([{ save: true, expectedRevisionId: null }]);
+  });
+
   test("a Skill change is declined with its button, and never saved with a swipe", async () => {
     await open("skill-removal");
     await flush(600);

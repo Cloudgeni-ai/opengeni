@@ -36,6 +36,8 @@ type Found = {
   sourceOperationId: string;
   removalOperationId: string | null;
   activeRevisionId: string | null;
+  /** Somebody turned the Skill off, so saving a version turns it on again. */
+  turnedOff: boolean;
   scopeVersion: number;
   name: string;
   createdAt: string;
@@ -77,6 +79,7 @@ async function readSkillChanges(
             r.id AS "revisionId", w.operation_id AS "sourceOperationId",
             r.skill_removal_operation_id AS "removalOperationId",
             h.active_revision_id AS "activeRevisionId", h.scope_version AS "scopeVersion",
+            h.status = 'inactive' AS "turnedOff",
             coalesce(nullif(btrim(r.title), ''), h.stable_key) AS name,
             to_char(w.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "createdAt",
             chat.title AS "sessionTitle", chat.avatar AS "sessionAvatar",
@@ -96,6 +99,12 @@ async function readSkillChanges(
           WHERE w.account_id = ${accountId}::uuid AND w.workspace_id = ${workspaceId}::uuid
             AND w.receipt->>'outcome' = 'pending'
             AND coalesce(w.receipt->>'pendingReason', 'approval') = 'approval'
+            AND h.status NOT IN ('rejected', 'superseded')
+            -- A deletion counts only for the Skill as it was when it was suggested.
+            AND (r.skill_removal_operation_id IS NULL OR (
+              (w.receipt#>>'{skillReview,expectedRevisionId}')::uuid
+                IS NOT DISTINCT FROM h.active_revision_id
+              AND (w.receipt#>>'{skillReview,expectedScopeVersion}')::integer = h.scope_version))
             AND CASE w.actor->>'kind'
               WHEN 'human' THEN w.actor->>'subjectId'
               WHEN 'agent' THEN coalesce(turn.initiating_human_subject_id,
@@ -178,7 +187,7 @@ async function readSkillChanges(
 const NAME_MAX_CHARS = 80;
 
 function skillChangeWords(
-  change: Pick<Found, "name" | "removalOperationId" | "activeRevisionId">,
+  change: Pick<Found, "name" | "removalOperationId" | "activeRevisionId" | "turnedOff">,
 ): Pick<StackRequestRow, "title" | "body"> {
   const name =
     change.name.length > NAME_MAX_CHARS
@@ -188,6 +197,12 @@ function skillChangeWords(
     return {
       title: `Permanently delete the Skill “${name}”?`,
       body: "An agent suggests it. It can't be undone.",
+    };
+  }
+  if (change.turnedOff) {
+    return {
+      title: `Save the changes to “${name}” and turn it on?`,
+      body: "An agent suggests them. The Skill is turned off, and no agent uses it until you save.",
     };
   }
   return change.activeRevisionId

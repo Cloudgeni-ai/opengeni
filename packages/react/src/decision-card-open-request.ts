@@ -37,8 +37,13 @@ const READS_MAX = 50;
 const reads = new WeakMap<DecisionCardRequestsClient, Map<string, Read>>();
 
 // A Skill that moved since is approved as what it is now.
-const keyOf = (card: DecisionCard) =>
-  `${card.id}:${card.request?.round ?? 0}:${card.request?.skill?.expectedScopeVersion ?? 0}`;
+const keyOf = ({ id, request }: DecisionCard) =>
+  [
+    id,
+    request?.round ?? 0,
+    request?.skill?.expectedScopeVersion ?? 0,
+    request?.skill?.expectedRevisionId ?? "",
+  ].join(":");
 
 /**
  * Whether the account now has the access its card asked for. A read that fails

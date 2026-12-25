@@ -1972,6 +1972,24 @@ describe("Skill changes in the stack", () => {
     expect(state.now.activeRevisionId).toBe("now");
   });
 
+  test("an answer to the Skill as it was doesn't count once it is turned off", async () => {
+    const state = skills();
+    const store = await open(state.api);
+    const before = store.getSnapshot().current!;
+    const move = await answer(state, before, "save");
+    const skillNow = { ...before.request!.skill!, expectedRevisionId: null };
+    state.api.cards = state.api.cards.map((each) =>
+      each.id === before.id ? { ...each, request: { ...each.request!, skill: skillNow } } : each,
+    );
+    await store.refresh();
+    store.move(before, move);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(state.sent).toEqual([]);
+    expect(lostIn(store).map(([title, did]) => [title, did])).toEqual([
+      ["Question skill?", "Save"],
+    ]);
+  });
+
   test("what became of it is read from the Skill itself", async () => {
     const outcome = async (now: ReturnType<typeof skills>["now"], shown = suggestion()) => {
       const state = skills(shown);

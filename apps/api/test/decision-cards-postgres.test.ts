@@ -3124,6 +3124,71 @@ describe("Skill changes in the stack", () => {
     expect(await changes()).toEqual([]);
   });
 
+  test("a Skill that is turned off, moved or replaced asks only what can be answered", async () => {
+    const { ada, agent, byAgent, change, changes, decide, http, main, skill } = await reviewed();
+    const chat = await agent();
+    type Made = Awaited<ReturnType<typeof skill>>;
+    const toSkill = async (of: Made, how: string, body: Record<string, unknown>) => {
+      const done = await http(
+        ada,
+        "POST",
+        `/v1/workspaces/${main}/preferences/${of.skillId}/${how}`,
+        {
+          expectedScopeVersion: 1,
+          reason: "Tidy up",
+          ...body,
+        },
+      );
+      expect(done.status).toBe(200);
+    };
+    const asItIs = (of: Made) => ({ expectedCurrentRevisionId: of.expectedRevisionId });
+    const deletion = async (of: Made) =>
+      expect(
+        (await byAgent(chat, { operation: "remove", ...of, expectedScopeVersion: 1 })).outcome,
+      ).toBe("pending");
+
+    // Turned off: the card says that Save turns it on again.
+    const off = await skill();
+    await change(chat, off, "Use large boxes.");
+    const [before] = await changes();
+    await toSkill(off, "deactivate", asItIs(off));
+    const [turnedOff] = await changes();
+    expect(turnedOff).toMatchObject({
+      title: "Save the changes to “packing” and turn it on?",
+      body: "An agent suggests them. The Skill is turned off, and no agent uses it until you save.",
+      request: { skill: { expectedRevisionId: null } },
+    });
+    // An answer to the card from before is refused.
+    expect((await decide("approve", before!)).status).toBe(409);
+    expect((await decide("approve", turnedOff!)).json).toMatchObject({ outcome: "applied" });
+    expect(await changes()).toEqual([]);
+
+    // A deletion was suggested for the Skill as it was then.
+    const [offLater, moved, replaced, by] = [
+      await skill(),
+      await skill(),
+      await skill(),
+      await skill(),
+    ];
+    for (const each of [offLater, moved]) await deletion(each);
+    await change(chat, replaced, "Use bags.");
+    expect(await changes()).toHaveLength(3);
+    await toSkill(offLater, "deactivate", asItIs(offLater));
+    await toSkill(moved, "scope", { scope: "user" });
+    await toSkill(replaced, "supersede", {
+      ...asItIs(replaced),
+      replacementPreferenceId: by.skillId,
+    });
+    expect(await changes()).toEqual([]);
+
+    // An edit of a Skill that moved can still be answered.
+    const kept = await skill();
+    await change(chat, kept, "Use crates.");
+    await toSkill(kept, "scope", { scope: "user" });
+    const [edit] = await changes();
+    expect((await decide("approve", edit!)).json).toMatchObject({ outcome: "applied" });
+  });
+
   test("the person moves it and puts it away; a chat that is archived keeps it waiting", async () => {
     const { ada, agent, change, changes, http, main, skill } = await reviewed();
     const chat = await agent();

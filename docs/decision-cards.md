@@ -415,7 +415,9 @@ approve it, with the change itself on the card, and Save is off until the exact
 files have been read. The Skill's own history says whether it still waits
 (`packages/db/src/decision-cards/skill-changes.ts`), so the stack, the card in
 its chat and Knowledge > Review are settled together, and one that is replaced
-leaves. It stays when its chat is archived, as it does under Review. Not there: one
+leaves. So does one nobody could answer any more: its Skill was replaced by
+another, or it is a deletion and the Skill was moved or turned off since. An edit
+of a Skill that is turned off says that saving turns it on. It stays when its chat is archived, as it does under Review. Not there: one
 its agent already asks about in the chat, one whose chat was deleted, and one
 uploaded from outside Opengeni, which has no chat. Agents don't see any of them in
 `list`, and an agent never approves one.
