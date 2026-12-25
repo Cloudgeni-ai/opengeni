@@ -43,53 +43,66 @@ known_migrations() {
     { rm -rf "$w"; return 1; }
   rm -rf "$w"
 }
-# The migrations in the database, once PostgreSQL answers; none before the
-# first one ran.
+# The migrations in the database, once PostgreSQL answers and no upgrade is
+# still running in it; none before the first one ran.
 applied_migrations() {
+  local table held tries=0
+  local psql=(k exec "$full-postgres-0" -c postgres -- psql -U opengeni -d opengeni -AtqX -v ON_ERROR_STOP=1 -c)
   k rollout status "statefulset/$full-postgres" --timeout 5m >&2 || return 1
-  local psql=(k exec "$full-postgres-0" -c postgres -- psql -U opengeni -d opengeni -AtqX -v ON_ERROR_STOP=1 -c) table
+  # PostgreSQL finishes, and may commit, the statement of a client that is
+  # gone. It holds the upgrade lock (UPGRADE_LOCK_KEY in packages/db) until
+  # then. Asked again and again, because a waiting query can block that
+  # statement.
+  while held=$("${psql[@]}" "SELECT pg_try_advisory_lock(727458)") || return 1; [ "$held" != t ]; do
+    [ $((tries += 1)) -lt 60 ] || { log "a database upgrade is still running"; return 1; }
+    sleep 10
+  done
   table=$("${psql[@]}" "SELECT to_regclass('public.schema_migrations')") || return 1
   [ -z "$table" ] || "${psql[@]}" "SELECT name FROM public.schema_migrations" | sort -u
 }
-# An upgrade that failed or was cut off (a reboot, the timeout) may already
-# have changed the database, and an older version must not start on it. So it
-# is never rolled back: the settings' version is installed over it, and if
-# those settings now name a version that doesn't know the database's
+# An install or upgrade that failed or was cut off (a reboot, the timeout) may
+# already have changed the database, and an older version must not start on it.
+# So it is never rolled back: the settings' version is installed over it, and
+# if those settings now name a version that doesn't know the database's
 # migrations, the run stops. $upgrading names the version being installed.
 clear_interrupted_upgrade() {
-  local status history known applied unknown
+  local status history volume known applied unknown was runs=$OPENGENI_REF
   if ! history=$(helm history "$release" -n "$ns" -o json 2>&1); then
     [[ $history == *"not found"* ]] || { log "can't read the Helm release: $history"; return 1; }
     history='[]'
   fi
   status=$(jq -r 'last.status // ""' <<<"$history")
+  if [ -e "$upgrading" ] || [[ $status =~ ^(failed|pending-.*)$ ]]; then
+    was=$(cat "$upgrading" 2>/dev/null) || was=""
+    # The volume outlives the release. Without one there is no database yet.
+    volume=$(k get pvc "data-$full-postgres-0" --ignore-not-found -o name)
+    if [ "$was" != "$OPENGENI_REF $OG_TAG" ] && [ -n "$volume" ]; then
+      log "the last install or upgrade did not finish; checking the database before installing $OG_TAG"
+      # Helm's migration job outlives Helm. It must not change the database
+      # after this check.
+      k delete job "$full-migrate" --ignore-not-found --cascade=foreground --timeout=5m
+      # The image decides which migrations run, so a tag that names its commit
+      # is checked by that commit, even when opengeni_ref names another.
+      [[ ! $OG_TAG =~ (^|[^0-9a-f])([0-9a-f]{40})$ ]] || runs=${BASH_REMATCH[2]}
+      if ! applied=$(applied_migrations) || ! known=$(known_migrations "$runs"); then
+        log "stopped: can't check whether $OG_TAG can use the database. See the error above; the next run tries again. If PostgreSQL doesn't start, look at: sudo kubectl -n $ns describe pod $full-postgres-0.${was:+ To finish the install that was cut off: set opengeni_ref and the image tags to $was and apply.} To install a newer version without this check: deploy/README.md"
+        return 1
+      fi
+      unknown=$(comm -23 <(echo "$applied") <(echo "$known") | sed '/^$/d')
+      if [ -n "$unknown" ]; then
+        log "stopped: the unfinished install already changed the database, and $OG_TAG ($runs) is older than those changes ($(wc -l <<<"$unknown") it doesn't know, such as $(tail -1 <<<"$unknown")). Set opengeni_ref and the image tags to ${was:-the version of that install} or a newer version and apply, or restore the backup from before it (deploy/README.md)"
+        return 1
+      fi
+    fi
+    # Recorded before Helm's record goes: nothing else would show that an
+    # install was cut off if this run is cut off too.
+    echo "$OPENGENI_REF $OG_TAG" >"$upgrading"
+  fi
   if [ "$status" = pending-install ]; then
     log "an interrupted first install; starting it again"
     helm uninstall "$release" -n "$ns" --wait
-    return
-  fi
-  if { [ -e "$upgrading" ] || [[ $status =~ ^(failed|pending-.*)$ ]]; } &&
-    [ "$(cat "$upgrading" 2>/dev/null)" != "$OPENGENI_REF $OG_TAG" ] &&
-    jq -e 'any(.status == "deployed" or .status == "superseded")' <<<"$history" >/dev/null; then
-    log "the last upgrade did not finish; checking the database before installing $OG_TAG"
-    # Helm's migration job outlives Helm. It must not change the database
-    # after this check.
-    k delete job "$full-migrate" --ignore-not-found --cascade=foreground --timeout=5m
-    if ! applied=$(applied_migrations) || ! known=$(known_migrations "$OPENGENI_REF"); then
-      log "stopped: can't check whether $OG_TAG can use the database. See the error above; the next run tries again"
-      return 1
-    fi
-    unknown=$(comm -23 <(echo "$applied") <(echo "$known") | sed '/^$/d')
-    if [ -n "$unknown" ]; then
-      log "stopped: the unfinished upgrade already changed the database, and $OG_TAG ($OPENGENI_REF) is older than those changes ($(wc -l <<<"$unknown") it doesn't know, such as $(tail -1 <<<"$unknown")). Set opengeni_ref and the image tags to the version of that upgrade or a newer one and apply, or restore the backup from before it (deploy/README.md)"
-      return 1
-    fi
-  fi
-  if [[ $status == pending-* ]]; then
+  elif [[ $status == pending-* ]]; then
     log "an interrupted upgrade; finishing it"
-    # Recorded first: without Helm's record, nothing else would show that an
-    # upgrade was cut off if this run is cut off too.
-    [ -e "$upgrading" ] || echo unknown >"$upgrading"
     k delete secret -l "owner=helm,name=$release,status in (pending-upgrade,pending-rollback)"
   fi
 }
@@ -395,7 +408,7 @@ stack_values() {
     api: {image: img("opengeni-api"), podAnnotations: pod}, worker: {image: img("opengeni-worker"), podAnnotations: pod},
     web: {image: img("opengeni-web")},
     relay: {enabled: true, image: img("opengeni-relay"), podAnnotations: pod},
-    postgres: {enabled: true, auth: {existingSecret: "opengeni-postgres"}, args: ["-c", "max_connections=300"], runtime: {existingSecret: "opengeni-runtime"}},
+    postgres: {enabled: true, auth: {existingSecret: "opengeni-postgres"}, runtime: {existingSecret: "opengeni-runtime"}},
     temporal: {enabled: true, postgres: {existingSecret: "opengeni-postgres"}},
     nats: {enabled: true, authCallout: {enabled: true}},
     garage: {enabled: true, publicEndpoint: "https://\($files)", sandboxEndpoint: "https://\($files)"},
@@ -457,11 +470,13 @@ profile+=(-f "$chart/values.self-host.yaml")
 clear_interrupted_upgrade
 echo "$OPENGENI_REF $OG_TAG" >"$upgrading"
 helm upgrade --install "$release" "$chart" -n "$ns" "${profile[@]}" -f /root/stack/values.json --timeout 25m
-rm -f "$upgrading"
 [ -z "$rotated" ] || k rollout restart deploy
 # An assignment, so a failed list stops the run (set -e) and keeps the marker.
 deployments=$(k get deploy -o name)
 for d in $deployments; do k rollout status "$d" --timeout 15m; done
+# Only now: Helm doesn't wait for the pods, and a version that never started
+# has already changed the database.
+rm -f "$upgrading"
 rm -f "$sec/setup-code.pending"
 mark chart
 

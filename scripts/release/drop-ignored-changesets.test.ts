@@ -77,14 +77,17 @@ describe("chart changelog", () => {
   test("keeps the text of a chart note it removes, newest first", async () => {
     await withRepository(
       {
-        "chart.md": note(["@opengeni/deployment"], "First line.  \n\n- Restart once.\t"),
+        "chart.md": note(
+          ["@opengeni/deployment"],
+          "First line.  \n\n- Restart once.\t\n\t- Tabbed.",
+        ),
         "web.md": note(["opengeni-web"], "Web only."),
       },
       async (root) => {
         expect(dropIgnoredChangesets(root)).toEqual(["chart.md", "web.md"]);
         expect(await pendingNotes(root)).toEqual([]);
         const first = await changelog(root);
-        expect(first).toContain("\n\n- First line.\n\n  - Restart once.\n");
+        expect(first).toContain("\n\n- First line.\n\n  - Restart once.\n    - Tabbed.\n");
         expect(first).not.toContain("Web only.");
         expect(first).not.toMatch(/[ \t]$/m);
 

@@ -67,7 +67,8 @@ function chartEntry(name: string, source: string): { marker: string; text: strin
   const body = source
     .replace(/^---\r?\n[\s\S]*?\r?\n?---/, "")
     .split(/\r?\n/)
-    .map((line) => line.trimEnd())
+    // Git's whitespace check refuses a tab after the item's indentation.
+    .map((line) => line.trimEnd().replace(/^\s+/, (indent) => indent.replaceAll("\t", "  ")))
     .join("\n")
     .trim();
   if (body === "") return undefined;

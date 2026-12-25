@@ -628,6 +628,30 @@ describe("hot-table lock rules", () => {
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
+    // Neither does one that was renamed, went with its table, or whose creation
+    // may not have run.
+    for (const before of [
+      `${trigger}\nALTER TRIGGER tr ON sessions RENAME TO other;`,
+      `${trigger}\nDROP TABLE sessions;`,
+      `DO $$ BEGIN IF x THEN EXECUTE '${trigger}'; END IF; END $$;`,
+      `DO $$ BEGIN IF x THEN ${trigger} END IF; END $$;`,
+    ]) {
+      const gone = mkdtempSync(join(tmpdir(), "online-safety-gone-"));
+      try {
+        writeFileSync(join(gone, "5000_before.sql"), before);
+        writeFileSync(
+          join(gone, "5001_replace.sql"),
+          `DROP TRIGGER IF EXISTS tr ON sessions;\n${trigger}\n${alter}`,
+        );
+        expect(
+          analyzeMigrationOnlineSafetyDirectory(gone)
+            .filter(({ file }) => file === "5001_replace.sql")
+            .map(({ rule }) => rule),
+        ).toEqual(["hot-table-lock-upgrade"]);
+      } finally {
+        rmSync(gone, { recursive: true, force: true });
+      }
+    }
     // When the object exists, the drop still waits for the stronger lock.
     expect(hotRules(`${trigger}\nDROP TRIGGER IF EXISTS old ON sessions;`)).toEqual([
       "hot-table-lock-upgrade",

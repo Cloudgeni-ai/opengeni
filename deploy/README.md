@@ -206,6 +206,17 @@ anything, run `sudo systemctl stop opengeni-sync.timer` and wait until
 `systemctl is-active opengeni-sync.service` says `inactive` or `failed`. Start
 the timer again only once the applied settings name the version you want.
 
+If the log says the machine can't check the database, PostgreSQL usually isn't
+running: look at `sudo kubectl -n opengeni describe pod
+og-opengeni-postgres-0`. If only a newer version can fix that, apply the newer
+version, and tell the machine to install it without the check. Do this only
+when you are sure the version is newer than the unfinished one; an older one
+can damage the data:
+
+```bash
+echo '<opengeni_ref> <opengeni_tag>' | sudo tee /root/stack/upgrading
+```
+
 `terraform destroy` removes everything a root created. Chart upgrades, backups and
 troubleshooting: `docs/self-hosting.md#upgrade-and-roll-back`,
 `#back-up` and `#troubleshooting`.

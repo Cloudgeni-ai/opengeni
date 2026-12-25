@@ -596,7 +596,12 @@ function droppedForeignKeys(
  * PostgreSQL's <table>_<columns>_fkey name, truncated as PostgreSQL does. A DO
  * block's static statements and dynamic SQL are replayed too.
  */
-function recordTableObjects(ts: Token[], schema: Schema, procedural = false): void {
+function recordTableObjects(
+  ts: Token[],
+  schema: Schema,
+  procedural = false,
+  conditional = procedural,
+): void {
   const add = (table: string, fkName: string, fkColumns: string[], references: Relation | null) => {
     if (!references) return;
     const list = schema.foreignKeys.get(table) ?? [];
@@ -647,20 +652,31 @@ function recordTableObjects(ts: Token[], schema: Schema, procedural = false): vo
   for (let i = 0; i < ts.length; i++) {
     if (procedural && ts[i]!.kind === "literal" && !/^\d/.test(ts[i]!.value)) {
       const text = ts[i]!.dollar ?? ts[i]!.value.replace(/^[eE]?'|'$/g, "").replaceAll("''", "'");
-      if (/\b(?:CREATE|ALTER|DROP)\b/i.test(text)) recordTableObjects(tokens(text), schema);
+      if (/\b(?:CREATE|ALTER|DROP)\b/i.test(text))
+        recordTableObjects(tokens(text), schema, false, true);
       continue;
     }
     if (!commandStart(ts, i, procedural)) continue;
     const endAt = ts.findIndex((t, k) => k > i && t.value === ";");
     const end = endAt < 0 ? ts.length : endAt;
     // A conditional CREATE in a DO block may not have run.
-    if (!procedural && word(ts[i], "CREATE")) {
+    if (!conditional && word(ts[i], "CREATE")) {
       const object = tableObject(ts, i);
       if (object) schema.tableObjects.add(object);
     }
     if (word(ts[i], "DROP")) {
       const object = tableObject(ts, i);
       if (object) schema.tableObjects.delete(object);
+    }
+    if (word(ts[i], "ALTER")) {
+      const object = tableObject(ts, i);
+      const to = ts.findIndex((t, k) => k > i && k < end && word(t, "TO"));
+      if (object && word(ts[to - 1], "RENAME") && isName(ts[to + 1])) {
+        const [kind, , table] = JSON.parse(object) as string[];
+        // Nothing is known about the new name unless the rename surely ran.
+        if (schema.tableObjects.delete(object) && !conditional)
+          schema.tableObjects.add(JSON.stringify([kind, name(ts[to + 1]!), table]));
+      }
     }
     if (word(ts[i], "CREATE")) {
       let j = i + 1;
@@ -739,6 +755,9 @@ function recordTableObjects(ts: Token[], schema: Schema, procedural = false): vo
         const table = relation(ts, j);
         if (!table) break;
         schema.foreignKeys.delete(table.name);
+        for (const object of schema.tableObjects)
+          if ((JSON.parse(object) as string[])[2] === table.name)
+            schema.tableObjects.delete(object);
         for (const [index, owner] of schema.indexTables)
           if (owner === table.name) schema.indexTables.delete(index);
         j = table.end + 1;
