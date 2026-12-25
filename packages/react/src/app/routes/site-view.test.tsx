@@ -70,7 +70,13 @@ const client = {
   // The header's published-link read: an API without the route (404) unless
   // a test publishes the Site.
   getSitePublicationLink: async () => await publicationLink(),
+  updateArtifactPin: async (_workspace: string, kind: string, app: string, pinned: boolean) => {
+    pins.push([kind, app, pinned]);
+    await pinAnswer();
+  },
 };
+const pins: Array<[string, string, boolean]> = [];
+let pinAnswer: () => Promise<void> = async () => {};
 let publicationLink: () => Promise<unknown> = async () => {
   throw new OpenGeniApiError(404, "");
 };
@@ -1555,7 +1561,7 @@ test("the app's own menu keeps the common actions; the rare ones are in its sett
   expect(container.querySelector("[data-site-actions-menu]")?.getAttribute("aria-label")).toBe(
     "More app actions",
   );
-  // Without a sidebar listing the Site, its Pin and Archive have nowhere to act.
+  // An older server doesn't say whether the app is pinned, so there is no Pin.
   expect(siteActions(container)).toEqual(["Open app full screen", "Reload app", "Settings"]);
   // The chat's header has no menu of its own.
   const chatMenus = [...container.querySelectorAll("[role='menu']")].filter(
@@ -1570,31 +1576,54 @@ test("people who can't publish get the same short menu", async () => {
   expect(siteActions(container)).toEqual(["Open app full screen", "Reload app", "Settings"]);
 });
 
-test("the app's menu pins and archives through the sidebar's own actions", async () => {
-  const { publishSiteSidebarBridge } = await import("../lib/site-sidebar-bridge");
-  const pins: [string, boolean][] = [];
-  const archived: string[] = [];
-  const withdraw = publishSiteSidebarBridge({
-    workspaceId,
-    pinnedSiteIds: new Set([siteId]),
-    pin: (origin, pinned) => void pins.push([origin.siteId, pinned]),
-    archive: (origin) => void archived.push(origin.siteId),
+test("Pin in the app's menu is the app's own pin, and it never archives", async () => {
+  permissions = ["artifacts:publish"];
+  let pinned = false;
+  const before = siteDetails;
+  siteDetails = async () => ({
+    ...siteAt(4),
+    artifact: { ...siteAt(4).artifact, pinned },
   });
+  pinAnswer = async () => void (pinned = pins.at(-1)![2]);
   try {
+    // No conversation and no sidebar: the pin needs neither.
+    conversations = [];
     const { container } = await render();
-    expect(siteActions(container)).toEqual([
+    const withPin = (label: string) => ["Open app full screen", "Reload app", label, "Settings"];
+    expect(siteActions(container)).toEqual(withPin("Pin"));
+    await act(async () => button(container, "Pin")!.click());
+    await settle();
+    expect(pins).toEqual([["site", siteId, true]]);
+    expect(siteActions(container)).toEqual(withPin("Unpin"));
+
+    // Pinned or unpinned in Apps or the sidebar: this page follows at once.
+    const { updatePin } = await import("../lib/app-pins");
+    await act(async () => updatePin(client, workspaceId, { kind: "site", id: siteId }, false));
+    await settle();
+    expect(siteActions(container)).toEqual(withPin("Pin"));
+
+    // A failure leaves what was there.
+    pinAnswer = async () => {
+      throw new OpenGeniApiError(500, "");
+    };
+    await act(async () => button(container, "Pin")!.click());
+    await settle();
+    expect(siteActions(container)).toEqual(withPin("Pin"));
+
+    // People who can't publish can't change the workspace's pin.
+    act(() => root!.unmount());
+    root = null;
+    permissions = ["sessions:create"];
+    const reader = await render();
+    expect(siteActions(reader.container)).toEqual([
       "Open app full screen",
       "Reload app",
-      "Unpin",
       "Settings",
-      "Archive",
     ]);
-    await act(async () => button(container, "Unpin")!.click());
-    await act(async () => button(container, "Archive")!.click());
-    expect(pins).toEqual([[siteId, false]]);
-    expect(archived).toEqual([siteId]);
   } finally {
-    act(() => withdraw());
+    siteDetails = before;
+    pinAnswer = async () => {};
+    pins.length = 0;
   }
 });
 

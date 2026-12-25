@@ -11,6 +11,7 @@ import {
   type ResolvedSidebarLayoutOptions,
 } from "@opengeni/contracts/sidebar-layout";
 import { useAppContext } from "@opengeni/react/app/app-context";
+import { useAppPinChanges } from "@opengeni/react/app/lib/app-pins";
 
 type Entry = { layout: SidebarLayoutResponse | null; failed: boolean; loading: boolean };
 
@@ -27,6 +28,8 @@ const generations = new Map<string, number>();
  * build on what the others saved, never on a stale copy.
  */
 const composed = new Map<string, Promise<unknown>>();
+/** A read under way for an app that was just pinned or unpinned. */
+const pinReads = new Map<string, Promise<void>>();
 
 function emit() {
   for (const listener of listeners) listener();
@@ -233,6 +236,18 @@ export function useSidebarLayout(workspaceId: string, enabled = true) {
     [key, update],
   );
   const reload = useCallback(() => load(client, key, workspaceId), [client, key, workspaceId]);
+  useAppPinChanges(workspaceId, () => {
+    if (!enabled) return;
+    // One read for every user of this layout, and never the answer of a read
+    // that began before the pin was saved.
+    const running = pinReads.get(key);
+    if (running) return running;
+    generations.set(key, (generations.get(key) ?? 0) + 1);
+    inFlight.delete(key);
+    const read = load(client, key, workspaceId).finally(() => pinReads.delete(key));
+    pinReads.set(key, read);
+    return read;
+  });
   const options = useSidebarOptions(key, enabled, entry);
   return { ...entry, options, update, updateFrom, reload };
 }

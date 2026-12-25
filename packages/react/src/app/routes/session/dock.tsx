@@ -38,6 +38,7 @@ import {
 import { SessionWorkspace } from "../../components/session/sandbox-workspace";
 import { sessionReadOnlyArchive } from "../../components/session/session-retention";
 import { isEditableArtifactKind } from "../../lib/artifact-catalog";
+import { updatePin } from "../../lib/app-pins";
 import { expireArtifactCatalog } from "../../lib/artifact-catalog-cache";
 import { connectionLogos } from "../../lib/connection-logos";
 import { hasWorkspacePermission } from "../../lib/permissions";
@@ -532,12 +533,7 @@ function SessionDockPanel(props: SessionDockProps) {
           onPin={
             hasWorkspacePermission(context.accessContext, props.workspaceId, "artifacts:publish")
               ? async (item, pinned) => {
-                  await context.client.updateArtifactPin(
-                    props.workspaceId,
-                    item.kind,
-                    item.id,
-                    pinned,
-                  );
+                  await updatePin(context.client, props.workspaceId, item, pinned);
                   artifactState.applyPin(item.kind, item.id, pinned);
                   expireAfterArtifactMutation();
                   artifactState.retry();

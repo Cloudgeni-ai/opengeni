@@ -30,6 +30,10 @@ the pin through `PUT /v1/workspaces/:workspaceId/artifact-catalog/:kind/:artifac
 with `{ pinned: boolean }`, returning only `{ kind, artifactId, pinned }`. Await
 that response, then refresh the catalog from its first page. `ArtifactCatalogItem.pinned`
 is optional for compatibility with older servers; absence means unpinned.
+An app has only this pin: reads of one app (`getWorkspaceArtifact` and its
+`/current` check) return it as `pinned`, and it shows and changes on the app's
+page, in Apps, in the sidebar and on the phone. Pinning an app's chats in the
+Sessions list is separate ([Site conversations](site-conversations.md)).
 
 Normal kind, status, title and source-session filters still apply. Pins sort
 **globally first**, before the selected sort and `kind:id` tie-breaker, including

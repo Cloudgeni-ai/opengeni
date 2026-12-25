@@ -8,6 +8,8 @@ import type {
 import type { OpenGeniSiteDataChange } from "@opengeni/sdk/site";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { useAppPinChanges } from "./app-pins";
+
 /** How soon an open Site view first checks for versions published elsewhere. */
 export const SITE_VERSION_POLL_MS = 5_000;
 /** Unchanged checks back off up to this. */
@@ -58,6 +60,7 @@ function headSignature(artifact: WorkspaceArtifact): string {
   return JSON.stringify([
     artifact.title,
     artifact.status,
+    artifact.pinned ?? null,
     artifact.currentVersion?.id ?? null,
     artifact.updatedAt,
   ]);
@@ -69,6 +72,7 @@ function signature(detail: WorkspaceArtifactDetailResponse): string {
   return JSON.stringify([
     artifact.title,
     artifact.status,
+    artifact.pinned ?? null,
     artifact.currentVersion?.id ?? null,
     detail.versions.map((version) => version.id),
     detail.events.map((event) => event.id),
@@ -237,6 +241,9 @@ export function useSiteLiveVersion(
     };
   }, [attempt, client, siteId, workspaceId]);
   const check = useCallback(() => read.current(), []);
+  useAppPinChanges(workspaceId, (appId) => {
+    if (appId === siteId) read.current();
+  });
   const retry = useCallback(() => setAttempt((value) => value + 1), []);
   const subscribeDataChanges = useCallback((listener: (change: OpenGeniSiteDataChange) => void) => {
     dataListeners.current.add(listener);

@@ -33,6 +33,7 @@ import {
   SITE_DRAG_TYPE,
 } from "@opengeni/react/app/components/rail/site-session-group-heading";
 import { useRail } from "@opengeni/react/app/components/rail/rail-context";
+import { useAppPin } from "@opengeni/react/app/components/artifacts/site-header-controls";
 import { CountBadge, countBadgeAriaLabel } from "@opengeni/react/app/components/rail/count-badge";
 import { useAppBadge } from "@opengeni/react/app/lib/app-badges";
 import {
@@ -123,11 +124,8 @@ type RowActions = {
   groups?: readonly SidebarGroupChoice[];
   /** An item's group, or null at the top level. */
   parentOf?: (id: string) => string | null;
-  /**
-   * Archive an app from this person's sidebar, as its row in the Sessions
-   * list does. Its link stays saved and shows again once it's restored.
-   */
-  archive?: ((appId: string, label: string) => void) | undefined;
+  /** Whether the workspace pinned an app; undefined when the server didn't say. */
+  pinned: (appId: string) => boolean | undefined;
 };
 
 /** Whether this person edits the item itself (their own), rather than hiding it. */
@@ -139,10 +137,13 @@ function RowMenu({
   item,
   actions,
   moves,
+  pin,
 }: {
   item: ResolvedSidebarItem;
   actions: RowActions;
   moves?: Moves | undefined;
+  /** The app's own pin, first in an app's menu. */
+  pin?: ReturnType<typeof useAppPin> | undefined;
 }) {
   const navigate = useNavigate();
   const rail = useRail();
@@ -179,6 +180,7 @@ function RowMenu({
           if (actions.renaming === item.id) event.preventDefault();
         }}
       >
+        {pin ? <PinItem pin={pin} /> : null}
         {own ? (
           <DropdownMenuItem onSelect={() => actions.setRenaming(item.id)}>Rename</DropdownMenuItem>
         ) : null}
@@ -223,21 +225,14 @@ function RowMenu({
             Remove from sidebar
           </DropdownMenuItem>
         ) : null}
-        {item.type === "app" && actions.archive ? (
-          <DropdownMenuItem onSelect={() => actions.archive?.(item.appId, item.label)}>
-            Archive
-          </DropdownMenuItem>
-        ) : null}
         {item.type === "app" ? (
           <AppBadgeMuteItem
             workspaceId={rail.workspaceId}
             appId={item.appId}
-            separated={!(actions.canChange || actions.archive)}
+            separated={!actions.canChange}
           />
         ) : null}
-        {actions.canChange || (item.type === "app" && actions.archive) ? (
-          <DropdownMenuSeparator />
-        ) : null}
+        {actions.canChange ? <DropdownMenuSeparator /> : null}
         <DropdownMenuItem
           onSelect={() => {
             rail.setDrawerOpen(false);
@@ -251,6 +246,15 @@ function RowMenu({
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+/** Pin or Unpin an app for the workspace: the same pin as on its page and in Apps. */
+function PinItem({ pin }: { pin: NonNullable<ReturnType<typeof useAppPin>> }) {
+  return (
+    <DropdownMenuItem disabled={pin.busy} onSelect={pin.toggle}>
+      {pin.pinned ? "Unpin app" : "Pin app"}
+    </DropdownMenuItem>
   );
 }
 
@@ -612,6 +616,65 @@ function AppBadgeMuteItem({
   );
 }
 
+/** An app link's menu: the item's, with the app's pin. */
+function AppLinkMenu({
+  item,
+  actions,
+  moves,
+}: {
+  item: Extract<ResolvedSidebarChild, { type: "app" }>;
+  actions: RowActions;
+  moves?: Moves | undefined;
+}) {
+  const pin = useAppPin(useRail().workspaceId, item.appId, actions.pinned(item.appId));
+  return <RowMenu item={item} actions={actions} moves={moves} pin={pin} />;
+}
+
+/** An app in a live list (Pinned apps, Recent apps), with its pin in a menu for those who can change it. */
+function ListedAppRow({
+  app,
+  workspaceId,
+  pathname,
+  indent,
+  actions,
+}: {
+  app: { appId: string; title: string };
+  workspaceId: string;
+  pathname: string;
+  indent?: boolean | undefined;
+  actions: RowActions;
+}) {
+  const pin = useAppPin(workspaceId, app.appId, actions.pinned(app.appId));
+  return (
+    <AppRow
+      workspaceId={workspaceId}
+      appId={app.appId}
+      path={null}
+      label={app.title}
+      pathname={pathname}
+      indent={indent}
+      menu={
+        pin ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                aria-label={`More for ${app.title}`}
+                className={cn(ROW_BUTTON, "right-1")}
+              >
+                <MoreHorizontalIcon className="size-3.5" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" side="right" className="min-w-36">
+              <PinItem pin={pin} />
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : undefined
+      }
+    />
+  );
+}
+
 /** An agent's page, with its avatar; opens in place. */
 function AgentRow({
   workspaceId,
@@ -720,7 +783,12 @@ function ChildRows({
   const router = useRouter();
   if (actions.renaming === item.id)
     return <RenameRow item={item} actions={actions} indent={indent} />;
-  const menu = <RowMenu item={item} actions={actions} moves={moves} />;
+  const menu =
+    item.type === "app" ? (
+      <AppLinkMenu item={item} actions={actions} moves={moves} />
+    ) : (
+      <RowMenu item={item} actions={actions} moves={moves} />
+    );
   let row: React.ReactNode;
   if (item.type === "app")
     row = (
@@ -781,14 +849,13 @@ function ChildRows({
           {menu}
         </div>
         {item.apps.map((app) => (
-          <AppRow
+          <ListedAppRow
             key={app.appId}
+            app={app}
             workspaceId={workspaceId}
-            appId={app.appId}
-            path={null}
-            label={app.title}
             pathname={pathname}
             indent={indent}
+            actions={actions}
           />
         ))}
       </div>
@@ -886,57 +953,6 @@ export function CustomizeRow() {
       Customize
     </button>
   );
-}
-
-/**
- * Apps just archived from the sidebar on this page. Their links leave the
- * layout the server returns, so the Sessions list's Apps section counts them as
- * still in the sidebar until its own read shows them archived (never both
- * places). Each entry lasts only that long, or until the app's link is back.
- */
-export const appsArchivedFromSidebar = new Set<string>();
-const ARCHIVED_BRIDGE_MS = 30_000;
-
-/**
- * Archive for app rows: the same personal sidebar archive as the app's row in
- * the Sessions list, so it leaves both places. Absent where the client
- * predates it.
- */
-export function useSidebarAppArchive(
-  workspaceId: string,
-  reload: () => void,
-): RowActions["archive"] {
-  const { client } = useAppContext();
-  if (typeof client.updateSiteSidebarState !== "function") return undefined;
-  const run = (appId: string, label: string, archived: boolean): void => {
-    if (archived) {
-      const key = appId.toLowerCase();
-      appsArchivedFromSidebar.add(key);
-      setTimeout(() => appsArchivedFromSidebar.delete(key), ARCHIVED_BRIDGE_MS);
-    }
-    void client
-      .updateSiteSidebarState(workspaceId, appId, { archived })
-      .then(() => {
-        if (!archived) appsArchivedFromSidebar.delete(appId.toLowerCase());
-        reload();
-        toast.success(archived ? "App archived" : "App restored", {
-          ...(archived
-            ? {
-                description: "Hidden from your sidebar only.",
-                duration: 8000,
-                action: { label: "Undo", onClick: () => run(appId, label, false) },
-              }
-            : {}),
-        });
-      })
-      .catch((error: unknown) => {
-        if (archived) appsArchivedFromSidebar.delete(appId.toLowerCase());
-        toast.error(archived ? `Couldn't archive ${label}.` : `Couldn't restore ${label}.`, {
-          description: userErrorText(error),
-        });
-      });
-  };
-  return (appId, label) => run(appId, label, true);
 }
 
 /** How an item's rows sit in the rail's one list (primary-nav.tsx). */
@@ -1142,10 +1158,9 @@ export function useSidebarLayoutRows(): SidebarLayoutRows {
   const rail = useRail();
   const router = useRouter();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const { layout, updateFrom, reload } = useSidebarLayout(rail.workspaceId);
+  const { layout, updateFrom } = useSidebarLayout(rail.workspaceId);
   // The items as they are now, for an Undo clicked later.
   const latestItems = useRef<readonly ResolvedSidebarItem[]>([]);
-  const archive = useSidebarAppArchive(rail.workspaceId, reload);
   const [openGroups, setOpenGroups] = useState(readOpenGroups);
   // Groups closed while they hold the open page, until the page changes: such
   // a group opens by itself, as before, and the person can still close it.
@@ -1253,7 +1268,8 @@ export function useSidebarLayoutRows(): SidebarLayoutRows {
     neighbors,
     groups,
     parentOf,
-    archive,
+    pinned: (appId) =>
+      layout?.apps?.find((app) => app.appId.toLowerCase() === appId.toLowerCase())?.pinned,
   };
   const shown = (key: string) => {
     const id = sidebarNavItemId(key);

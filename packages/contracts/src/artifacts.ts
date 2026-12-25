@@ -163,6 +163,8 @@ export const WorkspaceArtifact = /* @__PURE__ */ defineSchema(() =>
     visibility: WorkspaceArtifactVisibility.default("workspace"),
     /** The person the Site belongs to; only they can change its audience. */
     ownerSubjectId: z.string().min(1).max(1024).nullable().default(null),
+    /** The workspace pinned the app. Only reads of one app say so; lists and older servers don't. */
+    pinned: primitives.optionalBoolean,
     currentVersion: WorkspaceArtifactVersion.nullable(),
     createdBySubjectId: z.string().min(1).max(1024),
     createdAt: primitives.string.datetime({ offset: true }),
@@ -205,8 +207,9 @@ export const SiteOpenedResponse = /* @__PURE__ */ defineSchema(() =>
 export type SiteOpenedResponse = z.infer<typeof SiteOpenedResponse>;
 
 /**
- * Pin, archive or mute the badge of a Site row in this person's own sidebar.
- * Archive only hides the row for them; the Site stays published for everyone.
+ * Pin or hide (`archived`) an app's chats in this person's own Sessions list,
+ * or mute the app's badge for them. The app itself, its pin
+ * (`updateArtifactPin`) and everyone else's sidebar stay as they are.
  */
 export const UpdateSiteSidebarStateRequest = /* @__PURE__ */ defineSchema(() =>
   z

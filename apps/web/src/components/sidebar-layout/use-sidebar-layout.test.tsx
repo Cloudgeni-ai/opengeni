@@ -18,6 +18,8 @@ mock.module("@opengeni/react/app/app-context", () => ({ useAppContext: () => con
 const { useSidebarLayout, resetSidebarLayoutCache, SIDEBAR_OPTIONS_WAIT_MS } =
   await import("./use-sidebar-layout");
 
+const { updatePin } = await import("@opengeni/react/app/lib/app-pins");
+
 registerDom();
 afterEach(() => {
   resetSidebarLayoutCache();
@@ -70,6 +72,38 @@ describe("useSidebarLayout", () => {
         await first;
       });
       expect(labels(hook.result.current.layout)).toEqual(["second"]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("an app pinned anywhere shows at once, never from a read that began before", async () => {
+    const answers = [deferred<SidebarLayoutResponse>(), deferred<SidebarLayoutResponse>()];
+    let reads = 0;
+    const client = {
+      getSidebarLayout: mock(() => answers[reads++]!.promise),
+      updateArtifactPin: mock(async () => ({})),
+    };
+    context.client = client;
+    // The rail and the Sessions list both use the layout.
+    const hook = await renderHook(
+      () => [useSidebarLayout("w"), useSidebarLayout("w")] as const,
+      {},
+    );
+    try {
+      let pin!: Promise<unknown>;
+      await actRun(() => {
+        pin = updatePin(client, "w", { kind: "site", id: "app-1" }, true);
+      });
+      await flush();
+      expect(reads).toBe(2);
+      await actRun(async () => {
+        answers[1]!.resolve(layout("pinned", 0, 0));
+        await pin;
+        answers[0]!.resolve(layout("before", 0, 0));
+      });
+      expect(labels(hook.result.current[0].layout)).toEqual(["pinned"]);
+      expect(labels(hook.result.current[1].layout)).toEqual(["pinned"]);
     } finally {
       await hook.unmount();
     }

@@ -47,6 +47,21 @@ export async function updateArtifactPin(
   });
 }
 
+/** Whether the workspace pinned this app. The caller has checked who may open it. */
+export async function isAppPinned(
+  db: Database,
+  scope: { accountId: string; workspaceId: string },
+  appId: string,
+): Promise<boolean> {
+  return await withRlsContext(db, scope, async (tx) => {
+    const result = await tx.execute(sql`select 1 from opengeni_private.list_artifact_pins(
+      ${scope.accountId}::uuid, ${scope.workspaceId}::uuid) pins
+      where pins.kind = 'site' and pins.artifact_id = ${appId.toLowerCase()} limit 1`);
+    const found = Array.isArray(result) ? result : (result as { rows: unknown[] }).rows;
+    return found.length > 0;
+  });
+}
+
 /** Called only after immutable bytes have been retained by explicit publication. */
 export async function recordSandboxFilePublication(
   db: Database,

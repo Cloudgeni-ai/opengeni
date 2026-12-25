@@ -180,7 +180,7 @@ function resolveChild(item: MergedSidebarChild, view: AppView): ResolvedSidebarC
         list: item.list,
         label: item.label ?? SIDEBAR_LIVE_LIST_LABELS[item.list],
         limit,
-        apps: view.lists[item.list].slice(0, limit),
+        apps: view.lists[item.list].slice(0, limit).map(({ appId, title }) => ({ appId, title })),
       };
     }
     default:
@@ -323,6 +323,13 @@ async function resolveSidebarLayout(
       ...(admin && defaultOptions ? { options: defaultOptions } : {}),
     },
     options: mergeSidebarOptions(defaultOptions, ownOptions),
+    apps: [
+      ...new Map(
+        [...view.apps.values(), ...view.lists.pinned_apps, ...view.lists.recent_apps].map(
+          ({ appId, pinned }) => [appId, { appId, pinned }],
+        ),
+      ).values(),
+    ],
   };
 }
 
