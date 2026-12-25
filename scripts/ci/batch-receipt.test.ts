@@ -478,6 +478,7 @@ describe("ci.yml records the batch result", () => {
     "integration-shards-postgres-orchestrator",
     "e2e-shards",
     "test-suite",
+    "sandbox-acceptance",
     "browser-acceptance",
     "package-contracts",
     "browserd-real-e2e",

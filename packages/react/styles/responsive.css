@@ -196,6 +196,13 @@
   }
 
   [data-og-responsive-basis="container"]
+    .og-composer-footer[data-footer-transcription-attention]
+    .og-composer-actions {
+    flex-shrink: 1;
+    min-width: 0;
+  }
+
+  [data-og-responsive-basis="container"]
     [data-transcription-attention]
     :is(.og-transcription-recovered-label, .og-transcription-error-label) {
     max-width: 15rem;
