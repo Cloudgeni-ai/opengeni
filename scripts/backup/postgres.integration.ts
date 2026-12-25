@@ -64,10 +64,10 @@ integration(
           "-v",
           "ON_ERROR_STOP=1",
           "-c",
-          // About 39 MB of varied rows, so restic's content-defined chunks can deduplicate.
+          // About 52 MB of varied rows, so restic's content-defined chunks can deduplicate.
           // Each repository draws its own chunk boundaries (0.5 to 8 MB apart), so the
           // sizes below vary by run: this much data keeps them clear of their limits.
-          "CREATE ROLE backup_reader; CREATE ROLE backup_owner; CREATE TABLE records (id integer primary key, body text); INSERT INTO records SELECT i, (SELECT string_agg(md5(i::text || '-' || j), '') FROM generate_series(1,20) j) FROM generate_series(1,60000) i; ALTER TABLE records OWNER TO backup_owner; ALTER TABLE records ENABLE ROW LEVEL SECURITY; ALTER TABLE records FORCE ROW LEVEL SECURITY; CREATE POLICY records_reader ON records FOR SELECT TO backup_reader USING (true); GRANT SELECT ON records TO backup_reader; CREATE FUNCTION recovery_owner() RETURNS name LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS 'SELECT current_user'; ALTER FUNCTION recovery_owner() OWNER TO backup_owner;",
+          "CREATE ROLE backup_reader; CREATE ROLE backup_owner; CREATE TABLE records (id integer primary key, body text); INSERT INTO records SELECT i, (SELECT string_agg(md5(i::text || '-' || j), '') FROM generate_series(1,20) j) FROM generate_series(1,80000) i; ALTER TABLE records OWNER TO backup_owner; ALTER TABLE records ENABLE ROW LEVEL SECURITY; ALTER TABLE records FORCE ROW LEVEL SECURITY; CREATE POLICY records_reader ON records FOR SELECT TO backup_reader USING (true); GRANT SELECT ON records TO backup_reader; CREATE FUNCTION recovery_owner() RETURNS name LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS 'SELECT current_user'; ALTER FUNCTION recovery_owner() OWNER TO backup_owner;",
         ],
         pgEnv,
       );
@@ -172,7 +172,7 @@ integration(
           ["-d", "recovery", "-Atc", "SELECT count(*),sum(length(body)) FROM records"],
           pgEnv,
         ).trim(),
-      ).toBe("60000|38400001");
+      ).toBe("80000|51200001");
       expect(
         invoke(
           "psql",
@@ -196,7 +196,7 @@ integration(
           ],
           pgEnv,
         ).trim(),
-      ).toBe("backup_owner|t|t\nbackup_owner\nSET\n60000");
+      ).toBe("backup_owner|t|t\nbackup_owner\nSET\n80000");
       // A target that already holds data is refused.
       expect(cli("restore", restoreArgs).status).not.toBe(0);
 
@@ -211,7 +211,7 @@ integration(
           "-v",
           "ON_ERROR_STOP=1",
           "-c",
-          "CREATE TABLE events (session integer, seq integer, body text, body_length integer GENERATED ALWAYS AS (length(body)) STORED, PRIMARY KEY (session, seq)); CREATE TABLE events_physical (LIKE events INCLUDING ALL); INSERT INTO events (session, seq, body) SELECT s, q, (SELECT string_agg(md5(s || '/' || q || '/' || j), '') FROM generate_series(1, 12) j) FROM generate_series(1, 100) q, generate_series(1, 2000) s ORDER BY q, s; INSERT INTO events_physical (session, seq, body) SELECT session, seq, body FROM events; ALTER TABLE events OWNER TO backup_owner; ALTER TABLE events ENABLE ROW LEVEL SECURITY; ALTER TABLE events FORCE ROW LEVEL SECURITY; CREATE POLICY events_reader ON events FOR SELECT TO backup_reader USING (true); GRANT SELECT ON events TO backup_reader; CREATE INDEX events_body_length ON events (body_length); CREATE TABLE events_extra () INHERITS (events); INSERT INTO events_extra (session, seq, body) VALUES (5000, 1, 'child'), (5000, 2, 'child'); CREATE TABLE lines (\"order\" integer, id integer, PRIMARY KEY (\"order\", id)); INSERT INTO lines SELECT i % 7, i FROM generate_series(1, 100) i; CREATE TABLE notes (tag text, id integer); INSERT INTO notes SELECT CASE WHEN i % 5 = 0 THEN NULL ELSE chr(97 + i % 26) END, i FROM generate_series(1, 500) i; CREATE TABLE multibyte (id text PRIMARY KEY, \"ñ\" integer); INSERT INTO multibyte SELECT repeat('å', 493) || lpad(i::text, 6, '0'), i FROM generate_series(1, 12000) i; CREATE TABLE ranked (rank integer PRIMARY KEY, total integer); INSERT INTO ranked SELECT i, i * 3 FROM generate_series(1, 5000) i; CREATE TABLE fixed (code char(2), flags bit(3), seq integer, PRIMARY KEY (code, flags, seq)); INSERT INTO fixed SELECT c, f, i FROM unnest(ARRAY['a', 'ab', 'ac']::char(2)[]) c CROSS JOIN unnest(ARRAY['001', '100', '101']::bit(3)[]) f CROSS JOIN generate_series(1, 8) i; CREATE TYPE grade AS ENUM ('low', 'mid', 'high'); CREATE FUNCTION grade_from_text(text) RETURNS grade LANGUAGE sql IMMUTABLE AS 'SELECT ''low''::grade'; CREATE CAST (text AS grade) WITH FUNCTION grade_from_text(text); CREATE TABLE graded (level grade, id integer, PRIMARY KEY (level, id)); INSERT INTO graded SELECT (ARRAY['low', 'mid', 'high']::grade[])[1 + i % 3], i FROM generate_series(1, 300) i;",
+          "CREATE TABLE events (session integer, seq integer, body text, body_length integer GENERATED ALWAYS AS (length(body)) STORED, PRIMARY KEY (session, seq)); CREATE TABLE events_physical (LIKE events INCLUDING ALL); INSERT INTO events (session, seq, body) SELECT s, q, (SELECT string_agg(md5(s || '/' || q || '/' || j), '') FROM generate_series(1, 12) j) FROM generate_series(1, 120) q, generate_series(1, 2000) s ORDER BY q, s; INSERT INTO events_physical (session, seq, body) SELECT session, seq, body FROM events; ALTER TABLE events OWNER TO backup_owner; ALTER TABLE events ENABLE ROW LEVEL SECURITY; ALTER TABLE events FORCE ROW LEVEL SECURITY; CREATE POLICY events_reader ON events FOR SELECT TO backup_reader USING (true); GRANT SELECT ON events TO backup_reader; CREATE INDEX events_body_length ON events (body_length); CREATE TABLE events_extra () INHERITS (events); INSERT INTO events_extra (session, seq, body) VALUES (5000, 1, 'child'), (5000, 2, 'child'); CREATE TABLE lines (\"order\" integer, id integer, PRIMARY KEY (\"order\", id)); INSERT INTO lines SELECT i % 7, i FROM generate_series(1, 100) i; CREATE TABLE notes (tag text, id integer); INSERT INTO notes SELECT CASE WHEN i % 5 = 0 THEN NULL ELSE chr(97 + i % 26) END, i FROM generate_series(1, 500) i; CREATE TABLE multibyte (id text PRIMARY KEY, \"ñ\" integer); INSERT INTO multibyte SELECT repeat('å', 493) || lpad(i::text, 6, '0'), i FROM generate_series(1, 12000) i; CREATE TABLE ranked (rank integer PRIMARY KEY, total integer); INSERT INTO ranked SELECT i, i * 3 FROM generate_series(1, 5000) i; CREATE TABLE fixed (code char(2), flags bit(3), seq integer, PRIMARY KEY (code, flags, seq)); INSERT INTO fixed SELECT c, f, i FROM unnest(ARRAY['a', 'ab', 'ac']::char(2)[]) c CROSS JOIN unnest(ARRAY['001', '100', '101']::bit(3)[]) f CROSS JOIN generate_series(1, 8) i; CREATE TYPE grade AS ENUM ('low', 'mid', 'high'); CREATE FUNCTION grade_from_text(text) RETURNS grade LANGUAGE sql IMMUTABLE AS 'SELECT ''low''::grade'; CREATE CAST (text AS grade) WITH FUNCTION grade_from_text(text); CREATE TABLE graded (level grade, id integer, PRIMARY KEY (level, id)); INSERT INTO graded SELECT (ARRAY['low', 'mid', 'high']::grade[])[1 + i % 3], i FROM generate_series(1, 300) i;",
         ],
         pgEnv,
       );
@@ -360,7 +360,7 @@ integration(
           "-c",
           "VACUUM events, events_physical",
           "-c",
-          "INSERT INTO events (session, seq, body) SELECT s, q, (SELECT string_agg(md5(s || '/' || q || '/' || j), '') FROM generate_series(1, 12) j) FROM generate_series(1, 100) q, generate_series(2001, 2020) s ORDER BY q, s; UPDATE events SET body = body || '!' WHERE seq = 100 AND session % 1000 = 0; INSERT INTO events_physical (session, seq, body) SELECT session, seq, body FROM ONLY events WHERE session > 2000 ORDER BY seq, session; UPDATE events_physical SET body = body || '!' WHERE seq = 100 AND session % 1000 = 0;",
+          "INSERT INTO events (session, seq, body) SELECT s, q, (SELECT string_agg(md5(s || '/' || q || '/' || j), '') FROM generate_series(1, 12) j) FROM generate_series(1, 120) q, generate_series(2001, 2020) s ORDER BY q, s; UPDATE events SET body = body || '!' WHERE seq = 120 AND session % 1000 = 0; INSERT INTO events_physical (session, seq, body) SELECT session, seq, body FROM ONLY events WHERE session > 2000 ORDER BY seq, session; UPDATE events_physical SET body = body || '!' WHERE seq = 120 AND session % 1000 = 0;",
         ],
         pgEnv,
       );
@@ -423,7 +423,7 @@ integration(
           "ordered",
           "SELECT pg_get_userbyid(relowner),relrowsecurity,relforcerowsecurity FROM pg_class WHERE oid='events'::regclass; SELECT count(*) FROM pg_indexes WHERE tablename='events'; SET ROLE backup_reader; SELECT count(*) FROM events;",
         ),
-      ).toBe("backup_owner|t|t\n2\nSET\n200002");
+      ).toBe("backup_owner|t|t\n2\nSET\n240002");
       // A failed ordered restore leaves the target empty.
       expect(cli("restore", orderedArgs).status).not.toBe(0);
       // Flip a byte in every stored pack: restic's authentication must refuse
