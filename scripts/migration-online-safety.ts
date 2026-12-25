@@ -25,8 +25,9 @@ export const ONLINE_SAFETY_FROM_ORDINAL = 978;
 // Earlier files predate the rule; the 0977 parts and older history are not rewritten.
 export const MULTI_TABLE_POLICY_FROM_ORDINAL = 1620;
 // 1890 is the first file the hot-table lock rules govern: it shipped with a
-// lock upgrade on sessions, which the runner's LOCK_FIRST_MIGRATIONS entry
-// repairs. Earlier files are frozen; these rules find nothing in 1700-1889.
+// lock upgrade on sessions, as 1941 did on session_turns, which the runner's
+// LOCK_FIRST_MIGRATIONS entries repair. Earlier files are frozen; these rules
+// find nothing in 1700-1889.
 export const HOT_TABLE_LOCKS_FROM_ORDINAL = 1890;
 /**
  * Tables that every session, turn or charge writes. A rolling migration that
@@ -105,12 +106,15 @@ type Schema = {
   foreignKeys: Map<string, { name: string; columns: string[]; references: string }[]>;
   /** The table of every index created by name. */
   indexTables: Map<string, string>;
+  /** Triggers and policies static statements created, by tableObject key. */
+  tableObjects: Set<string>;
 };
 const schemaState = (): Schema => ({
   keys: new Map(),
   indexes: new Map(),
   foreignKeys: new Map(),
   indexTables: new Map(),
+  tableObjects: new Set(),
 });
 const word = (t: Token | undefined, value: string): boolean =>
   t?.kind === "word" && t.value.toUpperCase() === value;
@@ -301,8 +305,36 @@ type TableLock = {
   operation: string;
   /** From SQL held in a variable: it may run before or after any other lock in its block. */
   floating?: boolean;
+  /**
+   * DROP TRIGGER/POLICY IF EXISTS takes no lock on the table when the object
+   * is missing. Unless an earlier statement created it, the drop may wait for
+   * this lock but does not prove that the file holds it.
+   */
+  uncertain?: boolean;
 };
 const UNKNOWN_TABLE: Relation = { name: "?", end: -1, qualified: true };
+
+/** The trigger or policy a CREATE or DROP at `i` names, as one key with its table. */
+function tableObject(ts: Token[], i: number): string | null {
+  let j = i + 1;
+  if (at(ts, j, "OR", "REPLACE")) j += 2;
+  if (word(ts[j], "CONSTRAINT")) j++;
+  const kind = ["TRIGGER", "POLICY"].find((w) => word(ts[j], w));
+  if (!kind) return null;
+  j += at(ts, j + 1, "IF", "EXISTS") ? 3 : 1;
+  if (!isName(ts[j])) return null;
+  const end = ts.findIndex((t, k) => k > j && t.value === ";");
+  const on = ts.findIndex((t, k) => k > j && (end < 0 || k < end) && word(t, "ON"));
+  const table = on >= 0 ? relation(ts, on + 1) : null;
+  return table && JSON.stringify([kind, name(ts[j]!), table.name]);
+}
+
+/** DROP … IF EXISTS of a trigger or policy that no replayed statement created. */
+function mayBeMissing(ts: Token[], i: number, schema: Schema): boolean {
+  if (!word(ts[i], "DROP") || !at(ts, i + 2, "IF", "EXISTS")) return false;
+  const object = tableObject(ts, i);
+  return !object || !schema.tableObjects.has(object);
+}
 
 /** The lock one ALTER TABLE action takes on its table (PostgreSQL 17 ALTER TABLE). */
 function alterActionMode(c: Token[]): number {
@@ -344,8 +376,14 @@ function tableLocks(
   const target = (j: number) =>
     relation(ts, j) ??
     (ts[j]?.value === "%" ? (fallback ?? (dynamic ? UNKNOWN_TABLE : null)) : null);
-  const push = (table: Relation | null, mode: number, operation: string, rowLocks = false) => {
-    if (table) locks.push({ table, mode, rowLocks, operation });
+  const push = (
+    table: Relation | null,
+    mode: number,
+    operation: string,
+    rowLocks = false,
+    uncertain = false,
+  ) => {
+    if (table) locks.push({ table, mode, rowLocks, operation, uncertain });
   };
   const statementEnd = (i: number) => {
     const end = ts.findIndex((t, k) => k > i && t.value === ";");
@@ -400,11 +438,19 @@ function tableLocks(
     }
     if (["CREATE", "ALTER", "DROP"].some((w) => word(ts[i], w)) && word(ts[i + 1], "POLICY")) {
       const on = ts.findIndex((t, k) => k > i + 1 && k < end && word(t, "ON"));
-      if (on >= 0) push(target(on + 1), ACCESS_EXCLUSIVE, `${name(ts[i]!).toUpperCase()} POLICY`);
+      if (on >= 0)
+        push(
+          target(on + 1),
+          ACCESS_EXCLUSIVE,
+          `${name(ts[i]!).toUpperCase()} POLICY`,
+          false,
+          mayBeMissing(ts, i, schema),
+        );
     }
     if (at(ts, i, "DROP", "TRIGGER")) {
       const on = ts.findIndex((t, k) => k > i + 1 && k < end && word(t, "ON"));
-      if (on >= 0) push(target(on + 1), ACCESS_EXCLUSIVE, "DROP TRIGGER");
+      if (on >= 0)
+        push(target(on + 1), ACCESS_EXCLUSIVE, "DROP TRIGGER", false, mayBeMissing(ts, i, schema));
     }
     if (at(ts, i, "ALTER", "TRIGGER")) {
       const on = ts.findIndex((t, k) => k > i + 1 && k < end && word(t, "ON"));
@@ -545,12 +591,12 @@ function droppedForeignKeys(
 }
 
 /**
- * Replay the foreign keys and indexes a statement creates or drops, so that a
- * later file's drop knows which tables it locks. Unnamed foreign keys get
+ * Replay the foreign keys, indexes, triggers and policies a statement creates
+ * or drops, so that a later file's drop knows which tables it locks. Unnamed foreign keys get
  * PostgreSQL's <table>_<columns>_fkey name, truncated as PostgreSQL does. A DO
  * block's static statements and dynamic SQL are replayed too.
  */
-function recordForeignKeysAndIndexes(ts: Token[], schema: Schema, procedural = false): void {
+function recordTableObjects(ts: Token[], schema: Schema, procedural = false): void {
   const add = (table: string, fkName: string, fkColumns: string[], references: Relation | null) => {
     if (!references) return;
     const list = schema.foreignKeys.get(table) ?? [];
@@ -601,13 +647,21 @@ function recordForeignKeysAndIndexes(ts: Token[], schema: Schema, procedural = f
   for (let i = 0; i < ts.length; i++) {
     if (procedural && ts[i]!.kind === "literal" && !/^\d/.test(ts[i]!.value)) {
       const text = ts[i]!.dollar ?? ts[i]!.value.replace(/^[eE]?'|'$/g, "").replaceAll("''", "'");
-      if (/\b(?:CREATE|ALTER|DROP)\b/i.test(text))
-        recordForeignKeysAndIndexes(tokens(text), schema);
+      if (/\b(?:CREATE|ALTER|DROP)\b/i.test(text)) recordTableObjects(tokens(text), schema);
       continue;
     }
     if (!commandStart(ts, i, procedural)) continue;
     const endAt = ts.findIndex((t, k) => k > i && t.value === ";");
     const end = endAt < 0 ? ts.length : endAt;
+    // A conditional CREATE in a DO block may not have run.
+    if (!procedural && word(ts[i], "CREATE")) {
+      const object = tableObject(ts, i);
+      if (object) schema.tableObjects.add(object);
+    }
+    if (word(ts[i], "DROP")) {
+      const object = tableObject(ts, i);
+      if (object) schema.tableObjects.delete(object);
+    }
     if (word(ts[i], "CREATE")) {
       let j = i + 1;
       while (["GLOBAL", "LOCAL", "TEMP", "TEMPORARY", "UNLOGGED"].some((w) => word(ts[j], w))) j++;
@@ -1044,18 +1098,19 @@ function analyze(
             `${lock.operation} waits for ${LOCK_MODE_NAMES[lock.mode]} on ${table} while this file already holds ${heldDescription(prior!)} on it`,
           );
         }
+        if (lock.mode >= SHARE && !writerBlockingHotLock)
+          writerBlockingHotLock = { table, mode: lock.mode };
+        if (lock.uncertain) continue;
         held.set(table, {
           mode: Math.max(prior?.mode ?? 0, lock.mode),
           blocksWriters: !!prior?.blocksWriters || lock.mode >= SHARE,
           rowLocks: !!prior?.rowLocks || lock.rowLocks,
         });
-        if (lock.mode >= SHARE && !writerBlockingHotLock)
-          writerBlockingHotLock = { table, mode: lock.mode };
       }
       const timeout = longLockTimeout(ts);
       if (timeout !== null && !longTimeout) longTimeout = { statement: number, value: timeout };
     }
-    recordForeignKeysAndIndexes(ts, schema, procedural);
+    recordTableObjects(ts, schema, procedural);
     if (procedural && !maintenance && ordinal >= MULTI_TABLE_POLICY_FROM_ORDINAL)
       for (const table of dynamicPolicyTargets(statement, ts)) {
         if (!table) {
