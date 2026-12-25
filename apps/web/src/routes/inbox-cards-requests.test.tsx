@@ -261,6 +261,43 @@ test("an approval is given with its button only, never with a key or a swipe", a
   expect(chatAnswers[0]).toMatchObject({ decision: "approve" });
 });
 
+test("a Skill change shows what it changes, and one press saves it", async () => {
+  const { chatAnswers, skillDecisions } = await open("skill", (client) => {
+    const read = client.readWorkspaceSkill;
+    client.readWorkspaceSkill = async (...skill) => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      return await read(...skill);
+    };
+  });
+  await until(() => named("Save").length > 0);
+  expect(heading()).toBe("Save the changes to “write-to-members”?");
+  // Not before its files have been read; no is always possible.
+  expect((named("Save")[0] as HTMLButtonElement).disabled).toBe(true);
+  expect((named("Don't save")[0] as HTMLButtonElement).disabled).toBe(false);
+  await until(() => !(named("Save")[0] as HTMLButtonElement).disabled);
+  expect(card().textContent).toContain("Keep it under 120 words. Many read it on a phone.");
+  expect(card().textContent).toContain("Keep it under 200 words.");
+  expect(card().querySelectorAll('input[type="radio"]').length).toBe(0);
+  await press("Save");
+  await until(() => heading() === MERGE);
+  expect(page().textContent).toContain("You: Save");
+  expect(skillDecisions).toEqual([]);
+  await until(() => skillDecisions.length === 1);
+  expect(skillDecisions[0]).toMatchObject({ save: true, revisionId: "skill-next" });
+  expect(chatAnswers).toEqual([]);
+});
+
+test("a Skill change is declined with its button, never saved with a key", async () => {
+  const { skillDecisions, store } = await open("skill-organization");
+  await until(() => named("Save").length > 0 && !(named("Save")[0] as HTMLButtonElement).disabled);
+  expect(card().textContent).toContain("This changes the Skill for the whole organization.");
+  for (const name of ["ArrowRight", "Enter", "y", "1"]) await key(name);
+  expect(store.getSnapshot().undoable).toBeNull();
+  await press("Don't save");
+  await until(() => skillDecisions.length === 1);
+  expect(skillDecisions[0]).toMatchObject({ save: false, revisionId: "skill-organization-next" });
+});
+
 test("words begun on an approval stand where its buttons were, until sent or thrown away", async () => {
   const { chatAnswers } = await open("approval");
   await until(() => offers(APPROVE));
@@ -434,7 +471,7 @@ test("one workspace alone, and back to all of them", async () => {
   expect(waiting.length).toBeLessThan(all);
   const elsewhereButton = () =>
     [...document.querySelectorAll<HTMLButtonElement>("button")].find((each) =>
-      each.textContent?.includes(String(elsewhere)),
+      each.textContent?.startsWith(`${elsewhere} more in your other workspaces`),
     );
   await press(waitingCount(waiting.length));
   await until(() => elsewhereButton() !== undefined);

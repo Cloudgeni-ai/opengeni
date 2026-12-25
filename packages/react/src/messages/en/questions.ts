@@ -94,7 +94,8 @@ export const questionsMessages = {
     "Saving activates these exact files. No additional review is required.",
   "humanInputForm.savingAppliesTheseChanges":
     "Saving applies these changes. No additional review is required.",
-  "humanInputForm.scopeLengthFiles": "· {scope} · {length} files",
+  "humanInputForm.scopeFiles_one": "· {scope} · {count} file",
+  "humanInputForm.scopeFiles_other": "· {scope} · {count} files",
   "humanInputForm.savingChangesTheOrganization":
     "This changes the Skill for the whole organization.",
   "humanInputForm.skill": "Skill",

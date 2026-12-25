@@ -208,6 +208,10 @@ are returned; file bodies are fetched for the exact revision through the existin
 content API. Approval uses the same human-authorized Skill endpoint and revision
 fences as the Skills page. Deleted and settled proposals do not reappear from
 historical tool outputs. The chat does not need to enter `requires_action`.
+With decision cards on, the same proposals also stand in the stack of the person
+the agent worked for (`docs/decision-cards.md`). When an agent saves as the person
+through an app action, the actor keeps the chat's `sessionId`, so its chat and the
+stack show that proposal too.
 
 A person's save may ask to follow Agent learning (`learningPolicy: "follow"`).
 The Skill content route sends it for agents outside Opengeni acting as the

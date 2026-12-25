@@ -202,7 +202,7 @@ export const decisionRequestPriorities = pgTable(
     workspaceId: uuid("workspace_id").notNull(),
     sessionId: uuid("session_id").notNull(),
     requestKind: text("request_kind").$type<DecisionCardRequestKind>().notNull(),
-    /** The question's or approval's own id, a connection card's key, or `goal`. */
+    /** The question's or approval's own id, a connection card's key, `goal`, or a Skill's version. */
     sourceKey: text("source_key").notNull(),
     /** Empty for the number its own agent gave it. */
     subjectId: text("subject_id").notNull(),
@@ -212,6 +212,8 @@ export const decisionRequestPriorities = pgTable(
     /** Why an agent chose it, and the chat it did so from. */
     because: text("because"),
     agentSessionId: uuid("agent_session_id"),
+    /** When the person wants a Skill change back; the others keep that on their inbox item (2273). */
+    awayUntil: timestamp("away_until", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({

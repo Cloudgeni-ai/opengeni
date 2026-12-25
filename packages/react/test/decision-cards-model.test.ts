@@ -44,7 +44,13 @@ import {
   entriesBesideCards,
 } from "../src/decision-cards-model";
 import type { DecisionCardFilled } from "../src/decision-card-controls";
-import { questionMove, type RequestMove } from "../src/decision-card-requests";
+import {
+  questionMove,
+  readDecisionCardRequest,
+  readDecisionCardRequestOutcome,
+  type RequestCard,
+  type RequestMove,
+} from "../src/decision-card-requests";
 import { createOpenGeniText } from "../src/messages/runtime";
 
 const card = (id: string, over: Partial<DecisionCard> = {}): DecisionCard => ({
@@ -99,6 +105,8 @@ function server(cards: DecisionCard[]) {
     reads: 0,
     /** Whether the last read asked for questions and approvals too. */
     withRequests: false,
+    /** Whether it asked for Skill changes. */
+    withSkillChanges: false,
     /** The next reads wait for these, one each, and bring what was there when they began. */
     slow: [] as Promise<void>[],
     /** The chats' own questions and approvals, by id. */
@@ -121,9 +129,10 @@ function server(cards: DecisionCard[]) {
     return state.cards.find((each) => each.id === id)!;
   };
   const client = {
-    listDecisionCards: async (options: { requests?: boolean } = {}) => {
+    listDecisionCards: async (options: { requests?: boolean; skillChanges?: boolean } = {}) => {
       state.reads += 1;
       state.withRequests = options.requests === true;
+      state.withSkillChanges = options.skillChanges === true;
       const { answered, enabled, cards: now } = state;
       await state.slow.shift();
       return { enabled, cards: now, answered };
@@ -1834,6 +1843,171 @@ describe("questions and approvals in the stack", () => {
     expect(decisionCardMoveWords(card("a"), skip, t)).toBe("Let the agent decide");
     expect(decisionCardWay(skip)).toBe("left");
     expect(decisionCardWay(send)).toBe("right");
+  });
+});
+
+describe("Skill changes in the stack", () => {
+  const skill = {
+    sourceOperationId: "saved",
+    skillId: "letters",
+    revisionId: "next",
+    expectedRevisionId: "now",
+    expectedScopeVersion: 4,
+  };
+  const suggestion = (over: Partial<typeof skill> & { removalOperationId?: string } = {}) =>
+    asks("skill", {
+      priority: 2,
+      request: {
+        kind: "skill_change",
+        sourceKey: "next",
+        round: null,
+        skill: { ...skill, ...over },
+      },
+    });
+  /** The Skill as the server has it, beside a stack that lists its change while it waits. */
+  const skills = (shown = suggestion()) => {
+    const api = server([shown, card("c")]);
+    const now = { activeRevisionId: "now" as string | null, pendingRevisionIds: ["next"] };
+    const sent: Record<string, unknown>[] = [];
+    const state = { now: now as typeof now | null, sent, api };
+    const decide = (save: boolean) => async (_w: string, skillId: string, request: object) => {
+      sent.push({ save, skillId, ...request });
+      if (api.failures.length > 0) throw api.failures.shift();
+      if (!state.now?.pendingRevisionIds.includes("next")) throw new OpenGeniApiError(409, "{}");
+      state.now = { activeRevisionId: save ? "next" : "now", pendingRevisionIds: [] };
+      api.leaves("next");
+      return save ? { outcome: "applied" } : { outcome: "preserved", decision: "rejected" };
+    };
+    Object.assign(api.client, {
+      readWorkspaceSkill: async () => {
+        if (!state.now) throw new OpenGeniApiError(404, "{}");
+        return state.now;
+      },
+      approveWorkspaceSkill: decide(true),
+      rejectWorkspaceSkill: decide(false),
+    });
+    return state;
+  };
+  const answer = async (state: ReturnType<typeof skills>, shown: DecisionCard, value: string) => {
+    const asked = await readDecisionCardRequest(state.api.client, shown as RequestCard);
+    if (asked?.kind !== "question") throw new Error("It no longer waits");
+    const { questions } = asked.request;
+    return questionMove(
+      asked.request,
+      { outcome: "answered", answers: [{ questionId: questions[0]!.id, values: [value] }] },
+      t,
+    );
+  };
+
+  test("only a client that can show and settle one asks for them", async () => {
+    const old = server([card("c")]);
+    await open(old);
+    expect(old.withSkillChanges).toBe(false);
+    const { api } = skills();
+    await open(api);
+    expect(api.withSkillChanges).toBe(true);
+  });
+
+  test("Save puts this exact version in use, after the time to undo, once", async () => {
+    const state = skills();
+    const store = await open(state.api);
+    const shown = store.getSnapshot().current!;
+    store.move(shown, await answer(state, shown, "save"));
+    await pass(DECISION_CARD_UNDO_MS - 1);
+    expect(state.sent).toEqual([]);
+    await pass(1);
+    expect(state.sent).toMatchObject([
+      {
+        save: true,
+        skillId: "letters",
+        revisionId: "next",
+        expectedRevisionId: "now",
+        expectedScopeVersion: 4,
+        operationId: expect.any(String),
+      },
+    ]);
+    const [last] = store.getSnapshot().settled;
+    expect(decisionCardLastWords(last!, store.getSnapshot(), "me", t)).toBe("You: Save");
+    expect(store.getSnapshot().notice).toBeNull();
+    expect(state.api.responses).toEqual([]);
+  });
+
+  test("Don't save declines it, and the Skill stays as it is", async () => {
+    const state = skills();
+    const store = await open(state.api);
+    const shown = store.getSnapshot().current!;
+    const move = await answer(state, shown, "skip");
+    expect(move).toMatchObject({ no: true, said: "Don't save" });
+    store.move(shown, move);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(state.sent).toMatchObject([{ save: false, revisionId: "next" }]);
+    expect(lostIn(store)).toEqual([]);
+  });
+
+  test("a save that got through as the connection broke is not reported as lost", async () => {
+    const state = skills();
+    const store = await open(state.api);
+    const shown = store.getSnapshot().current!;
+    const move = await answer(state, shown, "save");
+    state.api.failures = [new OpenGeniApiError(409, "{}")];
+    state.now = { activeRevisionId: "next", pendingRevisionIds: [] };
+    store.move(shown, move);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(lostIn(store)).toEqual([]);
+  });
+
+  test("replaced while they decided: they are told, and nothing is saved", async () => {
+    const state = skills();
+    const store = await open(state.api);
+    const shown = store.getSnapshot().current!;
+    const move = await answer(state, shown, "save");
+    state.now = { activeRevisionId: "now", pendingRevisionIds: ["newer"] };
+    state.api.leaves("next");
+    store.move(shown, move);
+    await pass(DECISION_CARD_UNDO_MS);
+    await pass(0);
+    expect(lostIn(store).map(([title, did]) => [title, did])).toEqual([
+      ["Question skill?", "Save"],
+    ]);
+    expect(state.now.activeRevisionId).toBe("now");
+  });
+
+  test("what became of it is read from the Skill itself", async () => {
+    const outcome = async (now: ReturnType<typeof skills>["now"], shown = suggestion()) => {
+      const state = skills(shown);
+      state.now = now;
+      return await readDecisionCardRequestOutcome(state.api.client, shown as RequestCard);
+    };
+    const said = (decision: "approve" | "reject") =>
+      ({ kind: "answered", by: null, answer: { decision } }) as const;
+    expect(await outcome({ activeRevisionId: "now", pendingRevisionIds: ["next"] })).toBeNull();
+    expect(await outcome({ activeRevisionId: "next", pendingRevisionIds: [] })).toEqual(
+      said("approve"),
+    );
+    expect(await outcome({ activeRevisionId: "now", pendingRevisionIds: [] })).toEqual(
+      said("reject"),
+    );
+    // Somebody saved another version, or another suggestion took its place.
+    expect(await outcome({ activeRevisionId: "other", pendingRevisionIds: [] })).toEqual({
+      kind: "gone",
+    });
+    expect(await outcome({ activeRevisionId: "now", pendingRevisionIds: ["newer"] })).toEqual({
+      kind: "gone",
+    });
+    // The Skill is deleted: that is what was suggested, or the end of the suggestion.
+    expect(await outcome(null)).toEqual({ kind: "gone" });
+    expect(await outcome(null, suggestion({ removalOperationId: "next" }))).toEqual(
+      said("approve"),
+    );
+  });
+
+  test("one that deletes the Skill says so on its buttons", async () => {
+    const shown = suggestion({ removalOperationId: "next" });
+    const { api } = skills(shown);
+    const read = await readDecisionCardRequest(api.client, shown as RequestCard);
+    const options =
+      read?.kind === "question" ? read.request.questions[0]!.options.map(({ label }) => label) : [];
+    expect(options).toEqual(["Permanently delete", "Keep Skill"]);
   });
 });
 

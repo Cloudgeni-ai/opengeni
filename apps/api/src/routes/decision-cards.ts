@@ -35,9 +35,11 @@ import {
   getDecisionCard,
   getDecisionCardKeeper,
   getStackRequest,
+  getStackSkillChange,
   listAnsweredStackRequests,
   listDecisionCardPlaces,
   listStackRequests,
+  listStackSkillChanges,
   listWorkspacesWithDecisionCards,
   type PlacedDecisionCardRow,
   readDecisionStack,
@@ -45,8 +47,10 @@ import {
   requestsInStack,
   setDecisionCardKeeper,
   type StackRequestRow,
+  type StackSkillChangeRow,
   updateDecisionCardPlace,
   updateStackRequest,
+  updateStackSkillChange,
 } from "@opengeni/db";
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
@@ -54,6 +58,7 @@ import { requireAiProcessingConsent } from "./ai-processing-consent";
 import { parseRequestBody } from "../http/request-body";
 import { personAccounts, readableWorkspaces, requirePerson } from "./person-scope";
 import { commandConflictResponse, sessionAuthorizationHttpError } from "./sessions/http-responses";
+import { authorizeSkillScopeMutation } from "./skill-content";
 
 /** Only the cards whose chat the person may open, asking a host that decides that too. */
 async function openableCards<Card extends { workspaceId: string; sessionId: string }>(
@@ -109,6 +114,38 @@ async function requireOpenCard(
   await requireOpenChat(deps, grant, found.sessionId, operation);
 }
 
+/** Only the Skill changes the person may approve, by the check their approval gets. */
+async function approvableSkillChanges(
+  c: Context,
+  deps: ApiRouteDeps,
+  changes: readonly StackSkillChangeRow[],
+): Promise<StackSkillChangeRow[]> {
+  const access = new Map(
+    await Promise.all(
+      [...new Set(changes.map((change) => change.workspaceId))].map(
+        async (workspaceId) =>
+          [
+            workspaceId,
+            await requireAccessGrantAuthorization(c, deps, workspaceId, "workspace:read").catch(
+              () => null,
+            ),
+          ] as const,
+      ),
+    ),
+  );
+  return changes.filter((change) => {
+    const authorization = access.get(change.workspaceId);
+    if (!authorization) return false;
+    try {
+      authorizeSkillScopeMutation(authorization, change.scope);
+      return true;
+    } catch (error) {
+      if (error instanceof HTTPException) return false;
+      throw error;
+    }
+  });
+}
+
 /** Cards and requests in the one order of the stack. */
 function oneStack(
   cards: readonly DecisionCard[],
@@ -161,6 +198,8 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
     const subjectId = requirePerson(context, "decision cards");
     // An older client would answer a request as if it were a card, so it asks for them.
     const withRequests = c.req.query("requests") === "true";
+    // One from before Skill changes stood here couldn't answer them.
+    const withSkillChanges = withRequests && c.req.query("skillChanges") === "true";
     const accounts = await personAccounts(deps, context);
     const readable = await readableWorkspaces(
       c,
@@ -187,6 +226,18 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
       if (withRequests) {
         requests.push(
           ...(await listStackRequests(deps.db, { accountId, subjectId }, new Set(readable.keys()))),
+        );
+      }
+      if (withSkillChanges) {
+        const here = [...readable].flatMap(([workspaceId, grant]) =>
+          grant.accountId === accountId ? [workspaceId] : [],
+        );
+        requests.push(
+          ...(await approvableSkillChanges(
+            c,
+            deps,
+            await listStackSkillChanges(deps.db, { accountId, subjectId }, new Set(here)),
+          )),
         );
       }
       const places = await listDecisionCardPlaces(deps.db, { accountId, subjectId });
@@ -302,6 +353,19 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
         const priority = change.priority ?? (await priorityOfPlace(deps, person, change.place));
         await updateStackRequest(deps.db, person, request, { awayUntil, priority });
         const changed = await getStackRequest(deps.db, { ...person, workspaceId, id: cardId });
+        if (!changed) throw new DecisionCardNotFoundError();
+        return c.json(presentStackRequest(changed));
+      }
+      const readSkillChange = async () => {
+        const found = await getStackSkillChange(deps.db, { ...person, workspaceId, id: cardId });
+        return found && (await approvableSkillChanges(c, deps, [found]))[0];
+      };
+      const skillChange = await readSkillChange();
+      if (skillChange) {
+        await requireOpenChat(deps, grant, skillChange.sessionId);
+        const priority = change.priority ?? (await priorityOfPlace(deps, person, change.place));
+        await updateStackSkillChange(deps.db, person, skillChange, { awayUntil, priority });
+        const changed = await readSkillChange();
         if (!changed) throw new DecisionCardNotFoundError();
         return c.json(presentStackRequest(changed));
       }

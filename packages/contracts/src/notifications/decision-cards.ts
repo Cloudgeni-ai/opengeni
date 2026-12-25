@@ -3,6 +3,7 @@ import * as primitives from "../primitives";
 import { SessionAvatar } from "../bots";
 import { defineSchema } from "../define-schema";
 import { HumanInputQuestionKind, HumanInputResponse } from "../sessions/human-input";
+import { SkillReviewReference } from "../skills";
 
 // Decision cards (docs/decision-cards.md): what agents need a person for, as
 // one ordered stack across chats. A card is posted by an agent in its own
@@ -325,6 +326,8 @@ export const DecisionCardRequestKind = /* @__PURE__ */ defineSchema(() =>
     "access",
     /** A goal paused until the person acts. */
     "goal_paused",
+    /** A Skill change an agent made for the person, which waits for their approval. */
+    "skill_change",
   ]),
 );
 
@@ -334,10 +337,12 @@ export type DecisionCardRequestKind = z.infer<typeof DecisionCardRequestKind>;
 export const DecisionCardRequest = /* @__PURE__ */ defineSchema(() =>
   z.object({
     kind: DecisionCardRequestKind,
-    /** The question's or approval's id, or the connection card's key. */
+    /** The question's or approval's id, the connection card's key, or the Skill's version. */
     sourceKey: primitives.string,
     /** Which of the call's questions this is, when an MCP server asks. */
     round: primitives.positiveInteger.nullable(),
+    /** Set on a Skill change: the exact version to read, approve or decline. */
+    skill: z.lazy(() => SkillReviewReference).optional(),
   }),
 );
 

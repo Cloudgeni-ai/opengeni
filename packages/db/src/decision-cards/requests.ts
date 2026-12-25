@@ -41,7 +41,7 @@ const IN_THE_CHAT_MINUTES = 30;
 const ACCESS_WITHOUT_REASON = "Something the agent tried in this chat needs it.";
 
 /** Whom a request's own number counts for. */
-const EVERYONE = "";
+export const EVERYONE = "";
 
 /** Which request, as the inbox names it. */
 export type StackRequestRef = {
@@ -100,6 +100,25 @@ export async function listStackRequests(
     found.push(...(await readRequests(db, { ...person, workspaceId }, asked)));
   }
   return found;
+}
+
+/** The number a request stands at for one person: their own, an agent's, or `otherwise`. */
+export function chosenRequestPriority(
+  given: ReadonlyArray<typeof decisionRequestPriorities.$inferSelect>,
+  subjectId: string,
+  otherwise: DecisionCardPriority,
+): Pick<StackRequestRow, "priority" | "priorityByPerson" | "priorityReason"> {
+  const chosen =
+    given.find((each) => each.subjectId === subjectId) ??
+    given.find((each) => each.subjectId === EVERYONE);
+  return {
+    priority: chosen?.priority ?? otherwise,
+    priorityByPerson: chosen?.byPerson ?? false,
+    priorityReason:
+      chosen?.because && chosen.agentSessionId
+        ? { agentSessionId: chosen.agentSessionId, because: chosen.because }
+        : null,
+  };
 }
 
 async function readRequests(
@@ -212,9 +231,6 @@ async function readRequests(
         each.requestKind === kind &&
         each.sourceKey === item.sourceKey,
     );
-    const chosen =
-      given.find((each) => each.subjectId === subjectId) ??
-      given.find((each) => each.subjectId === EVERYONE);
     return [
       {
         id: item.id,
@@ -231,12 +247,7 @@ async function readRequests(
         sessionAvatar: chat.avatar,
         agentId: chat.agentId,
         sessionPrivate: chat.visibility === "user_private",
-        priority: chosen?.priority ?? DEFAULT_REQUEST_PRIORITY,
-        priorityByPerson: chosen?.byPerson ?? false,
-        priorityReason:
-          chosen?.because && chosen.agentSessionId
-            ? { agentSessionId: chosen.agentSessionId, because: chosen.because }
-            : null,
+        ...chosenRequestPriority(given, subjectId, DEFAULT_REQUEST_PRIORITY),
         awayUntil: item.snoozedUntil,
         eventSequence: item.eventSequence,
         createdAt: item.createdAt,
@@ -249,7 +260,7 @@ async function readRequests(
 /**
  * What a stack shows of these requests. A paused goal says no more than what
  * its chat already asks, with a card (`cardChats`) or a request, so then it is
- * left out.
+ * left out. A Skill change is no reason why a goal stands still.
  */
 export function requestsInStack(
   requests: readonly StackRequestRow[],
@@ -257,7 +268,9 @@ export function requestsInStack(
 ): StackRequestRow[] {
   const asking = new Set([
     ...cardChats,
-    ...requests.flatMap((each) => (each.kind === "goal_paused" ? [] : [each.sessionId])),
+    ...requests.flatMap((each) =>
+      each.kind === "goal_paused" || each.kind === "skill_change" ? [] : [each.sessionId],
+    ),
   ]);
   return requests.filter((each) => each.kind !== "goal_paused" || !asking.has(each.sessionId));
 }

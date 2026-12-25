@@ -29,6 +29,8 @@ export const SkillActor = /* @__PURE__ */ defineSchema(() =>
       kind: z.literal("human"),
       subjectId: primitives.nonEmptyString,
       principalKind: z.literal("human_session"),
+      /** The chat whose agent makes this change as the person, so it can be reviewed there. */
+      sessionId: z.uuid().optional(),
     }),
     z.object({
       kind: z.literal("organization_api_key"),

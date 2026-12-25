@@ -164,6 +164,8 @@ export function registerSkillContentRoutes(app: Hono, deps: ApiRouteDeps): void 
       invalidSkillRequest,
     );
     authorizeSkillScopeMutation(access, request.scope);
+    // A chat's agent saving as this person: what waits is reviewed there too.
+    const { sessionId, source } = disconnectAuditActor(c, access.grant);
     return c.json(
       await saveSkillFolder(
         deps,
@@ -173,6 +175,9 @@ export function registerSkillContentRoutes(app: Hono, deps: ApiRouteDeps): void 
           kind: "human",
           principalKind: "human_session",
           subjectId: access.grant.subjectId,
+          ...(source === "agent" && sessionId && !outsideAgentReach(access.grant)
+            ? { sessionId }
+            : {}),
         },
         { presence: organizationSkillPresence(c, access.grant) },
       ),

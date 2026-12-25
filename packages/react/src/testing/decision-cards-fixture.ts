@@ -15,6 +15,7 @@ import {
   type OpenGeniClient,
   type SessionEvent,
   type SessionHumanInputRequest,
+  type SkillRecord,
   type SubmitHumanInputResponseRequest,
   type ToolActionReview,
   type UpdateDecisionCardRequest,
@@ -59,6 +60,12 @@ export const DECISION_CARDS_FIXTURE_SCENARIOS = [
   "approvals",
   "access",
   "paused",
+  // A Skill change an agent made: to one in use, a new one, one for the whole
+  // organization, and one that deletes it.
+  "skill",
+  "skill-new",
+  "skill-organization",
+  "skill-removal",
   "assumed",
   // The agent drew the middle in HTML: all of them, then one at a time.
   "drawn",
@@ -599,7 +606,160 @@ const requests: Record<string, () => DecisionCard> = {
       },
       "goal_paused",
     ),
+  skill: () =>
+    skillChange(
+      "skill",
+      "Letter to the members",
+      "Save the changes to “write-to-members”?",
+      SUGGESTED,
+    ),
+  "skill-new": () =>
+    skillChange(
+      "skill-new",
+      "Hall calendar",
+      "Save the new Skill “book-the-hall”?",
+      "An agent made it. No agent uses it until you save it.",
+    ),
+  "skill-organization": () =>
+    skillChange(
+      "skill-organization",
+      "Support agent",
+      "Save the changes to “answer-customers”?",
+      SUGGESTED,
+    ),
+  "skill-removal": () =>
+    skillChange(
+      "skill-removal",
+      "Tidying up",
+      "Permanently delete the Skill “order-paper”?",
+      "An agent suggests it. It can't be undone.",
+    ),
 };
+
+const skillFile = (name: string, description: string, ...body: string[]) => ({
+  path: "SKILL.md",
+  content: ["---", `name: ${name}`, `description: ${description}`, "---", "", ...body, ""].join(
+    "\n",
+  ),
+});
+
+/** The Skills behind the Skill changes: what agents use now, and what would replace it. */
+const SKILLS: Record<
+  string,
+  {
+    name: string;
+    scope: SkillRecord["scope"];
+    now?: SkillRecord["files"];
+    next: SkillRecord["files"];
+  }
+> = {
+  skill: {
+    name: "write-to-members",
+    scope: "workspace",
+    now: [
+      skillFile(
+        "write-to-members",
+        "Use when you write to the members of the club.",
+        "# Writing to the members",
+        "",
+        "- Start with what they have to do, and by when.",
+        "- Keep it under 200 words.",
+        "- Sign as The board.",
+      ),
+    ],
+    next: [
+      skillFile(
+        "write-to-members",
+        "Use when you write to the members of the club.",
+        "# Writing to the members",
+        "",
+        "- Start with what they have to do, and by when.",
+        "- Keep it under 120 words. Many read it on a phone.",
+        "- Never send on a Friday evening: few open it before Monday.",
+        "- Sign as The board.",
+      ),
+    ],
+  },
+  "skill-new": {
+    name: "book-the-hall",
+    scope: "workspace",
+    next: [
+      skillFile(
+        "book-the-hall",
+        "Use when a group needs the hall outside its usual time.",
+        "# Booking the hall",
+        "",
+        "1. Look in the calendar for the hall first.",
+        "2. Leave 30 minutes between two groups.",
+        "3. Tell the caretaker when it ends after 21:00.",
+      ),
+    ],
+  },
+  "skill-organization": {
+    name: "answer-customers",
+    scope: "organization",
+    now: [
+      skillFile(
+        "answer-customers",
+        "Use when you answer a customer.",
+        "# Answering customers",
+        "",
+        "- Answer the question in the first sentence.",
+        "- Offer to call them.",
+      ),
+    ],
+    next: [
+      skillFile(
+        "answer-customers",
+        "Use when you answer a customer.",
+        "# Answering customers",
+        "",
+        "- Answer the question in the first sentence.",
+        "- Say when they hear from us again.",
+      ),
+    ],
+  },
+  "skill-removal": {
+    name: "order-paper",
+    scope: "workspace",
+    now: [
+      skillFile(
+        "order-paper",
+        "Use when the printer needs paper.",
+        "Order five boxes from the usual shop.",
+      ),
+    ],
+    next: [],
+  },
+};
+
+const skillChange = (id: string, sessionTitle: string, title: string, body: string) =>
+  requestCard(
+    {
+      id,
+      priority: 2,
+      sessionTitle,
+      sessionAvatar: { kind: "icon", icon: "book-open", hue: 150 },
+      title,
+      body,
+      request: {
+        kind: "skill_change",
+        sourceKey: `${id}-next`,
+        round: null,
+        skill: {
+          sourceOperationId: `${id}-saved`,
+          skillId: id,
+          revisionId: `${id}-next`,
+          expectedRevisionId: SKILLS[id]!.now ? `${id}-now` : null,
+          expectedScopeVersion: 1,
+          ...(SKILLS[id]!.next.length === 0 ? { removalOperationId: `${id}-next` } : {}),
+        },
+      },
+    },
+    "skill_change",
+  );
+
+const SUGGESTED = "An agent suggests them. Until you save, agents use the Skill as it is now.";
 
 /** What the person answered in chats before the app was opened. */
 const answeredInChats = (): AnsweredDecisionCardRequest[] => [
@@ -704,6 +864,7 @@ function everything(): DecisionCard[] {
     requests.questions!(),
     requests.access!(),
     requests.secret!(),
+    requests.skill!(),
     at("usage", { priority: 2 }),
     at("move", { priority: 2, workspaceId: "fixture-home" }),
     at("tests", { priority: 1 }),
@@ -798,17 +959,21 @@ const words = (): DecisionCard[] => [
 const offline = () => new TypeError("Network request failed");
 
 export type DecisionCardsFixture = {
-  client: DecisionCardsClient & {
-    getFile: (workspaceId: string, fileId: string) => Promise<never>;
-    createFileDownloadUrl: (
-      workspaceId: string,
-      fileId: string,
-    ) => Promise<{ url: string; expiresAt: string }>;
-    getToolReviewDetails: OpenGeniClient["getToolReviewDetails"];
-    getAgent: () => Promise<never>;
-    getRetainedArtifact: () => Promise<never>;
-    createRetainedArtifactDownloadUrl: () => Promise<never>;
-  };
+  client: DecisionCardsClient &
+    Pick<
+      OpenGeniClient,
+      "readWorkspaceSkill" | "approveWorkspaceSkill" | "rejectWorkspaceSkill"
+    > & {
+      getFile: (workspaceId: string, fileId: string) => Promise<never>;
+      createFileDownloadUrl: (
+        workspaceId: string,
+        fileId: string,
+      ) => Promise<{ url: string; expiresAt: string }>;
+      getToolReviewDetails: OpenGeniClient["getToolReviewDetails"];
+      getAgent: () => Promise<never>;
+      getRetainedArtifact: () => Promise<never>;
+      createRetainedArtifactDownloadUrl: () => Promise<never>;
+    };
   /** What the server got, oldest first. */
   answers: AnswerDecisionCardRequest[];
   /** What the chats got for their questions and approvals, oldest first. */
@@ -816,6 +981,8 @@ export type DecisionCardsFixture = {
     | SubmitHumanInputResponseRequest
     | Parameters<DecisionCardsClient["sendApprovalDecision"]>[2]
   )[];
+  /** What became of the Skill changes, oldest first. */
+  skillDecisions: ({ save: boolean } & Parameters<OpenGeniClient["approveWorkspaceSkill"]>[2])[];
   /** Turns the connection off and on. */
   setOnline: (online: boolean) => void;
   /** The agent changes a card, which makes it another version. */
@@ -889,6 +1056,7 @@ export function createDecisionCardsFixture(options: {
   let failures = scenario === "error" ? 1 : 0;
   const answers: AnswerDecisionCardRequest[] = [];
   const chatAnswers: DecisionCardsFixture["chatAnswers"] = [];
+  const skillDecisions: DecisionCardsFixture["skillDecisions"] = [];
 
   const set = (id: string, over: Partial<DecisionCard>): DecisionCard => {
     cards = cards.map((card) => (card.id === id ? { ...card, ...over } : card));
@@ -951,7 +1119,56 @@ export function createDecisionCardsFixture(options: {
       detailsAvailable: true,
     }) as ToolActionReview;
 
+  const decideSkill =
+    (save: boolean): OpenGeniClient["approveWorkspaceSkill"] =>
+    async (_workspaceId, skillId, request) => {
+      await wait(300);
+      if (!online) throw offline();
+      if (!asked(request.revisionId)) throw new OpenGeniApiError(409, "{}");
+      skillDecisions.push({ save, ...request });
+      cards = cards.filter((card) => card.request?.sourceKey !== request.revisionId);
+      return {
+        operationId: request.operationId,
+        skillId,
+        revisionId: request.revisionId,
+        outcome: save ? "applied" : "preserved",
+        ...(save ? {} : { decision: "rejected" as const }),
+        replayed: false,
+      };
+    };
+
   const client: DecisionCardsFixture["client"] = {
+    readWorkspaceSkill: async (_workspaceId, skillId, revisionId) => {
+      await wait(250);
+      if (!online) throw offline();
+      const { name, next, now, scope } = SKILLS[skillId]!;
+      const waits = asked(`${skillId}-next`) !== null;
+      const saved = skillDecisions.some(
+        (each) => each.save && each.revisionId === `${skillId}-next`,
+      );
+      return {
+        id: skillId,
+        stableKey: name,
+        scope,
+        scopeVersion: 1,
+        status: "active",
+        activationMode: "workspace_managed",
+        activeRevisionId: saved ? `${skillId}-next` : now ? `${skillId}-now` : null,
+        pendingRevisionIds: waits ? [`${skillId}-next`] : [],
+        revisionId: revisionId ?? null,
+        ...(next.length === 0 && revisionId === `${skillId}-next`
+          ? { removalOperationId: revisionId }
+          : {}),
+        title: name,
+        description: null,
+        contentHash: null,
+        // Deleting one shows what is lost.
+        files: revisionId === `${skillId}-next` && next.length > 0 ? next : (now ?? next),
+        source: null,
+      };
+    },
+    approveWorkspaceSkill: decideSkill(true),
+    rejectWorkspaceSkill: decideSkill(false),
     getHumanInputRequest: async (_workspaceId, _sessionId, id) => {
       await wait(250);
       if (!online) throw offline();
@@ -1121,6 +1338,7 @@ export function createDecisionCardsFixture(options: {
     client,
     answers,
     chatAnswers,
+    skillDecisions,
     setOnline: (value) => {
       online = value;
     },

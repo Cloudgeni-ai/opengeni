@@ -550,3 +550,29 @@ test("a large deleted file shows its counts and builds its lines only when opene
   expect(figure.textContent).toContain("row 0");
   expect(figure.textContent).toContain("−100001 removed");
 });
+test("one press each: Save waits until the exact files were read, and no doesn't", async () => {
+  const responses: SubmitHumanInputResponseRequest[] = [];
+  let read!: (record: SkillRecord) => void;
+  const files = new Promise<SkillRecord>((resolve) => (read = resolve));
+  mounted = await renderComponent(
+    createElement(HumanInputForm, {
+      request: { ...request, questions: [{ ...question, confirm: true }] },
+      loadSkillReview: async () => await files,
+      onSubmit: (response) => {
+        responses.push(response);
+      },
+    }),
+  );
+  const choice = (id: string) =>
+    mounted!.container.querySelector<HTMLButtonElement>(`[data-human-input-choice="${id}"]`)!;
+  expect(mounted.container.querySelectorAll('input[type="radio"]').length).toBe(0);
+  expect(choice("save").disabled).toBe(true);
+  expect(choice("skip").disabled).toBe(false);
+  await act(async () => read(skill));
+  expect(choice("save").disabled).toBe(false);
+  expect(mounted.container.querySelector("pre")!.textContent).toBe(skill.files[0]!.content);
+  await act(async () => choice("save").click());
+  expect(responses).toEqual([
+    { outcome: "answered", answers: [{ questionId: question.id, values: ["save"] }] },
+  ]);
+});

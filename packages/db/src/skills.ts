@@ -434,7 +434,7 @@ export async function listSkillRecords(
     revisionId?: string;
     limit?: number;
     metadataOnly?: boolean;
-    /** Pending revisions authored by this exact session, independent of event retention. */
+    /** Pending revisions this exact session's agent proposed, independent of event retention. */
     sessionId?: string;
     after?: { stableKey: string; id: string };
     /**
@@ -503,7 +503,7 @@ export async function listSkillRecords(
         AND (${options.sessionId ?? null}::uuid IS NULL OR EXISTS (
           SELECT 1 FROM skill_write_receipts origin
           WHERE origin.account_id=h.account_id AND origin.workspace_id=${context.workspaceId}::uuid
-            AND origin.actor->>'kind'='agent' AND origin.actor->>'sessionId'=${options.sessionId ?? null}
+            AND origin.actor->>'sessionId'=${options.sessionId ?? null}
             AND origin.receipt->>'skillId'=h.id::text AND origin.receipt->>'revisionId'=r.id::text
             AND origin.receipt->>'outcome'='pending'
             AND coalesce(origin.receipt->>'pendingReason','approval')='approval'

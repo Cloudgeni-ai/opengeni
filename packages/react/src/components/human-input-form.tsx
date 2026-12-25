@@ -456,9 +456,9 @@ function HumanInputRequestForm({
           <>
             <p className="text-og-sm">
               {record.title ?? t("humanInputForm.skill")}{" "}
-              {t("humanInputForm.scopeLengthFiles", {
+              {t("humanInputForm.scopeFiles", {
                 scope: record.scope,
-                length: record.files.length,
+                count: record.files.length,
               })}
             </p>
             <p className="text-og-xs text-og-fg-muted">
@@ -471,9 +471,9 @@ function HumanInputRequestForm({
                   ? t("humanInputForm.savingAppliesTheseChanges")
                   : t("humanInputForm.savingActivatesTheseExactFiles")}
             </p>
-            {/* In-chat cards stay compact: what changes scrolls in place. */}
+            {/* In-chat cards stay compact: what changes scrolls in place. In a frame the card does. */}
             <div
-              className="max-h-[min(28rem,60vh)] min-w-0 overflow-y-auto"
+              className={cn("min-w-0", !frame && "max-h-[min(28rem,60vh)] overflow-y-auto")}
               data-skill-review-body=""
             >
               {base ? (
@@ -847,6 +847,9 @@ function HumanInputRequestForm({
 
       {decision ? (
         <>
+          {decision.question.skillReview ? (
+            <div className={cn("min-w-0 pt-3", pad)}>{preview(decision.question)}</div>
+          ) : null}
           {(decision.question.helpText && !headerShowsHelp) ||
           decision.accept.description ||
           decision.decline.description ? (
@@ -890,7 +893,13 @@ function HumanInputRequestForm({
                     key={option.id}
                     decides={["answer", request.id, option.id]}
                     kind={primary ? "primary" : "secondary"}
-                    disabled={busy}
+                    disabled={
+                      busy ||
+                      // Never saved before its files have been read.
+                      (primary &&
+                        Boolean(decision.question.skillReview) &&
+                        !visibleReviews?.records[decision.question.id])
+                    }
                     busy={chosen}
                     focusOnMount={!primary && autoFocus}
                     data-human-input-choice={option.id}
@@ -1024,7 +1033,6 @@ export function binaryDecision(
   if (
     question.confirm === true &&
     question.kind === "single_select" &&
-    !question.skillReview &&
     question.options.length === 2
   ) {
     return { question, accept: question.options[0]!, decline: question.options[1]! };

@@ -14,6 +14,8 @@ import {
   type OpenGeniClient,
 } from "@opengeni/sdk";
 import {
+  answeredOnCard,
+  decidesSkillChanges,
   isOwnOutcome,
   isRequestCard,
   readDecisionCardRequestOutcome,
@@ -852,6 +854,7 @@ export class DecisionStackStore {
     try {
       const { answered, cards, enabled } = await this.options.client.listDecisionCards({
         requests: true,
+        skillChanges: decidesSkillChanges(this.options.client),
       });
       if (this.outdated(read)) return;
       const shown = this.getSnapshot().current;
@@ -1650,7 +1653,7 @@ export class DecisionStackStore {
   /** The question or approval on screen left without the person: its chat knows why. */
   private async tellWhatBecameOfRequest(shown: RequestCard): Promise<void> {
     // The others leave when the person does what they ask, wherever they do it.
-    if (shown.request.kind !== "question" && shown.request.kind !== "approval") return;
+    if (!answeredOnCard(shown)) return;
     const { client, subjectId } = this.options;
     const outcome = await readDecisionCardRequestOutcome(client, shown).catch(() => null);
     if (!outcome || this.stopped) return;

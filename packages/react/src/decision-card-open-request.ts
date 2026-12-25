@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { approvalAccessMissing } from "./approval-review-model";
 import {
+  answeredOnCard,
   isRequestCard,
   readDecisionCardRequest,
   type DecisionCardRequestsClient,
@@ -14,6 +15,7 @@ import {
 } from "./decision-card-requests";
 
 export {
+  answeredOnCard,
   editedApprovalMove,
   isRequestCard,
   questionMove,
@@ -34,7 +36,9 @@ const LOADING: OpenRequestState = { state: "loading" };
 const READS_MAX = 50;
 const reads = new WeakMap<DecisionCardRequestsClient, Map<string, Read>>();
 
-const keyOf = (card: DecisionCard) => `${card.id}:${card.request?.round ?? 0}`;
+// A Skill that moved since is approved as what it is now.
+const keyOf = (card: DecisionCard) =>
+  `${card.id}:${card.request?.round ?? 0}:${card.request?.skill?.expectedScopeVersion ?? 0}`;
 
 /**
  * Whether the account now has the access its card asked for. A read that fails
@@ -49,11 +53,6 @@ export async function accessAllowedSince(
     (missing) => missing === null,
     () => false,
   );
-}
-
-/** Whether this item is answered on the card, as a question and an approval are. */
-export function answeredOnCard(card: DecisionCard): boolean {
-  return card.request?.kind === "question" || card.request?.kind === "approval";
 }
 
 function read(client: DecisionCardRequestsClient, card: DecisionCard): Read | null {

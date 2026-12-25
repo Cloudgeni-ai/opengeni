@@ -1395,6 +1395,34 @@ describe("questions and approvals in the stack on a phone", () => {
     expect(fixture.chatAnswers).toMatchObject([{ decision: "approve" }]);
   });
 
+  test("a Skill change shows what it changes, and one press saves it", async () => {
+    await open("skill");
+    expect(topCard().textContent).toContain("Save the changes to “write-to-members”?");
+    // Not before its files have been read.
+    expect(button("Save")!.disabled).toBe(true);
+    await flush(600);
+    expect(topCard().textContent).toContain("Keep it under 120 words. Many read it on a phone.");
+    expect(button("Save")!.disabled).toBe(false);
+    await tap("Save");
+    expect(topCard().textContent).toContain(MERGE);
+    expect(text()).toContain("You: Save");
+    await flush(6_000);
+    expect(fixture.skillDecisions).toMatchObject([{ save: true, revisionId: "skill-next" }]);
+    expect(fixture.chatAnswers).toEqual([]);
+  });
+
+  test("a Skill change is declined with its button, and never saved with a swipe", async () => {
+    await open("skill-removal");
+    await flush(600);
+    await drag(200);
+    await flush(6_000);
+    expect(fixture.skillDecisions).toEqual([]);
+    expect(button("Permanently delete")).toBeDefined();
+    await tap("Keep Skill");
+    await flush(6_000);
+    expect(fixture.skillDecisions).toMatchObject([{ save: false }]);
+  });
+
   test("a double press sends one of two emails", async () => {
     await open("approvals");
     await flush(600);
