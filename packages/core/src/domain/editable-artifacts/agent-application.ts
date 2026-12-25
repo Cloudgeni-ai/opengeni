@@ -20,6 +20,7 @@ import {
   hashEditableArtifactMutationIntent,
   type DocumentArtifactCommand,
   type DocumentArtifactQuery,
+  type EditableArtifactImportFormulaValues,
   type PresentationArtifactCommand,
   type PresentationArtifactQuery,
   type SpreadsheetArtifactCommand,
@@ -103,6 +104,8 @@ export type EditableArtifactAgentImport = EditableArtifactAgentMetadata &
   Readonly<{
     /** Kinds of content the import left out; absent when none. */
     importLeftOut?: readonly string[];
+    /** Cells whose formula the copy does not hold; absent when none. */
+    importFormulaValues?: EditableArtifactImportFormulaValues;
   }>;
 
 export type EditableArtifactAgentMutationReceipt = Readonly<{
@@ -351,10 +354,11 @@ export class EditableArtifactAgentApplication {
       ...(input.signal ? { signal: input.signal } : {}),
     });
     await this.touch(context, result.artifact.id);
-    const { importLeftOut } = result.artifact;
+    const { importLeftOut, importFormulaValues } = result.artifact;
     return Object.freeze({
       ...projectArtifact(result.artifact),
       ...(importLeftOut ? { importLeftOut } : {}),
+      ...(importFormulaValues ? { importFormulaValues } : {}),
     });
   }
 

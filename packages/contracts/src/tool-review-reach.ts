@@ -38,6 +38,11 @@ const SUBJECT_FIELDS = new Set(["subject", "title", "start", "end"]);
 const EVENT_ABOUT_FIELD = /^(title|subject|summary|when|(start|end)(s|time|date|datetime|at)?)$/;
 /** A place many people read, unlike one person's ID or number. */
 const CONVERSATION_FIELD = /channel|chat|space|room|conversation/;
+/** A field that can't name an email thread, as "conversation_id" can. */
+const CHAT_FIELD = /channel|chat|space|room/;
+/** A tool that says it works in chats: there "conversation_id" is one. */
+const CHAT_WORD =
+  /^((google|rocket)?chat|channel|space|room|sms|dm|im|whatsapp)s?$|^((ms|microsoft)?teams|slack|telegram|discord|messenger|mattermost|webex|zulip|wechat|lark)$/;
 const SENDER_FIELD =
   "(from|sender|mailfrom|sendas|onbehalfof|account|mailbox|inbox)(id|name|user|e?mail|address|e?mailaddress)?|phonenumberid";
 const SENDER = new RegExp(`^(${SENDER_FIELD})$`);
@@ -71,6 +76,36 @@ const TAKES_BACK = /(^| )(undo|cancel|stop|abort) (re)?send( |$)/;
 /** "draft reply", "create reply draft", "delete message reply": works on an answer without sending it. */
 const KEEPS_ANSWER =
   /(^| )drafts?( |$)|(^| )(update|edit|delete|remove|save|get|list|read|search)( .*)? (reply|forward)( |$)/;
+
+/** The pieces a name may write as one word: "sendemail", "outlookreply", "replytomessage". */
+const JOINED_PIECES =
+  /resend|send|reply|forward|post|broadcast|push(?=message|notification)|(?:[eg]?mail|message|notification|chat|channel|user|contact|text|dm|conversation|thread|ticket)(?:s(?!end|ms(?!teams)))?|sms|whatsapp|invit(?:ation|e)s?|outlook|(?:ms|microsoft)?teams|slack|telegram|discord|group|direct|bulk|batch|mass|test|raw|html|plain|templated?|new|all|to/g;
+const JOINED_VERB = /send|reply|forward|post|broadcast|push/;
+/** A joined name's own words. Pieces are taken in one pass, so a long name can't be slow to read. */
+function joinedWords(word: string): string[] {
+  return JOINED_VERB.test(word) && !KEPT_WHOLE.test(word) && !word.replace(JOINED_PIECES, "")
+    ? (word.match(JOINED_PIECES) ?? [word])
+    : [word];
+}
+/** "sendto" and "replyto" name a setting or a system call as often as a message. */
+const KEPT_WHOLE = /^(sendmail|(re)?sendto|replyto|replyall)$/;
+/** "outlook reply", "reply to conversation", "teams forward": goes to someone, whatever it calls the message. */
+const ANSWERS =
+  /(^| )(reply|forward)( (all|to|in|with|as|on|by|and|for|via)( .*)?| (conversation|thread|ticket|user|customer|contact)s?)?$/;
+/** "reply to comment", "resolve review and reply": an answer in public. */
+const ANSWERS_IN_PUBLIC =
+  /(^| )((comment|review|issue|pull|pr|tweet|video|story|question|discussion)s?|x|twitter|reddit|youtube|bluesky|mastodon)( |$)/;
+/** "suggest reply", "port forward": no answer yet, or no message at all. */
+const ANSWERS_NOBODY = new RegExp(
+  [
+    "(suggest|generate|write|compose|prepare|set|enable|disable|configure|no|auto|automatic|undo|cancel|stop|abort)( .*)? (reply|forward)",
+    "(wait|await|check|view|show|hide|resolve|like|unlike|pin|unpin)( .*)? reply",
+    "(port|url|domain|dns|ssh|tcp|proxy|call|roll|carry|fast|step|go|move|skip|seek|page|tab|back|browser|history|navigate|media|player|video) forward",
+    "forward( .*)? (port|browser|page|traffic)s?",
+  ]
+    .map((part) => `(^| )${part}( |$)`)
+    .join("|"),
+);
 
 /** "push text message", "create message": sends under another verb, unlike "create message template". */
 const MESSAGE_VERB = /^(push|broadcast|post|create)$/;
@@ -223,7 +258,7 @@ function actionReach(review: ToolActionReview): ToolReach | null {
             field.test(fieldName(entry)),
           ),
       );
-    return toolReach(name, { namesSomeone });
+    return namedReach(name, { namesSomeone });
   }
   const field = (path: string) => review.fields.find((entry) => entry.path === path);
   const path = field("/path");
@@ -250,6 +285,8 @@ type ToolReach = {
   sends: boolean;
   /** Works on email, where a conversation is a thread that doesn't say who is in it. */
   mails: boolean;
+  /** Works in chats, where a conversation is one. */
+  chats: boolean;
   invites: boolean;
   shares: boolean;
   involvesPerson: boolean;
@@ -266,16 +303,39 @@ type ToolReach = {
   repliesToAll: boolean;
 };
 
+/** A named tool's reach. Reading "outlook_reply_v2" without its version may add to it, never lift a hold. */
+function namedReach(toolName: string, options: { namesSomeone: boolean }): ToolReach {
+  const written = toolReach(toolName, options);
+  const versionless = toolReach(
+    toolName.replace(/[-_.]?v\d+((alpha|beta)\d*)?(?![a-z0-9])/gi, ""),
+    options,
+  );
+  return {
+    ...written,
+    sends: written.sends || versionless.sends,
+    mails: written.mails || versionless.mails,
+    chats: written.chats || versionless.chats,
+    replies: written.replies || versionless.replies,
+    repliesToAll: written.repliesToAll || versionless.repliesToAll,
+  };
+}
+
 /** Whether a tool sends something to someone or invites them, read from its own name; its fields settle a name that reads both ways. */
 function toolReach(
   toolName: string,
   { namesSomeone = false, generic = false }: { namesSomeone?: boolean; generic?: boolean } = {},
 ): ToolReach {
-  const words = toolName
+  const written = toolName
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .toLowerCase()
     .split(/[^a-z]+/)
     .filter(Boolean);
+  // "sendemail_to_list" sends; "list_sendemail_logs" doesn't.
+  const readsOnly =
+    !generic &&
+    READS.test(written.join(" ").replace(/ to( [a-z]+)? list( |$)/, " ")) &&
+    !written.some((word) => /^(and|or)$/.test(word));
+  const words = readsOnly ? written : written.flatMap(joinedWords);
   const has = (pattern: RegExp) => words.some((word) => pattern.test(word));
   const message = has(/^(g?mail|e?mail|message|draft|invit(e|ation)|sms|dm|whatsapp)s?$/);
   const phrase = words.join(" ");
@@ -289,10 +349,24 @@ function toolReach(
     pattern.test(phrase) && (generic || !(readsEvent || NO_EVENT_CHANGE.test(phrase)));
   const changesEvent = onEvent(CHANGES_EVENT);
   const repliesToAll = answers && (has(/^replyall$/) || /(^| )reply all( |$)/.test(phrase));
-  const replies = repliesToAll || (answers && message && has(/^reply$/));
+  const postsReply = /(^| )post reply( |$)/.test(phrase);
+  // A name with no word for the message: "outlook_reply", "forward_to_user".
+  const answersSomeone =
+    (generic && has(/^(reply|forward)$/)) ||
+    (answers &&
+      !readsOnly &&
+      !send &&
+      ANSWERS.test(phrase) &&
+      !ANSWERS_IN_PUBLIC.test(phrase) &&
+      // "check and reply" does reply.
+      !ANSWERS_NOBODY.test(phrase.replace(/^.* (and|or) (?=(.* )?(reply|forward)( |$))/, "")) &&
+      !(postsReply && !has(CHAT_WORD) && !has(/^outlook$/)) &&
+      !/(^| )reply to( [a-z]+)? posts?$/.test(phrase));
+  const replies = repliesToAll || (has(/^reply$/) && ((answers && message) || answersSomeone));
   return {
     sends:
       replies ||
+      answersSomeone ||
       has(/^send(mail|activitynotification)$/) ||
       POSTS_TO_CHAT.test(phrase) ||
       // A generic path has IDs in it; its operation's own verb is read above.
@@ -305,6 +379,7 @@ function toolReach(
         !has(/^(update|edit|delete|remove|get|list|read|search)$/)) ||
       (send && (message || !(has(NOT_A_MESSAGE) || SERVER_REQUEST.test(phrase)))),
     mails: has(/^(g?mail|e?mail|sendmail)s?$/),
+    chats: !generic && (has(CHAT_WORD) || /(^| )direct messages?( |$)/.test(phrase)),
     invites: has(/^(invite|event|meeting|calendar)s?$/),
     shares: has(/^(permission|share|sharing|collaborator)s?$/) || SHARES_FILE.test(phrase),
     involvesPerson: SHARES_FILE.test(phrase) || INVOLVES_PERSON.test(withoutTakingBack(phrase)),
@@ -313,7 +388,7 @@ function toolReach(
     readsEvent,
     answersInvite: has(/^((tentatively)?accept|decline|respond|rsvp)$/),
     bodyNamesPeople: generic && BODY_NAMES_PEOPLE.test(phrase),
-    postsReply: /(^| )post reply( |$)/.test(phrase),
+    postsReply,
     replies,
     repliesToAll,
   };
@@ -417,6 +492,11 @@ export function toolReviewReach(review: ToolActionReview): ToolReviewReach {
     OTHER_PEOPLE_FIELD.test(name(field));
   const isChannel = (field: ReviewField) =>
     CHANNEL_FIELDS.has(name(field)) && !empty(field) && !DELIVERY_KIND.test(field.preview.trim());
+  // "conversation_id" may name an email thread, which doesn't say who is in it.
+  const maybeThread = (field: ReviewField) =>
+    /conversation/.test(name(field)) &&
+    !CHAT_FIELD.test(name(field)) &&
+    (reach.mails || !reach.chats);
   // A place many people read. "<CAF1@mail.example.com>" is an email thread instead.
   const isConversation = (field: ReviewField) =>
     !reach.mails && CONVERSATION_FIELD.test(name(field)) && !/^<.*@.*>$/.test(field.preview.trim());
@@ -424,6 +504,7 @@ export function toolReviewReach(review: ToolActionReview): ToolReviewReach {
     isChannel(field) ||
     (sends &&
       DESTINATION_FIELD.test(name(field)) &&
+      !maybeThread(field) &&
       !quiet(field) &&
       !empty(field) &&
       // "me" and an account's own address say who sends it. A chat's own ID may
@@ -445,6 +526,7 @@ export function toolReviewReach(review: ToolActionReview): ToolReviewReach {
     !unreadable(field);
   const people = fields.some((field) => namesPeople(field) && !empty(field));
   let complete =
+    !review.approveOnCard &&
     unread.length === 0 &&
     known !== null &&
     !(
@@ -549,7 +631,11 @@ export function toolReviewReach(review: ToolActionReview): ToolReviewReach {
   )
     complete = false;
   if (sends) {
-    const destination = fields.some(isDestination);
+    // Beside a thread, a user or session may be who writes or whose mailbox it is.
+    const thread = fields.some((field) => maybeThread(field) && !empty(field));
+    const destination = fields.some(
+      (field) => isDestination(field) && !(thread && /^(user|session)/.test(name(field))),
+    );
     const main = fields.some(
       (field) =>
         namesPeople(field) &&
@@ -558,7 +644,9 @@ export function toolReviewReach(review: ToolActionReview): ToolReviewReach {
     );
     if (!main && !destination) complete = false;
     // A reply also goes to whoever wrote the message, which only its ID says.
-    const answers = fields.some((field) => /^(message|thread|e?mail)id$/.test(name(field)));
+    const answers = fields.some((field) =>
+      /^((message|thread|e?mail)id|conversation(id)?)$/.test(name(field)),
+    );
     if (reach.repliesToAll || (reach.replies && answers && !destination)) complete = false;
   }
   return { facts, complete, unread };
@@ -573,6 +661,8 @@ export function splitRecipients(text: string): string[] {
   let part = "";
   let quoted = false;
   let address = false;
+  // Where the text goes on after its line breaks, read once however many there are.
+  let resumes = 0;
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index]!;
     if (quoted && char === "\\") {
@@ -584,7 +674,11 @@ export function splitRecipients(text: string): string[] {
     else if (char === "<" && !quoted) address = true;
     else if (char === ">" && !quoted) address = false;
     // A line break separates people too, unless it only wraps one before their address.
-    const newLine = char === "\n" && !/^\s*</.test(text.slice(index + 1));
+    if (char === "\n" && resumes <= index) {
+      resumes = index + 1;
+      while (resumes < text.length && /\s/.test(text[resumes]!)) resumes += 1;
+    }
+    const newLine = char === "\n" && text[resumes] !== "<";
     if ((char === "," || char === ";" || newLine) && !quoted && !address) {
       parts.push(part);
       part = "";
@@ -644,3 +738,230 @@ export function approvableUnseen(review: ToolActionReview): boolean {
   // An event's own title and time reach nobody.
   return complete && facts.every((fact) => fact.about);
 }
+
+/** Tools that change what is already there, where a list of people replaces the current one. */
+const UPDATE_WORD =
+  /^(update(?!s$|d$|rs?$)[a-z]*|patch(?!es$)[a-z]*|edit|modify|replace|overwrite|upsert|change|clear|reset|set)$/;
+/** Tools that may make something new or write over it. */
+const SAVE_WORD = /^(save|store|put|write|sync|configure|manage)$/;
+/** Tools whose "to" can only be somebody. */
+const MAIL_WORD = /^(g?mail|e?mail|message|draft|forward|forwarding|sms|notification|reminder)s?$/;
+const DELIVERS = /^(re)?(send|post|publish|share|forward)$/;
+/** "add_attendees", "set_cc", "guests_remove": changes who gets something. "guest_settings" doesn't. */
+const LIST_CHANGE = "(add|remove|clear|reset|set|update|delete|replace|edit|change)";
+const LISTED = "((recipient|attendee|guest|invitee|participant|signer)s?|b?cc)";
+const CHANGES_PEOPLE = new RegExp(
+  `(^| )(${LIST_CHANGE}( [a-z]+){0,3}? ${LISTED}( (to|from|on|in|for|of|and|list|ids?|e?mails?|address(es)?)( .*)?)?$|${LISTED} ${LIST_CHANGE}( |$))`,
+);
+const PEOPLE_LIST = /^((recipient|attendee|guest|invitee|participant|signer)s|b?cc)$/;
+/** An event's own rows list these arguments ("Guests", "Adds guests"). */
+const EVENT_PEOPLE = new Set(["/attendees", "/addAttendees", "/removeAttendees"]);
+/** Others who hear about something or see it. Shown, they say so themselves; left out, nobody knows. */
+const INVOLVED_FIELD = new RegExp(
+  `^(add|remove|notify|share|invite)?(members|users|assignees|watchers|followers|subscribers|collaborators|reviewers|viewers|editors|(member|assignee|watcher|follower|subscriber|collaborator|reviewer|viewer|editor)(?=e?mails?|address|ids?)|shared?with)${PERSON_SUFFIX}$|^userids$`,
+);
+/** Text that is only addresses, read from its start: a long list says so early. */
+function onlyAddresses(value: unknown): boolean {
+  if (typeof value !== "string" || !value.includes("@")) return false;
+  const listed = splitRecipients(value.slice(0, 2_000));
+  const whole = value.length > 2_000 ? listed.slice(0, -1) : listed;
+  return whole.length > 0 && whole.every((entry) => ADDRESS.test(entry) && CONTACT.test(entry));
+}
+/** An address or a phone number in a value's text, unlike "+02:00", "now+1h" or "@scope/pkg@2". */
+const CONTACT = /[^\s@"'<>/]@[\p{L}\p{N}.-]{1,253}\.\p{L}{2,}|\+\d[\d ().-]{5,}/u;
+/** People named deeper than this are taken as not shown. */
+const PEOPLE_DEPTH = 8;
+/** An argument name longer than this is in no path, or each path under it would repeat it. */
+const PEOPLE_NAME = 256;
+
+const namesNobody = (value: unknown) =>
+  value === null ||
+  value === undefined ||
+  (typeof value === "string" && value.trim() === "") ||
+  (typeof value === "object" && Object.keys(value as object).length === 0);
+
+type PeopleArgument = {
+  path: string;
+  key: string;
+  deep: boolean;
+  empty: boolean;
+  /** Names someone under a field that isn't for recipients: it matters only when its row is left out. */
+  other: boolean;
+  /** Under a name too long to look its row up by. */
+  unnamed: boolean;
+};
+
+/** Every argument that names who gets something, wherever the call nests it. */
+function peopleArguments(args: Record<string, unknown>, mails: boolean): PeopleArgument[] {
+  const found: PeopleArgument[] = [];
+  // `searched`: a "to" above it holds no contact, so nothing in it does either.
+  const open: {
+    value: object;
+    path: string;
+    depth: number;
+    searched: boolean;
+    unnamed: boolean;
+  }[] = [{ value: args, path: "", depth: 0, searched: false, unnamed: false }];
+  for (let next = open.pop(); next; next = open.pop()) {
+    const { value: parent, path: above, depth, searched } = next;
+    for (const [name, value] of Object.entries(parent)) {
+      const key = Array.isArray(parent) ? "" : plain(name);
+      // A sender's own fields and a template's values name no recipient.
+      if (SENDER.test(key) || TEMPLATE.test(key)) continue;
+      const unnamed = next.unnamed || name.length > PEOPLE_NAME;
+      const deep = unnamed || depth >= PEOPLE_DEPTH;
+      const path = deep ? above : `${above}/${name.replaceAll("~", "~0").replaceAll("/", "~1")}`;
+      if (MAIN_PEOPLE_FIELD.test(key) || OTHER_PEOPLE_FIELD.test(key)) {
+        // "to" is as often a date, a place or a state; there it is an address
+        // or a phone number, or an emptied list. Not set, it is somebody only
+        // where a message is changed.
+        const people =
+          key === "to"
+            ? (namesNobody(value) && (mails || Array.isArray(value))) ||
+              (!searched && CONTACT.test(JSON.stringify(value) ?? ""))
+            : typeof value !== "boolean" && (typeof value !== "number" || /ids?$/.test(key));
+        if (people) {
+          found.push({ path, key, deep, empty: namesNobody(value), other: false, unnamed });
+          continue;
+        }
+      }
+      if (
+        (!QUIET_FIELD.test(key) && onlyAddresses(value)) ||
+        (typeof value !== "boolean" &&
+          typeof value !== "number" &&
+          !namesNobody(value) &&
+          (INVOLVED_FIELD.test(key) || (key === "to" && (mails || Array.isArray(value)))))
+      ) {
+        found.push({ path, key, deep, empty: false, other: true, unnamed });
+        continue;
+      }
+      if (value !== null && typeof value === "object")
+        open.push({ value, path, depth: depth + 1, searched: searched || key === "to", unnamed });
+    }
+  }
+  return found;
+}
+
+/** "DELETE /events/1/attendees/2": only the path says whom it adds or removes. */
+function changesPeopleByPath(args: Record<string, unknown>): boolean {
+  if (typeof args.path !== "string" || /^get$/i.test(String(args.method ?? "").trim()))
+    return false;
+  const parts = args.path.split(/[?#]/)[0]!.split("/").filter(Boolean);
+  try {
+    // The server decodes each part before it matches the operation.
+    return parts.slice(-2).some((part) => PEOPLE_LIST.test(plain(decodeURIComponent(part))));
+  } catch {
+    return true;
+  }
+}
+
+/** Each path with everything above it: "/body/to" is under "/body". */
+function pathsWithParents(fields: readonly Pick<ReviewField, "path">[]): Set<string> {
+  const paths = new Set<string>();
+  for (const { path } of fields)
+    for (let end = path.length; end > 0; end = path.lastIndexOf("/", end - 1))
+      paths.add(path.slice(0, end));
+  return paths;
+}
+
+/**
+ * Whether an action may be approved only on its full card: it adds, removes or
+ * clears people, or names some its rows leave out. The server decides it from
+ * the whole call, since a surface that shows less can't tell what is missing.
+ * What this viewer may not see never changes the answer: without `changes`,
+ * it follows from the call alone.
+ */
+export function approvalNeedsCard(call: {
+  toolName: string;
+  args: Record<string, unknown> | null;
+  /** The rows the review keeps, and every row it would have without a limit. */
+  shown: readonly ReviewField[];
+  all: readonly ReviewField[];
+  /** The review lists a prepared email's or an event's people in rows of their own. */
+  email?: boolean;
+  event?: boolean;
+  /** Gmail's own tools, which write a draft as a whole: what a call leaves out is cleared. */
+  gmail?: boolean;
+  /** What changes, and which current values were read; absent when this viewer may not see it. */
+  changes?: readonly { key: string }[] | undefined;
+  current?: readonly string[] | undefined;
+}): boolean {
+  const { toolName, args, changes, current = [] } = call;
+  if (toolName === APP_ACTION_TOOL_NAME || !args) return false;
+  const isPeople = (key: string) => MAIN_PEOPLE_FIELD.test(key) || OTHER_PEOPLE_FIELD.test(key);
+  const lastName = (path: string) => plain(path.split(/[/.]/).pop() ?? "");
+  if (changes?.some((change) => isPeople(lastName(change.key)))) return true;
+
+  const words = toolName
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z]+/)
+    .filter(Boolean);
+  const generic = GENERIC_CHANGE.test(toolName);
+  if (CHANGES_PEOPLE.test(words.join(" "))) return true;
+  if (generic && changesPeopleByPath(args)) return true;
+
+  const kept = new Set(call.shown.map((field) => field.path));
+  const cut = call.all.filter((field) => !kept.has(field.path));
+  if (cut.some((field) => field.path.startsWith("/$"))) return true;
+  const shownPaths = pathsWithParents(call.shown);
+  const cutPaths = pathsWithParents(cut);
+
+  const cutRows = new Set(cut.map((field) => field.path));
+  // Its own row is left out, or the one that holds it.
+  const isCut = (path: string) => {
+    if (cutPaths.has(path)) return true;
+    for (let end = path.length; end > 0; end = path.lastIndexOf("/", end - 1))
+      if (cutRows.has(path.slice(0, end))) return true;
+    return false;
+  };
+  const named = peopleArguments(
+    args,
+    words.some((word) => MAIL_WORD.test(word)),
+  );
+  if (!call.email && named.some(({ path, other, unnamed }) => other && (unnamed || isCut(path))))
+    return true;
+  const people = named.filter(({ other }) => !other);
+  if (
+    people.some(({ path, key, deep, empty }) => {
+      if (empty) return false;
+      if (/^(add|remove)/.test(key)) return true;
+      if (call.email || (call.event && EVENT_PEOPLE.has(path))) return false;
+      return deep || !shownPaths.has(path) || cutPaths.has(path);
+    })
+  )
+    return true;
+
+  const updates = generic
+    ? /^(patch|put)$/i.test(String(args.method ?? "").trim())
+    : words.some(
+        (word, index) =>
+          UPDATE_WORD.test(word) &&
+          words[index - 1] !== "create" &&
+          !words.slice(0, index).some((earlier) => DELIVERS.test(earlier)),
+      );
+  // Saving over what is there clears a list the call sends empty.
+  const saves = !generic && words.some((word) => SAVE_WORD.test(word));
+  if (!updates && !saves) return false;
+  // Leaving out a draft's recipients removes them, which only its current ones show.
+  const draft =
+    !generic &&
+    words.some((word) => /^drafts?$/.test(word)) &&
+    !words.some((word) => /^templates?$/.test(word)) &&
+    (call.gmail || words.some((word) => /^(e?mail|gmail|message)s?$/.test(word)));
+  const readRecipients =
+    changes !== undefined && current.some((key) => /^(to|b?cc)$/.test(plain(key)));
+  if (updates && draft && !readRecipients) return true;
+  // The list replaces the current one. Only a current one read as the same
+  // shows that nobody is added or removed.
+  return people.some(({ path, key, empty }) => {
+    if (!updates && !empty) return false;
+    if (empty && (/^(add|remove)/.test(key) || (draft && readRecipients))) return false;
+    const read = current.some(
+      (name) => path === `/${name.replaceAll("~", "~0").replaceAll("/", "~1")}`,
+    );
+    return !(changes !== undefined && changes.length < CHANGES_MAX && read);
+  });
+}
+/** `toolReviewChanges` compares no more fields than this. */
+const CHANGES_MAX = 32;

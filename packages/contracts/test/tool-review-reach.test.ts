@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ToolActionReview } from "../src/tool-action-review";
 import { toolReviewFields } from "../src/tool-review-presentation";
-import { approvableUnseen, toolReviewReach } from "../src/tool-review-reach";
+import { approvableUnseen, approvalNeedsCard, toolReviewReach } from "../src/tool-review-reach";
 
 /** The saved review of a call, as the server words it. */
 function saved(
@@ -569,4 +569,324 @@ test("invites and shares are recognised by any usual name, and look-alikes are n
   const unseen = (toolName: string) => approvableUnseen(saved(toolName, { id: "1" }));
   expect(held.filter(unseen)).toEqual([]);
   expect(free.filter((toolName) => !unseen(toolName))).toEqual([]);
+});
+
+type Needs = Parameters<typeof approvalNeedsCard>[0];
+/** The server's answer for a call, from its whole review and the rows it keeps. */
+const needsCard = (
+  toolName: string,
+  args: Record<string, unknown>,
+  more: Partial<Needs> = {},
+  context?: Parameters<typeof toolReviewFields>[1],
+) =>
+  approvalNeedsCard({
+    toolName,
+    args,
+    shown: toolReviewFields(args, context, toolName).fields,
+    all: toolReviewFields(args, context, toolName, Infinity).fields,
+    ...more,
+  });
+const filler = (count: number) =>
+  Object.fromEntries(Array.from({ length: count }, (_, index) => [`field${index}`, `v${index}`]));
+const ann = "ann@example.com";
+
+test("an action that adds, removes or clears people is approved on its card only", () => {
+  const held: [string, Record<string, unknown>, Partial<Needs>?][] = [
+    ["save_record", { watchers: [], id: "1" }, { changes: [{ key: "attendees" }] }],
+    ["save_record", { id: "1" }, { changes: [{ key: "body.toRecipients" }] }],
+    ["add_attendees", { eventId: "e1", people: ["x"] }],
+    ["set_cc", { id: "1", value: ann }],
+    ["recipients_remove", { id: "1" }],
+    ["removeGuest", { id: "1" }],
+    ["manage_event", { eventId: "e1", addAttendees: [ann] }, { event: true }],
+    ["save_event", { eventId: "e1", removeAttendees: [ann] }, { event: true }],
+    // The list sent replaces the one that is there, which may name others.
+    ["update_event", { eventId: "e1", attendees: [ann] }, { event: true }],
+    ["update_event", { eventId: "e1", attendees: [] }, { event: true }],
+    ["update_record", { id: "1", recipients: null }],
+    ["update_record", { id: "1", to: [] }],
+    ["update_mail", { id: "1", to: "" }],
+    ["update_mail", { id: "1", to: null }],
+    ["update_forward", { id: "1", to: { address: ann } }],
+    ["update_forward", { id: "1", to: "+47 912 34 567" }],
+    ["upsert_deal", { id: "1", participants: [] }],
+    ["save_ticket", { id: "1", ccEmails: [] }],
+    ["save_draft", { id: "1", to: [] }],
+    ["reset_attendees", { id: "1" }],
+    ["call_change_operation", { method: "PATCH", path: "/me/events/1", body: { attendees: [] } }],
+    ["call_change_operation", { method: "DELETE", path: "/events/1/attendees/2" }],
+    ["call_change_operation", { method: "DELETE", path: "/events/1/attendee%73/2" }],
+    ["call_change_operation", { method: "DELETE", path: "/events/1/%zz/2" }],
+    ["update_sms", { id: "1", to: "" }],
+    ["update_notification", { id: "1", to: null }],
+    ["call_change_operation", { method: "POST", path: "/events/1/guests?notify=1", body: {} }],
+  ];
+  for (const [toolName, args, more] of held)
+    expect([toolName, args, needsCard(toolName, args, more)]).toEqual([toolName, args, true]);
+});
+
+test("people outside the rows a review keeps hold its Approve back", () => {
+  const late = { ...filler(16), recipient: ann };
+  expect(needsCard("create_record", late)).toBe(true);
+  expect(needsCard("create_record", { ...filler(15), recipient: ann })).toBe(false);
+  // Whatever the field that names them is called.
+  for (const cut of [
+    { emails: [ann] },
+    { sharedWith: [ann] },
+    { assigneeEmail: ann },
+    { crew: [{ contact: `Ann <${ann}>` }] },
+    { notifyEmails: `${ann}, bob@example.com` },
+    { members: ["U1"] },
+    { watchers: ["U1"] },
+    { users: ["U1"] },
+    { userIds: ["U1"] },
+    { watcherIds: ["U1"] },
+    { assignees: ["U1"] },
+    { ["x".repeat(300)]: { watchers: ["U1"] } },
+    { to: ["U1", "U2"] },
+  ])
+    expect([cut, needsCard("create_ticket", { ...filler(17), ...cut })]).toEqual([cut, true]);
+  // Text that mentions an address, a count or a sender names nobody.
+  for (const cut of [
+    { notes: `Ask ${ann} about it` },
+    { members: 5 },
+    { watchers: [] },
+    { to: "Done" },
+    { from: ann },
+    { image: "@2x" },
+    { host: "root@10.0.0.1" },
+    { package: "left-pad@1.3.0" },
+    { editor: "vscode" },
+  ])
+    expect([cut, needsCard("create_ticket", { ...filler(17), ...cut })]).toEqual([cut, false]);
+  // A message's "to" is somebody, also when it is only an ID.
+  expect(needsCard("post_message", { ...filler(17), to: "U123" })).toBe(true);
+  // In an API integration's request, the body's rows are cut the same way.
+  const api = { kind: "api" } as Parameters<typeof toolReviewFields>[1];
+  const request = { path: { id: "1" }, body: late };
+  expect(needsCard("records_create", request, {}, api)).toBe(true);
+  expect(needsCard("records_create", { body: { recipient: ann } }, {}, api)).toBe(false);
+  // However deep the call puts them.
+  let nested: Record<string, unknown> = { recipients: [ann] };
+  for (let depth = 0; depth < 12; depth++) nested = { inner: nested };
+  expect(needsCard("create_record", nested)).toBe(true);
+  // A target the provider was asked about that no longer fits.
+  expect(
+    approvalNeedsCard({
+      toolName: "delete_event",
+      args: { eventId: "e1" },
+      shown: [],
+      all: [row("/$target/0", "Guests", ann)],
+    }),
+  ).toBe(true);
+});
+
+test("an action without recipients, or that names all of them, keeps Approve", () => {
+  const free: [string, Record<string, unknown>, Partial<Needs>?][] = [
+    ["save_issue", { title: "Fix login", team: "Web" }],
+    ["update_issue", { ...filler(30), id: "1" }],
+    ["update_guest_settings", { id: "1", theme: "dark" }],
+    ["set_guest_count", { id: "1", count: 4 }],
+    ["update_event", { eventId: "e1", title: "Planning" }, { event: true }],
+    ["update_issue", { id: "1", to: "Done" }],
+    ["update_silence", { id: "1", to: "2026-01-03T00:00:00+02:00" }],
+    ["edit_file", { path: "a.ts", edits: [{ from: "x", to: "" }] }],
+    ["generate_report", { from: null, to: null }],
+    ["update_schedule", { id: "1", from: "2026-01-02", to: null }],
+    ["close_issue", { id: "1", cc: null }],
+    ["move_card", { id: "1", to: null }],
+    ["delete_logs", { from: null, to: null }],
+    ["sync_data", { from: null, to: null }],
+    ["call_change_operation", { method: "PATCH", path: "/plans/1", body: { to: null } }],
+    ["call_change_operation", { method: "DELETE", path: "/events/1" }],
+    ["call_change_operation", { method: "PATCH", path: "/attendees/1/badges/2", body: {} }],
+    ["update_dashboard", { id: "1", from: "now", to: "now+1h" }],
+    ["update_dependency", { name: "pkg", to: "@scope/pkg@2" }],
+    ["update_workflow", { id: "1", edges: [{ from: { node: "a" }, to: { node: "b" } }] }],
+    ["create_workflow", { edges: [{ from: { node: "a" }, to: { node: "b" } }] }],
+    ["add_designer", { id: "1" }],
+    ["update_gcc", { version: "14" }],
+    ["update_transition", { id: "1", to: { id: "31" } }],
+    ["update_email_template_draft", { id: "1", name: "Welcome" }],
+    // Making or sending something with an empty list clears nobody.
+    ["create_ticket", { title: "x", cc: [] }],
+    ["me_createevents", { subject: "x", attendees: [] }],
+    ["reply_to_email", { messageId: "1", cc: [] }],
+    ["email_customer", { text: "x", cc: [] }],
+    ["modify_message", { id: "1", addLabelIds: ["STARRED"] }, { gmail: true }],
+    ["batch_modify_messages", { ids: ["1"], removeLabelIds: ["INBOX"] }, { gmail: true }],
+    ["modify_thread", { id: "1", addLabelIds: ["TRASH"] }, { gmail: true }],
+    ["update_label", { labelId: "1", name: "Bills" }, { gmail: true }],
+    ["move_card", { id: "1", from: "Todo", to: "Done" }],
+    ["send_message", { to: [ann], cc: [], subject: "Hi" }],
+    ["create_event", { title: "Planning", attendees: [ann] }],
+    ["update_issue", { id: "1", from: ann }],
+    // Emptying what an action would add or remove changes nobody.
+    ["update_event", { eventId: "e1", addAttendees: [], title: "x" }, { event: true }],
+    // The current list was read, and it is the same.
+    ["update_record", { id: "1", recipients: [ann] }, { changes: [], current: ["recipients"] }],
+    ["admin_action_call", { id: "x", body: { recipients: [ann] } }],
+  ];
+  for (const [toolName, args, more] of free)
+    expect([toolName, args, needsCard(toolName, args, more)]).toEqual([toolName, args, false]);
+});
+
+test("a draft's update shows who it leaves out only when its current recipients were read", () => {
+  const draft = { draftId: "d1", subject: "Plan" };
+  expect(needsCard("update_draft", draft, { gmail: true })).toBe(true);
+  expect(needsCard("update_mail_draft", draft)).toBe(true);
+  expect(needsCard("update_draft", draft, { gmail: true, changes: [], current: ["to"] })).toBe(
+    false,
+  );
+  expect(needsCard("create_draft", { to: [ann] }, { gmail: true })).toBe(false);
+  expect(needsCard("update_draft_order", { id: "1" })).toBe(false);
+});
+
+test("the server's word holds back the inbox and every notification", () => {
+  const held = { approveOnCard: true };
+  const issue = saved("save_issue", { title: "Fix login" }, held);
+  expect(approvableUnseen(issue)).toBe(false);
+  expect(toolReviewReach(issue).complete).toBe(false);
+  const mail = { to: [ann], subject: "Hi" };
+  expect(toolReviewReach(saved("send_email", mail)).complete).toBe(true);
+  expect(toolReviewReach(saved("send_email", mail, held)).complete).toBe(false);
+});
+
+test("a deeply nested call, a text of line breaks or a huge name can't hold the server up", () => {
+  let nested: unknown = "x".repeat(1_000_000);
+  for (let depth = 0; depth < 1_000; depth++) nested = { to: nested };
+  const args = { id: "1", ...(nested as Record<string, unknown>) };
+  const lines = { crew: Array.from({ length: 1_000 }, () => `${"\n".repeat(1_990)}a@b`) };
+  const start = performance.now();
+  approvalNeedsCard({ toolName: "create_record", args, shown: [], all: [] });
+  approvalNeedsCard({ toolName: "create_record", args: lines, shown: [], all: [] });
+  const many = Object.fromEntries(
+    Array.from({ length: 3_000 }, (_, at) => [`watchers${at}`, "U1"]),
+  );
+  const long = { ["n".repeat(1_000_000)]: many };
+  approvalNeedsCard({ toolName: "create_record", args: long, shown: [], all: [] });
+  expect(performance.now() - start).toBeLessThan(1_500);
+  // Someone named far inside is still found.
+  expect(needsCard("update_record", { id: "1", to: { to: { to: ann } } })).toBe(true);
+});
+
+test("a conversation ID is a chat only where the tool says so: it may be an email thread", () => {
+  for (const [toolName, args, complete] of [
+    ["reply_to_message", { conversation_id: "CAF1@mail.example.com" }, false],
+    ["reply_to_message", { conversation_id: "c1" }, false],
+    ["send_reply", { conversationId: "c1" }, false],
+    ["reply_to_conversation", { conversation_id: "c1" }, false],
+    // It also goes to whoever is in the thread, not only to these.
+    ["reply_to_message", { to: "kari@example.com", conversation_id: "c1" }, false],
+    // The user may be who writes, or whose mailbox it is.
+    ["reply_to_message", { conversation_id: "c1", user_id: "456" }, false],
+    ["reply_to_conversation", { conversation_id: "c1", session_id: "s1" }, false],
+    // The tool or the field names a chat.
+    ["msteams_reply", { conversation_id: "19:a@thread.v2" }, true],
+    ["microsoftteams_send_message", { conversation_id: "19:a@thread.v2" }, true],
+    ["googlechat_send_message", { conversation_id: "c1" }, true],
+    ["send_direct_message", { conversation_id: "c1" }, true],
+    ["reply_to_message", { conversation_id: "c1", chat_id: "4712@c.us" }, true],
+    ["reply_to_message", { user_id: "456" }, true],
+    ["slack_send_message", { conversation_id: "C1" }, true],
+    ["teams_reply_to_message", { conversation_id: "19:a@thread.v2" }, true],
+    ["reply_to_message", { chat_id: "4712@c.us" }, true],
+    ["reply_to_message", { channel_id: "C1" }, true],
+    ["chats_createmessages", { path: { "chat-id": "19:a@thread.v2" } }, true],
+  ] as const) {
+    const reach = toolReviewReach(saved(toolName, { ...args, text: "Hi" }));
+    expect([toolName, args, reach.complete]).toEqual([toolName, args, complete]);
+    // Held or not, the ID it names is shown.
+    expect([toolName, reach.facts.length > 0]).toEqual([toolName, true]);
+  }
+});
+
+test("a send is recognised when its name is one word or names only the provider", () => {
+  const unseen = (toolName: string) =>
+    approvableUnseen(saved(toolName, { conversation_id: "c1", body: "Hi" }));
+  const offered = (toolName: string) =>
+    toolReviewReach(saved(toolName, { conversation_id: "c1", body: "Hi" })).complete;
+  const sends = [
+    "sendemail",
+    "emailsend",
+    "replyemail",
+    "forwardemail",
+    "sendmessage",
+    "postmessage",
+    "sendreply",
+    "outlook_reply",
+    "outlook_forward",
+    "outlookreply",
+    "outlook_replyall",
+    "acme_reply",
+    "acme_sendemail",
+    "sendemail_to_list",
+    "sendemailv2",
+    "outlook_reply_v2",
+    "reply_thread",
+    "reply_ticket",
+    "replytothread",
+    "forward_conversation",
+    "sendpushnotification",
+    "check_and_reply",
+    "generate_and_reply",
+    "outlook_reply_v2beta",
+    "sendemailsms",
+    // Leaving out the version never makes a send look like something else.
+    "send_request_v2",
+    "send_v2_request",
+    "send_api_v2_request",
+    "create_message_v2_batch",
+  ];
+  expect(sends.filter(unseen)).toEqual([]);
+  expect(sends.filter(offered)).toEqual([]);
+  // These work in chats, so the conversation says where it goes.
+  const chats = ["teams_reply", "slack_reply", "sendsms"];
+  expect(chats.filter(unseen)).toEqual([]);
+  expect(chats.filter((toolName) => !offered(toolName))).toEqual([]);
+});
+
+test("a name that only looks like a send stays approvable", () => {
+  const free = [
+    "listsentemails",
+    "get_sendemail_status",
+    "search_replies",
+    "port_forward",
+    "browser_forward",
+    "suggest_reply",
+    "disable_auto_reply",
+    "reply_to_comment",
+    "x_reply",
+    "postpone_task",
+    "resender_update",
+    "forwarder_restart",
+    "wait_for_reply",
+    "check_reply",
+    "hide_reply",
+    "resolve_reply",
+    "roll_forward_to_version",
+    "carry_forward",
+    "dns_forward",
+    "comment_and_reply",
+    "resolve_review_thread_and_reply",
+    "create_domain_forward",
+    "url_forward",
+  ];
+  expect(
+    free.filter((toolName) => !approvableUnseen(saved(toolName, { id: "1", body: "Hi" }))),
+  ).toEqual([]);
+});
+
+test("a name of many joined words is read quickly", () => {
+  const started = performance.now();
+  for (const piece of [
+    "sendmail",
+    "emails",
+    "templated",
+    "replyall",
+    "invitations",
+    "sendtemplatedmsteams",
+  ])
+    for (const times of [30, 300]) toolReviewReach(saved(`${piece.repeat(times)}x`, {}));
+  expect(performance.now() - started).toBeLessThan(1_000);
 });

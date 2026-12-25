@@ -621,6 +621,10 @@ describe("editable artifact agent application", () => {
               contentHash: editableArtifactContentHash(`sha256:${"a".repeat(64)}`),
               mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
               leftOut: ["comments", "charts"],
+              formulaValues: {
+                saved: { cells: ["Budget!D2:D50"], more: 3 },
+                empty: { cells: [], more: 0 },
+              },
             },
             snapshot: importSnapshot,
           };
@@ -647,7 +651,7 @@ describe("editable artifact agent application", () => {
       modality: "document",
       title: "Plan",
     });
-    const { importLeftOut, ...imported } = await application.import({
+    const { importLeftOut, importFormulaValues, ...imported } = await application.import({
       scope,
       actor: agentActor,
       sessionId,
@@ -658,6 +662,7 @@ describe("editable artifact agent application", () => {
     });
     // Only the import itself says what it left out; later reads stay as they were.
     expect(importLeftOut).toEqual(["comments", "charts"]);
+    expect(importFormulaValues?.saved).toEqual({ cells: ["Budget!D2:D50"], more: 3 });
     await expect(
       application.get({
         scope,

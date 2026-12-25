@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { approvableUnseen } from "@opengeni/contracts/tool-review-reach";
+import { approvableUnseen, toolReviewReach } from "@opengeni/contracts/tool-review-reach";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
   applySessionTurnSettlement,
@@ -401,5 +401,61 @@ test("whom a call reaches shows by name only to the person whose account it was 
       "Event ID: e1",
     ]);
     expect(JSON.stringify(await review(viewer))).not.toMatch(/Layoffs|ann@example/u);
+  }
+}, 180_000);
+
+test("the inbox and a notification never approve a change of people, whoever looks", async () => {
+  if (!shared) return;
+  const plain = Object.fromEntries(
+    Array.from({ length: 16 }, (_, index) => [`field${index}`, `value ${index}`]),
+  );
+  const call = (
+    toolName: string,
+    args: Record<string, unknown>,
+    before?: Record<string, unknown>,
+    after?: Record<string, unknown>,
+  ) =>
+    waitingApproval({
+      serverId: "tracker",
+      toolName,
+      connectionId: crypto.randomUUID(),
+      arguments: args,
+      reviewContext: () => ({
+        kind: "generic",
+        title: "Run",
+        ...(before ? { before: { values: before } } : {}),
+        ...(after ? { after: { values: after } } : {}),
+      }),
+    });
+  const held = [
+    // Everyone is removed.
+    await call("update_event", { id: "1", attendees: [] }, { attendees: ["bob@example.com"] }),
+    // One is added, one removed.
+    await call(
+      "update_record",
+      { id: "1", recipients: ["ann@example.com"] },
+      { recipients: ["bob@example.com"] },
+    ),
+    // The recipient is the seventeenth field.
+    await call("send_record", { ...plain, recipient: "ann@example.com" }),
+  ];
+  for (const { alice, bob, review } of held)
+    for (const viewer of [alice, bob, undefined]) {
+      const asked = (await review(viewer))!;
+      expect(asked.approveOnCard).toBe(true);
+      expect(toolReviewReach(asked).complete).toBe(false);
+      expect(approvableUnseen(asked)).toBe(false);
+    }
+  // What is hidden from Bob doesn't show in the answer he gets either.
+  const same = { id: "1", recipients: ["ann@example.com"] };
+  const unchanged = await call("update_record", same, { recipients: ["ann@example.com"] });
+  expect((await unchanged.review(unchanged.alice))?.approveOnCard).toBeUndefined();
+  expect((await unchanged.review(unchanged.bob))?.approveOnCard).toBe(true);
+  // An action without recipients is approved as before.
+  const issue = await call("save_issue", { ...plain, title: "Fix login" }, { title: "Fix" });
+  for (const viewer of [issue.alice, issue.bob, undefined]) {
+    const asked = (await issue.review(viewer))!;
+    expect(asked).not.toHaveProperty("approveOnCard");
+    expect(toolReviewReach(asked).complete).toBe(true);
   }
 }, 180_000);

@@ -25,6 +25,7 @@ import {
   PERSONAL_WORKSPACE_EXTERNAL_SOURCE,
   registerNativePushDevice,
   requestAlertStands,
+  requestStillWaits,
   resolveSessionAppActionAuthority,
   revokeSessionAdminAccess,
   sessionToolFacts,
@@ -2412,6 +2413,66 @@ describe("questions and approvals in the stack", () => {
       "The agent is waiting for you in this chat.",
       "The agent is waiting for you in this chat.",
     ]);
+  });
+
+  test("a question or approval waits until each thing it asks is answered", async () => {
+    const { ada, bea, http, agent } = await team();
+    const [asks, buys] = [await agent(), await agent()];
+    const requestId = await asks.pause({ question: "Which box?" });
+    await buys.pause({ approvals: ["call-a", "call-b"] });
+    const waits = async (of: typeof asks, type: string) => {
+      const events = await listSessionEvents(client.db, of.workspaceId, of.session.id, 0, 500);
+      return await requestStillWaits(client.db, {
+        workspaceId: of.workspaceId,
+        subjectId: ada,
+        sessionId: of.session.id,
+        sequence: events.find((event) => event.type === type)!.sequence,
+      });
+    };
+    const question = async () => await waits(asks, "session.humanInput.requested");
+    const approval = async () => await waits(buys, "session.requiresAction");
+    expect([await question(), await approval()]).toEqual([true, true]);
+    const answered = await http(
+      ada,
+      "POST",
+      `/v1/workspaces/${asks.workspaceId}/sessions/${asks.session.id}/events`,
+      {
+        type: "user.humanInputResponse",
+        payload: {
+          requestId,
+          response: { outcome: "answered", answers: [{ questionId: "box", values: ["s"] }] },
+        },
+      },
+    );
+    expect(answered.status).toBe(202);
+    expect([await question(), await approval()]).toEqual([false, true]);
+    const decide = async (approvalId: string) =>
+      await appendSessionEvents(client.db, buys.workspaceId, buys.session.id, [
+        { type: "user.approvalDecision", payload: { approvalId, decision: "approve" } },
+      ]);
+    await decide("call-a");
+    expect(await approval()).toBe(true);
+    await decide("call-b");
+    expect(await approval()).toBe(false);
+    // Someone who can't see a private chat learns nothing from it.
+    const buysEvents = await listSessionEvents(
+      client.db,
+      buys.workspaceId,
+      buys.session.id,
+      0,
+      500,
+    );
+    const paused = {
+      workspaceId: buys.workspaceId,
+      sessionId: buys.session.id,
+      sequence: buysEvents.find((event) => event.type === "session.requiresAction")!.sequence,
+    };
+    await shared!.admin.begin(async (sql) => {
+      await sql`set local session_replication_role = replica`;
+      await sql`update sessions set visibility = 'user_private' where id = ${buys.session.id}`;
+    });
+    expect(await requestStillWaits(client.db, { ...paused, subjectId: bea })).toBe(true);
+    expect(await requestStillWaits(client.db, { ...paused, subjectId: ada })).toBe(false);
   });
 
   test("one in a chat the person can no longer see isn't listed", async () => {

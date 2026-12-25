@@ -43,6 +43,8 @@ export function parseCsv(input: string, delimiter: string): Matrix<CellValue> {
 function coerceCsv(value: string): CellValue {
   if (value === "") return null;
   if (/^-?(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?$/.test(value)) {
+    // Postcodes, phone and article numbers lose their leading zeros as numbers.
+    if (/^-?0\d/.test(value)) return value;
     const number = Number(value);
     return representable(value, number) ? number : value;
   }

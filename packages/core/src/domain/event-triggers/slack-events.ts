@@ -47,6 +47,35 @@ function channelKind(channelType: string | null, channelId: string | null): stri
   return channelType ? "other" : null;
 }
 
+/** Slack's own names for the kinds of conversation. */
+export type SlackChannelType = "channel" | "group" | "mpim" | "im";
+
+/**
+ * The channel of a reaction whose type must be looked up: Slack leaves it out,
+ * and an id doesn't tell a public channel from a private one or a group direct
+ * message. Null for every other callback, and for direct messages.
+ */
+export function slackReactionChannelId(body: Uint8Array): string | null {
+  let envelope: Json | null;
+  try {
+    envelope = object(JSON.parse(new TextDecoder().decode(body)));
+  } catch {
+    return null;
+  }
+  const event = object(envelope?.event);
+  if (envelope?.type !== "event_callback" || event?.type !== "reaction_added") return null;
+  const channelId = text(object(event.item)?.channel, 64);
+  return channelId && !channelId.startsWith("D") ? channelId : null;
+}
+
+/** The callback with its channel's type, where Slack puts it on messages. */
+export function withSlackChannelType(body: Uint8Array, type: SlackChannelType): Uint8Array {
+  const envelope = JSON.parse(new TextDecoder().decode(body)) as Json;
+  return new TextEncoder().encode(
+    JSON.stringify({ ...envelope, event: { ...object(envelope.event), channel_type: type } }),
+  );
+}
+
 type Envelope = {
   teamId: string | null;
   eventId: string | null;
@@ -205,7 +234,8 @@ function readReaction(envelope: Envelope): NormalizedEventInput | { ignored: str
   const { event } = envelope;
   const item = object(event.item) ?? {};
   const channelId = text(item.channel, 64);
-  const kind = channelKind(null, channelId);
+  const channelType = text(event.channel_type, 32);
+  const kind = channelKind(channelType, channelId);
   if (kind === "direct") return { ignored: "Direct messages with Opengeni stay private" };
   const reaction = text(event.reaction, 100);
   const user = text(event.user, 64);
@@ -222,7 +252,8 @@ function readReaction(envelope: Envelope): NormalizedEventInput | { ignored: str
       reaction,
       user,
       item_user: text(event.item_user, 64),
-      channel: compact({ id: channelId, type: kind }),
+      // Deliveries stored before the type was looked up don't say.
+      channel: compact({ id: channelId, type: channelType ? kind : null }),
       ts,
     }),
   };

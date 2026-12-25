@@ -1,3 +1,5 @@
+import type { EditableArtifactImportFormulaValues } from "@opengeni/contracts/editable-artifacts";
+
 /**
  * Known kinds of content an Office file can hold that its editable copy does not.
  * `hidden_state` means that hidden rows, columns or sheets were kept but are now visible.
@@ -40,4 +42,20 @@ export function recordLeftOut(artifact: object, content: ReadonlySet<OfficeLeftO
 /** The known kinds of content the import of this artifact left out, in a fixed order. */
 export function leftOutOnImport(artifact: object): readonly OfficeLeftOutContent[] {
   return LEFT_OUT.get(artifact) ?? [];
+}
+
+const FORMULA_VALUES = new WeakMap<object, EditableArtifactImportFormulaValues>();
+
+export function recordFormulaValues(
+  artifact: object,
+  values: EditableArtifactImportFormulaValues,
+): void {
+  FORMULA_VALUES.set(artifact, values);
+}
+
+/** The cells whose formula the import of this workbook replaced with its saved value. */
+export function formulaValuesOnImport(
+  artifact: object,
+): EditableArtifactImportFormulaValues | undefined {
+  return FORMULA_VALUES.get(artifact);
 }

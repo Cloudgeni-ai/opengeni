@@ -128,6 +128,12 @@ export type RecordEventDeliveryInput = {
    * new event. Unset, a key is the same delivery for as long as it is kept.
    */
   dedupeWindowMs?: number;
+  /**
+   * How long before a blocked trigger was created an event still counts, for
+   * a source that reads its events and whose times are that rough. It doesn't
+   * reach back past a resume.
+   */
+  createdGraceMs?: number;
   /** The verified raw body, kept for replay; null for rejected deliveries. */
   body: Uint8Array | null;
   bodyBytes: number;
@@ -572,7 +578,10 @@ async function queueMatchingEvents(
   }>(
     tx,
     sql`select trigger.id, trigger.task_id, trigger.event_types, trigger.conditions,
-        trigger.status, greatest(trigger.created_at, settings.armed_at) as listening_since,
+        trigger.status,
+        case when settings.armed_at > trigger.created_at then settings.armed_at
+          else trigger.created_at - make_interval(secs => ${(input.createdGraceMs ?? 0) / 1000})
+        end as listening_since,
         trigger.include_own_events, trigger.stream_key,
         nullif(task.agent_config ->> 'agentId', '') as agent_id,
         task.created_at as task_created_at, task.account_id as task_account_id,

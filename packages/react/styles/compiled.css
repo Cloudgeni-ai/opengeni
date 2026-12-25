@@ -1904,6 +1904,9 @@
 :where(.og-root).max-h-20,:where(.og-root) .max-h-20 {
     max-height: calc(var(--spacing) * 20);
   }
+:where(.og-root).max-h-24,:where(.og-root) .max-h-24 {
+    max-height: calc(var(--spacing) * 24);
+  }
 :where(.og-root).max-h-28,:where(.og-root) .max-h-28 {
     max-height: calc(var(--spacing) * 28);
   }

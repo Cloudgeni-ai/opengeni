@@ -773,6 +773,15 @@ describe("what an inbox row leaves out of an action it can approve", () => {
     expect(row(tool, review).more).toBe(more);
   });
 
+  test("a change of recipients is approved in the chat, which names them all", () => {
+    const review = { fields: [to, subject], approveOnCard: true };
+    expect(row("send_message", review)).toMatchObject({
+      note: "See what it changes in the chat",
+      approve: "open-session",
+      deny: true,
+    });
+  });
+
   test("a version the person changed is approved in the chat, which shows it", () => {
     const review = { fields: [to, subject], consequence: "It can't be unsent." };
     expect(row("send_message", review, true)).toEqual({
@@ -797,4 +806,14 @@ test("reading a review settles to what its card can show", () => {
       (status) => approvalReviewOutcome("call-1", { status }).kind,
     ),
   ).toEqual(["legacy", "denied", "denied", "failed", "failed"]);
+});
+
+test("a reply that may go to an email thread is approved in the chat, a chat's own isn't", () => {
+  const state = (toolName: string, args: object) =>
+    inboxApprovalState({ kind: "review", review: saved(toolName, args) }, t);
+  for (const toolName of ["reply_to_message", "sendemail", "outlook_reply"])
+    expect(state(toolName, { conversation_id: "CAF1@mail.example.com", body: "Hi" })).toMatchObject(
+      { approve: "open-session", deny: true, note: "Couldn't load the recipients." },
+    );
+  expect(state("teams_reply", { chat_id: "19:a@thread.v2", body: "Hi" }).approve).toBe("offered");
 });

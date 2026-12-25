@@ -1190,6 +1190,10 @@ describe("approving from the phone's inbox", () => {
       fields: fields as never,
       ...overrides,
     });
+  const argument = (key: string, label: string, preview: string) => ({
+    ...field(key, label, preview),
+    path: `/${key}`,
+  });
   const toKari = [
     field("to", "To", "Kari <kari@example.com>"),
     field("subject", "Subject", "Lunch on Friday"),
@@ -1275,6 +1279,19 @@ describe("approving from the phone's inbox", () => {
     [
       "the recipients are unknown",
       () => email([], { toolName: "me_messages_message_send" }),
+      "Couldn't load the recipients.",
+    ],
+    [
+      "a reply may go to an email thread",
+      () =>
+        email([argument("conversation_id", "Conversation ID", "CAF1@mail.example.com")], {
+          toolName: "reply_to_message",
+        }),
+      "Couldn't load the recipients.",
+    ],
+    [
+      "a send's name is one word",
+      () => email([argument("body", "Body", "Hi")], { toolName: "sendemail" }),
       "Couldn't load the recipients.",
     ],
     [
