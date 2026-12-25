@@ -35,9 +35,7 @@ import {
   type Route,
 } from "playwright";
 import postgres from "postgres";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { startHttp2Origin, type Http2Origin } from "./http2-origin";
 
 const repoRoot = new URL("../..", import.meta.url).pathname;
 const ownerHeaders = { "x-opengeni-subject": "sessionpin-owner" };
@@ -99,9 +97,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
   let apiBaseUrl: string;
   let webBaseUrl: string;
   let bus: MemoryEventBus;
-  let http2BaseUrl: string;
-  let http2Proxy: StartedProcess | undefined;
-  let tlsDirectory: string | undefined;
+  let http2: Http2Origin | undefined;
 
   async function publishAnswer(workspaceId: string, sessionId: string, text: string) {
     // The workflow is stubbed: settle the fixture explicitly, otherwise its
@@ -198,51 +194,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       },
     );
     // The same build over HTTP/2, as in production, for the idle sidebar.
-    const http2Port = await freePort();
-    http2BaseUrl = `https://127.0.0.1:${http2Port}`;
-    tlsDirectory = await mkdtemp(join(tmpdir(), "opengeni-sidebar-tls-"));
-    const key = join(tlsDirectory, "key.pem");
-    const cert = join(tlsDirectory, "cert.pem");
-    const generated = await runCommand(
-      [
-        "openssl",
-        "req",
-        "-x509",
-        "-newkey",
-        "rsa:2048",
-        "-nodes",
-        "-keyout",
-        key,
-        "-out",
-        cert,
-        "-days",
-        "1",
-        "-subj",
-        "/CN=localhost",
-        "-addext",
-        "subjectAltName=IP:127.0.0.1",
-      ],
-      { cwd: repoRoot, timeoutMs: 10_000 },
-    );
-    if (generated.exitCode !== 0) throw new Error("Fixture TLS certificate generation failed");
-    http2Proxy = await startProcess(
-      [
-        "node",
-        "test/e2e/fixtures/http2-proxy.mjs",
-        String(http2Port),
-        String(apiPort),
-        String(webPort),
-        key,
-        cert,
-      ],
-      {
-        cwd: repoRoot,
-        ready: async () =>
-          (await fetch(http2BaseUrl, { tls: { rejectUnauthorized: false } }).catch(() => null))
-            ?.ok === true,
-        timeoutMs: 10_000,
-      },
-    );
+    http2 = await startHttp2Origin({ apiPort, webPort });
     // OPENGENI_TEST_CHROMIUM points at a system Chromium where Playwright's
     // own build can't load (NixOS, for example), as other browser tests allow.
     browser = await chromium.launch(
@@ -254,7 +206,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
 
   afterAll(async () => {
     await Promise.allSettled([browser?.close(), web?.stop()]);
-    await http2Proxy?.stop();
+    await http2?.stop();
     // Closing the browser stops new polling first; then drain requests that
     // already entered the API before closing its database pool. Force-stopping
     // the listener and immediately ending the pool races those handlers and
@@ -262,7 +214,6 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     await api?.stop(false);
     await dbClient?.close().catch(() => undefined);
     await shared?.release();
-    if (tlsDirectory) await rm(tlsDirectory, { recursive: true });
   }, 60_000);
 
   // Over HTTP/2 the server tells the sidebar what changed, so an idle one reads
@@ -272,7 +223,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     { platform: "macos", protocol: "h2", idle: "quiet" },
   ] as const)
     test(`an idle ${platform} sidebar over ${protocol} keeps ${idle} and refreshes remote edits`, async () => {
-      const baseUrl = protocol === "h2" ? http2BaseUrl : webBaseUrl;
+      const baseUrl = protocol === "h2" ? http2!.url : webBaseUrl;
       const fixtureSessionIds: string[] = [];
       const context = await configuredContext(browser, {
         viewport: { width: 1280, height: 800 },
