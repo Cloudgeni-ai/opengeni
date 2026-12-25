@@ -23,6 +23,10 @@ updates:
   # The root entry must exclude apps/mobile: Dependabot ignores the
   # "!apps/mobile" workspace pattern, then fails to find the app in the root
   # bun.lock. The app has its own entry so the exclusion applies only to the root.
+  # Expo and React Native majors are ignored: they must move together in an Expo SDK
+  # upgrade. Ignore them by update type only, which never holds back security fixes.
+  # At most three version PRs stay open per lockfile, and each lockfile runs on its
+  # own weekend night, so the updates don't take CI runners from the merge queue.
   # Transitive pins live in each package.json `overrides`; keep them at or above
   # the fixed versions when a group updates their parents.
   - package-ecosystem: bun
@@ -31,7 +35,32 @@ updates:
       - "apps/mobile/**"
     schedule:
       interval: weekly
-    open-pull-requests-limit: 10
+      day: sunday
+      time: "03:00"
+      timezone: Europe/Oslo
+    open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "expo"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "expo-*"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "@expo/*"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "react-native"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "react-native-*"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "@react-native/*"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "@react-native-*/*"
+        update-types:
+          - version-update:semver-major
     groups:
       bun-security:
         applies-to: security-updates
@@ -49,7 +78,32 @@ updates:
     directory: "/apps/mobile"
     schedule:
       interval: weekly
-    open-pull-requests-limit: 10
+      day: saturday
+      time: "03:00"
+      timezone: Europe/Oslo
+    open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "expo"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "expo-*"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "@expo/*"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "react-native"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "react-native-*"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "@react-native/*"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "@react-native-*/*"
+        update-types:
+          - version-update:semver-major
     groups:
       bun-security:
         applies-to: security-updates
