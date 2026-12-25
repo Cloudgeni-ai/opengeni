@@ -128,7 +128,7 @@ const REVIEWED_UPSTREAM_LICENSE_CONTACT_MATCHES: Record<
 > = {
   "packages/runtime/THIRD_PARTY_NOTICES": {
     bytes: 158_971,
-    sha256: "ffb34c6f86c38586e4c4c2af6aeb54ec85197ad9b94dbdc1628ec7425eed4162",
+    sha256: "24b64043ac0e7a1bd9e806cf779791136048eb60e8f088e56e8d1517f36ca15e",
     offsets: [89_473, 106_319, 107_205, 129_101, 158_249],
   },
 };
