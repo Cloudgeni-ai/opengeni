@@ -86,24 +86,30 @@ let hand=-Infinity,before=null,sent='';
 const tidy=text=>(text||'').trim().replace(/\\s+/g,' ');
 const BOX=/^(checkbox|radio)$/;
 // A label's words as they stand on the page: a new line there is a comma here, and
-// parts side by side don't run together.
+// elements side by side don't run together. Next to text only the page's own spaces count.
 const FIELD='input,select,textarea,output,script,style',SMALL=',small,.text-small,.text-muted';
 const words=(node,skip)=>[...node.childNodes].map(n=>{
   if(n.nodeType===3)return n.data.replace(/\\s+/g,' ');
   if(!(n instanceof Element)||n.matches(skip))return ' ';
-  const display=getComputedStyle(n).display,edge=n.matches('sup,sub')?'':/^(inline|contents)/.test(display)?' ':'\\n';
-  return n.matches('br')?'\\n':display==='none'?'':edge+words(n,skip)+edge;
+  const display=getComputedStyle(n).display,inline=/^(inline|contents)/.test(display);
+  const edge=beside=>!inline?'\\n':beside instanceof Element&&!n.matches('sup,sub')?' ':'';
+  return n.matches('br')?'\\n':display==='none'?'':edge(n.previousSibling)+words(n,skip)+edge(n.nextSibling);
 }).join('');
-const line=text=>text.split('\\n').map(tidy).filter(Boolean).reduce((all,next)=>all+(!all||/[:;,.(–-]$/.test(all)||next.startsWith('(')?' ':', ')+next,'').replace(/ ([,.;:!?)])/g,'$1').replace(/[\\s:,]+$/,'').trim();
+const line=text=>tidy(text.split('\\n').map(tidy).filter(Boolean).reduce((all,next)=>all+(!all||/[:;,.!?(\\u2013-]$/.test(all)||next.startsWith('(')?' ':', ')+next,'').replace(/\\( *\\)/g,'').replace(/ ([,.;:!?)])/g,'$1').replace(/[\\s:,]+$/,''));
 // An output that comes first in a label takes it from the control it tells about.
 const labelOf=f=>{const around=f.closest('label');return f.labels?.[0]??(around?.control?.matches('output')?around:null)};
-const called=(f,skip)=>{const label=labelOf(f),own=label?.querySelector('[data-name]');return tidy(f.getAttribute('aria-label'))||own&&line(words(own,FIELD))||(label?line(words(label,FIELD+skip)):'')};
-// The small text beside a name isn't said, unless it is all there is or tells two of them apart.
+const called=(f,brief)=>{
+  const label=labelOf(f),own=label?.querySelector('[data-name]'),given=tidy(f.getAttribute('aria-label'))||own&&line(words(own,FIELD));
+  if(given||!label)return given||'';
+  const whole=line(words(label,FIELD)),short=brief?line(words(label,FIELD+SMALL)):'';
+  return short&&whole.startsWith(short)?short:whole;
+};
+// The small text after a name isn't said, unless it tells two of them apart.
 let names=new Map();
 const nameAll=all=>{
   const by=new Map();names=new Map();
-  for(const f of all){const short=called(f,SMALL);by.set(short,[...(by.get(short)||[]),f])}
-  for(const [short,same] of by)for(const f of same)names.set(f,short&&same.length<2?short:called(f,''));
+  for(const f of all){const short=called(f,true);by.set(short,[...(by.get(short)||[]),f])}
+  for(const [short,same] of by)for(const f of same)names.set(f,same.length<2?short:called(f,false));
 };
 const named=f=>names.get(f)??'';
 const DATES={date:{dateStyle:'medium'},month:{year:'numeric',month:'long'},'datetime-local':{dateStyle:'medium',timeStyle:'short'}};

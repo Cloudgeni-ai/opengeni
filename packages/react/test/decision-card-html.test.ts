@@ -128,6 +128,39 @@ describe("what a card's own controls say", () => {
     expect(filled().lines).toEqual(["Kari Monday (early)", "Kari, Tuesday", "Send me a copy"]);
   });
 
+  test("small text above a value is its name", async () => {
+    await draw(`
+      <label><small style="display:block">Deposit</small><strong>30 %</strong><input type="range" name="deposit" value="30" data-says="30 %"></label>
+      <label><div><span class="text-muted" style="display:inline">Discount</span><b style="display:inline">10 %</b></div><input type="range" name="discount" value="10" data-says="10 %"></label>`);
+    expect(filled().lines).toEqual(["Deposit, 30 % 30 %", "Discount 10 % 10 %"]);
+  });
+
+  test("a word or an amount that is partly bold stays in one piece", async () => {
+    const bold = (text: string) => `<b style="display:inline">${text}</b>`;
+    const labels = [
+      `F${bold("jord")} Hotell`,
+      `Pay $${bold("1,200")} now`,
+      `Deposit (${bold("30 %")})`,
+      `08:00–${bold("11:00")}`,
+      `Send it now?<br>Goes to Kari`,
+    ];
+    await draw(
+      labels
+        .map(
+          (label, at) =>
+            `<label><input type="checkbox" name="n${at}" checked><span class="form-check-label">${label}</span></label>`,
+        )
+        .join(""),
+    );
+    expect(filled().lines).toEqual([
+      "Fjord Hotell",
+      "Pay $1,200 now",
+      "Deposit (30 %)",
+      "08:00–11:00",
+      "Send it now? Goes to Kari",
+    ]);
+  });
+
   test("a password, a file and a field without a name stay in the page", async () => {
     await draw(
       `<input type="password" name="code" value="secret"><input type="file" name="file"><input value="search"><input name="kept" value="yes" disabled>`,
