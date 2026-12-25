@@ -22,6 +22,7 @@ import {
   toolReviewChangedSinceRequested,
   toolReviewOtherFields,
   toolReviewChangeSummary,
+  toolReviewAddressChange,
   TOOL_REVIEW_CHANGED,
   type ToolReviewChange,
 } from "@opengeni/contracts";
@@ -602,7 +603,18 @@ export async function getToolActionReview(
     ...reviewFields,
     // The card's saved lines say only "Changed" for a short value; this
     // viewer may see what it changes from and to.
-    ...(changes.length > 0 ? { fields: withChangeValues(reviewFields.fields, changes) } : {}),
+    ...(changes.length > 0
+      ? withChangeValues(
+          reviewFields,
+          changes,
+          // An event's card already has its own rows for guests who leave.
+          context?.event
+            ? []
+            : changes.filter(
+                (change) => change.after === null && !Object.hasOwn(Object(body), change.key),
+              ),
+        )
+      : {}),
     ...toolReviewReason(status, request.policySource, request.agentRule),
     createdAt: request.createdAt.toISOString(),
     updatedAt: (operation?.updatedAt ?? request.updatedAt).toISOString(),
@@ -658,11 +670,21 @@ async function accessAllowedSince(
   );
 }
 
-/** Card lines that say only "Changed", with the change's old and new value. */
-function withChangeValues<
-  Field extends { label: string; preview: string; key?: string | undefined },
->(fields: readonly Field[], changes: readonly ToolReviewChange[]): Field[] {
-  return fields.map((field) => {
+/** At most this many rows, as `toolReviewFields` returns. */
+const REVIEW_ROWS_MAX = 16;
+
+/**
+ * Card lines that say only "Changed", with the change's old and new value, and
+ * whom a list of addresses gains and loses. `leftOut` are the changes made by
+ * leaving an argument out (a draft written without its Cc): no row stands for
+ * them, so removed addresses get one.
+ */
+function withChangeValues(
+  { fields, moreFields }: Pick<ToolActionReview, "fields" | "moreFields">,
+  changes: readonly ToolReviewChange[],
+  leftOut: readonly ToolReviewChange[],
+): Pick<ToolActionReview, "fields" | "moreFields"> {
+  const rows = fields.map((field) => {
     // An app action's saved line says "Changed"; another tool's argument
     // row is the field the change is keyed by.
     const change =
@@ -671,14 +693,44 @@ function withChangeValues<
         : field.key !== undefined
           ? changes.find((entry) => entry.key === field.key)
           : undefined;
-    return change
-      ? {
-          ...field,
-          preview: toolReviewChangeSummary(change),
-          ...("truncated" in field ? { truncated: false } : {}),
-        }
-      : field;
+    if (!change) return field;
+    const named = toolReviewAddressChange(change);
+    if (named === undefined)
+      return { ...field, preview: toolReviewChangeSummary(change), truncated: false };
+    // The count is of the addresses sent, not of the lines shown.
+    const { count: _count, ...row } = field;
+    return { ...row, preview: named, truncated: false };
   });
+  const left = leftOut.flatMap((change) => {
+    if (fields.some((field) => field.key === change.key)) return [];
+    const preview = toolReviewAddressChange(change);
+    return preview === undefined
+      ? []
+      : [
+          {
+            path: `/${change.key}`,
+            key: change.key,
+            label: change.label,
+            preview,
+            truncated: false,
+          },
+        ];
+  });
+  // Beside the other recipients, or first: the card may show only the first rows.
+  // On a full card they are counted instead: a row that names whom the action
+  // reaches must stay, or the action could be approved without showing them.
+  const at = rows
+    .map((row) =>
+      changes.some(
+        (change) => change.key === row.key && toolReviewAddressChange(change) !== undefined,
+      ),
+    )
+    .lastIndexOf(true);
+  const shown = left.slice(0, Math.max(0, REVIEW_ROWS_MAX - rows.length));
+  return {
+    fields: [...rows.slice(0, at + 1), ...shown, ...rows.slice(at + 1)],
+    moreFields: moreFields + left.length - shown.length,
+  };
 }
 
 /**

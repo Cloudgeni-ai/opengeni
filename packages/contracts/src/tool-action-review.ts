@@ -560,6 +560,7 @@ export type ToolReviewDetailsPage = z.infer<typeof ToolReviewDetailsPage>;
 export {
   TOOL_REVIEW_CHANGED,
   TOOL_REVIEW_HIDDEN,
+  toolReviewAddressChange,
   toolReviewBeforeValues,
   toolReviewChangeFacts,
   toolReviewChangeSummary,
