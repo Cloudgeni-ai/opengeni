@@ -126,11 +126,14 @@ describe("Vite preload recovery", () => {
     // Everything main.tsx installs, in its order, with a clock the test moves.
     function leavingTarget() {
       const target = new EventTarget();
+      const navigation = new EventTarget();
       const reports: string[] = [];
       let time = 1_000;
       let reloads = 0;
       const report = (kind: string) => reports.push(kind);
-      setDocumentLeaving(installLeavingPreloadErrorFilter({ target, now: () => time }).leaving);
+      setDocumentLeaving(
+        installLeavingPreloadErrorFilter({ target, navigation, now: () => time }).leaving,
+      );
       installWarmupPreloadErrorFilter({ target, hold: holdDuringPageWarmup });
       installVitePreloadErrorReporting({ target, routePattern: () => "/inbox", report });
       installVitePreloadRecovery({
@@ -144,6 +147,13 @@ describe("Vite preload recovery", () => {
       const cutOff = new TypeError("Importing a module script failed.");
       return {
         target,
+        navigate: (to: { sameDocument: boolean; downloadRequest?: string }) =>
+          navigation.dispatchEvent(
+            Object.assign(new Event("navigate", { cancelable: true }), {
+              destination: { sameDocument: to.sameDocument },
+              downloadRequest: to.downloadRequest ?? null,
+            }),
+          ),
         report,
         reports,
         reloads: () => reloads,
@@ -165,6 +175,34 @@ describe("Vite preload recovery", () => {
       reportCaughtClientError(error, "route_error", () => "/inbox", page.report);
       expect(page.reloads()).toBe(0);
       expect(page.reports).toEqual([]);
+    });
+
+    test("iOS sends only `navigate`: a load it cut off does not reload over it", async () => {
+      const page = leavingTarget();
+      page.navigate({ sameDocument: false });
+      const error = await page.failLoad().catch((cause: unknown) => cause);
+      expect(error).toBeInstanceOf(TypeError);
+      expect(page.reloads()).toBe(0);
+      expect(page.reports).toEqual([]);
+      // Cancelled, or a page that stayed for another reason: the recovery is back soon.
+      await macrotask();
+      page.pass(2_000);
+      expect(await page.failLoad()).toBeUndefined();
+      expect(page.reloads()).toBe(1);
+      expect(page.reports).toEqual(["chunk_load"]);
+    });
+
+    test("a move inside the app or a download link leaves the recovery on", async () => {
+      for (const to of [
+        { sameDocument: true },
+        { sameDocument: false, downloadRequest: "report.csv" },
+      ]) {
+        const page = leavingTarget();
+        page.navigate(to);
+        expect(await page.failLoad()).toBeUndefined();
+        expect(page.reloads()).toBe(1);
+        resetChunkLoadFailureState();
+      }
     });
 
     test("a page that stayed after all recovers from a later failed load", async () => {
