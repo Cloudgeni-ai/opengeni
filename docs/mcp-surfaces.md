@@ -1119,6 +1119,8 @@ First-party Opengeni MCP Knowledge tools:
 - `knowledge_save`, `knowledge_archive`, `knowledge_retain_file`: exact-attempt
   writes through the shared Knowledge lifecycle. Accepted Agent learning controls
   publication: Automatic, Review first, or Off. Off leaves retrieval available.
+  `knowledge_retain_file` can answer that a file is still being read; a new call
+  saves it once the read is done (see [Knowledge](knowledge.md)).
 - `instruction_policy_save`: a non-destructive edit over the native instruction
   revision lifecycle, under its own accepted Agent learning category. Read the
   current baseline first; append new rules by default, use one exact anchored

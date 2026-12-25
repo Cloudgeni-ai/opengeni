@@ -724,6 +724,7 @@ export const JOB_WORKFLOW_DEFINITIONS: Record<string, Record<string, JobStepDefi
   },
   siteAuthMaintenanceWorkflow: { maintain: single("maintainSiteAuthConnections", () => []) },
   transientObjectDeletionWorkflow: { delete: single("deleteTransientObjects") },
+  knowledgeFileReadWorkflow: { read: single("readKnowledgeFile") },
   videoGenerationWorkflow: {
     reconcile: {
       activityType: "reconcileVideoGenerationOperation",

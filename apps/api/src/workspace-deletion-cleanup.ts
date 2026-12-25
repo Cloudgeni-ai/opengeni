@@ -7,7 +7,7 @@ import {
   type Database,
   type WorkspaceDeletionCleanupClaim,
 } from "@opengeni/db";
-import type { ApiRouteDeps } from "@opengeni/core";
+import { deleteKnowledgeFileText, type ApiRouteDeps } from "@opengeni/core";
 import type { Observability } from "@opengeni/observability";
 import { startWakeablePump } from "./queue-wake-pump";
 import { dropSiteSqlDatabases } from "./site-sql/manage";
@@ -24,10 +24,10 @@ import { dropSiteSqlDatabases } from "./site-sql/manage";
 type WorkspaceDeletionCleanupDependencies = {
   db: Database;
   settings?: ApiRouteDeps["settings"] | undefined;
-  objectStorage?: Pick<
-    NonNullable<ApiRouteDeps["objectStorage"]>,
-    "bucket" | "deleteObject"
-  > | null;
+  objectStorage?:
+    | (Pick<NonNullable<ApiRouteDeps["objectStorage"]>, "bucket" | "deleteObject"> &
+        Partial<Pick<NonNullable<ApiRouteDeps["objectStorage"]>, "getObjectBytes">>)
+    | null;
   observability?: Pick<Observability, "info" | "warn" | "error"> | undefined;
   /** How long one stored-file removal may take (tests shorten it). */
   objectDeleteTimeoutMs?: number | undefined;
@@ -182,7 +182,11 @@ async function removeObjects(
       try {
         // Idempotent: a missing object counts as removed. A removal that does
         // not answer in time has failed: its row waits out a backoff.
-        await within(storage.deleteObject(claim.targetKey), timeoutMs, limits.signal);
+        const remove = async () => {
+          await deleteKnowledgeFileText(storage, claim.targetKey);
+          await storage.deleteObject(claim.targetKey);
+        };
+        await within(remove(), timeoutMs, limits.signal);
         outcome.removed.push(claim.id);
       } catch (error) {
         // Abandoned at shutdown: untried as far as the row is concerned.
