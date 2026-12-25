@@ -6,4 +6,4 @@
 "@opengeni/vaults-protonpass": patch
 ---
 
-The lowest accepted zod version is now 4.6.6.
+The lowest accepted zod version is now 4.6.6. If you combine our schemas with your own zod, update yours to 4.6.6 or later too.
