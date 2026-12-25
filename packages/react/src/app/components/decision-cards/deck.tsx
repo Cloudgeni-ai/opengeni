@@ -20,6 +20,8 @@ import { isRequestCard, requestWordsMove, type RequestMove } from "../../../deci
 import {
   DECISION_CARD_MIN_HEIGHT,
   decisionCardChoice,
+  decisionCardFill,
+  decisionCardHeldBack,
   decisionCardNo,
   decisionCardSwipeHint,
   decisionCardsUnsentWords,
@@ -408,7 +410,12 @@ export function DecisionDeck(props: DecisionDeckProps) {
     if (key === "ArrowRight" || key === "ArrowLeft") {
       const right = key === "ArrowRight" || current.kind === "fyi";
       const move = right
-        ? decisionCardYes(current, decisionCardChoice(current, stack), t).move
+        ? decisionCardYes(
+            current,
+            decisionCardChoice(current, stack),
+            t,
+            decisionCardHeldBack(current, decisionCardFill(current, stack)),
+          ).move
         : (decisionCardNo(current)?.move ?? null);
       // Also where there is nothing to answer, or a focused choice would change.
       run(() => void (move && act.current(current, move)));
@@ -785,7 +792,13 @@ export function DecisionDeck(props: DecisionDeckProps) {
                   {shown.map(({ card, mode, way, from }) => {
                     const choiceId = decisionCardChoice(card, stack);
                     const swipes = !isRequestCard(card);
-                    const yes = decisionCardYes(card, choiceId, t);
+                    const fill = decisionCardFill(card, stack);
+                    const yes = decisionCardYes(
+                      card,
+                      choiceId,
+                      t,
+                      decisionCardHeldBack(card, fill),
+                    );
                     const no = swipes ? decisionCardNo(card) : null;
                     const right: SwipeSide =
                       !swipes || !yes.move
@@ -816,6 +829,8 @@ export function DecisionDeck(props: DecisionDeckProps) {
                         no={left}
                         choiceId={choiceId}
                         onPick={(picked) => store.pick(card, picked)}
+                        fill={fill}
+                        onFill={(filled) => store.fill(card, filled)}
                         onGone={() =>
                           setLeaving((now) => now.filter((each) => each.card.id !== card.id))
                         }
@@ -826,6 +841,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
                           <DecisionCardFooter
                             card={card}
                             choiceId={choiceId}
+                            fill={fill}
                             panel={live ? panel : (from?.panel ?? "none")}
                             onPanel={live ? setPanel : nothing}
                             onMove={live ? (move) => void act.current(card, move) : nothing}

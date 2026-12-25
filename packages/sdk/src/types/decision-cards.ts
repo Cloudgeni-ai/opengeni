@@ -79,6 +79,11 @@ export type DecisionCard = {
   title: string;
   /** What the person must know to decide (short Markdown). */
   body: string;
+  /**
+   * The agent's own HTML fragment, shown in place of `body`; `body` says the same
+   * in words, for where it can't be drawn. Render it in a sandboxed frame.
+   */
+  html?: string | null | undefined;
   /** What happens, and when, if nobody answers. A decision has this or `assume`. */
   ifYouWait: string | null;
   /**
@@ -160,6 +165,10 @@ export type AnswerDecisionCardRequest = {
   choiceId?: string | undefined;
   /** What the person wrote or said: required for `words`, optional with any button. */
   text?: string | undefined;
+  /** What the named controls in the card's own HTML say, by name. */
+  fields?: Record<string, string | string[]> | undefined;
+  /** The same in words, as the person saw it beside the button. */
+  fieldsSaid?: string | undefined;
   dictationRecordingIds?: string[] | undefined;
   timeZone?: string | undefined;
 };

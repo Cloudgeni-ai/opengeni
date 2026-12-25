@@ -23,6 +23,8 @@ import {
   DECISION_CARD_SWIPE_ANSWERS,
   DECISION_CARD_SWIPE_NAME_GONE,
   decisionCardSwipeAnswer,
+  type DecisionCardFill,
+  type DecisionCardFilled,
   type DecisionCardWay,
 } from "../../../decision-cards-model";
 import { inertProps } from "../../../lib/inert";
@@ -33,6 +35,7 @@ import { useAppContext } from "../../app-context";
 import { cn } from "../../lib/utils";
 import { CARD_TITLE, CardText, DecisionCardBody, DecisionCardWho } from "./body";
 import { useDecisionDeckHost } from "./host";
+import type { FrameDrag } from "./html";
 import { useOnlyInPlace, type InPlace } from "./in-place";
 import { useMoreBelow } from "./more-below";
 import { DecisionCardPriorityMenu } from "./priority";
@@ -63,6 +66,8 @@ const SETTLE = "cubic-bezier(0.22, 1, 0.36, 1)";
 const RESISTANCE = 0.18;
 /** Drags from the screen's edge belong to the browser's back gesture. */
 const SCREEN_EDGE = 24;
+/** Stands for the pointer of a finger on the agent's own HTML, which the frame has to itself. */
+const IN_FRAME = -1;
 
 /** Something inside the card that a finger scrolls sideways itself. */
 function scrollsSideways(target: Element, card: Element): boolean {
@@ -181,6 +186,9 @@ export type DecisionCardViewProps = {
   no: SwipeSide;
   choiceId: string | null;
   onPick: (choiceId: string) => void;
+  /** What the controls in its own HTML say; null until that is drawn. */
+  fill: DecisionCardFill | null;
+  onFill: (filled: DecisionCardFilled | null) => void;
   onGone: () => void;
   /** Answers a question or an approval; resolves once its chat has the answer. */
   onRequestMove: (move: RequestMove) => Promise<void>;
@@ -299,7 +307,8 @@ export function DecisionCardView(props: DecisionCardViewProps) {
       card,
     };
   };
-  const follow = (event: PointerEvent) => {
+  type Finger = Pick<PointerEvent, "clientX" | "clientY" | "pointerId" | "timeStamp">;
+  const follow = (event: Finger) => {
     const now = drag.current;
     if (!now || now.id !== event.pointerId) return;
     const dx = event.clientX - now.x;
@@ -312,12 +321,12 @@ export function DecisionCardView(props: DecisionCardViewProps) {
       if (Math.abs(dx) <= 10 || Math.abs(dx) <= Math.abs(dy) * 1.2) return;
       now.on = true;
       setDragging(true);
-      root.current?.setPointerCapture?.(event.pointerId);
+      if (event.pointerId !== IN_FRAME) root.current?.setPointerCapture?.(event.pointerId);
     }
     now.dx = dx;
     place(dx);
   };
-  const end = (event: PointerEvent, cancelled = false) => {
+  const end = (event: Finger, cancelled = false) => {
     const now = drag.current;
     if (!now) return;
     drag.current = null;
@@ -327,6 +336,18 @@ export function DecisionCardView(props: DecisionCardViewProps) {
     const to = cancelled ? null : decisionCardSwipeAnswer(now.dx, speed);
     const side = to === "right" ? props.yes : to === "left" ? props.no : null;
     if (!side?.onAnswer(now.card)) place(0);
+  };
+
+  /** A finger on the agent's own HTML, told by its frame. */
+  const fromFrame = ({ at, phase, x, y }: FrameDrag) => {
+    if (phase === "start") {
+      if (mode !== "current" || !props.swipes || !inPlace.counts()) return;
+      drag.current = { id: IN_FRAME, x, y, at, on: false, dx: 0, card };
+      return;
+    }
+    const finger = { pointerId: IN_FRAME, clientX: x, clientY: y, timeStamp: at };
+    if (phase === "move") follow(finger);
+    else if (drag.current?.id === IN_FRAME) end(finger, phase === "cancel");
   };
 
   const live = mode === "current";
@@ -401,6 +422,9 @@ export function DecisionCardView(props: DecisionCardViewProps) {
               who={who}
               choiceId={props.choiceId}
               onPick={props.onPick}
+              fill={props.fill}
+              onFill={props.onFill}
+              onFrameDrag={fromFrame}
             />
           </div>
         )}

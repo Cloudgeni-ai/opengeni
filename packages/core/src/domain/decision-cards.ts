@@ -7,6 +7,7 @@ import {
   DecisionCard,
   DecisionCardContent,
   type DecisionCardConflict,
+  type DecisionCardFields,
 } from "@opengeni/contracts";
 import {
   type Database,
@@ -142,13 +143,13 @@ export function presentStackRequest(request: StackRequestRow, now = Date.now()):
 
 export type DecisionCardAnswerGiven = Pick<
   AnswerDecisionCardRequest,
-  "answer" | "choiceId" | "text"
+  "answer" | "choiceId" | "text" | "fields" | "fieldsSaid"
 >;
 
 /**
  * The words the chat reads for an answer: the button the person pressed, in
- * its own label, then anything they added. Throws when the card has no such
- * button.
+ * its own label, then what the card's own controls say and anything they
+ * added. Throws when the card has no such button.
  */
 export function decisionCardAnswerWords(
   card: { kind: PlacedDecisionCardRow["kind"]; content: Record<string, unknown> },
@@ -156,14 +157,19 @@ export function decisionCardAnswerWords(
 ): { said: string; how: string } {
   const content = DecisionCardContent.parse(card.content);
   const refuse = (message: string) => new HTTPException(422, { message });
+  if (given.fields && !content.html) throw refuse("The card has no controls of its own");
   const words = given.text?.trim() ?? "";
+  const filled = (given.fields && given.fieldsSaid?.trim()) || "";
   const pressed = (label: string, how: string) => ({
-    said: words ? `${label}\n\n${words}` : label,
+    said: [label, filled, words].filter(Boolean).join("\n\n"),
     how,
   });
   switch (given.answer) {
     case "words":
-      return { said: words, how: "in their own words, without pressing a button" };
+      return {
+        said: [words, filled].filter(Boolean).join("\n\n"),
+        how: "in their own words, without pressing a button",
+      };
     case "seen":
       if (card.kind !== "fyi") throw refuse("A decision needs an answer");
       return { said: words, how: "after reading it" };
@@ -192,8 +198,10 @@ export function decisionCardAnswerWords(
 export function decisionCardAnswerContext(
   card: Pick<PlacedDecisionCardRow, "title" | "key" | "assumed">,
   how: string,
+  fields?: DecisionCardFields | undefined,
 ): string {
-  const answered = `This message answers your decision card ${JSON.stringify(card.title)} (key ${JSON.stringify(card.key)}). They answered ${how}.`;
+  const controls = fields ? ` The card's own controls said ${JSON.stringify(fields)}.` : "";
+  const answered = `This message answers your decision card ${JSON.stringify(card.title)} (key ${JSON.stringify(card.key)}). They answered ${how}.${controls}`;
   if (!card.assumed) return answered;
   return `${answered} You had already gone on with this, without an answer: ${JSON.stringify(card.assumed.pick)}. Their answer replaces it.`;
 }
@@ -297,7 +305,7 @@ export async function answerDecisionCard(
   try {
     await acceptSessionUserMessage(deps, grant, workspaceId, card.sessionId, {
       text: said,
-      modelContext: decisionCardAnswerContext(card, how),
+      modelContext: decisionCardAnswerContext(card, how, request.fields),
       clientEventId: `${DECISION_CARD_ANSWER_EVENT_PREFIX}${request.answerId}`,
       // A working agent reads it at its next step; an idle one wakes.
       delivery: "add_or_send",

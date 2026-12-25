@@ -2,10 +2,15 @@
 // pictures and choices, and what the agent suggests.
 import type { DecisionCard, DecisionCardChoice, DecisionCardPicture } from "@opengeni/sdk";
 import { ChevronRightIcon, ExternalLinkIcon, LoaderCircleIcon, RotateCcwIcon } from "lucide-react";
-import { useCallback, useId, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useId, useRef, useState, type ReactNode } from "react";
 
 import { Markdown } from "../../../components/markdown";
-import { decisionCardAdvice, decisionCardEarlierWords } from "../../../decision-cards-model";
+import {
+  decisionCardAdvice,
+  decisionCardEarlierWords,
+  type DecisionCardFill,
+  type DecisionCardFilled,
+} from "../../../decision-cards-model";
 import { useOpenGeniText } from "../../../messages";
 import { readStoredFilePreviewUrl, useStoredFilePreview } from "../../../stored-file-preview";
 import { useLightbox, useLightboxGalleryItem } from "../../../timeline/screenshot-lightbox";
@@ -19,6 +24,10 @@ import {
   useDecisionCardAsker,
   useDecisionDeckHost,
 } from "./host";
+import type { FrameDrag } from "./html";
+
+/** The agent's own HTML: only a stack that has some loads what draws it. */
+const DecisionCardHtml = lazy(() => import("./html"));
 
 /** How the card's question looks, also when its chat's own form asks it. */
 export const CARD_TITLE =
@@ -323,10 +332,18 @@ export function DecisionCardBody(props: {
   live: boolean;
   choiceId: string | null;
   onPick: (choiceId: string) => void;
+  /** What its own controls say; null until its HTML is drawn. */
+  fill: DecisionCardFill | null;
+  onFill: (filled: DecisionCardFilled | null) => void;
+  onFrameDrag: (drag: FrameDrag) => void;
 }) {
-  const { card, choiceId, live } = props;
+  const { card, choiceId, fill, live } = props;
   const t = useOpenGeniText();
   const { wide } = useDecisionDeckHost();
+  const [drawn, setDrawn] = useState<number | null>(null);
+  const html = card.html && !fill?.failed ? card.html : null;
+  /** What stands below the HTML waits for its height, so nothing jumps. */
+  const settling = html !== null && drawn !== card.revision;
   const title = useId();
   const group = useId();
   const pictured = card.choices.some((choice) => choice.picture);
@@ -351,6 +368,7 @@ export function DecisionCardBody(props: {
         beside
           ? "grid grid-cols-[312px_minmax(0,1fr)] content-start gap-x-7 *:min-w-0"
           : "flex flex-col",
+        settling && "[&>[data-decision-card-own]~*]:invisible",
       )}
     >
       <div className={cn("flex min-w-0 flex-col", across)}>{props.who}</div>
@@ -360,7 +378,19 @@ export function DecisionCardBody(props: {
       <h2 id={title} className={cn(CARD_TITLE, across)}>
         {card.title}
       </h2>
-      {card.body ? (
+      {html ? (
+        <div data-decision-card-own className={across}>
+          <Suspense fallback={null}>
+            <DecisionCardHtml
+              card={card}
+              fill={fill}
+              onFill={props.onFill}
+              onDrag={props.onFrameDrag}
+              onDrawn={() => setDrawn(card.revision)}
+            />
+          </Suspense>
+        </div>
+      ) : card.body ? (
         <div className={cn("max-w-[62ch]", across)}>
           <CardText card={card} />
         </div>

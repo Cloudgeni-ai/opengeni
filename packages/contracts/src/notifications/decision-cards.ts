@@ -19,6 +19,12 @@ export const DECISION_CARD_DECIDERS_MAX = 5;
 /** What an agent assumes, as a sentence that fits after "Otherwise:". */
 export const DECISION_CARD_ASSUME_MAX_CHARS = 200;
 export const DECISION_CARD_BECAUSE_MAX_CHARS = 300;
+/** A card's own HTML. The inbox reads every waiting card at once, so it stays small. */
+export const DECISION_CARD_HTML_MAX_CHARS = 20_000;
+/** What the controls in a card's HTML say, sent with the answer. */
+export const DECISION_CARD_FIELDS_MAX = 60;
+export const DECISION_CARD_FIELDS_MAX_CHARS = 20_000;
+export const DECISION_CARD_FIELDS_SAID_MAX_CHARS = 1_000;
 /** How long a settled card stays in the stack response, for "Answered today". */
 export const DECISION_CARD_SETTLED_HOURS = 48;
 
@@ -94,6 +100,14 @@ export const DecisionCardContent = /* @__PURE__ */ defineSchema(() =>
       .max(DECISION_CARD_BODY_MAX_CHARS)
       .default("")
       .describe("Short Markdown."),
+    html: z
+      .string()
+      .trim()
+      .min(1)
+      .max(DECISION_CARD_HTML_MAX_CHARS)
+      .nullable()
+      .default(null)
+      .describe("Shown in place of body."),
     ifYouWait: line(DECISION_CARD_IF_YOU_WAIT_MAX_CHARS)
       .nullable()
       .default(null)
@@ -154,6 +168,9 @@ export const DecisionCardDraft = /* @__PURE__ */ defineSchema(() =>
   }).superRefine((card, context) => {
     const problem = (path: string, message: string) =>
       context.addIssue({ code: "custom", path: [path], message });
+    if (card.html && !card.body) {
+      problem("body", "Say in body what html shows, for where it can't be drawn");
+    }
     if (card.kind === "decision" && !card.ifYouWait && !card.assume) {
       problem("ifYouWait", "A decision says what happens if the person waits, or what you assume");
     }
@@ -340,6 +357,19 @@ export const ListDecisionCardsResponse = /* @__PURE__ */ defineSchema(() =>
 
 export type ListDecisionCardsResponse = z.infer<typeof ListDecisionCardsResponse>;
 
+/** What each named control in a card's HTML says: its value, or every value that is on. */
+export const DecisionCardFields = /* @__PURE__ */ defineSchema(() =>
+  z
+    .record(z.string().min(1).max(60), z.union([z.string(), z.array(z.string()).max(200)]))
+    .refine((fields) => Object.keys(fields).length <= DECISION_CARD_FIELDS_MAX, "Too many controls")
+    .refine(
+      (fields) => JSON.stringify(fields).length <= DECISION_CARD_FIELDS_MAX_CHARS,
+      "The controls hold too much text",
+    ),
+);
+
+export type DecisionCardFields = z.infer<typeof DecisionCardFields>;
+
 export const AnswerDecisionCardRequest = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -351,6 +381,10 @@ export const AnswerDecisionCardRequest = /* @__PURE__ */ defineSchema(() =>
       choiceId: line(40).optional(),
       /** What the person wrote or said; required for `words`, welcome with any button. */
       text: z.string().trim().max(20_000).optional(),
+      /** What the controls in the card's own HTML say. */
+      fields: DecisionCardFields.optional(),
+      /** The same in words, as the person saw it beside the button. */
+      fieldsSaid: z.string().trim().max(DECISION_CARD_FIELDS_SAID_MAX_CHARS).optional(),
       /** The dictations the text was spoken as. */
       dictationRecordingIds: z.array(primitives.uuid).max(20).optional(),
       /** The person's IANA time zone. */
