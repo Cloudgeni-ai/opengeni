@@ -1,7 +1,12 @@
 // What a card says: who asks, what they said before, the question, its
 // pictures and choices, and what the agent suggests. It scrolls when it is
 // longer than the card; the buttons below stay in reach.
-import { decisionCardAdvice, decisionCardEarlierWords } from "@opengeni/react/decision-cards-model";
+import {
+  decisionCardAdvice,
+  decisionCardEarlierWords,
+  type DecisionCardFill,
+  type DecisionCardFilled,
+} from "@opengeni/react/decision-cards-model";
 import type { DecisionCardRequestsClient } from "@opengeni/react/decision-card-open-request";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import {
@@ -54,6 +59,7 @@ import {
   HEADING_MAX_FONT_SCALE,
   useNativeTimelineTheme,
 } from "../timeline/theme";
+import type { DecisionCardCaret } from "./caret";
 
 export type DecisionCardClient = SessionAvatarClient &
   SessionAgentClient &
@@ -71,6 +77,28 @@ export type DecisionCardHost = {
   onOpenChat: (card: DecisionCard) => void;
   /** Names a workspace, for a stack that covers several. */
   workspaceName?: ((workspaceId: string) => string | null) | undefined;
+  /**
+   * Draws a card's own HTML: `renderDecisionCardHtml` from
+   * `@opengeni/react-native/decision-cards/html`, for apps with
+   * `react-native-webview`. Without it such a card says the same in words.
+   */
+  renderHtml?: ((props: DecisionCardHtmlProps) => ReactNode) | undefined;
+};
+
+/** Where a finger on the page works a control, so it doesn't move the card: left, top, right, bottom. */
+export type DecisionCardHold = readonly [number, number, number, number];
+
+export type DecisionCardHtmlProps = {
+  card: DecisionCard;
+  /** What its controls say; null until they are drawn. */
+  fill: DecisionCardFill | null;
+  /** Null when it can't be drawn. */
+  onFill: (filled: DecisionCardFilled | null) => void;
+  onHolds: (holds: readonly DecisionCardHold[]) => void;
+  /** The line the person writes on in it; null when they write in none. */
+  onCaret: (caret: DecisionCardCaret | null) => void;
+  /** Its height is known: what comes below it can take its place. */
+  onDrawn: () => void;
 };
 
 /** What the parts of the deck need besides. */
@@ -643,8 +671,31 @@ export function DecisionCardBody(props: {
   /** Told where the choices are. */
   laidOut: ChoicesLaidOut;
   titleRef?: Ref<ComponentRef<typeof Text>> | undefined;
+  fill: DecisionCardFill | null;
+  onFill: (filled: DecisionCardFilled | null) => void;
+  /** Which version's own page has its room, so that what is below it stands where it will. */
+  onRoom: (revision: number | null) => void;
+  onHolds: (holds: readonly DecisionCardHold[]) => void;
+  /** The line the person writes on in it; null when they write in none. */
+  onCaret: (caret: DecisionCardCaret | null) => void;
+  /** Where the page is on the screen, for the finger that moves the card. */
+  frameRef: Ref<ComponentRef<typeof View>>;
 }) {
-  const { card, choiceId, laidOut } = props;
+  const { card, choiceId, fill, laidOut } = props;
+  const { renderHtml } = useDecisionCardHost();
+  const [drawn, setDrawn] = useState<number | null>(null);
+  const html = card.html && renderHtml && !fill?.failed ? renderHtml : null;
+  /** What stands below the page waits for its height, so nothing jumps. */
+  const settling = html !== null && drawn !== card.revision;
+  const { onFill, onRoom } = props;
+  useEffect(() => onRoom(settling ? null : card.revision), [card.revision, onRoom, settling]);
+  const undrawable = Boolean(card.html) && !renderHtml && !fill;
+  useEffect(() => {
+    // Its words stand instead, and a yes doesn't wait for controls that never come.
+    if (undrawable) onFill(null);
+    // Once for each card.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [undrawable]);
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
@@ -656,12 +707,8 @@ export function DecisionCardBody(props: {
     lineHeight: 18,
     color: c["fg-muted"],
   };
-  return (
+  const below = (
     <>
-      {props.who}
-      <Again card={card} />
-      <DecisionCardTitle ref={props.titleRef}>{card.title}</DecisionCardTitle>
-      <DecisionCardText card={card} />
       {card.draft ? <Draft draft={card.draft} /> : null}
       {card.pictures.length > 0 ? (
         <Columns>
@@ -759,6 +806,37 @@ export function DecisionCardBody(props: {
         </Pressable>
       ) : null}
       <Rows border rows={decisionCardAdvice(card, t)} />
+    </>
+  );
+  return (
+    <>
+      {props.who}
+      <Again card={card} />
+      <DecisionCardTitle ref={props.titleRef}>{card.title}</DecisionCardTitle>
+      {html ? (
+        <View ref={props.frameRef} collapsable={false}>
+          {html({
+            card,
+            fill,
+            onFill,
+            onHolds: props.onHolds,
+            onCaret: props.onCaret,
+            onDrawn: () => setDrawn(card.revision),
+          })}
+        </View>
+      ) : (
+        <DecisionCardText card={card} />
+      )}
+      {card.html ? (
+        <View
+          onLayout={(event) => laidOut.onBelow(event.nativeEvent.layout)}
+          style={{ gap: 14, opacity: settling ? 0 : 1 }}
+        >
+          {below}
+        </View>
+      ) : (
+        below
+      )}
     </>
   );
 }

@@ -18,11 +18,13 @@ import {
   DECISION_CARDS_DRAFTS_PREFIX,
   DECISION_CARDS_UNSENT_PREFIX,
   DecisionStackStore,
+  type DecisionCardMove,
   type DecisionCardStorage,
   decisionCardAdvice,
   decisionCardAwayOptions,
   decisionCardChoice,
   decisionCardEarlierWords,
+  decisionCardFill,
   decisionCardCouldntWords,
   decisionCardAnsweredForYou,
   decisionCardLastWords,
@@ -41,6 +43,7 @@ import {
   nextDecisionCard,
   entriesBesideCards,
 } from "../src/decision-cards-model";
+import type { DecisionCardFilled } from "../src/decision-card-controls";
 import { questionMove, type RequestMove } from "../src/decision-card-requests";
 import { createOpenGeniText } from "../src/messages/runtime";
 
@@ -279,6 +282,186 @@ describe("which card is on screen", () => {
 
   test("the last card has none after it", () => {
     expect(nextDecisionCard([card("a")], "a", new Set())).toBeNull();
+  });
+});
+
+describe("a card with controls in its own HTML", () => {
+  const drawn = (over: Partial<DecisionCard> = {}) =>
+    card("a", { html: '<input type="range" name="share" value="30">', ...over });
+  const share = (value: string, over: Partial<DecisionCardFilled> = {}) => ({
+    fields: { share: value },
+    said: `Share ${value}%`,
+    lines: [`Share ${value}%`],
+    problem: null,
+    edited: false,
+    ...over,
+  });
+  const say = async (
+    move: Partial<Extract<DecisionCardMove, { kind: "answer" }>>,
+    edited: boolean,
+  ) => {
+    const api = server([drawn()]);
+    const store = await open(api);
+    store.fill(drawn(), share("40", { edited }));
+    store.move(drawn(), { kind: "answer", answer: "yes", ...move });
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(api.answers).toHaveLength(1);
+    return api.answers[0]!;
+  };
+
+  test("a yes waits until they are drawn and filled in", async () => {
+    const api = server([drawn()]);
+    const store = await open(api);
+    expect(store.move(drawn(), yes)).toBe(false);
+    store.fill(drawn(), share("", { problem: "Share: Fill this in" }));
+    expect(store.move(drawn(), yes)).toBe(false);
+    store.fill(drawn(), share("30"));
+    expect(store.move(drawn(), yes)).toBe(true);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(api.answers).toEqual([
+      expect.objectContaining({ answer: "yes", fields: { share: "30" }, fieldsSaid: "Share 30%" }),
+    ]);
+  });
+
+  test("HTML without controls holds a yes back only until it is drawn", async () => {
+    const chart = drawn({ html: "<svg></svg>" });
+    const store = await open(server([chart]));
+    expect(store.move(chart, yes)).toBe(false);
+    store.fill(chart, { fields: {}, said: "", lines: [], problem: null, edited: false });
+    expect(store.move(chart, yes)).toBe(true);
+  });
+
+  test("a page that can't be drawn leaves an ordinary yes", async () => {
+    const api = server([drawn()]);
+    const store = await open(api);
+    store.fill(drawn(), null);
+    expect(store.move(drawn(), yes)).toBe(true);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(api.answers[0]!.fields).toBeUndefined();
+  });
+
+  test("what was on the card when the press began is what goes, not what the press changed", async () => {
+    const sent = async (act: (store: Awaited<ReturnType<typeof open>>) => void | Promise<void>) => {
+      const api = server([drawn()]);
+      const store = await open(api);
+      store.fill(drawn(), share("30", { edited: true }));
+      await act(store);
+      await pass(DECISION_CARD_UNDO_MS);
+      return api.answers[0];
+    };
+    const went = (value: string) => ({ fields: { share: value }, fieldsSaid: `Share ${value}%` });
+    const held = await sent((store) => {
+      store.press(drawn());
+      store.fill(drawn(), share("95"));
+      store.release();
+      expect(store.move(drawn(), yes)).toBe(true);
+    });
+    expect(held).toMatchObject(went("30"));
+    // Another press reads the card anew, and so does a key.
+    const again = await sent((store) => {
+      store.press(drawn());
+      store.fill(drawn(), share("95"));
+      store.press(null);
+      store.move(drawn(), yes);
+    });
+    expect(again).toMatchObject(went("95"));
+    // A press that did nothing is over soon after.
+    const later = await sent(async (store) => {
+      store.press(drawn());
+      store.release();
+      store.fill(drawn(), share("95"));
+      await pass(1_000);
+      store.move(drawn(), yes);
+    });
+    expect(later).toMatchObject(went("95"));
+    // Spoken words take along what was there when they were sent, however long it
+    // took to write them down.
+    const spoken = await sent(async (store) => {
+      store.speak(drawn());
+      store.sendSpeech();
+      store.fill(drawn(), share("95"));
+      await pass(3_000);
+      const asked = store.spokenTo("a")!;
+      store.move(asked, { kind: "answer", answer: "words", text: "Yes, please" });
+    });
+    expect(spoken).toMatchObject(went("30"));
+  });
+
+  test("a card the agent changed while it was pressed isn't answered", async () => {
+    const api = server([drawn()]);
+    const store = await open(api);
+    store.fill(drawn(), share("30"));
+    store.press(drawn());
+    const changed = drawn({ revision: 2, title: "Pay everything up front?" });
+    api.cards = [changed];
+    await store.refresh();
+    store.fill(changed, share("100"));
+    store.release();
+    expect(store.move(changed, yes)).toBe(false);
+    expect(store.getSnapshot().lost).toHaveLength(1);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(api.answers).toEqual([]);
+    // They have seen it now.
+    store.press(changed);
+    store.release();
+    expect(store.move(changed, yes)).toBe(true);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(api.answers).toEqual([
+      expect.objectContaining({ revision: 2, fields: { share: "100" } }),
+    ]);
+  });
+
+  test("a swipe answers what stood there when it began, however long it lasts", async () => {
+    const api = server([drawn()]);
+    const store = await open(api);
+    store.fill(drawn(), share("30"));
+    store.press(drawn());
+    // The phone calls the press off when the finger begins to move the card.
+    store.release();
+    store.swiping(true);
+    store.fill(drawn(), share("95"));
+    await pass(3_000);
+    expect(store.move(drawn(), yes)).toBe(true);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(api.answers[0]).toMatchObject({ fields: { share: "30" } });
+  });
+
+  test("a no takes nothing along, own words only what the person changed", async () => {
+    expect((await say({ answer: "no" }, true)).fields).toBeUndefined();
+    const words = { answer: "words", text: "Ask them first" } as const;
+    expect((await say(words, false)).fields).toBeUndefined();
+    expect(await say(words, true)).toMatchObject({
+      text: "Ask them first",
+      fields: { share: "40" },
+      fieldsSaid: "Share 40%",
+    });
+  });
+
+  test("what they set is there after a restart, and not on a new version of the card", async () => {
+    const storage = memory();
+    const first = await open(server([drawn()]), storage);
+    first.fill(drawn(), share("40", { edited: true }));
+    first.stop();
+    const next = await open(server([drawn()]), storage);
+    expect(decisionCardFill(drawn(), next.getSnapshot())?.fields).toEqual({ share: "40" });
+    const anew = drawn({ revision: 2 });
+    expect(decisionCardFill(anew, next.getSnapshot())).toBeNull();
+    expect(next.move(anew, yes)).toBe(false);
+  });
+
+  test("once the agent is done with the card, nothing of it stays on the device", async () => {
+    const storage = memory();
+    const api = server([drawn(), card("b")]);
+    const store = await open(api, storage);
+    store.fill(drawn(), share("40", { edited: true }));
+    expect(unsentIn(storage)).toContain('"share":"40"');
+    store.move(drawn(), yes);
+    await pass(DECISION_CARD_UNDO_MS);
+    // Until then the answer can be taken back, and the card shows it again.
+    expect(unsentIn(storage)).toContain('"share":"40"');
+    api.cards = [drawn({ state: "done" }), card("b")];
+    await store.refresh();
+    expect(unsentIn(storage)).toBeNull();
   });
 });
 

@@ -283,6 +283,51 @@ phone. The line opens the card while it still waits for the person reading it.
 One setting: a workspace admin turns cards on under the workspace's General
 settings.
 
+## A middle the agent draws itself
+
+`html` on a card is the agent's own HTML fragment, shown in place of `body`:
+picking several of many, setting an amount, reading a chart, changing a text,
+comparing drawings. **Nothing that comes from it can answer the card.** A yes, a
+no and Later come only from what the system draws around it, by the person's own
+hand: who asks, the title, the buttons, the swipe, speech, Later and Undo. `body`
+has to say the same in words; it shows where the HTML can't be drawn or breaks.
+
+- **The page** is the one an inline visualization gets (`inlineHtmlDocument`), in
+  the same sandbox and without site tools. `decisionCardHtmlDocument` adds the
+  card's colors, text size and one script. The next card's page loads before it
+  is reached.
+- **What the page tells** is how high it is and what its controls say. In the phone
+  app also where a finger holds a control, which can only keep the card from
+  moving, and which line the person writes on. The agent's scripts run in the same
+  page and can tell all of it too, so no message may ever answer, not even one
+  that says what a finger or a key did.
+- **Controls only fill in the answer.** Each named control's value goes with a yes
+  or a choice as `fields`, and in words as `fieldsSaid`, which the person reads
+  above the buttons first. A control without words of its own shows its name and
+  value. A list too long for three lines says how many there are and opens. What
+  goes is what stood there when the press or swipe began: a press takes the
+  keyboard from the page, which may then change a value. The agent gets the words
+  the person read and the values, always both. With their own words the values go
+  only when the person changed something, and the panel says so. A no takes none.
+  A yes waits until the page has said what its controls are and they are valid. A
+  page that hasn't said so in eight seconds gives way to `body`.
+- **A finger** beside the page moves the card. On the page it moves the card only
+  in the phone app, where the app's own gesture recognizer sees it; a browser
+  gives the frame its fingers, so there it does nothing.
+- **The stack's keys** are off on such a card, also when it shows `body` instead: a
+  page can hand its keys on or go away while the person types, and no browser says
+  for certain which page a key was meant for. The person presses the buttons, or
+  reaches them with Tab and Enter. When the card goes away by itself, the keys stay
+  off until the person presses something in the app, so that a key meant for the
+  page doesn't answer the next card either.
+- **Links** open from the person's own touch only.
+- **What the person set** stays on the device until the card is finished, like
+  words they wrote, and belongs to that version of the card. A page the phone
+  ended to save memory is drawn again with it.
+- **The phone app** needs `react-native-webview` for it: pass
+  `renderDecisionCardHtml` from `@opengeni/react-native/decision-cards/html` to
+  the deck as `renderHtml`. Without it, the words show.
+
 ## The agent's tool
 
 `decision_card` has five actions: `post`, `priority`, `withdraw`, `list` and

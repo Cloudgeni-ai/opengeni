@@ -15,6 +15,8 @@ type Box = Pick<LayoutRectangle, "y" | "height">;
 
 /** Told by the card's body where its choices are, each inside the one before. */
 export type ChoicesLaidOut = {
+  /** What stands under the agent's own page, on a card that has one. */
+  onBelow: (box: Box) => void;
   onGroup: (box: Box) => void;
   /** A choice with its picture. */
   onCell: (choiceId: string, box: Box) => void;
@@ -37,10 +39,17 @@ export function useChoicesSeen(props: {
   const known = useRef({
     offset: 0,
     view: 0,
+    below: 0,
     group: null as Box | null,
     cells: new Map<string, Box>(),
     rows: new Map<string, Box>(),
   });
+  const drawn = Boolean(card.html);
+  /** Where the choices begin in what scrolls. */
+  const groupAt = useCallback(
+    (group: Box) => from + (drawn ? known.current.below : 0) + group.y,
+    [drawn, from],
+  );
   const version = `${card.id}:${card.revision}`;
   /**
    * A card the agent changed is drawn before its rows say where they are now, and
@@ -58,10 +67,10 @@ export function useChoicesSeen(props: {
       const cell = cells.get(choiceId);
       if (!group || !cell) return null;
       const row = rows.get(choiceId) ?? { y: 0, height: cell.height };
-      const top = from + group.y + cell.y + row.y;
+      const top = groupAt(group) + cell.y + row.y;
       return { top, bottom: top + Math.min(row.height, NAME_HEIGHT * fontScale) };
     },
-    [fontScale, from],
+    [fontScale, groupAt],
   );
   const { choices } = card;
   const look = useCallback(() => {
@@ -82,6 +91,10 @@ export function useChoicesSeen(props: {
   latest.current = look;
 
   const laidOut = useRef<ChoicesLaidOut>({
+    onBelow: (box) => {
+      known.current.below = box.y;
+      latest.current();
+    },
     onGroup: (box) => {
       known.current.group = box;
       latest.current();
@@ -113,15 +126,16 @@ export function useChoicesSeen(props: {
     const name = target && nameAt(target);
     const cell = target && cells.get(target);
     if (!group || !name || !cell) return;
+    const at = groupAt(group);
     // All the choices, or this one with its picture, or at least its name.
     const boxes = [
-      { top: from + group.y, bottom: from + group.y + group.height },
-      { top: from + group.y + cell.y, bottom: from + group.y + cell.y + cell.height },
+      { top: at, bottom: at + group.height },
+      { top: at + cell.y, bottom: at + cell.y + cell.height },
     ];
     const { bottom, top } = boxes.find((box) => box.bottom - box.top <= view - 2 * MARGIN) ?? name;
     const to = top - MARGIN < offset ? top - MARGIN : Math.max(offset, bottom + MARGIN - view);
     scroller.current?.scrollTo({ y: Math.max(0, to), animated: !calm });
-  }, [calm, from, nameAt, target]);
+  }, [calm, groupAt, nameAt, target]);
 
   const waits = target !== null && !(seen.version === version && seen.ids.has(target));
   return {

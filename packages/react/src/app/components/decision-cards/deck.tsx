@@ -20,6 +20,8 @@ import { isRequestCard, requestWordsMove, type RequestMove } from "../../../deci
 import {
   DECISION_CARD_MIN_HEIGHT,
   decisionCardChoice,
+  decisionCardFill,
+  decisionCardHeldBack,
   decisionCardNo,
   decisionCardSwipeHint,
   decisionCardSwipeShows,
@@ -170,6 +172,10 @@ export function DecisionDeck(props: DecisionDeckProps) {
   const [listOpen, setListOpen] = useState(false);
   const [swiped, setSwiped] = useState(readSwiped);
   const [inPlace] = useState(createInPlace);
+  const drawn = Boolean(current?.html);
+  const [keysOff, setKeysOff] = useState(drawn);
+  /** The stack's own keys do nothing now, except Escape. */
+  const quiet = drawn || keysOff;
 
   useLayoutEffect(() => {
     const node = page.current;
@@ -181,6 +187,16 @@ export function DecisionDeck(props: DecisionDeckProps) {
     watch.observe(node);
     return () => watch.disconnect();
   }, []);
+
+  // A press that began on the card can end anywhere.
+  useEffect(() => {
+    window.addEventListener("pointerup", store.release, true);
+    window.addEventListener("pointercancel", store.release, true);
+    return () => {
+      window.removeEventListener("pointerup", store.release, true);
+      window.removeEventListener("pointercancel", store.release, true);
+    };
+  }, [store]);
 
   const currentId = current?.id ?? null;
   const text =
@@ -262,6 +278,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
       setWritten(null);
       return false;
     }
+    setKeysOff(false);
     // Put away, the card keeps its words and the recording behind them.
     if (move.kind !== "away") dropRecordings(card.id);
     keepFocus();
@@ -291,6 +308,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
       putRecordings(card.id, move.dictationRecordingIds ?? []);
     }
     attempts.current.set(card.id, (attempts.current.get(card.id) ?? 0) + 1);
+    setKeysOff(false);
     keepFocus();
     setLeaving((now) => now.filter((each) => each.card.id !== card.id));
     setEntering({ id: card.id, way: decisionCardWay(move) });
@@ -311,6 +329,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
       setEntering(null);
       setOpened(null);
       setListOpen(false);
+      setKeysOff(false);
       store.show(cardId);
       reach();
     },
@@ -321,9 +340,12 @@ export function DecisionDeck(props: DecisionDeckProps) {
     keepFocus();
     setOpened(null);
     store.leave();
+    setKeysOff(false);
   };
   const bringBack = useCallback(
     async (card: DecisionCard) => {
+      // Now, and not when the server has answered: by then they may write in a page.
+      setKeysOff(false);
       await store.bringBack(card);
       setEntering(null);
       setOpened(null);
@@ -333,6 +355,8 @@ export function DecisionDeck(props: DecisionDeckProps) {
   );
   const takeBack = useCallback(
     async (card: DecisionCard) => {
+      // Now, and not when the server has answered: by then they may write in a page.
+      setKeysOff(false);
       await store.takeBack(card);
       setEntering(null);
       setOpened(null);
@@ -359,7 +383,36 @@ export function DecisionDeck(props: DecisionDeckProps) {
     if (hasRequests) void loadRequestBody().catch(nothing);
   }, [hasRequests]);
 
-  const choices = useChoicesSeen(top, current, wide);
+  // A key meant for the page of an agent's own HTML must never answer, and no browser
+  // says for certain which page a key was meant for: a page can hand its keys on, or go
+  // away under the person's hands. So on such a card the stack's keys are off. When it
+  // goes away by itself, they stay off until the person presses something here.
+  useLayoutEffect(() => {
+    if (drawn && !keysOff) setKeysOff(true);
+  }, [drawn, keysOff]);
+  useEffect(() => {
+    if (drawn || !keysOff) return;
+    // A press in the page itself is never seen here. A click is also Enter on a button.
+    const pressed = () => setKeysOff(false);
+    document.addEventListener("pointerdown", pressed, true);
+    document.addEventListener("click", pressed, true);
+    return () => {
+      document.removeEventListener("pointerdown", pressed, true);
+      document.removeEventListener("click", pressed, true);
+    };
+  }, [drawn, keysOff]);
+
+  // Nothing under the agent's own page shows before that page has its room. What
+  // the person set in it is known sooner: it is kept from the last time.
+  const [rooms, setRooms] = useState<Readonly<Record<string, number | null>>>({});
+  const onRoom = useCallback(
+    (cardId: string, revision: number | null) =>
+      setRooms((now) => (now[cardId] === revision ? now : { ...now, [cardId]: revision })),
+    [],
+  );
+  const drawing =
+    current !== null && Boolean(current.html) && rooms[current.id] !== current.revision;
+  const choices = useChoicesSeen(top, drawing ? null : current, wide);
   const shows =
     current && !isRequestCard(current)
       ? decisionCardSwipeShows(current, decisionCardChoice(current, stack))
@@ -391,6 +444,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
       event.preventDefault();
       return;
     }
+    if (quiet) return;
     const radio = target instanceof HTMLInputElement && target.type === "radio";
     if (!radio && isTextEntryTarget(target)) return;
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
@@ -427,7 +481,12 @@ export function DecisionDeck(props: DecisionDeckProps) {
       const right = key === "ArrowRight" || current.kind === "fyi";
       if (right && showChoices) return run(showChoices);
       const move = right
-        ? decisionCardYes(current, decisionCardChoice(current, stack), t).move
+        ? decisionCardYes(
+            current,
+            decisionCardChoice(current, stack),
+            t,
+            decisionCardHeldBack(current, decisionCardFill(current, stack)),
+          ).move
         : (decisionCardNo(current)?.move ?? null);
       // Also where there is nothing to answer, or a focused choice would change.
       run(() => void (move && act.current(current, move)));
@@ -475,7 +534,12 @@ export function DecisionDeck(props: DecisionDeckProps) {
   const unsent = decisionCardsUnsentWords(stack, t);
   const swipeHint =
     current && !swiped && !isRequestCard(current)
-      ? decisionCardSwipeHint(current, decisionCardChoice(current, stack), t)
+      ? decisionCardSwipeHint(
+          current,
+          decisionCardChoice(current, stack),
+          t,
+          decisionCardHeldBack(current, decisionCardFill(current, stack)),
+        )
       : null;
   // The keys that answer this card, for the ways it has.
   const answerKeys =
@@ -757,6 +821,8 @@ export function DecisionDeck(props: DecisionDeckProps) {
                 </LineSlot>
                 <div
                   ref={deck}
+                  onPointerDownCapture={() => store.press(current)}
+                  onKeyDownCapture={() => store.press(null)}
                   className={cn("relative flex-1", paged ? "min-h-[320px] shrink-0" : "min-h-0")}
                 >
                   {current ? (
@@ -809,7 +875,13 @@ export function DecisionDeck(props: DecisionDeckProps) {
                   {shown.map(({ card, mode, way, from }) => {
                     const choiceId = decisionCardChoice(card, stack);
                     const swipes = !isRequestCard(card);
-                    const yes = decisionCardYes(card, choiceId, t);
+                    const fill = decisionCardFill(card, stack);
+                    const yes = decisionCardYes(
+                      card,
+                      choiceId,
+                      t,
+                      decisionCardHeldBack(card, fill),
+                    );
                     const no = swipes ? decisionCardNo(card) : null;
                     const live = mode === "current";
                     const first = live ? showChoices : undefined;
@@ -842,6 +914,9 @@ export function DecisionDeck(props: DecisionDeckProps) {
                         no={left}
                         choiceId={choiceId}
                         onPick={(picked) => store.pick(card, picked)}
+                        fill={fill}
+                        onFill={(filled) => store.fill(card, filled)}
+                        onRoom={onRoom}
                         onGone={() =>
                           setLeaving((now) => now.filter((each) => each.card.id !== card.id))
                         }
@@ -852,6 +927,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
                           <DecisionCardFooter
                             card={card}
                             choiceId={choiceId}
+                            fill={fill}
                             panel={live ? panel : (from?.panel ?? "none")}
                             onPanel={live ? setPanel : nothing}
                             onMove={live ? (move) => void act.current(card, move) : nothing}
@@ -888,7 +964,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
                   {swipeHint}
                 </p>
               ) : null}
-              {wide && current && !unsent && !paged ? (
+              {wide && current && !unsent && !paged && !(quiet && panel === "none") ? (
                 <p className="flex items-center justify-center gap-3.5 pointer-coarse:hidden">
                   {panel === "none" ? (
                     <>

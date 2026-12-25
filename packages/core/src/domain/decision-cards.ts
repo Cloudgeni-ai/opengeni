@@ -140,15 +140,18 @@ export function presentStackRequest(request: StackRequestRow, now = Date.now()):
   });
 }
 
+/** What one answer can hold: the button, what the controls say and their own words. */
+const ANSWER_SAID_MAX_CHARS = 20_500;
+
 export type DecisionCardAnswerGiven = Pick<
   AnswerDecisionCardRequest,
-  "answer" | "choiceId" | "text"
+  "answer" | "choiceId" | "text" | "fields" | "fieldsSaid"
 >;
 
 /**
  * The words the chat reads for an answer: the button the person pressed, in
- * its own label, then anything they added. Throws when the card has no such
- * button.
+ * its own label, then what the card's own controls say and anything they
+ * added. Throws when the card has no such button.
  */
 export function decisionCardAnswerWords(
   card: { kind: PlacedDecisionCardRow["kind"]; content: Record<string, unknown> },
@@ -156,14 +159,19 @@ export function decisionCardAnswerWords(
 ): { said: string; how: string } {
   const content = DecisionCardContent.parse(card.content);
   const refuse = (message: string) => new HTTPException(422, { message });
+  if (given.fields && !content.html) throw refuse("The card has no controls of its own");
   const words = given.text?.trim() ?? "";
+  const filled = (given.fields && given.fieldsSaid?.trim()) || "";
   const pressed = (label: string, how: string) => ({
-    said: words ? `${label}\n\n${words}` : label,
+    said: [label, filled, words].filter(Boolean).join("\n\n"),
     how,
   });
   switch (given.answer) {
     case "words":
-      return { said: words, how: "in their own words, without pressing a button" };
+      return {
+        said: [words, filled].filter(Boolean).join("\n\n"),
+        how: "in their own words, without pressing a button",
+      };
     case "seen":
       if (card.kind !== "fyi") throw refuse("A decision needs an answer");
       return { said: words, how: "after reading it" };
@@ -193,8 +201,13 @@ export function decisionCardAnswerWords(
 export function decisionCardAnswerContext(
   card: Pick<PlacedDecisionCardRow, "title" | "key" | "assumed">,
   how: string,
+  given: Pick<DecisionCardAnswerGiven, "fields" | "fieldsSaid"> = {},
 ): string {
-  const answered = `This message answers your decision card ${JSON.stringify(card.title)} (key ${JSON.stringify(card.key)}). They answered ${how}.`;
+  const read = given.fieldsSaid?.trim();
+  const controls = given.fields
+    ? `${read ? ` Sent with the answer, as they read it: ${read}.` : ""} The controls' values: ${JSON.stringify(given.fields)}.`
+    : "";
+  const answered = `This message answers your decision card ${JSON.stringify(card.title)} (key ${JSON.stringify(card.key)}). They answered ${how}.${controls}`;
   if (!card.assumed) return answered;
   return `${answered} You had already gone on with this, without an answer: ${JSON.stringify(card.assumed.pick)}. Their answer replaces it.`;
 }
@@ -269,6 +282,11 @@ export async function answerDecisionCard(
   }
   if (card.revision !== request.revision) throw new DecisionCardConflictError("changed", cardId);
   const { said, how } = decisionCardAnswerWords(card, request);
+  if (said.length > ANSWER_SAID_MAX_CHARS) {
+    throw new HTTPException(422, {
+      message: "Your answer is too long to send together with what is on the card. Shorten it.",
+    });
+  }
   const settle = (tx: Database, turnId: string | null) =>
     settleDecisionCardInTransaction(tx, {
       accountId: card.accountId,
@@ -298,7 +316,7 @@ export async function answerDecisionCard(
   try {
     await acceptSessionUserMessage(deps, grant, workspaceId, card.sessionId, {
       text: said,
-      modelContext: decisionCardAnswerContext(card, how),
+      modelContext: decisionCardAnswerContext(card, how, request),
       clientEventId: `${DECISION_CARD_ANSWER_EVENT_PREFIX}${request.answerId}`,
       // A working agent reads it at its next step; an idle one wakes.
       delivery: "add_or_send",

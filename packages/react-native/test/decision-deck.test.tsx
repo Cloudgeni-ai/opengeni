@@ -42,6 +42,10 @@ type Pan = {
   onStart: (event: PanEvent) => void;
   onUpdate: (event: PanEvent) => void;
   onEnd: (event: PanEvent, finished: boolean) => void;
+  onTouchesDown?: (
+    event: { allTouches: { absoluteX: number; absoluteY: number }[] },
+    manager: { fail: () => void },
+  ) => void;
 };
 type HostProps = {
   maxFontSizeMultiplier?: number;
@@ -52,6 +56,9 @@ type HostProps = {
   pointerEvents?: string;
   scrollEnabled?: boolean;
   scrollsToTop?: boolean;
+  onTouchStart?: () => void;
+  onTouchEnd?: () => void;
+  onTouchCancel?: () => void;
   style?: unknown;
   onLayout?: (event: {
     nativeEvent: { layout: { width: number; height: number; y?: number } };
@@ -92,6 +99,9 @@ function host(tag: string) {
         "data-scrolls": props.scrollEnabled ? "" : undefined,
         "data-bottom": bottomPadding(props.style),
         "data-max-scale": props.maxFontSizeMultiplier,
+        onTouchStart: props.onTouchStart,
+        onTouchEnd: props.onTouchEnd,
+        onTouchCancel: props.onTouchCancel,
         "data-direction": (props.style as { flexDirection?: string } | null)?.flexDirection,
       },
       props.children,
@@ -126,6 +136,7 @@ function Scroller(props: HostProps) {
   );
 }
 const announced: string[] = [];
+const links: string[] = [];
 /** Told when the app goes to the background or comes back. */
 const appStates = new Set<(state: string) => void>();
 const setApp = (state: string) =>
@@ -206,7 +217,7 @@ mock.module("react-native", () => {
       addEventListener: () => none,
       announceForAccessibility: (words: string) => void announced.push(words),
       isReduceMotionEnabled: async () => true,
-      isScreenReaderEnabled: async () => false,
+      isScreenReaderEnabled: async () => screenReaderOn,
       sendAccessibilityEvent: () => {},
     },
     ActionSheetIOS: { showActionSheetWithOptions: () => {} },
@@ -245,7 +256,7 @@ mock.module("react-native", () => {
       metrics: () => keyboard,
     },
     KeyboardAvoidingView: host("div"),
-    Linking: { openURL: async () => {} },
+    Linking: { openURL: async (url: string) => void links.push(url) },
     Modal: host("div"),
     PixelRatio: { get: () => 3, getFontScale: () => 1, roundToNearestPixel: (n: number) => n },
     Platform: {
@@ -318,6 +329,9 @@ mock.module("react-native-reanimated", () => ({
   createAnimatedComponent: () => () => null,
   Easing: { bezier: curve, cubic: curve(), inOut: curve, linear: curve(), out: curve },
   Extrapolation: { CLAMP: "clamp" },
+  // Where the agent's own HTML stands on the screen.
+  measure: () => ({ pageX: 32, pageY: 200, width: 326, height: 160, x: 0, y: 0 }),
+  useAnimatedRef: () => useState(() => ({ current: null }))[0],
   FadeIn: layoutAnimation,
   FadeInUp: layoutAnimation,
   FadeOut: layoutAnimation,
@@ -345,12 +359,42 @@ mock.module("../src/timeline/sheet", () => ({
 }));
 mock.module("../src/timeline/image-viewer", () => ({ NativeImageViewer: () => null }));
 
+/** The web view of each card with its own HTML, by the card's title. */
+type WebPage = {
+  html: string;
+  tell: (message: unknown) => void;
+  /** The phone ends its process. */
+  end: () => void;
+  /** Asks to go somewhere, as a link or a script does. */
+  go: (url: string) => boolean;
+};
+const pages = new Map<string, WebPage>();
+let screenReaderOn = false;
+mock.module("react-native-webview", () => ({
+  WebView: (props: {
+    source: { html: string };
+    accessibilityLabel: string;
+    onMessage: (event: { nativeEvent: { data: string } }) => void;
+    onContentProcessDidTerminate: () => void;
+    onShouldStartLoadWithRequest: (request: { url: string; navigationType: string }) => boolean;
+  }) => {
+    pages.set(props.accessibilityLabel, {
+      html: props.source.html,
+      tell: (message) => props.onMessage({ nativeEvent: { data: JSON.stringify(message) } }),
+      end: props.onContentProcessDidTerminate,
+      go: (url) => props.onShouldStartLoadWithRequest({ url, navigationType: "other" }),
+    });
+    return createElement("div", { "data-web-view": props.accessibilityLabel });
+  },
+}));
+
 registerDom({ clock: "virtual" });
 
 const { OpenGeniReactNativeProvider } = await import("../src/environment");
 const { NativeDecisionDeck, useNativeDecisionStackStore } =
   await import("../src/decision-cards/index");
 const { choicePictureHeight } = await import("../src/decision-cards/body");
+const { renderDecisionCardHtml } = await import("../src/decision-cards/html");
 
 function adapters(storage: Map<string, string>): OpenGeniReactNativeAdapters {
   return {
@@ -400,6 +444,8 @@ let mounted: RenderedComponent;
 let fixture: DecisionCardsFixture;
 let voice: Partial<Record<keyof typeof SILENT, unknown>>;
 let focused: boolean;
+/** Whether the app has a web view for the agent's own HTML. */
+let drawsHtml: boolean;
 let store: DecisionStackStore;
 /** What was said, written down on the card on screen. */
 let writtenDown: (text: string) => void;
@@ -428,6 +474,7 @@ function Deck() {
       return { ...SILENT, ...voice };
     },
     focused,
+    ...(drawsHtml ? { renderHtml: renderDecisionCardHtml } : {}),
   } as never);
 }
 async function open(
@@ -526,7 +573,10 @@ beforeEach(() => {
   keyboard = undefined;
   voice = {};
   focused = true;
+  drawsHtml = true;
+  pages.clear();
   opened.length = 0;
+  links.length = 0;
   copied.length = 0;
   announced.length = 0;
   scrolledTo = null;
@@ -1697,5 +1747,361 @@ describe("questions and approvals in the stack on a phone", () => {
     await flush(600);
     expect(topCard().textContent).toContain(MERGE);
     expect(topCard().textContent).toContain("You took back “Merge");
+  });
+});
+
+describe("a card whose middle the agent drew, on a phone", () => {
+  const DEPOSIT = "How much should Berg Logistics pay up front?";
+  const page = (title = DEPOSIT) => pages.get(title)!;
+  const tell = (message: unknown) => actRun(() => page().tell(message));
+  const share = (value: string, says: string, edited = true) => ({
+    type: "opengeni.card.controls",
+    problem: null as string | null,
+    controls: [{ name: "deposit", kind: "value", label: "Deposit", value, says, edited }],
+  });
+
+  test("its button waits for the page, then takes what the controls say along", async () => {
+    await open("drawn-deposit");
+    expect(page().html).toContain('name="deposit"');
+    expect(button("Use this")!.disabled).toBe(false);
+    await tap("Use this");
+    expect(text()).toContain(DEPOSIT);
+
+    await tell({ type: "opengeni.card.height", height: 158 });
+    await tell(share("30", "45,000 (30%)", false));
+    expect(text()).toContain("Goes with “Use this”: Deposit 45,000 (30%)");
+    await tell(share("40", "60,000 (40%)"));
+    expect(text()).toContain("Goes with “Use this”: Deposit 60,000 (40%)");
+    await tap("Use this");
+    await flush(6_000);
+    expect(fixture.answers).toEqual([
+      expect.objectContaining({
+        answer: "yes",
+        fields: { deposit: "40" },
+        fieldsSaid: "Deposit 60,000 (40%)",
+      }),
+    ]);
+  });
+
+  test.each(["a new card", "one they had begun", "one the agent changed"])(
+    "choices under the page count as seen where they stand once it is drawn: %s",
+    async (which) => {
+      await open("choose");
+      const { id, title } = store.getSnapshot().current!;
+      await change(id, { html: "<p>Both, on a line of time</p>", suggestedChoiceId: "night" });
+      if (which === "one they had begun") {
+        // The app remembers how high each version's page was, and no test has had this one.
+        await change(id, { body: "The new database is ready." });
+        await change(id, { body: "The new database is ready and tested." });
+        // After a restart what they set is known at once, long before the page is there.
+        const saved = { fields: { deposit: "40" }, said: "Deposit 40", lines: ["Deposit 40"] };
+        await actRun(() =>
+          store.fill(store.getSnapshot().current!, { ...saved, problem: null, edited: true }),
+        );
+        expect(text()).toContain("Deposit 40");
+      }
+      if (which === "one the agent changed") {
+        await actRun(() => page(title).tell({ type: "opengeni.card.height", height: 40 }));
+        await actRun(() => page(title).tell(share("40", "60,000 (40%)")));
+        await change(id, { body: "The new database is ready." });
+      }
+      const choices = () => topCard().querySelector('[data-role="radiogroup"]')!;
+      const stand = async (y: number) => {
+        const tellLayout = (node: Element, top: number, height: number) =>
+          layouts.get(node)!({ nativeEvent: { layout: { width: 326, y: top, height } } });
+        await actRun(() => {
+          tellLayout(choices().closest("[data-scroller]")!.firstElementChild!, 0, 400);
+          tellLayout(choices(), 0, 120);
+          choices()
+            .querySelectorAll('[data-role="radio"]')
+            .forEach((row, index) => tellLayout(row, index * 56, 48));
+          tellLayout(choices().parentElement!, y, 300);
+        });
+      };
+      // Hidden just under the title for as long as the page is on its way.
+      await stand(60);
+      await flush(1_500);
+      await actRun(() => page(title).tell({ type: "opengeni.card.height", height: 500 }));
+      await actRun(() =>
+        page(title).tell({ type: "opengeni.card.controls", problem: null, controls: [] }),
+      );
+      await stand(574);
+      await flush(1_000);
+      await drag(120);
+      await flush(6_000);
+      expect(fixture.answers).toEqual([]);
+      expect(scrolledTo).toBe(18 + 574 + 120 + 12 - 400);
+      await actRun(() => scrolls.get(topCard().querySelector("[data-scroller]")!)!(scrolledTo!));
+      await flush(1_000);
+      await drag(120);
+      await flush(6_000);
+      expect(fixture.answers).toMatchObject([{ answer: "choice", choiceId: "night" }]);
+    },
+  );
+
+  test("where only words can answer, what the controls say goes with those", async () => {
+    await open("drawn-deposit");
+    await change("deposit", { wordsOnly: true, yesLabel: "Yes" });
+    await tell({ type: "opengeni.card.height", height: 158 });
+    await tell(share("40", "60,000 (40%)"));
+    expect(button("Yes")).toBeUndefined();
+    expect(text()).not.toContain("Goes with");
+    await tap("Your answer");
+    expect(text()).toContain("Goes with your answer: Deposit 60,000 (40%)");
+  });
+
+  test("what stood there when the finger came down is what goes along", async () => {
+    await open("drawn-deposit");
+    await tell(share("30", "45,000 (30%)"));
+    await settled();
+    const finger = (type: string) =>
+      actRun(() => {
+        button("Use this")!.dispatchEvent(new Event(type, { bubbles: true }));
+      });
+    await finger("touchstart");
+    await tell(share("95", "142,500 (95%)"));
+    await finger("touchend");
+    await tapNow("Use this");
+    await flush(6_000);
+    expect(fixture.answers[0]).toMatchObject({
+      fields: { deposit: "30" },
+      fieldsSaid: "Deposit 45,000 (30%)",
+    });
+  });
+
+  test("a press the phone called off is over, and the next one reads the card anew", async () => {
+    await open("drawn-deposit");
+    await tell(share("30", "45,000 (30%)"));
+    await settled();
+    const finger = (type: string) =>
+      actRun(() => {
+        button("Use this")!.dispatchEvent(new Event(type, { bubbles: true }));
+      });
+    await finger("touchstart");
+    await finger("touchcancel");
+    await tell(share("60", "90,000 (60%)"));
+    await flush(1_000);
+    // As a screen reader presses it, without a finger.
+    await tapNow("Use this");
+    await flush(6_000);
+    expect(fixture.answers[0]).toMatchObject({ fields: { deposit: "60" } });
+  });
+
+  test("a long list says how many there are, and opens before they answer", async () => {
+    await open("drawn-deposit");
+    const controls = Array.from({ length: 41 }, (_, at) => ({
+      name: `s${at}`,
+      kind: "text",
+      label: `Supplier ${at + 1}`,
+      value: "x",
+      says: `Offer ${at + 1}`,
+    }));
+    await tell({ type: "opengeni.card.controls", problem: null, controls });
+    expect(button("Show all 41")).toBeUndefined();
+    const heights = (shown: number, whole: number) =>
+      actRun(() => {
+        const words = [...topCard().querySelectorAll("*")].filter(
+          (node) => layouts.has(node) && node.textContent!.startsWith("Goes with"),
+        );
+        const [seen, copy] = [words.at(0)!, words.at(-1)!];
+        expect(copy.closest("[aria-hidden=true]")).toBeTruthy();
+        layouts.get(seen)!({ nativeEvent: { layout: { width: 326, height: shown } } });
+        layouts.get(copy)!({ nativeEvent: { layout: { width: 326, height: whole } } });
+      });
+    await heights(57, 57);
+    expect(button("Show all 41")).toBeUndefined();
+    await heights(57, 475);
+    await tap("Show all 41");
+    const lines = [...topCard().querySelectorAll("*")].filter((node) => !node.children.length);
+    expect(lines.some((node) => node.textContent === "Supplier 41: Offer 41")).toBe(true);
+    await tap("Show less");
+    expect(button("Show all 41")).toBeDefined();
+  });
+
+  test("a control that isn't filled in holds the button and the swipe back, and says why", async () => {
+    await open("drawn-deposit");
+    await tell({ ...share("", ""), problem: "Deposit: Fill this in" });
+    expect(text()).toContain("Deposit: Fill this in");
+    expect(button("Use this")!.disabled).toBe(true);
+    expect(text()).not.toContain("Swipe right for “Use this”");
+    await drag(200);
+    expect(text()).toContain(DEPOSIT);
+    await tap("No deposit");
+    await flush(6_000);
+    expect(fixture.answers[0]).toMatchObject({ answer: "no" });
+    expect(fixture.answers[0]!.fields).toBeUndefined();
+  });
+
+  test("their own words take along what they changed, and say so before they are sent", async () => {
+    await open("drawn-deposit");
+    await tell(share("30", "45,000 (30%)", false));
+    await tap("Say what you want");
+    expect(text()).not.toContain("Goes with your answer");
+    await tell(share("40", "60,000 (40%)"));
+    expect(text()).toContain("Goes with your answer: Deposit 60,000 (40%)");
+    await actRun(() => typed!("Only if they sign this week"));
+    await tap("Send");
+    await flush(6_000);
+    expect(fixture.answers).toEqual([
+      expect.objectContaining({
+        answer: "words",
+        text: "Only if they sign this week",
+        fields: { deposit: "40" },
+        fieldsSaid: "Deposit 60,000 (40%)",
+      }),
+    ]);
+  });
+
+  test("while they write in the page, the buttons make room for the keyboard", async () => {
+    await open("drawn-deposit");
+    await tell(share("30", "45,000 (30%)", false));
+    await tell({ type: "opengeni.card.caret", at: [60, 80] });
+    expect(button("Use this")).toBeDefined();
+    await setKeyboard({ screenY: 508, height: 336 });
+    expect(button("Use this")).toBeUndefined();
+    await setKeyboard(undefined);
+    await tell({ type: "opengeni.card.caret", at: null });
+    expect(button("Use this")!.disabled).toBe(false);
+  });
+
+  test("a finger on a control moves that, and beside it the card", async () => {
+    await open("drawn-deposit");
+    await tell({ type: "opengeni.card.holds", held: [[0, 40, 326, 84], ["no"]] });
+    const fails = (absoluteX: number, absoluteY: number) => {
+      let failed = false;
+      pans.get(topCard())!.onTouchesDown!(
+        { allTouches: [{ absoluteX, absoluteY }] },
+        { fail: () => (failed = true) },
+      );
+      return failed;
+    };
+    expect(fails(200, 260)).toBe(true);
+    expect(fails(200, 300)).toBe(false);
+    expect(fails(200, 210)).toBe(false);
+  });
+
+  test("an ordinary card doesn't look for controls under the finger", async () => {
+    await open("one");
+    expect(pans.get(topCard())!.onTouchesDown).toBeUndefined();
+    expect(pages.size).toBe(0);
+  });
+
+  test("a page that breaks, or never comes, leaves the words and a button that works", async () => {
+    await open("drawn-deposit");
+    await tell({ type: "opengeni.preview.failed", failed: true });
+    expect(topCard().textContent).toContain("I suggest 30%");
+    expect(mounted.container.querySelector("[data-web-view]")).toBeNull();
+    await close();
+
+    await open("drawn-deposit");
+    expect(topCard().textContent).not.toContain("I suggest 30%");
+    await flush(8_000);
+    expect(topCard().textContent).toContain("I suggest 30%");
+    await tap("Use this");
+    await flush(6_000);
+    expect(fixture.answers[0]).toMatchObject({ answer: "yes" });
+    expect(fixture.answers[0]!.fields).toBeUndefined();
+  });
+
+  test("a page that never says what its controls are gives way to the words", async () => {
+    await open("drawn-deposit");
+    await tell({ type: "opengeni.card.height", height: 158 });
+    await flush(1_000);
+    // It has waited long enough to show that it waits.
+    expect(button("Use this")!.disabled).toBe(true);
+    await flush(7_000);
+    expect(topCard().textContent).toContain("I suggest 30%");
+    expect(button("Use this")!.disabled).toBe(false);
+  });
+
+  test("a page the phone ended comes back with what the person had set", async () => {
+    await open("drawn-deposit");
+    await tell(share("40", "60,000 (40%)"));
+    expect(page().html).not.toContain('{"deposit":"40"}');
+    await actRun(() => page().end());
+    expect(page().html).toContain('{"deposit":"40"}');
+    expect(topCard().textContent).not.toContain("I suggest 30%");
+    expect(text()).toContain("Goes with “Use this”: Deposit 60,000 (40%)");
+    // Ended before it said anything, it won't get further the next time either.
+    await actRun(() => page().end());
+    expect(topCard().textContent).toContain("I suggest 30%");
+    await close();
+    // The next time the app starts, it is tried again.
+    await open("drawn-deposit");
+    expect(topCard().textContent).not.toContain("I suggest 30%");
+  });
+
+  test("a slow page shows that it is on its way, also where its room is known", async () => {
+    const spins = () => topCard().querySelector("[data-spinner]") !== null;
+    await open("drawn-deposit");
+    await flush(300);
+    expect(spins()).toBe(true);
+    await tell({ type: "opengeni.card.height", height: 158 });
+    await tell(share("30", "45,000 (30%)", false));
+    expect(spins()).toBe(false);
+    await actRun(() => page().end());
+    expect(spins()).toBe(false);
+    await flush(300);
+    expect(spins()).toBe(true);
+    await tell({ type: "opengeni.card.height", height: 158 });
+    expect(spins()).toBe(false);
+  });
+
+  test("a page that keeps ending gives way to the words", async () => {
+    await open("drawn-deposit");
+    for (let time = 0; time < 3; time++) {
+      await tell(share("30", "45,000 (30%)", false));
+      expect(topCard().textContent).not.toContain("I suggest 30%");
+      await actRun(() => page().end());
+    }
+    expect(topCard().textContent).toContain("I suggest 30%");
+  });
+
+  test("a link in the page opens from a touch, never by itself", async () => {
+    await open("drawn-deposit");
+    await tell(share("30", "45,000 (30%)", false));
+    const go = () => page().go("https://example.com/");
+    expect(go()).toBe(false);
+    await flush(200);
+    expect(links).toEqual([]);
+    const view = mounted.container.querySelector("[data-web-view]")!;
+    // A quick touch is told only after the link asked.
+    expect(go()).toBe(false);
+    await actRun(() => void view.dispatchEvent(new Event("touchend", { bubbles: true })));
+    await flush(200);
+    expect(links).toEqual(["https://example.com/"]);
+    await flush(2_000);
+    go();
+    await flush(200);
+    expect(links).toHaveLength(1);
+  });
+
+  test("a screen reader opens a link in the page, which it never touches", async () => {
+    screenReaderOn = true;
+    try {
+      await open("drawn-deposit");
+      await tell(share("30", "45,000 (30%)", false));
+      page().go("https://example.com/");
+      await flush(200);
+      expect(links).toEqual(["https://example.com/"]);
+    } finally {
+      screenReaderOn = false;
+    }
+  });
+
+  test("an app without a web view shows the words at once", async () => {
+    drawsHtml = false;
+    await open("drawn-deposit");
+    expect(topCard().textContent).toContain("I suggest 30%");
+    expect(button("Use this")!.disabled).toBe(false);
+    await tap("Use this");
+    await flush(6_000);
+    expect(fixture.answers[0]).toMatchObject({ answer: "yes" });
+  });
+
+  test("the next card's page is there before the card is reached", async () => {
+    await open("drawn");
+    expect(topCard().textContent).toContain("Invite these customers");
+    expect(page().html).toContain('name="deposit"');
   });
 });
