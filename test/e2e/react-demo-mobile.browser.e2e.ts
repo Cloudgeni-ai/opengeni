@@ -2,7 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
-import { chromium, type Browser, type Locator, type Page } from "playwright";
+import { chromium, type Browser, type Locator, type Page, type Request } from "playwright";
 import {
   BUILT_WEB_PREVIEW_TIMEOUT_MS,
   startBuiltReactDemo,
@@ -53,7 +53,7 @@ describe("public React demo mobile product acceptance", () => {
       });
       const page = await context.newPage();
       const failures = observePageFailures(page);
-      await page.goto(baseUrl, { waitUntil: "networkidle" });
+      await openHeldDemo(page, baseUrl);
       await page.getByRole("heading", { name: "Opengeni React demo" }).waitFor();
       await page.getByRole("heading", { name: "Staging operations" }).waitFor();
 
@@ -185,12 +185,16 @@ describe("public React demo mobile product acceptance", () => {
     await page.goBack();
     await workspace.waitFor({ state: "hidden" });
 
+    // The rest runs on a chat that stands still, so reloading, going offline and the
+    // accessibility scan never meet a half-played opening.
+    await openHeldDemo(page, baseUrl);
     await workspaceButton.click();
     await workspace.waitFor();
     await page.reload({ waitUntil: "networkidle" });
     await workspace.waitFor();
     await page.keyboard.press("Escape");
     await workspace.waitFor({ state: "hidden" });
+    await heldChatDrawn(page);
     await page.waitForFunction(() => document.activeElement?.textContent?.trim() === "Workspace");
     expect(await workspaceButton.getAttribute("aria-expanded")).toBe("false");
 
@@ -200,6 +204,7 @@ describe("public React demo mobile product acceptance", () => {
     expect(new URL(page.url()).hash).toBe("#fleet");
     await page.goBack();
     await page.getByRole("heading", { name: "Staging operations" }).waitFor();
+    await heldChatDrawn(page);
 
     await page.setViewportSize({ width: 844, height: 390 });
     await expectNoHorizontalOverflow(page);
@@ -222,6 +227,7 @@ describe("public React demo mobile product acceptance", () => {
     expect(await textbox.inputValue()).toBe("Keep the loaded scripted demo usable offline.");
     await expectNoHorizontalOverflow(page);
     await context.setOffline(false);
+    await page.getByText("You're offline").waitFor({ state: "hidden" });
 
     await expectAxeClean(page);
     expect(failures).toEqual([]);
@@ -316,6 +322,25 @@ describe("public React demo mobile product acceptance", () => {
   }, 45_000);
 });
 
+/** Opens the demo with its opening chat held after the first reply, once all of it is drawn. */
+async function openHeldDemo(page: Page, baseUrl: string): Promise<void> {
+  await page.goto(`${baseUrl}/?opening=hold`, { waitUntil: "networkidle" });
+  await heldChatDrawn(page);
+}
+
+async function heldChatDrawn(page: Page): Promise<void> {
+  await waitForBodyText(page, "keep narrating its progress here.", 30_000);
+  // The steps above that reply load their row component on demand.
+  const loading = unfinishedRequests.get(page)!;
+  const deadline = Date.now() + 30_000;
+  while (loading.size > 0) {
+    if (Date.now() > deadline) {
+      throw new Error(`still loading: ${[...loading].map((request) => request.url()).join(", ")}`);
+    }
+    await page.waitForTimeout(25);
+  }
+}
+
 async function openClearConfirmation(page: Page, textbox: Locator): Promise<void> {
   await textbox.fill("/");
   const listbox = page.getByRole("listbox", { name: "Slash commands" });
@@ -377,8 +402,15 @@ async function capture(page: Page, name: string): Promise<void> {
   });
 }
 
+const unfinishedRequests = new WeakMap<Page, Set<Request>>();
+
 function observePageFailures(page: Page): string[] {
   const failures: string[] = [];
+  const unfinished = new Set<Request>();
+  unfinishedRequests.set(page, unfinished);
+  page.on("request", (request) => unfinished.add(request));
+  page.on("requestfinished", (request) => unfinished.delete(request));
+  page.on("requestfailed", (request) => unfinished.delete(request));
   page.on("pageerror", (error) => failures.push(`pageerror:${error.message}`));
   page.on("console", (message) => {
     if (message.type() === "error") failures.push(`console:${message.text()}`);
