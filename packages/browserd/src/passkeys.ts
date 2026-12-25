@@ -34,7 +34,9 @@ export type BrowserPasskeyManagerOptions = {
 };
 
 /** Internal ctap2.1 platform authenticator with resident keys and automatic
- * user presence and verification, as a password manager's passkey provider. */
+ * user presence and verification, as a password manager's passkey provider.
+ * A new passkey registers as backed up, as password managers' own do: a site
+ * may refuse one that says otherwise later, when their apps sign with it. */
 export const VIRTUAL_AUTHENTICATOR_OPTIONS = {
   protocol: "ctap2",
   ctap2Version: "ctap2_1",
@@ -43,6 +45,8 @@ export const VIRTUAL_AUTHENTICATOR_OPTIONS = {
   hasUserVerification: true,
   isUserVerified: true,
   automaticPresenceSimulation: true,
+  defaultBackupEligibility: true,
+  defaultBackupState: true,
 } as const;
 
 /**
@@ -57,6 +61,9 @@ export const VIRTUAL_AUTHENTICATOR_OPTIONS = {
  * does, and a conditional request a page makes anyway stays pending until the
  * page aborts it. A passkey request the page makes in the open, after a
  * "Sign in with a passkey" click, still reaches the authenticator.
+ *
+ * A new passkey uses ES256 whenever the site takes it, also when the site
+ * lists another algorithm first: password managers hold no other kind of key.
  */
 export const PASSKEY_AUTOFILL_WITHDRAWAL_SCRIPT = `(() => {
   const Container = globalThis.CredentialsContainer;
@@ -68,6 +75,21 @@ export const PASSKEY_AUTOFILL_WITHDRAWAL_SCRIPT = `(() => {
     if (signal.aborted) return reject(signal.reason);
     signal.addEventListener("abort", () => reject(signal.reason), { once: true });
   });
+  // The page's own options stay behind the changed list, whatever they are.
+  const over = (object, name, value) =>
+    Object.create(object, { [name]: { value, enumerable: true } });
+  const preferES256 = (options) => {
+    try {
+      const { publicKey } = options;
+      const offered = [...publicKey.pubKeyCredParams];
+      const index = offered.findIndex(({ alg }) => alg === -7);
+      if (index < 1) return options;
+      offered.unshift(...offered.splice(index, 1));
+      return over(options, "publicKey", over(publicKey, "pubKeyCredParams", offered));
+    } catch {
+      return options;
+    }
+  };
   for (const name of ["get", "create"]) {
     const original = Container.prototype[name];
     if (typeof original !== "function") continue;
@@ -75,8 +97,9 @@ export const PASSKEY_AUTOFILL_WITHDRAWAL_SCRIPT = `(() => {
       configurable: true,
       writable: true,
       value: { [name](options) {
-        return options && options.mediation === "conditional"
-          ? unanswered(options)
+        if (options && options.mediation === "conditional") return unanswered(options);
+        return name === "create" && arguments.length > 0
+          ? original.call(this, preferES256(options))
           : original.apply(this, arguments);
       } }[name],
     });
@@ -537,7 +560,9 @@ export class BrowserPasskeyManager {
               ? { userHandle: standardBase64(material.userHandle) }
               : {}),
             signCount: material.signCount,
-            ...backupFlags(material),
+            // Left out, they would take the authenticator's default for new ones.
+            backupEligibility: material.backupEligibility ?? false,
+            backupState: material.backupState ?? false,
             ...(material.userName !== null ? { userName: material.userName } : {}),
             ...(material.userDisplayName !== null
               ? { userDisplayName: material.userDisplayName }

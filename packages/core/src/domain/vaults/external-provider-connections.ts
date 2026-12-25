@@ -345,6 +345,12 @@ export function bindVaultProviderAuthority(
             provider.readPasskeys!(await context(ctx), vaultId, itemId),
         }
       : {}),
+    ...(provider.savePasskey
+      ? {
+          savePasskey: async (ctx, vaultId, value) =>
+            provider.savePasskey!(await context(ctx), vaultId, value),
+        }
+      : {}),
     ...(provider.updatePasskeySignCount
       ? {
           updatePasskeySignCount: async (ctx, vaultId, itemId, update) =>

@@ -155,6 +155,9 @@ test("installs one ctap2.1 internal authenticator per tab holding the desired se
     privateKey: "cHJpdmF0ZS1rZXktMQ==",
     userHandle: "dXNlci0x",
     signCount: 4,
+    // Said even when unknown: left out, a new passkey's default would apply.
+    backupEligibility: false,
+    backupState: false,
     userName: "alice",
     userDisplayName: "Alice",
   });
@@ -316,6 +319,29 @@ test("the withdrawal reports no passkey autofill and leaves conditional requests
   await Bun.sleep(0);
   expect(settled).toBe("rejected:AbortError");
   expect(answered).toEqual(["get:optional", "create:required"]);
+});
+
+test("a new passkey uses ES256 wherever the site takes it", async () => {
+  const asked: Array<{ alg: number }[] | undefined> = [];
+  class Container {
+    get() {}
+    create(options: { publicKey: { challenge: string; pubKeyCredParams?: { alg: number }[] } }) {
+      expect(options.publicKey.challenge).toBe("challenge");
+      asked.push(options.publicKey.pubKeyCredParams);
+    }
+  }
+  const scope = { CredentialsContainer: Container, PublicKeyCredential: {} };
+  new Function("globalThis", PASSKEY_AUTOFILL_WITHDRAWAL_SCRIPT)(scope);
+  const create = (algs?: number[]) => {
+    const pubKeyCredParams = algs?.map((alg) => ({ alg }));
+    const publicKey = { challenge: "challenge", ...(pubKeyCredParams ? { pubKeyCredParams } : {}) };
+    new Container().create(Object.freeze({ publicKey: Object.freeze(publicKey) }));
+    return asked.at(-1)?.map(({ alg }) => alg);
+  };
+  expect(create([-257, -8, -7])).toEqual([-7, -257, -8]);
+  expect(create([-7, -257])).toEqual([-7, -257]);
+  expect(create([-257, -8])).toEqual([-257, -8]);
+  expect(create()).toBeUndefined();
 });
 
 test("reports a page registration, shares it with every tab and keeps it until acknowledged", async () => {

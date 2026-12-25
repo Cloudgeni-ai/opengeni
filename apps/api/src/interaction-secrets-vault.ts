@@ -7,6 +7,7 @@
  */
 import {
   createProviderCallBudget,
+  cutText,
   type ProviderPasskey,
   type VaultProviderRegistry,
 } from "@opengeni/vaults";
@@ -14,12 +15,19 @@ import {
   type BrowserPasskeyCredential,
   type BrowserPasskeyCredentialMaterial,
   PASSKEY_FIELD_NAMES,
+  PASSKEY_WHY_HERE_FIELD,
   type SecretPrincipal,
   type SecretResolver,
   secretNameKey,
 } from "@opengeni/contracts";
-import { createSecretResolver, createVaultService, type VaultService } from "@opengeni/core";
 import {
+  createSecretResolver,
+  createVaultService,
+  toVaultItem,
+  type VaultService,
+} from "@opengeni/core";
+import {
+  archiveVaultItem,
   type Database,
   decryptEnvironmentValue,
   getProviderVaultItemRef,
@@ -153,6 +161,29 @@ export function passkeyItemName(credential: BrowserPasskeyCredentialMaterial): s
   return safeName(
     user ? `${credential.rpId} passkey for ${user}` : `${credential.rpId} passkey`,
   ).slice(0, 180);
+}
+
+/** What the acting agent is told, once, about a passkey kept outside the chosen vault. */
+export function passkeyKeptHereNotice(input: {
+  rpId: string;
+  item: string;
+  vault: string;
+  whyHere: string;
+}): string {
+  return `The passkey just registered for ${input.rpId} is saved as "${input.item}" in ${input.vault}. ${input.whyHere} It works in this browser as it is. Tell the person where it is; secret_move moves it once that vault can take it.`;
+}
+
+const WHY_HERE_MAX_CHARS = 400;
+
+function passkeyWebsites(credential: { rpId: string }, origin: string | null): string[] {
+  return [origin ?? `https://${credential.rpId}`];
+}
+
+function whyHereText(vaultName: string, reason: string): string {
+  return cutText(
+    `New secrets go to ${vaultName}, but it didn't take this passkey: ${reason}.`,
+    WHY_HERE_MAX_CHARS,
+  );
 }
 
 /** base64url without padding, whichever base64 spelling came in. */
@@ -595,6 +626,66 @@ export function createVaultInteractionSecretsPort(deps: {
     return { credentials, tag: complete ? source.tag : null };
   }
 
+  /**
+   * Put a passkey that is safe in Private in the vault the person chose, and
+   * let go of the Private copy only once the other has been read back. Whatever
+   * stops it halfway, a turn that ends included, leaves the Private copy: two
+   * copies can be tidied, a lost passkey can't. Answers with the item it is on;
+   * null while the chosen vault's new item is not listed yet.
+   */
+  async function moveToChosenVault(
+    principal: AttemptSecretPrincipal,
+    input: {
+      credential: BrowserPasskeyCredentialMaterial;
+      origin: string | null;
+      itemId: string;
+      name: string;
+    },
+  ): Promise<string | null> {
+    const { credential, itemId } = input;
+    let copied = false;
+    try {
+      const registry = await providerRegistry(principal);
+      if (!registry) return itemId;
+      const chosen = await createVaultService({
+        db: deps.db,
+        encryptionKey,
+        providers: registry,
+      }).savePasskeyInChosenVault(principal, {
+        passkey: credential,
+        name: passkeyItemName(credential),
+        websites: passkeyWebsites(credential, input.origin),
+        // The browser is about to be given its passkeys anew, and would
+        // lose this one while the site may still ask for it.
+        unusableHere: async () =>
+          (await secretsEnabled(principal))
+            ? null
+            : "this chat may not use secrets from password managers",
+      });
+      if (chosen.status === "not_chosen") return itemId;
+      if (chosen.status === "saved") {
+        copied = true;
+        await archiveVaultItem(deps.db, context(principal), { itemId });
+        return chosen.itemId;
+      }
+      const whyHere = whyHereText(chosen.vaultName, chosen.reason);
+      deps.log?.("browser.passkey.kept_here", { rpId: credential.rpId, whyHere });
+      await vaults().saveForAgent(principal, {
+        item: input.name,
+        type: "passkey",
+        fields: [{ name: PASSKEY_WHY_HERE_FIELD, kind: "text", value: whyHere }],
+        mode: "update",
+      });
+    } catch (error) {
+      deps.log?.("browser.passkey.move_unfinished", {
+        itemId,
+        copied,
+        message: errorMessage(error),
+      });
+    }
+    return itemId;
+  }
+
   const passkeys: InteractionPasskeyStore = {
     async lease(principal, holder, ttlSeconds) {
       const { credentials } = await leaseUnlessHeld(principal, holder, ttlSeconds, null);
@@ -602,6 +693,8 @@ export function createVaultInteractionSecretsPort(deps: {
     },
     leaseUnlessHeld,
     async saveRegistered(principal, { credential, origin }) {
+      // First where nothing but our own database is needed: the site already
+      // counts on this passkey, and the turn may end while a vault is slow.
       const fields = [
         { name: "rpId", kind: "text" as const, value: credential.rpId },
         { name: "credentialId", kind: "text" as const, value: credential.credentialId },
@@ -625,7 +718,7 @@ export function createVaultInteractionSecretsPort(deps: {
           saved = await vaults().saveForAgent(principal, {
             item: safeName(item),
             type: "passkey",
-            websites: origin ? [origin] : [`https://${credential.rpId}`],
+            websites: passkeyWebsites(credential, origin),
             fields,
             mode: "create",
           });
@@ -642,7 +735,39 @@ export function createVaultInteractionSecretsPort(deps: {
           count: credential.signCount,
         });
       }
-      return { itemId: saved.item.id };
+      const { id: itemId, name } = saved.item;
+      return { itemId: await moveToChosenVault(principal, { credential, origin, itemId, name }) };
+    },
+    async finishRegistered(principal, { credential, origin, itemId }) {
+      const row = await getVaultItem(deps.db, context(principal), { itemId });
+      if (
+        row.vaultSource !== "opengeni" ||
+        row.type !== "passkey" ||
+        toVaultItem(row, encryptionKey).passkey?.whyHere
+      ) {
+        return { itemId };
+      }
+      const signCount = Math.max(credential.signCount, row.passkeySignCount ?? 0);
+      return {
+        itemId: await moveToChosenVault(principal, {
+          credential: { ...credential, signCount },
+          origin,
+          itemId,
+          name: row.name,
+        }),
+      };
+    },
+    async keptHereNotice(principal, itemId) {
+      const row = await getVaultItem(deps.db, context(principal), { itemId });
+      const { passkey } = toVaultItem(row, encryptionKey);
+      return passkey?.whyHere
+        ? passkeyKeptHereNotice({
+            rpId: passkey.rpId,
+            item: row.name,
+            vault: row.vaultName,
+            whyHere: passkey.whyHere,
+          })
+        : null;
     },
     async updateSignCount(principal, itemId, signCount, credentialId) {
       await updatePasskeySignCount(deps.db, context(principal), { itemId, count: signCount });

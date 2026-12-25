@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   createProviderCallBudget,
   generateSshKeyPair,
+  type ProviderPasskey,
   type VaultProviderContext,
 } from "@opengeni/vaults";
 import { runVaultProviderContractSuite } from "@opengeni/vaults/testing";
@@ -227,6 +228,73 @@ if (live) {
       );
       expect(listed?.type).toBe("ssh_key");
       await bitwarden.archiveItem(context(), PERSONAL_VAULT_ID, created.externalItemId);
+    }, 60_000);
+
+    test("keeps a new passkey on the login it belongs to, else on a new login", async () => {
+      const bitwarden = await provider();
+      const site = `${crypto.randomUUID().slice(0, 8)}.example.test`;
+      const passkey = async (userName: string): Promise<ProviderPasskey> => {
+        const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
+          "sign",
+          "verify",
+        ]);
+        const privateKey = await crypto.subtle.exportKey("pkcs8", pair.privateKey);
+        return {
+          credentialId: Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString(
+            "base64url",
+          ),
+          rpId: site,
+          userHandle: Buffer.from(crypto.randomUUID()).toString("base64url"),
+          userName,
+          userDisplayName: "Test Person",
+          privateKey: Buffer.from(privateKey).toString("base64url"),
+          signCount: 7,
+          backupEligibility: true,
+          backupState: true,
+        };
+      };
+      const login = await bitwarden.writeItem(context(), PERSONAL_VAULT_ID, {
+        name: `ogtest-passkey-${site}`,
+        type: "login",
+        websites: [`https://${site}`],
+        fields: [
+          { name: "username", kind: "text", value: "alice" },
+          { name: "password", kind: "concealed", value: "p" },
+        ],
+      });
+      const saved: string[] = [];
+      for (const userName of ["alice", "bob"]) {
+        const made = await passkey(userName);
+        const input = { passkey: made, name: `ogtest-passkey-${userName}`, websites: [site] };
+        const { externalItemId } = await bitwarden.savePasskey!(
+          context(),
+          PERSONAL_VAULT_ID,
+          input,
+        );
+        saved.push(externalItemId);
+        const read = async () =>
+          await bitwarden.readPasskeys!(context(), PERSONAL_VAULT_ID, externalItemId);
+        expect(await read()).toEqual([made]);
+        // Again, as after an unknown outcome: no second copy.
+        expect(await bitwarden.savePasskey!(context(), PERSONAL_VAULT_ID, input)).toEqual({
+          externalItemId,
+        });
+        await bitwarden.updatePasskeySignCount!(context(), PERSONAL_VAULT_ID, externalItemId, {
+          credentialId: made.credentialId,
+          signCount: 8,
+        });
+        expect(await read()).toEqual([{ ...made, signCount: 8 }]);
+      }
+      expect(saved[0]).toBe(login.externalItemId);
+      expect(saved[1]).not.toBe(login.externalItemId);
+      const [password] = await bitwarden.readFields(
+        context(),
+        PERSONAL_VAULT_ID,
+        login.externalItemId,
+        ["login.password"],
+      );
+      expect(password!.material).toEqual({ type: "text", value: "p" });
+      for (const id of saved) await bitwarden.archiveItem(context(), PERSONAL_VAULT_ID, id);
     }, 60_000);
 
     test("creates API keys and files that read back as their own types; adds, replaces and removes attachments", async () => {

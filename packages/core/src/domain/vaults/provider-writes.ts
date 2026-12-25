@@ -509,7 +509,7 @@ async function providerFieldValues(
   return writes;
 }
 
-function providerFailure(error: unknown): never {
+export function providerFailure(error: unknown): never {
   if (isVaultProviderError(error)) {
     throw new VaultError(vaultErrorCodeForProvider(error.code, "write"), error.message, {
       ...(error.retryAfterMs ? { retryAfterMs: error.retryAfterMs } : {}),
@@ -525,7 +525,7 @@ function providerFailure(error: unknown): never {
  * mutation is not retried. It may have been applied, so the vault is read again
  * before the caller hears that.
  */
-async function mutationFailure(
+export async function mutationFailure(
   deps: ProviderWriteDeps,
   vault: VaultRow,
   error: unknown,
@@ -542,7 +542,10 @@ async function mutationFailure(
   );
 }
 
-async function providerFor(deps: ProviderWriteDeps, vault: VaultRow): Promise<VaultProvider> {
+export async function providerFor(
+  deps: ProviderWriteDeps,
+  vault: VaultRow,
+): Promise<VaultProvider> {
   try {
     return await deps.providers.forVault({
       source: vault.source,
@@ -553,7 +556,7 @@ async function providerFor(deps: ProviderWriteDeps, vault: VaultRow): Promise<Va
   }
 }
 
-function mutationContext(deps: ProviderWriteDeps, vault: VaultRow): VaultProviderContext {
+export function mutationContext(deps: ProviderWriteDeps, vault: VaultRow): VaultProviderContext {
   return {
     connectionId: vault.providerConnectionId,
     budget: deps.budget ?? { take() {} },
@@ -593,7 +596,7 @@ async function refreshAfterWrite(
   }
 }
 
-async function refreshAndFind(
+export async function refreshAndFind(
   deps: ProviderWriteDeps,
   vault: VaultRow,
   providerItemRef: string,

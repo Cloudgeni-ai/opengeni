@@ -5,6 +5,7 @@
  */
 import {
   formatSecretReference,
+  PASSKEY_WHY_HERE_FIELD,
   secretNameKey,
   weakerArchiveKind,
   VaultProviderOperations,
@@ -285,6 +286,7 @@ export function toVaultItem(row: VaultItemRow, key: Uint8Array | null): VaultIte
     const field = row.fields.find((candidate) => secretNameKey(candidate.name) === name);
     return field ? decryptOrNull(key, field.valueEncrypted) : null;
   };
+  const whyHere = textField(secretNameKey(PASSKEY_WHY_HERE_FIELD));
   const credentialId = row.type === "passkey" ? (textField("credentialid") ?? "") : "";
   const providerPasskey = row.type === "passkey" ? null : (row.providerPasskeys?.[0] ?? null);
   return {
@@ -299,6 +301,7 @@ export function toVaultItem(row: VaultItemRow, key: Uint8Array | null): VaultIte
             signCount: Number(row.passkeySignCount ?? 0),
             leasedUntil: row.passkeyLeasedUntil,
             lastUsedAt: row.lastUsedAt,
+            ...(whyHere ? { whyHere } : {}),
           }
         : providerPasskey
           ? {
