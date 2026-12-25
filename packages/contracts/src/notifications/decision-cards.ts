@@ -2,6 +2,7 @@ import { z } from "zod";
 import * as primitives from "../primitives";
 import { SessionAvatar } from "../bots";
 import { defineSchema } from "../define-schema";
+import { HumanInputQuestionKind, HumanInputResponse } from "../sessions/human-input";
 
 // Decision cards (docs/decision-cards.md): what agents need a person for, as
 // one ordered stack across chats. A card is posted by an agent in its own
@@ -362,12 +363,60 @@ export const DecisionCard = /* @__PURE__ */ defineSchema(() =>
 
 export type DecisionCard = z.infer<typeof DecisionCard>;
 
+/** Only what puts an answer in words; the rest of a question stays in its chat. */
+const AnsweredQuestion = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    id: primitives.string,
+    // Lazy, since that module needs the priorities above.
+    kind: z.lazy(() => HumanInputQuestionKind),
+    required: primitives.boolean,
+    validation: z.object({ minSelections: z.number().nullable().optional() }).nullable(),
+    options: z.array(z.object({ id: primitives.string, label: primitives.string })),
+  }),
+);
+
+/** What the person answered to a question or an approval, for the app to put in their language. */
+export const DecisionCardRequestAnswer = /* @__PURE__ */ defineSchema(() =>
+  z.union([
+    z.object({ questions: z.array(AnsweredQuestion), response: z.lazy(() => HumanInputResponse) }),
+    z.object({
+      decision: z.enum(["approve", "reject"]),
+      /** What was approved is the person's own version, not the agent's. */
+      edited: z.literal(true).optional(),
+    }),
+  ]),
+);
+
+export type DecisionCardRequestAnswer = z.infer<typeof DecisionCardRequestAnswer>;
+
+/** A question or an approval the person answered themselves lately, wherever they did it. */
+export const AnsweredDecisionCardRequest = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    workspaceId: primitives.uuid,
+    sessionId: primitives.uuid,
+    sessionTitle: primitives.nullableString,
+    sessionAvatar: SessionAvatar.nullable(),
+    agentId: primitives.nullableUuid,
+    kind: z.enum(["question", "approval"]),
+    /** The question's or approval's id. */
+    sourceKey: primitives.string,
+    title: primitives.string,
+    answer: DecisionCardRequestAnswer,
+    createdAt: primitives.string,
+    answeredAt: primitives.string,
+  }),
+);
+
+export type AnsweredDecisionCardRequest = z.infer<typeof AnsweredDecisionCardRequest>;
+
 /** The person's stack: waiting cards first, in order, then the rest, newest first. */
 export const ListDecisionCardsResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({
     /** Whether any workspace the person can read has decision cards turned on. */
     enabled: primitives.boolean,
     cards: z.array(DecisionCard),
+    /** Only to look back on, newest first, for a client that asks for requests. */
+    answered: z.array(AnsweredDecisionCardRequest).optional(),
   }),
 );
 

@@ -1595,6 +1595,13 @@ describe("questions and approvals in the stack on a phone", () => {
     expect(store.getSnapshot()).toMatchObject({ only: null, elsewhere: 0 });
   });
 
+  test("what was answered before the app opened is under Earlier", async () => {
+    await open("everything");
+    await tap(`${store.getSnapshot().waiting.length} cards are waiting. Show all cards`);
+    expect(text()).toContain("Which room should I book for the birthday?");
+    expect(text()).toContain("You: The garden room, 24 people, with a table for the cake");
+  });
+
   test("something pressing is told about without taking the screen", async () => {
     await open("everything");
     const before = store.getSnapshot().current!.id;

@@ -2044,6 +2044,101 @@ describe("questions and approvals in the stack", () => {
     }
   });
 
+  test("what the person answered themselves stays to look back on, for them alone", async () => {
+    const { ada, bea, http, agent } = await team();
+    const answered = async (subjectId = ada, query = "?requests=true") =>
+      (await http(subjectId, "GET", `/v1/decision-cards${query}`)).json.answered as
+        | Record<string, any>[]
+        | undefined;
+    expect(await answered()).toEqual([]);
+    const [asks, buys, other] = [await agent(), await agent(), await agent()];
+    const send = async (
+      of: { workspaceId: string; session: { id: string } },
+      event: Record<string, unknown>,
+    ) => {
+      const path = `/v1/workspaces/${of.workspaceId}/sessions/${of.session.id}/events`;
+      expect((await http(ada, "POST", path, event)).status).toBeLessThan(300);
+    };
+    const questionId = await asks.pause({ question: "Which box?" });
+    await buys.pause({ approvals: ["call-mail"] });
+    // A connected app's action, which is where the chat keeps who decided.
+    await shared!.admin`
+      insert into connector_action_requests
+        (account_id, workspace_id, session_id, turn_id, creation_attempt_id,
+         creation_execution_generation, approval_id, initiator_kind, initiator_subject_id,
+         connection_id, server_id, tool_name, action_name, policy_source, policy_decision,
+         action_fingerprint, status)
+      select account_id, workspace_id, session_id, turn_id, id, execution_generation,
+        'call-mail', 'subject', ${ada}, 'session-mcp:gmail:hash', 'gmail', 'send_email',
+        'send_email', 'default', 'ask', ${"f".repeat(64)}, 'pending'
+      from session_turn_attempts where turn_id = ${buys.turnId}`;
+    expect(await answered()).toEqual([]);
+    const response = { outcome: "answered", answers: [{ questionId: "box", values: ["l"] }] };
+    await send(asks, {
+      type: "user.humanInputResponse",
+      payload: { requestId: questionId, response },
+    });
+    await send(buys, {
+      type: "user.approvalDecision",
+      payload: { approvalId: "call-mail", decision: "approve" },
+    });
+
+    const [mail, box, ...rest] = (await answered())!;
+    expect(rest).toEqual([]);
+    expect(mail).toMatchObject({
+      sessionId: buys.session.id,
+      kind: "approval",
+      sourceKey: "call-mail",
+      title: "Send email",
+      answer: { decision: "approve" },
+    });
+    expect(box).toMatchObject({
+      workspaceId: asks.workspaceId,
+      sessionId: asks.session.id,
+      kind: "question",
+      sourceKey: questionId,
+      title: "Which box?",
+      answer: {
+        response,
+        questions: [
+          {
+            id: "box",
+            kind: "single_select",
+            required: true,
+            validation: null,
+            options: [
+              { id: "s", label: "Small box" },
+              { id: "l", label: "Large box" },
+            ],
+          },
+        ],
+      },
+    });
+    // An older app isn't told, and a teammate only of what they answered.
+    expect(await answered(ada, "")).toBeUndefined();
+    expect(await answered(bea)).toEqual([]);
+
+    // What somebody else answered, what ran out, and what is long ago.
+    const theirs = await other.pause({ question: "Which day?" });
+    await send(other, {
+      type: "user.humanInputResponse",
+      payload: { requestId: theirs, response },
+    });
+    expect(await answered()).toHaveLength(3);
+    const now = async (set: Record<string, unknown>) => {
+      await shared!.admin`update session_human_input_requests set ${shared!.admin(set)}
+        where id = ${theirs}`;
+      return (await answered())!.length;
+    };
+    expect(await now({ responded_by: `agent_attempt:${crypto.randomUUID()}` })).toBe(2);
+    expect(
+      await now({ responded_by: ada, responded_at: new Date(Date.now() - 49 * 3_600_000) }),
+    ).toBe(2);
+    expect(await now({ responded_at: new Date() })).toBe(3);
+    await shared!.admin`update sessions set archived_at = now() where id = ${other.session.id}`;
+    expect(await answered()).toHaveLength(2);
+  });
+
   test("the person moves one and puts one away; an agent never undoes that", async () => {
     const { ada, bea, http, agent, wholeStack } = await team();
     const [first, second] = [await agent(), await agent()];

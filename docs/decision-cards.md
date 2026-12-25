@@ -369,8 +369,15 @@ The app reads the rest where the chat reads it: the question from
 the frame, the order and Undo; the middle and the buttons are the same component
 as in the chat, so the two never say different things. An item leaves the stack
 when its record settles, whoever settled it and wherever: app, chat, Slack, a
-phone notification, voice or expiry. Only what still waits is listed; the app
-keeps what it saw settle under Earlier until it reads the list again.
+phone notification, voice or expiry.
+
+What the person answered themselves stays under Earlier for 48 hours, as cards do,
+also after the app starts again and wherever they answered: the response has it in
+`answered`, a list of its own that nothing can be answered from
+(`packages/db/src/decision-cards/answered.ts`). It carries the answer, and the app
+words it, so it reads the same in every language. An approval is there only when
+the chat records who decided it, which it does for tool calls through a connection,
+such as those of connected apps; the rest are under Earlier until the app is closed.
 
 A chat that has another item in the stack doesn't show its paused goal as well.
 

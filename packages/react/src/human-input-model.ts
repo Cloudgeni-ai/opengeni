@@ -285,14 +285,16 @@ export function emptyDraft(): HumanInputAnswerDraft {
 }
 
 /** Several may be picked, and none has to be: picking none is an answer too. */
-const takesNone = (question: HumanInputQuestion): boolean =>
+const takesNone = (
+  question: Pick<HumanInputQuestion, "kind" | "required" | "validation">,
+): boolean =>
   question.kind === "multi_select" &&
   !question.required &&
   !((question.validation?.minSelections ?? 0) > 0);
 
 /** Whether an answer without anything in it says "none of these" to the only question. */
 export function humanInputSaysNone(
-  questions: readonly HumanInputQuestion[],
+  questions: readonly Pick<HumanInputQuestion, "id" | "kind" | "required" | "validation">[],
   drafts: Record<string, HumanInputAnswerDraft> = {},
 ): boolean {
   const [only] = questions;

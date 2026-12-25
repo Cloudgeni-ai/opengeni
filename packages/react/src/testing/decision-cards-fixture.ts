@@ -9,6 +9,7 @@ import {
   toolReviewDetails,
   toolReviewFields,
   type AnswerDecisionCardRequest,
+  type AnsweredDecisionCardRequest,
   type DecisionCard,
   type HumanInputQuestion,
   type OpenGeniClient,
@@ -582,6 +583,53 @@ const requests: Record<string, () => DecisionCard> = {
     ),
 };
 
+/** What the person answered in chats before the app was opened. */
+const answeredInChats = (): AnsweredDecisionCardRequest[] => [
+  {
+    workspaceId: "fixture-work",
+    sessionId: "answered-mail",
+    sessionTitle: "Hosting offer",
+    sessionAvatar: { kind: "icon", icon: "mail", hue: 45 },
+    agentId: null,
+    kind: "approval",
+    sourceKey: "call-mail",
+    title: "Send email to jonas.lie@example.org",
+    answer: { decision: "approve" },
+    createdAt: new Date(Date.now() - 2 * HOUR).toISOString(),
+    answeredAt: new Date(Date.now() - HOUR).toISOString(),
+  },
+  {
+    workspaceId: "fixture-home",
+    sessionId: "answered-room",
+    sessionTitle: "Birthday on Saturday",
+    sessionAvatar: { kind: "icon", icon: "calendar-clock", hue: 320 },
+    agentId: null,
+    kind: "question",
+    sourceKey: "asked-room",
+    title: "Which room should I book for the birthday?",
+    answer: {
+      questions: [
+        {
+          id: "room",
+          kind: "single_select",
+          required: true,
+          validation: null,
+          options: [
+            { id: "garden", label: "The garden room, 24 people" },
+            { id: "hall", label: "The hall, 60 people" },
+          ],
+        },
+      ],
+      response: {
+        outcome: "answered",
+        answers: [{ questionId: "room", values: ["garden"], other: "with a table for the cake" }],
+      },
+    },
+    createdAt: new Date(Date.now() - 6 * HOUR).toISOString(),
+    answeredAt: new Date(Date.now() - 5 * HOUR).toISOString(),
+  },
+];
+
 const assumed = (): DecisionCard =>
   sample({
     id: "assumed",
@@ -951,7 +999,11 @@ export function createDecisionCardsFixture(options: {
       // The first read works, so there is something to answer without a connection.
       if (!online && !firstRead) throw offline();
       firstRead = false;
-      return { enabled: true, cards };
+      return {
+        enabled: true,
+        cards,
+        ...(scenario === "everything" ? { answered: answeredInChats() } : {}),
+      };
     },
     answerDecisionCard: async (target, request) => {
       await wait(300);

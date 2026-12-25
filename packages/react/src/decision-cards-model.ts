@@ -5,6 +5,7 @@
 import {
   OpenGeniApiError,
   type AnswerDecisionCardRequest,
+  type AnsweredDecisionCardRequest,
   type DecisionCard,
   type DecisionCardAnswer,
   type DecisionCardConflict,
@@ -275,7 +276,57 @@ function compareInStack(a: DecisionCard, b: DecisionCard): number {
 }
 
 /** The server's list, before what happened on this device. */
-type Loaded = { enabled: boolean; cards: readonly DecisionCard[] };
+type Loaded = {
+  enabled: boolean;
+  cards: readonly DecisionCard[];
+  /** Questions and approvals the person answered lately, wherever they did. */
+  answered: readonly AnsweredDecisionCardRequest[];
+};
+
+/** As a row to look back on. Its words come from the answer itself, in the reader's language. */
+function answeredCard(
+  { kind, sourceKey, answer: _answer, answeredAt, ...each }: AnsweredDecisionCardRequest,
+  subjectId: string,
+): DecisionCard {
+  const id = `${each.sessionId}:${sourceKey}`;
+  return {
+    ...each,
+    id,
+    kind: "decision",
+    body: "",
+    ifYouWait: null,
+    suggestion: null,
+    facts: [],
+    draft: null,
+    pictures: [],
+    choices: [],
+    suggestedChoiceId: null,
+    link: null,
+    yesLabel: "",
+    noLabel: null,
+    changed: null,
+    decideBy: null,
+    state: "done",
+    revision: 1,
+    awayUntil: null,
+    failed: false,
+    request: { kind, sourceKey, round: null },
+    answers: [
+      {
+        id,
+        revision: 1,
+        by: { subjectId, label: "" },
+        agentSessionId: null,
+        answer: "words",
+        choiceId: null,
+        said: "",
+        createdAt: answeredAt,
+      },
+    ],
+    eventSequence: null,
+    updatedAt: answeredAt,
+  };
+}
 
 type StoredMoves = {
   version: 1;
@@ -558,6 +609,21 @@ export class DecisionStackStore {
       }
     }
     for (const card of this.answered.values()) if (inView(card)) settled.unshift(card);
+    const given = new Map(this.given);
+    for (const each of this.loaded?.answered ?? []) {
+      // What was answered here is already in the list, in the words it was answered with.
+      const here = [...this.answered.values()].some(
+        ({ request, sessionId }) =>
+          sessionId === each.sessionId &&
+          request?.kind === each.kind &&
+          request.sourceKey === each.sourceKey,
+      );
+      const card = answeredCard(each, this.options.subjectId);
+      if (here || !inView(card)) continue;
+      settled.push(card);
+      given.set(card.id, each.answer);
+    }
+    settled.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
     const answeredAt = (card: DecisionCard) => Date.parse(card.answers.at(-1)!.createdAt);
     forYou.sort((a, b) => answeredAt(b) - answeredAt(a));
     away.sort((a, b) => (a.awayUntil ?? "").localeCompare(b.awayUntil ?? ""));
@@ -606,7 +672,7 @@ export class DecisionStackStore {
       picks: this.picks,
       notice: this.notice,
       lost: this.lost,
-      given: this.given,
+      given,
     };
   }
 
@@ -723,13 +789,17 @@ export class DecisionStackStore {
     this.readAgain = false;
     const read = ++this.reads;
     try {
-      const { enabled, cards } = await this.options.client.listDecisionCards({
+      const { answered, cards, enabled } = await this.options.client.listDecisionCards({
         requests: true,
       });
       if (this.outdated(read)) return;
       const shown = this.getSnapshot().current;
       const before = this.loaded;
-      this.loaded = { enabled: enabled === true, cards: Array.isArray(cards) ? cards : [] };
+      this.loaded = {
+        enabled: enabled === true,
+        cards: Array.isArray(cards) ? cards : [],
+        answered: answered ?? [],
+      };
       this.remember(this.loaded.enabled);
       this.error = null;
       this.noteRequests(this.loaded.cards);
@@ -741,7 +811,7 @@ export class DecisionStackStore {
       if (this.outdated(read)) return;
       // A server from before decision cards has none.
       if (error instanceof OpenGeniApiError && error.status === 404) {
-        this.loaded = { enabled: false, cards: [] };
+        this.loaded = { enabled: false, cards: [], answered: [] };
         this.remember(false);
         this.error = null;
       } else this.error = error;
@@ -1179,9 +1249,9 @@ export class DecisionStackStore {
     this.reads += 1;
     // Before the first read there is no stack to put it in; that read brings it.
     if (!this.loaded) return;
-    const { enabled, cards } = this.loaded;
+    const { cards } = this.loaded;
     this.loaded = {
-      enabled,
+      ...this.loaded,
       cards: cards.some((each) => each.id === card.id)
         ? cards.map((each) => (each.id === card.id ? card : each))
         : [...cards, card],
