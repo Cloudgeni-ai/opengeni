@@ -29,7 +29,7 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::fleet::{Admission, Freezes, LeaseGate};
 use crate::guest_ports::{self, Activity, GuestPort, Listeners};
-use crate::layout::{Images, Paths};
+use crate::layout::{Copying, Images, Paths};
 use crate::net::Networks;
 use crate::observe::{Observer, TraceContext};
 use crate::pool::{Built, Held, Lender, Loaning, Pool, Shape, Sources, Template, Uses};
@@ -49,6 +49,7 @@ mod config;
 mod disk;
 mod disk_meter;
 mod fetch;
+mod first_files;
 mod going_down;
 mod grow;
 mod handle;
@@ -258,17 +259,6 @@ impl From<Missing> for HostError {
 
 type Reply<T> = oneshot::Sender<Result<T, HostError>>;
 
-/// Copies of guest memory one save may write at most on the filesystem
-/// holding `root`: one where files share extents, otherwise two, since
-/// the merged image is then a whole new copy.
-fn save_copies(root: &std::path::Path) -> Result<u64, HostError> {
-    match crate::layout::shares_extents(root) {
-        Ok(true) => Ok(1),
-        Ok(false) => Ok(2),
-        Err(error) => Err(HostError::Io(format!("probing the state root: {error}"))),
-    }
-}
-
 /// The bytes the filesystem holding `root` allocates at a time, which
 /// sparse copies onto it are booked in; refused on a filesystem where
 /// that bounds nothing.
@@ -282,6 +272,7 @@ fn shortage(resource: Resource) -> &'static str {
     match resource {
         Resource::Memory => "bytes of memory reserved",
         Resource::Disk => "bytes of local disk booked",
+        Resource::LateCheckpoint => "bytes of local disk booked besides a late checkpoint's",
         Resource::Inodes => "local disk inodes booked",
         Resource::Cpu => "millicores of processor time reserved",
     }
@@ -375,6 +366,10 @@ enum Command {
         before: Option<ImageId>,
         reply: Reply<()>,
     },
+    /// See [`crate::protocol::Request::Stay`].
+    Stay {
+        reply: Reply<()>,
+    },
     /// A named hold from the API, with an optional expiry.
     Hold {
         id: Id,
@@ -451,6 +446,9 @@ enum Event<V> {
         /// ordinal taken, until removing it again deletes the rest.
         left: Option<String>,
     },
+    /// A create's disk could not be cloned, and what was made of it is
+    /// gone (see [`first_files`]).
+    Unshared(Box<first_files::Unshared>),
     /// An adopt claimed the store's copy of `record`'s sandbox, as
     /// `claimed`; its files and record are made only once its first wake
     /// is admitted with the copy's disk (see [`HostAgent::copy_claimed`]).
@@ -501,11 +499,12 @@ enum Event<V> {
         id: Id,
         op: OpId,
     },
-    /// A step that holds `id`'s running VM read its activity; see
-    /// [`crate::step::Meter`].
+    /// A step that holds `id`'s running VM read its activity, and what it
+    /// wrote since the step took it; see [`crate::step::Meter`].
     Reading {
         id: Id,
         reading: Reading,
+        wrote: Option<u64>,
     },
     Exited(Exit),
     /// The VM of `id`, under removal, is known to have ended; the rest of
@@ -934,6 +933,9 @@ pub struct HostAgent<E: Engine, S: Store> {
     /// Copies of guest memory a save may write at most: one where files
     /// share extents, otherwise also the merged image.
     save_copies: u64,
+    /// How a new sandbox's disk is made where files share extents: as a
+    /// clone, until one could not be (see [`first_files`]).
+    new_disks: Copying,
     /// The base image's length when the agent started, for when it
     /// cannot be read later; see [`HostAgent::disk_bound`].
     base_length: u64,
@@ -1028,7 +1030,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         // Huge-page profiles cannot compress, whatever the host says.
         let profile = engine.memory_profile();
         let allocation_unit = allocation_unit(&config.root)?;
-        let save_copies = save_copies(&config.root)?;
+        let save_copies = size::save_copies(&config.root)?;
         let hand_off_terms = owners::HandOffTerms::of(&config);
         let rootfs = open_rootfs(&config, records.ownership()).await?;
         // Template VMs an earlier agent left are ended before any sandbox
@@ -1116,6 +1118,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             can_compress: config.can_compress && profile.compress,
             reserve_whole: profile.pages == PageSize::Huge,
             save_copies,
+            new_disks: Copying::Shared,
             allocation_unit,
             about,
             lease: config.lease,

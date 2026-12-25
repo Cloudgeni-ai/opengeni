@@ -161,6 +161,116 @@ describe("prepareRecordingsForSignOut", () => {
     };
     expect(await prepareRecordingsForSignOut("a@example.com", { store })).toBe(true);
   });
+
+  describe("when the stored audio can't be read", () => {
+    const failing = async (listRecordings: RecordingChunkStore["listRecordings"]) => {
+      const inner = await storeWith(recording("mine", "a@example.com"));
+      const removed: string[] = [];
+      const store: RecordingChunkStore = {
+        ...inner,
+        listRecordings,
+        deleteRecording: async (recordingId) => {
+          removed.push(recordingId);
+          await inner.deleteRecording(recordingId);
+        },
+      };
+      return { store, inner, removed };
+    };
+    const blocked = async () => {
+      throw new Error("blocked");
+    };
+
+    test("asks, saying so, and staying keeps the audio", async () => {
+      const { store, inner } = await failing(blocked);
+      const asked: unknown[] = [];
+      const prompt = async (request: unknown) => {
+        asked.push(request);
+        return "wait" as const;
+      };
+      expect(await prepareRecordingsForSignOut("a@example.com", { store, prompt })).toBe(false);
+      expect(asked).toEqual([{ recordings: 0, unreadable: true }]);
+      expect(await ids(inner)).toEqual(["mine"]);
+    });
+
+    test("the person can still sign out, which stops a capture going on", async () => {
+      answer("discard");
+      const { store } = await failing(blocked);
+      const stopped: string[] = [];
+      cleanups.push(
+        registerLiveRecordingCapture({
+          ownerId: "a@example.com",
+          discard: async () => void stopped.push("a"),
+        }),
+      );
+      expect(await prepareRecordingsForSignOut("a@example.com", { store })).toBe(true);
+      expect(stopped).toEqual(["a"]);
+    });
+
+    test("discarding removes the audio when the store answers again", async () => {
+      answer("discard");
+      let calls = 0;
+      const { store, inner, removed } = await failing(async () => {
+        calls += 1;
+        if (calls === 1) throw new Error("blocked");
+        return await inner.listRecordings();
+      });
+      expect(await prepareRecordingsForSignOut("a@example.com", { store })).toBe(true);
+      expect(removed).toEqual(["mine"]);
+    });
+
+    test("discarding removes what was found, even if the store can't be listed again", async () => {
+      for (const second of [blocked, () => new Promise<never>(() => {})]) {
+        let calls = 0;
+        const { store, inner } = await failing(async () => {
+          calls += 1;
+          return calls === 1 ? await inner.listRecordings() : await second();
+        });
+        const { asked } = answer("discard");
+        const options = { store, readMilliseconds: 10 };
+        expect(await prepareRecordingsForSignOut("a@example.com", options)).toBe(true);
+        expect(asked).toEqual([1]);
+        expect(await ids(inner)).toEqual([]);
+      }
+    });
+
+    test("one recording that can't be deleted doesn't keep the others", async () => {
+      answer("discard");
+      for (const stuck of [blocked, () => new Promise<never>(() => {})]) {
+        const inner = await storeWith(recording("a"), recording("b"));
+        const store: RecordingChunkStore = {
+          ...inner,
+          deleteRecording: async (recordingId) =>
+            recordingId === "a" ? await stuck() : await inner.deleteRecording(recordingId),
+        };
+        const options = { store, readMilliseconds: 10 };
+        expect(await prepareRecordingsForSignOut("a@example.com", options)).toBe(true);
+        expect(await ids(inner)).toEqual(["a"]);
+      }
+    });
+
+    test("a store that never answers is asked about too, and doesn't hold up signing out", async () => {
+      const { asked } = answer("discard");
+      const { store } = await failing(() => new Promise(() => {}));
+      const options = { store, readMilliseconds: 10 };
+      expect(await prepareRecordingsForSignOut("a@example.com", options)).toBe(true);
+      expect(asked).toEqual([0]);
+      expect(await prepareRecordingsForSignOut("a@example.com", { ...options, ask: false })).toBe(
+        true,
+      );
+    });
+
+    test("a store that stops answering after the question doesn't hold up signing out", async () => {
+      const { asked } = answer("discard");
+      const never = () => new Promise<never>(() => {});
+      const inner = await storeWith(recording("mine", "a@example.com"));
+      const store: RecordingChunkStore = { ...inner, deleteRecording: never };
+      const options = { store, readMilliseconds: 10 };
+      expect(await prepareRecordingsForSignOut("a@example.com", options)).toBe(true);
+      cleanups.push(registerLiveRecordingCapture({ ownerId: "a@example.com", discard: never }));
+      expect(await prepareRecordingsForSignOut("a@example.com", options)).toBe(true);
+      expect(asked).toEqual([1, 1]);
+    });
+  });
 });
 
 test("recordingOwnerKey compares sign-in emails without case or spaces", () => {

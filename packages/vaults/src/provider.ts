@@ -112,6 +112,7 @@ export interface ProviderWriteField {
    * refuse with `provider_conflict` when the item lists a field of that name.
    * Never match by name instead; the name can belong to another field, as a
    * mirrored field keeps its name when same-named fields come and go.
+   * Opengeni sends at most one change per existing field.
    */
   externalFieldId?: string;
   /**
@@ -121,8 +122,10 @@ export interface ProviderWriteField {
    */
   name: string;
   /**
-   * The caller gave an existing field another name than its mirrored one. Not
-   * sent to HTTP vault hosts, whose released versions refuse unknown keys.
+   * The caller gave an existing field another name than its mirrored one:
+   * save the name as well as the value, or refuse with `provider_conflict`
+   * before writing anything. Not sent to HTTP vault hosts, whose released
+   * versions refuse unknown keys.
    */
   renamed?: true;
   kind: VaultFieldKind;
@@ -145,6 +148,13 @@ export interface ProviderWriteItem {
    */
   category?: string | null;
   websites: string[];
+  /**
+   * On an update, the parts the caller left alone. `name` and `websites` then
+   * hold the mirrored form, which can differ from the provider's own (a
+   * cleaned or shortened name), so keep what the provider has. Not sent to
+   * HTTP vault hosts, whose released versions refuse unknown keys.
+   */
+  unchanged?: { name?: true; websites?: true };
   fields: ProviderWriteField[];
 }
 export type ProviderCallOperation = "list" | "read" | "write" | "admin";
@@ -290,8 +300,19 @@ export type VaultProviderErrorCode = (typeof VAULT_PROVIDER_ERROR_CODES)[number]
 export class VaultProviderError extends Error {
   readonly code: VaultProviderErrorCode;
   readonly retryAfterMs: number | undefined;
-  constructor(code: VaultProviderErrorCode, message: string, retryAfterMs?: number) {
+  /**
+   * Set when Opengeni's own limit of this many provider requests per turn
+   * attempt stopped the call: the provider was not asked and is not limiting.
+   */
+  readonly attemptLimit: number | undefined;
+  constructor(
+    code: VaultProviderErrorCode,
+    message: string,
+    retryAfterMs?: number,
+    attemptLimit?: number,
+  ) {
     super(message);
+    this.attemptLimit = attemptLimit;
     this.name = "VaultProviderError";
     this.code = code;
     this.retryAfterMs = retryAfterMs;
@@ -365,7 +386,9 @@ export const EMPTY_VAULT_PROVIDER_REGISTRY: VaultProviderRegistry = createVaultP
 
 /**
  * A simple counting budget: at most `limit` calls of any kind (Q-18 uses 50
- * reads per attempt). Exhaustion raises `provider_rate_limited`.
+ * reads per attempt). An adapter charges it only for a request it really
+ * makes, never for a value it reuses. Exhaustion raises
+ * `provider_rate_limited` with `attemptLimit` set.
  */
 export function createProviderCallBudget(limit: number): ProviderCallBudget & { used(): number } {
   let used = 0;
@@ -375,6 +398,8 @@ export function createProviderCallBudget(limit: number): ProviderCallBudget & { 
         throw new VaultProviderError(
           "provider_rate_limited",
           `this attempt used its ${limit} vault provider calls (last: ${op})`,
+          undefined,
+          limit,
         );
       }
       used += 1;

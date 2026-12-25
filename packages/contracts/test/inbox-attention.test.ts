@@ -5,6 +5,7 @@ import {
   inboxEntryNeedsYou,
   inboxHasUpdates,
   inboxResponseAttention,
+  inboxUrgentNote,
 } from "../src/inbox-attention";
 
 const entry = (kind: string, unread: boolean, extra: Record<string, unknown> = {}) => ({
@@ -79,5 +80,31 @@ describe("one count of what the inbox asks of the person", () => {
     const updatesOnly = inboxAttention([entry("notification", true)]);
     expect(inboxBadgeCount(updatesOnly)).toBe(0);
     expect(inboxHasUpdates(updatesOnly)).toBe(true);
+  });
+
+  test("the newest unread note that can't wait is the urgent one", () => {
+    const now = Date.parse("2026-12-08T12:00:00Z");
+    const note = (hour: string, extra: Record<string, unknown> = {}) =>
+      entry("notification", true, {
+        urgency: "time_sensitive",
+        createdAt: `2026-12-08T${hour}:00:00Z`,
+        ...extra,
+      }) as ReturnType<typeof entry> & { urgency: string; createdAt: string };
+    const earlier = note("08");
+    const later = note("09");
+    expect(inboxUrgentNote([earlier, later, note("10", { urgency: "normal" })], now)).toBe(later);
+    expect(inboxUrgentNote([later, earlier], now)).toBe(later);
+    // Read, snoozed, or something that needs the person and is counted there.
+    expect(
+      inboxUrgentNote(
+        [
+          { ...later, unread: false },
+          note("10", { snoozedUntil: "2026-12-08T13:00:00Z" }),
+          note("10", { sourceKey: "connection-card:github" }),
+          note("10", { kind: "reply" }),
+        ],
+        now,
+      ),
+    ).toBeNull();
   });
 });

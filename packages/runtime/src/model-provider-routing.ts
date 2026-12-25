@@ -15,6 +15,7 @@ import {
   configuredProviders,
   modelRouteMeetsResidencyRequirement,
   organizationCompatibleConnectionIdOf,
+  providerSendsDeclaredReasoning,
   resolveModelProvider,
 } from "@opengeni/config";
 import {
@@ -57,7 +58,7 @@ import {
   type ChatReasoning,
 } from "./chat-reasoning";
 import { anthropicMessagesFetch, instrumentedModelFetch } from "./model-provider-client";
-import { modelRouteReporter } from "./model-request-capture";
+import { modelRouteReporter } from "./model-call-lifecycle";
 import { RouteFallbackModel, type ModelRouteFallback } from "./model-route-fallback";
 import { CODEX_MODEL_ID_PREFIX, classifyEncryptedArtifactRejection } from "@opengeni/codex";
 import { XAI_SUBSCRIPTION_MODEL_ID_PREFIX } from "@opengeni/xai-subscription";
@@ -87,7 +88,7 @@ import { isLifecycleStreamEvent } from "./stream-lifecycle";
 import { buildProviderClient } from "./model-provider-client";
 import {
   CodexSubscriptionUnavailableError,
-  IncompleteChatCompletionError,
+  IncompleteModelResponseError,
   UnknownModelFinishReasonError,
   XaiSubscriptionUnavailableError,
 } from "./model-provider-errors";
@@ -443,7 +444,7 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
         // Require the primary choice's terminal evidence before releasing
         // assembled tool calls or treating partial text as a complete answer.
         if (typeof finishReason !== "string" || !finishReason.trim()) {
-          throw new IncompleteChatCompletionError();
+          throw new IncompleteModelResponseError();
         }
         if (isUnknownFinishReason(finishReason)) throw new UnknownModelFinishReasonError();
       }
@@ -685,6 +686,7 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
         new Headers(),
         null,
         this.streamUsageObserver(request),
+        request.signal,
       );
     }
     const receipt = await pending.withResponse();
@@ -693,6 +695,7 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
       receipt.response.headers,
       receipt.request_id,
       this.streamUsageObserver(request),
+      request.signal,
     );
   }
 
@@ -710,7 +713,9 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
     headers: Headers,
     requestId: string | null,
     usage: ReturnType<typeof responsesStreamUsageObserver>,
+    signal: AbortSignal | undefined,
   ): AsyncIterable<OpenAI.Responses.ResponseStreamEvent> {
+    let completed = false;
     try {
       for await (const event of stream) {
         // The provider bills a failed or incomplete response's reported
@@ -721,9 +726,11 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
         // response.done is supported by the pinned terminal reducer but absent
         // from the OpenAI wire declaration.
         const eventType: string = event.type;
+        const completes = eventType === "response.completed" || eventType === "response.done";
+        completed ||= completes;
         if (
           requestId &&
-          (eventType === "response.completed" || eventType === "response.done") &&
+          completes &&
           "response" in event &&
           event.response &&
           !("_request_id" in event.response)
@@ -741,6 +748,9 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
         }
         yield event;
       }
+      // The OpenAI SDK ends the stream quietly when the request is cancelled;
+      // the caller's own reason then decides what happens.
+      if (!completed && !signal?.aborted) throw new IncompleteModelResponseError();
     } catch (error) {
       // The OpenAI parser can throw a top-level `error` before yielding it.
       // Convert inside the stream, before the Agents SDK's span error handler,
@@ -826,11 +836,7 @@ function declaredReasoningFor(
   provider: ResolvedModelProvider,
   configured: ConfiguredModel,
 ): DeclaredModelReasoning | undefined {
-  return provider.kind === "direct-compatible-workspace" ||
-    provider.kind === "direct-compatible-organization" ||
-    (provider.bedrock && provider.api === "chat")
-    ? configured.capabilities.reasoning
-    : undefined;
+  return providerSendsDeclaredReasoning(provider) ? configured.capabilities.reasoning : undefined;
 }
 
 /**

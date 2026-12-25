@@ -12,6 +12,7 @@ import {
   MAX_INLINE_MODEL_ATTACHMENT_BYTES,
   UpdateFileReachRequest,
   UpdateFileReachResponse,
+  DeleteFileResponse,
   UpdateFileVisibilityRequest,
   UpdateFileVisibilityResponse,
   RETAINED_OUTPUT_DEFAULT_PAGE_BYTES,
@@ -34,6 +35,7 @@ import {
   completeFileUploadCleanup,
   completeFileUpload,
   createFileUpload,
+  deletePublishedFile,
   getFileUpload,
   getGeneratedImageArtifact,
   recordAuditEvent,
@@ -87,10 +89,11 @@ import { buildFilesMcpServer } from "../mcp/files";
 import { userContentResponseHeaders, userContentSignedGetUrlOptions } from "../http/user-content";
 import { mcpOAuthAuthenticateHeader, resolveMcpOAuthRouteAccess } from "../mcp-oauth";
 import { requireCallingWorkspaceContentExchange } from "../mcp/workspace-content-flow";
-import { withAccessGrantSessionRlsContext } from "../access-grant-rls";
+import { withAccessGrantSessionRlsContext, withAgentToolSurfaceContext } from "../access-grant-rls";
 import { buildWorkspaceToolGatewayMcpServer } from "../workspace-tool-gateway/call";
 import { prepareMcpOAuthWorkspaceToolGateway } from "../workspace-tool-gateway/prepare";
 import { parseRequestJson, parseRequestQuery } from "../http/request-body";
+import { ApiHttpError } from "../http/api-error";
 import { errorMessage } from "@opengeni/contracts/values";
 import { fileAuthoritySubjectIdForGrant } from "../file-authority";
 
@@ -185,11 +188,12 @@ export function registerFileRoutes(app: Hono, deps: ApiRouteDeps): void {
     await requireCallingWorkspaceContentExchange(deps.db, c.req.raw, {
       workspaceId: grant.workspaceId,
     });
-    return await withAccessGrantSessionRlsContext(deps, grant, async () => {
+    return await withAgentToolSurfaceContext(deps, grant, async (limitToTurnPerson) => {
       const transport = createApiMcpTransport({
         enableJsonResponse: true,
       });
       const server = buildFilesMcpServer(deps, access);
+      limitToTurnPerson();
       await server.connect(transport);
       return await transport.handleRequest(c.req.raw);
     });
@@ -656,6 +660,50 @@ export function registerFileRoutes(app: Hono, deps: ApiRouteDeps): void {
       reachWorkspaceIds: request.reachWorkspaceIds,
     });
     return c.json(UpdateFileReachResponse.parse({ file: await withFileAccess(workspaceId, file) }));
+  });
+
+  // Delete a published file for good, like Delete on a document: anyone who may
+  // publish deletes a shared one, only its owner an Only me one, and someone
+  // who can't see it gets the same answer as for a missing file. Only for
+  // people and a workspace's own key: an agent has no way to delete a file.
+  app.delete("/v1/workspaces/:workspaceId/files/:fileId", async (c) => {
+    const workspaceId = c.req.param("workspaceId");
+    const grant = await requireAccessGrant(c, deps, workspaceId, "artifacts:publish");
+    const authority = fileRequestAuthority.get(c.req.raw);
+    if (!authority || authority.agent)
+      throw new HTTPException(403, { message: "Only a person can delete a file." });
+    const result = await deletePublishedFile(db, {
+      accountId: grant.accountId,
+      workspaceId,
+      fileId: retainedArtifactId(c.req.param("fileId")),
+      actorSubjectId: authority.person,
+      auditSubjectId: grant.subjectId,
+    });
+    switch (result.kind) {
+      case "deleted":
+        return c.json(DeleteFileResponse.parse({ deleted: true }));
+      case "not_found":
+        throw new HTTPException(404, { message: "file not found" });
+      case "in_use":
+        throw new ApiHttpError(409, {
+          code: "conflict",
+          message:
+            "Something still uses this file, such as a chat it's attached to, a document or Knowledge, so it can't be deleted.",
+          details: { code: "file_in_use" },
+        });
+      case "not_deletable":
+        throw new ApiHttpError(409, {
+          code: "conflict",
+          message: "This file belongs to the chat that made it, so it can't be deleted on its own.",
+          details: { code: "file_not_deletable" },
+        });
+      case "not_available":
+        throw new ApiHttpError(409, {
+          code: "conflict",
+          message: "Files can't be deleted here until the next update of this installation.",
+          details: { code: "file_deletion_not_available" },
+        });
+    }
   });
 
   app.get("/v1/workspaces/:workspaceId/artifacts/:artifactId", async (c) => {

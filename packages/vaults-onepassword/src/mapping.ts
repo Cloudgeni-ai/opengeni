@@ -1,10 +1,14 @@
 import { standardVaultFieldName, VAULT_LIMITS, vaultItemCategoryToken } from "@opengeni/contracts";
 import {
+  cutText,
   decodeItemTypeMarker,
   encodeItemTypeMarker,
   isItemTypeMarkerName,
   nameKey,
   providerUsernameHint,
+  sameSshKeyDetail,
+  sshPublicKeyFromPrivateKey,
+  storableText,
   uniqueName,
   VAULT_TYPE_MARKER_FIELD,
 } from "@opengeni/vaults";
@@ -174,9 +178,10 @@ const LISTED_NAME_FORBIDDEN_CHARS = /[/{}#\\\u0000-\u001f\u007f]/g;
 
 function listedName(raw: string, fallback: string): string {
   const max = VAULT_LIMITS.nameMaxChars;
-  let name = raw.replace(LISTED_NAME_FORBIDDEN_CHARS, "-").trim().slice(0, max).trim();
-  if (!name)
-    name = fallback.replace(LISTED_NAME_FORBIDDEN_CHARS, "-").trim().slice(0, max) || "item";
+  const listed = (text: string) =>
+    cutText(storableText(text.replace(LISTED_NAME_FORBIDDEN_CHARS, "-")).trim(), max);
+  let name = listed(raw).trim();
+  if (!name) name = listed(fallback) || "item";
   if (/^id:/i.test(name)) name = `id-${name.slice(3)}`;
   return name;
 }
@@ -290,6 +295,13 @@ export function toProviderItemMeta(item: SdkItem, archived = false): ProviderIte
 /** 1Password keeps websites (URL fields) only on these categories. */
 const WEBSITE_CATEGORIES = new Set(["Login", "Password", "ApiCredentials"]);
 
+/** Callers send a website back as the mirror stored it, often trimmed. */
+const listedUrl = (url: string) => storableText(url).trim();
+
+/**
+ * The item's websites after a write. A URL the item already has keeps its
+ * label and autofill behavior, each of two equal ones its own.
+ */
 function toWebsites(
   category: string,
   urls: readonly string[],
@@ -302,9 +314,16 @@ function toWebsites(
       "1Password stores websites only on logins and API keys; save this item without websites, or as a login",
     );
   }
+  const left = [...previous];
+  const take = (same: (website: SdkWebsite) => boolean) => {
+    const index = left.findIndex(same);
+    return index < 0 ? undefined : left.splice(index, 1)[0];
+  };
+  const exact = urls.map((url) => take((website) => website.url === url));
   return urls.map(
-    (url) =>
-      previous.find((website) => website.url === url) ?? {
+    (url, index) =>
+      exact[index] ??
+      take((website) => listedUrl(website.url) === listedUrl(url)) ?? {
         url,
         label: "website",
         autofillBehavior: "AnywhereOnWebsite",
@@ -312,7 +331,36 @@ function toWebsites(
   );
 }
 
+function websitesAfter(item: SdkItem, write: ProviderWriteItem): SdkWebsite[] {
+  const listed = (urls: readonly string[]) => JSON.stringify(urls.map(listedUrl).filter(Boolean));
+  const same =
+    write.unchanged?.websites ||
+    listed(write.websites) === listed((item.websites ?? []).map((website) => website.url));
+  return same ? item.websites : toWebsites(item.category, write.websites, item.websites);
+}
+
 type WriteField = ProviderWriteItem["fields"][number];
+
+/** Whether a write gives a field another name; letter case alone does not count. */
+function renamedFrom(field: WriteField, current: string): boolean {
+  return Boolean(field.renamed && !field.remove && nameKey(field.name) !== nameKey(current));
+}
+
+function cannotRename(current: string): VaultProviderError {
+  return new VaultProviderError(
+    "provider_conflict",
+    `1Password can't rename the field "${current}", so nothing was saved; keep its name, or save it as a new field`,
+  );
+}
+
+/** Opengeni keeps the item's type in a field of this name, so it lists no other. */
+function refuseMarkerName(field: WriteField) {
+  if (!isItemTypeMarkerName(field.name)) return;
+  throw new VaultProviderError(
+    "provider_conflict",
+    `"${field.name}" is a name Opengeni uses itself; give the field another name`,
+  );
+}
 
 /** Built-in 1Password field that a named Opengeni field maps onto, if any. */
 function builtInFieldFor(
@@ -345,11 +393,55 @@ function builtInFieldFor(
   return null;
 }
 
+type SshDetailPart = "publicKey" | "fingerprint";
+
 /** 1Password derives an SSH key item's public key and fingerprint from its private key. */
-function isDerivedSshField(category: string, field: WriteField): boolean {
-  if (category !== "SshKey") return false;
+function derivedSshPart(category: string, field: WriteField): SshDetailPart | null {
+  if (category !== "SshKey") return null;
   const standard = standardVaultFieldName("ssh_key", field.name);
-  return standard === "public key" || standard === "fingerprint";
+  if (standard === "public key") return "publicKey";
+  return standard === "fingerprint" ? "fingerprint" : null;
+}
+
+/** A write of an SSH detail; `target` is set when the item lists that detail. */
+interface DerivedSshWrite {
+  field: WriteField;
+  part: SshDetailPart;
+  target?: SdkItemField;
+}
+
+/**
+ * 1Password has no place for a public key or fingerprint of its own, so
+ * writing one succeeds only when the saved private key yields the same.
+ * `before` holds each private key as it was read.
+ */
+function checkDerivedSshWrites(
+  writes: readonly DerivedSshWrite[],
+  fields: readonly SdkItemField[],
+  before: ReadonlyMap<SdkItemField, string> = new Map(),
+) {
+  for (const { field, part, target } of writes) {
+    const key = target ?? fields.find((candidate) => candidate.fieldType === "SshKey");
+    const kept = key && key.fieldType === "SshKey" && fields.includes(key) ? key : undefined;
+    if (field.remove || (field.value !== undefined && !field.value.trim())) {
+      if (!target || !kept) continue;
+      throw new VaultProviderError(
+        "provider_conflict",
+        `1Password works out "${field.name}" from the private key, so it cannot be removed on its own; remove the private key or archive the item`,
+      );
+    }
+    const value = requireValue(field);
+    if (kept) {
+      // Its listed details belong to the private key as it was read.
+      const unchanged = before.get(kept) === kept.value;
+      if (unchanged && sameSshKeyDetail(part, value, sshDetails(kept))) continue;
+      if (sameSshKeyDetail(part, value, sshPublicKeyFromPrivateKey(kept.value))) continue;
+    }
+    throw new VaultProviderError(
+      "provider_conflict",
+      `1Password works out "${field.name}" from the private key and cannot store this one; leave it out, or save it under another name`,
+    );
+  }
 }
 
 /** Sets, replaces or (null) removes the `opengeni.type` marker field. */
@@ -434,8 +526,8 @@ function addField(
   category: string,
   field: WriteField,
 ) {
-  if (isDerivedSshField(category, field)) return;
   const value = requireValue(field);
+  refuseMarkerName(field);
   const builtIn = builtInFieldFor(category, field);
   if (builtIn && !target.fields.some((existing) => existing.id === builtIn.id)) {
     target.fields.push({ id: builtIn.id, title: field.name, fieldType: builtIn.fieldType, value });
@@ -471,6 +563,13 @@ export function buildCreateParams(
     websites: toWebsites(category, write.websites),
   };
   const files: Array<{ field: WriteField; file: { name: string; bytes: Uint8Array } }> = [];
+  const derived: DerivedSshWrite[] = [];
+  // An item has one place for notes. A secure note given both "note" and
+  // "notes" keeps the second as a field of its own.
+  const notes = write.fields.filter(
+    (field) => !field.remove && field.kind !== "file" && isNotesField(category, field),
+  );
+  const notesField = notes.find((field) => nameKey(field.name) === "note") ?? notes[0];
   for (const field of write.fields) {
     if (field.remove) continue;
     if (field.kind === "file") {
@@ -483,12 +582,18 @@ export function buildCreateParams(
       files.push({ field, file });
       continue;
     }
-    if (isNotesField(category, field)) {
+    if (field === notesField) {
       params.notes = requireValue(field);
+      continue;
+    }
+    const part = derivedSshPart(category, field);
+    if (part) {
+      derived.push({ field, part });
       continue;
     }
     addField(params, category, field);
   }
+  checkDerivedSshWrites(derived, params.fields);
   setMarker(params, marker);
   if (files.length > 0) {
     ensureOpengeniSection(params);
@@ -569,6 +674,7 @@ export function planFileChanges(item: SdkItem, write: ProviderWriteItem): OnePas
       continue;
     }
     if (target.externalFieldId === DOCUMENT_FIELD_ID) {
+      if (renamedFrom(field, target.name)) throw cannotRename(target.name);
       if (field.remove) {
         throw new VaultProviderError(
           "provider_conflict",
@@ -594,7 +700,8 @@ export function planFileChanges(item: SdkItem, write: ProviderWriteItem): OnePas
     attach.push({
       kind: "attach",
       file: {
-        name: field.name,
+        // The mirror's name can be a cleaned or numbered form of the file's own.
+        name: field.renamed ? field.name : stored.attributes.name,
         content: file.bytes,
         sectionId: stored.sectionId,
         fieldId: uniqueFieldId(field.name, ids),
@@ -603,6 +710,57 @@ export function planFileChanges(item: SdkItem, write: ProviderWriteItem): OnePas
   }
   // New files first, so a failed upload never loses the file it replaces.
   return [...attach, ...remove];
+}
+
+/**
+ * Gives the fields a write renames their new titles, or refuses when the item
+ * would then list a name twice: the mirror would number one of them.
+ */
+function applyRenames(item: SdkItem, listed: readonly MappedField[], write: ProviderWriteItem) {
+  const changed = write.fields.filter((field) => field.externalFieldId);
+  const targetOf = (field: WriteField) =>
+    listed.find((candidate) => candidate.externalFieldId === field.externalFieldId);
+  const names = new Set<string>();
+  const renamed = changed.flatMap((field) => {
+    const target = targetOf(field);
+    if (!field.renamed || field.remove || !target) return [];
+    if (target.source !== "field" && target.source !== "file") return [];
+    if (target.externalFieldId === DOCUMENT_FIELD_ID) return [];
+    refuseMarkerName(field);
+    if (names.has(nameKey(field.name))) throw nameInUse(field.name);
+    names.add(nameKey(field.name));
+    return [{ field, target }];
+  });
+  if (!renamed.length) return;
+  const gone = new Set<unknown>(renamed.map(({ target }) => target.externalFieldId));
+  for (const field of changed) if (field.remove) gone.add(field.externalFieldId);
+  const goneFields = new Set<SdkItemField>();
+  for (const candidate of listed)
+    if (candidate.source === "field" && gone.has(candidate.externalFieldId))
+      goneFields.add(candidate.field);
+  const rest = mapItemFields({
+    ...item,
+    fields: item.fields.filter((field) => !goneFields.has(field)),
+    files: (item.files ?? []).filter(
+      (file) => !gone.has(`${FILE_FIELD_PREFIX}${file.attributes.id}`),
+    ),
+    ...(gone.has(NOTES_FIELD_ID) ? { notes: "" } : {}),
+  });
+  const clash = rest.find((candidate) => names.has(nameKey(candidate.name)));
+  if (clash) throw nameInUse(clash.name);
+  for (const { field, target } of renamed)
+    if (target.source === "field") target.field.title = field.name;
+}
+
+/** Whether 1Password kept the title of every field a write renamed. */
+export function renamesSaved(before: SdkItem, saved: SdkItem, write: ProviderWriteItem): boolean {
+  const listed = mapItemFields(before);
+  return write.fields.every((field) => {
+    if (!field.renamed || field.remove || !field.externalFieldId) return true;
+    const target = listed.find((candidate) => candidate.externalFieldId === field.externalFieldId);
+    if (target?.source !== "field") return true;
+    return saved.fields.some((candidate) => candidate.title.trim() === field.name.trim());
+  });
 }
 
 /**
@@ -626,26 +784,44 @@ export function applyWrite(item: SdkItem, write: ProviderWriteItem): SdkItem {
   }
   const next: SdkItem = {
     ...item,
-    title: write.name,
+    title: write.unchanged?.name ? item.title : write.name,
     fields: item.fields.map((field) => ({ ...field })),
     sections: [...(item.sections ?? [])],
-    websites: toWebsites(item.category, write.websites, item.websites),
+    websites: websitesAfter(item, write),
   };
   setMarker(next, storedAs.marker);
   // Ids are matched against the item as read: removing a field can shorten the
   // id of another one that shared its 1Password id.
   const listed = mapItemFields(next);
+  applyRenames(next, listed, write);
+  const keysBefore = new Map(
+    next.fields
+      .filter((field) => field.fieldType === "SshKey")
+      .map((field) => [field, field.value] as const),
+  );
+  const derived: DerivedSshWrite[] = [];
+  // Notes this write removes, by the names given for them: a new field
+  // of that name goes back into the notes, whatever its kind.
+  const removedNotes = new Set(
+    write.fields
+      .filter((field) => field.externalFieldId === NOTES_FIELD_ID && field.remove)
+      .map((field) => nameKey(field.name)),
+  );
   for (const field of write.fields) {
+    const refillsNotes =
+      !field.externalFieldId && field.kind !== "file" && removedNotes.has(nameKey(field.name));
     const target = field.externalFieldId
       ? listed.find((candidate) => candidate.externalFieldId === field.externalFieldId)
-      : mapItemFields(next).find((candidate) => nameKey(candidate.name) === nameKey(field.name));
+      : refillsNotes
+        ? undefined
+        : mapItemFields(next).find((candidate) => nameKey(candidate.name) === nameKey(field.name));
     // `planFileChanges` refuses a file field that is gone. Notes always exist,
     // empty ones are only not listed.
     const notes = field.externalFieldId
       ? field.externalFieldId === NOTES_FIELD_ID
       : target
         ? target.source === "notes"
-        : isNotesField(next.category, field);
+        : refillsNotes || isNotesField(next.category, field);
     if (field.externalFieldId && !target && !notes && field.kind !== "file")
       throw fieldNotFound(field);
     // Both are skipped below; a new field of that name would be lost.
@@ -660,11 +836,21 @@ export function applyWrite(item: SdkItem, write: ProviderWriteItem): SdkItem {
       continue;
     }
     if (field.kind === "file") continue;
-    // Derived from the private key by 1Password; never stored separately.
-    if (target?.source === "sshDetail" || (!target && isDerivedSshField(next.category, field)))
+    // Derived from the private key by 1Password; checked once all fields are applied.
+    if (target?.source === "sshDetail") {
+      if (renamedFrom(field, target.name)) throw cannotRename(target.name);
+      derived.push({ field, part: target.part, target: target.field });
       continue;
+    }
+    const part = target ? null : derivedSshPart(next.category, field);
+    if (part) {
+      derived.push({ field, part });
+      continue;
+    }
     if (!field.externalFieldId && (notes ? next.notes : target)) throw nameInUse(field.name);
     if (notes) {
+      const current = target?.name ?? (next.category === "SecureNote" ? "note" : "notes");
+      if (renamedFrom(field, current)) throw cannotRename(current);
       next.notes = field.remove ? "" : requireValue(field);
       continue;
     }
@@ -682,5 +868,6 @@ export function applyWrite(item: SdkItem, write: ProviderWriteItem): SdkItem {
     }
     addField(next, next.category, field);
   }
+  checkDerivedSshWrites(derived, next.fields, keysBefore);
   return next;
 }

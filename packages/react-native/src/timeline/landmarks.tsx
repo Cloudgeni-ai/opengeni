@@ -19,8 +19,8 @@ import {
   isAgentMember,
   learningRefusalBody,
   learningRefusalTitle,
-  MACHINE_INPUT_META,
   machineInputBatchLabel,
+  machineInputMemberLabel,
   machineInputSummaryIsUseful,
   readableMachineInputSource,
   refusedUpdateText,
@@ -411,7 +411,7 @@ function MachineInputRow({ member }: { member: MachineInputMember }) {
       />
       <View style={{ flex: 1, minWidth: 0 }}>
         <Text style={{ ...fontStyle(theme, 500), fontSize: theme.size.sm, color: c["fg-muted"] }}>
-          {MACHINE_INPUT_META(t)[member.kind]}
+          {machineInputMemberLabel(t, member)}
           {source ? (
             <Text style={{ ...fontStyle(theme), color: c["fg-subtle"] }}>
               {`  ${t("messageTimeline.fromSource", { source })}`}

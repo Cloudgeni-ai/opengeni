@@ -304,6 +304,11 @@ fn the_control_service_passes_on_every_data_point_a_host_sends() {
         super::metrics(&origin, &metrics, Some(Process::default()), 10_000_000_000);
     let checked = compute_protocol::host_metrics::check(&body, &["lab-1".to_owned()]).unwrap();
     assert_eq!(checked.problem, None);
+    assert_eq!(
+        checked.unknown_names,
+        std::collections::BTreeSet::new(),
+        "the list lacks what this release sends"
+    );
     assert_eq!((checked.kept, checked.rejected), (points as u64, 0));
     let listed = compute_protocol::host_metrics::METRICS.len();
     let sent = parse(&body)["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]

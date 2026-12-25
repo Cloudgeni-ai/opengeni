@@ -60,6 +60,12 @@ const sent = () => pause(20);
 
 const cancelled = { code: "57014" };
 
+const unencodable = {
+  toString() {
+    throw Object.assign(new Error("this value has no text"), { code: "NO_TEXT" });
+  },
+} as unknown as string;
+
 const variants: [string, Transport, typeof esm][] = [
   ["esm", "plain", esm],
   ["esm", "tls", esm],
@@ -155,6 +161,35 @@ describe.each(variants)("%s driver over %s", (_build, transport, postgres) => {
     });
   }, 7_000);
 
+  test("a value that cannot be encoded fails its own query only", async () => {
+    const failed = { code: "NO_TEXT" };
+    await withDriver(1, async (sql) => {
+      const encode = (on: Sql | esm.TransactionSql) => settled(on`select ${unencodable} as value`);
+      expect(await settled(sql`select ${0}::int`)).toEqual({ value: 0 });
+      // The first time PostgreSQL describes the statement before the value is
+      // encoded. From then on it is encoded while other queries are in flight.
+      expect(await encode(sql)).toEqual(failed);
+      expect(await encode(sql)).toEqual(failed);
+      expect(
+        await Promise.all([
+          settled(sql`select ${1}::int`),
+          encode(sql),
+          settled(sql`select 2`),
+          encode(sql),
+          settled(sql`select ${3}::int`),
+        ]),
+      ).toEqual([{ value: 1 }, failed, { value: 2 }, failed, { value: 3 }]);
+
+      const transaction = sql.begin(async (tx) => {
+        expect(
+          await Promise.all([settled(tx`select ${4}::int`), encode(tx), settled(tx`select 5`)]),
+        ).toEqual([{ value: 4 }, failed, { value: 5 }]);
+      });
+      await expect(transaction).rejects.toMatchObject(failed);
+      expect(await settled(sql`select ${6}::int`)).toEqual({ value: 6 });
+    });
+  }, 10_000);
+
   test("a cancel request that arrives after its query finished stops nothing else", async () => {
     await withDriver(1, async (sql, proxy) => {
       proxy.onCancel = (_client, deliver) => setTimeout(deliver, 150);
@@ -236,6 +271,74 @@ describe.each(variants)("%s driver over %s", (_build, transport, postgres) => {
       });
       expect([first, await opened]).toEqual([{ value: 1 }, { value: 2 }]);
       await gate;
+    });
+  }, 10_000);
+
+  /** The error code of a transaction, and how often its callback ran. */
+  async function openedWith(
+    sql: Sql,
+    opening: (opened: Sql) => void,
+    run: (tx: esm.TransactionSql) => Promise<unknown> = () => Promise.resolve(),
+  ) {
+    let ran = 0;
+    const code = await sql
+      .begin("", (tx) => ((ran += 1), run(tx)), { opening })
+      .then(
+        () => "committed",
+        (error: { code?: string }) => error.code,
+      );
+    return { code, ran };
+  }
+
+  test("an opening callback that throws fails its own transaction only", async () => {
+    await withDriver(1, async (sql) => {
+      const failure = Object.assign(new Error("cannot open"), { code: "NO_OPENING" });
+      expect(await settled(sql`select ${0}::int`)).toEqual({ value: 0 });
+      for (const sends of [false, true]) {
+        const ahead = settled(sql`select ${1}::int from pg_sleep(0.1)`);
+        const opened = openedWith(sql, (opening) => {
+          if (sends) void opening`select ${2}::int`.execute();
+          throw failure;
+        });
+        const behind = [3, 4].map((value) => settled(sql`select ${value}::int`));
+        expect(await Promise.all([ahead, opened, ...behind])).toEqual([
+          { value: 1 },
+          { code: "NO_OPENING", ran: 0 },
+          { value: 3 },
+          { value: 4 },
+        ]);
+        await sql`insert into driver_queue_gate (value) values (${sends ? 6 : 5})`;
+        expect(await settled(sql`savepoint left_open`)).toEqual({ code: "25P01" });
+      }
+      const saved = await shared.admin`delete from driver_queue_gate returning value`;
+      expect(saved.map((row) => row.value).sort()).toEqual([5, 6]);
+    });
+  }, 10_000);
+
+  test("an opening query that fails fails its transaction, also when nobody awaits it", async () => {
+    await withDriver(1, async (sql) => {
+      // The first time the value is encoded after BEGIN is answered and the
+      // callback has started; from then on before anything of it is sent.
+      const encoded = (opening: Sql) => void opening`select ${unencodable} as value`.execute();
+      const refused = (opening: Sql) => void opening`select 1 / ${0}::int`.execute();
+      const write = async (tx: esm.TransactionSql) =>
+        void (await tx`insert into driver_queue_gate (value) values (${7})`);
+      const writeAnyhow = (tx: esm.TransactionSql) => write(tx).catch(() => {});
+      for (const [opening, code] of [
+        [encoded, "NO_TEXT"],
+        [refused, "22012"],
+      ] as const) {
+        for (const run of [undefined, write, writeAnyhow, undefined]) {
+          expect((await openedWith(sql, opening, run)).code).toBe(code);
+        }
+      }
+      expect((await openedWith(sql, encoded)).ran).toBe(0);
+      expect(await openedWith(sql, (opening) => void opening`select 1`.execute())).toEqual({
+        code: "committed",
+        ran: 1,
+      });
+      expect(await settled(sql`savepoint left_open`)).toEqual({ code: "25P01" });
+      expect(await shared.admin`select value from driver_queue_gate`).toHaveLength(0);
     });
   }, 10_000);
 
@@ -549,6 +652,89 @@ describe.each(variants)("%s driver over %s", (_build, transport, postgres) => {
       });
       expect(count).toEqual({ value: 0 });
     });
+  }, 10_000);
+});
+
+describe.each([
+  ["esm", esm],
+  ["cjs", cjs],
+] as [string, typeof esm][])("ending a pool of the %s driver", (_build, postgres) => {
+  /** One connection whose server answers can be held back, and a count of those opened. */
+  function withheldPool() {
+    const url = new URL(shared.adminUrl);
+    const held: (() => void)[] = [];
+    const state = { opened: 0, holding: false };
+    const sql = postgres(url.href, {
+      max: 1,
+      max_pipeline: 1,
+      fetch_types: false,
+      idle_timeout: 1,
+      onnotice() {},
+      async socket() {
+        state.opened += 1;
+        const socket = net.connect(Number(url.port), url.hostname);
+        await new Promise((resolve, reject) => {
+          socket.once("connect", resolve);
+          socket.once("error", reject);
+        });
+        const emit = socket.emit.bind(socket) as (...event: unknown[]) => boolean;
+        socket.emit = ((...event: unknown[]) => {
+          if (!state.holding || event[0] !== "data") return emit(...event);
+          held.push(() => emit(...event));
+          return true;
+        }) as typeof socket.emit;
+        return socket;
+      },
+    } as never);
+    return {
+      sql,
+      state,
+      held,
+      release() {
+        state.holding = false;
+        for (const deliver of held.splice(0)) deliver();
+      },
+    };
+  }
+
+  /** Two statements whose answers are held back, and one waiting because both fill the pipeline. */
+  async function answeredWithOneWaiting() {
+    const pool = withheldPool();
+    await pool.sql`select 1`;
+    pool.state.holding = true;
+    const answered = Promise.all([
+      settled(pool.sql.unsafe("select 2")),
+      settled(pool.sql.unsafe("select 3")),
+    ]);
+    const waiting = settled(pool.sql.unsafe("select 4"));
+    while (pool.held.length === 0) await pause(5);
+    await sent();
+    return { ...pool, answered, waiting };
+  }
+
+  test("ending it at once opens no new connection for a waiting statement", async () => {
+    const { sql, state, release, answered, waiting } = await answeredWithOneWaiting();
+    const ended = sql.end({ timeout: 0 });
+    // The pool is ending, and its last answer arrives before the timer runs.
+    for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+    release();
+    await ended;
+    expect(await answered).toEqual([{ value: 2 }, { value: 3 }]);
+    expect(await waiting).toEqual({ code: "CONNECTION_DESTROYED" });
+    await pause(100);
+    expect(state.opened).toBe(1);
+  }, 10_000);
+
+  test("ending it without a timeout still runs a waiting statement", async () => {
+    const { sql, state, release, answered, waiting } = await answeredWithOneWaiting();
+    const ended = sql.end();
+    for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+    release();
+    await ended;
+    expect(await answered).toEqual([{ value: 2 }, { value: 3 }]);
+    expect(await waiting).toEqual({ value: 4 });
+    // It waited until the first connection closed, so this is the reconnect.
+    expect(state.opened).toBe(2);
   }, 10_000);
 });
 

@@ -3,6 +3,7 @@ import {
   allowedFirstPartyMcpToolsForSession,
   resolveSessionFirstPartyMcpTools,
   retainedImageWorkspaceQuotaBytes,
+  sessionArchiveMaxIdleDays,
 } from "@opengeni/config";
 import {
   AGENT_SETUP_METADATA_KEY,
@@ -36,6 +37,7 @@ import {
   scheduledTurnFirstPartyMcpTools,
   scheduledTurnMcpServerIds,
   serviceConnectionCredentialReferences,
+  sessionListsDecisionCards,
   withFrozenPersonalConnectionDelegations,
 } from "@opengeni/core";
 import {
@@ -51,6 +53,7 @@ import {
   namedSubjectHasLiveWorkspaceAuthority,
   persistAttemptToolCatalog,
   prepareConnectorActionApproval,
+  readApprovedConnectorActionEdits,
   previewConnectorActionApproval,
   readPreparedBotMessage,
   type PrivateSubjectId,
@@ -58,6 +61,7 @@ import {
   recordNangoUsageEvent,
   recordUsageEvent,
   resolveAttemptConnectorToolDecision,
+  retryDatabaseConnectionLoss,
   resolveInitiatingHuman,
   resolveSessionAppActionAuthority,
   sessionRepositoryRemoved,
@@ -127,6 +131,7 @@ import { cardRequiredEventPoster } from "../card-required-event";
 import type { ClaimTurnOk } from "../claim";
 import { codeSearchToolDefinitions, codeSearchWorkspaceFromChannel } from "../code-search";
 import { turnCredentialRestriction } from "../credential-restriction";
+import { safeErrorDiagnostic } from "../errors/diagnostics";
 import {
   type UnavailableMcpConnector,
   unavailableMcpConnectorReasonText,
@@ -157,6 +162,7 @@ import {
   githubRepositoryAttachUri,
   withRepositoryAttachApproval,
 } from "../repository-attach-approval";
+import { questionToolKnowsCards } from "../question-tool-cards";
 import { repositorySkillReaderMode } from "../repository-skill-reader";
 import { waitForTurnOperation } from "../sandbox-provision";
 import type { sandboxArtifactRuntimeAdmission } from "../sandbox-route";
@@ -722,20 +728,34 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
         }
         return await prepareConnectorActionApproval(db, connectorActionIdentity, call);
       },
+      approvedEdits: async (call) =>
+        await readApprovedConnectorActionEdits(db, connectorActionIdentity, call),
       begin: async (call) =>
         await beginConnectorActionExecution(
           db,
           connectorActionIdentity,
           withAgentCanUse(agentCanUse, call),
         ),
-      complete: async ({ requestId, outcome }) =>
-        await completeConnectorActionExecution(db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          requestId,
-          attemptId: input.attemptId,
-          outcome,
-        }),
+      complete: async ({ requestId, outcome }) => {
+        try {
+          await retryDatabaseConnectionLoss(() =>
+            completeConnectorActionExecution(db, {
+              accountId: input.accountId,
+              workspaceId: input.workspaceId,
+              requestId,
+              attemptId: input.attemptId,
+              outcome,
+            }),
+          );
+        } catch (error) {
+          observability.warn("Connector action outcome was not saved", {
+            requestId,
+            outcome,
+            ...safeErrorDiagnostic(error),
+          });
+          throw error;
+        }
+      },
     },
     {
       workspaceId: input.workspaceId,
@@ -1177,11 +1197,6 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
           backend: runSettings.sandboxBackend,
           regions: runSettings.modalRegions ?? null,
         },
-        // Archiving needs object storage; without it the worker never archives.
-        sessionArchiveIdleDays:
-          runSettings.sessionArchiveEnabled && deps.objectStorage
-            ? runSettings.sessionArchiveIdleDays
-            : null,
         preservesProviderItemIds: runSettings.openaiProviderItemIds === "preserve",
       },
       loadLive: async () =>
@@ -1190,6 +1205,15 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
           accountId: input.accountId,
           workspaceId: input.workspaceId,
           deploymentEuOnly: runSettings.requiredModelGeography === "eu",
+          // Archiving needs object storage; without it the worker never archives.
+          sessionArchive:
+            runSettings.sessionArchiveEnabled && deps.objectStorage
+              ? {
+                  idleDays: runSettings.sessionArchiveIdleDays,
+                  maxIdleDays: sessionArchiveMaxIdleDays(runSettings),
+                }
+              : null,
+          workspaceSettings,
         }),
     }),
     ...(titleToolPlan.promoteTitleTool
@@ -1732,12 +1756,24 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   } else {
     activatePreparedToolEnvironment(eventing.preparedTools);
   }
+  const postsDecisionCards =
+    selectedFirstPartyMcpTools.includes("decision_card") &&
+    sessionListsDecisionCards({ parentSessionId: session.parentSessionId, workspaceSettings });
   return {
     attemptConnectorActionBindings,
     connectorActionPolicy,
     mcpServers: runSettings.mcpServers,
     mcpAvailabilityNote,
     selectsAppActions: selectedFirstPartyMcpTools.includes("admin_action_call"),
+    postsDecisionCards,
+    questionToolKnowsCards: questionToolKnowsCards({
+      // A failed read was warned of above.
+      epoch: await turnStartReads.promptEpochs.take().then(
+        (epochs) => epochs.current,
+        () => null,
+      ),
+      postsDecisionCards,
+    }),
     generateSessionTitleInParallel: titleToolPlan.generateTitleInParallel,
     postToolPreparationStartedAt,
     // Set when buildTurnAgent reports the "tools" step at the eager list join.
@@ -1793,5 +1829,3 @@ export function realtimeDelegationCallClockMs(metadata: unknown): number | null 
   }
   return null;
 }
-
-export type PrepareTurnToolRuntimeOk = Awaited<ReturnType<typeof prepareTurnToolRuntime>>;

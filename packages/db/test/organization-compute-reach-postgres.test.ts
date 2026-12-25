@@ -3,17 +3,22 @@ import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
+import { sql } from "drizzle-orm";
 import postgres from "postgres";
 import {
+  acceptOrganizationInvitation,
   applyOrgAgent,
   claimSessionWorkForAttempt,
   createDb,
   createOrgAgent,
+  createOrganizationInvitation,
   createRig,
   createSession,
   createWorkspace,
   ensureManagedAccessForUser,
   ensureOrgAgentTestWorkspace,
+  getEnrollment,
+  getLiveEnrollmentConnection,
   getRig,
   getRigVersionById,
   getSandbox,
@@ -34,6 +39,7 @@ import {
   updateOrganizationRigReach,
   type DbClient,
 } from "../src/index";
+import { rawRows } from "../src/database";
 import { isManagedWorkspace } from "./managed-workspace";
 
 // An organization's machines and rigs work in the workspaces it picks: every
@@ -347,6 +353,114 @@ describe("where an organization rig works", () => {
 });
 
 describe("where an organization machine works", () => {
+  test("one machine is looked up alone, with the listing's answer for everyone", async () => {
+    const org = await organization();
+    const strangers = await organization();
+    const everywhere = await organizationMachine(org);
+    const chosen = await organizationMachine(org);
+    await updateOrganizationMachineReach(
+      client.db,
+      chosen.enrollmentId,
+      reachInput(org, [org.second], false),
+    );
+    const machines = [
+      everywhere,
+      chosen,
+      await organizationMachine(org, { scope: "workspace" }),
+      await organizationMachine(org, { scope: "workspace", workspaceId: org.second }),
+      await organizationMachine(org, { scope: "user" }),
+      await organizationMachine(strangers),
+    ];
+    const revoked = await organizationMachine(org);
+    const offline = await organizationMachine(org);
+    const lapsed = await organizationMachine(org);
+    machines.push(revoked, offline, lapsed);
+    await shared.admin`
+      update enrollments set connection_instance_id = 'connection-1', connection_generation = 1,
+        connection_lease_expires_at = now() + interval '1 hour'
+      where account_id in (${org.accountId}, ${strangers.accountId})
+        and id <> ${offline.enrollmentId}`;
+    await shared.admin`
+      update enrollments set connection_lease_expires_at = now() - interval '1 second'
+      where id = ${lapsed.enrollmentId}`;
+    await shared.admin`
+      update enrollments set status = 'revoked', revoked_at = now()
+      where id = ${revoked.enrollmentId}`;
+
+    // A colleague: the owner's own machine is not theirs.
+    const colleagueUserId = `reach-member-${crypto.randomUUID()}`;
+    const colleague = `user:${colleagueUserId}`;
+    const email = `${colleagueUserId}@example.test`;
+    await ensureManagedAccessForUser(client.db, { userId: colleagueUserId, email, name: "Member" });
+    const invitation = await createOrganizationInvitation(client.db, {
+      organizationId: org.accountId,
+      actorSubjectId: org.owner,
+      operationId: crypto.randomUUID(),
+      targetSubjectId: colleague,
+      targetEmail: email,
+      role: "member",
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    await acceptOrganizationInvitation(client.db, {
+      organizationId: org.accountId,
+      actorSubjectId: colleague,
+      operationId: crypto.randomUUID(),
+      invitationId: invitation.id,
+      expectedRevision: invitation.revision,
+    });
+    await shared.admin`
+      insert into workspace_memberships (account_id, workspace_id, subject_id, role, permissions)
+      values (${org.accountId}, ${org.home}, ${colleague}, 'member',
+        ${MEMBER_PERMISSIONS}::jsonb)
+      on conflict do nothing`;
+
+    for (const viewer of [
+      ...[org.home, org.second, org.third, org.personal].map((id) => access(org, id)),
+      { ...access(org, org.home), subjectId: colleague },
+      access(strangers, strangers.home),
+    ]) {
+      const listed = new Map(
+        (await listEnrollments(client.db, viewer)).map((machine) => [machine.id, machine]),
+      );
+      const seen = machines.filter(({ enrollmentId }) => listed.has(enrollmentId));
+      expect(seen.length).toBeGreaterThan(0);
+      expect(seen.length).toBeLessThan(machines.length - 1);
+      for (const { enrollmentId } of machines) {
+        const expected = listed.get(enrollmentId) ?? null;
+        expect(await getEnrollment(client.db, viewer, enrollmentId)).toEqual(expected);
+        const live = ![offline, lapsed].some((machine) => machine.enrollmentId === enrollmentId);
+        expect(await getLiveEnrollmentConnection(client.db, viewer, enrollmentId)).toEqual(
+          live ? expected : null,
+        );
+      }
+      for (const missing of [crypto.randomUUID(), "not-an-id", ""]) {
+        expect(await getEnrollment(client.db, viewer, missing)).toBeNull();
+        expect(await getLiveEnrollmentConnection(client.db, viewer, missing)).toBeNull();
+      }
+    }
+    // The listing looks up each machine's sandbox; one machine needs one lookup.
+    for (const read of [getEnrollment, getLiveEnrollmentConnection]) {
+      const lookups = await client.db.transaction(async (tx) => {
+        const scans = async () => {
+          const [row] = await rawRows<{ scans: string }>(
+            tx as never,
+            sql`select sum(pg_stat_get_xact_numscans(id)) as scans from (
+              select 'sandboxes'::regclass::oid as id
+              union all select indexrelid from pg_index where indrelid = 'sandboxes'::regclass
+            ) relation`,
+          );
+          return Number(row!.scans);
+        };
+        const before = await scans();
+        expect(
+          await read(tx as never, access(org, org.home), everywhere.enrollmentId),
+        ).not.toBeNull();
+        return (await scans()) - before;
+      });
+      expect(lookups).toBe(1);
+    }
+  }, 120_000);
+
   test("narrowing hides it and refuses new attaches where it no longer works", async () => {
     const org = await organization();
     const machine = await organizationMachine(org);

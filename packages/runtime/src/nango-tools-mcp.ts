@@ -1,6 +1,7 @@
 import type { MCPServer } from "@openai/agents";
 import {
   defineLocalMcpBridgeDescriptor,
+  listNangoTools,
   type LocalMcpBridgeAdapter,
   type LocalMcpBridgeServer,
 } from "@opengeni/capabilities";
@@ -172,11 +173,11 @@ export class NangoToolsMcpServer implements LocalMcpBridgeServer {
     if (this.tools) return this.tools;
     const credential = await this.resolve();
     if (!credential?.proxy) throw new Error("Authentication required for this connection");
-    const listed: NangoToolDescriptor[] = [];
-    for (let page = 0; page < 10; page += 1) {
+    const { baseUrl, providerConfigKey } = credential.proxy;
+    const listed = await listNangoTools(async (query) => {
       const url = nangoApiUrl(
-        credential.proxy.baseUrl,
-        `/integrations/${encodeURIComponent(credential.proxy.providerConfigKey)}/functions?page=${page}&limit=100`,
+        baseUrl,
+        `/integrations/${encodeURIComponent(providerConfigKey)}/functions?${query}`,
       );
       const response = await this.fetchImpl(url, {
         method: "GET",
@@ -187,42 +188,10 @@ export class NangoToolsMcpServer implements LocalMcpBridgeServer {
         redirect: "error",
         signal: AbortSignal.timeout(LIST_TIMEOUT_MS),
       });
-      const body = await readResponseJsonBounded<{
-        data?: unknown[];
-        pagination?: { total?: unknown };
-      }>(response, MAX_TOOL_RESPONSE_BYTES, "Nango tools");
+      const body = await readResponseJsonBounded(response, MAX_TOOL_RESPONSE_BYTES, "Nango tools");
       if (!response.ok) throw new Error(`Nango tools could not be listed (${response.status})`);
-      for (const entry of body.data ?? []) {
-        const raw = entry as Record<string, unknown>;
-        if ((raw.type !== "tool" && raw.type !== "action") || raw.enabled === false) continue;
-        if (typeof raw.name !== "string") continue;
-        const schema = (raw.input_json_schema ?? raw.json_schema) as
-          | Record<string, unknown>
-          | null
-          | undefined;
-        const endpoint = raw.endpoint as { method?: unknown } | undefined;
-        const method =
-          typeof raw.method === "string"
-            ? raw.method
-            : typeof endpoint?.method === "string"
-              ? endpoint.method
-              : undefined;
-        listed.push({
-          name: raw.name,
-          description:
-            typeof raw.description === "string" && raw.description.trim()
-              ? raw.description.slice(0, 4000)
-              : raw.name,
-          inputSchema:
-            schema && typeof schema === "object" && !Array.isArray(schema)
-              ? schema
-              : { type: "object", properties: {} },
-          ...(method ? { method } : {}),
-        });
-      }
-      const total = typeof body.pagination?.total === "number" ? body.pagination.total : 0;
-      if ((page + 1) * 100 >= total) break;
-    }
+      return body;
+    });
     const definition = this.definition;
     this.tools = new Map(
       selectNangoTools(listed, definition).map((tool) => [

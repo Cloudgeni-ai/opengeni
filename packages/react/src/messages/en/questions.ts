@@ -14,6 +14,15 @@ export const questionsMessages = {
     "{consent} will ask you to allow {product} more access to {provider} (one time).",
   "approvalSurface.accessStillMissing":
     "{provider} hasn't given {product} access for this yet; you'll be asked to allow it.",
+  /** The person closed or declined the provider's page; {consent} as "Google". */
+  "approvalSurface.accessNotAllowed":
+    "{consent} didn't give {product} the access, so nothing was done.",
+  /** They signed in as someone else on the provider's page; {account} as "alice@example.com". */
+  "approvalSurface.accessOtherAccount":
+    "That was a different account, so nothing was done. Choose {account} on {consent}'s page.",
+  "approvalSurface.accessCouldNotBeAsked": "{product} couldn't ask {consent} for the access.",
+  "approvalSurface.accessNeedsWeb":
+    "This access can't be allowed here. Open the chat on a computer to allow it.",
   "approvalSurface.approveAction": "Approve action",
   /** Approves every waiting action the person may approve, one decision each. */
   "approvalSurface.approveAll": "Approve all {length}",
@@ -59,6 +68,12 @@ export const questionsMessages = {
   "approvalSurface.viewFullDetails": "View full details",
   "approvalSurface.youDonTHaveAccess":
     "You don't have access to review this action. Ask someone with access to this chat to decide.",
+  /** After sending an answer to a question that somebody else answered first. */
+  "humanInput.alreadyAnswered": "This question was already answered. Your answer wasn't sent.",
+  /** After sending an answer to a question that expired or was withdrawn. */
+  "humanInput.noLongerOpen": "This question is no longer open. Your answer wasn't sent.",
+  /** Keeps what the person typed when their answer wasn't sent. */
+  "humanInput.youWrote": "You wrote: {text}",
   "humanInputDelegation.message": "Let the agent decide: {question}",
   "humanInputDelegation.messageWithMore": "Let the agent decide: {question} (+{more} more)",
   "humanInputForm.back": "Back",
@@ -120,6 +135,18 @@ export const questionsMessages = {
   "humanInputModel.onlyMe": "Only me",
   "humanInputModel.onlyMeDescription":
     "Your private vault. Your agents can reuse it in other chats.",
+  "humanInputModel.onlyMeVaultDescription":
+    "Your {vault} vault. Your agents can reuse it in other chats.",
+  "humanInputModel.newSecretsVaultNeedsSignIn":
+    "You save new secrets in {vault}, but it needs to be connected again. Reconnect it, or choose another place here.",
+  "humanInputModel.newSecretsVaultNotAvailableHere":
+    "You save new secrets in {vault}, but it isn't available in this workspace. Add this workspace on the vault's page, or choose another place here.",
+  "humanInputModel.newSecretsVaultNotInChatList":
+    "You save new secrets in {vault}, but this chat's own list of vaults leaves it out. Choose another place here.",
+  "humanInputModel.newSecretsVaultReadOnly":
+    "You save new secrets in {vault}, but it is read-only. Choose another place here.",
+  /** Answers a question where several may be picked, with none of them. */
+  "humanInputModel.noneOfThese": "None of these",
   "humanInputModel.optional": "Optional",
   "humanInputModel.other": "Other",
   "humanInputModel.password": "Password",
@@ -196,6 +223,17 @@ export const questionsMessages = {
   "secretRefChip.secret": "Secret:",
   "secretRefChip.secretFile": "Secret file:",
   "secretReferenceLabel.secret": "Secret",
+  "approvalReach.andMore": "and {more} more",
+  "approvalReach.couldntLoadNames": "Couldn't load: {names}.",
+  "approvalReach.couldntLoadTheRecipients": "Couldn't load the recipients.",
+  "approvalReach.labelAndMore": "{label}: and {more} more",
+  "approvalReach.labelShowLess": "{label}: show less",
+  /** Under a row that can approve but leaves something out; pressing it opens the chat. */
+  "approvalReach.readTheMessage": "Read the message in the chat",
+  "approvalReach.seeWhatItChanges": "See what it changes in the chat",
+  "approvalReach.someRecipientsArentShown": "Some recipients aren't shown here.",
+  "approvalReach.youChangedThisEmail":
+    "You changed this email. Open the chat to read and send your version.",
   "toolActionReview.accessUnavailable": "Access unavailable",
   "toolActionReview.allValues": "all values",
   "toolActionReview.alsoChanges": "Also changes",
@@ -224,6 +262,47 @@ export const questionsMessages = {
   "toolActionReview.details": "Details",
   "toolActionReview.detailsUnavailable": "Details unavailable",
   "toolActionReview.expired": "Expired",
+  "toolActionReview.edit": "Edit",
+  "toolActionReview.edit.done": "Done",
+  "toolActionReview.edit.to": "To",
+  "toolActionReview.edit.cc": "Cc",
+  "toolActionReview.edit.bcc": "Bcc",
+  "toolActionReview.edit.subject": "Subject",
+  "toolActionReview.edit.body": "Message",
+  "toolActionReview.edit.addCcBcc": "Add Cc or Bcc",
+  "toolActionReview.edit.changed": "You changed this email. Your version is used when you approve.",
+  "toolActionReview.edit.undo": "Undo my changes",
+  "toolActionReview.edit.losesFormatting":
+    "Your message goes out as plain text, without the formatting it had.",
+  "toolActionReview.edit.keepsReference": "Filled in from saved secrets when it runs:",
+  "toolActionReview.edit.plainReference":
+    "Your text has a reference to a secret that is sent as you see it, not filled in.",
+  "toolActionReview.edit.recipientInvalid": "“{value}” isn't an email address.",
+  "toolActionReview.edit.noRecipient": "Add at least one recipient.",
+  "toolActionReview.edit.subjectTooLong": "The subject is too long.",
+  "toolActionReview.edit.messageTooLong": "The message is too long.",
+  "toolActionReview.edit.subjectInvalidCharacter":
+    "The subject has an invisible character that can't be sent. Delete the text you pasted and type it.",
+  "toolActionReview.edit.messageInvalidCharacter":
+    "The message has an invisible character that can't be sent. Delete the text you pasted and type it.",
+  "toolActionReview.edit.referenceUnknown":
+    "A reference to a secret can't be used there. Undo your changes and try again.",
+  "toolActionReview.edit.earlier":
+    "You changed an earlier version of this email, and those changes didn't go out.",
+  "toolActionReview.edit.useMine": "Use my changes",
+  "toolActionReview.edit.dismiss": "Dismiss",
+  "toolActionReview.edit.detailsAreOriginal":
+    "These are the values before your changes. Your version is used when you approve.",
+  "toolActionReview.edit.wasEdited": "The email was edited before it was approved.",
+  "toolActionReview.unsent.notSent": "Your version of this email wasn't sent",
+  "toolActionReview.unsent.notSaved": "Your version of this draft wasn't saved",
+  "toolActionReview.unsent.edited":
+    "Another version was approved first. This is the one that was approved:",
+  "toolActionReview.unsent.original":
+    "The agent's version was approved first. This is the one that was approved:",
+  "toolActionReview.unsent.declined": "It was declined first.",
+  "toolActionReview.unsent.copyMine": "Copy my version",
+  "toolActionReview.unsent.changed": "It had already been decided, changed or withdrawn.",
   "toolActionReview.failed": "Failed",
   "toolActionReview.hidden": "Hidden",
   "toolActionReview.hiddenfieldsMoreValues": "{hiddenFields} more values",

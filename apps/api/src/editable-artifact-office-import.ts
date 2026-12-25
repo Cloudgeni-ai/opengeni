@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import {
   ArtifactOfficeSourceUnsupportedError,
-  prepareArtifactOfficeImport,
   type ArtifactOfficeMimeType,
 } from "@opengeni/artifact-tool/office-import";
 import {
@@ -19,6 +18,13 @@ import {
 } from "@opengeni/core/editable-artifacts";
 import { requireLiveAgentAttemptAuthorization } from "@opengeni/core";
 import { getFilesForSubject } from "@opengeni/db";
+import { errorCauseAttributes, errorCauseMessage } from "@opengeni/observability";
+import {
+  BusyError,
+  type FairTurns,
+  IsolatedProcessLimitError,
+  type TurnWait,
+} from "@opengeni/documents";
 import {
   MAX_BOUNDED_OBJECT_CHUNK_BYTES,
   type BoundedImmutableObjectWritePort,
@@ -26,9 +32,17 @@ import {
   type ObjectStorage,
 } from "@opengeni/storage";
 import type { Database } from "@opengeni/db";
+import { API_IMPORT_WAIT, apiFileTurns } from "./document-reading";
 import type { VerifiedNativeArtifactRuntimeBinding } from "./editable-artifact-native-kernel";
+import {
+  officeImportPreparation,
+  type PrepareOfficeImport,
+} from "./editable-artifact-office-import-runner";
 
 const SNAPSHOT_MIME = "application/vnd.opengeni.editable-artifact-snapshot" as const;
+// With the wait for a turn and the import itself, still inside the 240 seconds
+// an agent's tool call may take.
+const SOURCE_READ_MS = 30_000;
 
 export type EditableArtifactOfficeImportAdapterDependencies = Readonly<{
   db: Database;
@@ -38,18 +52,25 @@ export type EditableArtifactOfficeImportAdapterDependencies = Readonly<{
   snapshotObjects: BoundedImmutableObjectWritePort;
   readFiles?: typeof getFilesForSubject;
   resolveFileAuthoritySubjectId?: typeof editableArtifactFileAuthoritySubjectId;
-  prepareOffice?: typeof prepareArtifactOfficeImport;
+  prepareOffice?: PrepareOfficeImport;
+  turns?: FairTurns;
+  wait?: TurnWait;
+  sourceReadMs?: number;
 }>;
 
 /** Trusted import boundary from one ready workspace file into native sequence-zero state. */
 export class EditableArtifactOfficeImportAdapter implements EditableArtifactOfficeImportPort {
   private readonly readFiles: typeof getFilesForSubject;
   private readonly resolveFileAuthoritySubjectId: typeof editableArtifactFileAuthoritySubjectId;
+  private readonly prepareOffice: PrepareOfficeImport;
 
   constructor(private readonly dependencies: EditableArtifactOfficeImportAdapterDependencies) {
     this.readFiles = dependencies.readFiles ?? getFilesForSubject;
     this.resolveFileAuthoritySubjectId =
       dependencies.resolveFileAuthoritySubjectId ?? editableArtifactFileAuthoritySubjectId;
+    this.prepareOffice =
+      dependencies.prepareOffice ??
+      officeImportPreparation(dependencies.runtime.location.skillFacadeEntrypoint);
   }
 
   async prepare(
@@ -82,18 +103,23 @@ export class EditableArtifactOfficeImportAdapter implements EditableArtifactOffi
     ) {
       throw new EditableArtifactOfficeImportError("invalid_source");
     }
-    const sourceBytes = await readVerifiedWorkspaceFile(
-      this.dependencies.objectStorage,
-      file,
-      input.signal,
-    );
-    const prepared = await prepareOfficeImport({
-      runtime: this.dependencies.runtime,
-      modality: input.modality,
-      filename: file.filename,
-      mimeType: expectedMimeType,
-      bytes: sourceBytes,
-      prepare: this.dependencies.prepareOffice ?? prepareArtifactOfficeImport,
+    // The file is read after its turn comes up, so a waiting import holds no bytes.
+    const { sourceBytes, prepared } = await this.inTurn(input, async () => {
+      const bytes = await readInTime(
+        (signal) => readVerifiedWorkspaceFile(this.dependencies.objectStorage, file, signal),
+        this.dependencies.sourceReadMs ?? SOURCE_READ_MS,
+        input.signal,
+      );
+      const result = await prepareOfficeImport({
+        runtime: this.dependencies.runtime,
+        modality: input.modality,
+        filename: file.filename,
+        mimeType: expectedMimeType,
+        bytes,
+        signal: input.signal,
+        prepare: this.prepareOffice,
+      });
+      return { sourceBytes: bytes, prepared: result };
     });
     const retainedSource = await this.dependencies.sourceObjects.write({
       chunks: byteChunks(sourceBytes),
@@ -130,6 +156,8 @@ export class EditableArtifactOfficeImportAdapter implements EditableArtifactOffi
         byteSize: prepared.source.byteSize,
         contentHash: editableArtifactContentHash(prepared.source.contentHash),
         mimeType: expectedMimeType,
+        ...(prepared.leftOut ? { leftOut: prepared.leftOut } : {}),
+        ...(prepared.formulaValues ? { formulaValues: prepared.formulaValues } : {}),
       }),
       snapshot:
         prepared.snapshot.modality === "spreadsheet"
@@ -152,6 +180,22 @@ export class EditableArtifactOfficeImportAdapter implements EditableArtifactOffi
             }),
     });
   }
+
+  private async inTurn<Result>(
+    input: Parameters<EditableArtifactOfficeImportPort["prepare"]>[0],
+    task: () => Promise<Result>,
+  ): Promise<Result> {
+    const { turns = apiFileTurns, wait = API_IMPORT_WAIT } = this.dependencies;
+    try {
+      return await turns.run(input.scope.workspaceId, { signal: input.signal, wait }, task);
+    } catch (error) {
+      if (!(error instanceof BusyError)) throw error;
+      throw new EditableArtifactOfficeImportError(
+        "busy",
+        "Other files are being imported right now. Try again in a moment.",
+      );
+    }
+  }
 }
 
 async function prepareOfficeImport(input: {
@@ -160,7 +204,8 @@ async function prepareOfficeImport(input: {
   filename: string;
   mimeType: ArtifactOfficeMimeType;
   bytes: Uint8Array;
-  prepare: typeof prepareArtifactOfficeImport;
+  signal: AbortSignal | undefined;
+  prepare: PrepareOfficeImport;
 }) {
   try {
     return await input.prepare({
@@ -171,13 +216,107 @@ async function prepareOfficeImport(input: {
       bytes: input.bytes,
       expectedRuntimeTarget: input.runtime.location.target,
       expectedKernelVersion: input.runtime.runtime.buildIdentity,
+      ...(input.signal ? { signal: input.signal } : {}),
     });
   } catch (error) {
     if (error instanceof ArtifactOfficeSourceUnsupportedError) {
-      throw new EditableArtifactOfficeImportError("unsupported_content");
+      throw new EditableArtifactOfficeImportError(
+        "unsupported_content",
+        officeRefusalReason(error.cause),
+      );
     }
-    throw error;
+    if (error instanceof IsolatedProcessLimitError) {
+      throw new EditableArtifactOfficeImportError(
+        "unsupported_content",
+        "The file is too large or complex. Split it into smaller files.",
+      );
+    }
+    throwIfAborted(input.signal);
+    logFailure("the import failed", error);
+    throw new EditableArtifactOfficeImportError(
+      "interrupted",
+      "The import stopped unexpectedly. Try again.",
+    );
   }
+}
+
+/** For the operator only: the error's text can name internal paths and addresses. */
+function logFailure(what: string, error: unknown): void {
+  console.error(`[office-import] ${what}`, {
+    ...errorCauseAttributes(error),
+    message: errorCauseMessage(error),
+  });
+}
+
+/**
+ * Settles when the request is cancelled or the time is up, even if storage
+ * never answers: the read holds a turn that other imports wait for.
+ */
+async function readInTime<Result>(
+  read: (signal: AbortSignal) => Promise<Result>,
+  milliseconds: number,
+  signal: AbortSignal | undefined,
+): Promise<Result> {
+  throwIfAborted(signal);
+  const stop = new AbortController();
+  const stopped = new Promise<never>((_resolve, reject) => {
+    stop.signal.addEventListener("abort", () => reject(stop.signal.reason), { once: true });
+  });
+  const cancel = () => stop.abort(signal?.reason);
+  signal?.addEventListener("abort", cancel, { once: true });
+  const timer = setTimeout(() => {
+    logFailure("the file could not be read", new Error(`No answer in ${milliseconds} ms`));
+    stop.abort(
+      new EditableArtifactOfficeImportError(
+        "interrupted",
+        "The file could not be read in time. Try again.",
+      ),
+    );
+  }, milliseconds);
+  try {
+    return await Promise.race([read(stop.signal), stopped]);
+  } catch (error) {
+    if (error instanceof EditableArtifactOfficeImportError) throw error;
+    throwIfAborted(signal);
+    logFailure("the file could not be read", error);
+    throw new EditableArtifactOfficeImportError(
+      "interrupted",
+      "The file could not be read. Try again.",
+    );
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
+  }
+}
+
+// The importers' own refusals. They are matched by name because the production
+// facade is a separate bundle with its own copies of these classes.
+const OFFICE_REFUSAL_ERROR_NAMES = new Set([
+  "ArtifactLimitError",
+  "DocxImportError",
+  "PresentationSecurityError",
+  "SpreadsheetSecurityError",
+  "UnsupportedArtifactFeatureError",
+  "UnsupportedPresentationFeatureError",
+]);
+const MAX_OFFICE_REFUSAL_REASON_CHARACTERS = 300;
+
+/**
+ * A refusal can quote names from the file, so it is kept to one short printable
+ * line. It is plain text from outside: never render it as markup.
+ */
+function officeRefusalReason(cause: unknown): string | undefined {
+  if (!(cause instanceof Error) || !OFFICE_REFUSAL_ERROR_NAMES.has(cause.name)) return undefined;
+  const characters = Array.from(
+    cause.message
+      .slice(0, 4 * MAX_OFFICE_REFUSAL_REASON_CHARACTERS)
+      .replace(/[\p{C}\p{Default_Ignorable_Code_Point}\s]+/gu, " ")
+      .trim(),
+  );
+  if (characters.length === 0) return undefined;
+  return characters.length > MAX_OFFICE_REFUSAL_REASON_CHARACTERS
+    ? `${characters.slice(0, MAX_OFFICE_REFUSAL_REASON_CHARACTERS - 1).join("")}…`
+    : characters.join("");
 }
 
 function officeMimeType(modality: EditableArtifactModality): ArtifactOfficeMimeType {
@@ -218,7 +357,9 @@ async function readVerifiedWorkspaceFile(
   if (
     before.ContentLength !== file.sizeBytes ||
     before.ContentType !== file.contentType ||
-    before.Metadata?.sha256 !== file.sha256 ||
+    // An upload that declared no checksum has none in storage. The bytes read
+    // below are checked against the file's own checksum either way.
+    (before.Metadata?.sha256 !== undefined && before.Metadata.sha256 !== file.sha256) ||
     typeof before.VersionToken !== "string" ||
     before.VersionToken.length < 1
   ) {

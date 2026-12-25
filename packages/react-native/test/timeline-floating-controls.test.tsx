@@ -140,7 +140,13 @@ mock.module("react-native", () => ({
   KeyboardAvoidingView: host("view"),
   FlatList: host("view"),
   Image: host("view"),
-  ActivityIndicator: () => null,
+  // UIKit's small spinner is 20pt square.
+  ActivityIndicator: (props: HostProps) =>
+    createElement(
+      host("view"),
+      props,
+      createElement(host("view"), { style: { width: 20, height: 20 } }),
+    ),
   Animated: {
     View: host("view"),
     Text: host("text"),
@@ -413,6 +419,7 @@ async function render(options: {
   chipHeight?: number;
   trailing?: ReactNode;
   events?: SessionEvent[];
+  loadingOlder?: boolean;
 }) {
   promptLayout = undefined;
   laneLayout = undefined;
@@ -430,6 +437,9 @@ async function render(options: {
           ? createElement(Chips, { height: options.chipHeight })
           : null,
         trailing: options.trailing,
+        ...(options.loadingOlder === undefined
+          ? null
+          : { hasOlder: true, loadingOlder: options.loadingOlder }),
       }),
     );
   const rendered = await renderComponent(tree(options.events ?? conversation()));
@@ -749,5 +759,21 @@ describe("phone chat: a new window of history", () => {
     scrolledTo.length = 0;
     await screen.show([...third!], 2600, 2200);
     expect(scrolledTo).toEqual([]);
+  });
+
+  test("loading older messages never moves the ones being read", async () => {
+    const promptTop = async (loadingOlder: boolean) => {
+      const screen = await render({ chips: false, reading: false, loadingOlder });
+      const spinner = screen.container.querySelector('[aria-label="Loading earlier messages"]');
+      expect(spinner !== null).toBe(loadingOlder);
+      const prompt = [...screen.container.querySelectorAll('[data-kind="text"]')].find(
+        (text) => text.textContent === "Summarize the benchmark run.",
+      );
+      const { top } = screen.box(prompt);
+      await unmount?.();
+      unmount = null;
+      return top;
+    };
+    expect(await promptTop(true)).toBe(await promptTop(false));
   });
 });

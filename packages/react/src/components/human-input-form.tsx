@@ -34,10 +34,13 @@ import {
   choiceOffersOther,
   defaultHumanInputFormMessages,
   humanInputAgentMayDecide,
+  humanInputNothingToSend,
+  humanInputSaysNone,
   mergeHumanInputFormMessages,
   emptyDraft,
   initialDrafts,
   secretAnswerFromReading,
+  secretAnswerRefusalText,
   secretWebsiteHost,
   type HumanInputAnswerDraft,
   type HumanInputFormMessages,
@@ -56,6 +59,7 @@ import {
   DecisionMark,
   decisionCardClass,
   decisionCardPad,
+  useDecisionFrame,
   type DecisionButtonProps,
 } from "./decision-card";
 import { useDecisionPress } from "./decision-press";
@@ -115,7 +119,7 @@ export type HumanInputFormProps = {
     Partial<
       Pick<
         SessionHumanInputRequest,
-        "workspaceId" | "sessionId" | "status" | "origin" | "secretSaveTargets"
+        "workspaceId" | "sessionId" | "status" | "origin" | "secretSaveTargets" | "newSecretsVault"
       >
     >;
   /**
@@ -196,6 +200,8 @@ function HumanInputRequestForm({
   className,
 }: HumanInputFormProps) {
   const t = useOpenGeniText();
+  const frame = useDecisionFrame();
+  const pad = frame?.pad ?? decisionCardPad;
   const formatError = useErrorMessage();
   const messages = mergeHumanInputFormMessages(defaultHumanInputFormMessages(t), messageOverrides);
   const serverSaveTargets = request.secretSaveTargets;
@@ -340,7 +346,8 @@ function HumanInputRequestForm({
     },
     [secretRegistrars],
   );
-  const busy = submitting || submittingInternally;
+  // In a frame the card is on its way as soon as it is answered, and says so.
+  const busy = !frame && (submitting || submittingInternally);
   const reviewIdentity = JSON.stringify(
     request.questions
       .filter((question) => question.skillReview)
@@ -535,7 +542,7 @@ function HumanInputRequestForm({
       return true;
     } catch (cause) {
       if (generation === submissionGeneration.current) {
-        setSubmissionError(formatError(cause));
+        setSubmissionError(secretAnswerRefusalText(cause) ?? formatError(cause));
       }
       return false;
     } finally {
@@ -714,7 +721,7 @@ function HumanInputRequestForm({
       setDelegating(false);
     }
   };
-  const skipButton = agentMayDecide ? (
+  const skipButton = frame ? null : agentMayDecide ? (
     agentDeciding ? (
       <p
         role="status"
@@ -790,37 +797,49 @@ function HumanInputRequestForm({
       data-human-input-step={multi ? step + 1 : undefined}
       onSubmit={(event) => void submit(event)}
       aria-labelledby={titleId}
-      className={cn(decisionCardClass, "flex flex-col", className)}
+      className={cn(frame?.surface ?? decisionCardClass, "flex flex-col", className)}
     >
-      <header className={cn("flex items-start gap-3 pt-3.5", decisionCardPad)}>
+      <header className={cn("flex items-start gap-3 pt-3.5", pad)}>
         {/* A narrow card gives its text the icon's width. */}
-        <DecisionMark className="hidden @md/decision:inline-flex">
-          <MessageCircleQuestionIcon />
-        </DecisionMark>
+        {frame ? null : (
+          <DecisionMark className="hidden @md/decision:inline-flex">
+            <MessageCircleQuestionIcon />
+          </DecisionMark>
+        )}
         <div className="min-w-0 flex-1 pt-px">
           <h2
             tabIndex={-1}
             id={titleId}
-            className="m-0 text-og-md font-semibold leading-snug text-balance text-og-fg outline-hidden [overflow-wrap:anywhere]"
+            className={
+              frame?.title ??
+              "m-0 text-og-md font-semibold leading-snug text-balance text-og-fg outline-hidden [overflow-wrap:anywhere]"
+            }
           >
             {resolvedTitle}
           </h2>
           {resolvedDescription ? (
-            <div className="mt-0.5 text-og-sm leading-relaxed text-og-fg-muted [overflow-wrap:anywhere]">
+            <div
+              className={cn(
+                "mt-0.5 text-og-sm leading-relaxed text-og-fg-muted [overflow-wrap:anywhere]",
+                frame && "mt-2 text-og-fg-label",
+              )}
+            >
               {resolvedDescription}
             </div>
           ) : null}
           {meta ? <p className="m-0 mt-1 text-og-xs text-og-fg-subtle">{meta}</p> : null}
         </div>
-        <button
-          type="button"
-          onClick={() => setCollapsed(true)}
-          aria-label={messages.collapse}
-          title={messages.collapse}
-          className="-mr-1.5 -mt-1 inline-flex size-8 shrink-0 items-center justify-center rounded-og-md text-og-fg-subtle transition-colors hover:bg-og-hover hover:text-og-fg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/45 pointer-coarse:size-11"
-        >
-          <ChevronUpIcon aria-hidden="true" className="size-4" />
-        </button>
+        {frame ? null : (
+          <button
+            type="button"
+            onClick={() => setCollapsed(true)}
+            aria-label={messages.collapse}
+            title={messages.collapse}
+            className="-mr-1.5 -mt-1 inline-flex size-8 shrink-0 items-center justify-center rounded-og-md text-og-fg-subtle transition-colors hover:bg-og-hover hover:text-og-fg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/45 pointer-coarse:size-11"
+          >
+            <ChevronUpIcon aria-hidden="true" className="size-4" />
+          </button>
+        )}
       </header>
 
       {decision ? (
@@ -831,7 +850,7 @@ function HumanInputRequestForm({
             <div
               className={cn(
                 "space-y-1 pt-3 text-og-sm leading-relaxed text-og-fg-muted [overflow-wrap:anywhere]",
-                decisionCardPad,
+                pad,
               )}
             >
               {decision.question.label && decision.question.helpText && !headerShowsHelp ? (
@@ -851,14 +870,14 @@ function HumanInputRequestForm({
             </div>
           ) : null}
           {errorText ? (
-            <p
-              role="alert"
-              className={cn("m-0 pt-3 text-og-sm text-og-status-failed", decisionCardPad)}
-            >
+            <p role="alert" className={cn("m-0 pt-3 text-og-sm text-og-status-failed", pad)}>
               {errorText}
             </p>
           ) : null}
-          <footer className={cn("pb-3.5 pt-3", decisionCardPad)} data-human-input-decision="">
+          <footer
+            className={frame?.footer ?? cn("pb-3.5 pt-3", decisionCardPad)}
+            data-human-input-decision=""
+          >
             <DecisionActions lead={skipButton}>
               {[decision.decline, decision.accept].map((option) => {
                 const primary = option === decision.accept;
@@ -889,7 +908,7 @@ function HumanInputRequestForm({
         </>
       ) : (
         <>
-          <div ref={bodyRef} className={cn("min-w-0 pt-3", decisionCardPad)}>
+          <div ref={bodyRef} className={cn("min-w-0 pt-3", pad)}>
             <fieldset disabled={busy} className="m-0 min-w-0 border-0 p-0">
               {request.questions.map((question, index) => (
                 <div
@@ -914,6 +933,7 @@ function HumanInputRequestForm({
                     allowSkip={request.allowSkip}
                     busy={busy}
                     allowedSaveTo={secretSaveTargets}
+                    newSecretsVault={request.newSecretsVault}
                     registerSecret={registerSecret(question.id)}
                     onSecretEdited={() => clearValidationError(question.id)}
                     onUpdate={(apply) => update(question.id, apply)}
@@ -924,15 +944,12 @@ function HumanInputRequestForm({
           </div>
 
           {errorText ? (
-            <p
-              role="alert"
-              className={cn("m-0 pt-3 text-og-sm text-og-status-failed", decisionCardPad)}
-            >
+            <p role="alert" className={cn("m-0 pt-3 text-og-sm text-og-status-failed", pad)}>
               {errorText}
             </p>
           ) : null}
 
-          <footer className={cn("pb-3.5 pt-3", decisionCardPad)}>
+          <footer className={frame?.footer ?? cn("pb-3.5 pt-3", decisionCardPad)}>
             <DecisionActions lead={skipButton} inline>
               {multi && step > 0 ? (
                 <DecisionButton kind="secondary" disabled={busy} onClick={() => goToStep(step - 1)}>
@@ -945,14 +962,20 @@ function HumanInputRequestForm({
                 decides={
                   multi && step < lastStep ? ["next", request.id, step] : ["send", request.id]
                 }
-                disabled={busy}
+                // On a card a press that sends nothing looks like one that did.
+                disabled={
+                  busy ||
+                  (frame !== null && humanInputNothingToSend(request.questions, drafts, step))
+                }
                 busy={busy}
               >
                 {busy
                   ? messages.submitting
                   : multi && step < lastStep
                     ? t("humanInputForm.next")
-                    : resolvedSubmitLabel}
+                    : frame !== null && humanInputSaysNone(request.questions, drafts)
+                      ? t("humanInputModel.noneOfThese")
+                      : resolvedSubmitLabel}
               </AnswerButton>
             </DecisionActions>
           </footer>
@@ -1043,6 +1066,7 @@ function QuestionControls({
   allowSkip,
   busy,
   allowedSaveTo,
+  newSecretsVault,
   registerSecret,
   onSecretEdited,
   onUpdate,
@@ -1062,10 +1086,12 @@ function QuestionControls({
   allowSkip: boolean;
   busy: boolean;
   allowedSaveTo: readonly HumanInputSecretSaveTo[] | undefined;
+  newSecretsVault: SessionHumanInputRequest["newSecretsVault"];
   registerSecret: (handle: SecretFieldHandle | null) => void;
   onSecretEdited: () => void;
   onUpdate: (apply: (draft: HumanInputAnswerDraft) => HumanInputAnswerDraft) => void;
 }) {
+  const framed = useDecisionFrame() !== null;
   const t = useOpenGeniText();
   const errorId = `${fieldId}-error`;
   const helpId = `${fieldId}-help`;
@@ -1169,6 +1195,7 @@ function QuestionControls({
             messages={messages}
             autoFocus={autoFocus}
             allowedSaveTo={allowedSaveTo}
+            newSecretsVault={newSecretsVault}
             error={error}
             inHeader={!showPromptChrome}
             disabled={busy}
@@ -1256,7 +1283,12 @@ function QuestionControls({
                   {option.preview ? (
                     <span
                       data-human-input-preview=""
-                      className="mt-2 block max-h-40 overflow-auto whitespace-pre-wrap rounded-og-md bg-og-fg/[0.04] px-2.5 py-2 font-og-mono text-og-xs leading-[1.125rem] text-og-fg [overflow-wrap:anywhere]"
+                      className={cn(
+                        "mt-2 block whitespace-pre-wrap rounded-og-md bg-og-fg/[0.04] px-2.5 py-2 font-og-mono text-og-xs leading-[1.125rem] text-og-fg [overflow-wrap:anywhere]",
+                        // A decision card scrolls by itself, and picking the choice may send this
+                        // very text: all of it stands there.
+                        !framed && "max-h-40 overflow-auto",
+                      )}
                     >
                       {option.preview}
                     </span>

@@ -54,6 +54,9 @@ export type MintStreamTokenInput = {
    *  workspace is the channel's (where the machine is enrolled) and the relay
    *  only accepts it for this machine and stream instance. */
   relayChannel?: { workspaceId: string; agentId: string; channelId: string };
+  /** The client renews its token on the open connection, so the relay may end the
+   *  connection when the token expires. Only relay streams carry it. */
+  renews?: boolean;
 };
 
 /**
@@ -80,7 +83,11 @@ export async function mintStreamToken(
     ...(input.subjectId ? { subjectId: input.subjectId } : {}),
     ...(input.authorityEpoch ? { authorityEpoch: input.authorityEpoch } : {}),
     ...(input.relayChannel
-      ? { agentId: input.relayChannel.agentId, channelId: input.relayChannel.channelId }
+      ? {
+          agentId: input.relayChannel.agentId,
+          channelId: input.relayChannel.channelId,
+          ...(input.renews ? { renews: true } : {}),
+        }
       : {}),
   });
   return signStreamToken(secret, payload);

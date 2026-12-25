@@ -54,12 +54,7 @@ export {
 } from "./composer";
 export {
   ClearSessionContextRequest,
-  CLEARED_RUN_STATE_MARKER,
-  CLEARED_RUN_STATE_BLOB,
-  isClearedRunStateBlob,
-  OPEN_SUFFIX_RUN_STATE_MARKER,
   OPEN_SUFFIX_RUN_STATE_BLOB,
-  isOpenSuffixRunStateBlob,
   CompactSessionContextRequest,
   CompactSessionContextResult,
 } from "./context-controls";
@@ -143,15 +138,15 @@ export {
   HumanInputQuestionKind,
   HumanInputSecretSpec,
   HumanInputSecretAnswer,
+  HumanInputNewSecretsVault,
+  SECRET_ANSWER_NOT_SAVED_CODE,
   HumanInputSecretAnswerResult,
   HumanInputOption,
   type HumanInputQuestionFeatures,
-  humanInputQuestionSchema,
   HumanInputQuestion,
   canonicalSkillReviewQuestion,
   HumanInputRequestStatus,
   RequestHumanInputToolInput,
-  requestHumanInputToolParameters,
   normalizeSecretQuestion,
   HumanInputAnswer,
   HumanInputResponse,
@@ -163,6 +158,12 @@ export {
 } from "./human-input";
 export { SessionTurnStatus, SessionTurnSource, SessionControlState } from "./lifecycle";
 export {
+  SessionListChatCount,
+  SessionListCounts,
+  type SessionListCountsRequest,
+  SessionListTreeCount,
+} from "./list-counts";
+export {
   type SessionSummary,
   SessionListTotals,
   SiteConversationGroup,
@@ -170,6 +171,7 @@ export {
   SessionListLatestTurn,
   SessionListEntry,
   SessionListEntryResponse,
+  SessionProjectChatsResponse,
   ListOrganizationSessionsQuery,
   OrganizationSessionListResponse,
   type LineageNode,
@@ -231,6 +233,7 @@ export {
   renderSessionSystemUpdateBatch,
   SCHEDULED_OCCURRENCE_TASK_LABEL,
   SCHEDULED_OCCURRENCE_BLOCKER_GUIDANCE,
+  SCHEDULED_OCCURRENCE_INTERRUPTS_GUIDANCE,
   SCHEDULED_OCCURRENCE_QUIET_GUIDANCE,
   EVENTS_GET_MODEL_TOOL_NAME,
   sessionSystemUpdateBatchHistoryItem,

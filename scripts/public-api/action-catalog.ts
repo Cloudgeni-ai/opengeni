@@ -48,6 +48,12 @@ export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason:
       "prepares a voice call's WebRTC connection in the caller's browser before they press Start; it only works with that browser's own offer",
   },
   {
+    pattern:
+      /^\/v1\/workspaces\/:workspaceId\/sessions\/:sessionId\/viewers\/:viewerId\/renew-streams$/,
+    reason:
+      "keeps the terminal or desktop a person has open connected; it only works with the stream token that viewer's own browser holds",
+  },
+  {
     pattern: /^\/v1\/workspaces\/:workspaceId\/sessions\/:sessionId\/model-settings$/,
     reason: "product API for session defaults; agents keep using session_set_model",
   },
@@ -217,6 +223,11 @@ export const ACTION_CATALOG_BROWSER_ONLY: ReadonlyArray<{
       "a person's own instructions change in the app by that person; an agent's changes go through the Instructions learning mode",
     agentAlternative:
       'Use instruction_policy_save with target "personal"; it follows the Instructions learning mode.',
+  },
+  {
+    pattern: /^DELETE \/v1\/workspaces\/:workspaceId\/files\/:fileId$/,
+    reason:
+      "deleting a published file removes its stored copy for good, so a person does it in Artifacts",
   },
 ];
 
@@ -709,9 +720,10 @@ const GENERIC_SDK_NAMES = new Set([
 /**
  * SDK methods that read a route through an opt-in query variant. The route's
  * plain method names the action: `findGoal` is `getGoal` with `?absent=null`,
- * and `listWorkspacesPage` is one page of `listWorkspaces`.
+ * `listWorkspacesPage` is one page of `listWorkspaces`, and `listProjectChats`
+ * is `listSessionPage` with `?view=project_chats`.
  */
-const QUERY_VARIANT_SDK_NAMES = new Set(["findGoal", "listWorkspacesPage"]);
+const QUERY_VARIANT_SDK_NAMES = new Set(["findGoal", "listWorkspacesPage", "listProjectChats"]);
 
 type ManifestRoute = {
   method: string;

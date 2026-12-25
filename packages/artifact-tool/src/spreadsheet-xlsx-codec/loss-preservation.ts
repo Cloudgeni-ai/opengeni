@@ -195,7 +195,7 @@ export function partDisposition(name: string): "modeled" | "opaque" | "reject" {
     /^xl\/tables\/[^/]+\.xml$/i.test(name) ||
     /^xl\/drawings\/[^/]+\.xml$/i.test(name) ||
     /^xl\/drawings\/_rels\/[^/]+\.xml\.rels$/i.test(name) ||
-    /^xl\/comments[^/]*\.xml$/i.test(name) ||
+    /^xl\/comments(?:\/[^/]+|[^/]*)\.xml$/i.test(name) ||
     /^xl\/drawings\/[^/]+\.vml$/i.test(name)
   ) {
     return "modeled";
@@ -220,6 +220,7 @@ export function opaqueFeatureForPart(name: string): string {
   if (/^xl\/theme\//i.test(name)) return "workbook-theme";
   if (/^xl\/charts\//i.test(name)) return "editable-charts";
   if (/^customXml\//i.test(name)) return "custom-xml";
+  if (/^xl\/printerSettings\//i.test(name)) return "printer-settings";
   return "opaque-ooxml";
 }
 

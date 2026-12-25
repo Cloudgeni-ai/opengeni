@@ -19,3 +19,10 @@ test("connections:personal alone never shows connections:write", () => {
     }),
   ).toEqual(["workspace:read", "connections:personal"]);
 });
+
+test("secrets:write shows secrets:personal, never the reverse", () => {
+  const shown = (permission: "secrets:write" | "secrets:personal") =>
+    effectiveKeyPermissions({ permissions: [permission], permissionMode: "explicit" });
+  expect(shown("secrets:write")).toContain("secrets:personal");
+  expect(shown("secrets:personal")).toEqual(["secrets:personal"]);
+});

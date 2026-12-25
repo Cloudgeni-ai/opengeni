@@ -15,7 +15,11 @@ import {
 import type { SessionHumanInputRequest } from "@opengeni/sdk";
 import { registerDom, renderComponent, type RenderedComponent } from "./render-hook";
 import { createOpenGeniText } from "../src/messages/runtime";
-import { secretAnswerLabel } from "../src/human-input-model";
+import {
+  humanInputNothingToSend,
+  humanInputSaysNone,
+  secretAnswerLabel,
+} from "../src/human-input-model";
 
 const englishText = createOpenGeniText();
 
@@ -192,6 +196,57 @@ describe("structured human-input projection", () => {
       ]),
     ).toEqual([]);
   });
+});
+
+test("there is nothing to send until something is picked or written", () => {
+  const ask = (id: string, kind: "text" | "single_select" | "secret", required: boolean) =>
+    ({ id, kind, required, prompt: id, options: [] }) as unknown as HumanInputQuestion;
+  const draft = (over: object) => ({ values: [], other: "", otherSelected: false, ...over });
+  const one = [ask("a", "single_select", false)];
+  expect(humanInputNothingToSend(one, {}, 0)).toBe(true);
+  expect(humanInputNothingToSend(one, { a: draft({ values: ["x"] }) }, 0)).toBe(false);
+  expect(humanInputNothingToSend(one, { a: draft({ otherSelected: true, other: " " }) }, 0)).toBe(
+    true,
+  );
+  expect(humanInputNothingToSend(one, { a: draft({ otherSelected: true, other: "z" }) }, 0)).toBe(
+    false,
+  );
+  // One that may be left out doesn't stop the way to the next.
+  const two = [ask("a", "text", false), ask("b", "text", true)];
+  expect(humanInputNothingToSend(two, {}, 0)).toBe(false);
+  expect(humanInputNothingToSend(two, { a: draft({ values: ["x"] }) }, 1)).toBe(true);
+  expect(humanInputNothingToSend(two, { b: draft({ values: ["x"] }) }, 1)).toBe(false);
+  // What a secret holds is never drafted; its field says what is missing.
+  expect(humanInputNothingToSend([ask("a", "secret", true)], {}, 0)).toBe(false);
+});
+
+test("none of several is an answer where none has to be picked", () => {
+  const several = (over: object = {}) =>
+    ({
+      id: "a",
+      kind: "multi_select",
+      required: false,
+      prompt: "a",
+      options: [],
+      ...over,
+    }) as unknown as HumanInputQuestion;
+  const draft = (over: object) => ({ values: [], other: "", otherSelected: false, ...over });
+  const says = (question: HumanInputQuestion, drafts = {}) => [
+    humanInputSaysNone([question], drafts),
+    humanInputNothingToSend([question], drafts, 0),
+  ];
+  expect(says(several())).toEqual([true, false]);
+  expect(says(several(), { a: draft({ values: ["x"] }) })).toEqual([false, false]);
+  // "Something else" is ticked, and what else isn't written yet.
+  expect(says(several(), { a: draft({ otherSelected: true }) })).toEqual([false, true]);
+  // One is needed after all, or only one can be picked.
+  expect(says(several({ required: true }))).toEqual([false, true]);
+  expect(says(several({ validation: { minSelections: 1 } }))).toEqual([false, true]);
+  expect(says(several({ kind: "single_select" }))).toEqual([false, true]);
+  // Among several questions the button keeps its words, and can be pressed.
+  const two = [several({ id: "b", kind: "text" }), several()];
+  expect(humanInputSaysNone(two, {})).toBe(false);
+  expect(humanInputNothingToSend(two, {}, 1)).toBe(false);
 });
 
 describe("answersFromDrafts", () => {

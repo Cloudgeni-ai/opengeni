@@ -58,7 +58,7 @@ import type { ApiRouteDeps } from "@opengeni/core";
 import { buildDocumentsMcpServer } from "../mcp/documents";
 import { mcpOAuthAuthenticateHeader, resolveMcpOAuthRouteAccess } from "../mcp-oauth";
 import { requireCallingWorkspaceContentExchange } from "../mcp/workspace-content-flow";
-import { withAccessGrantSessionRlsContext } from "../access-grant-rls";
+import { withAccessGrantSessionRlsContext, withAgentToolSurfaceContext } from "../access-grant-rls";
 import { buildWorkspaceToolGatewayMcpServer } from "../workspace-tool-gateway/call";
 import { prepareMcpOAuthWorkspaceToolGateway } from "../workspace-tool-gateway/prepare";
 import { sanitizeFilename } from "./files";
@@ -805,7 +805,7 @@ export function registerDocumentRoutes(app: Hono, deps: ApiRouteDeps): void {
     await requireCallingWorkspaceContentExchange(db, c.req.raw, {
       workspaceId: grant.workspaceId,
     });
-    return await withAccessGrantSessionRlsContext(deps, grant, async () => {
+    return await withAgentToolSurfaceContext(deps, grant, async (limitToTurnPerson) => {
       const transport = createApiMcpTransport({ enableJsonResponse: true });
       const server = buildDocumentsMcpServer(
         db,
@@ -820,8 +820,10 @@ export function registerDocumentRoutes(app: Hono, deps: ApiRouteDeps): void {
           ),
           settings: deps.settings,
           observability: deps.observability,
+          grant,
         },
       );
+      limitToTurnPerson();
       await server.connect(transport);
       return await transport.handleRequest(c.req.raw);
     });

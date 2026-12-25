@@ -420,6 +420,22 @@ pub(crate) fn remove_if_present(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Removes the file at `path`, if there is one, its blocks first: once this
+/// returns they are free, also where something still has the file open or
+/// the filesystem frees a removed file's blocks later, as XFS does. Where
+/// they could not be freed first it is removed all the same, and that is an
+/// error. Blocks for as long as freeing takes, seconds for a file in very
+/// many pieces.
+pub(crate) fn remove_emptied(path: &Path) -> io::Result<()> {
+    let emptied = match fs::OpenOptions::new().write(true).open(path) {
+        Ok(file) => file.set_len(0),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => Err(error),
+    };
+    remove_if_present(path)?;
+    emptied
+}
+
 /// Makes the disk at `path` at least `length` bytes long and returns how
 /// long it is. Its new end is a hole, which takes no disk until the guest
 /// writes there; the length lasts a crash, as the record that vouches for
@@ -540,6 +556,67 @@ pub(crate) fn clone_jailed(_: &Path, _: &Path) -> io::Result<()> {
 /// holes stay holes and a mostly empty 2 GiB image costs only its data.
 pub(crate) fn copy_sparse(from: &Path, to: &Path) -> io::Result<()> {
     copy_file(&File::open(from)?, to)
+}
+
+/// How a new sandbox's disk may be made from its image or template.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Copying {
+    /// As a clone that shares every block of its source, or not at all:
+    /// where it cannot be one it fails (see [`is_unshared`]), with nothing
+    /// written.
+    Shared,
+    /// Like [`copy_sparse`], writing out what cannot be shared.
+    Whole,
+}
+
+impl Copying {
+    /// Makes the new file `to` hold what `from` does.
+    pub(crate) fn copy(self, from: &Path, to: &Path) -> io::Result<()> {
+        match self {
+            Self::Shared => clone_whole(&File::open(from)?, to),
+            Self::Whole => copy_sparse(from, to),
+        }
+    }
+}
+
+/// Why a file could not be cloned; see [`is_unshared`].
+#[derive(Debug, thiserror::Error)]
+#[error("cloning the file failed: {0}")]
+struct NotCloned(io::Error);
+
+/// Whether `error` says that a file could not share another's blocks,
+/// rather than that one of them could not be opened or made.
+pub(crate) fn is_unshared(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(<dyn std::error::Error + Send + Sync>::is::<NotCloned>)
+}
+
+/// What failing to clone a file with `error` means: that its blocks cannot
+/// be shared, unless there was no room to note that they are, which passes
+/// and leaves none for a copy either.
+fn not_cloned(error: io::Error) -> io::Error {
+    match error.kind() {
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => error,
+        _ => io::Error::other(NotCloned(error)),
+    }
+}
+
+/// Makes the new file `to` a clone of `source`.
+fn clone_whole(source: &File, to: &Path) -> io::Result<()> {
+    let target = File::create(to)?;
+    clone_contents(source, &target).map_err(not_cloned)?;
+    target.sync_all()
+}
+
+#[cfg(target_os = "linux")]
+fn clone_contents(source: &File, target: &File) -> io::Result<()> {
+    rustix::fs::ioctl_ficlone(target, source).map_err(io::Error::from)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn clone_contents(_: &File, _: &File) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 /// Copies the open file `source` to a new file `to` like [`copy_sparse`].
@@ -1034,6 +1111,40 @@ pub(crate) mod tests {
         copy_sparse(&from, &to).unwrap();
         assert_eq!(fs::read(&from).unwrap(), fs::read(&to).unwrap());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file something still reads holds no blocks once it is emptied and
+    /// removed.
+    #[test]
+    fn a_file_emptied_and_removed_holds_nothing_even_while_it_is_open() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = std::env::temp_dir().join(format!("compute-host-emptied-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("checkpoint.disk");
+        fs::write(&path, vec![1_u8; 1 << 20]).unwrap();
+        let open = File::open(&path).unwrap();
+        open.sync_all().unwrap();
+        assert!(open.metadata().unwrap().blocks() > 0);
+        remove_emptied(&path).unwrap();
+        assert!(!path.exists());
+        assert_eq!(open.metadata().unwrap().blocks(), 0);
+        remove_emptied(&path).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Files that cannot share blocks have new disks copied from then on;
+    /// a disk that is full for now does not.
+    #[test]
+    fn a_full_disk_does_not_say_that_files_cannot_be_cloned() {
+        use rustix::io::Errno;
+        for error in [Errno::XDEV, Errno::INVAL, Errno::OPNOTSUPP, Errno::IO] {
+            assert!(is_unshared(&not_cloned(error.into())), "{error}");
+        }
+        for error in [Errno::NOSPC, Errno::DQUOT] {
+            let left = not_cloned(error.into());
+            assert!(!is_unshared(&left), "{error}");
+            assert_eq!(left.raw_os_error(), Some(error.raw_os_error()));
+        }
     }
 
     #[test]

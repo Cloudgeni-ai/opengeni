@@ -24,6 +24,11 @@ export type ArtifactCatalogItem = {
   /** Files and documents: the viewer owns it, so they can share or limit it. */
   ownedByViewer?: boolean;
   /**
+   * Files and images: the viewer may delete it with `deleteFile`. Absent when
+   * they may not, and from older servers.
+   */
+  deletable?: boolean;
+  /**
    * Documents, spreadsheets and presentations: formats a download can produce
    * on this server. Empty when it can't be downloaded; absent from older servers.
    */

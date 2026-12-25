@@ -1,4 +1,8 @@
-/** The React Native components. */
+/**
+ * The React Native components. The web app's build leaves this file out
+ * (`apps/web/vite-react-native-text.ts`), so text a web component also shows
+ * belongs in the file of its area.
+ */
 export const nativeMessages = {
   "native.attachments.filePreparationTimedOutRetry":
     "File preparation timed out. Retry the upload.",
@@ -119,8 +123,9 @@ export const nativeMessages = {
   "native.presentation.waitingOnYou": "Waiting on you",
   "native.presentation.worker": "Worker",
   "native.presentation.you": "You",
-  "native.presentation.youAnswered": "You answered",
-  "native.presentation.youLetTheAgentDecide": "You let the agent decide",
+  /** A person answered; the event does not say if it was the viewer. */
+  "native.presentation.youAnswered": "Answered",
+  "native.presentation.youLetTheAgentDecide": "Left to the agent",
   "native.presentation.yourInputIsNeeded": "Your input is needed",
   /** Heads the alert when an audio file shared to the app or picked with Import doesn't become a meeting. */
   "native.meetings.audioImport.couldntImport": "Couldn't import the recording",
@@ -138,6 +143,9 @@ export const nativeMessages = {
   "native.meetings.meetingView.aNewTranscriptFromTheAudio":
     "Makes a new transcript from the audio. Speaker names carry over.",
   "native.meetings.meetingView.delete": "Delete",
+  /** The question before deleting a meeting that this phone still holds photos for. */
+  "native.meetings.meetingView.deletesTheAudioAndUnsentPhotos":
+    "The audio, transcript, speaker names and photos that haven't been uploaded are deleted. This can't be undone.",
   "native.meetings.meetingView.makePrivate": "Make private",
   "native.meetings.meetingView.nameSpeaker": "Name speaker",
   /** Turns down, for now, remembering the voice of a speaker someone just named. */
@@ -207,8 +215,14 @@ export const nativeMessages = {
   "native.meetings.photos.addedAt": "Photo added at {time}",
   "native.meetings.photos.cameraIsOff": "Camera access is off",
   "native.meetings.photos.couldntAddThePhoto": "Couldn't add the photo",
+  "native.meetings.photos.itIsOnlyOnThisPhone": "It's only on this phone, so it can't be restored.",
   "native.meetings.photos.notNow": "Not now",
+  "native.meetings.photos.notUploaded_one": "A photo hasn't been uploaded.",
+  "native.meetings.photos.notUploaded_other": "{count} photos haven't been uploaded.",
+  "native.meetings.photos.notUploadedYet": "Photos not uploaded yet",
   "native.meetings.photos.photoAtTime": "Photo at {time}",
+  "native.meetings.photos.photoFrom": "Photo from {date}",
+  "native.meetings.photos.removeThisPhoto": "Remove this photo?",
   "native.meetings.photos.takePhoto": "Take a photo for the meeting",
   "native.meetings.photos.thePhotoIsTooLarge": "The photo is too large to add.",
   "native.meetings.photos.turnOnCameraAccess":
@@ -311,17 +325,11 @@ export const nativeMessages = {
   "native.timeline.imageViewer.couldnTShareThisImage": "Couldn't share this image.",
   "native.timeline.imageViewer.doubleTapToZoom": "Double-tap to zoom",
   "native.timeline.imageViewer.share": "Share",
-  "native.timeline.inChatConnect.askedAgain":
-    "The agent asked to connect {name}. It asked again below.",
   "native.timeline.inChatConnect.close": "Close",
   "native.timeline.inChatConnect.couldNotLoad": "Couldn't load this connection. Try again.",
   "native.timeline.landmarks.earlier": "+{count} earlier",
   "native.timeline.machineRequest.allow": "Allow",
   "native.timeline.machineRequest.allowing": "Allowing…",
-  "native.timeline.machineRequest.askedAgain":
-    "The agent asked to use a machine. It asked again below.",
-  "native.timeline.machineRequest.askedAgainChrome":
-    "The agent asked to connect Chrome. It asked again below.",
   "native.timeline.machineRequest.askedForName": "The agent asked to use {name}.",
   "native.timeline.machineRequest.askedOwnMachine":
     "The agent asked to use this machine. Allowing it lets your agents use it in this workspace from now on, and moves this chat here.",
@@ -497,8 +505,9 @@ export const nativeMessages = {
   "native.timeline.messages.workedFor": "Worked for",
   "native.timeline.messages.workerDecision": "Worker decision",
   "native.timeline.messages.working": "Working",
-  "native.timeline.messages.youAnswered": "You answered",
-  "native.timeline.messages.youLetTheAgentDecide": "You let the agent decide",
+  /** A person answered; the event does not say if it was the viewer. */
+  "native.timeline.messages.youAnswered": "Answered",
+  "native.timeline.messages.youLetTheAgentDecide": "Left to the agent",
   "native.timeline.messages.yourDictationIsReady":
     "Your dictation is ready. Insert it into your draft?",
   "native.timeline.messages.yourRecordingIsSaved": "Your recording is saved.",
@@ -506,11 +515,14 @@ export const nativeMessages = {
   "native.timeline.messageTimeline.loadEarlierMessages": "Load earlier messages",
   "native.timeline.messageTimeline.retry": "Retry",
   "native.timeline.modelPicker.done": "Done",
+  "native.timeline.subscriptionAccount.label": "Account",
+  "native.timeline.subscriptionAccount.left": "{percent}% left",
   "native.timeline.previews.close": "Close",
   "native.timeline.previews.fullScreen": "Full screen",
   "native.timeline.previews.generationStoppedBeforeThePreview":
     "Generation stopped before the preview was ready.",
   "native.timeline.previews.image": "Image",
+  "native.timeline.previews.imageDeleted": "This image was deleted.",
   "native.timeline.previews.imageUnavailable": "Image unavailable",
   "native.timeline.previews.loadingSite": "Loading app…",
   "native.timeline.previews.open": "Open",
@@ -554,6 +566,7 @@ export const nativeMessages = {
   "native.timeline.sessionActions.renameChat": "Rename chat",
   "native.timeline.sessionList.archived": "Archived",
   "native.timeline.sessionList.cancel": "Cancel",
+  "native.timeline.sessionList.createdBy": "Created by {name}",
   "native.timeline.sessionList.inParent": "in {parent}",
   "native.timeline.sessionList.runs_one": "{count} run",
   "native.timeline.sessionList.runs_other": "{count} runs",

@@ -15,6 +15,7 @@ import {
   socialSearchLive,
   socialThreadLive,
 } from "../integrations/social-api";
+import { isStorableDate } from "../http/common";
 import type { PolicyMcpServer } from "./policy-server";
 import type { McpServerOptions } from "./server-options";
 import { ToolArgumentError } from "./tool-refusal";
@@ -106,6 +107,7 @@ export function registerSocialConnectionTools(
   json: (value: unknown) => { content: Array<{ type: "text"; text: string }> },
   can: (permission: Permission) => boolean,
 ): void {
+  const liveDeps = { ...deps, onAccountUse: options.onAccountUse };
   let socialConnectionsPromise: ReturnType<typeof authorizedSocialConnectionsForGrant> | undefined;
 
   const authorizedSocialConnections = () =>
@@ -214,8 +216,9 @@ export function registerSocialConnectionTools(
             throw new ToolArgumentError(`Unknown social connection IDs: ${missing.join(", ")}`);
           }
         }
+        // Without a connection no posts are read, so any valid date will do.
         const sinceDate = since
-          ? parseMcpDate(since, "since")
+          ? parseMcpDate(since, "since", { stored: connections.length > 0 })
           : new Date(Date.now() - (windowHours ?? 24) * 60 * 60 * 1000);
         const posts =
           connections.length > 0
@@ -261,7 +264,7 @@ export function registerSocialConnectionTools(
       async ({ connectionId, query, subreddit, limit }) => {
         const authority = await requireAuthorizedSocialConnection(connectionId);
         const result = await socialSearchLive(
-          deps,
+          liveDeps,
           {
             workspaceId: grant.workspaceId,
             connectionId,
@@ -286,7 +289,7 @@ export function registerSocialConnectionTools(
       async ({ connectionId, sinceId, limit }) => {
         const authority = await requireAuthorizedSocialConnection(connectionId);
         const result = await socialMentionsLive(
-          deps,
+          liveDeps,
           {
             workspaceId: grant.workspaceId,
             connectionId,
@@ -311,7 +314,7 @@ export function registerSocialConnectionTools(
       async ({ connectionId, id, limit }) => {
         const authority = await requireAuthorizedSocialConnection(connectionId);
         const result = await socialThreadLive(
-          deps,
+          liveDeps,
           {
             workspaceId: grant.workspaceId,
             connectionId,
@@ -364,7 +367,7 @@ export function registerSocialConnectionTools(
             connectionId,
           );
           const result = await socialSearchLive(
-            deps,
+            liveDeps,
             {
               workspaceId: grant.workspaceId,
               connectionId,
@@ -390,7 +393,7 @@ export function registerSocialConnectionTools(
             connectionId,
           );
           const result = await socialMentionsLive(
-            deps,
+            liveDeps,
             {
               workspaceId: grant.workspaceId,
               connectionId,
@@ -416,7 +419,7 @@ export function registerSocialConnectionTools(
             connectionId,
           );
           const result = await socialThreadLive(
-            deps,
+            liveDeps,
             {
               workspaceId: grant.workspaceId,
               connectionId,
@@ -447,7 +450,7 @@ export function registerSocialConnectionTools(
       async ({ connectionId, limit }) => {
         const authority = await requireAuthorizedSocialConnection(connectionId);
         const result = await socialOwnPostsLive(
-          deps,
+          liveDeps,
           {
             workspaceId: grant.workspaceId,
             connectionId,
@@ -493,7 +496,7 @@ export function registerSocialConnectionTools(
       async ({ connectionId, inReplyToId, text }) => {
         const authority = await requireAuthorizedSocialConnection(connectionId);
         const result = await socialPostReply(
-          deps,
+          liveDeps,
           {
             workspaceId: grant.workspaceId,
             connectionId,
@@ -540,7 +543,7 @@ export function registerSocialConnectionTools(
             connectionId,
           );
           const result = await socialOwnPostsLive(
-            deps,
+            liveDeps,
             {
               workspaceId: grant.workspaceId,
               connectionId,
@@ -584,7 +587,7 @@ export function registerSocialConnectionTools(
             connectionId,
           );
           const result = await socialPostReply(
-            deps,
+            liveDeps,
             {
               workspaceId: grant.workspaceId,
               connectionId,
@@ -625,10 +628,13 @@ function boundedMcpLimit(limit: number | undefined): number {
   return Math.min(500, Math.max(1, Math.floor(limit)));
 }
 
-function parseMcpDate(raw: string, label: string): Date {
+function parseMcpDate(raw: string, label: string, options = { stored: true }): Date {
   const date = new Date(raw);
   if (Number.isNaN(date.getTime())) {
     throw new ToolArgumentError(`${label} must be an ISO date-time`);
+  }
+  if (options.stored && !isStorableDate(date)) {
+    throw new ToolArgumentError(`${label} must be an ISO date-time in the years 0001 to 9999`);
   }
   return date;
 }

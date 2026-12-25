@@ -347,7 +347,7 @@ export type SerializedHumanInputInterruption = {
 export type SerializedInteractionInterventionInterruption = {
   toolCallId: string;
   input: ReturnType<typeof RequestHumanInteractionToolInput.parse>;
-  /** Exact SDK approval object retained in the frozen RunState. */
+  /** The exact SDK approval object of the paused run. */
   approval: unknown;
 };
 
@@ -1074,6 +1074,13 @@ export function serializeInteractionInterventionRequests(
     });
 }
 
+/** The question without the priority that only a chat with decision cards is offered. */
+export function withoutQuestionPriority(input: unknown): unknown {
+  if (input === null || typeof input !== "object" || !("priority" in input)) return input;
+  const { priority: _priority, ...asked } = input;
+  return asked;
+}
+
 export function serializeHumanInputRequests(
   interruptions: unknown[],
 ): SerializedHumanInputInterruption[] {
@@ -1084,7 +1091,12 @@ export function serializeHumanInputRequests(
       if (!toolCallId) {
         throw new Error("Human-input interruption is missing a stable tool-call identity");
       }
-      const input = RequestHumanInputToolInput.parse(interruptionArguments(item));
+      const asked = interruptionArguments(item);
+      const parsed = RequestHumanInputToolInput.safeParse(asked);
+      // The tool's guardrail let a wrong priority through where it isn't offered.
+      const input = parsed.success
+        ? parsed.data
+        : RequestHumanInputToolInput.parse(withoutQuestionPriority(asked));
       const reviews = input.questions.filter((question) => question.skillReview);
       if (reviews.length > 0) {
         if (input.questions.length !== 1) {

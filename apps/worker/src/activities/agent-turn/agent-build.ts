@@ -207,6 +207,8 @@ export type BuildTurnAgentDeps = {
    * sessions without an agent configuration. Rendering input only.
    */
   promptToolAvailability?: AgentPromptToolAvailability | undefined;
+  /** `request_human_input` is sent with what it says about decision cards (question-tool-cards.ts). */
+  questionToolKnowsCards: boolean;
   /** Durable router use, read once with the tool runtime. */
   toolRouterInHistory: boolean;
   /** False when nothing this attempt attaches is deferred (see turnToolRouterExpected). */
@@ -1020,6 +1022,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
         humanInputEnabled: agentHumanInputEnabled,
         // Frozen at create: only a child session has a parent agent to answer.
         subSession: session.nestedAgentDepth > 0,
+        ...(deps.questionToolKnowsCards ? { decisionCards: true } : {}),
         // Frozen at create: what the model is told and which tools it has.
         ...(sessionStartedUnattended(session) ? { unattended: true } : {}),
         // The current setting: approvals and questions are refused, not awaited.

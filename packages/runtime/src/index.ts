@@ -309,8 +309,8 @@ export {
   type RuntimeSkillIndexEntry,
   type SessionSkillActivation,
 } from "./runtime-skills";
-export { beforeModelRequest as awaitModelCallAdmission } from "./model-request-capture";
-export type { UnsuccessfulModelResponse } from "./model-request-capture";
+export { beforeModelRequest as awaitModelCallAdmission } from "./model-call-lifecycle";
+export type { UnsuccessfulModelResponse } from "./model-call-lifecycle";
 export {
   classifyModelStreamIdleTimeoutError,
   MODEL_STREAM_IDLE_TIMEOUT_ERROR_CODE,
@@ -373,8 +373,8 @@ export {
 } from "./model-preparation-diagnostics";
 export {
   CodexSubscriptionUnavailableError,
-  INCOMPLETE_CHAT_COMPLETION_CODE,
-  IncompleteChatCompletionError,
+  INCOMPLETE_MODEL_RESPONSE_CODE,
+  IncompleteModelResponseError,
   OrganizationGatewayUnavailableError,
   OrganizationOpenRouterUnavailableError,
   OrganizationOpperUnavailableError,
@@ -531,7 +531,6 @@ export {
   type SearchRecordForm,
 } from "./hosted-search-evidence";
 export {
-  compactMcpResultCustomDataRunState,
   OPENGENI_INNER_MCP_CUSTOM_DATA_KEY,
   OPENGENI_MCP_RESULT_CUSTOM_DATA_KEY,
   mcpResultFromCustomData,
@@ -558,9 +557,7 @@ export {
   RETAINED_REPLY_TURN_FIELD,
   MODEL_ATTACHMENT_OCCURRENCE_FIELD,
   hasOpaqueProviderArtifact,
-  projectRejectedProviderArtifactsFromSerializedRunState,
   projectRejectedReasoningArtifact,
-  serializedRunStateHasOpaqueProviderArtifact,
 } from "./history-sanitizer";
 export type { HistoryItem, OpenSuffixMember } from "./history-sanitizer";
 export {
@@ -568,11 +565,11 @@ export {
   OPEN_SUFFIX_MAX_JSON_BYTES,
   assertOpenSuffixResumable,
   extractOpenSuffixFromRunState,
-  extractOpenSuffixFromSerializedRunState,
   failedToolCallEventOutput,
   functionCallResultItem,
   interruptionKindForCallItem,
   invokePreparedAgentTool,
+  prepareAgentToolInvocation,
   protocolItemsFromGeneratedItems,
   type OpenSuffixInterruptionKind,
   type PreparedAgentToolResult,
@@ -592,6 +589,7 @@ export {
   PROVIDER_QUOTA_RETRY_HINT_MS,
   classifyProviderAccountRefusal,
   classifyProviderAccountRefusalError,
+  isModelWithoutProviderError,
   classifyProviderQuotaError,
   classifyProviderQuotaRefusal,
   providerMessageRetryHintMs,
@@ -760,7 +758,6 @@ export type {
 } from "./tool-discovery-meaning";
 export { MaxTurnsExceededError, ToolCallError } from "@openai/agents";
 export { azureCliLoginCommand } from "./sandbox/azure-cli-config";
-export { createFirstPartyAttemptClient } from "./first-party-client";
 export {
   withClaudeUsageObserver,
   type ClaudeRequestCustody,

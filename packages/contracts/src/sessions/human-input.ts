@@ -3,6 +3,10 @@ import * as primitives from "../primitives";
 import { defineSchema } from "../define-schema";
 import { defineSkillContractSchema } from "../installed-skills/session-skills";
 import type { McpElicitationApprovalRequest } from "../mcp-elicitation";
+import {
+  DECISION_CARD_BECAUSE_MAX_CHARS,
+  DecisionCardPriority,
+} from "../notifications/decision-cards";
 import { GeneratePasswordSpec } from "../secret-generator";
 import { SkillReviewReference, skillReviewHumanInput } from "../skills";
 import { SECRET_SAVE_TO, VaultFieldName, VaultName } from "../vaults";
@@ -103,19 +107,16 @@ export type HumanInputOption = z.infer<typeof HumanInputOption>;
 
 /**
  * Optional parts of a human-input question. The full contract (every feature)
- * is `HumanInputQuestion`; a host that cannot honor a feature may offer the
- * model a schema without it (see `requestHumanInputToolParameters`).
+ * is `HumanInputQuestion`; the runtime leaves out what a turn cannot offer.
  */
 export type HumanInputQuestionFeatures = {
   /** The `secret` kind and its secret spec (the secrets capability). */
   secrets: boolean;
   /** The `skillReview` reference (Skill management reviews). */
   skillReview: boolean;
+  /** The request's `priority`, where the chat's agent posts decision cards. */
+  decisionCards?: boolean;
 };
-
-const HumanInputQuestionKindWithoutSecret = /* @__PURE__ */ defineSchema(() =>
-  z.enum(["text", "single_select", "multi_select"]),
-);
 
 function refineHumanInputQuestion(
   question: {
@@ -242,17 +243,6 @@ function humanInputQuestionShape() {
   };
 }
 
-/** The question schema with only the enabled features, in the full schema's key order. */
-export function humanInputQuestionSchema(features: HumanInputQuestionFeatures) {
-  const shape: Record<string, z.ZodType> = {};
-  for (const [key, value] of Object.entries(humanInputQuestionShape())) {
-    if (key === "skillReview" && !features.skillReview) continue;
-    if (key === "secret" && !features.secrets) continue;
-    shape[key] = key === "kind" && !features.secrets ? HumanInputQuestionKindWithoutSecret : value;
-  }
-  return z.object(shape).superRefine(refineHumanInputQuestion as never);
-}
-
 export const HumanInputQuestion = /* @__PURE__ */ defineSkillContractSchema(() =>
   z.object(humanInputQuestionShape()).superRefine(refineHumanInputQuestion),
 );
@@ -316,29 +306,21 @@ export const RequestHumanInputToolInput = /* @__PURE__ */ defineSkillContractSch
       .max(30 * 24 * 60 * 60)
       .nullable()
       .optional(),
+    /** Where it stands in the person's stack of decision cards, when that is on. */
+    priority: z
+      .object({
+        level: DecisionCardPriority,
+        because: z.string().trim().min(1).max(DECISION_CARD_BECAUSE_MAX_CHARS),
+      })
+      .nullable()
+      .optional()
+      .describe(
+        "Omit for 3, work stands still. 5: something is being lost or is broken right now. 4: after today it costs money, a deadline or a promise. 1 or 2: it can wait. because is for them to read.",
+      ),
   }),
 );
 
 export type RequestHumanInputToolInput = z.infer<typeof RequestHumanInputToolInput>;
-
-/**
- * The `request_human_input` parameters for the enabled features. With every
- * feature it is exactly `RequestHumanInputToolInput`; without one, that field
- * (and for secrets the `secret` kind) is left out. Calls are still validated
- * against the full contract. The wire schema the model sees is derived from
- * these parameters and also always leaves out `allowOther` and `$schema`.
- */
-export function requestHumanInputToolParameters(features: HumanInputQuestionFeatures) {
-  if (features.secrets && features.skillReview) return RequestHumanInputToolInput;
-  return z.object({
-    questions: z.array(humanInputQuestionSchema(features)).min(1).max(20),
-    allowSkip: primitives.boolean.default(false),
-    expiresInSeconds: primitives.positiveInteger
-      .max(30 * 24 * 60 * 60)
-      .nullable()
-      .optional(),
-  });
-}
 
 /** Secret questions never carry options or Other; drop what a model sent. */
 export function normalizeSecretQuestion<
@@ -399,6 +381,26 @@ export const SubmitHumanInputResponseRequest = /* @__PURE__ */ defineSchema(() =
 
 export type SubmitHumanInputResponseRequest = z.infer<typeof SubmitHumanInputResponseRequest>;
 
+/**
+ * The connected vault the reader chose for new secrets. Only me answers to
+ * `questionIds` go there; an item their Private vault already has stays there.
+ * `problem` says why it can't take them now; nothing is saved elsewhere instead.
+ */
+export const HumanInputNewSecretsVault = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    name: primitives.string,
+    questionIds: z.array(z.string().min(1).max(64)).max(20),
+    problem: z
+      .enum(["not_available_here", "not_in_chat_list", "read_only", "needs_sign_in"])
+      .nullable(),
+  }),
+);
+
+export type HumanInputNewSecretsVault = z.infer<typeof HumanInputNewSecretsVault>;
+
+/** `details.code` of a refused answer whose message is written for the person who typed it. */
+export const SECRET_ANSWER_NOT_SAVED_CODE = "secret_answer_not_saved";
+
 export const SessionHumanInputRequest = /* @__PURE__ */ defineSkillContractSchema(() =>
   z.object({
     id: primitives.uuid,
@@ -420,6 +422,8 @@ export const SessionHumanInputRequest = /* @__PURE__ */ defineSkillContractSchem
     questions: z.array(HumanInputQuestion).min(1).max(20),
     /** Allowed destinations for a pending secret answer under this reader's authority. */
     secretSaveTargets: z.array(SECRET_SAVE_TO).optional(),
+    /** Where this reader's Only me answers go, when they chose a connected vault for new secrets. */
+    newSecretsVault: HumanInputNewSecretsVault.optional(),
     allowSkip: primitives.boolean,
     response: HumanInputResponse.nullable(),
     respondedBy: z.string().max(1024).nullable(),

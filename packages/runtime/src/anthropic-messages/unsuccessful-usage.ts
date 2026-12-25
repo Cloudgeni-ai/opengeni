@@ -1,4 +1,4 @@
-import type { UnsuccessfulModelResponse } from "../model-request-capture";
+import type { UnsuccessfulModelResponse } from "../model-call-lifecycle";
 import { STREAMED_TEXT_MAX_CHARS } from "../unsuccessful-response-usage";
 import type { AnthropicPartialMessage } from "./paused-turn";
 import { addUsage, normalizeUsage } from "./usage";

@@ -31,6 +31,7 @@ import { PresentationFile as ReferencePresentationFile } from "../src/presentati
 import {
   Document as ProductionDocument,
   Presentation as ProductionPresentation,
+  Workbook as ProductionWorkbook,
   configureArtifactRuntime,
   disposeArtifact,
   getArtifactCompositeDiagnostics,
@@ -46,7 +47,7 @@ import {
   type ArtifactRuntimeTarget,
 } from "../src/runtime";
 import { SpreadsheetXlsxCodec } from "../src/spreadsheet-xlsx-codec";
-import { Workbook } from "../src/spreadsheet";
+import { Workbook, type SerializedWorkbook } from "../src/spreadsheet";
 import {
   productionTestNativeAssetPath,
   productionTestRuntime,
@@ -234,6 +235,100 @@ describe("compiled native artifact materializer", () => {
     expect(verified.exitCode).toBe(0);
     expect(parseFrame(verified.stdout).magic).toBe(VERIFY_OUTPUT_MAGIC);
   }, 60_000);
+
+  test("materializes a spreadsheet with a date cell", async () => {
+    configureNativeFacade();
+    const date = new Date("2026-03-04T00:00:00.000Z");
+    const workbook = ProductionWorkbook.create();
+    let source: Fixture;
+    try {
+      workbook.worksheets.add("Plan").getRange("A1:B1").values = [["Due", date]];
+      source = nativeFixture(getArtifactCompositeDiagnostics(workbook), 1);
+    } finally {
+      disposeArtifact(workbook);
+    }
+    const materialized = await invoke(
+      fixture,
+      MATERIALIZE,
+      framed(INPUT_MAGIC, manifestFor(source), source.snapshot),
+    );
+    const output = parseFrame(materialized.stdout);
+    expect(output.metadata).toMatchObject({ format: "xlsx" });
+    expect(output.magic).toBe(OUTPUT_MAGIC);
+    const restored = await SpreadsheetXlsxCodec.importXlsx(output.payload.slice().buffer);
+    expect(restored.worksheets.getItem("Plan").getRange("A1:B1").values).toEqual([["Due", date]]);
+  }, 60_000);
+
+  test("keeps every cell of irregular rows", async () => {
+    const source = await productionFixture((workbook) => {
+      const sheet = workbook.worksheets.add("Mixed");
+      // Same columns in every row, then a gap, a wider row and a shifted one.
+      sheet.getRange("A1:B5000").values = Array.from({ length: 5_000 }, (_, row) => [
+        row,
+        `r${row}`,
+      ]);
+      sheet.getRange("D1:D3000").values = Array.from({ length: 3_000 }, (_, row) => [
+        row % 2 === 0,
+      ]);
+      sheet.getRange("A5002:C5002").values = [["wide", 1, 2]];
+      sheet.getRange("B5003:C5003").values = [["shifted", new Date("2026-03-04T00:00:00.000Z")]];
+      sheet.getRange("F1:F40").values = Array.from({ length: 40 }, () => ["x".repeat(30_000)]);
+      sheet.getRange("H1:H3").formulas = [["=A2+1"], ["=A3+1"], ["=A4+1"]];
+      // The same column after an empty row, and a wider row right below.
+      sheet.getRange("J1:J3").values = [["one"], ["two"], ["three"]];
+      sheet.getRange("J5:J6").values = [["five"], ["six"]];
+      sheet.getRange("L1:L2").values = [["narrow"], ["narrow too"]];
+      sheet.getRange("L3:M3").values = [["wider", "beside"]];
+      workbook.worksheets.add("Wide").getRangeByIndexes(0, 0, 2, 5_000).values = Array.from(
+        { length: 2 },
+        (_, row) => Array.from({ length: 5_000 }, (_cell, column) => row * 5_000 + column),
+      );
+    });
+    const output = await materializeXlsx(source.fixture);
+    const restored = await SpreadsheetXlsxCodec.importXlsx(output.payload);
+    expect(restored.toJSON().worksheets.map(({ cells }) => contents(cells))).toEqual(
+      source.workbook.worksheets.map(({ cells }) => contents(cells)),
+    );
+  }, 60_000);
+
+  test("exports a sheet that takes more XML than an upload may have", async () => {
+    const source = await productionFixture((workbook) => {
+      workbook.worksheets.add("Long").getRange("A1:A90000").values = Array.from(
+        { length: 90_000 },
+        (_, row) => [row],
+      );
+    });
+    const output = await materializeXlsx(source.fixture);
+    // The hash is made in parts, and must stay the hash of the whole JSON.
+    const cells = Array.from({ length: 90_000 }, (_, row) => ({
+      row,
+      column: 0,
+      formula: null,
+      value: { kind: "number", value: row },
+    }));
+    expect(output.metadata.semanticHash).toBe(
+      sha256(text(JSON.stringify({ version: 1, sheets: [{ name: "Long", cells }] }))),
+    );
+    await expect(SpreadsheetXlsxCodec.importXlsx(output.payload)).rejects.toMatchObject({
+      code: "limit-exceeded",
+    });
+    const verified = await invoke(
+      fixture,
+      VERIFY,
+      framed(
+        VERIFY_INPUT_MAGIC,
+        {
+          codecId: "opengeni.xlsx",
+          codecVersion: codecVersion(),
+          expectedSemanticHash: output.metadata.semanticHash,
+          format: "xlsx",
+          protocol: "OGAVJ001",
+        },
+        output.payload,
+      ),
+    );
+    expect(parseFrame(verified.stdout).magic).toBe(VERIFY_OUTPUT_MAGIC);
+  }, 120_000);
 
   test("rejects a negative or fractional target head sequence", async () => {
     for (const targetHeadSequence of [-1, 0.5]) {
@@ -603,6 +698,48 @@ describe("compiled native artifact materializer: documents and presentations", (
     });
   }, 60_000);
 
+  test("materializes documents whose first-page or even-page header is switched off", async () => {
+    const source = nativeDocumentFixture((document) => {
+      const section = document.sections.items[0]!;
+      section.headers.first.addParagraph("Cover");
+      section.headers.even.addParagraph("Even");
+      section.setTitlePage(false);
+      document.setEvenAndOddHeaders(false);
+      const block = document.blocks.addParagraph("Pending change");
+      document.changes.add({ block, start: 0, end: 7 }, "insert", "Author");
+      document.setTrackRevisions(false);
+    });
+    const materialized = await invoke(
+      fixture,
+      MATERIALIZE,
+      framed(INPUT_MAGIC, modalityManifest(source, "document", "docx"), source.snapshot),
+    );
+    const output = parseFrame(materialized.stdout);
+    expect(output.metadata).toMatchObject({ format: "docx" });
+    expect(output.magic).toBe(OUTPUT_MAGIC);
+    const restored = await ReferenceDocumentFile.importDocx(output.payload.slice().buffer);
+    expect(restored.sections.items[0]!.titlePage).toBe(false);
+    expect(restored.evenAndOddHeaders).toBe(false);
+    expect(restored.trackRevisions).toBe(false);
+  }, 60_000);
+
+  test("materializes documents whose header holds only an empty paragraph", async () => {
+    const source = nativeDocumentFixture((document) => {
+      const section = document.sections.items[0]!;
+      section.headers.default.addParagraph("");
+      section.footers.default.addParagraph([new DocumentTextRun("", { bold: true })]);
+      document.blocks.addParagraph("Body");
+    });
+    const materialized = await invoke(
+      fixture,
+      MATERIALIZE,
+      framed(INPUT_MAGIC, modalityManifest(source, "document", "docx"), source.snapshot),
+    );
+    const output = parseFrame(materialized.stdout);
+    expect(output.metadata).toMatchObject({ format: "docx" });
+    expect(output.magic).toBe(OUTPUT_MAGIC);
+  }, 60_000);
+
   test("materializes a native presentation as PPTX and independently verifies it", async () => {
     const source = presentationFixture();
     const materialized = await invoke(
@@ -863,6 +1000,17 @@ describe("compiled native artifact materializer: documents and presentations", (
     }
   }, 60_000);
 });
+
+function nativeDocumentFixture(author: (document: ProductionDocument) => void): Fixture {
+  configureNativeFacade();
+  const document = ProductionDocument.create();
+  try {
+    author(document);
+    return nativeFixture(getArtifactCompositeDiagnostics(document), 1);
+  } finally {
+    disposeArtifact(document);
+  }
+}
 
 function documentFixture(): Fixture {
   configureNativeFacade();
@@ -1260,6 +1408,40 @@ function nativeFixture(
     stateHash: diagnostics.nativeStateHash,
     headSequence,
   };
+}
+
+async function productionFixture(
+  author: (workbook: Workbook) => void,
+): Promise<{ fixture: Fixture; workbook: SerializedWorkbook }> {
+  configureNativeFacade();
+  const workbook = ProductionWorkbook.create();
+  try {
+    workbook.batch(author);
+    return {
+      fixture: nativeFixture(getArtifactCompositeDiagnostics(workbook), 1),
+      workbook: workbook.toJSON(),
+    };
+  } finally {
+    disposeArtifact(workbook);
+  }
+}
+
+async function materializeXlsx(source: Fixture): Promise<ParsedFrame> {
+  const materialized = await invoke(
+    fixture,
+    MATERIALIZE,
+    framed(INPUT_MAGIC, manifestFor(source), source.snapshot),
+  );
+  const output = parseFrame(materialized.stdout);
+  expect(output.metadata).toMatchObject({ format: "xlsx" });
+  expect(output.magic).toBe(OUTPUT_MAGIC);
+  return output;
+}
+
+function contents(cells: SerializedWorkbook["worksheets"][number]["cells"]): unknown[] {
+  return cells
+    .map(({ row, col, value, formula }) => ({ row, col, value, formula: formula ?? null }))
+    .sort((left, right) => left.row - right.row || left.col - right.col);
 }
 
 let facadeConfigured = false;

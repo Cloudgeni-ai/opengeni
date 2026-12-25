@@ -1,46 +1,92 @@
-import { createHash } from "node:crypto";
 import {
   completeKnowledgeFilePreparation,
   inspectKnowledgeFilePreparation,
   type KnowledgeContext,
 } from "@opengeni/db";
-import { retryWhileMissing } from "@opengeni/storage";
 import type { ApiRouteDeps } from "../dependencies";
+import {
+  KnowledgeFileRefusedError,
+  KnowledgeFileRetryableError,
+  parserRefusal,
+} from "./knowledge-file-errors";
+import {
+  knowledgeFileReader,
+  loadKnowledgeFile,
+  readKnowledgeFileInWorker,
+} from "./knowledge-file-reads";
+
+type KnowledgeFileDeps = Pick<ApiRouteDeps, "db" | "objectStorage" | "getDocumentServices"> &
+  Partial<Pick<ApiRouteDeps, "workflowClient">>;
 
 /** Existing original -> one source revision, through the ordinary task policy. */
 export async function prepareKnowledgeFile(
-  deps: Pick<ApiRouteDeps, "db" | "objectStorage" | "getDocumentServices">,
+  deps: KnowledgeFileDeps,
   context: KnowledgeContext,
   fileId: string,
   purpose: "evidence" | "reference" = "evidence",
+  options: { waitMs?: number } = {},
 ) {
   const inspected = await inspectKnowledgeFilePreparation(deps.db, context, fileId);
   if (inspected.status !== "prepare") return inspected;
-  if (!deps.objectStorage) throw new Error("File storage is unavailable");
-  const object = await retryWhileMissing(() =>
-    deps.objectStorage!.getObjectBytes(inspected.file.objectKey),
-  );
-  if (!object) throw new Error("The original file is unavailable");
-  const sourceVersion = createHash("sha256").update(object.bytes).digest("hex");
-  if (
-    object.bytes.byteLength !== inspected.file.sizeBytes ||
-    (inspected.file.sha256 && inspected.file.sha256.toLowerCase() !== sourceVersion)
-  ) {
-    throw new Error("The original file no longer matches its retained metadata");
-  }
+  const { file } = inspected;
+  const { objectStorage } = deps;
+  if (!objectStorage) throw new Error("File storage is unavailable");
   // A screenshot/diagram can support a visual finding without containing text.
   // Keep its exact original; OCR is neither required evidence nor the finding.
-  const originalOnly = purpose === "evidence" && inspected.file.contentType.startsWith("image/");
-  const parsed = originalOnly
-    ? { text: "" }
-    : await deps.getDocumentServices().parser.parse(object.bytes, inspected.file);
-  if (!originalOnly && !parsed.text.trim())
-    throw new Error("No searchable text could be extracted from this file");
-  return completeKnowledgeFilePreparation(deps.db, context, {
-    fileId,
-    title: inspected.file.filename,
-    sourceVersion,
-    content: parsed.text,
-    purpose,
-  });
+  const parser =
+    purpose === "evidence" && file.contentType.startsWith("image/")
+      ? null
+      : deps.getDocumentServices().parser;
+  const save = async (sourceVersion: string, content: string) =>
+    await completeKnowledgeFilePreparation(deps.db, context, {
+      fileId,
+      title: file.filename,
+      sourceVersion,
+      content,
+      purpose,
+    });
+  if (parser?.readsHere?.(file) === false) {
+    const reader = knowledgeFileReader(
+      objectStorage,
+      deps.workflowClient,
+      context.workspaceId,
+      file,
+    );
+    if (!reader) throw new KnowledgeFileRefusedError("knowledge_file_not_read_here");
+    try {
+      const read = await readKnowledgeFileInWorker(
+        reader,
+        context.workspaceId,
+        file,
+        async () =>
+          (await inspectKnowledgeFilePreparation(deps.db, context, fileId)).status !== "prepare",
+        options.waitMs,
+      );
+      const saved = await save(read.sourceVersion, read.text);
+      await read.discard();
+      return saved;
+    } catch (error) {
+      if (
+        !(error instanceof KnowledgeFileRetryableError) ||
+        error.code !== "knowledge_file_interrupted"
+      )
+        throw error;
+      // The read is gone when another request has just saved its text.
+      const now = await inspectKnowledgeFilePreparation(deps.db, context, fileId);
+      if (now.status !== "prepare") return now;
+      throw error;
+    }
+  }
+  const read = async () => {
+    const { bytes, sourceVersion } = await loadKnowledgeFile(objectStorage, file);
+    return { sourceVersion, text: parser ? (await parser.parse(bytes, file)).text : "" };
+  };
+  // The file is downloaded only once the parser has a place for it.
+  const { sourceVersion, text } = await (parser?.turn?.(file, {}, read) ?? read()).catch(
+    (error: unknown) => {
+      throw parserRefusal(error) ?? error;
+    },
+  );
+  if (parser && !text.trim()) throw new KnowledgeFileRefusedError("knowledge_file_no_text");
+  return await save(sourceVersion, text);
 }

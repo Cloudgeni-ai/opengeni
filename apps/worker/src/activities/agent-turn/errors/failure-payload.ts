@@ -27,7 +27,6 @@ import {
   AnthropicSizeRecoveryExhaustedError,
   AnthropicStreamInterruptedError,
   CompactionProviderResponseError,
-  IncompleteChatCompletionError,
   type MaterializationVerificationDiagnostic,
   PROVIDER_QUOTA_EXHAUSTED_CODE,
   type ProviderQuotaScope,
@@ -42,6 +41,7 @@ import {
   isMcpTransportConnectivityError,
   isModalCommandStartOutcomeUnknownError,
   isModalTaskExecStartPreDispatchUnavailableError,
+  isModelWithoutProviderError,
   isProviderCommandObservationUnavailableError,
   isRoutingMutationOutcomeUnknownError,
   isRoutingMutationOutputRejectedError,
@@ -83,7 +83,7 @@ import {
   MandatoryHistoryPersistenceError,
   type MandatoryHistoryPersistenceStage,
 } from "../quiescence";
-import { findRetainedAttachmentUnavailableError } from "./attachments";
+import { MessageFileUnavailableError, findRetainedAttachmentUnavailableError } from "./attachments";
 import {
   findInCauseChain,
   findPostgresDriverError,
@@ -98,6 +98,7 @@ import {
   isUnansweredCompactionProviderFailure,
 } from "./compaction";
 import {
+  FILE_UNAVAILABLE_CODE,
   POST_COMPACTION_CONTINUATION_EMPTY_CODE,
   RETAINED_ATTACHMENT_UNAVAILABLE_CODE,
   RETAINED_ATTACHMENT_UNREADABLE_CODE,
@@ -125,6 +126,7 @@ import {
   findSandboxOrganizationBoxLimitError,
   findSandboxServiceFailure,
   hasUncertainMutationOutcome,
+  runCredentialFilesNotRemovedFailure,
   sandboxProcessStartFailure,
   sandboxServiceFailurePayload,
   sandboxSetupAgentUnavailableFailure,
@@ -478,6 +480,9 @@ export function baseAgentRunFailurePayload(
   if (error instanceof RetainedAttachmentTransportLimitError) {
     return { error: error.message, code: "retained_attachment_transport_limit", retryable: false };
   }
+  if (error instanceof MessageFileUnavailableError) {
+    return { error: error.message, code: FILE_UNAVAILABLE_CODE, retryable: false };
+  }
   if (findInCauseChain(error, RetainedAttachmentUnreadableError)) {
     // Missing, changed or refused bytes: waiting can't help, and the history
     // already sent can't be rebuilt without them.
@@ -549,6 +554,8 @@ export function baseAgentRunFailurePayload(
   if (setupAgentUnavailable) return setupAgentUnavailable;
   const processStart = sandboxProcessStartFailure(error);
   if (processStart) return processStart;
+  const credentialFiles = runCredentialFilesNotRemovedFailure(error);
+  if (credentialFiles) return credentialFiles;
   if (error instanceof AnthropicSizeRecoveryExhaustedError) {
     return { error: error.message, code: error.code, retryable: false };
   }
@@ -887,22 +894,13 @@ export function baseAgentRunFailurePayload(
       detail: streamIdle.message,
     };
   }
-  if (error instanceof AnthropicStreamInterruptedError) {
-    if (error.idleTimeoutMs !== undefined) {
-      return {
-        error: `The model provider stopped sending response data for ${Math.round(error.idleTimeoutMs / 1_000)}s. The same turn will retry after a short delay.`,
-        code: "provider_unavailable",
-        retryable: true,
-        timeoutClass: "idle_stream",
-        responseObserved: true,
-        detail: error.message,
-      };
-    }
-    // As for a Chat stream without terminal evidence below.
+  if (error instanceof AnthropicStreamInterruptedError && error.idleTimeoutMs !== undefined) {
     return {
-      error: "Claude's response was cut off before it finished.",
-      code: error.code,
-      retryable: false,
+      error: `The model provider stopped sending response data for ${Math.round(error.idleTimeoutMs / 1_000)}s. The same turn will retry after a short delay.`,
+      code: "provider_unavailable",
+      retryable: true,
+      timeoutClass: "idle_stream",
+      responseObserved: true,
       detail: error.message,
     };
   }
@@ -918,11 +916,6 @@ export function baseAgentRunFailurePayload(
       timeoutClass: "transport",
       detail: message,
     };
-  }
-  if (error instanceof IncompleteChatCompletionError) {
-    // No terminal evidence means upstream work may already have happened.
-    // Stop without executing the partial tools or authorizing another request.
-    return { error: error.message, code: error.code, retryable: false };
   }
   if (code === UNKNOWN_MODEL_FINISH_REASON_CODE) {
     return {
@@ -1006,6 +999,18 @@ export function baseAgentRunFailurePayload(
       };
     }
     return { error: message, code: "provider_unavailable", retryable: true };
+  }
+  // OpenRouter found no provider serving the model. Retrying the same turn
+  // can't help, so say what does; its own text stays in `detail`. A tool's
+  // provider says nothing about the chat's model.
+  if (isModelWithoutProviderError(error) && !isFunctionToolProviderFailure(error)) {
+    return {
+      error:
+        "This model has no working provider right now. Choose another model, or try again later.",
+      code: "provider_request_rejected",
+      retryable: false,
+      detail: message,
+    };
   }
   return { error: message };
 }

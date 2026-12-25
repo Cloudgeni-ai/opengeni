@@ -17,16 +17,12 @@ import type { SharedActivityServices } from "../types";
 import {
   assertGeneratedImageHistoryRetained,
   collectGeneratedImageReceipts,
-  compactGeneratedImageRunState,
   generatedImagesFromHistory,
   retainGeneratedImage,
   type GeneratedImageOutput,
   type GeneratedImageReceipt,
 } from "../generated-images";
-import {
-  collectRetainedScreenshotReceipts,
-  compactRetainedScreenshotRunState,
-} from "../retained-screenshots/run-state";
+import { collectRetainedScreenshotReceipts } from "../retained-screenshots/run-state";
 import {
   materializeRetainedScreenshotHistory,
   retainComputerScreenshot,
@@ -289,12 +285,6 @@ export class TurnMediaArtifacts {
     }
     assertGeneratedImageHistoryRetained(history, this.generatedImageReceiptsByProviderItemId);
   };
-
-  compactMediaRunState = (serialized: string): string =>
-    compactGeneratedImageRunState(
-      compactRetainedScreenshotRunState(serialized, this.retainedScreenshotReceiptsByCallId),
-      this.generatedImageReceiptsByProviderItemId,
-    );
 
   retainSessionImageAtToolBoundary: RetainableSessionImageOutputHook = async ({
     toolCallId,

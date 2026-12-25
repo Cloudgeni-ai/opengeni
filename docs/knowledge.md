@@ -203,6 +203,37 @@ without requiring OCR; their empty source text carries `retention: "reference"`.
 Reference files still require nonempty extracted text. Opening a file source
 shows its original preview first with extracted text collapsed below it.
 
+An API without the document parser, as in the hosted images, has a worker read
+PDF, Office and image files. Text files are read by the API itself. The request
+(`POST /v1/workspaces/:workspaceId/knowledge/files/:fileId/prepare`, or the tool)
+waits about 35 seconds and then saves the text with the caller's current access
+and learning settings. If the read isn't finished, nothing is saved and the
+answer says so: ask again in a moment, and that request saves it. Every request
+checks access to the file first.
+
+Answers that may pass later are HTTP 503 `upstream_unavailable` with
+`retryable: true` and the reason in `details.code`; the tool returns the same
+code as an error:
+
+| Code | Meaning |
+| --- | --- |
+| `knowledge_file_reading` | The file is still being read. |
+| `knowledge_file_busy` | Other files are being read first. |
+| `knowledge_file_interrupted` | Reading stopped unexpectedly. |
+
+The SDK reports these errors and does not repeat the request by itself. Trying
+again means a new call: a script that reuses a Codemode call ID gets the answer
+stored for that call. A file that can't be read, or wasn't read in the time
+allowed (`knowledge_file_timeout`, under an hour), is refused with HTTP 422 and
+the reason. A refusal is kept for a while so the same file isn't read over and
+over; after `knowledge_file_timeout`, asking again starts a new read.
+
+The worker keeps the text beside the original in the same object storage, under
+the parser's version, until it is saved. It is never listed or downloadable, and
+is deleted with the file or workspace, and in any case by a deletion scheduled
+before the read starts. An API whose host offers no worker for this answers
+`knowledge_file_not_read_here`.
+
 ### Preparing a save
 
 `knowledge_prepare_save` and
@@ -796,17 +827,47 @@ Memory opt-outs map to Knowledge Off. Historical per-record learning source
 exceptions remain in the frozen old policy history: they are not new task/chat
 policies. The old evidence-to-behavior proposal writers are retired. Configure any
 future workflow exception on its chat or scheduled task in Agent learning.
-Already accepted legacy confirmations still use their original immutable proof.
+The tool that finished the old confirmations (`remember_confirm`) is retired too:
+a tool selection may still name it, and gets nothing for it.
 
 Pending native instruction proposals remain attached to their original inactive
-revisions. An exact instruction confirmation that was already answered can be
-finished once with `remember_confirm`, in a chat that still offers it. Old pending workspace preference proposals
+revisions. Old pending workspace preference proposals
 become inactive Skill folder revisions linked to the unchanged original revision;
 the converted folder needs normal Skill review, not the old text-only confirmation.
 
 Workspace State and guidance OKF export use bounded canonical published metadata,
 not old Memory counts. They are not full-content Knowledge exports. Original file
 downloads and entry/history reads retain their ordinary permission checks.
+
+### Documents imported by the old Google Drive source sync
+
+Files that the removed source sync imported from Google Drive stayed unreadable,
+and Knowledge entries made from them followed the source's access, because only
+the sync knew who could open the originals. Migration 2152 removes that rule
+together with the reads of the old tables. An installation that still has such
+files or entries stops at 2152 with their number, and nothing changes.
+
+To continue, decide who may read them. Archive the entries and delete the
+documents that not everyone in their workspace may see. Then let the rest follow
+the ordinary access rules, as the owner of the database's tables:
+
+```sql
+BEGIN;
+ALTER TABLE knowledge_entries NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE knowledge_document_versions NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE knowledge_document_versions
+  DISABLE TRIGGER knowledge_document_versions_immutable;
+UPDATE knowledge_entries SET legacy_document_version_id = NULL
+WHERE legacy_document_version_id IS NOT NULL;
+UPDATE knowledge_document_versions SET file_id = NULL WHERE file_id IS NOT NULL;
+ALTER TABLE knowledge_document_versions
+  ENABLE TRIGGER knowledge_document_versions_immutable;
+ALTER TABLE knowledge_document_versions FORCE ROW LEVEL SECURITY;
+ALTER TABLE knowledge_entries FORCE ROW LEVEL SECURITY;
+COMMIT;
+```
+
+Run the migrations again afterwards.
 
 ## Code ownership
 

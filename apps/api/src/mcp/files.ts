@@ -4,6 +4,7 @@ import {
   hasPermission,
   fileOwnerContextForAccess,
   fileOwnerContextForAgent,
+  withheldFromTurnPerson,
   type AccessGrantAuthorization,
   type ApiRouteDeps,
 } from "@opengeni/core";
@@ -11,7 +12,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
 import { userContentSignedGetUrlOptions } from "../http/user-content";
 import { FirstPartyMcpServer } from "./database-tool-failure";
-import { ToolRefusal } from "./tool-refusal";
+import { ToolRefusal, turnPersonToolRefusal } from "./tool-refusal";
 
 const emptyFilesSurfaceInput = z.object({});
 
@@ -28,6 +29,11 @@ export function buildFilesMcpServer(
     { name: "opengeni-files", version: "1.0.0" },
     deps.observability,
     grant.workspaceId,
+    () =>
+      turnPersonToolRefusal(
+        grant,
+        withheldFromTurnPerson(grant, "files:read") ? "files:read" : null,
+      ),
   );
 
   if (!hasPermission(grant.permissions, "files:read")) {

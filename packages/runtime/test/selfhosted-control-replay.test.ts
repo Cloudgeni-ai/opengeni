@@ -764,6 +764,49 @@ describe("a request whose agent link ends before the answer", () => {
   });
 });
 
+describe("a check whether the agent was replaced that has no answer", () => {
+  const unanswerable = async () => await Promise.reject(new Error("database unavailable"));
+
+  test("does not end the wait for a reply", async () => {
+    let checks = 0;
+    const connection = {
+      supportsHeaders: false,
+      async request(_target: string, payload: Uint8Array) {
+        await Bun.sleep(1_500);
+        return { data: answer(payload) };
+      },
+    };
+    const rpc = new NatsControlRpc(async () => connection);
+    const reply = await rpc.request(subject, mutation, {
+      timeoutMs: 5_000,
+      connectionCurrent: async () => {
+        checks++;
+        return await unanswerable();
+      },
+    });
+    expect(reply.error).toBeUndefined();
+    expect(checks).toBeGreaterThan(0);
+  });
+
+  test("does not end the retries of a machine nobody answers for yet", async () => {
+    let sends = 0;
+    const rpc = new NatsControlRpc(async () => ({
+      supportsHeaders: true,
+      async request(_target: string, payload: Uint8Array) {
+        if (ControlRequest.decode(payload).op?.$case === "ping") return leaseReply(payload);
+        if (++sends < 3) throw Object.assign(new Error("no responders"), { code: "503" });
+        return { data: answer(payload) };
+      },
+    }));
+    const reply = await rpc.request(subject, mutation, {
+      timeoutMs: 5_000,
+      connectionCurrent: unanswerable,
+    });
+    expect(reply.error).toBeUndefined();
+    expect(sends).toBe(3);
+  });
+});
+
 describe("a reply that answers a different request", () => {
   const otherAnswer = ControlResponse.fromPartial({
     requestId: "another-request",

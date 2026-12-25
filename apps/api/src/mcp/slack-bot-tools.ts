@@ -233,14 +233,20 @@ export function registerSlackBotTools(
   grant: AccessGrant,
   sessionId: string | null,
   json: JsonResult,
+  onAccountUse?: (account: string) => void,
 ): void {
-  const connectionFor = (connectionId?: string) =>
-    resolveSlackBotConnectionForTool({
+  const connectionFor = async (connectionId?: string) => {
+    const resolved = await resolveSlackBotConnectionForTool({
       db: deps.db,
       grant,
       sessionId,
       ...(connectionId ? { requestedConnectionId: connectionId } : {}),
     });
+    // The account is the bot in its Slack team; several connections can hold it.
+    const { slackTeamId, botId, botUserId } = resolved.metadata;
+    onAccountUse?.(`${slackTeamId}:${botId}:${botUserId}`);
+    return resolved;
+  };
   const clientOf = (resolved: Awaited<ReturnType<typeof connectionFor>>) =>
     createOpenGeniSlackBotClient(
       {

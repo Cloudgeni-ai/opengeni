@@ -99,7 +99,7 @@ describe("Site bridge request ownership", () => {
           baseUrl: "https://host.invalid",
           toolGatewayMode: "catalog",
           fetch: (async (input) => {
-            const path = String(input).split("/").at(-1)!;
+            const path = new URL(String(input)).pathname.split("/").at(-1)!;
             paths.push(path);
             if (path === "catalog")
               return Response.json({
@@ -234,7 +234,7 @@ describe("Site bridge request ownership", () => {
       const host = new OpenGeniClient({
         baseUrl: "https://host.invalid",
         fetch: (async (input, init) => {
-          const path = String(input).split("/").at(-1)!;
+          const path = new URL(String(input)).pathname.split("/").at(-1)!;
           const body = JSON.parse(String(init?.body));
           paths.push(path);
           if (path === "manifest")

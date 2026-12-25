@@ -29,6 +29,7 @@ import {
   isItemTypeMarkerName,
   parseCardExpiry,
   providerUsernameHint,
+  storableText,
 } from "@opengeni/vaults";
 import {
   VAULT_LIMITS,
@@ -180,6 +181,15 @@ function nameStem(name: string): string {
   return nameKey(name).replace(/(?: \(\d+\))+$/, "");
 }
 
+/**
+ * Whether a change renames its field. A mirrored name keeps its number when
+ * same-named fields come and go, so a name that differs only there is a
+ * rename only when the caller made it.
+ */
+export function renamesField(field: ProviderWriteItem["fields"][number], current: string): boolean {
+  return field.renamed === true || nameStem(field.name) !== nameStem(current);
+}
+
 // Mirrors Opengeni's secret-name rule: no / { } # \ or control characters,
 // 1..120 characters, not "id:..."; field names may not be "otp".
 // oxlint-disable-next-line no-control-regex
@@ -253,14 +263,19 @@ function customFields(cipher: Json, key: SymmetricKey) {
   });
 }
 
+/** A login address as the item's websites list it; null when they leave it out. */
+function listedUri(entry: Json, key: SymmetricKey): string | null {
+  const uri = decryptOptional(entry.uri, key);
+  // oxlint-disable-next-line no-control-regex
+  return !uri || /[\u0000-\u001f\u007f-\u009f]/.test(uri) ? null : uri;
+}
+
 function websites(cipher: Json, key: SymmetricKey): string[] {
   if (cipher.type !== CIPHER_LOGIN) return [];
   const out: string[] = [];
   for (const entry of list(json(cipher.login)?.uris)) {
-    const uri = decryptOptional(entry.uri, key);
-    // oxlint-disable-next-line no-control-regex
-    if (!uri || /[\u0000-\u001f\u007f-\u009f]/.test(uri)) continue;
-    out.push(uri);
+    const uri = listedUri(entry, key);
+    if (uri !== null) out.push(uri);
   }
   return out;
 }
@@ -758,6 +773,37 @@ function sameList(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((value, index) => value === b[index]);
 }
 
+/** An address as the mirror stores it; callers often send it back trimmed. */
+const mirroredUri = (uri: string) => storableText(uri).trim();
+
+/**
+ * A login's addresses with the listed ones replaced by `wanted`. An address
+ * that stays keeps its own entry, with its match rule and checksum; entries
+ * the websites never listed stay after the others.
+ */
+function changedUris(uris: Json[], wanted: readonly string[], key: SymmetricKey): Json[] {
+  const left = uris.flatMap((entry) => {
+    const uri = listedUri(entry, key);
+    return uri === null ? [] : [{ entry, uri }];
+  });
+  const kept = wanted.map((uri) => {
+    const exact = left.findIndex((other) => other.uri === uri);
+    const index =
+      exact >= 0 ? exact : left.findIndex((other) => mirroredUri(other.uri) === mirroredUri(uri));
+    return index < 0 ? encryptedUri(uri, key) : left.splice(index, 1)[0]!.entry;
+  });
+  return [...kept, ...uris.filter((entry) => listedUri(entry, key) === null)];
+}
+
+/** A built-in field and the notes have Bitwarden's own name, whatever the caller calls them. */
+function refuseBuiltInRename(field: ProviderWriteItem["fields"][number], current: string) {
+  if (!field.renamed || nameKey(field.name) === nameKey(current)) return;
+  throw new WriteRefused(
+    "provider_conflict",
+    `Bitwarden can't rename the field "${current}", so nothing was saved; keep its name, or save it as a new field`,
+  );
+}
+
 /**
  * Applies an Opengeni write to the current encrypted cipher and returns the
  * full `PUT /ciphers/{id}` body, for every item type: the name, notes, custom
@@ -800,6 +846,7 @@ export function updateRequest(
   let notes: unknown = cipher.notes ?? null;
   const fields = list(cipher.fields).map((field) => ({ ...field }));
   const removed = new Set<number>();
+  const givenNames = new Map<string, string>();
   const history = list(cipher.passwordHistory);
   const now = new Date().toISOString();
   let name: unknown = cipher.name;
@@ -814,27 +861,57 @@ export function updateRequest(
     if (slot.id === "login.password" && value !== null) target.passwordRevisionDate = now;
   };
 
-  if (decryptOptional(cipher.name, key) !== write.name) name = encryptString(write.name, key);
+  if (!write.unchanged?.name && decryptOptional(cipher.name, key) !== write.name)
+    name = encryptString(write.name, key);
   if (login) {
-    if (!sameList(mapped.meta.websites, write.websites)) {
-      const current = new Map<string, Json>();
-      for (const entry of list(login.uris)) {
-        const uri = decryptOptional(entry.uri, key);
-        if (uri !== null && !current.has(uri)) current.set(uri, entry);
-      }
-      // Kept addresses keep their match rule and checksum.
-      login.uris = write.websites.map((uri) => current.get(uri) ?? encryptedUri(uri, key));
+    if (
+      !write.unchanged?.websites &&
+      !sameList(mapped.meta.websites.map(mirroredUri), write.websites.map(mirroredUri))
+    ) {
+      login.uris = changedUris(list(login.uris), write.websites, key);
     }
   } else if (write.websites.length > 0) {
     throw new WriteRefused("provider_conflict", "Only Bitwarden logins have websites");
   }
 
-  for (const field of write.fields) {
+  /** A field this write removes leaves its name to a new one. */
+  const freeName = (id: string) => {
+    const freed = givenNames.get(id) ?? byId.get(id)?.name;
+    if (freed !== undefined) names.delete(nameKey(freed));
+  };
+
+  // The built-in fields and notes this write removes, by the names given for
+  // them. A new field of that name goes back in the same place, whatever its kind.
+  const freedPlaces = new Map<string, (value: string) => void>();
+  const removedNames = new Set(
+    write.fields
+      .filter((field) => field.externalFieldId !== undefined && field.remove)
+      .map((field) => nameKey(field.name)),
+  );
+  type Change = ProviderWriteItem["fields"][number];
+  const isAdded = (field: Change) => field.externalFieldId === undefined;
+  const returns = (field: Change) => removedNames.has(nameKey(field.name));
+
+  // New fields go last, when every name this write frees is free; those that
+  // take back such a name go before the others.
+  const changes = [
+    ...write.fields.filter((field) => !isAdded(field)),
+    ...write.fields.filter((field) => isAdded(field) && returns(field)),
+    ...write.fields.filter((field) => isAdded(field) && !returns(field)),
+  ];
+  for (const field of changes) {
     const id = field.externalFieldId;
     // Attachments are added, replaced and removed by the provider after this update.
     if (field.kind === "file" || id?.startsWith(ATTACHMENT_FIELD_PREFIX)) continue;
     if (id === undefined) {
       const wanted = nameKey(field.name);
+      const refill = freedPlaces.get(wanted);
+      if (refill) {
+        freedPlaces.delete(wanted);
+        names.add(wanted);
+        refill(field.value ?? "");
+        continue;
+      }
       if (names.has(wanted)) {
         throw new WriteRefused(
           "provider_conflict",
@@ -883,13 +960,27 @@ export function updateRequest(
     }
     const slot = slots.find((candidate) => candidate.id === id);
     if (slot) {
-      if (field.remove) setSlot(slot, null);
-      else if (field.value !== undefined) setSlot(slot, field.value);
+      if (field.remove) {
+        setSlot(slot, null);
+        freeName(id);
+        freedPlaces.set(nameKey(field.name), (value) => setSlot(slot, value));
+      } else {
+        refuseBuiltInRename(field, byId.get(id)?.name ?? slot.name);
+        if (field.value !== undefined) setSlot(slot, field.value);
+      }
       continue;
     }
     if (id === NOTES_FIELD_ID) {
-      if (field.remove) notes = null;
-      else if (field.value !== undefined) notes = encryptString(field.value, key);
+      if (field.remove) {
+        notes = null;
+        freeName(id);
+        freedPlaces.set(nameKey(field.name), (value) => {
+          notes = encryptString(value, key);
+        });
+      } else {
+        refuseBuiltInRename(field, byId.get(id)?.name ?? field.name);
+        if (field.value !== undefined) notes = encryptString(field.value, key);
+      }
       continue;
     }
     const target = byId.get(id);
@@ -899,25 +990,78 @@ export function updateRequest(
     }
     if (field.remove) {
       removed.add(existing.index);
+      freeName(id);
       continue;
     }
     const entry = fields[existing.index]!;
-    // A mirrored name keeps its number when same-named fields come and go, so
-    // a name that differs only there is a rename only when the caller made it.
-    if (field.renamed || nameStem(field.name) !== nameStem(target.name)) {
-      names.delete(nameKey(target.name));
-      if (names.has(nameKey(field.name))) {
-        throw new WriteRefused(
-          "provider_conflict",
-          `The item already has a field named "${field.name}"`,
-        );
-      }
-      names.add(nameKey(field.name));
-      entry.name = encryptString(field.name, key);
+    // An earlier change of this write may have renamed the field already.
+    const renames = renamesField(field, target.name);
+    const given = renames ? field.name : target.name;
+    if (renames && isItemTypeMarkerName(given)) {
+      throw new WriteRefused("provider_conflict", `"${given}" is reserved for the item type`);
     }
+    names.delete(nameKey(givenNames.get(id) ?? target.name));
+    if (names.has(nameKey(given))) {
+      throw new WriteRefused("provider_conflict", `The item already has a field named "${given}"`);
+    }
+    names.add(nameKey(given));
+    givenNames.set(id, given);
+    entry.name = renames ? encryptString(given, key) : list(cipher.fields)[existing.index]!.name;
     if (field.kind !== target.kind) entry.type = customType(field.kind);
     if (field.value !== undefined) entry.value = encryptString(field.value, key);
   }
+
+  // A custom field's id is its label and its place among those with the same
+  // label. A field given a label that another one keeps would swap ids with it,
+  // and a reference to one would read the other. Blank and linked fields are
+  // not listed, so nothing refers to them.
+  const before = [...custom.values()];
+  const labels = fields.map((field) => decryptOptional(field.name, key) ?? "");
+  labels.forEach((label, index) => {
+    if (removed.has(index) || label === before[index]?.name) return;
+    const keeps = (at: number) => !removed.has(at) && (!before[at] || byId.has(before[at].id));
+    if (labels.some((other, at) => at !== index && other === label && keeps(at))) {
+      throw new WriteRefused(
+        "provider_conflict",
+        `The item has another field labelled "${label}" in Bitwarden; use another name`,
+      );
+    }
+  });
+
+  // A field that keeps its label takes the id of an earlier one that loses it.
+  // When this write gives that one's name to another field, a reference to the
+  // name would read the field that moved up.
+  const given = new Set(
+    write.fields
+      .filter((field) => field.externalFieldId === undefined)
+      .map((field) => nameKey(field.name)),
+  );
+  for (const [id, newName] of givenNames) {
+    const { index, name: label } = custom.get(id)!;
+    if (labels[index] !== label) given.add(nameKey(newName));
+  }
+  const seen = new Map<string, number>();
+  labels.forEach((label, index) => {
+    if (removed.has(index)) return;
+    const occurrence = seen.get(label) ?? 0;
+    seen.set(label, occurrence + 1);
+    const own = before[index];
+    const id = customFieldId(label, occurrence);
+    if (!own || own.name !== label || own.id === id || !byId.has(own.id)) return;
+    // The mirror can know the removed field by another number than this read.
+    const reused = [
+      byId.get(id)?.name,
+      ...write.fields
+        .filter((field) => field.externalFieldId === id && field.remove)
+        .map((field) => field.name),
+    ].find((old) => old !== undefined && given.has(nameKey(old)));
+    if (reused !== undefined) {
+      throw new WriteRefused(
+        "provider_conflict",
+        `The item has another field labelled "${label}" in Bitwarden, so "${reused}" can't be used again in the same save; use another name`,
+      );
+    }
+  });
 
   // The item's type and category, where its cipher type does not say them.
   const marker = markerFor(write);

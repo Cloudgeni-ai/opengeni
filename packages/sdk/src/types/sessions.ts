@@ -1,5 +1,6 @@
 import type { SessionAutomationWaitSummary, SessionAvatar } from "@opengeni/contracts";
 import type { SessionActivity } from "@opengeni/contracts/session-activity";
+import type { SessionListCounts } from "@opengeni/contracts/session-list-counts";
 import type { SessionUsageLimit } from "@opengeni/contracts/session-usage-limits";
 import type {
   AgentConfigRequest,
@@ -411,6 +412,24 @@ export type SessionListEntryResponse = Omit<SessionListResponse, "pinned" | "ses
   sessions: SessionListEntry[];
 };
 
+/** The newest chats of one project, as its own list starts. */
+export type SessionProjectChats = {
+  channelId: string;
+  sessions: SessionListEntry[];
+  /**
+   * Continues the project's own list after these chats: `listSessionSummaryPage`
+   * with this `channelId`, `parentSessionId: null`, `scheduledRuns: "group"`
+   * and `includePinned: false`. Null when it has no more.
+   */
+  nextCursor: string | null;
+};
+
+export type SessionProjectChatsResponse = {
+  /** False: this server or caller has no such read; list each project instead. */
+  available: boolean;
+  projects: SessionProjectChats[];
+};
+
 /** Complete metadata for authorized roots and ordinary project trees. */
 export type SessionListTotals = {
   needsYouCount: number;
@@ -476,6 +495,8 @@ export type SiteConversationGroup = {
 
 export type SessionListResponse<S extends ChatSession = Session> = {
   totals?: SessionListTotals;
+  /** Instead of `totals`, when the request asked for `counts` and the server knows them. */
+  counts?: SessionListCounts;
   needsYouOnly?: true;
   /** Receipt for the read-only (archived idle session) filter. */
   contentArchivedOnly?: true;
@@ -663,7 +684,9 @@ export type UpdateSessionUnattendedRequest = {
 /**
  * `archived: true` archives a root chat and its sub-chats; it is refused
  * (409 `session_archive_blocked`, blockers of kind `active_sub_chat`) while a
- * sub-chat is still in use, unless each is listed in `confirmActiveSubChats`.
+ * sub-chat is still in use, unless each is listed in `confirmActiveSubChats`,
+ * and (blockers of kind `keep_live`) while a chat is kept live, unless each is
+ * listed in `confirmKeepLive`.
  * `archived: false` brings the chat back at any time: exactly as it was within
  * the undo window, and later with stored content restored in the background.
  */
@@ -671,6 +694,8 @@ export type UpdateSessionArchiveRequest = {
   archived: boolean;
   /** Ids of sub-chats still in use to archive (and stop) too. */
   confirmActiveSubChats?: string[];
+  /** Only when a person asked to archive these kept chats: their ids. The mark stays. */
+  confirmKeepLive?: string[];
   /** Ignored; kept for older clients. */
   clientEventId?: string;
   /** Ignored; there is one kind of archive. Kept for older clients. */

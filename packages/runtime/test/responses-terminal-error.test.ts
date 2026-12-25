@@ -3,6 +3,7 @@ import { Agent, Runner, tool } from "@openai/agents";
 import OpenAI from "openai";
 import { testSettings } from "@opengeni/testing/settings";
 import {
+  IncompleteModelResponseError,
   buildOpenAIClientFromSettings,
   OpenGeniResponsesModel,
   ResponsesStreamingTerminalError,
@@ -129,6 +130,57 @@ describe("ordinary Responses streamed provider terminals", () => {
         expect(JSON.stringify(observed)).not.toContain("private-fixture-cookie");
       }
     }
+  });
+
+  test("a stream that closes without a terminal is an incomplete response, unless the caller cancelled", async () => {
+    const partial =
+      'data: {"type":"response.output_text.delta","item_id":"m","output_index":0,"content_index":0,"delta":"Half"}\n\n';
+    const provider = {
+      id: "openai",
+      label: "OpenAI",
+      kind: "api-key",
+      api: "responses",
+      builtin: true,
+    } as const;
+    const read = async (body: BodyInit, caller?: AbortController) => {
+      const client = new OpenAI({
+        apiKey: "fixture",
+        maxRetries: 0,
+        fetch: async () => new Response(body, { headers: { "content-type": "text/event-stream" } }),
+      });
+      const model = new OpenGeniResponsesModel(client, "fixture", provider);
+      const seen: string[] = [];
+      try {
+        for await (const event of model.getStreamedResponse({
+          input: "hello",
+          modelSettings: {},
+          tools: [],
+          handoffs: [],
+          outputType: "text",
+          tracing: false,
+          ...(caller ? { signal: caller.signal } : {}),
+        })) {
+          seen.push(event.type);
+          if (event.type === "output_text_delta") caller?.abort();
+        }
+      } catch (error) {
+        return { seen, error };
+      }
+      return { seen, error: undefined };
+    };
+
+    const ended = await read(partial);
+    expect(ended.seen).toContain("output_text_delta");
+    expect(ended.seen).not.toContain("response_done");
+    expect(ended.error).toBeInstanceOf(IncompleteModelResponseError);
+
+    const empty = await read("");
+    expect(empty.error).toBeInstanceOf(IncompleteModelResponseError);
+
+    const cancelled = await read(partial, new AbortController());
+    expect(cancelled.seen).not.toContain("response_done");
+    expect(cancelled.error).toBeDefined();
+    expect(cancelled.error).not.toBeInstanceOf(IncompleteModelResponseError);
   });
 
   test("successful terminals retain the SDK request ID without enumerable transport data", async () => {

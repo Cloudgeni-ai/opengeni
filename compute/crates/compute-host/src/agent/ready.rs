@@ -53,7 +53,7 @@ use compute_core::{Claims, DiskSpace, Durability, Input, Level, Outcome, Sandbox
 use compute_engine::{CancellationToken, Engine};
 use tokio::time::Instant;
 
-use crate::layout::{Images, Paths, vm_spec};
+use crate::layout::{Copying, Images, Paths, vm_spec};
 use crate::net::{Link, Networks};
 use crate::pool::{self, Lender, Shape, Sources, Start, Template};
 use crate::protocol::{Id, SandboxConfig, TemplateStatus};
@@ -229,7 +229,7 @@ impl<E: Engine, S: Store> Fill<E, S> {
             let (template, sources) = (Arc::clone(&self.template), Arc::clone(&self.sources));
             let (net, link) = (self.net.clone(), self.link.clone());
             tokio::task::spawn_blocking(move || {
-                let start = new_files(&paths, &base, Some((&template, &sources)))?;
+                let start = new_files(&paths, &base, Some((&template, &sources)), Copying::Whole)?;
                 if start == Start::Template
                     && let (Some(net), Some(link)) = (&net, &link)
                 {

@@ -28,12 +28,19 @@ const createRequest = (
     title,
   });
 
+const formulaValues = {
+  saved: { cells: ["Budget!D2:D50"], more: 3 },
+  empty: { cells: ["Budget!E2"], more: 0 },
+};
+
 const importRequest = (
   input: Readonly<{
     idempotencyKey?: string;
     title?: string;
     blobReference?: string;
     sourceContentHash?: string;
+    leftOut?: readonly string[];
+    formulaValues?: unknown;
   }> = {},
 ): ImportEditableArtifactRequest =>
   Object.freeze({
@@ -46,6 +53,8 @@ const importRequest = (
       byteSize: 4_096,
       contentHash: editableArtifactContentHash(input.sourceContentHash ?? hash(801)),
       mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" as const,
+      ...(input.leftOut ? { leftOut: input.leftOut } : {}),
+      ...(input.formulaValues ? { formulaValues: input.formulaValues as never } : {}),
     }),
     snapshot: Object.freeze({
       modality: "spreadsheet" as const,
@@ -278,6 +287,51 @@ describe("editable artifact genesis composition", () => {
       }),
     ).rejects.toBeInstanceOf(EditableArtifactIdempotencyConflictError);
     expect(fixture.snapshotVerifier.calls).toHaveLength(2);
+  });
+
+  test("keeps what an import left out with the artifact", async () => {
+    const importedWith = async (leftOut?: readonly string[]) => {
+      const fixture = await artifactFixture({ seed: false });
+      const created = await fixture.service.importArtifact({
+        scope,
+        actor: humanActor,
+        request: importRequest(leftOut ? { leftOut } : {}),
+      });
+      return created.artifact;
+    };
+    expect((await importedWith(["charts", "merged_cells"])).importLeftOut).toEqual([
+      "charts",
+      "merged_cells",
+    ]);
+    expect(await importedWith([])).not.toHaveProperty("importLeftOut");
+    expect(await importedWith()).not.toHaveProperty("importLeftOut");
+    for (const malformed of [["Charts & more"], Array.from({ length: 33 }, () => "charts")]) {
+      await expect(importedWith(malformed)).rejects.toThrow("left-out content is malformed");
+    }
+  });
+
+  test("keeps the cells whose formula an import replaced with the artifact", async () => {
+    const importedWith = async (values?: unknown) =>
+      (
+        await (
+          await artifactFixture({ seed: false })
+        ).service.importArtifact({
+          scope,
+          actor: humanActor,
+          request: importRequest(values ? { formulaValues: values } : {}),
+        })
+      ).artifact;
+    expect((await importedWith(formulaValues)).importFormulaValues).toEqual(formulaValues);
+    expect(await importedWith()).not.toHaveProperty("importFormulaValues");
+    await expect(importedWith({ saved: { cells: [7], more: 0 } })).rejects.toThrow(
+      "formula cells are malformed",
+    );
+  });
+
+  test("retries an import across servers that do and don't say what was left out", () => {
+    expect(
+      hashEditableArtifactImportRequest(importRequest({ leftOut: ["charts"], formulaValues })),
+    ).toBe(hashEditableArtifactImportRequest(importRequest()));
   });
 
   test("hashes import semantics but not idempotency or infrastructure object references", () => {

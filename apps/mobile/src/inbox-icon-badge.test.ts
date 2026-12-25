@@ -29,7 +29,7 @@ mock.module("@opengeni/react-native", () => ({
   useFullScreenRings: () => null,
   useNativeVoipToken: () => null,
 }));
-const { syncInboxBadge } = await import("./notifications");
+const { noteDecisionCards, syncInboxBadge } = await import("./notifications");
 
 const entry = (id: string, kind: InboxEntry["kind"], unread: boolean) =>
   ({ id, kind, sourceKey: id, unread, snoozedUntil: null }) as InboxEntry;
@@ -45,4 +45,17 @@ test("the app icon counts what waits on the person; unread updates never add to 
   // Answered: only unread notes are left, and the icon shows no number.
   await syncInboxBadge({ items: notes, notices: [entry("notice", "notification", true)] });
   expect(badges.at(-1)).toBe(0);
+});
+
+test("a question that is a decision card counts once on the app icon", async () => {
+  const items = [entry("question", "question", true), entry("goal", "goal_paused", true)];
+  noteDecisionCards({ count: 3, waiting: new Set(["question"]), requests: new Set(["question"]) });
+  try {
+    await syncInboxBadge({ items });
+    expect(badges.at(-1)).toBe(4);
+  } finally {
+    noteDecisionCards(null);
+  }
+  await syncInboxBadge({ items });
+  expect(badges.at(-1)).toBe(2);
 });

@@ -4,7 +4,6 @@ import { runTestFileInFreshProcess } from "@opengeni/testing/process";
 import {
   AZURE_COGNITIVE_SERVICES_SCOPE,
   AzureEntraTokenError,
-  azureEntraCredentialConfigured,
   createAzureEntraAccessTokenSource,
   resetSharedAzureEntraAccessTokenSources,
   sharedAzureEntraAccessTokenSource,
@@ -263,17 +262,6 @@ describe("Microsoft Entra ID access tokens", () => {
     expect(
       sharedAzureEntraAccessTokenSource(config, { scope: "https://ai.azure.com/.default" }),
     ).not.toBe(first);
-  });
-
-  test("a configuration is usable only with a token file or a secret", () => {
-    expect(azureEntraCredentialConfigured({ tenantId: TENANT, clientId: CLIENT })).toBe(false);
-    expect(
-      azureEntraCredentialConfigured({ tenantId: TENANT, clientId: CLIENT, clientSecret: "x" }),
-    ).toBe(true);
-    expect(
-      azureEntraCredentialConfigured({ tenantId: " ", clientId: CLIENT, federatedTokenFile: "/t" }),
-    ).toBe(false);
-    expect(azureEntraCredentialConfigured(undefined)).toBe(false);
   });
 
   test("managed identity shares acquisition, refreshes before expiry, and discards refusals", async () => {

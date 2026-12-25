@@ -210,6 +210,17 @@ function nativeError(
       return t("composerTranscriptionControl.recordingIsTooLargeTry");
     case "provider_quota_exceeded":
       return t("composerTranscriptionControl.speechServiceOutOfCredit");
+    // The microphone worked; nothing was heard, so nothing is kept to retry.
+    case "no_sound":
+      return t("composerTranscriptionControl.noSoundFromMicrophone");
+    case "no_speech":
+      return t("composerTranscriptionControl.noSpeechHeard");
+    case "recording_cut_short":
+      return t("composerTranscriptionControl.recordingCutShort");
+    case "invalid_audio":
+      return held
+        ? t("native.voiceInput.couldNotTranscribe")
+        : t("composerTranscriptionControl.theRecordingCouldNotBe");
     case "network":
     case "timeout":
       return held

@@ -1,5 +1,11 @@
 import { expect, test } from "bun:test";
-import { toolReviewDetails, toolReviewFields } from "../src/tool-action-review";
+import {
+  toolReviewAction,
+  toolReviewDetails,
+  toolReviewFields,
+  type ToolReviewContext,
+} from "../src/tool-action-review";
+import { withoutTextSecrets } from "../src/tool-review-presentation";
 
 const api = { kind: "api" } as const;
 const rows = (args: unknown, context: Parameters<typeof toolReviewFields>[1] = api) =>
@@ -34,6 +40,114 @@ test("each plain reading still opens its exact structure in Details", () => {
   expect(toolReviewDetails(draft, undefined, message.path, 0).items).toEqual(
     expect.arrayContaining([expect.objectContaining({ label: "Content type", value: "Text" })]),
   );
+});
+
+test("an email that sends replies elsewhere shows where", () => {
+  const emailRows = (replyTo?: string, argument?: string) =>
+    toolReviewFields(
+      { draftId: "d-1", ...(argument ? { replyTo: argument } : {}) },
+      {
+        kind: "gmail",
+        email: {
+          from: "ola@example.com",
+          to: "kari@example.com",
+          cc: "",
+          bcc: "",
+          ...(replyTo ? { replyTo } : {}),
+          subject: "Invoice",
+          textBody: "Hi",
+          htmlBody: "",
+          contentSha256: "0".repeat(64),
+          attachments: [],
+        },
+      },
+    )
+      .fields.filter((field) => field.path.endsWith("/replyTo"))
+      .map((field) => field.preview);
+  expect(emailRows("other@example.com")).toEqual(["other@example.com"]);
+  // Shown once when the call names it too, and from the call when an older review lacks it.
+  expect(emailRows("other@example.com", "other@example.com")).toEqual(["other@example.com"]);
+  expect(emailRows(undefined, "other@example.com")).toEqual(["other@example.com"]);
+  expect(emailRows()).toEqual([]);
+});
+
+test("an email's card reads like an email, whatever order its saved fields come back in", () => {
+  // The database keeps an object's keys sorted by length, then alphabetically.
+  const saved = (value: Record<string, unknown>) =>
+    Object.fromEntries(
+      Object.entries(value).sort(([a], [b]) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0)),
+    );
+  const long = Array.from({ length: 60 }, (_, line) => `Line ${line + 1} of the message.`).join(
+    "\n",
+  );
+  const everyone = Array.from({ length: 20 }, (_, index) => `person${index}@example.com`).join(
+    ", ",
+  );
+  const card = (email: Record<string, unknown>, args: Record<string, unknown>) =>
+    toolReviewFields(args, {
+      kind: "gmail",
+      email: saved({
+        from: "",
+        to: everyone,
+        cc: "",
+        bcc: "",
+        subject: "Lunch",
+        textBody: long,
+        htmlBody: "",
+        contentSha256: "0".repeat(64),
+        attachments: [],
+        ...email,
+      }) as never,
+    });
+
+  // No empty rows, no ids, and everything approved is there in full.
+  const plain = card({}, { to: ["a@example.com"], body: "…", attachments: [] });
+  expect(plain).toEqual({
+    fields: [
+      { path: "/$email/to", key: "to", label: "To", preview: everyone, truncated: false },
+      {
+        path: "/$email/subject",
+        key: "subject",
+        label: "Subject",
+        preview: "Lunch",
+        truncated: false,
+      },
+      {
+        path: "/$email/textBody",
+        key: "textBody",
+        label: "Message",
+        preview: long,
+        truncated: false,
+      },
+    ],
+    moreFields: 0,
+  });
+  const reply = card(
+    {
+      from: "Kari <kari@example.com>",
+      cc: "c@example.com",
+      bcc: "b@example.com",
+      inReplyTo: { from: "Ola <ola@example.com>", subject: "Lunch?" },
+      attachments: [
+        { name: "menu.pdf", mediaType: "application/pdf", bytes: 248_000 },
+        { name: "map.png", mediaType: "image/png", bytes: 1_250_000 },
+      ],
+    },
+    { replyToMessageId: "18f0c2", draftId: "r-1" },
+  );
+  expect(reply.fields.map((field) => [field.label, field.preview.slice(0, 40)])).toEqual([
+    ["From", "Kari <kari@example.com>"],
+    ["To", everyone.slice(0, 40)],
+    ["Cc", "c@example.com"],
+    ["Bcc", "b@example.com"],
+    ["Subject", "Lunch"],
+    ["In reply to", "Ola <ola@example.com> · Lunch?"],
+    ["Message", long.slice(0, 40)],
+    ["Attachments", "menu.pdf (248 KB)\nmap.png (1.3 MB)"],
+  ]);
+  // A message past the card's own limit says so and opens in Details.
+  const huge = card({ textBody: "x".repeat(20_001) }, {}).fields.at(-1)!;
+  expect(huge.truncated).toBe(true);
 });
 
 test("an email whose HTML part says something else shows both parts", () => {
@@ -77,7 +191,7 @@ test("an email whose HTML part says something else shows both parts", () => {
   expect(email(long, `<p>${long}</p>`)).toHaveLength(1);
   expect(email(long, `<p>${long}and more</p>`)).toHaveLength(2);
   // An HTML-only email, or one that is only a picture.
-  expect(email("", "<p>Hello</p>")).toEqual([["HTML message", "Hello"]]);
+  expect(email("", "<p>Hello</p>")).toEqual([["Message", "Hello"]]);
   expect(email("Hello", '<img src="cid:offer">')).toEqual([
     ["Message", "Hello"],
     ["HTML message", "No readable text"],
@@ -492,4 +606,108 @@ test("every field names the argument it stands for, so a host can label it", () 
     toolReviewFields({}, { kind: "generic", targetFacts: [{ label: "Branch", value: "main" }] })
       .fields[0]!.key,
   ).toBeUndefined();
+});
+
+test("a calendar event's card says which event, when and who is emailed", () => {
+  const event = {
+    title: "Site visit",
+    when: "Mon 28 Dec 2026, 10:00–11:00",
+    where: "Main Street 1",
+    guests: ["Kari <kari@example.com>"],
+    emails: "none" as const,
+  };
+  const card = (
+    tool: string,
+    args: Record<string, unknown>,
+    more: Partial<NonNullable<ToolReviewContext["event"]>> = {},
+  ) => {
+    const context = { kind: "generic" as const, event: { ...event, ...more } };
+    const { title, approveLabel } = toolReviewAction(tool, args, context);
+    return [
+      [title, approveLabel],
+      ...toolReviewFields(args, context, tool).fields.map((field) => [field.label, field.preview]),
+    ];
+  };
+  expect(
+    card("create_event", {
+      title: "Site visit",
+      start: "2026-12-28T10:00",
+      timeZone: "Europe/Oslo",
+      attendees: ["kari@example.com"],
+      calendarId: "primary",
+      sendUpdates: "none",
+    }),
+  ).toEqual([
+    ["Create event", "Create event"],
+    ["Event", "Site visit"],
+    ["When", "Mon 28 Dec 2026, 10:00–11:00"],
+    ["Where", "Main Street 1"],
+    ["Guests", "Kari <kari@example.com>"],
+    ["Email to guests", "No"],
+  ]);
+  expect(
+    card("delete_event", { eventId: "ev1", calendarId: "team@example.com" }, { repeats: "every" }),
+  ).toEqual([
+    ["Delete event", "Delete event"],
+    ["Event", "Site visit"],
+    ["When", "Mon 28 Dec 2026, 10:00–11:00"],
+    ["Repeating event", "Every occurrence"],
+    ["Where", "Main Street 1"],
+    ["Guests", "Kari <kari@example.com>"],
+    ["Email to guests", "No"],
+    ["Calendar", "team@example.com"],
+  ]);
+  // A change names the event as it is, then only what the call sets.
+  expect(
+    card(
+      "update_event",
+      {
+        eventId: "ev1",
+        start: "2026-12-28T12:00",
+        location: "",
+        addAttendees: ["ola@example.com"],
+        sendUpdates: "all",
+      },
+      { movesTo: "Mon 28 Dec 2026, 12:00–13:00", emails: "all" },
+    ),
+  ).toEqual([
+    ["Update event", "Update event"],
+    ["Event", "Site visit · Mon 28 Dec 2026, 10:00–11:00"],
+    ["When", "Mon 28 Dec 2026, 12:00–13:00"],
+    ["Where", "None"],
+    ["Add guests", "ola@example.com"],
+    ["Email to guests", "Yes, to every guest"],
+  ]);
+  // A time the calendar would refuse is still shown, as sent.
+  expect(card("update_event", { eventId: "ev1", start: "soon" })).toContainEqual(["Start", "soon"]);
+});
+
+test("a label is named by the mailbox, not by its id", () => {
+  const context = { kind: "gmail" as const, labelNames: { Label_7: "Invoices" } };
+  const args = { threadId: "t-1", labelIds: ["Label_7", "Label_8"] };
+  expect(toolReviewAction("label_thread", args, context).effects).toEqual([
+    "Add label Invoices",
+    "Add label Label_8",
+  ]);
+  expect(
+    toolReviewFields({ labelId: "Label_7" }, context, "delete_label").fields.map((field) => [
+      field.label,
+      field.preview,
+    ]),
+  ).toEqual([["Label", "Invoices"]]);
+});
+
+test("keys and tokens in text are masked wherever they start, and long runs are read quickly", () => {
+  const key = `sk-${"a1".repeat(10)}`;
+  const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0In0", "c2lnbmF0dXJlLXBhcnQ"].join(".");
+  expect(withoutTextSecrets(`use ${key} now`)).toBe("use [Protected value] now");
+  expect(withoutTextSecrets(`use ${jwt} now`)).toBe("use [Protected value] now");
+  // What only starts like a JWT is shown, except a key inside it.
+  expect(withoutTextSecrets("id eyJabcdefghijklm here")).toBe("id eyJabcdefghijklm here");
+  expect(withoutTextSecrets(`id eyJabcdefghijklm-${key}`)).toBe(
+    "id eyJabcdefghijklm-[Protected value]",
+  );
+  const start = performance.now();
+  withoutTextSecrets("eyJaaaaaaaaaaa-".repeat(26_000));
+  expect(performance.now() - start).toBeLessThan(1500);
 });

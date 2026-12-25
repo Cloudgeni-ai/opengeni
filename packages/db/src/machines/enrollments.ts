@@ -1,5 +1,6 @@
 import { and, desc, eq, getTableColumns, gt, isNotNull, sql } from "drizzle-orm";
 import * as schema from "../schema";
+import { UUID_PATTERN } from "../column-values";
 import {
   type Database,
   WorkspaceNotFoundError,
@@ -89,16 +90,33 @@ export async function createEnrollment(
   );
 }
 
+/** One active machine as a member may see it, as the row source `value`. The
+ * listing would return every machine this person can reach when the id is null,
+ * so callers check the id first. */
+function scopedEnrollment(
+  access: { accountId: string; workspaceId: string },
+  enrollmentId: string,
+) {
+  return sql`list_scoped_enrollments(
+    ${access.accountId}::uuid, ${access.workspaceId}::uuid, ${enrollmentId}::uuid, 'active'
+  ) value`;
+}
+
 export async function getEnrollment(
   db: Database,
   access: string | { accountId: string; workspaceId: string; subjectId: string },
   enrollmentId: string,
 ): Promise<EnrollmentRecord | null> {
   if (typeof access !== "string") {
-    return (
-      (await listEnrollments(db, access)).find((enrollment) => enrollment.id === enrollmentId) ??
-      null
-    );
+    if (!UUID_PATTERN.test(enrollmentId)) return null;
+    return await withRlsContext(db, access, async (scopedDb) => {
+      await setSubjectRlsContext(scopedDb, access.subjectId);
+      const [row] = await rawRows<{ value: EnrollmentRecord }>(
+        scopedDb,
+        sql`select value from ${scopedEnrollment(access, enrollmentId)}`,
+      );
+      return row?.value ?? null;
+    });
   }
   const workspaceId = access;
   try {
@@ -143,18 +161,15 @@ export async function getLiveEnrollmentConnection(
   enrollmentId: string,
 ): Promise<EnrollmentRecord | null> {
   if (typeof access !== "string") {
+    if (!UUID_PATTERN.test(enrollmentId)) return null;
     return await withRlsContext(db, access, async (scopedDb) => {
       await setSubjectRlsContext(scopedDb, access.subjectId);
       const [row] = await rawRows<{ value: EnrollmentRecord }>(
         scopedDb,
-        sql`select value from list_scoped_enrollments(
-          ${access.accountId}::uuid, ${access.workspaceId}::uuid, null, 'active'
-        ) value
-        where value->>'id' = ${enrollmentId}
-          and nullif(value->>'connectionInstanceId', '') is not null
+        sql`select value from ${scopedEnrollment(access, enrollmentId)}
+        where nullif(value->>'connectionInstanceId', '') is not null
           and nullif(value->>'connectionLeaseExpiresAt', '')::timestamptz
-            > clock_timestamp()
-        limit 1`,
+            > clock_timestamp()`,
       );
       return row?.value ?? null;
     });
@@ -464,28 +479,26 @@ export async function claimEnrollmentConnection(
   });
 }
 
-/** Renew only the exact active runner. Stale heartbeats never extend or steal a
- * successor's lease. */
-export async function renewEnrollmentConnection(
-  db: Database,
+/** The renewal itself, for a statement of its own or as part of a larger one
+ * (`recordQuietMachineReport`). It resolves the database clock once in the
+ * UPDATE, rather than a separate network exchange, and returns the exact runner's
+ * accepted metadata so the heartbeat does not need an enrollment read before or
+ * after it. */
+export function enrollmentRenewal(
+  scopedDb: Database,
   input: {
-    accountId?: string;
     workspaceId: string;
     enrollmentId: string;
     connectionInstanceId: string;
     leaseMs: number;
   },
-): Promise<{ renewed: boolean; enrollment: EnrollmentRecord | null }> {
-  const renew = async (scopedDb: Database) => {
-    // Resolve the database clock once in the UPDATE, rather than a separate
-    // network exchange. Return the exact runner's accepted metadata so the
-    // heartbeat does not need an enrollment read before or after renewal.
-    const heartbeatClock = scopedDb
-      .$with("heartbeat_clock", { now: sql<Date>`clock_timestamp()`.as("now") })
-      .as(sql`select clock_timestamp() as now`);
-    const heartbeatNow = sql`${heartbeatClock.now}`;
-    const [row] = await scopedDb
-      .with(heartbeatClock)
+) {
+  const heartbeatClock = scopedDb
+    .$with("heartbeat_clock", { now: sql<Date>`clock_timestamp()`.as("now") })
+    .as(sql`select clock_timestamp() as now`);
+  const heartbeatNow = sql`${heartbeatClock.now}`;
+  const renewal = (statement: Pick<Database, "update">) =>
+    statement
       .update(schema.enrollments)
       .set({
         connectionLeaseExpiresAt: sql`${heartbeatNow} + ${input.leaseMs} * interval '1 millisecond'`,
@@ -504,6 +517,24 @@ export async function renewEnrollmentConnection(
         ),
       )
       .returning(getTableColumns(schema.enrollments));
+  return { heartbeatClock, renewal };
+}
+
+/** Renew only the exact active runner. Stale heartbeats never extend or steal a
+ * successor's lease. */
+export async function renewEnrollmentConnection(
+  db: Database,
+  input: {
+    accountId?: string;
+    workspaceId: string;
+    enrollmentId: string;
+    connectionInstanceId: string;
+    leaseMs: number;
+  },
+): Promise<{ renewed: boolean; enrollment: EnrollmentRecord | null }> {
+  const renew = async (scopedDb: Database) => {
+    const { heartbeatClock, renewal } = enrollmentRenewal(scopedDb, input);
+    const [row] = await renewal(scopedDb.with(heartbeatClock));
     return { renewed: row !== undefined, enrollment: row ? mapEnrollment(row) : null };
   };
   return input.accountId !== undefined

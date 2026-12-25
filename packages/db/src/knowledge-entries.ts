@@ -28,7 +28,11 @@ import {
 } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
-import { nestedPostgresSqlState, safeDatabaseErrorFacts } from "./persistence-errors";
+import {
+  nestedPostgresMessage,
+  nestedPostgresSqlState,
+  safeDatabaseErrorFacts,
+} from "./persistence-errors";
 import {
   isKnowledgeLearningScopeGuardError,
   KnowledgeLearningScopeChangedError,
@@ -1276,15 +1280,24 @@ async function knowledgeFilePreparationOperation(
   context: KnowledgeContext,
   request: Record<string, unknown>,
 ) {
-  return inKnowledgeContext(db, context, async (tx) => {
-    const [row] = await rawRows<{ result: unknown }>(
-      tx,
-      sql`SELECT knowledge_entry_prepare_file(
+  const run = () =>
+    inKnowledgeContext(db, context, async (tx) => {
+      const [row] = await rawRows<{ result: unknown }>(
+        tx,
+        sql`SELECT knowledge_entry_prepare_file(
       ${context.accountId}::uuid,${context.workspaceId}::uuid,${JSON.stringify(context.actor)}::jsonb,
       ${JSON.stringify(request)}::jsonb) AS result`,
-    );
-    return row?.result;
-  });
+      );
+      return row?.result;
+    });
+  try {
+    return await run();
+  } catch (error) {
+    // An entry saved after this transaction began is refused as not yet valid.
+    // A new transaction sees it, and checks access again.
+    if (nestedPostgresMessage(error) !== "Prepared source identity is unavailable") throw error;
+    return await run();
+  }
 }
 
 export function knowledgeOriginalFileAsset(raw: Record<string, unknown>): FileAsset {
@@ -1326,65 +1339,5 @@ export async function getKnowledgeOriginalFile(
     return row?.result
       ? knowledgeOriginalFileAsset(z.record(z.string(), z.unknown()).parse(row.result))
       : null;
-  });
-}
-
-/** Finish only a pre-cutover, human-answered remember confirmation. */
-export async function confirmLegacyKnowledge(
-  db: Database,
-  context: KnowledgeContext,
-  request: {
-    operationId: string;
-    claimId: string;
-    humanInputRequestId: string;
-  },
-) {
-  const input = z
-    .object({ operationId: z.uuid(), claimId: z.uuid(), humanInputRequestId: z.uuid() })
-    .strict()
-    .parse(request);
-  if (context.actor.kind !== "agent")
-    throw new Error("Legacy confirmation requires an exact agent attempt");
-  return inKnowledgeContext(db, context, async (tx) => {
-    const [row] = await rawRows<{ receipt: unknown }>(
-      tx,
-      sql`SELECT knowledge_entry_confirm_legacy(
-      ${context.accountId}::uuid,${context.workspaceId}::uuid,${JSON.stringify(context.actor)}::jsonb,
-      ${JSON.stringify(input)}::jsonb) AS receipt`,
-    );
-    return KnowledgeEntryWriteReceipt.parse(row?.receipt);
-  });
-}
-
-/** Compatibility only: finish an imported native instruction without rebaselining. */
-export async function confirmLegacyInstruction(
-  db: Database,
-  context: KnowledgeContext,
-  request: {
-    operationId: string;
-    proposalId: string;
-    decisionReceiptId: string;
-    humanInputRequestId: string;
-  },
-) {
-  const input = z
-    .object({
-      operationId: z.uuid(),
-      proposalId: z.uuid(),
-      decisionReceiptId: z.uuid(),
-      humanInputRequestId: z.uuid(),
-    })
-    .strict()
-    .parse(request);
-  if (context.actor.kind !== "agent")
-    throw new Error("Legacy confirmation requires an exact agent attempt");
-  return inKnowledgeContext(db, context, async (tx) => {
-    const [row] = await rawRows<{ receipt: unknown }>(
-      tx,
-      sql`SELECT knowledge_entry_confirm_legacy(
-      ${context.accountId}::uuid,${context.workspaceId}::uuid,${JSON.stringify(context.actor)}::jsonb,
-      ${JSON.stringify(input)}::jsonb) AS receipt`,
-    );
-    return AgentInstructionReceipt.parse(row?.receipt);
   });
 }

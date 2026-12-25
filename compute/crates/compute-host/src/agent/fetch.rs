@@ -34,7 +34,8 @@ use crate::protocol::{Id, ImageId, SandboxConfig};
 use crate::rootfs::Missing;
 use crate::store::{ImageSize, OwnerEpoch, Store};
 
-use super::disk::{AfterReading, FIRST_FILES_INODES, Room};
+use super::disk::{AfterReading, Room};
+use super::first_files::FIRST_FILES_INODES;
 use super::{Event, HostAgent, HostError, Reply};
 
 /// Inodes a fetch takes: the image's file and its staging name.
@@ -104,7 +105,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             // One not started yet checks and books it with the others.
             if let Some(size) = started {
                 match self.room_after_fetch(id, &config, size, DiskSpace::default()) {
-                    Ok((_, needed)) => self.want_disk(id.0, needed),
+                    Ok((_, needed)) => self.want_disk(id.0, needed, true),
                     Err(error) => {
                         self.refuse_waiting(id, reply, error);
                         return;
@@ -160,9 +161,9 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
 
     /// Whether create `id` of `config` fits once its image of `size` is
     /// here, `image` still to be written for it: its first files, a copy of
-    /// the image, and its first wake, whose disk is as long as the image's
-    /// or as `config` asks for. Says what of the disk it takes besides the
-    /// image.
+    /// the image that takes no bytes where it is a clone, and its first
+    /// wake, whose disk is as long as the image's or as `config` asks for.
+    /// Says what of the disk it takes besides the image.
     /// Refused as [`Self::create_fresh`] would refuse it with the image
     /// here.
     fn room_after_fetch(
@@ -174,8 +175,14 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
     ) -> Result<(Room, DiskSpace), HostError> {
         let policy = self.sleep_policy(config).map_err(HostError::Invalid)?;
         let wake = self.size(config, Some(config.disk_bytes(size.length)));
+        // Copied from the image once that is in place.
+        let source = self.image_path(config.image);
         let files = DiskSpace {
-            bytes: self.fetch_disk(size).bytes,
+            bytes: if self.clones_from(&source) {
+                0
+            } else {
+                self.fetch_disk(size).bytes
+            },
             inodes: FIRST_FILES_INODES,
         };
         let room = self.room_for(id, wake, policy, false, files.add(image))?;
@@ -230,7 +237,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             match self.room_after_fetch(id, &config, size, with) {
                 Ok((room, needed)) => {
                     fits &= room == Room::Now;
-                    self.want_disk(id.0, needed.add(with));
+                    self.want_disk(id.0, needed.add(with), true);
                     first.get_or_insert((id, needed));
                     taken.push((id, config, owner, reply));
                 }
@@ -264,6 +271,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             Input::Wants {
                 key: first.0,
                 disk: needed,
+                create: true,
             },
         ]);
         let (rootfs, store) = (Arc::clone(&self.rootfs), Arc::clone(&self.store));

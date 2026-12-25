@@ -68,20 +68,6 @@ const delegatedHumanProfileSchema = z.object({
   emailVerified: z.boolean().optional(),
 });
 
-export type VerifiedDelegatedHumanContext = Readonly<{
-  /** Native identity projection only, never a browser/auth session. Absence of
-   * emailVerified means the native lookup did not prove email verification. */
-  user: Readonly<z.infer<typeof delegatedHumanProfileSchema>>;
-  subjectId: string;
-  authorization: DelegatedHumanAuthorization;
-  context: AccessContext;
-}>;
-
-export const delegatedHumanProfiles = new WeakMap<
-  AccessContext,
-  VerifiedDelegatedHumanContext["user"]
->();
-
 export const verifiedDelegatedHumanAuthorizations = new WeakMap<
   AccessGrantAuthorization,
   {
@@ -346,6 +332,22 @@ export function delegatedHumanAccessSetting(
   return delegatedHumanContexts.get(context) ?? null;
 }
 
+/**
+ * TRUSTED VERIFIED CALLER ONLY, on the same terms as
+ * {@link stampDelegatedHumanAuthorization}: the person's own live grants, their
+ * Personal workspace's among them, as a request stamped with this proof would
+ * get them. Nobody but a native person has any here.
+ */
+export async function verifiedPersonWorkspaceGrants(
+  deps: AccessDeps,
+  input: DelegatedHumanAuthorization,
+): Promise<readonly AccessGrant[]> {
+  const proof = delegatedHumanAuthorizationSchema.safeParse(input);
+  if (!proof.success || deps.settings.productAccessMode === "local") return [];
+  return (await resolveDelegatedHumanAccessContext(deps, Object.freeze(proof.data)))
+    .workspaceGrants;
+}
+
 export async function resolveDelegatedHumanAccessContext(
   deps: AccessDeps,
   proof: DelegatedHumanAuthorization,
@@ -520,6 +522,5 @@ export async function resolveDelegatedHumanAccessContext(
   Object.freeze(context.workspaceGrants);
   Object.freeze(context);
   delegatedHumanContexts.set(context, proof);
-  delegatedHumanProfiles.set(context, Object.freeze(profile));
   return context;
 }

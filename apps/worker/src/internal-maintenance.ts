@@ -18,12 +18,16 @@ import {
   maintainActivityHours,
   browserDeadlineCheckpointDue,
   checkUsageAllowanceBalances,
+  decisionCardAssumptionsAvailable,
+  type DueDecisionCard,
   knowledgeIndexDue,
+  listDueDecisionCards,
   maintainSubscriptionPlans,
   sandboxIdleCheckpointDue,
   sandboxLeaseReaperDue,
   sandboxMaintenanceDue,
   sessionWorkflowWakesDue,
+  settleDueDecisionCard,
   siteAuthMaintenanceDue,
   subscriptionPoolNoticesAvailable,
   sweepSubscriptionPoolNotices,
@@ -36,6 +40,7 @@ import {
   type UsageAllowanceBalanceState,
 } from "@opengeni/db";
 import type { DocumentServices } from "@opengeni/documents";
+import { type EventBus, publishDurableSessionEvents } from "@opengeni/events";
 import type { Observability } from "@opengeni/observability";
 import {
   Connection,
@@ -93,6 +98,10 @@ export const USAGE_ALLOWANCE_FOLD_PERIOD_MS = 1_000;
  */
 export const USAGE_ALLOWANCE_BALANCE_CHECK_PERIOD_MS = 30_000;
 
+/** How late a decision card may close after the time its agent named. */
+export const DECISION_CARD_ASSUMPTIONS_PERIOD_MS = 10_000;
+const DECISION_CARD_ASSUMPTIONS_PER_TICK = 100;
+
 export const INTERNAL_MAINTENANCE_JOBS = [
   "session-workflow-wake-dispatcher",
   "session-workflow-wake-maintenance",
@@ -110,6 +119,7 @@ export const INTERNAL_MAINTENANCE_JOBS = [
   "usage-allowance-fold",
   "usage-allowance-balance-check",
   "insights-activity-hours",
+  "decision-card-assumptions",
 ] as const;
 export type InternalMaintenanceJob = (typeof INTERNAL_MAINTENANCE_JOBS)[number];
 
@@ -246,6 +256,8 @@ export async function internalMaintenanceCadences(input: {
   observability: Observability;
   db: Database;
   workflow: WorkflowStarter;
+  /** Tells open clients what a job wrote in a chat; without it they read it on their next catch-up. */
+  bus?: EventBus | undefined;
   documentServices?: DocumentServices;
   jobs?: readonly InternalMaintenanceJob[];
 }): Promise<MaintenanceCadence[]> {
@@ -271,6 +283,46 @@ export async function internalMaintenanceCadences(input: {
             buckets: USAGE_ALLOWANCE_FOLD_DURATION_BUCKETS,
             value: (performance.now() - startedAt) / 1_000,
           });
+        }
+        return "started";
+      },
+    });
+  }
+  if (jobs.has("decision-card-assumptions")) {
+    // Until a release grants the list (DEFERRED_RUNTIME_PRIVATE_ROUTINES), a
+    // card closes without an answer only when its agent says so.
+    // The list also has decisions that still wait where cards were turned off.
+    let available = false;
+    let due: DueDecisionCard[] = [];
+    cadences.push({
+      job: "decision-card-assumptions",
+      periodMs: DECISION_CARD_ASSUMPTIONS_PERIOD_MS,
+      hasWork: async () => {
+        available ||= await decisionCardAssumptionsAvailable(db);
+        due = available ? await listDueDecisionCards(db, DECISION_CARD_ASSUMPTIONS_PER_TICK) : [];
+        return due.length > 0;
+      },
+      start: async () => {
+        for (const card of due) {
+          try {
+            const events = await settleDueDecisionCard(db, card);
+            if (input.bus && events && events.length > 0) {
+              await publishDurableSessionEvents(
+                input.bus,
+                card.workspaceId,
+                card.sessionId,
+                events,
+              );
+            }
+          } catch (error) {
+            // One chat's trouble must not hold back the others; the next tick tries again.
+            observability.warn("A decision card could not be closed", {
+              workspaceId: card.workspaceId,
+              sessionId: card.sessionId,
+              cardId: card.cardId,
+              error: errorMessage(error),
+            });
+          }
         }
         return "started";
       },
@@ -637,6 +689,7 @@ export async function startInternalMaintenanceCadences(input: {
   settings: Settings;
   observability: Observability;
   db: Database;
+  bus?: EventBus | undefined;
   documentServices?: DocumentServices;
   jobs?: readonly InternalMaintenanceJob[];
   scheduler?: TelemetryScheduler;

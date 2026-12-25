@@ -8,13 +8,12 @@ import {
   azureCliLoginCommand,
   gitCredentialBindingHash,
   gitCredentialBindingTokenRefreshCommand,
-  gitProviderTokenRefreshCommand,
   gitSessionKey,
   refreshGitCredentialBindingTokenFiles,
-  refreshGitProviderTokenFiles,
   repositoryCloneCommand,
   runRepositoryCloneHook,
 } from "../src/index";
+import { gitProviderTokenWriteCommand } from "./git-provider-token-fixture";
 import { hostShellSession, isolatedGitEnvironment } from "./isolated-git-home-fixture";
 
 describe("lifecycle scripts — real sh execution semantics", () => {
@@ -254,7 +253,6 @@ describe("lifecycle scripts — real sh execution semantics", () => {
       ];
       const scripts = {
         clone: cloneScriptWithTarget(target, `file://${origin}`, resource),
-        providerRefresh: gitProviderTokenRefreshCommand({ github: "host-token" }),
         bindingRefresh: gitCredentialBindingTokenRefreshCommand(bindings),
       };
       // Exactly how a developer or a careless test would run an exported builder:
@@ -348,7 +346,6 @@ describe("lifecycle scripts — real sh execution semantics", () => {
       for (const command of [
         repositoryCloneCommand(resources),
         gitCredentialBindingTokenRefreshCommand(bindings),
-        gitProviderTokenRefreshCommand({ github: "renewed-provider-token" }),
       ]) {
         const refused = await bareSession.exec({ cmd: command });
         expect(refused.exitCode).toBe(78);
@@ -357,7 +354,7 @@ describe("lifecycle scripts — real sh execution semantics", () => {
       expect(readdirSync(bareHome)).toEqual([]);
       expect(existsSync(join(workspace, "repos"))).toBe(false);
 
-      // The production hooks: repository clone, then both renewal paths.
+      // The production hooks: repository clone, then renewal.
       const home = join(root, "sandbox-home");
       const session = sandboxSession(home);
       await runRepositoryCloneHook(session as never, resources, {
@@ -378,11 +375,53 @@ describe("lifecycle scripts — real sh execution semantics", () => {
         { ...bindings[0]!, token: "renewed-binding-token" },
       ]);
       expect(readFileSync(bindingTokenFile(home), "utf8")).toBe("renewed-binding-token");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
-      await refreshGitProviderTokenFiles(session as never, { github: "renewed-provider-token" });
-      expect(readFileSync(join(tokenDirectory(home), "git-token"), "utf8")).toBe(
-        "renewed-provider-token",
-      );
+  test("a refresh that replaces a chat's tokens leaves only the ones it writes", async () => {
+    const root = mkdtempSync(join(tmpdir(), "opengeni-replace-tokens-"));
+    try {
+      const home = join(root, "home");
+      const session = hostShellSession(home);
+      const sessions = join(home, ".opengeni", "git-credentials", "sessions");
+      const own = join(sessions, gitSessionKey("own-chat"));
+      const other = join(sessions, gitSessionKey("other-chat"));
+      const bindings = [
+        { provider: "gitlab" as const, credentialBindingId: "gitlab/app", token: "new-token" },
+      ];
+      const written = `${gitCredentialBindingHash("gitlab/app")}-token`;
+      const refresh = async (replaced: typeof bindings) =>
+        await refreshGitCredentialBindingTokenFiles(session as never, replaced, {
+          gitSessionKey: gitSessionKey("own-chat"),
+          replaceChatTokens: true,
+        });
+      const leaveOldFiles = () => {
+        for (const directory of [own, other]) {
+          mkdirSync(directory, { recursive: true });
+          for (const name of [written, "old-token", "old-token-missing", "old-token.tmp.12"]) {
+            writeFileSync(join(directory, name), "old");
+          }
+        }
+        writeFileSync(join(own, "http-broker.gitconfig"), "routes");
+      };
+
+      leaveOldFiles();
+      await refresh(bindings);
+      expect(readdirSync(own).sort()).toEqual([written, "http-broker.gitconfig"].sort());
+      expect(readFileSync(join(own, written), "utf8")).toBe("new-token");
+      expect(readdirSync(other)).toHaveLength(4);
+
+      leaveOldFiles();
+      await refresh([]);
+      expect(readdirSync(own)).toEqual(["http-broker.gitconfig"]);
+      expect(readdirSync(other)).toHaveLength(4);
+
+      // What it cannot remove fails the refresh, before it writes a token.
+      mkdirSync(join(own, "stuck-token"));
+      await expect(refresh(bindings)).rejects.toThrow();
+      expect(existsSync(join(own, written))).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -863,13 +902,13 @@ describe("lifecycle scripts — real sh execution semantics", () => {
     }
   });
 
-  test("refresh command atomically replaces every provider token behind stable paths", () => {
+  test("a repeated token write atomically replaces every provider token behind stable paths", () => {
     const root = mkdtempSync(join(tmpdir(), "opengeni-git-refresh-"));
     try {
       const home = join(root, "home");
       mkdirSync(home, { recursive: true });
       const first = runScript(
-        gitProviderTokenRefreshCommand({
+        gitProviderTokenWriteCommand({
           github: "gh-old",
           gitlab: "gl-old",
           azure_devops: "az-old",
@@ -879,7 +918,7 @@ describe("lifecycle scripts — real sh execution semantics", () => {
       expect(first.status).toBe(0);
 
       const second = runScript(
-        gitProviderTokenRefreshCommand({
+        gitProviderTokenWriteCommand({
           github: "gh-new",
           gitlab: "gl-new",
           azure_devops: "az-new",
@@ -1827,7 +1866,7 @@ describe("lifecycle scripts — real sh execution semantics", () => {
       // original repository list would erase this custom-host mapping.
       expect(
         runScript(
-          gitProviderTokenRefreshCommand({
+          gitProviderTokenWriteCommand({
             github: "github-refreshed",
             gitlab: "glpat-custom-refreshed",
           }),

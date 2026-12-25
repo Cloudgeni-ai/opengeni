@@ -213,9 +213,9 @@ Opening it is instant: no request is made before it appears.
 
 - **Empty query:** recent chats you opened (most recent first, topped up from
   the top of the sidebar), then actions for the chat you are in (copy link,
-  pin, rename, fork, mark unread, archive) with their keys, then general
-  actions (new chat, start recording, find, inbox, search messages, switch
-  workspace, sidebar, shortcuts). Recent chats include other workspaces,
+  pin, rename, fork, mark unread, archive, never archive automatically) with
+  their keys, then general actions (new chat, start recording, find, inbox,
+  search messages, switch workspace, sidebar, shortcuts). Recent chats include other workspaces,
   tagged with their workspace. Between recent chats and the chat's actions,
   "Recent Sites" lists at most three of this workspace's Sites, most recent
   activity first (conversations, a new version, or the person opening it),

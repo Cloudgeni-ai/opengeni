@@ -1,12 +1,15 @@
 import { AttemptToolApprovalRequiredError, type AttemptToolDefinition } from "@opengeni/codemode";
 import type { Settings } from "@opengeni/config";
 import {
+  EDITABLE_EMAIL_TOOLS,
   type McpAccountRouteLabel,
   mcpAccountRouteReviewLabel,
+  type ToolReviewEditedFields,
   toolPolicyActionName,
   toolReviewContextFromSchema,
 } from "@opengeni/contracts";
 import type { ToolGatewayCallLifecycle } from "@opengeni/tool-gateway";
+import { approvedEmailArguments } from "../gmail-rest-mcp/approved-email";
 import { gmailRestResultOutcome } from "../gmail-rest-mcp/errors";
 import { isOfficialGmailMcpConfig } from "../gmail-rest-mcp/tools";
 import {
@@ -14,6 +17,8 @@ import {
   isOfficialGoogleCalendarMcpConfig,
 } from "../google-calendar-rest-mcp";
 import { resolvedMcpConnectionId, sessionMcpApprovalConnectionId } from "../mcp/server-identity";
+import { onlyReadsFromAnnotations } from "../mcp/tool-annotations";
+import { mcpCallMayHaveRun } from "../mcp/tool-outcomes";
 import { attemptToolSource } from "./attempt-tool-catalog";
 import {
   type AttemptConnectorActionBinding,
@@ -22,8 +27,10 @@ import {
   type ConnectorActionPolicyHooks,
   type ConnectorActionToolCall,
   type ConnectorReadCall,
+  type ToolReviewConfirmer,
   type ToolReviewReader,
   connectorActionBlockedMessage,
+  markConnectorActionUncertain,
 } from "./connector-action-hooks";
 import {
   connectorActionBindingsByIdentity,
@@ -41,6 +48,7 @@ export function installAttemptConnectorActionGatewayLifecycle(
   accountLabels?: ReadonlyMap<string, McpAccountRouteLabel>,
   reviewReaders?: ReadonlyMap<string, ToolReviewReader>,
   bridgeListsOnlyReads?: (serverId: string, toolName: string) => boolean,
+  reviewConfirmers?: ReadonlyMap<string, ToolReviewConfirmer>,
 ): AttemptToolDefinition[] {
   const byIdentity = connectorActionBindingsByIdentity(bindings);
   // How a direct call of each tool is checked, so an update's paired read is
@@ -112,12 +120,16 @@ export function installAttemptConnectorActionGatewayLifecycle(
       approval: connectorActionPolicy ? "policy" : approval,
       lifecycle: connectorActionGatewayLifecycle({
         modelName,
+        saysOnlyReads: onlyReadsFromAnnotations(definition),
         ...(reviewReaders?.get(identity.serverId)
           ? {
               readReview: reviewReaders.get(identity.serverId)!,
               readCall: (approvalId: string, name: string, args: Record<string, unknown>) =>
                 directCalls.get(identity.serverId)?.get(name)?.(approvalId, args),
             }
+          : {}),
+        ...(reviewConfirmers?.get(identity.serverId)
+          ? { confirmReviewed: reviewConfirmers.get(identity.serverId)! }
           : {}),
         call: (approvalId, arguments_) => ({
           ...call(approvalId, arguments_),
@@ -195,12 +207,15 @@ export async function prepareConnectorReview(
 
 function connectorActionGatewayLifecycle(input: {
   modelName: string;
+  /** The server lists the tool as only reading, so running it twice changes nothing. */
+  saysOnlyReads: boolean;
   readReview?: ToolReviewReader;
   readCall?: (
     approvalId: string,
     toolName: string,
     args: Record<string, unknown>,
   ) => ConnectorActionToolCall | "runs" | undefined;
+  confirmReviewed?: ToolReviewConfirmer;
   call: AttemptConnectorActionBinding["call"];
   resultOutcome?: AttemptConnectorActionBinding["resultOutcome"];
   connectorActionPolicy?: ConnectorActionPolicyHooks;
@@ -279,7 +294,20 @@ function connectorActionGatewayLifecycle(input: {
         throw new AttemptToolApprovalRequiredError();
       }
       let requestId: string | null = null;
+      const approvedVersion = (edits: ToolReviewEditedFields) =>
+        approvedEmailArguments(connectorCall.toolName, call.arguments, edits);
+      const readApprovedEdits = Object.hasOwn(EDITABLE_EMAIL_TOOLS, connectorCall.toolName)
+        ? input.connectorActionPolicy.approvedEdits
+        : undefined;
       return {
+        ...(readApprovedEdits
+          ? {
+              approvedArguments: async () => {
+                const edits = await readApprovedEdits(connectorCall);
+                return edits ? approvedVersion(edits) : undefined;
+              },
+            }
+          : {}),
         begin: async () => {
           const admission = await input.connectorActionPolicy!.begin(connectorCall);
           if (!admission.allowed) {
@@ -290,19 +318,74 @@ function connectorActionGatewayLifecycle(input: {
               "not_executed",
             );
           }
+          if (
+            admission.managed &&
+            admission.reviewed?.affected?.sha256 !== undefined &&
+            input.confirmReviewed
+          ) {
+            const refusal = await reviewedTargetRefusal(
+              input.confirmReviewed,
+              connectorCall,
+              admission.reviewed,
+              context.signal,
+            );
+            if (refusal) {
+              // A failed save leaves the action uncertain; it never runs either way.
+              await input
+                .connectorActionPolicy!.complete({
+                  requestId: admission.requestId,
+                  outcome: "not_executed",
+                })
+                .catch(() => undefined);
+              throw new ConnectorActionExecutionError(refusal, "not_executed");
+            }
+          }
           requestId = admission.managed ? admission.requestId : null;
+          if (admission.managed && admission.approvedEdits) {
+            return { approvedArguments: approvedVersion(admission.approvedEdits) };
+          }
         },
         complete: async (settlement) => {
+          if (settlement.outcome === "failed" && !settlement.notStarted) {
+            const { error } = settlement;
+            const outcome = connectorActionOutcome(error);
+            if (outcome === "uncertain" && !input.saysOnlyReads && mcpCallMayHaveRun(error)) {
+              markConnectorActionUncertain(error);
+            }
+          }
           if (!requestId) return;
-          if (modelInvocation?.mcpInput?.requested) {
-            await input.connectorActionPolicy!.complete({ requestId, outcome: "input_required" });
+          const asking = modelInvocation?.mcpInput;
+          if (asking?.requested) {
+            try {
+              await input.connectorActionPolicy!.complete({ requestId, outcome: "input_required" });
+            } catch (cause) {
+              // No later call could deliver the answer, so nobody is asked.
+              delete asking.requested;
+              const unsaved = new ConnectorActionExecutionError(
+                "The tool asked the person a question, but the question could not be saved, so they were not asked.",
+                "uncertain",
+                { cause },
+              );
+              markConnectorActionUncertain(unsaved);
+              throw unsaved;
+            }
             return;
           }
+          // The action was sent, so the caller gets what the provider answered
+          // even when the ledger cannot save it: an error about the save would
+          // tell the agent to send again. The host reports the failed save.
+          const save = async (outcome: "completed" | "not_executed" | "uncertain") => {
+            try {
+              await input.connectorActionPolicy!.complete({ requestId: requestId!, outcome });
+            } catch {
+              // Reported by the host.
+            }
+          };
           if (settlement.outcome === "failed") {
-            await input.connectorActionPolicy!.complete({
-              requestId,
-              outcome: connectorActionOutcome(settlement.error),
-            });
+            const outcome = settlement.notStarted
+              ? "not_executed"
+              : connectorActionOutcome(settlement.error);
+            await save(outcome);
             return;
           }
           // A provider-declared error is not evidence that no side effect occurred.
@@ -317,14 +400,39 @@ function connectorActionGatewayLifecycle(input: {
             settlement.result.isError === true
               ? "uncertain"
               : null);
-          await input.connectorActionPolicy!.complete({
-            requestId,
-            outcome: returnedOutcome ?? "completed",
-          });
+          await save(returnedOutcome ?? "completed");
         },
       };
     },
   };
+}
+
+/** Why an approved call must not run: what it reaches is no longer what was approved. */
+async function reviewedTargetRefusal(
+  confirm: ToolReviewConfirmer,
+  call: ConnectorActionToolCall,
+  reviewed: import("@opengeni/contracts").ToolReviewContext,
+  signal: AbortSignal | undefined,
+): Promise<string | null> {
+  const stopped = Promise.withResolvers<"stopped">();
+  const stop = () => stopped.resolve("stopped");
+  signal?.addEventListener("abort", stop, { once: true });
+  let state: Awaited<ReturnType<ToolReviewConfirmer>> | "stopped" = "stopped";
+  if (!signal?.aborted) {
+    const confirming = confirm(
+      call.toolName,
+      (call.arguments ?? {}) as Record<string, unknown>,
+      reviewed,
+    ).catch(() => "unread" as const);
+    state = await Promise.race([confirming, stopped.promise]);
+  }
+  signal?.removeEventListener("abort", stop);
+  if (state === "stopped" || signal?.aborted)
+    return "Connector action was not executed: it was stopped before it ran. Nothing was sent or changed.";
+  if (state === "unchanged") return null;
+  return state === "changed"
+    ? "Connector action was not executed: what it affects changed after the person approved it. Nothing was sent or changed. Read it again, then call the tool again so they can approve the current version."
+    : "Connector action was not executed: what it affects could not be read again to check that it is still what the person approved. Nothing was sent or changed. Call the tool again to ask for approval.";
 }
 
 /**

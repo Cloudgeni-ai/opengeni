@@ -86,7 +86,7 @@ function parseXml(
         rootElementChildren += 1;
       }
       parent.children.push(node);
-    } else if (node.type === "text" && isOnlyXmlWhitespace(node.value)) return;
+    } else if (node.type === "text" && isXmlWhitespace(node.value)) return;
     else if (node.type === "element" && !root) root = node;
     else
       throw new DocxImportError(
@@ -269,7 +269,7 @@ function isXmlSpace(value: string | undefined): boolean {
   return value === " " || value === "\t" || value === "\r" || value === "\n";
 }
 
-function isOnlyXmlWhitespace(value: string): boolean {
+export function isXmlWhitespace(value: string): boolean {
   for (let index = 0; index < value.length; index += 1) if (!isXmlSpace(value[index])) return false;
   return true;
 }
@@ -476,7 +476,7 @@ export function assertExactAttributes(
 
 export function requireLeafElement(element: XmlElement, partName: string): void {
   for (const child of element.children) {
-    if (child.type === "element" || !isOnlyXmlWhitespace(child.value)) {
+    if (child.type === "element" || !isXmlWhitespace(child.value)) {
       throw new DocxImportError(
         "invalid_package",
         "Package declaration element must be empty",
@@ -583,8 +583,18 @@ export function requirePrefixedNamespaceTree(
     if (rebound !== undefined && rebound !== expected) {
       throw new DocxImportError("invalid_package", `${prefix} XML namespace is rebound`, partName);
     }
-    for (const child of elementChildren(element)) stack.push(child);
+    for (const child of elementChildren(element))
+      if (!isLigatureSetting(child, element)) stack.push(child);
   }
+}
+
+/** The one setting of a newer Word version that text formatting may hold. */
+function isLigatureSetting(element: XmlElement, parent: XmlElement): boolean {
+  return (
+    element.name === "w14:ligatures" &&
+    parent.name === "w:rPr" &&
+    elementChildren(element).length === 0
+  );
 }
 
 const KNOWN_XML_NAMESPACES = new Map<string, string>([

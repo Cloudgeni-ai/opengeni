@@ -652,6 +652,7 @@ const scheduledTaskLookup = workspaceRow(
           visibility: schema.scheduledTasks.visibility,
           runMode: schema.scheduledTasks.runMode,
           overlapPolicy: schema.scheduledTasks.overlapPolicy,
+          steersAnyTurn: schema.scheduledTasks.steersAnyTurn,
           // Its prompt and model; not read when only presence is asked.
           agentConfig: where.values
             ? schema.scheduledTasks.agentConfig
@@ -684,6 +685,7 @@ const scheduledTaskLookup = workspaceRow(
         visibility: row.visibility === "private" ? "private" : "workspace",
         runMode: row.runMode,
         overlapPolicy: row.overlapPolicy,
+        steersAnyTurn: row.steersAnyTurn && row.overlapPolicy === "steer",
         status: row.status,
         ...scheduledTaskAgentValues(row.agentConfig),
       },

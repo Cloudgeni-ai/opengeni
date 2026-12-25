@@ -232,7 +232,7 @@ export function useSidebarLayout(workspaceId: string, enabled = true) {
     },
     [key, update],
   );
-  const reload = useCallback(() => void load(client, key, workspaceId), [client, key, workspaceId]);
+  const reload = useCallback(() => load(client, key, workspaceId), [client, key, workspaceId]);
   const options = useSidebarOptions(key, enabled, entry);
   return { ...entry, options, update, updateFrom, reload };
 }

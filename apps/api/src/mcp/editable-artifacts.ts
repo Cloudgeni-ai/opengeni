@@ -15,7 +15,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { RequestHandlerExtra } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import type { ServerNotification, ServerRequest } from "@modelcontextprotocol/sdk/types.js";
 import * as z from "zod/v4";
-
+import type { EditableArtifactImportFormulaValues } from "@opengeni/contracts/editable-artifacts";
 import type { ApiRouteDeps } from "@opengeni/core";
 import { postgresEditableArtifactAudiences } from "../editable-artifact-audience";
 import { editableArtifactActorForGrant } from "../routes/editable-artifacts";
@@ -238,18 +238,44 @@ export function registerEditableArtifactAgentTools(
     },
     async ({ fileId, modality, title }, extra) => {
       const invocation = context("editable_artifact_import", extra);
-      return await execute(
-        async () =>
-          await application().import({
-            ...invocation,
-            idempotencyKey: editableArtifactClientTransactionId(invocation.operationKey),
-            fileId,
-            modality,
-            title,
-            resolveAudience: resolveAudience(),
-            signal: extra.signal,
-          }),
-      );
+      await input.authorize();
+      const {
+        importLeftOut = [],
+        importFormulaValues,
+        ...artifact
+      } = await application().import({
+        ...invocation,
+        idempotencyKey: editableArtifactClientTransactionId(invocation.operationKey),
+        fileId,
+        modality,
+        title,
+        resolveAudience: resolveAudience(),
+        signal: extra.signal,
+      });
+      const result = jsonResult(artifact);
+      const lost = importLeftOut.filter((kind) => kind !== "hidden_state");
+      const kinds = lost.map((kind) => kind.replaceAll("_", " ")).join(", ");
+      const sentences = [
+        ...(lost.length > 0
+          ? [`Left out on import: ${kinds}. The source file still has them.`]
+          : []),
+        // Not lost but uncovered: the hidden content itself was imported.
+        ...(lost.length < importLeftOut.length
+          ? ["Hidden rows, columns and sheets are now visible."]
+          : []),
+        ...(importFormulaValues ? formulaValueSentences(importFormulaValues) : []),
+      ];
+      if (sentences.length === 0) return result;
+      return {
+        ...result,
+        content: [
+          ...result.content,
+          {
+            type: "text" as const,
+            text: sentences.join(" "),
+          },
+        ],
+      };
     },
   );
 
@@ -438,6 +464,24 @@ function jsonResult(value: unknown) {
     content: [{ type: "text" as const, text: JSON.stringify(structuredContent) }],
     structuredContent,
   };
+}
+
+/** Cell names hold sheet names from the file, so they are quoted as data. */
+function formulaValueSentences({ saved, empty }: EditableArtifactImportFormulaValues): string[] {
+  const list = ({ cells, more }: EditableArtifactImportFormulaValues["saved"]) =>
+    `${JSON.stringify(cells)}${more > 0 ? ` and ${more} more ${more === 1 ? "cell" : "cells"}` : ""}`;
+  return [
+    ...(saved.cells.length > 0
+      ? [
+          `These cells hold the value saved in the file in place of a formula and do not recalculate: ${list(saved)}.`,
+        ]
+      : []),
+    ...(empty.cells.length > 0
+      ? [
+          `These cells had a formula with no saved value in the file, so they are empty: ${list(empty)}.`,
+        ]
+      : []),
+  ];
 }
 
 function jsonValue(value: unknown): unknown {

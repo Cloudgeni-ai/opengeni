@@ -1,8 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { readdir, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import type { ObjectStorage } from "../src/index";
 import {
   downloadWorkspaceArchiveSpool,
@@ -15,6 +15,20 @@ const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("h
 const payload = new Uint8Array(2 * 1024 * 1024 + 17).fill(37);
 const expected = { bytes: payload.length, sha256: hash(payload) };
 const key = "archives/deterministic-key.tar";
+
+// Spools are looked for in the temporary directory, which other test processes
+// on the machine share and spool archives to as well: this file has its own.
+const sharedTmpdir = process.env.TMPDIR;
+let ownTmpdir: string;
+beforeAll(async () => {
+  ownTmpdir = await mkdtemp(join(tmpdir(), "opengeni-archive-spool-test-"));
+  process.env.TMPDIR = ownTmpdir;
+});
+afterAll(async () => {
+  if (sharedTmpdir === undefined) delete process.env.TMPDIR;
+  else process.env.TMPDIR = sharedTmpdir;
+  await rm(ownTmpdir, { recursive: true, force: true });
+});
 
 function fixture(bytes = payload) {
   const ranges: Parameters<NonNullable<ObjectStorage["getObjectRange"]>>[0][] = [];

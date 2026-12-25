@@ -59,6 +59,7 @@ import type {
   SignalSessionAttemptQuiesced,
   StartBackgroundCommandCredentialRenewal,
   StartRecordingWorkflow,
+  StartDocumentIndexRound,
   StartRigProviderImageRefresh,
   StartSandboxReaperWorkflow,
   StartSessionTitleWorkflow,
@@ -125,6 +126,7 @@ export type WorkerWorkflowSignaler = {
   startSessionTitleWorkflow: StartSessionTitleWorkflow;
   startRecordingWorkflow: StartRecordingWorkflow;
   startRigProviderImageRefresh: StartRigProviderImageRefresh;
+  startDocumentIndexRound: StartDocumentIndexRound;
   /**
    * Temporal's start, absent without Temporal. A Postgres primary starts
    * renewals as jobs, and with a Temporal primary the worker routes them by
@@ -689,6 +691,9 @@ async function createActiveOrchestratorWorkerRuntime(
         startRigProviderImageRefresh:
           temporal?.startRigProviderImageRefresh ??
           unavailableWithoutTemporal("startRigProviderImageRefresh"),
+        startDocumentIndexRound:
+          temporal?.startDocumentIndexRound ??
+          unavailableWithoutTemporal("startDocumentIndexRound"),
         ...(temporal?.temporalWorkflow ? { temporalWorkflow: temporal.temporalWorkflow } : {}),
         ...(temporal
           ? {

@@ -56,7 +56,8 @@ beforeAll(async () => {
   const acquired = await acquireSharedTestDatabase("subscription-account-administrator-v1");
   if (!acquired) throw new Error("Real PostgreSQL is required");
   shared = acquired;
-  client = createDb(shared.appUrl, { max: 4 });
+  // One connection: a transaction that waits for a second one hangs its test.
+  client = createDb(shared.appUrl, { max: 1 });
 }, 180_000);
 
 afterAll(async () => {
@@ -111,12 +112,14 @@ function asAccountAdministrator<T>(
   stamps: readonly SubscriptionAccountAdministratorStamp[],
   fn: () => Promise<T>,
 ): Promise<T> {
-  return withSubscriptionAccountAdministrators(
-    async ({ accountId, subjectId }) =>
+  return withSubscriptionAccountAdministrators(async ({ accountId, subjectId }) => {
+    // The API's resolver reads the caller's access on the pool.
+    await client.db.execute(sql`select 1`);
+    return (
       stamps.find((each) => each.accountId === accountId && each.actorSubjectId === subjectId) ??
-      null,
-    fn,
-  );
+      null
+    );
+  }, fn);
 }
 
 function credential(label: string, providerId = "codex") {

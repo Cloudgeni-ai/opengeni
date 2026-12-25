@@ -140,7 +140,7 @@ describe("receive-pack reading", () => {
       [{ old: commits.main!, next: commits.feature!, ref: "refs/heads/main" }],
       [commits.feature!, `^${commits.main!}`],
     );
-    const request = parseReceivePackRequest(body)!;
+    const request = (await parseReceivePackRequest(body))!;
     expect(request.commands).toEqual([
       { oldOid: commits.main!, newOid: commits.feature!, ref: "refs/heads/main" },
     ]);
@@ -152,8 +152,57 @@ describe("receive-pack reading", () => {
     );
   });
 
-  test("is not a receive-pack request", () => {
-    expect(parseReceivePackRequest(Buffer.from("garbage"))).toBeNull();
+  test("is not a receive-pack request", async () => {
+    expect(await parseReceivePackRequest(Buffer.from("garbage"))).toBeNull();
+  });
+
+  test("a push of very many refs lets other work run while it is read", async () => {
+    const zero = "0".repeat(40);
+    const count = 60_000;
+    const body = Buffer.concat([
+      ...Array.from({ length: count }, (_, index) =>
+        pkt(`${commits.main} ${zero} refs/heads/b${index}\0side-band-64k c${index}\n`),
+      ),
+      Buffer.from("0000"),
+    ]);
+    let turns = 0;
+    let reading = true;
+    const turn = () => {
+      turns += 1;
+      if (reading) setImmediate(turn);
+    };
+    setImmediate(turn);
+    const request = (await parseReceivePackRequest(body))!;
+    reading = false;
+    expect(turns).toBeGreaterThan(1);
+    expect(request.commands).toHaveLength(count);
+    expect(request.capabilities).toHaveLength(count + 1);
+  });
+
+  test("the approval of a push keeps the digest and title it always had", async () => {
+    const updates = Array.from({ length: 400 }, (_, index) => ({
+      old: commits.main!,
+      next: ZERO_OID,
+      ref: `refs/heads/topic-${index}`,
+    }));
+    const { calls, decide } = policyDecider("ask");
+    await inspectPersonalGitHubPush({
+      body: stream(pushBody(updates, [])),
+      gzip: false,
+      repositoryFullName: "Acme/Widgets",
+      identity,
+      decide,
+      isAncestor: async () => null,
+    });
+    expect(calls[0]!.digest).toBe(
+      requestDigest([
+        "git-push",
+        "acme/widgets",
+        updates.map((update) => [update.old, update.next, update.ref]),
+      ]),
+    );
+    const refs = updates.map((_, index) => `delete topic-${index}`).join(", ");
+    expect(calls[0]!.title).toBe(`D${refs.slice(1)} on Acme/Widgets`.slice(0, 240));
   });
 
   test("a pack cut short still gives the commits before the cut", async () => {
@@ -166,7 +215,7 @@ describe("receive-pack reading", () => {
       [{ old: commits.main!, next: large, ref: "refs/heads/main" }],
       [large, `^${commits.main!}`],
     );
-    const request = parseReceivePackRequest(body)!;
+    const request = (await parseReceivePackRequest(body))!;
     rmSync(join(root, "large.bin"));
     const cut = (await readPackCommits(body.subarray(request.packOffset, body.byteLength - 1024)))!;
     expect(cut.commits.get(large)).toEqual([commits.main!]);
@@ -190,7 +239,7 @@ describe("receive-pack reading", () => {
       [{ old: commits.main!, next: crafted, ref: "refs/heads/main" }],
       [crafted, `^${commits.main!}`],
     );
-    const request = parseReceivePackRequest(body)!;
+    const request = (await parseReceivePackRequest(body))!;
     const pack = (await readPackCommits(body.subarray(request.packOffset)))!;
     expect(pack.commits.get(crafted)).toEqual([commits.rewritten!]);
     expect((await packBoundary(pack.commits, crafted, commits.main!)).reachedOld).toBe(false);
@@ -209,7 +258,7 @@ const CAPTURED_SHALLOW_NEW_BRANCH_PUSH = Buffer.from(
 
 describe("pushes from a shallow clone", () => {
   test("read the capabilities from the first command, after the shallow lines", async () => {
-    const request = parseReceivePackRequest(CAPTURED_SHALLOW_NEW_BRANCH_PUSH)!;
+    const request = (await parseReceivePackRequest(CAPTURED_SHALLOW_NEW_BRANCH_PUSH))!;
     expect(request.commands).toEqual([
       {
         oldOid: ZERO_OID,
@@ -542,18 +591,21 @@ describe("pushes a real Git client sends from a shallow clone", () => {
     expect((await inspectCaptured("defaultForcePush", false, decide, "MAIN")).kind).toBe("respond");
   });
 
-  test("the captured commands are the pushes that were made", () => {
+  test("the captured commands are the pushes that were made", async () => {
     const plainOf = (name: string) => {
       const sent = captured[name]!;
       return sent.gzip ? gunzipSync(sent.body) : sent.body;
     };
-    const commandsOf = (name: string) => parseReceivePackRequest(plainOf(name))!.commands;
-    expect(commandsOf("newBranch")).toEqual([
+    const commandsOf = async (name: string) =>
+      (await parseReceivePackRequest(plainOf(name)))!.commands;
+    expect(await commandsOf("newBranch")).toEqual([
       { oldOid: ZERO_OID, newOid: branchTips.topic!, ref: "refs/heads/topic" },
     ]);
-    expect(commandsOf("fastForward")[0]!.newOid).toBe(branchTips.main!);
-    expect(parseReceivePackRequest(plainOf("fastForward"))!.capabilities).toContain("push-options");
-    expect(commandsOf("deletion")[0]!.newOid).toBe(ZERO_OID);
+    expect((await commandsOf("fastForward"))[0]!.newOid).toBe(branchTips.main!);
+    expect((await parseReceivePackRequest(plainOf("fastForward")))!.capabilities).toContain(
+      "push-options",
+    );
+    expect((await commandsOf("deletion"))[0]!.newOid).toBe(ZERO_OID);
   });
 });
 
@@ -1144,7 +1196,7 @@ describe("pushes the gateway cannot read", () => {
     expect(checked).toEqual(["large", "other", "small"]);
   }, 60_000);
 
-  test("a push reports when its wait starts and ends, and is not read once its client left", async () => {
+  test("a push reports when its wait starts, and is not read once its client left", async () => {
     const events: string[] = [];
     const inspect = (signal: AbortSignal) =>
       inspectPersonalGitHubPush({
@@ -1157,13 +1209,12 @@ describe("pushes the gateway cannot read", () => {
         turn: {
           signal,
           waiting: () => events.push("waiting"),
-          started: () => events.push("started"),
         },
       });
     expect((await inspect(new AbortController().signal)).kind).toBe("forward");
-    expect(events).toEqual(["waiting", "started"]);
+    expect(events).toEqual(["waiting"]);
     await expect(inspect(AbortSignal.abort(new Error("gone")))).rejects.toThrow("gone");
-    expect(events).toEqual(["waiting", "started", "waiting"]);
+    expect(events).toEqual(["waiting", "waiting"]);
   });
 });
 

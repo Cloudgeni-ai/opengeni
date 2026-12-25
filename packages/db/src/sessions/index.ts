@@ -297,7 +297,9 @@ export {
 } from "./history";
 export {
   HumanInputResponseValidationError,
+  endHumanInputAnswerSave,
   getSessionHumanInputRequest,
+  startHumanInputAnswerSave,
   listSessionHumanInputRequests,
   humanInputAgentMayDecide,
   validateHumanInputResponse,
@@ -370,7 +372,15 @@ export {
   type SessionListFilterOptions,
   SESSION_LIST_MAX_SESSION_IDS,
   SESSION_LIST_SCHEDULED_RUN_COUNT_LIMIT,
+  SESSION_PROJECT_PREVIEW_MAX_CHATS,
+  SESSION_PROJECT_PREVIEW_MAX_PROJECTS,
 } from "./list-options";
+export {
+  type SessionProjectPreview,
+  type SessionProjectPreviewOptions,
+  type SessionProjectPreviews,
+  listSessionProjectPreviewsForSubject,
+} from "./project-previews";
 export {
   SessionToolPolicyVersionConflictError,
   type CreateSessionMcpServerInput,
@@ -404,6 +414,7 @@ export {
   turnHasPendingToolCalls,
   listRecordedInteractionToolCallIds,
   replacePendingToolCallMcpInputRequest,
+  startPausedToolCall,
   clearDurablePendingSessionToolCallsInTransaction,
   clearDurablePendingSessionToolCalls,
 } from "./pending-tool-calls";

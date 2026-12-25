@@ -1,14 +1,15 @@
 /**
  * A meeting's images on the phone: one line per image at its moment (its
  * time, what it shows and the picture), opening full screen. Photos taken on
- * this phone show at once, marked as uploading until the meeting has them.
+ * this phone show at once, marked as uploading until the meeting has them,
+ * or as failed, to try again or remove, when the server refuses them.
  */
 import type { RecordingImage } from "@opengeni/contracts";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import { formatClock, meetingImageCaption } from "@opengeni/react/recordings";
 import { useCallback } from "react";
-import { Image, Pressable, Text, View } from "react-native";
-import { fontStyle, Icon, useNativeTimelineTheme, withAlpha } from "../timeline";
+import { Alert, Image, Pressable, Text, View } from "react-native";
+import { Button, fontStyle, Icon, useNativeTimelineTheme, withAlpha } from "../timeline";
 import type { NativeViewerImage } from "../timeline/image-viewer";
 import type { PendingMeetingPhoto } from "./meeting-photo-queue";
 
@@ -74,21 +75,44 @@ const MAX_HEIGHT = 220;
 export function MeetingImageRow({
   entry,
   label,
+  heading = formatClock(entry.positionMilliseconds),
   onOpen,
+  onRetry,
+  onRemove,
 }: {
   entry: MeetingViewImage;
   label: string;
+  /** Above the picture; its time in the meeting by default. */
+  heading?: string;
   onOpen: (() => void) | null;
+  /** Send a failed photo again; without it that isn't offered. */
+  onRetry?: ((imageId: string) => void) | undefined;
+  /** Delete a failed photo from the phone; without it that isn't offered. */
+  onRemove?: ((imageId: string) => void) | undefined;
 }) {
   const msg = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
-  const uploading = entry.kind === "photo";
+  const failed = entry.kind === "photo" && entry.photo.failed ? entry.photo : null;
+  const uploading = entry.kind === "photo" && !failed;
   const url = entry.kind === "image" ? entry.image.url : entry.photo.uri;
   const width = (entry.kind === "image" ? entry.image.width : entry.photo.width) ?? 4;
   const height = (entry.kind === "image" ? entry.image.height : entry.photo.height) ?? 3;
   const scale = Math.min(MAX_WIDTH / width, MAX_HEIGHT / height);
   const caption = entry.kind === "image" ? meetingImageCaption(entry.image.context) : null;
+  const askToRemove = (imageId: string, remove: (imageId: string) => void) =>
+    Alert.alert(
+      msg("native.meetings.photos.removeThisPhoto"),
+      msg("native.meetings.photos.itIsOnlyOnThisPhone"),
+      [
+        { text: msg("meetings.recorderPanel.cancel"), style: "cancel" },
+        {
+          text: msg("native.presentation.remove"),
+          style: "destructive",
+          onPress: () => remove(imageId),
+        },
+      ],
+    );
   return (
     <View style={{ marginVertical: 10, gap: 6 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -101,7 +125,7 @@ export function MeetingImageRow({
             fontVariant: ["tabular-nums"],
           }}
         >
-          {formatClock(entry.positionMilliseconds)}
+          {heading}
         </Text>
         {caption ? (
           <Text
@@ -114,7 +138,7 @@ export function MeetingImageRow({
       </View>
       <Pressable
         accessibilityRole={onOpen ? "imagebutton" : "image"}
-        accessibilityLabel={label}
+        accessibilityLabel={failed ? `${label}. ${msg("native.presentation.uploadFailed")}` : label}
         accessibilityState={{ busy: uploading }}
         disabled={!onOpen}
         onPress={onOpen ?? undefined}
@@ -137,7 +161,7 @@ export function MeetingImageRow({
             style={{ width: "100%", height: "100%", opacity: uploading ? 0.6 : 1 }}
           />
         ) : null}
-        {uploading ? (
+        {uploading || failed ? (
           <View
             style={{
               position: "absolute",
@@ -149,12 +173,35 @@ export function MeetingImageRow({
               backgroundColor: withAlpha(c.bg, 0.85),
             }}
           >
-            <Text style={{ ...fontStyle(theme, 500), fontSize: 12, color: c.fg }}>
-              {msg("native.meetings.photos.uploading")}
+            <Text
+              style={{ ...fontStyle(theme, 500), fontSize: 12, color: failed ? c.danger : c.fg }}
+            >
+              {msg(
+                failed ? "native.presentation.uploadFailed" : "native.meetings.photos.uploading",
+              )}
             </Text>
           </View>
         ) : null}
       </Pressable>
+      {failed && (onRetry || onRemove) ? (
+        <View style={{ flexDirection: "row", gap: 8 }}>
+          {onRetry && !failed.unreadable ? (
+            <Button
+              label={msg("native.timeline.messages.retry")}
+              accessibilityLabel={`${msg("native.timeline.messages.retry")}: ${label}`}
+              onPress={() => onRetry(failed.imageId)}
+            />
+          ) : null}
+          {onRemove ? (
+            <Button
+              label={msg("native.presentation.remove")}
+              accessibilityLabel={`${msg("native.presentation.remove")}: ${label}`}
+              variant="ghost"
+              onPress={() => askToRemove(failed.imageId, onRemove)}
+            />
+          ) : null}
+        </View>
+      ) : null}
     </View>
   );
 }

@@ -18,7 +18,7 @@
     },
     {
       "path": ".github/workflows/artifact-runtime.yml",
-      "sha256": "18fd50c1676b3a04e459c27e79fe09dc369fa7d1670fe90e1b8405b62bce165f"
+      "sha256": "ee661eca9aac1545daece0e948bb46f978f6a12a2c6f5658f04bbe2255e567ad"
     },
     {
       "path": ".github/workflows/backup-image.yml",
@@ -38,7 +38,7 @@
     },
     {
       "path": ".github/workflows/ci-e2e-shards.yml",
-      "sha256": "48aa3eb2babc719ad9723fb8d96c9beaeb54cb001681c2145f62eef8142fbfea"
+      "sha256": "d14e79058e974d6c2bc2edff2e3d901dfc8fb093aa5205af6035cb1040b02971"
     },
     {
       "path": ".github/workflows/ci-integration-shards-postgres-orchestrator.yml",
@@ -46,7 +46,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "6f5e249b667d74b8444d829086ea770e9b85e8c99f430c19da75e3955f75dcc6"
+      "sha256": "febafa77a444ce606342e9276c45b4e33b4e5da6e5079c4cf5a2f2a464d18707"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -54,11 +54,11 @@
     },
     {
       "path": ".github/workflows/compute-ci.yml",
-      "sha256": "d6e679d99481bc5d9ddfaa1030b0b4df50a36c7a85918e9a6ee733ea44876669"
+      "sha256": "c51809a29725a481fd24f1f1c8c69abeb7af5a7e83913b29802ac6f8f5c0e649"
     },
     {
       "path": ".github/workflows/compute-release.yml",
-      "sha256": "327be8b115bf15a8928526ca044ed9a60b51806568741e6c4ba1344a426650cd"
+      "sha256": "61dbd5820b291f1ec2daadf79c4ce3e883d73b2817591e8461745720116a5e6a"
     },
     {
       "path": ".github/workflows/desktop-app-release.yml",
@@ -67,6 +67,10 @@
     {
       "path": ".github/workflows/desktop-e2e.yml",
       "sha256": "574176ad44c69831ee617230032d11b66e89dec36cd03cc5361c166c2d5b4314"
+    },
+    {
+      "path": ".github/workflows/desktop-floating-windows.yml",
+      "sha256": "4483ecbeee7e5b9ad9b27e149e928bee60df06e1211f946a7bfd5180e55fb33e"
     },
     {
       "path": ".github/workflows/local-startup.yml",
@@ -102,7 +106,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "3fab315cbf0eb3fb58607e3eb7f0933c5066cf07da11d97b4cd74053457934cc"
+      "sha256": "dcd82ce251c9b5a4483a1fbd31260efe75c236ce2824ef617f290e6149081162"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -130,7 +134,7 @@
     },
     {
       "path": ".github/workflows/publish-desktop-image.yml",
-      "sha256": "06e931f88c4457d351c0f4446b62bee19d59974834e139cd860082d54f2e718e"
+      "sha256": "c911970bf14ec7eab0e430c290e44636c6befdd3cdc71710ea9aa764fa1af159"
     },
     {
       "path": ".github/workflows/publish-packages.yml",
@@ -162,7 +166,7 @@
     },
     {
       "path": ".github/workflows/release-candidate.yml",
-      "sha256": "c7d2ac8bbd9da09b22a3e326eaa675db5f72f838e0faac07a261d0342d8b154d"
+      "sha256": "9486ee52bd4019254da76e104544fba92fd099f21acf2f6836eddc28097495e1"
     },
     {
       "path": ".github/workflows/release-embedded.yml",
@@ -186,7 +190,7 @@
     },
     {
       "path": ".github/workflows/runtime-posture-compatibility.yml",
-      "sha256": "cd469ebb6ed69b4ab63bfb0bc3741f286fe5e0030f07323ae0cbf54e145e339b"
+      "sha256": "c8b16ae747a1facf79b7bfa09a49017ab4c207b7cec7c6bed443701ec695ebfe"
     },
     {
       "path": ".github/workflows/seal-release-head.yml",
@@ -1153,7 +1157,7 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "plan",
       "step": "Build fail-closed impact plan",
-      "sha256": "575d706ae5ae15b713f947fedb5da71f8c437bc1535bc2d75e30e25d29c0affc"
+      "sha256": "77f351abb0bb66f7a174917e772aab225ada6119ee3492246d8ee8763de20043"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -1326,6 +1330,12 @@
     {
       "workflow": ".github/workflows/compute-ci.yml",
       "job": "kvm",
+      "step": "Install the Rust toolchain",
+      "sha256": "1c7f44621e779ad44bcad0005359ba18ff6785e8650b838552cf3c58a3484dd2"
+    },
+    {
+      "workflow": ".github/workflows/compute-ci.yml",
+      "job": "kvm",
       "step": "Let sandbox traffic through Docker's firewall",
       "sha256": "5051d376141b7e70aca44d9c1b14a14f3dbeebb0aa862c0142bb13e4257010ba"
     },
@@ -1367,6 +1377,12 @@
     },
     {
       "workflow": ".github/workflows/compute-ci.yml",
+      "job": "lint",
+      "step": "Install the Rust toolchain",
+      "sha256": "0abaecf869e0ffa142da559a6a74bea5b6d9b5ae7b53924263598383bbf68807"
+    },
+    {
+      "workflow": ".github/workflows/compute-ci.yml",
       "job": "runner",
       "step": "Check the image starts a runner",
       "sha256": "556a6d551f43e5f4f00da8ae9fbc1a83df2babcb829bebe6f98c3bd5e01e3ccb"
@@ -1392,6 +1408,12 @@
     {
       "workflow": ".github/workflows/compute-ci.yml",
       "job": "test",
+      "step": "Install the Rust toolchain",
+      "sha256": "6d669879e0cdd8dd979da63a7e253e55e5b3b1bb61a6e655cf1ec3f8957428a5"
+    },
+    {
+      "workflow": ".github/workflows/compute-ci.yml",
+      "job": "test",
       "step": "Smoke framework tests",
       "sha256": "738fe76d4eff704d48a722dae727cf2c89aeb01bce648cb8d664993856a51a9c"
     },
@@ -1411,13 +1433,19 @@
       "workflow": ".github/workflows/compute-release.yml",
       "job": "host-bundle",
       "step": "Build it again elsewhere; the two must match",
-      "sha256": "fd6daa4fdf3ed764bccd4dcf6cf2854f52371860ac811ab62b7db679a2505081"
+      "sha256": "117da0d2a9881def3ef35e341f630a942d690f23996cc151ee3a21be5f548d17"
     },
     {
       "workflow": ".github/workflows/compute-release.yml",
       "job": "host-bundle",
       "step": "Build the bundle",
-      "sha256": "9f2c3305775376b34cda1a5835aafb3887608496e7044de5eae2c8168ee57e85"
+      "sha256": "a9928cc5298159e2d0373f9996e80603b1e2e873fd4ab81fce661df2713d36e3"
+    },
+    {
+      "workflow": ".github/workflows/compute-release.yml",
+      "job": "host-bundle",
+      "step": "Install the Rust toolchain",
+      "sha256": "3be9986fe33f962c681f6282f5ae83510918d697190890fb53c1a0333450883a"
     },
     {
       "workflow": ".github/workflows/compute-release.yml",
@@ -1598,6 +1626,30 @@
       "job": "desktop-image",
       "step": "Install dependencies",
       "sha256": "13753204e14b60ac778c84fa19b0c08b7a529710253a322d3ef40f64119448fa"
+    },
+    {
+      "workflow": ".github/workflows/desktop-floating-windows.yml",
+      "job": "presses",
+      "step": "Bundle the test",
+      "sha256": "e63c58a7aae98af3ceb4628cd728ae613d693a3883e5362e5931d855d6eddcec"
+    },
+    {
+      "workflow": ".github/workflows/desktop-floating-windows.yml",
+      "job": "presses",
+      "step": "Install Electron",
+      "sha256": "0bc897e4c4b889a978d12765a117c16e32bf33d0d104f080b29a53cd94de4596"
+    },
+    {
+      "workflow": ".github/workflows/desktop-floating-windows.yml",
+      "job": "presses",
+      "step": "Press every button, show after show (Linux)",
+      "sha256": "78e000e8bbd5392d952a639d0001eb0f3f8d85fedafa78f49357cb780ec46a16"
+    },
+    {
+      "workflow": ".github/workflows/desktop-floating-windows.yml",
+      "job": "presses",
+      "step": "Press every button, show after show (Windows)",
+      "sha256": "4a492ac56d9e7d0d5961f1ca524f2ef2a2abb03739ce8049602525ac49b6d608"
     },
     {
       "workflow": ".github/workflows/main-approval-superseded.yml",
@@ -1825,7 +1877,7 @@
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "shared",
       "step": "Test the shared modules' direct unit files",
-      "sha256": "21616121ec32cf8275c3709d6d19dcf187144c9cb555d43d49f12fa566757304"
+      "sha256": "56c4ab53234bc310a5c3209fe4da5df1f3db241afbe6e212f22c23fbcdf34652"
     },
     {
       "workflow": ".github/workflows/production-pr-heads.yml",
@@ -2930,6 +2982,12 @@
       "job": "compatibility",
       "step": "Previous release's API never reads a file read only through its chat",
       "sha256": "0e793d25502ff77b8e0d3f3d20d54d6bffd3eea32e4511be54ce12a8c0fff5b1"
+    },
+    {
+      "workflow": ".github/workflows/runtime-posture-compatibility.yml",
+      "job": "compatibility",
+      "step": "Start PostgreSQL",
+      "sha256": "cfed5977bf99125b85e8215cd4e6ddc24df1b56cfa07711b5103724fdc7b4b25"
     },
     {
       "workflow": ".github/workflows/runtime-posture-compatibility.yml",

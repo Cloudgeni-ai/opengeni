@@ -226,6 +226,11 @@ const toolGatewayCatalogOf = (entry: z.ZodType<ToolGatewayCatalogEntry>) =>
       digest: sha256,
       createdAt: primitives.string.datetime({ offset: true }),
       entries: z.array(entry).max(ATTEMPT_TOOL_CATALOG_MAX_ENTRIES),
+      /**
+       * An opaque value per server for the account its tools use, sent only
+       * with `?accounts=1`. Not part of `digest`.
+       */
+      accounts: z.record(z.string(), sha256).optional(),
     })
     .strict()
     .superRefine(refuseRepeatedTools("duplicate tool path"));
@@ -676,6 +681,22 @@ export const ToolGatewayTargetApprovalResponse = /* @__PURE__ */ defineSchema(()
 );
 export type ToolGatewayTargetApprovalResponse = z.infer<typeof ToolGatewayTargetApprovalResponse>;
 
+/** The approval screen asks what one tool is and whose account it would use. */
+export const ToolGatewayApprovalReviewRequest = /* @__PURE__ */ defineSchema(() =>
+  z.object({ identity: ToolGatewayIdentity }).strict(),
+);
+export type ToolGatewayApprovalReviewRequest = z.infer<typeof ToolGatewayApprovalReviewRequest>;
+export const ToolGatewayApprovalReviewResponse = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      tool: ToolGatewayResolvedTool,
+      /** The connected account's name; null when the tool has none. */
+      account: primitives.string.max(1024).nullable(),
+    })
+    .strict(),
+);
+export type ToolGatewayApprovalReviewResponse = z.infer<typeof ToolGatewayApprovalReviewResponse>;
+
 /**
  * What the Opengeni frame needs to ask a Site's viewer before a call: the
  * viewer's own accounts that may run the declared tool, or how to connect one.
@@ -705,6 +726,8 @@ export const ToolGatewaySiteConsentAccount = /* @__PURE__ */ defineSchema(() =>
       account: primitives.string.max(320),
       /** The viewer's own connection behind the route, for reconnecting it. */
       connectionId: primitives.uuid.optional(),
+      /** Changes when a different account is connected to the same connection. */
+      connectionGeneration: primitives.nonnegativeInteger.optional(),
       /** The catalog capability that reconnects it, when there is one. */
       capabilityId: primitives.string.max(200).nullable().optional(),
       /** The connection is shared with the workspace rather than the viewer's own. */
@@ -728,6 +751,8 @@ export const ToolGatewaySiteConsentReview = /* @__PURE__ */ defineSchema(() =>
           to: z.string().max(32768),
           cc: z.string().max(32768),
           bcc: z.string().max(32768),
+          /** Where replies go instead of `from`, when the message says so. */
+          replyTo: z.string().max(32768).optional(),
           subject: z.string().max(32768),
           attachments: primitives.nonnegativeInteger,
         })

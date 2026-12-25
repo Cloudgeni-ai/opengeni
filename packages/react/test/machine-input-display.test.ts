@@ -7,6 +7,7 @@ import {
   isAutomationRunBatch,
   cleanMachineInputSummary,
   machineInputBatchLabel,
+  machineInputMemberLabel,
   machineInputSummaryIsUseful,
 } from "../src/components/machine-input-display";
 import { createOpenGeniText } from "../src/messages/runtime";
@@ -162,6 +163,35 @@ describe("machineInputBatchLabel", () => {
   });
 });
 
+describe("a decision card nobody answered in time", () => {
+  const card = (title: string, pick: string, id = "c") =>
+    member(
+      "session_wait_timeout",
+      `Nobody answered your decision card ${JSON.stringify(title)} (key "box") by 2026-01-05 15:00 UTC, so it closed with what you said you would go on with: ${pick}. Carry on with that. If they change it later, you get a message from them.`,
+      id,
+    );
+
+  test("the chat says what happened, not what its agent was told", () => {
+    const one = card('Which "box"?', "The small box. It is enough");
+    expect(machineInputBatchLabel(englishText, [one])).toBe("Nobody answered in time");
+    expect(machineInputMemberLabel(englishText, one)).toBe("Nobody answered in time");
+    expect(cleanMachineInputSummary(one.summary)).toBe(
+      'Which "box"? · The small box. It is enough',
+    );
+    expect(machineInputBatchLabel(englishText, [one, card("When?", "Tonight", "d")])).toBe(
+      "Nobody answered in time",
+    );
+  });
+
+  test("any other wait that ran out reads as before", () => {
+    const wait = member("session_wait_timeout", "The wait ended.", "w");
+    expect(machineInputMemberLabel(englishText, wait)).toBe("Wait ended");
+    expect(machineInputBatchLabel(englishText, [wait, card("When?", "Tonight")])).toBe(
+      "2\u00a0waits ended",
+    );
+  });
+});
+
 describe("agent member presentation", () => {
   const id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
@@ -173,10 +203,23 @@ describe("agent member presentation", () => {
     expect(
       agentMemberTitle(
         englishText,
-        { kind: "child_terminal_result", classification: "failure" },
+        { kind: "child_terminal_result", classification: "failure", summary: "" },
         "Audit",
       ).text,
     ).toBe("Audit failed");
+  });
+
+  test("a worker that can't start doesn't ask for anything", () => {
+    const blocked = member(
+      "child_requires_action",
+      `Worker ${id} can't start: it needs a person's approval to use a personal machine. No result comes until then.`,
+    );
+    expect(agentMemberTitle(englishText, blocked, "Audit").text).toBe("Audit can't start");
+    expect(agentMemberTitle(englishText, blocked, null).text).toBe("Agent can't start");
+    expect(machineInputBatchLabel(englishText, [blocked])).toBe("Agent can't start");
+    expect(agentMemberText(englishText, blocked).preview).toBe(
+      "It needs a person's approval to use a personal machine. No result comes until then.",
+    );
   });
 
   test("drops the model-facing worker framing", () => {

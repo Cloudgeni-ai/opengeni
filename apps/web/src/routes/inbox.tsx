@@ -2,33 +2,48 @@
 // approvals, goals paused on them) and what agents chose to tell them. It is a
 // to-do surface, not an archive: an item leaves once it is answered, resolved,
 // withdrawn or dismissed, and it always stays in its session's timeline.
+// Where a person has decision cards, the Inbox is their stack of cards, and
+// what isn't a card yet is one click away (`view=more`).
 import {
+  inboxUrgentNote,
   openGeniConsolePath,
   type BillingCreditNotification,
   type InboxEntry,
   type SessionHumanInputRequest,
   type SubmitHumanInputResponseRequest,
 } from "@opengeni/sdk";
+import {
+  accessNeededWording,
+  approvalAccessMissing,
+  settleToolReviewDraft,
+  toolReviewDraftEdits,
+} from "@opengeni/react/approval-review-model";
 import { HumanInputForm, OpenGeniLinkProvider } from "@opengeni/react/session-ui";
 import {
   notificationPlainText,
   parseNotificationText,
+  secretAnswerRefusalText,
   type NotificationSpan,
 } from "@opengeni/react/timeline-model";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import {
   ArrowRightIcon,
   ArrowUpRightIcon,
+  BellIcon,
+  BellRingIcon,
   CheckIcon,
+  ChevronRightIcon,
   InboxIcon,
   SettingsIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { toast } from "sonner";
 
+import { t } from "@opengeni/react/app/lib/console-text";
 import { Button } from "@opengeni/react/ui/button";
 import { ContentPage } from "@opengeni/react/ui/content-layout";
+import { BackLink } from "@opengeni/react/ui/detail-page";
 import {
   Dialog,
   DialogContent,
@@ -46,15 +61,21 @@ import { Section, SectionStack } from "@opengeni/react/ui/section";
 import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { Skeleton } from "@opengeni/react/ui/skeleton";
 import { Toolbar } from "@opengeni/react/ui/toolbar";
-import { useAppContext } from "@opengeni/react/app/app-context";
+import { useAppContext, type AppContextValue } from "@opengeni/react/app/app-context";
 import { apiErrorFacts, userErrorText, userFacingError } from "@opengeni/react/ui/api-error";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 import { secretSaveTargets } from "@opengeni/react/app/lib/secrets-ui";
+import { DecisionDeck } from "@opengeni/react/app/components/decision-cards/deck";
 import {
   hasInbox,
+  inboxBesideCards,
   inboxItemSessionId,
   inboxLinkAppPath,
+  inboxRailBadge,
+  useDecisionCards,
   useInbox,
 } from "@opengeni/react/app/lib/inbox";
+import { DecisionStackStore, entriesBesideCards } from "@opengeni/react/decision-cards-model";
 import { inboxEntryNeedsYou } from "@opengeni/sdk";
 import { groupInboxNotes } from "@opengeni/react/app/lib/inbox-groups";
 import {
@@ -63,9 +84,14 @@ import {
   type BillingNoticeGroup,
 } from "@opengeni/react/app/lib/inbox-billing";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
+import { cn } from "@opengeni/react/app/lib/utils";
 import { BillingInboxRow, BillingInboxSection } from "../components/billing-inbox";
+import { InboxApprovalRow } from "../components/inbox-approval-row";
 import { InboxList, InboxRow, KindIcon } from "../components/inbox-row";
 import { INBOX_SETTINGS_ANCHOR } from "../components/settings/inbox-settings-sections";
+
+/** How a question ended when the answer just sent came too late. */
+type SettledQuestion = "answered" | "closed";
 
 const KIND_WORD: Record<InboxEntry["kind"], string> = {
   question: "Question",
@@ -223,7 +249,131 @@ function InboxSkeleton() {
   );
 }
 
-export function InboxRoute({ workspaceId }: { workspaceId: string }) {
+export type InboxSearch = {
+  /** A decision card to bring on screen. */
+  card?: string;
+  /** What waits beside the decision cards. */
+  view?: "more";
+};
+
+export function InboxRoute({ workspaceId, card, view }: InboxSearch & { workspaceId: string }) {
+  const { stack, store } = useDecisionCards(DecisionStackStore);
+  const cards = store !== null && stack?.enabled === true;
+  return cards && view !== "more" ? (
+    <CardsInbox workspaceId={workspaceId} store={store} askedCardId={card} />
+  ) : (
+    <RowsInbox workspaceId={workspaceId} besideCards={cards ? stack : null} />
+  );
+}
+
+function CardsInbox(props: {
+  workspaceId: string;
+  store: NonNullable<ReturnType<typeof useDecisionCards>["store"]>;
+  askedCardId: string | undefined;
+}) {
+  const { workspaceId } = props;
+  const { accessContext, workspaces } = useAppContext();
+  const inbox = useInbox({ pollMs: 10_000, workspaceId });
+  const { stack } = useDecisionCards();
+  const data = inbox.data && inboxBesideCards(inbox.data, stack);
+  const showPurchasePrompts = useShowPurchasePrompts();
+  const navigate = useNavigate();
+  const { count, updates } = inboxRailBadge(data, (group) =>
+    billingGroupNeedsYou(group, { showPurchasePrompts, workspaces }),
+  );
+  return (
+    <DecisionDeck
+      store={props.store}
+      subjectId={accessContext.subjectId}
+      askedCardId={props.askedCardId}
+      onAsked={() =>
+        void navigate({
+          to: "/workspaces/$workspaceId/inbox",
+          params: { workspaceId },
+          search: {},
+          replace: true,
+        })
+      }
+      actions={<InboxSettingsButton workspaceId={workspaceId} />}
+      above={
+        <MoreInInbox
+          workspaceId={workspaceId}
+          count={count}
+          updates={updates}
+          urgent={(data && inboxUrgentNote(data.items)?.title) ?? null}
+        />
+      }
+      moreWaiting={count > 0}
+    />
+  );
+}
+
+/** What waits or is new outside the stack; nothing shows when there is none. */
+function MoreInInbox(props: {
+  workspaceId: string;
+  count: number;
+  updates: number;
+  /** An unread note that can't wait: its title stands here instead of "New updates". */
+  urgent: string | null;
+}) {
+  const { count, updates, urgent } = props;
+  if (count === 0 && updates === 0) return null;
+  const more =
+    count === 0 ? null : count === 1 ? "1 more thing needs you" : `${count} more things need you`;
+  const Bell = urgent ? BellRingIcon : BellIcon;
+  return (
+    <Link
+      to="/workspaces/$workspaceId/inbox"
+      params={{ workspaceId: props.workspaceId }}
+      search={{ view: "more" }}
+      className={cn(
+        "mb-2.5 flex min-h-11 items-center gap-2.5 rounded-[14px] bg-surface-2 px-3.5 py-2 text-[14px] leading-[19px] no-underline transition-colors duration-[120ms] hover:bg-surface-3",
+        urgent || count > 0 ? "font-medium text-fg" : "text-fg-muted",
+      )}
+    >
+      <Bell aria-hidden="true" className={cn("size-4 shrink-0", urgent && "text-status-waiting")} />
+      <span className="min-w-0 flex-1">
+        <span className="line-clamp-2 break-words">{urgent ?? more ?? "New updates"}</span>
+        {urgent && more ? (
+          <span className="block text-[13px] leading-[18px] font-normal text-fg-muted">{more}</span>
+        ) : null}
+      </span>
+      <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-fg-muted" />
+    </Link>
+  );
+}
+
+function InboxSettingsButton({ workspaceId }: { workspaceId: string }) {
+  const navigate = useNavigate();
+  return (
+    <Button
+      type="button"
+      size="icon"
+      variant="ghost"
+      aria-label="Inbox settings"
+      title="Inbox settings"
+      onClick={() =>
+        void navigate({
+          to: "/workspaces/$workspaceId/settings",
+          params: { workspaceId },
+          search: { section: "preferences" },
+          hash: INBOX_SETTINGS_ANCHOR,
+        })
+      }
+    >
+      <SettingsIcon />
+    </Button>
+  );
+}
+
+function RowsInbox({
+  workspaceId,
+  besideCards,
+}: {
+  workspaceId: string;
+  /** The person's stack of cards, when this shows what isn't in it. */
+  besideCards: ReturnType<typeof useDecisionCards>["stack"];
+}) {
   const context = useAppContext();
   const navigate = useNavigate();
   const inbox = useInbox({ pollMs: 10_000, workspaceId });
@@ -232,10 +382,14 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
   const [answering, setAnswering] = useState<InboxEntry | null>(null);
   // Unread items keep their dot for this visit; the server learns they were seen.
   const unreadThisVisit = useRef(new Set<string>());
+  const tapIds = useRef(new Map<string, string>());
   const now = Date.now();
 
   const listed = inbox.data?.items;
-  const items = useMemo(() => listed ?? [], [listed]);
+  const items = useMemo(
+    () => [...entriesBesideCards<InboxEntry>(listed ?? [], besideCards)],
+    [listed, besideCards],
+  );
   const { patchItems } = inbox;
   const workspaceNames = useMemo(
     () => new Map(context.workspaces.map((workspace) => [workspace.id, workspace.name])),
@@ -397,7 +551,29 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
 
   const decide = (item: InboxEntry, decision: "approve" | "reject") =>
     void run(item, decision, async () => {
-      await context.client.sendApprovalDecision(item.workspaceId, inboxItemSessionId(item), {
+      // The row shows the agent's email. A version the person changed is read and sent in its chat.
+      if (decision === "approve") {
+        const version = toolReviewDraftEdits(item.sourceKey);
+        if (!version.ok || version.edits) {
+          openSession(item);
+          return;
+        }
+      }
+      const sessionId = inboxItemSessionId(item);
+      if (decision === "approve" && !item.serverQuestion) {
+        const missing = await approvalAccessMissing(context.client, {
+          workspaceId: item.workspaceId,
+          sessionId,
+          approvalId: item.sourceKey,
+        });
+        if (missing) {
+          // Its card in the chat asks the provider and approves in one press.
+          toast.info(accessNeededWording(t, missing).missingLine);
+          openSession(item);
+          return;
+        }
+      }
+      await context.client.sendApprovalDecision(item.workspaceId, sessionId, {
         approvalId: item.sourceKey,
         decision,
         // An MCP server's confirmation is answered for the question shown.
@@ -405,6 +581,7 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
           ? { elicitationRound: item.serverQuestion.round }
           : {}),
       });
+      settleToolReviewDraft(item.sourceKey);
       leave(item);
       toast.success(
         decision === "reject" ? "Denied" : item.serverQuestion ? "Allowed" : "Approved",
@@ -481,20 +658,34 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
         item.sourceKey,
       );
       const question = request.questions[0];
-      if (request.status !== "pending" || !question) {
+      const response: SubmitHumanInputResponseRequest | null = question
+        ? { outcome: "answered", answers: [{ questionId: question.id, values: [choice.id] }] }
+        : null;
+      // Tapped before and the reply was lost: that tap may be what settled it.
+      const tapped = response && tapIds.current.has(answerKey(item, response));
+      if (!response || (request.status !== "pending" && !tapped)) {
         leave(item);
         toast("That question was already answered", {
           description: item.sessionTitle ?? undefined,
         });
         return;
       }
-      await context.client.submitHumanInputResponse(
-        item.workspaceId,
-        inboxItemSessionId(item),
-        item.sourceKey,
-        { outcome: "answered", answers: [{ questionId: question.id, values: [choice.id] }] },
+      const result = await sendAnswer(
+        context.client,
+        item,
+        response,
+        answerId(tapIds.current, item, response),
       );
       leave(item);
+      if (result !== "sent") {
+        toast(
+          result === "answered"
+            ? "That question was already answered"
+            : "That question is no longer open",
+          { description: item.sessionTitle ?? undefined },
+        );
+        return;
+      }
       toast.success(`Answered: ${choice.label}`, { description: item.sessionTitle ?? undefined });
     });
 
@@ -560,20 +751,6 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
         </>
       );
     }
-    if (item.kind === "approval") {
-      return (
-        <>
-          <RowButton disabled={Boolean(pending)} onClick={() => decide(item, "reject")}>
-            <XIcon />
-            {pending === "reject" ? "Denying…" : "Deny"}
-          </RowButton>
-          <RowButton disabled={Boolean(pending)} onClick={() => decide(item, "approve")}>
-            <CheckIcon />
-            {pending === "approve" ? "Approving…" : "Approve"}
-          </RowButton>
-        </>
-      );
-    }
     if (item.kind === "question") {
       if (item.choices.length > 0) {
         return item.choices.map((choice) => (
@@ -635,13 +812,70 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
     if ([...earlier.values()].some((value) => value >= 1000)) rowMeta.unshift("1000+ notes");
     else if (count > 1) rowMeta.unshift(`${count} notes`);
     const pending = notes.some((each) => Boolean(busy[each.id]));
+    const shared = {
+      icon: <KindIcon item={item} />,
+      unread: (item.kind === "notification" || item.kind === "reply") && unread,
+      title: item.title,
+      subtitle: item.subtitle || undefined,
+      meta: rowMeta,
+      when: item.updatedAt,
+      onOpen: () => openSession(item),
+      canOpen: item.sessionAvailable !== false || (item.sessionId === null && !!item.link),
+      menu: (
+        <>
+          {item.sessionAvailable !== false ? (
+            <>
+              <DropdownMenuItem onSelect={() => openSession(item)}>Open session</DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </>
+          ) : null}
+          {/* While a row's notes are being snoozed or dismissed, nothing else may race them. */}
+          {isSnoozed(item, now) ? (
+            <DropdownMenuItem disabled={pending} onSelect={() => snoozeNotes(notes, null)}>
+              Unsnooze
+            </DropdownMenuItem>
+          ) : (
+            <>
+              <DropdownMenuItem
+                disabled={pending}
+                onSelect={() => snoozeNotes(notes, new Date(Date.now() + 3_600_000))}
+              >
+                Snooze for 1 hour
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={pending}
+                onSelect={() => snoozeNotes(notes, tomorrowMorning())}
+              >
+                Snooze until tomorrow
+              </DropdownMenuItem>
+            </>
+          )}
+          <DropdownMenuItem disabled={pending} onSelect={() => dismissNotes(notes)}>
+            {item.kind === "notification" || item.kind === "reply"
+              ? grouped
+                ? `Dismiss all ${notes.length}`
+                : "Dismiss"
+              : "Remove from inbox"}
+          </DropdownMenuItem>
+        </>
+      ),
+    };
+    if (item.kind === "approval" && !item.serverQuestion) {
+      return (
+        <InboxApprovalRow
+          key={item.id}
+          {...shared}
+          client={context.client}
+          item={item}
+          pending={busy[item.id]}
+          onDecide={(decision) => decide(item, decision)}
+        />
+      );
+    }
     return (
       <InboxRow
         key={item.id}
-        icon={<KindIcon item={item} />}
-        unread={(item.kind === "notification" || item.kind === "reply") && unread}
-        title={item.title}
-        subtitle={item.subtitle || undefined}
+        {...shared}
         body={description(item)}
         full={
           item.kind === "notification" || item.kind === "reply"
@@ -653,11 +887,7 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
               }
             : undefined
         }
-        meta={rowMeta}
-        when={item.updatedAt}
         actions={control(item)}
-        onOpen={() => openSession(item)}
-        canOpen={item.sessionAvailable !== false || (item.sessionId === null && !!item.link)}
         dismiss={
           item.kind === "notification" || item.kind === "reply"
             ? {
@@ -666,44 +896,6 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
                 onDismiss: () => dismissNotes(notes),
               }
             : undefined
-        }
-        menu={
-          <>
-            {item.sessionAvailable !== false ? (
-              <>
-                <DropdownMenuItem onSelect={() => openSession(item)}>Open session</DropdownMenuItem>
-                <DropdownMenuSeparator />
-              </>
-            ) : null}
-            {/* While a row's notes are being snoozed or dismissed, nothing else may race them. */}
-            {isSnoozed(item, now) ? (
-              <DropdownMenuItem disabled={pending} onSelect={() => snoozeNotes(notes, null)}>
-                Unsnooze
-              </DropdownMenuItem>
-            ) : (
-              <>
-                <DropdownMenuItem
-                  disabled={pending}
-                  onSelect={() => snoozeNotes(notes, new Date(Date.now() + 3_600_000))}
-                >
-                  Snooze for 1 hour
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={pending}
-                  onSelect={() => snoozeNotes(notes, tomorrowMorning())}
-                >
-                  Snooze until tomorrow
-                </DropdownMenuItem>
-              </>
-            )}
-            <DropdownMenuItem disabled={pending} onSelect={() => dismissNotes(notes)}>
-              {item.kind === "notification" || item.kind === "reply"
-                ? grouped
-                  ? `Dismiss all ${notes.length}`
-                  : "Dismiss"
-                : "Remove from inbox"}
-            </DropdownMenuItem>
-          </>
         }
       />
     );
@@ -727,11 +919,7 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
       <Notice
         tone="failed"
         title="Couldn't load your inbox"
-        action={
-          <Button type="button" size="sm" variant="outline" onClick={() => void inbox.refresh()}>
-            Try again
-          </Button>
-        }
+        action={<RetryButton onRetry={() => inbox.refresh()} />}
       >
         {apiErrorFacts(inbox.error).serverMessage ?? "Something went wrong."}
       </Notice>
@@ -800,31 +988,24 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
   return (
     <ContentPage width="standard">
       <div className="min-w-0 pb-7">
+        {besideCards ? (
+          <BackLink
+            back={{
+              label: "Inbox",
+              onClick: () =>
+                void navigate({
+                  to: "/workspaces/$workspaceId/inbox",
+                  params: { workspaceId },
+                  search: {},
+                }),
+            }}
+          />
+        ) : null}
         <PageHeader
           icon={<InboxIcon />}
-          title="Inbox"
+          title={besideCards ? "Also in your inbox" : "Inbox"}
           actionsInline
-          actions={
-            personal ? (
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                aria-label="Inbox settings"
-                title="Inbox settings"
-                onClick={() =>
-                  void navigate({
-                    to: "/workspaces/$workspaceId/settings",
-                    params: { workspaceId },
-                    search: { section: "preferences" },
-                    hash: INBOX_SETTINGS_ANCHOR,
-                  })
-                }
-              >
-                <SettingsIcon />
-              </Button>
-            ) : null
-          }
+          actions={personal ? <InboxSettingsButton workspaceId={workspaceId} /> : null}
         />
         <div className="flex min-w-0 flex-col gap-4 pt-6">
           {showScope ? (
@@ -858,6 +1039,115 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
   );
 }
 
+const answerKeyStart = (item: InboxEntry) => `${JSON.stringify(item.id)}:`;
+const answerKey = (item: InboxEntry, response: SubmitHumanInputResponseRequest) =>
+  answerKeyStart(item) + JSON.stringify(response);
+
+/**
+ * The event id for one answer: the same answer sent again after a lost reply
+ * keeps its id, so it is recognized as this person's own. A changed answer gets
+ * a new one, or the server's copy of the first would pass for it.
+ */
+function answerId(
+  ids: Map<string, string>,
+  item: InboxEntry,
+  response: SubmitHumanInputResponseRequest,
+): string {
+  const key = answerKey(item, response);
+  const id = ids.get(key) ?? globalThis.crypto.randomUUID();
+  ids.set(key, id);
+  return id;
+}
+
+/** Drops a settled question's answers: their keys hold what the person wrote. */
+function forgetAnswers(ids: Map<string, string>, item: InboxEntry): void {
+  for (const key of ids.keys()) if (key.startsWith(answerKeyStart(item))) ids.delete(key);
+}
+
+/**
+ * Sends an answer and says whether it is the one that counted. The server also
+ * accepts an answer to a question someone else settled first, and returns that
+ * earlier event: only our own `clientEventId` on it means ours was taken.
+ */
+async function sendAnswer(
+  client: AppContextValue["client"],
+  item: InboxEntry,
+  response: SubmitHumanInputResponseRequest,
+  clientEventId: string,
+): Promise<"sent" | SettledQuestion> {
+  const settled = async (): Promise<SettledQuestion | null> => {
+    const request = await client.getHumanInputRequest(
+      item.workspaceId,
+      inboxItemSessionId(item),
+      item.sourceKey,
+    );
+    if (request.status === "pending") return null;
+    return request.status === "answered" || request.status === "skipped" ? "answered" : "closed";
+  };
+  try {
+    const event = await client.submitHumanInputResponse(
+      item.workspaceId,
+      inboxItemSessionId(item),
+      item.sourceKey,
+      response,
+      { clientEventId },
+    );
+    if (event.clientEventId === clientEventId) return "sent";
+  } catch (error) {
+    if (apiErrorFacts(error).status !== 409) throw error;
+    const how = await settled().catch(() => null);
+    if (!how) throw error;
+    return how;
+  }
+  // Ours wasn't taken, whether or not this read says how the question ended.
+  return (await settled().catch(() => null)) ?? "closed";
+}
+
+/** What the person typed, for an answer that wasn't sent. Never secret values. */
+function typedAnswers(
+  request: SessionHumanInputRequest,
+  response: SubmitHumanInputResponseRequest,
+): { id: string; prompt: string; text: string }[] {
+  if (response.outcome !== "answered") return [];
+  return request.questions.flatMap((question) => {
+    const answer = response.answers.find((each) => each.questionId === question.id);
+    const text = (question.kind === "text" ? answer?.values.join("\n") : answer?.other)?.trim();
+    return text && question.kind !== "secret"
+      ? [{ id: question.id, prompt: question.prompt, text }]
+      : [];
+  });
+}
+
+const UNSENT_REASON: Record<SettledQuestion, string> = {
+  answered: "This question was already answered. Your answer wasn't sent.",
+  closed: "This question is no longer open. Your answer wasn't sent.",
+};
+
+/** An answer that came too late: why it wasn't sent, and the typed text to keep. */
+function UnsentAnswer({
+  how,
+  typed,
+}: {
+  how: SettledQuestion;
+  typed: ReturnType<typeof typedAnswers>;
+}) {
+  return (
+    <div className="grid gap-4">
+      <Notice tone="waiting" live="assertive">
+        {UNSENT_REASON[how]}
+      </Notice>
+      {typed.map((answer) => (
+        <div key={answer.id} className="grid min-w-0 gap-1">
+          <p className="text-xs text-fg-muted">{typed.length > 1 ? answer.prompt : "You wrote"}</p>
+          <p className="max-h-60 overflow-y-auto text-sm whitespace-pre-wrap wrap-anywhere text-fg select-text">
+            {answer.text}
+          </p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** Answer a question without leaving the inbox: the same form as in the session. */
 function AnswerDialog({
   item,
@@ -873,6 +1163,20 @@ function AnswerDialog({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [unsent, setUnsent] = useState<ComponentProps<typeof UnsentAnswer> | null>(null);
+  // Kept when the question is closed and reopened: a send that failed here may
+  // still have been saved, and the same answer again must count as this person's.
+  const sentIds = useRef(new Map<string, string>());
+  // The dialog stays open while an answer is on its way, so its result always
+  // lands on the question it belongs to. Only leaving the page can miss it.
+  const sending = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   // The inbox behind the dialog refreshes while someone answers, with a new
   // callback each time. That must not load the question again: it would take
   // the form away mid-answer and start over at the first question.
@@ -885,6 +1189,7 @@ function AnswerDialog({
     setRequest(null);
     setLoadError(null);
     setSubmitError(null);
+    setUnsent(null);
     if (!item) return;
     let current = true;
     void context.client
@@ -893,6 +1198,7 @@ function AnswerDialog({
         if (!current) return;
         if (loaded.status !== "pending") {
           setLoadError("This question was already answered or is no longer open.");
+          forgetAnswers(sentIds.current, item);
           latestOnAnswered.current(item);
           return;
         }
@@ -907,32 +1213,51 @@ function AnswerDialog({
   }, [item, context.client]);
 
   const submit = async (response: SubmitHumanInputResponseRequest) => {
-    if (!item) return;
+    if (!item || !request || sending.current) return;
+    sending.current = true;
     setSubmitting(true);
     setSubmitError(null);
     try {
-      await context.client.submitHumanInputResponse(
-        item.workspaceId,
-        inboxItemSessionId(item),
-        item.sourceKey,
+      const result = await sendAnswer(
+        context.client,
+        item,
         response,
+        answerId(sentIds.current, item, response),
       );
+      forgetAnswers(sentIds.current, item);
       onAnswered(item);
+      if (result !== "sent") {
+        setUnsent({ how: result, typed: typedAnswers(request, response) });
+        if (!mounted.current) {
+          toast(UNSENT_REASON[result], { description: item.sessionTitle ?? undefined });
+        }
+        return;
+      }
       onClose();
       toast.success(response.outcome === "skipped" ? "Skipped" : "Answer sent", {
         description: item.sessionTitle ?? undefined,
       });
     } catch (error) {
-      setSubmitError(userErrorText(error, "Couldn't send your answer. Try again."));
+      const message =
+        secretAnswerRefusalText(error) ??
+        userErrorText(error, "Couldn't send your answer. Try again.");
+      setSubmitError(message);
+      if (!mounted.current) {
+        toast.error(message, { description: item.sessionTitle ?? undefined });
+      }
       // Reject so the form keeps the unsent answer (and its draft) for a retry.
       throw error;
     } finally {
+      sending.current = false;
       setSubmitting(false);
     }
   };
 
   return (
-    <Dialog open={item !== null} onOpenChange={(open) => (!open ? onClose() : undefined)}>
+    <Dialog
+      open={item !== null}
+      onOpenChange={(open) => (!open && !sending.current ? onClose() : undefined)}
+    >
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Answer</DialogTitle>
@@ -940,6 +1265,8 @@ function AnswerDialog({
         </DialogHeader>
         {loadError ? (
           <Notice tone="failed">{loadError}</Notice>
+        ) : unsent ? (
+          <UnsentAnswer {...unsent} />
         ) : request ? (
           // Artifact links in the question open the workspace's pages, as in the session.
           <OpenGeniLinkProvider

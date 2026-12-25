@@ -58,7 +58,13 @@ mock.module("react-native", () => ({
   Pressable: (props: HostProps & { children?: unknown }) =>
     createElement(
       "button",
-      { "aria-label": props.accessibilityLabel },
+      {
+        "aria-label": props.accessibilityLabel,
+        "data-min-height":
+          typeof props.style === "function"
+            ? props.style({ pressed: false }).minHeight
+            : (props.style as { minHeight?: number } | undefined)?.minHeight,
+      },
       typeof props.children === "function"
         ? (props.children as (state: { pressed: boolean }) => ReactNode)({ pressed: false })
         : (props.children as ReactNode),
@@ -114,6 +120,8 @@ const { SessionAvatar: NativeAvatar, useNativeSessionIdentity } =
   await import("../src/timeline/session-avatar");
 const { SessionHeaderTitle, SessionRow, SessionRowList } =
   await import("../src/timeline/session-list");
+const { forgetCreatorLabels } = await import("@opengeni/react/app/lib/creator-names");
+const { useSessionCreators } = await import("../src/timeline/session-creators");
 
 const WORKSPACE_ID = "11111111-1111-4111-8111-111111111111";
 const SESSION_ID = "22222222-2222-4222-8222-222222222222";
@@ -410,4 +418,144 @@ test("a list separates its rows with hairlines unless its rows are plain", async
   };
   expect(await hairlines()).toBe(2);
   expect(await hairlines("plain")).toBe(0);
+});
+
+test("a plain row keeps a full touch target", async () => {
+  const view = await renderComponent(
+    createElement(SessionRowList, {
+      sessions: [session()],
+      models: [],
+      onOpen: () => {},
+      variant: "plain",
+    }),
+  );
+  const row = view.container.querySelector("button");
+  expect(Number(row?.getAttribute("data-min-height"))).toBeGreaterThanOrEqual(44);
+  await view.unmount();
+});
+
+const person = (label?: string, subjectId = "user:maya") =>
+  ({ kind: "subject", subjectId, ...(label ? { label } : {}) }) as const;
+
+test("a sidebar row says who started the chat; automations and lists that don't ask show nobody", async () => {
+  const chip = async (creator?: unknown) => {
+    const view = await renderComponent(
+      createElement(SessionRowList, {
+        sessions: [session()],
+        models: [],
+        onOpen: () => {},
+        variant: "plain",
+        ...(creator === undefined ? {} : { creatorOf: () => creator as never }),
+      }),
+    );
+    const shown = {
+      initials: view.container.querySelector("[data-testid='session-creator']")?.textContent,
+      label: view.container.querySelector("button")?.getAttribute("aria-label"),
+    };
+    await view.unmount();
+    return shown;
+  };
+  const maya = await chip(person("Maya Lindqvist"));
+  expect(maya.initials).toBe("ML");
+  expect(maya.label).toContain("Created by Maya Lindqvist");
+  for (const nobody of [
+    undefined,
+    null,
+    person(),
+    { kind: "service", subjectId: "scheduler", label: "Scheduler" },
+    { kind: "subject", subjectId: "api_key:1", label: "Deploy key" },
+  ]) {
+    const none = await chip(nobody);
+    expect(none.initials).toBeUndefined();
+    expect(none.label).not.toContain("Created by");
+  }
+});
+
+test("people without a stored name get theirs from the account or one read of the members", async () => {
+  const names = async (creators: unknown[], extra: Partial<Session> = {}) => {
+    let reads = 0;
+    // A client of its own, since the read is kept per client and workspace.
+    const client = {
+      listWorkspaceMembers: async () => {
+        reads += 1;
+        return [{ subjectId: "user:omar", subjectLabel: "Omar Haddad" }] as never;
+      },
+    };
+    const self = { subjectId: "user:maya", subjectLabel: "Maya Lindqvist" };
+    const sessions = creators.map((createdBy, index) =>
+      session({ id: `chat-${index}`, parentSessionId: null, createdBy, ...extra } as never),
+    );
+    function List() {
+      const creatorOf = useSessionCreators({ client, workspaceId: WORKSPACE_ID, self, sessions });
+      return createElement("p", null, sessions.map((each) => creatorOf(each)?.label ?? "-").join());
+    }
+    const view = await renderComponent(createElement(List));
+    await flush();
+    const text = view.container.textContent;
+    await view.unmount();
+    return { text, reads };
+  };
+  expect(
+    await names([person(), person(undefined, "user:omar"), person(undefined, "user:omar")]),
+  ).toEqual({ text: "Maya Lindqvist,Omar Haddad,Omar Haddad", reads: 1 });
+  // Names that came with the chats need no read, and a sub-agent has none, as on web.
+  expect(await names([person(), person("Ines Costa", "user:ines")])).toEqual({
+    text: "Maya Lindqvist,Ines Costa",
+    reads: 0,
+  });
+  expect(await names([person(undefined, "user:omar")], { parentSessionId: AGENT_ID })).toEqual({
+    text: "-",
+    reads: 0,
+  });
+});
+
+test("a name belongs to the workspace it was read in, and a failed read is tried again", async () => {
+  const OTHER = "99999999-9999-4999-8999-999999999999";
+  let reads = 0;
+  const reader = (answers: boolean) => ({
+    listWorkspaceMembers: async () => {
+      reads += 1;
+      if (!answers) throw new Error("offline");
+      return [{ subjectId: "user:omar", subjectLabel: "Omar Haddad" }] as never;
+    },
+  });
+  const chats = () =>
+    [WORKSPACE_ID, OTHER].map((workspaceId) =>
+      session({
+        id: workspaceId,
+        workspaceId,
+        parentSessionId: null,
+        createdBy: person(undefined, "user:omar"),
+      } as never),
+    );
+  type ListProps = { client: ReturnType<typeof reader>; sessions: Session[] };
+  function List({ client, sessions }: ListProps) {
+    const creatorOf = useSessionCreators({
+      client,
+      workspaceId: WORKSPACE_ID,
+      self: null,
+      sessions,
+    });
+    return createElement("p", null, sessions.map((each) => creatorOf(each)?.label ?? "-").join());
+  }
+  const working = await renderComponent(
+    createElement(List, { client: reader(true), sessions: chats() }),
+  );
+  await flush();
+  expect(working.container.textContent).toBe("Omar Haddad,-");
+  await working.unmount();
+
+  reads = 0;
+  let answers = false;
+  const client = { listWorkspaceMembers: () => reader(answers).listWorkspaceMembers() };
+  const view = await renderComponent(createElement(List, { client, sessions: chats() }));
+  await flush();
+  expect([view.container.textContent, reads]).toEqual(["-,-", 1]);
+  // The shared answer lapses after a minute; the next refresh of the list asks again.
+  forgetCreatorLabels();
+  answers = true;
+  await view.rerender(createElement(List, { client, sessions: chats() }));
+  await flush();
+  expect([view.container.textContent, reads]).toEqual(["Omar Haddad,-", 2]);
+  await view.unmount();
 });

@@ -180,15 +180,10 @@ export {
   withSubscriptionCoreAcceptedTurn,
   type SubscriptionCoreAcceptedTurnAccessResult,
   type SubscriptionCoreAcceptedTurnIdentity,
-  type SubscriptionCoreRefreshResult,
   type SubscriptionCorePlacementWorldRequest,
   type SubscriptionCorePlacementWorldResult,
 } from "./subscription-core-placement-world";
-export {
-  codexSubscriptionAuthorityV2ForAcceptanceInTransaction,
-  persistSubscriptionCodexRefresh,
-  withSubscriptionCoreCodexRefreshLock,
-} from "./subscription-core-codex-bindings";
+export { codexSubscriptionAuthorityV2ForAcceptanceInTransaction } from "./subscription-core-codex-bindings";
 export { getScheduledTaskSubscriptionAuthority } from "./accepted-subscription-authority";
 export {
   OrganizationApiKeyChangedError,
@@ -332,7 +327,9 @@ export {
 // Account administration a request proved without an organization membership
 // (configured access key, account-scoped key, signed delegation).
 export {
+  resolveSubscriptionAdministration,
   withSubscriptionAccountAdministrators,
+  type SubscriptionAdministration,
   type SubscriptionAccountAdministratorResolver,
   type SubscriptionAccountAdministratorStamp,
 } from "./subscription-core/account-administrator";
@@ -588,7 +585,11 @@ export * from "./video-generation";
 export * from "./session-title-operations";
 export * from "./user-resource-authority";
 export * from "./connection-authority";
-export { interruptedToolCallResult, toolResultCallId } from "./session-tool-call-settlement";
+export {
+  interruptedToolCallEventOutput,
+  interruptedToolCallResult,
+  toolResultCallId,
+} from "./session-tool-call-settlement";
 export { decryptEnvironmentValue, encryptEnvironmentValue } from "./environment-crypto";
 export {
   loadIntegrationOAuthPendingState,
@@ -632,6 +633,7 @@ export * from "./organization-membership-lifecycle";
 export {
   rlsSubjectIdOrEmpty,
   subjectHasLiveWorkspaceAuthorityInScope,
+  withLookupSettingsRestored,
 } from "./workspace-authority";
 export { PERSONAL_WORKSPACE_EXTERNAL_SOURCE } from "./personal-workspace-membership";
 export { memoryTextForStorage } from "./memory-domain";
@@ -652,6 +654,7 @@ export {
 export * from "./memory-domain";
 export * from "./model-catalog";
 export * from "./billing-subscription-operations";
+export { createReadinessPool, type ReadinessPool } from "./database/readiness-pool";
 export {
   createDb,
   sessionListChangesFor,
@@ -788,6 +791,7 @@ export {
   type CodexTokenDeadlineClock,
   type CodexTokenDeadlineOptions,
 } from "./codex-token-resolver";
+export { settleSubscriptionRefreshes } from "./subscription-core/background-refresh";
 export {
   ConnectionNotRefreshableError,
   ConnectionRefreshHttpError,
@@ -886,6 +890,7 @@ export * from "./canonical-human-identities";
 export * from "./managed-auth-session-sets";
 export * from "./organization-recovery";
 export * from "./active-sandbox";
+export * from "./own-machine-chats";
 export * from "./personal-machine-access";
 export * from "./session-tenancy";
 export * from "./governed-learning-activation";

@@ -23,6 +23,18 @@ const RELATIONSHIP_POLICIES: readonly RelationshipPolicy[] = [
     opaque: true,
   },
   {
+    source: /^$/,
+    kind: "thumbnail",
+    target: /^docProps\/thumbnail\.(?:png|jpe?g)$/i,
+    opaque: true,
+  },
+  {
+    source: /^xl\/worksheets\/[^/]+\.xml$/i,
+    kind: "printerSettings",
+    target: /^xl\/printerSettings\/[^/]+\.bin$/i,
+    opaque: true,
+  },
+  {
     source: /^xl\/workbook\.xml$/i,
     kind: "styles",
     target: /^xl\/styles\.xml$/i,
@@ -50,7 +62,7 @@ const RELATIONSHIP_POLICIES: readonly RelationshipPolicy[] = [
   {
     source: /^xl\/worksheets\/[^/]+\.xml$/i,
     kind: "comments",
-    target: /^xl\/comments[^/]*\.xml$/i,
+    target: /^xl\/comments(?:\/[^/]+|[^/]*)\.xml$/i,
     opaque: true,
   },
   {
@@ -181,6 +193,9 @@ function relationshipKind(type: string): string | null {
   ) {
     return "core-properties";
   }
+  if (type === "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail") {
+    return "thumbnail";
+  }
   for (const prefix of OFFICE_RELATIONSHIP_PREFIXES) {
     if (type.startsWith(prefix)) {
       const kind = type.slice(prefix.length);
@@ -210,7 +225,7 @@ function resolveRelationshipTarget(source: string, target: string, entryName: st
     target.includes("%") ||
     target.includes("?") ||
     target.includes("#") ||
-    target.startsWith("/") ||
+    target.startsWith("//") ||
     /^[A-Za-z][A-Za-z0-9+.-]*:/.test(target) ||
     /[\u0000-\u001f\u007f]/.test(target)
   ) {
@@ -220,7 +235,9 @@ function resolveRelationshipTarget(source: string, target: string, entryName: st
       entryName,
     );
   }
-  const segments = source.includes("/") ? source.split("/").slice(0, -1) : [];
+  // A leading slash starts at the package root, as openpyxl writes every target.
+  const segments =
+    source.includes("/") && !target.startsWith("/") ? source.split("/").slice(0, -1) : [];
   for (const segment of target.split("/")) {
     if (segment === "" || segment === ".") continue;
     if (segment === "..") {

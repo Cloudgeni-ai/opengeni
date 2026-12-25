@@ -38,7 +38,6 @@ export {
   workspaceArchiveDownloadTemporaryDirectory,
 } from "./host-archive-temporary";
 export type { DockerHostWorkspaceRelease } from "./providers/docker-workspace-drain";
-export { reduceModalRawOutputPage } from "./providers/modal-command-raw-page";
 export {
   isInSandboxSupervisedProcess,
   SUPERVISED_STOP_KILL_AFTER_SECONDS,
@@ -89,6 +88,7 @@ export {
 } from "./materialization-verification-error";
 export { sendCommandInput, type CommandInputSession } from "./command-input";
 export { OpStreamExecClient } from "./selfhosted/op-stream";
+export { OpReadCheckpoints } from "./selfhosted/op-stream/read-checkpoints";
 export { type OpStreamOutputFrame } from "./selfhosted/op-stream/types";
 export {
   replayConnectedCommandOutput,
@@ -309,7 +309,6 @@ export {
   BrowserControlServerUnsupportedError,
   buildBrowserControlServerScript,
   ensureBrowserControlServer,
-  tearDownBrowserControlServer,
   type EnsureBrowserControlServerOptions,
   type EnsureBrowserControlServerResult,
 } from "./browser-control-server";
@@ -371,6 +370,9 @@ export {
   materializeBackgroundRunCredentials,
   renewableRunCredentialMaterial,
   clearRunCredentials,
+  clearRunCredentialsExceptLive,
+  runCredentialFilesRemain,
+  RunCredentialCommandFailedError,
   clearRunCredentialsForAttempt,
   withRunCredentialEnvironment,
   withRunCredentialsSession,
@@ -923,7 +925,6 @@ export {
   sandboxStateEntryFromRunState,
   sandboxEntryWithConstantEnvironment,
   restoredSandboxSessionStateFromEntry,
-  readWorkspaceArchiveFromEnvelopeSessionState,
   decodeModalSnapshotId,
   deserializeSandboxSessionStateEnvelope,
 } from "./session-state-entry";

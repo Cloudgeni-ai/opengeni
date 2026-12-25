@@ -5,9 +5,12 @@ import {
   EDITABLE_ARTIFACT_INTENT_MAX_UNDO_TARGETS,
   EDITABLE_ARTIFACT_INTENT_PROTOCOL_VERSION,
   EDITABLE_ARTIFACT_INTENT_VERSION,
+  type EditableArtifactImportFormulaValues,
+  parseEditableArtifactImportFormulaValues,
 } from "@opengeni/contracts/editable-artifacts";
 import {
   type ApplyEditableArtifactTransactionRequest,
+  EDITABLE_ARTIFACT_IMPORT_LEFT_OUT_MAX_KINDS,
   EDITABLE_ARTIFACT_ORIGINAL_IMPORT_MAX_BYTES,
   type EditableArtifact,
   type EditableArtifactActor,
@@ -72,7 +75,7 @@ export function normalizeOriginalImport(
   const record = plainDataRecord(input, "artifact original import");
   rejectUnknownKeys(
     record,
-    ["fileId", "blobReference", "byteSize", "contentHash", "mimeType"],
+    ["fileId", "blobReference", "byteSize", "contentHash", "mimeType", "leftOut", "formulaValues"],
     "artifact original import",
   );
   const fileId = dataProperty(record, "fileId", true);
@@ -80,6 +83,8 @@ export function normalizeOriginalImport(
   const byteSize = dataProperty(record, "byteSize", true);
   const contentHash = dataProperty(record, "contentHash", true);
   const mimeType = dataProperty(record, "mimeType", true);
+  const leftOut = normalizeImportLeftOut(dataProperty(record, "leftOut", false));
+  const formulaValues = normalizeImportFormulaValues(dataProperty(record, "formulaValues", false));
   const expectedMimeType =
     modality === "spreadsheet"
       ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -107,7 +112,30 @@ export function normalizeOriginalImport(
     byteSize,
     contentHash: editableArtifactContentHash(contentHash),
     mimeType: expectedMimeType,
+    ...(leftOut.length > 0 ? { leftOut } : {}),
+    ...(formulaValues ? { formulaValues } : {}),
   });
+}
+
+function normalizeImportLeftOut(value: unknown): readonly string[] {
+  if (value === undefined) return [];
+  if (
+    !Array.isArray(value) ||
+    value.length > EDITABLE_ARTIFACT_IMPORT_LEFT_OUT_MAX_KINDS ||
+    !value.every((kind) => typeof kind === "string" && /^[a-z][a-z0-9_]{0,63}$/u.test(kind))
+  ) {
+    throw new TypeError("Artifact original import left-out content is malformed");
+  }
+  return Object.freeze([...value] as string[]);
+}
+
+function normalizeImportFormulaValues(
+  value: unknown,
+): EditableArtifactImportFormulaValues | undefined {
+  if (value === undefined) return undefined;
+  const values = parseEditableArtifactImportFormulaValues(value);
+  if (!values) throw new TypeError("Artifact original import formula cells are malformed");
+  return values;
 }
 
 export function normalizeBoundaryContext(input: {

@@ -1,4 +1,5 @@
-import { describe, expect, test as bunTest } from "bun:test";
+import { describe, expect, spyOn, test as bunTest } from "bun:test";
+import ExcelJS from "exceljs";
 import { decodeEditableArtifactCausalFrontier } from "@opengeni/contracts/editable-artifact-causal-frontier";
 
 import {
@@ -12,6 +13,8 @@ import {
   configureArtifactRuntime,
   disposeArtifact,
   getArtifactCompositeDiagnostics,
+  officeImportFormulaValues,
+  officeImportLeftOut,
 } from "../src";
 import { createArtifactSnapshot } from "../src/snapshot";
 import {
@@ -180,11 +183,97 @@ describe("production facade over the real native addon", () => {
     }
   });
 
-  test("rejects fractional imported pixel dimensions instead of discarding geometry", async () => {
+  test("names what an import left out of the production artifact", async () => {
+    const source = new ExcelJS.Workbook();
+    const sheet = source.addWorksheet("S");
+    sheet.getCell("A1").value = 1;
+    const leftOut = async () => {
+      const workbook = await SpreadsheetFile.importXlsx(
+        new Uint8Array(await source.xlsx.writeBuffer()),
+      );
+      try {
+        return officeImportLeftOut(workbook);
+      } finally {
+        disposeArtifact(workbook);
+      }
+    };
+    expect(await leftOut()).toEqual([]);
+    sheet.getCell("A1").note = "Check this";
+    expect(await leftOut()).toEqual(["comments"]);
+  });
+
+  test("writes neighbouring imported rows to the engine together", async () => {
+    const reference = ReferenceWorkbook.create();
+    reference.worksheets.add("Rows").getRange("A1:B5000").values = Array.from(
+      { length: 5_000 },
+      (_, row) => [row, `Row ${row}`],
+    );
+    const source = await ReferenceSpreadsheetFile.exportXlsx(reference);
+    const author = spyOn(NativeSpreadsheetSession.prototype, "authorCommands");
+    try {
+      const production = await SpreadsheetFile.importXlsx(source);
+      try {
+        const writes = author.mock.calls
+          .flatMap(([request]) => request.commands.commands)
+          .filter((command) => command.kind === "cells.set");
+        expect(writes.reduce((sum, command) => sum + command.cells.length, 0)).toBe(10_000);
+        expect(writes.length).toBeLessThanOrEqual(4);
+        const sheet = production.worksheets.getItem("Rows");
+        sheet.getRange("B2500").values = [["Changed"]];
+        expect(sheet.getRange("A2499:B2501").values).toEqual([
+          [2498, "Row 2498"],
+          [2499, "Changed"],
+          [2500, "Row 2500"],
+        ]);
+      } finally {
+        disposeArtifact(production);
+      }
+    } finally {
+      author.mockRestore();
+    }
+  }, 30_000);
+
+  test("rounds imported row heights that are not whole pixels", async () => {
     const reference = ReferenceWorkbook.create();
     reference.worksheets.add("Fractional").setRowHeight(20, 25.5);
     const source = await ReferenceSpreadsheetFile.exportXlsx(reference);
-    await expect(SpreadsheetFile.importXlsx(source)).rejects.toThrow("integer pixels");
+    const production = await SpreadsheetFile.importXlsx(source);
+    try {
+      expect(production.worksheets.getItem("Fractional").rowHeight(20)).toBe(26);
+    } finally {
+      disposeArtifact(production);
+    }
+  });
+
+  test("keeps the saved values of unsupported formulas through a stored snapshot", async () => {
+    const source = new ExcelJS.Workbook();
+    const sheet = source.addWorksheet("S");
+    sheet.getCell("A1").value = { formula: "VLOOKUP(1,B1:C1,2)", result: 7 };
+    sheet.getCell("A2").value = { formula: "RAND()" } as ExcelJS.CellFormulaValue;
+    sheet.getCell("A3").value = { formula: 'TEXT(B1,"x")', result: "text" };
+    sheet.getCell("B1").value = { formula: "A1+1", result: 8 };
+    const production = await SpreadsheetFile.importXlsx(
+      new Uint8Array(await source.xlsx.writeBuffer()),
+    );
+    try {
+      expect(officeImportFormulaValues(production)).toEqual({
+        saved: { cells: ["S!A1", "S!A3"], more: 0 },
+        empty: { cells: ["S!A2"], more: 0 },
+      });
+      expect(officeImportLeftOut(production)).toEqual(["formulas"]);
+      const imported = production.worksheets.getItem("S");
+      expect(imported.getRange("A1:B3").values).toEqual([
+        [7, 8],
+        [null, null],
+        ["text", null],
+      ]);
+      expect(imported.getRange("A1:B1").formulas).toEqual([[null, "=A1+1"]]);
+      imported.getRange("A1").values = [[20]];
+      expect(imported.getRange("B1").values).toEqual([[21]]);
+      expect(createArtifactSnapshot(production).modality).toBe("spreadsheet");
+    } finally {
+      disposeArtifact(production);
+    }
   });
 
   test("rejects XLSX export of tiny native columns rather than changing their width", async () => {
@@ -551,6 +640,24 @@ describe("production facade over the real native addon", () => {
     );
     reopened.dispose();
     disposeArtifact(restored);
+  });
+
+  test("says why a document that is too long for the engine is refused", async () => {
+    const source = ReferenceDocument.create();
+    for (let index = 0; index < 4_000; index += 1) source.blocks.addParagraph("a");
+    const allowed = await DocumentFile.importDocx(await ReferenceDocumentFile.exportDocx(source));
+    expect(allowed.blocks.items).toHaveLength(4_000);
+    disposeArtifact(allowed);
+
+    for (let index = 0; index < 100; index += 1) source.blocks.addParagraph("a");
+    const refused = await DocumentFile.importDocx(
+      await ReferenceDocumentFile.exportDocx(source),
+    ).catch((error: unknown) => error);
+    expect(refused).toMatchObject({
+      name: "DocxImportError",
+      message:
+        "The editor cannot hold this document: a document can have at most 4096 paragraphs, tables and other items",
+    });
   });
 
   test("projects template scenes and immutable raster references into native authority", () => {

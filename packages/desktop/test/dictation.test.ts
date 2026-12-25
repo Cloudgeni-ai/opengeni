@@ -29,6 +29,7 @@ import {
   type DictationTarget,
 } from "../src/main/dictation";
 import { handleDictationIpc, parseDictationReport } from "../src/main/dictation/ipc";
+import { DICTATION_HUD_HTML } from "../src/main/dictation/hud-page";
 import { linuxPasteArguments, linuxPasteTool } from "../src/main/dictation/linux";
 import { macKeyWatchArgument, parseKeyLine } from "../src/main/dictation/mac";
 import { ENGLISH_DICTATION_WORDS, type DictationWords } from "../src/main/dictation/words";
@@ -185,6 +186,7 @@ function harness(
     target,
     sent,
     shown,
+    store,
     history,
     board,
     paste,
@@ -294,6 +296,30 @@ describe("dictation", () => {
     h.keys.onDown("default");
     h.keys.onUp("default", false);
     expect(h.sent).toEqual([]);
+    h.dictation.stop();
+  });
+
+  test("the text is still typed when it can't be kept in the recent dictations", async () => {
+    const h = harness();
+    h.store.remember = () => {
+      throw new Error("ENOSPC: no space left on device");
+    };
+    h.dictation.start();
+    await tick();
+    h.dictation.listen(h.target, true);
+    tap(h.keys);
+    h.dictation.report(h.target, {
+      dictationId: "d1",
+      phase: "recording",
+      startedAt: 1_000,
+      level: 0.4,
+    });
+    tap(h.keys);
+    h.dictation.report(h.target, { dictationId: "d1", phase: "done", text: "Hello there" });
+    await wait(10);
+    expect(h.paste.pasted).toBe(1);
+    expect(h.board.text).toBe("Hello there");
+    expect(h.last()).toEqual({ kind: "hidden" });
     h.dictation.stop();
   });
 
@@ -693,6 +719,70 @@ describe("dictation", () => {
     expect(h.board.text).toBe("Kept");
     expect(h.last()).toMatchObject({ kind: "notice", tone: "success", message: "Copied." });
     h.dictation.stop();
+  });
+
+  test("a recording that stopped early says so once its text is typed or copied", async () => {
+    const notice = "Recording stopped early.";
+    for (const output of ["paste", "copy"] as const) {
+      const h = harness({ settings: { output } });
+      h.dictation.start();
+      await tick();
+      h.dictation.listen(h.target, true);
+      tap(h.keys);
+      h.dictation.report(h.target, { dictationId: "d1", phase: "transcribing" });
+      h.dictation.report(h.target, { dictationId: "d1", phase: "done", text: "Hei", notice });
+      await wait(10);
+      expect(h.board.text).toBe("Hei");
+      expect(h.paste.pasted).toBe(output === "paste" ? 1 : 0);
+      const message = output === "copy" ? `Copied. ${notice}` : notice;
+      expect(h.last()).toMatchObject({ kind: "notice", tone: "info", message });
+      h.dictation.stop();
+    }
+  });
+
+  test("a recording that stopped early doesn't cover the next dictation, or why typing failed", async () => {
+    const notice = "Recording stopped early.";
+    for (const [output, said] of [
+      ["paste", notice],
+      ["paste", undefined],
+      ["copy", notice],
+      ["copy", undefined],
+    ] as const) {
+      const newer = harness({ settings: { output } });
+      newer.dictation.start();
+      await tick();
+      newer.dictation.listen(newer.target, true);
+      tap(newer.keys);
+      newer.dictation.report(newer.target, { dictationId: "d1", phase: "transcribing" });
+      newer.dictation.report(newer.target, {
+        dictationId: "d1",
+        phase: "done",
+        text: "Hei",
+        ...(said ? { notice: said } : {}),
+      });
+      tap(newer.keys);
+      await wait(10);
+      expect(newer.shown.filter((state) => state.kind === "notice")).toEqual([]);
+      expect(newer.last()?.kind).not.toBe("hidden");
+      newer.dictation.stop();
+    }
+
+    const refused = harness();
+    refused.paste.fail = new Error("no");
+    refused.dictation.start();
+    await tick();
+    refused.dictation.listen(refused.target, true);
+    tap(refused.keys);
+    refused.dictation.report(refused.target, { dictationId: "d1", phase: "transcribing" });
+    refused.dictation.report(refused.target, {
+      dictationId: "d1",
+      phase: "done",
+      text: "Hei",
+      notice,
+    });
+    await wait(10);
+    expect(refused.last()).toMatchObject({ kind: "notice", tone: "error" });
+    refused.dictation.stop();
   });
 
   test("nothing heard says so, and types nothing", async () => {
@@ -1476,12 +1566,133 @@ describe("dictation platforms", () => {
         audio: { mimeType: "text/html", bytes, durationMilliseconds: 1 },
       }),
     ).toEqual({ dictationId: "d1", phase: "done", text: "hi" });
+    expect(
+      parseDictationReport({
+        dictationId: "d1",
+        phase: "done",
+        text: "hi",
+        notice: "z".repeat(400),
+      }),
+    ).toEqual({ dictationId: "d1", phase: "done", text: "hi", notice: "z".repeat(300) });
+    expect(
+      parseDictationReport({ dictationId: "d1", phase: "done", text: "hi", notice: 3 }),
+    ).toEqual({ dictationId: "d1", phase: "done", text: "hi" });
   });
 
   test("the window's buttons name an action", () => {
-    expect(hudAction("data:text/html,x#retry/123")).toBe("retry");
-    expect(hudAction("data:text/html,x#nothing/1")).toBeNull();
-    expect(hudAction("data:text/html,x")).toBeNull();
+    expect(hudAction("retry")).toBe("retry");
+    expect(hudAction("nothing")).toBeNull();
+    expect(hudAction(200)).toBeNull();
+  });
+});
+
+describe("the dictation pill's window", () => {
+  test("lets its hidden page be throttled on Windows only, where it otherwise takes no press when shown again", () => {
+    for (const platform of ["win32", "darwin", "linux"] as const) {
+      FakeBrowserWindow.made = [];
+      const hud = new DictationHud(platform);
+      hud.show({ kind: "transcribing", label: null });
+      expect(FakeBrowserWindow.made[0]!.options).toMatchObject({
+        focusable: false,
+        webPreferences: { backgroundThrottling: platform === "win32" },
+      });
+      hud.destroy();
+    }
+  });
+});
+
+describe("the dictation pill's buttons", () => {
+  /** The pill's page script, run against just enough of a document to press its buttons. */
+  function hudPage() {
+    const script = /<script>([\s\S]*)<\/script>/u.exec(DICTATION_HUD_HTML)![1]!;
+    class Element extends EventTarget {
+      className = "";
+      innerHTML = "";
+      title = "";
+      style = {};
+      children: Element[] = [];
+      private text = "";
+      get textContent() {
+        return this.text;
+      }
+      set textContent(text: string) {
+        this.text = text;
+        this.children = [];
+      }
+      get childElementCount() {
+        return this.children.length;
+      }
+      append(...nodes: Element[]) {
+        this.children.push(...nodes);
+      }
+      setAttribute() {}
+      querySelectorAll() {
+        return [];
+      }
+      getBoundingClientRect() {
+        return { width: 200 };
+      }
+    }
+    const pill = new Element();
+    const run = new Function("document", `${script}\nreturn (code) => eval(code);`)({
+      getElementById: () => pill,
+      createElement: () => new Element(),
+    }) as (code: string) => unknown;
+    const find = (node: Element, name: string): Element | undefined =>
+      node.title === name || node.textContent === name
+        ? node
+        : node.children.map((child) => find(child, name)).find(Boolean);
+    return {
+      run,
+      press: (name: string) => find(pill, name)!.dispatchEvent(new Event("click")),
+    };
+  }
+
+  test("tell what they do on every press, in the first show and later ones", async () => {
+    FakeBrowserWindow.made = [];
+    const page = hudPage();
+    FakeWebContents.answer = async (code) => page.run(code);
+    const logged: string[] = [];
+    const hud = new DictationHud("linux", () => ENGLISH_DICTATION_WORDS, {
+      log: (message) => logged.push(message),
+    });
+    const told: DictationHudAction[] = [];
+    hud.onAction((action) => {
+      told.push(action);
+      if (action === "retry") throw new Error("no");
+    });
+    const words = ENGLISH_DICTATION_WORDS;
+    const press = async (name: string) => {
+      page.press(name);
+      await wait(5);
+    };
+    try {
+      for (const _show of [1, 2]) {
+        told.length = 0;
+        hud.show({ kind: "transcribing", label: null });
+        await wait(5);
+        await press(words.cancel);
+        hud.show({
+          kind: "notice",
+          tone: "error",
+          message: "It failed",
+          actions: ["retry", "settings", "dismiss"],
+        });
+        await wait(5);
+        // A button whose action fails leaves the others working.
+        await press(words.retry);
+        await press(words.settings ?? "");
+        await press(words.close);
+        expect(told).toEqual(["cancel", "retry", "settings", "dismiss"]);
+        hud.show({ kind: "hidden" });
+        await wait(5);
+      }
+      expect(FakeBrowserWindow.made).toHaveLength(1);
+      expect(logged).toHaveLength(2);
+    } finally {
+      hud.destroy();
+      FakeWebContents.answer = async () => 200;
+    }
   });
 });
 

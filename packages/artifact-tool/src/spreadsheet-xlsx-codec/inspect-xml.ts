@@ -1,6 +1,8 @@
 import { SaxesParser, type SaxesTagNS } from "saxes";
 import { boundedUtf8ByteLength } from "../raster-image";
+import { isActiveFormula, validateSupportedFormula } from "../spreadsheet-formula";
 import {
+  EXCEL_MAX_COLUMNS,
   EXCEL_MAX_ROWS,
   type RangeAddress,
   formatCellAddress,
@@ -14,7 +16,12 @@ import { inspectContentTypeTag } from "./content-types";
 import { detectOpaqueXmlFeature } from "./opaque-features";
 import { assertSafeFormula, securityError } from "./package-parts";
 import { inspectRelationshipTag } from "./relationships";
-import { type LegacyCommentRecord, type XmlInspection, localAttributes } from "./xml-inspection";
+import {
+  type LegacyCommentRecord,
+  UNSUPPORTED_FORMULAS,
+  type XmlInspection,
+  localAttributes,
+} from "./xml-inspection";
 
 const FORMULA_ELEMENTS = new Set([
   "f",
@@ -26,6 +33,17 @@ const FORMULA_ELEMENTS = new Set([
   "totalsRowFormula",
 ]);
 
+const PLAIN_SHEET = String.raw`(?:'(?:[^'[\]|:*?/\\]|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!`;
+const PLAIN_RANGE = String.raw`(?:\$?[A-Z]{1,3}\$?\d{1,7}(?::\$?[A-Z]{1,3}\$?\d{1,7})?|\$?[A-Z]{1,3}:\$?[A-Z]{1,3}|\$?\d{1,7}:\$?\d{1,7})`;
+/**
+ * Ranges on sheets of this workbook, however large: Excel stores repeated header rows,
+ * print areas and filters as names like this. Names are not imported, so nothing reads them.
+ */
+const PLAIN_RANGES = new RegExp(
+  `^${PLAIN_SHEET}${PLAIN_RANGE}(?:,${PLAIN_SHEET}${PLAIN_RANGE})*$`,
+  "u",
+);
+
 const STYLE_RECORD_ELEMENTS = new Set([
   "numFmt",
   "font",
@@ -35,6 +53,9 @@ const STYLE_RECORD_ELEMENTS = new Set([
   "cellStyle",
   "dxf",
 ]);
+
+/** Excel's own limit for number formats and names. Every cell with the style repeats them. */
+const MAX_STYLE_ATTRIBUTE_CHARACTERS = 255;
 
 export function inspectXml(
   xml: string,
@@ -49,13 +70,17 @@ export function inspectXml(
     worksheetCells: 0,
     worksheetMergeCells: 0,
     worksheetValidationAddresses: 0,
+    worksheetColumns: 0,
     formulas: 0,
     formulaBytes: 0,
     sharedStrings: 0,
     cellStyles: 0,
     styleRecords: 0,
     workbookSheets: [],
+    namedRanges: false,
+    printNames: false,
     comments: [],
+    formulaResults: new Map(),
     relationships: [],
     contentTypes: [],
     opaqueFeatures: [],
@@ -64,6 +89,16 @@ export function inspectXml(
   const relationshipIds = new Set<string>();
   const relationshipTags: Array<ReadonlyMap<string, string>> = [];
   const stack: string[] = [];
+  const isWorksheet = /^xl\/worksheets\/[^/]+\.xml$/i.test(entryName);
+  let cellColumn = 0;
+  let cell: {
+    reference: string;
+    type: string;
+    hasFormula: boolean;
+    frozen: boolean;
+    result: string | null;
+  } | null = null;
+  const formulaResults = new Map<string, "shared" | "empty" | Date>();
   let activeFormula: { name: string; text: string } | null = null;
   let activeMetadata: { name: string; text: string } | null = null;
   let activeComment: LegacyCommentRecord | null = null;
@@ -90,6 +125,7 @@ export function inspectXml(
       }
     }
     if (activeMetadata) activeMetadata.text += text;
+    if (cell?.result != null && stack.at(-1) === "v") cell.result += text;
     if (activeComment && stack.at(-1) === "t") activeComment.text += text;
   };
 
@@ -103,7 +139,17 @@ export function inspectXml(
   parser.on("processinginstruction", () => {
     throw securityError("OOXML processing instructions are unsupported", "unsafe-xml", entryName);
   });
-  parser.on("comment", chargeText);
+  parser.on("comment", (text) => {
+    // Readers skip comments, so the formula they read is not the one checked here.
+    if (activeFormula) {
+      throw securityError(
+        "Spreadsheet formula elements cannot contain comments",
+        "unsafe-xml",
+        entryName,
+      );
+    }
+    chargeText(text);
+  });
   parser.on("text", chargeText);
   parser.on("cdata", chargeText);
   parser.on("opentag", (tag: SaxesTagNS) => {
@@ -163,7 +209,12 @@ export function inspectXml(
       }
       result.workbookSheets.push({ name, relationshipId });
     }
-    if (/^xl\/comments[^/]*\.xml$/i.test(entryName) && localName === "comment") {
+    if (/^xl\/workbook\.xml$/i.test(entryName) && localName === "definedName") {
+      const name = attributes.get("name") ?? "";
+      if (/^_xlnm\.Print_/i.test(name)) result.printNames = true;
+      else if (!/^_xlnm\./i.test(name)) result.namedRanges = true;
+    }
+    if (/^xl\/comments(?:\/[^/]+|[^/]*)\.xml$/i.test(entryName) && localName === "comment") {
       if (activeComment) {
         throw securityError("Spreadsheet comments cannot be nested", "unsafe-xml", entryName);
       }
@@ -201,7 +252,19 @@ export function inspectXml(
       activeComment = { cell: formatCellAddress(range), text: "" };
     }
 
-    if (/^xl\/worksheets\/[^/]+\.xml$/i.test(entryName) && localName === "c") {
+    if (isWorksheet && localName === "row") {
+      cellColumn = 0;
+      assertWorksheetIndex(attributes.get("r"), EXCEL_MAX_ROWS, "row", entryName);
+    }
+    if (isWorksheet && localName === "col") {
+      for (const name of ["min", "max"]) {
+        result.worksheetColumns = Math.max(
+          result.worksheetColumns,
+          assertWorksheetIndex(attributes.get(name), EXCEL_MAX_COLUMNS, "column", entryName),
+        );
+      }
+    }
+    if (isWorksheet && localName === "c") {
       result.worksheetCells += 1;
       if (result.worksheetCells > limits.worksheetCellsPerPart) {
         throw securityError(
@@ -210,8 +273,33 @@ export function inspectXml(
           entryName,
         );
       }
+      // A cell without a reference follows the one before it.
+      cellColumn = columnOfReference(attributes.get("r")) ?? cellColumn + 1;
+      result.worksheetColumns = Math.max(
+        result.worksheetColumns,
+        Math.min(cellColumn, EXCEL_MAX_COLUMNS),
+      );
+      cell = {
+        reference: attributes.get("r") ?? "",
+        type: attributes.get("t") ?? "",
+        hasFormula: false,
+        frozen: false,
+        result: null,
+      };
     }
-    if (/^xl\/worksheets\/[^/]+\.xml$/i.test(entryName) && tag.prefix === "") {
+    if (cell && localName === "v") cell.result ??= "";
+    if (cell && localName === "f") {
+      // ExcelJS joins them into one formula, which was not checked.
+      if (cell.hasFormula) {
+        throw securityError(
+          "Spreadsheet cell has more than one formula",
+          "invalid-package",
+          entryName,
+        );
+      }
+      cell.hasFormula = true;
+    }
+    if (isWorksheet && tag.prefix === "") {
       if (localName === "mergeCell") {
         // ExcelJS creates a real cell for every merged address, so merged areas are charged
         // against the worksheet-cell budget before the package reaches it.
@@ -222,6 +310,12 @@ export function inspectXml(
           "merged ranges",
           entryName,
         );
+        for (const reference of (attributes.get("ref") ?? "").split(/[:\s]+/u)) {
+          result.worksheetColumns = Math.max(
+            result.worksheetColumns,
+            columnOfReference(reference) ?? 0,
+          );
+        }
       } else if (localName === "dataValidation") {
         result.worksheetValidationAddresses = chargeWorksheetRangeArea(
           attributes.get("sqref"),
@@ -242,7 +336,14 @@ export function inspectXml(
         );
       }
     }
-    if (/^xl\/styles\.xml$/i.test(entryName) && STYLE_RECORD_ELEMENTS.has(localName)) {
+    const isStyles = /^xl\/styles\.xml$/i.test(entryName);
+    if (isStyles) {
+      for (const value of attributes.values()) {
+        if (value.length <= MAX_STYLE_ATTRIBUTE_CHARACTERS) continue;
+        throw securityError("Spreadsheet style text is too long", "limit-exceeded", entryName);
+      }
+    }
+    if (isStyles && STYLE_RECORD_ELEMENTS.has(localName)) {
       result.styleRecords += 1;
       if (localName === "xf") result.cellStyles += 1;
       if (result.cellStyles > limits.cellStyles || result.styleRecords > limits.styleRecords) {
@@ -309,6 +410,8 @@ export function inspectXml(
   parser.on("closetag", (tag: SaxesTagNS) => {
     if (activeFormula && activeFormula.name === tag.local) {
       const formula = activeFormula.text.trim();
+      const isCellFormula = cell !== null && tag.local === "f" && stack.at(-2) === "c";
+      let supported = false;
       if (formula.length > 0) {
         const formulaBytes = boundedUtf8ByteLength(formula, 8_192);
         result.formulaBytes += formulaBytes;
@@ -319,9 +422,27 @@ export function inspectXml(
             entryName,
           );
         }
-        assertSafeFormula(formula, entryName);
+        const inert = activeFormula.name === "definedName" && PLAIN_RANGES.test(formula);
+        supported = inert || isSupportedFormula(formula);
+        if (!supported) {
+          // Rules have no saved value to fall back to, so they are refused with the workbook.
+          const isRule = tag.local.startsWith("formula") || (isWorksheet && !isCellFormula);
+          if (isRule || isActiveFormula(formula)) assertSafeFormula(formula, entryName);
+          if (isCellFormula) features.add(UNSUPPORTED_FORMULAS);
+        }
       }
+      if (cell && isCellFormula && !supported) cell.frozen = true;
       activeFormula = null;
+    }
+    if (cell && tag.local === "c") {
+      if (cell.frozen && cell.type === "s" && cell.result) {
+        formulaResults.set(cell.reference, "shared");
+      } else if (cell.frozen && cell.type === "str" && cell.result === "") {
+        formulaResults.set(cell.reference, "empty");
+      } else if (cell.frozen && cell.type === "d" && cell.result) {
+        formulaResults.set(cell.reference, isoDate(cell.result));
+      }
+      cell = null;
     }
     if (activeMetadata && activeMetadata.name === tag.local) {
       const value = activeMetadata.text.trim();
@@ -364,7 +485,25 @@ export function inspectXml(
     inspectRelationshipTag(attributes, entryName, entryNames),
   );
   result.opaqueFeatures = [...features].sort();
+  result.formulaResults = formulaResults;
   return result;
+}
+
+/** A saved ISO 8601 date, which is in no time zone unless it names one. */
+function isoDate(text: string): Date {
+  const value = text.trim();
+  // Longer than any ISO date, so not worth searching.
+  if (value.length > 64) return new Date(Number.NaN);
+  return new Date(/T[^Z+-]*$/iu.test(value) ? `${value}Z` : value);
+}
+
+function isSupportedFormula(formula: string): boolean {
+  try {
+    validateSupportedFormula(formula);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -374,6 +513,39 @@ export function inspectXml(
  * instead of sharing the worksheet-cell budget. One whole-column dropdown still imports.
  */
 export const MAX_DATA_VALIDATION_ADDRESSES = 4 * EXCEL_MAX_ROWS;
+
+/** Bounds the columns of all sheets together: ExcelJS creates each one up to a sheet's last. */
+export const MAX_WORKBOOK_COLUMNS = 128 * EXCEL_MAX_COLUMNS;
+
+/** Reads a row or column number the way ExcelJS does, and refuses one no worksheet can have. */
+function assertWorksheetIndex(
+  value: string | undefined,
+  maximum: number,
+  label: string,
+  entryName: string,
+): number {
+  const index = Number.parseInt(value ?? "0", 10);
+  if (index > maximum) {
+    throw securityError(
+      `Worksheet ${label} number exceeds the maximum of ${maximum}`,
+      "limit-exceeded",
+      entryName,
+    );
+  }
+  return index > 0 ? index : 0;
+}
+
+/**
+ * The one-based column of a cell reference, or undefined without one. ExcelJS takes every capital
+ * letter before the first digit and skips anything else, so this does too.
+ */
+function columnOfReference(reference: string | undefined): number | undefined {
+  const letters = (reference ?? "").replace(/[0-9].*$/su, "").replace(/[^A-Z]/gu, "");
+  if (!letters) return undefined;
+  let column = 0;
+  for (const letter of letters.slice(0, 4)) column = column * 26 + letter.charCodeAt(0) - 64;
+  return Math.min(column, EXCEL_MAX_COLUMNS);
+}
 
 /**
  * Adds the area of a merge `ref` or a space-separated data-validation `sqref` to `charged` and
@@ -422,26 +594,26 @@ function chargeWorksheetRangeArea(
   return total;
 }
 
+const ACTIVE_ELEMENTS: ReadonlySet<string> = new Set([
+  "oleObject",
+  "oleObjects",
+  "controls",
+  "control",
+  "activeX",
+  "externalLink",
+  "externalData",
+  "connection",
+  "connections",
+  "queryTable",
+  "webExtension",
+]);
+
 function rejectActiveXmlElement(
   entryName: string,
   localName: string,
   attributes: ReadonlyMap<string, string>,
 ): void {
-  if (
-    new Set([
-      "oleObject",
-      "oleObjects",
-      "controls",
-      "control",
-      "activeX",
-      "externalLink",
-      "externalData",
-      "connection",
-      "connections",
-      "queryTable",
-      "webExtension",
-    ]).has(localName)
-  ) {
+  if (ACTIVE_ELEMENTS.has(localName)) {
     throw securityError(
       "Active or externally connected OOXML is unsupported",
       "active-content",

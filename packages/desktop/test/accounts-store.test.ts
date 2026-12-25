@@ -284,7 +284,8 @@ describe("an account list that can't be read", () => {
     const now = spyOn(Date, "now").mockReturnValue(1);
     mkdirSync(join(directory, "accounts.damaged-1.json", "in-the-way"), { recursive: true });
     const again = open();
-    expect(() => again.remove(bob.id)).toThrow();
+    again.remove(bob.id);
+    expect(ids(again)).toEqual([ann.id]);
     now.mockRestore();
     rmSync(index(), { recursive: true });
     renameSync(`${index()}.held`, index());
@@ -310,8 +311,8 @@ describe("an account list that can't be read", () => {
       throw Object.assign(new Error("locked"), { code: "EPERM" });
     });
     try {
-      expect(() => again.update(ann.id, { lastPath: "/a" })).toThrow();
-      expect(() => again.update(ann.id, { lastPath: "/b" })).toThrow();
+      again.update(ann.id, { lastPath: "/a" });
+      again.update(ann.id, { lastPath: "/b" });
     } finally {
       rename.mockRestore();
     }
@@ -322,7 +323,7 @@ describe("an account list that can't be read", () => {
     expect(open().get(ann.id)?.lastPath).toBe("/c");
   });
 
-  test("a list another program holds gets one copy at most, and the first error is the one thrown", () => {
+  test("a list another program holds gets one copy at most, and the first error is the one logged", () => {
     const ann = signIn(open(), "ann");
     writeFileSync(index(), "damaged");
     const again = open();
@@ -334,8 +335,9 @@ describe("an account list that can't be read", () => {
     const rename = spyOn(fs, "renameSync").mockImplementation(refuse("EPERM"));
     const remove = spyOn(fs, "rmSync").mockImplementation(refuse("EBUSY"));
     try {
-      expect(() => again.update(ann.id, { lastPath: "/a" })).toThrow("EPERM");
-      expect(() => again.update(ann.id, { lastPath: "/b" })).toThrow("EPERM");
+      again.update(ann.id, { lastPath: "/a" });
+      again.update(ann.id, { lastPath: "/b" });
+      expect(warn).toHaveBeenLastCalledWith("accounts.json couldn't be saved (EPERM)");
     } finally {
       for (const mock of [remove, rename, now]) mock.mockRestore();
     }
@@ -344,6 +346,73 @@ describe("an account list that can't be read", () => {
     again.update(ann.id, { lastPath: "/c" });
     expect(setAside()).toEqual(["damaged"]);
     expect(open().get(ann.id)?.lastPath).toBe("/c");
+  });
+});
+
+describe("an account list that can't be saved", () => {
+  /** Runs with every replacement of a file failing, as on a full or locked disk. */
+  function whileFailing(change: () => void) {
+    const rename = spyOn(fs, "renameSync").mockImplementation(() => {
+      throw Object.assign(new Error("full"), { code: "ENOSPC" });
+    });
+    try {
+      change();
+    } finally {
+      rename.mockRestore();
+    }
+  }
+  const temporaryFiles = () =>
+    readdirSync(directory, { recursive: true }).filter((name) => String(name).endsWith(".tmp"));
+
+  test("navigation and switching go on, and the next save includes them", () => {
+    const store = open();
+    const ann = signIn(store, "ann");
+    const bob = signIn(store, "bob");
+    whileFailing(() => {
+      store.update(ann.id, { lastPath: "/workspaces/w1" });
+      store.setActive(ann.id);
+    });
+    expect(store.active()?.lastPath).toBe("/workspaces/w1");
+    expect(temporaryFiles()).toEqual([]);
+
+    store.update(bob.id, { lastPath: "/workspaces/w2" });
+    expect(open().active()).toMatchObject({ id: ann.id, lastPath: "/workspaces/w1" });
+  });
+
+  test("signing out finishes", () => {
+    const store = open();
+    const ann = signIn(store, "ann");
+    const bob = signIn(store, "bob");
+    whileFailing(() => store.remove(bob.id));
+    expect(ids(store)).toEqual([ann.id]);
+    expect(store.active()?.id).toBe(ann.id);
+    expect(store.token(bob.id)).toBeNull();
+  });
+
+  test("a sign-in that fails leaves the accounts as they were", () => {
+    const store = open();
+    const ann = signIn(store, "ann");
+    const credentials = readdirSync(join(directory, "credentials"));
+    // A folder where the temporary file goes: the credential is saved, the list isn't.
+    const blocked = `${index()}.${process.pid}.tmp`;
+    mkdirSync(blocked);
+    expect(() => signIn(store, "bob")).toThrow();
+    rmSync(blocked, { recursive: true });
+    expect(ids(store)).toEqual([ann.id]);
+    expect(store.active()?.id).toBe(ann.id);
+    expect(readdirSync(join(directory, "credentials"))).toEqual(credentials);
+  });
+
+  test("signing in again that fails leaves the account signed out, without a credential", () => {
+    const store = open();
+    const ann = signIn(store, "ann");
+    store.update(ann.id, { signedOut: true });
+    const blocked = `${index()}.${process.pid}.tmp`;
+    mkdirSync(blocked);
+    expect(() => signIn(store, "ann")).toThrow();
+    rmSync(blocked, { recursive: true });
+    expect(store.get(ann.id)?.signedOut).toBe(true);
+    expect(store.token(ann.id)).toBeNull();
   });
 });
 
@@ -425,6 +494,106 @@ describe("the backup of the account list", () => {
 
     expect(ids(open())).toEqual([ann.id]);
     writeFileSync(index(), "");
+    expect(ids(open())).toEqual([ann.id]);
+  });
+});
+
+describe("lists that were set aside", () => {
+  const day = 24 * 60 * 60 * 1000;
+  const files = () => readdirSync(directory).sort();
+
+  test("are deleted after 30 days, and nothing else is", () => {
+    signIn(open(), "ann");
+    const old = Date.now() - 31 * day;
+    const recent = Date.now() - 29 * day;
+    const kept = [
+      `accounts.damaged-${recent}.json`,
+      `accounts.damaged-${Date.now() + 31 * day}.json`,
+      "accounts.damaged-notes.json",
+      `my-accounts.damaged-${old}.json`,
+    ];
+    const gone = [`accounts.damaged-${old}.json`, `accounts.backup.damaged-${old}.json`];
+    for (const name of [...kept, ...gone]) writeFileSync(join(directory, name), "damaged");
+
+    open();
+    expect(files()).toEqual(
+      [...kept, "accounts.backup.json", "accounts.json", "credentials"].sort(),
+    );
+  });
+
+  test("one that can't be deleted doesn't stop the app", () => {
+    const ann = signIn(open(), "ann");
+    mkdirSync(join(directory, `accounts.damaged-${Date.now() - 31 * day}.json`, "in-the-way"), {
+      recursive: true,
+    });
+    expect(ids(open())).toEqual([ann.id]);
+  });
+});
+
+describe("signing out while the list can't be saved", () => {
+  const blocker = () => `${index()}.${process.pid}.tmp`;
+  const credentials = () => readdirSync(join(directory, "credentials")).sort();
+
+  test("the account isn't listed again after a restart", () => {
+    const store = open();
+    const ann = signIn(store, "ann");
+    const bob = signIn(store, "bob");
+    mkdirSync(join(blocker(), "in-the-way"), { recursive: true });
+    store.remove(bob.id);
+    expect(ids(store)).toEqual([ann.id]);
+    expect(store.token(bob.id)).toBeNull();
+
+    // Still blocked, then not: either way the account stays away.
+    expect(ids(open())).toEqual([ann.id]);
+    rmSync(blocker(), { recursive: true });
+    const again = open();
+    expect(ids(again)).toEqual([ann.id]);
+    expect(again.active()?.id).toBe(ann.id);
+
+    again.update(ann.id, { lastPath: "/workspaces/w1" });
+    expect(credentials()).toEqual([`${ann.id}.bin`]);
+    expect(readFileSync(index(), "utf8")).not.toContain(bob.id);
+    expect(readFileSync(backup(), "utf8")).not.toContain(bob.id);
+  });
+
+  test("the same person can sign in again", () => {
+    const store = open();
+    const ann = signIn(store, "ann");
+    mkdirSync(join(blocker(), "in-the-way"), { recursive: true });
+    store.remove(ann.id);
+    rmSync(blocker(), { recursive: true });
+
+    const again = open();
+    expect(ids(again)).toEqual([]);
+    const back = signIn(again, "ann");
+    expect(ids(open())).toEqual([back.id]);
+    expect(open().token(back.id)).toBe("token-ann");
+    expect(credentials()).toEqual([`${back.id}.bin`]);
+  });
+
+  test("a later sign-in made in an older version is kept", () => {
+    const store = open();
+    const ann = signIn(store, "ann");
+    const bob = signIn(store, "bob");
+    mkdirSync(join(blocker(), "in-the-way"), { recursive: true });
+    store.remove(bob.id);
+    rmSync(blocker(), { recursive: true });
+    const credential = join(directory, "credentials", `${bob.id}.bin`);
+    // Older versions still list the account, use its id again and don't know the note.
+    writeFileSync(credential, "a later sign-in");
+
+    expect(ids(open())).toEqual([ann.id, bob.id]);
+    expect(credentials()).toEqual([`${ann.id}.bin`, `${bob.id}.bin`].sort());
+  });
+
+  test("an account that only lost its credential is still listed, to sign in again", () => {
+    const ann = signIn(open(), "ann");
+    const credential = join(directory, "credentials", `${ann.id}.bin`);
+    // Older versions could leave an empty file when the power went out.
+    writeFileSync(credential, "");
+    expect(ids(open())).toEqual([ann.id]);
+    expect(open().token(ann.id)).toBeNull();
+    rmSync(credential);
     expect(ids(open())).toEqual([ann.id]);
   });
 });

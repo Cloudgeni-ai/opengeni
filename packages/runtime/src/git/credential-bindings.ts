@@ -26,6 +26,11 @@ export function gitCredentialBindingHash(credentialBindingId: string): string {
   return createHash("sha256").update(credentialBindingId, "utf8").digest("hex").slice(0, 32);
 }
 
+/** Names where a binding's `closed` reason is kept; no pass is ever written there. */
+export function closedGitCredentialBindingHash(credentialBindingId: string): string {
+  return gitCredentialBindingHash(`${credentialBindingId}:unavailable`);
+}
+
 export function gitBindingSeedEnv(binding: GitCredentialBindingSeed): string {
   return `OPENGENI_GIT_BINDING_${gitCredentialBindingHash(binding.credentialBindingId).toUpperCase()}_TOKEN_SEED`;
 }
@@ -60,7 +65,10 @@ type RuntimeGitBindingDescriptor = {
 export type RuntimeGitHttpBrokerRouteDescriptor = {
   provider: GitCredentialProvider;
   credentialBindingId: string;
+  /** Names the pass this route uses, or the reason it has none. */
   bindingHash: string;
+  /** The binding's pass doesn't cover this repository (`closed`). */
+  closed: boolean;
   repositoryUri: string;
   brokerUri: string;
   protocol: "https";
@@ -183,25 +191,25 @@ export function brokeredGitCredentialBindingKeys(
   );
 }
 
-/** The repositories whose binding has no credential in this turn, with the reason. */
+/** The repositories without a credential in this turn, with the reason. */
 export function unavailableRepositories(
   resources: Extract<ResourceRef, { kind: "repository" }>[],
   bindings: GitCredentialBindingSeed[],
 ): Map<Extract<ResourceRef, { kind: "repository" }>, string> {
   const reasons = new Map<string, string>();
+  const closedReasons = new Map<string, string>();
   for (const binding of bindings) {
-    if (!binding.unavailable) continue;
-    reasons.set(
-      gitCredentialBindingKey(binding.provider, binding.credentialBindingId),
-      binding.unavailable,
-    );
+    const key = gitCredentialBindingKey(binding.provider, binding.credentialBindingId);
+    if (binding.unavailable) reasons.set(key, binding.unavailable);
+    for (const uri of binding.closed?.repositoryUris ?? []) {
+      closedReasons.set(`${key}\u0000${uri}`, binding.closed!.message);
+    }
   }
   const unavailable = new Map<Extract<ResourceRef, { kind: "repository" }>, string>();
-  if (reasons.size === 0) return unavailable;
+  if (reasons.size === 0 && closedReasons.size === 0) return unavailable;
   runtimeGitBindingDescriptors(resources).forEach((descriptor, index) => {
-    const reason = reasons.get(
-      gitCredentialBindingKey(descriptor.provider, descriptor.credentialBindingId),
-    );
+    const key = gitCredentialBindingKey(descriptor.provider, descriptor.credentialBindingId);
+    const reason = reasons.get(key) ?? closedReasons.get(`${key}\u0000${descriptor.uri}`);
     if (reason) unavailable.set(resources[index]!, reason);
   });
   return unavailable;
@@ -246,6 +254,7 @@ export function runtimeGitHttpBrokerRouteDescriptors(
         `Git HTTP broker binding ${binding.credentialBindingId} does not cover its exact repository set`,
       );
     }
+    const closedUris = new Set(binding.closed?.repositoryUris);
     for (const route of binding.transport.repositories) {
       if (
         !route ||
@@ -286,10 +295,14 @@ export function runtimeGitHttpBrokerRouteDescriptors(
       }
       claimedRepositoryUris.add(route.repositoryUri);
       claimedBrokerUris.add(brokerUrl.href);
+      const closed = closedUris.has(route.repositoryUri);
       routes.push({
         provider: binding.provider,
         credentialBindingId: binding.credentialBindingId,
-        bindingHash: gitCredentialBindingHash(binding.credentialBindingId),
+        bindingHash: closed
+          ? closedGitCredentialBindingHash(binding.credentialBindingId)
+          : gitCredentialBindingHash(binding.credentialBindingId),
+        closed,
         repositoryUri: route.repositoryUri,
         brokerUri: route.brokerUri,
         protocol: "https",

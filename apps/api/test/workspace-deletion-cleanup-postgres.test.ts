@@ -1,5 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
+import {
+  KNOWLEDGE_FILE_PARSER_VERSION,
+  type ApiRouteDeps,
+  type SessionWorkflowClient,
+} from "@opengeni/core";
 import {
   claimWorkspaceDeletionCleanups,
   createDb,
@@ -123,7 +127,7 @@ describe("workspace deletion cleanup outbox", () => {
     if (!client) return;
     const f = await fixture();
     const file = async (workspaceId: string) => {
-      const key = `workspaces/${workspaceId}/files/${crypto.randomUUID()}`;
+      const key = `workspaces/${workspaceId}/files/${crypto.randomUUID()}/original/a`;
       await shared!.admin`insert into files (account_id, workspace_id, filename, safe_filename,
           content_type, size_bytes, bucket, object_key, status)
         values (${f.accountId}, ${workspaceId}, 'a', 'a', 'text/plain', 1, ${BUCKET}, ${key}, 'ready')`;
@@ -131,8 +135,15 @@ describe("workspace deletion cleanup outbox", () => {
     };
     const [uploaded, kept] = [await file(f.doomed.id), await file(f.home.id)];
     const removed: string[] = [];
+    // Text a worker read for Knowledge, still waiting beside its original.
+    const readId = crypto.randomUUID();
+    const texts = `${uploaded!.replace(/original\/a$/u, "")}text/${KNOWLEDGE_FILE_PARSER_VERSION}`;
     const storage = {
       bucket: BUCKET,
+      getObjectBytes: async (key: string) =>
+        key === `${texts}/read.json`
+          ? { bytes: new TextEncoder().encode(JSON.stringify({ readId })), contentType: "" }
+          : null,
       deleteObject: async (key: string) => {
         removed.push(key);
       },
@@ -154,6 +165,8 @@ describe("workspace deletion cleanup outbox", () => {
     });
     await drainWorkspaceDeletionCleanups({ db: client.db, objectStorage: storage });
     expect(removed).toContain(uploaded);
+    expect(removed).toContain(`${texts}/read.json`);
+    expect(removed).toContain(`${texts}/${readId}.json`);
     expect(removed).not.toContain(kept);
     expect((await outbox(f.doomed.id)).filter((row) => row.kind === "object")).toEqual([]);
   }, 60_000);

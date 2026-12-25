@@ -1,16 +1,21 @@
 import {
   authorizeConnectAttempt,
+  ConnectPopupClosedError,
   type ConnectAttempt,
   type ConnectNavigation,
   type ConnectTransport,
 } from "@opengeni/connect";
 
 import { connectProviderAcceptsRequestedScopes } from "@opengeni/contracts/connect";
-import {
-  nativeConnectApiInput,
-  type NativeConnectRequest,
-} from "../components/capabilities/native-connect-setup";
+import type { OpenGeniText } from "../../messages/runtime";
 import type { ConnectRecoveryTarget } from "./connect-recovery-account";
+import {
+  cancelLeftover,
+  emptyDetailsAdvance,
+  nativeConnectApiInput,
+  sameScopes,
+  type NativeConnectRequest,
+} from "./native-connect-request";
 
 /** What asking a connected account's provider for more access ended with. */
 export type ConnectionStepUpOutcome =
@@ -30,22 +35,57 @@ export class ConnectionStepUpNotFinishedError extends Error {
   }
 }
 
+/**
+ * What to tell the person when asking for more access ended without it:
+ * `consent` ("Google") said no, said why, or couldn't be asked at all.
+ */
+export function moreAccessFailure(t: OpenGeniText, error: unknown, consent: string): Error {
+  const attempt = error instanceof ConnectionStepUpNotFinishedError ? error.attempt : null;
+  const failure = attempt?.error;
+  const account = attempt?.account?.label;
+  const text = () => {
+    if (failure?.code === "account_mismatch" && account)
+      return t("approvalSurface.accessOtherAccount", { account, consent });
+    // A permission left unticked on the provider's page: say what to tick.
+    if (failure && LEFT_UNTICKED.has(failure.code))
+      return t("connectSetup.notEveryPermissionAllowed");
+    if (failure && attempt.state !== "cancelled") return failure.message;
+    const refused = attempt !== null || error instanceof ConnectPopupClosedError;
+    return t(
+      refused ? "approvalSurface.accessNotAllowed" : "approvalSurface.accessCouldNotBeAsked",
+      { consent },
+    );
+  };
+  return new Error(text(), { cause: error });
+}
+
+const LEFT_UNTICKED = new Set(["insufficient_scope", "scope_not_granted"]);
+
 const ENDED = new Set<ConnectAttempt["state"]>(["cancelled", "expired", "failed", "uncertain"]);
 
-/** An attempt nothing will finish any more, so it can't confuse a later setup. */
-function cancelLeftover(
-  transport: Pick<ConnectTransport, "cancel">,
+/**
+ * Earlier tries at the same access for the same account, which this one
+ * replaces: they would otherwise pile up until they expire.
+ */
+function cancelEarlierTries(
+  transport: Pick<ConnectTransport, "pending" | "cancel">,
   workspaceId: string,
   attempt: ConnectAttempt,
+  begin: Parameters<ConnectTransport["begin"]>[1],
 ) {
-  if (attempt.state === "complete" || ENDED.has(attempt.state)) return;
+  if (!begin.reconnectAccountId) return;
   void Promise.resolve()
-    .then(() =>
-      transport.cancel(workspaceId, attempt.id, {
-        expectedRevision: attempt.revision,
-        idempotencyKey: crypto.randomUUID(),
-      }),
-    )
+    .then(() => transport.pending(workspaceId))
+    .then((pending) => {
+      for (const earlier of pending)
+        if (
+          earlier.id !== attempt.id &&
+          earlier.providerId === begin.providerId &&
+          earlier.account?.id === begin.reconnectAccountId &&
+          sameScopes(earlier.requestedScopes, begin.requestedScopes)
+        )
+          cancelLeftover(transport, workspaceId, earlier);
+    })
     .catch(() => undefined);
 }
 
@@ -54,7 +94,8 @@ function cancelLeftover(
  * the reconnect that requests it, then send the window the person's click
  * reserved straight to the provider's consent page, and follow the attempt
  * until the backend says how it ended. The window ends on Opengeni's own
- * closing page (`finishInPopup`), never on a second copy of the app.
+ * closing page (`finishInPopup`), never on a second copy of the app; a phone's
+ * sign-in browser instead closes on `returnUrl`, which hands back to the app.
  *
  * `window` must be reserved synchronously in the click
  * (`reserveBrowserConnectNavigation`); it is always released here. Aborting
@@ -63,18 +104,32 @@ function cancelLeftover(
  * cancelled when it can be, so a later setup never finds it pending.
  */
 export async function runConnectionStepUp(input: {
-  transport: Pick<ConnectTransport, "begin" | "get" | "cancel">;
+  transport: Pick<ConnectTransport, "begin" | "advance" | "get" | "cancel" | "pending">;
   workspaceId: string;
   begin: Parameters<ConnectTransport["begin"]>[1];
   window: { navigation: ConnectNavigation; close(): void };
+  finishInPopup?: boolean | undefined;
   signal?: AbortSignal | undefined;
 }): Promise<ConnectionStepUpOutcome> {
   const { transport, workspaceId, signal } = input;
   let attempt: ConnectAttempt | null = null;
   try {
     // Not aborted mid-request: the attempt would exist without its id here.
-    attempt = await transport.begin(workspaceId, { ...input.begin, finishInPopup: true });
+    attempt = await transport.begin(workspaceId, {
+      ...input.begin,
+      ...(input.finishInPopup === false ? {} : { finishInPopup: true as const }),
+    });
     signal?.throwIfAborted();
+    cancelEarlierTries(transport, workspaceId, attempt, input.begin);
+    const advance = emptyDetailsAdvance(attempt);
+    if (advance) {
+      attempt = await transport.advance(workspaceId, attempt.id, {
+        expectedRevision: attempt.revision,
+        idempotencyKey: crypto.randomUUID(),
+        action: advance,
+      });
+      signal?.throwIfAborted();
+    }
     let result = attempt;
     if (attempt.state !== "complete" && attempt.nextAction.type === "authorize") {
       const followed = await authorizeConnectAttempt(transport, attempt, input.window.navigation, {
@@ -88,7 +143,12 @@ export async function runConnectionStepUp(input: {
     return { status: "needs_setup", attempt: result };
   } catch (error) {
     // Best effort: a newer press starts its own attempt either way.
-    if (attempt && !(error instanceof ConnectionStepUpNotFinishedError)) {
+    if (
+      attempt &&
+      attempt.state !== "complete" &&
+      !ENDED.has(attempt.state) &&
+      !(error instanceof ConnectionStepUpNotFinishedError)
+    ) {
       cancelLeftover(transport, workspaceId, attempt);
     }
     throw error;
@@ -125,6 +185,8 @@ export async function stepUpFromCard(input: {
     label?: string | undefined;
   }> | null>;
   returnUrl: string;
+  /** Whether the window ends on the closing page (default) or on `returnUrl`. */
+  finishInPopup?: boolean | undefined;
   /** Tell the agent to carry on once allowed (a card); an approval resumes it itself. */
   continueAfterSetup?: (() => Promise<unknown>) | undefined;
   signal?: AbortSignal | undefined;
@@ -147,7 +209,7 @@ export async function stepUpFromCard(input: {
       requestedScopes: [...input.scopes],
       ...(account.label ? { displayName: account.label } : {}),
       returnUrl: input.returnUrl,
-      finishInPopup: true,
+      ...(input.finishInPopup === false ? {} : { finishInPopup: true as const }),
       idempotencyKey: crypto.randomUUID(),
     };
     const outcome = await runConnectionStepUp({
@@ -156,6 +218,7 @@ export async function stepUpFromCard(input: {
       // The dialog's own body, so a hand-off to it replays the same start.
       begin: nativeConnectApiInput(request),
       window: input.window,
+      finishInPopup: input.finishInPopup,
       signal: input.signal,
     });
     if (outcome.status === "needs_setup") return { status: "resume_in_dialog", request };

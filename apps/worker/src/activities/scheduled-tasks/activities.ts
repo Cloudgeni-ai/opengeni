@@ -19,12 +19,14 @@ import {
   SCHEDULED_TASK_OCCURRENCE_PAYLOAD_MAX_BYTES,
   type ScheduledTask,
   ScheduledTaskRunAcceptedExecution,
+  type ScheduledTaskRunSteerOutcome,
   resolveWorkspaceSessionToolDefaults,
   scheduledOccurrencePayloadUtf8Bytes,
   stableJson,
 } from "@opengeni/contracts";
 import {
   fitInheritedReasoningEffort,
+  fitSavedReasoningEffort,
   lockActiveCustomModelForAdmission,
   recordUserMessageAccepted,
   resolveScheduledTaskDefaultModel,
@@ -41,9 +43,7 @@ import {
 import {
   type Database,
   ObsoleteScheduledTaskFire,
-  SCHEDULED_TASK_DISPATCH_EXHAUSTED,
   SessionSpawnDeniedDbError,
-  WorkspaceNotFoundError,
   addSessionSystemUpdateWithSourceMutation,
   type appendSessionEvents,
   bindScheduledTaskRunSessionInTransaction,
@@ -61,24 +61,17 @@ import {
   getScheduledTaskRevisionAuthority,
   getScheduledTaskRunByProducerKey,
   getScheduledTaskRunPersonalResourceAuthority,
-  getSessionEvent,
-  getSlackInteractionForSession,
   initializeSessionStartAtomically,
   isWorkspaceAgentActivityPaused,
   markScheduledTaskRunFailedIfQueued,
   markScheduledTaskRunSkippedIfQueued,
   materializeScheduledTaskReusableSessionFromRun,
-  readScheduledTaskScheduleSpec,
   recordScheduledTaskAdmissionRefusal,
   recordUsageEvent,
-  reopenSlackInteractionDeliveryAfter,
   requireScheduledTaskIncidentAuthorityInTransaction,
   requireSession,
   requireWorkspace,
-  reserveScheduledTaskStartSlot,
-  reviewScheduledTaskBlockers,
   scheduledTaskPreviousRunOverlap,
-  scheduledTaskStartDelayCapMs,
   settleScheduledTaskRunInTransaction,
   upsertScheduledSessionGoalForRun,
   withSessionActivityRlsContext,
@@ -123,10 +116,14 @@ import {
   scheduledSessionRejectionError,
 } from "./dispatch-outcomes";
 import { replayScheduledTaskDispatch, withPreparedEvents } from "./dispatch-recovery";
+import { recordScheduledTaskDispatchFailure } from "./dispatch-failure";
+import { reopenSlackThreadForOneTimeWake } from "./one-time-wake";
+import { paceScheduledTaskStart } from "./start-pacing";
 import {
   IncidentTelemetryPreflightBlockedError,
   prepareIncidentTelemetrySource,
 } from "./incident-telemetry";
+import { interruptWaitingChat, settleDeliveredRunInTransaction } from "./interrupt-chat";
 import {
   claimClockFire,
   isManualScheduledTaskTrigger,
@@ -392,7 +389,9 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           : await resolveScheduledTaskDefaultModel(db, settings, task);
       const model = task.agentConfig.model ?? resolvedDefault?.model ?? settings.openaiModel;
       const reasoningEffort =
-        task.agentConfig.reasoningEffort ??
+        (task.agentConfig.reasoningEffort
+          ? fitSavedReasoningEffort(settings, model, task.agentConfig.reasoningEffort)
+          : undefined) ??
         resolvedDefault?.reasoningEffort ??
         fitInheritedReasoningEffort(settings, model, settings.openaiReasoningEffort);
       // A schedule saved on a removed backend (OpenSandbox) runs on this
@@ -702,6 +701,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       // A run that continues a chat of the agent opens the agent's
       // repositories it lacks, read now like the event's.
       const agentRepositoryResources = await continuedAgentChatRepositoryResources(db, task);
+      let steerOutcome: ScheduledTaskRunSteerOutcome | null = null;
       const executeDispatch = async (
         dispatchDb: Database,
         deferPublications: boolean,
@@ -1428,6 +1428,16 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                   });
                   return;
                 }
+                if (!sessionCreated) {
+                  steerOutcome = await settleDeliveredRunInTransaction(tx, {
+                    accountId: task.accountId,
+                    workspaceId: task.workspaceId,
+                    runId: scheduledRun.id,
+                    sessionId: session.id,
+                    triggerEventId: wakeEventId,
+                  });
+                  return;
+                }
                 await settleScheduledTaskRunInTransaction(tx, {
                   workspaceId: task.workspaceId,
                   runId: scheduledRun.id,
@@ -1579,6 +1589,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                 },
                 async (tx, wakeEventId, _updateId, rejectionReason) => {
                   if (!wakeEventId) {
+                    steerOutcome = null;
                     const error = scheduledSessionRejectionError(rejectionReason);
                     await settleScheduledTaskRunInTransaction(tx, {
                       workspaceId: task.workspaceId,
@@ -1590,12 +1601,12 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                     });
                     return;
                   }
-                  await settleScheduledTaskRunInTransaction(tx, {
+                  steerOutcome = await settleDeliveredRunInTransaction(tx, {
+                    accountId: task.accountId,
                     workspaceId: task.workspaceId,
                     runId: scheduledRun.id,
                     sessionId: session.id,
                     triggerEventId: wakeEventId,
-                    status: "dispatched",
                   });
                 },
                 {
@@ -1789,6 +1800,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       if (dispatchOutcome.kind === "replay") {
         return await replayScheduledTaskDispatch({
           db,
+          bus,
           wakeSessionWorkflow,
           task,
           run: dispatchOutcome.run,
@@ -1807,7 +1819,16 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       if (dispatchOutcome.kind === "replaces_waiting_run") {
         throw new Error("scheduled run was neither dispatched nor skipped");
       }
-      const result = dispatchOutcome.result;
+      const interruptRevision = await interruptWaitingChat(db, bus, {
+        accountId: task.accountId,
+        workspaceId: task.workspaceId,
+        sessionId: dispatchOutcome.result.sessionId,
+        outcome: steerOutcome,
+      });
+      const result =
+        interruptRevision === null
+          ? dispatchOutcome.result
+          : { ...dispatchOutcome.result, workflowWakeRevision: interruptRevision };
       if (wakeSessionWorkflow && result.workflowWakeRevision !== null) {
         await wakeSessionWorkflow({
           accountId: result.accountId,
@@ -1833,93 +1854,11 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
     },
   };
   return {
-    /**
-     * Paces an organization's scheduled starts (docs/scheduled-task-access.md,
-     * "Start pacing"): schedules due at the same instant start a couple of
-     * seconds apart instead of all opening connections and planning their
-     * first statements together. Best effort: a failure returns 0 so pacing
-     * never blocks a run.
-     */
-    reserveScheduledTaskStartSlot: async (input: {
-      accountId: string;
-      workspaceId: string;
-      taskId: string;
-    }): Promise<{ delayMs: number }> => {
-      try {
-        const { db, settings } = await services();
-        let delayMs = await reserveScheduledTaskStartSlot(db, {
-          accountId: input.accountId,
-          spacingMs: settings.scheduledTaskStartSpacingMs ?? 2_000,
-          maxDelayMs: settings.scheduledTaskStartMaxDelayMs ?? 60_000,
-        });
-        if (delayMs > 0) {
-          // Only a delayed start reads its schedule: an interval schedule is
-          // never held back for half its period or more.
-          const schedule = await readScheduledTaskScheduleSpec(db, input);
-          delayMs = Math.min(delayMs, scheduledTaskStartDelayCapMs(schedule));
-          console.info("scheduled task start paced", {
-            workspaceId: input.workspaceId,
-            taskId: input.taskId,
-            delayMs,
-          });
-        }
-        return { delayMs };
-      } catch (error) {
-        console.warn("scheduled task start pacing failed; starting now", {
-          workspaceId: input.workspaceId,
-          taskId: input.taskId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return { delayMs: 0 };
-      }
-    },
+    reserveScheduledTaskStartSlot: async (input: Parameters<typeof paceScheduledTaskStart>[1]) =>
+      await paceScheduledTaskStart(services, input),
     recordScheduledTaskDispatchFailure: async (
-      input: Extract<DispatchScheduledTaskRunInput, { triggerType: "scheduled" | "event" }>,
-    ): Promise<void> => {
-      const { db } = await services();
-      try {
-        await recordScheduledTaskAdmissionRefusal(db, {
-          ...(input.triggerType === "scheduled" ? { clockRevision: input.clockRevision ?? 0 } : {}),
-          workspaceId: input.workspaceId,
-          taskId: input.taskId,
-          triggerType: input.triggerType,
-          producerKey: scheduledTaskRunProducerKey(input),
-          reason: SCHEDULED_TASK_DISPATCH_EXHAUSTED,
-          retryable: true,
-          onRecorded: async (tx, run, ownerSubjectId) => {
-            if (ownerSubjectId === null) return;
-            // Reuse the blocker receipt and its owner inbox notice. Commit
-            // them with the run, so a later fire or an older API reviewer
-            // cannot supersede the failure before the owner is told.
-            await reviewScheduledTaskBlockers(tx, run.workspaceId, run.taskId, ({ review }) =>
-              review && review.state !== "clear"
-                ? { kind: "none", reviewedRunId: review.state === "notified" ? run.id : null }
-                : {
-                    kind: "block",
-                    state: "notified",
-                    reason: SCHEDULED_TASK_DISPATCH_EXHAUSTED,
-                    message: `Opengeni could not start this run after several attempts. Open the automation to see the failed run.${
-                      input.triggerType === "event"
-                        ? " The event that started it wasn't handled and isn't tried again."
-                        : ""
-                    }`,
-                    blockedRunId: run.id,
-                    blockedSince: new Date(run.createdAt),
-                    reviewedRunId: run.id,
-                    notice: null,
-                    requireInboxNotice: true,
-                  },
-            );
-          },
-        });
-      } catch (error) {
-        if (error instanceof ObsoleteScheduledTaskFire) return;
-        // A workspace deleted while dispatch was retrying has no run history.
-        if (!(error instanceof WorkspaceNotFoundError && error.workspaceId === input.workspaceId)) {
-          throw error;
-        }
-      }
-    },
+      input: Parameters<typeof recordScheduledTaskDispatchFailure>[1],
+    ) => await recordScheduledTaskDispatchFailure((await services()).db, input),
     dispatchScheduledTaskRun: async (input: DispatchScheduledTaskRunInput) => {
       const result = await retryScheduledTaskAdmission(() =>
         activities.dispatchScheduledTaskRun(input),
@@ -1984,37 +1923,4 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       return result;
     },
   };
-}
-
-/**
- * Reopen the Slack thread delivery of a chat a one-time event automation just
- * woke, from just before the wake's message, so only the woken run's answer
- * posts there. Recurring automations into the chat leave the thread alone.
- */
-export async function reopenSlackThreadForOneTimeWake(
-  db: Database,
-  wake: {
-    accountId: string;
-    workspaceId: string;
-    sessionId: string;
-    triggerEventId: string;
-    taskId: string;
-  },
-): Promise<"reopened" | "marked" | null> {
-  const task = await getScheduledTask(db, wake.workspaceId, wake.taskId);
-  if (!task?.events?.once) return null;
-  const interaction = await getSlackInteractionForSession(db, {
-    accountId: wake.accountId,
-    workspaceId: wake.workspaceId,
-    sessionId: wake.sessionId,
-  });
-  if (!interaction) return null;
-  const trigger = await getSessionEvent(db, wake.workspaceId, wake.triggerEventId);
-  if (!trigger || trigger.sessionId !== wake.sessionId) return null;
-  return await reopenSlackInteractionDeliveryAfter(db, {
-    id: interaction.id,
-    accountId: interaction.accountId,
-    workspaceId: interaction.workspaceId,
-    afterSequence: trigger.sequence - 1,
-  });
 }

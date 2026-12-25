@@ -1,4 +1,5 @@
 import { createKnowledgeIndexingActivities } from "./activities/knowledge-indexing";
+import { createKnowledgeFileReadActivities } from "./activities/knowledge-file-read";
 import { createAccountDeletionActivities } from "./activities/account-deletion";
 import { createSharedActivityServices } from "./activity-services";
 import { createCodexCapacityActivities } from "./activities/codex-capacity";
@@ -15,6 +16,7 @@ import { createNangoConnectionSweepActivities } from "./activities/nango-connect
 import { createOrgAgentPublishMoveActivities } from "./activities/org-agent-publish-move";
 import { createRetainedScreenshotMaintenanceActivities } from "./activities/retained-screenshot-reaper";
 import { createRigVerificationActivities } from "./activities/rig-verification/activities";
+import { createRigVerificationSettlementActivities } from "./activities/rig-verification/settle-ended";
 import { createSandboxLeaseActivities } from "./activities/sandbox-lease";
 import { createScheduledTaskActivities } from "./activities/scheduled-tasks/activities";
 import { createSiteAuthMaintenanceActivities } from "./activities/site-auth-maintenance";
@@ -41,6 +43,7 @@ export function createControlActivitiesFromServices(
     ...createAccountDeletionActivities(services),
     ...createDocumentActivities(services, resolveDocumentServices),
     ...createKnowledgeIndexingActivities(services, resolveDocumentServices),
+    ...createKnowledgeFileReadActivities(services, resolveDocumentServices),
     ...createSessionStateActivities(services),
     ...createSessionStorageActivities(services),
     ...createSessionArchiveActivities(services),
@@ -49,6 +52,7 @@ export function createControlActivitiesFromServices(
     ...createGoalActivities(services),
     ...createCodexCapacityActivities(services),
     ...createRigVerificationActivities(services),
+    ...createRigVerificationSettlementActivities(services),
     ...createBrowserStateArtifactMaintenanceActivities(services),
     ...createBrowserDeadlineCheckpointActivities(services),
     ...createBackgroundCommandCredentialActivities(services),
@@ -70,8 +74,11 @@ export function createControlActivities(dependencies: ActivityDependencies = {})
   const resolveDocumentServices = startOnce(
     async (): Promise<import("@opengeni/documents").DocumentServices> => {
       if (dependencies.documentServices) return dependencies.documentServices;
-      const { createDocumentServices } = await import("@opengeni/documents");
-      return createDocumentServices((await services()).settings);
+      const [{ createDocumentServices }, { speakerMemory }] = await Promise.all([
+        import("@opengeni/documents"),
+        import("./activities/recording-memory"),
+      ]);
+      return createDocumentServices((await services()).settings, {}, { memory: speakerMemory });
     },
   );
   return createControlActivitiesFromServices(services, resolveDocumentServices);

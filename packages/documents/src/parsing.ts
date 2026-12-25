@@ -4,25 +4,118 @@ import {
   DEFAULT_DOCUMENT_CHUNK_SIZE,
   DEFAULT_DOCUMENT_PARSER,
 } from "./limits";
+import { decodeDocumentText } from "./text-decoding";
+import { FairTurns, type TurnWait } from "./fair-turns";
+import {
+  type DocumentParserMemory,
+  DocumentReadWaitingError,
+  fileReaderInstalled,
+  readFileText,
+} from "./file-text";
 import type { DocumentChunk, ParsedDocument } from "./types";
+
+/** How long a read waits for others, and how many files may wait with it. */
+export type DocumentReadWait = {
+  milliseconds: number;
+  inLine: number;
+  inLinePerWorkspace: number;
+};
+
+export type DocumentParseOptions = {
+  signal?: AbortSignal | undefined;
+  /** Without it, the file waits as long as it takes. */
+  wait?: DocumentReadWait | undefined;
+  /** The file already ran out of the ordinary share of memory. */
+  large?: boolean | undefined;
+};
+
+/** What decides where a file waits: its workspace, and whether it is plain text. */
+export type DocumentTurnFile = Pick<FileAsset, "workspaceId" | "filename" | "contentType">;
 
 export type DocumentParser = {
   name: string;
-  parse: (bytes: Uint8Array, file: FileAsset) => Promise<ParsedDocument>;
+  /** False when this process lacks what reading this file takes. Without it, every file is read. */
+  readsHere?: (file: DocumentTurnFile) => boolean;
+  /**
+   * Runs `task`, which downloads and parses this file, once the parser has a
+   * place for it. A wait that ends first rejects with `DocumentReadWaitingError`
+   * and never starts the task.
+   */
+  turn?: <T>(
+    file: DocumentTurnFile,
+    options: DocumentParseOptions,
+    task: () => Promise<T>,
+  ) => Promise<T>;
+  parse: (
+    bytes: Uint8Array,
+    file: FileAsset,
+    options?: DocumentParseOptions,
+  ) => Promise<ParsedDocument>;
 };
 
 export type DocumentChunker = {
   chunk: (parsed: ParsedDocument, file: FileAsset) => DocumentChunk[];
 };
 
+/** Files read at once in one process, at most one per workspace. */
+const PARALLEL_FILES = 2;
+const turns = /* @__PURE__ */ new FairTurns(PARALLEL_FILES);
+/** For a process with other work to do: one file, and nobody waits in line. */
+const oneAtATime = /* @__PURE__ */ new FairTurns(1);
+const NO_WAIT: DocumentReadWait = { milliseconds: 0, inLine: 0, inLinePerWorkspace: 0 };
+
+export type LiteParseOptions = {
+  /** A memory budget the parser shares with this process's other heavy work. */
+  memory?: DocumentParserMemory | undefined;
+  /** Read one file at a time and refuse the rest at once, with a message to try again. */
+  oneAtATime?: boolean | undefined;
+};
+
 export class LiteParseDocumentParser implements DocumentParser {
   readonly name = DEFAULT_DOCUMENT_PARSER;
-  private parseQueue: Promise<void> = Promise.resolve();
 
-  async parse(bytes: Uint8Array, file: FileAsset): Promise<ParsedDocument> {
+  constructor(private readonly options: LiteParseOptions = {}) {}
+
+  readsHere(file: DocumentTurnFile): boolean {
+    return isTextLike(file) || fileReaderInstalled();
+  }
+
+  async turn<T>(
+    file: DocumentTurnFile,
+    { signal, wait }: DocumentParseOptions,
+    task: () => Promise<T>,
+  ): Promise<T> {
+    if (isTextLike(file)) return await task();
+    const limit = wait ?? (this.options.oneAtATime ? NO_WAIT : undefined);
+    const turnWait: TurnWait | undefined = limit && {
+      milliseconds: limit.milliseconds,
+      inLine: limit.inLine,
+      inLinePerKey: limit.inLinePerWorkspace,
+    };
+    let started = false;
+    try {
+      return await (this.options.oneAtATime ? oneAtATime : turns).run(
+        file.workspaceId ?? "",
+        { signal, wait: turnWait },
+        async () => {
+          started = true;
+          return await task();
+        },
+      );
+    } catch (error) {
+      if (started || !limit) throw error;
+      throw new DocumentReadWaitingError({ cause: error });
+    }
+  }
+
+  async parse(
+    bytes: Uint8Array,
+    file: FileAsset,
+    options: DocumentParseOptions = {},
+  ): Promise<ParsedDocument> {
     const text = isTextLike(file)
-      ? Buffer.from(bytes).toString("utf8")
-      : await this.parseWithLiteParse(bytes);
+      ? decodeDocumentText(bytes, file.contentType)
+      : await this.read(bytes, options);
     if (!text.trim()) {
       throw new Error(`Parsed document is empty: ${file.filename}`);
     }
@@ -36,27 +129,19 @@ export class LiteParseDocumentParser implements DocumentParser {
     };
   }
 
-  private async parseWithLiteParse(bytes: Uint8Array): Promise<string> {
-    return await this.enqueueParse(async () => {
-      const { LiteParse } = await import("@llamaindex/liteparse");
-      const parser = new LiteParse({ ocrEnabled: true, numWorkers: 1, quiet: true });
-      const result = await parser.parse(Buffer.from(bytes));
-      const text = typeof result?.text === "string" ? result.text : "";
-      return text;
-    });
-  }
-
-  private async enqueueParse<T>(task: () => Promise<T>): Promise<T> {
-    const previous = this.parseQueue;
-    let release: () => void = () => undefined;
-    this.parseQueue = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    await previous.catch(() => undefined);
+  private async read(bytes: Uint8Array, options: DocumentParseOptions): Promise<string> {
     try {
-      return await task();
-    } finally {
-      release();
+      return await readFileText(bytes, {
+        signal: options.signal,
+        memory: this.options.memory,
+        waitMilliseconds: options.wait?.milliseconds,
+        large: options.large,
+      });
+    } catch (error) {
+      // Source code and configuration often arrive without a text type.
+      const plain = unsupportedFormat(error) ? plainText(bytes) : null;
+      if (plain === null) throw error;
+      return plain;
     }
   }
 }
@@ -119,7 +204,20 @@ export function chunkText(
   return chunks.map((chunk) => chunk.trim()).filter(Boolean);
 }
 
-function isTextLike(file: FileAsset): boolean {
+function unsupportedFormat(error: unknown): boolean {
+  return error instanceof Error && error.message.includes("unsupported file format");
+}
+
+function plainText(bytes: Uint8Array): string | null {
+  if (bytes.includes(0)) return null;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function isTextLike(file: Pick<FileAsset, "filename" | "contentType">): boolean {
   const contentType = file.contentType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
   const filename = file.filename.toLowerCase();
   return (

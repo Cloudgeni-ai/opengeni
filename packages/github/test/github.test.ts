@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import {
   buildGitHubAppManifest,
-  authorizeGitHubAppUser,
   authorizeGitHubInstallationBinding,
   createGitHubAppInstallationRepositoryLookup,
   createGitHubAppInstallationTokenWithExpiry,
@@ -31,6 +30,10 @@ import {
   verifySignedState,
   type GitHubAppWebhookDeliveryAttempt,
 } from "../src";
+import {
+  exchangeGitHubOAuthCodeForUserToken,
+  listUserAccessibleInstallations,
+} from "../src/user-access";
 
 const pkcs8PrivateKeyHeader = `-----BEGIN ${"PRIVATE KEY"}-----`;
 const pkcs8PrivateKeyFooter = `-----END ${"PRIVATE KEY"}-----`;
@@ -185,7 +188,7 @@ describe("GitHub app manifest helpers", () => {
     );
   });
 
-  test("discovers existing installations with the user's repository permission bits", async () => {
+  test("lists the installations a person can reach with their exchanged token", async () => {
     const originalFetch = globalThis.fetch;
     const requests: string[] = [];
     globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -205,64 +208,24 @@ describe("GitHub app manifest helpers", () => {
           ],
         });
       }
-      if (url.startsWith("https://api.github.com/user/installations/42/repositories?")) {
-        return Response.json({
-          repositories: [
-            {
-              id: 1001,
-              full_name: "acme/admin-repo",
-              name: "admin-repo",
-              private: true,
-              html_url: "https://github.com/acme/admin-repo",
-              clone_url: "https://github.com/acme/admin-repo.git",
-              default_branch: "main",
-              permissions: { admin: true, maintain: true, push: true, triage: true, pull: true },
-            },
-            {
-              id: 1002,
-              full_name: "acme/read-repo",
-              name: "read-repo",
-              private: true,
-              html_url: "https://github.com/acme/read-repo",
-              clone_url: "https://github.com/acme/read-repo.git",
-              default_branch: "main",
-              permissions: {
-                admin: false,
-                maintain: false,
-                push: false,
-                triage: false,
-                pull: true,
-              },
-            },
-          ],
-        });
-      }
       return new Response("unexpected GitHub request", { status: 500 });
     }) as typeof fetch;
     try {
-      const installations = await authorizeGitHubAppUser(
+      const token = await exchangeGitHubOAuthCodeForUserToken(
         {
           githubClientId: "client-id",
           githubClientSecret: "client-secret",
         } as any,
-        { code: "oauth-code" },
+        "oauth-code",
       );
+      const installations = await listUserAccessibleInstallations(token);
       expect(installations).toHaveLength(1);
       expect(installations[0]).toMatchObject({
         installationId: 42,
         accountLogin: "acme",
         suspended: false,
       });
-      expect(
-        installations[0]?.repositories.map((repository) => ({
-          id: repository.id,
-          admin: repository.permissions.admin,
-        })),
-      ).toEqual([
-        { id: 1001, admin: true },
-        { id: 1002, admin: false },
-      ]);
-      expect(requests).toHaveLength(3);
+      expect(requests).toHaveLength(2);
     } finally {
       globalThis.fetch = originalFetch;
     }

@@ -1365,12 +1365,12 @@ export function CredentialForm({
       <ConnectionActions onCancel={onCancel} busy={busy}>
         <Button
           type="submit"
-          className="w-full"
+          className="w-full pointer-coarse:h-11"
           disabled={busy || !ready}
           {...analyticsAction(analytics)}
         >
           {busy ? <Loader2Icon className="animate-og-tw-spin" /> : compact ? null : submitIcon}
-          {busy && compact ? "Connecting…" : submitLabel}
+          <span className="truncate">{busy && compact ? "Connecting…" : submitLabel}</span>
         </Button>
       </ConnectionActions>
     </form>
@@ -1468,7 +1468,7 @@ function ConnectionActions({
 }) {
   if (!onCancel) return children;
   return (
-    <div className="flex flex-wrap items-center justify-end gap-2 [&>button]:w-auto">
+    <div className="flex flex-wrap items-center justify-end gap-2 [&>button]:w-auto pointer-coarse:[&>button]:h-11">
       <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={onCancel}>
         Cancel
       </Button>

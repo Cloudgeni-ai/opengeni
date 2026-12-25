@@ -3,7 +3,8 @@ name: PR CI
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
+    # Not `ready_for_review`: a draft gets the same run, and its result still holds.
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -226,12 +227,16 @@ jobs:
   # in shards beside them (pr-fast-plan.ts selectPrSharedTests). In the fast
   # checks' sample those tie with the module's hundreds of indirect
   # dependents, so a broken one otherwise fails a whole batch (#8591).
+  # A PR that changes a dependency patch runs every other unit file here
+  # instead, in PR_PATCH_SHARDS shards (#9399), which take as long as ci.yml's
+  # unit shards. The job has that job's timeout; the test command keeps an
+  # ordinary PR's shorter one.
   shared:
     name: PR shared-module tests (shard ${{ matrix.number }}/${{ matrix.total }})
     needs: plan
     if: ${{ needs.plan.outputs.docs_only != 'true' && needs.plan.outputs.shared_count != '0' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     # Batch's unit shards' concurrency (resource-budget.ts's default on this
     # runner), as the React job: these files already pass in Batch at it.
     env:
@@ -278,11 +283,17 @@ jobs:
           OPENGENI_REQUIRE_REAL_DB: "1"
           SHARD_INDEX: ${{ matrix.index }}
           SHARD_TOTAL: ${{ matrix.total }}
+          SHARD_SECONDS: ${{ matrix.total > 6 && 1200 || 840 }}
         run: |
           set -euo pipefail
           jq '{schemaVersion, unitTests: .prSharedUnitTests}' "$RUNNER_TEMP/pr-plan/pr-plan.json" > "$RUNNER_TEMP/pr-shared-plan.json"
           bun scripts/ci/batch-setup.ts postgres
-          bun scripts/ci/run-unit-shard.ts --plan "$RUNNER_TEMP/pr-shared-plan.json" --shard "$SHARD_INDEX" --shards "$SHARD_TOTAL"
+          bun scripts/ci/profile-command.ts --name "shared-$SHARD_INDEX" --output "$RUNNER_TEMP/pr-shared-profile.json" --timeout-seconds "$SHARD_SECONDS" -- \
+            bun scripts/ci/run-unit-shard.ts --plan "$RUNNER_TEMP/pr-shared-plan.json" --shard "$SHARD_INDEX" --shards "$SHARD_TOTAL" || {
+              code=$?
+              if [ "$code" = 124 ]; then echo "::error::These unit tests hit their limit of $SHARD_SECONDS seconds and were stopped."; fi
+              exit "$code"
+            }
 
   # Batch's "React warning-free test gate" (ci.yml test-suite): the same
   # command over every React unit file, at Batch's test concurrency, whenever

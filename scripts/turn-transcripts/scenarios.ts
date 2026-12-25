@@ -3,6 +3,7 @@
  * the provider answers, what the tools do and what the person does; it imports
  * nothing from the product, so the same script drives any source tree.
  */
+import { crc32, deflateSync } from "node:zlib";
 
 export type ScriptedCall = {
   id: string;
@@ -14,7 +15,11 @@ export type ScriptedCall = {
 };
 
 export type Reply = {
+  /** The request gets no answer: this HTTP status instead, or the connection breaks. */
+  refusedWith?: 429 | 529 | "no connection";
   reasoning?: string;
+  /** Claude only: the reasoning is a note for the person, which its signature says. */
+  progressUpdate?: true;
   /** Streamed in the given pieces. */
   text?: string[];
   calls?: ScriptedCall[];
@@ -24,10 +29,12 @@ export type Reply = {
   withoutUsage?: true;
   /**
    * How the response ends. `length`: the output limit. `failed`: the provider
-   * reports a failure. `cut-off`: the stream ends without a final event.
-   * `hang`: nothing more is sent until the request is aborted.
+   * reports a failure. `cut-off`: the stream ends without a final event. `broken`:
+   * the connection drops at that point instead.
+   * `hang`: nothing more is sent until the request is aborted. `reset`: the
+   * connection breaks after the headers, before anything of the answer arrives.
    */
-  end?: "completed" | "length" | "failed" | "cut-off" | "hang";
+  end?: "completed" | "length" | "failed" | "cut-off" | "broken" | "hang" | "reset";
   /** Runs after the content is sent and before the response ends. */
   whileStreaming?: () => Promise<void>;
 };
@@ -40,14 +47,24 @@ export type ScriptedTool = {
   needsApproval?: true;
   /** The tool's error ends the turn instead of becoming a result. */
   fatal?: true;
+  /** Runs when the agent collects its tools, just before each model request. */
+  whenOffered?: () => Promise<void>;
 };
 
 export type Chat = {
   /** Runs one turn attempt to its end. */
   turn: (trigger?: { kind: "approval"; triggerEventId: string }) => Promise<void>;
-  send: (text: string, delivery?: "send" | "steer") => Promise<void>;
+  /** `add_or_send` adds the message to the running turn. */
+  send: (text: string, delivery?: "send" | "steer" | "add_or_send") => Promise<void>;
   /** Answers a waiting approval and runs the turn that continues from it. */
-  decide: (callId: string, decision: "approve" | "reject", message?: string) => Promise<void>;
+  decide: (
+    callId: string,
+    decision: "approve" | "reject",
+    /** `content` answers a question the call asked, in the round it asked it. */
+    answered?: { message?: string; content?: Record<string, unknown>; elicitationRound?: number },
+  ) => Promise<void>;
+  /** Answers the question the agent asked, and runs the turn that continues from it. */
+  answer: (response: unknown) => Promise<void>;
   /** The person presses Stop, and the session workflow cancels the running attempt. */
   stop: () => Promise<void>;
   requestCompaction: () => Promise<void>;
@@ -55,7 +72,7 @@ export type Chat = {
   stored: (type: string, count?: number) => Promise<void>;
 };
 
-export type Api = "responses" | "chat";
+export type Api = "responses" | "chat" | "anthropic-messages";
 export type Scenario = {
   name: string;
   apis: readonly Api[];
@@ -74,7 +91,7 @@ export type Scenario = {
   };
 };
 
-const both = ["responses", "chat"] as const;
+const every = ["responses", "chat", "anthropic-messages"] as const;
 const gate = () => {
   const { promise, resolve } = Promise.withResolvers<void>();
   return { opened: promise, open: () => resolve() };
@@ -90,18 +107,47 @@ const longStep: ScriptedTool = {
   run: ({ callId }) => `${callId}: ${"a long result. ".repeat(4_000)}`,
 };
 const step: ScriptedTool = { run: ({ callId }) => `${callId} done` };
+const colour = {
+  id: "colour",
+  kind: "single_select",
+  prompt: "Which colour?",
+  options: ["blue", "red"].map((id) => ({ id, label: id })),
+};
+
+/** A plain grey PNG, large enough in either direction to be made smaller for a model. */
+function greyPng(width: number, height: number): string {
+  const chunk = (type: string, data: Uint8Array) => {
+    const content = Buffer.concat([Buffer.from(type), data]);
+    const [length, checksum] = [Buffer.alloc(4), Buffer.alloc(4)];
+    length.writeUInt32BE(data.length);
+    checksum.writeUInt32BE(crc32(content));
+    return Buffer.concat([length, content, checksum]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.writeUInt8(8, 8); // bits per pixel, grey without alpha
+  const row = Buffer.concat([Buffer.from([0]), Buffer.alloc(width, 128)]);
+  const rows = Buffer.concat(Array.from({ length: height }, () => row));
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(rows)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]).toString("base64");
+}
 
 export const SCENARIOS: readonly Scenario[] = [
   {
     name: "answer in several pieces",
-    apis: both,
+    apis: every,
     script: () => ({
       replies: [{ reasoning: "Thinking it over.", text: ["Hello ", "there, ", "friend."] }],
     }),
   },
   {
     name: "several steps and a second message",
-    apis: both,
+    apis: every,
     script: (chat) => ({
       replies: [
         { reasoning: "First.", text: ["Starting."], calls: [{ id: "c1", name: "step" }] },
@@ -122,7 +168,7 @@ export const SCENARIOS: readonly Scenario[] = [
   },
   {
     name: "a provider that doesn't report usage",
-    apis: both,
+    apis: every,
     script: () => ({
       replies: [
         { calls: [{ id: "c1", name: "step" }], withoutUsage: true },
@@ -133,7 +179,7 @@ export const SCENARIOS: readonly Scenario[] = [
   },
   {
     name: "parallel calls that finish in reverse order",
-    apis: both,
+    apis: every,
     script: () => {
       const first = gate();
       const second = gate();
@@ -160,7 +206,7 @@ export const SCENARIOS: readonly Scenario[] = [
   },
   {
     name: "exclusive calls among parallel ones",
-    apis: both,
+    apis: every,
     script: () => {
       let running = 0;
       const order: string[] = [];
@@ -194,7 +240,7 @@ export const SCENARIOS: readonly Scenario[] = [
   },
   {
     name: "tool results of every kind",
-    apis: both,
+    apis: every,
     script: () => ({
       replies: [
         {
@@ -233,7 +279,7 @@ export const SCENARIOS: readonly Scenario[] = [
   },
   {
     name: "a call to an unknown tool",
-    apis: both,
+    apis: every,
     script: () => ({
       replies: [
         {
@@ -249,7 +295,7 @@ export const SCENARIOS: readonly Scenario[] = [
   },
   {
     name: "arguments that don't parse",
-    apis: both,
+    apis: every,
     script: () => ({
       replies: [{ calls: [{ id: "c1", name: "step", args: '{"a": ' }] }, done],
       tools: { step },
@@ -257,7 +303,7 @@ export const SCENARIOS: readonly Scenario[] = [
   },
   {
     name: "a call that ends the turn beside a finished one",
-    apis: both,
+    apis: every,
     script: (chat) => {
       let failed = false;
       return {
@@ -294,7 +340,7 @@ export const SCENARIOS: readonly Scenario[] = [
   },
   {
     name: "approval, approved",
-    apis: both,
+    apis: every,
     script: (chat) => ({
       replies: [
         {
@@ -315,7 +361,7 @@ export const SCENARIOS: readonly Scenario[] = [
   },
   {
     name: "two approvals, one refused",
-    apis: both,
+    apis: every,
     script: (chat) => ({
       replies: [
         {
@@ -330,13 +376,13 @@ export const SCENARIOS: readonly Scenario[] = [
       play: async () => {
         await chat.turn();
         await chat.decide("c1", "approve");
-        await chat.decide("c2", "reject", "Not this one.");
+        await chat.decide("c2", "reject", { message: "Not this one." });
       },
     }),
   },
   {
     name: "a call that asks while it runs",
-    apis: both,
+    apis: every,
     script: (chat) => {
       let asked = false;
       return {
@@ -361,9 +407,12 @@ export const SCENARIOS: readonly Scenario[] = [
                   round: 1,
                   requests: [
                     {
-                      key: "ok",
+                      id: "ok",
                       message: "Overwrite the file?",
-                      requestedSchema: { type: "object", properties: {} },
+                      requestedSchema: {
+                        type: "object",
+                        properties: { keepACopy: { type: "boolean" } },
+                      },
                     },
                   ],
                   requestState: "state-1",
@@ -374,14 +423,42 @@ export const SCENARIOS: readonly Scenario[] = [
         },
         play: async () => {
           await chat.turn();
-          await chat.decide("c2", "approve");
+          await chat.decide("c2", "approve", {
+            content: { ok: { keepACopy: true } },
+            elicitationRound: 1,
+          });
         },
       };
     },
   },
   {
+    name: "a question to the person",
+    apis: every,
+    script: (chat) => ({
+      replies: [
+        {
+          reasoning: "I can't decide this.",
+          calls: [
+            { id: "c1", name: "step" },
+            { id: "c2", name: "request_human_input", args: { questions: [colour] } },
+          ],
+        },
+        { calls: [{ id: "c3", name: "step" }] },
+        done,
+      ],
+      tools: { step },
+      play: async () => {
+        await chat.turn();
+        await chat.answer({
+          outcome: "answered",
+          answers: [{ questionId: "colour", values: ["blue"] }],
+        });
+      },
+    }),
+  },
+  {
     name: "stopped while the answer streams",
-    apis: both,
+    apis: every,
     script: (chat) => ({
       replies: [
         { calls: [{ id: "c1", name: "step" }] },
@@ -398,7 +475,7 @@ export const SCENARIOS: readonly Scenario[] = [
   },
   {
     name: "stopped while two calls run",
-    apis: both,
+    apis: every,
     script: (chat) => ({
       replies: [
         {
@@ -429,7 +506,7 @@ export const SCENARIOS: readonly Scenario[] = [
   },
   {
     name: "a steer read at the next model step",
-    apis: both,
+    apis: every,
     script: (chat) => {
       let steered = false;
       return {
@@ -451,8 +528,168 @@ export const SCENARIOS: readonly Scenario[] = [
     },
   },
   {
+    name: "a steer while the answer streams",
+    apis: every,
+    script: (chat) => ({
+      replies: [
+        { calls: [{ id: "c1", name: "step" }] },
+        {
+          reasoning: "Nearly there.",
+          text: ["Half an ans"],
+          end: "hang",
+          whileStreaming: async () => {
+            await chat.stored(delta);
+            await chat.send("What is the status?", "steer");
+          },
+        },
+        { text: ["Status: fine."] },
+      ],
+      tools: { step },
+      play: async () => {
+        await chat.turn();
+        await chat.turn();
+      },
+    }),
+  },
+  {
+    name: "a message added while the answer streams",
+    apis: every,
+    script: (chat) => ({
+      replies: [
+        {
+          text: ["Let me look."],
+          calls: [{ id: "c1", name: "step" }],
+          whileStreaming: async () => {
+            await chat.stored(delta);
+            await chat.send("Look at the second one too.", "add_or_send");
+          },
+        },
+        done,
+      ],
+      tools: { step },
+    }),
+  },
+  ...(["steer", "add_or_send"] as const).map((delivery): Scenario => ({
+    name: `a message (${delivery}) between the last result and the next request`,
+    apis: every,
+    script: (chat) => {
+      let state: "before" | "ran" | "sent" = "before";
+      return {
+        replies: [
+          {
+            calls: [
+              { id: "c1", name: "step" },
+              { id: "c2", name: "step" },
+            ],
+          },
+          { text: ["Status: fine."] },
+        ],
+        tools: {
+          step: {
+            // One at a time, so the stored order is the asked order.
+            exclusive: true,
+            run: (call) => {
+              state = "ran";
+              return step.run(call);
+            },
+            whenOffered: async () => {
+              if (state !== "ran") return;
+              state = "sent";
+              await chat.stored("agent.toolCall.output", 2);
+              await chat.send("What is the status?", delivery);
+            },
+          },
+        },
+        play: async () => {
+          await chat.turn();
+          if (delivery === "steer") await chat.turn();
+        },
+      };
+    },
+  })),
+  ...([429, 529, "no connection"] as const).map((refusedWith): Scenario => ({
+    name: `a provider that refuses a request once (${refusedWith})`,
+    apis: every,
+    script: (chat) => ({
+      replies: [
+        { reasoning: "First.", calls: [{ id: "c1", name: "step" }] },
+        { refusedWith },
+        { calls: [{ id: "c2", name: "step" }] },
+        done,
+      ],
+      tools: { step },
+      play: async () => {
+        await chat.turn();
+        await chat.turn();
+      },
+    }),
+  })),
+  ...(
+    [
+      ["a connection that breaks before the first token", "reset"],
+      ["a stream that ends before the first token", "cut-off"],
+    ] as const
+  ).map(([name, end]): Scenario => ({
+    name,
+    apis: every,
+    script: (chat) => ({
+      replies: [{ calls: [{ id: "c1", name: "step" }] }, { end }, done],
+      tools: { step },
+      play: async () => {
+        await chat.turn();
+        await chat.turn();
+      },
+    }),
+  })),
+  {
+    name: "a note for the person between two calls",
+    apis: ["anthropic-messages"],
+    script: () => ({
+      replies: [
+        { reasoning: "Planning.", calls: [{ id: "c1", name: "step" }] },
+        {
+          reasoning: "The first step is done.",
+          progressUpdate: true,
+          calls: [{ id: "c2", name: "step" }],
+        },
+        done,
+      ],
+      tools: { step },
+    }),
+  },
+  {
+    name: "a large image from a tool over several steps",
+    apis: every,
+    script: (chat) => ({
+      replies: [
+        { calls: [{ id: "c1", name: "look" }] },
+        { calls: [{ id: "c2", name: "step" }] },
+        { calls: [{ id: "c3", name: "look" }] },
+        done,
+        { text: ["It was grey."] },
+      ],
+      tools: {
+        step,
+        look: {
+          run: ({ callId }) => ({
+            type: "image",
+            image: {
+              data: greyPng(callId === "c1" ? 3_000 : 2_400, 1_200),
+              mediaType: "image/png",
+            },
+          }),
+        },
+      },
+      play: async () => {
+        await chat.turn();
+        await chat.send("What did it look like?");
+        await chat.turn();
+      },
+    }),
+  },
+  {
     name: "a response that stops at the output limit",
-    apis: both,
+    apis: every,
     script: (chat) => ({
       replies: [
         {
@@ -471,7 +708,7 @@ export const SCENARIOS: readonly Scenario[] = [
   },
   {
     name: "a call cut short by the output limit",
-    apis: both,
+    apis: every,
     script: (chat, api) => ({
       replies: [
         { calls: [{ id: "c1", name: "step", args: '{"text": "unfin' }], end: "length" },
@@ -487,23 +724,69 @@ export const SCENARIOS: readonly Scenario[] = [
       },
     }),
   },
-  {
-    name: "a stream that ends without a final event",
-    apis: both,
-    script: (chat) => ({
-      replies: [
-        { calls: [{ id: "c1", name: "step" }] },
-        { text: ["Half an ans"], end: "cut-off", whileStreaming: () => chat.stored(delta) },
-        done,
-      ],
-      tools: { step },
-      play: async () => {
-        await chat.turn();
-        await chat.send("Go on.");
-        await chat.turn();
-      },
-    }),
-  },
+  // A proxy often turns a dropped connection into a clean close, so both must
+  // look the same to the person and to the model.
+  ...(
+    [
+      ["a stream that ends without a final event", "cut-off"],
+      ["a connection that breaks while the answer streams", "broken"],
+    ] as const
+  ).flatMap(([name, end]): Scenario[] => [
+    {
+      name,
+      apis: every,
+      script: (chat) => ({
+        replies: [
+          { calls: [{ id: "c1", name: "step" }] },
+          { text: ["Half an ans"], end, whileStreaming: () => chat.stored(delta) },
+          done,
+          done,
+        ],
+        tools: { step },
+        play: async () => {
+          await chat.turn();
+          await chat.turn();
+          await chat.send("Go on.");
+          await chat.turn();
+        },
+      }),
+    },
+    // The pause before the next try ends with the person: no request is made for the old one.
+    ...(["stopped", "steered"] as const).map((person): Scenario => ({
+      name: `${name}, ${person} before the next try`,
+      apis: every,
+      script: (chat) => ({
+        replies: [
+          { calls: [{ id: "c1", name: "step" }] },
+          { text: ["Half an ans"], end, whileStreaming: () => chat.stored(delta) },
+          { text: ["Status: fine."] },
+        ],
+        tools: { step },
+        play: async () => {
+          await chat.turn();
+          if (person === "stopped") {
+            await chat.stop();
+            await chat.turn();
+            await chat.send("What is the status?");
+          } else await chat.send("What is the status?", "steer");
+          await chat.turn();
+        },
+      }),
+    })),
+    {
+      // The call was written in full, but its answer never finished: it must not run.
+      name: `${name}, after a tool call`,
+      apis: every,
+      script: (chat) => ({
+        replies: [{ calls: [{ id: "c1", name: "step" }], end }, done],
+        tools: { step },
+        play: async () => {
+          await chat.turn();
+          await chat.turn();
+        },
+      }),
+    },
+  ]),
   {
     name: "a response the provider fails",
     apis: ["responses"],
@@ -521,7 +804,7 @@ export const SCENARIOS: readonly Scenario[] = [
   },
   {
     name: "too many model calls",
-    apis: both,
+    apis: every,
     maxModelCalls: 2,
     script: () => ({
       replies: ["c1", "c2"].map((id) => ({ calls: [{ id, name: "step" }] })),
@@ -530,7 +813,7 @@ export const SCENARIOS: readonly Scenario[] = [
   },
   {
     name: "compaction asked for between turns",
-    apis: both,
+    apis: every,
     script: (chat) => ({
       replies: [
         { reasoning: "First.", calls: [{ id: "c1", name: "step" }] },
@@ -549,7 +832,7 @@ export const SCENARIOS: readonly Scenario[] = [
   },
   {
     name: "compaction asked for while a call runs",
-    apis: both,
+    apis: every,
     script: (chat) => {
       let asked = false;
       return {
@@ -573,7 +856,7 @@ export const SCENARIOS: readonly Scenario[] = [
   },
   {
     name: "compaction at the token limit in the middle of a turn",
-    apis: both,
+    apis: every,
     contextWindowTokens: 200_000,
     script: (chat) => ({
       replies: [
@@ -602,7 +885,7 @@ export const SCENARIOS: readonly Scenario[] = [
   },
   {
     name: "tools found by search",
-    apis: both,
+    apis: every,
     searchable: {
       file_a_report: () => "report filed",
       water_the_plants: () => "plants watered",

@@ -35,6 +35,7 @@ import { updateOrganizationIntegrationPolicy } from "@opengeni/db/organization-i
 import { createSignedState, readSignedState } from "@opengeni/github";
 import { resolveOAuthStateReference } from "../src/integrations/oauth-state-reference";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { answerPublicDns } from "@opengeni/testing/public-dns";
 import { testSettings } from "@opengeni/testing/settings";
 import postgres from "postgres";
 
@@ -45,6 +46,13 @@ import {
   setCuratedConnectFinishRetryDelays,
   stopCuratedConnectFinishRetries,
 } from "../src/integrations/curated-connect-finish";
+
+answerPublicDns(
+  "graph.microsoft.com",
+  "login.microsoftonline.com",
+  "raw.githubusercontent.com",
+  "www.googleapis.com",
+);
 
 const DELEGATION_SECRET = "api-integration-provider-oauth-delegation";
 const STATE_SECRET = "api-integration-provider-oauth-state";

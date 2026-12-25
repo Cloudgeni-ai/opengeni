@@ -73,7 +73,7 @@ describe("OpenGeniClient tools", () => {
       const client = new OpenGeniClient({
         baseUrl: "https://api.example.test",
         fetch: (async (input) => {
-          const path = String(input).split("/").at(-1)!;
+          const path = new URL(String(input)).pathname.split("/").at(-1)!;
           paths.push(path);
           if (path === "catalog") return response(catalog);
           effects++;
@@ -383,6 +383,132 @@ describe("OpenGeniClient tools", () => {
       catalog.digest,
       refreshedCatalog.digest,
     ]);
+  });
+
+  describe("the account an approval is for", () => {
+    const identity = catalog.entries[0]!.identity;
+    const shownAccount = "1".repeat(64);
+    const otherAccount = "2".repeat(64);
+    const withAccount = (value: object, account: string) => ({
+      ...value,
+      accounts: { [identity.serverId]: account },
+    });
+    /** Serves the catalogs in order (the last one repeats) and refuses the first `stale` approvals. */
+    function approvalServer(catalogs: object[], stale: number) {
+      const reads: URL[] = [];
+      const approvals: { url: URL; body: Record<string, unknown> }[] = [];
+      const client = new OpenGeniClient({
+        baseUrl: "https://api.example.test",
+        fetch: (async (input, init) => {
+          const request = new Request(input, init);
+          const url = new URL(request.url);
+          if (request.method === "GET") {
+            reads.push(url);
+            return response(catalogs[Math.min(reads.length, catalogs.length) - 1]);
+          }
+          const body = (await request.json()) as Record<string, unknown>;
+          approvals.push({ url, body });
+          if (approvals.length <= stale) return staleCatalogResponse();
+          return response({
+            operationId: body.operationId,
+            catalogDigest: body.catalogDigest,
+            identity,
+            approvalToken: `ogta_${"b".repeat(43)}`,
+            expiresAt: "2026-09-03T00:05:00.000Z",
+          });
+        }) as typeof fetch,
+      });
+      return { tools: client.tools.forWorkspace(workspaceId), reads, approvals };
+    }
+
+    test("sends the account from the loaded catalog", async () => {
+      const server = approvalServer([withAccount(catalog, shownAccount)], 0);
+      await server.tools.$approve(identity, { query: "approve" });
+      expect(server.reads[0]!.searchParams.get("accounts")).toBe("1");
+      expect(server.approvals[0]!.url.searchParams.get("account")).toBe(shownAccount);
+      // A server that doesn't know the value refuses unknown body fields.
+      expect(Object.keys(server.approvals[0]!.body).sort()).toEqual([
+        "arguments",
+        "catalogDigest",
+        "identity",
+        "operationId",
+      ]);
+    });
+
+    test("does not approve again by itself for another account", async () => {
+      // The digest doesn't cover the account, so both catalogs share it.
+      const server = approvalServer(
+        [withAccount(catalog, shownAccount), withAccount(catalog, otherAccount)],
+        1,
+      );
+      const caught = await server.tools
+        .$approve(identity, { query: "approve" })
+        .catch((error: unknown) => error);
+      expect(caught).toBeInstanceOf(OpenGeniToolReapprovalRequiredError);
+      expect(caught).toMatchObject({
+        code: "tool_reapproval_required",
+        reason: "account_changed",
+        identity,
+      });
+      expect((caught as Error).message).toContain("nothing was approved");
+      expect(server.approvals).toHaveLength(1);
+      // Asked again, the person approves the account the client now holds.
+      await server.tools.$approve(identity, { query: "approve" });
+      expect(server.approvals[1]!.url.searchParams.get("account")).toBe(otherAccount);
+    });
+
+    test("says a removed tool is gone rather than asking about its account", async () => {
+      const server = approvalServer(
+        [withAccount(catalog, shownAccount), { ...refreshedCatalog, entries: [], accounts: {} }],
+        1,
+      );
+      await expect(server.tools.$approve(identity, { query: "approve" })).rejects.toThrow(
+        "Tool is not present in the workspace catalog",
+      );
+      expect(server.approvals).toHaveLength(1);
+    });
+
+    test("approves again when only the catalog changed", async () => {
+      const server = approvalServer(
+        [withAccount(catalog, shownAccount), withAccount(refreshedCatalog, shownAccount)],
+        1,
+      );
+      await server.tools.$approve(identity, { query: "approve" });
+      expect(server.approvals.map(({ url }) => url.searchParams.get("account"))).toEqual([
+        shownAccount,
+        shownAccount,
+      ]);
+    });
+
+    test("keeps to the account the caller showed after the catalog was reloaded", async () => {
+      const server = approvalServer(
+        [withAccount(catalog, shownAccount), withAccount(catalog, otherAccount)],
+        1,
+      );
+      const shown = await server.tools.$catalog();
+      await server.tools.$catalog({ refresh: true });
+      await expect(
+        server.tools.$approve(
+          identity,
+          { query: "approve" },
+          { account: shown.accounts![identity.serverId]! },
+        ),
+      ).rejects.toMatchObject({ reason: "account_changed" });
+      expect(server.approvals).toHaveLength(1);
+      expect(server.approvals[0]!.url.searchParams.get("account")).toBe(shownAccount);
+    });
+
+    test("works as before with a server that names no accounts", async () => {
+      const server = approvalServer([catalog, refreshedCatalog], 1);
+      await server.tools.$approve(identity, { query: "approve" });
+      expect(server.approvals.map(({ url }) => url.search)).toEqual(["", ""]);
+    });
+
+    test("approves again when only the reloaded catalog names accounts", async () => {
+      const server = approvalServer([catalog, withAccount(refreshedCatalog, shownAccount)], 1);
+      await server.tools.$approve(identity, { query: "approve" });
+      expect(server.approvals.map(({ url }) => url.search)).toEqual(["", ""]);
+    });
   });
 
   test("requires reapproval instead of reusing a token after the digest changes", async () => {

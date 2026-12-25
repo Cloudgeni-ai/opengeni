@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   mkdtempSync,
@@ -11,12 +11,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 
 // Explicit operator integration lane; never connects to an existing server.
 const integration = process.env.OPENGENI_BACKUP_REAL_DB === "1" ? test : test.skip;
 integration(
   "real PostgreSQL + restic round-trip preserves rows/grants/owners, stores unchanged data once and rejects corruption",
-  () => {
+  async () => {
     const root = mkdtempSync(join(tmpdir(), "opengeni-backup-postgres-"));
     const data = join(root, "postgres"),
       socket = join(root, "socket"),
@@ -26,7 +27,17 @@ integration(
     const invoke = (binary: string, args: string[], env = process.env) =>
       execFileSync(binary, args, { env, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
     try {
-      invoke("initdb", ["-D", data, "-A", "trust", "--no-locale", "-U", "backup_admin"]);
+      invoke("initdb", [
+        "-D",
+        data,
+        "-A",
+        "trust",
+        "--no-locale",
+        "-E",
+        "UTF8",
+        "-U",
+        "backup_admin",
+      ]);
       invoke("pg_ctl", [
         "-D",
         data,
@@ -56,6 +67,36 @@ integration(
         ],
         pgEnv,
       );
+      // An index on a second disk, which a recovery server need not have.
+      const tablespace = join(root, "tablespace");
+      mkdirSync(tablespace, { mode: 0o700 });
+      invoke(
+        "psql",
+        ["-d", "source", "-c", `CREATE TABLESPACE second LOCATION '${tablespace}'`],
+        pgEnv,
+      );
+      invoke(
+        "psql",
+        [
+          "-d",
+          "source",
+          "-c",
+          "CREATE INDEX records_body ON records (md5(body)) TABLESPACE second",
+        ],
+        pgEnv,
+      );
+      const indexTablespace = (db: string) =>
+        invoke(
+          "psql",
+          [
+            "-d",
+            db,
+            "-Atc",
+            "SELECT coalesce(tablespace, 'default') FROM pg_indexes WHERE indexname = 'records_body'",
+          ],
+          pgEnv,
+        ).trim();
+      expect(indexTablespace("source")).toBe("second");
       const password = join(root, "restic-password");
       writeFileSync(password, "integration password\n", { mode: 0o600 });
       const services = join(root, "pg_service.conf");
@@ -120,6 +161,7 @@ integration(
       const restored = cli("restore", restoreArgs);
       expect(restored.stderr).toBe("");
       expect(restored.status).toBe(0);
+      expect(indexTablespace("recovery")).toBe("default");
       expect(
         invoke(
           "psql",
@@ -165,7 +207,7 @@ integration(
           "-v",
           "ON_ERROR_STOP=1",
           "-c",
-          "CREATE TABLE events (session integer, seq integer, body text, body_length integer GENERATED ALWAYS AS (length(body)) STORED, PRIMARY KEY (session, seq)); CREATE TABLE events_physical (LIKE events INCLUDING ALL); INSERT INTO events (session, seq, body) SELECT s, q, repeat(md5(s || '/' || q), 12) FROM generate_series(1, 100) q, generate_series(1, 2000) s ORDER BY q, s; INSERT INTO events_physical (session, seq, body) SELECT session, seq, body FROM events; ALTER TABLE events OWNER TO backup_owner; ALTER TABLE events ENABLE ROW LEVEL SECURITY; ALTER TABLE events FORCE ROW LEVEL SECURITY; CREATE POLICY events_reader ON events FOR SELECT TO backup_reader USING (true); GRANT SELECT ON events TO backup_reader; CREATE INDEX events_body_length ON events (body_length); CREATE TABLE events_extra () INHERITS (events); INSERT INTO events_extra (session, seq, body) VALUES (5000, 1, 'child'), (5000, 2, 'child'); CREATE TABLE lines (\"order\" integer, id integer, PRIMARY KEY (\"order\", id)); INSERT INTO lines SELECT i % 7, i FROM generate_series(1, 100) i;",
+          "CREATE TABLE events (session integer, seq integer, body text, body_length integer GENERATED ALWAYS AS (length(body)) STORED, PRIMARY KEY (session, seq)); CREATE TABLE events_physical (LIKE events INCLUDING ALL); INSERT INTO events (session, seq, body) SELECT s, q, (SELECT string_agg(md5(s || '/' || q || '/' || j), '') FROM generate_series(1, 12) j) FROM generate_series(1, 100) q, generate_series(1, 2000) s ORDER BY q, s; INSERT INTO events_physical (session, seq, body) SELECT session, seq, body FROM events; ALTER TABLE events OWNER TO backup_owner; ALTER TABLE events ENABLE ROW LEVEL SECURITY; ALTER TABLE events FORCE ROW LEVEL SECURITY; CREATE POLICY events_reader ON events FOR SELECT TO backup_reader USING (true); GRANT SELECT ON events TO backup_reader; CREATE INDEX events_body_length ON events (body_length); CREATE TABLE events_extra () INHERITS (events); INSERT INTO events_extra (session, seq, body) VALUES (5000, 1, 'child'), (5000, 2, 'child'); CREATE TABLE lines (\"order\" integer, id integer, PRIMARY KEY (\"order\", id)); INSERT INTO lines SELECT i % 7, i FROM generate_series(1, 100) i; CREATE TABLE notes (tag text, id integer); INSERT INTO notes SELECT CASE WHEN i % 5 = 0 THEN NULL ELSE chr(97 + i % 26) END, i FROM generate_series(1, 500) i; CREATE TABLE multibyte (id text PRIMARY KEY, \"ñ\" integer); INSERT INTO multibyte SELECT repeat('å', 493) || lpad(i::text, 6, '0'), i FROM generate_series(1, 12000) i; CREATE TABLE ranked (rank integer PRIMARY KEY, total integer); INSERT INTO ranked SELECT i, i * 3 FROM generate_series(1, 5000) i; CREATE TABLE fixed (code char(2), flags bit(3), seq integer, PRIMARY KEY (code, flags, seq)); INSERT INTO fixed SELECT c, f, i FROM unnest(ARRAY['a', 'ab', 'ac']::char(2)[]) c CROSS JOIN unnest(ARRAY['001', '100', '101']::bit(3)[]) f CROSS JOIN generate_series(1, 8) i; CREATE TYPE grade AS ENUM ('low', 'mid', 'high'); CREATE FUNCTION grade_from_text(text) RETURNS grade LANGUAGE sql IMMUTABLE AS 'SELECT ''low''::grade'; CREATE CAST (text AS grade) WITH FUNCTION grade_from_text(text); CREATE TABLE graded (level grade, id integer, PRIMARY KEY (level, id)); INSERT INTO graded SELECT (ARRAY['low', 'mid', 'high']::grade[])[1 + i % 3], i FROM generate_series(1, 300) i;",
         ],
         pgEnv,
       );
@@ -177,10 +219,27 @@ integration(
             {
               name: "source",
               service: "source",
+              // Up to eight range reads at once, across all ordered tables.
+              streams: 8,
               orderedTables: [
+                // Read as key ranges in parallel streams, joined in key order.
                 { table: "public.events", key: ["session", "seq"] },
                 // A key column that is a keyword.
                 { table: "public.lines", key: ["order", "id"] },
+                // A key column that allows NULL: read in one stream, no row lost.
+                { table: "public.notes", key: ["tag", "id"] },
+                // Keys and a column name of multi-byte characters: the plan is
+                // far longer than one output chunk, so a character split across
+                // chunks would corrupt its boundaries.
+                { table: "public.multibyte", key: ["id"] },
+                // A key column named like the plan's own aliases.
+                { table: "public.ranked", key: ["rank"] },
+                // Key types with modifiers: a bare character or bit cast would
+                // cut boundaries to one character and reorder the ranges.
+                { table: "public.fixed", key: ["code", "flags", "seq"] },
+                // A key whose text form does not read back as the same value:
+                // read in one stream.
+                { table: "public.graded", key: ["level", "id"] },
               ],
             },
           ],
@@ -189,7 +248,102 @@ integration(
       const orderedRun = cli("run");
       expect(orderedRun.stderr).toBe("");
       expect(orderedRun.status).toBe(0);
+      expect(orderedRun.stdout).toContain(
+        "Reading public.notes in one stream: a key column allows NULL",
+      );
+      expect(orderedRun.stdout).toContain(
+        "Reading public.graded in one stream: a sampled boundary does not read back as the same key value",
+      );
+      // Primary keys within the key identify each row; the nullable key does not.
+      expect(orderedRun.stdout).toContain("The key of public.notes does not identify each row");
+      expect(orderedRun.stdout).not.toContain("The key of public.events ");
+      expect(orderedRun.stdout).not.toContain("The key of public.lines ");
+      expect(orderedRun.stdout).not.toContain("The key of public.ranked ");
+      // Split well beyond one range per stream.
+      expect(
+        Number(/Reading public\.events in (\d+) key ranges/.exec(orderedRun.stdout)?.[1]),
+      ).toBeGreaterThan(20);
+      for (const table of ["ranked", "multibyte", "lines", "fixed"])
+        expect(
+          Number(
+            new RegExp(`Reading public\\.${table} in (\\d+) key ranges`).exec(
+              orderedRun.stdout,
+            )?.[1],
+          ),
+        ).toBeGreaterThan(20);
       expect(cli("verify").status).toBe(0);
+      // The same rows read in one stream per table store the same bytes (taken
+      // before the next run, since retention keeps one run per day).
+      const tablesDigest = (output: string) => {
+        const file = (
+          JSON.parse(output.trim().split("\n").at(-1)!) as {
+            files: { name: string; snapshot: string }[];
+          }
+        ).files.find((f) => f.name === "source.tables")!;
+        const bytes = execFileSync(
+          "restic",
+          ["-r", repository, "--password-file", password, "dump", file.snapshot, "/source.tables"],
+          { maxBuffer: 512 * 1024 * 1024 },
+        );
+        return [bytes.length, createHash("sha256").update(bytes).digest("hex")];
+      };
+      const parallelDigest = tablesDigest(orderedRun.stdout);
+      expect(parallelDigest[0]).toBeGreaterThan(10_000_000);
+      const streamed = JSON.parse(readFileSync(configPath, "utf8"));
+      writeFileSync(
+        configPath,
+        JSON.stringify({ ...streamed, databases: [{ ...streamed.databases[0], streams: 1 }] }),
+      );
+      const singleRun = cli("run");
+      expect(singleRun.status).toBe(0);
+      expect(singleRun.stdout).not.toContain("key ranges");
+      writeFileSync(configPath, JSON.stringify(streamed));
+      expect(tablesDigest(singleRun.stdout)).toEqual(parallelDigest);
+      // A migration queued on an ordered table while ranges are read waits for
+      // the run's held transaction, and range reads that wait behind it would
+      // never finish. The run must fail at once instead, so the migration
+      // proceeds. (The failed run is dropped, so retention is unaffected.)
+      const blockedRun = spawn(
+        process.execPath,
+        [join(import.meta.dir, "../backup.ts"), "run", "--config", configPath],
+        { env, stdio: "ignore" },
+      );
+      const blockedExit = new Promise<number | null>((resolve) =>
+        blockedRun.on("exit", (code) => resolve(code)),
+      );
+      const migrated = invoke(
+        "psql",
+        [
+          "-d",
+          "source",
+          "-X",
+          "-q",
+          "-At",
+          "-v",
+          "ON_ERROR_STOP=1",
+          "-c",
+          // Wait (up to 60 s) for a range read of events, then lock like a migration.
+          `DO $$ BEGIN FOR i IN 1..12000 LOOP PERFORM pg_stat_clear_snapshot(); EXIT WHEN EXISTS (SELECT 1 FROM pg_stat_activity WHERE state = 'active' AND query LIKE 'COPY (SELECT % FROM ONLY "public"."events" WHERE %'); PERFORM pg_sleep(0.005); END LOOP; END $$`,
+          "-c",
+          "SELECT extract(epoch FROM clock_timestamp())",
+          "-c",
+          "SET lock_timeout = '30s'",
+          "-c",
+          "BEGIN; LOCK TABLE events IN ACCESS EXCLUSIVE MODE; COMMIT;",
+          "-c",
+          "SELECT extract(epoch FROM clock_timestamp())",
+        ],
+        pgEnv,
+      )
+        .trim()
+        .split("\n")
+        .map((seconds) => Number(seconds) * 1000);
+      const migratedAt = Date.now();
+      expect(await blockedExit).not.toBe(0);
+      // The migration waited only until the run gave up, and the run ended promptly.
+      expect(migrated).toHaveLength(2);
+      expect(migrated[1]! - migrated[0]!).toBeLessThan(10_000);
+      expect(Date.now() - migratedAt).toBeLessThan(10_000);
       invoke(
         "psql",
         [
@@ -202,7 +356,7 @@ integration(
           "-c",
           "VACUUM events, events_physical",
           "-c",
-          "INSERT INTO events (session, seq, body) SELECT s, q, repeat(md5(s || '/' || q), 12) FROM generate_series(1, 100) q, generate_series(2001, 2100) s ORDER BY q, s; UPDATE events SET body = body || '!' WHERE seq = 100 AND session % 1000 = 0; INSERT INTO events_physical (session, seq, body) SELECT session, seq, body FROM ONLY events WHERE session > 2000 ORDER BY seq, session; UPDATE events_physical SET body = body || '!' WHERE seq = 100 AND session % 1000 = 0;",
+          "INSERT INTO events (session, seq, body) SELECT s, q, (SELECT string_agg(md5(s || '/' || q || '/' || j), '') FROM generate_series(1, 12) j) FROM generate_series(1, 100) q, generate_series(2001, 2100) s ORDER BY q, s; UPDATE events SET body = body || '!' WHERE seq = 100 AND session % 1000 = 0; INSERT INTO events_physical (session, seq, body) SELECT session, seq, body FROM ONLY events WHERE session > 2000 ORDER BY seq, session; UPDATE events_physical SET body = body || '!' WHERE seq = 100 AND session % 1000 = 0;",
         ],
         pgEnv,
       );
@@ -229,6 +383,7 @@ integration(
       const orderedRestore = cli("restore", orderedArgs);
       expect(orderedRestore.stderr).toBe("");
       expect(orderedRestore.status).toBe(0);
+      expect(indexTablespace("ordered")).toBe("default");
       const query = (db: string, sql: string) =>
         invoke("psql", ["-d", db, "-Atc", sql], pgEnv).trim();
       const fingerprint =
@@ -237,6 +392,25 @@ integration(
       expect(query("ordered", fingerprint)).toBe(query("source", fingerprint));
       const lines = 'SELECT count(*), sum("order" * id) FROM lines';
       expect(query("ordered", lines)).toBe(query("source", lines));
+      const notes =
+        "SELECT count(*), count(tag), md5(string_agg(coalesce(tag, '-') || id, ',' ORDER BY id)) FROM notes";
+      expect(query("ordered", notes)).toBe(query("source", notes));
+      expect(query("ordered", notes)).toStartWith("500|400|");
+      const multibyte =
+        "SELECT count(*), count(DISTINCT id), sum(\"ñ\"), md5(string_agg(id || '/' || \"ñ\", ',' ORDER BY id)) FROM multibyte";
+      expect(query("ordered", multibyte)).toBe(query("source", multibyte));
+      expect(query("ordered", multibyte)).toStartWith("12000|12000|72006000|");
+      const ranked = "SELECT count(*), sum(rank), sum(total) FROM ranked";
+      expect(query("ordered", ranked)).toBe(query("source", ranked));
+      expect(query("ordered", ranked)).toBe("5000|12502500|37507500");
+      const fixed =
+        "SELECT count(*), count(DISTINCT (code, flags, seq)), md5(string_agg(code || '/' || flags::text || '/' || seq, ',' ORDER BY code, flags, seq)) FROM fixed";
+      expect(query("ordered", fixed)).toBe(query("source", fixed));
+      expect(query("ordered", fixed)).toStartWith("72|72|");
+      const graded =
+        "SELECT count(*), count(DISTINCT (level, id)), md5(string_agg(level::text || '/' || id, ',' ORDER BY level, id)) FROM graded";
+      expect(query("ordered", graded)).toBe(query("source", graded));
+      expect(query("ordered", graded)).toStartWith("300|300|");
       expect(query("ordered", "SELECT count(*),sum(length(body)) FROM records")).toBe(
         query("source", "SELECT count(*),sum(length(body)) FROM records"),
       );

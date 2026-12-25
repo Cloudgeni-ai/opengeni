@@ -2,9 +2,14 @@
 // `attention`, the web rail, the desktop Dock and the phone's badge all read
 // these functions over the same open items, so no two surfaces disagree.
 import { CONNECTION_CARD_NOTICE_PREFIX } from "./connection-card-notice";
+import type { DecisionCardRequestKind } from "./notifications";
 
-/** Kinds that wait on the person. */
-const NEEDS_YOU_KINDS: ReadonlySet<string> = new Set(["question", "approval", "goal_paused"]);
+/** Item kinds that wait on the person, all but a connection card. */
+const NEEDS_YOU_KINDS: ReadonlySet<string> = new Set([
+  "question",
+  "approval",
+  "goal_paused",
+] satisfies DecisionCardRequestKind[]);
 
 type AttentionEntry = {
   kind: string;
@@ -21,10 +26,17 @@ type AttentionEntry = {
  * notices are updates.
  */
 export function inboxEntryNeedsYou(entry: Pick<AttentionEntry, "kind" | "sourceKey">): boolean {
-  return (
-    NEEDS_YOU_KINDS.has(entry.kind) ||
-    (entry.kind === "notification" && entry.sourceKey.startsWith(CONNECTION_CARD_NOTICE_PREFIX))
-  );
+  return decisionCardRequestKind(entry) !== null;
+}
+
+/** What an item asks for in the stack of decision cards; null for one that asks nothing. */
+export function decisionCardRequestKind(
+  entry: Pick<AttentionEntry, "kind" | "sourceKey">,
+): DecisionCardRequestKind | null {
+  if (NEEDS_YOU_KINDS.has(entry.kind)) return entry.kind as DecisionCardRequestKind;
+  return entry.kind === "notification" && entry.sourceKey.startsWith(CONNECTION_CARD_NOTICE_PREFIX)
+    ? "access"
+    : null;
 }
 
 /** What the person's open inbox asks of them. */
@@ -80,4 +92,22 @@ export function inboxBadgeCount(attention: InboxAttention): number {
 /** Whether the inbox shows its dot: there are unread updates (notes, replies, notices). */
 export function inboxHasUpdates(attention: InboxAttention): boolean {
   return attention.updates > 0;
+}
+
+/**
+ * The newest unread note an agent called time-sensitive, or null. Where updates
+ * stand behind one row, this one shows its title there: it can't wait for the
+ * person to look through them.
+ */
+export function inboxUrgentNote<
+  Entry extends AttentionEntry & { urgency?: string | undefined; createdAt: string },
+>(entries: Iterable<Entry>, now: number = Date.now()): Entry | null {
+  let newest: Entry | null = null;
+  for (const entry of entries) {
+    if (entry.kind !== "notification" || entry.urgency !== "time_sensitive") continue;
+    if (!entry.unread || (entry.needsYou ?? inboxEntryNeedsYou(entry))) continue;
+    if (entry.snoozedUntil !== null && Date.parse(entry.snoozedUntil) > now) continue;
+    if (!newest || Date.parse(entry.createdAt) > Date.parse(newest.createdAt)) newest = entry;
+  }
+  return newest;
 }
