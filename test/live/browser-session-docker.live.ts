@@ -26,6 +26,7 @@ import { WebSocket, type RawData } from "ws";
 import type { ApiWebSocketConnection } from "../../apps/api/src/api-websocket";
 import { createApp } from "../../apps/api/src/app";
 import { InteractionFrameProxyTransport } from "../../apps/api/src/interaction-frame-proxy";
+import { hostAddressFromContainers } from "./docker-host";
 
 const image = process.env.OPENGENI_BROWSER_CANARY_IMAGE?.trim() ?? "";
 const engine = process.env.OPENGENI_BROWSER_CANARY_ENGINE?.trim() || "chromium";
@@ -94,7 +95,7 @@ describe("BrowserSession API Docker canary", () => {
         deleteScheduledTaskSchedule: async () => undefined,
         triggerScheduledTask: async () => undefined,
       } as unknown as SessionWorkflowClient;
-      const storageFixture = createLiveStorageFixture();
+      const storageFixture = createLiveStorageFixture(await hostAddressFromContainers());
       const app = createApp({
         settings,
         db: client.db,
@@ -496,7 +497,7 @@ async function readContainerDiagnostics(containerId: string): Promise<string | n
   return output ? `BrowserSession placement logs:\n${output}` : null;
 }
 
-function createLiveStorageFixture() {
+function createLiveStorageFixture(hostAddress: string) {
   const downloadBytes = Buffer.from("deterministic workspace download\n", "utf8");
   const objects = new Map<
     string,
@@ -545,7 +546,7 @@ function createLiveStorageFixture() {
       return new Response(null, { status: 405 });
     },
   });
-  const containerBaseUrl = `http://host.docker.internal:${server.port}`;
+  const containerBaseUrl = `http://${hostAddress}:${server.port}`;
   const objectUrl = (key: string, authority: "get" | "put") =>
     `${containerBaseUrl}/objects/${encodeURIComponent(key)}?authority=${authority}`;
   const storage: ObjectStorage = {
