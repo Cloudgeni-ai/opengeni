@@ -382,7 +382,10 @@ async function releaseMemory(): Promise<void> {
 }
 
 function isOutOfMemory(error: unknown): boolean {
-  return error instanceof RangeError && /out of memory/i.test(error.message);
+  if (!(error instanceof Error)) return false;
+  if (error instanceof RangeError && /out of memory/i.test(error.message)) return true;
+  // The codecs wrap the errors of their libraries.
+  return isOutOfMemory(error.cause);
 }
 
 function projectModality<T>(project: () => T): T {
