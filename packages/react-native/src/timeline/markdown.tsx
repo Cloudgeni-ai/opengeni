@@ -1058,7 +1058,14 @@ function TrimmedMarkdown({
   const shown = useMountedSegments(segments);
   const styles = useMemo(() => {
     const base = webMarkdownStyles(theme, tone);
-    return textStyle ? { ...base, body: { ...base.body, ...textStyle } } : base;
+    if (!textStyle) return base;
+    // Code never stands larger than the words around it.
+    const code = Math.min(theme.size.sm, textStyle.fontSize ?? theme.size.sm);
+    return {
+      ...base,
+      body: { ...base.body, ...textStyle },
+      code_inline: { ...base.code_inline, fontSize: code },
+    };
   }, [theme, tone, textStyle]);
   const rules = useMemo(
     () => withStableKeys(webRules(theme, tone, onCopy, media)),

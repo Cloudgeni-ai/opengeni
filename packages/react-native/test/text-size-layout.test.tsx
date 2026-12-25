@@ -177,6 +177,8 @@ const { textLayoutMode } = await import("../src/timeline/theme");
 const { OpenGeniMessagesProvider } = await import("@opengeni/react/messages");
 const { ActivityDisclosure } = await import("../src/timeline/primitives");
 const { ActivityRow } = await import("../src/timeline/activity");
+const { QuestionMarkdownContext, QuestionText } =
+  await import("../src/timeline/decisions/messages");
 const { MessageFooter } = await import("../src/timeline/message-footer");
 const { CollapsibleUserText, USER_MESSAGE_COLLAPSED_PX } =
   await import("../src/timeline/collapsible-user-text");
@@ -201,6 +203,38 @@ function levelControl(model: string) {
     onLatencyModeChange: () => {},
   });
 }
+
+test("a question's heading with Markdown stops growing where a plain one does", async () => {
+  const sizeAt = async (scale: number, maxFontSizeMultiplier?: number) => {
+    fontScale = scale;
+    let given: { fontSize?: number; lineHeight?: number } | undefined;
+    const view = await renderComponent(
+      createElement(
+        QuestionMarkdownContext.Provider,
+        {
+          value: (text, { textStyle }) => {
+            given = textStyle as typeof given;
+            return text;
+          },
+        },
+        createElement(QuestionText, {
+          text: "Delete `old-branch`?",
+          tone: "body",
+          style: { fontSize: 20, lineHeight: 26 },
+          ...(maxFontSizeMultiplier ? { maxFontSizeMultiplier } : {}),
+        }),
+      ),
+    );
+    await view.unmount();
+    fontScale = 1;
+    return [given!.fontSize! * scale, given!.lineHeight! * scale];
+  };
+  expect(await sizeAt(1, 2)).toEqual([20, 26]);
+  expect(await sizeAt(1.5, 2)).toEqual([30, 39]);
+  expect(await sizeAt(4, 2)).toEqual([40, 52]);
+  // Anything but a heading follows the phone's size all the way.
+  expect(await sizeAt(4)).toEqual([80, 104]);
+});
 
 test("the level marks grow with the text size", async () => {
   for (const scale of [1, AX5]) {

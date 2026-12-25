@@ -1,6 +1,7 @@
-import { Pressable, Text, type ViewStyle } from "react-native";
+import { Pressable, type ViewStyle } from "react-native";
 import { Icon, type NativeIconName } from "./icon";
-import { fontStyle, useNativeTimelineTheme } from "./theme";
+import { CARD_CONTROL_MAX_FONT_SCALE, fontStyle, useNativeTimelineTheme } from "./theme";
+import { WholeWordText } from "./whole-word-text";
 
 /** A 48 pt button of the card. Two share a line; long labels wrap inside. */
 export function CardButton(props: {
@@ -40,9 +41,15 @@ export function CardButton(props: {
       ]}
     >
       {props.icon ? (
-        <Icon name={props.icon} size={16} color={c["fg-muted"]} scaleWithText={1.5} />
+        <Icon
+          name={props.icon}
+          size={16}
+          color={c["fg-muted"]}
+          scaleWithText={CARD_CONTROL_MAX_FONT_SCALE}
+        />
       ) : null}
-      <Text
+      <WholeWordText
+        maxFontSizeMultiplier={CARD_CONTROL_MAX_FONT_SCALE}
         style={{
           ...fontStyle(theme, 500),
           flexShrink: 1,
@@ -53,7 +60,7 @@ export function CardButton(props: {
         }}
       >
         {props.label}
-      </Text>
+      </WholeWordText>
     </Pressable>
   );
 }
