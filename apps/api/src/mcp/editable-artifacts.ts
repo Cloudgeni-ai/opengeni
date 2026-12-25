@@ -15,7 +15,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { RequestHandlerExtra } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import type { ServerNotification, ServerRequest } from "@modelcontextprotocol/sdk/types.js";
 import * as z from "zod/v4";
-
+import type { EditableArtifactImportFormulaValues } from "@opengeni/contracts/editable-artifacts";
 import type { ApiRouteDeps } from "@opengeni/core";
 import { postgresEditableArtifactAudiences } from "../editable-artifact-audience";
 import { editableArtifactActorForGrant } from "../routes/editable-artifacts";
@@ -239,7 +239,11 @@ export function registerEditableArtifactAgentTools(
     async ({ fileId, modality, title }, extra) => {
       const invocation = context("editable_artifact_import", extra);
       await input.authorize();
-      const { importLeftOut, ...artifact } = await application().import({
+      const {
+        importLeftOut = [],
+        importFormulaValues,
+        ...artifact
+      } = await application().import({
         ...invocation,
         idempotencyKey: editableArtifactClientTransactionId(invocation.operationKey),
         fileId,
@@ -249,7 +253,6 @@ export function registerEditableArtifactAgentTools(
         signal: extra.signal,
       });
       const result = jsonResult(artifact);
-      if (!importLeftOut) return result;
       const lost = importLeftOut.filter((kind) => kind !== "hidden_state");
       const kinds = lost.map((kind) => kind.replaceAll("_", " ")).join(", ");
       const sentences = [
@@ -260,7 +263,9 @@ export function registerEditableArtifactAgentTools(
         ...(lost.length < importLeftOut.length
           ? ["Hidden rows, columns and sheets are now visible."]
           : []),
+        ...(importFormulaValues ? formulaValueSentences(importFormulaValues) : []),
       ];
+      if (sentences.length === 0) return result;
       return {
         ...result,
         content: [
@@ -459,6 +464,24 @@ function jsonResult(value: unknown) {
     content: [{ type: "text" as const, text: JSON.stringify(structuredContent) }],
     structuredContent,
   };
+}
+
+/** Cell names hold sheet names from the file, so they are quoted as data. */
+function formulaValueSentences({ saved, empty }: EditableArtifactImportFormulaValues): string[] {
+  const list = ({ cells, more }: EditableArtifactImportFormulaValues["saved"]) =>
+    `${JSON.stringify(cells)}${more > 0 ? ` and ${more} more cells` : ""}`;
+  return [
+    ...(saved.cells.length > 0
+      ? [
+          `These cells hold the value saved in the file in place of a formula and do not recalculate: ${list(saved)}.`,
+        ]
+      : []),
+    ...(empty.cells.length > 0
+      ? [
+          `These cells had a formula with no saved value in the file, so they are empty: ${list(empty)}.`,
+        ]
+      : []),
+  ];
 }
 
 function jsonValue(value: unknown): unknown {

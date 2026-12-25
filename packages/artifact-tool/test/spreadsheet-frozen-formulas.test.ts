@@ -40,7 +40,10 @@ describe("formulas an editable workbook cannot hold", () => {
       await xlsx(
         [
           row(1, '<c r="A1"><v>2</v></c><c r="B1"><f>A1*2</f><v>4</v></c>'),
-          row(2, '<c r="A2"><f>VLOOKUP(1,A1:B1,2)</f><v>7</v></c><c r="B2"><f>A2+1</f><v>8</v></c>'),
+          row(
+            2,
+            '<c r="A2"><f>VLOOKUP(1,A1:B1,2)</f><v>7</v></c><c r="B2"><f>A2+1</f><v>8</v></c>',
+          ),
           row(3, '<c r="A3"><f>SUMIF(A1:A1,"&gt;1")</f><v>0</v></c>'),
           row(4, '<c r="A4" t="b"><f>ISBLANK(A1)</f><v>0</v></c>'),
           row(5, '<c r="A5" t="e"><f>VLOOKUP(9,A1:B1,2,FALSE)</f><v>#N/A</v></c>'),
@@ -123,7 +126,10 @@ describe("formulas an editable workbook cannot hold", () => {
             '<c r="A3"><f t="shared" si="0"/><v>6</v></c><c r="C3"><f t="shared" si="1"/><v>3</v></c>',
           ),
           row(4, '<c r="D4"><f t="array" ref="D4:D5">TRANSPOSE(A1:B1)</f><v>5</v></c>'),
-          row(5, '<c r="D5"><v>6</v></c><c r="E5"><f t="dataTable" ref="E5:E5" r1="A1"/><v>9</v></c>'),
+          row(
+            5,
+            '<c r="D5"><v>6</v></c><c r="E5"><f t="dataTable" ref="E5:E5" r1="A1"/><v>9</v></c>',
+          ),
         ].join(""),
       ),
     );

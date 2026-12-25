@@ -1,3 +1,4 @@
+import type { EditableArtifactImportFormulaValues } from "@opengeni/contracts/editable-artifacts";
 import { sql } from "drizzle-orm";
 import { type Database, rawRows, withRlsContext } from "../database";
 import {
@@ -54,7 +55,12 @@ import {
   loadSnapshotMetadata,
   loadUndoBasis,
 } from "./loading";
-import { artifactFromRow, creationReceiptFromRow, outboxFromRow } from "./records";
+import {
+  artifactFromRow,
+  creationReceiptFromRow,
+  importNoticeColumn,
+  outboxFromRow,
+} from "./records";
 import type { ArtifactRow, CreationReceiptRow, OutboxRow } from "./rows";
 import type {
   AdvancePersistedEditableArtifactAuthorizationRevisionResult,
@@ -174,6 +180,8 @@ export class PostgresEditableArtifactStore {
       mimeType: string;
       /** Kinds of content the import left out, kept with the artifact. */
       leftOut?: readonly string[];
+      /** Cells whose formula this copy does not hold, kept with the artifact. */
+      formulaValues?: EditableArtifactImportFormulaValues;
     }>;
     outbox: PersistedEditableArtifactLiveOutboxRecord;
   }): Promise<CreatePersistedEditableArtifactStoreResult> {
@@ -213,6 +221,7 @@ export class PostgresEditableArtifactStore {
     const originalImport = input.originalImport
       ? validateOriginalImport(input.originalImport, modality)
       : null;
+    const importNotice = importNoticeColumn(originalImport);
     const outbox = cloneOutbox(input.outbox);
     const createdAtIso = genesisSnapshot.publishedAt;
     const commonCandidateArtifact = {
@@ -354,7 +363,7 @@ export class PostgresEditableArtifactStore {
               }::jsonb,
               ${genesisSnapshot.stateHash}, ${genesisSnapshot.snapshotId},
               ${createdBySubjectId}, ${audience.visibility}, ${audience.ownerSubjectId},
-              ${originalImport?.leftOut ? json(originalImport.leftOut) : sql`null`}::jsonb,
+              ${importNotice ? json(importNotice) : sql`null`}::jsonb,
               ${createdAtIso}, ${createdAtIso}
             )`);
           await tx.execute(sql`
