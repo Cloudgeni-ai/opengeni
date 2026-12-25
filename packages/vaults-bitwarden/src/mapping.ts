@@ -652,12 +652,12 @@ export function createPasskeyRequest(
   organizationId: string | null,
   encryptedFor: string,
 ): Json {
-  const { passkey, name, websites } = input;
+  const { passkey, name } = input;
   const body = createRequest(
     {
       type: "login",
       name,
-      websites,
+      websites: input.websites,
       fields: passkey.userName ? [{ name: "username", kind: "text", value: passkey.userName }] : [],
     },
     key,

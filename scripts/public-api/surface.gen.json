@@ -29707,7 +29707,8 @@
         "$.leasedUntil": "string! null",
         "$.rpId": "string!",
         "$.signCount": "integer!",
-        "$.userName": "string! null"
+        "$.userName": "string! null",
+        "$.whyHere": "string?"
       }
     },
     "PastedTextInfo": {
