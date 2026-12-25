@@ -326,7 +326,7 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
 
       // Unreachable, unavailable here or read-only: refused, and saved nowhere else.
       const text = (reason: string) =>
-        `New secrets are saved in Two, which this person chose, and it can't be used now: ${reason}. Nothing was saved. Try again later, or ask the person before saving somewhere else with \`vault\`.`;
+        `New secrets are saved in Two, which this person chose, and it can't be used now: ${reason}. Nothing was saved. If everyone in this workspace may use it, save it with \`saveTo: "workspace"\`. Otherwise try again later, or ask the person before saving somewhere else with \`vault\`.`;
       writeFails = new VaultProviderError("provider_unavailable", "The server did not answer.");
       expect(await refusal(save("Lost"))).toEqual({
         code: "provider_unavailable",

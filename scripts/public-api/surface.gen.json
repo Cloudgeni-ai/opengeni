@@ -29714,7 +29714,8 @@
         "$.leasedUntil": "string! null",
         "$.rpId": "string!",
         "$.signCount": "integer!",
-        "$.userName": "string! null"
+        "$.userName": "string! null",
+        "$.whyHere": "string?"
       }
     },
     "PastedTextInfo": {
@@ -35797,6 +35798,10 @@
       ],
       "shape": {
         "$": "object",
+        "$.apps": "array?",
+        "$.apps[]": "object",
+        "$.apps[].appId": "string!",
+        "$.apps[].pinned": "boolean!",
         "$.hidden": "array!",
         "$.hidden[]": "object",
         "$.hidden[].item": "ref(ResolvedSidebarItem)!",
@@ -40775,6 +40780,7 @@
         "$.description": "string! null",
         "$.id": "string!",
         "$.ownerSubjectId": "string! null",
+        "$.pinned": "boolean?",
         "$.slug": "string!",
         "$.status": "ref(TaskNoteStatus)!",
         "$.title": "string!",
@@ -49656,6 +49662,7 @@
       "SessionDisplayStatus": "type",
       "sessionStatusItemDisplayStatus": "value",
       "SessionStatusTone": "type",
+      "ShownLearningRefusal": "type",
       "STARTUP_WAIT_TITLES": "value",
       "startupDuration": "value",
       "startupPhaseTitle": "value",

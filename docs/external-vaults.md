@@ -69,8 +69,11 @@ precisely what it is:
   "ed25519"}` or `"rsa4096"`) on the `private key` field makes a new key pair
   inside Opengeni; only the public key and fingerprint ever reach the agent.
 - **Passkeys** are fully usable in hosted vaults, where Opengeni holds the
-  private key and signs for agents' browsers; a passkey an agent registers is
-  always saved there. A passkey held in a connected password manager is
+  private key and signs for agents' browsers. A passkey an agent registers is
+  saved there, or in the connected vault the person chose for new secrets when
+  that is Bitwarden or Vaultwarden
+  ([Saving passkeys](#saving-passkeys-in-a-password-manager)). A passkey held
+  in a connected password manager is
   usable too wherever the provider gives API clients its key: a Bitwarden or
   Vaultwarden login with a passkey, a Keeper login record with a passkey, a
   Proton Pass login with a passkey. The mirror keeps only which items hold a
@@ -89,8 +92,9 @@ precisely what it is:
   Browser imports preserve per-credential backup eligibility (BE) and backup
   state (BS) when supplied. Bitwarden/Vaultwarden and Proton Pass credentials
   use BE=true and BS=true, matching their authenticators; a false BE on an imported
-  assertion can be rejected even when its signature is correct. Hosted
-  registrations retain the flags Chromium reported. Older hosted items and
+  assertion can be rejected even when its signature is correct. New
+  registrations in an agent's browser are backed up (BE and BS true), as in a
+  password manager; hosted items retain the flags the browser reported. Older hosted items and
   providers that do not supply flags retain the existing false defaults; do
   not change all authenticators to backed-up credentials, because a relying
   party requires BE to match the original registration.
@@ -110,6 +114,41 @@ precisely what it is:
   `details.allowedItemTypes`. A provider that can store the type but not one
   of its fields (a Proton Pass identity has no `title`) refuses the write
   with the reason before anything is saved.
+
+### Saving passkeys in a password manager
+
+A passkey saved in Bitwarden or Vaultwarden is an ordinary Bitwarden passkey:
+it also signs in from Bitwarden's own apps and browser extension.
+
+- **New ones.** With such a vault chosen under
+  [Where new secrets go](secrets.md#agent-tools), a passkey registered in
+  an agent's browser is added to the only login for the same site and account,
+  if that login has no passkey yet and doesn't need approval before each use,
+  else to a new login. It is saved in the person's Private vault first, and
+  archived there only after it has been read back from the chosen vault. If that
+  vault refuses it or can't be reached, it stays in Private with the reason. If
+  the turn ends halfway, it can be in both places; **Move** then puts that right.
+- **Existing ones.** **Move** takes a passkey from an Opengeni vault to a
+  connected one with the same credential ID, user handle and sign count. The
+  original is archived only after the copy has been read back. A passkey can't
+  be copied, since two copies would count their sign-ins apart.
+- **Only P-256 keys.** Bitwarden holds no other kind. Agents' browsers offer a
+  site that kind first; a passkey of another kind stays in Opengeni.
+- **Backup flags.** Bitwarden's apps report every passkey as backed up.
+  Opengeni marks a moved passkey that was registered as not backed up, and
+  keeps signing with the original flags. A site that checks them can still
+  refuse that passkey from Bitwarden's own apps; register a new one there.
+
+| Provider | Saving passkeys |
+|---|---|
+| Bitwarden, Vaultwarden | Yes, in a vault where Opengeni can add and change logins. |
+| Keeper | No. Opengeni reads passkeys and raises their counts, but writing new ones is not verified. |
+| Proton Pass | No. Its CLI can't add a passkey to an item. |
+| 1Password | No. Its SDK does not expose passkeys. |
+
+With the providers that can't, new passkeys stay in Opengeni's own vaults.
+
+### What each provider creates
 
 | Provider | Created as its own kind | Notes |
 |---|---|---|
@@ -577,6 +616,8 @@ deliberate sync checks the provider again.
 Copying requires the destination to support the item's type and fields.
 A connected destination does not get the item's expiry date or chosen primary
 field; those stay with the original.
+A passkey item only moves, and only to a vault that
+[saves passkeys](#saving-passkeys-in-a-password-manager).
 Moving also requires recoverable removal at the source. These operations
 are not a transaction across providers. For a versioned connected source,
 Opengeni first checks that its synced field list matches the provider's current
@@ -671,10 +712,12 @@ unknown connection into one shared tenant.
 The source-level receiver examples and tests live in
 `packages/sdk/test/external-vault-receiver.test.ts`.
 
-The native secret ask card still saves atomically to hosted vaults only. A
-host can collect a secret in its own UI and then expose the resulting item
-through its vault provider. This first wave does not turn the ask card into
-a distributed remote write transaction.
+The native secret ask card saves to hosted vaults, or for Only me to the
+connected vault the person chose for new secrets
+([Where new secrets go](secrets.md#agent-tools)). A host can collect a secret
+in its own UI and then expose the resulting item through its vault provider.
+An answer written to a connected vault takes no part in Opengeni's
+transaction.
 
 ## Renewable run credentials stay separate
 

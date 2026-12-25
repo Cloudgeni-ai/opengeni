@@ -1,15 +1,16 @@
 import {
-  ArchiveIcon,
   CopyIcon,
   LinkIcon,
   Maximize2Icon,
   MoreHorizontalIcon,
   PinIcon,
+  PinOffIcon,
   RefreshCwIcon,
   Settings2Icon,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useArtifactLabels } from "../../../components/artifacts/artifact-chrome";
+import { userErrorText } from "../../../ui/api-error";
 import { Button } from "../../../ui/button";
 import {
   ContextMenu,
@@ -21,11 +22,13 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../../../ui/dropdown-menu";
+import { useAppContext } from "../../app-context";
+import { updatePin } from "../../lib/app-pins";
 import { Link } from "../../lib/navigation";
-import { useSiteSidebarActions } from "../../lib/site-sidebar-bridge";
+import { hasWorkspacePermission } from "../../lib/permissions";
+import { toast } from "../../lib/toast";
 import { useSiteActions } from "./site-actions";
 
 /** Right-click the Site's title: copy it or the Site's address. */
@@ -71,21 +74,57 @@ export function useSiteFullScreen(active: boolean) {
   return { fullScreen, setFullScreen, triggerRef };
 }
 
+/**
+ * The app's one pin, as in Apps: null for someone who can't publish, or while
+ * it isn't known whether the app is pinned (`pinned` undefined).
+ */
+export function useAppPin(
+  workspaceId: string,
+  appId: string,
+  pinned: boolean | undefined,
+): { pinned: boolean; busy: boolean; toggle: () => void } | null {
+  const { client, accessContext } = useAppContext();
+  const [busy, setBusy] = useState(false);
+  if (
+    pinned === undefined ||
+    !hasWorkspacePermission(accessContext, workspaceId, "artifacts:publish")
+  )
+    return null;
+  const toggle = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await updatePin(client, workspaceId, { kind: "site", id: appId }, !pinned);
+      toast(pinned ? "App unpinned" : "App pinned");
+    } catch (error) {
+      toast.error(pinned ? "Couldn't unpin app" : "Couldn't pin app", {
+        description: userErrorText(error),
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { pinned, busy, toggle: () => void toggle() };
+}
+
 export function SiteActionsMenu({
   workspaceId,
   origin,
+  pinned,
   hasVersion,
   onReload,
   screen,
 }: {
   workspaceId: string;
   origin: { siteId: string; title: string };
+  /** The app's pin as last read; undefined leaves Pin out. */
+  pinned: boolean | undefined;
   hasVersion: boolean;
   onReload: () => void;
   screen: ReturnType<typeof useSiteFullScreen>;
 }) {
   const site = useSiteActions(workspaceId, origin, { hasVersion });
-  const sidebar = useSiteSidebarActions(workspaceId, origin);
+  const pin = useAppPin(workspaceId, origin.siteId, pinned);
   const labels = useArtifactLabels();
   return (
     <span data-site-actions-root="" className="contents">
@@ -115,10 +154,10 @@ export function SiteActionsMenu({
             <RefreshCwIcon aria-hidden="true" />
             {labels.reloadSite}
           </DropdownMenuItem>
-          {sidebar ? (
-            <DropdownMenuItem onSelect={sidebar.togglePin}>
-              <PinIcon aria-hidden="true" className={sidebar.pinned ? "fill-current" : undefined} />
-              {sidebar.pinned ? "Unpin" : "Pin"}
+          {pin ? (
+            <DropdownMenuItem disabled={pin.busy} onSelect={pin.toggle}>
+              {pin.pinned ? <PinOffIcon aria-hidden="true" /> : <PinIcon aria-hidden="true" />}
+              {pin.pinned ? "Unpin" : "Pin"}
             </DropdownMenuItem>
           ) : null}
           <DropdownMenuItem asChild>
@@ -127,15 +166,6 @@ export function SiteActionsMenu({
               Settings
             </Link>
           </DropdownMenuItem>
-          {sidebar ? (
-            <>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={sidebar.archive}>
-                <ArchiveIcon aria-hidden="true" />
-                Archive
-              </DropdownMenuItem>
-            </>
-          ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
     </span>

@@ -16,11 +16,13 @@ import { inspectContentTypeTag } from "./content-types";
 import { parseIsoDate } from "./iso-date";
 import { detectOpaqueXmlFeature } from "./opaque-features";
 import { assertSafeFormula, securityError } from "./package-parts";
+import { type TextSpan, isReadableRule, xmlForReader } from "./reader-xml";
 import { inspectRelationshipTag } from "./relationships";
 import {
   type LegacyCommentRecord,
   type MisreadValue,
   UNSUPPORTED_FORMULAS,
+  UNSUPPORTED_INPUT_RULES,
   type XmlInspection,
   localAttributes,
 } from "./xml-inspection";
@@ -33,6 +35,17 @@ const FORMULA_ELEMENTS = new Set([
   "definedName",
   "calculatedColumnFormula",
   "totalsRowFormula",
+]);
+
+/** What ExcelJS reads inside each element of a sheet's data. Anything else ends its parent early. */
+const READ_CHILDREN: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["sheetData", new Set(["row"])],
+  ["row", new Set(["c"])],
+  ["c", new Set(["f", "v", "is", "t", "r"])],
+  ["is", new Set(["t", "r"])],
+  ["f", new Set<string>()],
+  ["v", new Set<string>()],
+  ["t", new Set<string>()],
 ]);
 
 const PLAIN_SHEET = String.raw`(?:'(?:[^'[\]|:*?/\\]|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!`;
@@ -92,7 +105,21 @@ export function inspectXml(
   const relationshipIds = new Set<string>();
   const relationshipTags: Array<ReadonlyMap<string, string>> = [];
   const stack: string[] = [];
+  /** The same elements, with their prefixes. */
+  const names: string[] = [];
   const isWorksheet = /^xl\/worksheets\/[^/]+\.xml$/i.test(entryName);
+  const isSharedStrings = /^xl\/sharedStrings\.xml$/i.test(entryName);
+  /** The depth of the innermost open element of the sheet's data that ExcelJS reads by name. */
+  let readDepth = 0;
+  let readParent = "";
+  /** Elements to leave out of what ExcelJS reads, in order. */
+  const omitted: TextSpan[] = [];
+  /** An open element of the sheet's data that is left out. */
+  let skipped: { start: number; name: string; depth: number } | null = null;
+  let rule: { start: number; name: string; type: string; operands: (string | null)[] } | null =
+    null;
+  let hasCdata = false;
+  let hasSheetData = false;
   // ExcelJS reads the unprefixed rows and cells of a sheet, in this order.
   let rowIndex = -1;
   let cellIndex = -1;
@@ -116,6 +143,17 @@ export function inspectXml(
   let activeComment: LegacyCommentRecord | null = null;
   let failed: unknown;
   const parser = new SaxesParser<{ xmlns: true }>({ xmlns: true });
+  /** Where the tag that was just read starts. A tag cannot contain another `<`. */
+  const tagStart = (): number => xml.lastIndexOf("<", parser.position - 1);
+  const omit = ({ start, name }: { start: number; name: string }): void => {
+    const end = parser.position;
+    if (!xml.startsWith(`<${name}`, start) || xml[end - 1] !== ">") {
+      throw securityError("Worksheet markup is unsupported", "invalid-package", entryName);
+    }
+    // What was left out inside it goes with it.
+    while (omitted.length > 0 && omitted.at(-1)!.start >= start) omitted.pop();
+    omitted.push({ start, end });
+  };
 
   const chargeText = (text: string): void => {
     result.textCharacters += text.length;
@@ -163,7 +201,7 @@ export function inspectXml(
   });
   const readText = (text: string): void => {
     chargeText(text);
-    if (cell?.result != null && stack.at(-1) === "v") cell.result += text;
+    if (!skipped && cell?.result != null && stack.at(-1) === "v") cell.result += text;
   };
   parser.on("text", readText);
   parser.on("cdata", (text) => {
@@ -171,6 +209,7 @@ export function inspectXml(
     if (activeFormula) {
       throw securityError("Spreadsheet formula elements cannot use CDATA", "unsafe-xml", entryName);
     }
+    hasCdata = true;
     readText(text);
   });
   parser.on("opentag", (tag: SaxesTagNS) => {
@@ -207,6 +246,7 @@ export function inspectXml(
       );
     }
     stack.push(localName);
+    names.push(tag.name);
     if (stack.length > limits.xmlDepth) {
       throw securityError(
         `OOXML nesting exceeds the ${limits.xmlDepth} level limit`,
@@ -273,14 +313,65 @@ export function inspectXml(
       activeComment = { cell: formatCellAddress(range), text: "" };
     }
 
-    if (isWorksheet && localName === "sheetData") {
-      rowIndex = -1;
-      misreadValues.clear();
+    // ExcelJS starts over at every element with this name, wherever it is.
+    if (isWorksheet && localName === "worksheet" && stack.length !== 1) {
+      throw securityError("Worksheet markup is unsupported", "invalid-package", entryName);
     }
+    if (isWorksheet && localName === "sheetData") {
+      // ExcelJS reads one anywhere, and the last one it reads replaces the others.
+      if (tag.name !== "sheetData" || stack.length !== 2 || hasSheetData) {
+        throw securityError(
+          "Spreadsheet cells are stored in an unsupported form",
+          "invalid-package",
+          entryName,
+        );
+      }
+      hasSheetData = true;
+    }
+    if (isWorksheet && (skipped || (readDepth > 0 && stack.length > readDepth + 1))) {
+      // In rich text, ExcelJS ends the text at an inner run and loses what follows.
+      if (localName === "row" || localName === "c" || (!skipped && tag.name === "r")) {
+        throw securityError(
+          "Spreadsheet cells are inside unsupported markup",
+          "invalid-package",
+          entryName,
+        );
+      }
+    } else if (isWorksheet && readDepth === 0) {
+      if (tag.name === "sheetData") {
+        readDepth = stack.length;
+        readParent = tag.name;
+      }
+    } else if (isWorksheet && stack.length === readDepth + 1) {
+      const children = READ_CHILDREN.get(readParent)!;
+      if (children.has(tag.name)) {
+        // Rich text has a reader of its own.
+        if (tag.name !== "r") {
+          readDepth = stack.length;
+          readParent = tag.name;
+        }
+      } else if (
+        children.size === 0 ||
+        children.has(localName) ||
+        localName === "row" ||
+        localName === "c"
+      ) {
+        throw securityError(
+          "Spreadsheet cells contain unsupported markup",
+          "invalid-package",
+          entryName,
+        );
+      } else {
+        skipped = { start: tagStart(), name: tag.name, depth: stack.length };
+        features.add("worksheet-extensions");
+      }
+    }
+    /** Whether ExcelJS reads this element as one of the sheet's rows or cells. */
+    const isRead = isWorksheet && !skipped && readDepth > 0 && stack.length === readDepth;
     if (isWorksheet && localName === "row") {
       cellColumn = 0;
       rowNumber = assertWorksheetIndex(attributes.get("r"), EXCEL_MAX_ROWS, "row", entryName);
-      if (tag.prefix === "") {
+      if (isRead) {
         rowIndex += 1;
         cellIndex = -1;
       }
@@ -312,7 +403,6 @@ export function inspectXml(
         result.worksheetColumns,
         Math.min(cellColumn, EXCEL_MAX_COLUMNS),
       );
-      const isRead = tag.prefix === "";
       if (isRead) cellIndex += 1;
       cell = {
         key: isRead ? `${rowIndex}:${cellIndex}` : null,
@@ -325,8 +415,8 @@ export function inspectXml(
         result: null,
       };
     }
-    if (cell && localName === "v") cell.result ??= "";
-    if (cell && localName === "f") {
+    if (cell && !skipped && localName === "v") cell.result ??= "";
+    if (cell && !skipped && localName === "f") {
       // ExcelJS joins them into one formula, which was not checked.
       if (cell.hasFormula) {
         throw securityError(
@@ -381,9 +471,18 @@ export function inspectXml(
           "data validations",
           entryName,
         );
+        if (rule) {
+          throw securityError("Data validations cannot be nested", "invalid-package", entryName);
+        }
+        rule = {
+          start: tagStart(),
+          name: tag.name,
+          type: attributes.get("type") ?? "",
+          operands: [],
+        };
       }
     }
-    if (/^xl\/sharedStrings\.xml$/i.test(entryName) && localName === "si") {
+    if (isSharedStrings && localName === "si") {
       result.sharedStrings += 1;
       if (result.sharedStrings > limits.sharedStrings) {
         throw securityError(
@@ -465,6 +564,7 @@ export function inspectXml(
     }
   });
   parser.on("closetag", (tag: SaxesTagNS) => {
+    if (rule && activeFormula) rule.operands.push(tag.prefix === "" ? activeFormula.text : null);
     if (activeFormula && activeFormula.name === tag.local) {
       const formula = activeFormula.text.trim();
       const isCellFormula = cell !== null && tag.local === "f" && stack.at(-2) === "c";
@@ -490,6 +590,21 @@ export function inspectXml(
       }
       if (cell && isCellFormula && !supported) cell.frozen = true;
       activeFormula = null;
+    }
+    if (rule && tag.name === rule.name) {
+      if (!isReadableRule(rule.type, rule.operands)) {
+        omit(rule);
+        features.add(UNSUPPORTED_INPUT_RULES);
+      }
+      rule = null;
+    }
+    if (skipped && stack.length === skipped.depth) {
+      omit(skipped);
+      skipped = null;
+    } else if (!skipped && readDepth > 0 && stack.length === readDepth) {
+      const isRoot = tag.name === "sheetData";
+      readDepth = isRoot ? 0 : readDepth - 1;
+      readParent = isRoot ? "" : names.at(-2)!;
     }
     if (cell && tag.local === "c") {
       const { key, type, frozen } = cell;
@@ -522,6 +637,7 @@ export function inspectXml(
       activeComment = null;
     }
     stack.pop();
+    names.pop();
   });
   parser.on("error", (error: Error) => {
     failed = securityError(`OOXML is malformed (${error.message})`, "unsafe-xml", entryName);
@@ -546,6 +662,9 @@ export function inspectXml(
   );
   result.opaqueFeatures = [...features].sort();
   result.misreadValues = misreadValues;
+  if (omitted.length > 0 || (hasCdata && (isWorksheet || isSharedStrings))) {
+    result.readerXml = xmlForReader(xml, omitted);
+  }
   return result;
 }
 
@@ -685,6 +804,7 @@ const ACTIVE_ELEMENTS: ReadonlySet<string> = new Set([
   "connections",
   "queryTable",
   "webExtension",
+  "macrosheet",
 ]);
 
 function rejectActiveXmlElement(

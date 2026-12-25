@@ -6,6 +6,7 @@ import * as z4 from "zod/v4";
 import type { OrganizationActionContext } from "../organization-mcp/caller";
 import { runOrganizationAction } from "../organization-mcp/run";
 import type { SessionAdminReach } from "./session-admin-access-tools";
+import { isRefusalHttpStatus, markToolRefusal } from "./tool-refusal";
 import {
   otherWorkspaceContentRefusal,
   type OtherWorkspaceContentFlow,
@@ -107,9 +108,12 @@ export async function personWithFullAccess(
   return { refused: ((await reach.sessionHasFullAccess()) ? notThisTurn : ended)(what) };
 }
 
-function refusal(message: string): CallToolResult {
+function failure(message: string): CallToolResult {
   return { content: [{ type: "text", text: message }], isError: true };
 }
+
+/** The call asks for what this turn or its person may not reach; not a fault. */
+const refusal = (message: string): CallToolResult => markToolRefusal(failure(message));
 
 /**
  * Explains a not-found-or-denied answer about a chat in this workspace without
@@ -209,7 +213,7 @@ export async function reachSessionInOtherWorkspace(input: {
       arguments: input.arguments,
     },
   });
-  if ("refused" in outcome) return outcome.refused;
+  if ("refused" in outcome) return markToolRefusal(outcome.refused);
   const { response } = outcome;
   // A wait can outlast a setting change: nothing comes back once it refuses.
   const refusedAfter = await otherWorkspaceContentRefusal(input.db, contentFlow, "after");
@@ -226,14 +230,13 @@ export async function reachSessionInOtherWorkspace(input: {
     if (response.status === 401 || response.status === 403 || response.status === 404)
       return refusal(notReachable);
     if (response.status >= 500)
-      return refusal("That workspace is temporarily unavailable — retry.");
+      return failure("That workspace is temporarily unavailable — retry.");
     const message = typeof body?.error?.message === "string" ? body.error.message : null;
-    return refusal(
-      `That workspace refused the request (${response.status})${message ? `: ${message}` : "."}`,
-    );
+    const text = `That workspace refused the request (${response.status})${message ? `: ${message}` : "."}`;
+    return isRefusalHttpStatus(response.status) ? refusal(text) : failure(text);
   }
   const parsed = ToolGatewayInvokeResponse.safeParse(await response.json().catch(() => null));
-  if (!parsed.success) return refusal("That workspace is temporarily unavailable — retry.");
+  if (!parsed.success) return failure("That workspace is temporarily unavailable — retry.");
   const result = parsed.data.result;
   if (result.isError && isDenial(result)) return refusal(notReachable);
   const content: CallToolResult["content"] = [];

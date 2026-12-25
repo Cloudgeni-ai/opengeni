@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { randomUUID } from "node:crypto";
+import { createPrivateKey, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type {
@@ -90,7 +90,13 @@ e2e.each(["device-bound", "backed-up", "bitwarden", "legacy-missing-flags"] as c
       const event = only(registered.events, "registered");
       expect(event.origin).toBe(site.url);
       expect(event.credential.rpId).toBe("localhost");
-      expect(event.credential.privateKey.length).toBeGreaterThan(100);
+      // The site lists RS256 first; password managers hold only P-256 keys.
+      const { asymmetricKeyDetails } = createPrivateKey({
+        key: Buffer.from(event.credential.privateKey, "base64"),
+        format: "der",
+        type: "pkcs8",
+      });
+      expect(asymmetricKeyDetails?.namedCurve).toBe("prime256v1");
       expect(event.credential).toMatchObject({
         backupEligibility: backedUp,
         backupState: backedUp,
@@ -489,7 +495,7 @@ type Browser = {
   close(): Promise<void>;
 };
 
-async function launch(label: string, backedUp = false): Promise<Browser> {
+async function launch(label: string, backedUp = true): Promise<Browser> {
   const directory = await mkdtemp(`/tmp/w4cdp-${label}-`);
   const runner = await ManagedBrowserRunner.create({
     profileDirectory: join(directory, "profile"),
@@ -507,9 +513,9 @@ async function launch(label: string, backedUp = false): Promise<Browser> {
     runner,
     focusEmulation: true,
     passkeys,
-    // Simulate a password manager at registration only. The fresh browser's
-    // imports use the production defaults, never these registrar defaults.
-    ...(backedUp
+    // Browsers of earlier releases registered every passkey as not backed up.
+    // A fresh browser's imports always use the production defaults.
+    ...(!backedUp
       ? {
           connect: async (endpoint: string) => {
             const connection = await CdpConnection.connect(endpoint);
@@ -522,8 +528,8 @@ async function launch(label: string, backedUp = false): Promise<Browser> {
                       ...params,
                       options: {
                         ...(params?.options as Record<string, unknown>),
-                        defaultBackupEligibility: true,
-                        defaultBackupState: true,
+                        defaultBackupEligibility: false,
+                        defaultBackupState: false,
                       },
                     }
                   : params,

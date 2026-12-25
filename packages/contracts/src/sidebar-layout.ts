@@ -1886,6 +1886,12 @@ export const SidebarLayoutResponse = /* @__PURE__ */ defineSchema(() =>
      * from before them: read it with readResolvedSidebarOptions.
      */
     options: ResolvedSidebarLayoutOptions.optional(),
+    /**
+     * Each app the items name, with whether the workspace pinned it. Beside
+     * the items, since a live list's entries take no new fields. Absent from
+     * older servers.
+     */
+    apps: z.array(z.object({ appId: z.string().uuid(), pinned: z.boolean() })).optional(),
   }),
 );
 export type SidebarLayoutResponse = z.infer<typeof SidebarLayoutResponse>;

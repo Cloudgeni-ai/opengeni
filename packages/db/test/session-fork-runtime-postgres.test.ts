@@ -72,6 +72,11 @@ test("a fork with a new runtime numbers its events without a gap; a replay write
     source.id,
     ["one", "two", "three"].map((text) => ({ type: "agent.message.completed", payload: { text } })),
   );
+  for (const [position, note] of ["older", null].entries())
+    await shared.admin`insert into session_history_items
+      (account_id, workspace_id, session_id, position, item, image_note)
+      values (${accountId}, ${workspaceId}, ${source.id}, ${position + 1},
+        ${shared.admin.json({ type: "message", role: "user", content: "Look" })}, ${note})`;
   const fork = () =>
     forkSessionContent(client.db, {
       sourceWorkspaceId: workspaceId,
@@ -90,6 +95,8 @@ test("a fork with a new runtime numbers its events without a gap; a replay write
       where session_id = ${sessionId} order by sequence`,
     cursor: await shared.admin`
       select last_sequence::int from session_event_cursors where session_id = ${sessionId}`,
+    history: await shared.admin`select position::int, image_note from session_history_items
+      where session_id = ${sessionId} order by position`,
     rig: await shared.admin`select rig_id, rig_version_id from sessions where id = ${sessionId}`,
   });
 
@@ -101,8 +108,15 @@ test("a fork with a new runtime numbers its events without a gap; a replay write
     [first.runtimeEventId, 2],
   ]);
   expect([...after.cursor]).toEqual([{ last_sequence: 2 }]);
+  expect([...after.history]).toEqual([
+    { position: 1, image_note: "older" },
+    { position: 2, image_note: null },
+  ]);
   expect([...after.rig]).toEqual([{ rig_id: rig.id, rig_version_id: version!.id }]);
 
+  // The source makes room again after the fork; the fork keeps what it has sent.
+  await shared.admin`update session_history_items set image_note = 'older'
+    where session_id = ${source.id}`;
   expect(await fork()).toEqual({ ...first, replay: true });
   expect(await written(first.sessionId)).toEqual(after);
 });

@@ -51,6 +51,7 @@ import {
 import { signInWebViews } from "@/artifact-web-session";
 import { copyText } from "@/clipboard";
 import { NativeMenu, type MenuAction } from "@/native-menu";
+import { refreshSidebarLayout, sidebarLayoutKey } from "@/sidebar-layout";
 import { AppThemeProvider } from "@/theme";
 import { hostedUrl, openOnWeb } from "@/web-links";
 
@@ -162,6 +163,13 @@ function ArtifactViewer() {
           const next = { ...item, pinned };
           setItem(next);
           artifactChanged(client, workspaceId, item, next);
+          // The side menu's Pinned apps follow at once.
+          if (account && item.kind === "site")
+            void refreshSidebarLayout(
+              client,
+              sidebarLayoutKey(account.id, workspaceId),
+              workspaceId,
+            );
           void Haptics.selectionAsync();
           return;
         }
@@ -216,7 +224,7 @@ function ArtifactViewer() {
         }
       }
     },
-    [client, item, setItem, startDownload, url, workspaceId],
+    [account, client, item, setItem, startDownload, url, workspaceId],
   );
   const runAction = useRef(run);
   runAction.current = run;

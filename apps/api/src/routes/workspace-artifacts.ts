@@ -45,6 +45,7 @@ import {
   getWorkspaceArtifact,
   getWorkspaceArtifactContentRef,
   getWorkspaceArtifactCurrent,
+  isAppPinned,
   listWorkspaceArtifacts,
   ChannelNotFoundError,
   ChannelAudienceMismatchError,
@@ -512,18 +513,21 @@ export function registerWorkspaceArtifactRoutes(app: Hono, deps: ApiRouteDeps): 
     const workspaceId = context.req.param("workspaceId");
     const grant = await requireAccessGrant(context, deps, workspaceId, "artifacts:read");
     try {
-      const detail = await getWorkspaceArtifact(
-        deps.db,
-        workspaceId,
-        await siteViewerForGrant(deps.db, grant),
-        artifactId(context),
+      const id = artifactId(context);
+      const [detail, pinned] = await Promise.all([
+        siteViewerForGrant(deps.db, grant).then((viewer) =>
+          getWorkspaceArtifact(deps.db, workspaceId, viewer, id),
+        ),
+        isAppPinned(deps.db, { accountId: grant.accountId, workspaceId }, id),
+      ]);
+      const projected = await projectWorkspaceArtifactDetailProvenance(detail, (sessionId) =>
+        canReadProvenanceSession(deps, grant, sessionId),
       );
       return context.json(
-        WorkspaceArtifactDetailResponse.parse(
-          await projectWorkspaceArtifactDetailProvenance(detail, (sessionId) =>
-            canReadProvenanceSession(deps, grant, sessionId),
-          ),
-        ),
+        WorkspaceArtifactDetailResponse.parse({
+          ...projected,
+          artifact: { ...projected.artifact, pinned },
+        }),
       );
     } catch (error) {
       return workspaceArtifactErrorResponse(context, error);
@@ -537,15 +541,16 @@ export function registerWorkspaceArtifactRoutes(app: Hono, deps: ApiRouteDeps): 
     const workspaceId = context.req.param("workspaceId");
     const grant = await requireAccessGrant(context, deps, workspaceId, "artifacts:read");
     try {
-      const artifact = await getWorkspaceArtifactCurrent(
-        deps.db,
-        workspaceId,
-        await siteViewerForGrant(deps.db, grant),
-        artifactId(context),
-      );
+      const id = artifactId(context);
+      const [artifact, pinned] = await Promise.all([
+        siteViewerForGrant(deps.db, grant).then((viewer) =>
+          getWorkspaceArtifactCurrent(deps.db, workspaceId, viewer, id),
+        ),
+        isAppPinned(deps.db, { accountId: grant.accountId, workspaceId }, id),
+      ]);
       return context.json(
         WorkspaceArtifactCurrentResponse.parse({
-          artifact: redactWorkspaceArtifactProvenance(artifact),
+          artifact: { ...redactWorkspaceArtifactProvenance(artifact), pinned },
         }),
       );
     } catch (error) {

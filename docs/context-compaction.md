@@ -297,22 +297,54 @@ nothing.
 See Anthropic's [preserved thinking](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking).
 
 Both the preflight refusal and a real HTTP 413 before a response stream use the
-same worker-owned recovery. The worker checkpoints the largest complete earlier
-prefix that fits both the summary's token budget and at most half the rejected
-body's bytes (also capped at 24 MB). Fitting uses the same serializer and image
-projection as dispatch, without making inference calls. The complete remaining
-suffix stays verbatim, including unread images and paired tool calls/results;
-cuts never separate signed reasoning from its assistant/tool batch. The durable
-replacement appends that suffix after the checkpoint. Historical tool actions
-are not executed again, and neither a queue entry nor a new turn is created.
+same worker-owned recovery. It rebuilds the request from the durable history
+after each step, in this order:
 
-The exact turn-attempt fence claims one size-recovery allowance in logical-turn
-metadata before requesting the summary. It survives worker restart, attempt
-replacement, and successful checkpointing. A second size refusal is terminal,
-not another automatic summary or replay. An irreducible prefix, empty/failed
+1. **Older images become notes.** Images fill such a request, not text. The rule
+   a turn applies to older tool-result images at its start
+   (`omitOlderHistoryImages`) is applied now, with the same note, and every image
+   of the newest step stays, because the model hasn't seen those results yet.
+   When that rule leaves out no more than the refused request did (fewer than
+   five older images, for example), every older image goes. No text is given up
+   and no summary is requested.
+2. **A newest step too large on its own** keeps its first images and sends a
+   note instead of the ones that don't fit. The note says only that the request
+   was too large, and for `view_image` and `recording_frames` which call shows
+   them. This comes before a checkpoint only for the preflight, whose
+   limit is known, and only when the images of that step alone exceed it.
+3. **A checkpoint** follows when no older image is left to swap. The worker checkpoints
+   the largest complete earlier prefix that fits the summary's token budget and
+   its byte limit: the full 24 MB after the preflight, at most half the rejected
+   body after a real 413, whose limit is unknown. Fitting uses the same
+   serializer and image projection as dispatch, without making inference calls.
+   The complete remaining suffix stays verbatim, including unread images and
+   paired tool calls/results; cuts never separate signed reasoning from its
+   assistant/tool batch. The durable replacement appends that suffix after the
+   checkpoint.
+4. **If the checkpoint is refused, fails or can't be repeated**, unread images of
+   the newest step become notes as in step 2, for a 413 as well.
+
+Historical tool actions are not executed again, and neither a queue entry nor a
+new turn is created.
+
+Notes are stored on the rows (`session_history_items.image_note`: `older` or
+`too_large`) under the exact turn-attempt fence. The stored item keeps its
+image. Every later request, also after a restart or on another worker, reads the
+same rows, so the prefix changes once per swap and only grows after it. A
+checkpoint that keeps a step, a fork, and an archived chat that is restored
+carry the notes with the rows. A note is never taken back, also when a turn's
+own rule would show the image, so a recovery that repeats always ends. A tool
+result with several images is noted whole, so an image already left out never
+comes back. A release from before the column ignores it and sends the images.
+
+A turn can make room as often as it needs, but a new size checkpoint requires a
+model response since the last one. The fence keeps that position in logical-turn
+metadata before requesting the summary, so it survives worker restart, attempt
+replacement and successful checkpointing. When nothing can make room and the
+model has not answered since, the turn ends with
+`anthropic_request_size_recovery_exhausted`. An irreducible prefix, empty/failed
 summary, non-shrinking replacement, cancellation, or stale attempt cannot replace
-active history. Explicit subsequent input or compaction can create a new attempt
-at the task; no automatic retry promises that irreducibly large new input fits.
+active history.
 Portable Claude compaction also uses exact-byte prefix fitting when its normal
 checkpoint would otherwise be too large. Other provider protocols are unchanged.
 
@@ -889,7 +921,8 @@ for a trim. The trimmed checkpoint is rebuilt exactly like
 a summarized one (platform context, the newest requests with shortened copies
 of their replies, attachment catalog), but a fixed model-visible note
 (`TRIMMED_CONTEXT_NOTICE` in `packages/runtime/src/compaction/constants.ts`)
-takes the summary's place. The note carries forward the newest earlier
+takes the summary's place. After a request-size refusal it also keeps the
+newest step, whose tool results the model hasn't seen. The note carries forward the newest earlier
 checkpoint's summary (bounded), the tools the current turn has called so far,
 and the current turn's latest assistant text (bounded). It is marked like a
 summary, so a later compaction reads it as one. No other model is called, so

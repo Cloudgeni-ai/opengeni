@@ -190,14 +190,19 @@ function Close({ onClose }: { onClose: () => void }) {
 export function NoticeLine(props: {
   notice: DecisionCardNotice;
   onClose: () => void;
-  /** Take back what an agent answered for the person; rejects when it couldn't. */
+  /**
+   * Take back what an agent answered for the person; rejects when it couldn't.
+   * Another line, or none, stands here once it was; the same one if they chose not to.
+   */
   onTakeBack: (card: DecisionCard) => Promise<void>;
+  /** Taking it back was tried elsewhere and failed: why, in words. */
+  couldnt?: string | undefined;
 }) {
   const t = useOpenGeniText();
   const onceItStood = useOnceItStood();
   const theme = useNativeTimelineTheme();
   const [taking, setTaking] = useState(false);
-  const [failed, setFailed] = useState("");
+  const [failed, setFailed] = useState(props.couldnt ?? "");
   const forYou = props.notice.kind === "answered_for_you";
   // The person didn't answer it, and another card is on screen by now. On the
   // narrowest phones the answer needs both lines.
@@ -213,10 +218,13 @@ export function NoticeLine(props: {
   }, [failed, onClose, props.notice.kind, taking, title, words]);
   const takeBack = () => {
     setTaking(true);
-    props.onTakeBack(props.notice.card).catch((error: unknown) => {
-      setTaking(false);
-      setFailed(decisionCardCouldntWords("take_back", error, t));
-    });
+    props.onTakeBack(props.notice.card).then(
+      () => setTaking(false),
+      (error: unknown) => {
+        setTaking(false);
+        setFailed(decisionCardCouldntWords("take_back", error, t));
+      },
+    );
   };
   return (
     <View style={{ ...lineStyle(theme), paddingLeft: 12 }}>

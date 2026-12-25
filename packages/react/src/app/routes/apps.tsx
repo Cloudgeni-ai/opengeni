@@ -16,6 +16,7 @@ import { ArtifactLibrary, type ArtifactItemExtras } from "../components/artifact
 import { AvailableApps } from "../components/artifacts/available-apps";
 import { ArtifactSessionPage } from "../components/session/artifact-session-page";
 import { useAppContext } from "../app-context";
+import { updatePin, useAppPinChanges } from "../lib/app-pins";
 import { artifactLibraryFilters, artifactLibrarySearch } from "../lib/artifact-library-navigation";
 import type { ArtifactCatalogFilters } from "../lib/artifact-catalog";
 import { listSearchKey, useListScrollPosition, useListSearch } from "../lib/list-search";
@@ -167,6 +168,11 @@ function AppsPage({
     invalidateArtifactCatalog,
   );
   const canCreate = hasWorkspacePermission(context.accessContext, workspaceId, "sessions:create");
+  useAppPinChanges(workspaceId, async (change) => {
+    catalog.showAppPin(change.appId, change.pinned);
+    invalidateAfterMutation();
+    await catalog.refresh();
+  });
   const canPublish = hasWorkspacePermission(
     context.accessContext,
     workspaceId,
@@ -297,11 +303,7 @@ function AppsPage({
           itemExtras={extras}
           onPin={
             canPublish
-              ? async (item, pinned) => {
-                  await context.client.updateArtifactPin(workspaceId, item.kind, item.id, pinned);
-                  invalidateAfterMutation();
-                  await catalog.refresh();
-                }
+              ? (item, pinned) => updatePin(context.client, workspaceId, item, pinned)
               : undefined
           }
         />

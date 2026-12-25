@@ -310,8 +310,15 @@ function localBounds(
   const compressedSize = view.getUint32(header + 18, true);
   const expandedSize = view.getUint32(header + 22, true);
   const descriptor = (entry.flags & 0x0008) !== 0;
+  // Some writers reserve room for ZIP64 sizes before they know an entry is small. The central
+  // directory then has ordinary sizes, and the reserved ones have to be the same.
+  const reservedZip64 = !descriptor && compressedSize === 0xffffffff && expandedSize === 0xffffffff;
+  if (reservedZip64 && checksum !== entry.checksum) {
+    fail("invalid", "ZIP local and central sizes or checksum disagree", entry.name);
+  }
   if (
     (!descriptor &&
+      !reservedZip64 &&
       (checksum !== entry.checksum ||
         compressedSize !== entry.compressedSize ||
         expandedSize !== entry.expandedSize)) ||
@@ -343,7 +350,11 @@ function localBounds(
     fail("invalid", "ZIP local and central entry names disagree", entry.name);
   const dataStart = nameEnd + extraLength;
   const payloadEnd = dataStart + entry.compressedSize;
-  rejectZip64Extra(bytes.subarray(nameEnd, dataStart), fail, entry.name);
+  const extra = bytes.subarray(nameEnd, dataStart);
+  if (!reservedZip64) rejectZip64Extra(extra, fail, entry.name);
+  else if (!isReservedZip64Extra(extra, entry)) {
+    fail("invalid", "ZIP local and central sizes or checksum disagree", entry.name);
+  }
   let recordEnd = payloadEnd;
   if (descriptor) recordEnd = validateDescriptor(bytes, view, recordEnd, entry, fail);
   if (dataStart < nameEnd || recordEnd > centralOffset) {
@@ -371,6 +382,21 @@ function validateDescriptor(
   if (matches(offset)) return offset + 12;
   if (view.getUint32(offset, true) === 0x08074b50 && matches(offset + 4)) return offset + 16;
   return fail("invalid", "ZIP data descriptor disagrees with central directory", entry.name);
+}
+
+/** Whether the extra data is one ZIP64 field that repeats the entry's sizes, and nothing else. */
+function isReservedZip64Extra(
+  extra: Uint8Array,
+  entry: Pick<BoundedZipEntry, "compressedSize" | "expandedSize">,
+): boolean {
+  if (extra.byteLength !== 20) return false;
+  const view = new DataView(extra.buffer, extra.byteOffset, extra.byteLength);
+  return (
+    view.getUint16(0, true) === 0x0001 &&
+    view.getUint16(2, true) === 16 &&
+    view.getBigUint64(4, true) === BigInt(entry.expandedSize) &&
+    view.getBigUint64(12, true) === BigInt(entry.compressedSize)
+  );
 }
 
 function rejectZip64Extra(extra: Uint8Array, fail: BoundedZipFailure, entryName?: string): void {
