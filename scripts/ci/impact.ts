@@ -211,6 +211,7 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
     "@opengeni/testing",
   ],
   "test/integration/nats.integration.ts": ["@opengeni/events"],
+  "test/integration/object-storage.integration.ts": ["@opengeni/storage", "@opengeni/testing"],
   "test/integration/selfhosted-auth-callout.integration.ts": [
     "@opengeni/agent-proto",
     "@opengeni/api-router",
