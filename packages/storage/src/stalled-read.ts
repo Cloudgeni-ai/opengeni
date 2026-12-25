@@ -1,6 +1,7 @@
 import { discardResponseBody } from "./s3-metadata-probe";
 
-/** How long a read may go without receiving anything. */
+/** How long a read may always go without receiving anything. It ends at most a
+ * quarter later. */
 export const OBJECT_READ_STALL_MS = 60_000;
 
 const CHECKS_PER_LIMIT = 4;
@@ -51,7 +52,8 @@ export async function failWhenStalled<T>(
     // receive anything, the waiting chunks are read between two checks.
     check = setInterval(() => {
       checksWithoutProgress += 1;
-      if (checksWithoutProgress < CHECKS_PER_LIMIT) return;
+      // The first check can come right after the last chunk, so it doesn't count.
+      if (checksWithoutProgress <= CHECKS_PER_LIMIT) return;
       const error = new ObjectReadStalledError(limitMs);
       reject(error);
       request.abort(error);
