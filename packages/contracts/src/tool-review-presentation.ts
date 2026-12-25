@@ -135,8 +135,15 @@ const CONNECTION_STRING_SECRET =
 const AUTHORIZATION_VALUE = /\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}/g;
 // Bare tokens with a well-known shape: OpenAI/Anthropic and Stripe keys,
 // GitHub tokens, Slack tokens, AWS access key IDs and JWTs.
-const TOKEN_SHAPES =
-  /\b(?:sk-[A-Za-z0-9_-]{16,}|sk_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/g;
+const KEY_SHAPES =
+  "sk-[A-Za-z0-9_-]{16,}|sk_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}";
+const KEY_TOKENS = new RegExp(`\\b(?:${KEY_SHAPES})`, "g");
+// What starts like a JWT is matched even without its other two parts, so a
+// long run of such starts is read once, not once per start.
+const TOKEN_SHAPES = new RegExp(
+  `\\b(?:${KEY_SHAPES}|(eyJ[A-Za-z0-9_-]{10,})(\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,})?)`,
+  "g",
+);
 
 /**
  * Whether one URL path segment looks like a random secret rather than a
@@ -188,7 +195,12 @@ export function withoutTextSecrets(text: string): string {
     .replace(URL_IN_TEXT, withoutUrlSecret)
     .replace(CONNECTION_STRING_SECRET, "$1[Protected value]")
     .replace(AUTHORIZATION_VALUE, "$1 [Protected value]")
-    .replace(TOKEN_SHAPES, "[Protected value]");
+    .replace(TOKEN_SHAPES, (token: string, start?: string, rest?: string) =>
+      // Only the start of a JWT is no token, but may hold one.
+      start !== undefined && rest === undefined
+        ? token.replace(KEY_TOKENS, "[Protected value]")
+        : "[Protected value]",
+    );
 }
 const bound = (value: string, limit: number) =>
   value.length > limit ? `${value.slice(0, limit)}…` : value;
@@ -564,23 +576,23 @@ const BREAK_RUN = /[ \u0000-\u0002]*[\u0000-\u0002][ \u0000-\u0002]*/g;
 // Characters that change nothing a person reads.
 const INVISIBLE = /[\u00ad\u200b-\u200d\u2060\ufeff]/g;
 
-// HTML read the way a browser tokenizes it, closely enough for a review card:
-// quoted values may hold ">" or "<!--", an unquoted value may hold a stray
-// quote, and "a < b" stays text. Names and unquoted values stop at "<", and
-// each name or value is matched whole, so a broken tag fails fast.
-const HTML_NAME = `[^\\s"'>/=<]+(?![^\\s"'>/=<])`;
-const HTML_VALUE = `(?:"[^"]*"|'[^']*'|[^\\s><]*(?![^\\s><]))`;
-const HTML_TAG = new RegExp(
-  `<(/?)([a-z][^\\s/>]*)((?:\\s|/|${HTML_NAME}(?:\\s*=\\s*${HTML_VALUE})?)*)>`,
-  "iy",
-);
 // Comments end at "-->", "--!>", or at once for "<!-->" and "<!--->".
 const HTML_COMMENT = /<!--(?:-?>|[\s\S]*?(?:--!?>|$))/y;
 // Doctypes, processing instructions and "</ >" are skipped like comments.
 const HTML_BOGUS = /<(?:!|\?|\/(?![a-z]))[^>]*(?:>|$)/iy;
-const HTML_ATTRIBUTE = new RegExp(`(${HTML_NAME})(?:\\s*=\\s*(${HTML_VALUE}))?`, "g");
 // Their content is never shown; they end at the first literal closing tag.
 const HTML_RAW_TEXT = /^(script|style|title)$/;
+// Their content is shown as written, tags and all, up to the literal closing tag.
+const HTML_LITERAL_TEXT = /^(textarea|xmp)$/;
+// Some mail apps show their content and some don't, but none reads it past the
+// literal closing tag.
+const HTML_FALLBACK = /^(noscript|iframe|noembed|noframes)$/;
+// Inside these a browser reads tags in a title, style or script as tags.
+const HTML_OTHER_RULES = /^(svg|math|select)$/;
+const HTML_SPACE = /[\t\n\f\r ]/;
+const HTML_TAG_NAME = /<(\/?)([a-z][^\t\n\f\r />]*)/iy;
+const HTML_ATTRIBUTE_NAME = /[^\t\n\f\r />][^\t\n\f\r />=]*/y;
+const HTML_UNQUOTED_VALUE = /[^\t\n\f\r >]*/y;
 // Any link target or form destination anywhere in the raw HTML, for the
 // fail-safe below.
 const HTML_ANY_TARGET =
@@ -588,15 +600,92 @@ const HTML_ANY_TARGET =
 /** Enough HTML for the text a card previews; the full value stays in Details. */
 const HTML_READ_LIMIT = 200_000;
 
-/** The value of a tag's own `href` (or SVG `xlink:href`), not `data-href`. */
-function hrefOf(attributes: string): string | undefined {
-  for (const match of attributes.matchAll(HTML_ATTRIBUTE)) {
-    const name = match[1]!.toLowerCase();
-    if (name !== "href" && name !== "xlink:href") continue;
-    const value = match[2] ?? "";
-    return /^["']/.test(value) ? value.slice(1, -1) : value;
+type HtmlTag = {
+  /** Where the tag ends, after its ">". */
+  end: number;
+  closing: boolean;
+  name: string;
+  /** Lowercase names with their raw values, quotes removed. */
+  attributes: Array<[name: string, value: string]>;
+  /** Written so that it may be text a person meant to show ("a <b "c" > d"). */
+  odd: boolean;
+};
+
+/**
+ * The tag that starts at `index`, read the way a browser tokenizes it: quoted
+ * values may hold ">" or "<!--", and an unquoted value may hold a stray quote.
+ * "text" when no tag starts there ("a < b"), "unfinished" when it never ends.
+ * Each character is read once, so no input is slow.
+ */
+function readTag(html: string, index: number): HtmlTag | "text" | "unfinished" {
+  HTML_TAG_NAME.lastIndex = index;
+  const start = HTML_TAG_NAME.exec(html);
+  if (!start) return "text";
+  const attributes: HtmlTag["attributes"] = [];
+  let odd = false;
+  let at = HTML_TAG_NAME.lastIndex;
+  const skipSpace = () => {
+    while (at < html.length && HTML_SPACE.test(html[at]!)) at += 1;
+  };
+  for (;;) {
+    while (html[at] === "/" || (at < html.length && HTML_SPACE.test(html[at]!))) at += 1;
+    if (at >= html.length) return "unfinished";
+    if (html[at] === ">")
+      return {
+        end: at + 1,
+        closing: start[1] === "/",
+        name: start[2]!.toLowerCase(),
+        attributes,
+        odd,
+      };
+    HTML_ATTRIBUTE_NAME.lastIndex = at;
+    const name = HTML_ATTRIBUTE_NAME.exec(html)![0];
+    if (/["'<]|^=/.test(name)) odd = true;
+    at += name.length;
+    skipSpace();
+    let value = "";
+    if (html[at] === "=") {
+      at += 1;
+      skipSpace();
+      const quote = html[at];
+      if (quote === '"' || quote === "'") {
+        const end = html.indexOf(quote, at + 1);
+        if (end < 0) return "unfinished";
+        value = html.slice(at + 1, end);
+        at = end + 1;
+      } else {
+        HTML_UNQUOTED_VALUE.lastIndex = at;
+        value = HTML_UNQUOTED_VALUE.exec(html)![0];
+        if (value.includes("<")) odd = true;
+        at += value.length;
+      }
+    }
+    attributes.push([name.toLowerCase(), value]);
   }
-  return undefined;
+}
+
+/**
+ * Finds the first literal closing tag of an element at or after a position,
+ * for positions asked in order. Each stretch of the HTML is searched once.
+ */
+function closingTags(html: string): (name: string, from: number) => number | undefined {
+  const found = new Map<string, number>();
+  return (name, from) => {
+    let at = found.get(name) ?? -1;
+    if (at < from) {
+      const close = new RegExp(`</${name}(?=[\\t\\n\\f\\r />])`, "ig");
+      close.lastIndex = from;
+      at = close.exec(html)?.index ?? Infinity;
+      found.set(name, at);
+    }
+    return at === Infinity ? undefined : at;
+  };
+}
+
+/** Where reading goes on after the closing tag at `index`. */
+function afterTag(html: string, index: number): number {
+  const tag = readTag(html, index);
+  return typeof tag === "string" ? index : tag.end;
 }
 
 /** A link target as the browser reads it, or undefined when it goes nowhere.
@@ -628,7 +717,6 @@ function plainText(
 ): ApiReading {
   if (typeof contentType !== "string" || contentType.toLowerCase() !== "html")
     return { text: content };
-  const html = content.slice(0, HTML_READ_LIMIT);
   const shownTargets = new Set<string>();
   // Text is collected raw and decoded per piece, so nothing decodes twice.
   const pieces: string[] = [];
@@ -663,47 +751,84 @@ function plainText(
     pieces.push(separator);
     if (open) link = { target: open.target, continued: true };
   };
-  let index = 0;
-  while (index < html.length) {
-    const next = html.indexOf("<", index);
-    if (next < 0) break;
-    out += html.slice(index, next);
-    index = next;
-    HTML_COMMENT.lastIndex = HTML_BOGUS.lastIndex = HTML_TAG.lastIndex = next;
-    const comment = HTML_COMMENT.exec(html) ?? HTML_BOGUS.exec(html);
-    if (comment) {
-      index = next + comment[0].length;
-      continue;
-    }
-    const tag = HTML_TAG.exec(html);
-    if (!tag) {
-      // Not a tag: a "<" in the text.
-      out += "<";
-      index = next + 1;
-      continue;
-    }
-    index = next + tag[0].length;
-    const [, closing, rawName = "", attributes = ""] = tag;
-    const name = rawName.toLowerCase();
-    if (!closing && HTML_RAW_TEXT.test(name)) {
-      const end = new RegExp(`</${name}(?=[\\s/>])[^>]*>?`, "ig");
-      end.lastIndex = index;
-      const found = end.exec(html);
-      index = found ? found.index + found[0].length : html.length;
-    } else if (name === "a") {
-      closeLink();
-      const href = closing ? undefined : hrefOf(attributes);
-      if (href !== undefined) {
-        flush();
-        link = { target: linkTarget(href), continued: false };
+  // Shown as written: an "&amp;" in it is not decoded.
+  const literal = (text: string) => {
+    out += text.replaceAll("&", "&amp;");
+  };
+  let otherRules = false;
+  const read = (html: string) => {
+    const closingTag = closingTags(html);
+    let index = 0;
+    while (index < html.length) {
+      const next = html.indexOf("<", index);
+      if (next < 0) break;
+      out += html.slice(index, next);
+      index = next;
+      if (otherRules && html.startsWith("<![CDATA[", next)) {
+        const end = html.indexOf("]]>", next);
+        literal(html.slice(next + 9, end < 0 ? undefined : end));
+        index = end < 0 ? html.length : end + 3;
+        continue;
       }
-    } else if (/^(p|h[1-6]|blockquote)$/.test(name)) block(PARAGRAPH_BREAK);
-    else if (!closing && name === "br") block(LINE_BREAK);
-    else if (/^(div|li|tr|ul|ol|table|section|article|header|footer)$/.test(name))
-      block(BLOCK_BREAK);
-    else if (spaceCells && /^(td|th|dt|dd|dl|hr|pre|center)$/.test(name)) out += " ";
-  }
-  out += html.slice(index);
+      HTML_COMMENT.lastIndex = HTML_BOGUS.lastIndex = next;
+      const comment = HTML_COMMENT.exec(html) ?? HTML_BOGUS.exec(html);
+      if (comment) {
+        index = next + comment[0].length;
+        continue;
+      }
+      const tag = readTag(html, next);
+      if (tag === "text") {
+        // Not a tag: a "<" in the text.
+        out += "<";
+        index = next + 1;
+        continue;
+      }
+      // What follows would be lost in a browser, so it shows as written.
+      if (tag === "unfinished") break;
+      index = tag.end;
+      const { closing, name, odd } = tag;
+      // Shown whole, so nothing inside it is taken for a tag or a comment.
+      if (odd) out += html.slice(next, tag.end);
+      if (HTML_OTHER_RULES.test(name)) otherRules = true;
+      if (!closing && name === "plaintext") {
+        literal(html.slice(index));
+        index = html.length;
+      } else if (!closing && HTML_LITERAL_TEXT.test(name)) {
+        const end = closingTag(name, index);
+        const inside = html.slice(index, end);
+        if (name === "textarea") out += inside;
+        else literal(inside);
+        index = end === undefined ? html.length : afterTag(html, end);
+      } else if (!closing && HTML_RAW_TEXT.test(name)) {
+        const end = closingTag(name, index);
+        const inside = html.slice(index, end);
+        if (otherRules && (end === undefined || /<\/?[a-z]/i.test(inside))) continue;
+        if (odd) literal(inside);
+        index = end === undefined ? html.length : afterTag(html, end);
+      } else if (!closing && HTML_FALLBACK.test(name)) {
+        const end = closingTag(name, index);
+        if (end === undefined) continue;
+        read(html.slice(index, end));
+        index = afterTag(html, end);
+      } else if (odd) continue;
+      else if (name === "a") {
+        closeLink();
+        const href = closing
+          ? undefined
+          : tag.attributes.find(([key]) => key === "href" || key === "xlink:href");
+        if (href) {
+          flush();
+          link = { target: linkTarget(href[1]), continued: false };
+        }
+      } else if (/^(p|h[1-6]|blockquote)$/.test(name)) block(PARAGRAPH_BREAK);
+      else if (!closing && name === "br") block(LINE_BREAK);
+      else if (/^(div|li|tr|ul|ol|table|section|article|header|footer)$/.test(name))
+        block(BLOCK_BREAK);
+      else if (spaceCells && /^(td|th|dt|dd|dl|hr|pre|center)$/.test(name)) out += " ";
+    }
+    out += html.slice(index);
+  };
+  read(content.slice(0, HTML_READ_LIMIT));
   closeLink();
   flush();
   const text = pieces
@@ -794,18 +919,16 @@ function plainStyle(declaration: string): boolean {
 /** Whether nothing but the words of an HTML message decides how it reads. */
 function plainHtml(html: string): boolean {
   for (let index = html.indexOf("<"); index >= 0; index = html.indexOf("<", index)) {
-    HTML_DOCTYPE.lastIndex = HTML_TAG.lastIndex = index;
+    HTML_DOCTYPE.lastIndex = index;
     const doctype = HTML_DOCTYPE.exec(html);
     if (doctype) {
       index += doctype[0].length;
       continue;
     }
-    const tag = HTML_TAG.exec(html);
-    if (!tag || !PLAIN_HTML_TAG.test(tag[2]!.toLowerCase())) return false;
-    index += tag[0].length;
-    for (const [, rawName = "", rawValue = ""] of tag[3]!.matchAll(HTML_ATTRIBUTE)) {
-      const name = rawName.toLowerCase();
-      const value = /^["']/.test(rawValue) ? rawValue.slice(1, -1) : rawValue;
+    const tag = readTag(html, index);
+    if (typeof tag === "string" || tag.odd || !PLAIN_HTML_TAG.test(tag.name)) return false;
+    index = tag.end;
+    for (const [name, value] of tag.attributes) {
       if (name === "style") {
         const declarations = decodeHTMLAttribute(value)
           .split(";")
@@ -823,7 +946,7 @@ function plainHtml(html: string): boolean {
   return true;
 }
 
-const HTML_PICTURE = /^(?:(?:img|image|picture|svg|video|object|embed)$|v:)/;
+const HTML_PICTURE = /^(?:(?:img|image|picture|svg|video|object|embed|iframe)$|v:)/;
 // A style that loads something. "url(#...)" only points inside the message.
 const STYLE_LOADS = /\burl\s*\((?!["'\s]*#)/i;
 const HTML_CONDITION_START = /<!(?:--)?\s*\[if\b/iy;
@@ -840,7 +963,9 @@ const OFFICE_SETTINGS = /<xml(?:\s[^<>]*)?>(?:[^<]|<\/?[a-z]+:[^<>]*>)*<\/xml>/g
  * merely mention these don't count, and neither does ordinary styling.
  */
 function htmlBeyondWords(html: string): boolean {
-  // Nothing after the last ">" is a whole tag; looking for one there is slow.
+  const closingTag = closingTags(html);
+  let otherRules = false;
+  // Nothing after the last ">" is a whole tag.
   const last = html.lastIndexOf(">");
   for (
     let index = html.indexOf("<");
@@ -871,35 +996,43 @@ function htmlBeyondWords(html: string): boolean {
       index = end.index;
       continue;
     }
-    HTML_COMMENT.lastIndex = HTML_BOGUS.lastIndex = HTML_TAG.lastIndex = index;
+    HTML_COMMENT.lastIndex = HTML_BOGUS.lastIndex = index;
     const comment = HTML_COMMENT.exec(html) ?? HTML_BOGUS.exec(html);
     if (comment) {
       index += comment[0].length;
       continue;
     }
-    const tag = HTML_TAG.exec(html);
-    if (!tag) {
+    const tag = readTag(html, index);
+    if (tag === "text") {
       index += 1;
       continue;
     }
-    index += tag[0].length;
-    if (tag[1]) continue;
-    const name = tag[2]!.toLowerCase();
+    // The reading shows the rest as written.
+    if (tag === "unfinished") return false;
+    index = tag.end;
+    const { name } = tag;
+    if (HTML_OTHER_RULES.test(name)) otherRules = true;
+    if (tag.closing) continue;
     if (HTML_PICTURE.test(name)) return true;
-    for (const [, rawName = "", rawValue = ""] of tag[3]!.matchAll(HTML_ATTRIBUTE)) {
-      const attribute = rawName.toLowerCase();
-      const value = /^["']/.test(rawValue) ? rawValue.slice(1, -1) : rawValue;
+    for (const [attribute, value] of tag.attributes) {
       if (attribute === "background" && value.trim()) return true;
       if (attribute === "style" && STYLE_LOADS.test(decodeHTMLAttribute(value))) return true;
     }
-    if (HTML_RAW_TEXT.test(name)) {
-      const close = new RegExp(`</${name}(?=[\\s/>])[^>]*>?`, "ig");
-      close.lastIndex = index;
-      const found = close.exec(html);
-      const content = html.slice(index, found?.index);
-      if (name === "style" && STYLE_LOADS.test(content)) return true;
-      index = found ? found.index + found[0].length : html.length;
+    if (name === "plaintext") return false;
+    const hidden = HTML_RAW_TEXT.test(name);
+    const fallback = HTML_FALLBACK.test(name);
+    if (!hidden && !fallback && !HTML_LITERAL_TEXT.test(name)) continue;
+    const end = closingTag(name, index);
+    const inside = html.slice(index, end);
+    if (name === "style" && STYLE_LOADS.test(inside)) return true;
+    if (hidden && otherRules && (end === undefined || /<\/?[a-z]/i.test(inside))) continue;
+    if (end === undefined) {
+      if (fallback) continue;
+      // Everything after it is hidden here, but maybe not in every mail app.
+      return hidden;
     }
+    if (fallback && htmlBeyondWords(inside)) return true;
+    index = afterTag(html, end);
   }
   return false;
 }
@@ -1131,7 +1264,10 @@ function eventReviewFields(
 
 /** Whether a preview shows a whole link target, not just the start of a longer address. */
 function showsTarget(preview: string, target: string): boolean {
+  let tries = 0;
   for (let at = preview.indexOf(target); at >= 0; at = preview.indexOf(target, at + 1)) {
+    // Text that repeats part of an address over and over; the address is listed instead.
+    if ((tries += 1) > 1000) return false;
     const before = preview[at - 1] ?? " ";
     const end = at + target.length;
     const after = preview[end] ?? " ";

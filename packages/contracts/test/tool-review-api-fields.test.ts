@@ -5,6 +5,7 @@ import {
   toolReviewFields,
   type ToolReviewContext,
 } from "../src/tool-action-review";
+import { withoutTextSecrets } from "../src/tool-review-presentation";
 
 const api = { kind: "api" } as const;
 const rows = (args: unknown, context: Parameters<typeof toolReviewFields>[1] = api) =>
@@ -694,4 +695,19 @@ test("a label is named by the mailbox, not by its id", () => {
       field.preview,
     ]),
   ).toEqual([["Label", "Invoices"]]);
+});
+
+test("keys and tokens in text are masked wherever they start, and long runs are read quickly", () => {
+  const key = `sk-${"a1".repeat(10)}`;
+  const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0In0", "c2lnbmF0dXJlLXBhcnQ"].join(".");
+  expect(withoutTextSecrets(`use ${key} now`)).toBe("use [Protected value] now");
+  expect(withoutTextSecrets(`use ${jwt} now`)).toBe("use [Protected value] now");
+  // What only starts like a JWT is shown, except a key inside it.
+  expect(withoutTextSecrets("id eyJabcdefghijklm here")).toBe("id eyJabcdefghijklm here");
+  expect(withoutTextSecrets(`id eyJabcdefghijklm-${key}`)).toBe(
+    "id eyJabcdefghijklm-[Protected value]",
+  );
+  const start = performance.now();
+  withoutTextSecrets("eyJaaaaaaaaaaa".repeat(14_000));
+  expect(performance.now() - start).toBeLessThan(1500);
 });

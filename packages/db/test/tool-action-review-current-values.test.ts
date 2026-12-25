@@ -183,6 +183,72 @@ test("an outside service's update shows its read values to the person who asked 
   expect((await review())?.changes).toBeUndefined();
 }, 180_000);
 
+test("a draft's changed recipients show by address to the person who asked only", async () => {
+  if (!shared) return;
+  const { alice, bob, review } = await waitingApproval({
+    serverId: "gmail",
+    toolName: "update_draft",
+    connectionId: crypto.randomUUID(),
+    // Cc is left out, which removes it.
+    arguments: { draftId: "d1", to: ["new@example.com", "Ann <ann@example.com>"], subject: "Plan" },
+    reviewContext: () => ({
+      kind: "gmail",
+      title: "Update draft",
+      before: {
+        values: {
+          to: ["ann@example.com", "old@example.com"],
+          cc: ["secret@example.com"],
+          attachments: ["a.pdf"],
+          subject: "Plan",
+        },
+      },
+      after: {
+        values: {
+          to: ["new@example.com", "ann@example.com"],
+          cc: [],
+          attachments: [],
+          subject: "Plan",
+        },
+        replaces: ["draftId"],
+      },
+    }),
+  });
+  const row = async (key: string, viewer?: string) =>
+    (await review(viewer))?.fields.find((field) => field.key === key);
+  expect((await row("to", alice))?.preview).toBe("Added new@example.com\nRemoved old@example.com");
+  expect(await row("cc", alice)).toEqual({
+    path: "/cc",
+    key: "cc",
+    label: "Cc",
+    preview: "Removed secret@example.com",
+    truncated: false,
+  });
+  for (const viewer of [bob, undefined]) {
+    expect((await row("to", viewer))?.preview).not.toMatch(/Added|Removed|old@/u);
+    expect(await row("cc", viewer)).toBeUndefined();
+    expect(JSON.stringify(await review(viewer))).not.toMatch(/old@|secret@/u);
+  }
+}, 180_000);
+
+test("a guest removed from an event shows once, in the event's own rows", async () => {
+  if (!shared) return;
+  const { alice, review } = await waitingApproval({
+    serverId: "google-calendar",
+    toolName: "update_event",
+    connectionId: crypto.randomUUID(),
+    arguments: { eventId: "e1", removeAttendees: ["ann@example.com"] },
+    reviewContext: () => ({
+      kind: "generic",
+      title: "Update event",
+      event: { title: "Planning", when: "Mon 28 Dec 2026, 10:00–11:00", emails: "all" },
+      before: { values: { guests: ["ann@example.com"] } },
+      after: { values: { guests: [] }, replaces: ["eventId", "removeAttendees"] },
+    }),
+  });
+  const fields = (await review(alice))!.fields;
+  expect(fields.filter((field) => field.preview.includes("ann@example.com"))).toHaveLength(1);
+}, 180_000);
+
 test("a paired read's workspace settings show to the person they were read as", async () => {
   if (!shared) return;
   const { alice, bob, review } = await waitingApproval({
