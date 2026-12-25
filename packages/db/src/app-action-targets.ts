@@ -36,7 +36,7 @@ import {
   PersonalInstructionNotFoundError,
 } from "./personal-instructions";
 import { membershipOutsidePersonalWorkspace } from "./personal-workspace-membership";
-import { ownPrivateSubject } from "./private-subject";
+import { readPrivateSubject } from "./private-subject";
 import { readAntigravityAccounts } from "./subscription-core-antigravity";
 import { getVault, getVaultItem, VaultError, type VaultDbContext } from "./vaults";
 import { normalizeWorkspaceMembershipPermissions } from "./workspace-membership-permissions";
@@ -1523,11 +1523,17 @@ const antigravityAccountLookup: Lookup = async (where) => {
 const personalInstructionChangeLookup: Lookup = async (where) => {
   const workspaceId = await workspaceAccess(where, where.ids.workspaceId, "sessions:create");
   canonicalUuid(where.id);
+  const person = await readPrivateSubject(where.db, {
+    accountId: where.accountId,
+    workspaceId,
+    subjectId: where.subjectId,
+  });
+  if (!person) return missing("change");
   let change: Awaited<ReturnType<typeof getPersonalInstructionChange>>;
   try {
     change = await getPersonalInstructionChange(where.db, {
       workspaceId,
-      subjectId: ownPrivateSubject(where.subjectId),
+      subjectId: person,
       revisionId: where.id,
     });
   } catch (error) {
