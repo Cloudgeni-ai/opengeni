@@ -48,13 +48,14 @@ jobs:
         with:
           driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
       # Backs up and restores a throwaway database with the exact PostgreSQL and
-      # restic the image ships. The build below reuses these layers.
+      # restic the image ships. initdb needs a named user, which the image's own
+      # uid 1000 isn't. The build below reuses these layers.
       - name: Restore a real backup inside the image
         timeout-minutes: 10
         run: |
           docker buildx build --load --platform linux/amd64 \
             --file docker/backup.Dockerfile --tag opengeni-backup:candidate .
-          docker run --rm --network none --entrypoint bash \
+          docker run --rm --network none --user postgres --entrypoint bash \
             --env HOME=/tmp --env OPENGENI_BACKUP_REAL_DB=1 \
             --volume "$PWD:/repo:ro" --workdir /repo opengeni-backup:candidate \
             -c 'PATH="/usr/lib/postgresql/$PG_MAJOR/bin:$PATH" bun test ./scripts/backup/postgres.integration.ts --timeout 300000'

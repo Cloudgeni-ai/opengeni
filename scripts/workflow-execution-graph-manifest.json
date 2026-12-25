@@ -22,7 +22,7 @@
     },
     {
       "path": ".github/workflows/backup-image.yml",
-      "sha256": "9fcc35bca10bdf0c69339a277c8c02e8ea73eb6015cce375fd0162fab194a1f1"
+      "sha256": "c2b840b37e99263bd0dd0d0117c8010bad03dcbe3896592cd4b0ca1de14046ba"
     },
     {
       "path": ".github/workflows/bot-pin-pr-queue.yml",
