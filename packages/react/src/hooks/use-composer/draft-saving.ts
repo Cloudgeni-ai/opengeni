@@ -24,6 +24,7 @@ import {
 } from "./left-drafts";
 import { asError, isOutcomeUnknownError, resolveSendExtras } from "./send-input";
 import type { ComposerSettings } from "./settings";
+import { listenToPage } from "../../lib/page-listener";
 
 /** Writing the draft, and settling it with the sends that consume it. */
 export function useDraftSaving({
@@ -542,13 +543,13 @@ export function useDraftSaving({
         }
       })();
     };
-    window.addEventListener("online", retry);
-    document.addEventListener("visibilitychange", retry);
-    window.addEventListener("pageshow", retry);
+    const stops = [
+      listenToPage(window, "online", retry),
+      listenToPage(document, "visibilitychange", retry),
+      listenToPage(window, "pageshow", retry),
+    ];
     return () => {
-      window.removeEventListener("online", retry);
-      document.removeEventListener("visibilitychange", retry);
-      window.removeEventListener("pageshow", retry);
+      for (const stop of stops) stop();
     };
   }, [acquireDraftSlot, durableDrafts, keepUndeliveredSendInDraft, sessionId, unkeptSendRef]);
 
