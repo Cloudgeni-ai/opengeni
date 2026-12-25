@@ -119,6 +119,7 @@ export function inspectXml(
   let rule: { start: number; name: string; type: string; operands: (string | null)[] } | null =
     null;
   let hasCdata = false;
+  let hasSheetData = false;
   // ExcelJS reads the unprefixed rows and cells of a sheet, in this order.
   let rowIndex = -1;
   let cellIndex = -1;
@@ -312,7 +313,22 @@ export function inspectXml(
       activeComment = { cell: formatCellAddress(range), text: "" };
     }
 
-    if (isWorksheet && skipped) {
+    // ExcelJS starts over at every element with this name, wherever it is.
+    if (isWorksheet && localName === "worksheet" && stack.length !== 1) {
+      throw securityError("Worksheet markup is unsupported", "invalid-package", entryName);
+    }
+    if (isWorksheet && localName === "sheetData") {
+      // ExcelJS reads one anywhere, and the last one it reads replaces the others.
+      if (tag.name !== "sheetData" || stack.length !== 2 || hasSheetData) {
+        throw securityError(
+          "Spreadsheet cells are stored in an unsupported form",
+          "invalid-package",
+          entryName,
+        );
+      }
+      hasSheetData = true;
+    }
+    if (isWorksheet && (skipped || (readDepth > 0 && stack.length > readDepth + 1))) {
       if (localName === "row" || localName === "c") {
         throw securityError(
           "Spreadsheet cells are inside unsupported markup",
@@ -349,14 +365,12 @@ export function inspectXml(
         features.add("worksheet-extensions");
       }
     }
-    if (isWorksheet && localName === "sheetData") {
-      rowIndex = -1;
-      misreadValues.clear();
-    }
+    /** Whether ExcelJS reads this element as one of the sheet's rows or cells. */
+    const isRead = isWorksheet && !skipped && readDepth > 0 && stack.length === readDepth;
     if (isWorksheet && localName === "row") {
       cellColumn = 0;
       rowNumber = assertWorksheetIndex(attributes.get("r"), EXCEL_MAX_ROWS, "row", entryName);
-      if (tag.prefix === "") {
+      if (isRead) {
         rowIndex += 1;
         cellIndex = -1;
       }
@@ -388,7 +402,6 @@ export function inspectXml(
         result.worksheetColumns,
         Math.min(cellColumn, EXCEL_MAX_COLUMNS),
       );
-      const isRead = tag.prefix === "";
       if (isRead) cellIndex += 1;
       cell = {
         key: isRead ? `${rowIndex}:${cellIndex}` : null,
@@ -790,6 +803,7 @@ const ACTIVE_ELEMENTS: ReadonlySet<string> = new Set([
   "connections",
   "queryTable",
   "webExtension",
+  "macrosheet",
 ]);
 
 function rejectActiveXmlElement(

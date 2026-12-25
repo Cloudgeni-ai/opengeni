@@ -29,6 +29,7 @@ type Options = {
   types?: string;
   bookType?: string;
   parts?: Record<string, string>;
+  sheetType?: string;
 };
 
 const DATE_STYLES = `<styleSheet xmlns="${MAIN}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14" applyNumberFormat="1"/></cellXfs></styleSheet>`;
@@ -39,7 +40,7 @@ function packageOf(sheetData: string, options: Options = {}): JSZip {
   const shared = sharedStrings === undefined ? "" : sharedStrings;
   zip.file(
     "[Content_Types].xml",
-    `<Types xmlns="${PACKAGE}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${options.types ?? ""}<Override PartName="/xl/workbook.xml" ContentType="${options.bookType ?? `${SPREADSHEET}.sheet.main+xml`}"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${SPREADSHEET}.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="${SPREADSHEET}.styles+xml"/>${shared && `<Override PartName="/xl/sharedStrings.xml" ContentType="${SPREADSHEET}.sharedStrings+xml"/>`}</Types>`,
+    `<Types xmlns="${PACKAGE}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${options.types ?? ""}<Override PartName="/xl/workbook.xml" ContentType="${options.bookType ?? `${SPREADSHEET}.sheet.main+xml`}"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${options.sheetType ?? `${SPREADSHEET}.worksheet+xml`}"/><Override PartName="/xl/styles.xml" ContentType="${SPREADSHEET}.styles+xml"/>${shared && `<Override PartName="/xl/sharedStrings.xml" ContentType="${SPREADSHEET}.sharedStrings+xml"/>`}</Types>`,
   );
   zip.file(
     "_rels/.rels",
@@ -108,6 +109,16 @@ describe("a macro type that is only declared", () => {
       "a macro-enabled workbook part",
       { bookType: "application/vnd.ms-excel.sheet.macroEnabled.main+xml" },
     ],
+    ["a macro sheet", { sheetType: "application/vnd.ms-excel.macrosheet+xml" }],
+    ["an international macro sheet", { sheetType: "application/vnd.ms-excel.intlmacrosheet+xml" }],
+    [
+      "a macro sheet declared as a worksheet",
+      {
+        parts: {
+          "xl/worksheets/sheet1.xml": `<m:macrosheet xmlns="${MAIN}" xmlns:m="http://schemas.microsoft.com/office/excel/2006/main"><sheetData/></m:macrosheet>`,
+        },
+      },
+    ],
   ] as [string, Options][])("still refuses %s", async (_name, options) => {
     await expect(open(row(1, '<c r="A1"><v>7</v></c>'), options)).rejects.toMatchObject({
       name: "SpreadsheetSecurityError",
@@ -172,6 +183,32 @@ describe("unknown elements in a sheet's data", () => {
     ["a row with a prefix", '<x:row r="1"><c r="A1"><v>1</v></c></x:row>'],
   ])("refuse %s", async (_name, sheetData) => {
     await expect(open(sheetData)).rejects.toMatchObject({ code: "invalid-package" });
+  });
+
+  // Each of these shifts or replaces rows, so dates would land in other cells.
+  const day = (index: number) => row(index, `<c r="A${index}" t="d"><v>2024-0${index}-02</v></c>`);
+  test.each([
+    ["other sheet data between rows", `${day(1)}<j><sheetData/></j>${day(2)}`, ""],
+    ["prefixed sheet data between rows", `${day(1)}<x:sheetData/>${day(2)}`, ""],
+    [
+      "sheet data in a text",
+      `${day(1)}${row(2, inline("A2", "<r><sheetData/><t>a</t></r>"))}${day(3)}`,
+      "",
+    ],
+    ["a row in a text", `${row(1, inline("A1", "<r><row/><t>a</t></r>"))}${day(2)}`, ""],
+    ["sheet data after the data", day(1), "<extLst><ext><sheetData/></ext></extLst>"],
+    ["a second sheet data", day(1), "<sheetData/>"],
+    ["a worksheet in a worksheet", day(1), "<extLst><worksheet/></extLst>"],
+  ])("refuse %s", async (_name, sheetData, extra) => {
+    await expect(open(sheetData, { extra })).rejects.toMatchObject({ code: "invalid-package" });
+  });
+
+  test("outside the sheet's data may use the names of rows and cells", async () => {
+    const workbook = await open(`${day(1)}${day(2)}`, {
+      extra: "<extLst><ext><o:row>3</o:row></ext><ext><row/></ext></extLst>",
+    });
+    const dates = sheetOf(workbook).getRange("A1:A2").values;
+    expect(dates).toEqual(sheetOf(await open(`${day(1)}${day(2)}`)).getRange("A1:A2").values);
   });
 });
 

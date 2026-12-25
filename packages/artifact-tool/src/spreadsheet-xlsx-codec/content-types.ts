@@ -139,7 +139,7 @@ export function inspectContentTypeTag(
 
 function rejectActiveContentType(contentType: string, entryName: string): void {
   if (
-    /(?:macroenabled|vba|ole|activex|external(?:link|data)|connections?|querytable|webextension|html|javascript|svg|executable|encrypted|signature)/i.test(
+    /(?:macro|vba|ole|activex|external(?:link|data)|connections?|querytable|webextension|html|javascript|svg|executable|encrypted|signature)/i.test(
       contentType,
     )
   ) {
