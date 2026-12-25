@@ -19,7 +19,7 @@ import {
   type Database,
 } from "../src/database";
 import { bootstrapWorkspace, createSession } from "../src/index";
-import { startTestPooler, startTestService, type TestPooler } from "./pooler-fixture";
+import { startTestPooler, startTestService, until, type TestPooler } from "./pooler-fixture";
 
 // Opengeni's own clients through a real PgBouncer in transaction mode with the
 // real agent beside it: what the chart's pgbouncer pod runs.
@@ -242,6 +242,15 @@ async function storedIds(table: string): Promise<Set<string>> {
   return new Set(rows.map((row) => row.id as string));
 }
 
+/** Returns once no application is connected to this pooler. */
+const applicationsLeave = (pooler: TestPooler) =>
+  until("every application has left the pooler", async () =>
+    (await pooler.show("SHOW CLIENTS")).every(
+      (client) =>
+        client.database === "pgbouncer" || client.application_name?.startsWith("database-pooler:"),
+    ),
+  );
+
 describe("the pooler restarts while clients work", () => {
   test("a planned restart loses no transaction", async () => {
     await probeTable("pooler_drain_probe");
@@ -275,42 +284,64 @@ describe("the pooler restarts while clients work", () => {
     }
   }, 120_000);
 
-  test("an evicted pooler serves until its replacement does", async () => {
-    await probeTable("pooler_evict_probe");
-    const service = await startTestService(0);
-    const address = { OPENGENI_POOLER_SERVICE_ADDRESS: `127.0.0.1:${service.port}` };
-    const first = await startTestPooler(shared.appUrl, address);
-    // While no pod is ready, Kubernetes keeps sending connections to the stopping one.
-    service.pointTo(first.port);
-    const clients = [0, 1].map(() =>
-      openClient(through(shared.appUrl, service.port), 6, { maxLifetimeSeconds: 1 }),
-    );
-    let second: TestPooler | undefined;
-    try {
-      const work = traffic(clients, "pooler_evict_probe");
-      await Bun.sleep(500);
-      const drained = first.drain();
-      await Bun.sleep(3_000);
-      const during = work.acknowledged.size;
-      await Bun.sleep(1_000);
-      expect(work.acknowledged.size).toBeGreaterThan(during);
-      expect(first.agentLog()).not.toContain("drained");
-      second = await startTestPooler(shared.appUrl, address);
-      service.pointTo(second.port);
-      await drained;
-      expect(first.agentLog()).toContain('"nextPooler":true');
-      const before = work.acknowledged.size;
-      await Bun.sleep(1_000);
-      await work.stop();
-      expect([...new Set(work.failures)]).toEqual([]);
-      expect(work.acknowledged.size).toBeGreaterThan(before);
-      expect(await storedIds("pooler_evict_probe")).toEqual(work.acknowledged);
-    } finally {
-      await Promise.all(clients.map((client) => client.close()));
-      await service.close();
-      await Promise.all([first.close(), second?.close()]);
-    }
-  }, 120_000);
+  // The agent looks for its replacement twice a second. Clients may all have
+  // moved there by themselves between two looks, and then it never asks.
+  for (const clientsMoveFirst of [false, true]) {
+    const order = clientsMoveFirst ? "clients have moved to it" : "it sees it";
+    test(`an evicted pooler serves until its replacement does and ${order}`, async () => {
+      const table = `pooler_evict_probe_${clientsMoveFirst ? "moved" : "seen"}`;
+      await probeTable(table);
+      const service = await startTestService(0);
+      const address = { OPENGENI_POOLER_SERVICE_ADDRESS: `127.0.0.1:${service.port}` };
+      const first = await startTestPooler(shared.appUrl, address);
+      // While no pod is ready, Kubernetes keeps sending connections to the stopping one.
+      service.pointTo(first.port);
+      const clients = [0, 1].map(() =>
+        openClient(through(shared.appUrl, service.port), 6, { maxLifetimeSeconds: 1 }),
+      );
+      // Only the drain closes this one, so the agent finds a client at every look.
+      const staying = openClient(through(shared.appUrl, service.port), 1, {
+        idleTimeoutSeconds: 0,
+      });
+      let second: TestPooler | undefined;
+      try {
+        if (!clientsMoveFirst) await rawRows(staying.db, sql`select 1`);
+        const work = traffic(clients, table);
+        await Bun.sleep(500);
+        const drained = first.drain();
+        await Bun.sleep(3_000);
+        const during = work.acknowledged.size;
+        await Bun.sleep(1_000);
+        expect(work.acknowledged.size).toBeGreaterThan(during);
+        expect(first.agentLog()).not.toContain("drained");
+        second = await startTestPooler(shared.appUrl, address);
+        if (clientsMoveFirst) {
+          first.pauseAgent();
+          // A connection the agent has just opened still reaches the first pooler.
+          await Bun.sleep(100);
+        }
+        service.pointTo(second.port);
+        if (clientsMoveFirst) {
+          await applicationsLeave(first);
+          first.resumeAgent();
+        }
+        await drained;
+        expect(first.agentLog()).toContain(
+          clientsMoveFirst ? '"remaining":0,"nextPooler":false' : '"nextPooler":true',
+        );
+        const before = work.acknowledged.size;
+        await Bun.sleep(1_000);
+        await work.stop();
+        expect([...new Set(work.failures)]).toEqual([]);
+        expect(work.acknowledged.size).toBeGreaterThan(before);
+        expect(await storedIds(table)).toEqual(work.acknowledged);
+      } finally {
+        await Promise.all([...clients, staying].map((client) => client.close()));
+        await service.close();
+        await Promise.all([first.close(), second?.close()]);
+      }
+    }, 120_000);
+  }
 
   test("an evicted pooler without a replacement stops in time, and soon without clients", async () => {
     const service = await startTestService(0);
@@ -542,11 +573,17 @@ describe("the login's password rotates", () => {
       passwordFiles: login.files,
       maxLifetimeSeconds: 1,
     });
+    // Only the drain closes this one, so the agent finds a client at every look.
+    const staying = openClient(through(login.url, service.port), 1, {
+      passwordFiles: login.files,
+      idleTimeoutSeconds: 0,
+    });
     const failures: string[] = [];
     const state = { running: true };
     let [completed, width] = [0, 1];
     let second: TestPooler | undefined;
     try {
+      await rawRows(staying.db, sql`select 1`);
       const loops = Array.from({ length: 8 }, async (_, index) => {
         while (state.running) {
           if (index < width) {
@@ -585,7 +622,7 @@ describe("the login's password rotates", () => {
       expect(completed).toBeGreaterThan(count);
     } finally {
       state.running = false;
-      await client.close();
+      await Promise.all([client.close(), staying.close()]);
       await service.close();
       await Promise.all([first.close(), second?.close()]);
       await login.close();
