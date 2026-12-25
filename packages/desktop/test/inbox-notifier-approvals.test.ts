@@ -109,6 +109,14 @@ test("an email's notification opens the app instead of approving it", async () =
   expect(seen.decisions).toEqual([{ approvalId: "a1", decision: "reject" }]);
 });
 
+test("a send whose name is one word or names only the provider isn't approved unseen", async () => {
+  for (const toolName of ["sendemail", "outlook_reply"]) {
+    FakeNotification.shown = [];
+    await notifying(async () => review(toolName, [field("body", "Hi")]));
+    expect([toolName, labels()]).toEqual([toolName, [["Open session", "Deny"]]]);
+  }
+});
+
 test("an action that reaches nobody is still approved from its notification", async () => {
   const { seen } = await notifying(async () =>
     review("run_migration", [field("name", "add_index")]),
