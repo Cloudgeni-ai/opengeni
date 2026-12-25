@@ -93,10 +93,10 @@
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
-    "@openai/agents-core": "0.14.3",
+    "@openai/agents-core": "0.24.0",
     "@opengeni/testing": "workspace:*",
-    "openai": "6.47.0",
-    "postgres": "^3.4.9",
+    "openai": "7.79.0",
+    "postgres": "^4.3.0",
     "tsup": "^8.5.0",
     "typescript": "7.1.2",
     "zod": "4.6.7"
