@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type postgres from "postgres";
 import { parseDirective, type LedgerEntry } from "./ledger-model";
 import type { Timeline, TimelineEvent } from "./timeline";
-import type { Workload } from "./workload";
+import type { SentMessage, Workload } from "./workload";
 
 /** What the checker needs from a workload: what it sent and did. */
 export type WorkloadRecord = Pick<Workload, "sessions" | "messages" | "controls">;
@@ -529,6 +529,27 @@ export class InvariantChecker {
     return row?.expires ? new Date(row.expires).getTime() : 0;
   }
 
+  /**
+   * Accepted run-once jobs that must still run: not the ones whose time passed
+   * before the API answered (see `once_due_before_saved`).
+   */
+  private expectedOnceJobs(): Array<SentMessage & { taskId: string; runAt: number }> {
+    return this.workload.messages.flatMap((job) =>
+      job.via === "job" &&
+      job.outcome === "accepted" &&
+      job.taskId !== undefined &&
+      job.runAt !== undefined &&
+      job.runAt - (job.respondedAt ?? job.sentAt) > ONCE_SAVE_MARGIN_MS
+        ? [{ ...job, taskId: job.taskId, runAt: job.runAt }]
+        : [],
+    );
+  }
+
+  /** The latest time an accepted run-once job is due. */
+  onceJobDeadline(): number {
+    return Math.max(0, ...this.expectedOnceJobs().map((job) => job.runAt));
+  }
+
   private async attemptRows(ids: string[], since: Date): Promise<AttemptRow[]> {
     return await this.sql<AttemptRow[]>`
       select a.id::text, a.turn_id::text, a.session_id::text, a.execution_generation::int as generation,
@@ -549,6 +570,30 @@ export class InvariantChecker {
     const ids = this.sessionIds();
     const findings: Violation[] = [];
     const cutoff = new Date(Date.now() - olderThanMs);
+    // A run-once job that has not run yet is pending work while settling
+    // (`olderThanMs` 0); checkFinal reports one that never ran. Read before the
+    // turns and jobs below, which hold the work once the run exists.
+    const onceJobs = olderThanMs === 0 && !final ? this.expectedOnceJobs() : [];
+    if (onceJobs.length > 0) {
+      const runs = await this.sql<Array<{ task_id: string; status: string }>>`
+        select task_id::text, status from scheduled_task_runs
+        where task_id = any(${onceJobs.map((job) => job.taskId)}::uuid[])`;
+      const started = new Set(
+        runs.filter((run) => run.status !== "queued").map((run) => run.task_id),
+      );
+      for (const job of onceJobs) {
+        if (started.has(job.taskId)) continue;
+        findings.push({
+          invariant: "no_stuck_work",
+          kind: "once_job_pending",
+          key: job.key,
+          sessionId: job.sessionId ?? undefined,
+          detail: `job ${job.key} (once scheduled task ${job.taskId}) is due at ${new Date(job.runAt).toISOString()} and has not run yet`,
+          from: job.runAt,
+          to: Date.now(),
+        });
+      }
+    }
     if (ids.length > 0) {
       const turns = await this.sql<TurnRow[]>`
         select id::text, session_id::text, trigger_event_id::text, status, source, created_at, finished_at, cancel_reason

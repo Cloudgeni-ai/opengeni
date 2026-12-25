@@ -71,7 +71,7 @@ export async function loadSessionRealtimeContext(
 }
 
 const BYTES_PER_ESTIMATED_TOKEN = 4;
-const HISTORY_TRUNCATION_MARKER = "…[earlier content truncated]\n";
+const HISTORY_TRUNCATION_MARKER = "…[earlier content truncated]\n  ";
 const MESSAGE_SENT_AT_PATTERN = /^\[Message sent [^\]\n]+\]$/;
 const TRANSCRIPT_PLACEHOLDER = "{{ transcript }}";
 /**
@@ -214,8 +214,8 @@ function transcriptItem(
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!;
     const label = `${message.role === "user" ? "USER" : "ASSISTANT"}: `;
-    const text = escapedTranscriptText(message.text);
-    const line = `${label}${indentedTranscriptText(text)}`;
+    const text = indentedTranscriptText(escapedTranscriptText(message.text));
+    const line = `${label}${text}`;
     const lineBytes = utf8ByteLength(line) + (lines.length > 0 ? 1 : 0);
     if (lineBytes <= remainingBytes) {
       lines.unshift(line);
@@ -224,15 +224,9 @@ function transcriptItem(
     }
     if (lines.length === 0) {
       // The newest message alone is too long: keep its label and the end of
-      // its text, where a request usually is. Indenting adds bytes, so the
-      // cut moves earlier until the indented tail fits.
-      const budget = remainingBytes - utf8ByteLength(label);
-      let tailBytes = budget;
-      let tail = indentedTranscriptText(truncateTextTail(text, tailBytes));
-      while (tail && utf8ByteLength(tail) > budget) {
-        tailBytes -= utf8ByteLength(tail) - budget;
-        tail = indentedTranscriptText(truncateTextTail(text, tailBytes));
-      }
+      // its text, where a request usually is. The text is cut as indented, so
+      // many short lines fill the budget like one long line does.
+      const tail = truncateTextTail(text, remainingBytes - utf8ByteLength(label));
       if (tail) lines.unshift(`${label}${tail}`);
     }
     break;

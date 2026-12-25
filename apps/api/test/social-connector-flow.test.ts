@@ -476,6 +476,88 @@ describe("social connector end-to-end flow", () => {
     }
   });
 
+  // The stored access token is about to expire, the provider cannot refresh it
+  // right now, and then no longer accepts it: only the refresh can tell whether
+  // the person has to sign in again.
+  for (const provider of ["x", "reddit"] as const)
+    for (const next of ["works", "is rejected"] as const)
+      test(`${provider}: a 401 after a temporary refresh failure keeps the connection, and the next refresh ${next}`, async () => {
+        if (!available) return;
+        const workspace = await freshWorkspace();
+        const key = environmentsEncryptionKeyBytes(settings)!;
+        const connection = await upsertSocialOAuthConnection(client.db, {
+          ...workspace,
+          subjectId: "operator",
+          provider,
+          accountHandle: "first",
+          externalAccountId: "id-first",
+          scopes: [],
+          credentialEncrypted: encryptEnvironmentValue(
+            key,
+            JSON.stringify({
+              provider,
+              accessToken: "access-1",
+              refreshToken: "refresh-1",
+              tokenType: "Bearer",
+              expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            }),
+          ),
+        });
+        const ref = {
+          workspaceId: workspace.workspaceId,
+          connectionId: connection.id,
+          subjectId: "operator",
+        };
+        let refreshes = 0;
+        let requests = 0;
+        let refreshAnswer = () => Response.json({ error: "server_error" }, { status: 503 });
+        const providerFetch: SocialProviderFetch = async (url, init) => {
+          if (url.includes("token")) {
+            refreshes += 1;
+            expect(String(init.body)).toContain("refresh_token=refresh-1");
+            return refreshAnswer();
+          }
+          requests += 1;
+          return new Headers(init.headers).get("authorization") === "Bearer access-2"
+            ? Response.json({ data: provider === "x" ? [] : { children: [] } })
+            : Response.json({ title: "Unauthorized" }, { status: 401 });
+        };
+        const search = async () =>
+          await socialSearchLive({ db: client.db, settings, providerFetch }, ref, {
+            query: "anything",
+          });
+        const status = async () =>
+          (await loadSocialConnectionCredential(
+            client.db,
+            ref.workspaceId,
+            ref.connectionId,
+            ref.subjectId,
+          ))!.connection.status;
+
+        for (const call of [1, 2]) {
+          await expect(search()).rejects.toThrow("try again later");
+          expect(await status()).toBe("connected");
+          // Each call asks the provider once for a new token and once for the data.
+          expect({ refreshes, requests }).toEqual({ refreshes: call, requests: call });
+        }
+
+        if (next === "works") {
+          refreshAnswer = () =>
+            Response.json({
+              access_token: "access-2",
+              refresh_token: "refresh-2",
+              token_type: "bearer",
+              expires_in: 7200,
+            });
+          expect((await search()).posts).toEqual([]);
+          expect(await status()).toBe("connected");
+        } else {
+          refreshAnswer = () => Response.json({ error: "invalid_grant" }, { status: 400 });
+          await expect(search()).rejects.toThrow("token refresh was rejected; reconnect it");
+          expect(await status()).toBe("needs_reauth");
+        }
+      });
+
   // A token refresh is a slow provider call. Whatever the person does to the
   // connection meanwhile stays as they left it.
   for (const meanwhile of ["another account", "disconnect"] as const)
