@@ -23,14 +23,27 @@ configurePageAppHost({
   } as unknown as NavigationHost,
 });
 
+const asked = new URLSearchParams(location.search);
 const fixture = createDecisionCardsFixture({
   scenario: "drawn-deposit",
   pictures: {},
-  html: new URLSearchParams(location.search).get("html") ?? undefined,
+  html: asked.get("html") ?? undefined,
 });
+if (asked.has("choices")) {
+  fixture.change("deposit", {
+    changed: null,
+    choices: [
+      { id: "once", label: "All of it at once" },
+      { id: "parts", label: "In two parts" },
+    ],
+    suggestedChoiceId: "once",
+  });
+}
 const store = new DecisionStackStore({
   client: fixture.client,
   subjectId: DECISION_CARDS_FIXTURE_SUBJECT,
+  // Only where a test comes back to a card: the others start from nothing.
+  storage: asked.has("choices") ? localStorage : null,
 });
 void store.start();
 Object.assign(window, {

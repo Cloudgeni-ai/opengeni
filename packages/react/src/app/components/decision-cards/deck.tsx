@@ -402,8 +402,16 @@ export function DecisionDeck(props: DecisionDeckProps) {
     };
   }, [drawn, keysOff]);
 
-  // Nothing under the agent's own page shows before that page does.
-  const drawing = current !== null && Boolean(current.html) && !decisionCardFill(current, stack);
+  // Nothing under the agent's own page shows before that page has its room. What
+  // the person set in it is known sooner: it is kept from the last time.
+  const [rooms, setRooms] = useState<Readonly<Record<string, number | null>>>({});
+  const onRoom = useCallback(
+    (cardId: string, revision: number | null) =>
+      setRooms((now) => (now[cardId] === revision ? now : { ...now, [cardId]: revision })),
+    [],
+  );
+  const drawing =
+    current !== null && Boolean(current.html) && rooms[current.id] !== current.revision;
   const choices = useChoicesSeen(top, drawing ? null : current, wide);
   const shows =
     current && !isRequestCard(current)
@@ -908,6 +916,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
                         onPick={(picked) => store.pick(card, picked)}
                         fill={fill}
                         onFill={(filled) => store.fill(card, filled)}
+                        onRoom={onRoom}
                         onGone={() =>
                           setLeaving((now) => now.filter((each) => each.card.id !== card.id))
                         }

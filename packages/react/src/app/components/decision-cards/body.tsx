@@ -2,7 +2,15 @@
 // pictures and choices, and what the agent suggests.
 import type { DecisionCard, DecisionCardChoice, DecisionCardPicture } from "@opengeni/sdk";
 import { ChevronRightIcon, ExternalLinkIcon, LoaderCircleIcon, RotateCcwIcon } from "lucide-react";
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { Markdown } from "../../../components/markdown";
 import {
@@ -403,14 +411,20 @@ export function DecisionCardBody(props: {
   /** What its own controls say; null until its HTML is drawn. */
   fill: DecisionCardFill | null;
   onFill: (filled: DecisionCardFilled | null) => void;
+  /** Which version's own HTML has its room, so that what is below it stands where it will. */
+  onRoom: (cardId: string, revision: number | null) => void;
 }) {
-  const { card, choiceId, fill, live } = props;
+  const { card, choiceId, fill, live, onRoom } = props;
   const t = useOpenGeniText();
   const { wide } = useDecisionDeckHost();
   const [drawn, setDrawn] = useState<number | null>(null);
   const html = card.html && !fill?.failed ? card.html : null;
   /** What stands below the HTML waits for its height, so nothing jumps. */
   const settling = html !== null && drawn !== card.revision;
+  const own = Boolean(card.html);
+  useLayoutEffect(() => {
+    if (own) onRoom(card.id, settling ? null : card.revision);
+  }, [card.id, card.revision, onRoom, own, settling]);
   const title = useId();
   const group = useId();
   const pictured = card.choices.some((choice) => choice.picture);

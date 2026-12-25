@@ -1776,42 +1776,61 @@ describe("a card whose middle the agent drew, on a phone", () => {
     ]);
   });
 
-  test("choices under the page count as seen where they stand once it is drawn", async () => {
-    await open("choose");
-    const { id, title } = store.getSnapshot().current!;
-    await change(id, { html: "<p>Both, on a line of time</p>", suggestedChoiceId: "night" });
-    const choices = () => topCard().querySelector('[data-role="radiogroup"]')!;
-    const stand = async (y: number) => {
-      const tellLayout = (node: Element, top: number, height: number) =>
-        layouts.get(node)!({ nativeEvent: { layout: { width: 326, y: top, height } } });
-      await actRun(() => {
-        tellLayout(choices().closest("[data-scroller]")!.firstElementChild!, 0, 400);
-        tellLayout(choices(), 0, 120);
-        choices()
-          .querySelectorAll('[data-role="radio"]')
-          .forEach((row, index) => tellLayout(row, index * 56, 48));
-        tellLayout(choices().parentElement!, y, 300);
-      });
-    };
-    // Hidden just under the title for as long as the page is on its way.
-    await stand(60);
-    await flush(1_500);
-    await actRun(() => page(title).tell({ type: "opengeni.card.height", height: 500 }));
-    await actRun(() =>
-      page(title).tell({ type: "opengeni.card.controls", problem: null, controls: [] }),
-    );
-    await stand(574);
-    await flush(1_000);
-    await drag(120);
-    await flush(6_000);
-    expect(fixture.answers).toEqual([]);
-    expect(scrolledTo).toBe(18 + 574 + 120 + 12 - 400);
-    await actRun(() => scrolls.get(topCard().querySelector("[data-scroller]")!)!(scrolledTo!));
-    await flush(1_000);
-    await drag(120);
-    await flush(6_000);
-    expect(fixture.answers).toMatchObject([{ answer: "choice", choiceId: "night" }]);
-  });
+  test.each(["a new card", "one they had begun", "one the agent changed"])(
+    "choices under the page count as seen where they stand once it is drawn: %s",
+    async (which) => {
+      await open("choose");
+      const { id, title } = store.getSnapshot().current!;
+      await change(id, { html: "<p>Both, on a line of time</p>", suggestedChoiceId: "night" });
+      if (which === "one they had begun") {
+        // The app remembers how high each version's page was, and no test has had this one.
+        await change(id, { body: "The new database is ready." });
+        await change(id, { body: "The new database is ready and tested." });
+        // After a restart what they set is known at once, long before the page is there.
+        const saved = { fields: { deposit: "40" }, said: "Deposit 40", lines: ["Deposit 40"] };
+        await actRun(() =>
+          store.fill(store.getSnapshot().current!, { ...saved, problem: null, edited: true }),
+        );
+        expect(text()).toContain("Deposit 40");
+      }
+      if (which === "one the agent changed") {
+        await actRun(() => page(title).tell({ type: "opengeni.card.height", height: 40 }));
+        await actRun(() => page(title).tell(share("40", "60,000 (40%)")));
+        await change(id, { body: "The new database is ready." });
+      }
+      const choices = () => topCard().querySelector('[data-role="radiogroup"]')!;
+      const stand = async (y: number) => {
+        const tellLayout = (node: Element, top: number, height: number) =>
+          layouts.get(node)!({ nativeEvent: { layout: { width: 326, y: top, height } } });
+        await actRun(() => {
+          tellLayout(choices().closest("[data-scroller]")!.firstElementChild!, 0, 400);
+          tellLayout(choices(), 0, 120);
+          choices()
+            .querySelectorAll('[data-role="radio"]')
+            .forEach((row, index) => tellLayout(row, index * 56, 48));
+          tellLayout(choices().parentElement!, y, 300);
+        });
+      };
+      // Hidden just under the title for as long as the page is on its way.
+      await stand(60);
+      await flush(1_500);
+      await actRun(() => page(title).tell({ type: "opengeni.card.height", height: 500 }));
+      await actRun(() =>
+        page(title).tell({ type: "opengeni.card.controls", problem: null, controls: [] }),
+      );
+      await stand(574);
+      await flush(1_000);
+      await drag(120);
+      await flush(6_000);
+      expect(fixture.answers).toEqual([]);
+      expect(scrolledTo).toBe(18 + 574 + 120 + 12 - 400);
+      await actRun(() => scrolls.get(topCard().querySelector("[data-scroller]")!)!(scrolledTo!));
+      await flush(1_000);
+      await drag(120);
+      await flush(6_000);
+      expect(fixture.answers).toMatchObject([{ answer: "choice", choiceId: "night" }]);
+    },
+  );
 
   test("where only words can answer, what the controls say goes with those", async () => {
     await open("drawn-deposit");

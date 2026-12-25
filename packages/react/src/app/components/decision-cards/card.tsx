@@ -188,6 +188,8 @@ export type DecisionCardViewProps = {
   /** What the controls in its own HTML say; null until that is drawn. */
   fill: DecisionCardFill | null;
   onFill: (filled: DecisionCardFilled | null) => void;
+  /** Which version's own HTML has its room. */
+  onRoom: (cardId: string, revision: number | null) => void;
   onGone: () => void;
   /** Answers a question or an approval; resolves once its chat has the answer. */
   onRequestMove: (move: RequestMove) => Promise<void>;
@@ -413,6 +415,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
               onPick={props.onPick}
               fill={props.fill}
               onFill={props.onFill}
+              onRoom={props.onRoom}
             />
           </div>
         )}

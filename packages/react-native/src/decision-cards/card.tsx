@@ -260,11 +260,13 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   const yesFlag = useAnimatedStyle(() => ({ opacity: flagShown(x.value) }));
   const noFlag = useAnimatedStyle(() => ({ opacity: flagShown(-x.value) }));
   const { no } = props;
+  const [room, setRoom] = useState<number | null>(null);
   const choices = useChoicesSeen({
     card,
     choiceId: props.choiceId,
-    // Nothing under the agent's own page shows, or has its place, before that page does.
-    whole: mode === "current" && props.scrolls && !(card.html && props.fill === null),
+    // Nothing under the agent's own page shows before that page has its room. What the
+    // person set in it is known sooner: it is kept from the last time.
+    whole: mode === "current" && props.scrolls && !(card.html && room !== card.revision),
     from: TOP,
     calm,
   });
@@ -530,6 +532,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
                       onPick={props.onPick}
                       fill={props.fill}
                       onFill={props.onFill}
+                      onRoom={setRoom}
                       onHolds={(now) => {
                         holds.value = now;
                       }}

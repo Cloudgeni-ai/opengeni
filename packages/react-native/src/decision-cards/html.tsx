@@ -48,7 +48,10 @@ export function DecisionCardHtml(props: DecisionCardHtmlProps) {
   latest.current = props;
   const version = `${card.id}@${card.revision}`;
   const place = `${version}:${Math.round(width)}:${fontScale}`;
-  const [height, setHeight] = useState(() => heights.get(place));
+  const known = heights.get(place);
+  /** The last page's height keeps the room until this one has told its own. */
+  const [last, setLast] = useState({ height: known });
+  const height = known ?? last.height;
   /** Each page there has been: a new one after the phone has ended the last. */
   const [attempt, setAttempt] = useState(0);
   const drawing = `${version}:${attempt}`;
@@ -89,7 +92,7 @@ export function DecisionCardHtml(props: DecisionCardHtmlProps) {
     // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [version, theme.scheme, c, fontScale, attempt]);
 
-  const drawn = height !== undefined;
+  const drawn = known !== undefined;
   useEffect(() => {
     if (drawn) latest.current.onDrawn();
   }, [drawn, version]);
@@ -131,7 +134,7 @@ export function DecisionCardHtml(props: DecisionCardHtmlProps) {
       if (typeof said !== "number" || !(said > 0)) return;
       const now = Math.min(MAX_HEIGHT, said);
       heights.set(place, now);
-      setHeight(now);
+      setLast({ height: now });
       setHere(drawing);
     } else if (type === "opengeni.card.controls") {
       const filled = readDecisionCardControls(message, t);
@@ -171,7 +174,8 @@ export function DecisionCardHtml(props: DecisionCardHtmlProps) {
         />
       ) : null}
       <WebView
-        key={attempt}
+        // What an earlier version's page still says is not about this one.
+        key={drawing}
         source={{ html: page }}
         originWhitelist={["*"]}
         onMessage={hear}

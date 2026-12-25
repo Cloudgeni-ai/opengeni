@@ -673,6 +673,8 @@ export function DecisionCardBody(props: {
   titleRef?: Ref<ComponentRef<typeof Text>> | undefined;
   fill: DecisionCardFill | null;
   onFill: (filled: DecisionCardFilled | null) => void;
+  /** Which version's own page has its room, so that what is below it stands where it will. */
+  onRoom: (revision: number | null) => void;
   onHolds: (holds: readonly DecisionCardHold[]) => void;
   /** The line the person writes on in it; null when they write in none. */
   onCaret: (caret: DecisionCardCaret | null) => void;
@@ -685,7 +687,8 @@ export function DecisionCardBody(props: {
   const html = card.html && renderHtml && !fill?.failed ? renderHtml : null;
   /** What stands below the page waits for its height, so nothing jumps. */
   const settling = html !== null && drawn !== card.revision;
-  const { onFill } = props;
+  const { onFill, onRoom } = props;
+  useEffect(() => onRoom(settling ? null : card.revision), [card.revision, onRoom, settling]);
   const undrawable = Boolean(card.html) && !renderHtml && !fill;
   useEffect(() => {
     // Its words stand instead, and a yes doesn't wait for controls that never come.

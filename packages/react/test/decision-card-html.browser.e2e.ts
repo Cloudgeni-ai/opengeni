@@ -99,10 +99,10 @@ for (const [engine, launch] of Object.entries(engines)) {
     }, 60_000);
 
     /** The card with this HTML in it, drawn and ready to be answered. */
-    async function open(html: string): Promise<Frame> {
+    async function open(html: string, more: Record<string, string> = {}): Promise<Frame> {
       await page?.close();
       page = await context.newPage();
-      await page.goto(`${server.url}?${new URLSearchParams({ html })}`);
+      await page.goto(`${server.url}?${new URLSearchParams({ html, ...more })}`);
       await page.getByText("Goes with").waitFor();
       // A press right after the card came is not an answer to it.
       await page.waitForTimeout(DECISION_CARD_ARRIVES_MS + DECISION_CARD_IN_PLACE_MS + 50);
@@ -296,6 +296,36 @@ for (const [engine, launch] of Object.entries(engines)) {
       await open(FORM);
       const box = (await page.getByRole("heading", { name: TITLE }).boundingBox())!;
       await drag({ x: box.x + 40, y: box.y + 10 }, 260);
+      await page.getByRole("button", { name: "Undo" }).waitFor();
+    }, 180_000);
+
+    test("back at a card they had begun, a swipe shows the choices under the page first", async () => {
+      const tall = `${FORM}<div style="height:620px">The plan</div>`;
+      const inView = () =>
+        page.evaluate(() => {
+          const name = document.querySelector('[data-decision-choice="once"]')!;
+          const view = name.closest("[data-decision-card-scroller]")!.getBoundingClientRect();
+          return name.getBoundingClientRect().bottom <= view.bottom;
+        });
+      const swipe = async () => {
+        const box = (await page.getByRole("heading", { name: TITLE }).boundingBox())!;
+        await drag({ x: box.x + 40, y: box.y + 10 }, 260);
+      };
+      const frame = await open(tall, { choices: "1" });
+      await frame.locator("[name=deposit]").fill("45");
+      await page.getByText("Deposit: 45").waitFor();
+      // What they set is known at once now, long before the page is there.
+      await open(tall, { choices: "1" });
+      expect(await page.locator("[data-decision-card-goes-with]").textContent()).toContain(
+        "Deposit: 45",
+      );
+      expect(await inView()).toBe(false);
+      await swipe();
+      await page.waitForTimeout(DECISION_CARD_ARRIVES_MS + DECISION_CARD_IN_PLACE_MS + 50);
+      expect(await answers()).toBe(0);
+      expect(await inView()).toBe(true);
+      const box = (await page.locator("[data-decision-card-scroller]").boundingBox())!;
+      await drag({ x: box.x + 8, y: box.y + 8 }, 260);
       await page.getByRole("button", { name: "Undo" }).waitFor();
     }, 180_000);
 
