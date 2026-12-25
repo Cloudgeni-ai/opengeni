@@ -23,15 +23,15 @@ updates:
   # Minor and patch releases arrive as one weekly PR per lockfile, which is the only
   # one to merge as it is.
   # bun-held lists packages that need their own upgrade work: sign-in, sandbox
-  # providers, visible UI and others. It must hold every direct dependency that the root
-  # package.json patches or pins in `overrides`, because a new version of those drops
-  # our patch or isn't what gets installed. Its PR and the bun-majors PR are
-  # reminders and are never queued as a whole: upgrade a package in its own PR, then remove
-  # it from bun-held if it no longer needs that. A package joins the first group it
-  # matches, so bun-held must stay before the other two.
-  # The root has three version groups that together take every update, and a limit of
-  # three open PRs, so the reminders can't keep the weekly one from opening. Raise the
-  # limit when adding a group. The mobile app's majors open one PR each.
+  # providers, visible UI and others, and packages with a newer major we haven't taken.
+  # It must hold every direct dependency that the root package.json patches or pins in
+  # `overrides`, because a new version of those drops our patch or isn't what gets
+  # installed. Its PR is a reminder and is never queued as a whole: upgrade a package
+  # in its own PR, then remove it from bun-held if it no longer needs that.
+  # Any other major opens its own PR. Take it, or move the package to bun-held, so
+  # open majors don't use up the limit.
+  # Don't add another group with a "*" pattern: while one group's PR is open,
+  # Dependabot skips every package that group matches, so the two block each other.
   # The root entry must exclude apps/mobile: Dependabot ignores the
   # "!apps/mobile" workspace pattern, then fails to find the app in the root
   # bun.lock. The app has its own entry so the exclusion applies only to the root.
@@ -47,8 +47,8 @@ updates:
   # security fixes.
   # Version updates wait until a direct dependency's release is 7 days old. Packages it
   # brings in can be newer, and security updates don't wait.
-  # At most three version PRs stay open per lockfile, and each lockfile runs on its
-  # own weekend night, so the updates don't take CI runners from the merge queue.
+  # The number of open version PRs is limited, and each lockfile runs on its own
+  # weekend night, so the updates don't take CI runners from the merge queue.
   # Transitive pins live in each package.json `overrides`; keep them at or above
   # the fixed versions when a group updates their parents.
   - package-ecosystem: bun
@@ -62,7 +62,7 @@ updates:
       timezone: Europe/Oslo
     cooldown:
       default-days: 7
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 5
     ignore:
       - dependency-name: "expo"
         update-types:
@@ -97,6 +97,14 @@ updates:
         applies-to: security-updates
         patterns:
           - "*"
+      # Before bun-held, so it gets a place first when few are left.
+      bun-minor-and-patch:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
       bun-held:
         applies-to: version-updates
         patterns:
@@ -104,30 +112,40 @@ updates:
           - "@axe-core/playwright"
           - "@azure/*"
           - "@bufbuild/protobuf"
+          - "@changesets/cli"
           - "@codemirror/view"
           - "@daytonaio/sdk"
+          - "@fontsource-variable/*"
+          - "@fontsource/*"
+          - "@google-cloud/storage"
           - "@grpc/grpc-js"
           - "@happy-dom/*"
+          - "@keeper-security/secrets-manager-core"
           - "@llamaindex/liteparse"
           - "@microsoft/teams.apps"
           - "@modelcontextprotocol/*"
+          - "@noble/hashes"
           - "@openai/agents*"
           - "@pierre/diffs"
           - "@react-native/*"
+          - "@runloop/api-client"
           - "@simplewebauthn/*"
           - "@tailwindcss/*"
           - "@tanstack/*"
           - "@temporalio/*"
           - "@trycua/cua-driver"
+          - "@types/node"
           - "@types/react"
           - "@types/react-dom"
           - "better-auth"
           - "docx"
           - "drizzle-orm"
           - "e2b"
+          - "electron"
           - "electron-builder"
           - "electron-updater"
           - "expo-modules-core"
+          - "graphql"
           - "happy-dom"
           - "hermes-parser"
           - "hono"
@@ -137,12 +155,16 @@ updates:
           - "kysely"
           - "lucide*"
           - "metro*"
+          - "miniflare"
           - "modal"
+          - "motion"
+          - "nodemailer"
           - "openai"
           - "oxc-parser"
           - "pdfjs-dist"
           - "pg-boss"
           - "playwright"
+          - "postal-mime"
           - "postcss-selector-parser"
           - "postgres"
           - "posthog-js"
@@ -152,27 +174,19 @@ updates:
           - "react-dom"
           - "react-native-*"
           - "react-resizable-panels"
+          - "saxes"
+          - "stripe"
           - "tailwind-merge"
           - "tailwindcss"
           - "thinking-orbs"
           - "ts-proto"
+          - "tsrs"
+          - "tsup"
+          - "undici"
           - "virtua"
           - "vite"
           - "ws"
           - "zod"
-      bun-minor-and-patch:
-        applies-to: version-updates
-        patterns:
-          - "*"
-        update-types:
-          - minor
-          - patch
-      bun-majors:
-        applies-to: version-updates
-        patterns:
-          - "*"
-        update-types:
-          - major
 
   - package-ecosystem: bun
     directory: "/apps/mobile"

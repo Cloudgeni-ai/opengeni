@@ -33,17 +33,23 @@ describe("Dependabot", () => {
   });
 
   test("keeps Bun updates from crowding out the merge queue", () => {
-    expect(bun.map((update) => update["open-pull-requests-limit"])).toEqual([3, 3]);
+    expect(bun.map((update) => update["open-pull-requests-limit"])).toEqual([5, 3]);
     expect(bun.map((update) => update.schedule)).toEqual([
       { interval: "weekly", day: "sunday", time: "03:00", timezone: "Europe/Oslo" },
       { interval: "weekly", day: "saturday", time: "03:00", timezone: "Europe/Oslo" },
     ]);
   });
 
-  // A dependency joins the first group it matches, so the order matters.
-  test("keeps held packages and majors out of the weekly root group", () => {
+  // Dependabot puts a package in the group with the most specific pattern. While a
+  // group's PR is open it skips every package in that group, so only one may use "*".
+  test("keeps held packages out of the weekly root group", () => {
     const { "bun-held": held, ...others } = bun[0]?.groups ?? {};
-    expect(Object.keys(bun[0]?.groups ?? {}).slice(0, 2)).toEqual(["bun-security", "bun-held"]);
+    // Dependabot opens group PRs in this order, so the weekly one gets a place first.
+    expect(Object.keys(bun[0]?.groups ?? {})).toEqual([
+      "bun-security",
+      "bun-minor-and-patch",
+      "bun-held",
+    ]);
     // No update types: the reminder also takes the majors of these packages.
     expect(Object.keys(held ?? {}).sort()).toEqual(["applies-to", "patterns"]);
     expect(held?.["applies-to"]).toBe("version-updates");
@@ -59,10 +65,6 @@ describe("Dependabot", () => {
           patterns: ["*"],
           "update-types": ["minor", "patch"],
         },
-      ],
-      [
-        "bun-majors",
-        { "applies-to": "version-updates", patterns: ["*"], "update-types": ["major"] },
       ],
     ]);
   });
@@ -102,13 +104,14 @@ describe("Dependabot", () => {
     expect(fixed.filter((name) => !held.some((glob) => glob.match(name)))).toEqual([]);
   });
 
-  // Dependabot opens nothing more once the limit is reached, so an open reminder PR
-  // must never take the weekly update's place.
-  test("leaves every root version group a place under the limit", () => {
+  // Dependabot opens nothing more once the limit is reached, so the root needs places
+  // for its groups and for a few single majors.
+  test("leaves room under the root limit for single majors", () => {
     const groups = Object.values(bun[0]?.groups ?? {}).filter(
       (group) => group["applies-to"] === "version-updates",
     );
-    expect(groups).toHaveLength(bun[0]?.["open-pull-requests-limit"] ?? 0);
+    expect(groups).toHaveLength(2);
+    expect(bun[0]?.["open-pull-requests-limit"]).toBeGreaterThan(groups.length);
   });
 
   test("waits 7 days before a version update of an action or package", () => {
