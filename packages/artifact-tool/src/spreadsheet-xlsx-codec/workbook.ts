@@ -19,11 +19,12 @@ import {
   importConditionalFormattings,
 } from "./conditional-formatting";
 import { dataValidationReader, exportDataValidations } from "./data-validation";
+import { FrozenFormulas } from "./frozen-formulas";
 import { exportImages, importImages } from "./images";
 import { assertSafeFormula, securityError } from "./package-parts";
 import { exportTables, importTables } from "./tables";
 import { ImportedTextLimits } from "./text-limits";
-import type { InspectedRelationship } from "./xml-inspection";
+import type { InspectedRelationship, SavedFormulaResults } from "./xml-inspection";
 
 export async function createExcelWorkbook(): Promise<ExcelJS.Workbook> {
   const module = await import("exceljs");
@@ -37,9 +38,10 @@ export async function createExcelWorkbook(): Promise<ExcelJS.Workbook> {
 export async function loadExcelWorkbook(
   bytes: Uint8Array,
   relationships: readonly InspectedRelationship[],
+  formulaResults: ReadonlyMap<string, SavedFormulaResults> = new Map(),
 ): Promise<ExcelJS.Workbook> {
   const workbook = await createExcelWorkbook();
-  prepareExcelImport(workbook, relationships);
+  prepareExcelImport(workbook, relationships, formulaResults);
   try {
     await workbook.xlsx.load(bytes.buffer as Parameters<typeof workbook.xlsx.load>[0]);
   } catch (error) {
@@ -56,13 +58,28 @@ export async function loadExcelWorkbook(
 
 type ExcelRelationship = { Id: string; Type: string; Target: string };
 
+/** ExcelJS's ValueType.Formula. */
+const EXCEL_FORMULA = 6 as ExcelJS.ValueType;
+
+type ExcelSavedResult = string | number | boolean | { error: string };
+
+type ExcelCellModel = {
+  address: string;
+  type: ExcelJS.ValueType;
+  result?: ExcelSavedResult | undefined;
+};
+
 type ExcelPackageModel = {
   sheets?: Array<{ id: number }>;
   definedNames?: unknown[];
   worksheets: Array<{ id: number; mergeCells?: string[] }>;
   workbookRels?: ExcelRelationship[] | undefined;
   worksheetRels: Record<string, ExcelRelationship[] | undefined>;
-  worksheetHash: Record<string, object | undefined>;
+  worksheetHash: Record<
+    string,
+    { rows?: Array<{ cells: Array<ExcelCellModel | undefined> } | undefined> } | undefined
+  >;
+  sharedStrings?: { getString(index: number): string | ExcelJS.CellRichTextValue | undefined };
   tables: Record<string, object | undefined>;
   mediaIndex: Record<string, number | undefined>;
   drawings: Record<string, { anchors?: Array<{ picture?: object } | undefined> } | undefined>;
@@ -89,6 +106,7 @@ const PENDING_MERGES = new WeakMap<ExcelJS.Workbook, Map<number, string[]>>();
 function prepareExcelImport(
   workbook: ExcelJS.Workbook,
   inspected: readonly InspectedRelationship[],
+  formulaResults: ReadonlyMap<string, SavedFormulaResults>,
 ): void {
   for (const { kind, targetPart } of inspected) {
     // Without these parts ExcelJS turns text into numbers and dates into plain
@@ -167,7 +185,9 @@ function prepareExcelImport(
     model.definedNames = [];
     // ExcelJS stores sheets by id, so repeated ids would replace each other.
     for (const [index, sheet] of (model.sheets ?? []).entries()) sheet.id = index + 1;
+    const restoreResults = holdFormulaResults(model, formulaResults);
     reconcile(model, options);
+    restoreResults();
     const merges = new Map<number, string[]>();
     for (const sheet of model.worksheets) {
       if (!sheet.mergeCells?.length) continue;
@@ -175,6 +195,39 @@ function prepareExcelImport(
       sheet.mergeCells = [];
     }
     PENDING_MERGES.set(workbook, merges);
+  };
+}
+
+/**
+ * Puts right the saved formula results ExcelJS misreads, and keeps those that are not numbers
+ * out of its date conversion, which loses them in cells formatted as dates.
+ */
+function holdFormulaResults(
+  model: ExcelPackageModel,
+  misread: ReadonlyMap<string, SavedFormulaResults>,
+): () => void {
+  const held: Array<{ cell: ExcelCellModel; result: ExcelSavedResult }> = [];
+  for (const [partName, sheet] of Object.entries(model.worksheetHash)) {
+    const results = misread.get(partName);
+    // Rows and cells are sparse arrays; forEach skips their holes.
+    sheet?.rows?.forEach((row) =>
+      row?.cells.forEach((cell) => {
+        if (cell?.type !== EXCEL_FORMULA) return;
+        const saved = results?.get(cell.address);
+        if (saved === "empty") cell.result = "";
+        else if (saved === "shared" && typeof cell.result === "number") {
+          const text = model.sharedStrings?.getString(cell.result);
+          cell.result =
+            typeof text === "object" ? text.richText.map((part) => part.text).join("") : text;
+        }
+        if (cell.result === undefined || typeof cell.result === "number") return;
+        held.push({ cell, result: cell.result });
+        cell.result = undefined;
+      }),
+    );
+  }
+  return () => {
+    for (const { cell, result } of held) cell.result = result;
   };
 }
 
@@ -312,6 +365,7 @@ function importMerges(
 export function importWorkbook(
   source: ExcelJS.Workbook,
   legacyComments: readonly ImportedLegacyComment[] = [],
+  frozenFormulas: FrozenFormulas = new FrozenFormulas(false),
 ): Workbook {
   const workbook = Workbook.create();
   const readCellValue = cellValueReader(new ImportedTextLimits("cells"));
@@ -328,6 +382,7 @@ export function importWorkbook(
       }
 
       importMerges(source, worksheet, sourceSheet);
+      frozenFormulas.startSheet(sourceSheet.name);
       const sparse = sourceSheet as unknown as SparseExcelSheet;
       for (const row of presentEntries(sparse._rows)) {
         if (row.height && row.height > 0) {
@@ -341,12 +396,20 @@ export function importWorkbook(
           // ExcelJS repeats a merge's value in every cell it covers; only its
           // first cell holds one, or a sum over the area counts it repeatedly.
           const content = cell.isMerged && cell.master !== cell ? null : cell.value;
-          const formula = formulaOf(content);
+          let formula = formulaOf(content);
+          let value: CellValue = null;
+          if (cell.type === EXCEL_FORMULA) {
+            if (formula === null || !frozenFormulas.supports(formula)) {
+              formula = null;
+              value = readCellValue(savedResult(cell));
+              frozenFormulas.add(rowIndex, columnIndex, value !== null);
+            }
+          } else value = readCellValue(content);
           worksheet.setCell(
             rowIndex,
             columnIndex,
             {
-              value: formula ? null : readCellValue(content),
+              value,
               formula,
               format: importCellFormat(cell),
             },
@@ -457,30 +520,23 @@ function importCellValue(value: ExcelJS.CellValue): CellValue {
     value instanceof Date
   )
     return value;
-  if ("formula" in value || "sharedFormula" in value) {
-    const result = value.result;
-    if (result === undefined) return null;
-    if (
-      typeof result === "string" ||
-      typeof result === "number" ||
-      typeof result === "boolean" ||
-      result instanceof Date
-    )
-      return result;
-    if ("error" in result) return result.error;
-    return null;
-  }
   if ("error" in value) return value.error;
   if ("richText" in value) return value.richText.map((part) => part.text).join("");
   if ("text" in value) return value.text;
   return null;
 }
 
+/** The formula's text; data tables and cells filled down from another cell have none. */
 function formulaOf(value: ExcelJS.CellValue): string | null {
-  if (!value || typeof value !== "object") return null;
-  if ("formula" in value && value.formula) return normalizeFormula(value.formula);
-  if ("sharedFormula" in value && value.formula) return normalizeFormula(value.formula);
-  return null;
+  if (typeof value !== "object" || value === null || !("formula" in value)) return null;
+  return value.formula?.trim() ? normalizeFormula(value.formula) : null;
+}
+
+/** The value a file saved for a formula. `cell.value` leaves out 0, false and empty text. */
+function savedResult(cell: ExcelJS.Cell): ExcelJS.CellValue {
+  const result = cell.result as ExcelJS.CellValue;
+  const readable = result instanceof Date ? !Number.isNaN(result.getTime()) : !Number.isNaN(result);
+  return readable ? result : null;
 }
 
 function exportComments(workbook: Workbook, worksheet: Worksheet, target: ExcelJS.Worksheet): void {

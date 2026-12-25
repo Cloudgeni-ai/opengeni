@@ -328,6 +328,52 @@ export function referencesInFormula(formula: string): FormulaReference[] {
   return references;
 }
 
+const ACTIVE_FUNCTION =
+  /(?<![\p{L}\p{N}_])(?:WEBSERVICE|FILTERXML|HYPERLINK|IMAGE|RTD|DDE|DDEINIT|CALL|REGISTER(?:\.ID)?|EXEC|EVALUATE|SYSTEM|SHELL|SQL\.REQUEST|CUBE\w*|PY|COPILOT|STOCKHISTORY|IMPORT(?:XML|DATA|HTML|FEED|RANGE)|GOOGLEFINANCE)\s*\(|_xll\./iu;
+/** `[1]Sheet1!A1`, `[1]Jan:Mar!A1` and `[1]!Name`: another workbook, by number or file name. */
+const EXTERNAL_REFERENCE = /\](?:[\p{L}\p{N}_.\\?]+(?::[\p{L}\p{N}_.\\?]+)?)?!/u;
+
+/**
+ * Whether a formula can reach outside its workbook: other files, web addresses, live data or
+ * add-ins. It also answers true when it cannot tell, so use it only for formulas that
+ * `validateSupportedFormula` rejects.
+ */
+export function isActiveFormula(formula: string): boolean {
+  // `'` escapes characters in table references, so there it does not delimit a sheet name.
+  if (formula.includes("[") && formula.includes("'")) return isActiveFormulaCode(formula);
+  let active = false;
+  forEachFormulaCode(formula, (code) => {
+    active ||= isActiveFormulaCode(code);
+  });
+  return active;
+}
+
+function isActiveFormulaCode(code: string): boolean {
+  return (
+    code.includes("|") ||
+    ACTIVE_FUNCTION.test(code) ||
+    EXTERNAL_REFERENCE.test(code) ||
+    hasExternalSheetName(code)
+  );
+}
+
+/** `'C:\Files\[Book.xlsx]Sheet1'!A1`: no sheet of this workbook can have such a name. */
+function hasExternalSheetName(code: string): boolean {
+  let steps = 0;
+  for (let end = code.indexOf("'!"); end >= 0; end = code.indexOf("'!", end + 2)) {
+    for (let index = end - 1; index >= 0; index -= 1) {
+      // Many doubled quotes make the name's start ambiguous and the search slow.
+      if ((steps += 1) > code.length * 4) return true;
+      const character = code[index]!;
+      if (character === "'") {
+        if (code[index - 1] !== "'") break;
+        index -= 1;
+      } else if ("[]\\/?*".includes(character)) return true;
+    }
+  }
+  return false;
+}
+
 export function translateFormula(formula: string, rowDelta: number, colDelta: number): string {
   assertFormulaByteLimit(formula, DEFAULT_FORMULA_LIMITS.maxFormulaBytes);
   const translated = mapFormulaCode(formula, (code) =>

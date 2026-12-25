@@ -1,5 +1,6 @@
 import { SaxesParser, type SaxesTagNS } from "saxes";
 import { boundedUtf8ByteLength } from "../raster-image";
+import { isActiveFormula, validateSupportedFormula } from "../spreadsheet-formula";
 import {
   EXCEL_MAX_COLUMNS,
   EXCEL_MAX_ROWS,
@@ -15,7 +16,12 @@ import { inspectContentTypeTag } from "./content-types";
 import { detectOpaqueXmlFeature } from "./opaque-features";
 import { assertSafeFormula, securityError } from "./package-parts";
 import { inspectRelationshipTag } from "./relationships";
-import { type LegacyCommentRecord, type XmlInspection, localAttributes } from "./xml-inspection";
+import {
+  type LegacyCommentRecord,
+  UNSUPPORTED_FORMULAS,
+  type XmlInspection,
+  localAttributes,
+} from "./xml-inspection";
 
 const FORMULA_ELEMENTS = new Set([
   "f",
@@ -74,6 +80,7 @@ export function inspectXml(
     namedRanges: false,
     printNames: false,
     comments: [],
+    formulaResults: new Map(),
     relationships: [],
     contentTypes: [],
     opaqueFeatures: [],
@@ -84,6 +91,9 @@ export function inspectXml(
   const stack: string[] = [];
   const isWorksheet = /^xl\/worksheets\/[^/]+\.xml$/i.test(entryName);
   let cellColumn = 0;
+  let cell: { reference: string; type: string; frozen: boolean; result: string | null } | null =
+    null;
+  const formulaResults = new Map<string, "shared" | "empty">();
   let activeFormula: { name: string; text: string } | null = null;
   let activeMetadata: { name: string; text: string } | null = null;
   let activeComment: LegacyCommentRecord | null = null;
@@ -110,6 +120,7 @@ export function inspectXml(
       }
     }
     if (activeMetadata) activeMetadata.text += text;
+    if (cell?.result != null && stack.at(-1) === "v") cell.result += text;
     if (activeComment && stack.at(-1) === "t") activeComment.text += text;
   };
 
@@ -253,7 +264,14 @@ export function inspectXml(
         result.worksheetColumns,
         Math.min(cellColumn, EXCEL_MAX_COLUMNS),
       );
+      cell = {
+        reference: attributes.get("r") ?? "",
+        type: attributes.get("t") ?? "",
+        frozen: false,
+        result: null,
+      };
     }
+    if (cell && localName === "v") cell.result ??= "";
     if (isWorksheet && tag.prefix === "") {
       if (localName === "mergeCell") {
         // ExcelJS creates a real cell for every merged address, so merged areas are charged
@@ -365,6 +383,8 @@ export function inspectXml(
   parser.on("closetag", (tag: SaxesTagNS) => {
     if (activeFormula && activeFormula.name === tag.local) {
       const formula = activeFormula.text.trim();
+      const isCellFormula = cell !== null && tag.local === "f" && stack.at(-2) === "c";
+      let supported = false;
       if (formula.length > 0) {
         const formulaBytes = boundedUtf8ByteLength(formula, 8_192);
         result.formulaBytes += formulaBytes;
@@ -376,9 +396,24 @@ export function inspectXml(
           );
         }
         const inert = activeFormula.name === "definedName" && PLAIN_RANGES.test(formula);
-        if (!inert) assertSafeFormula(formula, entryName);
+        supported = inert || isSupportedFormula(formula);
+        if (!supported) {
+          // Rules have no saved value to fall back to, so they are refused with the workbook.
+          const isRule = tag.local.startsWith("formula") || (isWorksheet && !isCellFormula);
+          if (isRule || isActiveFormula(formula)) assertSafeFormula(formula, entryName);
+          if (isCellFormula) features.add(UNSUPPORTED_FORMULAS);
+        }
       }
+      if (cell && isCellFormula && !supported) cell.frozen = true;
       activeFormula = null;
+    }
+    if (cell && tag.local === "c") {
+      if (cell.frozen && cell.type === "s" && cell.result) {
+        formulaResults.set(cell.reference, "shared");
+      } else if (cell.frozen && cell.type === "str" && cell.result === "") {
+        formulaResults.set(cell.reference, "empty");
+      }
+      cell = null;
     }
     if (activeMetadata && activeMetadata.name === tag.local) {
       const value = activeMetadata.text.trim();
@@ -421,7 +456,17 @@ export function inspectXml(
     inspectRelationshipTag(attributes, entryName, entryNames),
   );
   result.opaqueFeatures = [...features].sort();
+  result.formulaResults = formulaResults;
   return result;
+}
+
+function isSupportedFormula(formula: string): boolean {
+  try {
+    validateSupportedFormula(formula);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

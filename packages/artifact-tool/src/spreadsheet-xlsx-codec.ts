@@ -1,6 +1,6 @@
 import { sha256Hex } from "@opengeni/contracts/values";
 import { FileBlob } from "./file-blob";
-import { recordLeftOut } from "./office-left-out";
+import { recordFormulaValues, recordLeftOut } from "./office-left-out";
 import { modelOfficeSource } from "./office-model-refusal";
 import type { Workbook } from "./spreadsheet";
 import {
@@ -13,6 +13,7 @@ import {
   type SpreadsheetXlsxImportOptions,
   XLSX_MEDIA_TYPE,
 } from "./spreadsheet-xlsx-api";
+import { FrozenFormulas } from "./spreadsheet-xlsx-codec/frozen-formulas";
 import { normalizeGeneratedZip } from "./spreadsheet-xlsx-codec/generated-zip";
 import { leftOutOfWorkbook } from "./spreadsheet-xlsx-codec/left-out";
 import {
@@ -35,6 +36,7 @@ import {
   loadExcelWorkbook,
   workbookModelDigest,
 } from "./spreadsheet-xlsx-codec/workbook";
+import { UNSUPPORTED_FORMULAS } from "./spreadsheet-xlsx-codec/xml-inspection";
 import {
   LOSS_PRESERVATION,
   cloneOpaqueContent,
@@ -128,9 +130,13 @@ export class SpreadsheetXlsxCodec {
         "invalid-package",
       );
     }
-    const projectedSource = await loadExcelWorkbook(sourceBytes, preflight.relationships);
+    const projectedSource = await loadExcelWorkbook(
+      sourceBytes,
+      preflight.relationships,
+      preflight.formulaResults,
+    );
     const projectedDigest = await workbookModelDigest(
-      importWorkbook(projectedSource, preflight.comments),
+      importWorkbook(projectedSource, preflight.comments, frozenFormulasOf(preflight)),
     );
     const targetDigest = await workbookModelDigest(workbook);
     if (
@@ -165,11 +171,13 @@ async function importWithin(
   limits: SpreadsheetXlsxImportLimits,
   options: Pick<SpreadsheetXlsxImportOptions, "unsupportedContent">,
 ): Promise<Workbook> {
-  const { workbook, excelWorkbook, preflight, sourceBytes } = await readWorkbook(
+  const { workbook, excelWorkbook, preflight, sourceBytes, frozenFormulas } = await readWorkbook(
     input,
     limits,
     options,
   );
+  const formulaValues = frozenFormulas.values();
+  if (formulaValues) recordFormulaValues(workbook, formulaValues);
   recordLeftOut(
     workbook,
     leftOutOfWorkbook(excelWorkbook, {
@@ -178,6 +186,7 @@ async function importWithin(
       namedRanges: preflight.namedRanges,
       printNames: preflight.printNames,
       features: preflight.opaqueContent.features,
+      frozenFormulas: formulaValues !== undefined,
       defaultFont: defaultExcelFont(excelWorkbook),
     }),
   );
@@ -207,14 +216,23 @@ async function readWorkbook(
 
   // toBytes always returns an owned, full-span Uint8Array. Hand that buffer to ExcelJS directly;
   // retaining unsupported OOXML then needs only this one canonical package copy.
-  const excelWorkbook = await loadExcelWorkbook(sourceBytes, preflight.relationships);
+  const excelWorkbook = await loadExcelWorkbook(
+    sourceBytes,
+    preflight.relationships,
+    preflight.formulaResults,
+  );
+  const frozenFormulas = frozenFormulasOf(preflight);
   const workbook = modelOfficeSource(
-    () => importWorkbook(excelWorkbook, preflight.comments),
+    () => importWorkbook(excelWorkbook, preflight.comments, frozenFormulas),
     (detail) =>
       new SpreadsheetSecurityError(
         `The workbook contains an invalid or unsupported value${detail}`,
         "invalid-package",
       ),
   );
-  return { workbook, excelWorkbook, preflight, sourceBytes };
+  return { workbook, excelWorkbook, preflight, sourceBytes, frozenFormulas };
+}
+
+function frozenFormulasOf(preflight: Awaited<ReturnType<typeof preflightXlsx>>): FrozenFormulas {
+  return new FrozenFormulas(preflight.opaqueContent.features.includes(UNSUPPORTED_FORMULAS));
 }

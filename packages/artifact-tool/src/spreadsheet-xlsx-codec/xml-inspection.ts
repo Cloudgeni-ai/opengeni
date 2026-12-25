@@ -16,6 +16,15 @@ export type WorkbookSheetBinding = { name: string; relationshipId: string };
 
 export type LegacyCommentRecord = { cell: string; text: string };
 
+/**
+ * Saved formula results ExcelJS misreads, by cell reference: an index into the shared strings,
+ * which it takes for a number, or empty text, which it takes for no result.
+ */
+export type SavedFormulaResults = ReadonlyMap<string, "shared" | "empty">;
+
+/** The opaque feature of a workbook with formulas the editable model cannot hold. */
+export const UNSUPPORTED_FORMULAS = "unsupported-formulas";
+
 export type XmlInspection = {
   attributes: number;
   elements: number;
@@ -37,6 +46,7 @@ export type XmlInspection = {
   namedRanges: boolean;
   printNames: boolean;
   comments: LegacyCommentRecord[];
+  formulaResults: SavedFormulaResults;
   relationships: InspectedRelationship[];
   contentTypes: ContentTypeDeclaration[];
   opaqueFeatures: string[];
