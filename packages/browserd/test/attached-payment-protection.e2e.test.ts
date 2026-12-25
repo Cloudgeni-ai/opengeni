@@ -215,7 +215,10 @@ process.stdin.on("end", () => process.exit(0));
     );
   };
   const origin = `http://127.0.0.1:${site.port}`;
-  await request({ type: "tabs.create", url: `${origin}/checkout` });
+  const { tab } = await request({ type: "tabs.create", url: `${origin}/checkout` });
+  // Shown, as a checkout a person has open is. Chrome may not draw a tab it
+  // never showed in time on a busy machine, and the fill is then refused.
+  await request({ type: "tabs.activate", tabId: tab.id });
   const connection = new AttachedChromeCdpConnection(
     { request, close: () => undefined },
     { browserName: "Chrome", browserVersion: "155.0.0.0" },
