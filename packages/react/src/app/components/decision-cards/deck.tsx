@@ -332,8 +332,9 @@ export function DecisionDeck(props: DecisionDeckProps) {
   };
   const bringBack = useCallback(
     async (card: DecisionCard) => {
-      await store.bringBack(card);
+      // Now, and not when the server has answered: by then they may write in a page.
       setKeysOff(false);
+      await store.bringBack(card);
       setEntering(null);
       setOpened(null);
       setListOpen(false);
@@ -342,8 +343,9 @@ export function DecisionDeck(props: DecisionDeckProps) {
   );
   const takeBack = useCallback(
     async (card: DecisionCard) => {
-      await store.takeBack(card);
+      // Now, and not when the server has answered: by then they may write in a page.
       setKeysOff(false);
+      await store.takeBack(card);
       setEntering(null);
       setOpened(null);
       setListOpen(false);
@@ -775,6 +777,10 @@ export function DecisionDeck(props: DecisionDeckProps) {
                 </LineSlot>
                 <div
                   ref={deck}
+                  onPointerDownCapture={() => store.press(current)}
+                  onPointerUpCapture={store.release}
+                  onPointerCancelCapture={store.release}
+                  onKeyDownCapture={() => store.press(null)}
                   className={cn("relative flex-1", paged ? "min-h-[320px] shrink-0" : "min-h-0")}
                 >
                   {current ? (

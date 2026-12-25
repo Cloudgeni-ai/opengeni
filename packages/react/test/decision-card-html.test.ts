@@ -181,7 +181,13 @@ describe("what a card's own controls say", () => {
       },
       t,
     );
-    expect(read).toEqual({ fields: { list: ["a"] }, said: "A", problem: null, edited: false });
+    expect(read).toEqual({
+      fields: { list: ["a"] },
+      said: "A",
+      lines: ["A"],
+      problem: null,
+      edited: false,
+    });
   });
 
   test("what the server wouldn't take is a problem the person sees", () => {
@@ -203,6 +209,57 @@ describe("what a card's own controls say", () => {
     expect(problem(picked(200))).toBeNull();
     expect(problem(picked(201))).toBeTruthy();
     expect(problem({ name: "text", value: "x".repeat(20_001) })).toBeTruthy();
+    // The words are never cut: what doesn't fit isn't sent.
+    expect(problem({ name: "text", says: "x".repeat(9_000) })).toBeNull();
+    expect(problem({ name: "text", says: "x".repeat(10_001) })).toBeTruthy();
+    expect(problem({ name: "deposit", value: "30" }, { name: "deposit", value: "95" })).toBe(
+      "Two things on this card have the same name, so it can't be sent.",
+    );
+  });
+
+  test("a control without words of its own says its name and value", async () => {
+    await draw(`
+      <input type="hidden" name="send_to" value="everyone">
+      <input type="hidden" name="nothing" value="">
+      <input type="number" name="seats" value="6">
+      <input type="checkbox" name="urgent" checked><input type="checkbox" name="invoice">
+      <label>Letter <textarea name="letter">Dear Kari,
+
+Thank you.</textarea></label>
+      <label>Range <input type="range" name="range" value="40" data-says=""></label>`);
+    expect(filled().lines).toEqual([
+      "send_to: everyone",
+      "seats: 6",
+      "urgent",
+      "invoice: no",
+      "Letter: as written above",
+      "Range: 40",
+    ]);
+    expect(filled().said).toBe(filled().lines.join(". "));
+  });
+
+  test("fields that share a name all go along, and come back where they were", async () => {
+    const guests = `<label>First <input name="guest" value="Kari"></label><label>Second <input name="guest" value="Ola"></label>`;
+    await draw(guests);
+    expect(filled()).toMatchObject({
+      fields: { guest: ["Kari", "Ola"] },
+      said: "First: Kari, Second: Ola",
+      problem: null,
+    });
+    await draw(guests, { saved: { guest: ["Kari", "Per"] } });
+    expect(filled().fields).toEqual({ guest: ["Kari", "Per"] });
+  });
+
+  test("every control is in the words, however many there are", async () => {
+    await draw(
+      Array.from(
+        { length: 41 },
+        (_, at) =>
+          `<label>Supplier ${at + 1} <input name="s${at}" value="Offer ${at + 1}"></label>`,
+      ).join(""),
+    );
+    expect(filled().lines).toHaveLength(41);
+    expect(filled().said).toEndWith("Supplier 41: Offer 41");
   });
 });
 
@@ -217,7 +274,7 @@ describe("a card's page", () => {
 
   test("it says that it has no controls, so that the card can stop waiting", async () => {
     await draw("<p>Chart</p>", { frame: true });
-    expect(filled()).toEqual({ fields: {}, said: "", problem: null, edited: false });
+    expect(filled()).toEqual({ fields: {}, said: "", lines: [], problem: null, edited: false });
   });
 
   test("what the person wrote can't end the script it is kept in", () => {

@@ -56,6 +56,7 @@ type HostProps = {
   pointerEvents?: string;
   scrollEnabled?: boolean;
   scrollsToTop?: boolean;
+  onTouchStart?: () => void;
   onTouchEnd?: () => void;
   style?: unknown;
   onLayout?: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
@@ -89,6 +90,7 @@ function host(tag: string) {
         "data-scrolls": props.scrollEnabled ? "" : undefined,
         "data-bottom": bottomPadding(props.style),
         "data-max-scale": props.maxFontSizeMultiplier,
+        onTouchStart: props.onTouchStart,
         onTouchEnd: props.onTouchEnd,
         "data-direction": (props.style as { flexDirection?: string } | null)?.flexDirection,
       },
@@ -1489,6 +1491,56 @@ describe("a card whose middle the agent drew, on a phone", () => {
         fieldsSaid: "Deposit 60,000 (40%)",
       }),
     ]);
+  });
+
+  test("what stood there when the finger came down is what goes along", async () => {
+    await open("drawn-deposit");
+    await tell(share("30", "45,000 (30%)"));
+    await settled();
+    const finger = (type: string) =>
+      actRun(() => {
+        button("Use this")!.dispatchEvent(new Event(type, { bubbles: true }));
+      });
+    await finger("touchstart");
+    await tell(share("95", "142,500 (95%)"));
+    await finger("touchend");
+    await tapNow("Use this");
+    await flush(6_000);
+    expect(fixture.answers[0]).toMatchObject({
+      fields: { deposit: "30" },
+      fieldsSaid: "Deposit 45,000 (30%)",
+    });
+  });
+
+  test("a long list says how many there are, and opens before they answer", async () => {
+    await open("drawn-deposit");
+    const controls = Array.from({ length: 41 }, (_, at) => ({
+      name: `s${at}`,
+      kind: "text",
+      label: `Supplier ${at + 1}`,
+      value: "x",
+      says: `Offer ${at + 1}`,
+    }));
+    await tell({ type: "opengeni.card.controls", problem: null, controls });
+    expect(button("Show all 41")).toBeUndefined();
+    const heights = (shown: number, whole: number) =>
+      actRun(() => {
+        const words = [...topCard().querySelectorAll("*")].filter(
+          (node) => layouts.has(node) && node.textContent!.startsWith("Goes with"),
+        );
+        const [seen, copy] = [words.at(0)!, words.at(-1)!];
+        expect(copy.closest("[aria-hidden=true]")).toBeTruthy();
+        layouts.get(seen)!({ nativeEvent: { layout: { width: 326, height: shown } } });
+        layouts.get(copy)!({ nativeEvent: { layout: { width: 326, height: whole } } });
+      });
+    await heights(57, 57);
+    expect(button("Show all 41")).toBeUndefined();
+    await heights(57, 475);
+    await tap("Show all 41");
+    const lines = [...topCard().querySelectorAll("*")].filter((node) => !node.children.length);
+    expect(lines.some((node) => node.textContent === "Supplier 41: Offer 41")).toBe(true);
+    await tap("Show less");
+    expect(button("Show all 41")).toBeDefined();
   });
 
   test("a control that isn't filled in holds the button and the swipe back, and says why", async () => {

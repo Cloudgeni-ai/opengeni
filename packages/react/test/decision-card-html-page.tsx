@@ -36,10 +36,11 @@ void store.start();
 Object.assign(window, {
   decisionCardAnswers: fixture.answers,
   /** Has the agent, or another device, do something to the stack. */
-  decisionCards: async (what: "change" | "answer" | "post") => {
+  decisionCards: async (what: "change" | "answer" | "answerNext" | "post") => {
     const shown = store.getSnapshot().current!;
     if (what === "change") fixture.change(shown.id, { html: null });
     if (what === "answer") fixture.answerForThem(shown.id);
+    if (what === "answerNext") fixture.answerForThem(store.getSnapshot().next!.id);
     if (what === "post") fixture.postOnTop();
     await store.refresh();
   },

@@ -30,6 +30,7 @@ import {
   Keyboard,
   Platform,
   Pressable,
+  ScrollView,
   Text,
   TextInput,
   useWindowDimensions,
@@ -372,33 +373,107 @@ function GoesWith({ button, fill }: { button?: string; fill: DecisionCardFill | 
   const goes = fill !== null && !fill.failed && (button !== undefined || fill.edited);
   const problem = goes && button !== undefined ? fill.problem : null;
   const said = goes ? fill.said : "";
+  const [open, setOpen] = useState(false);
+  /** How high the words are, as they stand and with all of them. */
+  const [shown, setShown] = useState(0);
+  const [whole, setWhole] = useState(0);
+  const { fontScale, height } = useWindowDimensions();
   if (!problem && !said) return null;
+  // A fifth of the screen, and half a line, which shows that there is more.
+  const row = 19 * textScale(fontScale, CARD_CONTROL_MAX_FONT_SCALE) + 4;
+  const room = (Math.max(2, Math.floor((height * 0.2) / row)) + 0.5) * row;
+  const lines = fill!.lines;
+  const all = open && !problem;
+  const cut = !problem && shown > 0 && whole > shown + 1;
+  const style = {
+    ...fontStyle(theme),
+    fontSize: 14,
+    lineHeight: 19,
+    color: problem ? c.danger : c.fg,
+  };
+  const words = (
+    <>
+      <Text style={{ color: c["fg-muted"] }}>
+        {button === undefined
+          ? t("decisionCards.goesWithWords")
+          : t("decisionCards.goesWith", { button })}{" "}
+      </Text>
+      {all ? null : said}
+    </>
+  );
   return (
-    <Text
-      accessibilityLiveRegion="polite"
-      numberOfLines={3}
-      maxFontSizeMultiplier={CARD_CONTROL_MAX_FONT_SCALE}
-      style={{
-        ...fontStyle(theme),
-        paddingHorizontal: button === undefined ? 0 : 4,
-        fontSize: 14,
-        lineHeight: 19,
-        color: problem ? c.danger : c.fg,
-      }}
-    >
-      {problem ? (
-        problem
-      ) : (
-        <>
-          <Text style={{ color: c["fg-muted"] }}>
-            {button === undefined
-              ? t("decisionCards.goesWithWords")
-              : t("decisionCards.goesWith", { button })}{" "}
+    <View style={{ paddingHorizontal: button === undefined ? 0 : 4 }}>
+      <View>
+        <Text
+          accessibilityLiveRegion="polite"
+          numberOfLines={3}
+          maxFontSizeMultiplier={CARD_CONTROL_MAX_FONT_SCALE}
+          onLayout={(event) => setShown(event.nativeEvent.layout.height)}
+          style={style}
+        >
+          {problem ?? words}
+        </Text>
+        {problem || all ? null : (
+          // The same words with all their lines, never seen: only their height tells
+          // whether some are missing above.
+          <View
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            pointerEvents="none"
+            style={{ position: "absolute", left: 0, right: 0, top: 0, height: 0, opacity: 0 }}
+          >
+            <Text
+              maxFontSizeMultiplier={CARD_CONTROL_MAX_FONT_SCALE}
+              onLayout={(event) => setWhole(event.nativeEvent.layout.height)}
+              style={{ ...style, position: "absolute", left: 0, right: 0, top: 0 }}
+            >
+              {words}
+            </Text>
+          </View>
+        )}
+      </View>
+      {all ? (
+        <ScrollView nestedScrollEnabled style={{ flexGrow: 0, maxHeight: room, marginTop: 4 }}>
+          {lines.map((line, at) => (
+            <Text
+              // They have no other name, and stay in the page's own order.
+              // oxlint-disable-next-line react/no-array-index-key
+              key={at}
+              maxFontSizeMultiplier={CARD_CONTROL_MAX_FONT_SCALE}
+              style={{ ...style, paddingVertical: 2 }}
+            >
+              {line}
+            </Text>
+          ))}
+        </ScrollView>
+      ) : null}
+      {all || cut ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: all }}
+          onPress={() => setOpen(!open)}
+          style={({ pressed }) => ({
+            alignSelf: "flex-start",
+            minHeight: 44,
+            marginBottom: -10,
+            paddingRight: 12,
+            justifyContent: "center",
+            opacity: pressed ? 0.6 : 1,
+          })}
+        >
+          <Text
+            maxFontSizeMultiplier={CARD_CONTROL_MAX_FONT_SCALE}
+            style={{ ...style, ...fontStyle(theme, 500), color: c["fg-muted"] }}
+          >
+            {all
+              ? t("decisionCards.goesWithLess")
+              : lines.length > 1
+                ? t("decisionCards.goesWithAllCount", { count: lines.length })
+                : t("decisionCards.goesWithAll")}
           </Text>
-          {said}
-        </>
-      )}
-    </Text>
+        </Pressable>
+      ) : null}
+    </View>
   );
 }
 

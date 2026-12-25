@@ -266,10 +266,14 @@ has to say the same in words; it shows where the HTML can't be drawn or breaks.
   that says what a finger or a key did.
 - **Controls only fill in the answer.** Each named control's value goes with a yes
   or a choice as `fields`, and in words as `fieldsSaid`, which the person reads
-  above the buttons first. With their own words the values go only when the person
-  changed something, and the panel says so. A no takes none. A yes waits until the
-  page has said what its controls are and they are valid. A page that hasn't said
-  so in eight seconds gives way to `body`.
+  above the buttons first. A control without words of its own shows its name and
+  value. A list too long for three lines says how many there are and opens. What
+  goes is what stood there when the press or swipe began: a press takes the
+  keyboard from the page, which may then change a value. The agent gets the words
+  the person read and the values, always both. With their own words the values go
+  only when the person changed something, and the panel says so. A no takes none.
+  A yes waits until the page has said what its controls are and they are valid. A
+  page that hasn't said so in eight seconds gives way to `body`.
 - **A finger** beside the page moves the card. On the page it moves the card only
   in the phone app, where the app's own gesture recognizer sees it; a browser
   gives the frame its fingers, so there it does nothing.

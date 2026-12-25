@@ -24,7 +24,7 @@ export const DECISION_CARD_HTML_MAX_CHARS = 20_000;
 /** What the controls in a card's HTML say, sent with the answer. */
 export const DECISION_CARD_FIELDS_MAX = 60;
 export const DECISION_CARD_FIELDS_MAX_CHARS = 20_000;
-export const DECISION_CARD_FIELDS_SAID_MAX_CHARS = 1_000;
+export const DECISION_CARD_FIELDS_SAID_MAX_CHARS = 10_000;
 /** How long a settled card stays in the stack response, for "Answered today". */
 export const DECISION_CARD_SETTLED_HOURS = 48;
 

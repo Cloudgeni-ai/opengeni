@@ -84,6 +84,7 @@ const fields=()=>[...root.querySelectorAll('input[name],select[name],textarea[na
 const edited=new Set(SAVED?Object.keys(SAVED):[]);
 let hand=-Infinity,before=null,sent='';
 const tidy=text=>(text||'').trim().replace(/\\s+/g,' ');
+const BOX=/^(checkbox|radio)$/;
 const named=f=>tidy(f.getAttribute('aria-label')||f.labels?.[0]?.querySelector('[data-name]')?.textContent||(f.labels?.[0]?[...f.labels[0].childNodes].filter(n=>!(n instanceof Element)||!n.matches('input,select,textarea,output,.text-muted')).map(n=>n.textContent).join(' '):''));
 const DATES={date:{dateStyle:'medium'},month:{year:'numeric',month:'long'},'datetime-local':{dateStyle:'medium',timeStyle:'short'}};
 const shown=f=>{const own=f.dataset.says??f.getAttribute('aria-valuetext');if(own!=null)return tidy(own);if(!f.value)return '';const how=DATES[f.type],at=how&&new Date(f.valueAsNumber);return at&&!isNaN(at)?at.toLocaleString(undefined,{...how,timeZone:'UTC'}):tidy(f.value)};
@@ -96,9 +97,13 @@ const read=()=>{
   const controls=[];
   for(const [name,all] of groups){
     const f=all[0],base={name,label:named(f),value:f.value,says:'',on:[],off:[]};
-    if(f.type==='checkbox'){
-      const on=all.filter(x=>x.checked);
-      controls.push({...base,kind:'many',value:on.map(x=>x.value),on:on.map(x=>named(x)||x.value),off:all.filter(x=>!x.checked).map(x=>named(x)||x.value)});
+    if(all.length>1&&!(BOX.test(f.type)&&all.every(x=>x.type===f.type))){
+      // Fields that share a name: all of what they say, as a form sends it.
+      const go=all.filter(x=>!BOX.test(x.type)||x.checked);
+      controls.push({...base,kind:'many',value:go.map(x=>x.value),says:go.filter(x=>x.value).map(x=>[named(x)||name,shown(x)||x.value].join(': ')).join(', ')});
+    }else if(f.type==='checkbox'){
+      const on=all.filter(x=>x.checked),call=x=>named(x)||(all.length>1?x.value:name);
+      controls.push({...base,kind:'many',value:on.map(x=>x.value),on:on.map(call),off:all.filter(x=>!x.checked).map(call)});
     }else if(f.type==='radio'){
       const on=all.find(x=>x.checked);
       if(on)controls.push({...base,kind:'one',value:on.value,label:named(on)||on.value,says:tidy(on.dataset.says)});
@@ -107,7 +112,7 @@ const read=()=>{
       controls.push({...base,kind:'many',value:[...f.selectedOptions].map(o=>o.value),on:of(true),off:of(false)});
     }else if(f.type==='select-one')controls.push({...base,kind:'value',says:tidy(f.dataset.says??f.selectedOptions[0]?.text)});
     else if(f.type==='hidden')controls.push({...base,kind:'one',label:'',says:tidy(f.dataset.says)});
-    else if(f.type==='textarea')controls.push({...base,kind:'text'});
+    else if(f.type==='textarea')controls.push({...base,kind:'text',says:tidy(f.dataset.says??(f.checkVisibility?.()===false?f.value:''))});
     else if(/^(text|search|email|url|tel)$/.test(f.type))controls.push({...base,kind:'text',says:shown(f)});
     else controls.push({...base,kind:'value',says:shown(f)});
   }
@@ -131,12 +136,12 @@ const grow=()=>{for(const f of root.querySelectorAll('textarea')){f.style.height
 addEventListener('input',e=>{if(e.target.matches?.('textarea'))grow()});
 // A form sends nowhere: the card's own button does.
 addEventListener('submit',e=>e.preventDefault(),true);
-const restore=()=>{for(const f of fields()){
+const restore=()=>{const at={};for(const f of fields()){
   const v=SAVED[f.name];if(v===undefined)continue;
   if(f.type==='checkbox')f.checked=v.includes(f.value);
   else if(f.type==='radio')f.checked=f.value===v;
   else if(f.type==='select-multiple')for(const o of f.options)o.selected=v.includes(o.value);
-  else f.value=v;
+  else{const n=at[f.name]=(at[f.name]??-1)+1;f.value=Array.isArray(v)?v[n]??'':v}
 }
   // The agent's own scripts draw from its controls: what the person had set is told to them.
   for(const f of fields())if(f.name in SAVED)f.dispatchEvent(new Event('input',{bubbles:true}));

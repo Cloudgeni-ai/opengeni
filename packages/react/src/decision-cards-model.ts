@@ -63,6 +63,9 @@ export const DECISION_CARD_MIN_HEIGHT = 320;
 /** Waits between tries of an answer the network lost; the last one repeats. */
 const RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000] as const;
 
+/** How soon after the finger is up a press or swipe has done what it does. */
+const PRESS_LASTS_MS = 500;
+
 /** Where an app keeps what the person wrote on cards and has not sent, one entry per person. */
 export const DECISION_CARDS_DRAFTS_PREFIX = "opengeni:decision-cards:drafts:";
 
@@ -483,7 +486,13 @@ export class DecisionStackStore {
   private picks: ReadonlyMap<string, DecisionCardPick> = new Map();
   private filled: ReadonlyMap<string, DecisionCardFill>;
   /** The card the person is speaking on, as it was when they began. */
-  private speech: { card: DecisionCard; send: boolean } | null = null;
+  private speech: {
+    card: DecisionCard;
+    /** They sent it; what the card's controls said then. */
+    send: { fill: DecisionCardFill | null } | null;
+  } | null = null;
+  /** What a card's controls said when the press or swipe on it began. */
+  private pressed: { cardId: string; fill: DecisionCardFill | null; until: number } | null = null;
   /** What the person wrote on a card and has not sent. */
   private drafts: Map<string, string>;
   /** A card an address or a notification named, and the last read that may not have it yet. */
@@ -947,7 +956,7 @@ export class DecisionStackStore {
     // Drawn again, it has what the person had set, so it is still theirs.
     const edited = known?.edited === true || said?.edited === true;
     const now: DecisionCardFill = {
-      ...(said ?? known ?? { fields: {}, said: "", problem: null }),
+      ...(said ?? known ?? { fields: {}, said: "", lines: [], problem: null }),
       edited,
       failed: said === null,
       revision: card.revision,
@@ -960,14 +969,40 @@ export class DecisionStackStore {
     this.changed();
   };
 
+  /**
+   * The person's press or swipe on this card begins. What its controls say now is
+   * what they read, so that is sent, also when the press itself makes the page
+   * change them. Null for a key, which acts at once.
+   */
+  press = (card: DecisionCard | null): void => {
+    this.pressed = card && { cardId: card.id, fill: this.fillNow(card), until: Infinity };
+  };
+
+  /** Their finger is up; what it did comes right after. */
+  release = (): void => {
+    if (this.pressed) this.pressed.until = Date.now() + PRESS_LASTS_MS;
+  };
+
+  private fillNow(card: DecisionCard): DecisionCardFill | null {
+    return decisionCardFill(card, { filled: this.filled });
+  }
+
+  /** What the card's controls said when the person last looked before acting. */
+  private fillRead(card: DecisionCard): DecisionCardFill | null {
+    const { pressed } = this;
+    return pressed?.cardId === card.id && Date.now() <= pressed.until
+      ? pressed.fill
+      : this.fillNow(card);
+  }
+
   /** The person starts speaking an answer to this card. */
   speak = (card: DecisionCard): void => {
-    this.speech = { card, send: false };
+    this.speech = { card, send: null };
   };
 
   /** What they are saying goes out once it is written down. */
   sendSpeech = (): void => {
-    if (this.speech) this.speech.send = true;
+    if (this.speech) this.speech.send = { fill: this.fillRead(this.speech.card) };
   };
 
   /** They left it, or threw it away: what is still written down stays on the card. */
@@ -983,6 +1018,7 @@ export class DecisionStackStore {
     const { speech } = this;
     if (!speech?.send || speech.card.id !== cardId) return null;
     this.speech = null;
+    this.pressed = { cardId, fill: speech.send.fill, until: Date.now() + PRESS_LASTS_MS };
     return speech.card;
   };
 
@@ -1001,7 +1037,8 @@ export class DecisionStackStore {
    */
   move = (card: DecisionCard, given: DecisionCardMove): boolean => {
     const written = this.draft(card.id).trim();
-    const fill = decisionCardFill(card, { filled: this.filled });
+    const fill = this.fillRead(card);
+    this.pressed = null;
     let move = given;
     if (move.kind === "answer") {
       const yes = move.answer === "yes" || move.answer === "choice";

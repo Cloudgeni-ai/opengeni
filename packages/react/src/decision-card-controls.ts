@@ -28,13 +28,15 @@ export type DecisionCardFilled = {
   fields: DecisionCardFieldValues;
   /** The same in words, for the person to see beside the button and the agent to read. */
   said: string;
+  /** Those words, one control at a time. */
+  lines: string[];
   /** Why they can't go with a yes yet; null when they can. */
   problem: string | null;
   /** The person changed something. */
   edited: boolean;
 };
 
-const SAID_MAX_CHARS = 1_000;
+const SAID_MAX_CHARS = 10_000;
 const FIELDS_MAX = 60;
 const FIELDS_MAX_CHARS = 20_000;
 const NAME_MAX_CHARS = 60;
@@ -81,13 +83,18 @@ export function readDecisionCardControls(
     });
   }
   const fields = Object.fromEntries(read.map(({ name, value }) => [name, value]));
-  tooMuch ||= JSON.stringify(fields).length > FIELDS_MAX_CHARS;
+  const lines = decisionCardControlsWords(read, t);
+  const said = lines.join(". ");
+  tooMuch ||= JSON.stringify(fields).length > FIELDS_MAX_CHARS || said.length > SAID_MAX_CHARS;
   return {
     fields,
-    said: decisionCardControlsWords(read, t).slice(0, SAID_MAX_CHARS),
+    said,
+    lines,
     problem: tooMuch
       ? t("decisionCards.controlsTooMuch")
-      : text(problem).trim().slice(0, 200) || null,
+      : Object.keys(fields).length < read.length
+        ? t("decisionCards.controlsShareAName")
+        : text(problem).trim().slice(0, 200) || null,
     edited: read.some((control) => control.edited),
   };
 }
@@ -100,23 +107,32 @@ function listed(names: readonly string[], t: OpenGeniText): string {
   });
 }
 
-/** "8 of 10. Not Bergen and Oslo. Deposit 40 %": what goes along with a yes. */
+/** "send_to: everyone": a control that has no words of its own still says what it sends. */
+function nameAndValue({ label, name, value }: DecisionCardControl): string {
+  const plain = Array.isArray(value) ? value.join(", ") : value;
+  return plain.trim() ? `${label || name}: ${plain}` : "";
+}
+
+/** "8 of 10. Not Bergen and Oslo", "Deposit 40 %": what goes along with a yes, by control. */
 export function decisionCardControlsWords(
   controls: readonly DecisionCardControl[],
   t: OpenGeniText,
-): string {
+): string[] {
   return controls
     .map((control) => {
-      const { edited, kind, label, off, on, says } = control;
-      if (kind === "one") return says || label;
-      if (kind === "value") return [label, says].filter(Boolean).join(" ");
-      if (kind === "text") {
-        if (says) return label ? `${label}: ${says}` : says;
-        return edited ? t("decisionCards.withYourChanges") : "";
+      const { edited, kind, label, name, off, on, says, value } = control;
+      if (kind === "one") return says || label || nameAndValue(control);
+      if (kind === "value" || kind === "text") {
+        if (!label && says === value) return nameAndValue(control);
+        if (says) return label ? `${label}${kind === "text" ? ":" : ""} ${says}` : says;
+        if (kind === "value") return nameAndValue(control);
+        // A longer text stands in its field, so it isn't said over again.
+        if (edited) return t("decisionCards.withYourChanges");
+        return value.length ? t("decisionCards.textAsWritten", { label: label || name }) : "";
       }
       if (says) return says;
       const count = on.length + off.length;
-      if (count === 0) return "";
+      if (count === 0) return nameAndValue(control);
       if (count === 1) {
         return on.length ? on[0]! : t("decisionCards.controlOff", { label: off[0]! });
       }
@@ -127,7 +143,6 @@ export function decisionCardControlsWords(
         ? t("decisionCards.someNot", { on: on.length, count, names: listed(off, t) })
         : t("decisionCards.someOnly", { on: on.length, count, names: listed(on, t) });
     })
-    .filter(Boolean)
-    .map((words) => words.replace(/[.\s]+$/u, ""))
-    .join(". ");
+    .map((words) => words.replace(/\s+/gu, " ").replace(/[.\s]+$/u, ""))
+    .filter(Boolean);
 }

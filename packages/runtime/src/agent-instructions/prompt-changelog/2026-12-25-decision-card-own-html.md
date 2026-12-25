@@ -20,7 +20,8 @@ cards on:
 - `html` without `body` is refused: "Say in body what html shows, for where it can't be
   drawn".
 - The person's message has what the controls say, in words, between the button and
-  their own words. Its context then ends: `The card's own controls said {"deposit":"40"}.`
+  their own words. Its context then ends: `Sent with the answer, as they read it: Deposit:
+  60,000 (40%). The controls' values: {"deposit":"40"}.`
 
 Size in o200k_base tokens, description and schema together:
 

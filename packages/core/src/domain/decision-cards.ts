@@ -7,7 +7,6 @@ import {
   DecisionCard,
   DecisionCardContent,
   type DecisionCardConflict,
-  type DecisionCardFields,
 } from "@opengeni/contracts";
 import {
   type Database,
@@ -198,9 +197,12 @@ export function decisionCardAnswerWords(
 export function decisionCardAnswerContext(
   card: Pick<PlacedDecisionCardRow, "title" | "key" | "assumed">,
   how: string,
-  fields?: DecisionCardFields | undefined,
+  given: Pick<DecisionCardAnswerGiven, "fields" | "fieldsSaid"> = {},
 ): string {
-  const controls = fields ? ` The card's own controls said ${JSON.stringify(fields)}.` : "";
+  const read = given.fieldsSaid?.trim();
+  const controls = given.fields
+    ? `${read ? ` Sent with the answer, as they read it: ${read}.` : ""} The controls' values: ${JSON.stringify(given.fields)}.`
+    : "";
   const answered = `This message answers your decision card ${JSON.stringify(card.title)} (key ${JSON.stringify(card.key)}). They answered ${how}.${controls}`;
   if (!card.assumed) return answered;
   return `${answered} You had already gone on with this, without an answer: ${JSON.stringify(card.assumed.pick)}. Their answer replaces it.`;
@@ -305,7 +307,7 @@ export async function answerDecisionCard(
   try {
     await acceptSessionUserMessage(deps, grant, workspaceId, card.sessionId, {
       text: said,
-      modelContext: decisionCardAnswerContext(card, how, request.fields),
+      modelContext: decisionCardAnswerContext(card, how, request),
       clientEventId: `${DECISION_CARD_ANSWER_EVENT_PREFIX}${request.answerId}`,
       // A working agent reads it at its next step; an idle one wakes.
       delivery: "add_or_send",

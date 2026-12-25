@@ -710,7 +710,11 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
                 />
               ) : null}
             </LineSlot>
-            <View style={{ flex: 1, minHeight: paged ? cardHeight : 0 }}>
+            <View
+              onTouchStart={() => store.press(current)}
+              onTouchEnd={store.release}
+              style={{ flex: 1, minHeight: paged ? cardHeight : 0 }}
+            >
               {current ? (
                 <>
                   <Edge side={20} bottom={-11} shown={under > 1} />

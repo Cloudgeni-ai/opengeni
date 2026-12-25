@@ -287,6 +287,7 @@ describe("a card with controls in its own HTML", () => {
   const share = (value: string, over: Partial<DecisionCardFilled> = {}) => ({
     fields: { share: value },
     said: `Share ${value}%`,
+    lines: [`Share ${value}%`],
     problem: null,
     edited: false,
     ...over,
@@ -322,7 +323,7 @@ describe("a card with controls in its own HTML", () => {
     const chart = drawn({ html: "<svg></svg>" });
     const store = await open(server([chart]));
     expect(store.move(chart, yes)).toBe(false);
-    store.fill(chart, { fields: {}, said: "", problem: null, edited: false });
+    store.fill(chart, { fields: {}, said: "", lines: [], problem: null, edited: false });
     expect(store.move(chart, yes)).toBe(true);
   });
 
@@ -333,6 +334,53 @@ describe("a card with controls in its own HTML", () => {
     expect(store.move(drawn(), yes)).toBe(true);
     await pass(DECISION_CARD_UNDO_MS);
     expect(api.answers[0]!.fields).toBeUndefined();
+  });
+
+  test("what was on the card when the press began is what goes, not what the press changed", async () => {
+    const sent = async (act: (store: Awaited<ReturnType<typeof open>>) => void | Promise<void>) => {
+      const api = server([drawn()]);
+      const store = await open(api);
+      store.fill(drawn(), share("30", { edited: true }));
+      await act(store);
+      await pass(DECISION_CARD_UNDO_MS);
+      return api.answers[0];
+    };
+    const went = (value: string) => ({ fields: { share: value }, fieldsSaid: `Share ${value}%` });
+    const held = await sent((store) => {
+      store.press(drawn());
+      store.fill(drawn(), share("95"));
+      store.release();
+      expect(store.move(drawn(), yes)).toBe(true);
+    });
+    expect(held).toMatchObject(went("30"));
+    // Another press reads the card anew, and so does a key.
+    const again = await sent((store) => {
+      store.press(drawn());
+      store.fill(drawn(), share("95"));
+      store.press(null);
+      store.move(drawn(), yes);
+    });
+    expect(again).toMatchObject(went("95"));
+    // A press that did nothing is over soon after.
+    const later = await sent(async (store) => {
+      store.press(drawn());
+      store.release();
+      store.fill(drawn(), share("95"));
+      await pass(1_000);
+      store.move(drawn(), yes);
+    });
+    expect(later).toMatchObject(went("95"));
+    // Spoken words take along what was there when they were sent, however long it
+    // took to write them down.
+    const spoken = await sent(async (store) => {
+      store.speak(drawn());
+      store.sendSpeech();
+      store.fill(drawn(), share("95"));
+      await pass(3_000);
+      const asked = store.spokenTo("a")!;
+      store.move(asked, { kind: "answer", answer: "words", text: "Yes, please" });
+    });
+    expect(spoken).toMatchObject(went("30"));
   });
 
   test("a no takes nothing along, own words only what the person changed", async () => {

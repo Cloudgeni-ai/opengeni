@@ -256,29 +256,73 @@ function GoesWith({ button, fill }: { button?: string; fill: DecisionCardFill | 
   const goes = fill !== null && !fill.failed && (button !== undefined || fill.edited);
   const problem = goes && button !== undefined ? fill.problem : null;
   const said = goes ? fill.said : "";
-  // Always there, or a screen reader isn't told what changes in it.
+  const words = useRef<HTMLParagraphElement>(null);
+  const [cut, setCut] = useState(false);
+  const [open, setOpen] = useState(false);
+  useLayoutEffect(() => {
+    const node = words.current;
+    if (!node || open) return;
+    const measure = () => setCut(node.scrollHeight > node.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(measure);
+    watch.observe(node);
+    return () => watch.disconnect();
+  }, [button, open, problem, said]);
+  const all = open && !problem && said ? fill!.lines : null;
   return (
-    <p
-      role="status"
-      data-decision-card-goes-with
+    <div
       className={cn(
-        "line-clamp-3 text-[14px] leading-[19px] break-words text-og-fg empty:hidden",
+        "text-[14px] leading-[19px] has-[>p:empty]:hidden",
         button !== undefined && !wide && "px-1",
       )}
     >
-      {problem ? (
-        <span className="text-og-danger">{problem}</span>
-      ) : said ? (
-        <>
-          <span className="text-og-fg-muted">
-            {button === undefined
-              ? t("decisionCards.goesWithWords")
-              : t("decisionCards.goesWith", { button })}{" "}
-          </span>
-          {said}
-        </>
+      {/* Always there, or a screen reader isn't told what changes in it. */}
+      <p
+        ref={words}
+        role="status"
+        data-decision-card-goes-with
+        className="line-clamp-3 break-words text-og-fg"
+      >
+        {problem ? (
+          <span className="text-og-danger">{problem}</span>
+        ) : said ? (
+          <>
+            <span className="text-og-fg-muted">
+              {button === undefined
+                ? t("decisionCards.goesWithWords")
+                : t("decisionCards.goesWith", { button })}{" "}
+            </span>
+            {all ? null : said}
+          </>
+        ) : null}
+      </p>
+      {all ? (
+        <ul className="mt-1 max-h-[min(218px,24dvh)] touch-pan-y overflow-y-auto overscroll-contain text-og-fg">
+          {all.map((line, at) => (
+            // They have no other name, and stay in the page's own order.
+            // oxlint-disable-next-line react/no-array-index-key
+            <li key={at} className="py-0.5 break-words">
+              {line}
+            </li>
+          ))}
+        </ul>
       ) : null}
-    </p>
+      {all || (cut && !problem) ? (
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className="-mx-1 cursor-pointer rounded-[6px] px-1 py-1 font-medium text-og-fg-muted transition-colors duration-[120ms] hover:text-og-fg pointer-coarse:-mb-2.5 pointer-coarse:min-h-11"
+        >
+          {open
+            ? t("decisionCards.goesWithLess")
+            : (fill?.lines.length ?? 0) > 1
+              ? t("decisionCards.goesWithAllCount", { count: fill!.lines.length })
+              : t("decisionCards.goesWithAll")}
+        </button>
+      ) : null}
+    </div>
   );
 }
 

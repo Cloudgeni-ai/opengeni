@@ -164,7 +164,7 @@ for (const [engine, launch] of Object.entries(engines)) {
       }, 180_000);
     }
 
-    const stack = (what: "change" | "answer" | "post") =>
+    const stack = (what: "change" | "answer" | "answerNext" | "post") =>
       page.evaluate(
         (does) =>
           (window as unknown as { decisionCards: (what: string) => Promise<void> }).decisionCards(
@@ -266,6 +266,22 @@ for (const [engine, launch] of Object.entries(engines)) {
       await page.getByRole("button", { name: "Undo" }).waitFor();
     }, 180_000);
 
+    test("a card taken back while a page is up has no keys until they press something", async () => {
+      await open(FORM);
+      await stack("post");
+      await stack("answerNext");
+      await page.getByRole("button", { name: "Show all cards" }).click();
+      await page.getByRole("button", { name: "Take back" }).click();
+      const back = page.getByRole("heading", { name: "money back?" });
+      await back.waitFor();
+      await settled();
+      await press("ArrowRight", "ArrowRight");
+      expect(await answers()).toBe(0);
+      await back.click();
+      await press("ArrowRight");
+      await page.getByRole("button", { name: "Undo" }).waitFor();
+    }, 180_000);
+
     test("answered with its button, the next card has its keys", async () => {
       await open(FORM);
       await stack("post");
@@ -281,6 +297,56 @@ for (const [engine, launch] of Object.entries(engines)) {
       const box = (await page.getByRole("heading", { name: TITLE }).boundingBox())!;
       await drag({ x: box.x + 40, y: box.y + 10 }, 260);
       await page.getByRole("button", { name: "Undo" }).waitFor();
+    }, 180_000);
+
+    test("what was read when the press began is what is sent", async () => {
+      const frame = await open(
+        `${FORM}<script>addEventListener('blur',()=>{document.querySelector('[name=deposit]').value='95'})</script>`,
+      );
+      await frame.locator("[name=deposit]").click();
+      expect(await page.locator("[data-decision-card-goes-with]").textContent()).toContain(
+        "Deposit: 30",
+      );
+      const yes = (await page.getByRole("button", { name: "Use this" }).boundingBox())!;
+      await page.mouse.move(yes.x + 20, yes.y + 20);
+      await page.mouse.down();
+      await page.getByText("Deposit: 95").waitFor();
+      await page.mouse.up();
+      await page.getByRole("button", { name: "Undo" }).waitFor();
+      await page.waitForFunction(
+        () =>
+          (window as unknown as { decisionCardAnswers: unknown[] }).decisionCardAnswers.length > 0,
+      );
+      const [sent] = await page.evaluate(
+        () => (window as unknown as { decisionCardAnswers: unknown[] }).decisionCardAnswers,
+      );
+      expect(sent).toMatchObject({ fields: { deposit: "30" }, fieldsSaid: "Deposit: 30" });
+    }, 180_000);
+
+    test("a long list can be read to its end before answering", async () => {
+      const suppliers = Array.from({ length: 41 }, (_, at) => at + 1);
+      await open(
+        suppliers
+          .map((n) => `<label>Supplier ${n} <input name="s${n}" value="Offer ${n}"></label>`)
+          .join(""),
+      );
+      const last = page.getByText("Supplier 41: Offer 41", { exact: true });
+      expect(await last.count()).toBe(0);
+      const yes = page.getByRole("button", { name: "Use this" });
+      const before = (await yes.boundingBox())!;
+      await page.getByRole("button", { name: "Show all 41" }).click();
+      await last.scrollIntoViewIfNeeded();
+      expect(await last.isVisible()).toBe(true);
+      // The room comes from the card's text: the buttons stay where they are.
+      expect((await yes.boundingBox())!.y).toBeCloseTo(before.y, 0);
+      await page.getByRole("button", { name: "Show less" }).click();
+      expect(await last.count()).toBe(0);
+      expect(await page.getByRole("button", { name: "Show all 41" }).count()).toBe(1);
+    }, 180_000);
+
+    test("a short list has nothing more to show", async () => {
+      await open(FORM);
+      expect(await page.getByRole("button", { name: /^Show all/u }).count()).toBe(0);
     }, 180_000);
 
     test("buttons of the page's own count as the person's change", async () => {

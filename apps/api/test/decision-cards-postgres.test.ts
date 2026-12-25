@@ -1603,7 +1603,7 @@ describe("a card that says what its agent goes on with", () => {
     expect(message!.payload).toMatchObject({
       text: expect.stringMatching(/\n\nDeposit 40%\n\nIf they sign now\.$/u),
       modelContext: expect.stringContaining(
-        'The card\'s own controls said {"deposit":"40","who":["a","b"]}.',
+        ' Sent with the answer, as they read it: Deposit 40%. The controls\' values: {"deposit":"40","who":["a","b"]}.',
       ),
     });
 
