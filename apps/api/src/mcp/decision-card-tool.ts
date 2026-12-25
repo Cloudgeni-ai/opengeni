@@ -712,12 +712,7 @@ export function registerDecisionCardTool(input: {
     const { because, key, priority } = args;
     if (!priority) throw new ToolArgumentError("priority needs priority");
     const there = args.workspaceId
-      ? await requireCardWorkspace(
-          deps,
-          await elsewhere(subjectId),
-          args.workspaceId,
-          "sessions:read",
-        )
+      ? await requireCardWorkspace(deps, await elsewhere(subjectId), args.workspaceId, "read")
       : null;
     if (key !== undefined && args.cardId === undefined) {
       const card = await ownCard(key);
@@ -762,12 +757,7 @@ export function registerDecisionCardTool(input: {
     const given = args.answer;
     if (!given) throw new ToolArgumentError("answer needs answer");
     const there = args.workspaceId
-      ? await requireCardWorkspace(
-          deps,
-          await elsewhere(subjectId),
-          args.workspaceId,
-          "sessions:control",
-        )
+      ? await requireCardWorkspace(deps, await elsewhere(subjectId), args.workspaceId, "write")
       : null;
     const found =
       (await assumedCard(subjectId, args)) ?? (await target(subjectId, args, there?.grant));

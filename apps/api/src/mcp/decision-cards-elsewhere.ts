@@ -2,15 +2,14 @@
 // access (docs/decision-cards.md). Everything runs as the person who gave that
 // access, so an agent reaches exactly the cards and chats they can open there.
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import type { AccessGrant, Permission } from "@opengeni/contracts";
-import { type ApiRouteDeps, hasPermission } from "@opengeni/core";
+import type { AccessGrant } from "@opengeni/contracts";
+import { type ApiRouteDeps, hasPermission, verifiedPersonWorkspaceGrants } from "@opengeni/core";
 import {
   assertWorkspaceContentFlowAllowed,
   getWorkspace,
   listWorkspacesWithDecisionCards,
   WorkspaceContentFlowRefusedError,
 } from "@opengeni/db";
-import { liveMemberGrant } from "../site-tool-data";
 import type { SessionAdminReach } from "./session-admin-access-tools";
 import { personWithFullAccess } from "./session-other-workspace";
 import { ToolRefusal } from "./tool-refusal";
@@ -38,9 +37,17 @@ export type CardsElsewhere = {
 
 const NOT_REACHABLE =
   "There is no workspace with that id where the person who gave this session full access can use decision cards.";
+const READS_ONLY =
+  "The person who gave this session full access can read that workspace but not write in its chats, so they can't answer cards there.";
 
-/** Throws unless this turn may act on the person's cards in their other workspaces. */
-async function requireReach({ inPrivate, reach, subjectId }: CardsElsewhere): Promise<void> {
+/**
+ * The person's own live grants, their Personal workspace's among them. Throws
+ * unless this turn may act on their cards in their other workspaces.
+ */
+async function requireReach(
+  deps: ApiRouteDeps,
+  { inPrivate, reach, subjectId }: CardsElsewhere,
+): Promise<readonly AccessGrant[]> {
   const what = { reach: "decision_card reaches", things: "cards" } as const;
   const acting = await personWithFullAccess(reach, what, subjectId);
   if ("refused" in acting) throw new ToolRefusal(acting.refused);
@@ -49,16 +56,25 @@ async function requireReach({ inPrivate, reach, subjectId }: CardsElsewhere): Pr
       "Others can read this chat, so it reaches only cards in this workspace. A private chat with full access reaches the others.",
     );
   }
+  const { caller } = acting.person;
+  if (caller.kind !== "person") return [];
+  return await verifiedPersonWorkspaceGrants(deps, {
+    organizationId: caller.accountId,
+    subjectId: caller.subjectId,
+    permissions: caller.access.permissions,
+    workspaceScope: caller.access.workspaceScope,
+  });
 }
 
 async function openWorkspace(
   deps: ApiRouteDeps,
-  { here, subjectId }: CardsElsewhere,
+  grants: readonly AccessGrant[],
   workspaceId: string,
-  permission: Permission,
 ): Promise<CardWorkspace | null> {
-  const grant = await liveMemberGrant(deps, { accountId: here.accountId, workspaceId }, subjectId);
-  if (!grant || !hasPermission(grant.permissions, permission, grant.permissionMode)) return null;
+  const grant = grants.find((each) => each.workspaceId === workspaceId);
+  if (!grant || !hasPermission(grant.permissions, "sessions:read", grant.permissionMode)) {
+    return null;
+  }
   const workspace = await getWorkspace(deps.db, workspaceId);
   return workspace && { grant, name: workspace.name };
 }
@@ -68,14 +84,16 @@ export async function requireCardWorkspace(
   deps: ApiRouteDeps,
   input: CardsElsewhere,
   workspaceId: string,
-  permission: Permission,
+  use: "read" | "write",
 ): Promise<CardWorkspace> {
-  await requireReach(input);
+  const grants = await requireReach(deps, input);
   const on = await listWorkspacesWithDecisionCards(deps.db, input.here.accountId);
-  const found = on.includes(workspaceId)
-    ? await openWorkspace(deps, input, workspaceId, permission)
-    : null;
+  const found = on.includes(workspaceId) ? await openWorkspace(deps, grants, workspaceId) : null;
   if (!found) throw new ToolRefusal(NOT_REACHABLE);
+  const { permissions, permissionMode } = found.grant;
+  if (use === "write" && !hasPermission(permissions, "sessions:control", permissionMode)) {
+    throw new ToolRefusal(READS_ONLY);
+  }
   await requireContentMay("both_ways", deps, input, workspaceId);
   return found;
 }
@@ -89,7 +107,7 @@ export async function readableCardWorkspaces(
   input: CardsElsewhere,
   asked: string,
 ): Promise<{ open: CardWorkspace[]; refused: string[] }> {
-  await requireReach(input);
+  const grants = await requireReach(deps, input);
   const every = asked === EVERY_WORKSPACE;
   const on = (await listWorkspacesWithDecisionCards(deps.db, input.here.accountId)).filter(
     (id) => id !== input.here.workspaceId && (every || id === asked),
@@ -97,7 +115,7 @@ export async function readableCardWorkspaces(
   const open: CardWorkspace[] = [];
   const refused: string[] = [];
   for (const id of on) {
-    const found = await openWorkspace(deps, input, id, "sessions:read");
+    const found = await openWorkspace(deps, grants, id);
     if (!found) continue;
     if (every && !(await contentMayCome(deps, input, id))) {
       refused.push(found.name);
