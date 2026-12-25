@@ -1258,6 +1258,9 @@
 :where(.og-root).-m-1,:where(.og-root) .-m-1 {
     margin: calc(var(--spacing) * -1);
   }
+:where(.og-root).-m-\[3px\],:where(.og-root) .-m-\[3px\] {
+    margin: calc(3px * -1);
+  }
 :where(.og-root).m-0,:where(.og-root) .m-0 {
     margin: calc(var(--spacing) * 0);
   }
@@ -13543,6 +13546,11 @@
     &>:not([hidden])~:not([hidden]) {
       border-top-style: var(--tw-border-style);
       border-top-width: 1px;
+    }
+  }
+:where(.og-root).\[\&\>\[data-decision-card-own\]\~\*\]\:invisible,:where(.og-root) .\[\&\>\[data-decision-card-own\]\~\*\]\:invisible {
+    &>[data-decision-card-own]~* {
+      visibility: hidden;
     }
   }
 :where(.og-root).\[\&\>\[data-slot\=notice\]\]\:rounded-none,:where(.og-root) .\[\&\>\[data-slot\=notice\]\]\:rounded-none {

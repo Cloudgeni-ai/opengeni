@@ -130,6 +130,11 @@ const useScheme = (): "light" | "dark" =>
 /** How high each page was, so that one drawn again takes its room at once. */
 const heights = new Map<string, number>();
 
+type Page = { version: string; scheme: string; html: string; seal: string };
+
+/** What a page's own script can't know, so it can't pass for the person's finger. */
+const newSeal = (): string => crypto.getRandomValues(new Uint32Array(4)).join("-");
+
 const isDrag = (message: Record<string, unknown>): boolean =>
   typeof message["x"] === "number" &&
   typeof message["y"] === "number" &&
@@ -153,7 +158,7 @@ export default function DecisionCardHtml(props: {
   const latest = useRef(props);
   latest.current = props;
   const version = `${card.id}@${card.revision}`;
-  const [page, setPage] = useState<{ version: string; scheme: string; html: string } | null>(null);
+  const [page, setPage] = useState<Page | null>(null);
   const [drawn, setDrawn] = useState(heights.has(version));
 
   // Drawn again for a new version or other colors, with what the person had set.
@@ -164,12 +169,15 @@ export default function DecisionCardHtml(props: {
       Object.entries(COLORS).map(([key, token]) => [key, style.getPropertyValue(token).trim()]),
     ) as DecisionCardHtmlColors;
     const { card: shown, fill } = latest.current;
+    const seal = newSeal();
     setPage({
       version,
       scheme,
+      seal,
       html: decisionCardHtmlDocument({
         html: shown.html ?? "",
         saved: fill?.edited ? fill.fields : null,
+        seal,
         colors,
         scheme,
         font: face ?? undefined,
@@ -192,6 +200,9 @@ export default function DecisionCardHtml(props: {
     } else if (message["type"] === "opengeni.card.controls") {
       const filled = readDecisionCardControls(message, t);
       if (filled) latest.current.onFill(filled);
+    } else if (message["seal"] !== page?.seal) {
+      // Not from a finger or a key: a script in the page wrote it.
+      return;
     } else if (message["type"] === "opengeni.card.drag" && isDrag(message)) {
       latest.current.onDrag(message as FrameDrag);
     } else if (message["type"] === "opengeni.card.key" && typeof message["key"] === "string") {

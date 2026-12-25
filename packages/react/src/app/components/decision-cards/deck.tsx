@@ -463,7 +463,12 @@ export function DecisionDeck(props: DecisionDeckProps) {
   const unsent = decisionCardsUnsentWords(stack, t);
   const swipeHint =
     current && !swiped && !isRequestCard(current)
-      ? decisionCardSwipeHint(current, decisionCardChoice(current, stack), t)
+      ? decisionCardSwipeHint(
+          current,
+          decisionCardChoice(current, stack),
+          t,
+          decisionCardHeldBack(current, decisionCardFill(current, stack)),
+        )
       : null;
   const undoCard =
     undoable &&

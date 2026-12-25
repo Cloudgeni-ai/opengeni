@@ -20,6 +20,7 @@ import {
   type ToolReviewEditable,
 } from "@opengeni/sdk";
 import type { DecisionCardsClient } from "../decision-cards-model";
+import { DECISION_CARD_HTML_SAMPLES } from "./decision-cards-html-fixture";
 
 export const DECISION_CARDS_FIXTURE_SCENARIOS = [
   "stack",
@@ -52,6 +53,15 @@ export const DECISION_CARDS_FIXTURE_SCENARIOS = [
   "access",
   "paused",
   "assumed",
+  // The agent drew the middle in HTML: all of them, then one at a time.
+  "drawn",
+  "drawn-invite",
+  "drawn-deposit",
+  "drawn-storage",
+  "drawn-wording",
+  "drawn-desk",
+  // One whose page never comes: its words stand instead.
+  "drawn-broken",
 ] as const;
 export type DecisionCardsFixtureScenario = (typeof DECISION_CARDS_FIXTURE_SCENARIOS)[number];
 
@@ -110,6 +120,14 @@ function sample(over: Sample): DecisionCard {
     updatedAt: at,
     ...over,
   };
+}
+
+/** Those with the agent's own HTML in the middle; `name` picks one of them. */
+function drawn(name?: string): DecisionCard[] {
+  const all = DECISION_CARD_HTML_SAMPLES.map((each) => sample(each));
+  if (!name) return all;
+  if (name !== "broken") return all.filter((card) => card.id === name);
+  return [{ ...all[1]!, html: `<div id="deposit"></div><script>drawTheDeposit()</script>` }];
 }
 
 const READER = "Ingrid Solberg";
@@ -696,13 +714,15 @@ export function createDecisionCardsFixture(options: {
                 ? [...samples(), ...forYou()]
                 : scenario === "assumed"
                   ? [...samples().slice(0, 1), assumed()]
-                  : scenario === "approvals"
-                    ? [requests.approval!(), secondApproval(), ...samples().slice(0, 1)]
-                    : scenario.startsWith("email-")
-                      ? [requests.approval!(), ...samples().slice(0, 1)]
-                      : requests[scenario]
-                        ? [requests[scenario](), ...samples().slice(0, 1)]
-                        : samples();
+                  : scenario.startsWith("drawn")
+                    ? drawn(scenario.split("-")[1])
+                    : scenario === "approvals"
+                      ? [requests.approval!(), secondApproval(), ...samples().slice(0, 1)]
+                      : scenario.startsWith("email-")
+                        ? [requests.approval!(), ...samples().slice(0, 1)]
+                        : requests[scenario]
+                          ? [requests[scenario](), ...samples().slice(0, 1)]
+                          : samples();
   cards = cards.map((card) => ({
     ...card,
     answers: card.answers.map((answer) =>

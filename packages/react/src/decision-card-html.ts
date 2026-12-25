@@ -49,19 +49,30 @@ function look(input: {
     `--font-size-base:15px;--font-weight-normal:400;${font ? `--font-sans:${css(font.family)};` : ""}}` +
     // Focus rings need a little room; the frame is that much wider than the card's text.
     "html>body{padding:3px;overflow:hidden;touch-action:pan-y;-webkit-tap-highlight-color:transparent;-webkit-font-smoothing:antialiased;overflow-wrap:break-word}" +
-    "#og-card{display:grid;gap:14px;margin:0;min-width:0}#og-card>*{min-width:0}.form-range{touch-action:none}</style>"
+    "#og-card{display:grid;gap:14px;margin:0;min-width:0}#og-card>*{min-width:0}" +
+    // The controls at the size of the card's own text, in line with it.
+    ".form-check{gap:12px;padding-inline:0;cursor:pointer}.form-check-label{display:block;min-width:0;min-height:0}" +
+    ".form-check:not(.form-switch) .form-check-input{width:20px;height:20px}.form-check:not(.form-switch) .form-check-input[type=checkbox]{border-radius:6px}" +
+    ".form-check:not(.form-switch) .form-check-input[type=checkbox]:checked::before{mask-size:15px 15px}" +
+    ".form-check-input[type=radio]:checked{background:radial-gradient(circle,var(--primary-foreground) 0 4px,transparent 4.5px),var(--primary)}" +
+    ".form-range{--track:color-mix(in srgb,var(--foreground) 12%,transparent);background:linear-gradient(to right,var(--primary) var(--at,0%),var(--track) var(--at,0%)) center/100% 4px no-repeat}" +
+    ".form-range::-webkit-slider-thumb{width:26px;height:26px;margin-top:1px;box-shadow:0 1px 4px rgb(0 0 0/.2)}" +
+    "@media (pointer:coarse){.form-range::-webkit-slider-thumb{margin-top:9px}}</style>"
   );
 }
 
 /**
- * Runs beside the agent's own scripts. What it tells: what the controls say,
+ * Runs before the agent's own scripts. What it tells: what the controls say,
  * where a finger moves (in a frame, so the card follows it) or where one holds
  * a control (in the phone app, which moves the card itself), and the stack's keys.
+ * A finger or a key can answer the card, so those carry the seal, which only
+ * this script knows: a script of the agent's can't answer for the person.
  */
 const SCRIPT = `
-const native=window.ReactNativeWebView;
-const tell=message=>native?native.postMessage(JSON.stringify(message)):parent.postMessage(message,'*');
-const root=document.getElementById('og-card');
+document.currentScript.remove();
+const native=window.ReactNativeWebView,up=parent;
+const tell=message=>native?native.postMessage(JSON.stringify(message)):up.postMessage(message,'*');
+let root;
 const HOLDS='input[type=range],textarea,select,canvas,[data-holds]';
 const fields=()=>[...root.querySelectorAll('input[name],select[name],textarea[name]')].filter(f=>f.name&&!f.disabled&&!/^(password|file|submit|button|reset|image)$/.test(f.type));
 const edited=new Set(SAVED?Object.keys(SAVED):[]);
@@ -69,7 +80,10 @@ const tidy=text=>(text||'').trim().replace(/\\s+/g,' ');
 const named=f=>tidy(f.getAttribute('aria-label')||f.labels?.[0]?.querySelector('[data-name]')?.textContent||(f.labels?.[0]?[...f.labels[0].childNodes].filter(n=>!(n instanceof Element)||!n.matches('input,select,textarea,output,.text-muted')).map(n=>n.textContent).join(' '):''));
 const DATES={date:{dateStyle:'medium'},month:{year:'numeric',month:'long'},'datetime-local':{dateStyle:'medium',timeStyle:'short'}};
 const shown=f=>{const own=f.dataset.says??f.getAttribute('aria-valuetext');if(own!=null)return tidy(own);if(!f.value)return '';const how=DATES[f.type],at=how&&new Date(f.valueAsNumber);return at&&!isNaN(at)?at.toLocaleString(undefined,{...how,timeZone:'UTC'}):tidy(f.value)};
+// How far a slider is, for its track.
+const fill=()=>{for(const f of root.querySelectorAll('input[type=range]')){const low=+(f.min||0),high=+(f.max||100);f.style.setProperty('--at',high>low?(f.valueAsNumber-low)/(high-low)*100+'%':'0%')}};
 const read=()=>{
+  fill();
   const groups=new Map();
   for(const f of fields())groups.set(f.name,[...(groups.get(f.name)||[]),f]);
   const controls=[];
@@ -95,42 +109,47 @@ const read=()=>{
 };
 let due=0;const soon=()=>{clearTimeout(due);due=setTimeout(read,0)};
 const touched=e=>{if(e.isTrusted&&e.target.name)edited.add(e.target.name);soon()};
-addEventListener('input',touched);addEventListener('change',touched);
+addEventListener('input',e=>{fill();touched(e)});addEventListener('change',touched);
 // Room for all of it, also where the browser can't size a field by its text.
 const grow=()=>{for(const f of root.querySelectorAll('textarea')){f.style.height='auto';f.style.height=f.scrollHeight+2+'px'}};
 addEventListener('input',e=>{if(e.target.matches?.('textarea'))grow()});
-if(SAVED)for(const f of fields()){
+// A form sends nowhere: the card's own button does.
+addEventListener('submit',e=>e.preventDefault(),true);
+const restore=()=>{for(const f of fields()){
   const v=SAVED[f.name];if(v===undefined)continue;
   if(f.type==='checkbox')f.checked=v.includes(f.value);
   else if(f.type==='radio')f.checked=f.value===v;
   else if(f.type==='select-multiple')for(const o of f.options)o.selected=v.includes(o.value);
   else f.value=v;
 }
+  // The agent's own scripts draw from its controls: what the person had set is told to them.
+  for(const f of fields())if(f.name in SAVED)f.dispatchEvent(new Event('input',{bubbles:true}));
+};
 let where='';
 const places=()=>{
   if(!native)return;
   const held=[...root.querySelectorAll(HOLDS+',.table-responsive')].filter(e=>!e.matches('.table-responsive')||e.scrollWidth>e.clientWidth+1).map(e=>{const b=e.getBoundingClientRect();return [b.left,b.top+scrollY,b.right,b.bottom+scrollY].map(Math.round)});
   const now=JSON.stringify(held);if(now!==where){where=now;tell({type:'opengeni.card.holds',held})}
 };
-new ResizeObserver(()=>{grow();places()}).observe(root);
-new MutationObserver(()=>{soon();places()}).observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['value','data-says','aria-valuetext','disabled','hidden']});
-const ready=()=>{
-  // The agent's own scripts draw from its controls: what the person had set is told to them.
-  if(SAVED)for(const f of fields())if(f.name in SAVED)f.dispatchEvent(new Event('input',{bubbles:true}));
+addEventListener('DOMContentLoaded',()=>{
+  root=document.body;
+  if(SAVED)restore();
   grow();places();read();
-};
-document.readyState==='loading'?addEventListener('DOMContentLoaded',ready):ready();
+  new ResizeObserver(()=>{grow();places()}).observe(root);
+  new MutationObserver(()=>{soon();places()}).observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['value','data-says','aria-valuetext','disabled','hidden']});
+});
 if(!native){
   let held=null,moved=false;
   const sideways=e=>{for(let n=e;n&&n!==root;n=n.parentElement)if(n.scrollWidth>n.clientWidth+1&&/auto|scroll/.test(getComputedStyle(n).overflowX))return true;return false};
-  const drag=(phase,e)=>tell({type:'opengeni.card.drag',phase,x:e.screenX,y:e.screenY,at:e.timeStamp});
+  const drag=(phase,e)=>tell({type:'opengeni.card.drag',seal:SEAL,phase,x:e.screenX,y:e.screenY,at:e.timeStamp});
   addEventListener('pointerdown',e=>{
+    if(!e.isTrusted)return;
     moved=false;
     if(!e.isPrimary){if(held)drag('cancel',e);held=null;return}
     if(e.pointerType==='mouse'||e.target.closest?.(HOLDS)||sideways(e.target))return;
     held={id:e.pointerId,x:e.screenX};drag('start',e);
   });
-  const follow=(phase,over)=>e=>{if(held?.id!==e.pointerId)return;if(Math.abs(e.screenX-held.x)>10)moved=true;if(over)held=null;drag(phase,e)};
+  const follow=(phase,over)=>e=>{if(!e.isTrusted||held?.id!==e.pointerId)return;if(Math.abs(e.screenX-held.x)>10)moved=true;if(over)held=null;drag(phase,e)};
   addEventListener('pointermove',follow('move'));
   addEventListener('pointerup',follow('end',true));
   addEventListener('pointercancel',follow('cancel',true));
@@ -138,11 +157,11 @@ if(!native){
   addEventListener('click',e=>{if(moved&&e.isTrusted){moved=false;e.preventDefault();e.stopPropagation()}},true);
   // The stack's keys keep working, except where a control uses them itself.
   addEventListener('keydown',e=>{
-    if(e.defaultPrevented||e.metaKey||e.ctrlKey||e.altKey||e.isComposing)return;
+    if(!e.isTrusted||e.defaultPrevented||e.metaKey||e.ctrlKey||e.altKey||e.isComposing)return;
     const own=e.target.closest?.('textarea,select,input:not([type=checkbox],[type=radio],[type=range]),[contenteditable]');
     if(own&&e.key!=='Escape')return;
-    if(e.key.startsWith('Arrow')&&e.target.closest?.('input,[role=tab],[data-holds]'))return;
-    if(/^(Arrow(Left|Right|Up|Down)|[a-z1-9]|Escape)$/i.test(e.key))tell({type:'opengeni.card.key',key:e.key});
+    if(e.key.startsWith('Arrow')&&e.target.closest?.('input:not([type=checkbox]),[role=tab],[data-holds]'))return;
+    if(/^(Arrow(Left|Right|Up|Down)|[a-z1-9]|Escape)$/i.test(e.key))tell({type:'opengeni.card.key',seal:SEAL,key:e.key});
   });
 }
 `;
@@ -152,13 +171,15 @@ export function decisionCardHtmlDocument(input: {
   html: string;
   /** What the person had set, when this page replaces an earlier one. */
   saved: DecisionCardFieldValues | null;
+  /** Marks what a finger or a key did in a browser's frame, so the card can tell it from a script. */
+  seal?: string;
   colors: DecisionCardHtmlColors;
   scheme: "light" | "dark";
   font?: { faces: string; family: string } | undefined;
 }): string {
-  const saved = JSON.stringify(input.saved).replaceAll("<", "\\u003c");
+  const known = JSON.stringify([input.saved, input.seal ?? null]).replaceAll("<", "\\u003c");
   return inlineHtmlDocument(
-    `${look(input)}<form id="og-card" onsubmit="return false" autocomplete="off">${input.html}</form>` +
-      `<script>(()=>{const SAVED=${saved};${SCRIPT}})();</script>`,
+    `${look(input)}<script>(()=>{const [SAVED,SEAL]=${known};${SCRIPT}})();</script>` +
+      `<div id="og-card">${input.html}</div>`,
   );
 }

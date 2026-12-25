@@ -304,7 +304,8 @@ function Buttons(props: DecisionCardFooterProps) {
         ) : null}
         <Button
           type="button"
-          className={half}
+          // Not dimmed for the moment before the card's own HTML is here.
+          className={cn(half, card.html && !fill && "disabled:opacity-100")}
           disabled={yes.move === null}
           onClick={() => {
             if (yes.move) onMove(yes.move);

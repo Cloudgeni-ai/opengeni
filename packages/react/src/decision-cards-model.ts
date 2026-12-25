@@ -1787,8 +1787,9 @@ export function decisionCardSwipeHint(
   card: DecisionCard,
   choiceId: string | null,
   t: OpenGeniText,
+  heldBack = false,
 ): string {
-  const { label: yes, move } = decisionCardYes(card, choiceId, t);
+  const { label: yes, move } = decisionCardYes(card, choiceId, t, heldBack);
   if (!move) return "";
   const no = decisionCardNo(card);
   if (!no) return t("decisionCards.swipeHintYes", { yes });
