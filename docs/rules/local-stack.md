@@ -14,7 +14,7 @@ The stack means everything needed to run the Hono API, React web app, Temporal w
 
    This first validates the pinned host Bun and selected backend prerequisites, then installs dependencies, prepares runtimes, starts infrastructure, runs migrations and the runtime posture check, and starts API, worker, and web processes. A local sandbox image is built only for the Docker sandbox. `bun run dev:check` checks prerequisites without starting services. `scripts/run-development-stack.ts` owns a per-project OS-backed lock before generated environment or role changes; a second launcher must use the existing run or stop it first. The first launch may spend several minutes preparing runtimes; wait for the aggregate readiness message, then verify the rendered app and a real agent task when a model is connected.
 
-Manual equivalent:
+Manual equivalent for the default `local` sandbox (the Docker sandbox needs `bun run dev`, which connects it to object storage and, on Linux, to the API):
 
 1. Install dependencies:
 
@@ -29,12 +29,7 @@ Manual equivalent:
    bun run db:migrate
    bun run db:provision-roles
    ```
-3. Build the local sandbox image when using Docker sandbox:
-
-   ```bash
-   docker build -f docker/sandbox.Dockerfile -t opengeni-sandbox:local .
-   ```
-4. Copy `.env.example` to `.env` and configure at least:
+3. Copy `.env.example` to `.env` and configure at least:
 
    - `OPENGENI_DATABASE_URL`
    - `OPENGENI_NATS_URL`
@@ -43,7 +38,7 @@ Manual equivalent:
    - OpenAI or Azure OpenAI credentials
    - `OPENGENI_SANDBOX_BACKEND` (see [`sandboxes.md`](sandboxes.md) for the full backend list; `local` is the default for local dev)
    - sandbox preparation profiles / env allowlist when needed
-5. Start long-running processes in separate terminals:
+4. Start long-running processes in separate terminals:
 
    ```bash
    bun run dev:api

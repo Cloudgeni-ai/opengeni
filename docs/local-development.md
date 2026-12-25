@@ -209,7 +209,7 @@ bun install
 docker compose up -d postgres nats temporal garage
 bun scripts/dev-native-storage.ts provision .
 bun run db:migrate
-docker build -f docker/sandbox.Dockerfile -t opengeni-sandbox:local .
+bun run db:provision-roles
 bun run dev:api
 bun run dev:worker:control
 bun run dev:worker:turn
@@ -219,6 +219,13 @@ bun run dev:web
 The control and turn workers poll separate Temporal task queues, so both must run.
 A stack with only the control worker serves the API and web app normally but never
 executes an agent turn.
+
+These steps are for the default `local` sandbox. For the Docker sandbox, use
+`bun run dev`, which also builds its image and connects it to the Compose network
+that object storage is on. On Linux Docker Engine it also publishes the sandbox
+route to the API described above. Without that route, sandboxes there cannot
+reach the API: `host.docker.internal` does not resolve, and adding it as a
+`host-gateway` entry does not help while the API listens only on `127.0.0.1`.
 
 ### Without Temporal
 
