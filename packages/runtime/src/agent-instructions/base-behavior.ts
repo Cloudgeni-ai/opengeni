@@ -158,9 +158,11 @@ function autonomy(context: AgentPromptContext): string {
     : "";
   const whenToAsk =
     "the step is destructive, acts outside the workspace, needs authority the user has not given, or has no conventional default and the choice would materially change the result.";
-  const asking = context.resources.decisionCards
-    ? `Ask the user only when ${whenToAsk} Unless you are just talking something through with them, ask with decision_card, never at the end of a reply, even while they are in the chat, then carry on or end your turn.`
-    : `End the turn with a question only when ${whenToAsk}`;
+  // A chat whose permissions leave the tool out must still ask in its reply.
+  const asking =
+    context.resources.decisionCards && toolsAvailable(context, ["decision_card"])
+      ? `Ask the user only when ${whenToAsk} Unless you are just talking something through with them, ask with decision_card, never at the end of a reply, even while they are in the chat, then carry on or end your turn.`
+      : `End the turn with a question only when ${whenToAsk}`;
   const monitorOrWait = canWaitOrSchedule(context)
     ? "- Monitor or wait: use the recurring-monitoring or wait mechanism provided by the product. Unchanged external state is expected and is not by itself a blocker.\n"
     : "";

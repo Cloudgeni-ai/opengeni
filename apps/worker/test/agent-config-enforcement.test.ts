@@ -19,6 +19,7 @@ import {
   bundledSkillSelectionFromMetadata,
   AGENT_CAPABILITY_IDS,
   FIRST_PARTY_MCP_TOOL_CAPABILITIES,
+  DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
   FIRST_PARTY_MCP_TOOL_NAMES,
   FIRST_PARTY_IN_PROCESS_TOOL_NAMES,
   AGENT_FUNCTION_TOOL_CAPABILITIES,
@@ -168,6 +169,8 @@ type FixtureOptions = {
   nestedAgentDepth?: number;
   /** The workspace has decision cards on. */
   decisionCardsOn?: boolean;
+  /** The chat's own first-party permissions (default: the deployment's defaults). */
+  permissions?: BuildTurnAgentDeps["session"]["firstPartyMcpPermissions"];
   /** The deployment Files server's allow-list (default: only the fixture tool). */
   filesAllowedTools?: string[];
   /**
@@ -461,7 +464,7 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
       : { bundledSkillIds: options.bundledSkillIds ?? [] }),
     skills: options.inlineSkills ?? [],
     firstPartyMcpTools: [...FIRST_PARTY_MCP_TOOL_NAMES],
-    firstPartyMcpPermissions: null,
+    firstPartyMcpPermissions: options.permissions ?? null,
     model: options.modelId ?? "scripted-model",
     sandboxBackend: "none",
     mcpServers: [{ id: "customer-product" }],
@@ -853,6 +856,13 @@ test.each(["accepted", "initial", "spoof", "none"] as const)(
 test.each([
   { label: "a chat a person started", options: { agent: agentConfig("all") }, told: true },
   { label: "a chat an agent started", options: { agent: agentConfig("all"), nestedAgentDepth: 1 } },
+  {
+    label: "a chat whose permissions leave the tool out",
+    options: {
+      agent: agentConfig("all"),
+      permissions: DEFAULT_FIRST_PARTY_MCP_PERMISSIONS.filter((p) => p !== "sessions:control"),
+    },
+  },
   {
     label: "an unattended chat, which has the tool",
     options: { agent: agentConfig("all"), unattended: true },

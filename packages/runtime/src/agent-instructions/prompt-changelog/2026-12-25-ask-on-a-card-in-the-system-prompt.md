@@ -4,8 +4,8 @@ Agents kept asking at the end of a reply, so the question never reached the pers
 stack. The rule against it stood only in the description of `decision_card`, a tool an
 agent loads after it has decided to look for a card, while the system prompt said when to
 "end the turn with a question". That sentence now says where to ask. Nothing changes for a
-chat without `decision_card`: a sub-session, or a workspace that has not turned on
-`decisionCardsEnabled`.
+chat without `decision_card`: a sub-session, a chat whose own permissions leave the tool
+out, or a workspace that has not turned on `decisionCardsEnabled`.
 
 What the model sees differently, only in a top-level chat of a workspace that turned
 cards on:

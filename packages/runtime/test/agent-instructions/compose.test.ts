@@ -284,6 +284,18 @@ describe("modular composer: module selection (AC12)", () => {
     );
   });
 
+  test("a chat that can't get decision_card is told nothing about it", () => {
+    const prompt = (decisionCards: boolean) =>
+      composeModularAgentInstructions({
+        capabilities: allAgentCapabilities(),
+        renderer: "opengeni",
+        identity: DEFAULT_AGENT_IDENTITY,
+        resources: { ...NO_RESOURCES, ...(decisionCards ? { decisionCards } : {}) },
+        toolAvailability: { unavailable: ["decision_card"] },
+      }).composed;
+    expect(prompt(true)).toBe(prompt(false));
+  });
+
   test("sandbox guidance appears for a Connected Machine alone", () => {
     const result = compose(allAgentCapabilities(), { ...NO_RESOURCES, connectedMachine: true });
     expect(moduleIds(result)).toEqual(expect.arrayContaining(["sandbox", "connected_machine"]));
