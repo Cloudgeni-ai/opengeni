@@ -117,7 +117,7 @@
   "dependencies": {
     "@opengeni/contracts": "workspace:*",
     "@resvg/resvg-js": "^2.6.2",
-    "docx": "9.7.1",
+    "docx": "9.19.0",
     "exceljs": "^4.4.0",
     "pptxgenjs": "^4.0.1",
     "saxes": "5.0.1",
