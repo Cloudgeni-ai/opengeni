@@ -35,7 +35,7 @@
     "prepublishOnly": "bash ../../scripts/prepublish-guard"
   },
   "dependencies": {
-    "@openai/agents": "0.14.3",
+    "@openai/agents": "0.25.0",
     "@opengeni/contracts": "workspace:*",
     "@opengeni/network": "workspace:*",
     "graphql": "^16.12.0",
@@ -44,7 +44,7 @@
   "devDependencies": {
     "@types/js-yaml": "4.0.9",
     "tsup": "^8.5.0",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   },
   "engines": {
     "node": ">=18"
