@@ -95,10 +95,12 @@ function recordingObservability() {
 }
 
 /**
- * How long this machine keeps a 10 ms timer and one trivial query waiting,
+ * How long this machine keeps a 10 ms timer and one trivial commit waiting,
  * sampled until `stop`, which returns the slowest sample in milliseconds. A
- * wake-up is a timer and queries too, so its lateness is judged against this
- * and not against a fixed time a busy runner exceeds.
+ * wake-up is a timer and a claim that commits too, so its lateness is judged
+ * against this and not against a fixed time a busy runner exceeds. It has to
+ * write: a commit waits for the write-ahead log to reach the disk, which on a
+ * shared runner can take hundreds of milliseconds while reads stay fast.
  */
 function measureStalls(db: OrchestratorTestDatabase["db"]): { stop: () => Promise<number> } {
   const stopped = new AbortController();
@@ -107,7 +109,7 @@ function measureStalls(db: OrchestratorTestDatabase["db"]): { stop: () => Promis
     while (!stopped.signal.aborted) {
       const startedAt = performance.now();
       await Bun.sleep(10);
-      await db.execute(sql`select 1`);
+      await db.execute(sql`select pg_logical_emit_message(true, 'measure-stalls', '')`);
       slowest = Math.max(slowest, performance.now() - startedAt - 10);
     }
     return slowest;
@@ -702,6 +704,104 @@ describe("Postgres orchestrator", () => {
         expect(Math.min(...late)).toBeGreaterThanOrEqual(-50);
         expect(Math.max(...late)).toBeLessThan(400 + 3 * slowest);
       } finally {
+        await stalls.stop();
+        worker.shutdown();
+        await run;
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "a claim whose answer comes late does not push the next timer back",
+    async () => {
+      // The claim that takes the first timer's row also says when the next one
+      // is due, counted from its own now(). Its commit can wait for the disk
+      // long after that, and that wait must not be added to the next timer.
+      const heldMs = 500;
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const { promise: allStarted, resolve: setDeadlines } = Promise.withResolvers<void>();
+      const deadlines = new Map<string, number>();
+      const expiries = new Map<string, number>();
+      const dialect = (
+        database.db as unknown as { dialect: { sqlToQuery(query: unknown): { sql: string } } }
+      ).dialect;
+      let held = 0;
+      const slowCommits = new Proxy(database.db, {
+        get(target, property, receiver) {
+          const value = Reflect.get(target, property, receiver);
+          if (property !== "execute") return value;
+          return async (query: never) => {
+            const rows = await (value as (query: never) => Promise<unknown>).call(target, query);
+            const claimedTimer =
+              dialect.sqlToQuery(query).sql.includes("next_due as (") &&
+              (rows as Array<{ session_id: string | null }>).some(
+                (row) => row.session_id !== null && deadlines.has(row.session_id),
+              );
+            if (claimedTimer && held === 0) {
+              held += 1;
+              await Bun.sleep(heldMs);
+            }
+            return rows;
+          };
+        },
+      });
+      const { observability, stages } = recordingObservability();
+      const worker = postgresTestWorker(
+        database,
+        taskQueue,
+        {
+          peekSessionWork: async (input: { sessionId: string }) => {
+            await allStarted;
+            return expiries.has(input.sessionId)
+              ? { kind: "idle" }
+              : {
+                  kind: "approval-wait",
+                  humanInputRequestId: "request-1",
+                  expiresAt: new Date(deadlines.get(input.sessionId)!).toISOString(),
+                };
+          },
+          markSessionIdle: async () => undefined,
+          failSessionAttempt: async () => undefined,
+          expireSessionHumanInput: async (input: { sessionId: string }) => {
+            if (!expiries.has(input.sessionId)) expiries.set(input.sessionId, Date.now());
+            return { action: "expired" };
+          },
+        },
+        // No poll comes to the rescue between the two timers.
+        { parkAfterMs: 200, claimPollMs: 10_000, db: slowCommits, observability },
+      );
+      const run = worker.run();
+      const stalls = measureStalls(database.db);
+      try {
+        const client = postgresSessionClient(database.db);
+        const sessions = [0, 1].map(() => ({
+          ...scope(),
+          workflowId: `session-${crypto.randomUUID()}`,
+        }));
+        const handles = await Promise.all(
+          sessions.map((s) =>
+            client.workflow.start("sessionWorkflow", {
+              taskQueue,
+              workflowId: s.workflowId,
+              args: [s],
+            }),
+          ),
+        );
+        const firstAt = Date.now() + 1_500;
+        sessions.forEach((s, i) => deadlines.set(s.sessionId, firstAt + i * (heldMs + 300)));
+        setDeadlines();
+        await Promise.all(handles.map((handle) => handle.result()));
+        const slowest = await stalls.stop();
+        expect(held).toBe(1);
+        const timers = stages.filter((entry) => entry.stage === "timer_lateness");
+        expect(timers.length).toBe(2);
+        // Counted from the late answer, the second one was heldMs late.
+        expect(Math.max(...timers.map((entry) => entry.seconds * 1_000))).toBeLessThan(
+          200 + 3 * slowest,
+        );
+      } finally {
+        setDeadlines();
         await stalls.stop();
         worker.shutdown();
         await run;
