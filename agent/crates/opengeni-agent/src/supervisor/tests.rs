@@ -34,6 +34,8 @@ use crate::uploads::update_drain::UpdateReservation;
 #[cfg(unix)]
 use opengeni_agent_platform::UpdateBlocker;
 
+mod rotation;
+
 #[test]
 fn update_cleanup_failure_names_the_producer_and_recovery() {
     let drain = std::sync::Arc::new(UpdateDrain::default());
@@ -2341,11 +2343,13 @@ async fn bulk_transport_loss_ends_the_connection_generation() {
         .expect("subscribe ack");
 
     let mut reconnect = supervisor.reconnect.subscribe();
+    let mut rpc_tasks = tokio::task::JoinSet::new();
     let generation = supervisor.serve_connection_generation(
         &link,
         &control_client,
         subscription,
         ack_subscription,
+        &mut rpc_tasks,
         GenerationEnds {
             control_lost: control_transport_lost,
             bulk_lost: bulk_transport_lost.clone(),
@@ -2423,11 +2427,13 @@ async fn control_transport_loss_ends_the_connection_generation() {
 
     let control_to_sever = control_client.clone();
     let mut reconnect = supervisor.reconnect.subscribe();
+    let mut rpc_tasks = tokio::task::JoinSet::new();
     let generation = supervisor.serve_connection_generation(
         &link,
         &control_client,
         subscription,
         ack_subscription,
+        &mut rpc_tasks,
         GenerationEnds {
             control_lost: control_transport_lost,
             bulk_lost: bulk_transport_lost,
@@ -5469,6 +5475,27 @@ mod it {
         pub fn stop(&mut self) {
             let _ = self.0.kill();
             let _ = self.0.wait();
+        }
+
+        /// A server whose credential-lifetime subject is an ordinary one, so
+        /// a test client can answer it and choose when sockets are swapped.
+        pub fn spawn_answering_user_info(bin: &Path, port: u16, directory: &Path) -> Self {
+            let config = directory.join("nats.conf");
+            std::fs::write(
+                &config,
+                format!("listen: 127.0.0.1:{port}\nno_system_account: true\n"),
+            )
+            .expect("write nats config");
+            Self(
+                Command::new(bin)
+                    .arg("-c")
+                    .arg(&config)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .expect("spawn nats-server"),
+            )
         }
     }
 

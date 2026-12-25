@@ -1,5 +1,6 @@
 use super::*;
 use futures_util::task::AtomicWaker;
+use futures_util::StreamExt;
 use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -507,6 +508,111 @@ async fn flush_custody_publish_round_trip_settles_on_the_answer_behind_its_publi
         .await
         .expect("the receipt settles once the server answers")
         .unwrap();
+    drop(client);
+    server.abort();
+    let _ = server.await;
+}
+
+/// A server that answers PINGs at once until a subscription is drained. It then
+/// sends one more message for it ahead of the answer when released (`true`), or
+/// closes the socket instead (`false`). It logs each SUB, with the number of
+/// its connection.
+async fn draining_server() -> (
+    String,
+    mpsc::UnboundedSender<bool>,
+    Arc<Mutex<Vec<String>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("nats://{}", listener.local_addr().unwrap());
+    let (release, mut released) = mpsc::unbounded_channel::<bool>();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let server = tokio::spawn(async move {
+        for connection in 0..2 {
+            let (socket, _) = listener.accept().await.unwrap();
+            let (read, mut write) = socket.into_split();
+            let mut read = BufReader::new(read);
+            write.write_all(b"INFO {\"server_id\":\"fixture.draining\",\"version\":\"2.10.0\",\"proto\":1,\"max_payload\":1048576}\r\n").await.unwrap();
+            let mut drained = None;
+            loop {
+                let mut line = String::new();
+                if read.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    break;
+                }
+                let words: Vec<_> = line.split_whitespace().collect();
+                match words.as_slice() {
+                    ["SUB", subject, ..] => {
+                        log.lock().unwrap().push(format!("{connection} {subject}"));
+                    }
+                    ["UNSUB", sid, ..] => drained = Some((*sid).to_string()),
+                    ["PING"] => {
+                        if let Some(sid) = drained.take() {
+                            if released.recv().await != Some(true) {
+                                break;
+                            }
+                            let late = format!("MSG fixture.drained {sid} 4\r\nlate\r\n");
+                            write.write_all(late.as_bytes()).await.unwrap();
+                        }
+                        write.write_all(b"PONG\r\n").await.unwrap();
+                    }
+                    _ => {}
+                }
+            }
+        }
+    });
+    (address, release, seen, server)
+}
+
+#[tokio::test]
+async fn flush_custody_drain_delivers_what_the_server_sent_before_its_answer() {
+    let (address, release, _seen, server) = draining_server().await;
+    let client = crate::connect(address).await.unwrap();
+    let mut subscriber = client.subscribe("fixture.drained").await.unwrap();
+    subscriber.drain().await.unwrap();
+    // The connection keeps working for others meanwhile.
+    for _ in 0..2 {
+        client.publish("fixture.other", "x".into()).await.unwrap();
+        client.flush().await.unwrap();
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), subscriber.next())
+            .await
+            .is_err(),
+        "the drain ended before the server answered it"
+    );
+    release.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let late = subscriber.next().await.expect("the late message");
+        assert_eq!(late.payload.as_ref(), b"late");
+        assert!(subscriber.next().await.is_none());
+    })
+    .await
+    .expect("the drain ends once the server answers");
+    drop(client);
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn flush_custody_drain_ends_with_its_connection_and_is_not_subscribed_again() {
+    let (address, release, seen, server) = draining_server().await;
+    let client = crate::connect(address).await.unwrap();
+    let mut drained = client.subscribe("fixture.drained").await.unwrap();
+    let _kept = client.subscribe("fixture.kept").await.unwrap();
+    drained.drain().await.unwrap();
+    release.send(false).unwrap();
+    assert!(tokio::time::timeout(Duration::from_secs(5), drained.next())
+        .await
+        .expect("the drain ends with its connection")
+        .is_none());
+    assert_eq!(
+        logged(&seen, 3).await,
+        ["0 fixture.drained", "0 fixture.kept", "1 fixture.kept"]
+    );
+    client.round_trip().await.unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 3);
     drop(client);
     server.abort();
     let _ = server.await;
