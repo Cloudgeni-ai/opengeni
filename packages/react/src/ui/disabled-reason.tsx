@@ -14,7 +14,7 @@ import {
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 
 import { cn } from "../lib/cn";
-import { OwnDescription } from "./own-description";
+import { OwnDescription } from "../lib/own-description";
 import { containedPortal } from "./portal-container";
 
 const TooltipContainedPortal = containedPortal(TooltipPrimitive.Portal);

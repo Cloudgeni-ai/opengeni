@@ -10,12 +10,12 @@ GlobalRegistrator.register();
 const { act, createRef } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { SessionGroup } = await import("../app/components/rail/session-list/group");
-const { DisabledReason, ReasonTooltip } = await import("./disabled-reason");
-const { StatusBadge } = await import("./status-badge");
-const { IconButton } = await import("./icon-button");
-const { NavItem } = await import("./settings-nav");
-const { SelectMenu } = await import("./select-menu");
-const { TooltipProvider } = await import("./tooltip");
+const { DisabledReason, ReasonTooltip } = await import("../ui/disabled-reason");
+const { StatusBadge } = await import("../ui/status-badge");
+const { IconButton } = await import("../ui/icon-button");
+const { NavItem } = await import("../ui/settings-nav");
+const { SelectMenu } = await import("../ui/select-menu");
+const { TooltipProvider } = await import("../ui/tooltip");
 
 afterAll(() => GlobalRegistrator.unregister());
 

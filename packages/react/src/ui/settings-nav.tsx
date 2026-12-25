@@ -9,7 +9,7 @@ import {
 import { Slot } from "radix-ui";
 
 import { ReasonTooltip } from "./disabled-reason";
-import { OwnDescription } from "./own-description";
+import { OwnDescription } from "../lib/own-description";
 import { Skeleton } from "./skeleton";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./tooltip";
 import { cn } from "../lib/cn";

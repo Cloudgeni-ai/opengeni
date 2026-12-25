@@ -16,7 +16,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../../../../ui/dropdown-menu";
-import { OwnDescription } from "../../../../ui/own-description";
+import { OwnDescription } from "../../../../lib/own-description";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../../ui/tooltip";
 import type { RailSession as Session } from "../../../lib/session-list-entry";
 import {

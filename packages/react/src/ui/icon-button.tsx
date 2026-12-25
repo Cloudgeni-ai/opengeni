@@ -1,7 +1,7 @@
 import { forwardRef, type ComponentPropsWithoutRef, type ComponentRef } from "react";
 
 import { Button } from "./button";
-import { OwnDescription } from "./own-description";
+import { OwnDescription } from "../lib/own-description";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./tooltip";
 import { cn } from "../lib/cn";
 
