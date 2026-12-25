@@ -28,17 +28,17 @@ import {
   parseContentLength,
 } from "./object-values";
 import { s3Sdk } from "./provider-sdks";
+import { discardResponseBody } from "@opengeni/network/stalled-read";
 import {
   S3MetadataProbeError,
   S3_METADATA_PROBE_PREFIX,
   S3_METADATA_PROBE_RETRY_MS,
   S3_METADATA_PROBE_TIMEOUT_MS,
   S3_SHA256_METADATA_HEADER,
-  discardResponseBody,
   probeErrorSummary,
   s3MetadataProbes,
 } from "./s3-metadata-probe";
-import { OBJECT_READ_STALL_MS, type ObjectRead, failWhenStalled } from "./stalled-read";
+import { OBJECT_READ_STALL_MS, type ObjectRead, failWhenObjectReadStalls } from "./stalled-read";
 
 export function createS3CompatibleObjectStorage(
   settings: ObjectStorageSettings,
@@ -100,7 +100,7 @@ export function createS3CompatibleObjectStorage(
   // stops once nothing has arrived for a while. A slow read that still moves
   // may take as long as it needs.
   const reading = <T>(work: (read: ObjectRead) => Promise<T>): Promise<T> =>
-    failWhenStalled(readStallMs, work);
+    failWhenObjectReadStalls(readStallMs, work);
   // Where a presigned PUT carries its checksum. By default the presigner puts
   // x-amz-meta-* in the URL query, so the uploader sends only content-type:
   // every uploader and bucket CORS rule in the field works that way, and AWS

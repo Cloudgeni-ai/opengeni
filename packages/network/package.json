@@ -35,6 +35,10 @@
       "types": "./src/responses-websocket.ts",
       "default": "./src/responses-websocket.ts"
     },
+    "./stalled-read": {
+      "types": "./src/stalled-read.ts",
+      "default": "./src/stalled-read.ts"
+    },
     "./stream-progress": {
       "types": "./src/stream-progress.ts",
       "default": "./src/stream-progress.ts"
