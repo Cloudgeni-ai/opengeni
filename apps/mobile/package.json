@@ -13,7 +13,7 @@
   "dependencies": {
     "@expo-google-fonts/inter": "^0.4.2",
     "@expo-google-fonts/jetbrains-mono": "^0.4.1",
-    "@expo/ui": "57.0.16",
+    "@expo/ui": "59.0.5",
     "@react-native-async-storage/async-storage": "2.2.0",
     "expo": "57.0.20",
     "expo-application": "~57.0.3",
