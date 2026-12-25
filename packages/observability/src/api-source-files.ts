@@ -28,6 +28,7 @@ export const API_SOURCE_FILES = [
   "apps/api/src/http/organization-compute-reach.ts",
   "apps/api/src/http/organization-owner-protection.ts",
   "apps/api/src/http/path-identifier.ts",
+  "apps/api/src/http/person-present.ts",
   "apps/api/src/http/readiness.ts",
   "apps/api/src/http/registered-route-label.ts",
   "apps/api/src/http/rejected-value.ts",

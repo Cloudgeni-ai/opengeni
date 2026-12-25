@@ -1134,7 +1134,8 @@ describe("a voice call acts for the person speaking (routes, real PostgreSQL)", 
     await call.sync({ started: true });
     const { accepted } = await call.sync({ entries: [call.delegation("Rename the workspace")] });
     const requested = accepted[0]!.entry.turnId!;
-    const own = { kind: "full_access", subjectId: call.subjectId } as const;
+    // What they said is their own message.
+    const own = { kind: "full_access", subjectId: call.subjectId, sentByPerson: true } as const;
     expect(await call.actsAs(requested)).toEqual(own);
     await call.sync(rest(call));
     await call.hangUp();
@@ -1249,6 +1250,7 @@ describe("what a call's hand-off may do (routes, real PostgreSQL)", () => {
     expect(await call.actsAs(handedOff)).toEqual({
       kind: "full_access",
       subjectId: call.subjectId,
+      sentByPerson: true,
     });
   });
 
