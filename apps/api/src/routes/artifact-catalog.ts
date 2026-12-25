@@ -31,6 +31,7 @@ import {
 } from "@opengeni/core";
 import {
   getFilesForSubject,
+  publishedFileDeletionAvailable,
   getGeneratedImageArtifacts,
   getSessionAuthorityProjections,
   isWorkspaceArtifactVisible,
@@ -459,6 +460,8 @@ export function registerArtifactCatalogRoutes(app: Hono, deps: Dependencies): vo
 type CandidateFiles = {
   files: Map<string, FileAsset>;
   generated: Map<string, GeneratedImageArtifact>;
+  /** The viewer may delete published files, and the database lets this release do it (2218). */
+  deletion: boolean;
 };
 
 function loadCandidateEditableArtifacts(
@@ -521,7 +524,13 @@ async function loadCandidateFiles(
       artifact,
     ]),
   );
-  return { files, generated };
+  // The same rule as DELETE .../files/:fileId.
+  const deletion =
+    !grantHasAgentAttemptAuthority(grant) &&
+    hasPermission(grant.permissions, "artifacts:publish") &&
+    candidates.some((candidate) => candidate.origin === "sandbox_file") &&
+    (await publishedFileDeletionAvailable(deps.db));
+  return { files, generated, deletion };
 }
 
 async function projectCandidate(
@@ -609,11 +618,19 @@ async function projectCandidate(
           : null
         : retainedArtifactReferenceFromFile(file, "file");
     if (!reference) return null;
+    const ownedByViewer = fileSubject !== null && file.ownerSubjectId === fileSubject;
+    // A generated image stays with its chat: its row also proves that a
+    // repeated turn already made it.
+    const deletable =
+      projection.deletion &&
+      row.origin === "sandbox_file" &&
+      (file.scope !== "personal" || ownedByViewer);
     return {
       ...item,
-      // Who can open it, and whether this viewer may change that.
+      // Who can open it, and whether this viewer may change that or delete it.
       visibility: file.scope === "personal" ? "private" : "workspace",
-      ownedByViewer: fileSubject !== null && file.ownerSubjectId === fileSubject,
+      ownedByViewer,
+      ...(deletable ? { deletable } : {}),
       file: reference,
       filename: file.filename,
       contentType: reference.contentType,
