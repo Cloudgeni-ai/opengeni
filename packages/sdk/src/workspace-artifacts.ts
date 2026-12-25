@@ -97,6 +97,8 @@ export type WorkspaceArtifact = {
   visibility?: WorkspaceArtifactVisibility;
   /** The person the Site belongs to; only they can change its audience. */
   ownerSubjectId?: string | null;
+  /** The workspace pinned the app. Only reads of one app say so; lists and older servers don't. */
+  pinned?: boolean;
   currentVersion: WorkspaceArtifactVersion | null;
   createdBySubjectId: string;
   createdAt: string;

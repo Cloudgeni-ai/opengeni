@@ -396,11 +396,12 @@ function useArtifactOpen({
     pinInFlight.current = true;
     setPinning(true);
     const pinned = !item.pinned;
+    const noun = item.kind === "site" ? "App" : "Artifact";
     try {
       await onPin(item, pinned);
-      toast(pinned ? "Artifact pinned" : "Artifact unpinned");
+      toast(pinned ? `${noun} pinned` : `${noun} unpinned`);
     } catch (error) {
-      toast.error(pinned ? "Couldn't pin artifact" : "Couldn't unpin artifact", {
+      toast.error(`Couldn't ${pinned ? "pin" : "unpin"} ${noun.toLowerCase()}`, {
         description: userErrorText(error),
       });
     } finally {

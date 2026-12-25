@@ -1,11 +1,11 @@
 import { createContext, useContext } from "react";
 import { Link } from "../../lib/navigation";
 import {
-  ArchiveIcon,
   ChevronRightIcon,
   CopyIcon,
   CopyPlusIcon,
   EllipsisIcon,
+  EyeOffIcon,
   FolderIcon,
   InfoIcon,
   LinkIcon,
@@ -22,7 +22,6 @@ import { CountBadge, countBadgeLabel } from "./count-badge";
 import { OpenPublishedSiteItem, useSiteActions, type SiteActions } from "../artifacts/site-actions";
 import { RailTrailingMetadata } from "./session-row-content";
 import {
-  ARCHIVE_QUICK_ACTION_ICON,
   PIN_QUICK_ACTION_ICON,
   RAIL_ROW_OVERFLOW_TRIGGER_CLASS,
   RAIL_ROW_QUICK_ACTIONS_CLASS,
@@ -55,8 +54,8 @@ import type { SessionSiteOrigin } from "../../lib/session-site-origin";
 import type { Channel } from "../../types";
 
 /**
- * Pin and archive for Site rows, in this person's own sidebar. Archive only
- * hides the row; the Site stays published. Absent where the client cannot
+ * Pin and hide (`archive`) an app's chats in this person's own Sessions list;
+ * the app and its own pin stay as they are. Absent where the client cannot
  * change sidebar state, and then the row offers no actions. Move files the
  * row in another project (null is Default), like a chat; absent where the
  * client predates it.
@@ -71,6 +70,14 @@ export type SiteRowActions = {
   sidebar?: { has: (appId: string) => boolean; add: (appId: string) => void } | undefined;
 };
 export const SiteRowActionsContext = createContext<SiteRowActions | null>(null);
+
+/** Pin and Hide say they're about the chats; an app without any has only its place in the list. */
+function rowActionLabels(count: number, pinned: boolean): { pin: string; hide: string } {
+  return {
+    pin: `${pinned ? "Unpin" : "Pin"} ${count > 0 ? "chats" : "in list"}`,
+    hide: count > 0 ? "Hide chats" : "Hide from list",
+  };
+}
 
 /** Drag payload of a Site row: `{ siteId, title, channelId }` as JSON. */
 export const SITE_DRAG_TYPE = "application/x-opengeni-site";
@@ -119,7 +126,7 @@ export function SiteSessionGroupHeading({
   relativeTime?: string | undefined;
   depth?: number | undefined;
   active?: boolean | undefined;
-  /** This person pinned the Site in their sidebar. */
+  /** This person pinned the row (the app's chats) in their list. */
   pinned?: boolean | undefined;
   /** The project this row is in (null is Default); undefined when it stands for every project. */
   channelId?: string | null | undefined;
@@ -140,7 +147,7 @@ export function SiteSessionGroupHeading({
   const conversations = `${count} ${count === 1 ? "conversation" : "conversations"}`;
   // A Site without conversations is a plain row: nothing to disclose.
   const disclosable = count > 0 || expanded;
-  const pinLabel = pinned ? "Unpin" : "Pin";
+  const labels = rowActionLabels(count, pinned);
   const badge = useAppBadge(workspaceId, origin.siteId, { active });
   const badgeLabel = badge
     ? badge.count > 0
@@ -231,8 +238,8 @@ export function SiteSessionGroupHeading({
         <>
           <div className={RAIL_ROW_QUICK_ACTIONS_CLASS} data-site-quick-actions={origin.siteId}>
             <RailRowQuickAction
-              label={`${pinLabel} app`}
-              tooltip={pinLabel}
+              label={`${labels.pin}: ${origin.title}`}
+              tooltip={labels.pin}
               data-site-actions={origin.siteId}
               data-site-action="pin"
               onActivate={() => actions.pin(origin, !pinned)}
@@ -240,13 +247,13 @@ export function SiteSessionGroupHeading({
               {pinned ? UNPIN_QUICK_ACTION_ICON : PIN_QUICK_ACTION_ICON}
             </RailRowQuickAction>
             <RailRowQuickAction
-              label="Archive app"
-              tooltip="Archive"
+              label={`${labels.hide}: ${origin.title}`}
+              tooltip={labels.hide}
               data-site-actions={origin.siteId}
               data-site-action="archive"
               onActivate={() => actions.archive(origin)}
             >
-              {ARCHIVE_QUICK_ACTION_ICON}
+              <EyeOffIcon className="size-3.5" />
             </RailRowQuickAction>
           </div>
           {/* Touch has no hover or right-click: the same actions in a menu. */}
@@ -271,6 +278,7 @@ export function SiteSessionGroupHeading({
                 site={site}
                 workspaceId={workspaceId}
                 pinned={pinned}
+                labels={labels}
                 actions={actions}
                 moveTargets={moveTargets}
                 channelId={channelId}
@@ -292,6 +300,7 @@ export function SiteSessionGroupHeading({
           site={site}
           workspaceId={workspaceId}
           pinned={pinned}
+          labels={labels}
           actions={actions}
           moveTargets={moveTargets}
           channelId={channelId}
@@ -303,8 +312,8 @@ export function SiteSessionGroupHeading({
 
 /**
  * A Site row's menu, the same for right-click and "…": what a chat row
- * offers that fits a Site (Copy link, Copy title, Pin, Archive, Move to
- * project), plus the Site's own: Duplicate, Site details and, once known to
+ * offers that fits a Site (Copy link, Copy title, Pin and Hide for its chats,
+ * Move to project), plus the Site's own: Duplicate, Site details and, once known to
  * be on the web, Open published Site (last, so nothing moves when it shows). Renaming has no place here: a Site is
  * named by what it publishes.
  */
@@ -314,6 +323,7 @@ function SiteRowMenuItems({
   site,
   workspaceId,
   pinned,
+  labels,
   actions,
   moveTargets,
   channelId,
@@ -323,6 +333,7 @@ function SiteRowMenuItems({
   site: SiteActions;
   workspaceId: string;
   pinned: boolean;
+  labels: { pin: string; hide: string };
   actions: SiteRowActions;
   moveTargets: readonly { id: string | null; name: string }[];
   channelId: string | null | undefined;
@@ -342,7 +353,7 @@ function SiteRowMenuItems({
       </Item>
       <Item onSelect={() => actions.pin(origin, !pinned)}>
         <PinIcon className={pinned ? "size-4 fill-current" : "size-4"} />
-        {pinned ? "Unpin" : "Pin"}
+        {labels.pin}
       </Item>
       {actions.sidebar && !actions.sidebar.has(origin.siteId) ? (
         <Item
@@ -370,8 +381,8 @@ function SiteRowMenuItems({
         </Link>
       </Item>
       <Item onSelect={() => actions.archive(origin)}>
-        <ArchiveIcon className="size-4" />
-        Archive
+        <EyeOffIcon className="size-4" />
+        {labels.hide}
       </Item>
       {/* Last, as these show once loaded: nothing above moves. */}
       <AppBadgeMuteItem item={Item} workspaceId={workspaceId} origin={origin} />

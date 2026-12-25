@@ -230,7 +230,7 @@ implementation: `packages/contracts/src/secret-references.ts`,
 | Opengeni tools that need a value | Only `excel_run` (runs code in the person's open workbook) and `admin_action_call` when the call fills a request field the action marks as a credential, such as a password manager's API key or an MCP server's headers: only that field resolves, and the rest of the body (a chat's first message, a note) stays reference text. Creating or updating a vault item resolves its body, which the vault keeps. Other `admin_action_call` calls, including actions that return a secret and `tools/invoke`, are hand-off. `event_sources_create_webhook` and `event_sources_update` resolve only `signingSecret`, which the webhook source keeps encrypted; a name or format next to it stays reference text. These resolve like connectors. The `secret_*` tools take references as names and never resolve them. The list and the reason for each entry live in `secretArgumentMode` (`packages/runtime/src/secret-argument-resolution.ts`). |
 | Sites | Tool calls from a Site resolve with the viewer's authority (no task vault) and audit the Site. Hand-off tools keep reference text for Sites too. |
 | Browser and desktop | `fill`, `type`, clipboard writes and key presses resolve for agent callers. Receipts keep the reference. `type` with `mode: "keys"` handles split one-time-code boxes. Resolved values are never pasted on the desktop. |
-| Passkeys | Registering a passkey in the managed browser saves a `passkey` item; later logins use it from the vault and write the sign count back. A login in a connected password manager that holds a passkey (Bitwarden, Vaultwarden, Keeper, Proton Pass) shows `hasPasskey`, matches a `passkey` search and signs in the same way; its key is read live from the provider and never stored. See [external vaults](external-vaults.md). The browser holds a person's passkeys only while their agent's turn acts in it: a person or another turn driving the same browser finds none, and a passkey the page registers is saved only for the turn whose passkeys were loaded at the time. Which passkeys a turn may use is worked out before every action; they are loaded again only when something changed, and passkeys from a connected password manager when they were read there a minute ago or longer. |
+| Passkeys | Registering a passkey in the managed browser saves it as a `passkey` item, or in the connected vault the person chose for new secrets ([Where new secrets go](#agent-tools)); later logins use it from the vault and write the sign count back. A login in a connected password manager that holds a passkey (Bitwarden, Vaultwarden, Keeper, Proton Pass) shows `hasPasskey`, matches a `passkey` search and signs in the same way; its key is read live from the provider and never stored. See [external vaults](external-vaults.md). The browser holds a person's passkeys only while their agent's turn acts in it: a person or another turn driving the same browser finds none, and a passkey the page registers is saved only for the turn whose passkeys were loaded at the time. Which passkeys a turn may use is worked out before every action; they are loaded again only when something changed, and passkeys from a connected password manager when they were read there a minute ago or longer. |
 
 Exec caps: 256 KiB of env per command and 100 KiB per value. Larger or binary
 values return `too_large` or `binary_value` with a `secretfile` hint.
@@ -915,8 +915,15 @@ settings can make the same choice for you:
   another vault instead.
 - Unlinking the vault ends the choice: new secrets go to Private again.
 - An answer to a secret question that goes to Only me is saved there too.
-- Passkeys registered in an agent's browser are saved in Opengeni's own vaults
-  as before.
+- A passkey a page registers in an agent's browser is saved there too, when
+  Opengeni can save passkeys in that vault (Bitwarden and Vaultwarden): on the
+  only login for the same site and account if it has no passkey yet and doesn't
+  need approval before each use, else as a new login. The site already counts on
+  the passkey by then, so it is saved in the person's Private vault first and
+  archived there once the chosen vault has it. When that vault can't take it, it
+  stays in Private, the agent is told, and the item's page says why. **Move**
+  puts it in the chosen vault later. With any other connected vault, new
+  passkeys go to Private as before.
 
 With `secrets:personal` alone, `secret_save` also stores a value in the task
 vault, and changes there only what the same person saved. A save that has no
@@ -1097,8 +1104,9 @@ Opengeni's account, workspace and user to its own tenant and user on every
 request; a valid signature alone authorizes nothing. Writes are claimed in a
 caller-owned durable store under their idempotency key and never retried; an
 uncertain write returns `provider_outcome_unknown`. Listings carry metadata
-only, in bounded pages from one snapshot. The ask card still saves answers
-into Opengeni-hosted vaults only.
+only, in bounded pages from one snapshot. The ask card saves answers
+into Opengeni-hosted vaults, or for Only me into the connected vault the
+person chose for new secrets.
 
 For local development, `OPENGENI_ONEPASSWORD_FAKE_TOKENS=1` enables the
 in-memory fake provider tokens `ops_fake_healthy` and `ops_fake_sync_error`.

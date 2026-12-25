@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { cutText } from "@opengeni/vaults";
+import { cutText, loginForPasskey } from "@opengeni/vaults";
 import {
   VAULT_LIMITS,
   VaultProviderError,
@@ -57,9 +57,12 @@ import {
 } from "./crypto";
 import {
   ATTACHMENT_FIELD_PREFIX,
+  CIPHER_LOGIN,
   WriteRefused,
+  addPasskeyRequest,
   archivedDateOf,
   cipherPasskeys,
+  createPasskeyRequest,
   createRequest,
   fieldValue,
   isProtected,
@@ -1085,6 +1088,43 @@ export function createBitwardenVaultProvider(
       : ownerKey(await account({ ...ctx, forceRefresh: true }), cipher);
   }
 
+  /** Who a new item in this vault belongs to, and the key it is encrypted with. */
+  async function newItemOwner(
+    ctx: VaultProviderContext,
+    vault: string,
+  ): Promise<{ key: SymmetricKey; orgId: string | null }> {
+    if (vault === PERSONAL_VAULT_ID) return { key: userKey, orgId: null };
+    const snap = await snapshot(ctx);
+    const collection = collectionOf(snap, vault);
+    if (collection.readOnly === true) {
+      throw new VaultProviderError(
+        "provider_permission_denied",
+        "This Bitwarden collection is read-only for this account",
+      );
+    }
+    const orgId = lower(collection.organizationId);
+    return { key: ownerKey(snap.keys, { organizationId: orgId }), orgId };
+  }
+
+  async function createCipher(
+    ctx: VaultProviderContext,
+    vault: string,
+    orgId: string | null,
+    body: Json,
+  ): Promise<Json> {
+    const what = "creating the item";
+    return orgId
+      ? await requestJson(
+          ctx,
+          "POST",
+          "/ciphers/create",
+          { cipher: body, collectionIds: [vault] },
+          what,
+          { write: true },
+        )
+      : await requestJson(ctx, "POST", "/ciphers", body, what, { write: true });
+  }
+
   function material(name: string, kind: MappedField["kind"], value: string): SecretMaterial {
     if (kind !== "totp") return { type: "text", value };
     try {
@@ -1192,7 +1232,7 @@ export function createBitwardenVaultProvider(
         // The legacy flag means file writes; reads are declared in operations.
         files: true,
         groupGrants: false,
-        // Logins can hold passkeys (`login.fido2Credentials`); see readPasskeys.
+        // Logins hold passkeys (`login.fido2Credentials`); see readPasskeys and savePasskey.
         passkeys: true,
         operations: {
           ...BITWARDEN_OPERATIONS,
@@ -1408,26 +1448,73 @@ export function createBitwardenVaultProvider(
       forget(ctx);
     },
 
+    async savePasskey(ctx, externalVaultId, input) {
+      const vault = vaultOf(externalVaultId);
+      const { passkey } = input;
+      const snap = await snapshot(ctx);
+      const logins: Array<{ cipher: Json; meta: ProviderItemMeta }> = [];
+      for (const cipher of snap.ciphers) {
+        // Where the account may not see secrets it can't keep the key either.
+        if (cipher.type !== CIPHER_LOGIN || !inVault(cipher, vault)) continue;
+        if (cipher.edit === false || cipher.viewPassword === false) continue;
+        try {
+          logins.push({ cipher, meta: mapCipher(cipher, ownerKey(snap.keys, cipher)).meta });
+        } catch (error) {
+          // A login that can't be opened is not the one this passkey belongs on.
+          if (!(error instanceof BitwardenCryptoError)) throw error;
+        }
+      }
+      const active = logins.filter(({ meta }) => !meta.archivedAt);
+      const holder = active.find(({ meta }) =>
+        meta.passkeys?.some(({ credentialId }) => credentialId === passkey.credentialId),
+      );
+      if (holder) return { externalItemId: holder.meta.externalItemId };
+      const login = loginForPasskey(
+        active
+          .filter(({ meta }) => !input.notOn?.includes(meta.externalItemId))
+          .map(({ cipher, meta }) => ({
+            websites: meta.websites,
+            username: meta.username ?? null,
+            hasPasskey: (meta.passkeys?.length ?? 0) > 0,
+            cipher,
+          })),
+        passkey,
+      );
+      const { userId } = await account(ctx);
+      let saved: Json;
+      try {
+        if (login) {
+          const cipher = await liveCipher(ctx, vault, String(login.cipher.id));
+          const body = addPasskeyRequest(cipher, await keyFor(ctx, cipher), passkey, userId);
+          saved = await requestJson(
+            ctx,
+            "PUT",
+            `/ciphers/${lower(cipher.id)}`,
+            body,
+            "saving the passkey",
+            { write: true },
+          );
+        } else {
+          const { key, orgId } = await newItemOwner(ctx, vault);
+          const body = createPasskeyRequest(input, key, orgId, userId);
+          saved = await createCipher(ctx, vault, orgId, body);
+        }
+      } catch (error) {
+        if (error instanceof BitwardenCryptoError) cryptoFailure(error, "This Bitwarden login");
+        writeRefused(error);
+      } finally {
+        forget(ctx);
+      }
+      return { externalItemId: String(saved.id).toLowerCase() };
+    },
+
     async writeItem(ctx, externalVaultId, item): Promise<ProviderItemMeta> {
       const vault = vaultOf(externalVaultId);
       let saved: Json;
       let files: { add: Array<{ name: string; bytes: Uint8Array }>; remove: string[] };
       let ownerKeyValue: SymmetricKey;
       if (item.externalItemId === undefined) {
-        let orgId: string | null = null;
-        let key = userKey;
-        if (vault !== PERSONAL_VAULT_ID) {
-          const snap = await snapshot(ctx);
-          const collection = collectionOf(snap, vault);
-          if (collection.readOnly === true) {
-            throw new VaultProviderError(
-              "provider_permission_denied",
-              "This Bitwarden collection is read-only for this account",
-            );
-          }
-          orgId = lower(collection.organizationId);
-          key = ownerKey(snap.keys, { organizationId: orgId });
-        }
+        const { key, orgId } = await newItemOwner(ctx, vault);
         ownerKeyValue = key;
         files = attachmentPlan(item.fields, [], () => null);
         let body: Json;
@@ -1436,16 +1523,7 @@ export function createBitwardenVaultProvider(
         } catch (error) {
           writeRefused(error);
         }
-        saved = orgId
-          ? await requestJson(
-              ctx,
-              "POST",
-              "/ciphers/create",
-              { cipher: body, collectionIds: [vault] },
-              "creating the item",
-              { write: true },
-            )
-          : await requestJson(ctx, "POST", "/ciphers", body, "creating the item", { write: true });
+        saved = await createCipher(ctx, vault, orgId, body);
       } else {
         const cipher = await liveCipher(ctx, vault, item.externalItemId);
         if (cipher.edit === false) {

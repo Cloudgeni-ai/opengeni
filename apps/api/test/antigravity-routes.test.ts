@@ -8,6 +8,7 @@ import {
   CreateScheduledTaskRequest,
   type SessionAuthorizationSurface,
   UpdateScheduledTaskRequest,
+  organizationAccessPresetPermissions,
 } from "@opengeni/contracts";
 import { testSettings } from "@opengeni/testing/settings";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -37,6 +38,8 @@ import { projectWorkspaceModelCatalog } from "../src/model-catalog";
 import { createApp } from "../src/app";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
 import { Hono } from "hono";
+import type { OrganizationMcpCaller } from "../src/organization-mcp/caller";
+import { callOrganizationAction } from "../src/organization-mcp/run";
 import { registerAntigravityRoutes } from "../src/routes/antigravity";
 
 setDefaultTimeout(180_000);
@@ -118,7 +121,7 @@ const send: AntigravityFetch = async (url, init) => {
   throw new Error("Unexpected Google call");
 };
 
-function routes(enabled = true) {
+function api(enabled = true) {
   const deps = {
     bus: new MemoryEventBus(),
     workflowClient: {},
@@ -147,6 +150,10 @@ function routes(enabled = true) {
   // the full app, including the real session middleware and error handler.
   const app = client ? createApp(deps) : new Hono();
   if (!client) registerAntigravityRoutes(app, deps);
+  return app;
+}
+function routes(enabled = true) {
+  const app = api(enabled);
   return async (path: string, method = "GET", body?: unknown, source = origin) =>
     await app.request(origin + path, {
       method,
@@ -673,5 +680,117 @@ describe.skipIf(!realDb)("Antigravity web OAuth on the restricted PostgreSQL rol
     expect((await request(`${root()}/accounts/${activeAccountId}`, "DELETE")).status).toBe(200);
     expect(await ids()).toEqual([]);
     expect(await funded(model)).toBe(false);
+  });
+
+  test("an agent acting as the owner manages their accounts; signing in stays with the owner", async () => {
+    googleSubject = "google-user-id";
+    const { state } = await start();
+    const connected = await routes()(`${root()}/connect/complete`, "POST", {
+      connectToken: state,
+      code: "fixture-code",
+    });
+    expect(await connected.json()).toEqual({ outcome: "connected" });
+
+    const app = api();
+    type Access = Extract<OrganizationMcpCaller, { kind: "person" }>["access"];
+    const full: Access = {
+      preset: "full",
+      permissions: organizationAccessPresetPermissions("full"),
+      workspaceScope: { kind: "all" },
+    };
+    const asAgentOf =
+      (subject: string, access = full) =>
+      async (id: string, pathParameters: Record<string, string> = {}, body?: unknown) => {
+        const result = await callOrganizationAction(
+          {
+            caller: { kind: "person", accountId, subjectId: subject, access },
+            origin,
+            dispatch: async (request) => await app.fetch(request),
+          },
+          {
+            id,
+            pathParameters: { workspaceId, ...pathParameters },
+            query: {},
+            ...(body ? { body: body as Record<string, unknown> } : {}),
+          },
+        );
+        return (result.content[0] as { text: string }).text;
+      };
+    const agent = asAgentOf(subjectId);
+    const accounts = async () =>
+      (await (await routes()(`${root()}/accounts`)).json()).accounts as {
+        id: string;
+        label: string;
+        allocatorEnabled: boolean;
+        allocatorVersion: number;
+      }[];
+    const [account] = await accounts();
+    const at = { accountId: account!.id };
+    expect(await agent("listAntigravityAccounts")).toContain(account!.id);
+    // Also from a shared workspace the owner is in, as in the browser.
+    expect(await agent("listAntigravityAccounts", { workspaceId: sharedWorkspaceId })).toContain(
+      account!.id,
+    );
+
+    // A colleague with the same role elsewhere in the organization: not theirs.
+    const colleagueId = `antigravity-${crypto.randomUUID()}`;
+    const colleague = `user:${colleagueId}`;
+    const colleagueEmail = `${colleagueId}@example.test`;
+    await shared!.admin`insert into auth_users (id,name,email,email_verified)
+      values (${colleagueId},'Colleague',${colleagueEmail},true)`;
+    await shared!.admin.begin(async (tx) => {
+      const [own] = await tx<{ id: string }[]>`insert into workspaces (account_id,name)
+        values (${accountId}::uuid,'Colleague') returning id::text as id`;
+      await tx`insert into workspace_inference_controls (account_id,workspace_id)
+        values (${accountId}::uuid,${own!.id}::uuid) on conflict do nothing`;
+      await tx`set local session_replication_role = replica`;
+      await tx`insert into organization_memberships (account_id,subject_id,role,status,personal_workspace_id)
+        values (${accountId}::uuid,${colleague},'member','active',${own!.id}::uuid)`;
+      await tx`insert into workspace_memberships (account_id,workspace_id,subject_id,role,permissions)
+        values (${accountId}::uuid,${sharedWorkspaceId}::uuid,${colleague},'member','["workspace:read","connections:write"]'::jsonb)`;
+    });
+    const other = asAgentOf(colleague);
+    const there = { ...at, workspaceId: sharedWorkspaceId };
+    expect(await other("listAntigravityAccounts", { workspaceId: sharedWorkspaceId })).toContain(
+      '"accounts":[]',
+    );
+    expect(await other("disconnectAntigravityAccount", there)).toContain(
+      "Antigravity account not found",
+    );
+    expect(await other("renameAntigravityAccount", there, { label: "Mine" })).toContain(
+      "Antigravity account not found",
+    );
+
+    // An agent the owner limited: to reading, and to a workspace that isn't
+    // the Personal one where the account is kept.
+    const reader = asAgentOf(subjectId, {
+      preset: "custom",
+      permissions: ["account:read", "workspace:read", "connections:read"],
+      workspaceScope: { kind: "all" },
+    } as Access);
+    expect(await reader("disconnectAntigravityAccount", at)).toContain("read only");
+    const elsewhere = asAgentOf(subjectId, {
+      ...full,
+      workspaceScope: { kind: "selected", workspaceIds: [sharedWorkspaceId] },
+    });
+    expect(await elsewhere("disconnectAntigravityAccount", there)).not.toContain('"ok":true');
+    expect(await accounts()).toHaveLength(1);
+
+    // Signing in is the owner's, whoever asks.
+    for (const id of ["antigravityConnectStart", "antigravityConnectComplete"])
+      expect(await agent(id, {}, { connectToken: state, code: "fixture-code" })).toContain(
+        "isn't available to connected agents",
+      );
+
+    await agent("renameAntigravityAccount", at, { label: "Renamed by an agent" });
+    await agent("setAntigravityAccountAllocator", at, {
+      enabled: false,
+      expectedVersion: account!.allocatorVersion,
+    });
+    expect(await accounts()).toMatchObject([
+      { label: "Renamed by an agent", allocatorEnabled: false },
+    ]);
+    expect(await agent("disconnectAntigravityAccount", at)).toContain('"ok":true');
+    expect(await accounts()).toEqual([]);
   });
 });

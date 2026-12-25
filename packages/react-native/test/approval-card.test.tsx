@@ -297,7 +297,7 @@ const strip = (
   options: {
     overrides?: Partial<ToolActionReview>;
     allowApproveAll?: boolean;
-    onDecide?: (id: string, decision: "approve" | "reject") => Promise<void>;
+    onDecide?: (id: string, decision: "approve" | "reject") => Promise<void | false>;
   } = {},
 ) =>
   createElement(ApprovalStrip, {
@@ -572,6 +572,35 @@ describe("the standard approval card on React Native", () => {
     await act(async () => release!());
     await flush();
     expect(sent).toEqual(["a:approve", "c:approve"]);
+  });
+
+  test("an approval the person chose not to give after all leaves its card as it was", async () => {
+    const sent: string[] = [];
+    let gives = false;
+    const options = {
+      overrides: { consequenceKind: undefined },
+      onDecide: async (id: string, decision: "approve" | "reject") => {
+        sent.push(`${id}:${decision}`);
+        return gives ? undefined : (false as const);
+      },
+    };
+    mounted = await renderComponent(strip([item("a"), item("b"), item("c")], options));
+    await flush();
+    await act(async () => button("Approve all 3")!.click());
+    await flush();
+    // Asked once, not once for each of them.
+    expect(sent).toEqual(["a:approve"]);
+    expect(button("Approve all 3")).toBeDefined();
+    await mounted.rerender(strip([item("a")], options));
+    await act(async () => button("Archive")!.click());
+    await flush();
+    expect(button("Try again")).toBeUndefined();
+    expect(button("Archive")!.disabled).toBe(false);
+    gives = true;
+    await act(async () => button("Archive")!.click());
+    await flush();
+    expect(sent).toEqual(["a:approve", "a:approve", "a:approve"]);
+    expect(button("Archive")).toBeUndefined();
   });
 
   test("a bulk run starts no new decision once the strip has gone", async () => {

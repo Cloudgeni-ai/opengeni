@@ -110,10 +110,17 @@ workspace, or selected ones). The connection then acts as that person:
   they act across the person's organizations (creating an organization,
   listing their organization memberships and invitations, accepting an
   invitation) or are an identity ceremony in their own browser sign-in
-  (organization recovery, confirming an identity link) are marked
+  (organization recovery, confirming an identity link, connecting Microsoft
+  Teams or a Google Antigravity account) are marked
   `browserOnly` in the catalog (`ACTION_CATALOG_BROWSER_ONLY`
   in `scripts/public-api/action-catalog.ts`): search never returns them, and
-  describe or call answers with the reason without running anything.
+  describe or call answers with the reason without running anything. What such
+  a sign-in set up is managed like anything else: an agent can list, rename,
+  turn off and disconnect the person's Antigravity accounts, disconnect the
+  Teams bot and unlink their Teams account. Accepting a suggested change to the
+  person's own instructions stays theirs; an agent can undo the latest change
+  when an agent made it without the person accepting it, or dismiss a
+  suggestion.
   A personal API key (`ogp_…`) calls the same server as its owner, exactly
   like a connected agent with the key's access setting. Organization API keys
   may call it too and act as the organization.
@@ -1042,18 +1049,23 @@ An external server's JSON-RPC error `-32602` (Invalid params) in response to
 `tools/call` also counts as `outcome="rejected"`. A client-generated validation
 error is not the same as a server response. Either signal only changes
 metrics: it does not change the result, protocol error, or retry behavior.
-The failure-ratio alert excludes rejections from both the failure count and
+The tool failure alerts exclude rejections from both the failure count and
 the total. An unmarked `isError` result remains `provider_declared_error`.
 Do not use the mark for downstream failures or when the outcome is unknown.
 
 Opengeni's own tools follow the same rule from one place, the shared
 first-party MCP server (`FirstPartyMcpServer` in
 `apps/api/src/mcp/database-tool-failure.ts`). A tool that refuses a call
-throws `ToolRefusal`, or `ToolArgumentError` for its arguments
+throws `ToolRefusal`, or `ToolArgumentError` for its arguments, and one that
+builds its own error result marks it with `markToolRefusal`
 (`apps/api/src/mcp/tool-refusal.ts`); typed refusals from the shared session
 code (a reused operation key, a changed goal revision or control state, a
 stale or unauthorized caller, a session the caller cannot see) and API
-400/404/410/422 errors count too. A 409 is not a refusal by itself, because
+400/404/410/422 errors count too. So do an app action that nobody signed in
+is there to run or confirm, one the route answers with 403, and a command
+whose secret reference is wrong, needs approval, or goes beyond the turn's own
+allowance of vault requests. A vault that is down, limits requests itself or
+needs signing in is a failure. A 409 is not a refusal by itself, because
 a conflict can also report an unknown outcome. Missing configuration, an
 unavailable dependency, a missing grant and any other unexpected error stay
 failures. The result text and `isError` are exactly what the tool would
@@ -1182,9 +1194,22 @@ An already prepared catalog or signed delegation does not gain tools mid-attempt
 Child omission inherits both the parent's effective selection and its default or
 pinned intent; an explicit child list can only narrow that selection.
 
-An explicit list, including `[]`, remains pinned. The existing **Reset to workspace
-defaults** action opts an older session into following defaults; editing connector
-exclusions alone preserves its built-in intent. Legacy sessions without that
+An explicit list, including `[]`, remains pinned. **Use workspace defaults**, under
+**Connectors** in the composer's **+** menu, opts an older session into following
+defaults and resets its connectors, with the built-in tools they brought. The menu shows it once the session has its own
+connector choices. Editing connector exclusions alone preserves its built-in intent.
+
+Adding or removing a connector never changes the built-in tools either. Clients
+send a connector outside the defaults as an `explicit` policy that repeats the
+`firstPartyMcpTools` the chat showed them. For a session that follows the built-in
+defaults the server reads such an update as a connector edit: it keeps
+`firstPartyMode: "workspace_default"` and the stored list, and keeps the tools
+Opengeni's own connectors bring (for example `fiken_*`) in `firstPartyAdditions`.
+An update chooses built-in tools, and pins exactly its list, when it leaves out a
+tool the chat showed, adds one that no connector brings, or repeats the list
+without a connector change.
+
+Legacy sessions without that
 intent remain pinned unless their latest retained tool-policy event proves a full
 reset and still matches the stored selection. Migration does not infer intent from
 connector mode or similarity to today's defaults. Scheduled accepted selections

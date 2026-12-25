@@ -40,4 +40,9 @@ export {
 } from "./service-connection-credentials";
 export type { VaultRequestActor, VaultServiceDeps } from "./types";
 export { getVaultItemApproval, revokeVaultItemGrant, setVaultItemApproval } from "./use-approvals";
-export { createVaultService, vaultActorIsApiKey, type VaultService } from "./vault-service";
+export {
+  createVaultService,
+  vaultActorIsApiKey,
+  type ChosenVaultPasskeyResult,
+  type VaultService,
+} from "./vault-service";

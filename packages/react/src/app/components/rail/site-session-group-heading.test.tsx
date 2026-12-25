@@ -65,8 +65,10 @@ function TestLink({
 async function renderRow({
   permissions,
   publication,
+  count = 0,
 }: {
   permissions: string[];
+  count?: number;
   publication?: { status: string; url: string; hostname: string };
 }) {
   const calls: string[] = [];
@@ -108,7 +110,7 @@ async function renderRow({
               expanded={false}
               onToggle={() => undefined}
               summary={{ kind: "idle" } as never}
-              count={0}
+              count={count}
               channelId={null}
               channels={[{ id: "channel-1", name: "Bugfixes" } as never]}
             />
@@ -141,17 +143,17 @@ async function renderRow({
   };
 }
 
-test("an app row's menu offers its own actions before the sidebar's Move", async () => {
-  const row = await renderRow({ permissions: ["artifacts:publish"] });
+test("an app row's Pin and Hide say they are about its chats", async () => {
+  const row = await renderRow({ permissions: ["artifacts:publish"], count: 2 });
   try {
     await row.openMenu();
     expect(row.items().map((item) => item.textContent)).toEqual([
       "Copy link",
       "Copy title",
-      "Pin",
+      "Pin chats",
       "Duplicate",
       "App details",
-      "Archive",
+      "Hide chats",
       "Default",
       "Bugfixes",
     ]);
@@ -162,7 +164,7 @@ test("an app row's menu offers its own actions before the sidebar's Move", async
     await React.act(async () => {
       row
         .items()
-        .find((item) => item.textContent === "Pin")!
+        .find((item) => item.textContent === "Pin chats")!
         .click();
       await settle();
     });
@@ -170,7 +172,7 @@ test("an app row's menu offers its own actions before the sidebar's Move", async
     await React.act(async () => {
       row
         .items()
-        .find((item) => item.textContent === "Archive")!
+        .find((item) => item.textContent === "Hide chats")!
         .click();
       await settle();
     });
@@ -194,9 +196,9 @@ test("people who can't publish get no Duplicate; a published app opens on the we
     expect(row.items().map((item) => item.textContent)).toEqual([
       "Copy link",
       "Copy title",
-      "Pin",
+      "Pin in list",
       "App details",
-      "Archive",
+      "Hide from list",
       "Open published app",
       "Default",
       "Bugfixes",

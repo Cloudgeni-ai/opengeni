@@ -86,7 +86,15 @@ import {
 
 export interface HumanInputCardProps {
   requests: SessionHumanInputRequest[];
-  onSubmit: (requestId: string, response: SubmitHumanInputResponseRequest) => void | Promise<void>;
+  /**
+   * Send the answer, and reject when it doesn't get through. Resolve `false`
+   * when the person chose not to go on after all and nothing was sent: the form
+   * then stays as it was.
+   */
+  onSubmit: (
+    requestId: string,
+    response: SubmitHumanInputResponseRequest,
+  ) => void | false | Promise<void | false>;
   respondingRequestId?: string | null | undefined;
   error?: string | null | undefined;
   /** The shared question-form catalog; hosts translate by overriding entries. */
@@ -191,7 +199,7 @@ function HumanInputForm({
   submitting: boolean;
   error: string | null;
   keep: QuestionDrafts | undefined;
-  onSubmit: (response: SubmitHumanInputResponseRequest) => void | Promise<void>;
+  onSubmit: (response: SubmitHumanInputResponseRequest) => void | false | Promise<void | false>;
 }) {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
@@ -270,8 +278,7 @@ function HumanInputForm({
     setSubmitError(null);
     setInFlight(true);
     try {
-      await onSubmit(response);
-      clearSecrets();
+      if ((await onSubmit(response)) !== false) clearSecrets();
     } catch (cause) {
       setSubmitError(secretAnswerRefusalText(cause) ?? errorMessage(cause));
     } finally {

@@ -38,11 +38,18 @@ export async function createExcelWorkbook(): Promise<ExcelJS.Workbook> {
 export async function loadExcelWorkbook(
   bytes: Uint8Array,
   relationships: readonly InspectedRelationship[],
-  misreadValues: ReadonlyMap<string, MisreadValues> = new Map(),
+  {
+    misreadValues = new Map(),
+    readerXml = new Map(),
+  }: {
+    misreadValues?: ReadonlyMap<string, MisreadValues>;
+    readerXml?: ReadonlyMap<string, string>;
+  } = {},
 ): Promise<ExcelJS.Workbook> {
   const workbook = await createExcelWorkbook();
   prepareExcelImport(workbook, relationships, misreadValues);
   try {
+    if (readerXml.size > 0) await replaceExcelParts(workbook, readerXml);
     await workbook.xlsx.load(bytes.buffer as Parameters<typeof workbook.xlsx.load>[0]);
   } catch (error) {
     if (error instanceof SpreadsheetSecurityError) throw error;
@@ -54,6 +61,50 @@ export async function loadExcelWorkbook(
     throw failure;
   }
   return workbook;
+}
+
+type ExcelPartReader = {
+  _processWorksheetEntry: (
+    stream: Iterable<string>,
+    model: ExcelPackageModel,
+    sheet: string,
+    options: unknown,
+    partName: string,
+  ) => Promise<void>;
+  parseSharedStrings: (stream: Iterable<string>) => Promise<object>;
+  reconcile: (model: ExcelPackageModel, options: unknown) => void;
+};
+
+/** Makes ExcelJS read these texts instead of the parts of the same name in the package. */
+async function replaceExcelParts(
+  workbook: ExcelJS.Workbook,
+  parts: ReadonlyMap<string, string>,
+): Promise<void> {
+  const reader = workbook.xlsx as unknown as ExcelPartReader;
+  const readWorksheet = reader._processWorksheetEntry.bind(reader);
+  reader._processWorksheetEntry = (stream, model, sheet, options, partName) => {
+    const xml = parts.get(partName);
+    return readWorksheet(
+      xml === undefined ? stream : textChunks(xml),
+      model,
+      sheet,
+      options,
+      partName,
+    );
+  };
+  const xml = parts.get("xl/sharedStrings.xml");
+  if (xml === undefined) return;
+  const strings = await reader.parseSharedStrings(textChunks(xml));
+  const reconcile = reader.reconcile.bind(reader);
+  reader.reconcile = (model, options) => {
+    if (model.sharedStrings) model.sharedStrings.model = strings;
+    reconcile(model, options);
+  };
+}
+
+/** ExcelJS keeps everything it reads from one chunk until it has read the whole chunk. */
+function* textChunks(text: string): Generator<string> {
+  for (let start = 0; start < text.length; start += 16_384) yield text.slice(start, start + 16_384);
 }
 
 type ExcelRelationship = { Id: string; Type: string; Target: string };
@@ -88,12 +139,20 @@ type ExcelPackageModel = {
     string,
     { rows?: Array<{ cells: Array<ExcelCellModel | undefined> } | undefined> } | undefined
   >;
-  sharedStrings?: { getString(index: number): string | ExcelJS.CellRichTextValue | undefined };
+  sharedStrings?: {
+    model: object;
+    getString(index: number): string | ExcelJS.CellRichTextValue | undefined;
+  };
   tables: Record<string, object | undefined>;
   mediaIndex: Record<string, number | undefined>;
   drawings: Record<string, { anchors?: Array<{ picture?: object } | undefined> } | undefined>;
   drawingRels: Record<string, ExcelRelationship[] | undefined>;
-  styles?: { getStyleModel(id: number): Partial<ExcelJS.Style> | null } | undefined;
+  styles?:
+    | {
+        model: { styles?: object[] };
+        getStyleModel(id: number): Partial<ExcelJS.Style> | null;
+      }
+    | undefined;
 };
 
 const DEFAULT_FONT = new WeakMap<ExcelJS.Workbook, Partial<ExcelJS.Font>>();
@@ -186,6 +245,8 @@ function prepareExcelImport(
       // Preflight reports charts as opaque content.
       model.drawings[name] = { anchors: [] };
     }
+    // ExcelJS cannot look up a style in a file that has none.
+    if (model.styles) model.styles.model.styles ??= [];
     // ExcelJS drops the style table once it has applied it to the cells.
     const font = model.styles?.getStyleModel(0)?.font;
     if (font) DEFAULT_FONT.set(workbook, font);
@@ -409,7 +470,7 @@ export function importWorkbook(
 ): Workbook {
   const workbook = Workbook.create();
   const readCellValue = cellValueReader(new ImportedTextLimits("cells"));
-  const addDataValidation = dataValidationReader();
+  const addDataValidation = dataValidationReader(Boolean(source.properties?.date1904));
   workbook.transact(() => {
     for (const sourceSheet of source.worksheets) {
       const worksheet = workbook.worksheets.add(sourceSheet.name);

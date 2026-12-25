@@ -163,6 +163,7 @@ export const WORKER_SOURCE_FILES = [
   "apps/worker/src/activities/agent-turn/stream-attempt/model-request.ts",
   "apps/worker/src/activities/agent-turn/stream-attempt/model-stream.ts",
   "apps/worker/src/activities/agent-turn/stream-attempt/open-waits.ts",
+  "apps/worker/src/activities/agent-turn/stream-attempt/request-size.ts",
   "apps/worker/src/activities/agent-turn/stream-attempt/response-settlement.ts",
   "apps/worker/src/activities/agent-turn/stream-attempt/session-title.ts",
   "apps/worker/src/activities/agent-turn/stream-attempt/stored-work.ts",

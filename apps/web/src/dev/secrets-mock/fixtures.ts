@@ -437,6 +437,8 @@ export function buildMockState(workspaceId: string): MockState {
         signCount: 14,
         leasedUntil: null,
         lastUsedAt: iso(-2 * DAY),
+        whyHere:
+          "New secrets go to Bitwarden, but it didn't take this passkey: Bitwarden is not answering.",
       },
     }),
     item(privateVault, {

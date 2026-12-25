@@ -216,5 +216,13 @@ export function useArtifactCatalog(
       await requests.refresh?.();
     },
     loadMore: () => void load(true),
+    /** Shows an app's pin the server just saved, also when the refresh after it fails. */
+    showAppPin: (id: string, pinned: boolean) => {
+      const withPin = (items: ArtifactCatalogItem[]) =>
+        items.map((item) => (item.kind === "site" && item.id === id ? { ...item, pinned } : item));
+      if (requests.shown)
+        requests.shown = { ...requests.shown, items: withPin(requests.shown.items) };
+      setState((shown) => shown && { ...shown, items: withPin(shown.items) });
+    },
   };
 }

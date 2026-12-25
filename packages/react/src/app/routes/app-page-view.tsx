@@ -198,6 +198,7 @@ export function AppPage({
         <SiteActionsMenu
           workspaceId={workspaceId}
           origin={{ siteId: appId, title: artifact.title }}
+          pinned={artifact.pinned}
           hasVersion={Boolean(artifact.currentVersion)}
           onReload={reload}
           screen={screen}

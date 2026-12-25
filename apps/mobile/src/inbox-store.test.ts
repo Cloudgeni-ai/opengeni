@@ -51,14 +51,16 @@ const cardStore = {
   poll: async () => void cardReads.push("poll"),
   refresh: async () => void cardReads.push("refresh"),
 };
+const client = { listEventPage: () => undefined };
 mock.module("@/account", () => ({
   useAccount: () => ({
     account: { subjectId: "user:active" },
-    client: {},
+    client,
     status,
     workspaceId: "workspace",
   }),
 }));
+mock.module("@/ai-consent", () => ({ useAiConsent: () => ({}) }));
 type Noted = { count: number; waiting: ReadonlySet<string>; requests: ReadonlySet<string> };
 const noted: Array<{ count: number; waiting: string[]; requests: string[] } | null> = [];
 mock.module("@/notifications", () => ({

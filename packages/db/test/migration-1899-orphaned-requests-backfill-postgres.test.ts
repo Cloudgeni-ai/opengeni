@@ -143,6 +143,7 @@ beforeAll(async () => {
     add column if not exists usage_settled_sequence integer not null default 0`;
   await owned.admin`alter table session_history_items add column if not exists tool_call_id text`;
   await owned.admin`alter table session_history_items add column if not exists pasted_text_projection jsonb`;
+  await owned.admin`alter table session_history_items add column if not exists image_note text`;
   // Today's session code counts only visible background commands, which
   // 2075's purpose column marks.
   await owned.admin`alter table session_background_commands add column if not exists purpose text`;

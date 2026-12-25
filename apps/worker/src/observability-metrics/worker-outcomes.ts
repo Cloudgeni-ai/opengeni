@@ -3,7 +3,10 @@ import {
   MCP_LIFECYCLE_OUTCOMES,
   MCP_LIFECYCLE_POLICIES,
   MCP_SERVER_ORIGINS,
+  MCP_TOOL_CALL_GROUP_RESULTS,
+  MCP_TOOL_CHAT_GROUPS,
   MCP_TOOL_METRIC_EXTERNAL_LABEL,
+  MCP_TOOL_SERVER_GROUPS,
 } from "@opengeni/runtime";
 import { UNPAID_SANDBOX_FLEET_CHECKS_METRIC, UNPAID_SANDBOX_FLEET_STATES } from "./sandbox-fleet";
 import {
@@ -26,7 +29,25 @@ export const MCP_TOOL_CALLS_METRIC = {
   help: "Total physical MCP tool calls by bounded structural outcome, first-party tool (other tools are 'external') and server origin (platform or customer).",
 } as const;
 
+export const MCP_TOOL_CALL_GROUPS_METRIC = {
+  name: "opengeni_mcp_tool_calls_by_group_total",
+  help: "Physical tool calls to MCP servers Opengeni runs or brokers by what they say about the server (ok, server_fault, tool_error or auth_needed) and by a fixed hashed group of the server (Opengeni's own has its own group) and of the chat. Refused and cancelled calls are not counted.",
+} as const;
+
 export function initializeWorkerOutcomeMetrics(observability: Observability): void {
+  // A little-used server's outage is a handful of calls, so every group must
+  // exist before the first of them.
+  for (const server_group of MCP_TOOL_SERVER_GROUPS) {
+    for (const chat_group of MCP_TOOL_CHAT_GROUPS) {
+      for (const result of MCP_TOOL_CALL_GROUP_RESULTS) {
+        observability.incrementCounter({
+          ...MCP_TOOL_CALL_GROUPS_METRIC,
+          labels: { server_group, chat_group, result },
+          amount: 0,
+        });
+      }
+    }
+  }
   // Every connect/close series alerts read exists from start, per origin, so
   // the first failure on a fresh worker is an increase, not a new series.
   for (const origin of MCP_SERVER_ORIGINS) {

@@ -10,6 +10,8 @@ import { nativeInboxAttentionCount, useNativeInbox } from "@opengeni/react-nativ
 import type { InboxEntry } from "@opengeni/sdk";
 import { createContext, useContext, useEffect, useMemo, type ReactNode } from "react";
 import { useAccount } from "@/account";
+import { useAiConsent } from "@/ai-consent";
+import { aiConsentCardsClient } from "@/ai-consent-cards";
 import { noteDecisionCards, syncInboxBadge } from "@/notifications";
 
 /*
@@ -29,8 +31,10 @@ const CardsContext = createContext<DecisionStackStore | null>(null);
 export function AppInboxProvider({ children }: { children: ReactNode }) {
   const { account, client, status, workspaceId } = useAccount();
   const subjectId = account?.subjectId ?? null;
+  const consent = useAiConsent();
+  const cardsClient = useMemo(() => aiConsentCardsClient(client, consent), [client, consent]);
   const cards = useNativeDecisionStackStore({
-    client,
+    client: cardsClient,
     subjectId: status === "ready" ? subjectId : null,
   });
   const stack = useDecisionStack(cards);

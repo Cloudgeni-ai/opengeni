@@ -76,6 +76,10 @@ export type SetSessionModelSettingsResponse = z.infer<typeof SetSessionModelSett
  * to current workspace defaults. MCP servers and individual Opengeni tools
  * advance atomically under one policy version.
  *
+ * On a session that follows the built-in defaults, an `explicit` update that
+ * repeats the shown `firstPartyMcpTools` with other `tools` is a connector edit
+ * and leaves the built-in tools following (docs/mcp-surfaces.md).
+ *
  * `firstPartyMcpPermissions`, when supplied, replaces the session's
  * first-party permission set under the same version, so a newly granted tool
  * and the permission it needs arrive together. The caller must hold every

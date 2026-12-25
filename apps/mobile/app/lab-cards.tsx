@@ -7,7 +7,8 @@
 // foryou=<seconds> has another agent answer it for the person;
 // back=<seconds> brings an offline phone back online; more=1 says that an
 // approval or question waits beside the cards; height=<points> gives the
-// screen of a shorter phone.
+// screen of a shorter phone; consent=1 is a person who hasn't allowed sharing
+// with AI providers yet.
 import {
   NativeDecisionDeck,
   useNativeDecisionStackStore,
@@ -27,6 +28,9 @@ import { StatusBar } from "expo-status-bar";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Image, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { AiConsentLabGate } from "@/ai-consent";
+import { aiConsentForCards } from "@/ai-consent-cards";
+import { aiConsentLabGate } from "@/ai-consent-lab";
 import { copyText } from "@/clipboard";
 import { AppThemeProvider } from "@/theme";
 
@@ -46,6 +50,7 @@ type Params = {
   back?: string;
   more?: "1";
   height?: string;
+  consent?: "1";
 };
 
 export default function CardsLab() {
@@ -75,6 +80,9 @@ function CardsLabBody({ params }: { params: Params }) {
     }),
   );
   const store = useNativeDecisionStackStore({ client: fixture.client, subjectId });
+  const [gate] = useState(() => aiConsentLabGate({ allowed: params.consent !== "1" }));
+  const permission = useMemo(() => aiConsentForCards(gate), [gate]);
+  useEffect(() => void gate.refresh(), [gate]);
   const markdown = useMemo(() => createWebMarkdownRenderer({}), []);
   useEffect(() => {
     const later = (seconds: string | undefined, run: () => void) =>
@@ -106,23 +114,26 @@ function CardsLabBody({ params }: { params: Params }) {
   }, [fixture, params.back, params.change, params.foryou, params.top, store]);
   if (!store) return null;
   return (
-    <View style={{ flex: 1, paddingTop: insets.top, backgroundColor: theme.colors.bg }}>
-      <StatusBar style={params.scheme === "dark" ? "light" : "dark"} />
-      <NativeDecisionDeck
-        store={store}
-        client={fixture.client}
-        subjectId={subjectId}
-        markdownFor={() => markdown}
-        renderHtml={renderDecisionCardHtml}
-        onOpenChat={() => undefined}
-        workspaceName={workspaceName}
-        onCopy={(text) => void copyText(text)}
-        useVoice={params.voice === "on" ? useSpokenSample : useNoVoice}
-        moreWaiting={params.more === "1"}
-        keyboardBottomOffset={under}
-      />
-      <View style={{ height: under }} />
-    </View>
+    <AiConsentLabGate gate={gate}>
+      <View style={{ flex: 1, paddingTop: insets.top, backgroundColor: theme.colors.bg }}>
+        <StatusBar style={params.scheme === "dark" ? "light" : "dark"} />
+        <NativeDecisionDeck
+          store={store}
+          client={fixture.client}
+          subjectId={subjectId}
+          markdownFor={() => markdown}
+          renderHtml={renderDecisionCardHtml}
+          onOpenChat={() => undefined}
+          workspaceName={workspaceName}
+          onCopy={(text) => void copyText(text)}
+          useVoice={params.voice === "on" ? useSpokenSample : useNoVoice}
+          moreWaiting={params.more === "1"}
+          keyboardBottomOffset={under}
+          permission={permission}
+        />
+        <View style={{ height: under }} />
+      </View>
+    </AiConsentLabGate>
   );
 }
 

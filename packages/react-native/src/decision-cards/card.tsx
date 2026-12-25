@@ -175,7 +175,7 @@ export type DecisionCardViewProps = {
   /** Where a screen reader goes when the card comes up. */
   titleRef?: Ref<ComponentRef<typeof Text>> | undefined;
   /** Answers a question or an approval; resolves once its chat has the answer. */
-  onRequestMove: (move: RequestMove) => Promise<void>;
+  onRequestMove: (move: RequestMove) => Promise<void | false>;
   /** Taken back this many times: its form starts over, with what was typed. */
   attempt: number;
   /** The footer shows something other than the card's buttons. */

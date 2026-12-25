@@ -17,6 +17,8 @@ import { useCallback, useMemo } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount } from "@/account";
+import { useAiConsent } from "@/ai-consent";
+import { aiConsentForCards } from "@/ai-consent-cards";
 import { openLinkFromApp } from "@/app-link-registry";
 import { appSessionPath } from "@/app-links";
 import { ChatsMenuButton } from "@/app-tab-bar";
@@ -49,6 +51,8 @@ export function InboxCards({ store }: { store: DecisionStackStore }) {
     [workspaces],
   );
   const focused = useIsFocused();
+  const consent = useAiConsent();
+  const permission = useMemo(() => aiConsentForCards(consent), [consent]);
 
   useAskedCard(store);
 
@@ -103,6 +107,7 @@ export function InboxCards({ store }: { store: DecisionStackStore }) {
         moreWaiting={moreWaiting}
         keyboardBottomOffset={tabBarHeight(insets.bottom)}
         focused={focused}
+        permission={permission}
         onFeedback={(event) => void FEEDBACK[event]().catch(() => undefined)}
       />
     </View>
