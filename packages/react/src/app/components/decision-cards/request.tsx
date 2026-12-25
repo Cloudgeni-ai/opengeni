@@ -43,7 +43,7 @@ const frame = (wide: boolean): DecisionFrame => {
     footer: cn(
       "sticky bottom-0 z-[1] mt-auto shrink-0 border-t border-transparent bg-og-surface-1 pt-3 pb-1.5 transition-colors duration-[120ms]",
       // At 150% a browser can place it a third of a pixel too high, and a dark line shows below.
-      "shadow-[0_1px_0_0_var(--color-og-surface-1)]",
+      "shadow-[0_1px_0_0_var(--og-color-surface-1)]",
       "group-data-[more=true]/request:border-og-border group-data-[panel=true]/card:hidden",
       // In line with the card's own buttons below them.
       wide ? pad : "px-4",

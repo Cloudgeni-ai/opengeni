@@ -626,7 +626,6 @@
     --aspect-video: 16 / 9;
     --default-transition-duration: 150ms;
     --default-transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
-    --color-og-surface-1: var(--og-color-surface-1);
     --animate-og-row-enter: og-row-enter var(--_og-duration-slow) var(--og-ease-stream) both;
     --animate-og-markdown-settle: og-markdown-settle var(--_og-duration-markdown-crystallize)
     var(--og-ease-stream) both;
@@ -5765,8 +5764,8 @@
     }
     box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
   }
-:where(.og-root).shadow-\[0_1px_0_0_var\(--color-og-surface-1\)\],:where(.og-root) .shadow-\[0_1px_0_0_var\(--color-og-surface-1\)\] {
-    --tw-shadow: 0 1px 0 0 var(--tw-shadow-color, var(--color-og-surface-1));
+:where(.og-root).shadow-\[0_1px_0_0_var\(--og-color-surface-1\)\],:where(.og-root) .shadow-\[0_1px_0_0_var\(--og-color-surface-1\)\] {
+    --tw-shadow: 0 1px 0 0 var(--tw-shadow-color, var(--og-color-surface-1));
     box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
   }
 :where(.og-root).shadow-\[0_1px_2px_rgb\(0_0_0\/0\.2\)\],:where(.og-root) .shadow-\[0_1px_2px_rgb\(0_0_0\/0\.2\)\] {
