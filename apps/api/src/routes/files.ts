@@ -664,8 +664,9 @@ export function registerFileRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   // Delete a published file for good, like Delete on a document: anyone who may
   // publish deletes a shared one, only its owner an Only me one, and someone
-  // who can't see it gets the same answer as for a missing file. Only for
-  // people and a workspace's own key: an agent has no way to delete a file.
+  // who can't see it gets the same answer as for a missing file. An agent
+  // deletes one only as the person it acts for (an app action, a connection),
+  // which arrives here as that person; its own token is refused.
   app.delete("/v1/workspaces/:workspaceId/files/:fileId", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireAccessGrant(c, deps, workspaceId, "artifacts:publish");

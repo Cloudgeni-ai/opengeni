@@ -323,8 +323,6 @@ describe("organization MCP action catalog", () => {
         // A person's own instructions: agents change them under the Instructions learning mode.
         "PUT /v1/workspaces/:workspaceId/personal-instructions",
         "POST /v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/:action",
-        // Deleting a published file is final, so a person does it in Artifacts.
-        "DELETE /v1/workspaces/:workspaceId/files/:fileId",
         // A pending Skill change waits for the person to look at it.
         "POST /v1/workspaces/:workspaceId/skills/content/:skillId/approve",
       ].sort(),

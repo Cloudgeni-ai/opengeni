@@ -843,6 +843,12 @@
     display: none;
   }
 
+  /* The group shrinks so the explanation wraps and Send stays on screen. */
+  .og-composer-footer[data-footer-transcription-attention] .og-composer-actions {
+    flex-shrink: 1;
+    min-width: 0;
+  }
+
   .og-composer-footer
     [data-transcription-attention]
     :is(.og-transcription-recovered-label, .og-transcription-error-label) {

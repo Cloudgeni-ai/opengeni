@@ -1,5 +1,9 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { signDelegatedAccessToken, type AccessGrant } from "@opengeni/contracts";
+import {
+  organizationAccessPresetPermissions,
+  signDelegatedAccessToken,
+  type AccessGrant,
+} from "@opengeni/contracts";
 import type { ObjectStorageDependency, SessionWorkflowClient } from "@opengeni/core";
 import {
   claimSessionWorkForAttempt,
@@ -15,6 +19,8 @@ import {
 } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp, type AppDependencies } from "../src/app";
+import type { OrganizationActionContext } from "../src/organization-mcp/caller";
+import { callOrganizationAction } from "../src/organization-mcp/run";
 import { drainWorkspaceDeletionCleanups } from "../src/workspace-deletion-cleanup";
 
 // Delete in Artifacts, through the real routes and as the restricted role: who
@@ -72,9 +78,16 @@ async function fixture() {
       (${workspaceId}, ${accountId}, 'Team'), (${personalId}, ${accountId}, 'Personal')`;
     await tx`insert into workspace_inference_controls (workspace_id, account_id) values
       (${workspaceId}, ${accountId}), (${personalId}, ${accountId})`;
+    // An agent acts only for a real, verified account.
+    for (const subject of [owner, member]) {
+      const id = subject.slice("user:".length);
+      await tx`insert into auth_users (id, name, email, email_verified)
+        values (${id}, 'Person', ${`${id}@example.test`}, true)`;
+    }
     await tx`set local session_replication_role = replica`;
     await tx`insert into organization_memberships (account_id, subject_id, role, status, personal_workspace_id)
-      values (${accountId}, ${owner}, 'member', 'active', ${personalId})`;
+      values (${accountId}, ${owner}, 'member', 'active', ${personalId}),
+        (${accountId}, ${member}, 'member', 'active', ${crypto.randomUUID()})`;
     for (const [subject, role] of [
       [owner, "member"],
       [member, "member"],
@@ -131,6 +144,32 @@ async function fixture() {
         } as Parameters<typeof signDelegatedAccessToken>[1])}`,
       },
     });
+  /** The app action, as an agent runs it for a person: from their chat, or over a connection. */
+  const asAgentOf = async (
+    subjectId: string,
+    fileId: string,
+    from: Partial<OrganizationActionContext>,
+  ) => {
+    const result = await callOrganizationAction(
+      {
+        caller: {
+          kind: "person",
+          accountId,
+          subjectId,
+          access: {
+            preset: "full",
+            permissions: organizationAccessPresetPermissions("full"),
+            workspaceScope: { kind: "all" },
+          },
+        },
+        origin: "http://opengeni.test",
+        dispatch: async (request) => await app.fetch(request),
+        ...from,
+      },
+      { id: "deleteFile", pathParameters: { workspaceId, fileId }, query: {} },
+    );
+    return (result.content[0] as { text: string }).text;
+  };
   /** A finished file, published to Artifacts, whose bytes are in storage. */
   const file = async (privateTo: string | null = null) => {
     const id = crypto.randomUUID();
@@ -212,6 +251,7 @@ async function fixture() {
     member,
     administrator,
     call,
+    asAgentOf,
     grantOf,
     file,
     agent,
@@ -295,7 +335,39 @@ test("a shared file needs the permission Delete on a document needs", async () =
   expect(await f.exists(file.id)).toBe(true);
 }, 180_000);
 
-test("an agent can't delete a file", async () => {
+test("an agent acting as a person deletes what that person can, and nothing else", async () => {
+  const f = await fixture();
+  const inChat = { personInChat: true };
+  const connected = {
+    outsideAgent: { connectionId: crypto.randomUUID(), appData: "manager" as const },
+  };
+  for (const from of [inChat, connected]) {
+    const [everyones, own, used] = [await f.file(), await f.file(f.owner), await f.file()];
+    const chat = await f.agent();
+    await shared.admin`update sessions set resources = ${shared.admin.json([
+      { kind: "file", fileId: used.id },
+    ])} where id = ${String(chat.metadata!.sessionId)}`;
+
+    // Someone else's Only me file answers like a missing one.
+    const hidden = await f.asAgentOf(f.member, own.id, from);
+    expect(JSON.parse(hidden)).toMatchObject({ status: 404 });
+    expect(await f.exists(own.id)).toBe(true);
+    const inUse = await f.asAgentOf(f.owner, used.id, from);
+    expect(JSON.parse(inUse)).toMatchObject({ status: 409 });
+    expect(inUse).toContain("Something still uses this file");
+    expect(await f.exists(used.id)).toBe(true);
+
+    for (const file of [everyones, own]) {
+      expect(JSON.parse(await f.asAgentOf(f.owner, file.id, from))).toEqual({
+        status: 200,
+        body: { deleted: true },
+      });
+      expect(await f.exists(file.id)).toBe(false);
+    }
+  }
+}, 180_000);
+
+test("an agent can't delete a file on its own", async () => {
   const f = await fixture();
   const file = await f.file();
   const agent = await f.agent();

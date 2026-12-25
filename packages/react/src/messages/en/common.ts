@@ -2,6 +2,8 @@
 export const commonMessages = {
   "copyButton.copied": "Copied",
   "copyButton.copy": "Copy",
+  "markdown.taskDone": "Done",
+  "markdown.taskToDo": "To do",
   "counts.agents_one": "{count} agent",
   "counts.agents_other": "{count} agents",
   "counts.annotations_one": "{count} annotation",

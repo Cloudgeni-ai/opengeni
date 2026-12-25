@@ -38,21 +38,33 @@ describe("Dependabot", () => {
   test("leaves Expo and React Native upgrades to an SDK upgrade", () => {
     const major = "version-update:semver-major";
     const minor = "version-update:semver-minor";
-    for (const update of bun) {
-      expect(
+    const patch = "version-update:semver-patch";
+    const expo = [
+      ["expo", major],
+      ["expo-*", major],
+      ["@expo/*", major],
+    ];
+    expect(
+      bun.map((update) =>
         update.ignore?.map((rule) => [rule["dependency-name"], ...(rule["update-types"] ?? [])]),
-      ).toEqual([
-        ["expo", major],
-        ["expo-*", major],
-        ["@expo/*", major],
+      ),
+    ).toEqual([
+      [
+        ...expo,
         ["react-native", major, minor],
         ["react-native-*", major],
         ["react-native-reanimated", minor],
         ["react-native-worklets", minor],
         ["@react-native/*", major],
         ["@react-native-*/*", major],
-      ]);
-    }
+      ],
+      [
+        ...expo,
+        ["react*", major, minor, patch],
+        ["@react-native*", major, minor, patch],
+        ["@types/react*", major, minor],
+      ],
+    ]);
   });
 
   // GitHub applies a rule without update-types, or with versions, to security updates too.

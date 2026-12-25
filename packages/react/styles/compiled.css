@@ -10595,6 +10595,11 @@
       display: none;
     }
   }
+:where(.og-root).max-\[13rem\]\:min-w-0,:where(.og-root) .max-\[13rem\]\:min-w-0 {
+    @media (width < 13rem) {
+      min-width: calc(var(--spacing) * 0);
+    }
+  }
 :where(.og-root).min-\[400px\]\:hidden,:where(.og-root) .min-\[400px\]\:hidden {
     @media (width >= 400px) {
       display: none;
@@ -15175,6 +15180,10 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
   :where(.og-root).og-composer-footer[data-footer-transcription-attention] .og-composer-actions > :not([data-analytics-action], [data-transcription-attention]),:where(.og-root) .og-composer-footer[data-footer-transcription-attention] .og-composer-actions > :not([data-analytics-action], [data-transcription-attention]) {
     display: none;
   }
+  :where(.og-root).og-composer-footer[data-footer-transcription-attention] .og-composer-actions,:where(.og-root) .og-composer-footer[data-footer-transcription-attention] .og-composer-actions {
+    flex-shrink: 1;
+    min-width: 0;
+  }
   :where(.og-root).og-composer-footer [data-transcription-attention] :is(.og-transcription-recovered-label, .og-transcription-error-label),:where(.og-root) .og-composer-footer [data-transcription-attention] :is(.og-transcription-recovered-label, .og-transcription-error-label) {
     max-width: min(15rem, 52vw);
     white-space: normal;
@@ -15648,6 +15657,10 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
   }
   :where(.og-root)[data-og-responsive-basis="container"] .og-composer-footer[data-footer-transcription-attention] .og-composer-actions > :not([data-analytics-action], [data-transcription-attention]),:where(.og-root) [data-og-responsive-basis="container"] .og-composer-footer[data-footer-transcription-attention] .og-composer-actions > :not([data-analytics-action], [data-transcription-attention]) {
     display: none;
+  }
+  :where(.og-root)[data-og-responsive-basis="container"] .og-composer-footer[data-footer-transcription-attention] .og-composer-actions,:where(.og-root) [data-og-responsive-basis="container"] .og-composer-footer[data-footer-transcription-attention] .og-composer-actions {
+    flex-shrink: 1;
+    min-width: 0;
   }
   :where(.og-root)[data-og-responsive-basis="container"] [data-transcription-attention] :is(.og-transcription-recovered-label, .og-transcription-error-label),:where(.og-root) [data-og-responsive-basis="container"] [data-transcription-attention] :is(.og-transcription-recovered-label, .og-transcription-error-label) {
     max-width: 15rem;

@@ -6,7 +6,7 @@
   "workflows": [
     {
       "path": ".github/workflows/agent-ci.yml",
-      "sha256": "f8b71addddfb1abb68c91bd6d24d5c250fb60db9849505daed8d197ed4552b31"
+      "sha256": "5c35cbc1d8ce64ff7b2e53c654a6bdfbbf3f94b4ca4358aba60ed6497dc13332"
     },
     {
       "path": ".github/workflows/agent-release.yml",
@@ -34,7 +34,7 @@
     },
     {
       "path": ".github/workflows/ci-browser-acceptance.yml",
-      "sha256": "437f1fc8d918036c2512e860cf7dca5b5024af9a57eb9cb0932e85fecaf27925"
+      "sha256": "d7dca26391f8d692073f2f307b7669941ba0fe0b41b73848e22425a625e0add2"
     },
     {
       "path": ".github/workflows/ci-e2e-shards.yml",
@@ -46,7 +46,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "febafa77a444ce606342e9276c45b4e33b4e5da6e5079c4cf5a2f2a464d18707"
+      "sha256": "59055ce0a97d51e336d6484fffb6a38b354e3c08e94be79ab66b09f40449a91a"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -106,7 +106,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "dcd82ce251c9b5a4483a1fbd31260efe75c236ce2824ef617f290e6149081162"
+      "sha256": "52dcd3b6cd1238e226706cf6a07a8a6a1301ac07fe41140d9225c720d8337eb9"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -396,6 +396,12 @@
       "job": "test",
       "step": "cargo test --workspace",
       "sha256": "c6713d108b004717903c7303c4e999f824dc4502a0ebba25ae6e562f19a1095e"
+    },
+    {
+      "workflow": ".github/workflows/agent-ci.yml",
+      "job": "test",
+      "step": "Install JavaScript dependencies for the op-stream test",
+      "sha256": "39f720e9cf5074883c7ba1d02c5fd156b9db8d8b4297e2492e9cce3a9b1df81d"
     },
     {
       "workflow": ".github/workflows/agent-ci.yml",
@@ -1173,6 +1179,18 @@
     },
     {
       "workflow": ".github/workflows/ci.yml",
+      "job": "sandbox-acceptance",
+      "step": "Install dependencies",
+      "sha256": "3fa04f6cfafc9a50512e6d78e631d6db90cacffcb1b8763db90a36b571cb8e12"
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
+      "job": "sandbox-acceptance",
+      "step": "Room on the runner",
+      "sha256": "2d8d62278999d5b5b02e8d4e984595bc1bf9a3a69fa334556b387e345ac7fffa"
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
       "job": "sandbox-image",
       "step": "Room on the runner",
       "sha256": "cc49ab77801c518e4caffc2c1acf4b64800e4fabb933439dbf4fa5ce33aca2e6"
@@ -1212,12 +1230,6 @@
       "job": "test-suite",
       "step": "React warning-free test gate",
       "sha256": "20feeee1b61274d565e0e155da58ffabfa957e6360d1e785b0c4529320717904"
-    },
-    {
-      "workflow": ".github/workflows/ci.yml",
-      "job": "test-suite",
-      "step": "Room on the runner",
-      "sha256": "4a8bd7efa7e1fba32878c92d5c5ee95100b8295b947e4144db8f9d06d25ffbcc"
     },
     {
       "workflow": ".github/workflows/ci.yml",
