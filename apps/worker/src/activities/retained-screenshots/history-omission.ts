@@ -1,4 +1,5 @@
 import { PROMPT_CACHE_IDLE_GAP_MS, RECORDING_FRAMES_TOOL_NAME } from "@opengeni/contracts";
+import type { HistoryImageNote } from "@opengeni/db";
 import {
   historyCallId,
   historyOutputEntries,
@@ -49,8 +50,36 @@ export function countOmittableHistoryImages(item: Record<string, unknown>): numb
 export type HistoryImageRow = {
   turnId: string | null;
   createdAt?: Date | null;
+  /** Set when a request grew too large (`noteHistoryImages`): these images are already a note. */
+  imageNote?: HistoryImageNote | null;
   item: Record<string, unknown>;
 };
+
+/** Tool-result images of a stored row that are still sent as images, or left to the turn's rule. */
+export function countShownHistoryImages(row: HistoryImageRow): number {
+  return row.imageNote ? 0 : countOmittableHistoryImages(row.item);
+}
+
+/** Which tool-result images a model history sends as a note. */
+export type HistoryImageOmission = {
+  /** Oldest images without a stored note to omit, from {@link historyImagesToOmitForTurn}. */
+  omit: number;
+  /** Stored notes by call id. */
+  notes: ReadonlyMap<string, HistoryImageNote>;
+};
+
+/** The omission every request of a turn applies, read from the stored rows alone. */
+export function historyImageOmission(
+  rows: readonly HistoryImageRow[],
+  activeTurnId?: string | null,
+): HistoryImageOmission {
+  const notes = new Map<string, HistoryImageNote>();
+  for (const { item, imageNote } of rows) {
+    const callId = imageNote ? historyCallId(item) : null;
+    if (callId) notes.set(callId, imageNote!);
+  }
+  return { omit: historyImagesToOmitForTurn(rows, undefined, activeTurnId), notes };
+}
 
 /**
  * How many of the oldest tool-result images a turn's model history omits,
@@ -68,6 +97,7 @@ export type HistoryImageRow = {
  * starts no turn, so the running turn's later requests keep their prefix:
  * nothing after `activeTurnId`'s first row starts one, and later a turn
  * whose first row sits inside an earlier turn's rows starts none either.
+ * Images with a stored note are gone already and are not counted.
  */
 export function historyImagesToOmitForTurn(
   rows: readonly HistoryImageRow[],
@@ -105,7 +135,7 @@ export function historyImagesToOmitForTurn(
       }
       openUntil = Math.max(openUntil, lastIndex.get(row.turnId) ?? index);
     }
-    images += countOmittableHistoryImages(row.item);
+    images += countShownHistoryImages(row);
     const at = row.createdAt?.getTime();
     if (at !== undefined && Number.isFinite(at) && (lastAt === undefined || at > lastAt)) {
       lastAt = at;
@@ -122,7 +152,8 @@ export function historyImagesToOmitForTurn(
  * of its newest images and omits the rest in whole batches. Prepared once at
  * the start of each turn attempt, so every model call of a turn sees the same
  * prefix, and the omitted set only grows, which keeps the provider's prompt
- * cache valid between omission batches. Retained markers and inline images are
+ * cache valid between omission batches. `notes` are results whose images a
+ * size recovery already replaced; they are not counted. Retained markers and inline images are
  * both counted; user attachments and native `computer_call_result`
  * screenshots are not touched (Opengeni's own browser and computer tool
  * screenshots are function results and are omitted like any other). Stored
@@ -130,19 +161,33 @@ export function historyImagesToOmitForTurn(
  */
 export function omitOlderHistoryImages(
   history: Array<Record<string, unknown>>,
-  options: { omit?: number | undefined; kept?: number; batch?: number } = {},
+  options: {
+    omit?: number | undefined;
+    notes?: ReadonlyMap<string, HistoryImageNote>;
+    kept?: number;
+    batch?: number;
+  } = {},
 ): Array<Record<string, unknown>> {
   const kept = options.kept ?? HISTORY_IMAGES_KEPT;
   const isOmittable = isOmittableHistoryItem;
   const directImage = isDirectHistoryImage;
   const entryImage = isHistoryEntryImage;
   let total = 0;
-  for (const item of history) total += countOmittableHistoryImages(item);
+  const storedNote = (item: Record<string, unknown>) => {
+    const callId = options.notes?.size ? historyCallId(item) : null;
+    return callId ? options.notes!.get(callId) : undefined;
+  };
+  let noted = false;
+  for (const item of history) {
+    const images = countOmittableHistoryImages(item);
+    if (images > 0 && storedNote(item)) noted = true;
+    else total += images;
+  }
   let remaining =
     options.omit === undefined
       ? historyImagesToOmit(total, kept, options.batch ?? HISTORY_IMAGE_OMISSION_BATCH)
       : Math.min(Math.max(0, Math.floor(options.omit)), Math.max(0, total - Math.max(0, kept)));
-  if (!(remaining > 0)) return history;
+  if (!(remaining > 0) && !noted) return history;
   const calls = new Map<string, { name: string; args: unknown }>();
   const parseArgs = (args: unknown) => {
     if (typeof args !== "string") return args;
@@ -158,14 +203,18 @@ export function omitOlderHistoryImages(
       calls.set(callId, { name: item.name, args: parseArgs(item.arguments) });
     }
   }
-  const note = (callId: string | null) =>
-    omittedHistoryImageNote(callId ? calls.get(callId) : undefined);
+  const note = (callId: string | null, stored: HistoryImageNote | undefined) => {
+    const call = callId ? calls.get(callId) : undefined;
+    return stored === "too_large" ? tooLargeHistoryImageNote(call) : omittedHistoryImageNote(call);
+  };
   return history.map((item) => {
-    if (remaining === 0 || !isOmittable(item)) return item;
+    if (!isOmittable(item)) return item;
+    const stored = storedNote(item);
+    if (remaining === 0 && !stored) return item;
     const callId = historyCallId(item);
     if (directImage(item.output)) {
-      remaining -= 1;
-      return { ...item, output: note(callId) };
+      if (!stored) remaining -= 1;
+      return { ...item, output: note(callId, stored) };
     }
     const entries = historyOutputEntries(item);
     if (!entries) return item;
@@ -173,11 +222,11 @@ export function omitOlderHistoryImages(
     // One note per result: the first omitted image becomes the note and any
     // further omitted image of the same result is dropped.
     const output = entries.flatMap((entry) => {
-      if (remaining === 0 || !entryImage(entry)) return [entry];
-      remaining -= 1;
+      if ((remaining === 0 && !stored) || !entryImage(entry)) return [entry];
+      if (!stored) remaining -= 1;
       if (changed) return [];
       changed = true;
-      return [{ type: "input_text", text: note(callId) }];
+      return [{ type: "input_text", text: note(callId, stored) }];
     });
     if (!changed) return item;
     return {
@@ -195,28 +244,48 @@ const OMITTED_IMAGE_PREFIX = "[An earlier image was omitted from the conversatio
 // never suggests repeating the call.
 const OMITTED_IMAGE_NOTE = `${OMITTED_IMAGE_PREFIX} If you need the current state, take a fresh screenshot or observation instead of repeating an action.]`;
 
-function omittedHistoryImageNote(call: { name: string; args: unknown } | undefined): string {
-  if (!call) return OMITTED_IMAGE_NOTE;
-  const path =
-    call.args && typeof call.args === "object" && !Array.isArray(call.args)
-      ? (call.args as Record<string, unknown>).path
-      : undefined;
-  const recordingArgs = recordingFramesCallArguments(call);
-  if (recordingArgs !== null) {
-    const args = JSON.stringify(recordingArgs);
-    if (args.length <= 1024) {
-      return `${OMITTED_IMAGE_PREFIX} To see these frames again, call ${RECORDING_FRAMES_TOOL_NAME} with ${args}.]`;
-    }
-  }
-  if (
-    call.name === "view_image" &&
-    typeof path === "string" &&
-    path.length > 0 &&
-    path.length <= 1024
-  ) {
+// The model never saw these, and what filled the request may be this step's
+// images or older content, so the note says only that it was too large.
+const NOT_SHOWN_IMAGE_PREFIX =
+  "[The image content of this result was not shown: the request was too large.";
+const NOT_SHOWN_IMAGE_NOTE = `${NOT_SHOWN_IMAGE_PREFIX} If you still need it, get it in a later step without repeating an action.]`;
+
+type HistoryCall = { name: string; args: unknown };
+
+/** The path of a `view_image` call, short enough to repeat in a note. */
+function viewedImagePath(call: HistoryCall | undefined): string | null {
+  if (call?.name !== "view_image") return null;
+  if (!call.args || typeof call.args !== "object" || Array.isArray(call.args)) return null;
+  const { path } = call.args as Record<string, unknown>;
+  return typeof path === "string" && path.length > 0 && path.length <= 1024 ? path : null;
+}
+
+function tooLargeHistoryImageNote(call: HistoryCall | undefined): string {
+  const frames = recordingFramesCall(call);
+  if (frames !== null)
+    return `${NOT_SHOWN_IMAGE_PREFIX} To see these frames, call ${frames} in a later step.]`;
+  const path = viewedImagePath(call);
+  if (path !== null)
+    return `${NOT_SHOWN_IMAGE_PREFIX} To see it, call view_image with path ${JSON.stringify(path)} in a later step; it shows the file as it is now.]`;
+  return NOT_SHOWN_IMAGE_NOTE;
+}
+
+function omittedHistoryImageNote(call: HistoryCall | undefined): string {
+  const frames = recordingFramesCall(call);
+  if (frames !== null) return `${OMITTED_IMAGE_PREFIX} To see these frames again, call ${frames}.]`;
+  const path = viewedImagePath(call);
+  if (path !== null) {
     return `${OMITTED_IMAGE_PREFIX} To see it again, call view_image with path ${JSON.stringify(path)}; it shows the file as it is now.]`;
   }
   return OMITTED_IMAGE_NOTE;
+}
+
+/** A `recording_frames` call as a note repeats it, or null when it is another tool or too long. */
+function recordingFramesCall(call: HistoryCall | undefined): string | null {
+  const recordingArgs = call ? recordingFramesCallArguments(call) : null;
+  if (recordingArgs === null) return null;
+  const args = JSON.stringify(recordingArgs);
+  return args.length <= 1024 ? `${RECORDING_FRAMES_TOOL_NAME} with ${args}` : null;
 }
 
 /** The arguments of a `recording_frames` call, made directly or through `tool_invoke`. */

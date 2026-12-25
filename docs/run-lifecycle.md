@@ -6487,7 +6487,10 @@ so the provider's prompt cache stays valid between batches. Each new batch
 makes the provider re-read the history after the first newly omitted image
 once; the batch size spreads that over five images, and the saving grows with
 every later call that no longer resends them. Context compaction's summarizer
-sees the same notes. Omitted images are not read from storage, canonical
+sees the same notes. A request too large in bytes applies the same rule in the
+middle of a turn and stores its choice in `session_history_items.image_note`;
+see [Claude request bytes](context-compaction.md#claude-request-bytes-and-image-heavy-recovery).
+Omitted images are not read from storage, canonical
 history keeps their markers, and user attachments and native
 `computer_call_result` screenshots are not affected; Opengeni's own
 `interaction__browser_*` and `interaction__computer_*` screenshots are function
