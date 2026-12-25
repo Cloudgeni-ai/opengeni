@@ -332,6 +332,24 @@ describe("a card with controls in its own HTML", () => {
     ]);
   });
 
+  test("a yes that waits goes out later just as it was pressed", async () => {
+    const api = server([drawn()]);
+    const store = await open(api);
+    expect(store.hold(drawn(), yes)).toBeNull();
+    store.fill(drawn(), share("30"));
+    store.setDraft("a", "Only this month");
+    const answer = store.hold(drawn(), yes)!;
+    store.fill(drawn(), share("95"));
+    store.setDraft("a", "Only this month, but wa");
+    await pass(DECISION_CARD_UNDO_MS * 2);
+    expect(api.answers).toEqual([]);
+    expect(answer()).toBe(true);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(api.answers).toEqual([
+      expect.objectContaining({ fields: { share: "30" }, text: "Only this month" }),
+    ]);
+  });
+
   test("HTML without controls holds a yes back only until it is drawn", async () => {
     const chart = drawn({ html: "<svg></svg>" });
     const store = await open(server([chart]));

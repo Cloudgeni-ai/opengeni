@@ -123,6 +123,7 @@ export async function loadArtifactItem(
       updatedAt: artifact.updatedAt,
       status: artifact.status,
       ...(artifact.visibility ? { visibility: artifact.visibility } : {}),
+      ...(artifact.pinned !== undefined ? { pinned: artifact.pinned } : {}),
       ...(artifact.currentVersion ? { versionId: artifact.currentVersion.id } : {}),
     };
   } else if (kind === "file" || kind === "image") {

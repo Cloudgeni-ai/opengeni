@@ -3072,8 +3072,10 @@ outcome: `success`, `provider_declared_error`, `auth_needed`,
 refused the call as designed (the caller's arguments or the current state do
 not allow it). See the
 [server contract](mcp-surfaces.md#reporting-rejected-arguments-from-an-mcp-server).
-The `OpenGeniMcpToolFailureRatio` alert leaves `rejected` out of both the failures
-and the total. `tool` is bounded (`mcpToolMetricLabel` in
+The tool failure alerts leave `rejected` and `cancelled` out, and read
+`opengeni_mcp_tool_calls_by_group_total` instead (see
+[one chat or a server outage](application-observability.md#one-looping-chat-or-a-tool-server-outage)).
+`tool` is bounded (`mcpToolMetricLabel` in
 `packages/runtime/src/metrics.ts`): it is the tool name only for a verified
 first-party server calling a name in the fixed first-party catalog, and the
 single value `external` for every connector, API-integration, Codex Apps, and
@@ -6485,7 +6487,10 @@ so the provider's prompt cache stays valid between batches. Each new batch
 makes the provider re-read the history after the first newly omitted image
 once; the batch size spreads that over five images, and the saving grows with
 every later call that no longer resends them. Context compaction's summarizer
-sees the same notes. Omitted images are not read from storage, canonical
+sees the same notes. A request too large in bytes applies the same rule in the
+middle of a turn and stores its choice in `session_history_items.image_note`;
+see [Claude request bytes](context-compaction.md#claude-request-bytes-and-image-heavy-recovery).
+Omitted images are not read from storage, canonical
 history keeps their markers, and user attachments and native
 `computer_call_result` screenshots are not affected; Opengeni's own
 `interaction__browser_*` and `interaction__computer_*` screenshots are function

@@ -110,7 +110,7 @@ export async function writeSidebarLayout(
   });
 }
 
-export type SidebarAppSummary = { appId: string; title: string };
+export type SidebarAppSummary = { appId: string; title: string; pinned: boolean };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -118,9 +118,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * What the sidebar can show about apps for this viewer: the active apps among
  * `appIds` they can open, the workspace's pinned apps and the ones they
  * opened or edited (published a version of) most recently. Archived, deleted
- * and other people's Only me apps are left out, and so are apps this person
- * archived from their own sidebar (their links stay stored, and show again
- * once they restore it).
+ * and other people's Only me apps are left out. Hiding an app's chats from the
+ * Sessions list doesn't touch the app here.
  */
 export async function readSidebarApps(
   db: Database,
@@ -145,18 +144,22 @@ export async function readSidebarApps(
     and (a.visibility = 'workspace_shared'${
       viewerSubject === null ? sql`` : sql` or a.owner_subject_id = ${viewerSubject}::text`
     })`;
-  const summary = (row: { id: string; title: string }) => ({ appId: row.id, title: row.title });
+  type AppRow = { id: string; title: string; pinned: boolean };
+  const summary = (row: AppRow) => ({ appId: row.id, title: row.title, pinned: row.pinned });
+  const isPinned = sql`exists (select 1
+    from opengeni_private.list_artifact_pins(${scope.accountId}::uuid, ${scope.workspaceId}::uuid) pin
+    where pin.kind = 'site' and pin.artifact_id = a.id::text) as pinned`;
   const read = await withRlsContext(
     db,
     scope,
     async (tx) => {
       const [byId, pinned] = await Promise.all([
         ids.length
-          ? tx.execute(sql`select a.id::text as id, a.title from workspace_artifacts a
+          ? tx.execute(sql`select a.id::text as id, a.title, ${isPinned} from workspace_artifacts a
               where ${visible} and a.id = any(${`{${ids.join(",")}}`}::uuid[])`)
           : Promise.resolve([]),
         input.pinnedLimit > 0
-          ? tx.execute(sql`select a.id::text as id, a.title from workspace_artifacts a
+          ? tx.execute(sql`select a.id::text as id, a.title, true as pinned from workspace_artifacts a
               join opengeni_private.list_artifact_pins(${scope.accountId}::uuid, ${scope.workspaceId}::uuid) pins
                 on pins.kind = 'site' and pins.artifact_id = a.id::text
               where ${visible}
@@ -164,10 +167,8 @@ export async function readSidebarApps(
           : Promise.resolve([]),
       ]);
       return {
-        apps: new Map(
-          rows<{ id: string; title: string }>(byId).map((row) => [row.id, summary(row)]),
-        ),
-        pinned: rows<{ id: string; title: string }>(pinned).map(summary),
+        apps: new Map(rows<AppRow>(byId).map((row) => [row.id, summary(row)])),
+        pinned: rows<AppRow>(pinned).map(summary),
       };
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },
@@ -183,8 +184,8 @@ export async function readSidebarApps(
           scope.workspaceId,
           viewerSubject,
           async (tx) =>
-            rows<{ id: string; title: string }>(
-              await tx.execute(sql`select a.id::text as id, a.title from (
+            rows<AppRow>(
+              await tx.execute(sql`select a.id::text as id, a.title, ${isPinned} from (
                   select touched.site_id, max(touched.at) as at from (
                     select o.site_id, o.opened_at as at from site_opens o
                     where o.workspace_id = ${scope.workspaceId}::uuid and o.subject_id = ${viewerSubject}
@@ -203,33 +204,7 @@ export async function readSidebarApps(
           "none",
         )
       : [];
-  // Apps this person archived from their sidebar: row-level security shows a
-  // person's sidebar state only under their own identity.
-  const hidden =
-    viewerSubject !== null && (read.apps.size || read.pinned.length || recent.length)
-      ? await withWorkspaceSubjectRls(
-          db,
-          scope.workspaceId,
-          viewerSubject,
-          async (tx) =>
-            new Set(
-              rows<{ id: string }>(
-                await tx.execute(sql`select s.site_id::text as id from site_sidebar_states s
-                  where s.workspace_id = ${scope.workspaceId}::uuid
-                    and s.subject_id = ${viewerSubject} and s.archived_at is not null`),
-              ).map((row) => row.id),
-            ),
-          { isolationLevel: "repeatable read", accessMode: "read only" },
-          "none",
-        )
-      : new Set<string>();
-  if (!hidden.size) return { ...read, recent };
-  const shown = (app: SidebarAppSummary) => !hidden.has(app.appId);
-  return {
-    apps: new Map([...read.apps].filter(([, app]) => shown(app))),
-    pinned: read.pinned.filter(shown),
-    recent: recent.filter(shown),
-  };
+  return { ...read, recent };
 }
 
 /**

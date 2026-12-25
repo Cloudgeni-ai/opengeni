@@ -5,6 +5,7 @@ import { rawRows, withWorkspaceRls, type Database } from "./database";
 import { jsonbNodeCountSql, jsonbPropertyCountSql } from "./jsonb-shape-counts";
 import { fromPostgresLosslessJson } from "./lossless-json";
 import * as schema from "./schema";
+import type { HistoryImageNote } from "./session-image-notes";
 import type { PasteProjection } from "./session-paste-projection";
 
 /**
@@ -146,6 +147,8 @@ export type ActiveSessionHistoryRow = {
   id: string;
   /** Separate from the canonical item; null on pre-pin attachment rows. */
   pastedTextProjection?: PasteProjection | null;
+  /** This tool result's images are sent as a note (`session_history_items.image_note`). */
+  imageNote?: HistoryImageNote | null;
   position: number;
   /** The turn that wrote this row; null for rows a compaction rewrote without one. */
   turnId: string | null;
@@ -733,6 +736,7 @@ async function pageActiveHistory(
     const page: Array<{
       id: string;
       pastedTextProjection: PasteProjection | null;
+      imageNote: HistoryImageNote | null;
       position: number;
       turnId: string | null;
       item: Record<string, unknown>;
@@ -744,6 +748,7 @@ async function pageActiveHistory(
       .select({
         id: history.id,
         pastedTextProjection: history.pastedTextProjection,
+        imageNote: history.imageNote,
         position: history.position,
         turnId: history.turnId,
         item,
@@ -764,11 +769,18 @@ async function pageActiveHistory(
       )
       .orderBy(history.position)
       .limit(pageSize);
-    for (const { itemCodecVersion, elided: rowElided, pastedTextProjection, ...row } of page) {
+    for (const {
+      itemCodecVersion,
+      elided: rowElided,
+      pastedTextProjection,
+      imageNote,
+      ...row
+    } of page) {
       const decoded = fromPostgresLosslessJson(row.item, itemCodecVersion);
       rows.push({
         ...row,
         ...(Array.isArray(decoded[MODEL_ATTACHMENT_REFS_FIELD]) ? { pastedTextProjection } : {}),
+        ...(imageNote ? { imageNote } : {}),
         item: rowElided
           ? (restoreElidedInlinePayloads(decoded) as Record<string, unknown>)
           : decoded,

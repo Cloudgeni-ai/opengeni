@@ -14,7 +14,7 @@ import * as z4 from "zod/v4";
 
 import { FirstPartyMcpServer } from "../src/mcp/database-tool-failure";
 import { PolicyMcpServer } from "../src/mcp/policy-server";
-import { ToolArgumentError, ToolRefusal } from "../src/mcp/tool-refusal";
+import { ToolArgumentError, ToolRefusal, appToolErrorResult } from "../src/mcp/tool-refusal";
 
 const grant: AccessGrant = {
   accountId: crypto.randomUUID(),
@@ -107,6 +107,42 @@ const servers = {
 };
 
 describe("first-party tool refusals", () => {
+  test("an app tool's error is a refusal only when the app refused the call", () => {
+    const marked = [
+      "validation",
+      "not_found",
+      "forbidden",
+      "quota_exceeded",
+      "rate_limited",
+      "conflict",
+      "sql_error",
+      "unavailable",
+      "tool_failed",
+    ].filter((code) => {
+      const result = appToolErrorResult({ code, message: "No.", details: { a: 1 } });
+      const { _meta, ...visible } = result as typeof result & { _meta?: Record<string, unknown> };
+      const envelope = { error: { code, message: "No.", details: { a: 1 } } };
+      expect(visible).toEqual({
+        content: [{ type: "text", text: JSON.stringify(envelope, null, 2) }],
+        structuredContent: envelope,
+        isError: true,
+      });
+      return _meta?.[FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY] === true;
+    });
+    expect(marked).toEqual([
+      "validation",
+      "not_found",
+      "forbidden",
+      "quota_exceeded",
+      "rate_limited",
+    ]);
+    // Work that began before the refusal may have changed something.
+    for (const details of [{ partialRebuild: true }, { outcomeUnknown: true }])
+      expect(
+        appToolErrorResult({ code: "validation", message: "No.", details }),
+      ).not.toHaveProperty("_meta");
+  });
+
   for (const [name, build] of Object.entries(servers)) {
     test(`are marked on the ${name} server, with exactly the error result the SDK would give`, async () => {
       const firstParty = await connect(build());

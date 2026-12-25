@@ -25,6 +25,7 @@ import {
   sitePublishingError,
   upsertSitePublicationForManager,
 } from "../site-publishing/service";
+import { isToolRefusal, markToolRefusal } from "./tool-refusal";
 
 type JsonResult = (value: unknown) => {
   content: Array<{ type: "text"; text: string }>;
@@ -103,11 +104,12 @@ export function registerSitePublicationTools(
         const envelope = {
           error: { code: error.code, message: error.message, details: error.details ?? {} },
         };
-        return {
+        const result = {
           content: [{ type: "text" as const, text: JSON.stringify(envelope, null, 2) }],
           structuredContent: envelope,
           isError: true as const,
         };
+        return isToolRefusal(error) ? markToolRefusal(result) : result;
       }
     };
 

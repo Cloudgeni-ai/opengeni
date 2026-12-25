@@ -240,7 +240,7 @@ export function registerKnowledgeEntryTools(
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
     } catch (error) {
       if (error instanceof KnowledgePersonLeftError)
-        return {
+        return markToolRefusal({
           isError: true,
           content: [
             {
@@ -250,7 +250,7 @@ export function registerKnowledgeEntryTools(
               }),
             },
           ],
-        };
+        });
       if (error instanceof PersonalInstructionToolError) {
         const result = {
           isError: true,

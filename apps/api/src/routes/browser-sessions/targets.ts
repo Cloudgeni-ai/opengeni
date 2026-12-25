@@ -7,7 +7,7 @@ import {
 import type { ApiRouteDeps } from "@opengeni/core";
 import type { BrowserControlClient } from "@opengeni/runtime/sandbox";
 import type { Hono } from "hono";
-import { withBrowserClosingNotice } from "../../sandbox/agent-update";
+import { withObservationNotice } from "../../sandbox/agent-update";
 import type { ActiveBrowserControllers } from "./active-controllers";
 import { agentBrowserClosingNotice } from "./errors";
 import type { BrowserPlacements } from "./placements";
@@ -116,7 +116,7 @@ export function registerBrowserTargetRoutes(
             sessionClient.selectTarget(targetId, agentObservationNotices(grant)),
             agentBrowserClosingNotice(deps.db, grant, workspaceId, record),
           ]);
-          return withBrowserClosingNotice(BrowserObservation.parse(observation), notice);
+          return withObservationNotice(BrowserObservation.parse(observation), notice);
         },
       );
       return context.json(result);

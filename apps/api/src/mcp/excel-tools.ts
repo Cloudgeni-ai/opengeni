@@ -25,6 +25,7 @@ import {
   workbookCopyScope,
 } from "../office-workbook-files";
 import { officeWorkbookRelayFor } from "../routes/office-workbooks";
+import { markToolRefusal } from "./tool-refusal";
 
 export const EXCEL_RUN_MAX_CODE_CHARS = 200_000;
 export const EXCEL_RUN_MAX_FILES = 5;
@@ -61,6 +62,9 @@ function textResult(value: unknown, isError = false): ToolResult {
   const text = typeof value === "string" ? value : JSON.stringify(value);
   return { content: [{ type: "text", text }], ...(isError ? { isError: true } : {}) };
 }
+
+/** The call can't run as asked, or no such workbook is open; nothing was run. */
+const refusal = (text: string): ToolResult => markToolRefusal(textResult(text, true));
 
 function listed(workbooks: OfficeWorkbook[]): string {
   return workbooks.map((each) => `"${each.name}" (id ${each.id}, ${each.app})`).join("; ");
@@ -212,12 +216,12 @@ export function registerExcelTools(input: {
     },
     async ({ code, workbook: wanted, files: fileIds, saveCopyAs }) => {
       await authorize();
-      if (!code && !saveCopyAs) return textResult("Pass `code`, `saveCopyAs`, or both.", true);
+      if (!code && !saveCopyAs) return refusal("Pass `code`, `saveCopyAs`, or both.");
       const owner = await workbookOwner(deps, grant, sessionId);
       const relay = officeWorkbookRelayFor(deps);
       const addin = excelAddin(deps.settings);
       const chosen = chooseWorkbook(await relay.list(owner), wanted, addin);
-      if ("error" in chosen) return textResult(chosen.error, true);
+      if ("error" in chosen) return refusal(chosen.error);
       const { workbook } = chosen;
       const extras: OfficeRunExtras = {};
       try {
@@ -229,7 +233,7 @@ export function registerExcelTools(input: {
           };
         }
       } catch (error) {
-        if (error instanceof OfficeWorkbookFileError) return textResult(error.message, true);
+        if (error instanceof OfficeWorkbookFileError) return refusal(error.message);
         throw error;
       }
       const outcome = await relay.run(

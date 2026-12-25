@@ -45,6 +45,7 @@ import {
   spreadsheetFidelityReport,
   spreadsheetLossPreservationEnvelope,
 } from "./spreadsheet-xlsx-state";
+import { keepExcelText } from "./zip-text";
 
 /** XLSX codec around the canonical Workbook model. */
 // eslint-disable-next-line typescript/no-extraneous-class -- Skill-compatible static facade.
@@ -84,6 +85,7 @@ export class SpreadsheetXlsxCodec {
     }
 
     const excelWorkbook = await exportWorkbook(workbook);
+    keepExcelText(excelWorkbook.xlsx);
     const output = await excelWorkbook.xlsx.writeBuffer({
       zip: { compression: "DEFLATE", compressionOptions: { level: 6 } },
     });
@@ -133,7 +135,7 @@ export class SpreadsheetXlsxCodec {
     const projectedSource = await loadExcelWorkbook(
       sourceBytes,
       preflight.relationships,
-      preflight.misreadValues,
+      preflight,
     );
     const projectedDigest = await workbookModelDigest(
       importWorkbook(projectedSource, preflight.comments, frozenFormulasOf(preflight)),
@@ -216,11 +218,7 @@ async function readWorkbook(
 
   // toBytes always returns an owned, full-span Uint8Array. Hand that buffer to ExcelJS directly;
   // retaining unsupported OOXML then needs only this one canonical package copy.
-  const excelWorkbook = await loadExcelWorkbook(
-    sourceBytes,
-    preflight.relationships,
-    preflight.misreadValues,
-  );
+  const excelWorkbook = await loadExcelWorkbook(sourceBytes, preflight.relationships, preflight);
   const frozenFormulas = frozenFormulasOf(preflight);
   const workbook = modelOfficeSource(
     () => importWorkbook(excelWorkbook, preflight.comments, frozenFormulas),

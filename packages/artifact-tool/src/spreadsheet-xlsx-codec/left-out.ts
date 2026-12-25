@@ -1,6 +1,7 @@
 import type ExcelJS from "exceljs";
 import type { OfficeLeftOutContent } from "../office-left-out";
 import { presentEntries, type SparseExcelSheet } from "./workbook";
+import { UNSUPPORTED_INPUT_RULES } from "./xml-inspection";
 
 /** What preflight and the reader know that the ExcelJS workbook does not show. */
 export type ExcelLeftOutSource = {
@@ -25,6 +26,7 @@ const LEFT_OUT_FEATURES: Readonly<Record<string, OfficeLeftOutContent>> = {
   "worksheet-pageSetup": "page_setup",
   "worksheet-printOptions": "page_setup",
   "worksheet-hyperlink": "clickable_links",
+  [UNSUPPORTED_INPUT_RULES]: "input_rules",
 };
 
 /** The known kinds of content of a workbook that its stored editable copy does not hold. */

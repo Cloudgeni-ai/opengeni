@@ -1249,6 +1249,33 @@ describe("workspace artifact API and PostgreSQL authority", () => {
     expect(second.artifact.currentVersion?.id).toBe(detail.artifact.currentVersion?.id);
     expect(second.artifact.updatedAt).toBe(detail.artifact.updatedAt);
 
+    // Both say whether the workspace pinned the app, the pin Apps shows; the
+    // person's pin on its chats is another matter.
+    expect([second.artifact.pinned, detail.artifact.pinned]).toEqual([false, false]);
+    await requestAsCanonicalLocalHuman(`${base}/${site.artifact.id}/sidebar`, {
+      method: "PUT",
+      body: JSON.stringify({ pinned: true }),
+    });
+    expect((await read()).artifact.pinned).toBe(false);
+    const pin = async (pinned: boolean) =>
+      expect(
+        (
+          await requestAsCanonicalLocalHuman(
+            `/v1/workspaces/${grant.workspaceId}/artifact-catalog/site/${site.artifact.id}/pin`,
+            { method: "PUT", body: JSON.stringify({ pinned }) },
+          )
+        ).status,
+      ).toBe(200);
+    await pin(true);
+    expect((await read()).artifact.pinned).toBe(true);
+    expect(
+      WorkspaceArtifactDetailResponse.parse(
+        await (await request(grant, ["artifacts:read"], `${base}/${site.artifact.id}`)).json(),
+      ).artifact.pinned,
+    ).toBe(true);
+    await pin(false);
+    expect((await read()).artifact.pinned).toBe(false);
+
     // Reading permission, the workspace and a real id are required.
     expect((await request(grant, ["sessions:read"], path)).status).toBe(403);
     expect(

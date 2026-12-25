@@ -1,5 +1,9 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { UpdateSidebarLayoutRequest, type AccessGrant } from "@opengeni/contracts";
+import {
+  UpdateSidebarLayoutRequest,
+  type AccessGrant,
+  type SidebarLayoutResponse,
+} from "@opengeni/contracts";
 import {
   readSidebarLayoutForGrant,
   updateSidebarLayoutForGrant,
@@ -32,7 +36,7 @@ export function registerSidebarLayoutTools(
         "Show the sidebar (the navigation links and groups in the left rail) as the person sees it: groups, app links (optionally to a page inside the app), agent links (to an agent's page), outside https links and live lists such as pinned or recent apps, with each item's id, icon and whether it comes from the default everyone starts with or is their own. Also lists default items they hid, each scope's revision, and the navigation options in effect (options: where apps show, as appsPlacement sessions (rows in the Sessions list), section (an Apps section of their own below Sessions) or hidden; which built-in rail entries are hidden, which settings entries show at the top of the settings rail). Use it before sidebar_layout_update to find item ids.",
       inputSchema: {},
     },
-    async () => json(await readSidebarLayoutForGrant(deps, grant)),
+    async () => json(withoutAppState(await readSidebarLayoutForGrant(deps, grant))),
   );
   server.registerTool(
     "sidebar_layout_update",
@@ -42,6 +46,15 @@ export function registerSidebarLayoutTools(
       inputSchema: sidebarLayoutUpdateInput,
     },
     async (args) =>
-      json(await updateSidebarLayoutForGrant(deps, grant, UpdateSidebarLayoutRequest.parse(args))),
+      json(
+        withoutAppState(
+          await updateSidebarLayoutForGrant(deps, grant, UpdateSidebarLayoutRequest.parse(args)),
+        ),
+      ),
   );
+}
+
+/** `apps` is for the sidebar's own menus; the items already say what an agent needs. */
+export function withoutAppState({ apps: _apps, ...layout }: SidebarLayoutResponse) {
+  return layout;
 }

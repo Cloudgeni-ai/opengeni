@@ -19,8 +19,13 @@
  * does not say them, are kept in an `opengeni.type` custom field that reads
  * back as that type and stays hidden from the item's fields. Any other field
  * is a custom field (hidden when concealed) and files are attachments.
+ *
+ * Bitwarden's apps sign every passkey as backed up. A passkey that was
+ * registered otherwise is named in an `opengeni.passkeys` custom field, hidden
+ * from the item's fields too, so that agents' browsers go on signing as the
+ * site first saw it.
  */
-import { createHash } from "node:crypto";
+import { createHash, createPrivateKey } from "node:crypto";
 import { isValidTotpInput, standardVaultFieldName, type VaultItemType } from "@opengeni/contracts";
 import {
   VAULT_TYPE_MARKER_FIELD,
@@ -65,6 +70,8 @@ export const FIELD_BOOLEAN = 2;
 export const ATTACHMENT_FIELD_PREFIX = "attachment:";
 export const NOTES_FIELD_ID = "notes";
 const PASSWORD_HISTORY_KEEP = 5;
+/** Credential ids of the item's passkeys that sites know as not backed up. */
+const PASSKEY_MARKER_FIELD = "opengeni.passkeys";
 
 type Kind = Exclude<VaultFieldKind, "file">;
 
@@ -214,6 +221,15 @@ function uniqueFieldName(raw: string, taken: Set<string>): string {
   }
   taken.add(nameKey(candidate));
   return candidate;
+}
+
+function isPasskeyMarkerName(name: string): boolean {
+  return nameKey(name) === PASSKEY_MARKER_FIELD;
+}
+
+/** Names Opengeni keeps for its own records in an item. */
+function isReservedFieldName(name: string): boolean {
+  return isItemTypeMarkerName(name) || isPasskeyMarkerName(name);
 }
 
 /** Stable custom-field id from its name and occurrence, never its value. */
@@ -393,6 +409,7 @@ export function mapCipher(cipher: Json, ownerKey: SymmetricKey): MappedCipher {
       marker = decodeItemTypeMarker(decryptOptional(list(cipher.fields)[field.index]?.value, key));
       continue;
     }
+    if (field.fieldType === FIELD_TEXT && isPasskeyMarkerName(field.name)) continue;
     if (!field.hasValue) continue; // Linked fields and empty values hold nothing to read.
     if (
       field.fieldType !== FIELD_TEXT &&
@@ -505,6 +522,7 @@ export function cipherPasskeys(cipher: Json, ownerKey: SymmetricKey): ProviderPa
   if (cipher.type !== CIPHER_LOGIN) return [];
   const key = itemKey(cipher, ownerKey);
   const passkeys: ProviderPasskey[] = [];
+  const notBackedUp = passkeysNotBackedUp(cipher, key);
   for (const credential of passkeyCredentials(cipher)) {
     const meta = passkeyMeta(credential, key);
     if (!meta) continue;
@@ -524,11 +542,135 @@ export function cipherPasskeys(cipher: Json, ownerKey: SymmetricKey): ProviderPa
       signCount: signCountOf(credential, key),
       // Bitwarden's authenticator sets BE and BS for both registration and
       // assertion (also for imported credentials); Vaultwarden uses that client.
-      backupEligibility: true,
-      backupState: true,
+      backupEligibility: !notBackedUp.includes(meta.credentialId),
+      backupState: !notBackedUp.includes(meta.credentialId),
     });
   }
   return passkeys;
+}
+
+function passkeyMarkerIndex(cipher: Json, key: SymmetricKey): number {
+  return customFields(cipher, key).findIndex(
+    (field) => field.fieldType === FIELD_TEXT && isPasskeyMarkerName(field.name),
+  );
+}
+
+function passkeysNotBackedUp(cipher: Json, key: SymmetricKey): string[] {
+  const index = passkeyMarkerIndex(cipher, key);
+  if (index < 0) return [];
+  const value = decryptOptional(list(cipher.fields)[index]?.value, key) ?? "";
+  return value.split(/\s+/u).filter(Boolean);
+}
+
+/** A passkey id as Bitwarden stores it; the reverse of `passkeyCredentialId`. */
+function storedCredentialId(credentialId: string): string {
+  const bytes = Buffer.from(credentialId, "base64url");
+  if (bytes.length !== 16) return `b64.${base64url(bytes)}`;
+  const hex = bytes.toString("hex");
+  return hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/u, "$1-$2-$3-$4-$5");
+}
+
+/** Bitwarden's apps sign only with ECDSA P-256 keys. */
+function isP256PrivateKey(pkcs8: Buffer): boolean {
+  try {
+    const key = createPrivateKey({ key: pkcs8, format: "der", type: "pkcs8" });
+    return key.asymmetricKeyType === "ec" && key.asymmetricKeyDetails?.namedCurve === "prime256v1";
+  } catch {
+    return false;
+  }
+}
+
+/** A `fido2Credentials` entry as Bitwarden's own apps write it. */
+function passkeyEntry(passkey: ProviderPasskey, key: SymmetricKey): Json {
+  const privateKey = Buffer.from(passkey.privateKey, "base64url");
+  if (!isP256PrivateKey(privateKey)) {
+    throw new WriteRefused(
+      "provider_conflict",
+      "Bitwarden holds only passkeys with an ECDSA P-256 key, and the site chose another kind",
+    );
+  }
+  const text = (value: string) => encryptString(value, key);
+  const optional = (value: string | null) => (value ? text(value) : null);
+  return {
+    credentialId: text(storedCredentialId(passkey.credentialId)),
+    keyType: text("public-key"),
+    keyAlgorithm: text("ECDSA"),
+    keyCurve: text("P-256"),
+    keyValue: text(base64url(privateKey)),
+    rpId: text(passkey.rpId),
+    rpName: text(passkey.rpId),
+    userHandle: optional(passkey.userHandle),
+    userName: optional(passkey.userName),
+    userDisplayName: optional(passkey.userDisplayName),
+    counter: text(String(passkey.signCount)),
+    // Without a user handle the site has to name the credential itself.
+    discoverable: text(String(passkey.userHandle !== null)),
+    creationDate: new Date().toISOString(),
+  };
+}
+
+function passkeyMarkerEntry(credentialIds: readonly string[], key: SymmetricKey): Json {
+  return {
+    name: encryptString(PASSKEY_MARKER_FIELD, key),
+    value: encryptString(credentialIds.join(" "), key),
+    type: FIELD_TEXT,
+    linkedId: null,
+  };
+}
+
+/** The update that adds a passkey to a login, with the rest of the item unchanged. */
+export function addPasskeyRequest(
+  cipher: Json,
+  ownerKey: SymmetricKey,
+  passkey: ProviderPasskey,
+  encryptedFor: string,
+): Json {
+  const key = itemKey(cipher, ownerKey);
+  const fields = list(cipher.fields);
+  if (passkey.backupEligibility !== true) {
+    const index = passkeyMarkerIndex(cipher, key);
+    const entry = passkeyMarkerEntry(
+      [...passkeysNotBackedUp(cipher, key), passkey.credentialId],
+      key,
+    );
+    if (index < 0) fields.push(entry);
+    else fields[index] = entry;
+  }
+  return cipherRequestBody(cipher, encryptedFor, {
+    fields,
+    login: {
+      ...json(cipher.login),
+      fido2Credentials: [...passkeyCredentials(cipher), passkeyEntry(passkey, key)],
+    },
+  });
+}
+
+/** A new login that holds a passkey. */
+export function createPasskeyRequest(
+  input: { passkey: ProviderPasskey; name: string; websites: string[] },
+  key: SymmetricKey,
+  organizationId: string | null,
+  encryptedFor: string,
+): Json {
+  const { passkey, name } = input;
+  const body = createRequest(
+    {
+      type: "login",
+      name,
+      websites: input.websites,
+      fields: passkey.userName ? [{ name: "username", kind: "text", value: passkey.userName }] : [],
+    },
+    key,
+    organizationId,
+    encryptedFor,
+  );
+  return {
+    ...body,
+    ...(passkey.backupEligibility === true
+      ? {}
+      : { fields: [passkeyMarkerEntry([passkey.credentialId], key)] }),
+    login: { ...json(body.login), fido2Credentials: [passkeyEntry(passkey, key)] },
+  };
 }
 
 /**
@@ -717,8 +859,8 @@ export function createRequest(
     names.add(name);
     // Files become attachments once the item exists.
     if (field.kind === "file") continue;
-    if (isItemTypeMarkerName(field.name)) {
-      throw new WriteRefused("provider_conflict", `"${field.name}" is reserved for the item type`);
+    if (isReservedFieldName(field.name)) {
+      throw new WriteRefused("provider_conflict", `"${field.name}" is reserved for Opengeni`);
     }
     const value = field.value ?? "";
     const slot = slotFor(cipherType, field);
@@ -919,11 +1061,8 @@ export function updateRequest(
         );
       }
       names.add(wanted);
-      if (isItemTypeMarkerName(field.name)) {
-        throw new WriteRefused(
-          "provider_conflict",
-          `"${field.name}" is reserved for the item type`,
-        );
+      if (isReservedFieldName(field.name)) {
+        throw new WriteRefused("provider_conflict", `"${field.name}" is reserved for Opengeni`);
       }
       // A new field fills the type's own empty field of the same name (a
       // login's one-time password is the only TOTP field).
@@ -997,8 +1136,8 @@ export function updateRequest(
     // An earlier change of this write may have renamed the field already.
     const renames = renamesField(field, target.name);
     const given = renames ? field.name : target.name;
-    if (renames && isItemTypeMarkerName(given)) {
-      throw new WriteRefused("provider_conflict", `"${given}" is reserved for the item type`);
+    if (renames && isReservedFieldName(given)) {
+      throw new WriteRefused("provider_conflict", `"${given}" is reserved for Opengeni`);
     }
     names.delete(nameKey(givenNames.get(id) ?? target.name));
     if (names.has(nameKey(given))) {

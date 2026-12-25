@@ -131,19 +131,23 @@ export interface ApprovalStripProps {
   /**
    * `answer` is present when approving answers its MCP server's question
    * (`approval.elicitation`): the answers and the round they answer. Send
-   * both with the decision.
+   * both with the decision. Resolve `false` when the person chose not to go on
+   * after all and nothing was sent: the card then stays as it was.
    */
   onDecide: (
     approvalId: string,
     decision: "approve" | "reject",
     answer?: McpElicitationAnswer,
-  ) => void | Promise<void>;
+  ) => void | false | Promise<void | false>;
   /**
    * Approve the person's own version of an email: send `edits` with the
    * decision, and reject when it doesn't get through. The card offers Edit
    * only when this is given and the server allows it (`review.editable`).
+   * `false` as for `onDecide`.
    */
-  onApproveEdited?: ((approvalId: string, edits: ToolReviewEdits) => Promise<void>) | undefined;
+  onApproveEdited?:
+    | ((approvalId: string, edits: ToolReviewEdits) => Promise<void | false>)
+    | undefined;
   /** Puts text on the clipboard: lets a person copy their own version that wasn't sent. */
   onCopy?: ((text: string) => void) | undefined;
   /**

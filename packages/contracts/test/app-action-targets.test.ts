@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   ACTION_CATALOG,
+  APP_ACTION_ROUTE_TARGET,
   appActionCallNeedsConfirmation,
   appActionCallPathIds,
   appActionNeedsConfirmation,
@@ -193,6 +194,128 @@ test("deleting a file names it and says that it can't be restored", () => {
   expect(appActionTargetFacts(call("ws-1"), here, { fileId: { kind: "file" } })).toEqual([
     { label: "File", value: "Not found. It may have been removed already." },
   ]);
+});
+
+test("a person's own accounts, Teams and instructions are asked about in the app's words", () => {
+  const root = "/v1/workspaces/:workspaceId";
+  const call = (id: string, body?: unknown, ids: Record<string, string> = {}) => ({
+    id,
+    pathParameters: { workspaceId: "ws-1", ...ids },
+    ...(body ? { body } : {}),
+  });
+  const account = { accountId: "account-1" };
+  const accountId = {
+    kind: "Google Antigravity account",
+    name: "Work Gemini",
+    account: "anna@example.com",
+  };
+  const quoted = "your Google Antigravity account “Work Gemini · anna@example.com”";
+  const change = `${root}/personal-instructions/changes/:revisionId`;
+  for (const [asked, targets, question] of [
+    [
+      call("disconnectAntigravityAccount", undefined, account),
+      { accountId },
+      `Disconnect ${quoted}?`,
+    ],
+    [
+      call("renameAntigravityAccount", { label: "Old" }, account),
+      { accountId },
+      `Rename ${quoted}?`,
+    ],
+    [
+      call("setAntigravityAccountAllocator", { enabled: false, expectedVersion: 1 }, account),
+      { accountId },
+      `Stop using ${quoted} for new work?`,
+    ],
+    [
+      call("setAntigravityAccountAllocator", { enabled: true, expectedVersion: 1 }, account),
+      undefined,
+      "Use your Google Antigravity account for new work?",
+    ],
+    [
+      call(`DELETE ${root}/integrations/teams/bot`),
+      undefined,
+      "Disconnect the Teams bot from this workspace? It stops accepting work there; existing chats remain.",
+    ],
+    [
+      call(`DELETE ${root}/integrations/teams/link`),
+      undefined,
+      "Unlink your Teams account? The bot stops accepting work as you until you link it again.",
+    ],
+    [
+      call(`POST ${change}/undo`, undefined, { revisionId: "change-1" }),
+      undefined,
+      "Undo the latest change to your personal instructions?",
+    ],
+    [
+      call(`POST ${change}/dismiss`, undefined, { revisionId: "change-1" }),
+      undefined,
+      "Dismiss the suggested change to your personal instructions?",
+    ],
+  ] as const) {
+    expect(appActionCallNeedsConfirmation(asked)).toBe(true);
+    expect(appActionConfirmationTitle(asked, here, targets)).toBe(question);
+  }
+  // Another workspace is named.
+  expect(
+    appActionConfirmationTitle(
+      { id: `DELETE ${root}/integrations/teams/bot`, pathParameters: { workspaceId: "ws-2" } },
+      here,
+      { workspaceId: { kind: "workspace", name: "Design" } },
+    ),
+  ).toBe(
+    "Disconnect the Teams bot from workspace “Design”? It stops accepting work there; existing chats remain.",
+  );
+  // What the change does to the text; what it's about is in the question.
+  expect(
+    appActionTargetFacts(call(`POST ${change}/undo`, undefined, { revisionId: "change-1" }), here, {
+      revisionId: {
+        kind: "change",
+        name: "your personal instructions",
+        facts: [{ label: "Removes", value: "Always answer in French." }],
+      },
+    }),
+  ).toEqual([{ label: "Removes", value: "Always answer in French." }]);
+  // A long change is shown at length, and says how much is left out.
+  const removes = (value: string) =>
+    appActionTargetFacts(call(`POST ${change}/undo`, undefined, { revisionId: "change-1" }), here, {
+      revisionId: {
+        kind: "change",
+        name: "your personal instructions",
+        facts: [{ label: "Removes", value, text: true }],
+      },
+    })[0]!.value;
+  const sentence = "Write to the team every Monday with the numbers for all the projects. ";
+  expect(removes(`${sentence}${sentence}Never ask first.`)).toEndWith("Never ask first.");
+  const cut = removes("🙂".repeat(1500));
+  expect(cut).toBe(`${"🙂".repeat(100)}… (1,400 more characters)`);
+  expect(cut.length).toBeLessThanOrEqual(240);
+});
+
+test("the question says when the change would do nothing", () => {
+  const root = "/v1/workspaces/:workspaceId";
+  const change = `${root}/personal-instructions/changes/:revisionId`;
+  const question = (id: string, targets: AppActionTargets) =>
+    appActionConfirmationTitle(
+      { id, pathParameters: { workspaceId: "ws-1", revisionId: "change-1" } },
+      here,
+      targets,
+    );
+  const nothing = "No Teams bot is connected in this workspace, so nothing would change.";
+  const teams = { [APP_ACTION_ROUTE_TARGET]: { kind: "Teams bot", noEffect: nothing } };
+  expect(question(`DELETE ${root}/integrations/teams/bot`, teams)).toBe(
+    `Disconnect the Teams bot from this workspace? ${nothing}`,
+  );
+  expect(question(`DELETE ${root}/integrations/teams/link`, teams)).toBe(
+    `Unlink your Teams account? ${nothing}`,
+  );
+  const decided = (noEffect: string) => ({ revisionId: { kind: "change", noEffect } });
+  expect(question(`POST ${change}/undo`, decided("It was already undone."))).toBe(
+    "Undo a change to your personal instructions? It was already undone.",
+  );
+  expect(question(`POST ${change}/dismiss`, decided("It was already dismissed."))).toBe(
+    "Dismiss a change to your personal instructions? It was already dismissed.",
+  );
 });
 
 test("an app action's target is the last id in its route", () => {

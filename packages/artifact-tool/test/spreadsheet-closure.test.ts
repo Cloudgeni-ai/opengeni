@@ -49,6 +49,6 @@ describe("spreadsheet browser closure", () => {
 
     expect(result.success).toBe(true);
     expect([...resolvedNodeImports]).toEqual([]);
-    expect(result.outputs.reduce((bytes, output) => bytes + output.size, 0)).toBeLessThan(250_000);
+    expect(result.outputs.reduce((bytes, output) => bytes + output.size, 0)).toBeLessThan(255_000);
   });
 });

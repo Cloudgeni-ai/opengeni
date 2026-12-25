@@ -34,7 +34,7 @@ import {
   InteractionRouteStages,
   reportInteractionRouteStages,
 } from "../../interaction-route-stages";
-import { withBrowserClosingNotice } from "../../sandbox/agent-update";
+import { withObservationNotice } from "../../sandbox/agent-update";
 import type { ActiveBrowserControllers } from "./active-controllers";
 import { agentBrowserClosingNotice } from "./errors";
 import type { BrowserPlacements } from "./placements";
@@ -79,7 +79,7 @@ export function registerBrowserObservationRoutes(
               sessionClient.observe(targetId, agentObservationNotices(grant)),
               agentBrowserClosingNotice(deps.db, grant, workspaceId, record),
             ]);
-            return withBrowserClosingNotice(observation, notice);
+            return withObservationNotice(observation, notice);
           } finally {
             stages.mark("dispatch");
           }

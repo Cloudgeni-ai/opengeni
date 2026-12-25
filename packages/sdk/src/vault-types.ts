@@ -137,6 +137,8 @@ export type PasskeySummary = {
   signCount: number;
   leasedUntil: string | null;
   lastUsedAt: string | null;
+  /** Why it is kept here although its owner chose another vault for new secrets. */
+  whyHere?: string | undefined;
 };
 
 export type VaultItem = VaultItemSummary & {

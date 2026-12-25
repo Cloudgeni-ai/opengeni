@@ -132,10 +132,17 @@ export function recordRuntimeMcpToolCallMetric(
   tool: string,
   startedAt: number,
   origin: McpServerOrigin = "platform",
+  group?: Parameters<NonNullable<RuntimeMetricsHooks["onMcpToolCall"]>>[0]["group"],
 ): void {
   const durationSeconds = Math.max(0, (performance.now() - startedAt) / 1_000);
   try {
-    runtimeMetricsHooks?.onMcpToolCall?.({ outcome, tool, durationSeconds, origin });
+    runtimeMetricsHooks?.onMcpToolCall?.({
+      outcome,
+      tool,
+      durationSeconds,
+      origin,
+      ...(group ? { group } : {}),
+    });
   } catch {
     // Metrics emission must never affect an MCP call or rewrite its result.
   }

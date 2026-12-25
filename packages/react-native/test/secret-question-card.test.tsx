@@ -150,7 +150,10 @@ registerDom();
 const { HumanInputCard } = (await import("../src/timeline/decisions")) as {
   HumanInputCard: ComponentType<{
     requests: SessionHumanInputRequest[];
-    onSubmit: (requestId: string, response: SubmitHumanInputResponseRequest) => Promise<void>;
+    onSubmit: (
+      requestId: string,
+      response: SubmitHumanInputResponseRequest,
+    ) => Promise<void | false>;
   }>;
 };
 
@@ -192,7 +195,7 @@ async function renderCard(
   secretSaveTargets?: SessionHumanInputRequest["secretSaveTargets"],
   options: {
     newSecretsVault?: SessionHumanInputRequest["newSecretsVault"];
-    refuse?: () => Error | null;
+    refuse?: () => Error | false | null;
   } = {},
 ) {
   inputs.clear();
@@ -210,6 +213,7 @@ async function renderCard(
         submitted.push(structuredClone(response));
         const refusal = options.refuse?.();
         if (refusal) throw refusal;
+        return refusal ?? undefined;
       }}
     />,
   );
@@ -519,6 +523,23 @@ describe("native ask card: secret question", () => {
     await press("Send answer");
     expect(submitted[1]).toEqual(submitted[0]!);
     expect(submitted[1]).toMatchObject({ secretAnswers: [{ questionId: "pw", value: "k" }] });
+    await view.unmount();
+  });
+
+  test("an answer the person chose not to send after all keeps the typed value", async () => {
+    let sends: false | null = false;
+    const { submitted, type, press, view } = await renderCard(
+      [secretQuestion({ item: "Example" })],
+      undefined,
+      { refuse: () => sends },
+    );
+    await type("secret-input-pw", "k");
+    await press("Send answer");
+    expect(inputs.get("secret-input-pw")!.clears).toBe(0);
+    sends = null;
+    await press("Send answer");
+    expect(submitted[1]).toMatchObject({ secretAnswers: [{ questionId: "pw", value: "k" }] });
+    expect(inputs.get("secret-input-pw")!.clears).toBe(1);
     await view.unmount();
   });
 

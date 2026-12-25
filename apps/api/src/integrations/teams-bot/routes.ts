@@ -4,10 +4,17 @@ import type { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
+import { isAgentActingAsPerson } from "../../http/acting-person";
 import { disconnectAuditActor } from "../../http/disconnect-audit-actor";
 import { parseRequestJson } from "../../http/request-body";
 import { teamsBotConfigured } from "../teams-protocol";
-import { browserHuman, linkTeamsAccount, startTeamsLinkSignIn, teamsLinker } from "./account-link";
+import {
+  browserHuman,
+  linkTeamsAccount,
+  requireTeamsRemover,
+  startTeamsLinkSignIn,
+  teamsLinker,
+} from "./account-link";
 import { ENDPOINT } from "./context";
 import { runtime, status } from "./runtime";
 import { completeTeamsSetup, startTeamsSetupSignIn } from "./setup";
@@ -89,14 +96,15 @@ export function registerTeamsBotRoutes(app: Hono, deps: ApiRouteDeps): void {
     );
   });
   app.delete(`${ROOT}/bot`, async (c) => {
-    await browserHuman(c, deps);
+    await requireTeamsRemover(c, deps);
     const grant = await requireAccessGrant(c, deps, c.req.param("workspaceId"), "workspace:admin");
     const i = await getWorkspaceTeamsInstallation(deps.db, grant.workspaceId);
-    if (i)
-      await disconnectTeamsBot(deps.db, i, {
-        audit: disconnectAuditActor(c, { subjectId: grant.subjectId, grant }),
-      });
-    return c.json({ ok: true });
+    const removed = i
+      ? await disconnectTeamsBot(deps.db, i, {
+          audit: disconnectAuditActor(c, { subjectId: grant.subjectId, grant }),
+        })
+      : false;
+    return c.json({ ok: true, removed });
   });
   app.post(`${ROOT}/link/microsoft-sign-in`, async (c) => {
     const grant = await teamsLinker(c, deps);
@@ -121,10 +129,17 @@ export function registerTeamsBotRoutes(app: Hono, deps: ApiRouteDeps): void {
     return c.json({ ok: true });
   });
   app.delete(`${ROOT}/link`, async (c) => {
-    await browserHuman(c, deps);
-    const grant = await requireAccessGrant(c, deps, c.req.param("workspaceId"), "sessions:read");
+    await requireTeamsRemover(c, deps);
+    // An agent needs the access linking takes; in the browser, the person can
+    // always remove their own link.
+    const grant = await requireAccessGrant(
+      c,
+      deps,
+      c.req.param("workspaceId"),
+      isAgentActingAsPerson(c) ? "sessions:create" : "sessions:read",
+    );
     const i = await getWorkspaceTeamsInstallation(deps.db, grant.workspaceId);
-    if (i) await removeTeamsLink(deps.db, i, grant.subjectId);
-    return c.json({ ok: true });
+    const removed = i ? await removeTeamsLink(deps.db, i, grant.subjectId) : false;
+    return c.json({ ok: true, removed });
   });
 }

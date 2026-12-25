@@ -1,5 +1,6 @@
 import {
   type Settings,
+  defaultFirstPartyMcpToolsForSession,
   resolveFirstPartyMcpToolPolicy,
   resolveSessionFirstPartyMcpTools,
 } from "@opengeni/config";
@@ -355,20 +356,20 @@ export function resolveFirstPartyTools({
   // top-level omission selects the workspace's exact default catalog (or the
   // deployment default when the workspace has not configured one).
   const deploymentFirstPartyMcpToolPolicy = resolveFirstPartyMcpToolPolicy(settings);
-  const workspaceFirstPartyDefaults = workspaceSessionToolDefaults?.firstPartyMcpTools?.filter(
-    (tool) => deploymentFirstPartyMcpToolPolicy.allowed.includes(tool),
-  );
   const resolvedCreatorFirstPartyMcpTools = resolveFirstPartyMcpToolsForCreate(
     payload.firstPartyMcpTools,
     parentSession
       ? resolveSessionFirstPartyMcpTools(settings, parentSession, workspace.settings)
       : undefined,
-    workspaceFirstPartyDefaults && !parentSession
-      ? {
+    parentSession
+      ? deploymentFirstPartyMcpToolPolicy
+      : {
           ...deploymentFirstPartyMcpToolPolicy,
-          default: workspaceFirstPartyDefaults,
-        }
-      : deploymentFirstPartyMcpToolPolicy,
+          default: defaultFirstPartyMcpToolsForSession(
+            settings,
+            workspaceSessionToolDefaults?.firstPartyMcpTools,
+          ),
+        },
   );
   // Capabilities only narrow the creator's exact legacy selection; "all" keeps it.
   const followsFirstPartyDefaults =

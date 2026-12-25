@@ -313,7 +313,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "AntigravityConnectCompleteRequest"
     ],
     "response": [],
-    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser",
+    "browserOnly": "connecting a Google Antigravity account is a Google sign-in, which the account's owner does in their own signed-in browser",
     "secretFields": [
       "request.code",
       "request.connectToken"
@@ -327,7 +327,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "AntigravityConnectStartRequest"
     ],
     "response": [],
-    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser"
+    "browserOnly": "connecting a Google Antigravity account is a Google sign-in, which the account's owner does in their own signed-in browser"
   },
   {
     "id": "appendArchivedSessionEvents",
@@ -1796,8 +1796,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "PersonalInstructionChange"
     ],
-    "browserOnly": "a person's own instructions change in the app by that person; an agent's changes go through the Instructions learning mode",
-    "agentAlternative": "Use instruction_policy_save with target \"personal\"; it follows the Instructions learning mode.",
+    "browserOnly": "it can accept a suggested change to a person's own instructions, and that review is the person's",
+    "agentAlternative": "To undo or dismiss a change, use the actions whose path ends in /undo or /dismiss. To accept a suggestion, the person presses Apply on it in the chat or under Knowledge > Instructions > Personal.",
     "permission": "sessions:create"
   },
   {
@@ -1901,7 +1901,6 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "path": "/v1/workspaces/:workspaceId/integrations/teams/bot",
     "request": [],
     "response": [],
-    "browserOnly": "connecting or disconnecting Teams and linking an account requires the person's own signed-in Opengeni browser",
     "permission": "workspace:admin"
   },
   {
@@ -1909,9 +1908,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/integrations/teams/link",
     "request": [],
-    "response": [],
-    "browserOnly": "connecting or disconnecting Teams and linking an account requires the person's own signed-in Opengeni browser",
-    "permission": "sessions:read"
+    "response": []
   },
   {
     "id": "DELETE /v1/workspaces/:workspaceId/published-artifacts/:artifactId/publication",
@@ -2468,8 +2465,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/antigravity/accounts/:accountId",
     "request": [],
-    "response": [],
-    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser"
+    "response": []
   },
   {
     "id": "disconnectClaudeSubscriptionAccount",
@@ -6006,8 +6002,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "SubscriptionAccountSummary",
       "SubscriptionPoolSettings"
-    ],
-    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser"
+    ]
   },
   {
     "id": "listApiIntegrations",
@@ -8454,7 +8449,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "path": "/v1/workspaces/:workspaceId/integrations/teams/bot/microsoft-sign-in",
     "request": [],
     "response": [],
-    "browserOnly": "connecting or disconnecting Teams and linking an account requires the person's own signed-in Opengeni browser",
+    "browserOnly": "connecting Teams and linking an account requires the person's own signed-in Opengeni browser",
     "permission": "workspace:admin"
   },
   {
@@ -8463,7 +8458,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "path": "/v1/workspaces/:workspaceId/integrations/teams/link",
     "request": [],
     "response": [],
-    "browserOnly": "connecting or disconnecting Teams and linking an account requires the person's own signed-in Opengeni browser"
+    "browserOnly": "connecting Teams and linking an account requires the person's own signed-in Opengeni browser"
   },
   {
     "id": "POST /v1/workspaces/:workspaceId/integrations/teams/link/microsoft-sign-in",
@@ -8471,7 +8466,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "path": "/v1/workspaces/:workspaceId/integrations/teams/link/microsoft-sign-in",
     "request": [],
     "response": [],
-    "browserOnly": "connecting or disconnecting Teams and linking an account requires the person's own signed-in Opengeni browser"
+    "browserOnly": "connecting Teams and linking an account requires the person's own signed-in Opengeni browser"
   },
   {
     "id": "POST /v1/workspaces/:workspaceId/learning/revisions",
@@ -8496,6 +8491,22 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "response": [],
     "permission": "workspace:admin"
+  },
+  {
+    "id": "POST /v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/dismiss",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/dismiss",
+    "request": [],
+    "response": [],
+    "permission": "sessions:create"
+  },
+  {
+    "id": "POST /v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/undo",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/undo",
+    "request": [],
+    "response": [],
+    "permission": "sessions:create"
   },
   {
     "id": "POST /v1/workspaces/:workspaceId/published-artifacts/:artifactId/data/get",
@@ -9318,7 +9329,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "path": "/v1/workspaces/:workspaceId/integrations/teams/bot",
     "request": [],
     "response": [],
-    "browserOnly": "connecting or disconnecting Teams and linking an account requires the person's own signed-in Opengeni browser",
+    "browserOnly": "connecting Teams and linking an account requires the person's own signed-in Opengeni browser",
     "permission": "workspace:admin"
   },
   {
@@ -9890,8 +9901,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [
       "SubscriptionAccountRenameRequest"
     ],
-    "response": [],
-    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser"
+    "response": []
   },
   {
     "id": "renameClaudeSubscriptionAccount",
@@ -10667,8 +10677,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [
       "SubscriptionAccountToggleRequest"
     ],
-    "response": [],
-    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser"
+    "response": []
   },
   {
     "id": "setAtlassianLifecycle",

@@ -10,7 +10,7 @@ import {
   browserClosingUpdateAt,
   browserUpdateDecision,
   retryableAgentUpdateBackoffMs,
-  withBrowserClosingNotice,
+  withObservationNotice,
 } from "../src/sandbox/agent-update";
 
 const NOW = Date.parse("2026-10-10T12:00:00.000Z");
@@ -479,13 +479,13 @@ describe("an older agent's open browsers", () => {
   });
 
   test("the notice is added to the observation's own notice, which is shortened to fit", () => {
-    expect(withBrowserClosingNotice({ id: 1 }, null)).toEqual({ id: 1 });
-    expect(withBrowserClosingNotice({ id: 1 }, "Closing.")).toEqual({ id: 1, notice: "Closing." });
-    expect(withBrowserClosingNotice({ id: 1, notice: "Reloaded." }, "Closing.")).toEqual({
+    expect(withObservationNotice({ id: 1 }, null)).toEqual({ id: 1 });
+    expect(withObservationNotice({ id: 1 }, "Closing.")).toEqual({ id: 1, notice: "Closing." });
+    expect(withObservationNotice({ id: 1, notice: "Reloaded." }, "Closing.")).toEqual({
       id: 1,
       notice: "Reloaded.\nClosing.",
     });
-    const long = withBrowserClosingNotice({ notice: "x".repeat(1_020) }, "Closing.");
+    const long = withObservationNotice({ notice: "x".repeat(1_020) }, "Closing.");
     expect(long.notice).toHaveLength(1_024);
     expect(long.notice).toEndWith("x\u2026\nClosing.");
   });

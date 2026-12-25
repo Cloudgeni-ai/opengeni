@@ -66,6 +66,7 @@ import {
 } from "../mcp/server-lifecycle";
 import { mcpErrorFields, mcpUnavailableReason } from "../mcp/setup-errors";
 import { mcpToolListCacheBinding } from "../mcp/tool-list-cache-binding";
+import { mcpToolCallGroups } from "../metrics";
 import {
   attributeMcpSetupFailure,
   isMcpServerUnreachableError,
@@ -640,6 +641,14 @@ export async function prepareAgentTools(
       entry.server.onToolListFailure = options.onMcpToolListFailure;
       entry.server.setupAuthNeededReasons = setupAuthNeededReasons;
       entry.server.setupCancelled = setupCancelled;
+      if (options.sessionId) {
+        entry.server.toolCallGroups = mcpToolCallGroups({
+          sessionId: options.sessionId,
+          firstParty: entry.server.isFirstPartyCatalog(),
+          serverId: entry.server.registryId,
+          url: registry.get(entry.server.registryId)?.url,
+        });
+      }
     }
   }
   const eagerEntries = deferNonEager ? servers.filter(joinsBarrier) : servers;
