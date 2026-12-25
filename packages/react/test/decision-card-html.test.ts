@@ -103,6 +103,31 @@ describe("what a card's own controls say", () => {
     expect(filled()).toMatchObject({ problem: null, edited: false });
   });
 
+  test("the small text beside a name isn't part of it, and lines never run together", async () => {
+    const guest = (name: string, detail: string, on = true) =>
+      `<label class="form-check"><input type="checkbox" name="${name}" value="yes"${on ? " checked" : ""}><span class="form-check-label">${name}<br><span class="text-small">${detail}</span></span></label>`;
+    await draw(
+      guest("Fjord Hotell", "412,000 kr, 4 December") +
+        guest("Lysefjord Camping", "122,000 kr, 14 August", false) +
+        `<label>Subject: <input name="subject" value="Hello"></label>
+        <label><input type="radio" name="van" value="a" checked><div>The old van</div><div>Until May</div></label>`,
+    );
+    expect(filled().lines).toEqual([
+      "Fjord Hotell",
+      "Lysefjord Camping: no",
+      "Subject: Hello",
+      "The old van, Until May",
+    ]);
+  });
+
+  test("small text is said when it tells two apart, or is all there is", async () => {
+    await draw(`
+      <label><input type="checkbox" name="kari1" checked><span style="display:inline">Kari</span><span class="text-small" style="display:inline">Monday (early)</span></label>
+      <label><input type="checkbox" name="kari2" checked>Kari<br><small>Tuesday</small></label>
+      <label><input type="checkbox" name="copy" checked><small>Send me a copy</small></label>`);
+    expect(filled().lines).toEqual(["Kari Monday (early)", "Kari, Tuesday", "Send me a copy"]);
+  });
+
   test("a password, a file and a field without a name stay in the page", async () => {
     await draw(
       `<input type="password" name="code" value="secret"><input type="file" name="file"><input value="search"><input name="kept" value="yes" disabled>`,
