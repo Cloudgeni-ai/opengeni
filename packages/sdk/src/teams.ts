@@ -75,7 +75,9 @@ export function teamsApi(client: Pick<OpenGeniClient, "requestJson">, workspaceI
         ...(microsoft ? { microsoft } : {}),
         ...(options.replaceOwnLink ? { replaceOwnLink: true } : {}),
       }),
-    disconnectBot: () => client.requestJson<{ ok: true }>("DELETE", `${base}/bot`),
+    /** `removed` is false when no bot was connected to this workspace. */
+    disconnectBot: () =>
+      client.requestJson<{ ok: true; removed?: boolean }>("DELETE", `${base}/bot`),
     /**
      * Starts the Microsoft sign-in that proves the person opening an account
      * link is the Teams user it names. Microsoft returns to the setup page.
@@ -90,7 +92,9 @@ export function teamsApi(client: Pick<OpenGeniClient, "requestJson">, workspaceI
         token,
         ...(microsoft ? { microsoft } : {}),
       }),
-    unlinkAccount: () => client.requestJson<{ ok: true }>("DELETE", `${base}/link`),
+    /** `removed` is false when the person had no account linked in this workspace. */
+    unlinkAccount: () =>
+      client.requestJson<{ ok: true; removed?: boolean }>("DELETE", `${base}/link`),
     /** Where people's Teams chats can start work. */
     getReach: (signal?: AbortSignal) =>
       client.requestJson<TeamsReach>(

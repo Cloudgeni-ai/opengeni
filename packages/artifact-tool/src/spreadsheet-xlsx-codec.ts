@@ -45,6 +45,7 @@ import {
   spreadsheetFidelityReport,
   spreadsheetLossPreservationEnvelope,
 } from "./spreadsheet-xlsx-state";
+import { keepExcelText } from "./zip-text";
 
 /** XLSX codec around the canonical Workbook model. */
 // eslint-disable-next-line typescript/no-extraneous-class -- Skill-compatible static facade.
@@ -84,6 +85,7 @@ export class SpreadsheetXlsxCodec {
     }
 
     const excelWorkbook = await exportWorkbook(workbook);
+    keepExcelText(excelWorkbook.xlsx);
     const output = await excelWorkbook.xlsx.writeBuffer({
       zip: { compression: "DEFLATE", compressionOptions: { level: 6 } },
     });

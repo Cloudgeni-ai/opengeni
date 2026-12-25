@@ -179,15 +179,15 @@ export const ACTION_CATALOG_BROWSER_ONLY: ReadonlyArray<{
   agentAlternative?: string;
 }> = [
   {
-    pattern: /^\w+ \/v1\/workspaces\/:workspaceId\/antigravity\//,
+    pattern: /^POST \/v1\/workspaces\/:workspaceId\/antigravity\/connect\//,
     reason:
-      "managing a personal Google Antigravity connection requires the account owner's signed-in browser",
+      "connecting a Google Antigravity account is a Google sign-in, which the account's owner does in their own signed-in browser",
   },
   {
     pattern:
-      /^(PUT|DELETE) \/v1\/workspaces\/:workspaceId\/integrations\/teams\/bot$|^POST \/v1\/workspaces\/:workspaceId\/integrations\/teams\/(bot|link)\/microsoft-sign-in$|^(POST|DELETE) \/v1\/workspaces\/:workspaceId\/integrations\/teams\/link$/,
+      /^PUT \/v1\/workspaces\/:workspaceId\/integrations\/teams\/bot$|^POST \/v1\/workspaces\/:workspaceId\/integrations\/teams\/(bot|link)\/microsoft-sign-in$|^POST \/v1\/workspaces\/:workspaceId\/integrations\/teams\/link$/,
     reason:
-      "connecting or disconnecting Teams and linking an account requires the person's own signed-in Opengeni browser",
+      "connecting Teams and linking an account requires the person's own signed-in Opengeni browser",
   },
   {
     pattern:
@@ -211,18 +211,31 @@ export const ACTION_CATALOG_BROWSER_ONLY: ReadonlyArray<{
       "a task's usage limit bounds what agents may spend, so only a person in the Opengeni app or the embedding product's server can change it, never an agent",
   },
   {
+    pattern: /^POST \/v1\/workspaces\/:workspaceId\/skills\/content\/:skillId\/approve$/,
+    reason:
+      "a Skill change waits so that the person can look at it first, and an agent can't approve its own",
+    agentAlternative: "The person approves it from its card in the chat or in Knowledge > Review.",
+  },
+  {
     pattern: /^POST \/v1\/\w+\/:\w+\/codex\/accounts\/:accountId\/reset-credits\/prepare$/,
     reason: "it is the web app's confirmation step for redeeming a usage-limit reset",
     agentAlternative:
       "Redeem the reset with its reset-credits/redeem action, in one call: the person's approval of that call is the confirmation.",
   },
   {
-    pattern:
-      /^PUT \/v1\/workspaces\/:workspaceId\/personal-instructions$|^POST \/v1\/workspaces\/:workspaceId\/personal-instructions\/changes\/:revisionId\/:action$/,
+    pattern: /^PUT \/v1\/workspaces\/:workspaceId\/personal-instructions$/,
     reason:
       "a person's own instructions change in the app by that person; an agent's changes go through the Instructions learning mode",
     agentAlternative:
       'Use instruction_policy_save with target "personal"; it follows the Instructions learning mode.',
+  },
+  {
+    pattern:
+      /^POST \/v1\/workspaces\/:workspaceId\/personal-instructions\/changes\/:revisionId\/:action$/,
+    reason:
+      "it can accept a suggested change to a person's own instructions, and that review is the person's",
+    agentAlternative:
+      "To undo or dismiss a change, use the actions whose path ends in /undo or /dismiss. To accept a suggestion, the person presses Apply on it in the chat or under Knowledge > Instructions > Personal.",
   },
 ];
 

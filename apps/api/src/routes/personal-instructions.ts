@@ -18,6 +18,7 @@ import {
 } from "@opengeni/db";
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
+import { isAgentActingAsPerson } from "../http/acting-person";
 import { parseRequestBody } from "../http/request-body";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -115,6 +116,48 @@ export function registerPersonalInstructionRoutes(app: Hono, deps: ApiRouteDeps)
     );
   });
 
+  async function decide(c: Context, grant: Grant, action: "undo" | "apply" | "dismiss") {
+    const key = personChanging(c, grant);
+    const id = revisionId(c);
+    const change = await mapErrors(() =>
+      action === "undo"
+        ? undoPersonalInstructionChange(deps.db, {
+            ...key,
+            revisionId: id,
+            byAgent: isAgentActingAsPerson(c),
+          })
+        : decidePendingPersonalInstruction(deps.db, { ...key, revisionId: id, decision: action }),
+    );
+    return c.json(PersonalInstructionChange.parse(change));
+  }
+
+  // Undo and dismiss have their own routes, so they are app actions of their
+  // own. `apply` accepts a suggestion, which an agent must not do for the
+  // person, so the route that can do it stays theirs in the action catalog.
+  app.post(
+    "/v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/undo",
+    async (c) => {
+      const grant = await requireAccessGrant(
+        c,
+        deps,
+        c.req.param("workspaceId"),
+        "sessions:create",
+      );
+      return await decide(c, grant, "undo");
+    },
+  );
+  app.post(
+    "/v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/dismiss",
+    async (c) => {
+      const grant = await requireAccessGrant(
+        c,
+        deps,
+        c.req.param("workspaceId"),
+        "sessions:create",
+      );
+      return await decide(c, grant, "dismiss");
+    },
+  );
   app.post(
     "/v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/:action",
     async (c) => {
@@ -124,15 +167,7 @@ export function registerPersonalInstructionRoutes(app: Hono, deps: ApiRouteDeps)
         c.req.param("workspaceId"),
         "sessions:create",
       );
-      const key = personChanging(c, grant);
-      const id = revisionId(c);
-      const action = changeAction(c);
-      const change = await mapErrors(() =>
-        action === "undo"
-          ? undoPersonalInstructionChange(deps.db, { ...key, revisionId: id })
-          : decidePendingPersonalInstruction(deps.db, { ...key, revisionId: id, decision: action }),
-      );
-      return c.json(PersonalInstructionChange.parse(change));
+      return await decide(c, grant, changeAction(c));
     },
   );
 }

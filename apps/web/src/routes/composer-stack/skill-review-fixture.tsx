@@ -1,15 +1,17 @@
 // The production session Skill review card for /dev/composer-stack, fed by a
-// fixture client: `?skill=new|update|remove`. Approving or declining settles the fixture.
+// fixture client: `?skill=new|update|remove|organization`. Approving or declining settles the fixture.
 import type { AppContextValue } from "@opengeni/react/app/app-context";
 import { SessionSkillReviews } from "@opengeni/react/app/components/session/session-skill-reviews";
 import type { SkillRecord } from "@opengeni/sdk";
 import { useMemo } from "react";
 
-export type SkillReviewPreview = "new" | "update" | "remove";
+export type SkillReviewPreview = "new" | "update" | "remove" | "organization";
 
 export function previewSkillReview(): SkillReviewPreview | null {
   const value = new URLSearchParams(window.location.search).get("skill");
-  return value === "new" || value === "update" || value === "remove" ? value : null;
+  return value === "new" || value === "update" || value === "remove" || value === "organization"
+    ? value
+    : null;
 }
 
 const DESCRIPTION =
@@ -36,7 +38,7 @@ function fixtureSkill(kind: SkillReviewPreview): SkillRecord {
     revisionId,
     activeRevisionId: kind === "new" ? null : LIVE_REVISION_ID,
     scopeVersion: 1,
-    scope: "user",
+    scope: kind === "organization" ? "organization" : "user",
     activationMode: "workspace_managed",
     pendingRevisionIds: [revisionId],
     status: kind === "new" ? "proposed" : "active",
@@ -78,7 +80,18 @@ export function PreviewSkillReview({ kind }: { kind: SkillReviewPreview }) {
     };
     return {
       authSession: {},
-      accessContext: { subjectId: "preview-user", workspaceGrants: [], accountGrants: [] },
+      accessContext: {
+        subjectId: "preview-user",
+        workspaceGrants: [
+          {
+            workspaceId: "preview-workspace",
+            accountId: "preview-organization",
+            principalKind: "human_session",
+            permissions: ["workspace:admin"],
+          },
+        ],
+        accountGrants: [{ accountId: "preview-organization", permissions: ["account:admin"] }],
+      },
       client: {
         listWorkspaceSkills: async () => ({ skills: decided ? [] : [skill], nextCursor: null }),
         readWorkspaceSkill: async (_workspaceId: string, _skillId: string, revisionId?: string) =>
