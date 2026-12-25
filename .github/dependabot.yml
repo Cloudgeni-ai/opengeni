@@ -26,8 +26,12 @@ updates:
   # Expo and React Native majors are ignored: they must move together in an Expo SDK
   # upgrade. Each SDK pins its own minor of the packages with a minor rule, so for
   # those a minor is such an upgrade too.
+  # The app gets no React or React Native updates at all, because its SDK pins most
+  # of them to one exact version. When an update moves expo, run
+  # `bunx expo install --check` in apps/mobile to see if a pin moved too. It always
+  # lists react-native-keyboard-controller and typescript, which already differ.
   # react-native-webrtc and react-native-markdown-display are outside the SDK, so
-  # check their majors by hand. Ignore by update type only, which never holds back
+  # check them by hand. Ignore by update type only, which never holds back
   # security fixes.
   # At most three version PRs stay open per lockfile, and each lockfile runs on its
   # own weekend night, so the updates don't take CI runners from the merge queue.
@@ -103,25 +107,20 @@ updates:
       - dependency-name: "@expo/*"
         update-types:
           - version-update:semver-major
-      - dependency-name: "react-native"
+      - dependency-name: "react*"
         update-types:
           - version-update:semver-major
           - version-update:semver-minor
-      - dependency-name: "react-native-*"
+          - version-update:semver-patch
+      - dependency-name: "@react-native*"
         update-types:
           - version-update:semver-major
-      - dependency-name: "react-native-reanimated"
-        update-types:
           - version-update:semver-minor
-      - dependency-name: "react-native-worklets"
+          - version-update:semver-patch
+      - dependency-name: "@types/react*"
         update-types:
+          - version-update:semver-major
           - version-update:semver-minor
-      - dependency-name: "@react-native/*"
-        update-types:
-          - version-update:semver-major
-      - dependency-name: "@react-native-*/*"
-        update-types:
-          - version-update:semver-major
     groups:
       bun-security:
         applies-to: security-updates
