@@ -434,7 +434,7 @@ jobs:
           NOTARY_ARCHIVE="${{ matrix.asset }}.notary.zip"
           trap 'rm -f /tmp/cert.p12 /tmp/asc.json "$NOTARY_ARCHIVE"' EXIT
           ditto -c -k --keepParent "${{ matrix.asset }}" "$NOTARY_ARCHIVE"
-          rcodesign notary-submit --api-key-path /tmp/asc.json --wait "$NOTARY_ARCHIVE"
+          bash scripts/notarize-apple-archive.sh /tmp/asc.json "$NOTARY_ARCHIVE"
 
       - name: macOS unsigned note (no creds)
         if: matrix.kind == 'macos' && steps.creds.outputs.has_macos != 'true'
@@ -501,7 +501,7 @@ jobs:
           echo "$APPLE_ASC_KEY" > /tmp/asc.json
           # Notarize and staple fail closed when Apple credentials are configured:
           # a release must not silently degrade to a signed-but-warning-prone app.
-          rcodesign notary-submit --api-key-path /tmp/asc.json --wait "OpenGeni-Agent.app.zip"
+          bash scripts/notarize-apple-archive.sh /tmp/asc.json "OpenGeni-Agent.app.zip"
           rcodesign staple "$APP"
           rm -f "OpenGeni-Agent.app.zip"
           ditto -c -k --keepParent "$APP" "OpenGeni-Agent.app.zip"
