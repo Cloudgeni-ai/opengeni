@@ -74,6 +74,10 @@ const NOT_PERMITTED_REASONS: ReadonlyMap<string, string> = new Map([
     "the Skill belongs to another person or the organization, or this chat can't remove it (in a shared workspace, a private chat removes only personal Skills and a shared chat only workspace Skills; a workspace Skill or the person's own Skill can still be removed on the Skills page by someone who manages Skills)",
   ],
   [
+    "Organization Skill changes require organization administration",
+    "it is an organization Skill, and only the organization's owners and admins can change those; this turn doesn't work for one",
+  ],
+  [
     "Skill scope is not available to this chat",
     "no person started this chat, so there is no one to save a personal Skill for",
   ],

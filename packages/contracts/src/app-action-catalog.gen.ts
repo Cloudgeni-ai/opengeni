@@ -412,6 +412,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "SkillWriteReceipt"
     ],
+    "browserOnly": "a Skill change waits so that the person can look at it first, and an agent can't approve its own",
+    "agentAlternative": "The person approves it from its card in the chat or in Knowledge > Review.",
     "permission": "workspace:read"
   },
   {

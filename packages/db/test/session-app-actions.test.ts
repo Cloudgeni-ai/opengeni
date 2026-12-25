@@ -297,6 +297,7 @@ describe("app actions in a chat", () => {
     });
     expect(await resolveSessionAppActionAuthority(db, key)).toEqual({
       kind: "full_access",
+      sentByPerson: true,
       subjectId: org.member,
     });
     // The chat's mode, also in a turn nobody answers.
@@ -344,6 +345,7 @@ describe("app actions in a chat", () => {
     await giveFullAccess(own.sessionId);
     expect(await resolveSessionAppActionAuthority(db, keyOf(own))).toEqual({
       kind: "full_access",
+      sentByPerson: true,
       subjectId: org.owner,
     });
 

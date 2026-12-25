@@ -4,6 +4,7 @@ import type { ActionCatalogEntry } from "@opengeni/contracts/app-actions";
 import type { OutsideAgentReach } from "@opengeni/core";
 import type { OrganizationMcpConnectionSettings } from "@opengeni/db";
 import type { ActionAuditProvenance } from "../http/disconnect-audit-actor";
+import type { PersonPresence } from "../http/person-present";
 import { failure } from "./results";
 
 /* ----------------------------------------------------------------------------
@@ -89,6 +90,13 @@ export type OrganizationActionContext = {
    * Trusted server state only.
    */
   personInChat?: boolean;
+  /**
+   * The person is there for this very action: they confirmed it in the chat,
+   * or sent the message themselves in a chat they gave full access. Absent for
+   * schedules, goals and other turns nobody sent.
+   * Trusted server state only.
+   */
+  personPresent?: PersonPresence;
   /** The connection's own settings, for a caller that signed in (not a key). */
   connection?: {
     id: string;

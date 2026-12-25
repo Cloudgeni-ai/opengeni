@@ -462,6 +462,9 @@ function HumanInputRequestForm({
               })}
             </p>
             <p className="text-og-xs text-og-fg-muted">
+              {record.scope === "organization" && !removal
+                ? `${t("humanInputForm.savingChangesTheOrganization")} `
+                : null}
               {removal
                 ? t("humanInputForm.permanentlyDeletesThisSkillAnd")
                 : base && base !== "failed"

@@ -15,6 +15,7 @@ import {
 } from "@opengeni/core";
 import type { z } from "zod";
 import { stampActionAuditProvenance } from "../http/disconnect-audit-actor";
+import { stampPersonPresent } from "../http/person-present";
 import { markStoredApprovalClaim } from "../mcp/stored-approval-claim";
 import { isRefusalHttpStatus, markToolRefusal } from "../mcp/tool-refusal";
 import type { OrganizationActionCallInput } from "../organization-mcp";
@@ -181,6 +182,7 @@ export async function runOrganizationAction(
       );
     }
     if (context.auditProvenance) stampActionAuditProvenance(request, context.auditProvenance);
+    if (context.personPresent) stampPersonPresent(request, context.personPresent);
   }
   if (options.claimStoredApproval && context.caller.kind === "person")
     markStoredApprovalClaim(request);

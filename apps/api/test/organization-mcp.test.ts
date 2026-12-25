@@ -318,6 +318,8 @@ describe("organization MCP action catalog", () => {
         // mode, and the shared decision route can accept a suggestion for them.
         "PUT /v1/workspaces/:workspaceId/personal-instructions",
         "POST /v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/:action",
+        // A pending Skill change waits for the person to look at it.
+        "POST /v1/workspaces/:workspaceId/skills/content/:skillId/approve",
       ].sort(),
     );
     // Every rule still names a real action.

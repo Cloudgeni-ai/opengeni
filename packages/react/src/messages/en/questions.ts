@@ -95,6 +95,8 @@ export const questionsMessages = {
   "humanInputForm.savingAppliesTheseChanges":
     "Saving applies these changes. No additional review is required.",
   "humanInputForm.scopeLengthFiles": "· {scope} · {length} files",
+  "humanInputForm.savingChangesTheOrganization":
+    "This changes the Skill for the whole organization.",
   "humanInputForm.skill": "Skill",
   "humanInputForm.somethingElse": "Something else…",
   "humanInputForm.theRequestedSkillRevisionCould":
