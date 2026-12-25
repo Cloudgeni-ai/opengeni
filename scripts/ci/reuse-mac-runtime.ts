@@ -42,7 +42,7 @@ export const macJobName = (target: MacTarget) => `${PRODUCER} / Native smoke rec
 export const ASSEMBLY_JOB = `${PRODUCER} / Assemble and prove container runtime inputs`;
 /** Reused output is never older, so a change in GitHub's Mac image shows within a day. */
 export const MAX_AGE_MS = 24 * 60 * 60_000;
-/** Pushes to main examined, one or two GitHub reads each; twelve reads at most in all. */
+/** Pushes to main examined, up to three GitHub reads each; fifteen reads at most in all. */
 export const MAX_RUNS = 3;
 /**
  * The batcher lands a batch's commits a few seconds apart, and only the last
@@ -82,12 +82,37 @@ export class BuildInstead extends Error {}
 export type Reads = {
   /** Recent ci.yml runs for pushes to main, newest first. */
   mainRuns(): Promise<MainRun[]>;
-  jobs(runId: number): Promise<MainJob[]>;
+  /** The jobs of one attempt; the latest result of every job without it. */
+  jobs(runId: number, attempt?: number): Promise<MainJob[]>;
   isOnMain(sha: string): Promise<boolean>;
   artifact(runId: number, name: string): Promise<ListedArtifact | undefined>;
   /** Extracts the artifact into an empty directory after checking its digest. */
   receive(runId: number, artifact: ListedArtifact, directory: string): Promise<void>;
 };
+
+function macAndAssemblyJobs(run: MainRun, jobs: MainJob[]): (MainJob | undefined)[] {
+  return [...MAC_TARGETS.map(macJobName), ASSEMBLY_JOB].map((name) => {
+    const matches = jobs.filter((job) => job.name === name);
+    if (matches.length > 1) throw new BuildInstead(`${run.url} lists '${name}' twice`);
+    return matches[0];
+  });
+}
+
+/**
+ * When GitHub loses a runner, or a run is cancelled while queued, no step of
+ * the job reports a failure: the running step stays in progress. That says
+ * nothing about the build, so an older run may still do.
+ */
+function stopIfFailed(run: MainRun, jobs: (MainJob | undefined)[]): void {
+  const failed = jobs.find(
+    (job) =>
+      job?.status === "completed" &&
+      !PASSED.includes(job.conclusion ?? "") &&
+      (job.steps?.some(({ conclusion }) => !PASSED.includes(conclusion ?? "success")) ?? true),
+  );
+  if (failed)
+    throw new BuildInstead(`'${failed.name}' concluded ${failed.conclusion} on main (${run.url})`);
+}
 
 /** The newest main run whose macOS output may be reused. */
 export async function findDonor(
@@ -99,28 +124,11 @@ export async function findDonor(
     return !newer || !(newer.createdAt - run.createdAt <= LANDED_TOGETHER_MS);
   });
   for (const run of pushes.slice(0, MAX_RUNS)) {
-    const jobs = await reads.jobs(run.id);
-    const relevant = [...MAC_TARGETS.map(macJobName), ASSEMBLY_JOB].map((name) => {
-      const matches = jobs.filter((job) => job.name === name);
-      if (matches.length > 1) throw new BuildInstead(`${run.url} lists '${name}' twice`);
-      return matches[0];
-    });
-    // When GitHub loses a runner, or a run is cancelled while queued, no step of
-    // the job reports a failure: the running step stays in progress. That says
-    // nothing about the build, so an older run may still do.
-    const failed = relevant.find(
-      (job) =>
-        job?.status === "completed" &&
-        !PASSED.includes(job.conclusion ?? "") &&
-        (job.steps?.some(({ conclusion }) => !PASSED.includes(conclusion ?? "success")) ?? true),
-    );
-    if (failed)
-      throw new BuildInstead(
-        `'${failed.name}' concluded ${failed.conclusion} on main (${run.url})`,
-      );
-    // A rerun hides what the earlier attempt reported until it finishes.
-    if (run.attempt > 1 && relevant.some((job) => job && job.status !== "completed"))
-      throw new BuildInstead(`main is rerunning its macOS files (${run.url})`);
+    const relevant = macAndAssemblyJobs(run, await reads.jobs(run.id));
+    stopIfFailed(run, relevant);
+    // A rerun hides what the attempt before it reported until it finishes.
+    if (run.attempt > 1 && relevant.some((job) => job?.status !== "completed"))
+      stopIfFailed(run, macAndAssemblyJobs(run, await reads.jobs(run.id, run.attempt - 1)));
     if (run.conclusion !== null && !["success", "cancelled"].includes(run.conclusion)) continue;
     if (!relevant.every((job) => job?.status === "completed" && job.conclusion === "success"))
       continue;
@@ -276,7 +284,13 @@ export function githubReads(
         }))
         .sort((a, b) => b.id - a.id);
     },
-    jobs: async (runId) => (await run(runId).latestJobs()) as MainJob[],
+    async jobs(runId, attempt) {
+      if (attempt === undefined) return (await run(runId).latestJobs()) as MainJob[];
+      const body = await get(`actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`);
+      if (!Array.isArray(body.jobs) || body.total_count !== body.jobs.length)
+        throw new Error(`the job listing of attempt ${attempt} of run ${runId} is incomplete`);
+      return body.jobs;
+    },
     isOnMain: async (sha) =>
       ["ahead", "identical"].includes((await get(`compare/${sha}...main?per_page=1`)).status),
     artifact: (runId, name) => run(runId).listedArtifact(name),

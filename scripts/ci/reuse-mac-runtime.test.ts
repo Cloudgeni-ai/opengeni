@@ -120,13 +120,41 @@ describe("choosing the main run", () => {
     }
   });
 
-  test("waits for the assembly job, and for a rerun of a macOS job", async () => {
+  test("uses an older run while the assembly job is still running", async () => {
     const assembling = passed();
     assembling[2] = makeJob(ASSEMBLY_JOB, null);
     const jobs = { 2: assembling, 1: passed() };
     expect((await find([run(2, null), run(1)], jobs)).id).toBe(1);
-    // The first attempt may have failed, which its rerun no longer shows.
-    await expect(find([run(2, null, { attempt: 2 }), run(1)], jobs)).rejects.toThrow("rerunning");
+  });
+
+  test("a macOS job being rerun stops reuse only if it failed before", async () => {
+    const rerunning = passed();
+    rerunning[0] = makeJob(rerunning[0]!.name, null);
+    const failed = passed();
+    failed[0] = makeJob(failed[0]!.name, "failure");
+    const findWith = (earlier: MainJob[], latest = rerunning) =>
+      findDonor(
+        {
+          mainRuns: async () => [run(2, null, { attempt: 3 }), run(1)],
+          jobs: async (id, attempt) => {
+            if (id === 1) return passed();
+            if (attempt !== undefined) expect(attempt).toBe(2);
+            return attempt === undefined ? latest : earlier;
+          },
+        },
+        NOW,
+      );
+    // GitHub may not list the rerun's jobs before they start.
+    for (const latest of [rerunning, []])
+      await expect(findWith(failed, latest)).rejects.toThrow("concluded failure on main");
+    // main-ci-cadence cancels some pushes before they build and reruns them later.
+    expect((await findWith([])).id).toBe(1);
+  });
+
+  test("reads separate landings that are close together", async () => {
+    // 18 seconds is the shortest gap seen between two runs that built macOS files.
+    const runs = [run(2, null), run(1, "success", { createdAt: 2 * 60_000 - 18_000 })];
+    expect((await find(runs, { 1: passed() })).id).toBe(1);
   });
 
   test("reads only the last run of commits that landed together", async () => {
@@ -319,6 +347,13 @@ describe("GitHub reads", () => {
     expect(runs[0]!.createdAt).toBe(NOW);
     await expect(answering({}).mainRuns()).rejects.toThrow("missing");
     await expect(answering({}, 403).mainRuns()).rejects.toThrow("GitHub 403");
+  });
+
+  test("reads an earlier attempt only when its job listing is complete", async () => {
+    const jobs = passed();
+    expect(await answering({ total_count: 3, jobs }).jobs(1, 2)).toEqual(jobs);
+    await expect(answering({ total_count: 4, jobs }).jobs(1, 2)).rejects.toThrow("incomplete");
+    await expect(answering({}).jobs(1, 2)).rejects.toThrow("incomplete");
   });
 
   test("a commit is on main only when main is at or ahead of it", async () => {
