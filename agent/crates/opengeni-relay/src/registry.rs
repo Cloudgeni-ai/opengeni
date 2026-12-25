@@ -526,11 +526,12 @@ impl ChannelRegistry {
         let depth = dir
             .ring
             .get_or_insert_with(|| {
-                // A returning viewer needs only the newest picture.
-                let frames = if key.port == DESKTOP_STREAM_PORT {
-                    1
-                } else {
+                // Every other port carries whole pictures, of which a returning viewer
+                // needs only the newest.
+                let frames = if key.port == PTY_STREAM_PORT {
                     self.ring_frames
+                } else {
+                    1
                 };
                 ReplayRing::new(frames, self.ring_bytes, self.held.clone())
             })
@@ -556,8 +557,9 @@ impl ChannelRegistry {
 
     /// Bring the rings back under the budget by cutting the output of terminals nobody
     /// has watched for the pair timeout: a viewer that only lost its connection finds
-    /// everything it missed. Only when that leaves a quarter more than the budget are
-    /// terminals left more recently cut too, before the relay runs out of memory.
+    /// everything it missed, and a workspace that keeps no more than an equal share of
+    /// the budget gives up nothing. Only when that leaves a quarter more than the budget
+    /// can any unwatched terminal be cut, so the relay does not run out of memory.
     ///
     /// Returns the frames, to drop after the lock.
     fn trim_unwatched(
@@ -567,10 +569,16 @@ impl ChannelRegistry {
     ) -> Vec<Evicted> {
         let budget = self.replay_budget;
         let last_resort = budget + budget / 4;
-        let mut evicted = self.trim_unwatched_for(channels, now, self.pair_timeout, budget);
+        let mut evicted = self.trim_unwatched_for(channels, now, self.pair_timeout, budget, true);
         if self.held.get() > last_resort {
             let now_too = Duration::ZERO;
-            evicted.append(&mut self.trim_unwatched_for(channels, now, now_too, last_resort));
+            evicted.append(&mut self.trim_unwatched_for(
+                channels,
+                now,
+                now_too,
+                last_resort,
+                false,
+            ));
         }
         self.trim_above
             .store(budget.max(self.held.get() + budget / 16), Ordering::Relaxed);
@@ -582,14 +590,15 @@ impl ChannelRegistry {
     /// never cut.
     ///
     /// The workspace keeping the most gives up output first, starting with the terminal
-    /// left the longest ago. One that keeps no more than an equal share of the limit
-    /// gives up nothing, whatever the others keep.
+    /// left the longest ago. With `keep_shares`, one that keeps no more than an equal
+    /// share of the limit gives up nothing, whatever the others keep.
     fn trim_unwatched_for(
         &self,
         channels: &mut HashMap<ChannelKey, LiveChannel>,
         now: Instant,
         unwatched_for: Duration,
         limit: usize,
+        keep_shares: bool,
     ) -> Vec<Evicted> {
         // Some room below the limit, so this runs once per that much new output.
         let target = limit - limit / 16;
@@ -610,7 +619,11 @@ impl ChannelRegistry {
                 workspace.trimmable.push(terminal);
             }
         }
-        let share = target / workspaces.len().max(1);
+        let share = if keep_shares {
+            target / workspaces.len().max(1)
+        } else {
+            0
+        };
         let mut workspaces: Vec<_> = workspaces.into_values().collect();
         for workspace in &mut workspaces {
             // The one left the longest ago is taken from the end.
@@ -1718,14 +1731,29 @@ mod tests {
             relay.terminal(0, false);
             relay.terminal(1, false);
             relay.wait();
-            for id in 100..110 {
+            for id in 100..103 {
                 relay.terminal(id, watched);
+                relay.now += Duration::from_millis(1);
             }
             relay.wait();
             relay.terminal(110, watched);
             assert_eq!([relay.kept(0), relay.kept(1)], [200, 200]);
             assert_eq!(relay.kept(100), if watched { 200 } else { 64 });
         }
+    }
+
+    #[tokio::test]
+    async fn far_over_the_budget_workspaces_within_their_share_give_up_output_too() {
+        let mut relay = Budgeted::new();
+        for id in 0..5 {
+            relay.terminal(id, true);
+        }
+        for workspace in 1..5 {
+            relay.terminal(workspace * 100, false);
+            relay.wait();
+            assert!(relay.reg.held.get() <= (1280 + 64) * KIB);
+        }
+        assert!((0..5).all(|id| relay.kept(id) == 200), "watched");
     }
 
     #[tokio::test]
@@ -1750,24 +1778,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_desktop_keeps_only_its_newest_picture() {
-        let reg = registry();
-        let desktop = ChannelKey {
-            port: DESKTOP_STREAM_PORT,
-            ..key()
-        };
-        let (agent, _agent_rx, _client_rx) = attach_pair(&reg, &desktop, 16);
-        for s in 0..5 {
-            assert!(reg.forward_now(&desktop, Role::Agent, agent, frame(s, "picture")));
+    async fn a_picture_stream_keeps_only_its_newest_picture() {
+        // A desktop, and a browser or computer view.
+        for port in [DESKTOP_STREAM_PORT, 40_001] {
+            let reg = registry();
+            let pictures = ChannelKey { port, ..key() };
+            let (agent, _agent_rx, _client_rx) = attach_pair(&reg, &pictures, 16);
+            for s in 0..5 {
+                assert!(reg.forward_now(&pictures, Role::Agent, agent, frame(s, "picture")));
+            }
+            assert_eq!(reg.held.get(), "picture".len());
+            let (tx, _rx) = channel(16, 1024);
+            let viewer = ViewerEpochs::lease_only(0);
+            let attached = reg
+                .attach(&pictures, Role::Client, viewer, 0, tx, Instant::now())
+                .unwrap();
+            let replayed: Vec<u64> = attached.replay.iter().map(|f| f.seq).collect();
+            assert_eq!(replayed, [4]);
         }
-        assert_eq!(reg.held.get(), "picture".len());
-        let (tx, _rx) = channel(16, 1024);
-        let viewer = ViewerEpochs::lease_only(0);
-        let attached = reg
-            .attach(&desktop, Role::Client, viewer, 0, tx, Instant::now())
-            .unwrap();
-        let replayed: Vec<u64> = attached.replay.iter().map(|f| f.seq).collect();
-        assert_eq!(replayed, [4]);
     }
 
     #[tokio::test]
