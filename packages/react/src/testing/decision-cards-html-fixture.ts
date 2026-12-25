@@ -167,7 +167,7 @@ const desk: HtmlSample = {
   html: `<style>
 .desk{display:grid;gap:14px}.desk svg{display:block;width:100%;max-width:420px;margin:0 auto;height:auto}.desk text{font-size:13px;fill:var(--foreground)}.desk .on{fill:var(--primary-foreground);font-weight:600}
 .desk .pick{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;border-radius:12px;background:var(--muted)}
-.desk .pick label{position:relative;display:grid;place-items:center;min-height:40px;border-radius:9px}
+.desk .pick label{position:relative;display:grid;place-items:center;text-align:center;min-height:40px;border-radius:9px}
 .desk .pick input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
 .desk .pick label:has(:checked){background:var(--background);font-weight:600;box-shadow:0 1px 3px rgb(0 0 0/.18)}
 .desk .pick label:has(:focus-visible){outline:2px solid var(--ring);outline-offset:1px}
