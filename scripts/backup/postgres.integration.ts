@@ -224,21 +224,24 @@ integration(
         }
         throw Error(`No pack holds ${id}`);
       };
-      // Stands in for restic only while it reads a stored file back.
+      // Stands in for restic only while it reads a stored file back. LATE closes
+      // its output and fails only later, so a restore that takes the end of the
+      // output for success has time to commit.
       const realRestic = invoke("sh", ["-c", "command -v restic"]).trim();
       const shim = join(root, "shim");
       mkdirSync(shim);
       writeFileSync(
         join(shim, "restic"),
-        `#!/bin/sh\nif [ "$1" != dump ] || { [ -n "$ONLY" ] && [ "$3" != "$ONLY" ]; }; then exec '${realRestic}' "$@"; fi\n'${realRestic}' "$@" | head -c "$BYTES"\n[ "$THEN" = kill ] && kill -9 $$\n[ "$THEN" = orphan ] && kill -9 $PPID\necho 'Fatal: connection to storage lost' >&2\nexit 1\n`,
+        `#!/bin/sh\nif [ "$1" != dump ] || { [ -n "$ONLY" ] && [ "$3" != "$ONLY" ]; }; then exec '${realRestic}' "$@"; fi\n'${realRestic}' "$@" | head -c "$BYTES"\n[ -n "$LATE" ] && { exec >&-; sleep "$LATE"; }\n[ "$THEN" = kill ] && kill -9 $$\n[ "$THEN" = orphan ] && kill -9 $PPID\necho 'Fatal: connection to storage lost' >&2\nexit 1\n`,
         { mode: 0o755 },
       );
-      const interrupted = (bytes: number, then: "kill" | "exit" | "orphan", only = "") =>
+      const interrupted = (bytes: number, then: "kill" | "exit" | "orphan", only = "", late = "") =>
         refused({
           PATH: `${shim}:${process.env.PATH}`,
           BYTES: String(bytes),
           THEN: then,
           ONLY: only,
+          LATE: late,
         });
       const unreadable = (snapshot: string, name: string) => {
         const { path, offset } = lastBlob(snapshot, name);
@@ -257,8 +260,8 @@ integration(
         "restic failed (1): Fatal: connection to storage lost",
       );
       // The whole archive arrived, and only then restic failed.
-      expect(interrupted(archive.bytes, "exit")).toContain("restic failed (1)");
-      expect(interrupted(archive.bytes, "kill")).toContain("restic failed (SIGKILL)");
+      expect(interrupted(archive.bytes, "exit", "", "3")).toContain("restic failed (1)");
+      expect(interrupted(archive.bytes, "kill", "", "3")).toContain("restic failed (SIGKILL)");
       writeFileSync(password, "another password\n");
       expect(refused()).toContain("Wrong backup repository password");
       writeFileSync(password, "integration password\n");
@@ -491,10 +494,12 @@ integration(
       expect(interrupted(Math.floor(rows.bytes / 2), "exit", "/source.tables")).toContain(
         "restic failed (1)",
       );
-      expect(interrupted(rows.bytes, "kill", "/source.tables")).toContain(
+      expect(interrupted(rows.bytes, "kill", "/source.tables", "3")).toContain(
         "restic failed (SIGKILL)",
       );
-      expect(interrupted(physical.bytes, "exit", "/source.dump")).toContain("restic failed (1)");
+      expect(interrupted(physical.bytes, "exit", "/source.dump", "3")).toContain(
+        "restic failed (1)",
+      );
       // The runner itself is killed between parts, so psql's input just ends.
       interrupted(0, "orphan", "/source.tables");
       const orderedArgs = [

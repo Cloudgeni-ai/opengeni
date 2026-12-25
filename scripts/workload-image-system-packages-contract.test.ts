@@ -356,6 +356,18 @@ describe("workload image system package contract", () => {
     const restic = /^ARG RESTIC_VERSION=(\d+)\.(\d+)\.(\d+)$/mu.exec(backup);
     expect(restic).not.toBeNull();
     expect(Number(restic?.[1]) * 1000 + Number(restic?.[2])).toBeGreaterThanOrEqual(20);
+    // A module the script imports but the image lacks stops every command.
+    const transpiler = new Bun.Transpiler({ loader: "ts" });
+    const needed = new Set(["scripts/backup.ts"]);
+    for (const file of needed) {
+      const source = (await readFile(resolve(root, file), "utf8")).replace(/^#!.*/u, "");
+      for (const { path } of transpiler.scanImports(source))
+        if (path.startsWith(".")) needed.add(`${join(dirname(file), path)}.ts`);
+    }
+    const shipped = [...backup.matchAll(/^COPY (scripts\/.*) \S+$/gmu)].flatMap((copy) =>
+      copy[1]!.split(" "),
+    );
+    expect(shipped.toSorted()).toEqual([...needed].toSorted());
   });
 
   test("the static control and relay images use the maintained distroless release", async () => {

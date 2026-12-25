@@ -510,7 +510,7 @@ test("a failed command reports its own message without secrets, and only when it
   expect(await message({ binary: "sh", args: ["-c", "echo detail >&2; exit 1"] })).toBe(
     "sh failed (1)",
   );
-  // Only the end of a long message, never part of a secret cut in half.
+  // Only the end of a long message.
   const long = await message(
     failing(
       "i=0; while [ $i -lt 4000 ]; do echo 'key s3cr3t/+key in eu'; i=$((i+1)); done >&2; exit 1",
@@ -519,6 +519,14 @@ test("a failed command reports its own message without secrets, and only when it
   expect(long.length).toBeLessThan(2100);
   expect(long).not.toContain("3t/+key");
   expect(long).toEndWith("key *** in eu");
+  // The kept 64 KB start inside the secret; that half line is dropped.
+  expect(
+    await message(
+      failing(
+        "{ printf 's3cr3t/+key'; head -c 65515 /dev/zero | tr '\\0' '\\n'; echo 'Fatal: stopped'; } >&2; exit 1",
+      ),
+    ),
+  ).toBe("sh failed (1): Fatal: stopped");
   expect(
     secrets(
       [
