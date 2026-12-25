@@ -21,7 +21,8 @@ updates:
   # Minor and patch releases arrive as one weekly PR per lockfile. Majors stay
   # separate so each can be reviewed on its own.
   # The Agents SDK is patched (patches/) and needs its own upgrade work, so it gets its
-  # own group, together with the openai client it requires. A package joins the first
+  # own group, together with the openai client it requires. That group also takes
+  # majors, because the two can need a new major together. A package joins the first
   # group it matches, so that group must stay first.
   # The root entry must exclude apps/mobile: Dependabot ignores the
   # "!apps/mobile" workspace pattern, then fails to find the app in the root
