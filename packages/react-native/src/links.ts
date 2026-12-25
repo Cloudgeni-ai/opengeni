@@ -17,3 +17,12 @@ export function useOpenNativeLink(): (url: string) => void {
     [links],
   );
 }
+
+/**
+ * Whether a page in a web view asks for something that opens outside it: only
+ * the document itself loads in place.
+ */
+export function opensOutside(url: string, navigationType: string | undefined): boolean {
+  if (url.startsWith("about:")) return false;
+  return navigationType === "click" || /^(https?|mailto|tel):/i.test(url);
+}

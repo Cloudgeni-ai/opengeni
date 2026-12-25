@@ -1,4 +1,5 @@
 import { NativeDecisionDeck, type DecisionStackStore } from "@opengeni/react-native/decision-cards";
+import { renderDecisionCardHtml } from "@opengeni/react-native/decision-cards/html";
 import {
   fontStyle,
   Icon,
@@ -91,6 +92,7 @@ export function InboxCards({ store }: { store: DecisionStackStore }) {
         client={client}
         subjectId={account?.subjectId ?? ""}
         markdownFor={markdownFor}
+        renderHtml={renderDecisionCardHtml}
         workspaceName={workspaceName}
         onOpenChat={onOpenChat}
         useVoice={useComposerVoice}

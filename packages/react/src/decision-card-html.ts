@@ -28,11 +28,12 @@ function look(input: {
   colors: DecisionCardHtmlColors;
   scheme: "light" | "dark";
   font?: { faces: string; family: string } | undefined;
+  textScale?: number | undefined;
 }): string {
   const { colors: c, font, scheme } = input;
   const color = (name: string, value: string) => `--${name}:${css(value)};`;
   return (
-    `<style>${font ? font.faces.replaceAll("</", "<\\/") : ""}:root{color-scheme:${scheme};background:transparent!important;-webkit-text-size-adjust:100%;` +
+    `<style>${font ? font.faces.replaceAll("</", "<\\/") : ""}:root{color-scheme:${scheme};background:transparent!important;-webkit-text-size-adjust:${Math.round((input.textScale ?? 1) * 100)}%;` +
     color("background", c.card) +
     color("foreground", c.fg) +
     color("card", c.soft) +
@@ -131,11 +132,15 @@ const places=()=>{
   const held=[...root.querySelectorAll(HOLDS+',.table-responsive')].filter(e=>!e.matches('.table-responsive')||e.scrollWidth>e.clientWidth+1).map(e=>{const b=e.getBoundingClientRect();return [b.left,b.top+scrollY,b.right,b.bottom+scrollY].map(Math.round)});
   const now=JSON.stringify(held);if(now!==where){where=now;tell({type:'opengeni.card.holds',held})}
 };
+// In the phone app nothing around the page hears what it tells its own window.
+let high=0;
+const tall=()=>{if(!native)return;const now=Math.ceil(root.getBoundingClientRect().height);if(now!==high){high=now;tell({type:'opengeni.card.height',height:now})}};
+if(native)addEventListener('message',e=>{if(e.data?.type==='opengeni.preview.failed')tell(e.data)});
 addEventListener('DOMContentLoaded',()=>{
   root=document.body;
   if(SAVED)restore();
-  grow();places();read();
-  new ResizeObserver(()=>{grow();places()}).observe(root);
+  grow();places();read();tall();
+  new ResizeObserver(()=>{grow();places();tall()}).observe(root);
   new MutationObserver(()=>{soon();places()}).observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['value','data-says','aria-valuetext','disabled','hidden']});
 });
 if(!native){
@@ -176,6 +181,8 @@ export function decisionCardHtmlDocument(input: {
   colors: DecisionCardHtmlColors;
   scheme: "light" | "dark";
   font?: { faces: string; family: string } | undefined;
+  /** How much larger than usual the person reads text. */
+  textScale?: number | undefined;
 }): string {
   const known = JSON.stringify([input.saved, input.seal ?? null]).replaceAll("<", "\\u003c");
   return inlineHtmlDocument(

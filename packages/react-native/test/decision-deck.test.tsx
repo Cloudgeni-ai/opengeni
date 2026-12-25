@@ -42,6 +42,10 @@ type Pan = {
   onStart: (event: PanEvent) => void;
   onUpdate: (event: PanEvent) => void;
   onEnd: (event: PanEvent, finished: boolean) => void;
+  onTouchesDown?: (
+    event: { allTouches: { absoluteX: number; absoluteY: number }[] },
+    manager: { fail: () => void },
+  ) => void;
 };
 type HostProps = {
   children?: ReactNode;
@@ -276,6 +280,9 @@ mock.module("react-native-reanimated", () => ({
   createAnimatedComponent: () => () => null,
   Easing: { bezier: curve, cubic: curve(), inOut: curve, linear: curve(), out: curve },
   Extrapolation: { CLAMP: "clamp" },
+  // Where the agent's own HTML stands on the screen.
+  measure: () => ({ pageX: 32, pageY: 200, width: 326, height: 160, x: 0, y: 0 }),
+  useAnimatedRef: () => useState(() => ({ current: null }))[0],
   FadeIn: layoutAnimation,
   FadeInUp: layoutAnimation,
   FadeOut: layoutAnimation,
@@ -303,12 +310,29 @@ mock.module("../src/timeline/sheet", () => ({
 }));
 mock.module("../src/timeline/image-viewer", () => ({ NativeImageViewer: () => null }));
 
+/** The web view of each card with its own HTML, by the card's title. */
+const pages = new Map<string, { html: string; tell: (message: unknown) => void }>();
+mock.module("react-native-webview", () => ({
+  WebView: (props: {
+    source: { html: string };
+    accessibilityLabel: string;
+    onMessage: (event: { nativeEvent: { data: string } }) => void;
+  }) => {
+    pages.set(props.accessibilityLabel, {
+      html: props.source.html,
+      tell: (message) => props.onMessage({ nativeEvent: { data: JSON.stringify(message) } }),
+    });
+    return createElement("div", { "data-web-view": props.accessibilityLabel });
+  },
+}));
+
 registerDom({ clock: "virtual" });
 
 const { OpenGeniReactNativeProvider } = await import("../src/environment");
 const { NativeDecisionDeck, useNativeDecisionStackStore } =
   await import("../src/decision-cards/index");
 const { choicePictureHeight } = await import("../src/decision-cards/body");
+const { renderDecisionCardHtml } = await import("../src/decision-cards/html");
 
 function adapters(storage: Map<string, string>): OpenGeniReactNativeAdapters {
   return {
@@ -358,6 +382,8 @@ let mounted: RenderedComponent;
 let fixture: DecisionCardsFixture;
 let voice: Partial<Record<keyof typeof SILENT, unknown>>;
 let focused: boolean;
+/** Whether the app has a web view for the agent's own HTML. */
+let drawsHtml: boolean;
 let store: DecisionStackStore;
 /** What was said, written down on the card on screen. */
 let writtenDown: (text: string) => void;
@@ -386,6 +412,7 @@ function Deck() {
       return { ...SILENT, ...voice };
     },
     focused,
+    ...(drawsHtml ? { renderHtml: renderDecisionCardHtml } : {}),
   } as never);
 }
 async function open(scenario?: Parameters<typeof createDecisionCardsFixture>[0]["scenario"]) {
@@ -476,6 +503,8 @@ beforeEach(() => {
   keyboard = undefined;
   voice = {};
   focused = true;
+  drawsHtml = true;
+  pages.clear();
   opened.length = 0;
   copied.length = 0;
   announced.length = 0;
@@ -1370,5 +1399,107 @@ describe("questions and approvals in the stack on a phone", () => {
     await flush(600);
     expect(topCard().textContent).toContain(MERGE);
     expect(topCard().textContent).toContain("You took back “Merge");
+  });
+});
+
+describe("a card whose middle the agent drew, on a phone", () => {
+  const DEPOSIT = "How much should Berg Logistics pay up front?";
+  const page = (title = DEPOSIT) => pages.get(title)!;
+  const tell = (message: unknown) => actRun(() => page().tell(message));
+  const share = (value: string, says: string, edited = true) => ({
+    type: "opengeni.card.controls",
+    problem: null as string | null,
+    controls: [{ name: "deposit", kind: "value", label: "Deposit", value, says, edited }],
+  });
+
+  test("its button waits for the page, then takes what the controls say along", async () => {
+    await open("drawn-deposit");
+    expect(page().html).toContain('name="deposit"');
+    expect(button("Use this")!.disabled).toBe(false);
+    await tap("Use this");
+    expect(text()).toContain(DEPOSIT);
+
+    await tell({ type: "opengeni.card.height", height: 158 });
+    await tell(share("30", "45,000 (30%)", false));
+    expect(text()).toContain("Goes with “Use this”: Deposit 45,000 (30%)");
+    await tell(share("40", "60,000 (40%)"));
+    expect(text()).toContain("Goes with “Use this”: Deposit 60,000 (40%)");
+    await tap("Use this");
+    await flush(6_000);
+    expect(fixture.answers).toEqual([
+      expect.objectContaining({
+        answer: "yes",
+        fields: { deposit: "40" },
+        fieldsSaid: "Deposit 60,000 (40%)",
+      }),
+    ]);
+  });
+
+  test("a control that isn't filled in holds the button and the swipe back, and says why", async () => {
+    await open("drawn-deposit");
+    await tell({ ...share("", ""), problem: "Deposit: Fill this in" });
+    expect(text()).toContain("Deposit: Fill this in");
+    expect(button("Use this")!.disabled).toBe(true);
+    expect(text()).not.toContain("Swipe right for “Use this”");
+    await drag(200);
+    expect(text()).toContain(DEPOSIT);
+    await tap("No deposit");
+    await flush(6_000);
+    // They had changed something, so the agent hears of that too.
+    expect(fixture.answers[0]).toMatchObject({ answer: "no", fields: { deposit: "" } });
+  });
+
+  test("a finger on a control moves that, and beside it the card", async () => {
+    await open("drawn-deposit");
+    await tell({ type: "opengeni.card.holds", held: [[0, 40, 326, 84], ["no"]] });
+    const fails = (absoluteX: number, absoluteY: number) => {
+      let failed = false;
+      pans.get(topCard())!.onTouchesDown!(
+        { allTouches: [{ absoluteX, absoluteY }] },
+        { fail: () => (failed = true) },
+      );
+      return failed;
+    };
+    expect(fails(200, 260)).toBe(true);
+    expect(fails(200, 300)).toBe(false);
+    expect(fails(200, 210)).toBe(false);
+  });
+
+  test("an ordinary card doesn't look for controls under the finger", async () => {
+    await open("one");
+    expect(pans.get(topCard())!.onTouchesDown).toBeUndefined();
+    expect(pages.size).toBe(0);
+  });
+
+  test("a page that breaks, or never comes, leaves the words and a button that works", async () => {
+    await open("drawn-deposit");
+    await tell({ type: "opengeni.preview.failed", failed: true });
+    expect(topCard().textContent).toContain("I suggest 30%");
+    expect(mounted.container.querySelector("[data-web-view]")).toBeNull();
+    await close();
+
+    await open("drawn-deposit");
+    expect(topCard().textContent).not.toContain("I suggest 30%");
+    await flush(8_000);
+    expect(topCard().textContent).toContain("I suggest 30%");
+    await tap("Use this");
+    await flush(6_000);
+    expect(fixture.answers[0]).toMatchObject({ answer: "yes" });
+    expect(fixture.answers[0]!.fields).toBeUndefined();
+  });
+
+  test("an app without a web view shows the words at once", async () => {
+    drawsHtml = false;
+    await open("drawn-deposit");
+    expect(topCard().textContent).toContain("I suggest 30%");
+    expect(button("Use this")!.disabled).toBe(false);
+    await tap("Use this");
+    expect(topCard().textContent).not.toContain("I suggest 30%");
+  });
+
+  test("the next card's page is there before the card is reached", async () => {
+    await open("drawn");
+    expect(topCard().textContent).toContain("Invite these customers");
+    expect(page().html).toContain('name="deposit"');
   });
 });

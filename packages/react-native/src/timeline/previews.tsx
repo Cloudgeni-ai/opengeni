@@ -34,7 +34,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
-import { useOpenNativeLink } from "../links";
+import { opensOutside, useOpenNativeLink } from "../links";
 import { Icon } from "./icon";
 import { NativeImageViewer } from "./image-viewer";
 import type { NativeInteractiveBlock } from "./markdown";
@@ -247,11 +247,8 @@ function openExternally(
   request: { url: string; navigationType?: string },
   openLink: (url: string) => void,
 ): boolean {
-  if (request.url === "about:blank" || request.url.startsWith("about:")) return true;
-  if (request.navigationType === "click" || /^(https?|mailto|tel):/i.test(request.url)) {
-    openLink(request.url);
-  }
-  return false;
+  if (opensOutside(request.url, request.navigationType)) openLink(request.url);
+  return request.url.startsWith("about:");
 }
 
 function PreviewWebView({

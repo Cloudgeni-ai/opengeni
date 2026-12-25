@@ -16,6 +16,8 @@ import {
   decisionCardNoticeWords,
   decisionCardPriority,
   decisionCardPictures,
+  decisionCardFill,
+  decisionCardHeldBack,
   decisionCardSwipeHint,
   decisionCardsUnsentWords,
   decisionCardWay,
@@ -178,7 +180,16 @@ function useLingering(now: boolean, ms: number): boolean {
 }
 
 export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
-  const { client, onFeedback, onOpenChat, markdownFor, store, subjectId, workspaceName } = props;
+  const {
+    client,
+    onFeedback,
+    onOpenChat,
+    markdownFor,
+    store,
+    subjectId,
+    renderHtml,
+    workspaceName,
+  } = props;
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
@@ -438,6 +449,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
       subjectId,
       markdownFor,
       workspaceName,
+      renderHtml,
       mixed,
       onOpenChat: (card) => {
         setListOpen(false);
@@ -447,7 +459,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
         void store.setPriority(card, priority),
       onStale: () => void store.refresh(),
     }),
-    [client, markdownFor, mixed, onOpenChat, store, subjectId, workspaceName],
+    [client, markdownFor, mixed, onOpenChat, renderHtml, store, subjectId, workspaceName],
   );
   const onPictureUrl = useCallback(
     (fileId: string, url: string) =>
@@ -494,7 +506,12 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
     unsent ??
     // A card doesn't swipe while you write, speak or pick a date.
     (current && !swiped && !isRequestCard(current) && panel === "none"
-      ? decisionCardSwipeHint(current, decisionCardChoice(current, stack), t)
+      ? decisionCardSwipeHint(
+          current,
+          decisionCardChoice(current, stack),
+          t,
+          decisionCardHeldBack(current, decisionCardFill(current, stack)),
+        )
       : null);
 
   const undoCard =
@@ -739,7 +756,8 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
               {shown.map(({ card, mode, way, from }) => {
                 const choiceId = decisionCardChoice(card, stack);
                 const swipes = !isRequestCard(card);
-                const yes = decisionCardYes(card, choiceId, t);
+                const fill = decisionCardFill(card, stack);
+                const yes = decisionCardYes(card, choiceId, t, decisionCardHeldBack(card, fill));
                 const no = swipes ? decisionCardNo(card) : null;
                 const right: SwipeSide =
                   swipes && yes.move
@@ -771,6 +789,8 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
                       onFeedback?.("picked");
                       store.pick(card, picked);
                     }}
+                    fill={fill}
+                    onFill={(filled) => store.fill(card, filled)}
                     onOpenPicture={(picture) => openPicture(card, picture)}
                     onPictureUrl={onPictureUrl}
                     titleRef={live ? title : undefined}
@@ -781,6 +801,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
                       <DecisionCardFooter
                         card={card}
                         choiceId={choiceId}
+                        fill={fill}
                         panel={live ? panel : (from?.panel ?? "none")}
                         onPanel={live ? setPanel : nothing}
                         backCloses={live && (props.focused ?? true)}

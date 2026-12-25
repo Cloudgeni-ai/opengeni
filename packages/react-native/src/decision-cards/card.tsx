@@ -7,6 +7,8 @@ import {
   DECISION_CARD_SWIPE_ANSWERS,
   DECISION_CARD_SWIPE_NAME_GONE,
   decisionCardSwipeAnswer,
+  type DecisionCardFill,
+  type DecisionCardFilled,
   type DecisionCardWay,
 } from "@opengeni/react/decision-cards-model";
 import { answeredOnCard, type RequestMove } from "@opengeni/react/decision-card-open-request";
@@ -34,8 +36,10 @@ import {
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
   Easing,
+  measure,
   ReduceMotion,
   runOnJS,
+  useAnimatedRef,
   useAnimatedStyle,
   useSharedValue,
   withTiming,
@@ -47,6 +51,7 @@ import {
   DecisionCardBody,
   DecisionCardTop,
   DecisionCardWho,
+  type DecisionCardHold,
   type OpenDecisionCardPicture,
 } from "./body";
 import { InPlace, InPlaceProvider, useStandsStill } from "./in-place";
@@ -154,6 +159,9 @@ export type DecisionCardViewProps = {
   onReady: () => void;
   choiceId: string | null;
   onPick: (choiceId: string) => void;
+  /** What the controls in its own HTML say; null until that is drawn. */
+  fill: DecisionCardFill | null;
+  onFill: (filled: DecisionCardFilled | null) => void;
   onOpenPicture: OpenDecisionCardPicture;
   onPictureUrl: (fileId: string, url: string) => void;
   /** Where a screen reader goes when the card comes up. */
@@ -296,6 +304,10 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   const held = useSharedValue(0);
   const answers = useSharedValue(false);
   const live = mode === "current" && props.swipes;
+  /** The controls in its own HTML that a finger works by moving, and where that HTML is. */
+  const holds = useSharedValue<readonly DecisionCardHold[]>([]);
+  const frame = useAnimatedRef<View>();
+  const drawn = card.html !== null && card.html !== undefined;
   const right = yes !== null;
   const left = no !== null;
   const pan = useMemo(() => {
@@ -308,7 +320,23 @@ export function DecisionCardView(props: DecisionCardViewProps) {
       "worklet";
       return held.value + absoluteX - from.value - heading.value * SWIPE_SLOP;
     };
-    return Gesture.Pan()
+    const gesture = Gesture.Pan();
+    if (drawn) {
+      gesture.onTouchesDown((event, manager) => {
+        "worklet";
+        const touch = event.allTouches[0];
+        if (!touch || holds.value.length === 0) return;
+        const at = measure(frame);
+        if (!at) return;
+        const left = touch.absoluteX - at.pageX;
+        const top = touch.absoluteY - at.pageY;
+        const held = holds.value.some(
+          (hold) => left >= hold[0] && top >= hold[1] && left <= hold[2] && top <= hold[3],
+        );
+        if (held) manager.fail();
+      });
+    }
+    return gesture
       .enabled(live)
       .maxPointers(1)
       .hitSlop({ left: -EDGE_ON_CARD })
@@ -360,7 +388,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
       });
     // The shared values never change.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
-  }, [answer, calm, hold, left, live, right, setAnswers]);
+  }, [answer, calm, drawn, hold, left, live, right, setAnswers]);
 
   // More text below the fold draws a line above the buttons.
   const { more, onContentSizeChange, onLayout, onScroll } = useMoreBelow();
@@ -455,6 +483,12 @@ export function DecisionCardView(props: DecisionCardViewProps) {
                       viewHeight={viewHeight}
                       choiceId={props.choiceId}
                       onPick={props.onPick}
+                      fill={props.fill}
+                      onFill={props.onFill}
+                      onHolds={(now) => {
+                        holds.value = now;
+                      }}
+                      frameRef={frame}
                       onOpenPicture={props.onOpenPicture}
                       onPictureUrl={props.onPictureUrl}
                       titleRef={props.titleRef}

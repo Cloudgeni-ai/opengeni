@@ -7,8 +7,10 @@ import {
   decisionCardMonth,
   decisionCardNo,
   decisionCardTime,
+  decisionCardHeldBack,
   decisionCardYes,
   type DecisionCardAwayOption,
+  type DecisionCardFill,
   type DecisionCardMove,
 } from "@opengeni/react/decision-cards-model";
 import {
@@ -172,6 +174,8 @@ export type DecisionCardFooterProps = {
   card: DecisionCard;
   /** The choice picked on the card, when it has choices. */
   choiceId: string | null;
+  /** What the controls in its own HTML say; null until that is drawn. */
+  fill: DecisionCardFill | null;
   panel: DecisionCardPanel;
   onPanel: (panel: DecisionCardPanel) => void;
   /** Android's Back closes the open panel. */
@@ -347,22 +351,56 @@ function InChat({ card, onPanel }: DecisionCardFooterProps) {
   );
 }
 
-function Buttons(props: DecisionCardFooterProps) {
-  const { card, choiceId, onLeave, onMove, onPanel, text, voice } = props;
+/** What the card's own controls say, so the person sees what a yes takes along. */
+function GoesWith({ button, fill }: { button: string; fill: DecisionCardFill | null }) {
   const t = useOpenGeniText();
-  const yes = decisionCardYes(card, choiceId, t);
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  const problem = fill?.failed ? null : fill?.problem;
+  const said = fill?.failed ? "" : (fill?.said ?? "");
+  if (!problem && !said) return null;
+  return (
+    <Text
+      accessibilityLiveRegion="polite"
+      numberOfLines={3}
+      style={{
+        ...fontStyle(theme),
+        paddingHorizontal: 4,
+        fontSize: 14,
+        lineHeight: 19,
+        color: problem ? c.danger : c.fg,
+      }}
+    >
+      {problem ? (
+        problem
+      ) : (
+        <>
+          <Text style={{ color: c["fg-muted"] }}>{t("decisionCards.goesWith", { button })} </Text>
+          {said}
+        </>
+      )}
+    </Text>
+  );
+}
+
+function Buttons(props: DecisionCardFooterProps) {
+  const { card, choiceId, fill, onLeave, onMove, onPanel, text, voice } = props;
+  const t = useOpenGeniText();
+  const yes = decisionCardYes(card, choiceId, t, decisionCardHeldBack(card, fill));
   const no = decisionCardNo(card);
   // Halves while both labels fit in one; a longer one takes the room it needs.
   const long = Math.max(yes.label.length, no?.label.length ?? 0) > HALF_FITS;
   const half: ViewStyle = { flexGrow: 1, flexBasis: long ? "auto" : "45%" };
   return (
     <View style={{ gap: 10 }}>
+      {card.html ? <GoesWith button={yes.label} fill={fill} /> : null}
       <View style={LINE}>
         {no ? <CardButton label={no.label} onPress={() => onMove(no.move)} style={half} /> : null}
         <CardButton
           primary
           label={yes.label}
-          disabled={yes.move === null}
+          // Not dimmed for the moment before the card's own HTML is here.
+          disabled={yes.move === null && (!card.html || fill !== null)}
           onPress={() => {
             if (yes.move) onMove(yes.move);
           }}
