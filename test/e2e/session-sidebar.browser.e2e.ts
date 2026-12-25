@@ -1814,7 +1814,7 @@ async function openRowActions() {
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
 }
 
-test("every row shows Pin and Archive over its time on hover or focus, without moving", async () => {
+test("every row shows Pin and Archive (or Hide) over its time on hover or focus, without moving", async () => {
   await openRowActions();
   const targets = [
     {
@@ -1831,7 +1831,7 @@ test("every row shows Pin and Archive over its time on hover or focus, without m
     {
       box: siteRowBox(usageSiteId),
       actions: siteRowBox(usageSiteId).locator("[data-site-quick-actions]"),
-      names: ["Pin app", "Archive app"],
+      names: ["Pin chats: Opengeni usage", "Hide chats: Opengeni usage"],
     },
   ];
   for (const row of targets) {
@@ -1857,8 +1857,10 @@ test("every row shows Pin and Archive over its time on hover or focus, without m
   }
 
   // Tooltips name each action.
-  await siteRowBox(usageSiteId).getByRole("button", { name: "Pin app", exact: true }).hover();
-  expect((await page.getByRole("tooltip").first().innerText()).trim()).toBe("Pin");
+  await siteRowBox(usageSiteId)
+    .getByRole("button", { name: "Pin chats: Opengeni usage", exact: true })
+    .hover();
+  expect((await page.getByRole("tooltip").first().innerText()).trim()).toBe("Pin chats");
   await capture("row-actions-site-hover");
 
   // Keyboard: focus alone reveals them, and Tab reaches each one.
@@ -1871,19 +1873,21 @@ test("every row shows Pin and Archive over its time on hover or focus, without m
   );
   await page.keyboard.press("Tab");
   expect(await page.evaluate(() => document.activeElement?.getAttribute("aria-label"))).toBe(
-    "Pin app",
+    "Pin chats: Opengeni usage",
   );
   await page.keyboard.press("Tab");
   expect(await page.evaluate(() => document.activeElement?.getAttribute("aria-label"))).toBe(
-    "Archive app",
+    "Hide chats: Opengeni usage",
   );
 }, 30_000);
 
-test("Pin moves a Site row and a spawned row into Pinned and back", async () => {
+test("Pin moves an app's chats and a spawned row into Pinned and back", async () => {
   await openRowActions();
   const pinned = () => group("Pinned");
   await siteRowBox(usageSiteId).hover();
-  await siteRowBox(usageSiteId).getByRole("button", { name: "Pin app", exact: true }).click();
+  await siteRowBox(usageSiteId)
+    .getByRole("button", { name: "Pin chats: Opengeni usage", exact: true })
+    .click();
   await pinned()
     .getByRole("link", { name: /^Open Opengeni usage\. App\. Pinned/u })
     .waitFor();
@@ -1892,7 +1896,7 @@ test("Pin moves a Site row and a spawned row into Pinned and back", async () => 
     window.sessionSidebarQa.siteSidebarCalls.some((call) => call.pinned === true),
   );
   // The toggle names its next action instead of also announcing a state.
-  const unpin = pinned().getByRole("button", { name: "Unpin app", exact: true });
+  const unpin = pinned().getByRole("button", { name: "Unpin chats: Opengeni usage", exact: true });
   expect(await unpin.getAttribute("aria-pressed")).toBeNull();
 
   // A spawned chat is pinned as its own shortcut, by keyboard.
@@ -1912,12 +1916,16 @@ test("Pin moves a Site row and a spawned row into Pinned and back", async () => 
     .waitFor();
 }, 30_000);
 
-test("Archive hides a Site row for this person with Undo; a spawned row archives its workstream", async () => {
+test("Hide chats hides an app's row for this person with Undo; a spawned row archives its workstream", async () => {
   await openRowActions();
   await siteRowBox(usageSiteId).hover();
-  await siteRowBox(usageSiteId).getByRole("button", { name: "Archive app", exact: true }).click();
-  await page.getByText("App archived", { exact: true }).waitFor();
-  await page.getByText("Hidden from your sidebar only.", { exact: true }).waitFor();
+  await siteRowBox(usageSiteId)
+    .getByRole("button", { name: "Hide chats: Opengeni usage", exact: true })
+    .click();
+  await page.getByText("Chats hidden", { exact: true }).waitFor();
+  await page
+    .getByText("Only from your own list. Opening Opengeni usage shows them again.", { exact: true })
+    .waitFor();
   expect(await siteRow("Opengeni usage").count()).toBe(0);
   // Its conversations leave with it.
   expect(await railConversation("Time filters across all graphs").count()).toBe(0);
@@ -1930,10 +1938,10 @@ test("Archive hides a Site row for this person with Undo; a spawned row archives
     ),
   ).toEqual([true, false]);
 
-  // Archiving from the right-click menu hands focus to the next row, not <body>.
+  // Hiding from the right-click menu hands focus to the next row, not <body>.
   await siteRowBox(usageSiteId).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Archive", exact: true }).click();
-  await page.getByText("App archived", { exact: true }).waitFor();
+  await page.getByRole("menuitem", { name: "Hide chats", exact: true }).click();
+  await page.getByText("Chats hidden", { exact: true }).waitFor();
   await page.waitForFunction((siteId) => {
     const active = document.activeElement;
     return Boolean(
@@ -1998,10 +2006,10 @@ test("a Site row moves to another project or Default like a chat row, by menu or
   expect(await menu.getByRole("menuitem").allInnerTexts()).toEqual([
     "Copy link",
     "Copy title",
-    "Pin",
+    "Pin in list",
     "Duplicate",
     "App details",
-    "Archive",
+    "Hide from list",
     "Default",
     "Website redesign",
     "Bugfixes",
@@ -2066,14 +2074,14 @@ test("a Site row moves to another project or Default like a chat row, by menu or
   expect(await siteInProject("Bugfixes", pricingSiteId).count()).toBe(0);
 }, 30_000);
 
-test("right-click and the touch overflow menu offer Pin, Archive and Move on every row", async () => {
+test("right-click and the touch overflow menu offer Pin, Archive or Hide, and Move on every row", async () => {
   await openRowActions();
   for (const target of [
-    { row: siteRowBox(usageSiteId), archive: "Archive" },
-    { row: sessionRowBox(childId), archive: "Archive workstream" },
+    { row: siteRowBox(usageSiteId), pin: "Pin chats", archive: "Hide chats" },
+    { row: sessionRowBox(childId), pin: "Pin", archive: "Archive workstream" },
   ]) {
     await target.row.locator("a").first().click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Pin", exact: true }).waitFor();
+    await page.getByRole("menuitem", { name: target.pin, exact: true }).waitFor();
     await page.getByRole("menuitem", { name: target.archive, exact: true }).waitFor();
     await page.keyboard.press("Escape");
   }
@@ -2088,8 +2096,8 @@ test("right-click and the touch overflow menu offer Pin, Archive and Move on eve
     await row.waitFor();
     expect(await row.locator("[data-site-quick-actions]").isVisible()).toBe(false);
     await row.getByRole("button", { name: "Actions for Opengeni usage", exact: true }).click();
-    await touchPage.getByRole("menuitem", { name: "Pin", exact: true }).waitFor();
-    await touchPage.getByRole("menuitem", { name: "Archive", exact: true }).waitFor();
+    await touchPage.getByRole("menuitem", { name: "Pin chats", exact: true }).waitFor();
+    await touchPage.getByRole("menuitem", { name: "Hide chats", exact: true }).waitFor();
     // And the same Move to project list as a chat row's.
     await touchPage.getByRole("menu").getByText("Move to project", { exact: true }).waitFor();
     expect(
