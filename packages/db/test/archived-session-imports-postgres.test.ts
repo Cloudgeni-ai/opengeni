@@ -243,7 +243,7 @@ describe("archived import PostgreSQL persistence", () => {
           appPassword: new URL(shared.appUrl).password,
           rlsStrategy: "force",
         }),
-      ).rejects.toThrow("scheduled_variable_set_expected_generation_for_attempt");
+      ).rejects.toThrow("knowledge_entry_confirm_legacy");
       await provisionRoles(shared.adminUrl, {
         appRole: "opengeni_app",
         appPassword: new URL(shared.appUrl).password,

@@ -45,9 +45,9 @@ realTest("the restricted inspector observes the contracted retired schema", asyn
   expect(posture.tables.some((table) => table.name === "github_webhook_delivery_states")).toBe(
     true,
   );
-  // So are the tables of the first Knowledge store.
+  // Migration 2153 dropped the tables of the first Knowledge store.
   const names = new Set(posture.tables.map((table) => table.name));
-  expect(RETIRING_FEATURE_TABLES.scopedKnowledge.filter((name) => !names.has(name))).toEqual([]);
+  expect(RETIRING_FEATURE_TABLES.scopedKnowledge.filter((name) => names.has(name))).toEqual([]);
 });
 
 realTest(
@@ -154,15 +154,6 @@ realTest(
         name.includes("variable_set"),
       )) {
         await owned.admin.unsafe(`DROP FUNCTION IF EXISTS ${signature} CASCADE`);
-      }
-      await owned.admin.unsafe(
-        `DROP TABLE ${RETIRING_FEATURE_TABLES.scopedKnowledge.join(", ")} CASCADE`,
-      );
-      await expect(
-        assertRuntimeDatabasePosture(runtime.db, { rlsStrategy: "force" }),
-      ).rejects.toThrow("knowledge_source_sync_lock_authority");
-      for (const signature of RETIRING_SCOPED_KNOWLEDGE_ROUTINES) {
-        await owned.admin.unsafe(`DROP FUNCTION ${signature}`);
       }
       await provisionRoles(owned.adminUrl, { appPassword: owned.appPassword });
       await assertRuntimeDatabasePosture(runtime.db, { rlsStrategy: "force" });

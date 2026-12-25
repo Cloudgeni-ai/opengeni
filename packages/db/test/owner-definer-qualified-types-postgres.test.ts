@@ -6,6 +6,7 @@ import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
+import { droppedWithFirstKnowledgeStore } from "./fixtures/first-knowledge-store";
 
 // Until 1931_owner_routines_catalog_path_temp_last, 27 owner routines kept
 // exactly `search_path=pg_catalog` for older readiness, so PostgreSQL still
@@ -50,10 +51,11 @@ const CATALOG_ONLY: ReadonlySet<string> = new Set(
       .matchAll(/'([^']+)'/g),
   ].map((match) => match[1]!.replace("{{schema}}.", "<data>.")),
 );
-// (routine, original, replacement, count) rows from the migration.
-const EDITS = [...MIGRATION.matchAll(/^ {4}\['([^']+)', '([^']+)', '([^']+)', '(\d+)'\],?$/gm)].map(
-  (match) => ({ signature: match[1]!, original: match[2]!, replacement: match[3]! }),
-);
+// (routine, original, replacement, count) rows from the migration, for the
+// routines that still exist.
+const EDITS = [...MIGRATION.matchAll(/^ {4}\['([^']+)', '([^']+)', '([^']+)', '(\d+)'\],?$/gm)]
+  .map((match) => ({ signature: match[1]!, original: match[2]!, replacement: match[3]! }))
+  .filter((edit) => !droppedWithFirstKnowledgeStore(edit.signature, "{{schema}}"));
 const EDITED = new Set(EDITS.map((edit) => edit.signature.replace("{{schema}}.", "<data>.")));
 // Bodies a later migration replaced as a whole. 1867's edits no longer
 // describe them, so they have no 1867-era body to restore here; the replacing
@@ -229,7 +231,7 @@ for (const schema of ["og_data", "public"]) {
         await setCatalogOnlyPaths("pg_catalog");
         const fixed = await routines();
         expect(CATALOG_ONLY.size).toBe(27);
-        expect(HELPERS.size).toBe(13);
+        expect(HELPERS.size).toBe(12);
         expect(fixed.length).toBe(CATALOG_ONLY.size + HELPERS.size);
         const calls = fixed
           .filter((routine) => routine.executable && !HELPERS.has(routine.signature))

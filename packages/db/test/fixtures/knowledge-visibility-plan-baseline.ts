@@ -1,4 +1,5 @@
 import type postgres from "postgres";
+import { installLegacyVersionVisible } from "./first-knowledge-store";
 import { historicalKnowledgeSql } from "./knowledge-historical";
 
 /** Clone the unchanged reader chain, using the exact preceding SQL graph helper. */
@@ -7,6 +8,7 @@ export async function installKnowledgeVisibilityPlanBaseline(admin: postgres.Sql
   const begin = migration.indexOf("CREATE FUNCTION knowledge_revisions_visible(");
   const end = migration.indexOf("\n$$;", begin);
   if (begin < 0 || end < begin) throw Error("Original SQL visibility helper missing");
+  await installLegacyVersionVisible(admin);
   const appRole = decodeURIComponent(new URL(appUrl).username);
   const names = ["knowledge_revisions_visible", "knowledge_revision_visible", "knowledge_entry_visible_body", "knowledge_entry_read"];
   for (const [name, signature] of [

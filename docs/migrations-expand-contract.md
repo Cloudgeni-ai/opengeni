@@ -507,8 +507,8 @@ steps (drain, roles, image pinning) in `docs/deployment.md` or a note under
 release-N inventory for the removed Variable Sets, subscription pools, first
 automation API, PR Review and resumable-transcription features, for
 migration 2011's GitHub webhook delivery state (`github_webhook_delivery_states`,
-replaced by 2023), and for the first Knowledge store (`scopedKnowledge`, unread
-since 2152). (The agents
+replaced by 2023), and for the first Knowledge store (`scopedKnowledge`, dropped
+by 2153). (The agents
 legacy drop removed `bot_templates` and `slack_agents`, and with them their
 `agentsLegacy` entry.) Readiness permits
 those tables to be absent but retains their exact ownership, grants and RLS

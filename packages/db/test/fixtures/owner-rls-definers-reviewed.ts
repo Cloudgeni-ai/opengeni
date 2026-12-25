@@ -29,8 +29,6 @@ const DYNAMIC_NAMED =
   "Its dynamic SQL only schema-qualifies tables it names in its source, none of them hidden from the owner.";
 
 export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
-  "<data>.activate_governed_learning_decision(uuid,uuid,uuid,uuid)": SCOPE,
-  "<data>.activate_human_confirmed_learning_decision(uuid,uuid,uuid,uuid,uuid)": SCOPE,
   "<data>.agent_instruction_apply(uuid,uuid,jsonb,jsonb)": TENANT,
   "<data>.agent_instruction_apply_0462_unsafe(uuid,uuid,jsonb,jsonb)": SCOPE,
   "<data>.agent_learning_manage(uuid,uuid,jsonb,jsonb)": TENANT,
@@ -47,11 +45,9 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
   "<data>.company_brain_inspect_context_receipts(uuid,uuid,text,uuid,timestamp with time zone,uuid,integer)": TENANT,
   "<data>.company_profile_get_or_create_snapshot(uuid,uuid,uuid,uuid,uuid,integer)": SCOPE,
   "<data>.complete_billing_subscription_operation(uuid,uuid,jsonb)": TENANT,
-  "<data>.confirm_remember_knowledge_claim(uuid,uuid,uuid,uuid,integer,uuid,uuid,uuid)": SCOPE,
   "<data>.connected_machine_audience_workspaces(uuid,uuid,uuid)": TENANT,
   "<data>.create_scheduled_agent_run_with_admission(uuid,uuid,uuid,uuid,bigint,text,text,text,timestamp with time zone,timestamp with time zone,jsonb)": SCOPE,
   "<data>.emit_usage_allowance_notifications(uuid,uuid,jsonb,text,timestamp with time zone,text)": INNER_CAPABILITY,
-  "<data>.evaluate_governed_learning_proposal(uuid,uuid,uuid,uuid,uuid,integer,uuid,uuid,uuid,uuid,uuid)": SCOPE,
   "<data>.expire_ended_plan_credit_periods(uuid)": TENANT,
   "<data>.expire_plan_credit_period(uuid,uuid,boolean)": TENANT,
   "<data>.fence_child_session_authority()": TENANT_WRITE,
@@ -79,7 +75,6 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
   "<data>.knowledge_entry_prepare_file(uuid,uuid,jsonb,jsonb)": TENANT,
   "<data>.knowledge_entry_read(uuid,uuid,jsonb,jsonb)": SCOPE,
   "<data>.knowledge_index_work(uuid,uuid,uuid,jsonb)": TENANT,
-  "<data>.knowledge_source_sync_lock_authority(uuid,uuid,uuid)": TENANT,
   "<data>.list_document_authority_reclassifications(uuid,uuid,text,uuid,integer,timestamp with time zone,uuid)": SCOPE,
   "<data>.list_self_user_resource_authorities(uuid)": SCOPE,
   "<data>.live_session_turn_machine_consent(uuid)": CALLER_SCOPE,
@@ -104,9 +99,6 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
   "<data>.scheduled_task_revision_authority_subject(uuid,uuid,uuid,bigint)": SCOPE,
   "<data>.scheduled_task_run_connection_authority_subject(uuid,uuid,uuid)": SCOPE,
   "<data>.scoped_compute_actor_membership(uuid,uuid)": SCOPE,
-  "<data>.scoped_knowledge_guard_acl_insert()": TENANT_WRITE,
-  "<data>.scoped_knowledge_guard_sync_insert()": TENANT_WRITE,
-  "<data>.scoped_knowledge_guard_version_insert()": TENANT_WRITE,
   "<data>.scoped_rig_json(uuid)": CALLER_SCOPE,
   "<data>.scoped_variable_set_actor_membership(uuid,uuid)": SCOPE,
   "<data>.session_usage_limit_apply_receipt(uuid,uuid,uuid,text,uuid,uuid,bigint,text,text,text)": INNER_CAPABILITY,

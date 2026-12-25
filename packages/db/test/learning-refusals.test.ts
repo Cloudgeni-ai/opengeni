@@ -109,7 +109,6 @@ describe("classifyLearningRefusal", () => {
       "Instruction learning is Off",
       "Knowledge learning is Off for this task",
       "Learning is Off; durable Skill changes are refused",
-      "governed-learning source is off",
     ]);
   });
 

@@ -9,6 +9,7 @@ import {
 import { createDb } from "../src/database";
 import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
 import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
+import { droppedWithFirstKnowledgeStore } from "./fixtures/first-knowledge-store";
 
 // A routine the migration owner owns resolves table, view and type names in
 // the calling session's temporary schema first unless its search_path lists
@@ -45,9 +46,9 @@ function catalogOnlyRoutines(schema: string): string[] {
 
 // The signatures the migration lists, with this install's schema.
 function listedRoutines(schema: string): string[] {
-  return [...MIGRATION.matchAll(/^ {4}'([^']+)',?$/gm)].map((match) =>
-    match[1]!.replaceAll("{{schema}}.", `${schema}.`),
-  );
+  return [...MIGRATION.matchAll(/^ {4}'([^']+)',?$/gm)]
+    .map((match) => match[1]!.replaceAll("{{schema}}.", `${schema}.`))
+    .filter((routine) => !droppedWithFirstKnowledgeStore(routine, schema));
 }
 
 // The routines the migration moves from exactly `pg_catalog` to `pg_catalog,
@@ -180,7 +181,8 @@ for (const schema of ["og_data", "public"]) {
       "each listed routine keeps its path with pg_temp appended, and a rerun changes nothing",
       async () => {
         const routines = listedRoutines(schema);
-        expect(routines.length).toBe(501);
+        // 501 in the migration, 16 of them dropped since.
+        expect(routines.length).toBe(485);
         expect(CATALOG_SCHEMA.size).toBe(20);
         const settings = async () => [
           ...(await database!.admin<{ routine: string; path: string | null }[]>`
@@ -249,9 +251,14 @@ for (const schema of ["og_data", "public"]) {
         try {
           await warned.unsafe(MIGRATION);
           expect(await pathOf()).toBe(`pg_temp, ${path}`);
-          expect(warnings.filter((message) => message.includes("left alone"))).toEqual([
-            expect.stringContaining("lists pg_temp other than once and last"),
-          ]);
+          const missing = /^owner routine (.+) is missing; left alone$/u;
+          expect(
+            warnings.filter(
+              (message) =>
+                message.includes("left alone") &&
+                !droppedWithFirstKnowledgeStore(missing.exec(message)?.[1] ?? "", schema),
+            ),
+          ).toEqual([expect.stringContaining("lists pg_temp other than once and last")]);
         } finally {
           await warned.end();
           await database!.admin.begin((tx) => setPath(tx, routine, path));
