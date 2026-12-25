@@ -131,6 +131,11 @@ export function NativeSkillReview({
     );
   return (
     <View style={{ gap: 8 }}>
+      {loaded.proposal.scope === "organization" ? (
+        <Text style={{ ...small, color: c["fg-muted"] }}>
+          {t("humanInputForm.savingChangesTheOrganization")}
+        </Text>
+      ) : null}
       {base === "failed" ? (
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
           <Text style={{ ...small, color: c["fg-muted"] }}>

@@ -754,6 +754,28 @@ export async function resolveSessionPermissionMode(
   return turn.kind === "confirm" ? "approvals" : "nobody_confirms";
 }
 
+/**
+ * The person who both gave this session full access and sent this turn's
+ * message themselves, or null. Narrower than `full_access` above, which also
+ * covers that person's schedules, goals and other continuations: use it where
+ * a change that reaches beyond the chat needs them present.
+ */
+export async function resolveSentTurnFullAccess(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sessionId: string; turnId: string },
+): Promise<string | null> {
+  const full = await resolveSessionAdminAuthority(db, input);
+  if (!full) return null;
+  const turn = await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) => readTurnCause(scopedDb, input),
+  );
+  return turn && sentByPerson(turn) && turnCausalPerson(turn) === full.subjectId
+    ? full.subjectId
+    : null;
+}
+
 async function resolveTurnAppActionAuthority(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string; turnId: string },

@@ -1,0 +1,18 @@
+# An agent can propose a change to an organization Skill
+
+Until now `skill_save` refused every edit to an organization Skill. It now saves one for
+a person who may manage organization Skills: at once when they sent the message
+themselves and gave the chat full access, and otherwise as a change waiting for approval.
+No system prompt text changes.
+
+- The description of `skill_save` gains one sentence before its last: "An edit to an
+  organization Skill needs a person who may manage it, and waits for their approval
+  unless they sent this message and gave the chat full access."
+- When the turn doesn't work for an owner or admin, the refusal now says: "it is an
+  organization Skill, and only the organization's owners and admins can change those;
+  this turn doesn't work for one".
+- `approveWorkspaceSkill` is no longer an app action. An agent that looks for it reads:
+  "The person approves it from its card in the chat or in Knowledge > Review."
+
+Size in o200k_base tokens: the description goes from 275 to 306, and the refusal for an
+organization Skill from 100 to 65.

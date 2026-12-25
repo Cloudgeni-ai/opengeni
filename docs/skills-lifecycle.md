@@ -150,6 +150,28 @@ silently dropping supporting files.
 
 ## Authority and receipts
 
+### An agent's change to an organization Skill
+
+`skill_save` may edit an existing organization Skill for a person who may manage
+it: a live owner or admin of the organization, checked in the database when the
+change is saved (migration 2271). It is applied at once only when that person sent
+this turn's message themselves and gave the chat full access. Otherwise, and for
+every schedule, goal or message from another agent, it is a pending revision: the
+card in the chat and Knowledge > Review show what changes, and an owner or admin
+approves or declines it. The agent carries on meanwhile. Agent learning still
+applies: Off refuses, and Review first always waits. For anyone else nothing is
+saved, and the agent is told why.
+
+Creating, moving, restoring and removing an organization Skill stay outside
+`skill_save`.
+
+An agent never approves a pending Skill, its own or another, at any scope. Its
+attempt can't call the approval, and the approve action is not offered as an app
+action. The route also refuses an agent acting as the person, and refuses it a
+restore of a revision that was only ever proposed.
+
+### Who may do what
+
 Product backends use the direct `organization-skills` API to save, edit or
 permanently remove organization Skills. Only an organization API key with
 literal `account:admin`, `workspace:read`, and all shared workspaces in scope
@@ -191,8 +213,8 @@ Those operations are not silently attributed to an initiating human.
 
 Agent claims must come from the live host attempt, never the tool arguments.
 The database binds account, workspace, session, active turn, active attempt,
-execution generation, state, and interruptions. Agent writes are workspace-only
-and attributed to `service:skill-attempt:<attempt id>`; no human impersonation,
+execution generation, state, and interruptions. Agent writes are
+attributed to `service:skill-attempt:<attempt id>`; no human impersonation,
 Knowledge evidence, or confidence score is involved. All workspace agents share
 the same Skill management authority; there is no per-agent or per-Skill ACL.
 

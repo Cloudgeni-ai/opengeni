@@ -78,6 +78,7 @@ export const LEARNING_REFUSAL_MESSAGES: ReadonlyMap<string, LearningRefusalClass
   ["Skill outside accepted learning scope", NOT_PERMITTED],
   ["Skill scope is not available to this chat", NOT_PERMITTED],
   ["Skill is outside authorized scope", NOT_PERMITTED],
+  ["Organization Skill changes require organization administration", NOT_PERMITTED],
   ["Skill lifecycle actor is not authorized", NOT_PERMITTED],
   ["Skill confirming human no longer has workspace authority", NOT_PERMITTED],
   ["Permanent removal does not manage organization Skills", NOT_PERMITTED],

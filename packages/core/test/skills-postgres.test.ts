@@ -2591,6 +2591,47 @@ describe("one chat Skill confirmation", () => {
     expect(after).toEqual(before);
   });
 
+  test("confirming an organization Skill change in chat needs a current owner or admin", async () => {
+    if (!client || !shared) return;
+    const f = await fixture("suggest");
+    const subjectId = f.human.actor.subjectId;
+    const [own] = await shared.admin<{ id: string }[]>`
+      insert into workspaces (account_id, name) values (${f.context.accountId}, 'Own') returning id`;
+    await shared.admin`insert into organization_memberships
+      (account_id, subject_id, role, status, personal_workspace_id)
+      values (${f.context.accountId}, ${subjectId}, 'owner', 'active', ${own!.id})`;
+    const saved = await saveSkill(client.db, {
+      ...f.input,
+      ...f.human,
+      operationId: crypto.randomUUID(),
+      scope: "organization",
+    });
+    const pending = await saveSkill(client.db, {
+      ...f.input,
+      ...f.agent,
+      operationId: crypto.randomUUID(),
+      skillId: saved.skillId,
+      expectedRevisionId: saved.revisionId,
+      files: [{ path: "SKILL.md", content: skillMarkdown("Changed by an agent") }],
+    });
+    expect(pending.outcome).toBe("pending");
+    const requestId = await answeredSkillInput(f, pending.skillReview!);
+    const confirm = () =>
+      confirmSkillHumanResponse(client!.db, { ...f.context, subjectId, requestId });
+    const setRole = (role: string) => shared!.admin`update organization_memberships
+      set role = ${role} where account_id = ${f.context.accountId} and subject_id = ${subjectId}`;
+    await setRole("member");
+    await expect(confirm()).rejects.toMatchObject({ code: "forbidden" });
+    expect((await readSkill(client.db, f.context, saved.skillId))?.activeRevisionId).toBe(
+      saved.revisionId,
+    );
+    await setRole("admin");
+    expect(await confirm()).toMatchObject({ outcome: "applied" });
+    expect((await readSkill(client.db, f.context, saved.skillId))?.activeRevisionId).toBe(
+      pending.revisionId,
+    );
+  });
+
   test("in a Personal workspace the owner confirms their chat's workspace Skill removal in chat", async () => {
     if (!client || !shared) return;
     const f = await fixture("suggest", true);

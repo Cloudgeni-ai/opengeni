@@ -229,6 +229,12 @@ export const ACTION_CATALOG_BROWSER_ONLY: ReadonlyArray<{
     reason:
       "deleting a published file removes its stored copy for good, so a person does it in Artifacts",
   },
+  {
+    pattern: /^POST \/v1\/workspaces\/:workspaceId\/skills\/content\/:skillId\/approve$/,
+    reason:
+      "a Skill change waits so that the person can look at it first, and an agent can't approve its own",
+    agentAlternative: "The person approves it from its card in the chat or in Knowledge > Review.",
+  },
 ];
 
 export function actionCatalogBrowserOnlyRule(

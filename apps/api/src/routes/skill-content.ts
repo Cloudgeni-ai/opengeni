@@ -16,6 +16,7 @@ import {
 import {
   getSessionForSubject,
   readSkillRemovalScope,
+  skillRevisionWasActive,
   updateOrganizationSkillReach,
   ownPrivateSubject,
 } from "@opengeni/db";
@@ -40,6 +41,7 @@ import {
 import { applySkillFileChanges, buildPortableSkillArtifact } from "@opengeni/runtime/skill-library";
 import { authorizePreferenceRegistryScopeMutation } from "./preference-registry";
 import { parseRequestBody, parseRequestQuery } from "../http/request-body";
+import { disconnectAuditActor } from "../http/disconnect-audit-actor";
 
 /**
  * Workspace Skills are shared team procedures: any collaborator who can manage
@@ -281,6 +283,27 @@ export function registerSkillContentRoutes(app: Hono, deps: ApiRouteDeps): void 
           : null);
       if (!scope) throw new HTTPException(404, { message: "Skill not found" });
       authorizeSkillScopeMutation(access, scope);
+      // An agent acting as the person may bring back a version that was in use,
+      // never put a proposed one in use: that approval is the person's own.
+      if (
+        operation !== "reject" &&
+        disconnectAuditActor(c, access.grant).source === "agent" &&
+        (operation === "approve" ||
+          !(await skillRevisionWasActive(
+            deps.db,
+            {
+              accountId: access.grant.accountId,
+              workspaceId,
+              subjectId: ownPrivateSubject(access.grant.subjectId),
+            },
+            skillId,
+            request.revisionId,
+          )))
+      )
+        throw new HTTPException(403, {
+          message:
+            "An agent can't approve a Skill change. The person approves it from its card in the chat or in Knowledge > Review.",
+        });
       const apply =
         operation === "approve"
           ? approveSkill

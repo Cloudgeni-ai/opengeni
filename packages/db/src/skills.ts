@@ -13,6 +13,7 @@ import type {
 import { privateSubjectFromRow, privateSubjectSql, type PrivateSubjectId } from "./private-subject";
 import { rawRows, withWorkspaceRls, withWorkspaceSubjectRls, type Database } from "./database";
 import { listSharedWorkspaceIdsForAccount } from "./organization-shared-workspaces";
+import { resolveSentTurnFullAccess } from "./session-admin-access";
 
 /** The existing portable artifact framing; never substitutes for a historical content hash. */
 export function skillFilesContentHash(files: readonly SkillFile[]): string {
@@ -74,14 +75,46 @@ function skillLifecycleRefusal(error: unknown): SkillLifecycleRefusedError | nul
   return null;
 }
 
+/**
+ * Whose full access an agent's save of an organization Skill runs with; the
+ * lifecycle applies the change at once for them and otherwise leaves it
+ * waiting for approval. Null for every other write.
+ */
+async function organizationSkillFullAccess(
+  db: Database,
+  context: SkillWriteContext,
+  request: Record<string, unknown>,
+): Promise<string | null> {
+  if (context.actor.kind !== "agent" || request.operation !== "save" || !request.expectedRevisionId)
+    return null;
+  const [head] = await withWorkspaceRls(db, context.workspaceId, (tx) =>
+    rawRows<{ scope: string }>(
+      tx,
+      sql`SELECT scope FROM preference_registry_preferences
+        WHERE account_id=${context.accountId}::uuid AND id=${request.skillId as string}::uuid`,
+    ),
+  );
+  if (head?.scope !== "organization") return null;
+  return await resolveSentTurnFullAccess(db, {
+    accountId: context.accountId,
+    workspaceId: context.workspaceId,
+    sessionId: context.actor.sessionId,
+    turnId: context.actor.turnId,
+  });
+}
+
 /** HTTP authorization must precede this boundary. Agent claims are host-bound, not model input. */
 export async function applySkillLifecycle(
   db: Database,
   context: SkillWriteContext,
   request: Record<string, unknown>,
 ): Promise<SkillWriteReceipt> {
+  const fullAccess = await organizationSkillFullAccess(db, context, request);
   const run = async (tx: Database) => {
     let person: PrivateSubjectId | null = null;
+    await tx.execute(
+      sql`SELECT set_config('opengeni.skill_full_access_subject', ${fullAccess ?? ""}, true)`,
+    );
     if (context.actor.kind !== "agent") {
       await tx.execute(
         sql`SELECT set_config('opengeni.principal_kind', ${context.actor.principalKind}, true)`,
@@ -191,6 +224,27 @@ export type SkillReadContext = {
   /** The person whose personal Skills are visible too; without one, only shared Skills are. */
   subjectId?: PrivateSubjectId;
 };
+
+/** Whether this exact revision was ever in use, as opposed to only proposed. */
+export async function skillRevisionWasActive(
+  db: Database,
+  context: SkillReadContext,
+  skillId: string,
+  revisionId: string,
+): Promise<boolean> {
+  const run = async (tx: Database) => {
+    const [row] = await rawRows<{ used: boolean }>(
+      tx,
+      sql`SELECT EXISTS(SELECT 1 FROM preference_registry_events
+        WHERE account_id=${context.accountId}::uuid AND preference_id=${skillId}::uuid
+          AND new_revision_id=${revisionId}::uuid AND type IN ('activated','corrected')) AS used`,
+    );
+    return row!.used;
+  };
+  return context.subjectId
+    ? withWorkspaceSubjectRls(db, context.workspaceId, context.subjectId, run)
+    : withWorkspaceRls(db, context.workspaceId, run);
+}
 
 /** Scope only, for authorizing an exact human deletion retry after the head is gone.
  * The lifecycle still verifies the complete request fingerprint before replay.

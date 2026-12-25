@@ -76,6 +76,8 @@ async function skillSaveFixture(
     /** Whether a verified person started the chat's turn (true by default). */
     person?: boolean;
     surface?: "site" | "web";
+    /** The person's role in the organization, when it matters. */
+    organizationRole?: "owner" | "member";
     /** False where the deployment turned public Skill search and import off. */
     publicSkillSources?: boolean;
   },
@@ -107,6 +109,13 @@ async function skillSaveFixture(
       review: true,
     },
   };
+  if (input.organizationRole) {
+    const [personal] = await shared!.admin<{ id: string }[]>`
+      insert into workspaces (account_id, name) values (${accountId}, 'Own') returning id`;
+    await shared!.admin`insert into organization_memberships
+      (account_id, subject_id, role, status, personal_workspace_id)
+      values (${accountId}, ${subjectId}, ${input.organizationRole}, 'active', ${personal!.id})`;
+  }
   // Settings saved before the chat's turn is accepted govern that turn.
   if (input.modes?.workspace) await setSkillsMode(db, human, "workspace", input.modes.workspace);
   if (input.modes?.personal) await setSkillsMode(db, human, "personal", input.modes.personal);
@@ -268,6 +277,36 @@ describe("skill_save refusals", () => {
     // Somebody's existing personal Skill can't even be read here to edit it.
     await expect(fixture.editNotes()).rejects.toThrow("Skill edit base is unavailable.");
     expect((await fixture.readNotes())?.revisionId).toBe(fixture.saved.revisionId);
+  }, 120_000);
+
+  test("an organization Skill waits for its owner's approval, and is refused for a member", async () => {
+    if (!app || !shared) return;
+    for (const role of ["owner", "member"] as const) {
+      const fixture = await skillSaveFixture(app.db, {
+        skillScope: "organization",
+        learning: "workspace",
+        organizationRole: role,
+        modes: { personal: "automatic", workspace: "automatic" },
+      });
+      const result = await fixture.editNotes();
+      expect((await fixture.readNotes())?.revisionId).toBe(fixture.saved.revisionId);
+      if (role === "owner") {
+        expect(result.isError, JSON.stringify(result.content)).toBe(false);
+        expect(result.structuredContent.outcome).toBe("pending");
+        continue;
+      }
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent.error?.code).toBe("skill_change_refused");
+      const text = result.content.map((part) => part.text).join("\n");
+      expect(text).toContain("only the organization's owners and admins can change those");
+      expect(text).not.toContain("Failed query");
+      expect(text).not.toContain(fixture.privateText);
+      expect(result._meta?.[LEARNING_REFUSAL_META_KEY]).toEqual({
+        destination: "skill",
+        reason: "not_permitted",
+        skillId: fixture.skillId,
+      });
+    }
   }, 120_000);
 
   test("a workspace Skill the workspace has Off for Skills is reported as not saved from a personal chat", async () => {
