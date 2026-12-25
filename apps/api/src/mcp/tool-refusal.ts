@@ -2,6 +2,8 @@ import {
   type AccessGrant,
   FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY,
   type Permission,
+  type SecretReferenceError,
+  type SecretReferenceFailureCode,
   VAULT_ERROR_HTTP_STATUS,
   type VaultErrorCode,
 } from "@opengeni/contracts";
@@ -74,6 +76,31 @@ export function isVaultRefusalCode(code: VaultErrorCode): boolean {
 }
 
 /**
+ * Secret-reference failures where the vault isn't serving. Every other code
+ * is about the reference or its use, so the call was refused.
+ */
+const SECRET_PROVIDER_FAILURE_CODES: ReadonlySet<SecretReferenceFailureCode> = new Set([
+  "provider_unavailable",
+  "provider_rate_limited",
+  "provider_auth_expired",
+]);
+
+/**
+ * Whether a call was refused because of its secret references. A turn that
+ * has used its own allowance of vault requests (`attemptLimit`) is refused; a
+ * vault that is down, limits requests itself or needs signing in is a failure.
+ */
+export function isSecretReferenceRefusal(error: SecretReferenceError): boolean {
+  return (
+    error.failures.length > 0 &&
+    error.failures.every(
+      (failure) =>
+        failure.attemptLimit !== undefined || !SECRET_PROVIDER_FAILURE_CODES.has(failure.code),
+    )
+  );
+}
+
+/**
  * Typed refusals from the shared session-control and authorization code: a
  * reused operation key, a concurrent change to what the call depends on (such
  * as a goal's objective revision), a caller whose turn is stale or that may
@@ -134,4 +161,29 @@ export function toolRefusalResult(error: Error) {
     content: [{ type: "text" as const, text: error.message }],
     isError: true as const,
   });
+}
+
+/**
+ * App error codes that refuse the call. A conflict, an SQL error, an
+ * unavailable service or a tool that failed is not among them.
+ */
+const APP_REFUSAL_CODES: ReadonlySet<string> = new Set([
+  "validation",
+  "not_found",
+  "forbidden",
+  "quota_exceeded",
+  "rate_limited",
+]);
+
+/** The error result of the app tools, marked when the code is a refusal. */
+export function appToolErrorResult(error: { code: string; message: string; details: unknown }) {
+  const envelope = {
+    error: { code: error.code, message: error.message, details: error.details },
+  };
+  const result = {
+    content: [{ type: "text" as const, text: JSON.stringify(envelope, null, 2) }],
+    structuredContent: envelope,
+    isError: true as const,
+  };
+  return APP_REFUSAL_CODES.has(error.code) ? markToolRefusal(result) : result;
 }

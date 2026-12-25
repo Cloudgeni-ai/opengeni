@@ -16,7 +16,9 @@ import {
   isCustomerManagedMetricProvider,
 } from "@opengeni/observability";
 import {
+  MCP_TOOL_CHAT_GROUPS,
   MCP_TOOL_METRIC_EXTERNAL_LABEL,
+  MCP_TOOL_SERVER_GROUPS,
   type RuntimeMetricsHooks,
   SANDBOX_OPERATION_PURPOSES,
   SELFHOSTED_INFRASTRUCTURE_FAULT_CLASSES,
@@ -26,9 +28,14 @@ import {
   WORKSPACE_CAPTURE_SKIP_REASONS,
   isMcpToolMetricLabel,
   mcpServerOriginLabel,
+  mcpToolCallGroupResult,
 } from "@opengeni/runtime";
 import { completedOperationSpan } from "./values";
-import { MCP_LIFECYCLE_OPERATIONS_METRIC, MCP_TOOL_CALLS_METRIC } from "./worker-outcomes";
+import {
+  MCP_LIFECYCLE_OPERATIONS_METRIC,
+  MCP_TOOL_CALL_GROUPS_METRIC,
+  MCP_TOOL_CALLS_METRIC,
+} from "./worker-outcomes";
 
 /** Logger plus the closed-label subscription-termination and recovery counters and cluster gauge for NATS connections. */
 export function observabilityEventBusOptions(
@@ -285,7 +292,7 @@ export function runtimeMetricsHooksForObservability(
         });
       }
     },
-    onMcpToolCall: ({ outcome, tool, durationSeconds, origin }) => {
+    onMcpToolCall: ({ outcome, tool, durationSeconds, origin, groups }) => {
       // Re-check the closed label set at the export boundary so a caller can
       // never turn a raw user-defined tool name into a metric series.
       const safeTool = isMcpToolMetricLabel(tool) ? tool : MCP_TOOL_METRIC_EXTERNAL_LABEL;
@@ -299,6 +306,19 @@ export function runtimeMetricsHooksForObservability(
         ...MCP_TOOL_CALLS_METRIC,
         labels: { outcome, tool: safeTool, origin: safeOrigin },
       });
+      const result = mcpToolCallGroupResult(outcome);
+      if (
+        groups &&
+        result &&
+        safeOrigin === "platform" &&
+        MCP_TOOL_SERVER_GROUPS.includes(groups.server) &&
+        MCP_TOOL_CHAT_GROUPS.includes(groups.chat)
+      ) {
+        observability.incrementCounter({
+          ...MCP_TOOL_CALL_GROUPS_METRIC,
+          labels: { server_group: groups.server, chat_group: groups.chat, result },
+        });
+      }
       observability.observeHistogram({
         name: "opengeni_mcp_tool_call_duration_seconds",
         help: "MCP tool-call duration in seconds by bounded structural outcome, first-party tool (other tools are 'external') and server origin (platform or customer).",

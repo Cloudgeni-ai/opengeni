@@ -771,9 +771,10 @@ the credential; its tool calls (including ones that need a sign-in) are
 `customer`.
 It is attribution only and never changes retries, copy, approvals or access.
 
-`OpenGeniMcpStrictConnectFailed` (critical), `OpenGeniMcpBestEffortConnectFailureRatio`
-and `OpenGeniMcpToolFailureRatio` select `origin!="customer"`, so series from
-older workers without the label still count as ours during a rolling update.
+`OpenGeniMcpStrictConnectFailed` (critical) and `OpenGeniMcpBestEffortConnectFailureRatio`
+select `origin!="customer"`, so series from older workers without the label
+still count as ours during a rolling update. `OpenGeniMcpToolFailureRatio` and
+`OpenGeniMcpToolServerFailing` read a metric that counts only `platform` calls.
 `OpenGeniCustomerMcpStrictConnectFailed` is a warning for a customer's required
 server failing at least three connects within 15 minutes for five minutes.
 `OpenGeniCustomerMcpConnectFailureRatioHigh` and
@@ -788,6 +789,40 @@ vendor can confirm what happened there. Deployment operators can tag a server
 in `OPENGENI_MCP_SERVERS` with `origin: "customer"` when it is a customer's.
 `OpenGeniMcpCloseFailed` stays on every
 origin: a leaked connection holds our resources whoever runs the server.
+
+### One looping chat or a tool-server outage
+
+A share of all tool calls can't tell the two apart: one chat calling a tool in
+a loop can fail more often than every other chat together, while the outage of
+a server few chats use disappears among all other calls. So the worker also
+counts each `platform` call that worked or failed in
+`opengeni_mcp_tool_calls_by_group_total{server_group,chat_group,result}`:
+
+- `chat_group` is `00` to `15`, a hash of the chat's ID. A chat has the same
+  group on every worker, so all its calls stay in one group.
+- `server_group` is `opengeni` for Opengeni's own server and `external-00` to
+  `external-15`, a hash of the host, for the others.
+- `result` is `ok` or `failed`. Refused (`rejected`) and cancelled calls say
+  nothing about the server and aren't counted.
+
+The labels name nobody, and there are always 544 series per worker, all of
+them zero from the start.
+
+- `OpenGeniMcpToolFailureRatio` takes each chat group's failure share, leaves
+  the worst group out and warns when the average of the rest is above 20%,
+  with at least five failures outside the group with the most.
+- `OpenGeniMcpToolServerFailing` warns when most calls to one server group fail
+  in at least two chat groups, with at least two failures outside the group
+  with the most. To find the server, search the worker logs for
+  `[mcp] first failed tool call to a server in this turn` with that
+  `serverGroup`. There is one line per server and turn, with `serverId` and the
+  outcome.
+
+Both need failures in two groups, so one chat can never set them off. The other
+side of that: an outage only one chat meets doesn't warn, and neither does one
+met only by chats that happen to share a group (for two chats, 1 in 16). A
+healthy server in the same server group hides an outage only from chat groups
+that use the healthy one more.
 
 Turn attribution uses the accepted execution policy's upstream payer identity
 and the typed failure committed by the winning settlement. It never infers

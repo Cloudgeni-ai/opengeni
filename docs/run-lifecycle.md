@@ -3072,8 +3072,10 @@ outcome: `success`, `provider_declared_error`, `auth_needed`,
 refused the call as designed (the caller's arguments or the current state do
 not allow it). See the
 [server contract](mcp-surfaces.md#reporting-rejected-arguments-from-an-mcp-server).
-The `OpenGeniMcpToolFailureRatio` alert leaves `rejected` out of both the failures
-and the total. `tool` is bounded (`mcpToolMetricLabel` in
+The tool failure alerts leave `rejected` and `cancelled` out, and read
+`opengeni_mcp_tool_calls_by_group_total` instead (see
+[one chat or a server outage](application-observability.md#one-looping-chat-or-a-tool-server-outage)).
+`tool` is bounded (`mcpToolMetricLabel` in
 `packages/runtime/src/metrics.ts`): it is the tool name only for a verified
 first-party server calling a name in the fixed first-party catalog, and the
 single value `external` for every connector, API-integration, Codex Apps, and

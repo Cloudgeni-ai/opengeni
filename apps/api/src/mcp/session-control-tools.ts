@@ -46,7 +46,12 @@ import {
   setSessionProfileFromTool,
 } from "./session-profile-tools";
 import type { SessionToolHelpers } from "./session-tool-helpers";
-import { ToolArgumentError, ToolRefusal, isVaultRefusalCode } from "./tool-refusal";
+import {
+  ToolArgumentError,
+  ToolRefusal,
+  isVaultRefusalCode,
+  markToolRefusal,
+} from "./tool-refusal";
 import {
   type JsonResult,
   authorizeFirstPartySession,
@@ -612,10 +617,12 @@ export function registerSessionControlTools(
       async ({ sessionId: requestedSessionId, ...request }) => {
         const sessionId = requestedSessionId ?? callerSessionId;
         if (!sessionId) {
-          return {
+          return markToolRefusal({
             isError: true,
-            content: [{ type: "text", text: "Pass the sessionId of the session to change." }],
-          };
+            content: [
+              { type: "text" as const, text: "Pass the sessionId of the session to change." },
+            ],
+          });
         }
         const result = await setSessionModel(deps, grant, sessionId, request, "first_party_mcp");
         return json(

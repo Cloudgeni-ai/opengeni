@@ -30,6 +30,7 @@ import {
   type SiteAgentDataResolution,
 } from "../site-publishing/agent-data-tools";
 import { contractToolInput } from "./contract-input";
+import { isToolRefusal, markToolRefusal } from "./tool-refusal";
 
 /** An agent saves a package's Skills as itself, under the workspace's Agent learning. */
 function agentSkillWriter(
@@ -162,11 +163,12 @@ export function registerAppPackageTools(
         const envelope = {
           error: { code: mapped.code, message: mapped.message, details: mapped.details ?? {} },
         };
-        return {
+        const result = {
           content: [{ type: "text" as const, text: JSON.stringify(envelope, null, 2) }],
           structuredContent: envelope,
           isError: true as const,
         };
+        return isToolRefusal(mapped) ? markToolRefusal(result) : result;
       }
     };
 

@@ -67,6 +67,7 @@ import type {
   McpLifecyclePhase,
   McpLifecyclePolicy,
   McpServerOrigin,
+  McpToolCallGroups,
   McpToolCallOutcome,
   RuntimeMetricsHooks,
 } from "./metrics";
@@ -132,10 +133,17 @@ export function recordRuntimeMcpToolCallMetric(
   tool: string,
   startedAt: number,
   origin: McpServerOrigin = "platform",
+  groups?: McpToolCallGroups,
 ): void {
   const durationSeconds = Math.max(0, (performance.now() - startedAt) / 1_000);
   try {
-    runtimeMetricsHooks?.onMcpToolCall?.({ outcome, tool, durationSeconds, origin });
+    runtimeMetricsHooks?.onMcpToolCall?.({
+      outcome,
+      tool,
+      durationSeconds,
+      origin,
+      ...(groups ? { groups } : {}),
+    });
   } catch {
     // Metrics emission must never affect an MCP call or rewrite its result.
   }

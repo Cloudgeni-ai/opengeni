@@ -81,7 +81,9 @@ import { type RunMcpCredentials, isRunMcpCredentialError } from "../mcp-run-cred
 import {
   type McpLifecycleOutcome,
   type McpServerOrigin,
+  type McpToolCallGroups,
   type McpToolCallOutcome,
+  mcpToolCallGroupResult,
   mcpToolMetricLabel,
 } from "../metrics";
 import { recordModelPreparationMeasurement } from "../model-preparation-diagnostics";
@@ -208,6 +210,9 @@ export class PrefixedMcpServer implements MCPServer {
   setupCancelled: (() => boolean) | undefined;
   /** Why setup was refused a credential, by server id (see connectionBrokerFetch). */
   setupAuthNeededReasons: ReadonlyMap<string, ToolAuthNeededPayload["reason"]> | undefined;
+  /** Metric groups of this chat's calls to this server; set while preparing a chat's turn. */
+  toolCallGroups: McpToolCallGroups | undefined;
+  private toolFailureLogged = false;
   /** Set by this server's transport when a tools/list response is refused for size. */
   listSizeRefusal: { refused: boolean } | undefined;
   destinationPolicyFailure: McpDestinationPolicyFailure | undefined;
@@ -1272,7 +1277,9 @@ export class PrefixedMcpServer implements MCPServer {
         mcpToolMetricLabel({ firstParty: this.firstPartyCatalog, toolName: unprefixed }),
         startedAt,
         this.toolCallOrigin,
+        this.toolCallGroups,
       );
+      this.logFirstToolFailure(outcome);
     };
     const operationId =
       meta && typeof meta.opengeniOperationId === "string" ? meta.opengeniOperationId : undefined;
@@ -1578,6 +1585,22 @@ export class PrefixedMcpServer implements MCPServer {
         this.connectorAttachmentAuthority?.releaseOperation(operationId);
       }
     }
+  }
+
+  /**
+   * Metrics carry only a server group, so an operator finds the server behind
+   * an alert here. One line per server and turn, whatever the number of calls.
+   */
+  private logFirstToolFailure(outcome: McpToolCallOutcome): void {
+    if (this.toolFailureLogged || !this.toolCallGroups) return;
+    if (mcpToolCallGroupResult(outcome) !== "failed") return;
+    this.toolFailureLogged = true;
+    console.warn("[mcp] first failed tool call to a server in this turn", {
+      serverId: safeMcpServerIdentity(this.registryId),
+      serverGroup: this.toolCallGroups.server,
+      serverOrigin: this.toolCallOrigin,
+      outcome,
+    });
   }
 
   private beginFinalReply(request: InputWaitRequest): ((success: boolean) => boolean) | undefined {

@@ -353,9 +353,14 @@ describe("turn-capacity Prometheus alerts", () => {
       ],
       [
         "OpenGeniMcpToolFailureRatio",
+        ["opengeni_mcp_tool_calls_by_group_total", 'result="failed"', "sum by (chat_group)"],
+      ],
+      [
+        "OpenGeniMcpToolServerFailing",
         [
-          "opengeni_mcp_tool_calls_total",
-          'outcome=~"provider_declared_error|auth_needed|outcome_uncertain|timeout|thrown_transport_error|thrown_protocol_error"',
+          "opengeni_mcp_tool_calls_by_group_total",
+          'result="failed"',
+          "sum by (server_group, chat_group)",
         ],
       ],
       ["OpenGeniMcpToolOutcomeUncertain", ["outcome_uncertain"]],
@@ -382,18 +387,15 @@ describe("turn-capacity Prometheus alerts", () => {
       for (const selector of metricSelectors(expression))
         expect(selector).toContain(DEPLOYMENT_SCOPE);
       expect(expression).not.toMatch(/workspace_id|session_id|turn_id|tool_name|server_id/);
-      if (alert === "OpenGeniMcpToolFailureRatio") {
-        expect(expression).not.toContain("cancelled");
-      }
     }
     const bestEffort = alertExpression(template, "OpenGeniMcpBestEffortConnectFailureRatio");
     expect(bestEffort.match(/outcome!~"refused_by_policy\|auth_needed"/g)).toHaveLength(2);
     // Our MCP alerts count only servers we run. A series without an origin
-    // label (an older worker during a rollout) still counts as ours.
+    // label (an older worker during a rollout) still counts as ours. The
+    // by-group metric the tool failure alerts read has only our servers' calls.
     for (const alert of [
       "OpenGeniMcpStrictConnectFailed",
       "OpenGeniMcpBestEffortConnectFailureRatio",
-      "OpenGeniMcpToolFailureRatio",
     ])
       for (const selector of metricSelectors(alertExpression(template, alert)))
         expect(selector, alert).toContain('origin!="customer"');

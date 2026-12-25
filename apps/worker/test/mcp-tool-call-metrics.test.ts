@@ -5,6 +5,8 @@ import {
   MCP_LIFECYCLE_PHASES,
   MCP_LIFECYCLE_POLICIES,
   MCP_TOOL_CALL_OUTCOMES,
+  MCP_TOOL_CHAT_GROUPS,
+  MCP_TOOL_SERVER_GROUPS,
 } from "@opengeni/runtime";
 import { testSettings } from "@opengeni/testing/settings";
 import { initializeWorkerOutcomeMetrics } from "../src/observability-metrics/worker-outcomes";
@@ -78,6 +80,47 @@ test("MCP tool-call metrics expose only the closed outcome and bounded tool labe
   );
   expect(metrics).not.toContain("acme_customer_lookup");
   expect(metrics).not.toMatch(/server(_id)?=|tool_name=|workspace(_id)?=|session(_id)?=/);
+});
+
+test("tool calls are counted by fixed groups that exist before the first call", async () => {
+  const observability = createObservability(testSettings(), { component: "worker" });
+  initializeWorkerOutcomeMetrics(observability);
+  const hooks = runtimeMetricsHooksForObservability(observability);
+  const counted = async () => {
+    const lines = (await observability.prometheusMetrics())
+      .split("\n")
+      .filter((line) => line.startsWith("opengeni_mcp_tool_calls_by_group_total{"));
+    expect(lines).toHaveLength(MCP_TOOL_SERVER_GROUPS.length * MCP_TOOL_CHAT_GROUPS.length * 2);
+    return lines
+      .filter((line) => !line.endsWith(" 0"))
+      .map((line) => {
+        const label = (name: string) => new RegExp(`${name}="([^"]*)"`).exec(line)?.[1];
+        return [
+          label("server_group"),
+          label("chat_group"),
+          label("result"),
+          line.split(" ").at(-1),
+        ];
+      })
+      .toSorted();
+  };
+  expect(await counted()).toEqual([]);
+
+  const groups = { server: "external-03", chat: "07" };
+  for (const outcome of MCP_TOOL_CALL_OUTCOMES)
+    hooks.onMcpToolCall?.({ outcome, tool: "external", durationSeconds: 1, groups });
+  const call = { outcome: "timeout", tool: "external", durationSeconds: 1 } as const;
+  // Customers' own servers, calls outside a chat and unknown groups are left out.
+  hooks.onMcpToolCall?.({ ...call, groups, origin: "customer" });
+  hooks.onMcpToolCall?.(call);
+  hooks.onMcpToolCall?.({ ...call, groups: { server: "acme.example", chat: "07" } });
+  hooks.onMcpToolCall?.({ ...call, groups: { server: "opengeni", chat: crypto.randomUUID() } });
+
+  // Every outcome but success, a refusal and a cancellation is a failure.
+  expect(await counted()).toEqual([
+    ["external-03", "07", "failed", String(MCP_TOOL_CALL_OUTCOMES.length - 3)],
+    ["external-03", "07", "ok", "1"],
+  ]);
 });
 
 test("MCP lifecycle metrics expose only bounded structural dimensions", async () => {

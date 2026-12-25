@@ -55,6 +55,76 @@ export function isMcpToolMetricLabel(value: unknown): value is string {
   );
 }
 
+/**
+ * How widely tool calls fail, without naming a chat or a server. Every chat
+ * hashes to one of a fixed number of groups, the same one on every worker, so
+ * an alert can ask whether failures reach beyond a single group: one chat in
+ * a loop never can, however many calls it makes. Servers hash to fixed groups
+ * too, so an outage of one little-used server shows beside busy healthy ones.
+ * Opengeni's own server, which every chat uses, has a group to itself.
+ */
+export const MCP_TOOL_CHAT_GROUP_COUNT = 16;
+export const MCP_TOOL_EXTERNAL_SERVER_GROUP_COUNT = 16;
+export const MCP_TOOL_FIRST_PARTY_SERVER_GROUP = "opengeni";
+
+const groupNumber = (index: number) => String(index).padStart(2, "0");
+export const MCP_TOOL_CHAT_GROUPS: readonly string[] = Array.from(
+  { length: MCP_TOOL_CHAT_GROUP_COUNT },
+  (_, index) => groupNumber(index),
+);
+export const MCP_TOOL_SERVER_GROUPS: readonly string[] = [
+  MCP_TOOL_FIRST_PARTY_SERVER_GROUP,
+  ...Array.from(
+    { length: MCP_TOOL_EXTERNAL_SERVER_GROUP_COUNT },
+    (_, index) => `external-${groupNumber(index)}`,
+  ),
+];
+
+/** The two groups one tool call is counted under. */
+export type McpToolCallGroups = { server: string; chat: string };
+
+/** FNV-1a: stable across processes and releases, which is all a group needs. */
+function stableGroup(value: string, groups: number): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < value.length; index += 1) {
+    hash = Math.imul(hash ^ value.charCodeAt(index), 0x01000193) >>> 0;
+  }
+  return groupNumber(hash % groups);
+}
+
+/**
+ * The groups of a chat's calls to one server. A server is its host, so every
+ * workspace's connection to the same vendor counts as one server; a server
+ * without a URL is its registry id.
+ */
+export function mcpToolCallGroups(input: {
+  sessionId: string;
+  firstParty: boolean;
+  serverId: string;
+  url?: string | undefined;
+}): McpToolCallGroups {
+  const host = input.url && URL.canParse(input.url) ? new URL(input.url).host : "";
+  return {
+    server: input.firstParty
+      ? MCP_TOOL_FIRST_PARTY_SERVER_GROUP
+      : `external-${stableGroup(host || input.serverId, MCP_TOOL_EXTERNAL_SERVER_GROUP_COUNT)}`,
+    chat: stableGroup(input.sessionId, MCP_TOOL_CHAT_GROUP_COUNT),
+  };
+}
+
+export const MCP_TOOL_CALL_GROUP_RESULTS = ["ok", "failed"] as const;
+
+/**
+ * Whether a call says its server works. A refusal and a cancellation say
+ * nothing either way, so they are not counted.
+ */
+export function mcpToolCallGroupResult(
+  outcome: McpToolCallOutcome,
+): (typeof MCP_TOOL_CALL_GROUP_RESULTS)[number] | null {
+  if (outcome === "rejected" || outcome === "cancelled") return null;
+  return outcome === "success" ? "ok" : "failed";
+}
+
 export const MCP_LIFECYCLE_PHASES = ["connect", "close"] as const;
 export const MCP_LIFECYCLE_POLICIES = ["strict", "best_effort"] as const;
 /**
@@ -239,6 +309,8 @@ export type RuntimeMetricsHooks = {
     durationSeconds: number;
     /** Who runs the server; absent from older callers, which means `platform`. */
     origin?: McpServerOrigin;
+    /** Fixed hashed groups of the chat and server; absent outside a chat's turn. */
+    groups?: McpToolCallGroups;
   }) => void;
   /**
    * One physical MCP connection lifecycle operation. Labels stay structural:
