@@ -379,6 +379,10 @@
       "sha256": "637783d55e8f0ab99c4e66c5bad9cf30469c6b305bfe4161962deb49e5f2bd87",
       "planningWeight": 91431
     },
+    "test/e2e/browser.e2e.ts": {
+      "sha256": "556a755bad06d7d9526c1f1853e88572a26718a442e48a5c1d281e9b03130052",
+      "planningWeight": 156000
+    },
     "test/e2e/capability-catalog.browser.e2e.ts": {
       "sha256": "ee27b243f609080b775ade67117ea4c8c9c9e60e3c7f0f1756c7000dba93ba16",
       "planningWeight": 12185
@@ -467,6 +471,10 @@
       "sha256": "62d644991cff3cbf01bd6410c20849a360c664dc84e804ec6943493cd391d552",
       "planningWeight": 64480
     },
+    "test/e2e/fleet-policy.browser.e2e.ts": {
+      "sha256": "88be040be4d4cdf7b9715fde942a3f8afd690c974ea8da9825206ca398244e67",
+      "planningWeight": 38000
+    },
     "test/e2e/lossless-message.browser.e2e.ts": {
       "sha256": "18e842d955b0b2ea42a4400656e008507c6da9a92e8f33860424d15aa59e5f24",
       "planningWeight": 7728
@@ -527,6 +535,10 @@
       "sha256": "066988a198296ca90e74435f2b97ad7d850d620651467ee159faaa7ff6cd0712",
       "planningWeight": 685
     },
+    "test/e2e/react-demo-mobile.browser.e2e.ts": {
+      "sha256": "4b068571add46f93b5ec677e8f9be336d13d6d91b560217156aa703760df22d4",
+      "planningWeight": 130000
+    },
     "test/e2e/restored-attachment-preview.browser.e2e.ts": {
       "sha256": "1f48370e89b3291112ca64fd396583b1d14ef52a52a2b6957b69784d86331eaa",
       "planningWeight": 5522
@@ -550,6 +562,10 @@
     "test/e2e/session-conversation-controller.browser.e2e.ts": {
       "sha256": "320d130049b79a1f20b1b6dfeb5d3c4aeb77ced8dafac36766848bfbdeabaeeb",
       "planningWeight": 6249
+    },
+    "test/e2e/session-header.browser.e2e.ts": {
+      "sha256": "955bccecb095fe2058e305779a8a0e65409dc5965ef5cbc05531fe22ccc40893",
+      "planningWeight": 172000
     },
     "test/e2e/session-lazy-panels.browser.e2e.ts": {
       "sha256": "7181ceb5dcb6408e734308cb726a22281b12b671ab4da785bc1622773c139077",
@@ -611,9 +627,17 @@
       "sha256": "9e82e257f2d0ff235c8034c59ce8132b677ac8e820be168e92aa9935e2cba4b7",
       "planningWeight": 4058
     },
+    "test/e2e/transcription.browser.e2e.ts": {
+      "sha256": "080aa70c4339a69a953748aa0b27e1d2725fff8f40421602a227ac4cdb00dc18",
+      "planningWeight": 52000
+    },
     "test/e2e/usage-allowances.browser.e2e.ts": {
       "sha256": "86e39b1619d010e0b63c80d4978c70b89df9a7ab2c504b09904556be33bc021d",
       "planningWeight": 9066
+    },
+    "test/e2e/voice-recording-storage.browser.e2e.ts": {
+      "sha256": "0f4d823bb4f898b01c7ad313a3557d0c99e6a848464b6da139d45db975c1cd4e",
+      "planningWeight": 2000
     },
     "test/e2e/workspace-pause-timers.browser.e2e.ts": {
       "sha256": "c02603da0ebdd83406c00d491e7f3580fa092c5fe43fc192f6d1931e37ac9c93",

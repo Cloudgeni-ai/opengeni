@@ -60,15 +60,12 @@ export const OPT_IN_TESTS: Readonly<Record<string, string>> = {
     "requires artifact workbench setup and is owned by the curated browser-acceptance gate",
   "test/e2e/editable-artifacts.browser.e2e.ts":
     "requires native artifact setup and visual evidence and is owned by the curated browser-acceptance gate",
-  "test/e2e/browser.e2e.ts": "is retained for the explicit full E2E command outside default CI",
   "test/e2e/channel-a.e2e.ts":
-    "requires dedicated channel and sandbox acceptance outside default CI",
+    "requires the real sandbox image and is owned by the required sandbox-acceptance job",
   "test/e2e/codex-overview.e2e.ts":
     "requires dedicated entitlement evidence and is owned by the curated browser-acceptance gate",
   "test/e2e/custom-api-control-center.browser.e2e.ts":
     "requires dedicated capabilities evidence and is owned by the curated browser-acceptance gate",
-  "test/e2e/fleet-policy.browser.e2e.ts":
-    "is retained for dedicated fleet-policy acceptance outside default CI",
   "test/e2e/knowledge-surfaces.browser.e2e.ts":
     "requires dedicated responsive visual evidence and is owned by the curated browser-acceptance gate",
   "test/e2e/organization-onboarding-acceptance.e2e.ts":
@@ -79,18 +76,16 @@ export const OPT_IN_TESTS: Readonly<Record<string, string>> = {
     "requires native Chromium request-header evidence and is owned by the Chromium account-acceptance lane",
   "test/e2e/queue-surface.browser.e2e.ts":
     "requires dedicated queue-surface evidence and is owned by the curated browser-acceptance gate",
-  "test/e2e/react-demo-mobile.browser.e2e.ts":
-    "is retained for dedicated deployed-demo acceptance outside default CI",
   "test/e2e/realtime-demo.browser.e2e.ts":
     "requires dedicated public-demo evidence and is owned by the curated browser-acceptance gate",
   "test/e2e/source-packages-control-center.browser.e2e.ts":
     "requires dedicated capabilities evidence and is owned by the curated browser-acceptance gate",
-  "test/e2e/rig-setup.e2e.ts": "requires dedicated rig lifecycle acceptance outside default CI",
+  "test/e2e/rig-setup.e2e.ts":
+    "requires the real sandbox image and is owned by the required sandbox-acceptance job",
   "test/e2e/rig-verification.e2e.ts":
-    "requires dedicated rig verification acceptance outside default CI",
-  "test/e2e/sandbox.e2e.ts": "requires dedicated sandbox acceptance outside default CI",
-  "test/e2e/session-header.browser.e2e.ts":
-    "is retained for dedicated session-header acceptance outside default CI",
+    "requires the real sandbox image and is owned by the required sandbox-acceptance job",
+  "test/e2e/sandbox.e2e.ts":
+    "requires the real sandbox image and is owned by the required sandbox-acceptance job",
   "test/e2e/session-pins.browser.e2e.ts":
     "requires dedicated FORCE-RLS visual evidence and is owned by the curated browser-acceptance gate",
   "test/e2e/session-search.browser.e2e.ts":
@@ -101,12 +96,8 @@ export const OPT_IN_TESTS: Readonly<Record<string, string>> = {
     "requires dedicated timeline interaction acceptance and is owned by the curated browser-acceptance gate",
   "test/e2e/timeline-tip-follow.browser.e2e.ts":
     "requires dedicated timeline-tip interaction acceptance and is owned by the curated browser-acceptance gate",
-  "test/e2e/transcription.browser.e2e.ts":
-    "requires dedicated transcription evidence outside default CI",
   "test/e2e/user-message-disclosure.browser.e2e.ts":
     "requires dedicated disclosure acceptance and is owned by the curated browser-acceptance gate",
-  "test/e2e/voice-recording-storage.browser.e2e.ts":
-    "requires dedicated recording-storage acceptance outside default CI",
   "test/e2e/workbench.browser.e2e.ts":
     "requires dedicated workbench visual evidence and is owned by the curated browser-acceptance gate",
   "packages/runtime/test/codex-live.e2e.ts":
@@ -114,7 +105,7 @@ export const OPT_IN_TESTS: Readonly<Record<string, string>> = {
   "apps/worker/test/desktop-image.e2e.ts":
     "builds the full desktop image and is owned by the path-filtered weekly desktop-image workflow",
   "test/e2e/opstream-runner.e2e.ts":
-    "requires an explicitly built real Rust runner plus nats-server and is owned by the agent op-stream conformance gate",
+    "requires the built Rust agent plus nats-server and is owned by Agent CI's Linux test job",
 };
 
 function normalizePath(path: string): string {
