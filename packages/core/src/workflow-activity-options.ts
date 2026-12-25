@@ -143,6 +143,18 @@ export const WORKFLOW_ACTIVITY_OPTIONS = {
   },
   // rig-verification.ts
   verifyRig: { startToCloseTimeout: 15 * MINUTE, heartbeatTimeout: 10 * SECOND, retry: once },
+  // knowledge-file-read.ts: as indexDocument, the attempt after the last read
+  // only reports. The read ends itself 45 minutes after it was asked for.
+  readKnowledgeFile: {
+    startToCloseTimeout: 45 * MINUTE,
+    heartbeatTimeout: 2 * MINUTE,
+    retry: {
+      initialInterval: 10 * SECOND,
+      backoffCoefficient: 2,
+      maximumInterval: MINUTE,
+      maximumAttempts: 4,
+    },
+  },
   // video-generation.ts (workflows/activities.ts, turn queue)
   reconcileVideoGeneration: {
     startToCloseTimeout: 20 * MINUTE,

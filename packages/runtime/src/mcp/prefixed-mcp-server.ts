@@ -9,6 +9,7 @@ import {
   mcpAccountRouteReviewLabel,
   type ToolAuthNeededPayload,
   type ToolDisplayMetadata,
+  type ToolReviewContext,
   prefixedMcpToolName as sharedPrefixedMcpToolName,
 } from "@opengeni/contracts";
 import { appActionCurrentValueReadPlan } from "@opengeni/contracts/app-action-current-values";
@@ -95,7 +96,7 @@ import {
   readToolReviewCurrentValues,
 } from "../tool-review-current-values";
 import { knownToolReviewCurrentValueRead } from "../tool-review-known-reads";
-import type { ToolReviewReader } from "../tools/connector-action-hooks";
+import type { ToolReviewConfirmer, ToolReviewReader } from "../tools/connector-action-hooks";
 import type {
   LocalMcpServerRegistration,
   PrefixedMcpConnectorAttachmentAuthority,
@@ -724,6 +725,18 @@ export class PrefixedMcpServer implements MCPServer {
 
   catalogApprovalAuthority(): unknown {
     return this.approvalAuthority;
+  }
+
+  /** Whether what an approved call reaches is still what the person was shown. */
+  async confirmReviewed(
+    toolName: string,
+    args: Record<string, unknown>,
+    reviewed: ToolReviewContext,
+  ): Promise<"unchanged" | "changed" | "unread"> {
+    const bridge = this.inner as MCPServer & { confirmReviewed?: ToolReviewConfirmer };
+    return typeof bridge.confirmReviewed === "function"
+      ? await bridge.confirmReviewed(toolName, args, reviewed)
+      : "unchanged";
   }
 
   async reviewContext(

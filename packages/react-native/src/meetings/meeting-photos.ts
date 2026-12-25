@@ -33,6 +33,39 @@ function extension(mimeType: RecordingImageMimeType): string {
   return mimeType === "image/png" ? "png" : mimeType === "image/webp" ? "webp" : "jpg";
 }
 
+/** A picture whose details can't be read: it can be shown and removed, but not sent. */
+function photoWithoutDetails(file: File, imageId: string, type: string): PendingMeetingPhoto {
+  return {
+    imageId,
+    workspaceId: "",
+    recordingId: "",
+    positionMilliseconds: 0,
+    capturedAt: new Date(file.modificationTime ?? Date.now()).toISOString(),
+    mimeType: type === "png" ? "image/png" : type === "webp" ? "image/webp" : "image/jpeg",
+    width: null,
+    height: null,
+    uri: file.uri,
+    failed: true,
+    unreadable: true,
+  };
+}
+
+const PICTURE = /^(.+)\.(jpg|png|webp)$/u;
+
+/** A photo's saved details, or null when they are damaged. */
+function savedDetails(text: string, imageId: string, type: string): PendingMeetingPhoto | null {
+  const saved = JSON.parse(text) as Partial<PendingMeetingPhoto> | null;
+  return saved?.imageId === imageId &&
+    typeof saved.workspaceId === "string" &&
+    typeof saved.recordingId === "string" &&
+    typeof saved.capturedAt === "string" &&
+    typeof saved.positionMilliseconds === "number" &&
+    typeof saved.mimeType === "string" &&
+    extension(saved.mimeType) === type
+    ? (saved as PendingMeetingPhoto)
+    : null;
+}
+
 function expoPhotoStorage(directory: Directory): MeetingPhotoStorage {
   const details = (imageId: string) => new File(directory, `${imageId}.json`);
   const picture = (photo: Pick<PendingMeetingPhoto, "imageId" | "mimeType">) =>
@@ -40,21 +73,36 @@ function expoPhotoStorage(directory: Directory): MeetingPhotoStorage {
   return {
     list: () => {
       if (!directory.exists) return [];
-      const photos: PendingMeetingPhoto[] = [];
-      for (const entry of directory.list()) {
-        if (!(entry instanceof File) || !entry.name.endsWith(".json")) continue;
+      const files = directory.list().filter((entry) => entry instanceof File);
+      const photos = new Map<string, PendingMeetingPhoto>();
+      for (const file of files) {
+        const [, imageId, type] = PICTURE.exec(file.name) ?? [];
+        if (!imageId || !type) continue;
+        let photo: PendingMeetingPhoto | null = null;
         try {
-          const photo = JSON.parse(entry.textSync()) as PendingMeetingPhoto;
-          // Found by its name, not by the saved address: updating the app moves
-          // its documents to a new folder on iOS.
-          const saved = picture(photo);
-          if (saved.exists) photos.push({ ...photo, uri: saved.uri });
-          else entry.delete();
+          photo = savedDetails(details(imageId).textSync(), imageId, type);
+        } catch {
+          // Damaged or missing, or readable again later.
+        }
+        // Its address is the file found now, not the saved one: updating the
+        // app moves its documents to a new folder on iOS.
+        if (photo) photos.set(imageId, { ...photo, uri: file.uri });
+        else if (!photos.has(imageId))
+          photos.set(imageId, photoWithoutDetails(file, imageId, type));
+      }
+      for (const file of files) {
+        if (!file.name.endsWith(".json") || photos.has(file.name.slice(0, -".json".length))) {
+          continue;
+        }
+        try {
+          // Details whose picture is gone.
+          JSON.parse(file.textSync());
+          file.delete();
         } catch {
           // It may be readable the next time the app opens, so it stays.
         }
       }
-      return photos;
+      return [...photos.values()];
     },
     save: async (photo, from) => {
       if (!directory.exists) directory.create({ intermediates: true });
@@ -75,7 +123,8 @@ function expoPhotoStorage(directory: Directory): MeetingPhotoStorage {
       return saved.exists ? await saved.bytes() : null;
     },
     remove: (photo) => {
-      for (const file of [new File(photo.uri), details(photo.imageId)]) {
+      const temporary = new File(directory, `${photo.imageId}.json.tmp`);
+      for (const file of [new File(photo.uri), details(photo.imageId), temporary]) {
         if (file.exists) file.delete();
       }
     },
@@ -102,9 +151,8 @@ export function meetingPhotoQueue(scope?: string): MeetingPhotoQueue {
 export function unsentMeetingPhotos(scope?: string): number {
   const directory = photosDirectory(scope);
   if (!directory.exists) return 0;
-  return directory
-    .list()
-    .filter((entry) => entry instanceof File && /\.(?:jpg|png|webp)$/u.test(entry.name)).length;
+  return directory.list().filter((entry) => entry instanceof File && PICTURE.test(entry.name))
+    .length;
 }
 
 /** Delete the photos an account that signed out still had waiting. */

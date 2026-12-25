@@ -135,6 +135,7 @@ export const maintainSandboxLeaseSweep = defaultControlActivities.maintainSandbo
 export const reapSandboxLeases = defaultControlActivities.reapSandboxLeases;
 export const reapExpiredFileUploads = defaultControlActivities.reapExpiredFileUploads;
 export const deleteTransientObjects = defaultControlActivities.deleteTransientObjects;
+export const readKnowledgeFile = defaultControlActivities.readKnowledgeFile;
 export const advanceAccountDeletion = defaultControlActivities.advanceAccountDeletion;
 export const maintainSessionStorage = defaultControlActivities.maintainSessionStorage;
 export const archiveIdleSessions = defaultControlActivities.archiveIdleSessions;

@@ -17,6 +17,7 @@ import type {
   ManagedEmailDeliveryResult,
   ManagedEmailTransport,
 } from "@opengeni/core";
+import { deleteKnowledgeFileText } from "@opengeni/core";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { revokeManagedAppleTokens } from "./auth/apple-sign-in";
@@ -238,6 +239,7 @@ export async function runAccountDeletionStep(
           } else {
             if (!storage || object.objectBucket !== storage.bucket)
               throw new Error("Retention bucket mismatch or storage not configured");
+            await deleteKnowledgeFileText(storage, object.objectKey);
             await storage.deleteObject(object.objectKey);
           }
           if (
@@ -284,6 +286,7 @@ export async function runAccountDeletionStep(
         } else {
           if (!deps.objectStorage || deps.objectStorage.bucket !== obligation.bucket)
             throw new Error("Workspace object bucket unavailable");
+          await deleteKnowledgeFileText(deps.objectStorage, obligation.key);
           await deps.objectStorage.deleteObject(obligation.key);
         }
         await accountDeletionWork(

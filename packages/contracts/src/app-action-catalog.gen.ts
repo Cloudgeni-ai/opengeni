@@ -2116,6 +2116,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": []
   },
   {
+    "id": "deleteFile",
+    "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/files/:fileId",
+    "request": [],
+    "response": [
+      "DeleteFileResponse"
+    ],
+    "browserOnly": "deleting a published file removes its stored copy for good, so a person does it in Artifacts",
+    "permission": "artifacts:publish"
+  },
+  {
     "id": "deleteGoal",
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/goal",
@@ -3473,6 +3484,9 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/tools/catalog",
     "request": [],
+    "query": [
+      "accounts"
+    ],
     "response": [
       "ToolGatewayCatalog"
     ],
@@ -8632,6 +8646,9 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "path": "/v1/workspaces/:workspaceId/tools/approvals",
     "request": [
       "ToolGatewayApprovalRequest"
+    ],
+    "query": [
+      "account"
     ],
     "response": [
       "ToolGatewayApprovalResponse",

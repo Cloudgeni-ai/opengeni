@@ -1,0 +1,253 @@
+import { expect, test } from "bun:test";
+import {
+  ToolReviewContext,
+  toolReviewContextForViewer,
+  toolReviewFields,
+} from "../src/tool-action-review";
+
+// Who and what a call with only ids reaches, as the approval card reads it.
+const context: ToolReviewContext = {
+  kind: "generic",
+  affected: {
+    facts: [
+      { label: "Event", value: "Budget review" },
+      { label: "Guests", value: "ann@example.com, bob@example.com", shared: "2 guests" },
+    ],
+    unread: ["Organizer"],
+    sha256: "a".repeat(64),
+  },
+};
+const rows = (args: unknown, value: ToolReviewContext | undefined) =>
+  toolReviewFields(args, value, "delete_event").fields.map((field) => [
+    field.path,
+    field.label,
+    field.preview,
+  ]);
+
+test("what a call reaches comes above its own arguments, with what couldn't be loaded", () => {
+  expect(rows({ eventId: "e1" }, ToolReviewContext.parse(context))).toEqual([
+    ["/$target/0", "Event", "Budget review"],
+    ["/$target/1", "Guests", "ann@example.com, bob@example.com"],
+    ["/$unread/0", "Organizer", "Couldn't be loaded"],
+    ["/eventId", "Event ID", "e1"],
+  ]);
+});
+
+test("someone who may not see the account's values gets only the shared wording", () => {
+  expect(toolReviewContextForViewer(context, true)).toBe(context);
+  expect(toolReviewContextForViewer(undefined, false)).toBeUndefined();
+  expect(rows({ eventId: "e1" }, toolReviewContextForViewer(context, false))).toEqual([
+    ["/$target/0", "Guests", "2 guests"],
+    ["/$unread/0", "Organizer", "Couldn't be loaded"],
+    ["/eventId", "Event ID", "e1"],
+  ]);
+});
+
+test("many arguments never push out what a call reaches, and the rest is counted", () => {
+  const args = Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`field${index}`, "x"]));
+  const plain = toolReviewFields(args, { kind: "generic" }, "delete_event");
+  const shown = toolReviewFields(args, context, "delete_event");
+  expect(shown.fields.slice(0, 2).map((field) => field.label)).toEqual(["Event", "Guests"]);
+  expect(shown.fields.length).toBeLessThanOrEqual(16);
+  expect(shown.fields.length + shown.moreFields).toBe(plain.fields.length + plain.moreFields + 3);
+});
+
+test("a reply shows its recipients once, with its own message and attachments", () => {
+  const to = [{ emailAddress: { address: "new@example.com" } }];
+  const reply: ToolReviewContext = {
+    kind: "api",
+    email: {
+      from: "me@example.com",
+      to: "new@example.com, ann@example.com",
+      cc: "cc@example.com",
+      bcc: "",
+      replyTo: "answers@example.com",
+      subject: "New plan",
+      textBody: "",
+      htmlBody: "",
+      contentSha256: "a".repeat(64),
+      attachments: [],
+    },
+    affected: { facts: [], sha256: "a".repeat(64) },
+  };
+  const people = [
+    ["/$email/from", "From", "me@example.com"],
+    ["/$email/to", "To", "new@example.com, ann@example.com"],
+    ["/$email/cc", "Cc", "cc@example.com"],
+    ["/$email/replyTo", "Reply to", "answers@example.com"],
+    ["/$email/subject", "Subject", "New plan"],
+  ];
+  const message = { toRecipients: to, ccRecipients: to, replyTo: to, subject: "New plan" };
+  const comment = { comment: "See you there", message };
+  const text = ["/body/comment", "Message", "See you there"];
+  // The operation's own tool, then the one that takes a path.
+  const own = rows({ path: { "message-id": "m1" }, body: comment }, reply);
+  expect(own.slice(0, 5)).toEqual(people);
+  expect(own[5]).toEqual(text);
+  const path = "/me/messages/m1/reply";
+  expect(rows({ method: "POST", path, body: comment }, reply)).toEqual([
+    ...people,
+    text,
+    ["/method", "Method", "POST"],
+    ["/path", "Path", path],
+  ]);
+  // Without the API's own wording the message still has a row.
+  expect(rows({ body: comment }, { ...reply, kind: "generic" })).toEqual([
+    ...people,
+    ["/body", "Body", "2 fields"],
+  ]);
+  const attached = {
+    message: { ...message, body: { content: "Hello" }, attachments: [{ name: "contract.pdf" }] },
+  };
+  const labels = rows({ method: "POST", path, body: attached }, reply).map(([at]) => at);
+  expect(labels).toContain("/body/message/body");
+  expect(labels).toContain("/body/message/attachments");
+});
+
+test("an attachment whose size the provider didn't give shows its name alone", () => {
+  const email = {
+    from: "",
+    to: "ann@example.com",
+    cc: "",
+    bcc: "",
+    subject: "Plan",
+    textBody: "Hi",
+    htmlBody: "",
+    contentSha256: "a".repeat(64),
+    attachments: [
+      { name: "a.pdf", mediaType: "application/pdf", bytes: 0 },
+      { name: "b.pdf", mediaType: "application/pdf", bytes: 2000 },
+    ],
+  };
+  expect(rows({}, { kind: "api", email })).toContainEqual([
+    "/$email/attachments",
+    "Attachments",
+    "a.pdf\nb.pdf (2 KB)",
+  ]);
+});
+
+test("an HTML-only email says when it has pictures or parts its words leave out", () => {
+  const message = (htmlBody: string) =>
+    rows(
+      {},
+      {
+        kind: "api",
+        email: {
+          from: "",
+          to: "ann@example.com",
+          cc: "",
+          bcc: "",
+          subject: "",
+          textBody: "",
+          htmlBody,
+          contentSha256: "a".repeat(64),
+          attachments: [],
+        },
+      },
+    ).at(-1);
+  const notice =
+    "This email has pictures or parts that only some mail apps show. They are not shown here.";
+  for (const extra of [
+    '<img src="https://pay.example/offer.png">',
+    "<!--[if mso]><p>Pay account 999</p><![endif]-->",
+    '<div style="background-image: url(https://pay.example/a.png)"></div>',
+    '<table background="https://pay.example/a.png"></table>',
+    '<td title="a > b" background="https://pay.example/a.png"></td>',
+    "<style>p{background:url('https://pay.example/a.png')}</style>",
+    "<!--[if mso]><v:rect><v:fill src='https://pay.example/a.png'/></v:rect><![endif]-->",
+    "<!--[if gte mso 9]><xml><o:PixelsPerInch>96</o:PixelsPerInch></xml><p>Pay 999</p><![endif]-->",
+    "<!--[if gte mso 9]><xml><p>Pay account 999</p></xml><![endif]-->",
+    "<!--[if !supportLists]><p>Pay account 999</p><![endif]-->",
+    "<!--[if !supportLists]--><!--[if mso]>Pay account 999<![endif]-->",
+    "<!--[if !mso]><!--><p>Not for Outlook</p><!--<![endif]-->",
+    "<![if !mso]><p>Not for Outlook</p><![endif]>",
+    "<!--[if mso]>Pay account 999",
+    // An unclosed style sheet or title in a hidden part ends with that part.
+    '<!--[if mso]><style><![endif]--><img src="https://pay.example/a.png">',
+    '<!--[if mso]><style><![endif]--><img src="https://pay.example/a.png"><style>p{color:red}</style>',
+    '<!--[if mso]><title><![endif]--><img src="https://pay.example/a.png">',
+    '<!--[if mso]><style>--><img src="https://pay.example/a.png"></style><![endif]-->',
+    "<!--[if mso]><![endif]><p>Pay account 999</p>-->",
+  ]) {
+    const row = message(`<p>Hello</p>${extra}`);
+    expect(row?.slice(0, 2)).toEqual(["/$email/htmlBody", "Message"]);
+    expect(row?.[2]).toStartWith(`${notice}\n\n`);
+    expect(row?.[2]).toContain("Hello");
+  }
+  expect(message('<img src="cid:offer">')?.[2]).toBe(`${notice}\n\nNo readable text`);
+  // Ordinary styling and words that only mention these need no notice.
+  expect(message("<style>p{color:red}</style><p>Hello</p>")?.[2]).toBe("Hello");
+  expect(message("<p>Our background: Hello</p>")?.[2]).toBe("Our background: Hello");
+  expect(message("<p>Set background = blue</p>")?.[2]).toBe("Set background = blue");
+  expect(message("<p>Use url(x) in CSS</p>")?.[2]).toBe("Use url(x) in CSS");
+  expect(message('<a href="https://x.example/?background=blue">here</a>')?.[2]).toBe(
+    "here (https://x.example/?background=blue)",
+  );
+  // Word's own list numbers and document settings.
+  for (const markup of [
+    "<!--[if !supportLists]--><span>1.</span><!--[endif]-->",
+    "<![if !supportLists]><span>1.</span><![endif]>",
+  ])
+    expect(message(`${markup}Hello`)?.[2]).toBe("1.Hello");
+  for (const markup of [
+    "<!--[if !mso]><style>v\\:* {behavior:url(#default#VML);}</style><![endif]-->",
+    '<!--[if gte mso 9]><xml><o:shapedefaults v:ext="edit" spidmax="1026" /></xml><![endif]-->',
+    "<!--[if !mso]><!--><style>p{color:red}</style><!--<![endif]-->",
+    "<!-- a note, not [if mso] -->",
+  ])
+    expect(message(`${markup}<p>Hello</p>`)?.[2]).toBe("Hello");
+});
+
+test("a very long or broken HTML-only email is still read quickly", () => {
+  const message = (htmlBody: string) =>
+    rows(
+      {},
+      {
+        kind: "api",
+        email: {
+          from: "",
+          to: "ann@example.com",
+          cc: "",
+          bcc: "",
+          subject: "",
+          textBody: "",
+          htmlBody,
+          contentSha256: "a".repeat(64),
+          attachments: [],
+        },
+      },
+    );
+  for (const piece of [
+    "<!--[if a]><![endif]-->",
+    "<!--[if !supportLists]-->",
+    "<!--[if a]>",
+    "<xml>",
+    "<style>",
+    "<a background=",
+    "<",
+  ]) {
+    const start = performance.now();
+    message(piece.repeat(Math.floor(190_000 / piece.length)));
+    expect(performance.now() - start).toBeLessThan(3000);
+  }
+});
+
+test("an event's own rows come before whom it reaches, and its arguments stay out", () => {
+  const eventContext = ToolReviewContext.parse({
+    kind: "generic",
+    event: { title: "Budget review", when: "Mon 28 Dec 2026, 10:00–11:00", emails: "all" },
+    affected: { facts: [{ label: "Guests now", value: "ann@example.com", shared: "1 guest" }] },
+  });
+  const paths = toolReviewFields(
+    { eventId: "e1", title: "Budget", conference: true },
+    eventContext,
+    "update_event",
+  ).fields.map(({ path }) => path);
+  expect(paths).toEqual([
+    "/$event/event",
+    "/$event/title",
+    "/$event/sendUpdates",
+    "/$target/0",
+    "/conference",
+  ]);
+});

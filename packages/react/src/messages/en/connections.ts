@@ -212,6 +212,12 @@ export const connectionsMessages = {
   "mcpConnectionStatus.connect": "Connect",
   "mcpConnectionStatus.connected": "Connected",
   "mcpConnectionStatus.reviewConnection": "Review connection",
+  "native.timeline.inChatConnect.askedAgain":
+    "The agent asked to connect {name}. It asked again below.",
+  "native.timeline.machineRequest.askedAgain":
+    "The agent asked to use a machine. It asked again below.",
+  "native.timeline.machineRequest.askedAgainChrome":
+    "The agent asked to connect Chrome. It asked again below.",
   "organizationModel.orgShortaccountid": "Org {shortAccountId}",
   "ownLogins.couldNotChange": "Couldn't change it. Try again.",
   "ownLogins.inThisChat_one": "{count} personal connection in this chat",

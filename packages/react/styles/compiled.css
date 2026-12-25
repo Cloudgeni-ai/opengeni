@@ -9334,6 +9334,11 @@
       }
     }
   }
+:where(.og-root).has-\[\[data-og-settled\]\]\:h-auto,:where(.og-root) .has-\[\[data-og-settled\]\]\:h-auto {
+    &:has(*:is([data-og-settled])) {
+      height: auto;
+    }
+  }
 :where(.og-root).has-\[\[data-row-action\]\:focus-visible\]\:outline-2,:where(.og-root) .has-\[\[data-row-action\]\:focus-visible\]\:outline-2 {
     &:has(*:is([data-row-action]:focus-visible)) {
       outline-style: var(--tw-outline-style);

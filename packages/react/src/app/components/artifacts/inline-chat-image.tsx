@@ -10,6 +10,7 @@ import { createWorkspaceRetainedArtifactLoader, useLightboxOptional } from "../.
 import { useAppContext } from "../../app-context";
 import { Button } from "../../../ui/button";
 import { Link } from "../../lib/navigation";
+import { isDeletedFileLoadError } from "../../lib/retained-artifact-load-error";
 import { DeferredChatMedia } from "../../../artifacts";
 import {
   cachedRetainedArtifactLoader,
@@ -76,7 +77,7 @@ function InlineChatImageBody({
       : null;
   });
   // "transient": the server couldn't be reached; it is asked again by itself.
-  const [error, setError] = useState<false | "transient" | "final">(false);
+  const [error, setError] = useState<false | "transient" | "deleted" | "final">(false);
   const [retry, setRetry] = useState(0);
   const quietRetry = useRef(false);
   useAutomaticImageRetry(error === "transient", () => {
@@ -108,7 +109,14 @@ function InlineChatImageBody({
         );
       })
       .catch((cause: unknown) => {
-        if (active) setError(isTransientImageLoadError(cause) ? "transient" : "final");
+        if (active)
+          setError(
+            isTransientImageLoadError(cause)
+              ? "transient"
+              : isDeletedFileLoadError(cause)
+                ? "deleted"
+                : "final",
+          );
       });
     return () => {
       active = false;
@@ -130,6 +138,12 @@ function InlineChatImageBody({
     setLoaded(null);
     setRetry((v) => v + 1);
   };
+  if (error === "deleted")
+    return (
+      <span role="status" className="max-w-full break-words p-2 text-sm text-og-fg-muted">
+        {alt ? `${alt} was deleted.` : "This image was deleted."}
+      </span>
+    );
   if (error)
     return (
       <span role="status" className="max-w-full break-words p-2 text-sm">

@@ -48,9 +48,19 @@ export function LiveRecorderCard({
   const silent = useSilentMicrophone(recorder, recorder.state === "recording");
   const line = phoneUploadLine(msg, recorder, showTranscriptionModels);
   const photo = usePhotoButton(recorder);
-  const waiting = recorder.photos.filter(
-    (candidate) => candidate.recordingId === recorder.recordingId && !candidate.failed,
-  ).length;
+  const unsent = recorder.photos.filter(
+    (candidate) => candidate.recordingId === recorder.recordingId,
+  );
+  // One that failed isn't on its way, so then none are said to be.
+  const unsentLine =
+    unsent.length === 0
+      ? ""
+      : msg(
+          unsent.some((candidate) => candidate.failed)
+            ? "native.meetings.photos.notUploaded"
+            : "native.meetings.photos.waiting",
+          { count: unsent.length },
+        );
   const stateLabel =
     recorder.state === "paused"
       ? msg("meetings.recorderPanel.paused")
@@ -64,14 +74,7 @@ export function LiveRecorderCard({
   // added (or is waiting to upload). The general upload line gives way to
   // the warning.
   const progress =
-    photo.note ??
-    ([
-      silent ? "" : line,
-      waiting > 0 ? msg("native.meetings.photos.waiting", { count: waiting }) : "",
-    ]
-      .filter(Boolean)
-      .join(" ") ||
-      null);
+    photo.note ?? ([silent ? "" : line, unsentLine].filter(Boolean).join(" ") || null);
   const note = recorder.error ? null : silent || progress ? (
     <View style={{ gap: 6 }}>
       {silent ? (

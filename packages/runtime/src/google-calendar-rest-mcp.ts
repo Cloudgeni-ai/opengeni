@@ -7,10 +7,19 @@ import {
 import { listNames, stringList, withAddedAndRemoved } from "./tool-review-known-reads";
 import type { McpServerConnectionRef, ToolAuthNeededPayload } from "@opengeni/contracts";
 import {
+  canonicalJson,
   defineLocalMcpBridgeDescriptor,
   type LocalMcpBridgeAdapter,
   type LocalMcpBridgeDescriptor,
   type LocalMcpBridgeServer,
+  REVIEW_CONFIRM_TIMEOUT_MS,
+  REVIEW_READ_TIMEOUT_MS,
+  reviewAddress,
+  reviewGuestsFact,
+  reviewOrganizerFact,
+  sha256Hex,
+  type ToolReviewAffected,
+  withinReviewTime,
 } from "@opengeni/capabilities";
 import { readResponseJsonBounded, type FetchLike } from "@opengeni/network";
 import type { MCPServer } from "@openai/agents";
@@ -155,6 +164,8 @@ type CalendarEvent = {
   recurringEventId?: string;
   recurrence?: string[];
   attendees?: CalendarAttendee[];
+  /** Google left some guests out of `attendees`. */
+  attendeesOmitted?: boolean;
   organizer?: { email?: string; displayName?: string; self?: boolean };
   hangoutLink?: string;
   conferenceData?: { entryPoints?: Array<{ entryPointType?: string; uri?: string }> };
@@ -429,10 +440,10 @@ export class GoogleCalendarRestMcpServer implements LocalMcpBridgeServer {
   /**
    * The event a call adds, changes or deletes, for its review card. A new
    * event reads as create_event will make it; any other is read from Google
-   * rather than from the agent's arguments. The card is only enriched: a
-   * missing or unreadable event is left out and the action reports the real
-   * problem when it runs. Authentication and access refusals fail closed,
-   * except for a new event, which needs nothing read.
+   * rather than from the agent's arguments. An event that is missing,
+   * unreadable or too slow to read is named as such on the card, and the
+   * action reports the real problem when it runs. Authentication and access
+   * refusals fail closed, except for a new event, which needs nothing read.
    */
   async reviewContext(
     toolName: string,
@@ -446,23 +457,30 @@ export class GoogleCalendarRestMcpServer implements LocalMcpBridgeServer {
       }
     }
     if (toolName !== "update_event" && toolName !== "delete_event") return {};
-    const eventId = requiredString(args.eventId, "eventId", 1024);
-    const calendarId = calendarIdArg(args.calendarId);
     let event: CalendarEvent;
     let zone: string;
+    let named: string | undefined;
     try {
-      zone = await this.zone(args.timeZone, toolName);
-      event = await this.readEvent(calendarId, eventId, zone, toolName);
+      ({ event, zone, named } = await this.readForReview(toolName, args, REVIEW_READ_TIMEOUT_MS));
     } catch (error) {
-      if (error instanceof CalendarProviderError && error.status !== 401 && error.status !== 403)
-        return {};
-      throw error;
+      if (
+        error instanceof CalendarAuthError ||
+        error instanceof CalendarInputError ||
+        (error instanceof CalendarProviderError && (error.status === 401 || error.status === 403))
+      )
+        throw error;
+      return { affected: { facts: [], unread: ["Event"] } };
     }
-    const named = await this.zoneNote(zone, toolName);
     // What an update changes, from the event just read: no second read.
     const values =
       toolName === "update_event" ? eventCurrentValues(event, zone, args, named) : undefined;
-    const guests = guestNames(event);
+    const others = otherGuests(event, calendarIdArg(args.calendarId) === "primary");
+    // A longer list is stated in `affected`, with how many it leaves out.
+    const guests = guestsCut(event, others)
+      ? []
+      : others
+          .filter((guest) => guest.self !== true)
+          .map((guest) => reviewAddress(guest.displayName, guest.email));
     const invited = Array.isArray(args.addAttendees) && args.addAttendees.length > 0;
     return {
       event: {
@@ -479,11 +497,44 @@ export class GoogleCalendarRestMcpServer implements LocalMcpBridgeServer {
           : event.recurringEventId
             ? { repeats: "one" as const }
             : {}),
-        ...(guests.length > 0 || invited ? reviewEmails(args.sendUpdates) : {}),
+        ...(others.length > 0 || event.attendeesOmitted || invited
+          ? reviewEmails(args.sendUpdates)
+          : {}),
       },
       ...(values?.before ? { before: values.before } : {}),
       ...(values?.after ? { after: values.after } : {}),
+      affected: eventAffected(event, toolName, args),
     };
+  }
+
+  async confirmReviewed(
+    toolName: string,
+    args: Record<string, unknown>,
+    reviewed: import("@opengeni/contracts").ToolReviewContext,
+  ): Promise<"unchanged" | "changed" | "unread"> {
+    try {
+      const { event } = await this.readForReview(toolName, args, REVIEW_CONFIRM_TIMEOUT_MS);
+      const now = eventAffected(event, toolName, args);
+      return now.sha256 === reviewed.affected?.sha256 ? "unchanged" : "changed";
+    } catch {
+      return "unread";
+    }
+  }
+
+  private async readForReview(
+    toolName: string,
+    args: Record<string, unknown>,
+    limitMs: number,
+  ): Promise<{ event: CalendarEvent; zone: string; named: string | undefined }> {
+    const eventId = requiredString(args.eventId, "eventId", 1024);
+    const calendarId = calendarIdArg(args.calendarId);
+    return await withinReviewTime(limitMs, (signal) =>
+      this.requestContext.run({ signal, mutationSubmitted: false }, async () => {
+        const zone = await this.zone(args.timeZone, toolName);
+        const event = await this.readEvent(calendarId, eventId, zone, toolName);
+        return { event, zone, named: await this.zoneNote(zone, toolName) };
+      }),
+    );
   }
 
   /** The event create_event makes from these arguments, read the way it reads them. */
@@ -1515,7 +1566,8 @@ function eventDerived(
   if (sent.addAttendees !== undefined || sent.removeAttendees !== undefined) {
     const add = stringList(sent.addAttendees);
     const remove = stringList(sent.removeAttendees);
-    const capped = (event.attendees?.length ?? 0) > MAX_ATTENDEES;
+    const capped =
+      event.attendeesOmitted === true || (event.attendees?.length ?? 0) > MAX_ATTENDEES;
     if (
       !capped &&
       (sent.addAttendees === undefined || add) &&
@@ -1578,6 +1630,85 @@ function projectEventDetail(event: CalendarEvent, zone: string) {
   };
 }
 
+/**
+ * Whom a change or deletion reaches beyond what the event's card shows, and
+ * a digest of what the person was shown.
+ */
+function eventAffected(
+  event: CalendarEvent,
+  toolName: string,
+  args: Record<string, unknown>,
+): ToolReviewAffected {
+  const changes = toolName === "update_event";
+  const own = calendarIdArg(args.calendarId) === "primary";
+  const guests = otherGuests(event, own);
+  const organizer = own && event.organizer?.self === true ? undefined : event.organizer;
+  // An instant, however Google writes its offset.
+  const time = (value: EventTime | undefined) =>
+    value?.date ?? (value?.dateTime ? Date.parse(value.dateTime) : null);
+  const cut = guestsCut(event, guests);
+  const listed = cut || (changes && guests.length > 0);
+  // Everyone sees the card's guest list, so the calendar's own person is named here instead.
+  const person = guests.find((guest) => guest.self === true);
+  return {
+    facts: [
+      ...(organizer
+        ? reviewOrganizerFact({ name: organizer.displayName, address: organizer.email })
+        : []),
+      // A deletion's card lists the guests itself, unless there are more than it holds.
+      ...(listed
+        ? [
+            reviewGuestsFact(
+              guests.map((guest) => ({ name: guest.displayName, address: guest.email })),
+              event.attendeesOmitted === true,
+              changes,
+            ),
+          ]
+        : []),
+      ...(!listed && person && person.email !== organizer?.email
+        ? [
+            {
+              label: "Also invited",
+              value: reviewAddress(person.displayName, person.email),
+              shared: "The calendar's owner",
+            },
+          ]
+        : []),
+    ],
+    // Replies to the invitation don't change what was approved.
+    sha256: sha256Hex(
+      canonicalJson({
+        title: event.summary ?? null,
+        start: time(event.start),
+        end: time(event.end),
+        recurring: (event.recurrence?.length ?? 0) > 0,
+        organizer: event.organizer?.email?.toLowerCase() ?? null,
+        guests: guests
+          .map((guest) => (guest.email ?? guest.displayName ?? "").toLowerCase())
+          .sort(),
+        // An update that leaves the place or description alone keeps whatever it is by then.
+        ...(changes && args.location === undefined ? {} : { where: event.location ?? null }),
+        ...(changes && args.description === undefined
+          ? {}
+          : { description: event.description ?? null }),
+      }),
+    ),
+  };
+}
+
+/** Everyone invited except the account itself. */
+function otherGuests(event: CalendarEvent, own: boolean) {
+  // Google's "self" is whoever the calendar belongs to: on a shared calendar, someone else.
+  return (event.attendees ?? []).filter(
+    (guest) => (!own || guest.self !== true) && (guest.email || guest.displayName),
+  );
+}
+
+/** The event has more guests than its card can list, or Google left some out. */
+function guestsCut(event: CalendarEvent, guests: readonly unknown[]): boolean {
+  return event.attendeesOmitted === true || guests.length > MAX_ATTENDEES;
+}
+
 const MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
 
 /** "Mon 28 Dec 2026" for a YYYY-MM-DD date. */
@@ -1631,17 +1762,6 @@ function reviewEmails(value: unknown): { emails?: "none" | "all" | "externalOnly
   } catch {
     return {};
   }
-}
-
-/** Everyone else on the event, as the calendar names them. */
-function guestNames(event: CalendarEvent): string[] {
-  return (event.attendees ?? [])
-    .filter((attendee) => !attendee.self && (attendee.email || attendee.displayName))
-    .slice(0, MAX_ATTENDEES)
-    .map((attendee) => {
-      const { displayName: name, email } = attendee;
-      return reviewText(name && email ? `${name} <${email}>` : (name ?? email)!, 1024);
-    });
 }
 
 // ---------------------------------------------------------------------------

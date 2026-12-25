@@ -347,6 +347,27 @@ test("someone else's private file explains it is private without naming it", asy
   }
 });
 
+test("a deleted file says so calmly, with nothing to retry", async () => {
+  artifactId = missingUuid;
+  loadError = new OpenGeniApiError(
+    404,
+    JSON.stringify({ artifactId: missingUuid, available: false, reason: "deleted" }),
+    { correlationId: "corr-deleted", mutation: false },
+  );
+  const rendered = await renderRoute();
+  try {
+    expect(rendered.container.textContent).toContain("This file was deleted");
+    expect(rendered.container.textContent).not.toContain("Artifact unavailable");
+    expect(rendered.container.textContent).not.toContain("Retry");
+    expect(rendered.container.textContent).not.toContain("corr-deleted");
+    expect(rendered.container.querySelector("[aria-live=assertive]")).toBeNull();
+    expect(rendered.container.textContent).toContain("Artifacts");
+  } finally {
+    await rendered.unmount();
+    loadError = null;
+  }
+});
+
 test("a file's owner sees Only me and can share it with the workspace", async () => {
   artifactId = missingUuid;
   artifactKind = "file";

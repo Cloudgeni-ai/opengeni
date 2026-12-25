@@ -1450,7 +1450,11 @@ retains FFmpeg,
 with no additional hop or cold start; native artifact rendering retains fonts.
 Worker-side video validation needs FFprobe from the FFmpeg package. Desktop
 recording executes inside the desktop sandbox, not the worker host. Native
-artifact import/export uses the artifact runtime, not LibreOffice. Embedded API
+artifact import/export uses the artifact runtime, not LibreOffice. The API runs
+each Office import in a short-lived process of its own
+(`apps/api/src/editable-artifact-office-import-runner.ts`), one at a time and
+within a time and memory limit, so a large file does not block other requests; add
+API replicas to import more files at once. Embedded API
 compositions can still use inline indexing and must supply its host dependencies.
 
 Contract schema initializers use pure `defineSchema` factory boundaries so

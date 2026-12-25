@@ -88,6 +88,8 @@ export type BeginConnectorActionExecutionResult =
       managed: true;
       requestId: string;
       actionFingerprint: string;
+      /** What a person approved, when the call runs under their approval. */
+      reviewed?: import("@opengeni/contracts").ToolReviewContext;
       /** What the person changed before approving: this version runs. */
       approvedEdits?: ToolReviewEditedFields;
     }
@@ -1321,6 +1323,7 @@ export async function beginConnectorActionExecution(
           managed: true,
           requestId: row.id,
           actionFingerprint: row.actionFingerprint,
+          ...(row.reviewContext ? { reviewed: row.reviewContext } : {}),
           ...(row.approvedEdits ? { approvedEdits: row.approvedEdits } : {}),
         } as const;
       }
