@@ -156,6 +156,14 @@ chats, because others can read what it is told; it learns how many more there ar
 in the workspace, not what they say. For the same reason it gets the reason for a
 changed priority only when that was written in a shared chat too.
 
+A private chat with full access reaches the person's cards in their other
+workspaces of the organization too, when it passes `workspaceId`. It acts there as
+the person who gave that access, who must be the one the turn works for: it reaches
+only workspaces they belong to that have cards on, and only chats they can open
+there. EU-only content stays in EU-only workspaces, as for the session tools
+([organization tenancy](organization-tenancy.md)). Without `workspaceId` nothing
+changes: `list` shows this workspace's cards and doesn't mention others.
+
 ## Alerts
 
 A phone alerts for a decision with priority 5 or 4 when it is new, when it comes
@@ -252,12 +260,16 @@ person the agent works for.
 newest answers, long ones shortened, and counts what it leaves out. Questions,
 approvals, access and paused goals stand in the same list; `kind` tells them
 apart. `priority` moves one of them by its `cardId`, with a reason.
-`answer` refuses them: only the person answers those. Every write is held to the
+`answer` refuses them: only the person answers those. With `workspaceId`, `list`
+shows another workspace, or with `all` every one in the person's one order, and
+`priority` and `answer` reach a card there. Every write is held to the
 turn that made the call, so an attempt that was replaced changes nothing.
 
 `answer` records what the person told the agent in a message, for a card of its
 own chat or of another chat in the workspace. The answer is kept as the
-person's, with the chat it came through. Tool approvals are not cards and no
+person's, with the chat it came through. In another workspace, where agents can't
+message each other, the answer reaches the card's chat as a message from the
+person that says an agent passed it on. It gives that chat no access of theirs. Tool approvals are not cards and no
 agent can answer them. Reading and answering cards are no app actions either
 (`admin_action_call`), where an agent's answer would count as the person's own.
 

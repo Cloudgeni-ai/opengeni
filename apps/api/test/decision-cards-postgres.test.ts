@@ -17,11 +17,13 @@ import {
   type DbClient,
   ensureCanonicalHumanIdentityForAuthUser,
   getCanonicalHumanExactLoginBindingForAuthUser,
+  grantSessionAdminAccess,
   initializeSessionStartAtomically,
   listDueDecisionCards,
   listSessionEvents,
   registerNativePushDevice,
   requestAlertStands,
+  revokeSessionAdminAccess,
   sessionToolFacts,
   setMemberNotificationsAllowed,
   setStackRequestPriorityInTransaction,
@@ -35,6 +37,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import * as z from "zod/v4";
 import { createApp } from "../src/app";
 import { registerDecisionCardTool } from "../src/mcp/decision-card-tool";
+import { createSessionAdminReach } from "../src/mcp/session-admin-access-tools";
 
 const PERSON: Permission[] = ["workspace:read", "sessions:read", "sessions:control"];
 setDefaultTimeout(60_000);
@@ -306,6 +309,14 @@ async function team() {
         callerExecutionGeneration: claimed.turn.executionGeneration,
         callerAttemptId: replaced ? crypto.randomUUID() : attemptId,
       }),
+      reach: createSessionAdminReach({
+        db: client.db,
+        grant: grantOf(ada, workspaceId) as never,
+        sessionId: session.id,
+        turnId: claimed.turn.id,
+        access: { origin: "http://opengeni.test", dispatch: async (request) => app.fetch(request) },
+        authorize: async () => undefined,
+      }),
       json: (value) => ({ content: [{ type: "text", text: JSON.stringify(value) }] }),
     });
     const tool = async (input: Record<string, unknown>) =>
@@ -316,6 +327,26 @@ async function team() {
       );
     /** From here on another attempt has taken the turn over. */
     const replace = () => void (replaced = true);
+    /** Ada, who started the chat, gives it full access or takes that back. */
+    const fullAccess = async (on: boolean) => {
+      const chat = { workspaceId, sessionId: session.id };
+      if (!on) return void (await revokeSessionAdminAccess(client.db, { accountId, ...chat }));
+      await shared!.admin`
+        insert into organization_agent_admin_access
+          (account_id, session_admin_access_allowed, updated_by_subject_id)
+        values (${accountId}, true, ${ada}) on conflict do nothing`;
+      // She sent the turn's message signed in.
+      await shared!.admin`
+        insert into session_turn_app_action_grants
+          (turn_id, account_id, workspace_id, subject_id, changes, permissions)
+        values (${claimed.turn.id}, ${accountId}, ${workspaceId}, ${ada}, 'confirm', ${PERSON})`;
+      await grantSessionAdminAccess(client.db, {
+        organizationId: accountId,
+        ...chat,
+        actorSubjectId: ada,
+        durationHours: null,
+      });
+    };
     /** The turn that runs was started by this person's message. */
     const worksFor = async (subjectId: string) =>
       await shared!.admin.begin(async (sql) => {
@@ -397,6 +428,7 @@ async function team() {
       messages,
       pause,
       replace,
+      fullAccess,
       worksFor,
       turnId: claimed.turn.id,
       attemptId,
@@ -2248,5 +2280,163 @@ describe("the workspace setting", () => {
       enabled: false,
       cards: [],
     });
+  });
+});
+
+describe("the person's cards in their other workspaces", () => {
+  /** A private chat with full access, and cards in two workspaces. */
+  const twoWorkspaces = async () => {
+    const made = await team();
+    const { agent, second } = made;
+    const [planner, near, far] = [
+      await agent({ visibility: "user_private" }),
+      await agent(),
+      await agent({ workspaceId: second, visibility: "user_private" }),
+    ];
+    await planner.fullAccess(true);
+    const post = async (from: typeof far, key: string, title: string, priority: number) =>
+      (await from.tool({ action: "post", key, card: card(title), priority })).cardId as string;
+    const van = await post(near, "van", "Rent the van?", 3);
+    const boat = await post(far, "boat", "Paint the boat?", 2);
+    const mast = await post(far, "mast", "Fix the mast?", 4);
+    return { ...made, planner, near, far, van, boat, mast };
+  };
+
+  test("one list from the top, as the person sees it", async () => {
+    const { planner, second, far, van, boat, mast, wholeStack } = await twoWorkspaces();
+    await far.tool({ action: "priority", key: "mast", priority: 5 });
+    const listed = await planner.tool({ action: "list", workspaceId: "all" });
+    expect(listed.stack).toEqual([
+      expect.objectContaining({ cardId: mast, workspaceId: second, workspace: "Second" }),
+      expect.objectContaining({ cardId: van }),
+      expect.objectContaining({ cardId: boat, workspaceId: second, priority: 2 }),
+    ]);
+    expect(listed.stack.map((each: { cardId: string }) => each.cardId)).toEqual(
+      (await wholeStack()).map((each) => each.id),
+    );
+    expect(listed.stack[1]).not.toHaveProperty("workspaceId");
+    // One other workspace alone, and this one alone as before.
+    const there = await planner.tool({ action: "list", workspaceId: second });
+    expect(there.stack.map((each: { cardId: string }) => each.cardId)).toEqual([mast, boat]);
+    const here = await planner.tool({ action: "list" });
+    expect(here.stack.map((each: { cardId: string }) => each.cardId)).toEqual([van]);
+    expect(await planner.tool({ action: "list", workspaceId: planner.workspaceId })).toEqual(here);
+  });
+
+  test("moves a card or a question there, with a reason, never over their own choice", async () => {
+    const { agent, planner, second, boat, wholeStack, http, ada } = await twoWorkspaces();
+    const asks = await agent({ workspaceId: second });
+    await asks.pause({ question: "Which sail?" });
+    const listed = await planner.tool({ action: "list", workspaceId: second });
+    const sail = listed.stack.find((each: { title: string }) => each.title === "Which sail?");
+    const move = { action: "priority", workspaceId: second, priority: 5 };
+    await expect(planner.tool({ ...move, cardId: boat })).rejects.toThrow("needs because");
+    for (const cardId of [boat, sail.cardId]) {
+      expect(await planner.tool({ ...move, cardId, because: "Rain on Friday" })).toMatchObject({
+        cardId,
+        priority: 5,
+        waiting: 3,
+      });
+      expect((await wholeStack()).find((each) => each.id === cardId)).toMatchObject({
+        priority: 5,
+        priorityReason: { agentSessionId: planner.session.id, because: "Rain on Friday" },
+      });
+    }
+    const path = `/v1/workspaces/${second}/decision-cards/${boat}`;
+    expect((await http(ada, "PATCH", path, { priority: 1 })).status).toBe(200);
+    expect(await planner.tool({ ...move, cardId: boat, because: "Again" })).toMatchObject({
+      priority: 1,
+      theySetPriority: true,
+    });
+  });
+
+  test("passes on their answer there, which they can take back; never to a question", async () => {
+    const { agent, ada, planner, second, far, boat, http, stack } = await twoWorkspaces();
+    const asks = await agent({ workspaceId: second });
+    await asks.pause({ question: "Which sail?" });
+    const given = {
+      action: "answer",
+      workspaceId: second,
+      answer: { answer: "yes", theirWords: "Yes, blue" },
+    };
+    expect(await planner.tool({ ...given, cardId: boat })).toMatchObject({ recorded: true });
+    const [message, ...more] = await far.messages();
+    expect(more).toEqual([]);
+    expect(message!.payload).toMatchObject({ text: "Ship it\n\nYes, blue" });
+    // Their words, passed on: that chat's agent gets no more to do as them.
+    expect(
+      await shared!.admin`select 1 from session_turn_app_action_grants
+        where workspace_id = ${second}`,
+    ).toHaveLength(0);
+    const answered = (await stack()).find((each) => each.id === boat);
+    expect(answered).toMatchObject({
+      state: "with_agent",
+      answers: [{ by: { subjectId: ada }, agentSessionId: planner.session.id }],
+    });
+    await expect(planner.tool({ ...given, cardId: boat })).rejects.toThrow("not waiting");
+    const path = `/v1/workspaces/${second}/decision-cards/${boat}/answers/${answered!.answers[0].id}/take-back`;
+    expect((await http(ada, "POST", path)).json).toMatchObject({ state: "waiting" });
+    expect(await far.messages()).toHaveLength(2);
+
+    const listed = await planner.tool({ action: "list", workspaceId: second });
+    const sail = listed.stack.find((each: { title: string }) => each.title === "Which sail?");
+    await expect(planner.tool({ ...given, cardId: sail.cardId })).rejects.toThrow(
+      "Only the person can answer",
+    );
+  });
+
+  test("needs full access from the person the turn works for, in a private chat", async () => {
+    const { planner, near, second, boat, bea, far } = await twoWorkspaces();
+    const calls = [
+      { action: "list", workspaceId: "all" },
+      { action: "list", workspaceId: second },
+      { action: "priority", workspaceId: second, cardId: boat, priority: 5, because: "Now" },
+      {
+        action: "answer",
+        workspaceId: second,
+        cardId: boat,
+        answer: { answer: "yes", theirWords: "Yes" },
+      },
+    ];
+    const refused = async (from: typeof planner, why: string) => {
+      for (const call of calls) await expect(from.tool(call)).rejects.toThrow(why);
+    };
+    await near.fullAccess(true);
+    await refused(near, "Others can read this chat");
+    await near.worksFor(bea);
+    await refused(near, "still has full access, but this turn can't use it, so decision_card");
+    await planner.fullAccess(false);
+    await refused(planner, "no longer has full access, so decision_card reaches only cards");
+    expect(await far.messages()).toEqual([]);
+  });
+
+  test("a workspace they left, that has cards off or doesn't exist reads the same", async () => {
+    const { planner, second, ada, accountId } = await twoWorkspaces();
+    const NONE = "There is no workspace with that id";
+    const list = (workspaceId: string) => planner.tool({ action: "list", workspaceId });
+    await expect(list(crypto.randomUUID())).rejects.toThrow(NONE);
+    const admin = shared!.admin;
+    await admin`update workspaces set settings = '{"decisionCardsEnabled": false}' where id = ${second}`;
+    await expect(list(second)).rejects.toThrow(NONE);
+    expect((await list("all")).stack).toHaveLength(1);
+    await admin`update workspaces set settings = '{"decisionCardsEnabled": true}' where id = ${second}`;
+    expect((await list("all")).stack).toHaveLength(3);
+    await admin`delete from workspace_memberships
+      where account_id = ${accountId} and workspace_id = ${second} and subject_id = ${ada}`;
+    await expect(list(second)).rejects.toThrow(NONE);
+    expect((await list("all")).stack).toHaveLength(1);
+  });
+
+  test("a card there is named by its id, and post and withdraw stay in this chat", async () => {
+    const { planner, second, boat } = await twoWorkspaces();
+    const move = { action: "priority", priority: 5, because: "Now" };
+    for (const [call, why] of [
+      [{ ...move, workspaceId: second, key: "boat" }, "workspaceId and cardId of one card"],
+      [{ ...move, workspaceId: "all", cardId: boat }, "workspaceId and cardId of one card"],
+      [{ action: "post", workspaceId: second, key: "k", card: card("Go?") }, "omit workspaceId"],
+      [{ action: "withdraw", workspaceId: second, key: "boat" }, "omit workspaceId"],
+    ] as const) {
+      await expect(planner.tool(call)).rejects.toThrow(why);
+    }
   });
 });
