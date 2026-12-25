@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { approvableUnseen } from "@opengeni/contracts/tool-review-reach";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
   applySessionTurnSettlement,
@@ -228,6 +229,32 @@ test("a draft's changed recipients show by address to the person who asked only"
     expect(await row("cc", viewer)).toBeUndefined();
     expect(JSON.stringify(await review(viewer))).not.toMatch(/old@|secret@/u);
   }
+}, 180_000);
+
+test("a removed address never pushes whom the action reaches off a full card", async () => {
+  if (!shared) return;
+  const plain = Object.fromEntries(
+    Array.from({ length: 14 }, (_, index) => [`field${index}`, `value ${index}`]),
+  );
+  const { alice, review } = await waitingApproval({
+    serverId: "tracker",
+    toolName: "update_record",
+    connectionId: crypto.randomUUID(),
+    // The whole record is written without its watchers, which clears them.
+    arguments: { ...plain, id: "r1", recipient: "ann@example.com" },
+    reviewContext: () => ({
+      kind: "generic",
+      title: "Update record",
+      before: { values: { field0: "old", watchers: ["bob@example.com"] } },
+      after: { values: { watchers: null } },
+    }),
+  });
+  const asked = (await review(alice))!;
+  expect(asked.changes?.map((change) => change.key)).toContain("watchers");
+  expect(asked.fields).toHaveLength(16);
+  expect(asked.fields.find((field) => field.key === "recipient")?.preview).toBe("ann@example.com");
+  expect(asked.moreFields).toBe(1);
+  expect(approvableUnseen(asked)).toBe(false);
 }, 180_000);
 
 test("a guest removed from an event shows once, in the event's own rows", async () => {

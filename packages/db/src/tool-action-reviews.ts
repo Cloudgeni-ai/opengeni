@@ -671,6 +671,8 @@ function withChangeValues(
         ];
   });
   // Beside the other recipients, or first: the card may show only the first rows.
+  // On a full card they are counted instead: a row that names whom the action
+  // reaches must stay, or the action could be approved without showing them.
   const at = rows
     .map((row) =>
       changes.some(
@@ -678,10 +680,10 @@ function withChangeValues(
       ),
     )
     .lastIndexOf(true);
-  const all = [...rows.slice(0, at + 1), ...left, ...rows.slice(at + 1)];
+  const shown = left.slice(0, Math.max(0, REVIEW_ROWS_MAX - rows.length));
   return {
-    fields: all.slice(0, REVIEW_ROWS_MAX),
-    moreFields: moreFields + Math.max(0, all.length - REVIEW_ROWS_MAX),
+    fields: [...rows.slice(0, at + 1), ...shown, ...rows.slice(at + 1)],
+    moreFields: moreFields + left.length - shown.length,
   };
 }
 
