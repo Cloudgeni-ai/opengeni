@@ -227,10 +227,12 @@ the table and then writes it. After row changes (UPDATE, DELETE, upsert,
 transaction that wrote another row. PostgreSQL aborts whichever transaction
 closes the cycle: the application's write or the migration. Order the strongest
 statement before the foreign key, trigger or row change, or split them into
-separate files. Shipped 1890 has this shape on
-`sessions`; its bytes are frozen, so `LOCK_FIRST_MIGRATIONS` in
-`packages/db/src/migration-lock-plans.ts` makes the runner take `ACCESS
-EXCLUSIVE` on `sessions` first. Never add an unshipped file there.
+separate files. `DROP TRIGGER` or `DROP POLICY … IF EXISTS` takes no lock on
+the table when the object is missing, so putting it before a new trigger does
+not take the strongest lock first. Shipped 1890 has this shape on `sessions`
+and 1941 on `session_turns`; their bytes are frozen, so `LOCK_FIRST_MIGRATIONS`
+in `packages/db/src/migration-lock-plans.ts` makes the runner take `ACCESS
+EXCLUSIVE` on the table first. Never add an unshipped file there.
 
 **Rename a column or table.** Prefer not to: names are cheap, outages are not.
 If you must, add the new column (or table), keep both in sync with a trigger or

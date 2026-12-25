@@ -138,12 +138,146 @@ rm "$w/bucket/bootstrap/sync.sh"
 sync || fail "a missing runner in the bucket keeps the machine's"
 [ "$(runs)" = "opengeni-vm d 1 sandbox-host e 1" ] || fail "the roles still run without the bucket's runner"
 
+# opengeni-vm.sh's upgrade step after one that failed or was cut off: it never
+# rolls back, and stops rather than install a version older than the database.
+if command -v jq >/dev/null; then
+  for f in known_migrations applied_migrations clear_interrupted_upgrade; do
+    eval "$(sed -n "/^$f() {/,/^}/p" "$here/opengeni-vm.sh")"
+  done
+  upgrade_step=$(sed -n '/^profile+=(/,/^rm -f "\$upgrading"/p' "$here/opengeni-vm.sh" | sed 1d)
+  [[ $upgrade_step == *"helm upgrade --install"*'rm -f "$upgrading"' ]] || fail "the upgrade step is not where the test looks for it"
+  # Two versions: the new one added 0002_b.sql.
+  versions=$w
+  for ref in old new; do
+    mkdir -p "$w/src-$ref/repo/packages/db/drizzle" "$w/src-$ref/repo/packages/db/src"
+    echo 'export const squashed = ["0000_a.sql"];' >"$w/src-$ref/repo/packages/db/src/history.ts"
+    touch "$w/src-$ref/repo/packages/db/drizzle/0001_base.sql"
+  done
+  touch "$w/src-new/repo/packages/db/drizzle/0002_b.sql"
+  # To stdout, as in the script.
+  eval "$(grep '^log() ' "$here/opengeni-vm.sh")"
+  sleep() { :; }
+  curl() { tar -cz -C "$versions/src-${2##*/}" repo; }
+  helm() {
+    case "$1" in
+      history) [ -s "$w/history" ] || { echo 'Error: release: not found' >&2; return 1; }; cat "$w/history" ;;
+      status) jq '{info: {status: last.status}}' "$w/history" ;;
+      upgrade) echo "upgrade $OPENGENI_REF" >>"$w/calls"; [ ! -e "$w/cut" ] ;;
+      *) echo "$1" >>"$w/calls" ;;
+    esac
+  }
+  k() {
+    case "$*" in
+      "rollout status statefulset/"*) [ ! -e "$w/no-database" ] ;;
+      "rollout status"*) [ ! -e "$w/crashing" ] ;;
+      "get deploy"*) echo deployment.apps/og-opengeni-api ;;
+      "get pvc data-og-opengeni-postgres-0 "*) [ -e "$w/no-volume" ] || echo persistentvolumeclaim/data ;;
+      *pg_try_advisory_lock*)
+        # The first migration still commits while the lock is held.
+        [ ! -e "$w/held" ] || { echo f; return; }
+        [ -e "$w/committing" ] || { echo t; return; }
+        echo f; cat "$w/committing" >>"$w/applied"; rm "$w/committing" ;;
+      *to_regclass*) echo schema_migrations ;;
+      *"SELECT name"*) cat "$w/applied" ;;
+      delete*) echo "delete $2" >>"$w/calls" ;;
+      *) fail "unexpected kubectl $*" ;;
+    esac
+  }
+  # upgrade_after "<release statuses>" "<applied migrations>" <marker> <version> [image tag]:
+  # what the step did, or "stopped" and what it did before that.
+  upgrade_after() {
+    : >"$w/calls"; : >"$w/upgrade.log"
+    jq -nc '$ARGS.positional | map({status: .})' --args $1 >"$w/history"
+    [ -n "$1" ] || : >"$w/history"
+    printf '%s\n' $2 >"$w/applied"
+    rm -f "$w/upgrading"
+    [ -z "$3" ] || echo "$3" >"$w/upgrading"
+    local rc=0
+    # Not in a condition: bash would ignore set -e in the step.
+    set +e
+    (
+      set -e
+      release=og full=og-opengeni ns=opengeni chart=chart profile=() rotated="" upgrading=$w/upgrading
+      OPENGENI_REF=$4 OG_TAG=${5:-canary-$4}
+      eval "$upgrade_step"
+    ) >"$w/upgrade.log" 2>&1
+    rc=$?
+    set -e
+    [ "$rc" = 0 ] || echo stopped
+    cat "$w/calls"
+  }
+  before="0000_a.sql 0001_base.sql" after="0000_a.sql 0001_base.sql 0002_b.sql"
+  is() { [ "$(xargs <<<"$2")" = "$3" ] || fail "$1: did [$(xargs <<<"$2")], want [$3]"; }
+  is "a normal upgrade" "$(upgrade_after deployed "$before" "" new)" "upgrade new"
+  [ ! -e "$w/upgrading" ] || fail "a finished upgrade leaves no marker"
+  is "a first install" "$(upgrade_after "" "" "" new)" "upgrade new"
+  touch "$w/no-volume"
+  is "an interrupted first install without a database" "$(upgrade_after pending-install "" "" new)" "uninstall upgrade new"
+  rm "$w/no-volume"
+  is "an interrupted first install" \
+    "$(upgrade_after pending-install "$after" "new canary-new" new)" "uninstall upgrade new"
+  for statuses in pending-install failed "failed pending-upgrade"; do
+    is "the old version after a first install ($statuses) that never finished" \
+      "$(upgrade_after "$statuses" "$after" "new canary-new" old)" "stopped delete job"
+  done
+  is "an interrupted upgrade is finished" \
+    "$(upgrade_after "deployed pending-upgrade" "$after" "new canary-new" new)" "delete secret upgrade new"
+  is "an interrupted upgrade from before the marker existed is finished" \
+    "$(upgrade_after "deployed pending-upgrade" "$after" "" new)" "delete job delete secret upgrade new"
+  is "an interrupted rollback is finished" \
+    "$(upgrade_after "superseded deployed pending-rollback" "$before" "" new)" "delete job delete secret upgrade new"
+  for status in pending-upgrade failed; do
+    is "the old version after a $status one that changed the database" \
+      "$(upgrade_after "deployed $status" "$after" "new canary-new" old)" "stopped delete job"
+    grep -qF "opengeni_ref" "$w/upgrade.log" && grep -qF 0002_b.sql "$w/upgrade.log" ||
+      fail "the stop says what to do: $(cat "$w/upgrade.log")"
+    grep -qF "to new canary-new or a newer version" "$w/upgrade.log" || fail "the stop names the unfinished version"
+    [ "$(cat "$w/upgrading")" = "new canary-new" ] || fail "a stop keeps the marker"
+  done
+  # Helm's pending record was cleared, and the finishing run was cut off too.
+  is "the old version after a cleared record" \
+    "$(upgrade_after deployed "$after" "new canary-new" old)" "stopped delete job"
+  is "the old version after a failed one that changed nothing" \
+    "$(upgrade_after "deployed failed" "$before" "new canary-new" old)" "delete job upgrade old"
+  # The image, not opengeni_ref, brings the migrations.
+  old_commit=00000000000000000000000000000000000000aa new_commit=00000000000000000000000000000000000000bb
+  ln -s src-old "$w/src-$old_commit" && ln -s src-new "$w/src-$new_commit"
+  is "only the image set back to the old version" \
+    "$(upgrade_after "deployed failed" "$after" "new canary-new" new "canary-sha-$old_commit")" "stopped delete job"
+  is "an image that knows the database's migrations" \
+    "$(upgrade_after "deployed failed" "$after" "new canary-new" new "canary-sha-$new_commit")" "delete job upgrade new"
+  touch "$w/no-database"
+  is "the old version while the database doesn't answer" \
+    "$(upgrade_after "deployed failed" "$before" "new canary-new" old)" "stopped delete job"
+  grep -qF "to new canary-new and apply" "$w/upgrade.log" || fail "the stop names the version that needs no check"
+  grep -qF "describe pod og-opengeni-postgres-0" "$w/upgrade.log" || fail "the stop says where to look"
+  rm "$w/no-database"
+  echo 0002_b.sql >"$w/committing"
+  is "the old version while a migration still commits" \
+    "$(upgrade_after "deployed failed" "$before" "new canary-new" old)" "stopped delete job"
+  touch "$w/held"
+  is "the old version while a database upgrade keeps running" \
+    "$(upgrade_after "deployed failed" "$before" "new canary-new" old)" "stopped delete job"
+  grep -qF "a database upgrade is still running" "$w/upgrade.log" || fail "the log says what the run waited for"
+  rm "$w/held"
+  touch "$w/crashing"
+  is "a version whose pods don't start" "$(upgrade_after deployed "$before" "" new)" "stopped upgrade new"
+  [ "$(cat "$w/upgrading")" = "new canary-new" ] || fail "pods that don't start leave the marker"
+  rm "$w/crashing"
+  touch "$w/cut"
+  is "a failing upgrade" "$(upgrade_after deployed "$before" "" new)" "stopped upgrade new"
+  [ "$(cat "$w/upgrading")" = "new canary-new" ] || fail "a failed upgrade leaves the marker"
+  rm "$w/cut"
+  unset -f curl helm k log sleep
+fi
+
 # The stack's chart values, rendered with the chart as opengeni-vm.sh
 # installs it.
 if command -v helm >/dev/null && command -v jq >/dev/null; then
   eval "$(sed -n '/^stack_values() {/,/^}/p' "$here/opengeni-vm.sh")"
   cloud_env() { echo '{}'; }
   app=opengeni.example.com relay=relay.example.com files=files.example.com nats=nats.example.com
+  OPENGENI_REF=0123456789abcdef0123456789abcdef01234567
   OG_TAG=canary CC_TAG=sha-test ARCHIVE=gs://bucket/fleet STACK_IP=10.0.0.2 HOSTS_PORT=30843
   SANDBOX_IMAGE=ghcr.io/cloudgeni-ai/opengeni-sandbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa DESKTOP_IMAGE=ghcr.io/cloudgeni-ai/opengeni-desktop@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa MODEL_URL="" MODEL_NAME="" BEDROCK_REGION=""
   BEDROCK_MODEL="" BEDROCK_MODELS="" AGENT_ROLES="" runtime_sum=0 ADMIN_EMAIL=admin@example.com
@@ -153,8 +287,11 @@ if command -v helm >/dev/null && command -v jq >/dev/null; then
     -f "$chart/values.self-host.yaml" -f "$w/values.json" >"$w/rendered.yaml" ||
     fail "the chart renders with the stack's values"
   has() { grep -qF -- "$1" "$w/rendered.yaml"; }
+  [ "$(grep -c max_connections= "$w/rendered.yaml")" = 1 ] && has 'max_connections=300' ||
+    fail "PostgreSQL gets max_connections once"
   has 'OPENGENI_PRODUCT_ACCESS_MODE: "managed"' || fail "people have accounts"
   has 'OPENGENI_ALLOWED_USER_EMAILS: "admin@example.com"' || fail "only ADMIN_EMAIL may sign up"
+  has "OPENGENI_DEPLOYMENT_REVISION: \"$OPENGENI_REF\"" || fail "the app reports the installed commit"
   has 'OPENGENI_PUBLIC_BASE_URL: "https://opengeni.example.com"' || fail "the stack's address is the public one"
   has 'OPENGENI_API_TRUSTED_PROXY_HOPS: "1"' || fail "the API trusts Caddy's X-Forwarded-For"
   has 'OPENGENI_SLACK_APP_MANIFEST_SETUP_ENABLED: "false"' ||

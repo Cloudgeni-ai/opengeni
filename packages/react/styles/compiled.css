@@ -1306,6 +1306,9 @@
 :where(.og-root).-my-1\.5,:where(.og-root) .-my-1\.5 {
     margin-block: calc(var(--spacing) * -1.5);
   }
+:where(.og-root).-my-2,:where(.og-root) .-my-2 {
+    margin-block: calc(var(--spacing) * -2);
+  }
 :where(.og-root).-my-3,:where(.og-root) .-my-3 {
     margin-block: calc(var(--spacing) * -3);
   }
@@ -13663,6 +13666,13 @@
       }
     }
   }
+:where(.og-root).pointer-coarse\:\[\&\>button\]\:h-11,:where(.og-root) .pointer-coarse\:\[\&\>button\]\:h-11 {
+    @media (pointer: coarse) {
+      &>button {
+        height: calc(var(--spacing) * 11);
+      }
+    }
+  }
 :where(.og-root).\[\&\>button\:last-child\]\:w-10,:where(.og-root) .\[\&\>button\:last-child\]\:w-10 {
     &>button:last-child {
       width: calc(var(--spacing) * 10);
@@ -13966,6 +13976,11 @@
       &[data-highlighted] {
         opacity: 100%;
       }
+    }
+  }
+:where(.og-root).\[\@media\(pointer\:coarse\)\]\:-my-3,:where(.og-root) .\[\@media\(pointer\:coarse\)\]\:-my-3 {
+    @media (pointer:coarse) {
+      margin-block: calc(var(--spacing) * -3);
     }
   }
 :where(.og-root).\[\@media\(pointer\:coarse\)\]\:-mb-2,:where(.og-root) .\[\@media\(pointer\:coarse\)\]\:-mb-2 {

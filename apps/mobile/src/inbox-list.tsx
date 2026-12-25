@@ -2,8 +2,8 @@ import { NativeInboxList, useNativeTimelineTheme } from "@opengeni/react-native/
 import type { InboxEntry } from "@opengeni/sdk";
 import * as Haptics from "expo-haptics";
 import { router, useFocusEffect } from "expo-router";
-import { useCallback, useMemo, useState } from "react";
-import { RefreshControl, ScrollView } from "react-native";
+import { useCallback, useMemo, useRef, useState } from "react";
+import { Animated, RefreshControl, ScrollView } from "react-native";
 import { useAccount } from "@/account";
 import { useAppInbox } from "@/inbox-store";
 
@@ -27,6 +27,7 @@ export function InboxList() {
   const { client, workspaces, workspaceId, setWorkspaceId } = useAccount();
   // The same inbox as the bar's badge, so both change together.
   const inbox = useAppInbox();
+  const scrollOffset = useRef(new Animated.Value(0)).current;
   const [pulling, setPulling] = useState(false);
   const workspaceNames = useMemo(
     () => new Map(workspaces.map((workspace) => [workspace.id, workspace.name])),
@@ -45,6 +46,8 @@ export function InboxList() {
   };
   return (
     <ScrollView
+      onScroll={(event) => scrollOffset.setValue(event.nativeEvent.contentOffset.y)}
+      scrollEventThrottle={100}
       style={{ flex: 1, backgroundColor: c.bg }}
       refreshControl={
         <RefreshControl
@@ -61,6 +64,7 @@ export function InboxList() {
         client={client}
         inbox={inbox}
         workspaceNames={workspaceNames}
+        scrollOffset={scrollOffset}
         onOpenSession={open}
         onNotice={() => void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)}
         onSwipeThreshold={() => void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)}

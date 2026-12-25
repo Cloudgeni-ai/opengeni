@@ -31,6 +31,7 @@ import {
   readSessionArchiveTranscriptEvents,
   requestSessionArchive,
   scrubSessionSecretHistory,
+  settleDecisionCardInTransaction,
   submitHumanPromptInTransaction,
   toPostgresLosslessJson,
   unarchiveSession,
@@ -119,6 +120,12 @@ async function idleSession(into?: { accountId: string; workspaceId: string; subj
       ${turnId}, 1, ${shared.admin.json({ type: "message", role: "assistant", content: "Report written." })}, now(), true)`;
   await ageSession(scope);
   return scope;
+}
+
+async function setCards(scopes: { workspaceId: string }[], decisionCardsEnabled: boolean) {
+  await shared.admin`
+    update workspaces set settings = settings || ${shared.admin.json({ decisionCardsEnabled })}
+    where id = any(${scopes.map((scope) => scope.workspaceId)}::uuid[])`;
 }
 
 /** A decision the chat's agent asks its person for. */
@@ -1128,6 +1135,64 @@ describe("restoring an archived chat from long-term storage", () => {
     expect(await place()).toBe(false);
     expect(await activities.restoreArchivedSessions(scope)).toEqual({ restored: 1 });
     expect(await place()).toBe(true);
+  }, 180_000);
+
+  test("a chat stays while a card in it waits, also where the workspace chose a shorter time", async () => {
+    const asking = [await idleSession(), await idleSession()];
+    const cards = [await postCard(asking[0]!), await postCard(asking[1]!)];
+    await setCards(asking, true);
+    // One workspace follows the deployment's thirty days, the other has its own.
+    await shared.admin`update workspaces
+      set settings = settings || '{"sessionArchiveIdleDays": 5}'::jsonb
+      where id = ${asking[1]!.workspaceId}`;
+    const activities = inMemoryArchive(new Map(), 30, [], 365);
+    const states = async () =>
+      await Promise.all(
+        asking.map(async (scope) => (await contentState(scope.sessionId)).content_archive_state),
+      );
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    expect(await states()).toEqual([null, null]);
+    const open = async () =>
+      (
+        await shared.admin<{ open: boolean }[]>`select open from decision_card_places
+          where card_id = any(${cards.map((card) => card.cardId)}::uuid[])`
+      ).map((row) => row.open);
+    expect(await open()).toEqual([true, true]);
+    for (const [index, { cardId }] of cards.entries()) {
+      const scope = asking[index]!;
+      await withWorkspaceSubjectRls(client.db, scope.workspaceId, scope.subjectId, (tx) =>
+        settleDecisionCardInTransaction(tx, {
+          ...scope,
+          cardId,
+          revision: 1,
+          answerId: crypto.randomUUID(),
+          answer: "yes",
+          said: "Yes",
+        }),
+      );
+    }
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    expect(await states()).toEqual(["archived", "archived"]);
+  }, 180_000);
+
+  test("an FYI holds nothing back, nor does a decision where cards were turned off", async () => {
+    const scope = await idleSession();
+    const other = await idleSession();
+    const news = await idleSession();
+    await postCard(scope);
+    const { cardId: fyi } = await postCard(news);
+    await shared.admin`update decision_cards set kind = 'fyi' where id = ${fyi}`;
+    await setCards([scope, other, news], true);
+    const activities = inMemoryArchive(new Map(), 30, [], 365);
+    const state = async (sessionId = scope.sessionId) =>
+      (await contentState(sessionId)).content_archive_state;
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    expect(await state()).toBeNull();
+    expect(await state(news.sessionId)).toBe("archived");
+    // Only its own workspace's setting counts.
+    await setCards([scope], false);
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    expect(await state()).toBe("archived");
   }, 180_000);
 
   test("a scrub clears earlier recovery copies without queuing the new archive", async () => {

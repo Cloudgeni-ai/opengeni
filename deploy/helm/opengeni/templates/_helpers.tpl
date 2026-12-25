@@ -406,6 +406,17 @@ index = "index.html"
 api_bind_addr = "127.0.0.1:3903"
 {{- end -}}
 
+{{/* postgres.parameters as "-c name=value" arguments of the postgres container. */}}
+{{- define "opengeni.postgresParameterArgs" -}}
+{{- range $name, $value := . }}
+{{- if not (regexMatch "^[A-Za-z_][A-Za-z0-9_.]*$" $name) }}
+{{- fail (printf "postgres.parameters key %q is not a valid PostgreSQL setting name" $name) }}
+{{- end }}
+            - "-c"
+            - {{ printf "%s=%v" $name $value | quote }}
+{{- end }}
+{{- end -}}
+
 {{/* Release identity is non-secret and must survive ordinary Helm rendering,
 not exist only as a canary post-renderer mutation. */}}
 {{- define "opengeni.deploymentRevisionEnv" -}}

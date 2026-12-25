@@ -8,6 +8,7 @@ import {
   ToolActionReview,
   toolReviewContextForViewer,
   resolveWorkspaceDecisionCardsEnabled,
+  type ToolReviewAccessNeeded,
   toolReviewContextFromSchema,
   type ToolReviewContext,
   type ToolReviewReasonCode,
@@ -31,6 +32,8 @@ import {
   findAppAction,
 } from "@opengeni/contracts/app-actions";
 import { resolveAppActionTargets } from "./app-action-targets";
+import { getConnectionMetadata } from "./connection-metadata";
+import { missingRequestedScopes } from "./connection-token-resolver/binding";
 import { type Database, withRlsContext } from "./database";
 import { hasEncodedNames, withReadableNames } from "./connections/readable-email-names";
 import * as schema from "./schema";
@@ -506,6 +509,22 @@ export async function getToolActionReview(
     toolReviewContextForViewer(context, readsAsConnection),
     request.toolName,
   );
+  // Only a viewer who could approve is asked for the provider's access. Access
+  // allowed since the action was saved is not asked for again while it waits.
+  // It stays after the decision, and always without a viewer, so a surface
+  // that renders this review once (a Slack message, retried under one id)
+  // shows the same content again.
+  const accessNeeded =
+    !viewerIsNotAccountOwner &&
+    request.reviewArguments !== null &&
+    context?.accessNeeded &&
+    !(
+      waiting &&
+      viewerSubjectId !== undefined &&
+      (await accessAllowedSince(db, scope, turn, context.accessNeeded, viewerSubjectId))
+    )
+      ? context.accessNeeded
+      : undefined;
   // Only a person who may approve it, and only where the workspace has
   // decision cards; the setting is read only for an email that could be edited.
   const editableEmail =
@@ -551,12 +570,7 @@ export async function getToolActionReview(
       : approvedByViewer
         ? { approvedBy: "you" }
         : {}),
-    // Only a viewer who could approve is asked for the provider's access. It
-    // stays after the decision, so a surface that renders this review once
-    // (a Slack message, retried under one id) shows the same content again.
-    ...(!viewerIsNotAccountOwner && request.reviewArguments !== null && context?.accessNeeded
-      ? { accessNeeded: context.accessNeeded }
-      : {}),
+    ...(accessNeeded ? { accessNeeded } : {}),
     ...(changes.length > 0 ? { changes } : {}),
     ...(otherFields.length > 0 ? { otherFields } : {}),
     ...(changedSinceRequested ? { changedSinceRequested: true } : {}),
@@ -565,6 +579,37 @@ export async function getToolActionReview(
     ...(editable ? { editable } : {}),
     ...(request.approvedEdits ? { edited: true } : {}),
   });
+}
+
+/**
+ * Whether the action's account now holds the access its saved review asked
+ * for. Read as the viewer in the workspace the account lives in, which the
+ * turn froze; an account that can't be read, or has to sign in again, still
+ * asks.
+ */
+async function accessAllowedSince(
+  db: Database,
+  scope: ReviewScope,
+  turn: typeof schema.sessionTurns.$inferSelect,
+  needed: ToolReviewAccessNeeded,
+  viewerSubjectId: string,
+): Promise<boolean> {
+  if (!UUID_PATTERN.test(needed.connectionId)) return false;
+  const bindings = McpConnectionAccountBindings.safeParse(turn.mcpAccountBindings);
+  const binding = bindings.success
+    ? bindings.data.find((item) => item.connectionId === needed.connectionId)
+    : undefined;
+  const connection = await getConnectionMetadata(
+    db,
+    binding?.originWorkspaceId ?? scope.workspaceId,
+    needed.connectionId,
+    viewerSubjectId,
+  );
+  return (
+    connection?.status === "active" &&
+    missingRequestedScopes(needed.scopes, connection.grantedScopes, connection.providerDomain)
+      .length === 0
+  );
 }
 
 /** Card lines that say only "Changed", with the change's old and new value. */

@@ -3,10 +3,12 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { chromium, type Browser, type Locator, type Page } from "playwright";
-import { freePort } from "@opengeni/testing/compose";
-import { startProcess, type StartedProcess } from "@opengeni/testing/process";
+import {
+  BUILT_WEB_PREVIEW_TIMEOUT_MS,
+  startBuiltReactDemo,
+  type BuiltWebPreview,
+} from "./built-web-preview";
 
-const repoRoot = new URL("../..", import.meta.url).pathname;
 const evidenceDirectory =
   process.env.OPENGENI_REACT_DEMO_MOBILE_EVIDENCE_DIR ?? "/tmp/opengeni-react-demo-mobile-evidence";
 
@@ -23,44 +25,19 @@ const VIEWPORTS = [
 
 describe("public React demo mobile product acceptance", () => {
   let browser: Browser;
-  let demo: StartedProcess;
+  let demo: BuiltWebPreview | undefined;
   let baseUrl: string;
 
   beforeAll(async () => {
     await mkdir(evidenceDirectory, { recursive: true });
-    const port = await freePort();
-    baseUrl = `http://127.0.0.1:${port}`;
     const configuredChromium = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
     const sandboxChromium = "/usr/local/bin/chromium";
     const executablePath =
       configuredChromium ?? (existsSync(sandboxChromium) ? sandboxChromium : undefined);
     browser = await chromium.launch(executablePath ? { executablePath } : undefined);
-    demo = await startProcess(
-      [
-        "bun",
-        "run",
-        "vite",
-        "dev",
-        "demo",
-        "--host",
-        "127.0.0.1",
-        "--port",
-        String(port),
-        "--strictPort",
-        "--force",
-      ],
-      {
-        cwd: `${repoRoot}/packages/react`,
-        ready: async () =>
-          (
-            await fetch(baseUrl, {
-              signal: AbortSignal.timeout(2_000),
-            }).catch(() => null)
-          )?.ok === true,
-        timeoutMs: 45_000,
-      },
-    );
-  }, 60_000);
+    demo = await startBuiltReactDemo();
+    baseUrl = demo.url;
+  }, BUILT_WEB_PREVIEW_TIMEOUT_MS);
 
   afterAll(async () => {
     await Promise.allSettled([demo?.stop(), browser?.close()]);
@@ -143,7 +120,10 @@ describe("public React demo mobile product acceptance", () => {
     const model = page.getByRole("button", { name: "Model", exact: true });
     expect(await model.getAttribute("aria-description")).not.toContain("GLM 5.2");
     await model.click();
-    await page.getByRole("dialog").getByRole("button", { name: /GLM 5\.2/ }).click();
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: /GLM 5\.2/ })
+      .click();
     await page.waitForFunction(() =>
       document
         .querySelector('button[aria-label="Model"]')
@@ -261,22 +241,17 @@ describe("public React demo mobile product acceptance", () => {
             )?.disabled === false,
         );
         await keyboard.focus();
-        await page.evaluate(async () => {
-          const modulePath = "/mock.ts";
-          const { MockOpenGeniClient } = (await import(modulePath)) as {
-            MockOpenGeniClient: {
-              prototype: { actInComputer: (...args: unknown[]) => Promise<unknown> };
-            };
+        await page.evaluate(() => {
+          const state = window as typeof window & {
+            desktopImeActions: unknown[];
+            demoComputerClient: { actInComputer: (...args: unknown[]) => Promise<unknown> };
           };
-          const state = window as typeof window & { desktopImeActions: unknown[] };
           state.desktopImeActions = [];
-          const dispatch = MockOpenGeniClient.prototype.actInComputer;
-          MockOpenGeniClient.prototype.actInComputer = async function (
-            this: unknown,
-            ...args: unknown[]
-          ) {
+          const client = state.demoComputerClient;
+          const dispatch = client.actInComputer.bind(client);
+          client.actInComputer = async (...args) => {
             state.desktopImeActions.push((args[2] as { action: unknown }).action);
-            return await Reflect.apply(dispatch, this, args);
+            return await dispatch(...args);
           };
         });
         await keyboard.evaluate((node: HTMLTextAreaElement) => {
@@ -319,7 +294,7 @@ describe("public React demo mobile product acceptance", () => {
     });
     const page = await context.newPage();
     const html = await (await fetch(baseUrl)).text();
-    const bootOnlyHtml = html.replace('<script type="module" src="/main.tsx"></script>', "");
+    const bootOnlyHtml = html.replace(/<script type="module"[^>]* src="[^"]+"><\/script>/, "");
     expect(bootOnlyHtml).not.toBe(html);
     await page.setContent(bootOnlyHtml, { waitUntil: "domcontentloaded" });
     await page.getByRole("main", { name: "Loading Opengeni React demo" }).waitFor();

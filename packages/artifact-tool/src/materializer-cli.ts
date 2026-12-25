@@ -37,7 +37,7 @@ import {
   projectNativePresentation,
 } from "./materializer-presentation";
 import { NativeSpreadsheetSession } from "./native";
-import { SpreadsheetXlsxCodec } from "./spreadsheet-xlsx-codec";
+import { importExportedXlsx, SpreadsheetXlsxCodec } from "./spreadsheet-xlsx-codec";
 import { Workbook, type SerializedWorkbook } from "./spreadsheet";
 import { serializeCellValue } from "./spreadsheet/cell-values";
 import { loadConfiguredArtifactKernelRuntime } from "./runtime-development";
@@ -322,13 +322,10 @@ async function exportForManifest(
   let output: Uint8Array;
   let semanticHash: string;
   if (manifest.modality === "spreadsheet") {
-    const projected = projectSpreadsheet(runtime, source, manifest);
-    const outputBlob = await SpreadsheetXlsxCodec.exportXlsx(projected.workbook, {
-      unsupportedContent: "error",
-      fileName: "workbook.xlsx",
-    });
-    output = new Uint8Array(await outputBlob.arrayBuffer());
-    semanticHash = projected.semanticHash;
+    ({ output, semanticHash } = await exportSpreadsheet(runtime, source, manifest));
+    // Reading a large workbook back takes about as much memory as writing it,
+    // and the written one is no longer needed.
+    await releaseMemory();
   } else if (manifest.modality === "document") {
     const projected = projectModality(() =>
       projectNativeDocument(runtime, source, manifest.stateHash),
@@ -351,11 +348,44 @@ async function exportForManifest(
       EDITABLE_ARTIFACT_MATERIALIZER_CODECS[manifest.modality].format,
       output,
     );
-  } catch {
+  } catch (error) {
+    // Running out of memory says nothing about the content.
+    if (isOutOfMemory(error)) throw error;
     throw unsupported();
   }
   if (reimported !== semanticHash) throw unsupported();
   return Object.freeze({ output, semanticHash });
+}
+
+async function exportSpreadsheet(
+  runtime: ArtifactKernelRuntime,
+  source: Uint8Array,
+  manifest: MaterializationManifest,
+): Promise<Readonly<{ output: Uint8Array; semanticHash: string }>> {
+  const { workbook, semanticHash } = await projectSpreadsheet(runtime, source, manifest);
+  await releaseMemory();
+  const blob = await SpreadsheetXlsxCodec.exportXlsx(workbook, {
+    unsupportedContent: "error",
+    fileName: "workbook.xlsx",
+  });
+  return Object.freeze({ output: new Uint8Array(await blob.arrayBuffer()), semanticHash });
+}
+
+/**
+ * This process has a fixed memory budget, and garbage left between the steps
+ * of a large export counts towards it.
+ */
+async function releaseMemory(): Promise<void> {
+  // Finished work is only let go once the current task has ended.
+  await new Promise((resolve) => setImmediate(resolve));
+  Bun.gc(true);
+}
+
+function isOutOfMemory(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (error instanceof RangeError && /out of memory/i.test(error.message)) return true;
+  // The codecs wrap the errors of their libraries.
+  return isOutOfMemory(error.cause);
 }
 
 function projectModality<T>(project: () => T): T {
@@ -401,9 +431,7 @@ async function semanticHashForOutput(
 ): Promise<string> {
   switch (format) {
     case "xlsx":
-      return semanticHashForWorkbook(
-        await SpreadsheetXlsxCodec.importXlsx(output, { unsupportedContent: "error" }),
-      );
+      return semanticHashForWorkbook(await importExportedXlsx(output));
     case "docx":
       return await docxSemanticHash(output);
     case "pptx":
@@ -413,11 +441,38 @@ async function semanticHashForOutput(
 
 const EMPTY_WORKBOOK_SHEET_NAME = "Sheet1";
 
-function projectSpreadsheet(
+async function projectSpreadsheet(
   runtime: ArtifactKernelRuntime,
   source: Uint8Array,
   manifest: MaterializationManifest,
-): ProjectedWorkbook {
+): Promise<ProjectedWorkbook> {
+  const { serialized, semanticHash } = serializedSpreadsheet(runtime, source, manifest);
+  await releaseMemory();
+  const workbook = Workbook.fromJSON(serialized);
+  // Recalculation through the host projection must agree with every native
+  // formula result before the Office codec is allowed to run.
+  if (semanticHashForWorkbook(workbook) !== semanticHash) throw unsupported();
+  return Object.freeze({ workbook, semanticHash });
+}
+
+/** Only the serialized copy outlives this call, not the native session or the cells read from it. */
+function serializedSpreadsheet(
+  runtime: ArtifactKernelRuntime,
+  source: Uint8Array,
+  manifest: MaterializationManifest,
+): Readonly<{ serialized: SerializedWorkbook; semanticHash: string }> {
+  const semantic = readSemanticWorkbook(runtime, source, manifest);
+  return Object.freeze({
+    serialized: toSerializedWorkbook(semantic),
+    semanticHash: hashSemanticSheets(semantic.sheets),
+  });
+}
+
+function readSemanticWorkbook(
+  runtime: ArtifactKernelRuntime,
+  source: Uint8Array,
+  manifest: MaterializationManifest,
+): SemanticWorkbook {
   let session: NativeSpreadsheetSession;
   try {
     session = NativeSpreadsheetSession.open(runtime, source);
@@ -514,13 +569,7 @@ function projectSpreadsheet(
         ...semanticDimensions([], []),
       });
     }
-    const semantic: SemanticWorkbook = Object.freeze({ version: 1, sheets: semanticSheets });
-    const workbook = Workbook.fromJSON(toSerializedWorkbook(semantic));
-    const semanticHash = sha256(canonicalBytes(semantic));
-    // Recalculation through the host projection must agree with every native
-    // formula result before the Office codec is allowed to run.
-    if (semanticHashForWorkbook(workbook) !== semanticHash) throw unsupported();
-    return Object.freeze({ workbook, semanticHash });
+    return Object.freeze({ version: 1, sheets: semanticSheets });
   } finally {
     session.dispose();
   }
@@ -562,7 +611,12 @@ function toSerializedWorkbook(semantic: SemanticWorkbook): SerializedWorkbook {
 }
 
 function semanticHashForWorkbook(workbook: Workbook): string {
-  const sheets = workbook.worksheets.items.map((sheet) => {
+  return hashSemanticSheets(semanticSheetsOf(workbook));
+}
+
+/** One sheet at a time, so a workbook's cells are never all copied at once. */
+function* semanticSheetsOf(workbook: Workbook): Generator<SemanticSheet> {
+  for (const sheet of workbook.worksheets.items) {
     const cells: SemanticCell[] = [];
     for (const { row, col, data } of sheet.cellEntries()) {
       const value = data.formula ? workbook.valueAt(sheet, { row, col }) : data.value;
@@ -574,13 +628,37 @@ function semanticHashForWorkbook(workbook: Workbook): string {
       });
     }
     cells.sort((left, right) => left.row - right.row || left.column - right.column);
-    return {
+    yield {
       name: sheet.name,
       cells,
       ...semanticDimensions([...sheet.rowHeightEntries()], [...sheet.columnWidthEntries()]),
     };
-  });
-  return sha256(canonicalBytes({ version: 1, sheets } satisfies SemanticWorkbook));
+  }
+}
+
+const HASHED_CELLS_PER_PART = 4_096;
+
+/**
+ * The hash of the canonical JSON of a {@link SemanticWorkbook}, made in parts:
+ * for a large sheet that JSON is tens of megabytes. The bytes must stay equal
+ * to `canonicalBytes`, because an older or newer process may compare the hash.
+ */
+function hashSemanticSheets(sheets: Iterable<SemanticSheet>): string {
+  const hash = createHash("sha256");
+  hash.update('{"version":1,"sheets":[');
+  let separator = "";
+  for (const { name, cells, ...dimensions } of sheets) {
+    hash.update(`${separator}{"name":${JSON.stringify(name)},"cells":[`);
+    for (let start = 0; start < cells.length; start += HASHED_CELLS_PER_PART) {
+      const part = JSON.stringify(cells.slice(start, start + HASHED_CELLS_PER_PART));
+      hash.update(`${start === 0 ? "" : ","}${part.slice(1, -1)}`);
+    }
+    const rest = JSON.stringify(dimensions).slice(1, -1);
+    hash.update(rest ? `],${rest}}` : "]}");
+    separator = ",";
+  }
+  hash.update("]}");
+  return `sha256:${hash.digest("hex")}`;
 }
 
 function semanticDimensions(

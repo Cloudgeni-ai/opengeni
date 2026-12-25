@@ -18,7 +18,7 @@
     },
     {
       "path": ".github/workflows/artifact-runtime.yml",
-      "sha256": "18fd50c1676b3a04e459c27e79fe09dc369fa7d1670fe90e1b8405b62bce165f"
+      "sha256": "ee661eca9aac1545daece0e948bb46f978f6a12a2c6f5658f04bbe2255e567ad"
     },
     {
       "path": ".github/workflows/backup-image.yml",
@@ -38,7 +38,7 @@
     },
     {
       "path": ".github/workflows/ci-e2e-shards.yml",
-      "sha256": "48aa3eb2babc719ad9723fb8d96c9beaeb54cb001681c2145f62eef8142fbfea"
+      "sha256": "d14e79058e974d6c2bc2edff2e3d901dfc8fb093aa5205af6035cb1040b02971"
     },
     {
       "path": ".github/workflows/ci-integration-shards-postgres-orchestrator.yml",
@@ -46,7 +46,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "e043c4fd032c913d9d8b05bb1e419051fa61475dc7d915cc90480895474441ac"
+      "sha256": "59055ce0a97d51e336d6484fffb6a38b354e3c08e94be79ab66b09f40449a91a"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -106,7 +106,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "7525ac445c41ba8974812d9eac1b94e09b0b81cd3fcd9153e28e797eb141606b"
+      "sha256": "6dda8a9f1e643a4665258bda7753e93b4bca51a94e3a66e14a9d629bd2a4a14d"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -134,7 +134,7 @@
     },
     {
       "path": ".github/workflows/publish-desktop-image.yml",
-      "sha256": "06e931f88c4457d351c0f4446b62bee19d59974834e139cd860082d54f2e718e"
+      "sha256": "c911970bf14ec7eab0e430c290e44636c6befdd3cdc71710ea9aa764fa1af159"
     },
     {
       "path": ".github/workflows/publish-packages.yml",
@@ -166,7 +166,7 @@
     },
     {
       "path": ".github/workflows/release-candidate.yml",
-      "sha256": "c7d2ac8bbd9da09b22a3e326eaa675db5f72f838e0faac07a261d0342d8b154d"
+      "sha256": "9486ee52bd4019254da76e104544fba92fd099f21acf2f6836eddc28097495e1"
     },
     {
       "path": ".github/workflows/release-embedded.yml",
@@ -1163,7 +1163,7 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "plan",
       "step": "Build fail-closed impact plan",
-      "sha256": "575d706ae5ae15b713f947fedb5da71f8c437bc1535bc2d75e30e25d29c0affc"
+      "sha256": "77f351abb0bb66f7a174917e772aab225ada6119ee3492246d8ee8763de20043"
     },
     {
       "workflow": ".github/workflows/ci.yml",

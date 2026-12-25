@@ -388,8 +388,12 @@ function Deck() {
     focused,
   } as never);
 }
-async function open(scenario?: Parameters<typeof createDecisionCardsFixture>[0]["scenario"]) {
+async function open(
+  scenario?: Parameters<typeof createDecisionCardsFixture>[0]["scenario"],
+  prepare?: (client: typeof fixture.client) => void,
+) {
   fixture = createDecisionCardsFixture({ scenario, pictures: { "usage-a": "a", "usage-b": "b" } });
+  prepare?.(fixture.client);
   const environment = adapters(storage);
   mounted = await renderComponent(
     <OpenGeniReactNativeProvider adapters={environment}>
@@ -400,8 +404,8 @@ async function open(scenario?: Parameters<typeof createDecisionCardsFixture>[0][
 }
 
 /** What an approval does is read after the card itself. */
-async function openApproval() {
-  await open("approval");
+async function openApproval(prepare?: (client: typeof fixture.client) => void) {
+  await open("approval", prepare);
   await flush(600);
 }
 
@@ -1233,6 +1237,75 @@ describe("questions and approvals in the stack on a phone", () => {
     expect(fixture.chatAnswers).toMatchObject([
       { edits: { actionDigest: "digest-2", fields: { body: [{ text: MINE }] } } },
     ]);
+  });
+
+  const NEEDS_GMAIL = {
+    connectionId: "connection-1",
+    providerDomain: "gmail.googleapis.com",
+    scopes: ["https://www.googleapis.com/auth/gmail.compose"],
+    consent: "Google" as const,
+    product: "Gmail",
+    capability: "",
+  };
+  const MY_VERSION = [{ decision: "approve", edits: { fields: { body: [{ text: MINE }] } } }];
+
+  test("access allowed in the chat isn't asked for again, and the person's version is what goes out", async () => {
+    let allowed = false;
+    await openApproval((client) => {
+      const read = client.getToolActionReview.bind(client);
+      client.getToolActionReview = async (...asked) => ({
+        ...(await read(...asked)),
+        ...(allowed ? {} : { accessNeeded: NEEDS_GMAIL }),
+      });
+    });
+    await tap("Edit");
+    await actRun(() => typed!(MINE));
+    await tap(APPROVE);
+    await flush(600);
+    expect(opened).toEqual([fixtureId("approval")]);
+    expect(fixture.chatAnswers).toEqual([]);
+    // Back from the chat: the stack stood behind it all along.
+    allowed = true;
+    await tap(APPROVE);
+    await flush(6_000);
+    expect(opened).toHaveLength(1);
+    expect(fixture.chatAnswers).toMatchObject(MY_VERSION);
+  });
+
+  test("a version that couldn't be sent goes out as it was written when it is sent again", async () => {
+    await openApproval();
+    await tap("Edit");
+    await actRun(() => typed!(MINE));
+    await tap(APPROVE);
+    fixture.setOnline(false);
+    await flush(7_000);
+    expect(fixture.chatAnswers).toEqual([]);
+    fixture.setOnline(true);
+    await actRun(() => store.show(fixtureId("approval")));
+    await flush(600);
+    // The review couldn't be read either while the phone was offline.
+    await tap("Try again");
+    await flush(600);
+    expect(topCard().textContent).toContain("Three months, please.");
+    await tap(APPROVE);
+    await flush(6_000);
+    expect(fixture.chatAnswers).toMatchObject(MY_VERSION);
+  });
+
+  test("approving while the review can't be read never sends the agent's version instead", async () => {
+    await openApproval();
+    await tap("Edit");
+    await actRun(() => typed!(MINE));
+    await tap(APPROVE);
+    fixture.setOnline(false);
+    await flush(7_000);
+    fixture.setOnline(true);
+    await actRun(() => store.show(fixtureId("approval")));
+    await flush(600);
+    expect(topCard().textContent).toContain("Couldn't load the summary");
+    await tap("Approve");
+    await flush(6_000);
+    expect(fixture.chatAnswers).toMatchObject(MY_VERSION);
   });
 
   test("on Android, Back never throws words on an approval away", async () => {

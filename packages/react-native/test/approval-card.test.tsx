@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { act, createElement, useEffect, type ReactNode } from "react";
+import {
+  act,
+  createElement,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  type ReactNode,
+  type Ref,
+} from "react";
 import { OpenGeniApiError, type ToolActionReview, type ToolReviewEdits } from "@opengeni/sdk";
 import type { PendingApproval } from "@opengeni/react/session";
 import {
@@ -65,6 +73,29 @@ function HostText(props: HostProps) {
   );
 }
 
+/** Where a measured view is on screen, for the rows that wait until they are near it. */
+let measuredTop = 0;
+type LayoutEvent = { nativeEvent: { layout: { height: number } } };
+function HostView(
+  props: HostProps & { ref?: Ref<unknown>; onLayout?: (event: LayoutEvent) => void },
+) {
+  const { ref, onLayout } = props;
+  useImperativeHandle(ref, () => ({
+    measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) =>
+      done(0, measuredTop, 390, 80),
+  }));
+  const laidOut = useRef(false);
+  useEffect(() => {
+    if (ref && !laidOut.current) onLayout?.({ nativeEvent: { layout: { height: 80 } } });
+    laidOut.current = true;
+  });
+  return createElement(
+    "div",
+    { "aria-label": props.accessibilityLabel, "data-role": props.accessibilityRole },
+    props.children,
+  );
+}
+
 /** Where scrolling areas were sent, in order. */
 const scrolledTo: number[] = [];
 function HostScroll({ ref, ...props }: HostProps & { ref?: { current: unknown } }) {
@@ -82,7 +113,7 @@ mock.module("react-native", () => {
     disabled?: boolean;
     accessibilityLabel?: string;
     accessibilityRole?: string;
-    accessibilityState?: { busy?: boolean };
+    accessibilityState?: { busy?: boolean; expanded?: boolean };
   }) {
     return createElement(
       "button",
@@ -96,13 +127,14 @@ mock.module("react-native", () => {
         },
         "aria-label": props.accessibilityLabel,
         "aria-busy": props.accessibilityState?.busy ? "true" : undefined,
+        "aria-expanded": props.accessibilityState?.expanded,
         "data-role": props.accessibilityRole,
       },
       typeof props.children === "function" ? props.children({ pressed: false }) : props.children,
     );
   }
   return {
-    View: hostElement("div"),
+    View: HostView,
     Text: HostText,
     ScrollView: HostScroll,
     ActivityIndicator: () => createElement("i", { "data-spinner": "" }),
@@ -122,8 +154,20 @@ mock.module("react-native", () => {
     Animated: {
       View: hostElement("div"),
       Value: class AnimatedValue {
+        listeners = new Map<string, (state: { value: number }) => void>();
         interpolate() {
           return 0;
+        }
+        addListener(listener: (state: { value: number }) => void) {
+          const id = String(this.listeners.size + 1);
+          this.listeners.set(id, listener);
+          return id;
+        }
+        removeListener(id: string) {
+          this.listeners.delete(id);
+        }
+        setValue(value: number) {
+          for (const listener of [...this.listeners.values()]) listener({ value });
         }
       },
       timing: () => ({ start: () => {} }),
@@ -988,22 +1032,34 @@ describe("approving from the phone's inbox", () => {
     createdAt: "2026-11-17T10:00:00.000Z",
     updatedAt: "2026-11-17T10:00:00.000Z",
   };
-  async function approveWith(accessNeeded: typeof NEEDS_GMAIL | undefined) {
+  /** The inbox with one approval, whose review `read` answers. */
+  async function inboxWith(
+    read: (id: string) => ToolActionReview | Promise<ToolActionReview>,
+    { client: overrides, ...props }: { scrollOffset?: unknown; client?: object } = {},
+  ) {
     const { NativeInboxList } = await import("../src/timeline/inbox");
-    const seen = { decisions: [] as unknown[], notices: [] as string[], opened: [] as string[] };
+    const seen = {
+      decisions: [] as unknown[],
+      notices: [] as string[],
+      opened: [] as string[],
+      reads: 0,
+    };
     const client = {
-      getToolActionReview: async (_workspaceId: string, _sessionId: string, id: string) =>
-        review(id, { accessNeeded }),
+      getToolActionReview: async (_workspaceId: string, _sessionId: string, id: string) => {
+        seen.reads += 1;
+        return read(id);
+      },
       sendApprovalDecision: async (_workspaceId: string, _sessionId: string, input: unknown) => {
         seen.decisions.push(input);
       },
       updateInboxItem: async () => undefined,
+      ...overrides,
     };
-    mounted = await renderComponent(
+    const element = () =>
       createElement(NativeInboxList, {
         client: client as never,
         inbox: {
-          data: { items: [entry] },
+          data: { items: [{ ...entry }] },
           loading: false,
           error: null,
           refresh: async () => undefined,
@@ -1011,11 +1067,19 @@ describe("approving from the phone's inbox", () => {
         } as never,
         onNotice: (notice: string) => seen.notices.push(notice),
         onOpenSession: (opened: { id: string }) => seen.opened.push(opened.id),
-      } as never),
-    );
+        ...props,
+      } as never);
+    mounted = await renderComponent(element());
     await flush();
-    await act(async () => button("Approve")!.click());
+    return { seen, refresh: () => mounted!.rerender(element()) };
+  }
+  async function press(label: string) {
+    await act(async () => button(label)!.click());
     await flush();
+  }
+  async function approveWith(accessNeeded: typeof NEEDS_GMAIL | undefined) {
+    const { seen } = await inboxWith((id) => review(id, { accessNeeded }));
+    await press("Approve");
     return seen;
   }
 
@@ -1054,7 +1118,21 @@ describe("approving from the phone's inbox", () => {
     await act(async () => typedFields.get("og-review-edit-body")!.onChangeText("Hi Anna"));
     await flush();
     await mounted.unmount();
-    const seen = await approveWith(undefined);
+    const { seen } = await inboxWith((id) =>
+      review(id, {
+        toolName: "send_message",
+        fields: [
+          { path: "/$email/to", label: "To", preview: "anna@example.com", truncated: false },
+        ] as never,
+      }),
+    );
+    // The review holds the agent's version, so the row doesn't show it as what would be sent.
+    expect(text()).toContain(
+      "You changed this email. Open the chat to read and send your version.",
+    );
+    expect(text()).not.toContain("anna@example.com");
+    expect(button("Approve")).toBeUndefined();
+    await press("Open session");
     expect(seen.decisions).toEqual([]);
     expect(seen.opened).toEqual(["entry-1"]);
     const { settleToolReviewDraft } = await import("@opengeni/react/approval-review-model");
@@ -1066,6 +1144,249 @@ describe("approving from the phone's inbox", () => {
     expect(seen.decisions).toEqual([{ approvalId: "approval-1", decision: "approve" }]);
     expect(seen.opened).toEqual([]);
   });
+
+  const field = (key: string, label: string, preview: string, truncated = false) => ({
+    path: `/$email/${key}`,
+    key,
+    label,
+    preview,
+    truncated,
+  });
+  const email = (fields: unknown[], overrides: Partial<ToolActionReview> = {}) =>
+    review("approval-1", {
+      toolName: "send_email",
+      title: "Send email",
+      fields: fields as never,
+      ...overrides,
+    });
+  const toKari = [
+    field("to", "To", "Kari <kari@example.com>"),
+    field("subject", "Subject", "Lunch on Friday"),
+  ];
+  const shown = () => text().replaceAll("\u00a0", " ");
+  const event = (key: string, label: string, preview: string) => ({
+    ...field(key, label, preview),
+    path: `/$event/${key}`,
+  });
+
+  test("an email says who gets it and its subject before Approve", async () => {
+    const { seen } = await inboxWith(() =>
+      email([
+        toKari[0],
+        field("cc", "Cc", "board@example.com"),
+        field("bcc", "Bcc", "archive@example.com"),
+        field("replyTo", "Reply-To", "ir@example.com"),
+        toKari[1],
+      ]),
+    );
+    const facts =
+      "ToKari <kari@example.com>Ccboard@example.comBccarchive@example.com" +
+      "Reply-Toir@example.comSubjectLunch on Friday";
+    expect(shown()).toContain(facts);
+    expect(shown().indexOf(facts)).toBeLessThan(shown().indexOf("Approve"));
+    // VoiceOver hears them with the row.
+    const spoken = buttons().map((node) => node.getAttribute("aria-label") ?? "");
+    expect(spoken.some((label) => label.includes("To: Kari <kari@example.com>, Cc:"))).toBe(true);
+    expect(button("Open session")).toBeUndefined();
+    await press("Approve");
+    expect(seen.decisions).toEqual([{ approvalId: "approval-1", decision: "approve" }]);
+  });
+
+  const link = (label: string) =>
+    [...mounted!.container.querySelectorAll<HTMLElement>('[data-role="link"]')].find(
+      (each) => each.textContent === label,
+    );
+
+  test("a row that leaves the message out says so and leads to it", async () => {
+    const { seen } = await inboxWith(() =>
+      email([...toKari, field("textBody", "Message", "The offer comes tomorrow.")]),
+    );
+    expect(button("Approve")).toBeDefined();
+    const spoken = buttons().map((node) => node.getAttribute("aria-label") ?? "");
+    expect(spoken.some((label) => label.includes("Read the message in the chat"))).toBe(true);
+    await act(async () => link("Read the message in the chat")!.click());
+    expect(seen.opened).toEqual(["entry-1"]);
+    expect(seen.decisions).toEqual([]);
+  });
+
+  test("the row says what the card warns of, and that it changes more than it shows", async () => {
+    const { seen } = await inboxWith((id) =>
+      review(id, { toolName: "trash_messages", consequence: "They can't be brought back." }),
+    );
+    expect(text()).toContain("They can't be brought back.");
+    await act(async () => link("See what it changes in the chat")!.click());
+    expect(seen.opened).toEqual(["entry-1"]);
+  });
+
+  test("a long recipient list says exactly how many more there are and shows them all", async () => {
+    const everyone = Array.from({ length: 12 }, (_, index) => `person${index + 1}@example.com`);
+    const { seen } = await inboxWith(() =>
+      email([field("to", "To", everyone.join(", ")), toKari[1]]),
+    );
+    const more = () => buttons().find((node) => node.getAttribute("aria-expanded") !== null)!;
+    expect(shown()).toContain(`To${everyone.slice(0, 3).join(", ")}and 9 more`);
+    expect(shown()).not.toContain(everyone[3]!);
+    // VoiceOver hears everyone with the row.
+    const spoken = buttons().map((node) => node.getAttribute("aria-label") ?? "");
+    expect(spoken.some((label) => label.includes(everyone.join(", ")))).toBe(true);
+    await act(async () => more().click());
+    expect(shown()).toContain(`To${everyone.join(", ")}Show less`);
+    // Expanding never opens the row behind it.
+    expect(seen.opened).toEqual([]);
+  });
+
+  for (const [name, read, note] of [
+    [
+      "the details can't be read",
+      () => Promise.reject(Object.assign(new Error("Unavailable"), { status: 503 })),
+      "Couldn't load these details.",
+    ],
+    [
+      "the recipients are unknown",
+      () => email([], { toolName: "me_messages_message_send" }),
+      "Couldn't load the recipients.",
+    ],
+    [
+      "the recipient list was cut",
+      () => email([field("to", "To", "a@example.com, b@example.com, c@exam", true), toKari[1]]),
+      "Some recipients aren't shown here.",
+    ],
+    [
+      "the event couldn't be loaded",
+      () =>
+        email(
+          [
+            { path: "/$target/0", label: "Calendar", preview: "Team", truncated: false },
+            { path: "/$unread/0", label: "Event", preview: "Couldn't be loaded", truncated: false },
+          ],
+          { toolName: "delete_event" },
+        ),
+      "Couldn't load: Event.",
+    ],
+    [
+      "a change emails guests it doesn't name",
+      () =>
+        email(
+          [
+            event("event", "Event", "Planning · Tue 5 Jan 2027, 10:00–11:00"),
+            event("title", "Title", "New title"),
+            event("sendUpdates", "Email to guests", "Yes, to every guest"),
+          ],
+          { toolName: "update_event" },
+        ),
+      "Couldn't load the recipients.",
+    ],
+  ] as const)
+    test(`opening the chat replaces Approve when ${name}`, async () => {
+      const { seen } = await inboxWith(read);
+      expect(shown()).toContain(note);
+      expect(button("Approve")).toBeUndefined();
+      await press("Open session");
+      expect(seen.opened).toEqual(["entry-1"]);
+      expect(seen.decisions).toEqual([]);
+      await press("Deny");
+      expect(seen.decisions).toEqual([{ approvalId: "approval-1", decision: "reject" }]);
+    });
+
+  test("a calendar event names its guests before Approve", async () => {
+    await inboxWith(() =>
+      email(
+        [
+          event("title", "Event", "Planning"),
+          event("when", "When", "Tue 5 Jan 2027, 10:00–11:00"),
+          event("guests", "Guests", "a@example.com, b@example.com"),
+          event("sendUpdates", "Email to guests", "Yes, to every guest"),
+        ],
+        { toolName: "delete_event" },
+      ),
+    );
+    expect(shown()).toContain("Guestsa@example.com, b@example.com");
+    expect(button("Approve")!.disabled).toBe(false);
+  });
+
+  test("a host whose client can't read details still approves in place", async () => {
+    const { seen } = await inboxWith(() => email([]), {
+      client: { getToolActionReview: undefined },
+    });
+    await press("Approve");
+    expect(seen.decisions).toEqual([{ approvalId: "approval-1", decision: "approve" }]);
+  });
+
+  test("Approve waits for the details, Deny doesn't", async () => {
+    const waiting = Promise.withResolvers<ToolActionReview>();
+    const { seen } = await inboxWith(() => waiting.promise);
+    expect(button("Approve")!.disabled).toBe(true);
+    expect(button("Deny")!.disabled).toBe(false);
+    await act(async () => waiting.resolve(email(toKari)));
+    await flush();
+    expect(button("Approve")!.disabled).toBe(false);
+    await press("Deny");
+    expect(seen.decisions).toEqual([{ approvalId: "approval-1", decision: "reject" }]);
+  });
+
+  test("details are read when the row nears the screen, and once", async () => {
+    const { Animated } = await import("react-native");
+    const scrollOffset = new Animated.Value(0);
+    measuredTop = 3_000;
+    try {
+      const { seen, refresh } = await inboxWith(() => email(toKari), { scrollOffset });
+      expect(seen.reads).toBe(0);
+      expect(button("Approve")!.disabled).toBe(true);
+      measuredTop = 900;
+      await act(async () => scrollOffset.setValue(2_100));
+      await flush();
+      expect(seen.reads).toBe(1);
+      expect(shown()).toContain("Kari <kari@example.com>");
+      await refresh();
+      await act(async () => scrollOffset.setValue(2_200));
+      await flush();
+      expect(seen.reads).toBe(1);
+    } finally {
+      measuredTop = 0;
+    }
+  });
+});
+
+test("the chat's card shows an event's times as dates in the event's own zone", async () => {
+  const fields = [
+    { path: "/start", key: "start", label: "Start", preview: "2027-01-05T10:00", truncated: false },
+    { path: "/end", key: "end", label: "End", preview: "2027-01-05T11:00", truncated: false },
+    {
+      path: "/timeZone",
+      key: "timeZone",
+      label: "Time zone",
+      preview: "Europe/Oslo",
+      truncated: false,
+    },
+  ];
+  mounted = await renderComponent(
+    strip([item("a")], { overrides: { toolName: "create_event", fields: fields as never } }),
+  );
+  await flush();
+  const shown = text().replaceAll("\u00a0", " ");
+  expect(shown).toContain("5 Jan 2027, 10:00");
+  expect(shown).not.toContain("2027-01-05T10:00");
+});
+
+test("the chat's card shows a calendar event's rows as the server worded them", async () => {
+  const fields = [
+    ["event", "Event", "Planning · Tue 5 Jan 2027, 10:00–11:00"],
+    ["when", "When", "Wed 6 Jan 2027, 09:00–10:00"],
+    ["addAttendees", "Add guests", "c@example.com"],
+    ["sendUpdates", "Email to guests", "Yes, to every guest"],
+  ].map(([key, label, preview]) => ({
+    path: `/$event/${key}`,
+    key,
+    label,
+    preview,
+    truncated: false,
+  }));
+  mounted = await renderComponent(
+    strip([item("a")], { overrides: { toolName: "update_event", fields: fields as never } }),
+  );
+  await flush();
+  const shown = text().replaceAll("\u00a0", " ");
+  for (const { label, preview } of fields) expect(shown).toContain(`${label}${preview}`);
 });
 
 describe("editing an email before approving it on React Native", () => {

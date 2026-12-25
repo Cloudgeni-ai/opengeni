@@ -62,7 +62,7 @@ describe("session control surface architecture", () => {
       /error:\s*cannotStart \|\|\s*createFailureMessage !== null \|\|\s*newSessionDraft\.unavailable \|\|\s*newSessionDraft\.conflict\s*\? null\s*: newSessionDraft\.error,/,
     );
     expect(route).toContain("newSessionDraft.reportUnavailable(error)");
-    expect(route).toContain('"Couldn\'t send your message. Try again."');
+    expect(route).toContain('"Couldn\'t load your connected accounts."');
     expect(route).not.toContain("Couldn't check connected accounts. Retry to send your message.");
   });
 
