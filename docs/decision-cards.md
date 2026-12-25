@@ -273,9 +273,12 @@ has to say the same in words; it shows where the HTML can't be drawn or breaks.
 - **A finger** beside the page moves the card. On the page it moves the card only
   in the phone app, where the app's own gesture recognizer sees it; a browser
   gives the frame its fingers, so there it does nothing.
-- **The stack's keys** sleep once the keyboard has been in the page, since a page
-  can hand its focus back while the person types. They wake when the person
-  presses, or moves the keyboard to, something outside it.
+- **The stack's keys** are off on such a card, also when it shows `body` instead: a
+  page can hand its keys on or go away while the person types, and no browser says
+  for certain which page a key was meant for. The person presses the buttons, or
+  reaches them with Tab and Enter. When the card goes away by itself, the keys stay
+  off until the person presses something in the app, so that a key meant for the
+  page doesn't answer the next card either.
 - **Links** open from the person's own touch only.
 - **What the person set** stays on the device until the card is finished, like
   words they wrote, and belongs to that version of the card. A page the phone

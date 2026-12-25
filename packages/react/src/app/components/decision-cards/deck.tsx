@@ -170,6 +170,10 @@ export function DecisionDeck(props: DecisionDeckProps) {
   const [listOpen, setListOpen] = useState(false);
   const [swiped, setSwiped] = useState(readSwiped);
   const [inPlace] = useState(createInPlace);
+  const drawn = Boolean(current?.html);
+  const [keysOff, setKeysOff] = useState(drawn);
+  /** The stack's own keys do nothing now, except Escape. */
+  const quiet = drawn || keysOff;
 
   useLayoutEffect(() => {
     const node = page.current;
@@ -262,6 +266,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
       setWritten(null);
       return false;
     }
+    setKeysOff(false);
     // Put away, the card keeps its words and the recording behind them.
     if (move.kind !== "away") dropRecordings(card.id);
     keepFocus();
@@ -291,6 +296,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
       putRecordings(card.id, move.dictationRecordingIds ?? []);
     }
     attempts.current.set(card.id, (attempts.current.get(card.id) ?? 0) + 1);
+    setKeysOff(false);
     keepFocus();
     setLeaving((now) => now.filter((each) => each.card.id !== card.id));
     setEntering({ id: card.id, way: decisionCardWay(move) });
@@ -311,6 +317,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
       setEntering(null);
       setOpened(null);
       setListOpen(false);
+      setKeysOff(false);
       store.show(cardId);
       reach();
     },
@@ -321,10 +328,12 @@ export function DecisionDeck(props: DecisionDeckProps) {
     keepFocus();
     setOpened(null);
     store.leave();
+    setKeysOff(false);
   };
   const bringBack = useCallback(
     async (card: DecisionCard) => {
       await store.bringBack(card);
+      setKeysOff(false);
       setEntering(null);
       setOpened(null);
       setListOpen(false);
@@ -334,6 +343,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
   const takeBack = useCallback(
     async (card: DecisionCard) => {
       await store.takeBack(card);
+      setKeysOff(false);
       setEntering(null);
       setOpened(null);
       setListOpen(false);
@@ -359,53 +369,29 @@ export function DecisionDeck(props: DecisionDeckProps) {
     if (hasRequests) void loadRequestBody().catch(nothing);
   }, [hasRequests]);
 
-  // The page of an agent's own HTML can hand its keys to this one: a key that was
-  // meant for a field in it must not answer the card. So the stack's keys sleep from
-  // when the keyboard was there until the person is somewhere else by their own hand.
-  const asleep = useRef(false);
+  // A key meant for the page of an agent's own HTML must never answer, and no browser
+  // says for certain which page a key was meant for: a page can hand its keys on, or go
+  // away under the person's hands. So on such a card the stack's keys are off. When it
+  // goes away by itself, they stay off until the person presses something here.
+  useLayoutEffect(() => {
+    if (drawn && !keysOff) setKeysOff(true);
+  }, [drawn, keysOff]);
   useEffect(() => {
-    let pressedAt = -Infinity;
-    const inHtml = (at: EventTarget | null) =>
-      at instanceof Element && at.closest("[data-decision-card-html]") !== null;
-    const look = () => {
-      if (inHtml(document.activeElement)) asleep.current = true;
-    };
-    const left = () => {
-      look();
-      // Some browsers say where the keyboard went only a moment later.
-      setTimeout(look);
-    };
-    // The keyboard is back in this page without a press in it. Where it was isn't
-    // always told: a press in the HTML may have been what brought the window up.
-    const returned = () => {
-      const drawn = top.current?.querySelector("[data-decision-card-html]");
-      if (drawn && performance.now() - pressedAt > 500) asleep.current = true;
-    };
-    const pressed = () => {
-      pressedAt = performance.now();
-      asleep.current = false;
-    };
-    const focused = ({ target }: FocusEvent) => {
-      if (inHtml(target)) asleep.current = true;
-      // The card itself only gets the keyboard from here, never from the person.
-      else if (target !== top.current) asleep.current = false;
-    };
-    window.addEventListener("blur", left);
-    window.addEventListener("focus", returned);
+    if (drawn || !keysOff) return;
+    // A press in the page itself is never seen here. A click is also Enter on a button.
+    const pressed = () => setKeysOff(false);
     document.addEventListener("pointerdown", pressed, true);
-    document.addEventListener("focusin", focused);
+    document.addEventListener("click", pressed, true);
     return () => {
-      window.removeEventListener("blur", left);
-      window.removeEventListener("focus", returned);
       document.removeEventListener("pointerdown", pressed, true);
-      document.removeEventListener("focusin", focused);
+      document.removeEventListener("click", pressed, true);
     };
-  }, []);
+  }, [drawn, keysOff]);
 
   const onKey = useRef(nothing as (event: KeyboardEvent) => void);
   onKey.current = (event) => {
     if (event.defaultPrevented || event.isComposing) return;
-    if (event.metaKey || event.ctrlKey || event.altKey || asleep.current) return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
     const { target } = event;
     if (target !== document.body && !page.current?.contains(target as Node)) return;
     if (layerOpen()) return;
@@ -418,6 +404,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
       event.preventDefault();
       return;
     }
+    if (quiet) return;
     const radio = target instanceof HTMLInputElement && target.type === "radio";
     if (!radio && isTextEntryTarget(target)) return;
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
@@ -926,7 +913,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
                   {swipeHint}
                 </p>
               ) : null}
-              {wide && current && !unsent && !paged ? (
+              {wide && current && !unsent && !paged && !(quiet && panel === "none") ? (
                 <p className="flex items-center justify-center gap-3.5 pointer-coarse:hidden">
                   {panel === "none" ? (
                     <>

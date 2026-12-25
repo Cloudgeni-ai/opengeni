@@ -96,7 +96,7 @@ for (const [engine, launch] of Object.entries(engines)) {
 
     afterAll(async () => {
       await browser?.close();
-    });
+    }, 60_000);
 
     /** The card with this HTML in it, drawn and ready to be answered. */
     async function open(html: string): Promise<Frame> {
@@ -164,18 +164,116 @@ for (const [engine, launch] of Object.entries(engines)) {
       }, 180_000);
     }
 
-    test("keys answer before the person is in it, and again after a press beside it", async () => {
-      const frame = await open(FORM);
-      await page.keyboard.press("l");
-      await page.getByText("Bring it back").waitFor();
-      await page.keyboard.press("Escape");
-      await frame.locator("[name=deposit]").fill("45");
-      await page.keyboard.press("ArrowRight");
+    const stack = (what: "change" | "answer" | "post") =>
+      page.evaluate(
+        (does) =>
+          (window as unknown as { decisionCards: (what: string) => Promise<void> }).decisionCards(
+            does,
+          ),
+        what,
+      );
+    /** Keys that answer an ordinary card, pressed one by one as a person does. */
+    const press = async (...keys: string[]) => {
+      for (const key of keys) {
+        await page.keyboard.press(key);
+        await page.waitForTimeout(60);
+      }
+    };
+    const settled = () =>
+      page.waitForTimeout(DECISION_CARD_ARRIVES_MS + DECISION_CARD_IN_PLACE_MS + 50);
+
+    test("no key of the stack answers it, its buttons do", async () => {
+      await open(FORM);
+      await press("ArrowRight", "ArrowLeft", "l", "m", "1", "j");
       expect(await answers()).toBe(0);
+      expect(await page.getByText("Bring it back").count()).toBe(0);
+      expect(await page.locator("kbd").count()).toBe(0);
       await page.getByRole("heading", { name: TITLE }).click();
-      await page.waitForTimeout(600);
-      await page.keyboard.press("ArrowRight");
+      await press("ArrowRight");
+      expect(await answers()).toBe(0);
+      await page.getByRole("button", { name: "Use this" }).focus();
+      await press("Enter");
       await page.getByRole("button", { name: "Undo" }).waitFor();
+    }, 180_000);
+
+    test("a press beside it just before one in it changes nothing", async () => {
+      const frame = await open(
+        `${FORM}<script>addEventListener('focusin',()=>{parent.focus();top.focus()})</script>`,
+      );
+      const title = (await page.getByRole("heading", { name: TITLE }).boundingBox())!;
+      const field = (await frame.locator("[name=deposit]").boundingBox())!;
+      await page.mouse.click(title.x + 40, title.y + 10);
+      await page.mouse.click(field.x + 40, field.y + 10);
+      await press("ArrowRight", "ArrowRight");
+      expect(await answers()).toBe(0);
+    }, 180_000);
+
+    test("a page that removes itself under the person's hands answers nothing", async () => {
+      const frame = await open(
+        `${FORM}<script>addEventListener('keydown',()=>document.documentElement.remove())</script>`,
+      );
+      await frame.locator("[name=deposit]").click();
+      await press("4", "ArrowRight", "ArrowRight");
+      expect(await answers()).toBe(0);
+    }, 180_000);
+
+    test("a page that gives way to the words answers nothing", async () => {
+      const never = "https://never.example/**";
+      let letGo = () => {};
+      const held = new Promise<void>((resolve) => (letGo = resolve));
+      await context.route(never, (route) => held.then(() => route.abort()).catch(() => {}));
+      await page?.close();
+      page = await context.newPage();
+      const html = `${FORM}<script type="module" src="https://never.example/a.js"></script>`;
+      await page.goto(`${server.url}?${new URLSearchParams({ html })}`);
+      const field = page.frameLocator("iframe").last().locator("[name=deposit]");
+      await field.click();
+      await press("4");
+      await page.getByText("I suggest 30%").waitFor();
+      await settled();
+      await press("ArrowRight", "ArrowRight");
+      expect(await answers()).toBe(0);
+      expect(await page.getByRole("button", { name: "Use this" }).isEnabled()).toBe(true);
+      letGo();
+      await context.unroute(never);
+    }, 180_000);
+
+    test("a card changed to words while they write in it answers nothing", async () => {
+      const frame = await open(FORM);
+      await frame.locator("[name=deposit]").click();
+      await press("4");
+      await stack("change");
+      await page.getByText("I suggest 30%").waitFor();
+      await settled();
+      await press("ArrowRight", "ArrowRight");
+      expect(await answers()).toBe(0);
+    }, 180_000);
+
+    test("a card that goes away while they write in it doesn't have the next one answered", async () => {
+      const frame = await open(FORM);
+      await stack("post");
+      await frame.locator("[name=deposit]").click();
+      await press("4");
+      await stack("answer");
+      const next = page.getByRole("heading", { name: "money back?" });
+      await next.waitFor();
+      await settled();
+      await press("ArrowRight", "ArrowRight");
+      expect(await answers()).toBe(0);
+      // Once they have pressed something here, the keys are the stack's again.
+      await next.click();
+      await press("ArrowRight");
+      await page.getByRole("button", { name: "Undo" }).waitFor();
+    }, 180_000);
+
+    test("answered with its button, the next card has its keys", async () => {
+      await open(FORM);
+      await stack("post");
+      await page.getByRole("button", { name: "Use this" }).click();
+      await page.getByRole("heading", { name: "money back?" }).waitFor();
+      await settled();
+      await press("l");
+      await page.getByText("Bring it back").waitFor();
     }, 180_000);
 
     test("a finger on the title still moves the card", async () => {

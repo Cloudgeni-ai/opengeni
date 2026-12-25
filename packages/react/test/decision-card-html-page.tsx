@@ -28,12 +28,22 @@ const fixture = createDecisionCardsFixture({
   pictures: {},
   html: new URLSearchParams(location.search).get("html") ?? undefined,
 });
-Object.assign(window, { decisionCardAnswers: fixture.answers });
 const store = new DecisionStackStore({
   client: fixture.client,
   subjectId: DECISION_CARDS_FIXTURE_SUBJECT,
 });
 void store.start();
+Object.assign(window, {
+  decisionCardAnswers: fixture.answers,
+  /** Has the agent, or another device, do something to the stack. */
+  decisionCards: async (what: "change" | "answer" | "post") => {
+    const shown = store.getSnapshot().current!;
+    if (what === "change") fixture.change(shown.id, { html: null });
+    if (what === "answer") fixture.answerForThem(shown.id);
+    if (what === "post") fixture.postOnTop();
+    await store.refresh();
+  },
+});
 
 const context = {
   client: fixture.client,
