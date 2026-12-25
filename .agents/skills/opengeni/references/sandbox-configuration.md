@@ -66,6 +66,8 @@ OPENGENI_SANDBOX_BACKEND=docker
 
 If `OPENGENI_SANDBOX_BACKEND` is unset, `bun run dev` uses `local`, but a process started on its own falls back to `docker`.
 
+Docker sandboxes need a running Docker daemon. Without one, `bun run dev` on Linux or WSL2 switches to native infrastructure and the `local` backend, where agent commands run directly on the machine. Set `OPENGENI_DEV_BACKEND=docker` to make it stop instead.
+
 Inspect `docker/sandbox.Dockerfile` for what the agent can use. The current image is infrastructure-oriented: Terraform, Checkov, Azure CLI, GitHub CLI, git, jq, curl, shell utilities, rclone/FUSE support, and an askpass helper for GitHub credentials. Do not promise these tools unless the Dockerfile still installs them.
 
 The general commands every default image ships (headless `docker/sandbox.Dockerfile` and desktop `docker/desktop.Dockerfile`) are listed in `docker/check-default-commands.sh`, which both images run as their last build step: Bun and `bunx`, Node with npm and npx, Python with pip and uv, `ogtool`, `anydoc`, ripgrep, GNU time, zip/unzip, iproute2 (`ss`, `ip`), `file`, binutils `strings`, `xxd` and the usual shell utilities. Add a command there when it becomes part of every default box; `scripts/sandbox-default-commands.test.ts` keeps the check as each image's final step. Task-specific tools (database clients, cloud CLIs, kubectl, docker) stay out of that list.
@@ -150,7 +152,7 @@ Always trace resource flow end to end:
 
 ## Object Storage For File Mounts
 
-Opengeni uses object storage for uploaded bytes. The API and browser use the host-visible endpoint. Sandboxes often need a different endpoint because `127.0.0.1` inside a container points at the container, not the host. Fresh local setups use `s3-compatible` Garage; existing or explicitly selected MinIO setups keep MinIO on port 9000. Production modes should use `azure-blob`, `aws-s3`, or `gcs`.
+Opengeni uses object storage for uploaded bytes. The API and browser use the host-visible endpoint. Sandboxes often need a different endpoint because `127.0.0.1` inside a container points at the container, not the host. Fresh local setups use `s3-compatible` Garage. Existing native MinIO data keeps MinIO; with Docker, MinIO is used only when `OPENGENI_OBJECT_STORAGE_FIXTURE=minio` is set, and Docker sandboxes then reach it at `http://minio:9000`. Production modes should use `azure-blob`, `aws-s3`, or `gcs`.
 
 Typical local shape for Docker sandboxes:
 
