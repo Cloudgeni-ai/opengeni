@@ -135,6 +135,21 @@ const chatOf = async (on: Fixture, subject: string, workspaceId: string = on.sha
     } as Parameters<typeof createSession>[1])
   ).id;
 
+/** A decision card in a chat; its pictures are files by id. */
+const insertCard = async (
+  tx: postgres.TransactionSql,
+  on: Fixture,
+  chat: string,
+  content: postgres.JSONValue,
+  state: "waiting" | "assumed" | "answered" | "withdrawn" = "waiting",
+) =>
+  await tx`insert into decision_cards (id, account_id, workspace_id, session_id, card_key, kind,
+      state, title, content, settled_at, answer_id, assumed)
+    values (${uuid()}, ${on.account}, ${on.shared}, ${chat}, ${uuid()}, 'decision', ${state},
+      'Which logo?', ${tx.json(content)}, ${state === "waiting" ? null : new Date()},
+      ${state === "answered" ? uuid() : null},
+      ${state === "assumed" ? tx.json({ pick: "A", early: false }) : null})`;
+
 async function insertDocument(tx: postgres.TransactionSql, on: Fixture, file: string) {
   const [id, base] = [uuid(), uuid()];
   await tx`insert into document_bases (id, name, account_id, workspace_id)
@@ -237,6 +252,14 @@ for (const posture of ownerPostures)
                 embedding, embedding_model, account_id, workspace_id, authority_workspace_id)
               values (${uuid()}, ${uuid()}, ${file}, 0, 'Notes', array_fill(0, array[3072])::vector,
                 'm', ${on.account}, ${on.shared}, ${on.shared})`,
+          "a picture on a card that waits": (tx, _on, chat, file) =>
+            insertCard(tx, on, chat, { pictures: [{ fileId: file, alt: "Logo" }] }),
+          "a picture of a choice on a card that waits": (tx, _on, chat, file) =>
+            insertCard(tx, on, chat, {
+              choices: [{ id: "a", label: "A", picture: { fileId: file.toUpperCase(), alt: "A" } }],
+            }),
+          "a picture on a card its agent went on without": (tx, _on, chat, file) =>
+            insertCard(tx, on, chat, { pictures: [{ fileId: file, alt: "Logo" }] }, "assumed"),
         };
         delete uses["published from a sandbox"];
         const outcome: Record<string, unknown> = {};
@@ -292,6 +315,20 @@ for (const posture of ownerPostures)
       await underOwnerPosture(database, posture, async (client) => {
         const on = await provision(client);
         const chat = await chatOf(on, on.colleague);
+        for (const settled of ["answered", "withdrawn"] as const) {
+          const file = await seed(async (tx) => {
+            const made = await published(tx, on);
+            await insertCard(
+              tx,
+              on,
+              chat,
+              { pictures: [{ fileId: made.id, alt: "Logo" }] },
+              settled,
+            );
+            return made;
+          });
+          expect(await remove(on, file.id)).toEqual({ kind: "deleted" });
+        }
         const [upload, output, excerpt, sent, other] = await seed(async (tx) => {
           const saved = await published(tx, on);
           await tx`update files set object_key = ${`workspaces/${on.shared}/files/${saved.id}/tool-results/a`}

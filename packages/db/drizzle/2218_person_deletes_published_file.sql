@@ -11,10 +11,10 @@
 --      generated image or video, a kept screenshot, a saved tool result and a
 --      recording excerpt belong to the chat that made them;
 --   2. refuses a file that something still uses (55006). Several of these
---      foreign keys cascade, and an attachment, an avatar and a Knowledge
---      source are only named in JSON, so without this the chat, document or
---      entry would silently lose the file. A chat reads its attachments again
---      for every model request;
+--      foreign keys cascade, and an attachment, an avatar, a Knowledge source
+--      and a decision card's picture are only named in JSON, so without this
+--      the chat, document, entry or card would silently lose the file. A chat
+--      reads its attachments again for every model request;
 --   3. takes away the file's pin, which has no foreign key;
 --   4. records the stored object in workspace_deletion_cleanup_outbox, whose
 --      retry pass removes it after the commit (1908, 2172).
@@ -45,8 +45,7 @@ DECLARE
   draft_files uuid[];
   authors text[];
   author text;
-  one_file jsonb := CASE WHEN cardinality(p_file_ids) = 1 THEN jsonb_build_object(
-    'id', p_file_ids[1]::text, 'upper', upper(p_file_ids[1]::text)) END;
+  one_file text := CASE WHEN cardinality(p_file_ids) = 1 THEN p_file_ids[1]::text END;
   previous_subject text := current_setting('opengeni.subject_id', true);
   previous_agents text := current_setting('opengeni.org_agents_v1', true);
 BEGIN
@@ -106,7 +105,7 @@ BEGIN
     CROSS JOIN LATERAL jsonb_path_query(source.content, '$.** ? (@.type() == "string")')
       AS named(value)
     WHERE (one_file IS NULL
-        OR jsonb_path_exists(source.content, '$.** ? (@ == $id || @ == $upper)', one_file))
+        OR strpos(lower(source.content::text COLLATE "C"), one_file) > 0)
       AND lower(named.value #>> '{}') = ANY (p_file_ids::text[]));
   PERFORM set_config('opengeni.org_agents_v1', coalesce(previous_agents, ''), true);
   -- An unsent message is visible to its author alone, also for the owner. An
@@ -225,6 +224,12 @@ BEGIN
       OR EXISTS (SELECT 1 FROM knowledge_entries reference
         WHERE reference.account_id = target.account_id
           AND target.id IN (reference.prepared_file_id, reference.access_file_id))
+      -- A card that can still be answered shows its pictures. An assumed one can.
+      OR EXISTS (SELECT 1 FROM decision_cards card
+        CROSS JOIN LATERAL jsonb_path_query(card.content, '$.**.fileId') AS picture(value)
+        WHERE card.account_id = target.account_id AND card.workspace_id = used_workspace
+          AND card.state NOT IN ('answered', 'withdrawn')
+          AND lower(picture.value #>> '{}') = target.id::text)
       OR target.id = ANY(opengeni_private.retention_files_named_v1(
         target.account_id, used_workspace, '', ARRAY[target.id]));
     EXIT WHEN in_use;

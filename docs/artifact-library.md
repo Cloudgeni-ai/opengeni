@@ -124,7 +124,8 @@ database decides the rest in the deleting transaction:
 - Refused with `file_in_use`: a file attached to a chat (each model request reads
   attachments again), a document or its search chunks, the source of an editable
   document, a Knowledge source, a kept browser download, a Slack upload on its
-  way, or a file named in stored settings, drafts, queued messages or schedules.
+  way, a picture on a decision card that can still be answered, or a file named in
+  stored settings, drafts, queued messages or schedules.
 - A plain link in a message does not hold a file. The message stays as it was.
   A picture or preview of the file says that it was deleted. A text link becomes
   plain text with "(deleted or not shared with you)": the link lookup answers the

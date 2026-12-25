@@ -144,6 +144,10 @@ const insertNewChatDraft = (
       reasoning_effort, resources)
     values (${on.account}, ${on.shared}, ${author}, 'm', 'medium', ${tx.json(attachment(file))})`;
 
+/** An id is accepted in any case, and kept as it was written in JSON. */
+const mixedCase = (file: string) =>
+  file.replace(/[a-f]/g, (letter, index: number) => (index % 2 ? letter : letter.toUpperCase()));
+
 /**
  * What names a shared workspace's file in JSON alone, by what it is. `chat` is
  * a colleague's private chat.
@@ -173,7 +177,7 @@ export const fileNames: Record<
         ${tx.json({ attachments: { fileIds: [file] } })})`;
   },
   "in a colleague's schedule": (tx, on, _chat, file) =>
-    insertSchedule(tx, on, { prompt: "Summarize", resources: attachment(file.toUpperCase()) }),
+    insertSchedule(tx, on, { prompt: "Summarize", resources: attachment(mixedCase(file)) }),
   "required by a colleague's schedule": (tx, on, _chat, file) =>
     insertSchedule(tx, on, { incidentPolicy: { requiredResources: attachment(file) } }),
   "in a scheduled run that waits": async (tx, on, _chat, file) => {
