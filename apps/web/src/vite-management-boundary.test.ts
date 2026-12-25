@@ -157,7 +157,7 @@ describe("web management chunk boundary", () => {
     }
   });
 
-  test("keeps access and revision UI out of the form controls a chat loads", async () => {
+  test("keeps management-only UI out of the form controls a chat loads", async () => {
     const config = await readFile(new URL("../vite.config.ts", import.meta.url), "utf8");
     const chunk = (name: string) => {
       const group = config.match(new RegExp(`name: "${name}",[\\s\\S]*?priority: (\\d+),`, "u"));
@@ -165,17 +165,30 @@ describe("web management chunk boundary", () => {
       expect(pattern).toBeDefined();
       return { priority: Number(group?.[1]), test: new RegExp(pattern!) };
     };
-    const access = chunk("management-access-ui");
+    const lazy = {
+      "management-access-ui": ["access-list", "revision-history", "role-select"],
+      "management-page-ui": [
+        "content-layout",
+        "destructive-confirm",
+        "disclosure",
+        "flush-form-page",
+        "secret-field",
+        "settings-nav",
+      ],
+    };
     const primitives = chunk("management-ui-primitives");
-    for (const separator of ["/", "\\"]) {
-      for (const module of ["access-list", "revision-history", "role-select"]) {
-        const id = `/repo/apps/web/src/components/ui/${module}.tsx`.replaceAll("/", separator);
-        expect(access.test.test(id)).toBe(true);
-        expect(primitives.test.test(id)).toBe(false);
+    for (const [name, modules] of Object.entries(lazy)) {
+      const group = chunk(name);
+      for (const separator of ["/", "\\"]) {
+        for (const module of modules) {
+          const id = `/repo/packages/react/src/ui/${module}.tsx`.replaceAll("/", separator);
+          expect(group.test.test(id)).toBe(true);
+          expect(primitives.test.test(id)).toBe(false);
+        }
       }
-    }
-    for (const routeGroup of ["session", "workspace-members", "workspace-settings"]) {
-      expect(access.priority).toBeGreaterThan(chunk(routeGroup).priority);
+      for (const routeGroup of ["session", "workspace-members", "workspace-settings"]) {
+        expect(group.priority).toBeGreaterThan(chunk(routeGroup).priority);
+      }
     }
   });
 

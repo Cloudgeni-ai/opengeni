@@ -875,6 +875,14 @@ const config = defineConfig({
               priority: 19,
             },
             {
+              // Settings page frames, their navigation, secret fields and
+              // destructive confirmations: no chat draws these either.
+              name: "management-page-ui",
+              test: /(?:(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]components|packages[\\/]react[\\/]src)[\\/]ui[\\/](?:content-layout|destructive-confirm|disclosure|flush-form-page|secret-field|settings-nav)\.tsx)$/,
+              includeDependenciesRecursively: false,
+              priority: 19,
+            },
+            {
               // Design-system primitives used only by settings and other lazy
               // management routes. Keep them in one lazy unit so entry-aware
               // merging cannot fold them into chunks a direct session imports.
@@ -885,7 +893,7 @@ const config = defineConfig({
               // rendered by the session retention control, so they stay out of
               // this group; pinning them here loads the whole group with chats.
               name: "management-ui-primitives",
-              test: /(?:(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]components|packages[\\/]react[\\/]src)[\\/]ui[\\/](?:choice-cards|collapsible|content-layout|copy-field|destructive-confirm|detail-page|detail-sheet|diff-view|disclosure|error-message|field|flush-form-page|form-dialog|list-row|page-actions|page-header|retry-button|secret-field|section|segmented-control|select|select-menu|settings-nav|sheet|status-badge|usage-meter)\.tsx|packages[\\/]react[\\/]src[\\/]lib[\\/]retry-state\.tsx)$/,
+              test: /(?:(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]components|packages[\\/]react[\\/]src)[\\/]ui[\\/](?:choice-cards|collapsible|copy-field|detail-page|detail-sheet|diff-view|error-message|field|form-dialog|list-row|page-actions|page-header|retry-button|section|segmented-control|select|select-menu|sheet|status-badge|usage-meter)\.tsx|packages[\\/]react[\\/]src[\\/]lib[\\/]retry-state\.tsx)$/,
               includeDependenciesRecursively: false,
               priority: 19,
             },
