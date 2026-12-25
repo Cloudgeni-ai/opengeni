@@ -161,7 +161,8 @@ workspaces of the organization too, when it passes `workspaceId`. It acts there 
 the person who gave that access, who must be the one the turn works for: it reaches
 only workspaces they belong to that have cards on, and only chats they can open
 there. EU-only content stays in EU-only workspaces, as for the session tools
-([organization tenancy](organization-tenancy.md)). Without `workspaceId` nothing
+([organization tenancy](organization-tenancy.md)); a list of every workspace names
+those it leaves out for that reason. Without `workspaceId` nothing
 changes: `list` shows this workspace's cards and doesn't mention others.
 
 ## Alerts
@@ -262,7 +263,7 @@ approvals, access and paused goals stand in the same list; `kind` tells them
 apart. `priority` moves one of them by its `cardId`, with a reason.
 `answer` refuses them: only the person answers those. With `workspaceId`, `list`
 shows another workspace, or with `all` every one in the person's one order, and
-`priority` and `answer` reach a card there. Every write is held to the
+`priority` and `answer` reach a card there. In every workspace, a write is held to the
 turn that made the call, so an attempt that was replaced changes nothing.
 
 `answer` records what the person told the agent in a message, for a card of its

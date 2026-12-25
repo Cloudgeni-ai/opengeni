@@ -53,6 +53,7 @@ import {
   type StackRequestRow,
   withdrawDecisionCardInTransaction,
   withWorkspaceSubjectRls,
+  WORKSPACE_CONTENT_FLOW_REFUSED_MESSAGE,
   writeDecisionCardForAttempt,
 } from "@opengeni/db";
 import { appendAndPublishTurnEventsFenced } from "@opengeni/events";
@@ -210,8 +211,10 @@ export function registerDecisionCardTool(input: {
   const writeForAttempt = async (
     subjectId: string,
     write: (tx: Database) => Promise<void>,
+    /** The transaction it belongs to, when there is one already. */
+    within: Database = db,
   ): Promise<void> => {
-    const saved = await writeDecisionCardForAttempt(db, { ...attempt(), subjectId }, write);
+    const saved = await writeDecisionCardForAttempt(within, { ...attempt(), subjectId }, write);
     if (!saved) throw new ToolRefusal(REPLACED);
   };
 
@@ -577,11 +580,11 @@ export function registerDecisionCardTool(input: {
   const list = async (subjectId: string, asked: string | undefined) => {
     const others = asked
       ? await readableCardWorkspaces(deps, await elsewhere(subjectId), asked)
-      : [];
-    const names = new Map(others.map((each) => [each.grant.workspaceId, each.name]));
+      : { open: [], refused: [] };
+    const names = new Map(others.open.map((each) => [each.grant.workspaceId, each.name]));
     const stacks = await Promise.all([
       ...(asked && asked !== EVERY_WORKSPACE ? [] : [readStack(subjectId)]),
-      ...others.map((each) => readStack(subjectId, each.grant)),
+      ...others.open.map((each) => readStack(subjectId, each.grant)),
     ]);
     const items = stacks.flatMap((each) => each.items);
     const shown = stacks.flatMap((each) => each.shown).sort(compareInStack);
@@ -653,6 +656,14 @@ export function registerDecisionCardTool(input: {
       }),
       ...(shown.length > STACK_SHOWN ? { moreBelow: shown.length - STACK_SHOWN } : {}),
       ...(items.length > shown.length ? { notShownHere: items.length - shown.length } : {}),
+      ...(others.refused.length > 0
+        ? {
+            leftOut: {
+              workspaces: others.refused,
+              because: WORKSPACE_CONTENT_FLOW_REFUSED_MESSAGE,
+            },
+          }
+        : {}),
       yourCards: own.cards.map((card) => ({
         key: card.key,
         cardId: card.id,
@@ -740,8 +751,9 @@ export function registerDecisionCardTool(input: {
               priority,
               reason,
             });
-      if (there) await withWorkspaceSubjectRls(db, there.grant.workspaceId, subjectId, write);
-      else await writeForAttempt(subjectId, write);
+      await writeForAttempt(subjectId, (tx) =>
+        there ? withWorkspaceSubjectRls(tx, there.grant.workspaceId, subjectId, write) : write(tx),
+      );
     }
     return { ok: true, cardId, ...(await standing(subjectId, cardId, there?.grant.workspaceId)) };
   };
@@ -802,7 +814,11 @@ export function registerDecisionCardTool(input: {
         clientEventId: `${DECISION_CARD_ANSWER_EVENT_PREFIX}${answerId}`,
         delivery: "add_or_send",
         origin: "operator",
-        withAcceptedTurn: settle,
+        withAcceptedTurn: async (tx, turnId) => {
+          // Still the calling turn's to do, though the message is another chat's.
+          await writeForAttempt(subjectId, async () => {}, tx);
+          await settle(tx, turnId);
+        },
       });
       return { ok: true, cardId: card.id, recorded: true, sentTo: card.sessionTitle };
     }

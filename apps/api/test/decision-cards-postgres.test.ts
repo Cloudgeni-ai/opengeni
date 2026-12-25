@@ -23,6 +23,7 @@ import {
   listSessionEvents,
   registerNativePushDevice,
   requestAlertStands,
+  resolveSessionAppActionAuthority,
   revokeSessionAdminAccess,
   sessionToolFacts,
   setMemberNotificationsAllowed,
@@ -2410,6 +2411,58 @@ describe("the person's cards in their other workspaces", () => {
     expect(await far.messages()).toEqual([]);
   });
 
+  test("an answer passed on gives the other chat none of the person's own access", async () => {
+    const { ada, accountId, planner, second, far, boat, wholeStack } = await twoWorkspaces();
+    await far.fullAccess(true);
+    await far.pause({ approvals: ["call-mail"] });
+    const approvals = async () =>
+      (await wholeStack()).filter((each) => each.request?.kind === "approval");
+    expect(await approvals()).toHaveLength(1);
+    const authorityOf = (turnId: string) =>
+      resolveSessionAppActionAuthority(client.db, {
+        accountId,
+        workspaceId: second,
+        sessionId: far.session.id,
+        turnId,
+      });
+    // Her own message there could use it.
+    expect(await authorityOf(far.turnId)).toEqual({ kind: "full_access", subjectId: ada });
+    await planner.tool({
+      action: "answer",
+      workspaceId: second,
+      cardId: boat,
+      answer: { answer: "yes", theirWords: "Yes, and send the mail" },
+    });
+    const [turn] = await shared!.admin<{ id: string }[]>`
+      select id from session_turns
+      where session_id = ${far.session.id} and id <> ${far.turnId}`;
+    expect(await authorityOf(turn!.id)).toEqual({
+      kind: "unavailable",
+      reason: "not_signed_in_person",
+    });
+    // The approval waits for her, whatever the words say.
+    expect(await approvals()).toHaveLength(1);
+  });
+
+  test("a call whose turn was taken over changes nothing there", async () => {
+    const { planner, second, far, boat, stack } = await twoWorkspaces();
+    planner.replace();
+    for (const call of [
+      { action: "priority", priority: 5, because: "Now" },
+      { action: "answer", answer: { answer: "yes", theirWords: "Yes" } },
+    ]) {
+      await expect(planner.tool({ ...call, workspaceId: second, cardId: boat })).rejects.toThrow(
+        "replaced before the card was saved",
+      );
+    }
+    expect(await far.messages()).toEqual([]);
+    expect((await stack()).find((each) => each.id === boat)).toMatchObject({
+      state: "waiting",
+      priority: 2,
+      answers: [],
+    });
+  });
+
   test("a workspace they left, that has cards off or doesn't exist reads the same", async () => {
     const { planner, second, ada, accountId } = await twoWorkspaces();
     const NONE = "There is no workspace with that id";
@@ -2438,5 +2491,53 @@ describe("the person's cards in their other workspaces", () => {
     ] as const) {
       await expect(planner.tool(call)).rejects.toThrow(why);
     }
+  });
+
+  test("content that must stay in EU-only workspaces is left out by name", async () => {
+    const { agent, accountId, planner, second, far, van, boat } = await twoWorkspaces();
+    const admin = shared!.admin;
+    const [third] = await admin<{ id: string }[]>`
+      insert into workspaces (account_id, name, settings)
+      values (${accountId}, 'Third', '{"decisionCardsEnabled": true}') returning id`;
+    await admin`insert into workspace_inference_controls (workspace_id, account_id)
+      values (${third!.id}, ${accountId})`;
+    await admin`insert into workspace_memberships
+        (account_id, workspace_id, subject_id, subject_label, permissions)
+      select account_id, ${third!.id}, subject_id, subject_label, permissions
+      from workspace_memberships where workspace_id = ${second}`;
+    const sells = await agent({ workspaceId: third!.id });
+    const { cardId: sale } = await sells.tool({ action: "post", key: "s", card: card("Sell?") });
+    // The setting covers a whole organization today; the check asks per workspace.
+    await admin.unsafe(`
+      alter table organization_inference_residency rename to residency_kept;
+      create view organization_inference_residency as
+        select id as account_id, current_setting('opengeni.workspace_id', true) = '${second}' as eu_only
+        from managed_accounts;
+      grant select on organization_inference_residency to opengeni_app`);
+    try {
+      const listed = await planner.tool({ action: "list", workspaceId: "all" });
+      expect(listed.stack.map((each: { cardId: string }) => each.cardId)).toEqual([van, sale]);
+      expect(listed.leftOut).toEqual({
+        workspaces: ["Second"],
+        because: expect.stringContaining("Not supported in EU-only workspaces"),
+      });
+      for (const call of [
+        { action: "list" },
+        { action: "priority", cardId: boat, priority: 5, because: "Now" },
+        { action: "answer", cardId: boat, answer: { answer: "yes", theirWords: "Yes" } },
+      ]) {
+        await expect(planner.tool({ ...call, workspaceId: second })).rejects.toThrow(
+          "Not supported in EU-only workspaces",
+        );
+      }
+      expect(await far.messages()).toEqual([]);
+    } finally {
+      await admin.unsafe(`
+        drop view organization_inference_residency;
+        alter table residency_kept rename to organization_inference_residency`);
+    }
+    const listed = await planner.tool({ action: "list", workspaceId: "all" });
+    expect(listed).not.toHaveProperty("leftOut");
+    expect(listed.stack).toHaveLength(4);
   });
 });

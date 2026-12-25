@@ -1,14 +1,21 @@
 // The person's cards in their other workspaces, for a private chat with full
 // access (docs/decision-cards.md). Everything runs as the person who gave that
 // access, so an agent reaches exactly the cards and chats they can open there.
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { AccessGrant, Permission } from "@opengeni/contracts";
 import { type ApiRouteDeps, hasPermission } from "@opengeni/core";
-import { getWorkspace, listWorkspacesWithDecisionCards } from "@opengeni/db";
+import {
+  assertWorkspaceContentFlowAllowed,
+  getWorkspace,
+  listWorkspacesWithDecisionCards,
+  WorkspaceContentFlowRefusedError,
+} from "@opengeni/db";
 import { liveMemberGrant } from "../site-tool-data";
 import type { SessionAdminReach } from "./session-admin-access-tools";
 import { personWithFullAccess } from "./session-other-workspace";
 import { ToolRefusal } from "./tool-refusal";
 import {
+  contentFlowCheckFailure,
   type OtherWorkspaceContentFlow,
   otherWorkspaceContentRefusal,
 } from "./workspace-content-flow";
@@ -73,26 +80,50 @@ export async function requireCardWorkspace(
   return found;
 }
 
-/** The other workspaces whose cards `list` may bring here: the one asked for, or every one. */
+/**
+ * The other workspaces whose cards `list` may bring here: the one asked for, or
+ * every one, with the names of those whose content must not come to this one.
+ */
 export async function readableCardWorkspaces(
   deps: ApiRouteDeps,
   input: CardsElsewhere,
   asked: string,
-): Promise<CardWorkspace[]> {
+): Promise<{ open: CardWorkspace[]; refused: string[] }> {
   await requireReach(input);
   const every = asked === EVERY_WORKSPACE;
   const on = (await listWorkspacesWithDecisionCards(deps.db, input.here.accountId)).filter(
     (id) => id !== input.here.workspaceId && (every || id === asked),
   );
   const open: CardWorkspace[] = [];
+  const refused: string[] = [];
   for (const id of on) {
     const found = await openWorkspace(deps, input, id, "sessions:read");
     if (!found) continue;
-    await requireContentMay("from_there", deps, input, id);
+    if (every && !(await contentMayCome(deps, input, id))) {
+      refused.push(found.name);
+      continue;
+    }
+    if (!every) await requireContentMay("from_there", deps, input, id);
     open.push(found);
   }
   if (!every && open.length === 0) throw new ToolRefusal(NOT_REACHABLE);
-  return open;
+  return { open, refused };
+}
+
+/** Whether a workspace's content may come to this one; throws when that can't be read. */
+async function contentMayCome(
+  deps: ApiRouteDeps,
+  { here }: CardsElsewhere,
+  workspaceId: string,
+): Promise<boolean> {
+  try {
+    const source = { accountId: here.accountId, workspaceId };
+    await assertWorkspaceContentFlowAllowed(deps.db, { source, target: here });
+    return true;
+  } catch (error) {
+    if (error instanceof WorkspaceContentFlowRefusedError) return false;
+    throw new ToolRefusal(refusalText(contentFlowCheckFailure(error, "after")));
+  }
 }
 
 /** Throws where one workspace's content may not reach the other. */
@@ -103,7 +134,8 @@ async function requireContentMay(
   thereWorkspaceId: string,
 ): Promise<void> {
   const refused = await otherWorkspaceContentRefusal(deps.db, { here, thereWorkspaceId, flow });
-  if (!refused) return;
-  const [text] = refused.content;
-  throw new ToolRefusal(text?.type === "text" ? text.text : NOT_REACHABLE);
+  if (refused) throw new ToolRefusal(refusalText(refused));
 }
+
+const refusalText = ({ content: [first] }: CallToolResult): string =>
+  first?.type === "text" ? first.text : NOT_REACHABLE;
