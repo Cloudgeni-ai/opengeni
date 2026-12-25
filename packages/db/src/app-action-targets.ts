@@ -1567,12 +1567,18 @@ const personalInstructionChangeLookup: Lookup = async (where) => {
 };
 
 /** Why an agent's undo of this change would be refused, or undefined. */
-function cannotUndo({ revision, state }: PersonalInstructionChange): string | undefined {
+function cannotUndo({
+  revision,
+  state,
+  acceptedByPerson,
+}: Awaited<ReturnType<typeof getPersonalInstructionChange>>): string | undefined {
   if (revision.status !== "applied") return "It can't be undone: it was never applied.";
   if (state === "undone") return "It was already undone.";
   if (state !== "applied") return "It can't be undone: a newer change has replaced it.";
   if (revision.source !== "agent")
     return "An agent can't undo it: only a change an agent made can be undone this way.";
+  if (acceptedByPerson !== false)
+    return `An agent can't undo it: you ${acceptedByPerson ? "accepted it" : "may have accepted it yourself"}. You can undo it in the app.`;
   return undefined;
 }
 
@@ -1591,9 +1597,16 @@ const teamsBotLookup: Lookup = async (where) => {
     kind: "Teams bot",
     ...(installation?.active
       ? {}
-      : { noEffect: "No Teams bot is connected there, so nothing would change." }),
+      : {
+          noEffect: `No Teams bot is connected ${teamsPlace(where, workspaceId)}, so nothing would change.`,
+        }),
   };
 };
+
+/** Where a Teams question says it looked; another workspace is named in the question itself. */
+function teamsPlace(where: { chatWorkspaceId: string }, workspaceId: string): string {
+  return workspaceId === where.chatWorkspaceId ? "in this workspace" : "there";
+}
 
 /** The person's own Teams link with the bot of the workspace the call names. */
 const teamsLinkLookup: Lookup = async (where) => {
@@ -1608,8 +1621,8 @@ const teamsLinkLookup: Lookup = async (where) => {
       ? {}
       : {
           noEffect: installation
-            ? "Your account isn't linked there, so nothing would change."
-            : "No Teams bot is connected there, so nothing would change.",
+            ? `Your account isn't linked ${teamsPlace(where, workspaceId)}, so nothing would change.`
+            : `No Teams bot is connected ${teamsPlace(where, workspaceId)}, so nothing would change.`,
         }),
   };
 };

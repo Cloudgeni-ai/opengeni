@@ -454,9 +454,12 @@ tab; a suggestion made against text that changed since is shown as
 superseded), Off saves nothing and is reported as not saved, never turned into
 a Skill. The HTTP write routes need `sessions:create` and refuse agent tokens,
 so agents write the text only through those tools. An agent acting as the
-person can also undo the latest change when an agent made it (History shows that
-an agent undid it), or dismiss a suggestion, as app actions that ask in the chat
-first; accepting a suggestion stays with the person. Undo
+person can also undo the latest change when an agent made it and it applied
+without the person (History shows that an agent undid it), or dismiss a
+suggestion, as app actions that ask in the chat first unless the chat has full
+access. Accepting a suggestion stays with the person, and so does undoing one
+they accepted, or an older change whose row doesn't say
+(`accepted_by_person`). Undo
 restores the replaced text as a new revision while the change is still
 current. Existing personal preference Skills are not moved; a person can ask
 the agent to move one.

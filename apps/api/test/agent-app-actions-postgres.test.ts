@@ -9,6 +9,7 @@ import {
   claimSessionWorkForAttempt,
   createDb,
   createSession,
+  decidePendingPersonalInstruction,
   getPersonalInstructionChange,
   getPersonalInstructions,
   getTeamsActor,
@@ -19,6 +20,7 @@ import {
   listPersonalInstructionHistory,
   ownPrivateSubject,
   savePersonalInstructions,
+  undoPersonalInstructionChange,
   type DbClient,
 } from "@opengeni/db";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -307,6 +309,29 @@ test("an agent undoes or dismisses a change to its person's instructions, and ne
   expect(await agent(UNDO, { revisionId: cleared })).toContain("only undo a change an agent made");
   expect(await text()).toBe("");
   await save("Be brief.", 4, "applied", "human");
+
+  // A suggestion the person accepted stays accepted; they can still undo it themselves.
+  const accepted = await save("", 5, "pending");
+  await decidePendingPersonalInstruction(client.db, {
+    ...mine,
+    revisionId: accepted,
+    decision: "apply",
+  });
+  expect(await agent(UNDO, { revisionId: accepted })).toContain("person didn't approve it");
+  expect(await state(accepted)).toBe("applied");
+  await undoPersonalInstructionChange(client.db, { ...mine, revisionId: accepted });
+  expect(await text()).toBe("Be brief.");
+  // An older change doesn't say whether they accepted it, so it is refused too.
+  const older = await save("Be long.", 7, "applied");
+  await shared.admin`update personal_instruction_revisions set accepted_by_person = null
+    where id = ${older}`;
+  expect(await agent(UNDO, { revisionId: older })).toContain("person didn't approve it");
+  expect(await state(older)).toBe("applied");
+  await undoPersonalInstructionChange(client.db, { ...mine, revisionId: older });
+  // An agent's undo of an agent's direct change still works.
+  const direct = await save("Be long.", 9, "applied");
+  expect(await agent(UNDO, { revisionId: direct })).toContain('"state":"undone"');
+  expect(await text()).toBe("Be brief.");
 
   const version = (await getPersonalInstructions(client.db, mine)).version;
   const suggested = await save("Be brief. Answer in German.", version, "pending");

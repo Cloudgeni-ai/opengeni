@@ -137,7 +137,7 @@ const RULES: Rule[] = [
     method: "POST",
     pattern: /\/personal-instructions\/changes\/:revisionId\/undo$/,
     text: () =>
-      "Undo the latest change to the person's own instructions, putting back the text it replaced. Only a change an agent made, and only while it is the latest.",
+      "Undo the latest change to the person's own instructions, putting back the text it replaced. Only a change an agent made and the person didn't approve, and only while it is the latest.",
   },
   {
     method: "POST",

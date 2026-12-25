@@ -301,7 +301,7 @@ test("the question says when the change would do nothing", () => {
       here,
       targets,
     );
-  const nothing = "No Teams bot is connected there, so nothing would change.";
+  const nothing = "No Teams bot is connected in this workspace, so nothing would change.";
   const teams = { [APP_ACTION_ROUTE_TARGET]: { kind: "Teams bot", noEffect: nothing } };
   expect(question(`DELETE ${root}/integrations/teams/bot`, teams)).toBe(
     `Disconnect the Teams bot from this workspace? ${nothing}`,

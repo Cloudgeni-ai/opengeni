@@ -1112,9 +1112,21 @@ test("a person's own Antigravity account and instruction changes are named only 
     decision: "apply",
   });
   expect(await noEffect("undo", first)).toContain("a newer change");
-  expect(await noEffect("undo", revision.id)).toBeUndefined();
+  expect(await noEffect("undo", revision.id)).toBe(
+    "An agent can't undo it: you accepted it. You can undo it in the app.",
+  );
   await undoPersonalInstructionChange(client.db, { ...mine, revisionId: revision.id });
   expect(await noEffect("undo", revision.id)).toBe("It was already undone.");
+  // A change that applied without the person can be undone.
+  const { revision: direct } = await savePersonalInstructions(client.db, {
+    ...mine,
+    content: "Be brief.\nAnswer in German.",
+    expectedVersion: 3,
+    source: "agent",
+    status: "applied",
+    operationId: crypto.randomUUID(),
+  });
+  expect(await noEffect("undo", direct.id)).toBeUndefined();
   expect(await name(colleague, `${change}/dismiss`, { revisionId: revision.id })).toEqual({
     revisionId: { kind: "change" },
   });
@@ -1125,15 +1137,22 @@ test("removing Teams says when there is nothing to remove", async () => {
   const org = await organization("Teams");
   const admin = await member(org.accountId, org.workspaceId, "member", ["workspace:admin"]);
   const person = await member(org.accountId, org.workspaceId, "member", ["sessions:create"]);
-  const read = async (subjectId: string, what: "bot" | "link") =>
+  const read = async (subjectId: string, what: "bot" | "link", chatWorkspaceId?: string) =>
     await resolveAppActionTargets(
       client!.db,
-      { ...org, subjectId },
-      { id: `DELETE /v1/workspaces/:workspaceId/integrations/teams/${what}` },
+      { ...org, workspaceId: chatWorkspaceId ?? org.workspaceId, subjectId },
+      {
+        id: `DELETE /v1/workspaces/:workspaceId/integrations/teams/${what}`,
+        pathParameters: { workspaceId: org.workspaceId },
+      },
     );
-  const none = "No Teams bot is connected there, so nothing would change.";
+  const none = "No Teams bot is connected in this workspace, so nothing would change.";
   expect(await read(admin, "bot")).toEqual({ $route: { kind: "Teams bot", noEffect: none } });
   expect(await read(person, "link")).toEqual({ $route: { kind: "Teams account", noEffect: none } });
+  // From a chat in another workspace, the question names the workspace before "there".
+  expect((await read(admin, "bot", crypto.randomUUID())).$route?.noEffect).toBe(
+    "No Teams bot is connected there, so nothing would change.",
+  );
   await installTeamsBot(client.db, {
     ...org,
     actorId: crypto.randomUUID(),
@@ -1142,7 +1161,7 @@ test("removing Teams says when there is nothing to remove", async () => {
     nonce: crypto.randomUUID(),
   });
   expect(await read(admin, "bot")).toEqual({ $route: { kind: "Teams bot" } });
-  expect((await read(person, "link")).$route?.noEffect).toContain("isn't linked there");
+  expect((await read(person, "link")).$route?.noEffect).toContain("isn't linked in this workspace");
   await linkTeamsActor(
     client.db,
     (await getWorkspaceTeamsInstallation(client.db, org.workspaceId))!,
