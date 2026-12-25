@@ -295,10 +295,10 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
    * answers with just that; false when the agent has changed the card since. Null when
    * there is nothing to answer with.
    */
-  const pressed = useRef(
+  const sealed = useRef(
     (_card: DecisionCard, _move: DecisionCardMove): (() => boolean) | null => null,
   );
-  pressed.current = (card, given) => {
+  sealed.current = (card, given) => {
     let move = given;
     if (isRequestCard(card) && given.kind === "answer") {
       // A question or an approval is answered in its own chat, in its own terms.
@@ -340,7 +340,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
   /** Answers, once it may; false too while they are asked. */
   const act = useCallback(
     (card: DecisionCard, move: DecisionCardMove): boolean => {
-      const answer = pressed.current(card, move);
+      const answer = sealed.current(card, move);
       if (!answer) return false;
       if (move.kind === "away") {
         // Put away, nothing leaves for the agent.
@@ -357,7 +357,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
 
   /** From a question's or an approval's own buttons, which wait to hear that it counts. */
   const answerRequest = async (card: DecisionCard, move: RequestMove) => {
-    const answer = pressed.current(card, move);
+    const answer = sealed.current(card, move);
     const may = mayAnswer(card);
     if (may !== true && !(await may)) return false;
     if (!answer?.()) throw new Error(t("decisionCards.noticeChanged"));
