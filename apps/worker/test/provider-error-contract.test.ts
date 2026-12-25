@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createRequire } from "node:module";
-import type { ModelRequest } from "@openai/agents";
+import { type ModelRequest, ToolCallError } from "@openai/agents";
+import { APIError } from "openai";
 import type { ResolvedModelProvider } from "@opengeni/config";
 import { AnthropicMessagesModel } from "../../../packages/runtime/src/anthropic-messages";
 import { AnthropicRequestError } from "../../../packages/runtime/src/anthropic-request-error";
@@ -414,4 +415,85 @@ test("a rejected settled output vetoes sibling database transport recovery", () 
       }),
     ).toBeNull();
   }
+});
+
+const openRouterRefusal = (status: number, error: object) =>
+  APIError.generate(status, { error }, undefined, new Headers());
+const wrappedOpenRouter404 = {
+  message: "Provider returned error",
+  code: 404,
+  metadata: {
+    raw: JSON.stringify({ status: 404, title: "Not Found", detail: "Function 'x': Not found" }),
+    provider_name: "Nvidia",
+    is_byok: false,
+  },
+};
+
+for (const body of [
+  wrappedOpenRouter404,
+  { message: "No endpoints found for some/model:free.", code: 404 },
+]) {
+  test(`an OpenRouter model nobody serves suggests another model: ${body.message}`, () => {
+    const payload = agentRunFailurePayload(
+      new Error("SDK wrapper", { cause: openRouterRefusal(404, body) }),
+    );
+    expect(payload).toMatchObject({
+      error:
+        "This model has no working provider right now. Choose another model, or try again later.",
+      code: "provider_request_rejected",
+      retryable: false,
+    });
+    const failure = summarizeSessionFailure(
+      [
+        {
+          id: crypto.randomUUID(),
+          workspaceId: crypto.randomUUID(),
+          sessionId: crypto.randomUUID(),
+          turnId: crypto.randomUUID(),
+          sequence: 1,
+          type: "turn.failed",
+          payload: agentRunFailurePayload(openRouterRefusal(404, body)),
+          occurredAt: "2031-04-05T06:07:08.000Z",
+        },
+      ],
+      "failed",
+    );
+    const copy = failedSessionCopy(failure, false, false, true);
+    // Clients show the recorded sentence, never the generic stop, and keep Retry.
+    expect(copy.reason).toStartWith(payload.error);
+    expect(copy.reason.length).toBeLessThanOrEqual(160);
+    expect(copy.retryUnhelpful).not.toBe(true);
+    expect(copy.unavailableModel).toBe(false);
+    // The provider's own short text follows; its raw body is never copied.
+    expect(copy.reason).toContain(body.message);
+    expect(JSON.stringify(payload)).not.toContain("Function 'x'");
+  });
+}
+
+test("other 404s and other statuses keep their own classification", () => {
+  for (const error of [
+    openRouterRefusal(404, { message: "Provider returned error", code: 404 }),
+    openRouterRefusal(404, { message: "The model `x` does not exist", code: "model_not_found" }),
+    openRouterRefusal(404, { message: "No endpoints found that support tool use.", code: 404 }),
+    openRouterRefusal(404, {
+      message: "No endpoints found matching your data policy (Free model training).",
+      code: 404,
+    }),
+    openRouterRefusal(404, {
+      message: "No endpoints found that can be served by your own provider keys.",
+      code: 404,
+    }),
+    openRouterRefusal(400, { ...wrappedOpenRouter404, code: 400 }),
+    // A tool's own provider says nothing about the chat's model.
+    new ToolCallError("Failed to run function tools", openRouterRefusal(404, wrappedOpenRouter404)),
+  ])
+    expect(agentRunFailurePayload(error).code).toBeUndefined();
+  expect(agentRunFailurePayload(openRouterRefusal(503, wrappedOpenRouter404))).toMatchObject({
+    code: "provider_unavailable",
+    retryable: true,
+  });
+  expect(agentRunFailurePayload(openRouterRefusal(429, wrappedOpenRouter404))).toMatchObject({
+    code: "provider_rate_limited",
+    retryable: true,
+  });
 });

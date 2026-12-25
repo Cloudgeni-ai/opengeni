@@ -671,6 +671,46 @@ export function classifyProviderAccountRefusalError(error: unknown): ProviderAcc
   }
 }
 
+// OpenRouter's 404 for a model nobody serves. Only a bare model id may follow:
+// "No endpoints found that support tool use" and the data-policy and own-key
+// variants name a request or account condition, not a missing provider.
+const NO_MODEL_ENDPOINT_TEXT = /^(?:404 )?no endpoints found for [^\s]+$/i;
+const OPENROUTER_WRAPPED_REFUSAL = "Provider returned error";
+
+/**
+ * Whether OpenRouter answered that no provider serves the requested model: its
+ * own "No endpoints found for <model>" 404, or its wrapper around a 404 from
+ * the provider it chose (`metadata.provider_name`). A 404 from any other
+ * provider, such as a wrong base URL, is not matched.
+ */
+export function isModelWithoutProviderError(error: unknown): boolean {
+  try {
+    let current: unknown = error;
+    for (let depth = 0; depth < 6 && current && typeof current === "object"; depth += 1) {
+      if (current instanceof APIError) {
+        if (current.status !== 404) return false;
+        const body = current.error as
+          | { message?: unknown; metadata?: { provider_name?: unknown } | null }
+          | null
+          | undefined;
+        const message = body?.message;
+        if (typeof message !== "string") return false;
+        if (NO_MODEL_ENDPOINT_TEXT.test(message.slice(0, MAX_FIELD_CHARS).trim())) return true;
+        const providerName = body?.metadata?.provider_name;
+        return (
+          message === OPENROUTER_WRAPPED_REFUSAL &&
+          typeof providerName === "string" &&
+          providerName.length > 0
+        );
+      }
+      current = (current as { cause?: unknown }).cause;
+    }
+  } catch {
+    // A hostile getter is not provider evidence.
+  }
+  return false;
+}
+
 /**
  * Classify a raw provider HTTP response from a bounded clone; the original
  * body stays unread. Only 400, 403 and 404 can carry an account refusal.
