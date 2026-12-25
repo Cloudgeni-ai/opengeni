@@ -1182,9 +1182,10 @@ An already prepared catalog or signed delegation does not gain tools mid-attempt
 Child omission inherits both the parent's effective selection and its default or
 pinned intent; an explicit child list can only narrow that selection.
 
-An explicit list, including `[]`, remains pinned. The existing **Reset to workspace
-defaults** action opts an older session into following defaults; editing connector
-exclusions alone preserves its built-in intent.
+An explicit list, including `[]`, remains pinned. **Use workspace defaults**, under
+**Connectors** in the composer's **+** menu, opts an older session into following
+defaults and resets its connectors. The menu shows it once the session has its own
+connector choices. Editing connector exclusions alone preserves its built-in intent.
 
 Adding or removing a connector never changes the built-in tools either. Clients
 send a connector outside the defaults as an `explicit` policy that repeats the
