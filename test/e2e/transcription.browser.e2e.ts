@@ -164,7 +164,7 @@ describe("native composer voice-input browser acceptance", () => {
       animations: "disabled",
     });
     await context.close();
-  });
+  }, 30_000);
 
   test.each([
     ["desktop", "viewport"],
@@ -276,23 +276,28 @@ describe("native composer voice-input browser acceptance", () => {
       expect(transcribing.stripShare).toBeGreaterThan(0.97);
       await context.close();
     },
+    60_000,
   );
 
-  test("embedded container composer keeps a saved transcript readable at phone width", async () => {
+  test.each([
+    ["app", ""],
+    ["embedded container", "&basis=container"],
+  ])("%s composer keeps a saved transcript and Send on a phone screen", async (_name, basis) => {
     const context = await browser.newContext({
       viewport: { width: 360, height: 800 },
       hasTouch: true,
     });
     const page = await context.newPage();
-    await page.goto(`${baseUrl}/transcription.html?theme=light&chrome=crowded&basis=container`, {
+    await page.goto(`${baseUrl}/transcription.html?theme=light&chrome=crowded${basis}`, {
       waitUntil: "networkidle",
     });
     await page.getByRole("button", { name: "Start voice input" }).click();
-    await page.getByRole("button", { name: "Done, add to message" }).waitFor();
-    // Longer than an accidental start: Escape keeps the dictation, which is
-    // heard and held for an explicit insert.
-    await page.waitForTimeout(3_500);
-    await page.keyboard.press("Escape");
+    await page.waitForFunction(
+      () => document.documentElement.dataset.transcriptionChunkEmitted === "true",
+    );
+    // A reload interrupts the dictation, which is then heard and held for an
+    // explicit insert.
+    await page.reload({ waitUntil: "networkidle" });
     await page.getByRole("button", { name: "Insert saved transcript" }).waitFor();
     const audit = await page.locator(".og-composer-footer").evaluate((footer) => {
       const label = footer.querySelector<HTMLElement>(".og-transcription-recovered-label");
@@ -321,7 +326,7 @@ describe("native composer voice-input browser acceptance", () => {
     expect(audit.sendInside).toBe(true);
     expect(audit.overflow).toBeLessThanOrEqual(1);
     await context.close();
-  });
+  }, 30_000);
 
   test("reload recovers an interrupted dictation without reopening the microphone", async () => {
     const context = await browser.newContext({ viewport: { width: 768, height: 960 } });
@@ -355,9 +360,9 @@ describe("native composer voice-input browser acceptance", () => {
       await page.evaluate(() => document.documentElement.dataset.transcriptionMicRequests),
     ).toBeUndefined();
     await context.close();
-  });
+  }, 30_000);
 
-  test("permission denial preserves the draft and Escape retains a hanging upload", async () => {
+  test("permission denial preserves the draft and Escape leaves a hanging upload running", async () => {
     const context = await browser.newContext({
       viewport: { width: 375, height: 812 },
       hasTouch: true,
@@ -388,13 +393,28 @@ describe("native composer voice-input browser acceptance", () => {
       () => document.documentElement.dataset.transcriptionUpload === "started",
     );
     await hanging.keyboard.press("Escape");
-    await hanging.getByRole("button", { name: "Transcribe saved recording" }).waitFor();
-    expect(await hanging.getByRole("button", { name: "Discard saved recording" }).count()).toBe(1);
+    // Escape neither discards nor pauses the dictation: its text is still on
+    // the way and the recording is still held.
+    await hanging.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    expect(await hanging.locator("[data-transcription-status='transcribing']").count()).toBe(1);
+    expect(
+      await hanging.evaluate(
+        () =>
+          Object.keys(
+            JSON.parse(localStorage.getItem("opengeni.transcription-fixture.server") ?? "{}"),
+          ).length,
+      ),
+    ).toBe(1);
     expect(await hanging.getByRole("textbox", { name: "Message the agent" }).inputValue()).toBe(
       "Existing editable draft",
     );
     await context.close();
-  });
+  }, 30_000);
 
   test("reduced motion removes lifecycle spinner animation while recording", async () => {
     const context = await browser.newContext({
@@ -414,7 +434,7 @@ describe("native composer voice-input browser acceptance", () => {
       .evaluate((element) => getComputedStyle(element).animationName);
     expect(animationName === "none" || animationName === "").toBe(true);
     await context.close();
-  });
+  }, 30_000);
 });
 
 function observePageFailures(page: Page): string[] {

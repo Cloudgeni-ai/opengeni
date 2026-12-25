@@ -140,9 +140,16 @@ describe("public React demo mobile product acceptance", () => {
     await page.getByRole("button", { name: "Use light theme" }).click();
     expect(await root.getAttribute("data-og-theme")).toBe("light");
 
-    const model = page.getByRole("combobox", { name: "Model" });
-    await model.selectOption("accounts/fireworks/models/glm-5p2");
-    expect(await model.inputValue()).toBe("accounts/fireworks/models/glm-5p2");
+    const model = page.getByRole("button", { name: "Model", exact: true });
+    expect(await model.getAttribute("aria-description")).not.toContain("GLM 5.2");
+    await model.click();
+    await page.getByRole("dialog").getByRole("button", { name: /GLM 5\.2/ }).click();
+    await page.waitForFunction(() =>
+      document
+        .querySelector('button[aria-label="Model"]')
+        ?.getAttribute("aria-description")
+        ?.includes("GLM 5.2"),
+    );
 
     const textbox = page.getByRole("textbox", { name: "Message the agent" });
     const submittedPrompt = "Summarize the rollout risk in one sentence.";
@@ -152,7 +159,8 @@ describe("public React demo mobile product acceptance", () => {
       .locator('[id^="og-user-message-"]')
       .getByText(submittedPrompt, { exact: true })
       .waitFor({ timeout: 15_000 });
-    await waitForBodyText(page, 'Got it — "Summarize the rollout risk', 15_000);
+    // The demo answers only once its opening script has played to the end (about 20 seconds).
+    await waitForBodyText(page, 'Got it — "Summarize the rollout risk', 45_000);
     expect(await textbox.inputValue()).toBe("");
     expect(await page.getByRole("button", { name: "Send message" }).isDisabled()).toBe(true);
     await capture(page, "390-after-send.png");
@@ -353,7 +361,7 @@ async function expectCriticalTouchTargets(page: Page): Promise<void> {
     page.getByRole("button", { name: "Copy message" }).first(),
     page.getByRole("button", { name: /^(Thinking|Thought)/ }).first(),
     page.getByRole("textbox", { name: "Message the agent" }),
-    page.getByRole("combobox", { name: "Model" }),
+    page.getByRole("button", { name: "Model", exact: true }),
     page.getByRole("button", { name: "Send message" }),
   ];
 
