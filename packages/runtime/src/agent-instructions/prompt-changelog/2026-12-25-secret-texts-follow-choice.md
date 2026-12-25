@@ -14,6 +14,8 @@ What the model sees differently:
 - The `secrets` and `opengeni-client` Skills say that Only me saves and secret
   questions go to the chosen vault, and that an agent asks before it puts
   someone's own login in a workspace vault. They reach the model only when read.
+- Moving or copying an item with a file to a vault that can't hold files used
+  to suggest a workspace vault. It now says that the item stays where it is.
 
 | Text, in tokens | GPT | Claude Opus 5.6 |
 | --- | --- | --- |
@@ -21,7 +23,8 @@ What the model sees differently:
 | Refusal, with the workspace reason | 78 to 99 | 112 to 145 |
 | `secrets` SKILL.md | 1,009 to 1,009 | 1,536 to 1,534 |
 | `secrets` ask-card.md | 959 to 973 | 1,275 to 1,294 |
-| `secrets` troubleshooting.md | 1,274 to 1,327 | 1,884 to 1,949 |
+| `secrets` troubleshooting.md | 1,274 to 1,349 | 1,884 to 1,981 |
+| Refusal of an item with a file | 15 to 14 | 25 to 20 |
 | `opengeni-client` tools-and-auth.md | 2,839 to 2,853 | 4,603 to 4,623 |
 
 Cache: a chat whose prompt epoch lists its tools keeps the earlier description

@@ -15,7 +15,7 @@ and a `hint`. Fix the reference and retry the same action.
 | `no_primary_field` | The item has no default field (passkeys). Name the field: `{{secret:Item/field}}`. |
 | `provider_unavailable` | The connected password manager or vault store is unreachable. Retry once shortly, continue other work, and report it if it persists. |
 | `provider_rate_limited` | The password manager's quota is spent. Do not loop; wait until the limit clears, reuse references within one call, and continue other work. |
-| `provider_auth_expired` | The password-manager connection needs reconnecting. Tell the user to reconnect it under Settings, Secrets; meanwhile save only shared items, with `saveTo: "workspace"`. |
+| `provider_auth_expired` | The password-manager connection needs reconnecting. Tell the user to reconnect it under Settings, Secrets. If the person chose that vault for new secrets, save only shared items meanwhile, with `saveTo: "workspace"`. |
 | `too_large` | The value (or all values in one command) is too big for an environment variable. Use `{{secretfile:...}}`. |
 | `binary_value` | The value is binary. Use `{{secretfile:...}}`. |
 | `unsupported_shell` | `cmd.exe`, `fish` or an unknown shell. Run the command with `sh`/`bash` or `powershell`, or use `{{secretfile:...}}`. |
@@ -48,7 +48,7 @@ the inventory; never automatically repeat the create.
 | `vault_operation_unsupported` | The connected vault is writable, but its password manager cannot do this one thing (`details.operation` says which, for example an item type, a file or a one-time password). Leave out `vault` to save that item in the usual place for its `saveTo`; other writes to the vault still work. |
 | `vault_item_name_conflict` | `mode: "create"` hit an existing item. Use `update` or `upsert`, or another name. |
 | `human_auth_required` | `saveTo: "user"` needs a person in the turn (schedules and automations have none). Use `task` or `workspace`. |
-| `vault_permission_denied`, `secret_save_forbidden` | This session cannot write there. Pick another `saveTo` or vault. |
+| `vault_permission_denied`, `secret_save_forbidden` | If the refusal says what to do, do that. Otherwise this session cannot write there. Pick another `saveTo` or vault. |
 | `vault_limit_reached`, `secret_value_too_large` | Archive unused items with `secret_delete`, or store large files as `file` items. |
 | `provider_conflict` | The item changed in the password manager meanwhile. Search again and retry the save. |
 | `secret_search_cursor_invalid` | The `cursor` came from a search with other filters, or its vault is gone. Search again without `cursor` and page from the start. |
