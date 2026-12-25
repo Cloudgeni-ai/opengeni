@@ -476,6 +476,7 @@ export class NangoClient {
   /** Tools (and deprecated actions) available to an integration, with input schemas. */
   async listTools(providerConfigKey: string): Promise<NangoToolDescriptor[]> {
     const tools: NangoToolDescriptor[] = [];
+    const seen = new Set<string>();
     for (let page = 0; page < 10; page += 1) {
       const query = new URLSearchParams({ page: String(page), limit: "100" });
       const { body } = await this.ok(
@@ -484,8 +485,12 @@ export class NangoClient {
       );
       const data = (body as { data?: unknown[] } | null)?.data;
       if (!Array.isArray(data)) break;
+      const known = seen.size;
       for (const entry of data) {
         const raw = entry as Record<string, unknown>;
+        const key = JSON.stringify([raw.type, raw.name]);
+        if (seen.has(key)) continue;
+        seen.add(key);
         if ((raw.type !== "tool" && raw.type !== "action") || raw.enabled === false) continue;
         if (typeof raw.name !== "string") continue;
         const schema =
@@ -510,8 +515,13 @@ export class NangoClient {
         });
       }
       const pagination = (body as { pagination?: { total?: unknown } } | null)?.pagination;
-      const total = typeof pagination?.total === "number" ? pagination.total : 0;
-      if ((page + 1) * 100 >= total) break;
+      if (typeof pagination?.total === "number") {
+        if ((page + 1) * 100 >= pagination.total) break;
+      } else if (data.length < 100 || seen.size === known) {
+        // Without a total, the last page is a short one, or one that only
+        // repeats an earlier page.
+        break;
+      }
     }
     return tools;
   }
