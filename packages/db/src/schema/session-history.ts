@@ -124,6 +124,9 @@ export const sessionHumanInputRequests = pgTable(
     pendingExpiry: index("session_human_input_requests_pending_expiry_idx")
       .on(table.expiresAt, table.id)
       .where(sql`${table.status} = 'pending' and ${table.expiresAt} is not null`),
+    answeredBy: index("session_human_input_requests_answered_by_idx")
+      .on(table.workspaceId, table.respondedBy, table.respondedAt.desc())
+      .where(sql`${table.status} in ('answered', 'skipped')`),
     status: check(
       "session_human_input_requests_status_check",
       sql`${table.status} in ('pending','answered','skipped','expired','cancelled')`,

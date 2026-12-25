@@ -272,6 +272,9 @@ export const connectorActionRequests = pgTable(
       table.createdAt.desc(),
       table.id.desc(),
     ),
+    decidedBy: index("connector_action_requests_decided_by_idx")
+      .on(table.workspaceId, table.decisionBySubjectId, table.decidedAt.desc())
+      .where(sql`${table.decisionBySubjectId} is not null`),
     policyDecisionValid: check(
       "connector_action_requests_policy_decision_chk",
       sql`${table.policyDecision} in ('allow', 'ask', 'block')`,

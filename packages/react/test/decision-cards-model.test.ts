@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import {
   OpenGeniApiError,
   type AnswerDecisionCardRequest,
+  type AnsweredDecisionCardRequest,
   type DecisionCard,
   type DecisionCardAnswer,
   type DecisionCardPriority,
@@ -89,6 +90,8 @@ function server(cards: DecisionCard[]) {
     /** The answers the person took back, by id. */
     takenBack: [] as string[],
     enabled: true,
+    /** What the person answered to questions and approvals before this app started. */
+    answered: undefined as AnsweredDecisionCardRequest[] | undefined,
     /** How often the stack was asked for. */
     reads: 0,
     /** Whether the last read asked for questions and approvals too. */
@@ -118,9 +121,9 @@ function server(cards: DecisionCard[]) {
     listDecisionCards: async (options: { requests?: boolean } = {}) => {
       state.reads += 1;
       state.withRequests = options.requests === true;
-      const { enabled, cards: now } = state;
+      const { answered, enabled, cards: now } = state;
       await state.slow.shift();
-      return { enabled, cards: now };
+      return { enabled, cards: now, answered };
     },
     answerDecisionCard: async (target: { id: string }, request: AnswerDecisionCardRequest) => {
       state.answers.push(request);
@@ -1506,6 +1509,60 @@ describe("questions and approvals in the stack", () => {
     await pass(DECISION_CARD_UNDO_MS);
     expect(lostIn(second)).toEqual([]);
     expect(ids(second.getSnapshot().settled)).toEqual(["ask"]);
+  });
+
+  test("answered questions and approvals are still in Earlier when the app starts again", async () => {
+    const api = mixed();
+    const store = await open(api);
+    const asked = store.getSnapshot().current!;
+    const earlier = (from: DecisionStackStore) => {
+      const stack = from.getSnapshot();
+      return stack.settled.map((each) => [each.title, decisionCardLastWords(each, stack, "me", t)]);
+    };
+    // An older server says nothing about them.
+    expect(earlier(store)).toEqual([]);
+    store.move(asked, answer(api));
+    await pass(DECISION_CARD_UNDO_MS);
+    const lately = (over: Partial<AnsweredDecisionCardRequest>): AnsweredDecisionCardRequest => ({
+      workspaceId: asked.workspaceId,
+      sessionId: asked.sessionId,
+      sessionTitle: asked.sessionTitle,
+      sessionAvatar: null,
+      agentId: null,
+      kind: "question",
+      sourceKey: "q-ask",
+      title: asked.title,
+      answer: {
+        questions: question("q").questions.map((each) => ({ ...each, validation: null })),
+        response: monday as HumanInputResponse,
+      },
+      createdAt: "2026-01-05T08:00:00.000Z",
+      answeredAt: new Date().toISOString(),
+      ...over,
+    });
+    api.answered = [
+      lately({}),
+      lately({
+        kind: "approval",
+        sourceKey: "call",
+        title: "Send email",
+        answer: { decision: "reject" },
+        workspaceId: "elsewhere",
+        answeredAt: "2026-01-05T09:00:00.000Z",
+      }),
+    ];
+    const both = [
+      [asked.title, "You: On Monday"],
+      ["Send email", "You: Declined"],
+    ];
+    // Listed once, though this app remembers the first one itself.
+    await store.refresh();
+    expect(earlier(store)).toEqual(both);
+    const again = await open(api);
+    expect(earlier(again)).toEqual(both);
+    expect(again.getSnapshot().waiting.map(({ title }) => title)).not.toContain(asked.title);
+    again.only("elsewhere");
+    expect(earlier(again)).toEqual([["Send email", "You: Declined"]]);
   });
 
   test("the one on screen leaves: its chat says why, unless the person did it", async () => {

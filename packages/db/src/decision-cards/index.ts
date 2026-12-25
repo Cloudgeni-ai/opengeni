@@ -30,6 +30,7 @@ export {
   settleDueDecisionCard,
 } from "./assume";
 export { compareInStack } from "./order";
+export { listAnsweredStackRequests } from "./answered";
 export {
   type StackItem,
   type StackRequestRef,
