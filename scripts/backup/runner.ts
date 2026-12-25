@@ -20,6 +20,7 @@ import {
   type Run,
 } from "./config";
 import { CommandError, concatenate, fanout, hold, ordered, run, type Command } from "./process";
+import { redactor } from "./redact";
 import {
   PLAN_OUTPUT_LIMIT,
   parsePlan,
@@ -58,6 +59,7 @@ const DUMP_LOCK_WAIT = "60s";
 
 export class BackupRunner {
   private storageEnvironment: Record<string, string> | null = null;
+  private redact: ((message: string) => string) | null = null;
   constructor(readonly config: BackupConfig) {}
 
   private async resticEnv(): Promise<NodeJS.ProcessEnv> {
@@ -75,7 +77,13 @@ export class BackupRunner {
     };
   }
   private async restic(args: string[]): Promise<Command> {
-    return { binary: "restic", args, env: await this.resticEnv() };
+    const env = await this.resticEnv();
+    // restic's message says why it failed (damaged data, lost storage).
+    this.redact ??= redactor(env, [
+      ...Object.values(this.storageEnvironment!),
+      await readFile(this.config.passwordFile, "utf8").catch(() => ""),
+    ]);
+    return { binary: "restic", args, env, redact: this.redact };
   }
   private async resticOutput(args: string[]): Promise<string> {
     return run([await this.restic(args)], { collect: true });
@@ -414,6 +422,8 @@ export class BackupRunner {
     );
     if (empty.trim() !== "0") throw Error("Restore requires an empty isolated target database");
     // restic verifies every blob it reads; one transaction rolls back on any error.
+    // The last bytes arrive only once restic has succeeded, and pg_restore cannot
+    // finish the archive, and so commit, without them.
     if (!rows)
       await run([
         await this.restic(["dump", file.snapshot, `/${file.name}`]),
@@ -427,10 +437,13 @@ export class BackupRunner {
       ]);
     else {
       // The archive's tables and data, then the ordered tables' rows, then its
-      // indexes, constraints, triggers and policies: one psql transaction.
+      // indexes, constraints, triggers and policies: one psql transaction. Its
+      // COMMIT is sent only after every part succeeded; psql's own -1 would also
+      // commit when this process dies and its input just ends.
       const archive = async (sections: string[]) => [
-        // pg_restore stops reading once it has written its sections.
-        { ...(await this.restic(["dump", file.snapshot, `/${file.name}`])), outputMayClose: true },
+        // pg_restore stops reading once it has written its sections; restic
+        // still sends, and verifies, the whole archive.
+        await this.restic(["dump", file.snapshot, `/${file.name}`]),
         {
           binary: "pg_restore",
           args: [
@@ -442,11 +455,13 @@ export class BackupRunner {
       ];
       await concatenate(
         [
+          Buffer.from("BEGIN;\n"),
           await archive(["pre-data", "data"]),
           [await this.restic(["dump", rows.snapshot, `/${rows.name}`])],
           await archive(["post-data"]),
+          Buffer.from("COMMIT;\n"),
         ],
-        pg("psql", targetService, ["-X", "-q", "-v", "ON_ERROR_STOP=1", "-1", "-f", "-"]),
+        pg("psql", targetService, ["-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", "-"]),
       );
     }
     console.log(
