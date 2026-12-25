@@ -1413,7 +1413,11 @@ describe("workflow execution graph manifest", () => {
     const workflow = Bun.YAML.parse(sources[".github/workflows/ci.yml"]!) as {
       jobs: Record<
         string,
-        { "timeout-minutes": number; steps: Array<{ run?: string; "timeout-minutes"?: number }> }
+        {
+          "timeout-minutes": number;
+          strategy?: unknown;
+          steps: Array<{ run?: string; "timeout-minutes"?: number }>;
+        }
       >;
     };
     const job = workflow.jobs["browserd-real-e2e"]!;
@@ -1427,11 +1431,14 @@ describe("workflow execution graph manifest", () => {
     expect(headless["timeout-minutes"]).toBe(13);
     expect(headed["timeout-minutes"]).toBe(5);
     expect(headed.run).toContain("streams a mobile headed tab continuously");
+    // Two parts share the steps; a stopped sibling would hide its failures.
+    expect(job.strategy).toEqual({ "fail-fast": false, matrix: { part: [1, 2] } });
+    expect(headless.run).toContain("bun run --cwd packages/browserd test:e2e:behaviors");
     const stepBudget = job.steps.reduce((sum, step) => sum + (step["timeout-minutes"] ?? 0), 0);
     expect(job["timeout-minutes"]).toBeGreaterThanOrEqual(stepBudget + 3);
   });
 
-  test("removing any one of the 64 approved caps invalidates the committed graph", async () => {
+  test("removing any one of the 67 approved caps invalidates the committed graph", async () => {
     type MutableStep = { "timeout-minutes"?: unknown; run?: unknown; uses?: unknown };
     type MutableWorkflow = { jobs?: Record<string, { steps?: MutableStep[] }> };
     const sources = await loadWorkflowExecutionSources(root);
@@ -1448,7 +1455,7 @@ describe("workflow execution graph manifest", () => {
         }
       }
     }
-    expect(capped).toHaveLength(64);
+    expect(capped).toHaveLength(67);
 
     for (const [path, jobIndex, stepIndex] of capped) {
       const mutatedSources = { ...sources };

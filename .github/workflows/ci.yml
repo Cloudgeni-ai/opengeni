@@ -787,6 +787,14 @@ jobs:
           scripts/ci/resource-budget.test.ts
           scripts/ci/summarize-profiles.test.ts
 
+      # Both live outside the workspaces, so no unit shard finds them.
+      - name: Compute lab and Vue example tests
+        run: |
+          bun test ./compute/lab/compare ./compute/lab/wake-exec.test.ts
+          cd examples/vue-conversation/app
+          bun install --frozen-lockfile
+          bun test src
+
       - name: Upload source-contract resource profiles
         if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1235,6 +1243,23 @@ jobs:
           bun test --max-concurrency=1 --timeout 360000 ./test/e2e/rig-setup.e2e.ts
           bun test --max-concurrency=1 --timeout 360000 ./test/e2e/rig-verification.e2e.ts
 
+      # These skip unless told which image to use, so check it's there first.
+      - name: Real Docker sandbox lifecycle
+        timeout-minutes: 6
+        env:
+          OPENGENI_REQUIRE_REAL_DB: "1"
+          OPENGENI_DOCKER_LIFECYCLE_LIVE: "1"
+          OPENGENI_DOCKER_LIFECYCLE_IMAGE: opengeni-sandbox:local
+          OPENGENI_TEST_DOCKER_IMAGE: opengeni-sandbox:local
+          OPENGENI_SKILL_CHECKOUT_LIVE: "1"
+        run: |
+          docker image inspect opengeni-sandbox:local > /dev/null
+          bun test --max-concurrency=1 --timeout 120000 \
+            ./packages/runtime/test/docker-lifecycle-live.test.ts \
+            ./packages/runtime/test/durable-shell-process-docker.test.ts \
+            ./apps/worker/test/docker-drain-host-workspace.test.ts \
+            ./apps/worker/test/skill-checkout-docker-live.test.ts
+
   browser-acceptance:
     name: Browser acceptance
     needs: [automation-admission, plan]
@@ -1538,13 +1563,19 @@ jobs:
           retention-days: 14
 
   browserd-real-e2e:
-    name: Real Chromium browser controller
+    name: Real Chromium browser controller (part ${{ matrix.part }}/2)
     needs: [automation-admission, plan]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.browserd_real_e2e == 'true' && (github.event_name != 'workflow_dispatch' || needs.automation-admission.result == 'success') && needs.plan.outputs.attested != 'true' }}
     runs-on: ubuntu-24.04
     # 17m browser installation + 4m recovery + 13m headless + 5m headed,
     # with 3m for checkout, dependencies and cleanup.
     timeout-minutes: 42
+    strategy:
+      # The gate below needs both parts to succeed; one failure must not hide
+      # what the other part finds.
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     steps:
       - name: Check out exact candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1567,6 +1598,7 @@ jobs:
           browsers: chromium
 
       - name: Verify managed recovery in an owned process namespace
+        if: ${{ matrix.part == 1 }}
         timeout-minutes: 4
         run: |
           set -euo pipefail
@@ -1584,9 +1616,12 @@ jobs:
             --test-name-pattern '^a ((graceful|killed) controller leaves the same live browser|browser no controller takes over|browser its successor adopts)'
 
       - name: Run headless browserd end-to-end suite
-        # The suite runs about 7.7 minutes on main; 13 keeps a stalled run
-        # bounded without failing batches that add a few e2e files.
+        # Each part takes about 9 minutes; 13 keeps a stalled run bounded
+        # without failing batches that add a few e2e files. Both file lists are
+        # in packages/browserd/package.json.
         timeout-minutes: 13
+        env:
+          PART: ${{ matrix.part }}
         run: |
           set -euo pipefail
           # Use the shipped desktop software compositor on this GPU-less CI host.
@@ -1594,18 +1629,32 @@ jobs:
           printf '#!/usr/bin/env bash\nexec %q --no-sandbox --disable-gpu "$@"\n' "$chromium_binary" > "$RUNNER_TEMP/opengeni-test-chromium"
           chmod 700 "$RUNNER_TEMP/opengeni-test-chromium"
           export OPENGENI_BROWSER_EXECUTABLE="$RUNNER_TEMP/opengeni-test-chromium"
-          bun run --cwd packages/browserd test:e2e
+          if [ "$PART" = 1 ]; then
+            bun run --cwd packages/browserd test:e2e
+          else
+            bun run --cwd packages/browserd test:e2e:behaviors
+          fi
 
       # The headed stream test deliberately observes 60 seconds of frames.
       # It must not inherit whatever remains of the headless suite's budget.
       - name: Run headed browserd streaming and interaction suite
         timeout-minutes: 5
+        env:
+          PART: ${{ matrix.part }}
         run: |
           set -euo pipefail
           export OPENGENI_BROWSER_EXECUTABLE="$RUNNER_TEMP/opengeni-test-chromium"
-          OPENGENI_BROWSERD_HEADED_E2E=1 xvfb-run --auto-servernum \
-            bun test --timeout 120000 packages/browserd/test/cdp-driver.e2e.test.ts \
-            --test-name-pattern 'streams a mobile headed tab continuously'
+          export OPENGENI_BROWSERD_HEADED_E2E=1
+          if [ "$PART" = 1 ]; then
+            xvfb-run --auto-servernum \
+              bun test --timeout 120000 packages/browserd/test/cdp-driver.e2e.test.ts \
+              --test-name-pattern 'streams a mobile headed tab continuously'
+          else
+            OPENGENI_BROWSERD_E2E=1 xvfb-run --auto-servernum \
+              bun test --timeout 120000 \
+              packages/browserd/test/cdp-hidden-tab-click.e2e.test.ts \
+              packages/browserd/test/offscreen-managed-browser.e2e.test.ts
+          fi
 
   test:
     name: Typecheck and unit tests
