@@ -37,6 +37,8 @@ const WORK_BYTES = 768 * MIB;
 /** Hands out this process's memory: `take` resolves once `bytes` fit, with their release. */
 export type DocumentParserMemory = {
   readonly totalBytes: number;
+  /** The longest a read waits for its share when it sets no wait of its own. */
+  readonly waitMilliseconds?: number;
   take(bytes: number, signal?: AbortSignal): Promise<() => void>;
 };
 
@@ -93,7 +95,7 @@ export async function readFileText(
   options: {
     signal?: AbortSignal | undefined;
     memory?: DocumentParserMemory | undefined;
-    /** The longest wait for memory; without it, as long as it takes. */
+    /** The longest wait for memory; without it, the memory's own, or as long as it takes. */
     waitMilliseconds?: number | undefined;
     /** Start with the large share, for a file that already ran out of the ordinary one. */
     large?: boolean | undefined;
@@ -101,7 +103,8 @@ export async function readFileText(
     readWithin?: typeof readFileTextWithin;
   } = {},
 ): Promise<string> {
-  const { signal, memory, waitMilliseconds, readWithin = readFileTextWithin } = options;
+  const { signal, memory, readWithin = readFileTextWithin } = options;
+  const waitMilliseconds = options.waitMilliseconds ?? memory?.waitMilliseconds;
   const total = memory?.totalBytes ?? Number.POSITIVE_INFINITY;
   const ordinary = Math.min(MEMORY_BYTES, total);
   const large = Math.min(LARGE_MEMORY_BYTES, total);
@@ -156,6 +159,7 @@ async function takeMemory(
     return await memory.take(bytes, stop);
   } catch (error) {
     if (!stop.aborted) throw error;
+    signal?.throwIfAborted();
     throw new DocumentReadWaitingError({ large, cause: error });
   }
 }

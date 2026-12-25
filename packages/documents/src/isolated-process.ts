@@ -107,6 +107,12 @@ const RUNNER = `
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { setPriority } from "node:os";
 import { Worker } from "node:worker_threads";
+// Node waits for the watching thread before it exits, and that thread is
+// blocked reading. So the process ends itself outright, here and when a script
+// exits on its own; what counts as success is the outcome file, not the exit
+// code.
+const end = () => process.kill(process.pid, "SIGKILL");
+process.on("exit", end);
 if (process.platform === "win32") {
   const stop = () => process.exit(1);
   process.stdin.on("end", stop).on("error", stop).resume();
@@ -137,7 +143,7 @@ try {
     : { message: String(error instanceof Error ? error.message : error).slice(0, 4000) };
 }
 writeFileSync("${OUTCOME_FILE}", JSON.stringify(outcome));
-process.exit(0);
+end();
 `;
 
 /** Whether this process's own executable can run a script file (Bun or Node). */
@@ -189,9 +195,9 @@ async function runToExit(directory: string, input: IsolatedProcessInput): Promis
     windowsHide: true,
   });
   child.stdin?.on("error", () => undefined);
-  const ended = new Promise<{ code: number | null } | { error: unknown }>((resolve) => {
+  const ended = new Promise<{ error?: unknown }>((resolve) => {
     child.once("error", (error) => resolve({ error }));
-    child.once("exit", (code) => resolve({ code }));
+    child.once("exit", () => resolve({}));
   });
   let exceeded: IsolatedProcessLimit | null = null;
   const exceed = (limit: IsolatedProcessLimit) => {
@@ -223,7 +229,6 @@ async function runToExit(directory: string, input: IsolatedProcessInput): Promis
     signal?.throwIfAborted();
     if (exceeded) throw new IsolatedProcessLimitError(exceeded);
     if ("error" in end) throw new IsolatedProcessStoppedError({ cause: end.error });
-    if (end.code !== 0) throw new IsolatedProcessStoppedError();
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", onAbort);
