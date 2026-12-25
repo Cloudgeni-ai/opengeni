@@ -11,7 +11,13 @@ import { createContext, useContext, type ReactNode } from "react";
 export type NativeSignInContextValue = {
   client: ChatClient<OpenGeniBrowserClient>;
   email: string;
-  handleManagedSignOut: () => Promise<void>;
+  /**
+   * Sign out without leaving this address, so the request in it continues with
+   * whoever signs in next. Don't go elsewhere and load this address again: iOS
+   * cuts off code that is still loading then, the recovery from a failed load
+   * reloads the page that is open, and the request is gone.
+   */
+  signOutHere: () => Promise<void>;
 };
 /** The app's request, as it arrives in the page URL. */
 export type NativeSignInSearch = {

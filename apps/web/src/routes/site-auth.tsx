@@ -54,11 +54,7 @@ export function SiteAuthorizeRoute({ search }: { search: SiteAuthSearch }) {
         client={signedIn.client}
         email={signedIn.email}
         search={search}
-        onUseAnotherAccount={() => {
-          // Sign-out returns home; come back here to sign in as someone else.
-          const request = window.location.href;
-          void signedIn.handleManagedSignOut().then(() => window.location.replace(request));
-        }}
+        onUseAnotherAccount={() => void signedIn.signOutHere()}
       />
     );
   return <SiteAuthorizeWithAppContext search={search} />;
