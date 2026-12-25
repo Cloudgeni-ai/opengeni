@@ -56,7 +56,7 @@
   "devDependencies": {
     "@types/react": "~19.2.14",
     "tsrs": "0.18.0-ts7.1.0-dev.20260929",
-    "typescript": "^5.9.3"
+    "typescript": "^7.1.2"
   },
   "overrides": {
     "decode-uri-component": "0.5.1",
