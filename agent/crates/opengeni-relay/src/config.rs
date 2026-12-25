@@ -105,9 +105,9 @@ pub struct RelayConfig {
     #[arg(skip = EXPIRED_BACKLOG_LIMIT)]
     pub expired_backlog_limit: Duration,
 
-    /// How much frame data all replay rings may hold together before the terminals
-    /// that have been unwatched the longest give up theirs. Not an operator setting;
-    /// tests shrink it.
+    /// How much frame data all replay rings may hold together before terminals that
+    /// nobody has watched for the pair timeout give up older output. Not an operator
+    /// setting; tests shrink it.
     #[arg(skip = REPLAY_BUDGET_BYTES)]
     pub replay_budget_bytes: usize,
 }

@@ -30,7 +30,7 @@
 //!   that takes nothing for the stall timeout is disconnected instead, which releases
 //!   the sender; the ring replays what the peer missed when it reconnects.
 
-use std::collections::HashMap;
+use std::collections::{BinaryHeap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -43,7 +43,7 @@ use crate::config::RelayConfig;
 use crate::metrics::RelayMetrics;
 use crate::outbox::{message_len, Abort, Outbox, Progress, Refused};
 use crate::rate_limit::LeakyBucket;
-use crate::ring::{HeldBytes, ReplayRing};
+use crate::ring::{Evicted, HeldBytes, ReplayRing};
 
 /// Which end of a channel a connection is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,7 +161,28 @@ struct Direction {
     ring: Option<ReplayRing>,
 }
 
-/// The replay left to a terminal nobody watches once it is quiet or the relay holds too
+impl Direction {
+    fn bytes(&self) -> usize {
+        self.ring.as_ref().map_or(0, ReplayRing::bytes)
+    }
+
+    /// Give up all but the end of the replay.
+    fn shrink(&mut self) -> Evicted {
+        self.ring.as_mut().map_or_else(Evicted::default, |ring| {
+            ring.shrink_to_tail(QUIET_TERMINAL_REPLAY_BYTES)
+        })
+    }
+}
+
+/// What one workspace's channels keep for replay.
+#[derive(Default)]
+struct WorkspaceReplay<'a> {
+    bytes: usize,
+    /// The terminals that can give up output, and since when each is unwatched.
+    trimmable: Vec<(Instant, &'a mut Direction)>,
+}
+
+/// The replay left to a terminal nobody watches once it is quiet or the relay keeps too
 /// much: enough to draw its screen again.
 const QUIET_TERMINAL_REPLAY_BYTES: usize = 64 * 1024;
 
@@ -188,22 +209,9 @@ struct LiveChannel {
 }
 
 impl LiveChannel {
-    /// Give up all but the end of the replay.
-    fn shrink_replay(&mut self) {
-        for dir in [&mut self.to_client, &mut self.to_agent] {
-            if let Some(ring) = &mut dir.ring {
-                ring.shrink_to_tail(QUIET_TERMINAL_REPLAY_BYTES);
-            }
-        }
-    }
-
-    /// Whether [`shrink_replay`](Self::shrink_replay) would free anything.
-    fn can_shrink_replay(&self) -> bool {
-        [&self.to_client, &self.to_agent].into_iter().any(|dir| {
-            dir.ring
-                .as_ref()
-                .is_some_and(|ring| ring.bytes() > QUIET_TERMINAL_REPLAY_BYTES)
-        })
+    /// The frame data kept for replay in both directions.
+    fn replay_bytes(&self) -> usize {
+        self.to_client.bytes() + self.to_agent.bytes()
     }
 
     /// Apply the epoch fences: `false` when either claim is below its floor, and
@@ -253,10 +261,9 @@ impl ChannelRegistry {
     pub fn new(config: &RelayConfig, metrics: RelayMetrics) -> Self {
         Self {
             channels: Mutex::new(HashMap::new()),
-            metrics,
             ring_frames: config.ring_frames,
             ring_bytes: config.ring_bytes,
-            held: HeldBytes::default(),
+            held: metrics.replay_bytes().clone(),
             replay_budget: config.replay_budget_bytes,
             trim_above: AtomicUsize::new(config.replay_budget_bytes),
             rate_burst_bytes: config.rate_burst_bytes,
@@ -264,6 +271,7 @@ impl ChannelRegistry {
             pair_timeout: Duration::from_secs(config.pair_timeout_secs),
             stall_timeout: Duration::from_secs(config.stall_timeout_secs),
             gen_counter: std::sync::atomic::AtomicU64::new(1),
+            metrics,
         }
     }
 
@@ -518,12 +526,23 @@ impl ChannelRegistry {
         let depth = dir
             .ring
             .get_or_insert_with(|| {
-                ReplayRing::new(self.ring_frames, self.ring_bytes, self.held.clone())
+                // A returning viewer needs only the newest picture.
+                let frames = if key.port == DESKTOP_STREAM_PORT {
+                    1
+                } else {
+                    self.ring_frames
+                };
+                ReplayRing::new(frames, self.ring_bytes, self.held.clone())
             })
             .push(frame.clone());
-        if self.held.get() > self.trim_above.load(Ordering::Relaxed) {
-            self.trim_unwatched(&mut channels);
-        }
+        let evicted = if self.held.get() > self.trim_above.load(Ordering::Relaxed) {
+            self.trim_unwatched(&mut channels, now)
+        } else {
+            Vec::new()
+        };
+        // Other connections need not wait while the memory is returned.
+        drop(channels);
+        drop(evicted);
         self.metrics.observe_buffer_depth(depth);
         if delivered {
             let data = frame.data.len() as u64;
@@ -535,30 +554,70 @@ impl ChannelRegistry {
         Attempt::Done(true)
     }
 
-    /// Bring the rings back under the budget by trimming terminals nobody watches, the
-    /// one left the longest ago first. A watched stream keeps its replay, and nothing
-    /// that is waiting to be sent is touched.
-    fn trim_unwatched(&self, channels: &mut HashMap<ChannelKey, LiveChannel>) {
+    /// Bring the rings back under the budget by cutting the output of terminals nobody
+    /// has watched for the pair timeout: a viewer that only lost its connection finds
+    /// everything it missed. Watched terminals, input and what is waiting to be sent are
+    /// never cut.
+    ///
+    /// The workspace keeping the most gives up output first, starting with the terminal
+    /// left the longest ago. One that keeps no more than an equal share of the budget
+    /// gives up nothing, whatever the others keep.
+    ///
+    /// Returns the frames, to drop after the lock.
+    fn trim_unwatched(
+        &self,
+        channels: &mut HashMap<ChannelKey, LiveChannel>,
+        now: Instant,
+    ) -> Vec<Evicted> {
         // Some room below the budget, so this runs once per that much new output.
         let step = self.replay_budget / 16;
-        let mut unwatched: Vec<&mut LiveChannel> = channels
-            .iter_mut()
-            .filter(|(key, chan)| {
-                key.port == PTY_STREAM_PORT && chan.client.is_none() && chan.can_shrink_replay()
-            })
-            .map(|(_, chan)| chan)
-            .collect();
-        unwatched.sort_unstable_by_key(|chan| chan.unwatched_since);
-        for chan in unwatched {
-            if self.held.get() <= self.replay_budget - step {
-                break;
+        let target = self.replay_budget - step;
+        let mut workspaces: HashMap<&str, WorkspaceReplay<'_>> = HashMap::new();
+        for (key, chan) in channels.iter_mut() {
+            let bytes = chan.replay_bytes();
+            if bytes == 0 {
+                continue;
             }
-            chan.shrink_replay();
+            let workspace = workspaces.entry(&key.workspace_id).or_default();
+            workspace.bytes += bytes;
+            if key.port == PTY_STREAM_PORT
+                && chan.client.is_none()
+                && now.saturating_duration_since(chan.unwatched_since) > self.pair_timeout
+                && chan.to_client.bytes() > QUIET_TERMINAL_REPLAY_BYTES
+            {
+                let terminal = (chan.unwatched_since, &mut chan.to_client);
+                workspace.trimmable.push(terminal);
+            }
+        }
+        let share = target / workspaces.len().max(1);
+        let mut workspaces: Vec<_> = workspaces.into_values().collect();
+        for workspace in &mut workspaces {
+            // The one left the longest ago is taken from the end.
+            workspace
+                .trimmable
+                .sort_unstable_by_key(|(since, _)| std::cmp::Reverse(*since));
+        }
+        let mut largest: BinaryHeap<(usize, usize)> = workspaces
+            .iter()
+            .enumerate()
+            .map(|(index, workspace)| (workspace.bytes, index))
+            .collect();
+        let mut evicted = Vec::new();
+        while self.held.get() > target {
+            let Some((bytes, index)) = largest.pop().filter(|(bytes, _)| *bytes > share) else {
+                break;
+            };
+            if let Some((_, output)) = workspaces[index].trimmable.pop() {
+                let before = output.bytes();
+                evicted.push(output.shrink());
+                largest.push((bytes - (before - output.bytes()), index));
+            }
         }
         self.trim_above.store(
             self.replay_budget.max(self.held.get() + step),
             Ordering::Relaxed,
         );
+        evicted
     }
 
     /// Detach a side (its connection dropped). Keeps the channel (and its rings)
@@ -646,13 +705,15 @@ impl ChannelRegistry {
     pub fn reap_half_open(&self, now: Instant) -> usize {
         let mut channels = self.channels();
         let timeout = self.pair_timeout;
+        let mut evicted = Vec::new();
         for (key, chan) in channels.iter_mut() {
             if key.port == PTY_STREAM_PORT
                 && chan.client.is_none()
                 && now.saturating_duration_since(chan.last_touch.max(chan.unwatched_since))
                     > timeout
             {
-                chan.shrink_replay();
+                evicted.push(chan.to_client.shrink());
+                evicted.push(chan.to_agent.shrink());
             }
         }
         let stale: Vec<ChannelKey> = channels
@@ -687,10 +748,13 @@ impl ChannelRegistry {
         }
         // Viewers may have left, or other streams ended, since the last trim.
         if self.held.get() > self.replay_budget {
-            self.trim_unwatched(&mut channels);
+            evicted.append(&mut self.trim_unwatched(&mut channels, now));
         } else {
             self.trim_above.store(self.replay_budget, Ordering::Relaxed);
         }
+        // Other connections need not wait while the memory is returned.
+        drop(channels);
+        drop(evicted);
         stale.len()
     }
 
@@ -1481,6 +1545,8 @@ mod tests {
     /// A registry with a 1 MiB replay budget and terminals that each print 200 KiB.
     struct Budgeted {
         reg: ChannelRegistry,
+        /// What "now" is for everything the relay does.
+        now: Instant,
         /// Keeps the send queues open.
         receivers: Vec<OutboxReceiver>,
     }
@@ -1493,12 +1559,15 @@ mod tests {
             config.replay_budget_bytes = 1024 * KIB;
             Self {
                 reg: ChannelRegistry::new(&config, RelayMetrics::new()),
+                now: Instant::now(),
                 receivers: Vec::new(),
             }
         }
 
+        /// Terminals from 100 on belong to another workspace.
         fn key(id: usize) -> ChannelKey {
             ChannelKey {
+                workspace_id: format!("ws-{}", id / 100),
                 channel_id: format!("t-{id}"),
                 ..key()
             }
@@ -1509,9 +1578,20 @@ mod tests {
             self.receivers.push(rx);
             let viewer = ViewerEpochs::default();
             self.reg
-                .attach(&Self::key(id), role, viewer, 0, tx, Instant::now())
+                .attach(&Self::key(id), role, viewer, 0, tx, self.now)
                 .unwrap()
                 .gen
+        }
+
+        fn leave(&mut self, id: usize, viewer: ConnGen) {
+            self.reg.detach(&Self::key(id), Role::Client, viewer);
+            let mut channels = self.reg.channels();
+            channels.get_mut(&Self::key(id)).unwrap().unwatched_since = self.now;
+        }
+
+        /// Pass more than the pair timeout (5 seconds).
+        fn wait(&mut self) {
+            self.now += Duration::from_secs(6);
         }
 
         /// A terminal whose machine is connected and has printed 200 KiB.
@@ -1528,9 +1608,10 @@ mod tests {
 
         fn print(&self, id: usize, agent: ConnGen, seq: u64) {
             let output = frame(seq, &"x".repeat(8 * KIB));
-            assert!(self
+            let sent = self
                 .reg
-                .forward_now(&Self::key(id), Role::Agent, agent, output));
+                .try_forward(&Self::key(id), Role::Agent, agent, &output, self.now);
+            assert!(matches!(sent, Attempt::Done(true)));
         }
 
         /// What the terminal would replay, in KiB.
@@ -1549,32 +1630,121 @@ mod tests {
         relay.terminal(1, false);
         for id in 2..5 {
             relay.terminal(id, false);
+            relay.now += Duration::from_millis(1);
         }
         assert!((0..5).all(|id| relay.kept(id) == 200), "within the budget");
 
         // Its viewer left last, although its machine connected before the others.
-        relay.reg.detach(&Budgeted::key(1), Role::Client, left);
+        relay.leave(1, left);
+        relay.wait();
         relay.terminal(5, true);
         let kept: Vec<_> = (0..6).map(|id| relay.kept(id)).collect();
         assert_eq!(kept, [200, 200, 64, 64, 200, 200]);
         assert_eq!(relay.reg.held.get(), 928 * KIB);
+        let metrics = relay.reg.metrics().render_prometheus();
+        assert!(metrics.contains(&format!("opengeni_relay_replay_bytes {}", 928 * KIB)));
     }
 
     #[tokio::test]
     async fn unwatched_terminals_stay_within_the_budget_and_connected() {
         let mut relay = Budgeted::new();
-        for id in 0..14 {
+        for id in 0..12 {
             relay.terminal(id, false);
+            relay.wait();
             assert!(relay.reg.held.get() <= 1024 * KIB);
         }
-        assert_eq!(relay.reg.channels().len(), 14);
-        assert!((0..14).all(|id| relay.kept(id) >= 64));
+        assert_eq!(relay.reg.channels().len(), 12);
+        assert!((0..12).all(|id| relay.kept(id) >= 64));
+    }
+
+    #[tokio::test]
+    async fn over_the_budget_a_viewer_that_lost_its_connection_misses_nothing() {
+        let mut relay = Budgeted::new();
+        for id in 1..8 {
+            relay.terminal(id, true);
+        }
+        let agent = relay.attach(0, Role::Agent);
+        let viewer = relay.attach(0, Role::Client);
+        relay.leave(0, viewer);
+        for seq in 0..25 {
+            relay.print(0, agent, seq);
+            relay.reg.reap_half_open(relay.now);
+        }
+        assert_eq!(relay.kept(0), 200);
+
+        // Its viewer did not come back.
+        relay.wait();
+        relay.print(0, agent, 25);
+        relay.reg.reap_half_open(relay.now);
+        assert_eq!(relay.kept(0), 64);
+    }
+
+    #[tokio::test]
+    async fn a_workspace_within_its_share_keeps_its_replay_whatever_others_keep() {
+        // Another workspace's terminals fill the relay, watched or not.
+        for watched in [true, false] {
+            let mut relay = Budgeted::new();
+            relay.terminal(0, false);
+            relay.terminal(1, false);
+            relay.wait();
+            for id in 100..110 {
+                relay.terminal(id, watched);
+            }
+            relay.wait();
+            relay.terminal(110, watched);
+            assert_eq!([relay.kept(0), relay.kept(1)], [200, 200]);
+            assert_eq!(relay.kept(100), if watched { 200 } else { 64 });
+        }
+    }
+
+    #[tokio::test]
+    async fn over_the_budget_input_is_kept() {
+        let mut relay = Budgeted::new();
+        relay.terminal(0, false);
+        let viewer = relay.attach(0, Role::Client);
+        for seq in 0..25 {
+            let input = frame(seq, &"x".repeat(8 * KIB));
+            assert!(relay
+                .reg
+                .forward_now(&Budgeted::key(0), Role::Client, viewer, input));
+        }
+        relay.leave(0, viewer);
+        relay.wait();
+        for id in 1..6 {
+            relay.terminal(id, true);
+        }
+        assert_eq!(relay.kept(0), 64);
+        let channels = relay.reg.channels();
+        assert_eq!(channels[&Budgeted::key(0)].to_agent.bytes(), 200 * KIB);
+    }
+
+    #[tokio::test]
+    async fn a_desktop_keeps_only_its_newest_picture() {
+        let reg = registry();
+        let desktop = ChannelKey {
+            port: DESKTOP_STREAM_PORT,
+            ..key()
+        };
+        let (agent, _agent_rx, _client_rx) = attach_pair(&reg, &desktop, 16);
+        for s in 0..5 {
+            assert!(reg.forward_now(&desktop, Role::Agent, agent, frame(s, "picture")));
+        }
+        assert_eq!(reg.held.get(), "picture".len());
+        let (tx, _rx) = channel(16, 1024);
+        let viewer = ViewerEpochs::lease_only(0);
+        let attached = reg
+            .attach(&desktop, Role::Client, viewer, 0, tx, Instant::now())
+            .unwrap();
+        let replayed: Vec<u64> = attached.replay.iter().map(|f| f.seq).collect();
+        assert_eq!(replayed, [4]);
     }
 
     #[tokio::test]
     async fn watched_terminals_over_the_budget_keep_their_replay() {
         let mut relay = Budgeted::new();
         let agents: Vec<_> = (0..8).map(|id| relay.terminal(id, true)).collect();
+        relay.wait();
+        relay.reg.reap_half_open(relay.now);
         assert!((0..8).all(|id| relay.kept(id) == 200));
         // Every message also waits for its viewer: nothing live was dropped.
         for rx in relay.receivers.iter_mut().skip(1).step_by(2) {
@@ -1582,19 +1752,15 @@ mod tests {
                 assert_eq!(seq(&rx.recv().await.unwrap()), expected);
             }
         }
-        // Once some are left and the others end, the budget holds again.
-        let viewer = relay.attach(0, Role::Client);
-        relay.reg.detach(&Budgeted::key(0), Role::Client, viewer);
-        relay.reg.reap_half_open(Instant::now());
-        assert_eq!(relay.kept(0), 64);
+        // Once the others end, the budget holds and the next trim starts there again.
         for (id, agent) in agents.into_iter().enumerate().skip(1) {
             let close = RelayMessage::Close(StreamClose::default());
             relay
                 .reg
                 .close(&Budgeted::key(id), Role::Agent, agent, close);
         }
-        assert_eq!(relay.reg.held.get(), 64 * KIB);
-        relay.reg.reap_half_open(Instant::now());
+        assert_eq!(relay.reg.held.get(), 200 * KIB);
+        relay.reg.reap_half_open(relay.now);
         assert_eq!(relay.reg.trim_above.load(Ordering::Relaxed), 1024 * KIB);
     }
 

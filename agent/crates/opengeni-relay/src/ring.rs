@@ -30,6 +30,10 @@ impl HeldBytes {
     }
 }
 
+/// Frames a ring gave up. They no longer count as held; dropping them returns their
+/// memory, which the caller can do after releasing its lock.
+pub type Evicted = VecDeque<StreamFrame>;
+
 /// A bounded ring of the most recent [`StreamFrame`]s for one channel direction.
 #[derive(Debug)]
 pub struct ReplayRing {
@@ -58,7 +62,7 @@ impl ReplayRing {
     #[must_use]
     pub fn new(capacity: usize, max_bytes: usize, held: HeldBytes) -> Self {
         Self {
-            frames: VecDeque::with_capacity(capacity.min(1024)),
+            frames: VecDeque::new(),
             capacity: capacity.max(1),
             max_bytes,
             bytes: 0,
@@ -97,12 +101,29 @@ impl ReplayRing {
     }
 
     /// Give up the oldest frames until at most `max_bytes` of frame data are held, always
-    /// keeping the newest frame, and return the memory they took.
-    pub fn shrink_to_tail(&mut self, max_bytes: usize) {
-        while self.frames.len() > 1 && self.bytes > max_bytes {
-            self.evict_oldest();
+    /// keeping the newest frame. The cost grows with what is kept, not with what is
+    /// given up.
+    #[must_use]
+    pub fn shrink_to_tail(&mut self, max_bytes: usize) -> Evicted {
+        if self.bytes <= max_bytes {
+            self.frames.shrink_to_fit();
+            return Evicted::default();
         }
-        self.frames.shrink_to_fit();
+        let mut kept_bytes = 0;
+        let mut kept = 0;
+        for frame in self.frames.iter().rev() {
+            if kept > 0 && kept_bytes + frame.data.len() > max_bytes {
+                break;
+            }
+            kept_bytes += frame.data.len();
+            kept += 1;
+        }
+        let tail = self.frames.split_off(self.frames.len() - kept);
+        self.held
+            .0
+            .fetch_sub(self.bytes - kept_bytes, Ordering::Relaxed);
+        self.bytes = kept_bytes;
+        std::mem::replace(&mut self.frames, tail)
     }
 
     fn evict_oldest(&mut self) {
@@ -228,7 +249,8 @@ mod tests {
             second.push(sized(s, 10));
         }
         assert_eq!(total.get(), 920);
-        first.shrink_to_tail(400);
+        assert_eq!(first.shrink_to_tail(400).len(), 2);
+        assert_eq!(held(&first), vec![9]);
         assert_eq!(total.get(), 320);
         drop(first);
         assert_eq!(total.get(), 20);

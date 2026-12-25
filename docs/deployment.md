@@ -6298,7 +6298,11 @@ knobs are `OPENGENI_RELAY_RING_FRAMES`, `OPENGENI_RELAY_RING_BYTES`,
 `OPENGENI_RELAY_RATE_BURST_BYTES`, `OPENGENI_RELAY_RATE_BYTES_PER_SEC`, and
 `OPENGENI_RELAY_PAIR_TIMEOUT_SECS`. The two ring settings bound what each channel
 direction keeps for replay after a reconnect: the most recent 1024 frames or
-16 MiB of frame data, whichever is reached first. The two splice settings bound
+16 MiB of frame data, whichever is reached first. A desktop keeps only its newest
+picture. When all channels together keep more than 256 MiB, terminals nobody has
+watched for the pair timeout (120 seconds) are cut to their last 64 KiB, in the
+workspace that keeps the most first; watched terminals and all connections stay as
+they are. `opengeni_relay_replay_bytes` reports the total. The two splice settings bound
 what waits to be written to one connection (256 messages or 4 MiB). At that bound
 a picture stream drops its oldest waiting frames and keeps the newest; terminal
 output and all input are never dropped, and the relay stops reading from the
