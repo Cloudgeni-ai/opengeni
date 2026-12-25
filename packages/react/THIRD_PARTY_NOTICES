@@ -14,8 +14,8 @@ Lucide into `src/components/artifacts/visualization-icons.gen.ts`. The same
 bytes are copied into `@opengeni/runtime`'s bundled visualize Skill
 (`assets/helpers.html` and `assets/lucide.html`).
 
-@floating-ui/core 1.7.3
-@floating-ui/dom 1.7.4
+@floating-ui/core 1.8.1
+@floating-ui/dom 1.8.1
 
 MIT License
 
