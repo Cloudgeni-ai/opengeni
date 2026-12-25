@@ -1,6 +1,7 @@
 import { forwardRef, type ComponentPropsWithoutRef, type ComponentRef } from "react";
 
 import { Button } from "./button";
+import { OwnDescription } from "./own-description";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./tooltip";
 import { cn } from "../lib/cn";
 
@@ -62,7 +63,7 @@ export const IconButton = /* @__PURE__ */ forwardRef<
               {button}
             </span>
           ) : (
-            button
+            <OwnDescription>{button}</OwnDescription>
           )}
         </TooltipTrigger>
         <TooltipContent side="top">{label}</TooltipContent>

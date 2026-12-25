@@ -12,7 +12,9 @@ const { createRoot } = await import("react-dom/client");
 const { SessionGroup } = await import("../app/components/rail/session-list/group");
 const { DisabledReason, ReasonTooltip } = await import("./disabled-reason");
 const { StatusBadge } = await import("./status-badge");
+const { IconButton } = await import("./icon-button");
 const { NavItem } = await import("./settings-nav");
+const { SelectMenu } = await import("./select-menu");
 const { TooltipProvider } = await import("./tooltip");
 
 afterAll(() => GlobalRegistrator.unregister());
@@ -107,7 +109,31 @@ describe("an open tooltip doesn't repeat a control's own description", () => {
     expect(link.hasAttribute("aria-describedby")).toBe(false);
   });
 
+  test("an icon menu isn't described by its own name", async () => {
+    await render(
+      <SelectMenu
+        trigger="icon"
+        variant="combobox"
+        aria-label="Add a tool"
+        options={[{ value: "a", label: "A" }]}
+        value={null}
+        onValueChange={() => {}}
+      />,
+    );
+    const button = container.querySelector("button")!;
+    await openTooltip(button);
+    expect(button.getAttribute("aria-label")).toBe("Add a tool");
+    expect(button.hasAttribute("aria-describedby")).toBe(false);
+  });
+
   test("a control without a description still gets the tooltip's, with its ref and clicks", async () => {
+    await render(<IconButton label="Edit agent">x</IconButton>);
+    const icon = container.querySelector("button")!;
+    await openTooltip(icon);
+    expect(icon.getAttribute("aria-describedby")).toBe(
+      document.querySelector('[role="tooltip"]')!.id,
+    );
+
     const ref = createRef<HTMLButtonElement>();
     const click = mock();
     await render(
