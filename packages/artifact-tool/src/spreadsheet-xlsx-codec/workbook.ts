@@ -438,10 +438,11 @@ export function importWorkbook(
           let formula = formulaOf(content);
           let value: CellValue = null;
           if (cell.type === EXCEL_FORMULA) {
-            const filled = filledFrom(rowIndex, columnIndex, resultRangeOf(content));
-            if (formula === null || filled || !frozenFormulas.supports(formula)) {
+            const array = arrayFormulaOf(content);
+            if (formula === null || array || !frozenFormulas.supports(formula)) {
               formula = null;
               value = readCellValue(savedResult(cell));
+              const filled = filledFrom(rowIndex, columnIndex, array?.ref);
               if (filled) {
                 frozenFormulas.addRange(filled, (atRow, atColumn) =>
                   holdsValue(sparse, atRow, atColumn),
@@ -587,10 +588,10 @@ function formulaOf(value: ExcelJS.CellValue): string | null {
 }
 
 /** The cells an array formula or data table fills. Only its first cell holds the formula. */
-function resultRangeOf(value: ExcelJS.CellValue): string | undefined {
+function arrayFormulaOf(value: ExcelJS.CellValue): { ref: string | undefined } | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const { shareType, ref } = value as { shareType?: string; ref?: string };
-  return shareType === "array" || shareType === "dataTable" ? ref : undefined;
+  return shareType === "array" || shareType === "dataTable" ? { ref } : undefined;
 }
 
 /** Whether the file saved a value in this cell. */

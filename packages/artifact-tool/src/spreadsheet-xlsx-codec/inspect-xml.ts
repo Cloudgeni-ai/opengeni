@@ -337,6 +337,8 @@ export function inspectXml(
       }
       cell.hasFormula = true;
       if (attributes.get("t") === "array" || attributes.get("t") === "dataTable") {
+        // Calculated as an ordinary formula it could give another result, so its value is held.
+        cell.frozen = true;
         const range = resultRange(attributes.get("ref"), cell.reference, entryName);
         if (range) {
           const area = range.rowCount * range.colCount;
@@ -347,13 +349,9 @@ export function inspectXml(
             "array formulas",
             entryName,
           );
-          if (area > 1) {
-            // Its other cells hold plain values, so the formula cannot stay live in the first.
-            cell.frozen = true;
-            const last = range.row + range.rowCount;
-            for (let column = range.col + 1; column <= range.col + range.colCount; column += 1) {
-              arrayRows.set(column, Math.max(arrayRows.get(column) ?? 0, last));
-            }
+          const last = range.row + range.rowCount;
+          for (let column = range.col + 1; column <= range.col + range.colCount; column += 1) {
+            arrayRows.set(column, Math.max(arrayRows.get(column) ?? 0, last));
           }
         }
       }

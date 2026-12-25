@@ -516,12 +516,12 @@ describe("dynamic arrays", () => {
     });
   });
 
-  test("hold a supported formula that fills several cells as values, and one cell live", async () => {
+  test("hold a supported formula that fills several cells as values", async () => {
     const imported = await SpreadsheetFile.importXlsx(
       await xlsx(
         row(
           1,
-          '<c r="A1"><v>2</v></c><c r="B1"><f t="array" ref="B1:B2">A1*2</f><v>4</v></c><c r="C1"><f t="array" ref="C1">A1*3</f><v>6</v></c>',
+          '<c r="A1"><v>2</v></c><c r="B1"><f t="array" ref="B1:B2">A1*2</f><v>4</v></c><c r="C1"><f>A1*3</f><v>6</v></c>',
         ) + row(2, '<c r="B2"><v>4</v></c>'),
       ),
     );
@@ -533,6 +533,39 @@ describe("dynamic arrays", () => {
       [4, 30],
       [4, null],
     ]);
+  });
+
+  test("keep the saved value of a one-cell array, which an ordinary formula would change", async () => {
+    const formulas: Array<[string, string, number]> = [
+      ['ref="C1"', "SUM(A1:A3*2)", 12],
+      ['ref="C2"', "SUM(IF(A1:A3&gt;1,A1:A3))", 5],
+      ["", "MAX(A1:A3*A1:A3)", 9],
+    ];
+    const imported = await SpreadsheetFile.importXlsx(
+      await xlsx(
+        formulas
+          .map(([reference, formula, value], index) => {
+            const at = index + 1;
+            const blank = `<c r="E${at}" t="str"><f t="array" ref="E${at}">IF(A1:A3=9,1,"")</f><v></v></c>`;
+            const missing = `<c r="F${at}"><f t="array" ref="F${at}">SUM(A1:A3)</f></c>`;
+            return row(
+              at,
+              `<c r="A${at}"><v>${at}</v></c><c r="C${at}"><f t="array" ${reference}>${formula}</f><v>${value}</v></c>${blank}${missing}`,
+            );
+          })
+          .join(""),
+      ),
+    );
+    const sheet = cellsOf(imported);
+    const kept = formulas.map(([, , value]) => [value, null, "", null]);
+    expect(sheet.getRange("C1:F3").values).toEqual(kept);
+    expect(sheet.getRange("C1:F3").formulas.flat()).toEqual(Array(12).fill(null));
+    expect(formulaValuesOnImport(imported)).toEqual({
+      saved: { cells: ["S!C1:C3", "S!E1:E3"], more: 0 },
+      empty: { cells: ["S!F1:F3"], more: 0 },
+    });
+    sheet.getRange("A1").values = [[10]];
+    expect(sheet.getRange("C1:F3").values).toEqual(kept);
   });
 
   test("are refused when they reach outside the file", async () => {
