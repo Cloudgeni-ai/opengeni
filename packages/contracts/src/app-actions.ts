@@ -271,8 +271,18 @@ export type AppActionTarget = {
   name?: string | undefined;
   /** The account or person it belongs to, when that tells it apart ("anna@example.com"). */
   account?: string | undefined;
-  /** More facts that tell it apart from similar ones, in display order. */
-  facts?: ReadonlyArray<{ label: string; value: string }> | undefined;
+  /**
+   * More facts that tell it apart from similar ones, in display order. A `text`
+   * fact is the content itself (the lines a change adds): it's shown at length,
+   * and says how much is left out when it's too long for the card.
+   */
+  facts?: ReadonlyArray<{ label: string; value: string; text?: boolean | undefined }> | undefined;
+  /**
+   * Why the action would change nothing, as one sentence of the server's own
+   * ("It was already dismissed."); the question says it in place of what the
+   * action does.
+   */
+  noEffect?: string | undefined;
   /**
    * Its current values by the request field that sets them, for an update's
    * approval to show what changes, and its version then. A nested field is
@@ -283,7 +293,16 @@ export type AppActionTarget = {
     | undefined;
 };
 
-/** Targets by the path parameter that names them ("connectionId", "workspaceId"). */
+/**
+ * The key of what an action changes when no id in its route names it (the
+ * person's one Teams link in a workspace).
+ */
+export const APP_ACTION_ROUTE_TARGET = "$route" as const;
+
+/**
+ * Targets by the path parameter that names them ("connectionId",
+ * "workspaceId"), or `APP_ACTION_ROUTE_TARGET`.
+ */
 export type AppActionTargets = Readonly<Record<string, AppActionTarget>>;
 
 /**
@@ -330,8 +349,8 @@ export function appActionCallPathIds(
   return { entry, ids };
 }
 
-/** A stored name made safe to quote in a question: one line, bounded. */
-function plainName(text: string | undefined): string | undefined {
+/** Stored text made safe to show in a question: one line, without control characters. */
+function plainLine(text: string | undefined): string | undefined {
   const line = text
     ?.replace(/[\p{Cc}\u2028\u2029]/gu, " ")
     // Format characters (bidi overrides, zero-width) could reorder the
@@ -341,10 +360,34 @@ function plainName(text: string | undefined): string | undefined {
     .replace(/[“”„‟«»‹›＂〝〞″‶˝〃]/gu, '"')
     .replace(/\s+/g, " ")
     .trim();
+  return line || undefined;
+}
+
+/** A stored name made safe to quote in a question: one line, bounded. */
+function plainName(text: string | undefined): string | undefined {
+  const line = plainLine(text);
   if (!line) return undefined;
   // By code point, so a cut never leaves half an emoji (invalid JSON text).
   const points = Array.from(line);
   return points.length > 80 ? `${points.slice(0, 79).join("").trimEnd()}…` : line;
+}
+
+/** What one row of the card holds, which every client shows whole. */
+const FACT_TEXT_MAX = 240;
+
+/** Stored text shown at length, saying how much of it the card leaves out. */
+function plainText(text: string | undefined): string | undefined {
+  const line = plainLine(text);
+  if (!line || line.length <= FACT_TEXT_MAX) return line;
+  const points = Array.from(line);
+  let shown = "";
+  let count = 0;
+  for (const point of points) {
+    if (shown.length + point.length > FACT_TEXT_MAX - 40) break;
+    shown += point;
+    count += 1;
+  }
+  return `${shown.trimEnd()}… (${(points.length - count).toLocaleString("en-US")} more characters)`;
 }
 
 /** "Gmail · anna@example.com": a target's name and account, as one quoted label. */
@@ -386,8 +429,8 @@ export function appActionTargetFacts(
     return new RegExp(`(^|[\\s“·])${escaped}($|[\\s”·?])`, "u").test(title);
   };
   const facts: Array<{ label: string; value: string }> = [];
-  const add = (label: string, value: string | undefined) => {
-    const text = plainName(value);
+  const add = (label: string, value: string | undefined, content = false) => {
+    const text = content ? plainText(value) : plainName(value);
     if (text && facts.length < 12)
       facts.push({ label: capitalized(label).slice(0, 64), value: text });
   };
@@ -398,7 +441,7 @@ export function appActionTargetFacts(
       if (!said(primary.name)) add(primary.kind, primary.name);
       if (primary.account && !said(primary.account)) add("Account", primary.account);
     }
-    for (const fact of primary.facts ?? []) add(fact.label, fact.value);
+    for (const fact of primary.facts ?? []) add(fact.label, fact.value, fact.text);
   }
   for (const [name, target] of Object.entries(targets)) {
     if (name === parameter || !(name in call.ids)) continue;
@@ -558,6 +601,33 @@ export function appActionConfirmationTitle(
         : `Turn off video for every chat in ${workspace}?`;
     }
     default: {
+      const inOther = path?.workspaceId === here.workspaceId ? "" : ` in ${workspace}`;
+      if (entry.path.includes("/antigravity/accounts/:accountId")) {
+        const account = named(
+          "accountId",
+          "your Google Antigravity account",
+          "your Google Antigravity account",
+        );
+        if (entry.method === "DELETE") return `Disconnect ${account}?`;
+        if (!entry.path.endsWith("/allocator")) return `Rename ${account}?`;
+        return body?.enabled === true
+          ? `Use ${account} for new work?`
+          : body?.enabled === false
+            ? `Stop using ${account} for new work?`
+            : `Change ${account}?`;
+      }
+      if (entry.path.endsWith("/integrations/teams/bot") && entry.method === "DELETE")
+        return `Disconnect the Teams bot from ${workspace}? ${targets?.[APP_ACTION_ROUTE_TARGET]?.noEffect ?? "It stops accepting work there; existing chats remain."}`;
+      if (entry.path.endsWith("/integrations/teams/link") && entry.method === "DELETE")
+        return `Unlink your Teams account${inOther}? ${targets?.[APP_ACTION_ROUTE_TARGET]?.noEffect ?? "The bot stops accepting work as you until you link it again."}`;
+      if (entry.path.endsWith("/personal-instructions/changes/:revisionId/undo"))
+        return targets?.revisionId?.noEffect
+          ? `Undo a change to your personal instructions${inOther}? ${targets.revisionId.noEffect}`
+          : `Undo the latest change to your personal instructions${inOther}?`;
+      if (entry.path.endsWith("/personal-instructions/changes/:revisionId/dismiss"))
+        return targets?.revisionId?.noEffect
+          ? `Dismiss a change to your personal instructions${inOther}? ${targets.revisionId.noEffect}`
+          : `Dismiss the suggested change to your personal instructions${inOther}?`;
       if (entry.path.endsWith("/codex/accounts/:accountId/reset-credits/redeem")) {
         const account = targets?.accountId ? targetLabel(targets.accountId) : undefined;
         return `Redeem a usage-limit reset for ${account ? `“${account}”` : "this ChatGPT account"}?`;

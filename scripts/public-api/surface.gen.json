@@ -29939,7 +29939,8 @@
         "$.reason": "string! null",
         "$.sessionId": "string! null",
         "$.source": "ref(PersonalInstructionRevisionSource)!",
-        "$.status": "ref(PersonalInstructionRevisionStatus)!"
+        "$.status": "ref(PersonalInstructionRevisionStatus)!",
+        "$.undoneByAgent": "boolean?"
       }
     },
     "PersonalInstructionRevisionSource": {
