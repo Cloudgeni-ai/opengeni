@@ -47,8 +47,11 @@ function draftsFor(client: object): QuestionDrafts {
 
 export type DecisionCardRequestProps = {
   card: DecisionCard;
-  /** Resolves once its chat has the answer; rejects when it doesn't count. */
-  onMove: (move: RequestMove) => Promise<void>;
+  /**
+   * Resolves once its chat has the answer; rejects when it doesn't count. `false`
+   * when the person chose not to go on after all: it then stays as it was.
+   */
+  onMove: (move: RequestMove) => Promise<void | false>;
   /** Taken back this many times: its form starts over, with what was typed. */
   attempt: number;
   /** The card shows something else where the request's own buttons are. */
@@ -140,7 +143,7 @@ export function DecisionCardRequest(props: DecisionCardRequestProps) {
 function Open(props: {
   card: DecisionCard;
   open: OpenDecisionCardRequest;
-  onMove: (move: RequestMove) => Promise<void>;
+  onMove: (move: RequestMove) => Promise<void | false>;
   said: (otherwise: string) => string;
 }) {
   const { card, onMove, open, said } = props;

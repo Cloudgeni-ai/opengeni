@@ -266,6 +266,12 @@ runs on the UI thread. `react-native-gesture-handler` is a peer dependency of
 that entry point alone. `opengeni://lab-cards` shows the stack over fixture
 data, without a server.
 
+An answer goes to an agent, so the iPhone app has it refused (403) until the person
+has allowed sharing with AI providers. The app asks before the answer leaves
+(the deck's `permission`). Not now leaves the card and the words as they were;
+Allow sends the answer as it was pressed, whatever the card says since. Until
+then the card takes no touches. Later asks for nothing.
+
 The web Inbox is the same stack
 (`packages/react/src/app/components/decision-cards/`,
 `apps/web/src/routes/inbox.tsx`), with the list beside the cards where there is
