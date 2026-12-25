@@ -19,6 +19,9 @@ cards on:
   workspace." }`, the sentence the session tools use.
 - Without full access, in a shared chat, or for a workspace the person can't use, the
   call is refused in words that say why, close to those of the session tools.
+- Where the person can read but not write, `list` and `priority` work and `answer` says:
+  "The person who gave this session full access can read that workspace but not write in
+  its chats, so they can't answer cards there."
 - The chat whose card was answered gets the person's words as their message. Its context
   says: "They answered in another chat, and that chat's agent passes it on."
 

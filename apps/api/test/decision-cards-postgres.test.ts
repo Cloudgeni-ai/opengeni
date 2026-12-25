@@ -21,6 +21,7 @@ import {
   initializeSessionStartAtomically,
   listDueDecisionCards,
   listSessionEvents,
+  PERSONAL_WORKSPACE_EXTERNAL_SOURCE,
   registerNativePushDevice,
   requestAlertStands,
   resolveSessionAppActionAuthority,
@@ -202,10 +203,11 @@ async function team() {
   const bea = await signUp("Bea");
   const [account] = await admin<{ id: string }[]>`
     insert into managed_accounts (name) values ('Cards') returning id`;
-  const workspace = async (name: string, enabled: boolean) => {
+  const workspace = async (name: string, enabled: boolean, owner?: string) => {
     const [row] = await admin<{ id: string }[]>`
-      insert into workspaces (account_id, name, settings)
-      values (${account!.id}, ${name}, ${admin.json({ decisionCardsEnabled: enabled })})
+      insert into workspaces (account_id, name, settings, external_source, external_id)
+      values (${account!.id}, ${name}, ${admin.json({ decisionCardsEnabled: enabled })},
+        ${owner ? PERSONAL_WORKSPACE_EXTERNAL_SOURCE : null}, ${owner ? `${account!.id}:${owner}` : null})
       returning id`;
     await admin`insert into workspace_inference_controls (workspace_id, account_id)
       values (${row!.id}, ${account!.id})`;
@@ -220,7 +222,7 @@ async function team() {
   const main = await workspace("Main", true);
   const second = await workspace("Second", true);
   for (const subjectId of [ada, bea]) {
-    const personal = await workspace(`Personal ${subjectId}`, false);
+    const personal = await workspace(`Personal ${subjectId}`, false, subjectId);
     await admin`
       insert into organization_memberships (account_id, subject_id, status, personal_workspace_id)
       values (${accountId}, ${subjectId}, 'active', ${personal})`;
@@ -2471,6 +2473,99 @@ describe("the person's cards in their other workspaces", () => {
     });
     // The approval waits for her, whatever the words say.
     expect(await approvals()).toHaveLength(1);
+  });
+
+  test("two chats passing on answers to each other's cards at once both count", async () => {
+    const { agent, ada, main, second, stack } = await team();
+    for (let round = 0; round < 12; round += 1) {
+      const [here, there] = [
+        await agent({ visibility: "user_private" }),
+        await agent({ workspaceId: second, visibility: "user_private" }),
+      ];
+      const ids: string[] = [];
+      for (const chat of [here, there]) {
+        await chat.fullAccess(true);
+        ids.push(
+          (await chat.tool({ action: "post", key: "k", card: card("Go?") })).cardId as string,
+        );
+      }
+      const pass = (from: typeof here, workspaceId: string, cardId: string) =>
+        from.tool({
+          action: "answer",
+          workspaceId,
+          cardId,
+          answer: { answer: "yes", theirWords: "Yes" },
+        });
+      const done = await Promise.allSettled([
+        pass(here, second, ids[1]!),
+        pass(there, main, ids[0]!),
+      ]);
+      expect(done.map((each) => (each.status === "rejected" ? String(each.reason) : "ok"))).toEqual(
+        ["ok", "ok"],
+      );
+      const states = (await stack(ada)).filter((each) => ids.includes(each.id));
+      expect(states.map((each) => each.state)).toEqual(["with_agent", "with_agent"]);
+      expect([(await here.messages()).length, (await there.messages()).length]).toEqual([1, 1]);
+    }
+  });
+
+  test("their Personal workspace is one of them", async () => {
+    const { agent, planner, mast, van, boat, ada, bea, wholeStack } = await twoWorkspaces();
+    const admin = shared!.admin;
+    const personalOf = async (subjectId: string) => {
+      const [row] = await admin<{ id: string }[]>`
+        update workspaces set settings = '{"decisionCardsEnabled": true}'
+        where id = (select personal_workspace_id from organization_memberships
+          where subject_id = ${subjectId}) returning id`;
+      return row!.id;
+    };
+    const [own, beas] = [await personalOf(ada), await personalOf(bea)];
+    const home = await agent({ workspaceId: own, visibility: "user_private" });
+    const { cardId: rent } = await home.tool({
+      action: "post",
+      key: "rent",
+      card: card("Pay the rent?"),
+      priority: 5,
+    });
+    const ids = async (workspaceId: string) =>
+      (await planner.tool({ action: "list", workspaceId })).stack.map(
+        (each: { cardId: string }) => each.cardId,
+      );
+    expect(await ids("all")).toEqual([rent, mast, van, boat]);
+    expect(await ids("all")).toEqual((await wholeStack()).map((each) => each.id));
+    expect(await ids(own)).toEqual([rent]);
+    // Another person's stays theirs, and reads like one that doesn't exist.
+    await expect(ids(beas)).rejects.toThrow("There is no workspace with that id");
+    const there = { workspaceId: own, cardId: rent };
+    expect(
+      await planner.tool({ action: "priority", ...there, priority: 1, because: "Paid monthly" }),
+    ).toMatchObject({ cardId: rent, priority: 1 });
+    expect(
+      await planner.tool({
+        action: "answer",
+        ...there,
+        answer: { answer: "yes", theirWords: "Yes, pay it" },
+      }),
+    ).toMatchObject({ recorded: true });
+    expect((await home.messages())[0]!.payload).toMatchObject({ text: "Ship it\n\nYes, pay it" });
+  });
+
+  test("where they can only read, cards are listed but not answered", async () => {
+    const { planner, second, far, mast, boat, ada } = await twoWorkspaces();
+    await shared!.admin`
+      update workspace_memberships set permissions = '["workspace:read", "sessions:read"]'
+      where workspace_id = ${second} and subject_id = ${ada}`;
+    const listed = await planner.tool({ action: "list", workspaceId: second });
+    expect(listed.stack.map((each: { cardId: string }) => each.cardId)).toEqual([mast, boat]);
+    await expect(
+      planner.tool({
+        action: "answer",
+        workspaceId: second,
+        cardId: boat,
+        answer: { answer: "yes", theirWords: "Yes" },
+      }),
+    ).rejects.toThrow("can read that workspace but not write in its chats");
+    expect(await far.messages()).toEqual([]);
   });
 
   test("a call whose turn was taken over changes nothing there", async () => {
