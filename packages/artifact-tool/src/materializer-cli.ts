@@ -292,8 +292,7 @@ async function verifyMaterialization(
   let semanticHash: string;
   try {
     semanticHash = await semanticHashForOutput(codec.format, output);
-  } catch (error) {
-    if (isOutOfMemory(error)) throw error;
+  } catch {
     throw invalidOutput();
   }
   if (semanticHash !== metadata.expectedSemanticHash) throw invalidOutput();
