@@ -4,10 +4,9 @@ import { existsSync } from "node:fs";
 import { chromium, type Browser, type Locator, type Page, type Request } from "playwright";
 
 import { OPENGENI_API_CONTRACT_REVISION } from "@opengeni/sdk";
-import { runCommand } from "@opengeni/testing/process";
 import {
   BUILT_WEB_PREVIEW_TIMEOUT_MS,
-  startBuiltWebPreview,
+  startBuiltWebApp,
   type BuiltWebPreview,
 } from "./built-web-preview";
 import { installedRows } from "./fixtures/capabilities-tabs";
@@ -43,22 +42,8 @@ describe("capabilities browser e2e", () => {
   let webBaseUrl: string;
 
   beforeAll(async () => {
-    // The app's build packs the browser extension's archive.
-    const extension = await runCommand(["bun", "run", "build"], {
-      cwd: new URL("../../apps/browser-extension", import.meta.url).pathname,
-      timeoutMs: 60_000,
-    });
-    if (extension.exitCode !== 0) {
-      throw new Error(`Building the browser extension failed:\n${extension.stderr}`);
-    }
-    web = await startBuiltWebPreview({
-      config: "vite.config.ts",
-      mode: "production",
-      minify: true,
-      page: "",
-      env: { VITE_API_BASE_URL: "http://127.0.0.1:9" },
-    });
-    webBaseUrl = web.url.replace(/\/$/, "");
+    web = await startBuiltWebApp({ apiBaseUrl: "http://127.0.0.1:9" });
+    webBaseUrl = web.url;
     const executablePath = existsSync("/usr/local/bin/chromium")
       ? "/usr/local/bin/chromium"
       : undefined;

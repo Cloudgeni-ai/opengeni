@@ -37,6 +37,22 @@ on:
       - "packages/browserd/test/sqlite-file.test.ts"
       - "packages/contracts/src/cua-desktop-tools*"
       - "packages/browserd/package.json"
+      # What the op-stream test below runs against the built agent.
+      - "packages/agent-proto/**"
+      - "packages/events/package.json"
+      - "packages/events/src/**"
+      - "packages/runtime/src/sandbox/browser-control-http.ts"
+      - "packages/runtime/src/sandbox/git-config-environment.ts"
+      - "packages/runtime/src/sandbox/op-correlation.ts"
+      - "packages/runtime/src/sandbox/output-truncation.ts"
+      - "packages/runtime/src/sandbox/secret-delivery.ts"
+      - "packages/runtime/src/sandbox/select.ts"
+      - "packages/runtime/src/sandbox/selfhosted*"
+      - "packages/runtime/src/sandbox/selfhosted/**"
+      - "packages/runtime/src/sandbox/stream-port.ts"
+      - "test/e2e/opstream-runner.e2e.ts"
+      - ".bun-version"
+      - "bun.lock"
 
 concurrency:
   group: agent-ci-${{ github.ref }}
@@ -384,6 +400,25 @@ jobs:
 
       - name: cargo build --release --workspace
         run: cargo build --release --workspace
+
+      - name: Install JavaScript dependencies for the op-stream test
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: bun install --frozen-lockfile
+
+      # The test skips when the agent or nats-server is missing, so check both.
+      - name: Verify op-streams against the built agent
+        if: runner.os == 'Linux'
+        working-directory: .
+        timeout-minutes: 5
+        env:
+          OPENGENI_OPSTREAM_E2E: "1"
+          OPENGENI_RUNNER_BIN: ${{ github.workspace }}/agent/target/release/opengeni-agent
+        run: |
+          set -euo pipefail
+          test -x "$OPENGENI_RUNNER_BIN"
+          command -v nats-server
+          bun test --max-concurrency=1 --timeout 120000 ./test/e2e/opstream-runner.e2e.ts
 
       - name: cargo test --workspace
         env:

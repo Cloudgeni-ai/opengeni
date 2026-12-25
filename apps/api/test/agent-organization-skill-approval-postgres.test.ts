@@ -14,6 +14,7 @@ import {
   installPortableSkill,
   listStackSkillChanges,
   saveAgentLearningSettings,
+  SkillLifecycleRefusedError,
   type DbClient,
 } from "@opengeni/db";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -23,6 +24,7 @@ import { createApp } from "../src/app";
 import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 import { stampActionAuditProvenance } from "../src/http/disconnect-audit-actor";
 import { stampPersonPresent, type PersonPresence } from "../src/http/person-present";
+import { skillInstallRefusal } from "../src/routes/skill-install-authority";
 import { registerSkillRoutes } from "../src/routes/skills";
 
 /* An agent's change to an organization Skill waits for a person who manages
@@ -686,6 +688,14 @@ test("a workspace Skill's installs need no organization role and no approval", a
     skills.release();
   }
 }, 120_000);
+
+test("an install refused while Agent learning is off says so for any Skill", () => {
+  const message = "Learning is Off; durable Skill changes are refused";
+  const off = new SkillLifecycleRefusedError("42501", message, { cause: null });
+  expect(skillInstallRefusal(off)?.message).toBe(
+    "Agent learning is off for Skills here, so this version wasn't installed. A person can install it in the app.",
+  );
+});
 
 test("an agent's install of an organization Skill follows Agent learning, unless confirmed", async () => {
   for (const mode of ["review_first", "off"] as const) {

@@ -97,8 +97,9 @@ test("opening a checkout needs no confirmation in the chat; a billing portal lin
   expect(appActionCallNeedsConfirmation({ id: "upgradeBillingSubscription" })).toBe(true);
   expect(appActionCallNeedsConfirmation({ id: "createOrganizationInvitation" })).toBe(true);
   expect(appActionCallNeedsConfirmation({ id: "getMyUsage" })).toBe(false);
-  for (const unknown of [{ id: "noSuchAction" }, {}, null, "not json"]) {
-    expect(appActionCallNeedsConfirmation(unknown)).toBe(true);
+  // What names no action is refused whatever the answer, so nobody is asked.
+  for (const unknown of [{ id: "noSuchAction" }, {}, null, "not json", { id: 7 }]) {
+    expect(appActionCallNeedsConfirmation(unknown)).toBe(false);
   }
 });
 

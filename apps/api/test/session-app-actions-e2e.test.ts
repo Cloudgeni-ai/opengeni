@@ -283,6 +283,11 @@ describe("app actions in an ordinary chat end to end", () => {
       expect([id, cards.isError]).toEqual([id, true]);
     }
 
+    // An action that doesn't exist says so at once: the chat asks nobody first.
+    const guessed = await call({ id: "inviteDaughter", pathParameters: {}, query: {} });
+    expect(guessed.isError).toBe(true);
+    expect(textOf(guessed)).toBe('No action "inviteDaughter". Search for it first.');
+
     // A change nobody confirmed never runs, even when called directly.
     const unconfirmed = await call(invite);
     expect(unconfirmed.isError).toBe(true);
