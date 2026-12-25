@@ -1,5 +1,5 @@
 import { inflateBoundedZipEntry, verifyBoundedZipEntry } from "../bounded-zip";
-import { inspectRasterImage } from "../raster-image";
+import { boundedUtf8ByteLength, inspectRasterImage } from "../raster-image";
 import type {
   SpreadsheetOpaqueContent,
   SpreadsheetOpaqueRelationship,
@@ -51,6 +51,8 @@ export async function preflightXlsx(
   printNames: boolean;
   /** Cell values ExcelJS misreads, by worksheet part. */
   misreadValues: ReadonlyMap<string, MisreadValues>;
+  /** The parts ExcelJS has to be given in another form. */
+  readerXml: ReadonlyMap<string, string>;
 }> {
   if (bytes.byteLength > limits.compressedBytes) {
     throw securityError(
@@ -104,6 +106,7 @@ export async function preflightXlsx(
   let namedRanges = false;
   let printNames = false;
   const misreadValues = new Map<string, MisreadValues>();
+  const readerXml = new Map<string, string>();
   for (const entry of entries) {
     if (entry.directory) {
       await verifyBoundedZipEntry(bytes, entry, 0, xlsxZipFailure);
@@ -218,6 +221,19 @@ export async function preflightXlsx(
     namedRanges ||= counts.namedRanges;
     printNames ||= counts.printNames;
     if (counts.misreadValues.size > 0) misreadValues.set(entry.name, counts.misreadValues);
+    if (counts.readerXml !== undefined) {
+      // Escaping can make the text longer, and it is read under the same limits.
+      const readerBytes = boundedUtf8ByteLength(counts.readerXml, limits.entryBytes);
+      inspectedXmlBytes += Math.max(0, readerBytes - entry.expandedSize);
+      if (readerBytes > limits.entryBytes || inspectedXmlBytes > limits.inspectedXmlBytes) {
+        throw securityError(
+          "Spreadsheet text exceeds its byte limit once it is escaped",
+          "limit-exceeded",
+          entry.name,
+        );
+      }
+      readerXml.set(entry.name, counts.readerXml);
+    }
     xmlAttributes += counts.attributes;
     xmlElements += counts.elements;
     xmlTextCharacters += counts.textCharacters;
@@ -391,6 +407,7 @@ export async function preflightXlsx(
     namedRanges,
     printNames,
     misreadValues,
+    readerXml,
   };
 }
 

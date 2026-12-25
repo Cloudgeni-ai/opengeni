@@ -116,14 +116,16 @@ export function inspectContentTypeTag(
   if (!contentType || contentType.length > 2_048 || !/^[\x21-\x7e]+$/.test(contentType)) {
     throw securityError("OOXML content type is missing or invalid", "unsafe-xml", entryName);
   }
-  rejectActiveContentType(contentType, entryName);
   if (localName === "Default") {
+    // Some writers declare types for parts they do not write. Only the type of a part that is
+    // there matters, and `resolveContentTypes` checks each of those.
     const extension = attributes.get("Extension");
     if (!extension || extension.length > 32 || !/^[A-Za-z0-9]+$/.test(extension)) {
       throw securityError("OOXML default extension is invalid", "unsafe-xml", entryName);
     }
     return { kind: "default", extension: extension.toLowerCase(), contentType };
   }
+  rejectActiveContentType(contentType, entryName);
   const rawPartName = attributes.get("PartName");
   if (!rawPartName || !rawPartName.startsWith("/") || rawPartName.length > 2_049) {
     throw securityError("OOXML override part name is invalid", "unsafe-xml", entryName);
