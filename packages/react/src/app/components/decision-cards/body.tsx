@@ -38,7 +38,7 @@ type OwnHtmlProps = {
 /** Until it has told what its controls say; then the card says it in words. */
 const TELLS_WITHIN_MS = 8_000;
 /** What draws an agent's HTML: only a stack that has some loads it. */
-let drawer: ((props: OwnHtmlProps) => ReactNode) | null = null;
+let drawer: ((props: OwnHtmlProps & { onHere: () => void }) => ReactNode) | null = null;
 
 /** The agent's own HTML, or a sign that it is on its way. One for each version of a card. */
 function OwnHtml(props: OwnHtmlProps) {
@@ -46,23 +46,23 @@ function OwnHtml(props: OwnHtmlProps) {
   latest.current = props;
   const [Drawer, setDrawer] = useState(() => drawer);
   const [told, setTold] = useState(false);
-  const [drawn, setDrawn] = useState(false);
-  const slow = useDelayedFlag(!drawn);
+  const [here, setHere] = useState(false);
+  const slow = useDelayedFlag(!here);
   useEffect(() => {
     if (Drawer) return;
-    let here = true;
+    let wanted = true;
     const load = async () => {
       try {
         drawer = (await import("./html")).default;
-        if (here) setDrawer(() => drawer);
+        if (wanted) setDrawer(() => drawer);
       } catch {
         // The words show; the next card asks for it again.
-        if (here) latest.current.onFill(null);
+        if (wanted) latest.current.onFill(null);
       }
     };
     void load();
     return () => {
-      here = false;
+      wanted = false;
     };
   }, [Drawer]);
   useEffect(() => {
@@ -71,7 +71,7 @@ function OwnHtml(props: OwnHtmlProps) {
     return () => clearTimeout(timer);
   }, [told]);
   return (
-    <div aria-busy={drawn ? undefined : "true"}>
+    <div aria-busy={here ? undefined : "true"}>
       {slow ? (
         <LoaderCircleIcon
           aria-hidden="true"
@@ -85,10 +85,7 @@ function OwnHtml(props: OwnHtmlProps) {
             setTold(true);
             props.onFill(filled);
           }}
-          onDrawn={() => {
-            setDrawn(true);
-            props.onDrawn();
-          }}
+          onHere={() => setHere(true)}
         />
       ) : null}
     </div>

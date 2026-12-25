@@ -174,7 +174,7 @@ mock.module("react-native", () => {
       addEventListener: () => none,
       announceForAccessibility: (words: string) => void announced.push(words),
       isReduceMotionEnabled: async () => true,
-      isScreenReaderEnabled: async () => false,
+      isScreenReaderEnabled: async () => screenReaderOn,
       sendAccessibilityEvent: () => {},
     },
     ActionSheetIOS: { showActionSheetWithOptions: () => {} },
@@ -326,6 +326,7 @@ type WebPage = {
   go: (url: string) => boolean;
 };
 const pages = new Map<string, WebPage>();
+let screenReaderOn = false;
 mock.module("react-native-webview", () => ({
   WebView: (props: {
     source: { html: string };
@@ -1603,6 +1604,22 @@ describe("a card whose middle the agent drew, on a phone", () => {
     expect(topCard().textContent).not.toContain("I suggest 30%");
   });
 
+  test("a slow page shows that it is on its way, also where its room is known", async () => {
+    const spins = () => topCard().querySelector("[data-spinner]") !== null;
+    await open("drawn-deposit");
+    await flush(300);
+    expect(spins()).toBe(true);
+    await tell({ type: "opengeni.card.height", height: 158 });
+    await tell(share("30", "45,000 (30%)", false));
+    expect(spins()).toBe(false);
+    await actRun(() => page().end());
+    expect(spins()).toBe(false);
+    await flush(300);
+    expect(spins()).toBe(true);
+    await tell({ type: "opengeni.card.height", height: 158 });
+    expect(spins()).toBe(false);
+  });
+
   test("a page that keeps ending gives way to the words", async () => {
     await open("drawn-deposit");
     for (let time = 0; time < 3; time++) {
@@ -1618,11 +1635,31 @@ describe("a card whose middle the agent drew, on a phone", () => {
     await tell(share("30", "45,000 (30%)", false));
     const go = () => page().go("https://example.com/");
     expect(go()).toBe(false);
+    await flush(200);
     expect(links).toEqual([]);
     const view = mounted.container.querySelector("[data-web-view]")!;
-    await actRun(() => void view.dispatchEvent(new Event("touchend", { bubbles: true })));
+    // A quick touch is told only after the link asked.
     expect(go()).toBe(false);
+    await actRun(() => void view.dispatchEvent(new Event("touchend", { bubbles: true })));
+    await flush(200);
     expect(links).toEqual(["https://example.com/"]);
+    await flush(2_000);
+    go();
+    await flush(200);
+    expect(links).toHaveLength(1);
+  });
+
+  test("a screen reader opens a link in the page, which it never touches", async () => {
+    screenReaderOn = true;
+    try {
+      await open("drawn-deposit");
+      await tell(share("30", "45,000 (30%)", false));
+      page().go("https://example.com/");
+      await flush(200);
+      expect(links).toEqual(["https://example.com/"]);
+    } finally {
+      screenReaderOn = false;
+    }
   });
 
   test("an app without a web view shows the words at once", async () => {

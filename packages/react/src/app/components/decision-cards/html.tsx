@@ -130,6 +130,8 @@ export default function DecisionCardHtml(props: {
   onFill: (filled: DecisionCardFilled | null) => void;
   /** Its height is known: what comes below it can take its place. */
   onDrawn: () => void;
+  /** The page itself is there, not just the room it had before. */
+  onHere: () => void;
 }) {
   const { card } = props;
   const t = useOpenGeniText();
@@ -173,6 +175,7 @@ export default function DecisionCardHtml(props: {
       if (typeof height !== "number" || !(height > 0)) return;
       heights.set(version, Math.min(MAX_HEIGHT, height));
       setDrawn(true);
+      latest.current.onHere();
     } else if (message["type"] === "opengeni.card.controls") {
       const filled = readDecisionCardControls(message, t);
       if (filled) latest.current.onFill(filled);

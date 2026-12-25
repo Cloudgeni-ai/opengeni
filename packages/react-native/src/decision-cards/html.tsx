@@ -10,11 +10,13 @@ import {
   type DecisionCardHtmlColors,
 } from "@opengeni/react/native-previews";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { PixelRatio, Platform, useWindowDimensions, View } from "react-native";
+import { ActivityIndicator, PixelRatio, Platform, useWindowDimensions, View } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { opensOutside, useOpenNativeLink } from "../links";
+import { useScreenReaderEnabled } from "../timeline/message-timeline/pressing";
 import { useNativeTimelineTheme } from "../timeline/theme";
 import type { DecisionCardHtmlProps, DecisionCardHold } from "./body";
+import { useSlow } from "./slow";
 
 /** The HTML never grows past this; the rest is cut. */
 const MAX_HEIGHT = 6_000;
@@ -25,6 +27,8 @@ const ENDS_SOON_MS = 60_000;
 const ENDS_SOON_MAX = 2;
 /** A link opens from the person's own touch; a page that opens one by itself gets nowhere. */
 const OPENS_WITHIN_MS = 1_000;
+/** A quick touch can be told a moment after the link it opens. */
+const TOUCH_IS_TOLD_MS = 100;
 /** Room around the page's text for its focus rings. */
 const GUTTER = 3;
 
@@ -48,11 +52,15 @@ export function DecisionCardHtml(props: DecisionCardHtmlProps) {
   /** Each page there has been: a new one after the phone has ended the last. */
   const [attempt, setAttempt] = useState(0);
   const drawing = `${version}:${attempt}`;
+  /** The page that is there, not just the room it had before. */
+  const [here, setHere] = useState<string | null>(null);
+  const slow = useSlow(here !== drawing, 250);
   /** The page that has told what its controls say. */
   const [told, setTold] = useState<string | null>(null);
   const began = useRef(0);
   const endedSoon = useRef(0);
   const touched = useRef(-Infinity);
+  const screenReader = useScreenReaderEnabled();
 
   const c = theme.colors;
   const page = useMemo(() => {
@@ -124,6 +132,7 @@ export function DecisionCardHtml(props: DecisionCardHtmlProps) {
       const now = Math.min(MAX_HEIGHT, said);
       heights.set(place, now);
       setHeight(now);
+      setHere(drawing);
     } else if (type === "opengeni.card.controls") {
       const filled = readDecisionCardControls(message, t);
       if (!filled) return;
@@ -143,12 +152,24 @@ export function DecisionCardHtml(props: DecisionCardHtmlProps) {
   const touch = () => {
     touched.current = Date.now();
   };
+  const follow = (url: string) => {
+    // A screen reader presses a link without touching the page.
+    const theirs = () => screenReader || Date.now() - touched.current < OPENS_WITHIN_MS;
+    setTimeout(() => theirs() && openLink(url), TOUCH_IS_TOLD_MS);
+  };
   return (
     <View
       style={{ height: Math.max(0, (height ?? 0) - 2 * GUTTER) }}
       onTouchStart={touch}
       onTouchEnd={touch}
     >
+      {slow ? (
+        <ActivityIndicator
+          size="small"
+          color={c["fg-muted"]}
+          style={{ position: "absolute", top: 0, left: 0 }}
+        />
+      ) : null}
       <WebView
         key={attempt}
         source={{ html: page }}
@@ -159,7 +180,7 @@ export function DecisionCardHtml(props: DecisionCardHtmlProps) {
         onRenderProcessGone={lost}
         onShouldStartLoadWithRequest={({ url, navigationType }) => {
           const outside = opensOutside(url, navigationType);
-          if (outside && Date.now() - touched.current < OPENS_WITHIN_MS) openLink(url);
+          if (outside) follow(url);
           return !outside && url.startsWith("about:");
         }}
         accessibilityLabel={card.title}

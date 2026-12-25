@@ -52,6 +52,8 @@ function look(input: {
     // Focus rings need a little room; the frame is that much wider than the card's text.
     "html>body{padding:3px;touch-action:manipulation;overflow:hidden;-webkit-tap-highlight-color:transparent;-webkit-font-smoothing:antialiased;overflow-wrap:break-word}" +
     "#og-card{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;margin:0;min-width:0}#og-card>*{min-width:0}" +
+    // A finger never hovers, so a link shows that it is one.
+    "#og-card a:not([class]){text-decoration:underline;text-decoration-color:color-mix(in srgb,currentColor 45%,transparent);text-underline-offset:3px}" +
     // The controls at the size of the card's own text, in line with it.
     ".form-check{gap:12px;padding-inline:0;cursor:pointer}.form-check-label{display:block;min-width:0;min-height:0}" +
     ".form-check:not(.form-switch) .form-check-input{width:20px;height:20px}.form-check:not(.form-switch) .form-check-input[type=checkbox]{border-radius:6px}" +
