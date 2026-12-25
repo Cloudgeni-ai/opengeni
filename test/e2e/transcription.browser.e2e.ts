@@ -253,7 +253,9 @@ describe("native composer voice-input browser acceptance", () => {
       expect(afterCancel.stripShare).toBe(0);
 
       // Done: the row comes back with the text to send (Queue and Send), and
-      // Stop once the box is empty again.
+      // Stop once the box is empty again. The discarded recording may have set
+      // the flag heard() reads, so this one starts without it.
+      await page.evaluate(() => delete document.documentElement.dataset.transcriptionChunkEmitted);
       await page.getByRole("button", { name: "Start voice input" }).click();
       await heard();
       await page.getByRole("button", { name: "Done, add to message" }).click();

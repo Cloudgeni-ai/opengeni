@@ -46,6 +46,7 @@ on:
       - "packages/runtime/src/sandbox/op-correlation.ts"
       - "packages/runtime/src/sandbox/output-truncation.ts"
       - "packages/runtime/src/sandbox/secret-delivery.ts"
+      - "packages/runtime/src/sandbox/select.ts"
       - "packages/runtime/src/sandbox/selfhosted*"
       - "packages/runtime/src/sandbox/selfhosted/**"
       - "packages/runtime/src/sandbox/stream-port.ts"
