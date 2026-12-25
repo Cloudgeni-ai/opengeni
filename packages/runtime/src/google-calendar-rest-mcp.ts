@@ -21,7 +21,7 @@ import {
   type ToolReviewAffected,
   withinReviewTime,
 } from "@opengeni/capabilities";
-import { readResponseJsonBounded, type FetchLike } from "@opengeni/network";
+import { bearerTokenRefused, readResponseJsonBounded, type FetchLike } from "@opengeni/network";
 import type { MCPServer } from "@openai/agents";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session/errors";
@@ -1084,14 +1084,22 @@ export class GoogleCalendarRestMcpServer implements LocalMcpBridgeServer {
         );
       }
     };
-    let response = await send(await resolve(false));
+    const first = await resolve(false);
+    let response = await send(first);
     if (response.status === 401) {
       await response.body?.cancel().catch(() => undefined);
-      if (!replaySafe)
-        throw new CalendarOutcomeUnknownError(
+      const uncertain = () =>
+        new CalendarOutcomeUnknownError(
           "Google Calendar authentication expired after the change was submitted; outcome is uncertain",
         );
+      // A change is sent again only when Google itself said it refused the
+      // token. Nango answers a proxied request, so its 401 is no such proof.
+      if (!replaySafe && (first.proxy || !bearerTokenRefused(response))) throw uncertain();
       response = await send(await resolve(true));
+      if (!replaySafe && response.status === 401) {
+        await response.body?.cancel().catch(() => undefined);
+        throw uncertain();
+      }
     }
     if (
       response.ok &&

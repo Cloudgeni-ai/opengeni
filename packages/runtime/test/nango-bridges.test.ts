@@ -438,6 +438,22 @@ describe("generic Nango tools bridge", () => {
     ).toBe(false);
   });
 
+  test.each([
+    ["with a total", true],
+    ["without a total", false],
+  ])("lists the tools of every page %s", async (_name, withTotal) => {
+    const names = Array.from({ length: 230 }, (_, index) => `tool-${index}`);
+    const { server, calls } = bridge((call) => {
+      const page = Number(new URL(call.url).searchParams.get("page"));
+      return Response.json({
+        data: names.slice(page * 100, (page + 1) * 100).map((name) => ({ type: "tool", name })),
+        ...(withTotal ? { pagination: { total: names.length } } : {}),
+      });
+    });
+    expect((await server.listTools()).map((tool) => tool.name)).toEqual(names);
+    expect(calls).toHaveLength(3);
+  });
+
   test("lists Nango tools filtered by the allowlist and classified for approvals", async () => {
     const { server } = bridge(
       () => Response.json(functions),

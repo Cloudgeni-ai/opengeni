@@ -27,6 +27,7 @@ import {
   fetchWithDeadline,
   readIntegrationResponse,
 } from "./http";
+import { bearerTokenRefused } from "@opengeni/network";
 import { canonicalJson, immutableRevisionId, sha256Hex, stableToolId } from "./revision";
 import { displayTitleMeta } from "./operation-titles";
 import type {
@@ -348,7 +349,8 @@ export async function invokeGraphqlOperation(
       true,
     );
     await response.body?.cancel().catch(() => undefined);
-    if (binding.kind === "query" && refreshed) {
+    // A change is sent again only when the provider clearly refused its token.
+    if ((binding.kind === "query" || bearerTokenRefused(response)) && refreshed) {
       response = await sendGraphqlRequest(options, request, refreshed, signal);
     } else {
       throw new IntegrationInvocationError(

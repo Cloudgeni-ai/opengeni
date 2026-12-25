@@ -127,6 +127,7 @@ async function deliver(
   sourceId: string,
   events: StoredEventInput[],
   dedupeKey = `webhook-id:${crypto.randomUUID()}`,
+  createdGraceMs?: number,
 ) {
   const body = new TextEncoder().encode(
     JSON.stringify({ events: events.map((entry) => entry.type) }),
@@ -145,6 +146,7 @@ async function deliver(
     events,
     match,
     settleMs: 0,
+    ...(createdGraceMs === undefined ? {} : { createdGraceMs }),
   });
 }
 
@@ -217,6 +219,29 @@ describe("a source that works again", () => {
     await deliver(space, source.id, [event("message.received")]);
     expect(await inboxStatuses(space, resumedLater.id)).toEqual(["pending"]);
     expect(await inboxStatuses(space, createdLater.id)).toEqual(["pending"]);
+  });
+
+  test("a source with rough times keeps its grace for a blocked trigger, not past a resume", async () => {
+    const space = await workspace();
+    const source = await webhookSource(space);
+    const created = await automation(space, source.id);
+    const resumed = await automation(space, source.id);
+    await Bun.sleep(20);
+    await rearmScheduledTaskEvents(client.db, space.workspaceId, resumed.id);
+    await setEventStreamTriggerStatus(
+      client.db,
+      space.workspaceId,
+      { sourceId: source.id, streamKey: "" },
+      "blocked",
+      { text: "Reconnect it", code: "reconnect" },
+    );
+    const before = (ms: number) =>
+      event("message.received", { occurredAt: new Date(Date.now() - ms) });
+    await deliver(space, source.id, [before(10 * 60_000)], undefined, 2 * 60_000);
+    expect(await inboxStatuses(space, created.id)).toEqual([]);
+    await deliver(space, source.id, [before(60_000)], undefined, 2 * 60_000);
+    expect(await inboxStatuses(space, created.id)).toEqual(["pending"]);
+    expect(await inboxStatuses(space, resumed.id)).toEqual([]);
   });
 });
 

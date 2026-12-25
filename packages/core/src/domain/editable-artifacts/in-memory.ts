@@ -218,6 +218,9 @@ export class InMemoryEditableArtifactStore
         stateHash: genesisSnapshot.stateHash,
         currentSnapshotId: genesisSnapshot.snapshotId,
         ...(input.originalImport?.leftOut ? { importLeftOut: input.originalImport.leftOut } : {}),
+        ...(input.originalImport?.formulaValues
+          ? { importFormulaValues: input.originalImport.formulaValues }
+          : {}),
         createdAt: genesisSnapshot.publishedAt,
         updatedAt: genesisSnapshot.publishedAt,
       } as const;
