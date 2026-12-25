@@ -42,8 +42,14 @@ export const macJobName = (target: MacTarget) => `${PRODUCER} / Native smoke rec
 export const ASSEMBLY_JOB = `${PRODUCER} / Assemble and prove container runtime inputs`;
 /** Reused output is never older, so a change in GitHub's Mac image shows within a day. */
 export const MAX_AGE_MS = 24 * 60 * 60_000;
-/** Main runs examined; each costs one or two GitHub reads. */
-export const MAX_RUNS = 15;
+/** Pushes to main examined, one or two GitHub reads each; twelve reads at most in all. */
+export const MAX_RUNS = 3;
+/**
+ * The batcher lands a batch's commits a few seconds apart, and only the last
+ * one's run builds the runtime. A run followed this closely by a newer one is
+ * skipped without a read.
+ */
+export const LANDED_TOGETHER_MS = 10_000;
 /** The whole lookup; ci.yml gives the job five minutes. */
 export const DEADLINE_MS = 3 * 60_000;
 /** Written beside the reused files and shown by the assembly job. */
@@ -61,6 +67,7 @@ export type MainRun = {
   sha: string;
   url: string;
   conclusion: string | null;
+  createdAt: number;
 };
 export type MainJob = RunJob & {
   id: number;
@@ -87,7 +94,11 @@ export async function findDonor(
   reads: Pick<Reads, "mainRuns" | "jobs">,
   now: number,
 ): Promise<Donor> {
-  for (const run of (await reads.mainRuns()).slice(0, MAX_RUNS)) {
+  const pushes = (await reads.mainRuns()).filter((run, index, all) => {
+    const newer = all[index - 1];
+    return !newer || !(newer.createdAt - run.createdAt <= LANDED_TOGETHER_MS);
+  });
+  for (const run of pushes.slice(0, MAX_RUNS)) {
     const jobs = await reads.jobs(run.id);
     const relevant = [...MAC_TARGETS.map(macJobName), ASSEMBLY_JOB].map((name) => {
       const matches = jobs.filter((job) => job.name === name);
@@ -107,6 +118,9 @@ export async function findDonor(
       throw new BuildInstead(
         `'${failed.name}' concluded ${failed.conclusion} on main (${run.url})`,
       );
+    // A rerun hides what the earlier attempt reported until it finishes.
+    if (run.attempt > 1 && relevant.some((job) => job && job.status !== "completed"))
+      throw new BuildInstead(`main is rerunning its macOS files (${run.url})`);
     if (run.conclusion !== null && !["success", "cancelled"].includes(run.conclusion)) continue;
     if (!relevant.every((job) => job?.status === "completed" && job.conclusion === "success"))
       continue;
@@ -238,7 +252,7 @@ export function githubReads(
   const run = (id: number) => githubRunReads(repository, String(id), token, fetcher, retry);
   return {
     async mainRuns() {
-      const body = await get("actions/workflows/ci.yml/runs?branch=main&event=push&per_page=30");
+      const body = await get("actions/workflows/ci.yml/runs?branch=main&event=push&per_page=100");
       if (!Array.isArray(body.workflow_runs)) throw new Error("the main run listing is missing");
       return (body.workflow_runs as Record<string, any>[])
         .filter(
@@ -258,6 +272,7 @@ export function githubReads(
           sha: row.head_sha,
           url: String(row.html_url),
           conclusion: row.conclusion ?? null,
+          createdAt: Date.parse(row.created_at),
         }))
         .sort((a, b) => b.id - a.id);
     },

@@ -5,6 +5,7 @@ import {
   assertCompiledFilesAreInputs,
   cargoDependencies,
   isMacBuildInput,
+  MAC_BUILD_INPUTS,
 } from "./artifact-runtime-inputs";
 
 const root = realpathSync(resolve(import.meta.dir, ".."));
@@ -52,6 +53,33 @@ describe("macOS build inputs", () => {
       expect(isMacBuildInput(path), path).toBe(true);
     for (const path of ["packages/artifact-tool-extra/a.ts", "apps/web/src/a.ts", "bun.lock2"])
       expect(isMacBuildInput(path), path).toBe(false);
+  });
+
+  test("cover the configuration no import or Cargo file shows", () => {
+    expect(MAC_BUILD_INPUTS.filter((path) => !/^(?:packages|scripts)\//u.test(path))).toEqual([
+      ".github/workflows/artifact-runtime.yml",
+      ".bun-version",
+      ".cargo",
+      ".gitattributes",
+      "rust-toolchain",
+      "rust-toolchain.toml",
+      ".npmrc",
+      "bun.lock",
+      "bunfig.toml",
+      "package.json",
+      "patches",
+      "tsconfig.base.json",
+      "tsconfig.json",
+    ]);
+    for (const path of ["package.json", "tsconfig.json"])
+      expect(MAC_BUILD_INPUTS).toContain(`packages/contracts/${path}`);
+  });
+
+  test("every Unix native build runs the Cargo check before its smoke test", () => {
+    const source = readFileSync(resolve(root, "scripts/build-artifact-runtime-target.ts"), "utf8");
+    expect(source).toMatch(
+      /if \(definition\.os !== "win32"\)\s+assertCompiledFilesAreInputs\(\s+await readFile\(/u,
+    );
   });
 
   test("a build fails when Cargo compiled a file outside the list", () => {

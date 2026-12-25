@@ -1,7 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -9,6 +17,7 @@ import {
   changedInputs,
   findDonor,
   githubReads,
+  LANDED_TOGETHER_MS,
   MAC_TARGETS,
   macJobName,
   MAX_AGE_MS,
@@ -23,12 +32,18 @@ import {
 const NOW = Date.parse("2026-12-25T12:00:00Z");
 const BATCH = "b".repeat(40);
 const shaOf = (id: number) => id.toString(16).padStart(40, "0");
-const run = (id: number, conclusion: string | null = "success"): MainRun => ({
+const run = (
+  id: number,
+  conclusion: string | null = "success",
+  change: Partial<MainRun> = {},
+): MainRun => ({
   id,
   attempt: 1,
   sha: shaOf(id),
   url: `https://github.com/o/r/actions/runs/${id}`,
   conclusion,
+  createdAt: id * 60_000,
+  ...change,
 });
 const makeJob = (
   name: string,
@@ -63,7 +78,7 @@ const find = (runs: MainRun[], jobs: Record<number, MainJob[]>) =>
 describe("choosing the main run", () => {
   test("takes the newest run whose macOS and assembly jobs passed", async () => {
     const donor = await find([run(4), run(3, null), run(2), run(1)], {
-      // 4 is an intermediate batch member that built nothing; 3 is still building.
+      // 4 built nothing; 3 is still building.
       3: [makeJob(macJobName("darwin-x64"), null), makeJob(macJobName("darwin-arm64"))],
       2: passed(),
       1: passed(),
@@ -103,6 +118,36 @@ describe("choosing the main run", () => {
       lost[2] = makeJob(ASSEMBLY_JOB, "skipped", { steps: [] });
       expect((await find([run(2, "failure"), run(1)], { 2: lost, 1: passed() })).id).toBe(1);
     }
+  });
+
+  test("waits for the assembly job, and for a rerun of a macOS job", async () => {
+    const assembling = passed();
+    assembling[2] = makeJob(ASSEMBLY_JOB, null);
+    const jobs = { 2: assembling, 1: passed() };
+    expect((await find([run(2, null), run(1)], jobs)).id).toBe(1);
+    // The first attempt may have failed, which its rerun no longer shows.
+    await expect(find([run(2, null, { attempt: 2 }), run(1)], jobs)).rejects.toThrow("rerunning");
+  });
+
+  test("reads only the last run of commits that landed together", async () => {
+    // Ten commits three seconds apart, whose last run lost its files, after a full build.
+    const landed = Array.from({ length: 10 }, (_, index) =>
+      run(20 - index, "success", { createdAt: NOW - index * 3_000 }),
+    );
+    const full = run(1, "success", { createdAt: NOW - 27_000 - LANDED_TOGETHER_MS - 1 });
+    const read: number[] = [];
+    const donor = await findDonor(
+      {
+        mainRuns: async () => [...landed, full],
+        jobs: async (id) => {
+          read.push(id);
+          return id === 1 ? passed() : [];
+        },
+      },
+      NOW,
+    );
+    expect(donor.id).toBe(1);
+    expect(read).toEqual([20, 1]);
   });
 
   test("a failed job that lists no steps at all stops reuse", async () => {
@@ -200,6 +245,15 @@ describe("reusing its files", () => {
   test("stops when the files are not exactly what the receipt describes", async () => {
     const tampered: [string, (into: string) => void][] = [
       ["library", (into) => writeFileSync(join(into, "opengeni_artifact_kernel.node"), "other")],
+      // The same size, so only the hash tells them apart.
+      [
+        "library",
+        (into) =>
+          writeFileSync(
+            join(into, "opengeni_artifact_kernel.node"),
+            library("darwin-x64").toUpperCase(),
+          ),
+      ],
       ["exactly the two", (into) => writeFileSync(join(into, "extra"), "")],
       ["exactly the two", (into) => rmSync(join(into, "artifact-kernel-build-receipt.json"))],
       ["not a regular file", (into) => symlinkSync("/etc/passwd", join(into, "link"))],
@@ -241,6 +295,7 @@ describe("GitHub reads", () => {
     head_repository: { full_name: "o/r" },
     html_url: "https://github.com/o/r",
     conclusion: null,
+    created_at: "2026-12-25T12:00:00Z",
     ...change,
   });
   const answering = (body: unknown, status = 200) =>
@@ -261,6 +316,7 @@ describe("GitHub reads", () => {
     ];
     const runs = await answering({ workflow_runs: rows }).mainRuns();
     expect(runs.map(({ id }) => id)).toEqual([9, 1]);
+    expect(runs[0]!.createdAt).toBe(NOW);
     await expect(answering({}).mainRuns()).rejects.toThrow("missing");
     await expect(answering({}, 403).mainRuns()).rejects.toThrow("GitHub 403");
   });
@@ -335,17 +391,28 @@ describe("workflow", () => {
     expect(job.steps.at(-1).with.name).not.toContain("artifact-runtime-target-");
   });
 
+  test("the assembly job names the main run, for this batch only", () => {
+    const steps = load("artifact-runtime.yml").jobs["aggregate"]!.steps as any[];
+    const step = steps.find(({ name }) => name === "Name the main run the macOS files came from");
+    expect(step.if).toBe("${{ inputs.reused_mac_artifact != '' }}");
+    expect(step.run).toContain("select(.batchSha == $sha)");
+    expect(step.run).toContain('tee -a "$GITHUB_STEP_SUMMARY"');
+  });
+
   test("every other caller builds on macOS", () => {
-    const callers = ["ci.yml", "release-candidate.yml"].flatMap((name) =>
-      Object.values(load(name).jobs).filter(
-        (job) => job.uses === "./.github/workflows/artifact-runtime.yml",
-      ),
-    );
-    expect(callers).toHaveLength(2);
-    expect(callers.map((job) => job.with.reused_mac_artifact)).toEqual([
+    const callers = readdirSync(resolve(import.meta.dir, "../../.github/workflows"))
+      .filter((name) => /\.ya?ml$/u.test(name))
+      .flatMap((name) =>
+        Object.values(load(name).jobs ?? {})
+          .filter((job) => job.uses?.endsWith("/artifact-runtime.yml"))
+          .map((job) => ({ name, job })),
+      );
+    expect(callers.length).toBeGreaterThanOrEqual(3);
+    const reusing = callers.filter(({ job }) => "reused_mac_artifact" in (job.with ?? {}));
+    expect(reusing.map(({ name }) => name)).toEqual(["ci.yml"]);
+    expect(reusing[0]!.job.with.reused_mac_artifact).toBe(
       "${{ needs.mac-runtime-reuse.outputs.artifact_name }}",
-      undefined,
-    ]);
-    expect(callers[0].if).toStartWith("${{ !cancelled() && needs.plan.result == 'success'");
+    );
+    expect(reusing[0]!.job.if).toStartWith("${{ !cancelled() && needs.plan.result == 'success'");
   });
 });
