@@ -733,12 +733,16 @@ describe("Postgres orchestrator", () => {
           if (property !== "execute") return value;
           return async (query: never) => {
             const rows = await (value as (query: never) => Promise<unknown>).call(target, query);
-            const claimedTimer =
+            // Only a timer that fell due: a chat's first claim, at its start,
+            // comes before anything is parked and says nothing of a next one.
+            const claimedDueTimer =
               dialect.sqlToQuery(query).sql.includes("next_due as (") &&
               (rows as Array<{ session_id: string | null }>).some(
-                (row) => row.session_id !== null && deadlines.has(row.session_id),
+                (row) =>
+                  row.session_id !== null &&
+                  (deadlines.get(row.session_id) ?? Number.POSITIVE_INFINITY) <= Date.now(),
               );
-            if (claimedTimer && held === 0) {
+            if (claimedDueTimer && held === 0) {
               held += 1;
               await Bun.sleep(heldMs);
             }
