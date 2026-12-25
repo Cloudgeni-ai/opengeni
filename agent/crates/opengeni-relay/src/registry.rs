@@ -556,12 +556,8 @@ impl ChannelRegistry {
 
     /// Bring the rings back under the budget by cutting the output of terminals nobody
     /// has watched for the pair timeout: a viewer that only lost its connection finds
-    /// everything it missed. Watched terminals, input and what is waiting to be sent are
-    /// never cut.
-    ///
-    /// The workspace keeping the most gives up output first, starting with the terminal
-    /// left the longest ago. One that keeps no more than an equal share of the budget
-    /// gives up nothing, whatever the others keep.
+    /// everything it missed. Only when that leaves half as much again as the budget are
+    /// terminals left more recently cut too, before the relay runs out of memory.
     ///
     /// Returns the frames, to drop after the lock.
     fn trim_unwatched(
@@ -569,9 +565,34 @@ impl ChannelRegistry {
         channels: &mut HashMap<ChannelKey, LiveChannel>,
         now: Instant,
     ) -> Vec<Evicted> {
-        // Some room below the budget, so this runs once per that much new output.
-        let step = self.replay_budget / 16;
-        let target = self.replay_budget - step;
+        let budget = self.replay_budget;
+        let last_resort = budget + budget / 2;
+        let mut evicted = self.trim_unwatched_for(channels, now, self.pair_timeout, budget);
+        if self.held.get() > last_resort {
+            let now_too = Duration::ZERO;
+            evicted.append(&mut self.trim_unwatched_for(channels, now, now_too, last_resort));
+        }
+        self.trim_above
+            .store(budget.max(self.held.get() + budget / 16), Ordering::Relaxed);
+        evicted
+    }
+
+    /// Cut the output of terminals nobody has watched for `unwatched_for` until the rings
+    /// are under `limit`. Watched terminals, input and what is waiting to be sent are
+    /// never cut.
+    ///
+    /// The workspace keeping the most gives up output first, starting with the terminal
+    /// left the longest ago. One that keeps no more than an equal share of the limit
+    /// gives up nothing, whatever the others keep.
+    fn trim_unwatched_for(
+        &self,
+        channels: &mut HashMap<ChannelKey, LiveChannel>,
+        now: Instant,
+        unwatched_for: Duration,
+        limit: usize,
+    ) -> Vec<Evicted> {
+        // Some room below the limit, so this runs once per that much new output.
+        let target = limit - limit / 16;
         let mut workspaces: HashMap<&str, WorkspaceReplay<'_>> = HashMap::new();
         for (key, chan) in channels.iter_mut() {
             let bytes = chan.replay_bytes();
@@ -582,7 +603,7 @@ impl ChannelRegistry {
             workspace.bytes += bytes;
             if key.port == PTY_STREAM_PORT
                 && chan.client.is_none()
-                && now.saturating_duration_since(chan.unwatched_since) > self.pair_timeout
+                && now.saturating_duration_since(chan.unwatched_since) >= unwatched_for
                 && chan.to_client.bytes() > QUIET_TERMINAL_REPLAY_BYTES
             {
                 let terminal = (chan.unwatched_since, &mut chan.to_client);
@@ -613,10 +634,6 @@ impl ChannelRegistry {
                 largest.push((bytes - (before - output.bytes()), index));
             }
         }
-        self.trim_above.store(
-            self.replay_budget.max(self.held.get() + step),
-            Ordering::Relaxed,
-        );
         evicted
     }
 
@@ -1660,7 +1677,7 @@ mod tests {
     #[tokio::test]
     async fn over_the_budget_a_viewer_that_lost_its_connection_misses_nothing() {
         let mut relay = Budgeted::new();
-        for id in 1..8 {
+        for id in 1..7 {
             relay.terminal(id, true);
         }
         let agent = relay.attach(0, Role::Agent);
@@ -1677,6 +1694,20 @@ mod tests {
         relay.print(0, agent, 25);
         relay.reg.reap_half_open(relay.now);
         assert_eq!(relay.kept(0), 64);
+    }
+
+    #[tokio::test]
+    async fn far_over_the_budget_terminals_left_just_now_give_up_output_too() {
+        let mut relay = Budgeted::new();
+        for id in 0..12 {
+            relay.terminal(id, false);
+            relay.now += Duration::from_millis(1);
+            assert!(relay.reg.held.get() <= (1536 + 64) * KIB);
+        }
+        // The one left the longest ago first, and no more than needed.
+        assert_eq!(relay.kept(0), 64);
+        assert_eq!(relay.kept(11), 200);
+        assert!(relay.reg.held.get() > 1280 * KIB);
     }
 
     #[tokio::test]
