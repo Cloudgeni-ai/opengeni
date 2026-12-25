@@ -2926,6 +2926,7 @@ describe("Postgres editable artifact authority", () => {
     const formulaValues = {
       saved: { cells: ["Budget!D2:D50"], more: 3 },
       empty: { cells: ["Budget!E2"], more: 0 },
+      dates: { cells: ["Budget!F2"], more: 0 },
     };
     const imported = await store.createArtifact({
       ...base,

@@ -6,6 +6,8 @@ export const artifactsMessages = {
     "These cells show the value saved in the file and don't update: {cells}.",
   "artifacts.importLeftOut.noSavedValues":
     "These cells are empty because the file had no saved value for their formula: {cells}.",
+  "artifacts.importLeftOut.unclearDates":
+    "These cells hold a date as text because the file doesn't write it clearly: {cells}.",
   "artifacts.importLeftOut.moreCells": "{count} more",
   "artifacts.importLeftOut.tableFeatures": "table features",
   "artifacts.importLeftOut.comments": "comments",

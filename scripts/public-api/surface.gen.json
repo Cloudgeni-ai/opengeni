@@ -14317,9 +14317,34 @@
         "$.choiceId": "string?",
         "$.dictationRecordingIds": "array?",
         "$.dictationRecordingIds[]": "string",
+        "$.fields": "object?",
+        "$.fields{}": "union=[\"0\",\"1\"]",
+        "$.fields{}|0": "string",
+        "$.fields{}|1": "array",
+        "$.fields{}|1[]": "string",
+        "$.fieldsSaid": "string?",
         "$.revision": "integer!",
         "$.text": "string?",
         "$.timeZone": "string?"
+      }
+    },
+    "AnsweredDecisionCardRequest": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.agentId": "string! null",
+        "$.answer": "ref(DecisionCardRequestAnswer)!",
+        "$.answeredAt": "string!",
+        "$.createdAt": "string!",
+        "$.kind": "enum!=[\"\\\"approval\\\"\",\"\\\"question\\\"\"]",
+        "$.sessionAvatar": "ref(SessionAvatar)! null",
+        "$.sessionId": "string!",
+        "$.sessionTitle": "string! null",
+        "$.sourceKey": "string!",
+        "$.title": "string!",
+        "$.workspaceId": "string!"
       }
     },
     "ApiIntegrationAuthPreview": {
@@ -21160,6 +21185,7 @@
         "$.facts[].label": "string!",
         "$.facts[].value": "string!",
         "$.failed": "boolean!",
+        "$.html": "string? null",
         "$.id": "string!",
         "$.ifYouWait": "string? null",
         "$.kind": "ref(DecisionCardKind)!",
@@ -21184,6 +21210,7 @@
         "$.title": "string!",
         "$.updatedAt": "string!",
         "$.withdrawnBecause": "string? null",
+        "$.wordsOnly": "boolean?",
         "$.workspaceId": "string!",
         "$.yesLabel": "string?"
       }
@@ -21284,6 +21311,30 @@
         "$.kind": "ref(DecisionCardRequestKind)!",
         "$.round": "integer! null",
         "$.sourceKey": "string!"
+      }
+    },
+    "DecisionCardRequestAnswer": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "union=[\"0\",\"edited=true\"]",
+        "$|0": "object",
+        "$|0.questions": "array!",
+        "$|0.questions[]": "object",
+        "$|0.questions[].id": "string!",
+        "$|0.questions[].kind": "ref(HumanInputQuestionKind)!",
+        "$|0.questions[].options": "array!",
+        "$|0.questions[].options[]": "object",
+        "$|0.questions[].options[].id": "string!",
+        "$|0.questions[].options[].label": "string!",
+        "$|0.questions[].required": "boolean!",
+        "$|0.questions[].validation": "object! null",
+        "$|0.questions[].validation.minSelections": "number? null",
+        "$|0.response": "ref(HumanInputResponse)!",
+        "$|edited=true": "object",
+        "$|edited=true.decision": "enum!=[\"\\\"approve\\\"\",\"\\\"reject\\\"\"]",
+        "$|edited=true.edited": "const?=[\"true\"]"
       }
     },
     "DecisionCardRequestKind": {
@@ -23792,7 +23843,8 @@
     },
     "HumanInputQuestionKind": {
       "io": [
-        "input"
+        "input",
+        "output"
       ],
       "shape": {
         "$": "enum=[\"\\\"multi_select\\\"\",\"\\\"secret\\\"\",\"\\\"single_select\\\"\",\"\\\"text\\\"\"]"
@@ -23808,7 +23860,8 @@
     },
     "HumanInputResponse": {
       "io": [
-        "input"
+        "input",
+        "output"
       ],
       "shape": {
         "$": "union=[\"outcome=answered\",\"outcome=cancelled\",\"outcome=expired\",\"outcome=skipped\"]",
@@ -26141,6 +26194,8 @@
       ],
       "shape": {
         "$": "object",
+        "$.answered": "array?",
+        "$.answered[]": "ref(AnsweredDecisionCardRequest)",
         "$.cards": "array!",
         "$.cards[]": "ref(DecisionCard)",
         "$.enabled": "boolean!"
@@ -42474,6 +42529,7 @@
       "AgentVisibility": "type",
       "AllowanceExhaustedRefusal": "type",
       "AnswerDecisionCardRequest": "type",
+      "AnsweredDecisionCardRequest": "type",
       "AntigravityAccount": "type",
       "AntigravityAccountModel": "type",
       "AntigravityAccountsResponse": "type",
@@ -42994,6 +43050,7 @@
       "DecisionCardPicture": "type",
       "DecisionCardPriority": "type",
       "DecisionCardRequest": "type",
+      "DecisionCardRequestAnswer": "type",
       "DecisionCardRequestKind": "type",
       "DecisionCardSettings": "type",
       "DecisionCardState": "type",
@@ -48077,6 +48134,10 @@
       "decisionCardCouldntWords": "value",
       "decisionCardEarlierAnswer": "value",
       "decisionCardEarlierWords": "value",
+      "decisionCardFill": "value",
+      "DecisionCardFill": "type",
+      "DecisionCardFilled": "type",
+      "decisionCardHeldBack": "value",
       "DecisionCardInstead": "type",
       "decisionCardLastWords": "value",
       "decisionCardListLine": "value",
@@ -48110,6 +48171,7 @@
       "DecisionStackStore": "value",
       "entriesBesideCards": "value",
       "nextDecisionCard": "value",
+      "readDecisionCardControls": "value",
       "UnsentDecisionCardMove": "type"
     },
     "@opengeni/react/desktop": {
@@ -48550,6 +48612,8 @@
       "withDistinctLabels": "value"
     },
     "@opengeni/react/native-previews": {
+      "DecisionCardHtmlColors": "type",
+      "decisionCardHtmlDocument": "value",
       "inlineHtmlDocument": "value",
       "interactivePreviewKind": "value",
       "InteractivePreviewKind": "type",

@@ -2,11 +2,13 @@ import AxeBuilder from "@axe-core/playwright";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
-import { chromium, type Browser, type Locator, type Page } from "playwright";
-import { freePort } from "@opengeni/testing/compose";
-import { startProcess, type StartedProcess } from "@opengeni/testing/process";
+import { chromium, type Browser, type Locator, type Page, type Request } from "playwright";
+import {
+  BUILT_WEB_PREVIEW_TIMEOUT_MS,
+  startBuiltReactDemo,
+  type BuiltWebPreview,
+} from "./built-web-preview";
 
-const repoRoot = new URL("../..", import.meta.url).pathname;
 const evidenceDirectory =
   process.env.OPENGENI_REACT_DEMO_MOBILE_EVIDENCE_DIR ?? "/tmp/opengeni-react-demo-mobile-evidence";
 
@@ -23,44 +25,19 @@ const VIEWPORTS = [
 
 describe("public React demo mobile product acceptance", () => {
   let browser: Browser;
-  let demo: StartedProcess;
+  let demo: BuiltWebPreview | undefined;
   let baseUrl: string;
 
   beforeAll(async () => {
     await mkdir(evidenceDirectory, { recursive: true });
-    const port = await freePort();
-    baseUrl = `http://127.0.0.1:${port}`;
     const configuredChromium = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
     const sandboxChromium = "/usr/local/bin/chromium";
     const executablePath =
       configuredChromium ?? (existsSync(sandboxChromium) ? sandboxChromium : undefined);
     browser = await chromium.launch(executablePath ? { executablePath } : undefined);
-    demo = await startProcess(
-      [
-        "bun",
-        "run",
-        "vite",
-        "dev",
-        "demo",
-        "--host",
-        "127.0.0.1",
-        "--port",
-        String(port),
-        "--strictPort",
-        "--force",
-      ],
-      {
-        cwd: `${repoRoot}/packages/react`,
-        ready: async () =>
-          (
-            await fetch(baseUrl, {
-              signal: AbortSignal.timeout(2_000),
-            }).catch(() => null)
-          )?.ok === true,
-        timeoutMs: 45_000,
-      },
-    );
-  }, 60_000);
+    demo = await startBuiltReactDemo();
+    baseUrl = demo.url;
+  }, BUILT_WEB_PREVIEW_TIMEOUT_MS);
 
   afterAll(async () => {
     await Promise.allSettled([demo?.stop(), browser?.close()]);
@@ -76,7 +53,7 @@ describe("public React demo mobile product acceptance", () => {
       });
       const page = await context.newPage();
       const failures = observePageFailures(page);
-      await page.goto(baseUrl, { waitUntil: "networkidle" });
+      await openHeldDemo(page, baseUrl);
       await page.getByRole("heading", { name: "Opengeni React demo" }).waitFor();
       await page.getByRole("heading", { name: "Staging operations" }).waitFor();
 
@@ -140,9 +117,19 @@ describe("public React demo mobile product acceptance", () => {
     await page.getByRole("button", { name: "Use light theme" }).click();
     expect(await root.getAttribute("data-og-theme")).toBe("light");
 
-    const model = page.getByRole("combobox", { name: "Model" });
-    await model.selectOption("accounts/fireworks/models/glm-5p2");
-    expect(await model.inputValue()).toBe("accounts/fireworks/models/glm-5p2");
+    const model = page.getByRole("button", { name: "Model", exact: true });
+    expect(await model.getAttribute("aria-description")).not.toContain("GLM 5.2");
+    await model.click();
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: /GLM 5\.2/ })
+      .click();
+    await page.waitForFunction(() =>
+      document
+        .querySelector('button[aria-label="Model"]')
+        ?.getAttribute("aria-description")
+        ?.includes("GLM 5.2"),
+    );
 
     const textbox = page.getByRole("textbox", { name: "Message the agent" });
     const submittedPrompt = "Summarize the rollout risk in one sentence.";
@@ -152,7 +139,8 @@ describe("public React demo mobile product acceptance", () => {
       .locator('[id^="og-user-message-"]')
       .getByText(submittedPrompt, { exact: true })
       .waitFor({ timeout: 15_000 });
-    await waitForBodyText(page, 'Got it — "Summarize the rollout risk', 15_000);
+    // The demo answers only once its opening script has played to the end (about 20 seconds).
+    await waitForBodyText(page, 'Got it — "Summarize the rollout risk', 45_000);
     expect(await textbox.inputValue()).toBe("");
     expect(await page.getByRole("button", { name: "Send message" }).isDisabled()).toBe(true);
     await capture(page, "390-after-send.png");
@@ -197,12 +185,16 @@ describe("public React demo mobile product acceptance", () => {
     await page.goBack();
     await workspace.waitFor({ state: "hidden" });
 
+    // The rest runs on a chat that stands still, so reloading, going offline and the
+    // accessibility scan never meet a half-played opening.
+    await openHeldDemo(page, baseUrl);
     await workspaceButton.click();
     await workspace.waitFor();
     await page.reload({ waitUntil: "networkidle" });
     await workspace.waitFor();
     await page.keyboard.press("Escape");
     await workspace.waitFor({ state: "hidden" });
+    await heldChatDrawn(page);
     await page.waitForFunction(() => document.activeElement?.textContent?.trim() === "Workspace");
     expect(await workspaceButton.getAttribute("aria-expanded")).toBe("false");
 
@@ -212,6 +204,7 @@ describe("public React demo mobile product acceptance", () => {
     expect(new URL(page.url()).hash).toBe("#fleet");
     await page.goBack();
     await page.getByRole("heading", { name: "Staging operations" }).waitFor();
+    await heldChatDrawn(page);
 
     await page.setViewportSize({ width: 844, height: 390 });
     await expectNoHorizontalOverflow(page);
@@ -234,6 +227,7 @@ describe("public React demo mobile product acceptance", () => {
     expect(await textbox.inputValue()).toBe("Keep the loaded scripted demo usable offline.");
     await expectNoHorizontalOverflow(page);
     await context.setOffline(false);
+    await page.getByText("You're offline").waitFor({ state: "hidden" });
 
     await expectAxeClean(page);
     expect(failures).toEqual([]);
@@ -253,22 +247,17 @@ describe("public React demo mobile product acceptance", () => {
             )?.disabled === false,
         );
         await keyboard.focus();
-        await page.evaluate(async () => {
-          const modulePath = "/mock.ts";
-          const { MockOpenGeniClient } = (await import(modulePath)) as {
-            MockOpenGeniClient: {
-              prototype: { actInComputer: (...args: unknown[]) => Promise<unknown> };
-            };
+        await page.evaluate(() => {
+          const state = window as typeof window & {
+            desktopImeActions: unknown[];
+            demoComputerClient: { actInComputer: (...args: unknown[]) => Promise<unknown> };
           };
-          const state = window as typeof window & { desktopImeActions: unknown[] };
           state.desktopImeActions = [];
-          const dispatch = MockOpenGeniClient.prototype.actInComputer;
-          MockOpenGeniClient.prototype.actInComputer = async function (
-            this: unknown,
-            ...args: unknown[]
-          ) {
+          const client = state.demoComputerClient;
+          const dispatch = client.actInComputer.bind(client);
+          client.actInComputer = async (...args) => {
             state.desktopImeActions.push((args[2] as { action: unknown }).action);
-            return await Reflect.apply(dispatch, this, args);
+            return await dispatch(...args);
           };
         });
         await keyboard.evaluate((node: HTMLTextAreaElement) => {
@@ -311,7 +300,7 @@ describe("public React demo mobile product acceptance", () => {
     });
     const page = await context.newPage();
     const html = await (await fetch(baseUrl)).text();
-    const bootOnlyHtml = html.replace('<script type="module" src="/main.tsx"></script>', "");
+    const bootOnlyHtml = html.replace(/<script type="module"[^>]* src="[^"]+"><\/script>/, "");
     expect(bootOnlyHtml).not.toBe(html);
     await page.setContent(bootOnlyHtml, { waitUntil: "domcontentloaded" });
     await page.getByRole("main", { name: "Loading Opengeni React demo" }).waitFor();
@@ -333,6 +322,25 @@ describe("public React demo mobile product acceptance", () => {
   }, 45_000);
 });
 
+/** Opens the demo with its opening chat held after the first reply, once all of it is drawn. */
+async function openHeldDemo(page: Page, baseUrl: string): Promise<void> {
+  await page.goto(`${baseUrl}/?opening=hold`, { waitUntil: "networkidle" });
+  await heldChatDrawn(page);
+}
+
+async function heldChatDrawn(page: Page): Promise<void> {
+  await waitForBodyText(page, "keep narrating its progress here.", 30_000);
+  // The steps above that reply load their row component on demand.
+  const loading = unfinishedRequests.get(page)!;
+  const deadline = Date.now() + 30_000;
+  while (loading.size > 0) {
+    if (Date.now() > deadline) {
+      throw new Error(`still loading: ${[...loading].map((request) => request.url()).join(", ")}`);
+    }
+    await page.waitForTimeout(25);
+  }
+}
+
 async function openClearConfirmation(page: Page, textbox: Locator): Promise<void> {
   await textbox.fill("/");
   const listbox = page.getByRole("listbox", { name: "Slash commands" });
@@ -353,7 +361,7 @@ async function expectCriticalTouchTargets(page: Page): Promise<void> {
     page.getByRole("button", { name: "Copy message" }).first(),
     page.getByRole("button", { name: /^(Thinking|Thought)/ }).first(),
     page.getByRole("textbox", { name: "Message the agent" }),
-    page.getByRole("combobox", { name: "Model" }),
+    page.getByRole("button", { name: "Model", exact: true }),
     page.getByRole("button", { name: "Send message" }),
   ];
 
@@ -394,8 +402,15 @@ async function capture(page: Page, name: string): Promise<void> {
   });
 }
 
+const unfinishedRequests = new WeakMap<Page, Set<Request>>();
+
 function observePageFailures(page: Page): string[] {
   const failures: string[] = [];
+  const unfinished = new Set<Request>();
+  unfinishedRequests.set(page, unfinished);
+  page.on("request", (request) => unfinished.add(request));
+  page.on("requestfinished", (request) => unfinished.delete(request));
+  page.on("requestfailed", (request) => unfinished.delete(request));
   page.on("pageerror", (error) => failures.push(`pageerror:${error.message}`));
   page.on("console", (message) => {
     if (message.type() === "error") failures.push(`console:${message.text()}`);

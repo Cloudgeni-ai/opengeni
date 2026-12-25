@@ -2,6 +2,7 @@
 // across their workspaces. Agents post cards with the `decision_card` tool.
 import {
   type AccessGrant,
+  type AnsweredDecisionCardRequest,
   AnswerDecisionCardRequest,
   type DecisionCard,
   DecisionCardConflict,
@@ -34,6 +35,7 @@ import {
   getDecisionCard,
   getDecisionCardKeeper,
   getStackRequest,
+  listAnsweredStackRequests,
   listDecisionCardPlaces,
   listStackRequests,
   listWorkspacesWithDecisionCards,
@@ -175,6 +177,12 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
     }
     const cards: PlacedDecisionCardRow[] = [];
     const requests: StackRequestRow[] = [];
+    const answered: AnsweredDecisionCardRequest[] = [];
+    if (withRequests) {
+      answered.push(
+        ...(await listAnsweredStackRequests(deps.db, subjectId, new Set(readable.keys()))),
+      );
+    }
     for (const accountId of accounts) {
       if (withRequests) {
         requests.push(
@@ -200,6 +208,7 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
         cards: withRequests
           ? oneStack(presented, await openableCards(deps, readable, requests), now)
           : presented,
+        ...(withRequests ? { answered: await openableCards(deps, readable, answered) } : {}),
       }),
     );
   });

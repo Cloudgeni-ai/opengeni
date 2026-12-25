@@ -2,13 +2,27 @@
 // pictures and choices, and what the agent suggests.
 import type { DecisionCard, DecisionCardChoice, DecisionCardPicture } from "@opengeni/sdk";
 import { ChevronRightIcon, ExternalLinkIcon, LoaderCircleIcon, RotateCcwIcon } from "lucide-react";
-import { useCallback, useId, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { Markdown } from "../../../components/markdown";
-import { decisionCardAdvice, decisionCardEarlierWords } from "../../../decision-cards-model";
+import {
+  decisionCardAdvice,
+  decisionCardEarlierWords,
+  type DecisionCardFill,
+  type DecisionCardFilled,
+} from "../../../decision-cards-model";
 import { useOpenGeniText } from "../../../messages";
 import { readStoredFilePreviewUrl, useStoredFilePreview } from "../../../stored-file-preview";
 import { useLightbox, useLightboxGalleryItem } from "../../../timeline/screenshot-lightbox";
+import { useDelayedFlag } from "../../../ui/content-swap";
 import { useAppContext } from "../../app-context";
 import { Link, useNavigate } from "../../lib/navigation";
 import { useWorkspaceAppLinkResolver } from "../../lib/session-artifact-navigation";
@@ -19,6 +33,72 @@ import {
   useDecisionCardAsker,
   useDecisionDeckHost,
 } from "./host";
+
+type OwnHtmlProps = {
+  card: DecisionCard;
+  fill: DecisionCardFill | null;
+  /** Null when it can't be drawn. */
+  onFill: (filled: DecisionCardFilled | null) => void;
+  /** Its height is known: what comes below it can take its place. */
+  onDrawn: () => void;
+};
+
+/** Until it has told what its controls say; then the card says it in words. */
+const TELLS_WITHIN_MS = 8_000;
+/** What draws an agent's HTML: only a stack that has some loads it. */
+let drawer: ((props: OwnHtmlProps & { onHere: () => void }) => ReactNode) | null = null;
+
+/** The agent's own HTML, or a sign that it is on its way. One for each version of a card. */
+function OwnHtml(props: OwnHtmlProps) {
+  const latest = useRef(props);
+  latest.current = props;
+  const [Drawer, setDrawer] = useState(() => drawer);
+  const [told, setTold] = useState(false);
+  const [here, setHere] = useState(false);
+  const slow = useDelayedFlag(!here);
+  useEffect(() => {
+    if (Drawer) return;
+    let wanted = true;
+    const load = async () => {
+      try {
+        drawer = (await import("./html")).default;
+        if (wanted) setDrawer(() => drawer);
+      } catch {
+        // The words show; the next card asks for it again.
+        if (wanted) latest.current.onFill(null);
+      }
+    };
+    void load();
+    return () => {
+      wanted = false;
+    };
+  }, [Drawer]);
+  useEffect(() => {
+    if (told) return;
+    const timer = setTimeout(() => latest.current.onFill(null), TELLS_WITHIN_MS);
+    return () => clearTimeout(timer);
+  }, [told]);
+  return (
+    <div aria-busy={here ? undefined : "true"}>
+      {slow ? (
+        <LoaderCircleIcon
+          aria-hidden="true"
+          className="absolute size-[18px] text-og-fg-muted motion-safe:animate-og-tw-spin"
+        />
+      ) : null}
+      {Drawer ? (
+        <Drawer
+          {...props}
+          onFill={(filled) => {
+            setTold(true);
+            props.onFill(filled);
+          }}
+          onHere={() => setHere(true)}
+        />
+      ) : null}
+    </div>
+  );
+}
 
 /** How the card's question looks, also when its chat's own form asks it. */
 export const CARD_TITLE =
@@ -328,10 +408,23 @@ export function DecisionCardBody(props: {
   live: boolean;
   choiceId: string | null;
   onPick: (choiceId: string) => void;
+  /** What its own controls say; null until its HTML is drawn. */
+  fill: DecisionCardFill | null;
+  onFill: (filled: DecisionCardFilled | null) => void;
+  /** Which version's own HTML has its room, so that what is below it stands where it will. */
+  onRoom: (cardId: string, revision: number | null) => void;
 }) {
-  const { card, choiceId, live } = props;
+  const { card, choiceId, fill, live, onRoom } = props;
   const t = useOpenGeniText();
   const { wide } = useDecisionDeckHost();
+  const [drawn, setDrawn] = useState<number | null>(null);
+  const html = card.html && !fill?.failed ? card.html : null;
+  /** What stands below the HTML waits for its height, so nothing jumps. */
+  const settling = html !== null && drawn !== card.revision;
+  const own = Boolean(card.html);
+  useLayoutEffect(() => {
+    if (own) onRoom(card.id, settling ? null : card.revision);
+  }, [card.id, card.revision, onRoom, own, settling]);
   const title = useId();
   const group = useId();
   const pictured = card.choices.some((choice) => choice.picture);
@@ -356,6 +449,7 @@ export function DecisionCardBody(props: {
         beside
           ? "grid grid-cols-[312px_minmax(0,1fr)] content-start gap-x-7 *:min-w-0"
           : "flex flex-col",
+        settling && "[&>[data-decision-card-own]~*]:invisible",
       )}
     >
       <div className={cn("flex min-w-0 flex-col", across)}>{props.who}</div>
@@ -365,7 +459,17 @@ export function DecisionCardBody(props: {
       <h2 id={title} className={cn(CARD_TITLE, across)}>
         {card.title}
       </h2>
-      {card.body ? (
+      {html ? (
+        <div data-decision-card-own className={across}>
+          <OwnHtml
+            key={card.revision}
+            card={card}
+            fill={fill}
+            onFill={props.onFill}
+            onDrawn={() => setDrawn(card.revision)}
+          />
+        </div>
+      ) : card.body ? (
         <div className={cn("max-w-[62ch]", across)}>
           <CardText card={card} />
         </div>

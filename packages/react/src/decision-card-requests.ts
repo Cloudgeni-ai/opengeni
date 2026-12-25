@@ -83,9 +83,14 @@ export type DecisionCardRequestOutcome =
 
 /** What was answered, before it is put in words. */
 export type DecisionCardRequestAnswered =
-  | { questions: readonly HumanInputQuestion[]; response: HumanInputResponse }
+  | { questions: readonly AnsweredQuestion[]; response: HumanInputResponse }
   /** `edited`: what was approved is somebody's own version, not the agent's. */
-  | { decision: "approve" | "reject"; edited?: true };
+  | { decision: "approve" | "reject"; edited?: true | undefined };
+
+/** Only what puts an answer in words, which is all the stack is told of an answered question. */
+type AnsweredQuestion = Pick<HumanInputQuestion, "id" | "kind" | "required" | "validation"> & {
+  options: readonly Pick<HumanInputQuestion["options"][number], "id" | "label">[];
+};
 
 /** What became of a request; null while it still waits. */
 export async function readDecisionCardRequestOutcome(
@@ -260,7 +265,7 @@ type Response = HumanInputResponse | SubmitHumanInputResponseRequest;
 
 /** Whether two answers to the same questions say the same. A secret can't be compared, and isn't. */
 function sameResponse(
-  questions: readonly HumanInputQuestion[],
+  questions: readonly AnsweredQuestion[],
   one: Response,
   other: Response,
 ): boolean {
@@ -328,7 +333,7 @@ function typedAnswers(
 
 /** What was answered to a question, in the words of its options. A secret is never repeated. */
 export function questionAnswerWords(
-  questions: readonly HumanInputQuestion[],
+  questions: readonly AnsweredQuestion[],
   response: HumanInputResponse | SubmitHumanInputResponseRequest,
   t: OpenGeniText,
 ): string {

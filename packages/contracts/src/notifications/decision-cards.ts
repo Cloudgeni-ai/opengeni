@@ -2,6 +2,7 @@ import { z } from "zod";
 import * as primitives from "../primitives";
 import { SessionAvatar } from "../bots";
 import { defineSchema } from "../define-schema";
+import { HumanInputQuestionKind, HumanInputResponse } from "../sessions/human-input";
 
 // Decision cards (docs/decision-cards.md): what agents need a person for, as
 // one ordered stack across chats. A card is posted by an agent in its own
@@ -19,6 +20,12 @@ export const DECISION_CARD_DECIDERS_MAX = 5;
 /** What an agent assumes, as a sentence that fits after "Otherwise:". */
 export const DECISION_CARD_ASSUME_MAX_CHARS = 200;
 export const DECISION_CARD_BECAUSE_MAX_CHARS = 300;
+/** A card's own HTML. The inbox reads every waiting card at once, so it stays small. */
+export const DECISION_CARD_HTML_MAX_CHARS = 20_000;
+/** What the controls in a card's HTML say, sent with the answer. */
+export const DECISION_CARD_FIELDS_MAX = 60;
+export const DECISION_CARD_FIELDS_MAX_CHARS = 20_000;
+export const DECISION_CARD_FIELDS_SAID_MAX_CHARS = 10_000;
 /** How long a settled card stays in the stack response, for "Answered today". */
 export const DECISION_CARD_SETTLED_HOURS = 48;
 
@@ -94,6 +101,16 @@ export const DecisionCardContent = /* @__PURE__ */ defineSchema(() =>
       .max(DECISION_CARD_BODY_MAX_CHARS)
       .default("")
       .describe("Short Markdown."),
+    html: z
+      .string()
+      .trim()
+      .min(1)
+      .max(DECISION_CARD_HTML_MAX_CHARS)
+      .nullable()
+      .default(null)
+      .describe(
+        "Your own HTML fragment, shown in place of body. Only where words fall short: picking several of many, setting an amount, reading a chart, editing a text, comparing drawings. Read the visualize Skill first: same page and classes, but no site tools. The title and the buttons are drawn around it, so leave those out. It is about 320 px wide on a phone. Give each control that goes with their yes a name, a label and the value you suggest, and data-says where its value doesn't read well. body still says it all in words, for where HTML can't be drawn; a yes without values is a yes to body.",
+      ),
     ifYouWait: line(DECISION_CARD_IF_YOU_WAIT_MAX_CHARS)
       .nullable()
       .default(null)
@@ -138,6 +155,11 @@ export const DecisionCardContent = /* @__PURE__ */ defineSchema(() =>
       .nullable()
       .default(null),
     yesLabel: line(DECISION_CARD_BUTTON_MAX_CHARS).default("Yes"),
+    /**
+     * Only their own words can answer: the card has no yes button. `yesLabel`
+     * stays a string beside it, for readers from before this.
+     */
+    wordsOnly: z.boolean().default(false),
     noLabel: line(DECISION_CARD_BUTTON_MAX_CHARS).nullable().default(null),
     changed: line(400).nullable().default(null),
   }),
@@ -145,40 +167,71 @@ export const DecisionCardContent = /* @__PURE__ */ defineSchema(() =>
 
 export type DecisionCardContent = z.infer<typeof DecisionCardContent>;
 
-/** A card as an agent writes it. */
+/** A card as an agent writes it. `decisionCardContentOf` makes the content that is kept of it. */
 export const DecisionCardDraft = /* @__PURE__ */ defineSchema(() =>
-  DecisionCardContent.extend({
-    kind: DecisionCardKind.default("decision"),
-    title: line(DECISION_CARD_TITLE_MAX_CHARS),
-    decideBy: instant().nullable().default(null).describe("When an answer comes too late."),
-  }).superRefine((card, context) => {
-    const problem = (path: string, message: string) =>
-      context.addIssue({ code: "custom", path: [path], message });
-    if (card.kind === "decision" && !card.ifYouWait && !card.assume) {
-      problem("ifYouWait", "A decision says what happens if the person waits, or what you assume");
-    }
-    if (card.assume && card.kind === "fyi") {
-      problem("assume", "An FYI asks for nothing, so there is nothing to assume");
-    }
-    if (card.assume && card.draft) {
-      problem("assume", "Text goes out only on the person's yes, never on an assumption");
-    }
-    if (card.kind === "fyi" && (card.choices.length > 0 || card.noLabel)) {
-      problem("kind", "An FYI asks for nothing, so it has no choices or no-button");
-    }
-    if (card.choices.length === 1) problem("choices", "Give at least two choices, or none");
-    const ids = card.choices.map((choice) => choice.id);
-    if (new Set(ids).size !== ids.length) problem("choices", "Choice ids must be different");
-    if (card.suggestedChoiceId && !ids.includes(card.suggestedChoiceId)) {
-      problem("suggestedChoiceId", "The suggested choice is not one of the choices");
-    }
-    if (card.assume?.choiceId && !ids.includes(card.assume.choiceId)) {
-      problem("assume", "The assumed choice is not one of the choices");
-    }
-  }),
+  DecisionCardContent.omit({ wordsOnly: true })
+    .extend({
+      yesLabel: line(DECISION_CARD_BUTTON_MAX_CHARS)
+        .nullable()
+        .default("Yes")
+        .describe("null when only their own words can answer: no yes button"),
+      kind: DecisionCardKind.default("decision"),
+      title: line(DECISION_CARD_TITLE_MAX_CHARS),
+      decideBy: instant().nullable().default(null).describe("When an answer comes too late."),
+    })
+    .superRefine((card, context) => {
+      const problem = (path: string, message: string) =>
+        context.addIssue({ code: "custom", path: [path], message });
+      if (card.html && !card.body) {
+        problem("body", "Say in body what html shows, for where it can't be drawn");
+      }
+      if (card.kind === "decision" && !card.ifYouWait && !card.assume) {
+        problem(
+          "ifYouWait",
+          "A decision says what happens if the person waits, or what you assume",
+        );
+      }
+      if (card.assume && card.kind === "fyi") {
+        problem("assume", "An FYI asks for nothing, so there is nothing to assume");
+      }
+      if (card.assume && card.draft) {
+        problem("assume", "Text goes out only on the person's yes, never on an assumption");
+      }
+      if (card.yesLabel === null && card.draft) {
+        problem(
+          "yesLabel",
+          "Text goes out only on the person's yes, so this card needs a yes button",
+        );
+      }
+      if (card.kind === "fyi" && (card.choices.length > 0 || card.noLabel)) {
+        problem("kind", "An FYI asks for nothing, so it has no choices or no-button");
+      }
+      if (card.choices.length === 1) problem("choices", "Give at least two choices, or none");
+      const ids = card.choices.map((choice) => choice.id);
+      if (new Set(ids).size !== ids.length) problem("choices", "Choice ids must be different");
+      if (card.suggestedChoiceId && !ids.includes(card.suggestedChoiceId)) {
+        problem("suggestedChoiceId", "The suggested choice is not one of the choices");
+      }
+      if (card.assume?.choiceId && !ids.includes(card.assume.choiceId)) {
+        problem("assume", "The assumed choice is not one of the choices");
+      }
+    }),
 );
 
 export type DecisionCardDraft = z.infer<typeof DecisionCardDraft>;
+
+/**
+ * What a card keeps of what its agent wrote. Without a yes label a decision
+ * takes only words; an FYI and a card with choices have a button all the same.
+ */
+export function decisionCardContentOf(draft: DecisionCardDraft): DecisionCardContent {
+  const { kind, title: _title, decideBy: _decideBy, yesLabel, ...content } = draft;
+  return {
+    ...content,
+    yesLabel: yesLabel ?? "Yes",
+    wordsOnly: yesLabel === null && kind === "decision" && content.choices.length === 0,
+  };
+}
 
 /** Where a card stands for the person who reads it. */
 export const DecisionCardState = /* @__PURE__ */ defineSchema(() =>
@@ -329,16 +382,77 @@ export const DecisionCard = /* @__PURE__ */ defineSchema(() =>
 
 export type DecisionCard = z.infer<typeof DecisionCard>;
 
+/** Only what puts an answer in words; the rest of a question stays in its chat. */
+const AnsweredQuestion = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    id: primitives.string,
+    // Lazy, since that module needs the priorities above.
+    kind: z.lazy(() => HumanInputQuestionKind),
+    required: primitives.boolean,
+    validation: z.object({ minSelections: z.number().nullable().optional() }).nullable(),
+    options: z.array(z.object({ id: primitives.string, label: primitives.string })),
+  }),
+);
+
+/** What the person answered to a question or an approval, for the app to put in their language. */
+export const DecisionCardRequestAnswer = /* @__PURE__ */ defineSchema(() =>
+  z.union([
+    z.object({ questions: z.array(AnsweredQuestion), response: z.lazy(() => HumanInputResponse) }),
+    z.object({
+      decision: z.enum(["approve", "reject"]),
+      /** What was approved is the person's own version, not the agent's. */
+      edited: z.literal(true).optional(),
+    }),
+  ]),
+);
+
+export type DecisionCardRequestAnswer = z.infer<typeof DecisionCardRequestAnswer>;
+
+/** A question or an approval the person answered themselves lately, wherever they did it. */
+export const AnsweredDecisionCardRequest = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    workspaceId: primitives.uuid,
+    sessionId: primitives.uuid,
+    sessionTitle: primitives.nullableString,
+    sessionAvatar: SessionAvatar.nullable(),
+    agentId: primitives.nullableUuid,
+    kind: z.enum(["question", "approval"]),
+    /** The question's or approval's id. */
+    sourceKey: primitives.string,
+    title: primitives.string,
+    answer: DecisionCardRequestAnswer,
+    createdAt: primitives.string,
+    answeredAt: primitives.string,
+  }),
+);
+
+export type AnsweredDecisionCardRequest = z.infer<typeof AnsweredDecisionCardRequest>;
+
 /** The person's stack: waiting cards first, in order, then the rest, newest first. */
 export const ListDecisionCardsResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({
     /** Whether any workspace the person can read has decision cards turned on. */
     enabled: primitives.boolean,
     cards: z.array(DecisionCard),
+    /** Only to look back on, newest first, for a client that asks for requests. */
+    answered: z.array(AnsweredDecisionCardRequest).optional(),
   }),
 );
 
 export type ListDecisionCardsResponse = z.infer<typeof ListDecisionCardsResponse>;
+
+/** What each named control in a card's HTML says: its value, or every value that is on. */
+export const DecisionCardFields = /* @__PURE__ */ defineSchema(() =>
+  z
+    .record(z.string().min(1).max(60), z.union([z.string(), z.array(z.string()).max(200)]))
+    .refine((fields) => Object.keys(fields).length <= DECISION_CARD_FIELDS_MAX, "Too many controls")
+    .refine(
+      (fields) => JSON.stringify(fields).length <= DECISION_CARD_FIELDS_MAX_CHARS,
+      "The controls hold too much text",
+    ),
+);
+
+export type DecisionCardFields = z.infer<typeof DecisionCardFields>;
 
 export const AnswerDecisionCardRequest = /* @__PURE__ */ defineSchema(() =>
   z
@@ -351,6 +465,10 @@ export const AnswerDecisionCardRequest = /* @__PURE__ */ defineSchema(() =>
       choiceId: line(40).optional(),
       /** What the person wrote or said; required for `words`, welcome with any button. */
       text: z.string().trim().max(20_000).optional(),
+      /** What the controls in the card's own HTML say. */
+      fields: DecisionCardFields.optional(),
+      /** The same in words, as the person saw it beside the button. */
+      fieldsSaid: z.string().trim().max(DECISION_CARD_FIELDS_SAID_MAX_CHARS).optional(),
       /** The dictations the text was spoken as. */
       dictationRecordingIds: z.array(primitives.uuid).max(20).optional(),
       /** The person's IANA time zone. */

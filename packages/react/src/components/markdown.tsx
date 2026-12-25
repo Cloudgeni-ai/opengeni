@@ -155,6 +155,20 @@ export type SandboxFileLocation = {
 
 /* --- element renderers (themed to og-* tokens) ------------------------------ */
 
+/** A task-list checkbox. It says whether the task is done, since it has no label of its own. */
+function TaskCheckbox(props: ComponentPropsWithoutRef<"input">) {
+  const t = useOpenGeniText();
+  return (
+    <input
+      {...props}
+      type="checkbox"
+      disabled
+      aria-label={t(props.checked ? "markdown.taskDone" : "markdown.taskToDo")}
+      className="mr-2 size-3.5 translate-y-[2px] cursor-default accent-og-accent align-baseline"
+    />
+  );
+}
+
 const baseComponents: Components = {
   h1: ({ children, ...props }) => (
     <h1
@@ -228,16 +242,7 @@ const baseComponents: Components = {
     </li>
   ),
   input: ({ type, ...props }) =>
-    type === "checkbox" ? (
-      <input
-        {...props}
-        type="checkbox"
-        disabled
-        className="mr-2 size-3.5 translate-y-[2px] cursor-default accent-og-accent align-baseline"
-      />
-    ) : (
-      <input type={type} {...props} />
-    ),
+    type === "checkbox" ? <TaskCheckbox {...props} /> : <input type={type} {...props} />,
   blockquote: ({ children, ...props }) => (
     <blockquote
       className="my-3 border-l-2 border-og-border-strong pl-3.5 text-og-fg-muted [&>p]:my-1.5 first:mt-0 last:mb-0"

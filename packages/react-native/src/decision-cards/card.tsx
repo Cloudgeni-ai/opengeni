@@ -7,6 +7,8 @@ import {
   DECISION_CARD_SWIPE_ANSWERS,
   DECISION_CARD_SWIPE_NAME_GONE,
   decisionCardSwipeAnswer,
+  type DecisionCardFill,
+  type DecisionCardFilled,
   type DecisionCardWay,
 } from "@opengeni/react/decision-cards-model";
 import { answeredOnCard, type RequestMove } from "@opengeni/react/decision-card-open-request";
@@ -34,8 +36,10 @@ import {
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
   Easing,
+  measure,
   ReduceMotion,
   runOnJS,
+  useAnimatedRef,
   useAnimatedStyle,
   useSharedValue,
   withTiming,
@@ -47,8 +51,10 @@ import {
   DecisionCardBody,
   DecisionCardTop,
   DecisionCardWho,
+  type DecisionCardHold,
   type OpenDecisionCardPicture,
 } from "./body";
+import { useCaretInView } from "./caret";
 import { useChoicesSeen } from "./choices-seen";
 import { InPlace, InPlaceProvider, useStandsStill } from "./in-place";
 import { DecisionCardPriorityButton } from "./priority";
@@ -157,8 +163,13 @@ export type DecisionCardViewProps = {
   /** Brings all of the card on screen. */
   onReach: () => void;
   onReady: () => void;
+  /** The finger moves the card, which ends the press under it; false when it goes back. */
+  onSwiping: (on: boolean) => void;
   choiceId: string | null;
   onPick: (choiceId: string) => void;
+  /** What the controls in its own HTML say; null until that is drawn. */
+  fill: DecisionCardFill | null;
+  onFill: (filled: DecisionCardFilled | null) => void;
   onOpenPicture: OpenDecisionCardPicture;
   onPictureUrl: (fileId: string, url: string) => void;
   /** Where a screen reader goes when the card comes up. */
@@ -249,10 +260,13 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   const yesFlag = useAnimatedStyle(() => ({ opacity: flagShown(x.value) }));
   const noFlag = useAnimatedStyle(() => ({ opacity: flagShown(-x.value) }));
   const { no } = props;
+  const [room, setRoom] = useState<number | null>(null);
   const choices = useChoicesSeen({
     card,
     choiceId: props.choiceId,
-    whole: mode === "current" && props.scrolls,
+    // Nothing under the agent's own page shows before that page has its room. What the
+    // person set in it is known sooner: it is kept from the last time.
+    whole: mode === "current" && props.scrolls && !(card.html && room !== card.revision),
     from: TOP,
     calm,
   });
@@ -279,7 +293,9 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   const dragged = useRef(props.card);
   const hold = useCallback(() => {
     dragged.current = latest.current.card;
+    latest.current.onSwiping(true);
   }, []);
+  const letGo = useCallback(() => latest.current.onSwiping(false), []);
   const showChoices = useCallback(() => {
     if (!latest.current.scrolls) latest.current.onReach();
     first.current?.();
@@ -289,6 +305,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
     swiped.current = inFlight;
     if (side && latest.current.mode === "current" && side.onAnswer(dragged.current)) return;
     // Answered or changed in the meantime: the card takes its place again.
+    latest.current.onSwiping(false);
     swiped.current = false;
     setReady(false);
     x.value = withTiming(0, { duration: 280, easing: SETTLE });
@@ -317,6 +334,10 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   const held = useSharedValue(0);
   const answers = useSharedValue(false);
   const live = mode === "current" && props.swipes;
+  /** The controls in its own HTML that a finger works by moving, and where that HTML is. */
+  const holds = useSharedValue<readonly DecisionCardHold[]>([]);
+  const frame = useAnimatedRef<View>();
+  const drawn = card.html !== null && card.html !== undefined;
   const right = yes !== null;
   const left = no !== null;
   const pan = useMemo(() => {
@@ -329,7 +350,23 @@ export function DecisionCardView(props: DecisionCardViewProps) {
       "worklet";
       return held.value + absoluteX - from.value - heading.value * SWIPE_SLOP;
     };
-    return Gesture.Pan()
+    const gesture = Gesture.Pan();
+    if (drawn) {
+      gesture.onTouchesDown((event, manager) => {
+        "worklet";
+        const touch = event.allTouches[0];
+        if (!touch || holds.value.length === 0) return;
+        const at = measure(frame);
+        if (!at) return;
+        const across = touch.absoluteX - at.pageX;
+        const down = touch.absoluteY - at.pageY;
+        const onControl = holds.value.some(
+          (area) => across >= area[0] && down >= area[1] && across <= area[2] && down <= area[3],
+        );
+        if (onControl) manager.fail();
+      });
+    }
+    return gesture
       .enabled(live)
       .maxPointers(1)
       .hitSlop({ left: -EDGE_ON_CARD })
@@ -373,7 +410,10 @@ export function DecisionCardView(props: DecisionCardViewProps) {
           if (!to || !leads) runOnJS(setAnswers)(false);
         }
         if (shows && to === "right") runOnJS(showChoices)();
-        if (!to || !leads) return settle();
+        if (!to || !leads) {
+          runOnJS(letGo)();
+          return settle();
+        }
         if (!calm) {
           const end = to === "right" ? gone.value : -gone.value;
           x.value = withTiming(end, flight(end - x.value, speed));
@@ -382,14 +422,15 @@ export function DecisionCardView(props: DecisionCardViewProps) {
       });
     // The shared values never change.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
-  }, [answer, calm, hold, left, live, right, setAnswers, showChoices, shows]);
+  }, [answer, calm, drawn, hold, left, letGo, live, right, setAnswers, showChoices, shows]);
 
   // More text below the fold draws a line above the buttons.
   const { more, onContentSizeChange, onLayout, onScroll } = useMoreBelow();
   const [viewHeight, setViewHeight] = useState(0);
   const asks = answeredOnCard(card);
   // While an answer is typed, its field and its own buttons need all the room there is.
-  const typing = useKeyboardUp() && asks && !props.panelOpen;
+  const { scrolled, writing, follow, onCaret } = useCaretInView(frame, choices.scroller, calm);
+  const typing = useKeyboardUp() && (asks || writing) && !props.panelOpen;
 
   const hidden = mode !== "current";
   const top = (
@@ -470,9 +511,14 @@ export function DecisionCardView(props: DecisionCardViewProps) {
                     setViewHeight((before) => Math.max(before, height));
                     onLayout(event);
                     choices.onView(height);
+                    follow();
                   }}
-                  onContentSizeChange={onContentSizeChange}
+                  onContentSizeChange={(width, height) => {
+                    onContentSizeChange(width, height);
+                    follow();
+                  }}
                   onScroll={(event) => {
+                    scrolled.current = event.nativeEvent.contentOffset.y;
                     onScroll(event);
                     choices.onOffset(event.nativeEvent.contentOffset.y);
                   }}
@@ -484,6 +530,14 @@ export function DecisionCardView(props: DecisionCardViewProps) {
                       viewHeight={viewHeight}
                       choiceId={props.choiceId}
                       onPick={props.onPick}
+                      fill={props.fill}
+                      onFill={props.onFill}
+                      onRoom={setRoom}
+                      onHolds={(now) => {
+                        holds.value = now;
+                      }}
+                      onCaret={onCaret}
+                      frameRef={frame}
                       onOpenPicture={props.onOpenPicture}
                       onPictureUrl={props.onPictureUrl}
                       laidOut={choices.laidOut}

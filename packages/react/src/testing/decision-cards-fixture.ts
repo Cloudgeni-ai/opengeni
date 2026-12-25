@@ -9,6 +9,7 @@ import {
   toolReviewDetails,
   toolReviewFields,
   type AnswerDecisionCardRequest,
+  type AnsweredDecisionCardRequest,
   type DecisionCard,
   type HumanInputQuestion,
   type OpenGeniClient,
@@ -20,12 +21,15 @@ import {
   type ToolReviewEditable,
 } from "@opengeni/sdk";
 import type { DecisionCardsClient } from "../decision-cards-model";
+import { DECISION_CARD_HTML_SAMPLES } from "./decision-cards-html-fixture";
 
 export const DECISION_CARDS_FIXTURE_SCENARIOS = [
   "stack",
   "one",
   // Two choices, and the agent suggests neither.
   "choose",
+  // Two that only the person's own words can answer; the second can be turned down.
+  "words",
   "long",
   "empty",
   "loading",
@@ -56,6 +60,15 @@ export const DECISION_CARDS_FIXTURE_SCENARIOS = [
   "access",
   "paused",
   "assumed",
+  // The agent drew the middle in HTML: all of them, then one at a time.
+  "drawn",
+  "drawn-invite",
+  "drawn-deposit",
+  "drawn-storage",
+  "drawn-wording",
+  "drawn-desk",
+  // One whose page never comes: its words stand instead.
+  "drawn-broken",
 ] as const;
 export type DecisionCardsFixtureScenario = (typeof DECISION_CARDS_FIXTURE_SCENARIOS)[number];
 
@@ -114,6 +127,14 @@ function sample(over: Sample): DecisionCard {
     updatedAt: at,
     ...over,
   };
+}
+
+/** Those with the agent's own HTML in the middle; `name` picks one of them. */
+function drawn(name?: string): DecisionCard[] {
+  const all = DECISION_CARD_HTML_SAMPLES.map((each) => sample(each));
+  if (!name) return all;
+  if (name !== "broken") return all.filter((card) => card.id === name);
+  return [{ ...all[1]!, html: `<div id="deposit"></div><script>drawTheDeposit()</script>` }];
 }
 
 const READER = "Ingrid Solberg";
@@ -580,6 +601,53 @@ const requests: Record<string, () => DecisionCard> = {
     ),
 };
 
+/** What the person answered in chats before the app was opened. */
+const answeredInChats = (): AnsweredDecisionCardRequest[] => [
+  {
+    workspaceId: "fixture-work",
+    sessionId: "answered-mail",
+    sessionTitle: "Hosting offer",
+    sessionAvatar: { kind: "icon", icon: "mail", hue: 45 },
+    agentId: null,
+    kind: "approval",
+    sourceKey: "call-mail",
+    title: "Send email to jonas.lie@example.org",
+    answer: { decision: "approve" },
+    createdAt: new Date(Date.now() - 2 * HOUR).toISOString(),
+    answeredAt: new Date(Date.now() - HOUR).toISOString(),
+  },
+  {
+    workspaceId: "fixture-home",
+    sessionId: "answered-room",
+    sessionTitle: "Birthday on Saturday",
+    sessionAvatar: { kind: "icon", icon: "calendar-clock", hue: 320 },
+    agentId: null,
+    kind: "question",
+    sourceKey: "asked-room",
+    title: "Which room should I book for the birthday?",
+    answer: {
+      questions: [
+        {
+          id: "room",
+          kind: "single_select",
+          required: true,
+          validation: null,
+          options: [
+            { id: "garden", label: "The garden room, 24 people" },
+            { id: "hall", label: "The hall, 60 people" },
+          ],
+        },
+      ],
+      response: {
+        outcome: "answered",
+        answers: [{ questionId: "room", values: ["garden"], other: "with a table for the cake" }],
+      },
+    },
+    createdAt: new Date(Date.now() - 6 * HOUR).toISOString(),
+    answeredAt: new Date(Date.now() - 5 * HOUR).toISOString(),
+  },
+];
+
 const assumed = (): DecisionCard =>
   sample({
     id: "assumed",
@@ -704,6 +772,29 @@ const long = (): DecisionCard =>
     noLabel: "Leave the 12 out for now",
   });
 
+const words = (): DecisionCard[] => [
+  sample({
+    id: "address",
+    sessionTitle: "Chairs for the office",
+    sessionAvatar: { kind: "icon", icon: "receipt", hue: 45 },
+    title: "Which address should the chairs go to?",
+    body: "Everything else is filled in. The shop needs a street and a door it can carry them through.",
+    ifYouWait: `The shop gives the chairs to the next customer on ${day(3)}.`,
+    wordsOnly: true,
+    noLabel: null,
+  }),
+  sample({
+    id: "sign",
+    sessionTitle: "The new entrance",
+    sessionAvatar: { kind: "icon", icon: "pen-tool", hue: 200 },
+    title: "What should the sign by the door say?",
+    body: "There is room for 30 letters.",
+    ifYouWait: `It is printed with only the logo on ${day(6)}.`,
+    wordsOnly: true,
+    noLabel: "Only the logo",
+  }),
+];
+
 const offline = () => new TypeError("Network request failed");
 
 export type DecisionCardsFixture = {
@@ -748,6 +839,8 @@ export function createDecisionCardsFixture(options: {
   pictures: Readonly<Record<string, string>>;
   /** Who reads the stack; {@link DECISION_CARDS_FIXTURE_SUBJECT} when absent. */
   subjectId?: string | undefined;
+  /** Drawn in the middle of each card that has HTML, instead of the sample's own. */
+  html?: string | undefined;
 }): DecisionCardsFixture {
   const reader = {
     subjectId: options.subjectId ?? DECISION_CARDS_FIXTURE_SUBJECT,
@@ -764,21 +857,28 @@ export function createDecisionCardsFixture(options: {
           ? samples().flatMap((card) =>
               card.id === "move" ? [{ ...card, suggestedChoiceId: null, suggestion: null }] : [],
             )
-          : scenario === "long"
-            ? [long(), ...samples()]
-            : scenario === "everything"
-              ? everything()
-              : scenario === "answered-for-you" || scenario === "answered-anew"
-                ? [...samples(), ...forYou()]
-                : scenario === "assumed"
-                  ? [...samples().slice(0, 1), assumed()]
-                  : scenario === "approvals"
-                    ? [requests.approval!(), secondApproval(), ...samples().slice(0, 1)]
-                    : scenario.startsWith("email-")
-                      ? [requests.approval!(), ...samples().slice(0, 1)]
-                      : requests[scenario]
-                        ? [requests[scenario](), ...samples().slice(0, 1)]
-                        : samples();
+          : scenario === "words"
+            ? [...words(), ...samples().slice(0, 1)]
+            : scenario === "long"
+              ? [long(), ...samples()]
+              : scenario === "everything"
+                ? everything()
+                : scenario === "answered-for-you" || scenario === "answered-anew"
+                  ? [...samples(), ...forYou()]
+                  : scenario === "assumed"
+                    ? [...samples().slice(0, 1), assumed()]
+                    : scenario.startsWith("drawn")
+                      ? drawn(scenario.split("-")[1]).map((card) => ({
+                          ...card,
+                          html: options.html ?? card.html,
+                        }))
+                      : scenario === "approvals"
+                        ? [requests.approval!(), secondApproval(), ...samples().slice(0, 1)]
+                        : scenario.startsWith("email-")
+                          ? [requests.approval!(), ...samples().slice(0, 1)]
+                          : requests[scenario]
+                            ? [requests[scenario](), ...samples().slice(0, 1)]
+                            : samples();
   cards = cards.map((card) => ({
     ...card,
     answers: card.answers.map((answer) =>
@@ -924,7 +1024,11 @@ export function createDecisionCardsFixture(options: {
       // The first read works, so there is something to answer without a connection.
       if (!online && !firstRead) throw offline();
       firstRead = false;
-      return { enabled: true, cards };
+      return {
+        enabled: true,
+        cards,
+        ...(scenario === "everything" ? { answered: answeredInChats() } : {}),
+      };
     },
     answerDecisionCard: async (target, request) => {
       await wait(300);

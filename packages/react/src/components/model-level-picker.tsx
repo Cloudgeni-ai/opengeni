@@ -481,7 +481,7 @@ function LevelStrip(props: {
       onKeyDown={onKeyDown}
       onKeyUp={onKeyUp}
       className={cn(
-        "og-root og-model-level-picker relative inline-flex h-[var(--og-model-picker-trigger-height)] shrink-0 touch-none select-none [-webkit-touch-callout:none] items-center gap-1.5 rounded-full border px-2.5 text-og-control font-medium outline-hidden transition-[border-color,background-color] duration-200 focus-visible:ring-2 focus-visible:ring-og-accent/40 max-sm:h-11",
+        "og-root og-model-level-picker relative inline-flex h-[var(--og-model-picker-trigger-height)] shrink-0 touch-none select-none [-webkit-touch-callout:none] items-center gap-1.5 rounded-full border px-2.5 text-og-control font-medium outline-hidden transition-[border-color,background-color] duration-200 focus-visible:ring-2 focus-visible:ring-og-accent/40 max-sm:h-11 pointer-coarse:h-11",
         props.disabled ? "cursor-not-allowed opacity-50" : "cursor-grab active:cursor-grabbing",
         view.ultrafast
           ? "border-og-charge/45 bg-og-charge/10 text-og-fg"

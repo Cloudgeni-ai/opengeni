@@ -23,6 +23,8 @@ import {
   DECISION_CARD_SWIPE_ANSWERS,
   DECISION_CARD_SWIPE_NAME_GONE,
   decisionCardSwipeAnswer,
+  type DecisionCardFill,
+  type DecisionCardFilled,
   type DecisionCardWay,
 } from "../../../decision-cards-model";
 import { inertProps } from "../../../lib/inert";
@@ -183,6 +185,11 @@ export type DecisionCardViewProps = {
   no: SwipeSide;
   choiceId: string | null;
   onPick: (choiceId: string) => void;
+  /** What the controls in its own HTML say; null until that is drawn. */
+  fill: DecisionCardFill | null;
+  onFill: (filled: DecisionCardFilled | null) => void;
+  /** Which version's own HTML has its room. */
+  onRoom: (cardId: string, revision: number | null) => void;
   onGone: () => void;
   /** Answers a question or an approval; resolves once its chat has the answer. */
   onRequestMove: (move: RequestMove) => Promise<void>;
@@ -406,6 +413,9 @@ export function DecisionCardView(props: DecisionCardViewProps) {
               who={who}
               choiceId={props.choiceId}
               onPick={props.onPick}
+              fill={props.fill}
+              onFill={props.onFill}
+              onRoom={props.onRoom}
             />
           </div>
         )}

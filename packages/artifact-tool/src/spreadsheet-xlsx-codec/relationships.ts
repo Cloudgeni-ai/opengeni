@@ -60,6 +60,13 @@ const RELATIONSHIP_POLICIES: readonly RelationshipPolicy[] = [
     target: /^xl\/calcChain\.xml$/i,
   },
   {
+    // Marks the cells of dynamic arrays; the values are in the sheets.
+    source: /^xl\/workbook\.xml$/i,
+    kind: "sheetMetadata",
+    target: /^xl\/metadata\.xml$/i,
+    opaque: true,
+  },
+  {
     source: /^xl\/worksheets\/[^/]+\.xml$/i,
     kind: "comments",
     target: /^xl\/comments(?:\/[^/]+|[^/]*)\.xml$/i,

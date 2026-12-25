@@ -7,8 +7,10 @@ import {
   decisionCardMonth,
   decisionCardNo,
   decisionCardTime,
+  decisionCardHeldBack,
   decisionCardYes,
   type DecisionCardAwayOption,
+  type DecisionCardFill,
   type DecisionCardMove,
 } from "@opengeni/react/decision-cards-model";
 import {
@@ -28,6 +30,7 @@ import {
   Keyboard,
   Platform,
   Pressable,
+  ScrollView,
   Text,
   TextInput,
   useWindowDimensions,
@@ -46,6 +49,7 @@ import {
 import type { NativeVoiceInput } from "../voice-input";
 import { useDecisionCardHost } from "./body";
 import { useInPlace } from "./in-place";
+import { useSlow } from "./slow";
 
 /** A filled control's edge: in the dark theme its fill alone barely shows on a card. */
 function tileEdge(theme: ReturnType<typeof useNativeTimelineTheme>): ViewStyle {
@@ -180,6 +184,8 @@ export type DecisionCardFooterProps = {
   card: DecisionCard;
   /** The choice picked on the card, when it has choices. */
   choiceId: string | null;
+  /** What the controls in its own HTML say; null until that is drawn. */
+  fill: DecisionCardFill | null;
   panel: DecisionCardPanel;
   onPanel: (panel: DecisionCardPanel) => void;
   /** Android's Back closes the open panel. */
@@ -214,7 +220,7 @@ function Panel(props: DecisionCardFooterProps) {
       return <WritePanel {...props} />;
     case "speak":
       return props.voice ? (
-        <SpeakPanel onPanel={props.onPanel} voice={props.voice} />
+        <SpeakPanel {...props} voice={props.voice} />
       ) : (
         <WritePanel {...props} />
       );
@@ -239,7 +245,9 @@ function wordsLabel(card: DecisionCard, t: ReturnType<typeof useOpenGeniText>): 
   return t(
     card.request?.kind === "approval"
       ? "decisionCards.sayWhatToChange"
-      : "decisionCards.sayWhatYouWant",
+      : card.wordsOnly
+        ? "decisionCards.yourAnswer"
+        : "decisionCards.sayWhatYouWant",
   );
 }
 
@@ -356,29 +364,152 @@ function InChat({ card, onPanel }: DecisionCardFooterProps) {
   );
 }
 
-function Buttons(props: DecisionCardFooterProps) {
-  const { card, choiceId, onLeave, onMove, onPanel, text, voice } = props;
+/**
+ * What the card's own controls say, so the person sees what a yes takes along.
+ * Without a button, what goes with their own words: only what they changed.
+ */
+function GoesWith({ button, fill }: { button?: string; fill: DecisionCardFill | null }) {
   const t = useOpenGeniText();
-  const yes = decisionCardYes(card, choiceId, t);
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  const goes = fill !== null && !fill.failed && (button !== undefined || fill.edited);
+  const problem = goes && button !== undefined ? fill.problem : null;
+  const said = goes ? fill.said : "";
+  const [open, setOpen] = useState(false);
+  /** How high the words are, as they stand and with all of them. */
+  const [shown, setShown] = useState(0);
+  const [whole, setWhole] = useState(0);
+  const { fontScale, height } = useWindowDimensions();
+  if (!problem && !said) return null;
+  // A fifth of the screen, and half a line, which shows that there is more.
+  const row = 19 * textScale(fontScale, CARD_CONTROL_MAX_FONT_SCALE) + 4;
+  const room = (Math.max(2, Math.floor((height * 0.2) / row)) + 0.5) * row;
+  const lines = fill!.lines;
+  const all = open && !problem;
+  const cut = !problem && shown > 0 && whole > shown + 1;
+  const style = {
+    ...fontStyle(theme),
+    fontSize: 14,
+    lineHeight: 19,
+    color: problem ? c.danger : c.fg,
+  };
+  const words = (
+    <>
+      <Text style={{ color: c["fg-muted"] }}>
+        {button === undefined
+          ? t("decisionCards.goesWithWords")
+          : t("decisionCards.goesWith", { button })}{" "}
+      </Text>
+      {all ? null : said}
+    </>
+  );
+  return (
+    <View style={{ paddingHorizontal: button === undefined ? 0 : 4 }}>
+      <View>
+        <Text
+          accessibilityLiveRegion="polite"
+          numberOfLines={3}
+          maxFontSizeMultiplier={CARD_CONTROL_MAX_FONT_SCALE}
+          onLayout={(event) => setShown(event.nativeEvent.layout.height)}
+          style={style}
+        >
+          {problem ?? words}
+        </Text>
+        {problem || all ? null : (
+          // The same words with all their lines, never seen: only their height tells
+          // whether some are missing above.
+          <View
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            pointerEvents="none"
+            style={{ position: "absolute", left: 0, right: 0, top: 0, height: 0, opacity: 0 }}
+          >
+            <Text
+              maxFontSizeMultiplier={CARD_CONTROL_MAX_FONT_SCALE}
+              onLayout={(event) => setWhole(event.nativeEvent.layout.height)}
+              style={{ ...style, position: "absolute", left: 0, right: 0, top: 0 }}
+            >
+              {words}
+            </Text>
+          </View>
+        )}
+      </View>
+      {all ? (
+        <ScrollView nestedScrollEnabled style={{ flexGrow: 0, maxHeight: room, marginTop: 4 }}>
+          {lines.map((line, at) => (
+            <Text
+              // They have no other name, and stay in the page's own order.
+              // oxlint-disable-next-line react/no-array-index-key
+              key={at}
+              maxFontSizeMultiplier={CARD_CONTROL_MAX_FONT_SCALE}
+              style={{ ...style, paddingVertical: 2 }}
+            >
+              {line}
+            </Text>
+          ))}
+        </ScrollView>
+      ) : null}
+      {all || cut ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: all }}
+          onPress={() => setOpen(!open)}
+          style={({ pressed }) => ({
+            alignSelf: "flex-start",
+            minHeight: 44,
+            marginBottom: -10,
+            paddingRight: 12,
+            justifyContent: "center",
+            opacity: pressed ? 0.6 : 1,
+          })}
+        >
+          <Text
+            maxFontSizeMultiplier={CARD_CONTROL_MAX_FONT_SCALE}
+            style={{ ...style, ...fontStyle(theme, 500), color: c["fg-muted"] }}
+          >
+            {all
+              ? t("decisionCards.goesWithLess")
+              : lines.length > 1
+                ? t("decisionCards.goesWithAllCount", { count: lines.length })
+                : t("decisionCards.goesWithAll")}
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+function Buttons(props: DecisionCardFooterProps) {
+  const { card, choiceId, fill, onLeave, onMove, onPanel, text, voice } = props;
+  const t = useOpenGeniText();
+  const yes = decisionCardYes(card, choiceId, t, decisionCardHeldBack(card, fill));
   const no = decisionCardNo(card);
+  const drawing = Boolean(card.html) && fill === null;
+  const slow = useSlow(drawing, 1_000);
   // Halves while both labels fit in one; a longer one takes the room it needs.
   const scale = textScale(useWindowDimensions().fontScale, CARD_CONTROL_MAX_FONT_SCALE);
   const long = Math.max(yes.label.length, no?.label.length ?? 0) * scale > HALF_FITS;
   const half: ViewStyle = { flexGrow: 1, flexBasis: long ? "auto" : "45%" };
   return (
     <View style={{ gap: 10 }}>
-      <View style={LINE}>
-        {no ? <CardButton label={no.label} onPress={() => onMove(no.move)} style={half} /> : null}
-        <CardButton
-          primary
-          label={yes.label}
-          disabled={yes.move === null}
-          onPress={() => {
-            if (yes.move) onMove(yes.move);
-          }}
-          style={half}
-        />
-      </View>
+      {card.html && !card.wordsOnly ? <GoesWith button={yes.label} fill={fill} /> : null}
+      {no || !card.wordsOnly ? (
+        <View style={LINE}>
+          {no ? <CardButton label={no.label} onPress={() => onMove(no.move)} style={half} /> : null}
+          {card.wordsOnly ? null : (
+            <CardButton
+              primary
+              label={yes.label}
+              // Not dimmed for the moment before the card's own HTML is here.
+              disabled={yes.move === null && (!drawing || slow)}
+              onPress={() => {
+                if (yes.move) onMove(yes.move);
+              }}
+              style={half}
+            />
+          )}
+        </View>
+      ) : null}
       <View style={LINE}>
         {onLeave ? (
           <CardButton label={t("decisionCards.leaveIt")} onPress={onLeave} />
@@ -386,7 +517,7 @@ function Buttons(props: DecisionCardFooterProps) {
           <LaterButton onPanel={onPanel} />
         )}
         <WordsPill
-          label={t("decisionCards.sayWhatYouWant")}
+          label={wordsLabel(card, t)}
           begun={text.trim()}
           onPanel={onPanel}
           voice={voice}
@@ -611,7 +742,7 @@ function Calendar({ from, onPick }: { from: Date; onPick: (day: Date) => void })
 }
 
 function WritePanel(props: DecisionCardFooterProps) {
-  const { card, focusPanel, onMove, onPanel, onText, text, voice } = props;
+  const { card, fill, focusPanel, onMove, onPanel, onText, text, voice } = props;
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const selection = useTextFieldSelectionColors();
@@ -631,6 +762,7 @@ function WritePanel(props: DecisionCardFooterProps) {
           onPanel("none");
         }}
       />
+      {card.html ? <GoesWith fill={fill} /> : null}
       <View
         style={{
           minHeight: 48,
@@ -733,9 +865,11 @@ function Levels({ level, tick }: { level: number | null; tick: number }) {
 }
 
 function SpeakPanel({
+  card,
+  fill,
   onPanel,
   voice,
-}: Pick<DecisionCardFooterProps, "onPanel"> & { voice: DecisionCardVoice }) {
+}: DecisionCardFooterProps & { voice: DecisionCardVoice }) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
@@ -789,6 +923,7 @@ function SpeakPanel({
   }
   return (
     <View style={{ gap: 10 }}>
+      {card.html ? <GoesWith fill={fill} /> : null}
       <View
         accessible
         accessibilityLiveRegion="polite"

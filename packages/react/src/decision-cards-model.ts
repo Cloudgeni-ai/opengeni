@@ -5,6 +5,7 @@
 import {
   OpenGeniApiError,
   type AnswerDecisionCardRequest,
+  type AnsweredDecisionCardRequest,
   type DecisionCard,
   type DecisionCardAnswer,
   type DecisionCardConflict,
@@ -33,12 +34,14 @@ import {
   rememberedDecisionCards,
   type DecisionCardStorage,
 } from "./decision-cards-enabled";
+import { type DecisionCardFieldValues, type DecisionCardFilled } from "./decision-card-controls";
 import type { OpenGeniText } from "./messages/runtime";
 import { notificationPlainText } from "./notification-text";
 import { settleEditConflict } from "./tool-review-conflict";
 import { settleToolReviewDraft } from "./tool-review-edit-model";
 import { dismissUnsentToolReview } from "./tool-review-unsent-model";
 
+export { readDecisionCardControls, type DecisionCardFilled } from "./decision-card-controls";
 export {
   DECISION_CARDS_UNSENT_PREFIX,
   decisionCardsNeedingYou,
@@ -62,6 +65,9 @@ export const DECISION_CARD_MIN_HEIGHT = 320;
 /** Waits between tries of an answer the network lost; the last one repeats. */
 const RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000] as const;
 
+/** How soon after the finger is up a press or swipe has done what it does. */
+const PRESS_LASTS_MS = 500;
+
 /** Where an app keeps what the person wrote on cards and has not sent, one entry per person. */
 export const DECISION_CARDS_DRAFTS_PREFIX = "opengeni:decision-cards:drafts:";
 
@@ -78,6 +84,9 @@ export type DecisionCardMove =
       answer: AnswerDecisionCardRequest["answer"];
       choiceId?: string | undefined;
       text?: string | undefined;
+      /** What the controls in the card's own HTML said, and the same in words. */
+      fields?: DecisionCardFieldValues | undefined;
+      fieldsSaid?: string | undefined;
       dictationRecordingIds?: string[] | undefined;
     }
   | { kind: "away"; until: string }
@@ -87,7 +96,7 @@ export type DecisionCardMove =
 /** What a card offered when it was answered, so that the answer can still be put in words without it. */
 export type DecisionCardAsked = Pick<
   DecisionCard,
-  "title" | "kind" | "yesLabel" | "noLabel" | "suggestedChoiceId"
+  "title" | "kind" | "yesLabel" | "wordsOnly" | "noLabel" | "suggestedChoiceId"
 > & { choices: readonly Pick<DecisionCard["choices"][number], "id" | "label">[] };
 
 const askedBy = (card: DecisionCard): DecisionCardAsked => ({
@@ -226,6 +235,8 @@ export type DecisionStackSnapshot = {
   unsent: ReadonlyMap<string, UnsentDecisionCardMove>;
   /** What the person picked, by card; it counts on that version of the card only. */
   picks: ReadonlyMap<string, DecisionCardPick>;
+  /** What the controls in a card's own HTML say, by card; on that version of it only. */
+  filled: ReadonlyMap<string, DecisionCardFill>;
   notice: DecisionCardNotice | null;
   /** Answers that didn't count and that the person hasn't put away, oldest first. */
   lost: readonly DecisionCardLost[];
@@ -235,6 +246,13 @@ export type DecisionStackSnapshot = {
 
 /** A choice the person picked, and the version of the card they picked it on. */
 export type DecisionCardPick = { revision: number; choiceId: string };
+
+/** What a card's own controls say, and the version of the card they are on. */
+export type DecisionCardFill = DecisionCardFilled & {
+  revision: number;
+  /** The HTML couldn't be drawn: the card says it in words instead. */
+  failed: boolean;
+};
 
 /** From here a new card is told about while another is being read. */
 const NEWS_PRIORITY = 4;
@@ -275,12 +293,64 @@ function compareInStack(a: DecisionCard, b: DecisionCard): number {
 }
 
 /** The server's list, before what happened on this device. */
-type Loaded = { enabled: boolean; cards: readonly DecisionCard[] };
+type Loaded = {
+  enabled: boolean;
+  cards: readonly DecisionCard[];
+  /** Questions and approvals the person answered lately, wherever they did. */
+  answered: readonly AnsweredDecisionCardRequest[];
+};
+
+/** As a row to look back on. Its words come from the answer itself, in the reader's language. */
+function answeredCard(
+  { kind, sourceKey, answer: _answer, answeredAt, ...each }: AnsweredDecisionCardRequest,
+  subjectId: string,
+): DecisionCard {
+  const id = `${each.sessionId}:${sourceKey}`;
+  return {
+    ...each,
+    id,
+    kind: "decision",
+    body: "",
+    ifYouWait: null,
+    suggestion: null,
+    facts: [],
+    draft: null,
+    pictures: [],
+    choices: [],
+    suggestedChoiceId: null,
+    link: null,
+    yesLabel: "",
+    noLabel: null,
+    changed: null,
+    decideBy: null,
+    state: "done",
+    revision: 1,
+    awayUntil: null,
+    failed: false,
+    request: { kind, sourceKey, round: null },
+    answers: [
+      {
+        id,
+        revision: 1,
+        by: { subjectId, label: "" },
+        agentSessionId: null,
+        answer: "words",
+        choiceId: null,
+        said: "",
+        createdAt: answeredAt,
+      },
+    ],
+    eventSequence: null,
+    updatedAt: answeredAt,
+  };
+}
 
 type StoredMoves = {
   version: 1;
   moves: UnsentDecisionCardMove[];
   lost?: DecisionCardLost[] | undefined;
+  /** What the person set in cards' own controls and hasn't sent. */
+  filled?: Record<string, DecisionCardFill> | undefined;
 };
 
 /**
@@ -305,6 +375,21 @@ export function decisionCardChoice(
 ): string | null {
   const pick = stack.picks.get(card.id);
   return pick?.revision === card.revision ? pick.choiceId : card.suggestedChoiceId;
+}
+
+/** What the card's own controls say now; null until they are drawn. */
+export function decisionCardFill(
+  card: DecisionCard,
+  stack: Pick<DecisionStackSnapshot, "filled">,
+): DecisionCardFill | null {
+  const fill = stack.filled.get(card.id);
+  return card.html && fill?.revision === card.revision ? fill : null;
+}
+
+/** Whether a yes has to wait: its own HTML isn't drawn yet, or a control in it isn't filled in. */
+export function decisionCardHeldBack(card: DecisionCard, fill: DecisionCardFill | null): boolean {
+  if (!card.html || card.kind === "fyi") return false;
+  return fill === null || (!fill.failed && fill.problem !== null);
 }
 
 /** The answer the person gave last, when the agent has come back with the card since. */
@@ -414,8 +499,12 @@ function sameAnswer(
   move: Extract<DecisionCardMove, { kind: "answer" }>,
 ): boolean {
   if (given.answer !== move.answer || given.choiceId !== (move.choiceId ?? null)) return false;
-  const words = move.text?.trim();
-  if (move.answer === "words") return given.said.trim() === words;
+  const words = [move.answer === "words" ? "" : move.fieldsSaid, move.text?.trim()]
+    .filter(Boolean)
+    .join("\n\n");
+  if (move.answer === "words") {
+    return given.said.trim() === [words, move.fieldsSaid].filter(Boolean).join("\n\n");
+  }
   return words ? given.said.endsWith(`\n\n${words}`) : !given.said.includes("\n\n");
 }
 
@@ -447,8 +536,21 @@ export class DecisionStackStore {
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
   private tries = new Map<string, number>();
   private picks: ReadonlyMap<string, DecisionCardPick> = new Map();
+  private filled: ReadonlyMap<string, DecisionCardFill>;
   /** The card the person is speaking on, as it was when they began. */
-  private speech: { card: DecisionCard; send: boolean } | null = null;
+  private speech: {
+    card: DecisionCard;
+    /** They sent it; what the card's controls said then. */
+    send: { fill: DecisionCardFill | null } | null;
+  } | null = null;
+  /** What a card's controls said when the press or swipe on it began. */
+  private pressed: {
+    /** The card as it stood there. */
+    card: DecisionCard;
+    fill: DecisionCardFill | null;
+    until: number;
+    swiping?: boolean;
+  } | null = null;
   /** What the person wrote on a card and has not sent. */
   private drafts: Map<string, string>;
   /** A card an address or a notification named, and the last read that may not have it yet. */
@@ -488,6 +590,7 @@ export class DecisionStackStore {
     const stored = this.readStored();
     this.moves = stored.moves;
     this.lost = stored.lost ?? [];
+    this.filled = new Map(Object.entries(stored.filled ?? {}));
     this.draftsKey = `${DECISION_CARDS_DRAFTS_PREFIX}${options.subjectId}`;
     this.drafts = new Map(Object.entries(this.readDrafts()));
     this.remembered = rememberedDecisionCards(options.storage, options.subjectId);
@@ -558,6 +661,21 @@ export class DecisionStackStore {
       }
     }
     for (const card of this.answered.values()) if (inView(card)) settled.unshift(card);
+    const given = new Map(this.given);
+    for (const each of this.loaded?.answered ?? []) {
+      // What was answered here is already in the list, in the words it was answered with.
+      const here = [...this.answered.values()].some(
+        ({ request, sessionId }) =>
+          sessionId === each.sessionId &&
+          request?.kind === each.kind &&
+          request.sourceKey === each.sourceKey,
+      );
+      const card = answeredCard(each, this.options.subjectId);
+      if (here || !inView(card)) continue;
+      settled.push(card);
+      given.set(card.id, each.answer);
+    }
+    settled.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
     const answeredAt = (card: DecisionCard) => Date.parse(card.answers.at(-1)!.createdAt);
     forYou.sort((a, b) => answeredAt(b) - answeredAt(a));
     away.sort((a, b) => (a.awayUntil ?? "").localeCompare(b.awayUntil ?? ""));
@@ -604,9 +722,10 @@ export class DecisionStackStore {
       undoable: this.undoable(),
       unsent,
       picks: this.picks,
+      filled: this.filled,
       notice: this.notice,
       lost: this.lost,
-      given: this.given,
+      given,
     };
   }
 
@@ -628,11 +747,12 @@ export class DecisionStackStore {
     } catch {
       // Unreadable: nothing is left of it.
     }
-    const { moves, lost } = stored?.version === 1 ? stored : {};
+    const { filled, moves, lost } = stored?.version === 1 ? stored : {};
     return {
       version: 1,
       moves: Array.isArray(moves) ? moves : [],
       lost: Array.isArray(lost) ? lost : [],
+      filled: filled && typeof filled === "object" ? filled : {},
     };
   }
 
@@ -659,8 +779,15 @@ export class DecisionStackStore {
       // What goes out once at most is never written down.
       const moves = changed.moves.filter(({ move }) => !sentOnce(move));
       const lost = (changed.lost ?? []).filter(({ move }) => !sentOnce(move));
-      const stored: StoredMoves = { version: 1, moves, ...(lost.length > 0 ? { lost } : {}) };
-      if (moves.length + lost.length === 0) storage.removeItem(this.storageKey);
+      const filled = changed.filled ?? {};
+      const fills = Object.keys(filled).length;
+      const stored: StoredMoves = {
+        version: 1,
+        moves,
+        ...(lost.length > 0 ? { lost } : {}),
+        ...(fills > 0 ? { filled } : {}),
+      };
+      if (moves.length + lost.length + fills === 0) storage.removeItem(this.storageKey);
       else storage.setItem(this.storageKey, JSON.stringify(stored));
       this.storing = true;
     } catch {
@@ -723,13 +850,17 @@ export class DecisionStackStore {
     this.readAgain = false;
     const read = ++this.reads;
     try {
-      const { enabled, cards } = await this.options.client.listDecisionCards({
+      const { answered, cards, enabled } = await this.options.client.listDecisionCards({
         requests: true,
       });
       if (this.outdated(read)) return;
       const shown = this.getSnapshot().current;
       const before = this.loaded;
-      this.loaded = { enabled: enabled === true, cards: Array.isArray(cards) ? cards : [] };
+      this.loaded = {
+        enabled: enabled === true,
+        cards: Array.isArray(cards) ? cards : [],
+        answered: answered ?? [],
+      };
       this.remember(this.loaded.enabled);
       this.error = null;
       this.noteRequests(this.loaded.cards);
@@ -741,7 +872,7 @@ export class DecisionStackStore {
       if (this.outdated(read)) return;
       // A server from before decision cards has none.
       if (error instanceof OpenGeniApiError && error.status === 404) {
-        this.loaded = { enabled: false, cards: [] };
+        this.loaded = { enabled: false, cards: [], answered: [] };
         this.remember(false);
         this.error = null;
       } else this.error = error;
@@ -892,14 +1023,70 @@ export class DecisionStackStore {
     this.changed();
   };
 
+  /**
+   * What the controls in the card's own HTML say now; null when it couldn't be
+   * drawn. What the person set is kept on the device until the card is finished,
+   * also when it couldn't be drawn this time.
+   */
+  fill = (card: DecisionCard, said: DecisionCardFilled | null): void => {
+    const known = decisionCardFill(card, { filled: this.filled });
+    // Drawn again, it has what the person had set, so it is still theirs.
+    const edited = known?.edited === true || said?.edited === true;
+    const now: DecisionCardFill = {
+      ...(said ?? known ?? { fields: {}, said: "", lines: [], problem: null }),
+      edited,
+      failed: said === null,
+      revision: card.revision,
+    };
+    if (JSON.stringify(known) === JSON.stringify(now)) return;
+    this.filled = new Map(this.filled).set(card.id, now);
+    if (edited && said) {
+      this.write((stored) => ({ ...stored, filled: { ...stored.filled, [card.id]: now } }));
+    }
+    this.changed();
+  };
+
+  /**
+   * The person's press or swipe on this card begins. The card and what its controls
+   * say now is what they read, so that is what they answer, also when the press itself
+   * makes the page change them. Null for a key, which acts at once.
+   */
+  press = (card: DecisionCard | null): void => {
+    this.pressed = card && { card, fill: this.fillNow(card), until: Infinity };
+  };
+
+  /** Their finger is up; what it did comes right after. */
+  release = (): void => {
+    if (this.pressed) this.pressed.until = Date.now() + PRESS_LASTS_MS;
+  };
+
+  /** A phone calls the press off when it becomes a swipe, which can last longer. */
+  swiping = (on: boolean): void => {
+    if (!this.pressed) return;
+    this.pressed.swiping = on;
+    if (!on) this.release();
+  };
+
+  private fillNow(card: DecisionCard): DecisionCardFill | null {
+    return decisionCardFill(card, { filled: this.filled });
+  }
+
+  /** The card and what its controls said when the person last looked before acting. */
+  private inView(card: DecisionCard): { card: DecisionCard; fill: DecisionCardFill | null } {
+    const { pressed } = this;
+    return pressed?.card.id === card.id && (pressed.swiping || Date.now() <= pressed.until)
+      ? pressed
+      : { card, fill: this.fillNow(card) };
+  }
+
   /** The person starts speaking an answer to this card. */
   speak = (card: DecisionCard): void => {
-    this.speech = { card, send: false };
+    this.speech = { card, send: null };
   };
 
   /** What they are saying goes out once it is written down. */
   sendSpeech = (): void => {
-    if (this.speech) this.speech.send = true;
+    if (this.speech) this.speech.send = { fill: this.inView(this.speech.card).fill };
   };
 
   /** They left it, or threw it away: what is still written down stays on the card. */
@@ -915,6 +1102,11 @@ export class DecisionStackStore {
     const { speech } = this;
     if (!speech?.send || speech.card.id !== cardId) return null;
     this.speech = null;
+    this.pressed = {
+      card: speech.card,
+      fill: speech.send.fill,
+      until: Date.now() + PRESS_LASTS_MS,
+    };
     return speech.card;
   };
 
@@ -922,17 +1114,30 @@ export class DecisionStackStore {
    * Answer a card or put it away. It leaves the stack at once and is sent when
    * the time to undo it has passed; the one before it is sent now.
    *
-   * `card` is the version the person had in front of them. When the agent has
-   * changed it since, nothing is sent: what they wrote stays on the card, they
+   * `on` is the version the person had in front of them, or the one they pressed
+   * just before. When the agent has changed it since, nothing is sent: what they wrote stays on the card, they
    * are told, and this returns false.
    *
    * What they had written on the card goes along with a button, so nobody says
-   * yes to something with a condition that the agent never gets.
+   * yes to something with a condition that the agent never gets. So does what
+   * the card's own controls say: always with a yes, and with their own words when
+   * they changed something. A no takes nothing along.
    */
-  move = (card: DecisionCard, given: DecisionCardMove): boolean => {
-    const written = this.draft(card.id).trim();
-    const move =
-      given.kind === "answer" && !given.text && written ? { ...given, text: written } : given;
+  move = (on: DecisionCard, given: DecisionCardMove): boolean => {
+    const written = this.draft(on.id).trim();
+    // The agent may have changed the card while it was pressed.
+    const { card, fill } = this.inView(on);
+    this.pressed = null;
+    let move = given;
+    if (move.kind === "answer") {
+      const yes = move.answer === "yes" || move.answer === "choice";
+      if (yes && decisionCardHeldBack(card, fill)) return false;
+      if (!move.text && written) move = { ...move, text: written };
+      if (fill && !fill.failed && (yes || (move.answer === "words" && fill.edited))) {
+        const { fields, said } = fill;
+        if (Object.keys(fields).length > 0) move = { ...move, fields, fieldsSaid: said };
+      }
+    }
     const known = this.loaded?.cards.find((each) => each.id === card.id);
     if (known && !sameVersion(known, card)) {
       if (wordsOf(move)) this.setDraft(card.id, wordsOf(move));
@@ -1133,7 +1338,7 @@ export class DecisionStackStore {
     }
   }
 
-  /** Words on a card that no longer waits for an answer have nowhere to go. */
+  /** Words on a card that no longer waits for an answer have nowhere to go, nor has what was set on it. */
   private forgetOldDrafts(): void {
     if (!this.loaded?.enabled) return;
     const open = new Set(
@@ -1142,6 +1347,15 @@ export class DecisionStackStore {
       ),
     );
     for (const cardId of this.drafts.keys()) if (!open.has(cardId)) this.setDraft(cardId, "");
+    const done = [...this.filled.keys()].filter((cardId) => !open.has(cardId));
+    if (done.length === 0) return;
+    const rest = (fills: Iterable<[string, DecisionCardFill]>) =>
+      [...fills].filter(([cardId]) => !done.includes(cardId));
+    this.filled = new Map(rest(this.filled));
+    this.write((stored) => ({
+      ...stored,
+      filled: Object.fromEntries(rest(Object.entries(stored.filled ?? {}))),
+    }));
   }
 
   dismissNotice = (): void => {
@@ -1179,9 +1393,9 @@ export class DecisionStackStore {
     this.reads += 1;
     // Before the first read there is no stack to put it in; that read brings it.
     if (!this.loaded) return;
-    const { enabled, cards } = this.loaded;
+    const { cards } = this.loaded;
     this.loaded = {
-      enabled,
+      ...this.loaded,
       cards: cards.some((each) => each.id === card.id)
         ? cards.map((each) => (each.id === card.id ? card : each))
         : [...cards, card],
@@ -1229,6 +1443,8 @@ export class DecisionStackStore {
               answer: move.answer,
               ...(move.choiceId === undefined ? {} : { choiceId: move.choiceId }),
               ...(move.text ? { text: move.text } : {}),
+              ...(move.fields ? { fields: move.fields } : {}),
+              ...(move.fieldsSaid ? { fieldsSaid: move.fieldsSaid } : {}),
               ...(move.dictationRecordingIds?.length
                 ? { dictationRecordingIds: move.dictationRecordingIds }
                 : {}),
@@ -1583,11 +1799,17 @@ export function decisionCardPriorityWords(priority: DecisionCardPriority, t: Ope
   return t(PRIORITY_WORDS[priority]);
 }
 
-/** The way to say yes to a card: its button and what it sends. Null while a choice is missing. */
+/**
+ * The way to say yes to a card: its button and what it sends. The move is null
+ * while a choice is missing, and on a card that only words can answer
+ * (`wordsOnly`), which has no such button.
+ */
 export function decisionCardYes(
   card: DecisionCardAsked,
   choiceId: string | null,
   t: OpenGeniText,
+  /** Its own controls hold a yes back ({@link decisionCardHeldBack}). */
+  heldBack = false,
 ): { label: string; move: DecisionCardMove | null } {
   if (card.kind === "fyi") {
     return {
@@ -1595,14 +1817,15 @@ export function decisionCardYes(
       move: { kind: "answer", answer: "seen" },
     };
   }
+  if (card.wordsOnly) return { label: "", move: null };
   if (card.choices.length === 0) {
-    return { label: card.yesLabel, move: { kind: "answer", answer: "yes" } };
+    return { label: card.yesLabel, move: heldBack ? null : { kind: "answer", answer: "yes" } };
   }
   const choice = card.choices.find((each) => each.id === (choiceId ?? card.suggestedChoiceId));
   return choice
     ? {
         label: t("decisionCards.pickLabel", { label: choice.label }),
-        move: { kind: "answer", answer: "choice", choiceId: choice.id },
+        move: heldBack ? null : { kind: "answer", answer: "choice", choiceId: choice.id },
       }
     : { label: t("decisionCards.noAnswerYet"), move: null };
 }
@@ -1639,12 +1862,13 @@ export function decisionCardMoveWords(
   if (move.kind === "away") {
     return t("decisionCards.bringItBackWhen", { when: decisionCardWhen(new Date(move.until), t) });
   }
+  const said = [move.fieldsSaid, move.text].filter(Boolean).join(". ");
   if (move.answer === "words") return move.text ?? "";
   const button =
     move.answer === "no"
       ? (card.noLabel ?? t("decisionCards.no"))
       : decisionCardYes(card, move.choiceId ?? null, t).label;
-  return buttonAndWords(button, move.text ?? "", t);
+  return buttonAndWords(button, said, t);
 }
 
 /** "Merge. Only after the backup is done": the button, then what they added. */
@@ -1658,7 +1882,8 @@ function buttonAndWords(button: string, words: string, t: OpenGeniText): string 
 function saidWords(given: Pick<DecisionCardAnswer, "answer" | "said">, t: OpenGeniText): string {
   const end = given.said.indexOf("\n\n");
   if (end < 0 || given.answer === "words" || given.answer === "seen") return given.said;
-  return buttonAndWords(given.said.slice(0, end), given.said.slice(end + 2), t);
+  const words = given.said.slice(end + 2).replaceAll("\n\n", ". ");
+  return buttonAndWords(given.said.slice(0, end), words, t);
 }
 
 /** Which way a card leaves: yes right, no left, words up, and put away down. */
@@ -1698,15 +1923,17 @@ export function decisionCardSwipeAnswer(dx: number, speed: number): "right" | "l
 /** What fits on the one line under the cards. */
 const HINT_FITS = 52;
 
-/** Told until the first swipe: what each way does on this card. Empty while a choice is missing. */
+/** Told until the first swipe: what each way does on this card. Empty when nothing answers. */
 export function decisionCardSwipeHint(
   card: DecisionCard,
   choiceId: string | null,
   t: OpenGeniText,
+  heldBack = false,
 ): string {
-  const { label: yes, move } = decisionCardYes(card, choiceId, t);
-  if (!move) return "";
+  const { label: yes, move } = decisionCardYes(card, choiceId, t, heldBack);
   const no = decisionCardNo(card);
+  if (card.wordsOnly && no) return t("decisionCards.swipeHintNo", { no: no.label });
+  if (!move) return "";
   if (!no) return t("decisionCards.swipeHintYes", { yes });
   const hint = t("decisionCards.swipeHint", { yes, no: no.label });
   return hint.length > HINT_FITS ? t("decisionCards.swipeHintShort") : hint;
