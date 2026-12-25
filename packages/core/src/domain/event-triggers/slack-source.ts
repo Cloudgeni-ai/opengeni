@@ -20,7 +20,11 @@ import { errorMessage } from "@opengeni/contracts/values";
 import { HTTPException } from "hono/http-exception";
 import { bodyDigestDedupe, readDelivery, sha256Hex } from "./delivery-intake";
 import { eventMatchesTrigger } from "./matching";
-import { slackReactionChannelId, withSlackChannelType, type SlackChannelType } from "./slack-events";
+import {
+  slackReactionChannelId,
+  withSlackChannelType,
+  type SlackChannelType,
+} from "./slack-events";
 
 /**
  * The Slack source: the Slack app's event callbacks, for a workspace the
