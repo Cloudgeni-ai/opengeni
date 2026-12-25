@@ -95,12 +95,11 @@ function recordingObservability() {
 }
 
 /**
- * How long this machine keeps a 10 ms timer and one trivial commit waiting,
+ * How long this machine keeps a 10 ms timer and one trivial query waiting,
  * sampled until `stop`, which returns the slowest sample in milliseconds. A
- * wake-up is a timer and a claim that commits too, so its lateness is judged
- * against this and not against a fixed time a busy runner exceeds. It has to
- * write: a commit waits for the write-ahead log to reach the disk, which on a
- * shared runner can take hundreds of milliseconds while reads stay fast.
+ * wake-up is a timer and queries too, so its lateness is judged against this
+ * and not against a fixed time a busy runner exceeds. It does not see a slow
+ * commit: `timedDatabase` does.
  */
 function measureStalls(db: OrchestratorTestDatabase["db"]): { stop: () => Promise<number> } {
   const stopped = new AbortController();
@@ -109,7 +108,7 @@ function measureStalls(db: OrchestratorTestDatabase["db"]): { stop: () => Promis
     while (!stopped.signal.aborted) {
       const startedAt = performance.now();
       await Bun.sleep(10);
-      await db.execute(sql`select pg_logical_emit_message(true, 'measure-stalls', '')`);
+      await db.execute(sql`select 1`);
       slowest = Math.max(slowest, performance.now() - startedAt - 10);
     }
     return slowest;
@@ -119,6 +118,35 @@ function measureStalls(db: OrchestratorTestDatabase["db"]): { stop: () => Promis
       stopped.abort();
       return await sampling;
     },
+  };
+}
+
+/**
+ * The database, and the slowest statement run through it so far. A claim ends
+ * when its commit has reached the disk, which on a shared runner now and then
+ * takes hundreds of milliseconds while reads stay fast. A process runs one
+ * claim at a time, so a timer that falls due meanwhile waits that long, and
+ * only that long. Measured on the worker's own statements: a commit that was
+ * slow for someone else excuses nothing.
+ */
+function timedDatabase(db: OrchestratorTestDatabase["db"]) {
+  let slowest = 0;
+  return {
+    db: new Proxy(db, {
+      get(target, property, receiver) {
+        const value = Reflect.get(target, property, receiver);
+        if (property !== "execute") return value;
+        return async (query: never) => {
+          const startedAt = performance.now();
+          try {
+            return await (value as (query: never) => Promise<unknown>).call(target, query);
+          } finally {
+            slowest = Math.max(slowest, performance.now() - startedAt);
+          }
+        };
+      },
+    }),
+    slowestMs: () => slowest,
   };
 }
 
@@ -649,6 +677,7 @@ describe("Postgres orchestrator", () => {
       const deadlines = new Map<string, number>();
       const expiries = new Map<string, number>();
       const { observability, stages } = recordingObservability();
+      const timed = timedDatabase(database.db);
       const worker = postgresTestWorker(
         database,
         taskQueue,
@@ -669,7 +698,7 @@ describe("Postgres orchestrator", () => {
           },
           runAgentTurn: async () => ({ status: "unclaimed", reason: "no-work" }),
         },
-        { parkAfterMs: 500, claimPollMs: 1_000, observability },
+        { parkAfterMs: 500, claimPollMs: 1_000, db: timed.db, observability },
       );
       const run = worker.run();
       const stalls = measureStalls(database.db);
@@ -689,6 +718,7 @@ describe("Postgres orchestrator", () => {
         }
         await Promise.all(handles.map((handle) => handle.result()));
         const slowest = Math.round(await stalls.stop());
+        const statement = Math.round(timed.slowestMs());
         const late = [...deadlines].map(([sessionId, at]) => expiries.get(sessionId)! - at);
         const timers = stages
           .filter((entry) => entry.stage === "timer_lateness")
@@ -696,13 +726,14 @@ describe("Postgres orchestrator", () => {
           .sort((a, b) => a - b);
         const p95 = timers[Math.ceil(0.95 * timers.length) - 1]!;
         console.log(
-          `timer_lateness ms p50 ${timers[Math.floor(timers.length / 2)]} p95 ${p95} max ${timers.at(-1)}; expiry after deadline ms max ${Math.max(...late)}; slowest stall ${slowest} ms`,
+          `timer_lateness ms p50 ${timers[Math.floor(timers.length / 2)]} p95 ${p95} max ${timers.at(-1)}; expiry after deadline ms max ${Math.max(...late)}; slowest stall ${slowest} ms, slowest statement ${statement} ms`,
         );
         expect(timers.length).toBeGreaterThanOrEqual(deadlines.size);
         // Left to the next claim poll a timer is up to 1.2 s late.
-        expect(p95).toBeLessThan(200 + 3 * slowest);
+        expect(p95).toBeLessThan(200 + 3 * slowest + statement);
         expect(Math.min(...late)).toBeGreaterThanOrEqual(-50);
-        expect(Math.max(...late)).toBeLessThan(400 + 3 * slowest);
+        // The claim before it, and then its own claim's commit.
+        expect(Math.max(...late)).toBeLessThan(400 + 3 * slowest + 2 * statement);
       } finally {
         await stalls.stop();
         worker.shutdown();
@@ -726,8 +757,9 @@ describe("Postgres orchestrator", () => {
       const dialect = (
         database.db as unknown as { dialect: { sqlToQuery(query: unknown): { sql: string } } }
       ).dialect;
+      const timed = timedDatabase(database.db);
       let held = 0;
-      const slowCommits = new Proxy(database.db, {
+      const slowCommits = new Proxy(timed.db, {
         get(target, property, receiver) {
           const value = Reflect.get(target, property, receiver);
           if (property !== "execute") return value;
@@ -802,7 +834,7 @@ describe("Postgres orchestrator", () => {
         expect(timers.length).toBe(2);
         // Counted from the late answer, the second one was heldMs late.
         expect(Math.max(...timers.map((entry) => entry.seconds * 1_000))).toBeLessThan(
-          200 + 3 * slowest,
+          200 + 3 * slowest + timed.slowestMs(),
         );
       } finally {
         setDeadlines();
