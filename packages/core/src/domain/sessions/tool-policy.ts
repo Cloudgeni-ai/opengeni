@@ -1,6 +1,7 @@
 import {
   type Settings,
   allowedFirstPartyMcpToolsForSession,
+  defaultFirstPartyMcpToolsForSession,
   resolveFirstPartyMcpToolPolicy,
   resolveSessionFirstPartyMcpTools,
 } from "@opengeni/config";
@@ -61,6 +62,7 @@ import {
   withWorkspaceDefaultMcpTools,
 } from "../resources";
 import {
+  connectorEditFirstPartyAdditions,
   effectiveFirstPartyMcpToolCeiling,
   requireDeploymentFirstPartyMcpTools,
   withFirstPartyTools,
@@ -209,6 +211,22 @@ export function toolPolicyAuditSnapshot(
       allToolRefs.length > toolRefs.length ||
       (policy.excludedMcpServerIds?.length ?? 0) > maxToolPolicyAuditRefs,
   };
+}
+
+/**
+ * Whether an explicit selection names other connectors than the chat uses now.
+ * While a chat follows the connector defaults, clients rebuild their refs from
+ * ids, so only the ids tell; an explicit chat's refs are compared exactly.
+ */
+function connectorSelectionChanged(
+  session: Session,
+  requested: ToolRef[],
+  current: ToolRef[],
+): boolean {
+  const key = (tool: ToolRef) =>
+    session.toolPolicy.mode === "workspace_default" ? `${tool.kind}:${tool.id}` : stableJson(tool);
+  const keys = (tools: ToolRef[]) => [...new Set(tools.map(key))].sort();
+  return stableJson(keys(requested)) !== stableJson(keys(current));
 }
 
 /** Exact parent authority shared by tool-policy and agent-configuration writes. */
@@ -445,11 +463,10 @@ export async function updateSessionToolPolicy(
     ),
     runtimeSettings,
   );
-  const workspaceDefaultFirstPartyTools = [
-    ...(workspaceSessionToolDefaults?.firstPartyMcpTools?.filter((tool) =>
-      deploymentFirstPartyMcpToolPolicy.allowed.includes(tool),
-    ) ?? deploymentFirstPartyMcpToolPolicy.default),
-  ];
+  const workspaceDefaultFirstPartyTools = defaultFirstPartyMcpToolsForSession(
+    deps.settings,
+    workspaceSessionToolDefaults?.firstPartyMcpTools,
+  );
   const events = await appendSessionEventsWithLockedSessionUpdate(
     deps.db,
     grant.workspaceId,
@@ -468,6 +485,25 @@ export async function updateSessionToolPolicy(
       const sessionFirstPartyAdditions = session.toolPolicy.firstPartyAdditions?.length
         ? { firstPartyAdditions: [...session.toolPolicy.firstPartyAdditions] }
         : {};
+      // A connector edit on a chat that follows the built-in defaults: null
+      // when this isn't one, else the tools the connector itself brings.
+      const connectorAdditions =
+        explicitRequest && session.toolPolicy.firstPartyMode === "workspace_default"
+          ? connectorEditFirstPartyAdditions({
+              shown: allowedFirstPartyMcpToolsForSession(deps.settings, session.firstPartyMcpTools),
+              requested: explicitRequestedFirstPartyTools!,
+              connectorsChanged: connectorSelectionChanged(
+                session,
+                explicitRequestedTools!,
+                sessionToolPolicyCeiling(
+                  session,
+                  deps.settings,
+                  runtimeSettings,
+                  workspaceSessionToolDefaults,
+                ).tools,
+              ),
+            })
+          : null;
       if (session.parentSessionId) {
         const parent = await context.getLockedSession(session.parentSessionId);
         if (!parent) {
@@ -516,9 +552,9 @@ export async function updateSessionToolPolicy(
             "session tools may only narrow the parent session tool policy",
           );
           const parentFirstPartySet = new Set(parentFirstPartyMcpTools);
-          const widenedFirstPartyTool = explicitRequestedFirstPartyTools!.find(
-            (tool) => !parentFirstPartySet.has(tool),
-          );
+          const widenedFirstPartyTool = (
+            connectorAdditions ?? explicitRequestedFirstPartyTools!
+          ).find((tool) => !parentFirstPartySet.has(tool));
           if (widenedFirstPartyTool) {
             throw new HTTPException(403, {
               message: `session first-party tools may only narrow the parent policy: ${widenedFirstPartyTool}`,
@@ -572,6 +608,18 @@ export async function updateSessionToolPolicy(
           nextPolicy.firstPartyMode = session.toolPolicy.firstPartyMode;
         }
       }
+      if (connectorAdditions) {
+        // Changing connectors leaves the built-in tools alone: the chat keeps
+        // following the defaults, plus the tools its own connectors brought.
+        nextFirstPartyMcpTools = [
+          ...new Set([...session.firstPartyMcpTools, ...connectorAdditions]),
+        ];
+        nextPolicy = {
+          ...nextPolicy,
+          ...sessionFirstPartyAdditions,
+          firstPartyMode: "workspace_default",
+        };
+      }
       if (!connectorOnlyEdit) {
         nextTools = withoutExcludedMcpServers(nextTools, nextPolicy.excludedMcpServerIds);
       }
@@ -592,6 +640,20 @@ export async function updateSessionToolPolicy(
         nextFirstPartyMcpTools = clamped.firstPartyMcpTools;
         nextTools = clamped.tools;
         nextPolicy = clamped.toolPolicy;
+      }
+      const keptConnectorAdditions = connectorAdditions?.filter((tool) =>
+        nextFirstPartyMcpTools.includes(tool),
+      );
+      if (keptConnectorAdditions?.length) {
+        nextPolicy = {
+          ...nextPolicy,
+          firstPartyAdditions: [
+            ...new Set([
+              ...(session.toolPolicy.firstPartyAdditions ?? []),
+              ...keptConnectorAdditions,
+            ]),
+          ],
+        };
       }
       if (agentAttemptCaller && !session.parentSessionId) {
         if (
@@ -653,7 +715,7 @@ export async function updateSessionToolPolicy(
           resolveSessionFirstPartyMcpTools(deps.settings, session, workspace.settings),
           deploymentFirstPartyMcpToolPolicy,
         );
-        const widenedFirstPartyTool = nextFirstPartyMcpTools.find(
+        const widenedFirstPartyTool = (keptConnectorAdditions ?? nextFirstPartyMcpTools).find(
           (tool) => !currentFirstPartyCeiling.has(tool),
         );
         if (widenedFirstPartyTool) {

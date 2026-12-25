@@ -100,6 +100,20 @@ export function allowedFirstPartyMcpToolsForSession(
   return [...tools].filter((tool) => allowed.has(tool) && !isSetupChatFirstPartyMcpTool(tool));
 }
 
+/**
+ * The built-in tools a chat gets from the workspace's saved defaults, or the
+ * deployment's without any. Old names in a saved list become today's before
+ * the ceiling applies, exactly as when a turn reads that list.
+ */
+export function defaultFirstPartyMcpToolsForSession(
+  settings: FirstPartyMcpToolPolicySettings,
+  workspaceDefaults: readonly FirstPartyMcpToolNameType[] | null | undefined,
+): FirstPartyMcpToolNameType[] {
+  return workspaceDefaults
+    ? allowedFirstPartyMcpToolsForSession(settings, workspaceDefaults)
+    : resolveFirstPartyMcpToolPolicy(settings).default;
+}
+
 /** Resolve durable selection intent before freezing a new attempt's catalog. */
 export function resolveSessionFirstPartyMcpTools(
   settings: FirstPartyMcpToolPolicySettings,
