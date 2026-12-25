@@ -37317,6 +37317,7 @@
         "$.agentRule": "ref(ToolReviewAgentRule)?",
         "$.approveLabel": "string!",
         "$.approveLabelCode": "enum?=[\"\\\"allow\\\"\",\"\\\"approve_action\\\"\"]",
+        "$.approveOnCard": "boolean?",
         "$.approvedBy": "enum?=[\"\\\"account_owner\\\"\",\"\\\"you\\\"\"]",
         "$.availableActions": "array!",
         "$.availableActions[]": "enum=[\"\\\"approve\\\"\",\"\\\"reject\\\"\"]",

@@ -26,6 +26,7 @@ import {
   TOOL_REVIEW_CHANGED,
   type ToolReviewChange,
 } from "@opengeni/contracts";
+import { approvalNeedsCard } from "@opengeni/contracts/tool-review-reach";
 import {
   appActionCallPathIds,
   appActionChangeKind,
@@ -551,11 +552,27 @@ export async function getToolActionReview(
     toolReviewChangedSinceRequested(body, before, waiting ? live?.revision : undefined);
   // Names of affected people and events follow the same rule: anyone else, and
   // a view without a person, gets the shared wording ("3 guests").
-  const reviewFields = toolReviewFields(
-    args,
-    toolReviewContextForViewer(context, readsAsConnection),
-    request.toolName,
-  );
+  const viewerContext = toolReviewContextForViewer(context, readsAsConnection);
+  const reviewFields = toolReviewFields(args, viewerContext, request.toolName);
+  // Read from the whole call: the inbox and a notification see only its rows.
+  const approveOnCard =
+    waiting &&
+    !appAction &&
+    approvalNeedsCard({
+      toolName: request.toolName,
+      args: parsed,
+      shown: reviewFields.fields,
+      all:
+        reviewFields.moreFields > 0
+          ? toolReviewFields(args, viewerContext, request.toolName, Infinity).fields
+          : reviewFields.fields,
+      email: context?.email !== undefined,
+      event: context?.event !== undefined,
+      gmail: context?.kind === "gmail",
+      ...(readsAsConnection && before
+        ? { changes: computed, current: Object.keys(before.values) }
+        : {}),
+    });
   // Only a viewer who could approve is asked for the provider's access. Access
   // allowed since the action was saved is not asked for again while it waits.
   // It stays after the decision, and always without a viewer, so a surface
@@ -636,6 +653,7 @@ export async function getToolActionReview(
     detailsAvailable: args !== null,
     ...(editable ? { editable } : {}),
     ...(request.approvedEdits ? { edited: true } : {}),
+    ...(approveOnCard ? { approveOnCard: true } : {}),
   });
 }
 

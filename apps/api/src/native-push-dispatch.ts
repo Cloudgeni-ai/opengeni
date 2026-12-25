@@ -14,6 +14,7 @@ import {
   pruneNativePushDeliveries,
   QUEUE_DUE_WAKE_TRIGGERS,
   requestAlertStands,
+  requestStillWaits,
   sessionListChangesFor,
   settleNativePushDelivery,
   type ClaimedNativePushDelivery,
@@ -38,7 +39,11 @@ const SEND_LEASE_MARGIN_MS = 10_000;
 /** The longest one provider request (or FCM token exchange) may take. */
 const PROVIDER_REQUEST_MS = 10_000;
 const MAX_ATTEMPTS = 6;
-/** The longest an approval push waits to learn whether it may offer Approve. */
+/**
+ * The longest a question's or approval's push waits for each thing it checks:
+ * whether it may alert, whether it is already answered, and whether it may
+ * offer Approve. At most two of them run into it, well within the send's lease.
+ */
 const APPROVE_CHECK_MS = 3_000;
 /** Settled deliveries are pruned about every ten minutes. */
 const PRUNE_EVERY_MS = 600_000;
@@ -48,6 +53,22 @@ export const REPLY_ALREADY_READ = "Not sent: the reply was already read";
 export const CARD_ALERT_GONE = "Not sent: the card no longer needs them";
 /** How a push about a question or approval that waits quietly in the stack is settled. */
 export const REQUEST_WAITS_QUIETLY = "Not sent: it waits in the stack without a sound";
+
+/** How a push about a request that was answered while it waited to be checked is settled. */
+export const REQUEST_ALREADY_ANSWERED = "Not sent: it was already answered";
+/** Pushes held back on purpose, which are no failure to warn about. */
+const HELD_BACK = new Set([CARD_ALERT_GONE, REQUEST_WAITS_QUIETLY, REQUEST_ALREADY_ANSWERED]);
+
+/** What `work` gives, or `late` when it takes longer than this. */
+async function withinMs<T, L>(work: Promise<T>, limitMs: number, late: L): Promise<T | L> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return await Promise.race([
+    work,
+    new Promise<L>((resolve) => {
+      timer = setTimeout(() => resolve(late), limitMs);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
 
 export type NativePushSendResult = { outcome: NativePushOutcome; error?: string };
 
@@ -195,7 +216,7 @@ function replyReadCheck(db: Database): (delivery: ClaimedNativePushDelivery) => 
  */
 function approveOnCardMark(
   db: Database,
-  limitMs = APPROVE_CHECK_MS,
+  limitMs: number,
 ): (delivery: ClaimedNativePushDelivery) => Promise<ClaimedNativePushDelivery> {
   const checks = new Map<string, Promise<boolean>>();
   return async (delivery) => {
@@ -203,6 +224,7 @@ function approveOnCardMark(
     if (
       delivery.platform !== "ios" ||
       payload.eventType !== "session.requiresAction" ||
+      (payload as NativePushPayload).approveOnCard ||
       // An MCP server's question offers no action in any case.
       payload.serverQuestionKind
     ) {
@@ -211,13 +233,11 @@ function approveOnCardMark(
     const key = `${payload.workspaceId}:${payload.subjectId}:${payload.sessionId}:${payload.sequence}`;
     let check = checks.get(key);
     if (!check) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      check = Promise.race([
+      check = withinMs(
         everyApprovalApprovableUnseen(db, payload).catch(() => false),
-        new Promise<boolean>((resolve) => {
-          timer = setTimeout(() => resolve(false), limitMs);
-        }),
-      ]).finally(() => clearTimeout(timer));
+        limitMs,
+        false,
+      );
       checks.set(key, check);
     }
     if (await check) return delivery;
@@ -253,33 +273,56 @@ async function everyApprovalApprovableUnseen(
  * push is checked against the card's alert at the last moment, as its person: a
  * deleted chat, or someone who left the workspace, leaves its push queued. A
  * check that fails throws, so the push waits instead of showing what it may not.
+ *
+ * A question's or approval's push that can't be checked in time still goes out,
+ * marked so it offers no Approve. One more short look keeps it back when the
+ * request was answered meanwhile. If that fails too, it goes out: a tap opens
+ * the chat, which shows the request as it stands.
  */
-async function decisionCardPushRefusal(
+async function decisionCardPushCheck(
   db: Database,
-  { payload }: ClaimedNativePushDelivery,
-): Promise<string | null> {
+  delivery: ClaimedNativePushDelivery,
+  limitMs: number,
+): Promise<{ refusal: string } | { delivery: ClaimedNativePushDelivery }> {
+  const { payload } = delivery;
   if (
     !payload.cardId &&
     (payload.rule === "needs_input" || payload.eventType === "session.notification.posted")
   ) {
-    if (!payload.sessionId || typeof payload.sequence !== "number") return null;
-    const stands = await requestAlertStands(db, {
+    if (!payload.sessionId || typeof payload.sequence !== "number") return { delivery };
+    const request = {
       workspaceId: payload.workspaceId,
       subjectId: payload.subjectId,
       sessionId: payload.sessionId,
       sequence: payload.sequence,
+    };
+    const stands = await withinMs(
       // One alert too many beats a question nobody hears of.
-    }).catch(() => true);
-    return stands ? null : REQUEST_WAITS_QUIETLY;
+      requestAlertStands(db, request).catch(() => true),
+      limitMs,
+      "late" as const,
+    );
+    if (stands !== "late") return stands ? { delivery } : { refusal: REQUEST_WAITS_QUIETLY };
+    const waits = await withinMs(
+      requestStillWaits(db, request).catch(() => true),
+      limitMs,
+      true,
+    );
+    if (!waits) return { refusal: REQUEST_ALREADY_ANSWERED };
+    const marked: NativePushPayload =
+      payload.eventType === "session.requiresAction"
+        ? { ...payload, approveOnCard: true }
+        : payload;
+    return { delivery: { ...delivery, payload: marked } };
   }
-  if (!payload.cardId || !payload.cardAlertKey) return null;
+  if (!payload.cardId || !payload.cardAlertKey) return { delivery };
   const stands = await decisionCardAlertStands(db, {
     workspaceId: payload.workspaceId,
     subjectId: payload.subjectId,
     cardId: payload.cardId,
     alertKey: payload.cardAlertKey,
   });
-  return stands ? null : CARD_ALERT_GONE;
+  return stands ? { delivery } : { refusal: CARD_ALERT_GONE };
 }
 
 export type NativePushDispatchDeps = {
@@ -287,7 +330,7 @@ export type NativePushDispatchDeps = {
   settings: Settings;
   observability?: Pick<Observability, "info" | "warn" | "error">;
   senders?: Partial<Record<"ios" | "android", NativePushSender>>;
-  /** Overrides how long an approval push waits for its approvals; tests shorten it. */
+  /** Overrides how long a push waits for each check of its request; tests shorten it. */
   approveCheckMs?: number;
 };
 
@@ -838,7 +881,8 @@ export async function drainNativePushDeliveries(deps: NativePushDispatchDeps): P
     deps.settings.webBaseUrl ?? deps.settings.publicBaseUrl,
   );
   const alreadyRead = replyReadCheck(deps.db);
-  const markApproveOnCard = approveOnCardMark(deps.db, deps.approveCheckMs);
+  const checkMs = deps.approveCheckMs ?? APPROVE_CHECK_MS;
+  const markApproveOnCard = approveOnCardMark(deps.db, checkMs);
   let delivered = 0;
   const retryAts = new Set<number>();
   await Promise.all(
@@ -862,10 +906,10 @@ export async function drainNativePushDeliveries(deps: NativePushDispatchDeps): P
         if (rangOut) {
           return { outcome: "failed", error: "The call stopped ringing before it could be sent" };
         }
-        const refusal = await decisionCardPushRefusal(deps.db, delivery);
-        if (refusal) return { outcome: "failed", error: refusal };
+        const checked = await decisionCardPushCheck(deps.db, delivery, checkMs);
+        if ("refusal" in checked) return { outcome: "failed", error: checked.refusal };
         return sender
-          ? await sender(await markApproveOnCard(delivery), { deadline })
+          ? await sender(await markApproveOnCard(checked.delivery), { deadline })
           : { outcome: "failed", error: `No ${delivery.platform} push credentials configured` };
       };
       const result = await send().catch((error: unknown) => ({
@@ -875,7 +919,7 @@ export async function drainNativePushDeliveries(deps: NativePushDispatchDeps): P
       const outcome =
         result.outcome === "retry" && delivery.attempts >= MAX_ATTEMPTS ? "failed" : result.outcome;
       if (outcome === "delivered") delivered += 1;
-      else if (result.error !== CARD_ALERT_GONE && result.error !== REQUEST_WAITS_QUIETLY)
+      else if (!HELD_BACK.has(result.error ?? ""))
         deps.observability?.warn("Native push not delivered", {
           platform: delivery.platform,
           outcome,

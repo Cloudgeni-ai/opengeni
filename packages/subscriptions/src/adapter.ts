@@ -1,4 +1,4 @@
-import type { SubscriptionQuotaBlock } from "./quota";
+import type { QuotaLimitsCleared, SubscriptionQuotaBlock } from "./quota";
 import type { ModelId, ModelTier, ProviderId, SubscriptionQuota } from "./types";
 
 /**
@@ -233,6 +233,21 @@ export interface SubscriptionCoreAdapter<Credential = unknown> {
    * own end), and `usageReadEndsQuotaExhaustion` alone decides the deadline.
    */
   usageReadEndsClaimedBlock?(response: unknown): (block: SubscriptionQuotaBlock) => boolean;
+  /**
+   * When one `fetchUsage` response was requested. A reading requested before
+   * the provider cleared limits (`quotaLimitsClearedAt`) describes the state
+   * before that, however late it arrives, and is not merged. Absent or null:
+   * unknown, so the reading is merged by when it was received.
+   */
+  usageReadRequestedAt?(response: unknown): number | null;
+  /**
+   * For a reading made right after a limit reset claim reached the provider: the
+   * limits the provider itself says are not spent, as of the request. Used
+   * only then (`afterLimitReset`), because an answer may leave a cleared
+   * window out, which says nothing in an ordinary reading. Null: it says
+   * nothing about them.
+   */
+  usageReadLimitsCleared?(response: unknown): QuotaLimitsCleared | null;
   /**
    * The provider's usage-endpoint readings are complete: each reports every
    * window that limits the connection, so a stored exhausted window that a

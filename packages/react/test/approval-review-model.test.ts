@@ -773,6 +773,15 @@ describe("what an inbox row leaves out of an action it can approve", () => {
     expect(row(tool, review).more).toBe(more);
   });
 
+  test("a change of recipients is approved in the chat, which names them all", () => {
+    const review = { fields: [to, subject], approveOnCard: true };
+    expect(row("send_message", review)).toMatchObject({
+      note: "See what it changes in the chat",
+      approve: "open-session",
+      deny: true,
+    });
+  });
+
   test("a version the person changed is approved in the chat, which shows it", () => {
     const review = { fields: [to, subject], consequence: "It can't be unsent." };
     expect(row("send_message", review, true)).toEqual({
