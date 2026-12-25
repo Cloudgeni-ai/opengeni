@@ -14,6 +14,7 @@ export {
   resolveFirstPartyMcpToolPolicy,
   selectableFirstPartyMcpToolPolicy,
   allowedFirstPartyMcpToolsForSession,
+  defaultFirstPartyMcpToolsForSession,
   resolveSessionFirstPartyMcpTools,
 } from "./first-party-tools";
 export {

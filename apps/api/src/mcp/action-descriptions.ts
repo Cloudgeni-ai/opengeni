@@ -25,6 +25,12 @@ const PROVIDERS: Record<string, string> = {
 
 const RULES: Rule[] = [
   {
+    method: "DELETE",
+    pattern: /\/workspaces\/:workspaceId\/files\/:fileId$/,
+    text: () =>
+      "Delete a file or image that was published to Artifacts, with its stored copy. It can't be restored. Refused while something still uses the file (a chat it's attached to, a document, Knowledge), and for files that belong to the chat that made them, such as generated images.",
+  },
+  {
     method: "GET",
     pattern: /\/workspaces\/:workspaceId\/sessions$/,
     text: () =>

@@ -80,6 +80,16 @@ describe("editable artifact MCP surface", () => {
         `These cells had a formula with no saved value in the file, so they are empty: ["Budget!E2"].`,
       ].join(" "),
     );
+    const none = { cells: [], more: 0 };
+    const dated = await importWith(undefined, {
+      saved: none,
+      empty: none,
+      dates: { cells: ["Budget!F2"], more: 0 },
+    });
+    expect(dated.isError).toBeFalsy();
+    expect((dated.content as { text: string }[])[1]!.text).toBe(
+      'These cells hold a date as text, as the file writes it, because it is not a clear date: ["Budget!F2"].',
+    );
   });
 
   test("tells the agent what in an Office file was refused", async () => {

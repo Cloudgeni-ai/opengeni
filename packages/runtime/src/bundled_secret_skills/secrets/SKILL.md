@@ -63,11 +63,12 @@ after one failure.
 
 ## Saving
 
-- `saveTo`: `user` (Only me, reused later), `task` (throwaway, shared with this
-  task's sessions) or `workspace` (team keys, schedules that run without you).
+- `saveTo`: `user` (Only me: anything needed later; goes to the vault the person
+  chose), `task` (throwaway, shared with this task's sessions) or `workspace`
+  (team keys, schedules that run without you).
 - Name items by service/account; record `websites` and `username`.
-- Respect provider capabilities. Ask cards save to hosted vaults only.
-  Provider write and move limits: `references/troubleshooting.md`.
+- Respect provider capabilities.
+  Write and move limits: `references/troubleshooting.md`.
 
 ## Missing secrets and errors
 

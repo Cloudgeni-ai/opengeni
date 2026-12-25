@@ -1,5 +1,5 @@
 import { inflateBoundedZipEntry, verifyBoundedZipEntry } from "../bounded-zip";
-import { inspectRasterImage } from "../raster-image";
+import { boundedUtf8ByteLength, inspectRasterImage } from "../raster-image";
 import type {
   SpreadsheetOpaqueContent,
   SpreadsheetOpaqueRelationship,
@@ -30,7 +30,7 @@ import type {
   ContentTypeDeclaration,
   InspectedRelationship,
   LegacyCommentRecord,
-  SavedFormulaResults,
+  MisreadValues,
   WorkbookSheetBinding,
 } from "./xml-inspection";
 
@@ -49,8 +49,10 @@ export async function preflightXlsx(
   /** Whether the workbook names ranges, and whether it sets what to print. */
   namedRanges: boolean;
   printNames: boolean;
-  /** Saved formula results ExcelJS misreads, by worksheet part. */
-  formulaResults: ReadonlyMap<string, SavedFormulaResults>;
+  /** Cell values ExcelJS misreads, by worksheet part. */
+  misreadValues: ReadonlyMap<string, MisreadValues>;
+  /** The parts ExcelJS has to be given in another form. */
+  readerXml: ReadonlyMap<string, string>;
 }> {
   if (bytes.byteLength > limits.compressedBytes) {
     throw securityError(
@@ -78,6 +80,7 @@ export async function preflightXlsx(
   let worksheetCells = 0;
   let worksheetMergeCells = 0;
   let worksheetValidationAddresses = 0;
+  let worksheetArrayCells = 0;
   let worksheetColumns = 0;
   let formulas = 0;
   let formulaBytes = 0;
@@ -102,7 +105,8 @@ export async function preflightXlsx(
   let shapes = false;
   let namedRanges = false;
   let printNames = false;
-  const formulaResults = new Map<string, SavedFormulaResults>();
+  const misreadValues = new Map<string, MisreadValues>();
+  const readerXml = new Map<string, string>();
   for (const entry of entries) {
     if (entry.directory) {
       await verifyBoundedZipEntry(bytes, entry, 0, xlsxZipFailure);
@@ -216,13 +220,27 @@ export async function preflightXlsx(
     const counts = inspectXml(xml, entry.name, limits, entryNames);
     namedRanges ||= counts.namedRanges;
     printNames ||= counts.printNames;
-    if (counts.formulaResults.size > 0) formulaResults.set(entry.name, counts.formulaResults);
+    if (counts.misreadValues.size > 0) misreadValues.set(entry.name, counts.misreadValues);
+    if (counts.readerXml !== undefined) {
+      // Escaping can make the text longer, and it is read under the same limits.
+      const readerBytes = boundedUtf8ByteLength(counts.readerXml, limits.entryBytes);
+      inspectedXmlBytes += Math.max(0, readerBytes - entry.expandedSize);
+      if (readerBytes > limits.entryBytes || inspectedXmlBytes > limits.inspectedXmlBytes) {
+        throw securityError(
+          "Spreadsheet text exceeds its byte limit once it is escaped",
+          "limit-exceeded",
+          entry.name,
+        );
+      }
+      readerXml.set(entry.name, counts.readerXml);
+    }
     xmlAttributes += counts.attributes;
     xmlElements += counts.elements;
     xmlTextCharacters += counts.textCharacters;
     worksheetCells += counts.worksheetCells;
     worksheetMergeCells += counts.worksheetMergeCells;
     worksheetValidationAddresses += counts.worksheetValidationAddresses;
+    worksheetArrayCells += counts.worksheetArrayCells;
     worksheetColumns += counts.worksheetColumns;
     formulas += counts.formulas;
     formulaBytes += counts.formulaBytes;
@@ -282,6 +300,13 @@ export async function preflightXlsx(
     if (worksheetMergeCells > limits.worksheetCells) {
       throw securityError(
         `OOXML package merged ranges exceed the ${limits.worksheetCells} worksheet-cell limit`,
+        "limit-exceeded",
+        entry.name,
+      );
+    }
+    if (worksheetArrayCells > limits.worksheetCells) {
+      throw securityError(
+        `OOXML package array formulas exceed the ${limits.worksheetCells} worksheet-cell limit`,
         "limit-exceeded",
         entry.name,
       );
@@ -381,7 +406,8 @@ export async function preflightXlsx(
     shapes,
     namedRanges,
     printNames,
-    formulaResults,
+    misreadValues,
+    readerXml,
   };
 }
 

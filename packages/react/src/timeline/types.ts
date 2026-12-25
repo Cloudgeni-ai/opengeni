@@ -1,4 +1,3 @@
-import type { LearningRefusal } from "@opengeni/sdk/learning-refusal";
 import type {
   AllowanceExhaustedRefusal,
   HumanInputQuestion,
@@ -14,6 +13,7 @@ import type {
   ToolRef,
   ToolDisplayMetadata,
 } from "@opengeni/sdk";
+import type { ShownLearningRefusal } from "./learning-refusal-copy";
 
 /* ----------------------------------------------------------------------------
    Timeline item types
@@ -548,11 +548,11 @@ export type NoticeItem = {
   sessionUsageLimit?: SessionUsageLimitStop;
   /**
    * A Skill, workspace instruction, or Knowledge change the agent tried to
-   * save was refused. `text` keeps the plain sentence for plain-text
-   * consumers; `MessageTimeline` renders it as a "Not saved" row with the
-   * place where the change can still be made.
+   * save was refused because Agent learning is Off. `text` keeps the plain
+   * sentence for plain-text consumers; `MessageTimeline` renders it as a "Not
+   * saved" row with the way to Agent learning settings.
    */
-  learningRefusal?: LearningRefusal;
+  learningRefusal?: ShownLearningRefusal;
   /**
    * A tool the agent called was refused because the organization has no
    * verified card. `text` keeps a plain sentence; `MessageTimeline` renders

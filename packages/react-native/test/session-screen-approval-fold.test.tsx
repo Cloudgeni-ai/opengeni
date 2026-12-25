@@ -321,3 +321,37 @@ test("approving with the chat's own sign-in browser asks Google first, then appr
   expect(calls).toEqual(["open:https://accounts.google.com/consent", "approve:approval-a"]);
   await view.unmount();
 });
+
+test("a refused decision says why and waits again; one that wasn't given changes nothing", async () => {
+  const options: unknown[] = [];
+  let answer: () => unknown = () => {
+    throw new Error("Allow sharing with AI providers first");
+  };
+  const view = await renderComponent(
+    createElement(Screen, {
+      approve: async (...args: unknown[]) => {
+        options.push(args[3]);
+        return answer();
+      },
+    }),
+  );
+  await flush();
+  const button = (label: string) =>
+    [...view.container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (each) => each.getAttribute("aria-label") === label || each.textContent?.trim() === label,
+    );
+  await actRun(() => button("Approve")!.click());
+  await flush();
+  expect(view.container.textContent).toContain("Allow sharing with AI providers first");
+  expect(options).toEqual([{ throwOnError: true }]);
+  answer = () => null;
+  await actRun(() => button("Try again")!.click());
+  await flush();
+  expect(view.container.textContent).not.toContain("Allow sharing with AI providers first");
+  expect(button("Approve")!.disabled).toBe(false);
+  answer = () => ({ id: "event" });
+  await actRun(() => button("Approve")!.click());
+  await flush();
+  expect(button("Approve")).toBeUndefined();
+  await view.unmount();
+});

@@ -781,8 +781,10 @@ export async function startFakeLoginServer(
         rp: { id: siteHost, name: "Fake Login" },
         user: { id: account.userHandle, name: user, displayName: user },
         pubKeyCredParams: [
-          { type: "public-key", alg: -7 },
+          // RS256 first, as some sites list it, though not every password
+          // manager can hold such a key.
           { type: "public-key", alg: -257 },
+          { type: "public-key", alg: -7 },
           { type: "public-key", alg: -8 },
         ],
         authenticatorSelection: {

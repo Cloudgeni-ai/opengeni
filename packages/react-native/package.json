@@ -36,6 +36,10 @@
       "types": "./src/decision-cards/index.ts",
       "default": "./src/decision-cards/index.ts"
     },
+    "./decision-cards/html": {
+      "types": "./src/decision-cards/html.tsx",
+      "default": "./src/decision-cards/html.tsx"
+    },
     "./expo": {
       "types": "./src/expo.ts",
       "default": "./src/expo.ts"

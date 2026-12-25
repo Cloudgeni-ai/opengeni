@@ -1,3 +1,4 @@
+export * from "./passkey-logins";
 export * from "./provider";
 export * from "./provider-pages";
 export * from "./provider-capabilities";

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import {
   OpenGeniApiError,
   type AnswerDecisionCardRequest,
+  type AnsweredDecisionCardRequest,
   type DecisionCard,
   type DecisionCardAnswer,
   type DecisionCardPriority,
@@ -17,11 +18,13 @@ import {
   DECISION_CARDS_DRAFTS_PREFIX,
   DECISION_CARDS_UNSENT_PREFIX,
   DecisionStackStore,
+  type DecisionCardMove,
   type DecisionCardStorage,
   decisionCardAdvice,
   decisionCardAwayOptions,
   decisionCardChoice,
   decisionCardEarlierWords,
+  decisionCardFill,
   decisionCardCouldntWords,
   decisionCardAnsweredForYou,
   decisionCardLastWords,
@@ -40,6 +43,7 @@ import {
   nextDecisionCard,
   entriesBesideCards,
 } from "../src/decision-cards-model";
+import type { DecisionCardFilled } from "../src/decision-card-controls";
 import { questionMove, type RequestMove } from "../src/decision-card-requests";
 import { createOpenGeniText } from "../src/messages/runtime";
 
@@ -89,6 +93,8 @@ function server(cards: DecisionCard[]) {
     /** The answers the person took back, by id. */
     takenBack: [] as string[],
     enabled: true,
+    /** What the person answered to questions and approvals before this app started. */
+    answered: undefined as AnsweredDecisionCardRequest[] | undefined,
     /** How often the stack was asked for. */
     reads: 0,
     /** Whether the last read asked for questions and approvals too. */
@@ -118,9 +124,9 @@ function server(cards: DecisionCard[]) {
     listDecisionCards: async (options: { requests?: boolean } = {}) => {
       state.reads += 1;
       state.withRequests = options.requests === true;
-      const { enabled, cards: now } = state;
+      const { answered, enabled, cards: now } = state;
       await state.slow.shift();
-      return { enabled, cards: now };
+      return { enabled, cards: now, answered };
     },
     answerDecisionCard: async (target: { id: string }, request: AnswerDecisionCardRequest) => {
       state.answers.push(request);
@@ -276,6 +282,204 @@ describe("which card is on screen", () => {
 
   test("the last card has none after it", () => {
     expect(nextDecisionCard([card("a")], "a", new Set())).toBeNull();
+  });
+});
+
+describe("a card with controls in its own HTML", () => {
+  const drawn = (over: Partial<DecisionCard> = {}) =>
+    card("a", { html: '<input type="range" name="share" value="30">', ...over });
+  const share = (value: string, over: Partial<DecisionCardFilled> = {}) => ({
+    fields: { share: value },
+    said: `Share ${value}%`,
+    lines: [`Share ${value}%`],
+    problem: null,
+    edited: false,
+    ...over,
+  });
+  const say = async (
+    move: Partial<Extract<DecisionCardMove, { kind: "answer" }>>,
+    edited: boolean,
+  ) => {
+    const api = server([drawn()]);
+    const store = await open(api);
+    store.fill(drawn(), share("40", { edited }));
+    store.move(drawn(), { kind: "answer", answer: "yes", ...move });
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(api.answers).toHaveLength(1);
+    return api.answers[0]!;
+  };
+
+  test("a yes waits until they are drawn and filled in", async () => {
+    const api = server([drawn()]);
+    const store = await open(api);
+    expect(store.move(drawn(), yes)).toBe(false);
+    store.fill(drawn(), share("", { problem: "Share: Fill this in" }));
+    expect(store.move(drawn(), yes)).toBe(false);
+    store.fill(drawn(), share("30"));
+    expect(store.move(drawn(), yes)).toBe(true);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(api.answers).toEqual([
+      expect.objectContaining({ answer: "yes", fields: { share: "30" }, fieldsSaid: "Share 30%" }),
+    ]);
+  });
+
+  test("a yes that waits goes out later just as it was pressed", async () => {
+    const api = server([drawn()]);
+    const store = await open(api);
+    expect(store.hold(drawn(), yes)).toBeNull();
+    store.fill(drawn(), share("30"));
+    store.setDraft("a", "Only this month");
+    const answer = store.hold(drawn(), yes)!;
+    store.fill(drawn(), share("95"));
+    store.setDraft("a", "Only this month, but wa");
+    await pass(DECISION_CARD_UNDO_MS * 2);
+    expect(api.answers).toEqual([]);
+    expect(answer()).toBe(true);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(api.answers).toEqual([
+      expect.objectContaining({ fields: { share: "30" }, text: "Only this month" }),
+    ]);
+  });
+
+  test("HTML without controls holds a yes back only until it is drawn", async () => {
+    const chart = drawn({ html: "<svg></svg>" });
+    const store = await open(server([chart]));
+    expect(store.move(chart, yes)).toBe(false);
+    store.fill(chart, { fields: {}, said: "", lines: [], problem: null, edited: false });
+    expect(store.move(chart, yes)).toBe(true);
+  });
+
+  test("a page that can't be drawn leaves an ordinary yes", async () => {
+    const api = server([drawn()]);
+    const store = await open(api);
+    store.fill(drawn(), null);
+    expect(store.move(drawn(), yes)).toBe(true);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(api.answers[0]!.fields).toBeUndefined();
+  });
+
+  test("what was on the card when the press began is what goes, not what the press changed", async () => {
+    const sent = async (act: (store: Awaited<ReturnType<typeof open>>) => void | Promise<void>) => {
+      const api = server([drawn()]);
+      const store = await open(api);
+      store.fill(drawn(), share("30", { edited: true }));
+      await act(store);
+      await pass(DECISION_CARD_UNDO_MS);
+      return api.answers[0];
+    };
+    const went = (value: string) => ({ fields: { share: value }, fieldsSaid: `Share ${value}%` });
+    const held = await sent((store) => {
+      store.press(drawn());
+      store.fill(drawn(), share("95"));
+      store.release();
+      expect(store.move(drawn(), yes)).toBe(true);
+    });
+    expect(held).toMatchObject(went("30"));
+    // Another press reads the card anew, and so does a key.
+    const again = await sent((store) => {
+      store.press(drawn());
+      store.fill(drawn(), share("95"));
+      store.press(null);
+      store.move(drawn(), yes);
+    });
+    expect(again).toMatchObject(went("95"));
+    // A press that did nothing is over soon after.
+    const later = await sent(async (store) => {
+      store.press(drawn());
+      store.release();
+      store.fill(drawn(), share("95"));
+      await pass(1_000);
+      store.move(drawn(), yes);
+    });
+    expect(later).toMatchObject(went("95"));
+    // Spoken words take along what was there when they were sent, however long it
+    // took to write them down.
+    const spoken = await sent(async (store) => {
+      store.speak(drawn());
+      store.sendSpeech();
+      store.fill(drawn(), share("95"));
+      await pass(3_000);
+      const asked = store.spokenTo("a")!;
+      store.move(asked, { kind: "answer", answer: "words", text: "Yes, please" });
+    });
+    expect(spoken).toMatchObject(went("30"));
+  });
+
+  test("a card the agent changed while it was pressed isn't answered", async () => {
+    const api = server([drawn()]);
+    const store = await open(api);
+    store.fill(drawn(), share("30"));
+    store.press(drawn());
+    const changed = drawn({ revision: 2, title: "Pay everything up front?" });
+    api.cards = [changed];
+    await store.refresh();
+    store.fill(changed, share("100"));
+    store.release();
+    expect(store.move(changed, yes)).toBe(false);
+    expect(store.getSnapshot().lost).toHaveLength(1);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(api.answers).toEqual([]);
+    // They have seen it now.
+    store.press(changed);
+    store.release();
+    expect(store.move(changed, yes)).toBe(true);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(api.answers).toEqual([
+      expect.objectContaining({ revision: 2, fields: { share: "100" } }),
+    ]);
+  });
+
+  test("a swipe answers what stood there when it began, however long it lasts", async () => {
+    const api = server([drawn()]);
+    const store = await open(api);
+    store.fill(drawn(), share("30"));
+    store.press(drawn());
+    // The phone calls the press off when the finger begins to move the card.
+    store.release();
+    store.swiping(true);
+    store.fill(drawn(), share("95"));
+    await pass(3_000);
+    expect(store.move(drawn(), yes)).toBe(true);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(api.answers[0]).toMatchObject({ fields: { share: "30" } });
+  });
+
+  test("a no takes nothing along, own words only what the person changed", async () => {
+    expect((await say({ answer: "no" }, true)).fields).toBeUndefined();
+    const words = { answer: "words", text: "Ask them first" } as const;
+    expect((await say(words, false)).fields).toBeUndefined();
+    expect(await say(words, true)).toMatchObject({
+      text: "Ask them first",
+      fields: { share: "40" },
+      fieldsSaid: "Share 40%",
+    });
+  });
+
+  test("what they set is there after a restart, and not on a new version of the card", async () => {
+    const storage = memory();
+    const first = await open(server([drawn()]), storage);
+    first.fill(drawn(), share("40", { edited: true }));
+    first.stop();
+    const next = await open(server([drawn()]), storage);
+    expect(decisionCardFill(drawn(), next.getSnapshot())?.fields).toEqual({ share: "40" });
+    const anew = drawn({ revision: 2 });
+    expect(decisionCardFill(anew, next.getSnapshot())).toBeNull();
+    expect(next.move(anew, yes)).toBe(false);
+  });
+
+  test("once the agent is done with the card, nothing of it stays on the device", async () => {
+    const storage = memory();
+    const api = server([drawn(), card("b")]);
+    const store = await open(api, storage);
+    store.fill(drawn(), share("40", { edited: true }));
+    expect(unsentIn(storage)).toContain('"share":"40"');
+    store.move(drawn(), yes);
+    await pass(DECISION_CARD_UNDO_MS);
+    // Until then the answer can be taken back, and the card shows it again.
+    expect(unsentIn(storage)).toContain('"share":"40"');
+    api.cards = [drawn({ state: "done" }), card("b")];
+    await store.refresh();
+    expect(unsentIn(storage)).toBeNull();
   });
 });
 
@@ -1059,6 +1263,8 @@ describe("in the person's own words and calendar", () => {
       choiceId: "a",
     });
     expect(decisionCardYes(card("a", { kind: "fyi" }), null, american).label).toBe("Got it");
+    // One that only words can answer has no yes.
+    expect(decisionCardYes(card("a", { wordsOnly: true }), null, american).move).toBeNull();
     expect(
       decisionCardMoveWords(
         card("a", { noLabel: "Not yet" }),
@@ -1153,6 +1359,10 @@ describe("what a card says about itself", () => {
       { id: "b", label: "Green" },
     ];
     expect(decisionCardSwipeHint(card("a", { choices }), null, t)).toBe("");
+    expect(decisionCardSwipeHint(card("a", { wordsOnly: true }), null, t)).toBe(
+      "Swipe left for “No”",
+    );
+    expect(decisionCardSwipeHint(card("a", { wordsOnly: true, noLabel: null }), null, t)).toBe("");
     expect(decisionCardSwipeHint(card("a", { choices }), "b", t)).toBe(
       "Swipe right for “Green”, left for “No”",
     );
@@ -1500,6 +1710,60 @@ describe("questions and approvals in the stack", () => {
     await pass(DECISION_CARD_UNDO_MS);
     expect(lostIn(second)).toEqual([]);
     expect(ids(second.getSnapshot().settled)).toEqual(["ask"]);
+  });
+
+  test("answered questions and approvals are still in Earlier when the app starts again", async () => {
+    const api = mixed();
+    const store = await open(api);
+    const asked = store.getSnapshot().current!;
+    const earlier = (from: DecisionStackStore) => {
+      const stack = from.getSnapshot();
+      return stack.settled.map((each) => [each.title, decisionCardLastWords(each, stack, "me", t)]);
+    };
+    // An older server says nothing about them.
+    expect(earlier(store)).toEqual([]);
+    store.move(asked, answer(api));
+    await pass(DECISION_CARD_UNDO_MS);
+    const lately = (over: Partial<AnsweredDecisionCardRequest>): AnsweredDecisionCardRequest => ({
+      workspaceId: asked.workspaceId,
+      sessionId: asked.sessionId,
+      sessionTitle: asked.sessionTitle,
+      sessionAvatar: null,
+      agentId: null,
+      kind: "question",
+      sourceKey: "q-ask",
+      title: asked.title,
+      answer: {
+        questions: question("q").questions.map((each) => ({ ...each, validation: null })),
+        response: monday as HumanInputResponse,
+      },
+      createdAt: "2026-01-05T08:00:00.000Z",
+      answeredAt: new Date().toISOString(),
+      ...over,
+    });
+    api.answered = [
+      lately({}),
+      lately({
+        kind: "approval",
+        sourceKey: "call",
+        title: "Send email",
+        answer: { decision: "reject" },
+        workspaceId: "elsewhere",
+        answeredAt: "2026-01-05T09:00:00.000Z",
+      }),
+    ];
+    const both = [
+      [asked.title, "You: On Monday"],
+      ["Send email", "You: Declined"],
+    ];
+    // Listed once, though this app remembers the first one itself.
+    await store.refresh();
+    expect(earlier(store)).toEqual(both);
+    const again = await open(api);
+    expect(earlier(again)).toEqual(both);
+    expect(again.getSnapshot().waiting.map(({ title }) => title)).not.toContain(asked.title);
+    again.only("elsewhere");
+    expect(earlier(again)).toEqual([["Send email", "You: Declined"]]);
   });
 
   test("the one on screen leaves: its chat says why, unless the person did it", async () => {

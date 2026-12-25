@@ -81,7 +81,11 @@ import { type RunMcpCredentials, isRunMcpCredentialError } from "../mcp-run-cred
 import {
   type McpLifecycleOutcome,
   type McpServerOrigin,
+  type McpToolCallGroupResult,
+  type McpToolCallGroups,
   type McpToolCallOutcome,
+  type McpToolFailureCause,
+  mcpToolCallGroupResult,
   mcpToolMetricLabel,
 } from "../metrics";
 import { recordModelPreparationMeasurement } from "../model-preparation-diagnostics";
@@ -138,8 +142,10 @@ import {
   isIntegrationInvocationOutcomeUnknownError,
   isToolOutcomeUncertainMcpError,
   mcpContentAsResult,
+  mcpThrownFailureCause,
   mcpThrownToolCallOutcome,
   mcpToolOutcomeUncertainContent,
+  mcpToolResultFailureCause,
   markMcpCallNotRun,
   mcpToolUnavailableContent,
   recoverableIntegrationFailure,
@@ -208,6 +214,9 @@ export class PrefixedMcpServer implements MCPServer {
   setupCancelled: (() => boolean) | undefined;
   /** Why setup was refused a credential, by server id (see connectionBrokerFetch). */
   setupAuthNeededReasons: ReadonlyMap<string, ToolAuthNeededPayload["reason"]> | undefined;
+  /** Metric groups of this chat's calls to this server; set while preparing a chat's turn. */
+  toolCallGroups: McpToolCallGroups | undefined;
+  private toolFailureLogged = false;
   /** Set by this server's transport when a tools/list response is refused for size. */
   listSizeRefusal: { refused: boolean } | undefined;
   destinationPolicyFailure: McpDestinationPolicyFailure | undefined;
@@ -1264,15 +1273,22 @@ export class PrefixedMcpServer implements MCPServer {
     const toolCallObservation =
       recordsPhysicalCall && !this.firstPartyCatalog ? new McpToolCallObservation() : undefined;
     let metricRecorded = false;
+    let failureCause: McpToolFailureCause = {};
     const recordOutcome = (outcome: McpToolCallOutcome): void => {
       if (!recordsPhysicalCall || metricRecorded) return;
       metricRecorded = true;
+      const groups = this.toolCallGroups;
+      const result = groups ? mcpToolCallGroupResult(outcome, failureCause) : null;
       recordRuntimeMcpToolCallMetric(
         outcome,
         mcpToolMetricLabel({ firstParty: this.firstPartyCatalog, toolName: unprefixed }),
         startedAt,
         this.toolCallOrigin,
+        groups && result ? { ...groups, result } : undefined,
       );
+      if (groups && result && result !== "ok") {
+        this.logFirstToolFailure(groups.server, outcome, result);
+      }
     };
     const operationId =
       meta && typeof meta.opengeniOperationId === "string" ? meta.opengeniOperationId : undefined;
@@ -1411,6 +1427,7 @@ export class PrefixedMcpServer implements MCPServer {
         options?.maxResultBytes ?? MCP_MAX_TOOL_RESULT_BYTES,
         "MCP tool result",
       );
+      if (result.isError === true) failureCause = mcpToolResultFailureCause(result);
       recordOutcome(
         result.isError !== true || exchange?.requested
           ? "success"
@@ -1434,6 +1451,7 @@ export class PrefixedMcpServer implements MCPServer {
     } catch (error) {
       this.evictCachedToolList();
       if (toolCallObservation?.didNotRun(error)) markMcpCallNotRun(error);
+      failureCause = mcpThrownFailureCause(error);
       // Not a provider failure: the choice text is the result, never "unavailable".
       if (isMcpAccountParameterChoiceError(error)) throw error;
       if (isRunMcpCredentialError(error)) {
@@ -1578,6 +1596,26 @@ export class PrefixedMcpServer implements MCPServer {
         this.connectorAttachmentAuthority?.releaseOperation(operationId);
       }
     }
+  }
+
+  /**
+   * Metrics carry only a server group, so an operator finds the server behind
+   * an alert here. One line per server and turn, whatever the number of calls.
+   */
+  private logFirstToolFailure(
+    serverGroup: string,
+    outcome: McpToolCallOutcome,
+    result: McpToolCallGroupResult,
+  ): void {
+    if (this.toolFailureLogged) return;
+    this.toolFailureLogged = true;
+    console.warn("[mcp] first failed tool call to a server in this turn", {
+      serverId: safeMcpServerIdentity(this.registryId),
+      serverGroup,
+      serverOrigin: this.toolCallOrigin,
+      outcome,
+      result,
+    });
   }
 
   private beginFinalReply(request: InputWaitRequest): ((success: boolean) => boolean) | undefined {

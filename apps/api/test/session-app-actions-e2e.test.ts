@@ -1,6 +1,10 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import type { AccessContext, AccessGrant } from "@opengeni/contracts";
+import {
+  type AccessContext,
+  type AccessGrant,
+  FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY,
+} from "@opengeni/contracts";
 import { type AccessGrantAuthorization, turnAppActionGrant } from "@opengeni/core";
 import {
   beginConnectorActionExecution,
@@ -57,6 +61,8 @@ type Handler = (args: Record<string, unknown>) => Promise<CallToolResult>;
 function textOf(result: CallToolResult): string {
   return (result.content[0] as { text: string }).text;
 }
+
+const REFUSED = { [FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY]: true };
 
 describe("app actions in an ordinary chat end to end", () => {
   test("reads run, changes wait for the person's own confirmation of exactly them", async () => {
@@ -283,6 +289,11 @@ describe("app actions in an ordinary chat end to end", () => {
       expect([id, cards.isError]).toEqual([id, true]);
     }
 
+    // An action that doesn't exist says so at once: the chat asks nobody first.
+    const guessed = await call({ id: "inviteDaughter", pathParameters: {}, query: {} });
+    expect(guessed.isError).toBe(true);
+    expect(textOf(guessed)).toBe('No action "inviteDaughter". Search for it first.');
+
     // A change nobody confirmed never runs, even when called directly.
     const unconfirmed = await call(invite);
     expect(unconfirmed.isError).toBe(true);
@@ -431,6 +442,10 @@ describe("app actions in an ordinary chat end to end", () => {
       pathParameters: { workspaceId },
     });
     expect(textOf(nobody)).toStartWith("Nothing was run: this turn's message wasn't sent");
+    // Refused as designed: the worker counts none of these as a failed tool.
+    for (const refused of [nobody, unconfirmed, key, capped])
+      expect(refused._meta).toEqual(REFUSED);
+    expect(confirmed._meta).toBeUndefined();
 
     // An owner can turn the in-chat route off; every call then says nothing ran.
     await setOrganizationAgentAdminAccess(db, {

@@ -7,6 +7,7 @@ import { PREVIEW_LOADING_COLORS } from "./preview-loading-paint";
 import { type OpenGeniText } from "./messages/runtime";
 
 export { inlineHtmlDocument } from "./components/artifacts/inline-html-document";
+export { decisionCardHtmlDocument, type DecisionCardHtmlColors } from "./decision-card-html";
 export {
   loadSiteSnapshot,
   type SiteDisplayContent,

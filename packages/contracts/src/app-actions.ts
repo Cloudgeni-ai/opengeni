@@ -67,9 +67,9 @@ export function appActionChangesState(entry: ActionCatalogEntry): boolean {
 }
 
 /**
- * Whether an admin_action_call with these arguments needs the person's
- * confirmation when the session lacks full access: true for every change, and
- * for anything that can't be recognised as a read (unknown action, bad input).
+ * Whether an admin_action_call with these arguments can change anything: true
+ * for every change, and for anything that can't be recognised as a read
+ * (unknown action, bad input).
  */
 export function appActionCallChangesState(args: unknown): boolean {
   const id = callArguments(args)?.id;
@@ -117,14 +117,14 @@ export function appActionNeedsConfirmation(entry: ActionCatalogEntry): boolean {
 }
 
 /**
- * The same, for an admin_action_call's arguments: also true for anything that
- * can't be recognised (unknown action, bad input).
+ * The same, for an admin_action_call's arguments. A call that names no action
+ * (unknown id, bad input) is refused whatever the answer, so nobody is asked to
+ * allow it. The API checks the confirmation of every change it knows itself.
  */
 export function appActionCallNeedsConfirmation(args: unknown): boolean {
   const id = callArguments(args)?.id;
-  if (typeof id !== "string") return true;
-  const entry = findAppAction(id);
-  return entry === undefined || appActionNeedsConfirmation(entry);
+  const entry = typeof id === "string" ? findAppAction(id) : undefined;
+  return entry !== undefined && appActionNeedsConfirmation(entry);
 }
 
 /**
@@ -529,6 +529,11 @@ export function appActionConfirmationTitle(
         : body?.visibility === "private"
           ? `Make ${chat} visible only to you?`
           : `Change who can see ${chat}?`;
+    case "deleteFile": {
+      // Final, unlike most removals, so the question itself says so.
+      const elsewhere = path?.workspaceId === here.workspaceId ? "" : ` in ${workspace}`;
+      return `Delete ${named("fileId", "the file", "a file")}${elsewhere}? It can't be restored.`;
+    }
     case "createSessionShareLink":
       return `Create a link to ${chat}? Anyone with the link can read the conversation up to now.`;
     case "revokeSessionShareLink":

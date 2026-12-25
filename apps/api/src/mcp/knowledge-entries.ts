@@ -133,8 +133,8 @@ function refusalAgentMessage(
       return `Nothing was saved. Agent learning for ${what} is Off where this change would be saved (this chat's or the workspace's setting). Turning it on in Agent learning settings would let you save it. ${tell}`;
     case "not_permitted":
       return surface === "instruction"
-        ? `Nothing was saved. This chat isn't allowed to change workspace instructions. ${tell}`
-        : `Nothing was saved. This chat isn't allowed to make this Knowledge change. ${tell}`;
+        ? `Nothing was saved. This chat isn't allowed to change workspace instructions. ${TELL_PERSON_IF_ASKED}`
+        : `Nothing was saved. This chat isn't allowed to make this Knowledge change. ${TELL_PERSON_IF_ASKED}`;
   }
 }
 
@@ -149,6 +149,13 @@ class AgentMemoryReadOnlyError extends Error {
   ) {
     super(message);
   }
+}
+
+/** A refused write into the agent's Memory, or by a chat that saves no Knowledge. */
+function memoryWriteRefused(access: AgentMemoryAccess): AgentMemoryReadOnlyError {
+  return new AgentMemoryReadOnlyError(
+    `${agentMemoryReadOnlyMessage(access)} ${TELL_PERSON_IF_ASKED}`,
+  );
 }
 
 const knowledgePrepareSaveInput = KnowledgeSavePreparationRequest.shape;
@@ -233,7 +240,7 @@ export function registerKnowledgeEntryTools(
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
     } catch (error) {
       if (error instanceof KnowledgePersonLeftError)
-        return {
+        return markToolRefusal({
           isError: true,
           content: [
             {
@@ -243,7 +250,7 @@ export function registerKnowledgeEntryTools(
               }),
             },
           ],
-        };
+        });
       if (error instanceof PersonalInstructionToolError) {
         const result = {
           isError: true,
@@ -280,7 +287,7 @@ export function registerKnowledgeEntryTools(
             },
           ],
         };
-        // A refused Memory write tells the timeline it was not saved.
+        // The timeline can see that a refused Memory write was not saved.
         return markToolRefusal(
           error instanceof AgentMemoryReadOnlyError && error.code === "agent_memory_read_only"
             ? withLearningRefusalMeta(result, { destination: "knowledge", reason: "not_permitted" })
@@ -324,7 +331,7 @@ export function registerKnowledgeEntryTools(
       };
       // A definite authority refusal of a write also carries the content-free
       // refusal fact in `_meta`, which the model never sees, so the timeline
-      // tells the person it was not saved.
+      // can tell the person it was not saved.
       if (refusal) return markToolRefusal(withLearningRefusalMeta(result, refusal));
       // A reused operation ID or an invalid change is the caller's to fix; a
       // serialization failure or an outage is not.
@@ -395,7 +402,7 @@ export function registerKnowledgeEntryTools(
     const access = await agentMemoryState();
     if (!access) return;
     if (!access.saveKnowledge && target.kind === "save") {
-      throw new AgentMemoryReadOnlyError(agentMemoryReadOnlyMessage(access));
+      throw memoryWriteRefused(access);
     }
     const collection = access.collectionId;
     if (!collection || access.write) return;
@@ -405,7 +412,7 @@ export function registerKnowledgeEntryTools(
       (target.entryId
         ? await withinCollection(context, await entryGroups(context, target.entryId), collection)
         : false);
-    if (touches) throw new AgentMemoryReadOnlyError(agentMemoryReadOnlyMessage(access));
+    if (touches) throw memoryWriteRefused(access);
   }
   /** Refuse reading the agent's collection while its Memory is off (or from a shared chat with an Only me agent). */
   async function requireAgentMemoryRead(target: {

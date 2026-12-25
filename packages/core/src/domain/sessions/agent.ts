@@ -1,7 +1,7 @@
 import {
   type Settings,
   agentConfigDeploymentPolicy,
-  resolveFirstPartyMcpToolPolicy,
+  defaultFirstPartyMcpToolsForSession,
   resolveSessionFirstPartyMcpTools,
 } from "@opengeni/config";
 import {
@@ -80,13 +80,11 @@ export async function updateSessionAgent(
   const goal = await getSessionGoal(deps.db, grant.workspaceId, sessionId);
   const goalOpen = goal !== null && goal.status !== "completed";
   const deploymentPolicy = agentConfigDeploymentPolicy(deps.settings);
-  const deploymentFirstPartyMcpToolPolicy = resolveFirstPartyMcpToolPolicy(deps.settings);
   const workspaceSessionToolDefaults = resolveWorkspaceSessionToolDefaults(workspace.settings);
-  const defaultFirstPartyTools = [
-    ...(workspaceSessionToolDefaults?.firstPartyMcpTools?.filter((tool) =>
-      deploymentFirstPartyMcpToolPolicy.allowed.includes(tool),
-    ) ?? deploymentFirstPartyMcpToolPolicy.default),
-  ];
+  const defaultFirstPartyTools = defaultFirstPartyMcpToolsForSession(
+    deps.settings,
+    workspaceSessionToolDefaults?.firstPartyMcpTools,
+  );
   const capabilityRuntimeSettings = await settingsWithEnabledCapabilityMcpServers(
     deps.db,
     grant.workspaceId,

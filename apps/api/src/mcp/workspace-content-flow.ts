@@ -24,6 +24,7 @@ import {
   databaseContentionHttpError,
   databaseUnavailableHttpError,
 } from "../http/api-error";
+import { markToolRefusal } from "./tool-refusal";
 
 /* ----------------------------------------------------------------------------
    EU-only content stays in EU-only workspaces (docs/organization-tenancy.md).
@@ -74,7 +75,7 @@ export function contentFlowCheckFailure(
 ): CallToolResult {
   const refused = error instanceof WorkspaceContentFlowRefusedError;
   if (phase === "after") return refusal(refused ? REGION_RESTRICTED_AFTER : UNCHECKED_AFTER);
-  return refusal(refused ? REGION_RESTRICTED_TOOL_MESSAGE : UNCHECKED);
+  return refused ? markToolRefusal(refusal(REGION_RESTRICTED_TOOL_MESSAGE)) : refusal(UNCHECKED);
 }
 
 /** Null when the call may run; otherwise the refusal to return instead. */

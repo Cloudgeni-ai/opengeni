@@ -133,7 +133,7 @@ export class SpreadsheetXlsxCodec {
     const projectedSource = await loadExcelWorkbook(
       sourceBytes,
       preflight.relationships,
-      preflight.formulaResults,
+      preflight,
     );
     const projectedDigest = await workbookModelDigest(
       importWorkbook(projectedSource, preflight.comments, frozenFormulasOf(preflight)),
@@ -186,7 +186,7 @@ async function importWithin(
       namedRanges: preflight.namedRanges,
       printNames: preflight.printNames,
       features: preflight.opaqueContent.features,
-      frozenFormulas: formulaValues !== undefined,
+      frozenFormulas: frozenFormulas.any(),
       defaultFont: defaultExcelFont(excelWorkbook),
     }),
   );
@@ -216,11 +216,7 @@ async function readWorkbook(
 
   // toBytes always returns an owned, full-span Uint8Array. Hand that buffer to ExcelJS directly;
   // retaining unsupported OOXML then needs only this one canonical package copy.
-  const excelWorkbook = await loadExcelWorkbook(
-    sourceBytes,
-    preflight.relationships,
-    preflight.formulaResults,
-  );
+  const excelWorkbook = await loadExcelWorkbook(sourceBytes, preflight.relationships, preflight);
   const frozenFormulas = frozenFormulasOf(preflight);
   const workbook = modelOfficeSource(
     () => importWorkbook(excelWorkbook, preflight.comments, frozenFormulas),

@@ -807,17 +807,20 @@ function SessionScreenBody({
                   allowApproveAll={allowApproveAll}
                   onAllowAccess={allowsAccess ? allowAccess : undefined}
                   onApproveEdited={async (id, edits) => {
-                    await control.approve(id, undefined, undefined, {
+                    const given = await control.approve(id, undefined, undefined, {
                       throwOnError: true,
                       edits,
                     });
+                    return given === null ? false : undefined;
                   }}
-                  onDecide={(id, decision, answer) =>
-                    (decision === "approve"
-                      ? control.approve(id, undefined, answer)
-                      : control.reject(id)
-                    ).then(() => undefined)
-                  }
+                  onDecide={async (id, decision, answer) => {
+                    // A refusal rejects, so its card says why and waits again.
+                    const options = { throwOnError: true };
+                    const given = await (decision === "approve"
+                      ? control.approve(id, undefined, answer, options)
+                      : control.reject(id, undefined, options));
+                    return given === null ? false : undefined;
+                  }}
                 />
               ) : null}
             </>

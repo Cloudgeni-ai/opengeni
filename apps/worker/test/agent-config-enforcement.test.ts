@@ -19,6 +19,7 @@ import {
   bundledSkillSelectionFromMetadata,
   AGENT_CAPABILITY_IDS,
   FIRST_PARTY_MCP_TOOL_CAPABILITIES,
+  DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
   FIRST_PARTY_MCP_TOOL_NAMES,
   FIRST_PARTY_IN_PROCESS_TOOL_NAMES,
   AGENT_FUNCTION_TOOL_CAPABILITIES,
@@ -166,6 +167,10 @@ type FixtureOptions = {
   unattended?: boolean;
   /** Above zero: a child session, which a parent agent can answer. */
   nestedAgentDepth?: number;
+  /** The workspace has decision cards on. */
+  decisionCardsOn?: boolean;
+  /** The chat's own first-party permissions (default: the deployment's defaults). */
+  permissions?: BuildTurnAgentDeps["session"]["firstPartyMcpPermissions"];
   /** The deployment Files server's allow-list (default: only the fixture tool). */
   filesAllowedTools?: string[];
   /**
@@ -419,7 +424,7 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
     workspaceId: SCOPE.workspaceId,
     activeSandboxId: null,
     rootSessionId: SCOPE.sessionId,
-    parentSessionId: null,
+    parentSessionId: options.nestedAgentDepth ? "88888888-8888-4888-8888-888888888888" : null,
     title: "Configured test session",
     titleSource: "human",
     metadata:
@@ -459,7 +464,7 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
       : { bundledSkillIds: options.bundledSkillIds ?? [] }),
     skills: options.inlineSkills ?? [],
     firstPartyMcpTools: [...FIRST_PARTY_MCP_TOOL_NAMES],
-    firstPartyMcpPermissions: null,
+    firstPartyMcpPermissions: options.permissions ?? null,
     model: options.modelId ?? "scripted-model",
     sandboxBackend: "none",
     mcpServers: [{ id: "customer-product" }],
@@ -573,7 +578,7 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
     const toolRuntime = await prepareTurnToolRuntime({
       ...context,
       turnStartReads,
-      workspaceSettings: {},
+      workspaceSettings: options.decisionCardsOn ? { decisionCardsEnabled: true } : {},
       input,
       catalogSourceSettings: settings,
       db: {} as BuildTurnAgentDeps["db"],
@@ -844,6 +849,45 @@ test.each(["accepted", "initial", "spoof", "none"] as const)(
       expect(Object.hasOwn(payload, "credentialRestriction")).toBe(!!restriction);
       expect(payload.principalKind).toBe("agent_attempt");
     }
+  },
+);
+
+// Turning decision cards on tells only a chat that can post one where to ask.
+test.each([
+  { label: "a chat a person started", options: { agent: agentConfig("all") }, told: true },
+  { label: "a chat an agent started", options: { agent: agentConfig("all"), nestedAgentDepth: 1 } },
+  {
+    label: "a chat whose permissions leave the tool out",
+    options: {
+      agent: agentConfig("all"),
+      permissions: DEFAULT_FIRST_PARTY_MCP_PERMISSIONS.filter((p) => p !== "sessions:control"),
+    },
+  },
+  {
+    label: "an unattended chat, which has the tool",
+    options: { agent: agentConfig("all"), unattended: true },
+    told: true,
+  },
+  {
+    label: "an embedded product's chat",
+    options: { agent: agentConfig("none"), eagerProduct: true, builtins: false, hasSkills: false },
+  },
+  { label: "a chat without an agent configuration", options: {} },
+] satisfies { label: string; options: FixtureOptions; told?: boolean }[])(
+  "$label: what decision cards change in the system prompt",
+  async ({ options, told }) => {
+    const systemPrompt = async (decisionCardsOn: boolean) =>
+      (await captureWorkerRequest({ ...options, decisionCardsOn })).request.systemInstructions!;
+    const off = await systemPrompt(false);
+    const on = await systemPrompt(true);
+    expect(off.length).toBeGreaterThan(0);
+    expect(off).not.toContain("decision_card");
+    if (!told) return expect(on).toBe(off);
+    const sentences = (text: string) => text.split(/(?<=\.)\s+/u);
+    expect(sentences(on).filter((sentence) => !sentences(off).includes(sentence))).toEqual([
+      "Ask the user only when the step is destructive, acts outside the workspace, needs authority the user has not given, or has no conventional default and the choice would materially change the result.",
+      "Unless you are just talking something through with them, ask with decision_card, never at the end of a reply, even while they are in the chat, then carry on or end your turn.",
+    ]);
   },
 );
 

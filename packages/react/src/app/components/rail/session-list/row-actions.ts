@@ -134,6 +134,10 @@ export function useRailRowActions({
         settled: false,
       };
       archiving.current.add(session.id);
+      let settle = () => {};
+      const settled = new Promise<void>((resolve) => {
+        settle = resolve;
+      });
       if (archived) preserveArchiveWindow(session.id, true, archiveWindowKeys);
       setArchiveTransitions((current) => new Set(current).add(session.id));
       let archivedResult: Session | undefined;
@@ -144,8 +148,14 @@ export function useRailRowActions({
           archived,
           sessionDisplayTitle(session),
           (next) => {
-            if (!context.ownsWorkspaceInvocation(session.workspaceId, acceptedTransition)) return;
-            void archiveSession({ ...session, archived: !next }, next);
+            const run = () => {
+              if (!context.ownsWorkspaceInvocation(session.workspaceId, acceptedTransition)) return;
+              void archiveSession({ ...session, archived: !next }, next);
+            };
+            // Undo is offered while the lists still refresh after the archive:
+            // it runs once they have, instead of being dropped as a repeat.
+            if (archiving.current.has(session.id)) void settled.then(run);
+            else run();
           },
         );
         if (!updated) return;
@@ -193,6 +203,7 @@ export function useRailRowActions({
           next.delete(session.id);
           return next;
         });
+        settle();
       }
     },
     [

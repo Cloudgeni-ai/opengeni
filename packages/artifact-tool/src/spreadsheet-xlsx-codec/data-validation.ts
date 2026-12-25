@@ -4,13 +4,13 @@ import { formatCellAddress } from "../spreadsheet-address";
 import { forEachCell } from "./cell-values";
 import { ImportedTextLimits, type TextSize } from "./text-limits";
 
+/** Days between the first days of Excel's two date systems. */
+const DAYS_BEFORE_1904 = 1_462;
+
 /** Imports each shared rule once and counts the copy every covered cell gets. */
-export function dataValidationReader(): (
-  worksheet: Worksheet,
-  row: number,
-  col: number,
-  validation: ExcelJS.DataValidation,
-) => void {
+export function dataValidationReader(
+  date1904: boolean,
+): (worksheet: Worksheet, row: number, col: number, validation: ExcelJS.DataValidation) => void {
   const limits = new ImportedTextLimits("data validation rules");
   const rules = new Map<object, { rule: Record<string, unknown>; size: TextSize }>();
   return (worksheet, row, col, validation) => {
@@ -18,7 +18,7 @@ export function dataValidationReader(): (
     let imported = rules.get(validation);
     const repeated = imported !== undefined;
     if (!imported) {
-      const rule = importDataValidationRule(validation);
+      const rule = importDataValidationRule(validation, date1904);
       imported = { rule, size: ruleSize(rule, limits) };
       rules.set(validation, imported);
     }
@@ -56,7 +56,10 @@ export function exportDataValidations(worksheet: Worksheet, target: ExcelJS.Work
   }
 }
 
-function importDataValidationRule(validation: ExcelJS.DataValidation): Record<string, unknown> {
+function importDataValidationRule(
+  validation: ExcelJS.DataValidation,
+  date1904: boolean,
+): Record<string, unknown> {
   const source = structuredClone(validation as unknown as Record<string, unknown>);
   const formulae = source.formulae;
   if (source.type === "list" && Array.isArray(formulae) && formulae.length === 1) {
@@ -65,6 +68,13 @@ function importDataValidationRule(validation: ExcelJS.DataValidation): Record<st
       delete source.formulae;
       source.values = values;
     }
+  }
+  if (source.type === "date" && Array.isArray(formulae)) {
+    // ExcelJS reads every rule as if it were in the 1900 system, which is also what it writes.
+    const shift = date1904 ? DAYS_BEFORE_1904 * 86_400_000 : 0;
+    source.formulae = formulae.map((value) =>
+      value instanceof Date ? new Date(value.getTime() + shift).toISOString() : value,
+    );
   }
   return source;
 }

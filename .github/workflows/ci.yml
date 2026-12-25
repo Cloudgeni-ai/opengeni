@@ -1063,14 +1063,8 @@ jobs:
     needs: [automation-admission, plan]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.mode != 'docs' && (github.event_name != 'workflow_dispatch' || needs.automation-admission.result == 'success') && needs.plan.outputs.attested != 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
-      - name: Room on the runner
-        run: |
-          # The real workspace capture builds the sandbox image, which can fill the
-          # hosted runner's disk; the runner image carries toolchains this job never uses.
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1164,14 +1158,6 @@ jobs:
       - name: React warning-free test gate
         run: bun run test:react:clean
 
-      - name: Real workspace capture acceptance
-        timeout-minutes: 13
-        run: >-
-          bun test --max-concurrency=1 --timeout 720000
-          --test-name-pattern
-          'captures a real turn-end multi-repository workspace through the public API'
-          ./test/e2e/sandbox.e2e.ts
-
       # The escaped MCP timeout and stale-input-token regressions cross the
       # activity/DB/event boundary. Keep both explicit incident gates so a future
       # suite split cannot silently drop either the exactly-once/active-goal proof
@@ -1188,6 +1174,66 @@ jobs:
             --test-name-pattern \
             'forced overflow compaction proves shrink against active history, not stale input tokens' \
             ./apps/worker/test/context-compaction-activity.test.ts
+
+  # The tests that build and run the real sandbox image. The planner can't see
+  # what that image contains, so every run that selects test-suite runs them all.
+  sandbox-acceptance:
+    name: Real sandbox acceptance
+    needs: [automation-admission, plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.mode != 'docs' && (github.event_name != 'workflow_dispatch' || needs.automation-admission.result == 'success') && needs.plan.outputs.attested != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Room on the runner
+        run: |
+          # These tests build the sandbox image, which can fill the
+          # hosted runner's disk; the runner image carries toolchains this job never uses.
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Restore Bun dependencies
+        id: bun-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Save Bun dependencies
+        if: ${{ github.ref == 'refs/heads/main' && steps.bun-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ steps.bun-cache.outputs.cache-primary-key }}
+
+      # Builds the image; the files below reuse its layers.
+      - name: Real workspace capture and sandbox acceptance
+        timeout-minutes: 16
+        run: bun test --max-concurrency=1 --timeout 720000 ./test/e2e/sandbox.e2e.ts
+
+      - name: Real channel and rig acceptance
+        timeout-minutes: 12
+        env:
+          OPENGENI_REQUIRE_REAL_DB: "1"
+        run: |
+          bun test --max-concurrency=1 --timeout 360000 ./test/e2e/channel-a.e2e.ts
+          bun test --max-concurrency=1 --timeout 360000 ./test/e2e/rig-setup.e2e.ts
+          bun test --max-concurrency=1 --timeout 360000 ./test/e2e/rig-verification.e2e.ts
 
   browser-acceptance:
     name: Browser acceptance
@@ -1565,7 +1611,7 @@ jobs:
     name: Typecheck and unit tests
     # An intermediate batch member runs no lanes and is never red; with no
     # result here canary admission refuses it (docs/merge-batcher.md).
-    needs: [plan, source-contracts, unit-shards, integration-shards, integration-shards-postgres-orchestrator, e2e-shards, test-suite, browser-acceptance, browserd-real-e2e, package-contracts, deployment, artifact-runtime, orchestrator-fault-injection, images, batch-receipt]
+    needs: [plan, source-contracts, unit-shards, integration-shards, integration-shards-postgres-orchestrator, e2e-shards, test-suite, sandbox-acceptance, browser-acceptance, browserd-real-e2e, package-contracts, deployment, artifact-runtime, orchestrator-fault-injection, images, batch-receipt]
     if: ${{ always() && !(needs.batch-receipt.result == 'success' && needs.batch-receipt.outputs.kind == 'intermediate') && !(github.event_name == 'pull_request' && github.head_ref == 'main' && github.base_ref == 'production') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -1918,7 +1964,7 @@ jobs:
     # skipped lane fails this job. A batch candidate has no approval to order,
     # so it skips this gate and builds the API image alongside the lanes; the
     # final aggregates still require every lane and image.
-    needs: [automation-admission, plan, source-contracts, unit-shards, integration-shards, integration-shards-postgres-orchestrator, e2e-shards, test-suite, browser-acceptance, browserd-real-e2e, package-contracts, deployment, artifact-runtime]
+    needs: [automation-admission, plan, source-contracts, unit-shards, integration-shards, integration-shards-postgres-orchestrator, e2e-shards, test-suite, sandbox-acceptance, browser-acceptance, browserd-real-e2e, package-contracts, deployment, artifact-runtime]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.bake_images == 'true' && !startsWith(github.ref, 'refs/heads/batch/') && (github.event_name != 'workflow_dispatch' || needs.automation-admission.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10

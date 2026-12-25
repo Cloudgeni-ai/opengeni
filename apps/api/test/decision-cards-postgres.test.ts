@@ -20,6 +20,7 @@ import {
   grantSessionAdminAccess,
   initializeSessionStartAtomically,
   listDueDecisionCards,
+  listInboxItems,
   listSessionEvents,
   PERSONAL_WORKSPACE_EXTERNAL_SOURCE,
   registerNativePushDevice,
@@ -32,6 +33,7 @@ import {
   setStackRequestPriorityInTransaction,
   settleDueDecisionCard,
   synchronizeCanonicalHumanLoginBindings,
+  withConnectionCardNotice,
   withWorkspaceSubjectRls,
 } from "@opengeni/db";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -906,6 +908,54 @@ describe("the agent's tool", () => {
     });
   });
 
+  test("one that only words can answer has no yes, for the person, an older app or an agent", async () => {
+    const { agent, stack, answer } = await team();
+    const release = await agent();
+    const asks = card("Which address?", { yesLabel: null });
+    const { cardId } = await release.tool({ action: "post", key: "r", card: asks });
+    // An older app draws the yes button it knows, and reads why it doesn't count.
+    expect((await stack())[0]).toMatchObject({ yesLabel: "Yes", wordsOnly: true });
+    expect(await release.tool({ action: "post", key: "r", card: asks })).toMatchObject({
+      unchanged: true,
+    });
+    const refused = await answer(release, cardId, { answer: "yes" });
+    expect([refused.status, JSON.stringify(refused.json)]).toEqual([
+      422,
+      expect.stringContaining("no yes button"),
+    ]);
+    await expect(
+      release.tool({
+        action: "answer",
+        key: "r",
+        answer: { answer: "yes", theirWords: "Storgata 5" },
+      }),
+    ).rejects.toThrow("no yes button");
+    expect((await stack())[0]).toMatchObject({ state: "waiting" });
+    const sent = await answer(release, cardId, { answer: "words", text: "Storgata 5" });
+    expect(sent.json.answers[0]).toMatchObject({ answer: "words", said: "Storgata 5" });
+
+    // Choices and an FYI have their own button, and a text goes out on a yes.
+    const choices = [
+      { id: "a", label: "Office" },
+      { id: "b", label: "Home" },
+    ];
+    await release.tool({
+      action: "post",
+      key: "c",
+      card: card("Where to?", { yesLabel: null, choices }),
+    });
+    expect((await stack()).find((each) => each.title === "Where to?")).toMatchObject({
+      wordsOnly: false,
+    });
+    await expect(
+      release.tool({
+        action: "post",
+        key: "d",
+        card: card("Send it?", { yesLabel: null, draft: { text: "Hello" } }),
+      }),
+    ).rejects.toThrow("yes button");
+  });
+
   test("it says what waiting costs, and the person's own priority stays", async () => {
     const { ada, agent, stack, http } = await team();
     const one = await agent();
@@ -1584,6 +1634,41 @@ describe("a card that says what its agent goes on with", () => {
     expect((await answer(release, cardId, { answer: "choice", choiceId: "s" })).status).toBe(409);
   });
 
+  test("what the controls in a card's own HTML say goes along with the answer", async () => {
+    const { agent, stack, answer } = await team();
+    const sales = await agent();
+    const html = '<label>Deposit <input type="range" name="deposit" value="30"></label>';
+    const post = (key: string, over: Record<string, unknown>) =>
+      sales.tool({ action: "post", key, card: card("How much up front?", over) });
+    await expect(post("words", { html, body: "" })).rejects.toThrow("Say in body what html shows");
+    const { cardId } = await post("deposit", { html, body: "I suggest 30%." });
+    expect((await stack())[0]).toMatchObject({ id: cardId, html, body: "I suggest 30%." });
+
+    const filled = { fields: { deposit: "40", who: ["a", "b"] }, fieldsSaid: "Deposit 40%" };
+    const tooMany = Object.fromEntries(Array.from({ length: 61 }, (_, at) => [`f${at}`, "1"]));
+    const refused = await answer(sales, cardId, { answer: "yes", fields: tooMany });
+    expect(refused.status).toBe(422);
+    // Each fits by itself, but not together: said so, and the card still waits.
+    const long = { fields: { deposit: "40" }, fieldsSaid: "d".repeat(10_000) };
+    const both = await answer(sales, cardId, { answer: "yes", text: "w".repeat(11_000), ...long });
+    expect(both.status).toBe(422);
+    expect(JSON.stringify(both)).toContain("too long to send");
+    expect((await stack())[0]).toMatchObject({ id: cardId, state: "waiting" });
+    const given = { answer: "yes", text: "If they sign now.", ...filled };
+    expect((await answer(sales, cardId, given)).status).toBe(200);
+    const [message] = await sales.messages();
+    expect(message!.payload).toMatchObject({
+      text: expect.stringMatching(/\n\nDeposit 40%\n\nIf they sign now\.$/u),
+      modelContext: expect.stringContaining(
+        ' Sent with the answer, as they read it: Deposit 40%. The controls\' values: {"deposit":"40","who":["a","b"]}.',
+      ),
+    });
+
+    const plain = await post("plain", {});
+    expect((await stack()).find((each) => each.id === plain.cardId)).toMatchObject({ html: null });
+    expect((await answer(sales, plain.cardId, { answer: "yes", ...filled })).status).toBe(422);
+  });
+
   test("a time is refused while nothing here can keep it", async () => {
     const { agent, stack } = await team();
     const release = await agent();
@@ -1994,6 +2079,101 @@ describe("questions and approvals in the stack", () => {
     }
   });
 
+  test("what the person answered themselves stays to look back on, for them alone", async () => {
+    const { ada, bea, http, agent } = await team();
+    const answered = async (subjectId = ada, query = "?requests=true") =>
+      (await http(subjectId, "GET", `/v1/decision-cards${query}`)).json.answered as
+        | Record<string, any>[]
+        | undefined;
+    expect(await answered()).toEqual([]);
+    const [asks, buys, other] = [await agent(), await agent(), await agent()];
+    const send = async (
+      of: { workspaceId: string; session: { id: string } },
+      event: Record<string, unknown>,
+    ) => {
+      const path = `/v1/workspaces/${of.workspaceId}/sessions/${of.session.id}/events`;
+      expect((await http(ada, "POST", path, event)).status).toBeLessThan(300);
+    };
+    const questionId = await asks.pause({ question: "Which box?" });
+    await buys.pause({ approvals: ["call-mail"] });
+    // A connected app's action, which is where the chat keeps who decided.
+    await shared!.admin`
+      insert into connector_action_requests
+        (account_id, workspace_id, session_id, turn_id, creation_attempt_id,
+         creation_execution_generation, approval_id, initiator_kind, initiator_subject_id,
+         connection_id, server_id, tool_name, action_name, policy_source, policy_decision,
+         action_fingerprint, status)
+      select account_id, workspace_id, session_id, turn_id, id, execution_generation,
+        'call-mail', 'subject', ${ada}, 'session-mcp:gmail:hash', 'gmail', 'send_email',
+        'send_email', 'default', 'ask', ${"f".repeat(64)}, 'pending'
+      from session_turn_attempts where turn_id = ${buys.turnId}`;
+    expect(await answered()).toEqual([]);
+    const response = { outcome: "answered", answers: [{ questionId: "box", values: ["l"] }] };
+    await send(asks, {
+      type: "user.humanInputResponse",
+      payload: { requestId: questionId, response },
+    });
+    await send(buys, {
+      type: "user.approvalDecision",
+      payload: { approvalId: "call-mail", decision: "approve" },
+    });
+
+    const [mail, box, ...rest] = (await answered())!;
+    expect(rest).toEqual([]);
+    expect(mail).toMatchObject({
+      sessionId: buys.session.id,
+      kind: "approval",
+      sourceKey: "call-mail",
+      title: "Send email",
+      answer: { decision: "approve" },
+    });
+    expect(box).toMatchObject({
+      workspaceId: asks.workspaceId,
+      sessionId: asks.session.id,
+      kind: "question",
+      sourceKey: questionId,
+      title: "Which box?",
+      answer: {
+        response,
+        questions: [
+          {
+            id: "box",
+            kind: "single_select",
+            required: true,
+            validation: null,
+            options: [
+              { id: "s", label: "Small box" },
+              { id: "l", label: "Large box" },
+            ],
+          },
+        ],
+      },
+    });
+    // An older app isn't told, and a teammate only of what they answered.
+    expect(await answered(ada, "")).toBeUndefined();
+    expect(await answered(bea)).toEqual([]);
+
+    // What somebody else answered, what ran out, and what is long ago.
+    const theirs = await other.pause({ question: "Which day?" });
+    await send(other, {
+      type: "user.humanInputResponse",
+      payload: { requestId: theirs, response },
+    });
+    expect(await answered()).toHaveLength(3);
+    const now = async (set: Record<string, unknown>) => {
+      await shared!.admin`update session_human_input_requests set ${shared!.admin(set)}
+        where id = ${theirs}`;
+      return (await answered())!.length;
+    };
+    expect(await now({ responded_by: `agent_attempt:${crypto.randomUUID()}` })).toBe(2);
+    expect(
+      await now({ responded_by: ada, responded_at: new Date(Date.now() - 49 * 3_600_000) }),
+    ).toBe(2);
+    expect(await now({ responded_at: new Date() })).toBe(3);
+    await shared!.admin`update sessions set archived_at = now() where id = ${other.session.id}`;
+    expect(await answered()).toHaveLength(2);
+  });
+
   test("the person moves one and puts one away; an agent never undoes that", async () => {
     const { ada, bea, http, agent, wholeStack } = await team();
     const [first, second] = [await agent(), await agent()];
@@ -2220,6 +2400,54 @@ describe("questions and approvals in the stack", () => {
     // Without decision cards nothing changes: every one alerts.
     await admin`update workspaces set settings = '{}'::jsonb where id = ${asks.workspaceId}`;
     expect([await question(), await approval()]).toEqual([true, true]);
+  });
+
+  test("an account to connect says why the agent asked, or else only that the chat needs it", async () => {
+    const { ada, agent, wholeStack } = await team();
+    const asks = await agent();
+    const post = async (needed: Record<string, unknown>) =>
+      await appendSessionEvents(
+        client.db,
+        asks.workspaceId,
+        asks.session.id,
+        withConnectionCardNotice([
+          {
+            type: "tool.auth_needed",
+            payload: { serverId: "gmail", providerDomain: "gmailmcp.googleapis.com", ...needed },
+          },
+        ]),
+      );
+    const wanted = (rationale: string) => ({
+      reason: "missing_connection",
+      capability: {
+        id: "mcp:gmail",
+        name: "Gmail",
+        kind: "mcp",
+        source: "library",
+        action: "connect",
+        rationale,
+      },
+    });
+    await post(wanted("Your order receipts are in Gmail."));
+    await post({ providerDomain: "linear.app", toolName: "list_issues", reason: "expired" });
+    const said = async () =>
+      Object.fromEntries((await wholeStack()).map((each) => [each.title, each.body]));
+    expect(await said()).toEqual({
+      "Connect Gmail": "Your order receipts are in Gmail.",
+      "Reconnect Linear": "Something the agent tried in this chat needs it.",
+    });
+    // Asked again, the card says the newest reason.
+    await post(wanted("The delivery date is in Gmail."));
+    expect((await said())["Connect Gmail"]).toBe("The delivery date is in Gmail.");
+    // The list outside the stack is as it was.
+    const items = await listInboxItems(client.db, {
+      accountId: asks.session.accountId,
+      subjectId: ada,
+    });
+    expect(items.map((item) => item.body)).toEqual([
+      "The agent is waiting for you in this chat.",
+      "The agent is waiting for you in this chat.",
+    ]);
   });
 
   test("a question or approval waits until each thing it asks is answered", async () => {

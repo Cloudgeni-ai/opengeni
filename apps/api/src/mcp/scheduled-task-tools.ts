@@ -87,7 +87,7 @@ import {
 } from "./scheduled-task-view";
 import type { McpServerOptions } from "./server-options";
 import type { SessionLinkWake } from "./session-coordination-tools";
-import { ToolArgumentError } from "./tool-refusal";
+import { ToolArgumentError, isToolRefusal, markToolRefusal } from "./tool-refusal";
 import type { JsonResult } from "./tool-support";
 
 /** session_links_add's wakeWhen: the same create path as scheduled_tasks_create,
@@ -531,7 +531,7 @@ export function registerScheduledTaskTools(
         throw error;
       });
       if (updateOrError instanceof ApiHttpError) {
-        return {
+        const result = {
           isError: true,
           ...json({
             error: {
@@ -541,6 +541,7 @@ export function registerScheduledTaskTools(
             },
           }),
         };
+        return isToolRefusal(updateOrError) ? markToolRefusal(result) : result;
       }
       const update = updateOrError;
       // events always rewrites the triggers, so it always counts as a change.

@@ -40,6 +40,8 @@ export function MoveItemDialog({
   onOpenChange: (open: boolean) => void;
   onMove: (request: MoveVaultItemRequest, target: VaultSummary) => Promise<void>;
 }) {
+  // One passkey counts its sign-ins in one place, so it is never copied.
+  const canCopy = item?.type !== "passkey";
   const initialMode: MoveVaultItemRequest["mode"] = canMove ? "move" : "copy";
   const [mode, setMode] = useState<MoveVaultItemRequest["mode"]>(initialMode);
   const [target, setTarget] = useState<string | null>(null);
@@ -67,9 +69,11 @@ export function MoveItemDialog({
             : "Copy item"
       }
       description={
-        canMove
-          ? `${leavesBehind ? `${leavesBehind} ` : ""}References that name the old vault stop working after a move. A copy leaves this item where it is.`
-          : "A copy leaves this item where it is. Only vaults that can hold everything in it are listed."
+        !canCopy
+          ? "It goes on the login for the same site and account, or on a new one. The original is archived here once the vault has it."
+          : canMove
+            ? `${leavesBehind ? `${leavesBehind} ` : ""}References that name the old vault stop working after a move. A copy leaves this item where it is.`
+            : "A copy leaves this item where it is. Only vaults that can hold everything in it are listed."
       }
       submitLabel={mode === "move" ? "Move item" : "Copy item"}
       pendingLabel={mode === "move" ? "Moving…" : "Copying…"}
@@ -94,7 +98,7 @@ export function MoveItemDialog({
       }}
     >
       <FieldStack>
-        {canMove ? (
+        {canMove && canCopy ? (
           <Field label="Action" group>
             <SegmentedControl
               options={[

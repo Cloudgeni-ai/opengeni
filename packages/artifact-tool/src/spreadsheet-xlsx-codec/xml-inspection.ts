@@ -17,14 +17,20 @@ export type WorkbookSheetBinding = { name: string; relationshipId: string };
 export type LegacyCommentRecord = { cell: string; text: string };
 
 /**
- * Saved formula results ExcelJS misreads, by cell reference: an index into the shared strings,
- * which it takes for a number, empty text, which it takes for no result, or a date in ISO form,
- * of which it reads only the year.
+ * What a cell holds where ExcelJS reads something else: a formula result that is an index into
+ * the shared strings, which it takes for a number, empty text, which it takes for no value, or a
+ * date in ISO form, of which it reads only the year. `text` is one that is not a clear date.
  */
-export type SavedFormulaResults = ReadonlyMap<string, "shared" | "empty" | Date>;
+export type MisreadValue = "shared" | "empty" | Date | Readonly<{ text: string }>;
+
+/** By position, as `row:cell`: the index of the row in the file, and of the cell in the row. */
+export type MisreadValues = ReadonlyMap<string, MisreadValue>;
 
 /** The opaque feature of a workbook with formulas the editable model cannot hold. */
 export const UNSUPPORTED_FORMULAS = "unsupported-formulas";
+
+/** The opaque feature of a workbook with input rules the reader cannot keep as they are. */
+export const UNSUPPORTED_INPUT_RULES = "unsupported-input-rules";
 
 export type XmlInspection = {
   attributes: number;
@@ -35,6 +41,8 @@ export type XmlInspection = {
   worksheetMergeCells: number;
   /** Addresses covered by data-validation ranges, which ExcelJS expands into map entries. */
   worksheetValidationAddresses: number;
+  /** Cells covered by array formulas and data tables. */
+  worksheetArrayCells: number;
   /** Columns up to the last one the sheet uses, each of which ExcelJS materializes. */
   worksheetColumns: number;
   formulas: number;
@@ -47,7 +55,9 @@ export type XmlInspection = {
   namedRanges: boolean;
   printNames: boolean;
   comments: LegacyCommentRecord[];
-  formulaResults: SavedFormulaResults;
+  misreadValues: MisreadValues;
+  /** The part as ExcelJS has to be given it, if it would misread the part as it is. */
+  readerXml?: string;
   relationships: InspectedRelationship[];
   contentTypes: ContentTypeDeclaration[];
   opaqueFeatures: string[];

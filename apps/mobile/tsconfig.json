@@ -10,6 +10,9 @@
       "@opengeni/react/session": ["../../packages/react/src/session.ts"],
       "@opengeni/react-native": ["../../packages/react-native/src/index.ts"],
       "@opengeni/react-native/ui": ["../../packages/react-native/src/ui/index.ts"],
+      "@opengeni/react-native/decision-cards/html": [
+        "../../packages/react-native/src/decision-cards/html.tsx"
+      ],
       "@opengeni/react-native/decision-cards": [
         "../../packages/react-native/src/decision-cards/index.ts"
       ],

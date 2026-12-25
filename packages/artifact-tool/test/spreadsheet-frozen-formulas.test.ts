@@ -153,7 +153,7 @@ describe("formulas an editable workbook cannot hold", () => {
       const at = index * 2 + 1;
       return row(
         at,
-        `<c r="A${at}"><f t="array" ref="A${at}:B${at}">TRANSPOSE(D1:D2)</f><v>1</v></c>`,
+        `<c r="A${at}"><f t="array" ref="A${at}:B${at}">TRANSPOSE(D1:D2)</f><v>1</v></c><c r="B${at}"><v>2</v></c>`,
       );
     }).join("");
     const imported = await SpreadsheetFile.importXlsx(await xlsx(rows));
@@ -184,13 +184,18 @@ describe("formulas an editable workbook cannot hold", () => {
     ]);
   });
 
-  test("leave a saved date empty when it is not one, however long it is", async () => {
+  test("keep a saved date as text when it is not one, however long it is", async () => {
+    const text = `${"T".repeat(30_000)}-`;
     const cell = (value: string) => `<c r="A1" t="d"><f>TODAY()</f><v>${value}</v></c>`;
-    const imported = await SpreadsheetFile.importXlsx(
-      await xlsx(row(1, cell(`${"T".repeat(900_000)}-`))),
+    const imported = await SpreadsheetFile.importXlsx(await xlsx(row(1, cell(text))));
+    expect(cellsOf(imported).getRange("A1").values).toEqual([[text]]);
+    expect(formulaValuesOnImport(imported)?.saved.cells).toEqual(["S!A1"]);
+
+    const started = performance.now();
+    await SpreadsheetFile.importXlsx(await xlsx(row(1, cell("T".repeat(900_000))))).catch(
+      () => undefined,
     );
-    expect(cellsOf(imported).getRange("A1").values).toEqual([[null]]);
-    expect(formulaValuesOnImport(imported)?.empty?.cells).toEqual(["S!A1"]);
+    expect(performance.now() - started).toBeLessThan(10_000);
   }, 20_000);
 
   test("join a rich text once, however many cells saved it", async () => {
@@ -288,6 +293,7 @@ describe("formulas an editable workbook cannot hold", () => {
       "'C:\\Files\\[Book.xlsx]Sheet1'!A1",
       "WEB<!-- -->SERVICE(A2)",
       "WEB</f><f>SERVICE(A2)",
+      'SUM(<![CDATA["]]>[1]Sheet1!A1<![CDATA["]]>)',
     ]) {
       await expect(
         SpreadsheetFile.importXlsx(await xlsx(row(1, `<c r="A1"><f>${formula}</f><v>1</v></c>`))),
@@ -304,6 +310,325 @@ describe("formulas an editable workbook cannot hold", () => {
     );
     expect(cellsOf(imported).getRange("A1").values).toEqual([[3]]);
     expect(leftOutOnImport(imported)).toEqual(["named_ranges", "formulas"]);
+  });
+});
+
+describe("dates a cell holds in ISO form", () => {
+  const date = (reference: string, text: string, style = ' s="1"') =>
+    `<c r="${reference}"${style} t="d"><v>${text}</v></c>`;
+  const utc = (text: string) => new Date(`${text}Z`);
+
+  test("are the date and time the file says, and stay so when exported", async () => {
+    const cells: Array<[string, Date]> = [
+      ["2025-03-04", utc("2025-03-04T00:00:00")],
+      ["2025-03-04T13:45", utc("2025-03-04T13:45:00")],
+      ["2025-03-04T13:45:30", utc("2025-03-04T13:45:30")],
+      ["2025-03-04 13:45:30", utc("2025-03-04T13:45:30")],
+      ["2025-03-04T13:45:30.250", utc("2025-03-04T13:45:30.250")],
+      ["2025-07-04T23:59:59Z", utc("2025-07-04T23:59:59")],
+      ["1900-03-01", utc("1900-03-01T00:00:00")],
+      ["2024-02-29", utc("2024-02-29T00:00:00")],
+      ["9999-12-31", utc("9999-12-31T00:00:00")],
+      ["13:45:30", utc("1899-12-30T13:45:30")],
+    ];
+    const expected = cells.map(([, value]) => [value]);
+    const book = await xlsx(
+      cells.map(([text], index) => row(index + 1, date(`A${index + 1}`, text))).join(""),
+    );
+    for (const epoch of [false, true]) {
+      const zip = await JSZip.loadAsync(book);
+      const main = await zip.file("xl/workbook.xml")!.async("text");
+      expect(main).toMatch(/<workbookPr[^>]*\/>/u);
+      zip.file(
+        "xl/workbook.xml",
+        main.replace(/<workbookPr[^>]*\/>/u, `<workbookPr${epoch ? ' date1904="1"' : ""}/>`),
+      );
+      const source = (await zip.generateAsync({ type: "uint8array" })) as Uint8Array<ArrayBuffer>;
+      const imported = await SpreadsheetFile.importXlsx(source);
+      const range = `A1:A${cells.length}`;
+      expect(cellsOf(imported).getRange(range).values).toEqual(expected);
+      expect(formulaValuesOnImport(imported)).toBeUndefined();
+
+      cellsOf(imported).getRange("C1").values = [["edited"]];
+      const exported = await SpreadsheetFile.exportXlsx(imported, {
+        unsupportedContent: "discard",
+      });
+      const reopened = await SpreadsheetFile.importXlsx(exported);
+      expect(cellsOf(reopened).getRange(range).values).toEqual(expected);
+    }
+  });
+
+  test("stay dates in cells without a date format", async () => {
+    const imported = await SpreadsheetFile.importXlsx(
+      await xlsx(
+        row(
+          1,
+          date("A1", "2025-03-04", "") +
+            date("B1", "2025-03-04T13:45:30", "") +
+            date("C1", "13:45:30", ""),
+        ),
+      ),
+    );
+    const formats = [0, 1, 2].map(
+      (column) => cellsOf(imported).cellData(0, column).format.numberFormat,
+    );
+    expect(formats).toEqual(["yyyy-mm-dd", "yyyy-mm-dd hh:mm:ss", "hh:mm:ss"]);
+    const reopened = await SpreadsheetFile.importXlsx(await SpreadsheetFile.exportXlsx(imported));
+    expect(cellsOf(reopened).getRange("A1:C1").values).toEqual([
+      [utc("2025-03-04T00:00:00"), utc("2025-03-04T13:45:30"), utc("1899-12-30T13:45:30")],
+    ]);
+  });
+
+  test("are read without a cell reference, and with a comment inside", async () => {
+    const imported = await SpreadsheetFile.importXlsx(
+      await xlsx(
+        '<row r="1"><c r="A1"><v>1</v></c><c s="1" t="d"><v>2025-<!-- 1 -->03-04</v></c></row>' +
+          '<row r="5"><c r="C5" s="1" t="d"><v>2025-03-05</v></c></row>',
+      ),
+    );
+    expect(cellsOf(imported).getRange("A1:B1").values).toEqual([[1, utc("2025-03-04T00:00:00")]]);
+    expect(cellsOf(imported).getRange("C5").values).toEqual([[utc("2025-03-05T00:00:00")]]);
+  });
+
+  test("are kept as text and listed when they are not clear", async () => {
+    const unclear = [
+      "2025-02-30",
+      "2025-13-01",
+      "2025-03-04T24:00:00",
+      "2025-03-04T12:00:00+02:00",
+      "2025-03",
+      "2025",
+      "1900-02-29",
+      "1900-01-15",
+      "P1D",
+      "03/04/2025",
+      "soon",
+    ];
+    const imported = await SpreadsheetFile.importXlsx(
+      await xlsx(
+        unclear.map((text, index) => row(index + 1, date(`A${index + 1}`, text, ""))).join(""),
+      ),
+    );
+    const values = unclear.map((text) => [text]);
+    expect(cellsOf(imported).getRange(`A1:A${unclear.length}`).values).toEqual(values);
+    expect(formulaValuesOnImport(imported)).toEqual({
+      saved: NONE,
+      empty: NONE,
+      dates: { cells: [`S!A1:A${unclear.length}`], more: 0 },
+    });
+    expect(leftOutOnImport(imported)).toEqual([]);
+    const reopened = await SpreadsheetFile.importXlsx(await SpreadsheetFile.exportXlsx(imported));
+    expect(cellsOf(reopened).getRange(`A1:A${unclear.length}`).values).toEqual(values);
+  });
+
+  test("do not change a formula the workbook calculates", async () => {
+    const imported = await SpreadsheetFile.importXlsx(
+      await xlsx(
+        row(1, `${date("A1", "2025-03-04")}<c r="B1" t="d"><f>1+1</f><v>2025-03-04</v></c>`),
+      ),
+    );
+    expect(cellsOf(imported).getRange("B1").formulas).toEqual([["=1+1"]]);
+    expect(cellsOf(imported).getRange("B1").values).toEqual([[2]]);
+    expect(formulaValuesOnImport(imported)).toBeUndefined();
+  });
+});
+
+describe("dynamic arrays", () => {
+  /** A workbook with the part Excel adds when a sheet has dynamic arrays. */
+  async function withMetadata(sheetData: string): Promise<Uint8Array<ArrayBuffer>> {
+    const base = await JSZip.loadAsync(await xlsx(""));
+    const types = await base.file("[Content_Types].xml")!.async("text");
+    const relationships = await base.file("xl/_rels/workbook.xml.rels")!.async("text");
+    return await xlsx(sheetData, {
+      parts: {
+        "xl/metadata.xml":
+          '<metadata xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xda="http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray"><metadataTypes count="1"><metadataType name="XLDAPR" minSupportedVersion="120000" copy="1" pasteAll="1" pasteValues="1" merge="1" splitFirst="1" rowColShift="1" clearFormats="1" clearComments="1" assign="1" coerce="1" cellMeta="1"/></metadataTypes><futureMetadata name="XLDAPR" count="1"><bk><extLst><ext uri="{bdbb8cdc-fa1e-496e-a857-3c3f30c029c3}"><xda:dynamicArrayProperties fDynamic="1" fCollapsed="0"/></ext></extLst></bk></futureMetadata><cellMetadata count="1"><bk><rc t="1" v="0"/></bk></cellMetadata></metadata>',
+        "[Content_Types].xml": types.replace(
+          "</Types>",
+          '<Override PartName="/xl/metadata.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheetMetadata+xml"/></Types>',
+        ),
+        "xl/_rels/workbook.xml.rels": relationships.replace(
+          "</Relationships>",
+          '<Relationship Id="rId99" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sheetMetadata" Target="metadata.xml"/></Relationships>',
+        ),
+      },
+    });
+  }
+  const array = (reference: string, formula: string, value: string) =>
+    `<c r="${reference.split(":")[0]}" cm="1"><f t="array" ref="${reference}">${formula}</f>${value}</c>`;
+
+  test("keep the values the file saved, and are listed", async () => {
+    const source = await withMetadata(
+      [
+        row(
+          1,
+          `<c r="A1"><v>1</v></c>${array("C1:C3", "_xlfn._xlws.FILTER(A1:A3,A1:A3&gt;0)", "<v>1</v>")}${array("E1", "_xlfn.XLOOKUP(2,A1:A3,A1:A3)", "<v>2</v>")}`,
+        ),
+        row(2, '<c r="A2"><v>2</v></c><c r="C2"><v>2</v></c>'),
+        row(3, '<c r="A3"><v>3</v></c><c r="C3"><v>3</v></c><c r="D3"><f>C3+1</f><v>4</v></c>'),
+      ].join(""),
+    );
+    const imported = await SpreadsheetFile.importXlsx(source);
+    const sheet = cellsOf(imported);
+    expect(sheet.getRange("C1:E3").values).toEqual([
+      [1, null, 2],
+      [2, null, null],
+      [3, 4, null],
+    ]);
+    expect(formulaValuesOnImport(imported)).toEqual({
+      saved: { cells: ["S!C1:C3", "S!E1"], more: 0 },
+      empty: NONE,
+    });
+    expect(leftOutOnImport(imported)).toContain("formulas");
+    expect(await (await SpreadsheetFile.exportXlsx(imported)).bytes()).toEqual(source);
+
+    // An edit to the source changes no kept value, and none comes back as a formula.
+    sheet.getRange("A1:A3").values = [[7], [8], [9]];
+    expect(sheet.getRange("C1:C3").values).toEqual([[1], [2], [3]]);
+    expect(sheet.getRange("C1:E1").formulas).toEqual([[null, null, null]]);
+    await expect(SpreadsheetFile.exportXlsx(imported)).rejects.toMatchObject({
+      name: "SpreadsheetFidelityError",
+    });
+    const reopened = await SpreadsheetFile.importXlsx(
+      await SpreadsheetFile.exportXlsx(imported, { unsupportedContent: "discard" }),
+    );
+    expect(cellsOf(reopened).getRange("C1:C3").values).toEqual([[1], [2], [3]]);
+    expect(cellsOf(reopened).getRange("C1:E1").formulas).toEqual([[null, null, null]]);
+    expect(formulaValuesOnImport(reopened)).toBeUndefined();
+  });
+
+  test("say which cells had no saved value", async () => {
+    const imported = await SpreadsheetFile.importXlsx(
+      await withMetadata(
+        [
+          row(
+            1,
+            `${array("A1:A3", "_xlfn.UNIQUE(H1:H9)", "<v>1</v>")}${array("C1:D2", "_xlfn.UNIQUE(H1:H9)", "")}`,
+          ),
+          row(3, '<c r="A3" t="str"><v></v></c>'),
+        ].join(""),
+      ),
+    );
+    expect(cellsOf(imported).getRange("A1:A3").values).toEqual([[1], [null], [""]]);
+    expect(formulaValuesOnImport(imported)).toEqual({
+      saved: { cells: ["S!A1", "S!A3"], more: 0 },
+      empty: { cells: ["S!A2", "S!C1:D2"], more: 0 },
+    });
+  });
+
+  test("hold a supported formula that fills several cells as values", async () => {
+    const imported = await SpreadsheetFile.importXlsx(
+      await xlsx(
+        row(
+          1,
+          '<c r="A1"><v>2</v></c><c r="B1"><f t="array" ref="B1:B2">A1*2</f><v>4</v></c><c r="C1"><f>A1*3</f><v>6</v></c>',
+        ) + row(2, '<c r="B2"><v>4</v></c>'),
+      ),
+    );
+    const sheet = cellsOf(imported);
+    expect(sheet.getRange("B1:C1").formulas).toEqual([[null, "=A1*3"]]);
+    expect(formulaValuesOnImport(imported)?.saved.cells).toEqual(["S!B1:B2"]);
+    sheet.getRange("A1").values = [[10]];
+    expect(sheet.getRange("B1:C2").values).toEqual([
+      [4, 30],
+      [4, null],
+    ]);
+  });
+
+  test("keep the saved value of a one-cell array, which an ordinary formula would change", async () => {
+    const formulas: Array<[string, string, number]> = [
+      ['ref="C1"', "SUM(A1:A3*2)", 12],
+      ['ref="C2"', "SUM(IF(A1:A3&gt;1,A1:A3))", 5],
+      ["", "MAX(A1:A3*A1:A3)", 9],
+    ];
+    const imported = await SpreadsheetFile.importXlsx(
+      await xlsx(
+        formulas
+          .map(([reference, formula, value], index) => {
+            const at = index + 1;
+            const blank = `<c r="E${at}" t="str"><f t="array" ref="E${at}">IF(A1:A3=9,1,"")</f><v></v></c>`;
+            const missing = `<c r="F${at}"><f t="array" ref="F${at}">SUM(A1:A3)</f></c>`;
+            return row(
+              at,
+              `<c r="A${at}"><v>${at}</v></c><c r="C${at}"><f t="array" ${reference}>${formula}</f><v>${value}</v></c>${blank}${missing}`,
+            );
+          })
+          .join(""),
+      ),
+    );
+    const sheet = cellsOf(imported);
+    const kept = formulas.map(([, , value]) => [value, null, "", null]);
+    expect(sheet.getRange("C1:F3").values).toEqual(kept);
+    expect(sheet.getRange("C1:F3").formulas.flat()).toEqual(Array(12).fill(null));
+    expect(formulaValuesOnImport(imported)).toEqual({
+      saved: { cells: ["S!C1:C3", "S!E1:E3"], more: 0 },
+      empty: { cells: ["S!F1:F3"], more: 0 },
+    });
+    sheet.getRange("A1").values = [[10]];
+    expect(sheet.getRange("C1:F3").values).toEqual(kept);
+  });
+
+  test("are refused when they reach outside the file", async () => {
+    for (const formula of [
+      'HYPERLINK("http://example.test")',
+      'HYPERLINK("#S!A1","up")',
+      '_xlfn.WEBSERVICE("x")',
+      "_xlfn._xlws.FILTER([1]S!A1:A3,1)",
+    ]) {
+      await expect(
+        SpreadsheetFile.importXlsx(await withMetadata(row(1, array("A1:A2", formula, "<v>1</v>")))),
+      ).rejects.toMatchObject({ name: "SpreadsheetSecurityError", code: "active-content" });
+    }
+  });
+
+  test("are refused quickly when their range is malformed or too large", async () => {
+    const formula = "_xlfn._xlws.FILTER(H1:H9,1)";
+    const cases: Array<[string, string]> = [
+      [
+        "invalid-package",
+        row(2, `<c r="A2"><f t="array" ref="nowhere">${formula}</f><v>1</v></c>`),
+      ],
+      ["invalid-package", row(2, `<c r="A2"><f t="array" ref="A1:A3">${formula}</f><v>1</v></c>`)],
+      [
+        "invalid-package",
+        row(2, `<c r="A2"><f t="array" ref="A2:XFE2">${formula}</f><v>1</v></c>`),
+      ],
+      [
+        "limit-exceeded",
+        row(1, `<c r="A1"><f t="array" ref="A1:XFD1048576">${formula}</f><v>1</v></c>`),
+      ],
+      [
+        "limit-exceeded",
+        Array.from({ length: 2_000 }, (_, index) =>
+          row(
+            index + 1,
+            `<c r="A${index + 1}"><f t="array" ref="A${index + 1}:Z${index + 500}">${formula}</f></c>`,
+          ),
+        ).join(""),
+      ],
+      [
+        "invalid-package",
+        row(
+          1,
+          `<c r="A1"><r><x:c xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/></r><f t="array" ref="A1:CV100000">1+1</f><v>2</v></c>`,
+        ),
+      ],
+    ];
+    for (const [code, sheetData] of cases) {
+      const source = await withMetadata(sheetData);
+      const load = spyOn(ExcelJS.Workbook.prototype, "addWorksheet");
+      const started = performance.now();
+      try {
+        await expect(SpreadsheetFile.importXlsx(source)).rejects.toMatchObject({
+          name: "SpreadsheetSecurityError",
+          code,
+        });
+        expect(load).not.toHaveBeenCalled();
+      } finally {
+        load.mockRestore();
+      }
+      expect(performance.now() - started).toBeLessThan(5_000);
+    }
   });
 });
 

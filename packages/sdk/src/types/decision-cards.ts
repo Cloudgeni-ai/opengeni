@@ -2,6 +2,7 @@
 // across their workspaces. Answering a card sends its chat an ordinary message.
 
 import type { SessionAvatar } from "@opengeni/contracts";
+import type { HumanInputQuestionKind, HumanInputResponse } from "./human-input";
 
 export type DecisionCardKind = "decision" | "fyi";
 /**
@@ -79,6 +80,11 @@ export type DecisionCard = {
   title: string;
   /** What the person must know to decide (short Markdown). */
   body: string;
+  /**
+   * The agent's own HTML fragment, shown in place of `body`; `body` says the same
+   * in words, for where it can't be drawn. Render it in a sandboxed frame.
+   */
+  html?: string | null | undefined;
   /** What happens, and when, if nobody answers. A decision has this or `assume`. */
   ifYouWait: string | null;
   /**
@@ -99,6 +105,8 @@ export type DecisionCard = {
   suggestedChoiceId: string | null;
   link: { url: string; label: string } | null;
   yesLabel: string;
+  /** Only their own words can answer: no yes button. An older server leaves it out. */
+  wordsOnly?: boolean | undefined;
   noLabel: string | null;
   /** What changed since the person's last answer, on a card that came back. */
   changed: string | null;
@@ -140,6 +148,38 @@ export type DecisionCard = {
   updatedAt: string;
 };
 
+/** What the person answered to a question or an approval. */
+export type DecisionCardRequestAnswer =
+  | {
+      /** Only what puts the answer in words. */
+      questions: Array<{
+        id: string;
+        kind: HumanInputQuestionKind;
+        required: boolean;
+        validation: { minSelections?: number | null | undefined } | null;
+        options: Array<{ id: string; label: string }>;
+      }>;
+      response: HumanInputResponse;
+    }
+  /** `edited`: what was approved is the person's own version, not the agent's. */
+  | { decision: "approve" | "reject"; edited?: true | undefined };
+
+/** A question or an approval the person answered themselves lately, in the stack or its chat. */
+export type AnsweredDecisionCardRequest = {
+  workspaceId: string;
+  sessionId: string;
+  sessionTitle: string | null;
+  sessionAvatar: SessionAvatar | null;
+  agentId: string | null;
+  kind: "question" | "approval";
+  /** The question's or approval's id. */
+  sourceKey: string;
+  title: string;
+  answer: DecisionCardRequestAnswer;
+  createdAt: string;
+  answeredAt: string;
+};
+
 export type ListDecisionCardsResponse = {
   /** Whether any workspace the person can read has decision cards turned on. */
   enabled: boolean;
@@ -148,6 +188,12 @@ export type ListDecisionCardsResponse = {
    * after them the rest, newest first.
    */
   cards: DecisionCard[];
+  /**
+   * What the person answered lately to questions and approvals, newest first: to
+   * look back on, never to answer. Only for a client that asks for requests; an
+   * older server leaves it out.
+   */
+  answered?: AnsweredDecisionCardRequest[] | undefined;
 };
 
 export type AnswerDecisionCardRequest = {
@@ -160,6 +206,10 @@ export type AnswerDecisionCardRequest = {
   choiceId?: string | undefined;
   /** What the person wrote or said: required for `words`, optional with any button. */
   text?: string | undefined;
+  /** What the named controls in the card's own HTML say, by name. */
+  fields?: Record<string, string | string[]> | undefined;
+  /** The same in words, as the person saw it beside the button. */
+  fieldsSaid?: string | undefined;
   dictationRecordingIds?: string[] | undefined;
   timeZone?: string | undefined;
 };

@@ -760,12 +760,14 @@ can raise is classified by its exact message in one registry,
 - A fence is a stale, interrupted or re-scoped attempt or host context. The
   change was not judged and is retried under current authority; no one sees a
   notice.
-- A refusal is a genuine decision: Agent learning Off, or not permitted. The
-  agent is asked to tell the person, and the timeline shows "Not saved"
-  through the content-free `_meta` fact the model never sees.
+- A refusal is a genuine decision, carried by a content-free `_meta` fact the
+  model never sees. When Agent learning is Off, the agent is asked to tell the
+  person and the timeline shows "Not saved" with the way to the setting. When
+  the change isn't permitted, the agent learns why and tells the person if they
+  asked for it; the timeline shows nothing, also for older events.
 
-A message missing from the registry is shown as not permitted, so no refusal is
-lost silently. `packages/db/test/learning-refusal-audit-postgres.test.ts` walks
+A message missing from the registry reads as not permitted, so the agent always
+learns of a refusal. `packages/db/test/learning-refusal-audit-postgres.test.ts` walks
 every routine and trigger reachable from the write routines in the migrated
 schema and fails on an unclassified 42501 message, so a new one is classified
 in the same change that adds it.

@@ -53,7 +53,7 @@ export function recordFormulaValues(
   FORMULA_VALUES.set(artifact, values);
 }
 
-/** The cells whose formula the import of this workbook replaced with its saved value. */
+/** What the import of this workbook changed about its formulas and saved dates, by cell. */
 export function formulaValuesOnImport(
   artifact: object,
 ): EditableArtifactImportFormulaValues | undefined {

@@ -255,11 +255,11 @@ describe("skill_save refusals", () => {
     const text = result.content.map((part) => part.text).join("\n");
     expect(text).toContain("This chat isn't allowed to make this Skill change");
     // The agent is asked to tell the person, never discouraged from it.
-    expect(text).toContain("Tell the person in your reply that it was not saved");
+    expect(text).toContain("If the person asked for this change, tell them in your reply");
     expect(text).not.toMatch(/ask for (an )?approval/iu);
     expect(text).not.toContain("Failed query");
     expect(text).not.toContain(fixture.privateText);
-    // The person is told, in the timeline, that it was not saved and why.
+    // The fact says why; the timeline leaves this reason out.
     expect(result._meta?.[LEARNING_REFUSAL_META_KEY]).toEqual({
       destination: "skill",
       reason: "not_permitted",

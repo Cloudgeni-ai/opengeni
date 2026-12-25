@@ -64,6 +64,7 @@ import {
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import sharp from "sharp";
 import * as z from "zod/v4";
+import { markToolRefusal } from "./tool-refusal";
 
 type JsonResult = (value: unknown) => {
   content: { type: "text"; text: string }[];
@@ -210,8 +211,9 @@ function decodeSearchCursor(value: string): { startedAt: Date; id: string } | nu
   return { startedAt: date, id };
 }
 
+/** The meeting as it is now doesn't allow the call: a refusal, never a fault. */
 function failure(json: JsonResult, code: string, message: string) {
-  return { ...json({ error: { code, message } }), isError: true };
+  return markToolRefusal({ ...json({ error: { code, message } }), isError: true });
 }
 
 /** Transcript word corrections that could not be placed; nothing was saved. */
@@ -1279,7 +1281,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     })();
     const which =
       asked.length > 1 ? `Correction ${outcome.correction + 1} of ${asked.length}: ` : "";
-    return {
+    return markToolRefusal({
       ...json({
         error: {
           code: outcome.refusal,
@@ -1303,7 +1305,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
           : {}),
       }),
       isError: true,
-    };
+    });
   }
 
   /** The one person in the meeting's people directory with this name, if exactly one. */

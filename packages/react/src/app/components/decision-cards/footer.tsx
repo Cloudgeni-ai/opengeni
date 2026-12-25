@@ -18,16 +18,19 @@ import { isRequestCard, questionMove, requestWordsMove } from "../../../decision
 import {
   decisionCardAwayDay,
   decisionCardAwayOptions,
+  decisionCardHeldBack,
   decisionCardMonth,
   decisionCardNo,
   decisionCardTime,
   decisionCardYes,
   type DecisionCardAwayOption,
+  type DecisionCardFill,
   type DecisionCardMove,
 } from "../../../decision-cards-model";
 import { humanInputAgentMayDecide } from "../../../human-input-model";
 import { useOpenGeniText } from "../../../messages";
 import { Button } from "../../../ui/button";
+import { useDelayedFlag } from "../../../ui/content-swap";
 import { useAppContext } from "../../app-context";
 import { Link } from "../../lib/navigation";
 import { cn } from "../../lib/utils";
@@ -40,6 +43,8 @@ export type DecisionCardFooterProps = {
   card: DecisionCard;
   /** The choice picked on the card, when it has choices. */
   choiceId: string | null;
+  /** What the controls in its own HTML say; null until that is drawn. */
+  fill: DecisionCardFill | null;
   panel: DecisionCardPanel;
   onPanel: (panel: DecisionCardPanel) => void;
   onMove: (move: DecisionCardMove) => void;
@@ -241,45 +246,140 @@ function InChat({ card, onPanel }: DecisionCardFooterProps) {
   );
 }
 
+/**
+ * What the card's own controls say, so the person sees what a yes takes along.
+ * Without a button, what goes with their own words: only what they changed.
+ */
+function GoesWith({ button, fill }: { button?: string; fill: DecisionCardFill | null }) {
+  const t = useOpenGeniText();
+  const { wide } = useDecisionDeckHost();
+  const goes = fill !== null && !fill.failed && (button !== undefined || fill.edited);
+  const problem = goes && button !== undefined ? fill.problem : null;
+  const said = goes ? fill.said : "";
+  const words = useRef<HTMLParagraphElement>(null);
+  const [cut, setCut] = useState(false);
+  const [open, setOpen] = useState(false);
+  useLayoutEffect(() => {
+    const node = words.current;
+    if (!node || open) return;
+    const measure = () => setCut(node.scrollHeight > node.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(measure);
+    watch.observe(node);
+    return () => watch.disconnect();
+  }, [button, open, problem, said]);
+  const all = open && !problem && said ? fill!.lines : null;
+  return (
+    <div
+      className={cn(
+        "text-[14px] leading-[19px] has-[>p:empty]:hidden",
+        button !== undefined && !wide && "px-1",
+      )}
+    >
+      {/* Always there, or a screen reader isn't told what changes in it. */}
+      <p
+        ref={words}
+        role="status"
+        data-decision-card-goes-with
+        className="line-clamp-3 break-words text-og-fg"
+      >
+        {problem ? (
+          <span className="text-og-danger">{problem}</span>
+        ) : said ? (
+          <>
+            <span className="text-og-fg-muted">
+              {button === undefined
+                ? t("decisionCards.goesWithWords")
+                : t("decisionCards.goesWith", { button })}{" "}
+            </span>
+            {all ? null : said}
+          </>
+        ) : null}
+      </p>
+      {all ? (
+        <ul className="mt-1 max-h-[min(218px,24dvh)] touch-pan-y overflow-y-auto overscroll-contain text-og-fg">
+          {all.map((line, at) => (
+            // They have no other name, and stay in the page's own order.
+            // oxlint-disable-next-line react/no-array-index-key
+            <li key={at} className="py-0.5 break-words">
+              {line}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {all || (cut && !problem) ? (
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className="-mx-1 cursor-pointer rounded-[6px] px-1 py-1 font-medium text-og-fg-muted transition-colors duration-[120ms] hover:text-og-fg pointer-coarse:-mb-2.5 pointer-coarse:min-h-11"
+        >
+          {open
+            ? t("decisionCards.goesWithLess")
+            : (fill?.lines.length ?? 0) > 1
+              ? t("decisionCards.goesWithAllCount", { count: fill!.lines.length })
+              : t("decisionCards.goesWithAll")}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 /** What the person's own words are for on this card. */
 function wordsLabel(card: DecisionCard, t: ReturnType<typeof useOpenGeniText>): string {
   return t(
     card.request?.kind === "approval"
       ? "decisionCards.sayWhatToChange"
-      : "decisionCards.sayWhatYouWant",
+      : card.wordsOnly
+        ? "decisionCards.yourAnswer"
+        : "decisionCards.sayWhatYouWant",
   );
 }
 
 function Buttons(props: DecisionCardFooterProps) {
-  const { card, choiceId, onLeave, onMove, onPanel, text, voice } = props;
+  const { card, choiceId, fill, onLeave, onMove, onPanel, text, voice } = props;
   const t = useOpenGeniText();
   const { wide } = useDecisionDeckHost();
   const act = useAct();
-  const yes = decisionCardYes(card, choiceId, t);
+  const yes = decisionCardYes(card, choiceId, t, decisionCardHeldBack(card, fill));
   const no = decisionCardNo(card);
   const begun = text.trim();
+  const drawing = Boolean(card.html) && !fill;
+  const slow = useDelayedFlag(drawing, 1_000);
   // Halves while both labels fit in one; a longer one takes the room it needs.
   const long = !wide && Math.max(yes.label.length, no?.label.length ?? 0) > HALF_FITS;
   const half = cn(act, "grow", long ? "basis-auto" : "basis-[calc(50%-5px)]");
   return (
     <div className="flex flex-col gap-2.5">
-      <div className={cn("flex gap-2.5", long && "flex-wrap")}>
-        {no ? (
-          <Button type="button" variant="outline" className={half} onClick={() => onMove(no.move)}>
-            {no.label}
-          </Button>
-        ) : null}
-        <Button
-          type="button"
-          className={half}
-          disabled={yes.move === null}
-          onClick={() => {
-            if (yes.move) onMove(yes.move);
-          }}
-        >
-          {yes.label}
-        </Button>
-      </div>
+      {card.html && !card.wordsOnly ? <GoesWith button={yes.label} fill={fill} /> : null}
+      {no || !card.wordsOnly ? (
+        <div className={cn("flex gap-2.5", long && "flex-wrap")}>
+          {no ? (
+            <Button
+              type="button"
+              variant="outline"
+              className={half}
+              onClick={() => onMove(no.move)}
+            >
+              {no.label}
+            </Button>
+          ) : null}
+          {card.wordsOnly ? null : (
+            <Button
+              type="button"
+              // Not dimmed for the moment before the card's own HTML is here.
+              className={cn(half, drawing && !slow && "disabled:opacity-100")}
+              disabled={yes.move === null}
+              onClick={() => {
+                if (yes.move) onMove(yes.move);
+              }}
+            >
+              {yes.label}
+            </Button>
+          )}
+        </div>
+      ) : null}
       <div className="flex flex-wrap gap-2.5">
         {onLeave ? (
           <Button type="button" variant="outline" className={act} onClick={onLeave}>
@@ -288,12 +388,7 @@ function Buttons(props: DecisionCardFooterProps) {
         ) : (
           <LaterButton onPanel={onPanel} />
         )}
-        <WordsPill
-          label={t("decisionCards.sayWhatYouWant")}
-          begun={begun}
-          onPanel={onPanel}
-          voice={voice}
-        />
+        <WordsPill label={wordsLabel(card, t)} begun={begun} onPanel={onPanel} voice={voice} />
       </div>
     </div>
   );
@@ -486,7 +581,7 @@ function Calendar({ from, onPick }: { from: Date; onPick: (day: Date) => void })
 }
 
 function WritePanel(props: DecisionCardFooterProps) {
-  const { card, focusPanel, onMove, onPanel, onText, text, voice } = props;
+  const { card, fill, focusPanel, onMove, onPanel, onText, text, voice } = props;
   const t = useOpenGeniText();
   const input = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
@@ -514,6 +609,7 @@ function WritePanel(props: DecisionCardFooterProps) {
           onPanel("none");
         }}
       />
+      {card.html ? <GoesWith fill={fill} /> : null}
       <div className="flex min-h-12 items-end gap-2 rounded-[24px] border border-og-border-strong pr-1.5 pl-[18px] transition-colors duration-[120ms] focus-within:border-og-accent">
         <textarea
           ref={input}
@@ -621,7 +717,8 @@ function Levels({ level, on }: { level: () => number | null; on: boolean }) {
   );
 }
 
-function SpeakPanel({ onPanel, voice }: DecisionCardFooterProps & { voice: DecisionCardVoice }) {
+function SpeakPanel(props: DecisionCardFooterProps & { voice: DecisionCardVoice }) {
+  const { card, fill, onPanel, voice } = props;
   const t = useOpenGeniText();
   const act = useAct();
   const { status } = voice;
@@ -675,6 +772,7 @@ function SpeakPanel({ onPanel, voice }: DecisionCardFooterProps & { voice: Decis
   }
   return (
     <div className={PANEL}>
+      {card.html ? <GoesWith fill={fill} /> : null}
       <div className={line}>
         {status === "writing" ? (
           <p role="status" className="flex items-center gap-3 text-og-fg-muted">

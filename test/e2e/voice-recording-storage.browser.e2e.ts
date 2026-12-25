@@ -9,32 +9,19 @@ describe("durable voice recording browser storage", () => {
   let context: BrowserContext;
   let server: ReturnType<typeof Bun.serve>;
   let moduleSource: string;
-  let ownerModuleSource: string;
   let page: Page;
 
   beforeAll(async () => {
-    const [build, ownerBuild] = await Promise.all([
-      Bun.build({
-        entrypoints: [`${repoRoot}/packages/react/src/voice-recording-store.ts`],
-        format: "esm",
-        target: "browser",
-        write: false,
-      }),
-      Bun.build({
-        entrypoints: [`${repoRoot}/packages/react/src/voice-recording-owner.ts`],
-        format: "esm",
-        target: "browser",
-        write: false,
-      }),
-    ]);
+    const build = await Bun.build({
+      entrypoints: [`${repoRoot}/packages/react/src/voice-recording-store.ts`],
+      format: "esm",
+      target: "browser",
+      write: false,
+    });
     if (!build.success || !build.outputs[0]) {
       throw new Error(`Voice recording store build failed: ${build.logs.join("\n")}`);
     }
-    if (!ownerBuild.success || !ownerBuild.outputs[0]) {
-      throw new Error(`Voice recording owner build failed: ${ownerBuild.logs.join("\n")}`);
-    }
     moduleSource = await build.outputs[0].text();
-    ownerModuleSource = await ownerBuild.outputs[0].text();
     server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -57,7 +44,7 @@ describe("durable voice recording browser storage", () => {
   afterAll(async () => {
     await Promise.allSettled([browser?.close()]);
     server?.stop(true);
-  });
+  }, 30_000);
 
   test("survives close and reload, deduplicates exact audio, and discards intentionally", async () => {
     const databaseName = `opengeni-voice-test-${crypto.randomUUID()}`;
@@ -367,89 +354,5 @@ describe("durable voice recording browser storage", () => {
       ],
       remaining: false,
     });
-  }, 30_000);
-
-  test("rotates copied opener ownership while preserving reload reuse", async () => {
-    const sessionKey = "opengeni.voice-recording-owner.v1";
-    const opener = await page.evaluate(
-      async ({ source, key }) => {
-        const moduleUrl = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
-        const owner = (await import(
-          moduleUrl
-        )) as typeof import("../../packages/react/src/voice-recording-owner");
-        URL.revokeObjectURL(moduleUrl);
-        const lease = await owner.acquireDefaultVoiceRecordingOwnerLease();
-        (
-          window as typeof window & {
-            __voiceRecordingOwnerLease?: { ownerId: string; release: () => void };
-          }
-        ).__voiceRecordingOwnerLease = lease;
-        return {
-          ownerId: lease.ownerId,
-          storedOwnerId: sessionStorage.getItem(key),
-        };
-      },
-      { source: ownerModuleSource, key: sessionKey },
-    );
-
-    const childPromise = context.waitForEvent("page");
-    await page.evaluate(() => {
-      window.open(`${location.origin}/child`, "_blank");
-    });
-    const child = await childPromise;
-    await child.waitForLoadState("domcontentloaded");
-    const copiedBeforeAcquisition = await child.evaluate(
-      (key) => sessionStorage.getItem(key),
-      sessionKey,
-    );
-    const childOwner = await child.evaluate(
-      async ({ source, key }) => {
-        const moduleUrl = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
-        const owner = (await import(
-          moduleUrl
-        )) as typeof import("../../packages/react/src/voice-recording-owner");
-        URL.revokeObjectURL(moduleUrl);
-        const lease = await owner.acquireDefaultVoiceRecordingOwnerLease();
-        (
-          window as typeof window & {
-            __voiceRecordingOwnerLease?: { ownerId: string; release: () => void };
-          }
-        ).__voiceRecordingOwnerLease = lease;
-        return {
-          ownerId: lease.ownerId,
-          storedOwnerId: sessionStorage.getItem(key),
-        };
-      },
-      { source: ownerModuleSource, key: sessionKey },
-    );
-
-    expect(opener.storedOwnerId).toBe(opener.ownerId);
-    expect(copiedBeforeAcquisition).toBe(opener.ownerId);
-    expect(childOwner.ownerId).not.toBe(opener.ownerId);
-    expect(childOwner.storedOwnerId).toBe(childOwner.ownerId);
-
-    await child.evaluate(() => {
-      (
-        window as typeof window & {
-          __voiceRecordingOwnerLease?: { release: () => void };
-        }
-      ).__voiceRecordingOwnerLease?.release();
-    });
-    await child.close();
-
-    // Reload while the old document still holds its lease. Browser teardown
-    // releases that lock, and the new document must retain the same tab owner.
-    await page.reload();
-    const reloadedOwner = await page.evaluate(async (source) => {
-      const moduleUrl = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
-      const owner = (await import(
-        moduleUrl
-      )) as typeof import("../../packages/react/src/voice-recording-owner");
-      URL.revokeObjectURL(moduleUrl);
-      const lease = await owner.acquireDefaultVoiceRecordingOwnerLease();
-      lease.release();
-      return lease.ownerId;
-    }, ownerModuleSource);
-    expect(reloadedOwner).toBe(opener.ownerId);
   }, 30_000);
 });

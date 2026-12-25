@@ -99,7 +99,8 @@ import {
   withAttachmentOccurrence,
 } from "../../src/activities/run-input";
 import { compactRetainedScreenshotHistory } from "../../src/activities/retained-screenshots/run-state";
-import { historyImagesToOmitForTurn, omitOlderHistoryImages } from "../../src/activities/retained-screenshots/history-omission";
+import { historyImageOmission, omitOlderHistoryImages } from "../../src/activities/retained-screenshots/history-omission";
+import { olderImageRowsToNote } from "../../src/activities/retained-screenshots/request-size-notes";
 import { materializeRetainedScreenshotHistory } from "../../src/activities/retained-screenshots/history";
 import { prepareTurnToolPolicy } from "../../src/activities/agent-turn/tool-environment/policy";
 import { prepareTurnToolRuntime, type PrepareTurnToolRuntimeDeps } from "../../src/activities/agent-turn/tool-environment/runtime";
@@ -877,7 +878,10 @@ export function prefixChat(
   /** The history and channels as the latest turn found them, for an attempt restart. */
   let turnStart = { history: [] as AgentInputItem[], channels: new Map<string, string>() };
   /** The stored row of each history item: its turn and when it was written. */
-  const rows = new WeakMap<object, { turnId: string; createdAt: Date }>();
+  const rows = new WeakMap<
+    object,
+    { turnId: string; createdAt: Date; imageNote?: db.HistoryImageNote }
+  >();
   /**
    * The recording excerpts the chat keeps, as their retained rows and stored
    * bytes: the projection reads them back on every request until they expire.
@@ -1682,10 +1686,11 @@ export function prefixChat(
             ? "chat"
             : "responses";
       // Older tool-result images are omitted as the worker does, from the rows.
-      const omit = historyImagesToOmitForTurn(
+      const historyImages = historyImageOmission(
         history.map((item) => ({
           turnId: rows.get(item)?.turnId ?? null,
           createdAt: rows.get(item)?.createdAt ?? null,
+          imageNote: rows.get(item)?.imageNote ?? null,
           item: item as Record<string, unknown>,
         })),
       );
@@ -1718,7 +1723,7 @@ export function prefixChat(
         } as unknown as Parameters<typeof materializeRetainedScreenshotHistory>[0]["objectStorage"],
         workspaceId: SCOPE.workspaceId,
         sessionId: SCOPE.sessionId,
-        history: projectHistoryForProvider(omitOlderHistoryImages(marked, { omit }), api) as Array<
+        history: projectHistoryForProvider(omitOlderHistoryImages(marked, historyImages), api) as Array<
           Record<string, unknown>
         >,
         now: new Date(clock),
@@ -1967,6 +1972,23 @@ export function prefixChat(
           output: `data:image/png;base64,${Buffer.from(callId).toString("base64")}`,
         } as AgentInputItem,
       );
+    },
+    /**
+     * A request grew too large in bytes: the worker's own rule stores a note
+     * on the rows of older images. Returns how many results it noted.
+     */
+    noteOlderImages() {
+      const noted = olderImageRowsToNote(
+        history.map((item, index) => ({
+          id: String(index),
+          turnId: rows.get(item)?.turnId ?? null,
+          createdAt: rows.get(item)?.createdAt ?? null,
+          imageNote: rows.get(item)?.imageNote ?? null,
+          item: item as Record<string, unknown>,
+        })),
+      );
+      for (const id of noted) rows.get(history[Number(id)]!)!.imageNote = "older";
+      return noted.length;
     },
     /** Time passes before the next turn. */
     wait(ms: number) {

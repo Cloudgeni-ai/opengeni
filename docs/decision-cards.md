@@ -57,6 +57,18 @@ can't help, answering again with a new id does.
 A queued answer the person takes back is deleted, also when the agent has posted
 the card again meanwhile.
 
+## Only words can answer
+
+An agent posts `yesLabel: null` when no button can hold the answer, such as an
+address. The card then has no yes button, a swipe to the right does nothing, and
+the field for the person's own words is how they answer. A no-button may stand
+beside it. A card with a `draft` can't leave the yes button out, since its text
+goes out on a yes. On an FYI and on a card with choices, null changes nothing.
+
+The server keeps such a card as `wordsOnly`, with `yesLabel` still a string. An
+app from before this draws that button, and pressing it is refused with 422 and
+words that say to answer in words.
+
 ## Going on without an answer
 
 An agent that can carry on says so on the card: `assume` holds what it goes with
@@ -220,6 +232,7 @@ dates. Screens only draw it.
   on screen. Until then it brings the choices into view. The button may answer at
   once, because it names the choice (`decisionCardSwipeShows`). When the agent
   changes the card, its choices have to be on screen anew.
+- Under a card that only words can answer, the hints name only the ways it has.
 - On a question's card, "Send answer" is off until something is picked or written.
   Where several may be picked and none has to be, it says "None of these" until
   then, and sends an answer with nothing picked (`humanInputSaysNone`).
@@ -253,6 +266,12 @@ runs on the UI thread. `react-native-gesture-handler` is a peer dependency of
 that entry point alone. `opengeni://lab-cards` shows the stack over fixture
 data, without a server.
 
+An answer goes to an agent, so the iPhone app has it refused (403) until the person
+has allowed sharing with AI providers. The app asks before the answer leaves
+(the deck's `permission`). Not now leaves the card and the words as they were;
+Allow sends the answer as it was pressed, whatever the card says since. Until
+then the card takes no touches. Later asks for nothing.
+
 The web Inbox is the same stack
 (`packages/react/src/app/components/decision-cards/`,
 `apps/web/src/routes/inbox.tsx`), with the list beside the cards where there is
@@ -269,6 +288,51 @@ phone. The line opens the card while it still waits for the person reading it.
 
 One setting: a workspace admin turns cards on under the workspace's General
 settings.
+
+## A middle the agent draws itself
+
+`html` on a card is the agent's own HTML fragment, shown in place of `body`:
+picking several of many, setting an amount, reading a chart, changing a text,
+comparing drawings. **Nothing that comes from it can answer the card.** A yes, a
+no and Later come only from what the system draws around it, by the person's own
+hand: who asks, the title, the buttons, the swipe, speech, Later and Undo. `body`
+has to say the same in words; it shows where the HTML can't be drawn or breaks.
+
+- **The page** is the one an inline visualization gets (`inlineHtmlDocument`), in
+  the same sandbox and without site tools. `decisionCardHtmlDocument` adds the
+  card's colors, text size and one script. The next card's page loads before it
+  is reached.
+- **What the page tells** is how high it is and what its controls say. In the phone
+  app also where a finger holds a control, which can only keep the card from
+  moving, and which line the person writes on. The agent's scripts run in the same
+  page and can tell all of it too, so no message may ever answer, not even one
+  that says what a finger or a key did.
+- **Controls only fill in the answer.** Each named control's value goes with a yes
+  or a choice as `fields`, and in words as `fieldsSaid`, which the person reads
+  above the buttons first. A control without words of its own shows its name and
+  value. A list too long for three lines says how many there are and opens. What
+  goes is what stood there when the press or swipe began: a press takes the
+  keyboard from the page, which may then change a value. The agent gets the words
+  the person read and the values, always both. With their own words the values go
+  only when the person changed something, and the panel says so. A no takes none.
+  A yes waits until the page has said what its controls are and they are valid. A
+  page that hasn't said so in eight seconds gives way to `body`.
+- **A finger** beside the page moves the card. On the page it moves the card only
+  in the phone app, where the app's own gesture recognizer sees it; a browser
+  gives the frame its fingers, so there it does nothing.
+- **The stack's keys** are off on such a card, also when it shows `body` instead: a
+  page can hand its keys on or go away while the person types, and no browser says
+  for certain which page a key was meant for. The person presses the buttons, or
+  reaches them with Tab and Enter. When the card goes away by itself, the keys stay
+  off until the person presses something in the app, so that a key meant for the
+  page doesn't answer the next card either.
+- **Links** open from the person's own touch only.
+- **What the person set** stays on the device until the card is finished, like
+  words they wrote, and belongs to that version of the card. A page the phone
+  ended to save memory is drawn again with it.
+- **The phone app** needs `react-native-webview` for it: pass
+  `renderDecisionCardHtml` from `@opengeni/react-native/decision-cards/html` to
+  the deck as `renderHtml`. Without it, the words show.
 
 ## The agent's tool
 
@@ -323,7 +387,7 @@ asked twice.
 | A question the agent can work past | a decision card | a message into the chat |
 | A question the turn waits on (`request_human_input`), also a secret | the request, as today | `user.humanInputResponse` |
 | A tool call that needs approval, also an email | the approval, as today | `user.approvalDecision` |
-| Access an agent waits for | its connection card, as today | connecting |
+| Access an agent asked for, or a call lacked | its connection card, as today | connecting |
 | A goal paused for the person | the inbox item, as today, for people who show paused goals | the chat |
 
 Finished replies, notes from schedules and billing notices stay in the inbox
@@ -346,13 +410,25 @@ request: {
 } | null
 ```
 
+Access says why the agent asked, in the reason it gave on its connection card. A call
+that merely failed gives none; the card then says "Something the agent tried in
+this chat needs it", which holds whether the agent waits or has finished
+(`packages/db/src/decision-cards/requests.ts`).
+
 The app reads the rest where the chat reads it: the question from
 `getHumanInputRequest`, the approval from `getToolActionReview`. The stack draws
 the frame, the order and Undo; the middle and the buttons are the same component
 as in the chat, so the two never say different things. An item leaves the stack
 when its record settles, whoever settled it and wherever: app, chat, Slack, a
-phone notification, voice or expiry. Only what still waits is listed; the app
-keeps what it saw settle under Earlier until it reads the list again.
+phone notification, voice or expiry.
+
+What the person answered themselves stays under Earlier for 48 hours, as cards do,
+also after the app starts again and wherever they answered: the response has it in
+`answered`, a list of its own that nothing can be answered from
+(`packages/db/src/decision-cards/answered.ts`). It carries the answer, and the app
+words it, so it reads the same in every language. An approval is there only when
+the chat records who decided it, which it does for tool calls through a connection,
+such as those of connected apps; the rest are under Earlier until the app is closed.
 
 A chat that has another item in the stack doesn't show its paused goal as well.
 
