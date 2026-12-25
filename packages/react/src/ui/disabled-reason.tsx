@@ -14,6 +14,7 @@ import {
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 
 import { cn } from "../lib/cn";
+import { OwnDescription } from "./own-description";
 import { containedPortal } from "./portal-container";
 
 const TooltipContainedPortal = containedPortal(TooltipPrimitive.Portal);
@@ -119,7 +120,7 @@ export function ReasonTooltip({
             }
           }}
         >
-          {children}
+          <OwnDescription>{children}</OwnDescription>
         </TooltipPrimitive.Trigger>
         <TooltipContainedPortal>
           <TooltipPrimitive.Content
