@@ -18,7 +18,6 @@
 -- Rolling: the previous release deletes projects with the same statement, so
 -- this fixes its deletes too. Everything here is SECURITY INVOKER and needs no
 -- grant, so its readiness checks accept it.
-SET LOCAL lock_timeout = '5s';
 
 CREATE FUNCTION mirror_unfiled_session_to_event_cursor() RETURNS trigger
     LANGUAGE plpgsql
