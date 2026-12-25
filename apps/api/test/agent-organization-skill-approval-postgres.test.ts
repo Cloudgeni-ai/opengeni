@@ -1,5 +1,9 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { randomUUID } from "node:crypto";
+import { signDelegatedAccessToken } from "@opengeni/contracts";
+import type { ApiRouteDeps, GitHubSkillSourceClient } from "@opengeni/core";
+import { loadSkillLibrarySkill, listSkillLibraryEntries } from "@opengeni/runtime/skill-library";
+import { Hono } from "hono";
+import { createHash, randomUUID } from "node:crypto";
 import {
   applySkillLifecycle,
   claimSessionWorkForAttempt,
@@ -7,6 +11,7 @@ import {
   createManagedOrganization,
   createSession,
   initializeSessionStartAtomically,
+  installPortableSkill,
   saveAgentLearningSettings,
   type DbClient,
 } from "@opengeni/db";
@@ -17,6 +22,7 @@ import { createApp } from "../src/app";
 import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 import { stampActionAuditProvenance } from "../src/http/disconnect-audit-actor";
 import { stampPersonPresent, type PersonPresence } from "../src/http/person-present";
+import { registerSkillRoutes } from "../src/routes/skills";
 
 /* An agent's change to an organization Skill waits for a person who manages
    organization Skills. Only that person's own request approves it: an agent
@@ -415,5 +421,264 @@ test("Agent learning decides over full access, and a confirmed change over Agent
     expect((await receiptOf(await person.send("/save", edit, "confirmed"))).outcome).toBe(
       "applied",
     );
+  }
+}, 120_000);
+
+/* Installing a version of a Skill that belongs to the organization. */
+
+const delegationSecret = "organization-skill-install-delegation-secret";
+const digest = (content: string) => createHash("sha256").update(content).digest("hex");
+const sourceUrl = "https://github.com/acme/skills/tree/main/release-operator";
+
+/** The Skill routes with a public source whose version the test decides. */
+function installer(person: Person) {
+  let version = 0;
+  const markdown = () =>
+    `---\nname: release-operator\ndescription: Releases\n---\nversion ${version}`;
+  const github: GitHubSkillSourceClient = {
+    resolveCommit: async () => version.toString(16).padStart(40, "a"),
+    listTree: async () => [
+      {
+        path: "release-operator/SKILL.md",
+        type: "blob",
+        mode: "100644",
+        sha: "b".repeat(40),
+        size: Buffer.byteLength(markdown()),
+      },
+    ],
+    readBlob: async () => new TextEncoder().encode(markdown()),
+  };
+  const routes = new Hono();
+  registerSkillRoutes(
+    routes,
+    {
+      db: client.db,
+      settings: testSettings({ productAccessMode: "managed", delegationSecret }),
+    } as ApiRouteDeps,
+    { github },
+  );
+  const call = async (path: string, body?: unknown, agent?: PersonPresence | "absent") => {
+    const token = await signDelegatedAccessToken(delegationSecret, {
+      accountId: person.accountId,
+      workspaceId: person.workspaceId,
+      subjectId: person.subjectId,
+      permissions: ["workspace:read", "documents:manage"],
+      principalKind: "human_session",
+      exp: Math.floor(Date.now() / 1_000) + 3_600,
+    });
+    const request = new Request(`${origin}/v1/workspaces/${person.workspaceId}/skills${path}`, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    if (agent)
+      stampActionAuditProvenance(request, { source: "agent", principalKind: "agent_attempt" });
+    if (agent && agent !== "absent") stampPersonPresent(request, agent);
+    return await routes.request(request);
+  };
+  const installed = async (capabilityId: string) =>
+    (
+      (await (await call("")).json()) as {
+        skills: Array<{
+          capabilityId: string;
+          installationVersion: number;
+          belongsToOrganization?: boolean;
+        }>;
+      }
+    ).skills.find((skill) => skill.capabilityId === capabilityId);
+  /** What the person sees before pressing Install or Update. */
+  const preview = async () => (await (await call("/preview", { url: sourceUrl })).json()) as any;
+  const install = async (agent?: PersonPresence | "absent") => {
+    const seen = await preview();
+    return await call(
+      "/install",
+      {
+        url: sourceUrl,
+        expectedSourceCommit: seen.sourceCommit,
+        expectedContentSha256: seen.contentSha256,
+        ...(seen.installed ? { expectedInstallationVersion: seen.installationVersion } : {}),
+      },
+      agent,
+    );
+  };
+  const library = listSkillLibraryEntries()[0]!;
+  const libraryId = `skill:${library.id}`;
+  /** An earlier version of a library Skill, as an older release installed it. */
+  const installOldLibrary = async () => {
+    const content = `---\nname: ${library.name}\ndescription: Old\n---\nold`;
+    const { skillReceipt } = await installPortableSkill(client.db, {
+      skillActor: {
+        kind: "human",
+        principalKind: "human_session",
+        subjectId: person.subjectId,
+      },
+      accountId: person.accountId,
+      workspaceId: person.workspaceId,
+      subjectId: person.subjectId,
+      capabilityId: libraryId,
+      pluginKey: `skill/library/${library.id}`,
+      source: "library",
+      version: "0.0.0-old",
+      sourceUrl: library.sourceUrl,
+      repositoryUrl: library.sourceUrl,
+      sourceCommit: "e".repeat(40),
+      sourcePath: library.relativePath,
+      name: library.name,
+      description: "Old",
+      contentSha256: digest(content),
+      totalBytes: Buffer.byteLength(content),
+      files: [
+        {
+          path: "SKILL.md",
+          content,
+          byteSize: Buffer.byteLength(content),
+          contentSha256: digest(content),
+        },
+      ],
+    });
+    return skillReceipt;
+  };
+  const installLibrary = async (agent?: PersonPresence | "absent") =>
+    await call(
+      `/library/${encodeURIComponent(library.id)}/install`,
+      {
+        expectedVersion: loadSkillLibrarySkill(library.id).entry.version,
+        expectedContentSha256: library.contentSha256,
+        expectedInstallationVersion: (await installed(libraryId))!.installationVersion,
+      },
+      agent,
+    );
+  return {
+    call,
+    install,
+    installed,
+    installLibrary,
+    installOldLibrary,
+    libraryId,
+    preview,
+    release: () => (version += 1),
+  };
+}
+
+const moveToOrganization = async (person: Person, skillId: string) => {
+  const moved = await person.send(
+    `/${skillId}/scope`,
+    { scope: "organization", expectedScopeVersion: 1, reason: "Share" },
+    undefined,
+    { area: "preferences" },
+  );
+  expect(moved.status, await moved.clone().text()).toBe(200);
+};
+
+const setRole = (person: Person, role: "owner" | "member") =>
+  shared.admin`update organization_memberships set role = ${role}
+    where account_id = ${person.accountId} and subject_id = ${person.subjectId}`;
+
+async function installReceipt(response: Response) {
+  expect([200, 201], await response.clone().text()).toContain(response.status);
+  return ((await response.json()) as { skillReceipt: Record<string, string> }).skillReceipt;
+}
+
+const approveInstall = async (
+  person: Person,
+  receipt: Record<string, string>,
+  expectedRevisionId: string,
+) =>
+  await receiptOf(
+    await person.send(`/${receipt.skillId}/approve`, {
+      operationId: randomUUID(),
+      revisionId: receipt.revisionId,
+      expectedRevisionId,
+      expectedScopeVersion: 2,
+      reason: "Review",
+    }),
+  );
+
+const NOT_AN_ADMIN =
+  "This Skill belongs to the whole organization. Only an owner or admin of the organization can install another version.";
+
+test("installing a version of an organization Skill needs an owner or admin: library", async () => {
+  const person = await owner();
+  const skills = installer(person);
+  const old = await skills.installOldLibrary();
+  await moveToOrganization(person, old.skillId);
+  expect(await skills.installed(skills.libraryId)).toMatchObject({ belongsToOrganization: true });
+
+  await setRole(person, "member");
+  const refused = await skills.installLibrary();
+  expect(refused.status).toBe(403);
+  expect(await refused.text()).toContain(NOT_AN_ADMIN);
+  expect(await activeRevision(old.skillId)).toBe(old.revisionId);
+  await setRole(person, "owner");
+
+  // An agent acting as them while they aren't there leaves it waiting.
+  const waiting = await installReceipt(await skills.installLibrary("absent"));
+  expect(waiting.outcome).toBe("pending");
+  expect(await activeRevision(old.skillId)).toBe(old.revisionId);
+  expect((await approveInstall(person, waiting, old.revisionId)).outcome).toBe("applied");
+  expect(await activeRevision(old.skillId)).toBe(waiting.revisionId!);
+}, 120_000);
+
+test("installing a version of an organization Skill needs an owner or admin: public source", async () => {
+  const person = await owner();
+  const skills = installer(person);
+  const first = await installReceipt(await skills.install());
+  expect(await skills.preview()).not.toHaveProperty("belongsToOrganization");
+  await moveToOrganization(person, first.skillId!);
+  expect(await skills.preview()).toMatchObject({ installed: true, belongsToOrganization: true });
+
+  await setRole(person, "member");
+  // The version it already has changes nothing, whoever asks.
+  expect((await installReceipt(await skills.install())).outcome).toBe("preserved");
+  skills.release();
+  for (const agent of [undefined, "absent", "full_access", "confirmed"] as const) {
+    const refused = await skills.install(agent);
+    expect(refused.status, String(agent)).toBe(403);
+    expect(await refused.text()).toContain(NOT_AN_ADMIN);
+  }
+  expect(await activeRevision(first.skillId!)).toBe(first.revisionId!);
+  await setRole(person, "owner");
+
+  const waiting = await installReceipt(await skills.install("absent"));
+  expect(waiting.outcome).toBe("pending");
+  expect(await activeRevision(first.skillId!)).toBe(first.revisionId!);
+  expect((await approveInstall(person, waiting, first.revisionId!)).outcome).toBe("applied");
+
+  for (const agent of ["full_access", "confirmed", undefined] as const) {
+    skills.release();
+    const applied = await installReceipt(await skills.install(agent));
+    expect(applied.outcome, String(agent)).toBe("applied");
+    expect(await activeRevision(first.skillId!)).toBe(applied.revisionId!);
+  }
+}, 120_000);
+
+test("a workspace Skill's installs need no organization role and no approval", async () => {
+  const person = await owner();
+  const skills = installer(person);
+  await setRole(person, "member");
+  for (const agent of [undefined, "absent"] as const) {
+    const receipt = await installReceipt(await skills.install(agent));
+    expect(receipt.outcome).toBe("applied");
+    expect(await activeRevision(receipt.skillId!)).toBe(receipt.revisionId!);
+    skills.release();
+  }
+}, 120_000);
+
+test("an agent's install of an organization Skill follows Agent learning, unless confirmed", async () => {
+  for (const mode of ["review_first", "off"] as const) {
+    const person = await owner();
+    const skills = installer(person);
+    const first = await installReceipt(await skills.install());
+    await moveToOrganization(person, first.skillId!);
+    await setSkillsMode(person, mode);
+    skills.release();
+    const followed = await skills.install("full_access");
+    if (mode === "off") {
+      expect(followed.status).toBe(403);
+      expect(await followed.text()).toContain("Agent learning is off for Skills here");
+    } else expect((await installReceipt(followed)).outcome).toBe("pending");
+    expect(await activeRevision(first.skillId!)).toBe(first.revisionId!);
+    skills.release();
+    expect((await installReceipt(await skills.install("confirmed"))).outcome).toBe("applied");
   }
 }, 120_000);

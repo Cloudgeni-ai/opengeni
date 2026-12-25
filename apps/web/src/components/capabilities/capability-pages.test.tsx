@@ -10,6 +10,8 @@ import {
   isCommunityCapability,
   personalOnlyCapability,
 } from "./capability-copy";
+import { ORGANIZATION_SKILL_UPDATE_NOTICE } from "@opengeni/react/app/lib/organization-skill-updates";
+import { SkillSourcePage } from "./skill-source-page";
 import { CatalogItemPage } from "./catalog-item-page";
 import { nativeCatalogItemNotice } from "@opengeni/react/app/components/capabilities/native-connect-readiness";
 import { IntegrationPage } from "./integration-page";
@@ -439,6 +441,87 @@ describe("CatalogItemPage", () => {
     expect(retry).toHaveBeenCalledTimes(1);
     expect(connect).toHaveBeenCalledTimes(0);
     await view.unmount();
+  });
+
+  test("a Skill of the organization offers Update only to someone who may update it", async () => {
+    const skill = (belongsToOrganization: boolean) =>
+      item({
+        kind: "skill",
+        id: "skill:style",
+        name: "Style",
+        enabled: true,
+        mcpUrl: null,
+        endpointUrl: null,
+        metadata: {
+          updateAvailable: true,
+          installedSkill: {
+            installationVersion: 1,
+            ...(belongsToOrganization ? { belongsToOrganization } : {}),
+          },
+        },
+      });
+    for (const [organization, allowed, offered] of [
+      [true, false, false],
+      [true, true, true],
+      [false, false, true],
+    ] as const) {
+      const view = await render(
+        <CatalogItemPage
+          {...common}
+          canUpdateOrganizationSkills={allowed}
+          item={skill(organization)}
+          onAction={() => {}}
+        />,
+      );
+      expect(buttons(view.container, "Update skill")).toHaveLength(offered ? 1 : 0);
+      const text = visibleText(view.container);
+      if (offered) expect(text).not.toContain(ORGANIZATION_SKILL_UPDATE_NOTICE);
+      else expect(text).toContain(ORGANIZATION_SKILL_UPDATE_NOTICE);
+      await view.unmount();
+    }
+  });
+
+  test("a new version from the source offers Update only to someone who may update it", async () => {
+    const preview = {
+      source: "github" as const,
+      sourceUrl: "https://github.com/acme/skills/tree/main/style",
+      repositoryUrl: "https://github.com/acme/skills",
+      owner: "acme",
+      repository: "skills",
+      sourcePath: "style",
+      sourceCommit: "a".repeat(40),
+      name: "style",
+      description: "Style",
+      contentSha256: "b".repeat(64),
+      totalBytes: 5,
+      files: [{ path: "SKILL.md", byteSize: 5, contentSha256: "b".repeat(64) }],
+      warnings: [],
+      installed: true,
+      installationVersion: 1,
+      belongsToOrganization: true,
+    };
+    for (const updateLocked of [true, false]) {
+      const view = await render(
+        <SkillSourcePage
+          url={preview.sourceUrl}
+          preview={preview}
+          loading={false}
+          installing={false}
+          error={null}
+          validationError={null}
+          canManage
+          updateLocked={updateLocked}
+          onInstall={() => {}}
+          onRetry={() => {}}
+          onBack={() => {}}
+        />,
+      );
+      expect(buttons(view.container, "Update skill")).toHaveLength(updateLocked ? 0 : 1);
+      expect(visibleText(view.container).includes(ORGANIZATION_SKILL_UPDATE_NOTICE)).toBe(
+        updateLocked,
+      );
+      await view.unmount();
+    }
   });
 
   test("existing social history stays manageable while unavailable provider authorization is withheld", async () => {

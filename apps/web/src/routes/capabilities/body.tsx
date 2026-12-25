@@ -56,6 +56,7 @@ import {
   nativeIntegrationVisible,
   nativeProviderAvailable,
 } from "@opengeni/react/app/components/capabilities/native-connect-readiness";
+import { canAdministerOrganization } from "@opengeni/react/app/lib/workspaces";
 import { performCapabilityAction } from "@opengeni/react/app/components/capabilities/perform-capability-action";
 import {
   type CapabilityFormState,
@@ -192,6 +193,14 @@ export function CapabilitiesBody({
     workspaceId,
     "documents:manage",
   );
+
+  const canUpdateOrganizationSkills = canAdministerOrganization({
+    accessContext: context.accessContext,
+    clientConfig: context.clientConfig,
+    accountId: context.accessContext.workspaceGrants.find(
+      (grant) => grant.workspaceId === workspaceId,
+    )?.accountId,
+  });
 
   // One adapter per integration maps its own data onto the shared view-model.
   // The row and the sheet know nothing provider-specific.
@@ -883,6 +892,7 @@ export function CapabilitiesBody({
       connectionsRetryable={connectionsRetryable}
       integrationAccess={integrationAccess}
       canManageSkills={canManageSkills}
+      canUpdateOrganizationSkills={canUpdateOrganizationSkills}
       teamsBot={teamsBot}
       slackBotMode={slackBotMode}
       integrations={integrations}

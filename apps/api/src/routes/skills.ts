@@ -41,7 +41,12 @@ import type { Hono } from "hono";
 
 import { createGitHubSkillSourceClient } from "@opengeni/core";
 import { registerSkillContentRoutes } from "./skill-content";
-import { skillInstallerActor, skillRemovalActor } from "./skill-install-authority";
+import {
+  skillInstallerActor,
+  skillInstallRefusal,
+  skillRemovalActor,
+} from "./skill-install-authority";
+import { organizationSkillInstallPolicy } from "../http/person-present";
 import { parseRequestJson } from "../http/request-body";
 
 export type SkillRouteOverrides = Readonly<{
@@ -129,6 +134,7 @@ export function registerSkillRoutes(
         accountId: grant.accountId,
         workspaceId,
         subjectId: grant.subjectId,
+        ...organizationSkillInstallPolicy(c, grant),
         capabilityId: `skill:${loaded.entry.id}`,
         pluginKey: `skill/library/${loaded.entry.id}`,
         source: "library",
@@ -166,16 +172,19 @@ export function registerSkillRoutes(
     const payload = await parseRequestJson(c, PreviewSkillImportRequest);
     requirePublicSkillSources(deps.settings);
     const resolved = await resolveForRoute(payload.url, github);
-    const installed = await getPortableSkillUninstallPreview(
-      deps.db,
-      workspaceId,
-      portableSkillCapabilityId(resolved.preview),
-    );
+    const capabilityId = portableSkillCapabilityId(resolved.preview);
+    const installed = await getPortableSkillUninstallPreview(deps.db, workspaceId, capabilityId);
+    const belongsToOrganization =
+      installed.installed &&
+      (await listInstalledSkills(deps.db, workspaceId)).some(
+        (skill) => skill.capabilityId === capabilityId && skill.belongsToOrganization,
+      );
     return c.json(
       SkillImportPreview.parse({
         ...resolved.preview,
         installed: installed.installed,
         installationVersion: installed.installationVersion,
+        ...(belongsToOrganization ? { belongsToOrganization } : {}),
       }),
     );
   });
@@ -205,6 +214,7 @@ export function registerSkillRoutes(
         accountId: grant.accountId,
         workspaceId,
         subjectId: grant.subjectId,
+        ...organizationSkillInstallPolicy(c, grant),
         capabilityId: portableSkillCapabilityId(resolved.preview),
         pluginKey: portableSkillPluginKey(resolved.preview),
         source: resolved.preview.source,
@@ -298,6 +308,8 @@ function portableSkillMutationHttpError(error: unknown): Error {
       message: "The Skill changed after review. Review the current installation again.",
     });
   }
+  const refusal = skillInstallRefusal(error);
+  if (refusal) return refusal;
   return error instanceof Error ? error : new Error(String(error));
 }
 

@@ -3,6 +3,7 @@ import {
   requireResolvedAccessGrantAuthorization,
   type AccessGrantAuthorization,
 } from "@opengeni/core";
+import { SkillLifecycleRefusedError } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 
 /** Use authenticated request provenance, never a caller-supplied actor or subject alone. */
@@ -44,6 +45,19 @@ export function skillInstallerActor(access: AccessGrantAuthorization): SkillActo
   throw new HTTPException(403, {
     message:
       "Skill installation requires authenticated human, service, or complete live-attempt authority.",
+  });
+}
+
+/** Why an install was refused, in words for the person or agent who asked for it. */
+export function skillInstallRefusal(error: unknown): HTTPException | null {
+  if (!(error instanceof SkillLifecycleRefusedError) || error.code !== "42501") return null;
+  return new HTTPException(403, {
+    message: error.message.startsWith("Organization Skill changes require")
+      ? "This Skill belongs to the whole organization. Only an owner or admin of the organization can install another version."
+      : error.message.startsWith("Learning is Off")
+        ? "Agent learning is off for Skills here, so an agent can't install another version of this organization Skill. The person can do it in the app."
+        : "Skill change is not permitted for this actor or scope.",
+    cause: error,
   });
 }
 

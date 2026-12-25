@@ -102,6 +102,7 @@ export type SkillSaveInput = SkillWriteContext & {
    * refuses it). Sent for Skills a connected agent uploads.
    * "review": the same, but it waits for approval under Automatic too. Sent for
    * an organization Skill an agent changes without the person present.
+   * An install takes the same two values, for an organization Skill only.
    */
   learningPolicy?: "follow" | "review";
   initialReach?: OrganizationSkillReach;

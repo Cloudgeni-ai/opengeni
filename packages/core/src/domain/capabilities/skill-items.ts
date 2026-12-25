@@ -108,6 +108,7 @@ function installedSkillMetadata(skill: InstalledSkillSummary): Record<string, un
     installedAt: skill.installedAt,
     updatedAt: skill.updatedAt,
     owners: skill.owners.map((owner) => ({ ...owner })),
+    ...(skill.belongsToOrganization ? { belongsToOrganization: true } : {}),
   };
 }
 

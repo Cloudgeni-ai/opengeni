@@ -25029,6 +25029,7 @@
       ],
       "shape": {
         "$": "object",
+        "$.belongsToOrganization": "boolean?",
         "$.capabilityId": "string!",
         "$.category": "string!",
         "$.contentSha256": "string!",
@@ -36445,6 +36446,7 @@
       ],
       "shape": {
         "$": "object",
+        "$.belongsToOrganization": "boolean?",
         "$.contentSha256": "string!",
         "$.description": "string!",
         "$.files": "array!",

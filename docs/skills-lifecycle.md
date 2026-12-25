@@ -177,6 +177,12 @@ caller):
 - Creating one, restoring a version, moving one to or from the organization,
   turning it off and changing its reach have no waiting state: without the person
   there they are refused.
+- Installing another version of a Skill that belongs to the organization needs an
+  owner or admin of the organization (migration 2275), checked in the database for
+  the library, public sources and plugins. An agent's install follows the same rule
+  as `saveWorkspaceSkill`. The version it already has, and a Skill edited since it
+  was installed, are kept for anyone. The app offers Update only to an owner or
+  admin; `belongsToOrganization` on an installed Skill and an import preview says so.
 
 A person's own save in the app is unchanged. A connected agent outside Opengeni has
 no chat or turn; its uploads keep following Agent learning.
