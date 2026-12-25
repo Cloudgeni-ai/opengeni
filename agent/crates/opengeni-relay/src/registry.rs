@@ -570,15 +570,17 @@ impl ChannelRegistry {
         let budget = self.replay_budget;
         let last_resort = budget + budget / 4;
         let mut evicted = self.trim_unwatched_for(channels, now, self.pair_timeout, budget, true);
-        if self.held.get() > last_resort {
-            let now_too = Duration::ZERO;
-            evicted.append(&mut self.trim_unwatched_for(
-                channels,
-                now,
-                now_too,
-                last_resort,
-                false,
-            ));
+        // What was left long ago still goes before what a viewer may come back for.
+        for unwatched_for in [self.pair_timeout, Duration::ZERO] {
+            if self.held.get() > last_resort {
+                evicted.append(&mut self.trim_unwatched_for(
+                    channels,
+                    now,
+                    unwatched_for,
+                    last_resort,
+                    false,
+                ));
+            }
         }
         self.trim_above
             .store(budget.max(self.held.get() + budget / 16), Ordering::Relaxed);
@@ -1754,6 +1756,20 @@ mod tests {
             assert!(relay.reg.held.get() <= (1280 + 64) * KIB);
         }
         assert!((0..5).all(|id| relay.kept(id) == 200), "watched");
+    }
+
+    #[tokio::test]
+    async fn far_over_the_budget_output_left_long_ago_goes_before_a_viewer_that_just_left() {
+        let mut relay = Budgeted::new();
+        relay.terminal(100, false);
+        relay.terminal(200, false);
+        relay.wait();
+        for id in 0..4 {
+            relay.terminal(id, true);
+        }
+        relay.terminal(4, false);
+        assert_eq!(relay.kept(4), 200);
+        assert!(relay.reg.held.get() <= 1280 * KIB);
     }
 
     #[tokio::test]
