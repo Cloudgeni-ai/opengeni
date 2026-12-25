@@ -49,6 +49,11 @@ Pin the digest that this prints on its `Digest:` line:
 docker buildx imagetools inspect ghcr.io/cloudgeni-ai/opengeni-backup:sha-<commit>
 ```
 
+The images built from commits `43f408a3ac`, `de5f3ce075`, `b547b72658` and
+`6a6751197e` (20 to 24 December 2026) cannot start, so an installation that uses one
+makes no backups. Replace it with a newer image, then check that a `run` and a
+`verify` succeed.
+
 You can also build `docker/backup.Dockerfile` yourself. Published images currently
 target Linux amd64 and PostgreSQL 18 clients, which also dump and restore PostgreSQL 17 and
 older servers; a newer server major requires a compatible build using
