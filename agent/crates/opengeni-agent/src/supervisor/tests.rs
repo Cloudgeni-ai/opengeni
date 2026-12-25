@@ -5479,23 +5479,32 @@ mod it {
 
         /// A server whose credential-lifetime subject is an ordinary one, so
         /// a test client can answer it and choose when sockets are swapped.
-        pub fn spawn_answering_user_info(bin: &Path, port: u16, directory: &Path) -> Self {
+        /// It picks its own port, so two tests never share one server and
+        /// each other's lifetimes. Returns that port too.
+        pub async fn spawn_answering_user_info(bin: &Path, directory: &Path) -> (Self, u16) {
             let config = directory.join("nats.conf");
-            std::fs::write(
-                &config,
-                format!("listen: 127.0.0.1:{port}\nno_system_account: true\n"),
-            )
-            .expect("write nats config");
-            Self(
+            std::fs::write(&config, "listen: 127.0.0.1:-1\nno_system_account: true\n")
+                .expect("write nats config");
+            let server = Self(
                 Command::new(bin)
                     .arg("-c")
                     .arg(&config)
+                    .arg("--ports_file_dir")
+                    .arg(directory)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .spawn()
                     .expect("spawn nats-server"),
-            )
+            );
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Some(port) = listening_port(directory) {
+                    return (server, port);
+                }
+                assert!(Instant::now() < deadline, "nats-server named no port");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
         }
     }
 
@@ -5503,6 +5512,17 @@ mod it {
         fn drop(&mut self) {
             self.stop();
         }
+    }
+
+    /// The port in the `*.ports` file a server wrote to `directory`, once it
+    /// is there and complete: `{"nats":["nats://127.0.0.1:43083"]}`.
+    fn listening_port(directory: &Path) -> Option<u16> {
+        let file = std::fs::read_dir(directory)
+            .expect("read server directory")
+            .map(|entry| entry.expect("server directory entry").path())
+            .find(|path| path.extension().is_some_and(|kind| kind == "ports"))?;
+        let ports: serde_json::Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+        ports["nats"][0].as_str()?.rsplit(':').next()?.parse().ok()
     }
 
     /// Connects, retrying until the just-spawned server is ready.

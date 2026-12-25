@@ -217,9 +217,9 @@ impl Swap {
             eprintln!("SKIP {name}: no nats-server");
             return None;
         };
-        let port = it::free_local_port();
         let directory = tempfile::tempdir().unwrap();
-        let server = it::NatsServerGuard::spawn_answering_user_info(&bin, port, directory.path());
+        let (server, port) =
+            it::NatsServerGuard::spawn_answering_user_info(&bin, directory.path()).await;
         let client =
             it::connect_with_retry(&format!("nats://127.0.0.1:{port}"), Duration::from_secs(5))
                 .await;
@@ -430,27 +430,33 @@ async fn a_stuck_request_does_not_hold_the_old_socket_until_it_expires() {
     swap.stop().await;
 }
 
-/// Removing the machine's connection, which is also how a revocation reaches
-/// it, closes the old socket at once. So does stopping the agent.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn removing_the_connection_or_stopping_ends_an_unfinished_swap() {
-    let ended = |name: &'static str, removed: bool| async move {
-        let Some(mut swap) = Swap::start(name, &[]).await else {
-            return;
-        };
-        let old = swap.proxy.wire(0);
-        swap.send_inputs(1).await;
-        swap.take_over(2).await;
-        assert!(!closes_within(&old, Duration::from_millis(100)).await);
-        if removed {
-            swap.links.send_replace(Vec::new());
-        } else {
-            swap.shutdown.request();
-        }
-        assert!(closes_within(&old, Duration::from_secs(1)).await, "{name}");
-        swap.stop().await;
+/// Ends a swap whose old socket still waits for a request, which must close
+/// that socket at once.
+async fn ends_an_unfinished_swap(name: &str, end: impl FnOnce(&Swap)) {
+    let Some(mut swap) = Swap::start(name, &[]).await else {
+        return;
     };
-    tokio::join!(ended("swap-removed", true), ended("swap-stopped", false));
+    let old = swap.proxy.wire(0);
+    swap.send_inputs(1).await;
+    swap.take_over(2).await;
+    assert!(!closes_within(&old, Duration::from_millis(100)).await);
+    end(&swap);
+    assert!(closes_within(&old, Duration::from_secs(1)).await);
+    swap.stop().await;
+}
+
+/// This is also how a revocation reaches the machine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removing_the_connection_ends_an_unfinished_swap() {
+    ends_an_unfinished_swap("swap-removed", |swap| {
+        swap.links.send_replace(Vec::new());
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_the_agent_ends_an_unfinished_swap() {
+    ends_an_unfinished_swap("swap-stopped", |swap| swap.shutdown.request()).await;
 }
 
 /// Losing the old socket while it finishes concerns only what it still owed.
@@ -471,6 +477,9 @@ async fn losing_the_old_socket_does_not_disturb_the_new_one() {
     for number in 2..4 {
         let closed = *swap.proxy.wire(number).closed.borrow();
         assert!(!closed, "the new sockets stay");
+    }
+    for wire in swap.proxy.wires.borrow().iter().skip(4) {
+        assert!(*wire.closed.borrow(), "the lost socket was given up");
     }
 
     swap.input.release.send_replace(true);
