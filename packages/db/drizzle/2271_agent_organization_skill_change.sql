@@ -11,9 +11,13 @@
 -- removing an organization Skill stay outside an agent's reach, and so do
 -- approving and rejecting any Skill.
 --
--- Answering "Save this Skill?" in the chat for an organization Skill now also
--- needs that person to still be an owner or admin; no such proposal could
--- exist before. A binary from before this names nobody, so its agents' changes
+-- Answering "Save this Skill?" in the chat for an organization Skill with Save
+-- now also needs that person to still be an owner or admin; anyone may still
+-- answer Don't save. No such proposal could exist before.
+--
+-- A person's save may also ask to wait for approval (learningPolicy 'review'):
+-- the API sends it when an agent changes an organization Skill as that person
+-- while they aren't present. A binary from before this names nobody, so its agents' changes
 -- always wait.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
@@ -31,7 +35,7 @@ BEGIN
   END IF;
   definition := replace(definition, anchor, $r$  IF FOUND THEN
     IF head.scope='organization' AND ((p_actor->>'kind'='agent' AND operation='save')
-      OR original_operation='confirm_response') THEN
+      OR (original_operation='confirm_response' AND operation='approve')) THEN
       DECLARE previous_lifecycle text := current_setting('opengeni.organization_tenancy_lifecycle',true);
         organization_manager boolean;
       BEGIN
@@ -73,6 +77,20 @@ BEGIN
   END IF;
 
 $r$ || anchor);
+
+  -- 5. A save made for a person who isn't present waits, also under Automatic.
+  anchor := $a$ AND p_request->>'learningPolicy'='follow' THEN$a$;
+  IF cardinality(string_to_array(definition, anchor)) <> 2 THEN
+    RAISE EXCEPTION 'skill_apply_lifecycle learning policy anchor drifted';
+  END IF;
+  definition := replace(definition, anchor, $r$ AND p_request->>'learningPolicy' IN ('follow','review') THEN$r$);
+  anchor := $a$    mode:=coalesce(learning_policy#>>'{effective,skills}','review_first');
+    IF mode='review_first' THEN mode:='suggest'; END IF;$a$;
+  IF cardinality(string_to_array(definition, anchor)) <> 2 THEN
+    RAISE EXCEPTION 'skill_apply_lifecycle learning mode anchor drifted';
+  END IF;
+  definition := replace(definition, anchor, $r$    mode:=coalesce(learning_policy#>>'{effective,skills}','review_first');
+    IF mode='review_first' OR (mode='automatic' AND p_request->>'learningPolicy'='review') THEN mode:='suggest'; END IF;$r$);
 
   EXECUTE definition;
 END $agent_organization_skill_change$;

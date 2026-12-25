@@ -47,6 +47,7 @@ import {
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
+import { requirePersonForOrganizationSkill } from "../http/person-present";
 import { parseRequestBody, parseRequestQuery } from "../http/request-body";
 
 const Id = z.string().uuid();
@@ -334,7 +335,10 @@ export function registerPreferenceRegistryRoutes(app: Hono, deps: ApiRouteDeps):
             actorSubjectId: grant.subjectId,
             principalKind: grant.principalKind,
             preferenceId: id,
-            authorizeScope: (scope) => authorizePreferenceRegistryScopeMutation(access, scope),
+            authorizeScope: (scope) => {
+              authorizePreferenceRegistryScopeMutation(access, scope);
+              requirePersonForOrganizationSkill(context, access.grant, scope);
+            },
           }),
         ),
       );
@@ -364,7 +368,10 @@ export function registerPreferenceRegistryRoutes(app: Hono, deps: ApiRouteDeps):
             actorSubjectId: grant.subjectId,
             principalKind: grant.principalKind,
             preferenceId: id,
-            authorizeScope: (scope) => authorizePreferenceRegistryScopeMutation(access, scope),
+            authorizeScope: (scope) => {
+              authorizePreferenceRegistryScopeMutation(access, scope);
+              requirePersonForOrganizationSkill(context, access.grant, scope);
+            },
           }),
         ),
       );
@@ -394,7 +401,10 @@ export function registerPreferenceRegistryRoutes(app: Hono, deps: ApiRouteDeps):
             actorSubjectId: grant.subjectId,
             principalKind: grant.principalKind,
             preferenceId: id,
-            authorizeScope: (scope) => authorizePreferenceRegistryScopeMutation(access, scope),
+            authorizeScope: (scope) => {
+              authorizePreferenceRegistryScopeMutation(access, scope);
+              requirePersonForOrganizationSkill(context, access.grant, scope);
+            },
           }),
         ),
       );

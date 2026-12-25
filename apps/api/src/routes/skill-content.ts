@@ -42,6 +42,10 @@ import { applySkillFileChanges, buildPortableSkillArtifact } from "@opengeni/run
 import { authorizePreferenceRegistryScopeMutation } from "./preference-registry";
 import { parseRequestBody, parseRequestQuery } from "../http/request-body";
 import { disconnectAuditActor } from "../http/disconnect-audit-actor";
+import {
+  organizationSkillPresence,
+  requirePersonForOrganizationSkill,
+} from "../http/person-present";
 
 /**
  * Workspace Skills are shared team procedures: any collaborator who can manage
@@ -161,11 +165,17 @@ export function registerSkillContentRoutes(app: Hono, deps: ApiRouteDeps): void 
     );
     authorizeSkillScopeMutation(access, request.scope);
     return c.json(
-      await saveSkillFolder(deps, access, request, {
-        kind: "human",
-        principalKind: "human_session",
-        subjectId: access.grant.subjectId,
-      }),
+      await saveSkillFolder(
+        deps,
+        access,
+        request,
+        {
+          kind: "human",
+          principalKind: "human_session",
+          subjectId: access.grant.subjectId,
+        },
+        { presence: organizationSkillPresence(c, access.grant) },
+      ),
     );
   });
   app.post(`${backend}/save`, async (c) => {
@@ -182,7 +192,7 @@ export function registerSkillContentRoutes(app: Hono, deps: ApiRouteDeps): void 
         access,
         { ...folder, scope: "organization" },
         actor,
-        initialReach,
+        initialReach ? { initialReach } : {},
       ),
     );
   });
@@ -304,6 +314,7 @@ export function registerSkillContentRoutes(app: Hono, deps: ApiRouteDeps): void 
           message:
             "An agent can't approve a Skill change. The person approves it from its card in the chat or in Knowledge > Review.",
         });
+      if (operation === "restore") requirePersonForOrganizationSkill(c, access.grant, scope);
       const apply =
         operation === "approve"
           ? approveSkill
@@ -341,6 +352,7 @@ export function registerSkillContentRoutes(app: Hono, deps: ApiRouteDeps): void 
       invalidSkillRequest,
     );
     authorizeSkillScopeMutation(access, "organization");
+    requirePersonForOrganizationSkill(c, access.grant, "organization");
     return c.json(await setSkillReach(deps, access, skillId, request));
   });
   app.put(`${backend}/:skillId/reach`, async (c) => {
@@ -391,8 +403,13 @@ async function saveSkillFolder(
   access: AccessGrantAuthorization,
   request: SaveWorkspaceSkillRequest,
   actor: Exclude<SkillActor, { kind: "agent" }>,
-  initialReach?: OrganizationSkillReach,
+  options: {
+    initialReach?: OrganizationSkillReach;
+    /** Set when an agent of a chat saves as this person. */
+    presence?: ReturnType<typeof organizationSkillPresence>;
+  } = {},
 ): Promise<SkillWriteReceipt> {
+  const { initialReach, presence } = options;
   const { accountId, workspaceId, subjectId } = access.grant;
   const { skillId, expectedRevisionId, expectedScopeVersion, scope } = request;
   const current = await readSkill(
@@ -409,6 +426,20 @@ async function saveSkillFolder(
       throw new HTTPException(409, {
         message: "Move Skill scope through the existing scope-management workflow.",
       });
+  }
+  // An agent's edit of an organization Skill follows the same rule as its own
+  // skill_save: at once only when the person sent the message in a chat they
+  // gave full access, within Agent learning, or confirmed this exact change;
+  // otherwise it waits for approval. A new one has no waiting state.
+  let agentPolicy: "follow" | "review" | undefined;
+  if (scope === "organization" && presence) {
+    if (!current && presence === "absent")
+      throw new HTTPException(403, {
+        message:
+          "An agent can create an organization Skill only when the person sent this message and gave the chat full access, or confirmed it in the chat. Make the Skill in the workspace instead.",
+      });
+    if (current && presence !== "confirmed")
+      agentPolicy = presence === "full_access" ? "follow" : "review";
   }
   let files;
   try {
@@ -441,7 +472,11 @@ async function saveSkillFolder(
       files,
       reason: request.reason,
       // A connected outside agent's upload follows Agent learning.
-      ...(outsideAgentReach(access.grant) ? { learningPolicy: "follow" as const } : {}),
+      ...(outsideAgentReach(access.grant)
+        ? { learningPolicy: "follow" as const }
+        : agentPolicy
+          ? { learningPolicy: agentPolicy }
+          : {}),
       ...(initialReach ? { initialReach } : {}),
     }),
   );

@@ -2717,7 +2717,11 @@ describe("the person's cards in their other workspaces", () => {
         turnId,
       });
     // Her own message there could use it.
-    expect(await authorityOf(far.turnId)).toEqual({ kind: "full_access", subjectId: ada });
+    expect(await authorityOf(far.turnId)).toEqual({
+      kind: "full_access",
+      subjectId: ada,
+      sentByPerson: true,
+    });
     await planner.tool({
       action: "answer",
       workspaceId: second,

@@ -165,6 +165,22 @@ saved, and the agent is told why.
 Creating, moving, restoring and removing an organization Skill stay outside
 `skill_save`.
 
+An agent that runs app actions as the person meets the same rule, so no action is a
+way round it. The person counts as there when they sent the turn's message
+themselves in a chat they gave full access, or confirmed that exact action in the
+chat (`apps/api/src/http/person-present.ts`; the server marks the request, never
+the caller):
+
+- `saveWorkspaceSkill` on an existing organization Skill applies at once when they
+  confirmed it. With full access and their own message it follows Agent learning,
+  and in every other turn it is a pending revision (`learningPolicy: "review"`).
+- Creating one, restoring a version, moving one to or from the organization,
+  turning it off and changing its reach have no waiting state: without the person
+  there they are refused.
+
+A person's own save in the app is unchanged. A connected agent outside Opengeni has
+no chat or turn; its uploads keep following Agent learning.
+
 An agent never approves a pending Skill, its own or another, at any scope. Its
 attempt can't call the approval, and the approve action is not offered as an app
 action. The route also refuses an agent acting as the person, and refuses it a

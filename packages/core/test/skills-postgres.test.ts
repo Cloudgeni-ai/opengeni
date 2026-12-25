@@ -2630,6 +2630,24 @@ describe("one chat Skill confirmation", () => {
     expect((await readSkill(client.db, f.context, saved.skillId))?.activeRevisionId).toBe(
       pending.revisionId,
     );
+
+    // Someone no longer owner or admin can still answer "Don't save".
+    const next = await saveSkill(client.db, {
+      ...f.input,
+      ...f.agent,
+      operationId: crypto.randomUUID(),
+      skillId: saved.skillId,
+      expectedRevisionId: pending.revisionId,
+      files: [{ path: "SKILL.md", content: skillMarkdown("Changed again by an agent") }],
+    });
+    const declined = await answeredSkillInput(f, next.skillReview!, ["skip"]);
+    await setRole("member");
+    expect(
+      await confirmSkillHumanResponse(client.db, { ...f.context, subjectId, requestId: declined }),
+    ).toMatchObject({ decision: "rejected" });
+    expect((await readSkill(client.db, f.context, saved.skillId))?.activeRevisionId).toBe(
+      pending.revisionId,
+    );
   });
 
   test("in a Personal workspace the owner confirms their chat's workspace Skill removal in chat", async () => {

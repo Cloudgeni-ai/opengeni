@@ -100,8 +100,10 @@ export type SkillSaveInput = SkillWriteContext & {
    * "follow": a person's save that takes the mode Agent learning gives its
    * destination, as an agent's save does (Review first leaves it pending, Off
    * refuses it). Sent for Skills a connected agent uploads.
+   * "review": the same, but it waits for approval under Automatic too. Sent for
+   * an organization Skill an agent changes without the person present.
    */
-  learningPolicy?: "follow";
+  learningPolicy?: "follow" | "review";
   initialReach?: OrganizationSkillReach;
 };
 export type SkillRevisionInput = SkillWriteContext & {

@@ -301,6 +301,12 @@ export function createSessionAdminReach(input: {
     (acting.kind === "read_only" && acting.permissions.includes("account:admin"))
       ? { personInChat: true }
       : {}),
+    // Without full access a change runs only once they confirmed it.
+    ...(acting.kind === "confirm"
+      ? { personPresent: "confirmed" as const }
+      : acting.kind === "full_access" && acting.sentByPerson
+        ? { personPresent: "full_access" as const }
+        : {}),
     // The agent of this exact session turn acts for the person.
     auditProvenance: {
       source: "agent",
