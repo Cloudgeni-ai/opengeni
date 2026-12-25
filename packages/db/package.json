@@ -147,14 +147,14 @@
     "@opengeni/subscriptions": "workspace:*",
     "@opengeni/vaults": "workspace:*",
     "@opengeni/xai-subscription": "workspace:*",
-    "drizzle-orm": "^0.45.2",
-    "postal-mime": "2.7.5",
-    "postgres": "^3.4.7"
+    "drizzle-orm": "^0.45.4",
+    "postal-mime": "4.2.1",
+    "postgres": "^4.3.0"
   },
   "devDependencies": {
     "@opengeni/testing": "workspace:*",
-    "oxc-parser": "0.142.0",
-    "tsup": "^8.5.0",
+    "oxc-parser": "0.163.0",
+    "tsup": "^9.0.0",
     "typescript": "7.1.2"
   },
   "engines": {
