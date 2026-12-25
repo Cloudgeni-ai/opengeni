@@ -16,7 +16,10 @@ import {
   decodeSubscriptionCoreClaudeQuota,
   type SubscriptionCoreClaudeCredential,
 } from "../src/subscription-core-claude-quota";
-import { requestSubscriptionCoreClaudeLimitResetClaim } from "../src/subscription-core-claude-limit-resets";
+import {
+  requestSubscriptionCoreClaudeLimitResetClaim,
+  subscriptionCoreClaudeClearedWindowIds,
+} from "../src/subscription-core-claude-limit-resets";
 import {
   fetchSubscriptionCoreClaudeUsage,
   projectSubscriptionCoreClaudeUsage,
@@ -431,5 +434,41 @@ describe("the Fable weekly limit under both names", () => {
     });
     expect(ends(claim(["seven_day_overage_included"]))).toBe(true);
     expect(ends(claim(["seven_day_fable"]))).toBe(true);
+  });
+});
+
+describe("the windows a claim cleared", () => {
+  const claim = (result: "reset" | "already_used", cleared: string[]) => ({
+    result,
+    reason: null,
+    resetsLeft: null,
+    cleared,
+    weeklyResetsAt: null,
+    cooldownUntil: null,
+    retryable: false,
+  });
+  const grant = (resetsLeft: number) =>
+    ({ id: "g", clears: ["five_hour", "seven_day_cowork"], resetsLeft }) as never;
+
+  test("the named plan windows, with the Fable limit under both its names", () => {
+    expect(
+      subscriptionCoreClaudeClearedWindowIds(
+        claim("reset", ["seven_day", "seven_day_overage_included", "seven_day_cowork"]),
+        grant(1),
+      ),
+    ).toEqual(["seven_day", "seven_day_overage_included", "seven_day_fable"]);
+  });
+
+  test("an empty list is what the unused grant clears; a used grant or claim says nothing", () => {
+    expect(subscriptionCoreClaudeClearedWindowIds(claim("reset", []), grant(1))).toEqual([
+      "five_hour",
+    ]);
+    expect(subscriptionCoreClaudeClearedWindowIds(claim("reset", []), grant(0))).toEqual([]);
+    expect(subscriptionCoreClaudeClearedWindowIds(claim("reset", []), undefined)).toEqual([]);
+    // Names this build does not know clear nothing it knows.
+    expect(subscriptionCoreClaudeClearedWindowIds(claim("reset", ["new"]), grant(1))).toEqual([]);
+    expect(
+      subscriptionCoreClaudeClearedWindowIds(claim("already_used", ["five_hour"]), grant(1)),
+    ).toEqual([]);
   });
 });

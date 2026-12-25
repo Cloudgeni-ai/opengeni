@@ -4032,11 +4032,21 @@ organization from the OAuth profile and sends
 `POST /api/organizations/{organization}/reset_rate_limits` with
 `{ program: "cedar_ember", grant_id, request_id }`. The request id is the caller's
 idempotency key: Claude settles each id once, so an unsettled claim (`retryable`)
-is retried with the same id and can never use two resets. Every claim that reached
-Claude is followed by a usage read past the refresh throttle; a reading below the
-limit ends each stored exhaustion or cooldown whose claimed limits it shows below
-the limit, and waiting turns are woken. Setup tokens cannot claim (no
-`user:profile`).
+is retried with the same id and can never use two resets. Setup tokens cannot claim
+(no `user:profile`).
+
+A `reset` answer is recorded on the stored quota at once: the readings of the
+windows it cleared are forgotten, and each exhaustion or cooldown ends whose claim
+names only those windows and was observed before the reset. A limit the reset did
+not clear, a block without a claim and a later refusal stand. Usage read before the
+reset, however late it arrives, is not merged. Every claim that reached Claude is
+then followed by a usage read past the refresh throttle. That answer leaves out a
+window that has not started again, which in an ordinary reading ends nothing. After
+a claim Claude's own reset status in the same answer decides instead: an older block
+of a limit it does not list as exhausted ends. This also covers `already_used` and a
+claim whose answer was lost, where Claude may have used the grant all the same.
+Waiting turns are woken after every settled claim (`reset` or `already_used`), and
+after any other whose reading ended a block.
 
 Opengeni never claims a grant on its own. Claude Code itself only offers a reset
 to the person at the limit; grants are scarce and expire, and whether one is worth

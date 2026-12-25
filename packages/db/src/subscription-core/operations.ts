@@ -30,9 +30,12 @@ import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config"
 
 import {
   applyQuotaObservation,
+  quotaAfterLimitsCleared,
   quotaBlockClaim,
   quotaCapacity,
+  quotaLimitsClearedAt,
   storedQuotaDocument,
+  type QuotaLimitsCleared,
   type StoredQuotaDocument,
   type SubscriptionQuota,
   type SubscriptionQuotaBlock,
@@ -204,16 +207,23 @@ export type SubscriptionCoreUsageMergeOptions = {
    * with its claim as the store holds it now (under the row lock).
    */
   endsClaimedBlock?: ((block: SubscriptionQuotaBlock) => boolean) | undefined;
+  /** The adapter's `usageReadRequestedAt` for the response that was decoded. */
+  requestedAt?: number | null | undefined;
+  /** For a reading right after a limit reset claim: the adapter's `usageReadLimitsCleared`. */
+  limitsCleared?: QuotaLimitsCleared | null | undefined;
 };
 
 /** The merge options one decoded `fetchUsage` response carries, from the adapter. */
 export function subscriptionCoreUsageMergeOptions(
   adapter: SubscriptionCoreProvider["adapter"],
   response: unknown,
+  afterLimitReset = false,
 ): SubscriptionCoreUsageMergeOptions {
   return {
     confirmsAvailability: adapter.usageReadConfirmsAvailability?.(response),
     endsClaimedBlock: adapter.usageReadEndsClaimedBlock?.(response),
+    requestedAt: adapter.usageReadRequestedAt?.(response),
+    ...(afterLimitReset ? { limitsCleared: adapter.usageReadLimitsCleared?.(response) } : {}),
   };
 }
 
@@ -247,6 +257,86 @@ export type SubscriptionCoreUsageObservationWrite = {
   /** It ends a stored exhaustion (the caller wakes waiters after commit). */
   recovered: boolean;
 };
+
+/**
+ * What one quota write makes of the stored row, given the connection's current
+ * refresh generation: the write, or why there is none.
+ */
+export type SubscriptionCoreQuotaChange = (
+  row: SubscriptionCoreStoredQuotaRow | null,
+  refreshGeneration: number,
+) => SubscriptionCoreUsageObservationWrite | SubscriptionCoreUsageRecord;
+
+/**
+ * Make one quota change on a shared connection's row, under its lock. The
+ * caller's transaction has already checked that it may write this connection.
+ */
+export async function writeSubscriptionCoreSharedQuota(
+  tx: Database,
+  target: { accountId: string; connectionId: string; refreshGeneration: number },
+  change: SubscriptionCoreQuotaChange,
+): Promise<SubscriptionCoreUsageRecord> {
+  const { accountId, connectionId, refreshGeneration } = target;
+  const [row] = await rawRows<SubscriptionCoreStoredQuotaRow>(
+    tx,
+    sql`select quota, revision as quota_revision,
+      observed_refresh_generation as quota_observed_refresh_generation,
+      updated_at as quota_updated_at
+    from subscription_connection_quota
+    where account_id = ${accountId}::uuid and connection_id = ${connectionId}::uuid
+    for update`,
+  );
+  const write = change(row ?? null, refreshGeneration);
+  if (!("stored" in write)) return write;
+  await tx.execute(
+    sql`insert into subscription_connection_quota (
+      account_id, connection_id, quota, observed_refresh_generation, revision, updated_at
+    ) values (
+      ${accountId}::uuid, ${connectionId}::uuid, ${JSON.stringify(write.stored)}::jsonb,
+      ${refreshGeneration}, 1, ${new Date(write.observedAt).toISOString()}::timestamptz
+    )
+    on conflict (connection_id) do update
+      set quota = excluded.quota,
+          observed_refresh_generation = excluded.observed_refresh_generation,
+          revision = subscription_connection_quota.revision + 1,
+          updated_at = excluded.updated_at
+      where subscription_connection_quota.account_id = excluded.account_id`,
+  );
+  return { applied: true, recovered: write.recovered };
+}
+
+/**
+ * The change that records limits the provider confirmed as cleared
+ * (`quotaAfterLimitsCleared`). Only a quota observed with the connection's
+ * current refresh generation is rewritten.
+ */
+export function subscriptionCoreLimitsClearedChange(
+  cleared: QuotaLimitsCleared,
+): SubscriptionCoreQuotaChange {
+  return (row, refreshGeneration) => {
+    const current = row ? decodeSubscriptionQuota(row) : null;
+    if (!current) return subscriptionCoreUsageNotRecorded("no_reading");
+    if (current.observedRefreshGeneration !== refreshGeneration)
+      return subscriptionCoreUsageNotRecorded("credential_changed");
+    const next = quotaAfterLimitsCleared(current, cleared);
+    return {
+      stored: storedQuotaDocument(next),
+      observedAt: next.observedAt ?? cleared.at,
+      recovered: quotaBlockEnded(current, next, cleared.at),
+    };
+  };
+}
+
+/** Whether `next` no longer holds a block that `current` still ran at `at`. */
+function quotaBlockEnded(current: SubscriptionQuota, next: SubscriptionQuota, at: number): boolean {
+  return (
+    Object.entries(current.modelCooldowns).some(
+      ([modelId, until]) => until > at && next.modelCooldowns[modelId] === undefined,
+    ) ||
+    (quotaCapacity(current, at).kind === "exhausted" &&
+      quotaCapacity(next, at).kind !== "exhausted")
+  );
+}
 
 /**
  * Why a live usage reading changed nothing on the stored quota:
@@ -798,39 +888,51 @@ export const subscriptionCoreOperations = memoByProvider((provider: Subscription
       const refreshGeneration = Number(connection.refresh_generation);
       if (ref && observation.observedRefreshGeneration !== refreshGeneration)
         return subscriptionCoreUsageNotRecorded("credential_changed");
-      const [row] = await rawRows<SubscriptionCoreStoredQuotaRow>(
+      return await writeSubscriptionCoreSharedQuota(
         tx,
-        sql`select quota, revision as quota_revision,
-          observed_refresh_generation as quota_observed_refresh_generation,
-          updated_at as quota_updated_at
-        from subscription_connection_quota
-        where account_id = ${accountId}::uuid and connection_id = ${connectionId}::uuid
-        for update`,
+        { accountId, connectionId, refreshGeneration },
+        subscriptionCoreUsageChange(observation, options),
       );
-      const write = mergeSubscriptionCoreUsageObservation(
-        row ?? null,
-        refreshGeneration,
-        observation,
-        options,
-      );
-      if (!write) return subscriptionCoreUsageMergeSkipped(refreshGeneration, observation);
-      await tx.execute(
-        sql`insert into subscription_connection_quota (
-          account_id, connection_id, quota, observed_refresh_generation, revision, updated_at
-        ) values (
-          ${accountId}::uuid, ${connectionId}::uuid, ${JSON.stringify(write.stored)}::jsonb,
-          ${refreshGeneration}, 1, ${new Date(write.observedAt).toISOString()}::timestamptz
-        )
-        on conflict (connection_id) do update
-          set quota = excluded.quota,
-              observed_refresh_generation = excluded.observed_refresh_generation,
-              revision = subscription_connection_quota.revision + 1,
-              updated_at = excluded.updated_at
-          where subscription_connection_quota.account_id = excluded.account_id`,
-      );
-      return { applied: true, recovered: write.recovered };
     });
     return access?.value ?? subscriptionCoreUsageNotRecorded("not_visible");
+  }
+
+  /** Record limits the provider confirmed as cleared, before usage is read again. */
+  async function recordSubscriptionCoreLimitsCleared(
+    db: Database,
+    scope: Extract<SubscriptionCoreOperationScope, { kind: "workspace" }>,
+    connectionId: string,
+    cleared: QuotaLimitsCleared,
+  ): Promise<SubscriptionCoreUsageRecord> {
+    const access = await withOperationScope(db, scope, async (tx) => {
+      const [connection] = await rawRows<{ refresh_generation: number | string }>(
+        tx,
+        sql`select refresh_generation from opengeni_private.read_subscription_core_connection_credential(${providerId},
+          ${routineArgs(scope, connectionId, null)}
+        )`,
+      );
+      if (!connection) return subscriptionCoreUsageNotRecorded("not_visible");
+      return await writeSubscriptionCoreSharedQuota(
+        tx,
+        {
+          accountId: scope.accountId,
+          connectionId,
+          refreshGeneration: Number(connection.refresh_generation),
+        },
+        subscriptionCoreLimitsClearedChange(cleared),
+      );
+    });
+    return access?.value ?? subscriptionCoreUsageNotRecorded("not_visible");
+  }
+
+  /** The change one usage observation makes (`mergeSubscriptionCoreUsageObservation`). */
+  function subscriptionCoreUsageChange(
+    observation: SubscriptionQuota,
+    options?: SubscriptionCoreUsageMergeOptions,
+  ): SubscriptionCoreQuotaChange {
+    return (row, refreshGeneration) =>
+      mergeSubscriptionCoreUsageObservation(row, refreshGeneration, observation, options) ??
+      subscriptionCoreUsageMergeSkipped(refreshGeneration, observation);
   }
 
   /** Read-only quota evidence under the same exact live grant as credentials. */
@@ -872,7 +974,18 @@ export const subscriptionCoreOperations = memoByProvider((provider: Subscription
     observation: SubscriptionQuota,
     options: SubscriptionCoreUsageMergeOptions = {},
   ): SubscriptionCoreUsageObservationWrite | null {
-    const current = row ? decodeSubscriptionQuota(row) : null;
+    const stored = row ? decodeSubscriptionQuota(row) : null;
+    // Requested before the provider cleared limits: it describes the state
+    // before that, however late it arrived.
+    const clearedAt = quotaLimitsClearedAt(stored);
+    if (clearedAt !== null && options.requestedAt != null && options.requestedAt < clearedAt)
+      return null;
+    // Right after a limit reset claim, what the provider says is not spent
+    // is cleared first; the reading then merges as any other.
+    const current =
+      stored && options.limitsCleared && stored.observedRefreshGeneration === refreshGeneration
+        ? quotaAfterLimitsCleared(stored, options.limitsCleared)
+        : stored;
     // A reading below the limit that does not confirm availability ends
     // nothing: it is merged as partial, so an exhausted window it omits keeps
     // running too. (A reading at the limit replaces the windows as usual.)
@@ -924,20 +1037,10 @@ export const subscriptionCoreOperations = memoByProvider((provider: Subscription
         }
       : ended;
     const observedAt = observation.observedAt ?? Date.now();
-    const cooldownEnded =
-      current !== null &&
-      Object.entries(current.modelCooldowns).some(
-        ([modelId, until]) => until > observedAt && next.modelCooldowns[modelId] === undefined,
-      );
-    const recovered =
-      cooldownEnded ||
-      (current !== null &&
-        quotaCapacity(current, observedAt).kind === "exhausted" &&
-        quotaCapacity(next, observedAt).kind !== "exhausted");
     return {
       stored: withSubscriptionUsageReading(storedQuotaDocument(next), observation),
       observedAt,
-      recovered,
+      recovered: stored !== null && quotaBlockEnded(stored, next, observedAt),
     };
   }
 
@@ -973,6 +1076,8 @@ export const subscriptionCoreOperations = memoByProvider((provider: Subscription
     subscriptionCoreConnectionCredentialLoad,
     rotateSubscriptionCoreConnectionCredential,
     mergeSubscriptionCoreUsageObservation,
+    recordSubscriptionCoreLimitsCleared,
+    subscriptionCoreUsageChange,
     recordSubscriptionCoreModelCatalog,
     recordSubscriptionCoreUsageObservation,
     readSubscriptionCoreOperationQuota,
