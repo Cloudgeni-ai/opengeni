@@ -178,9 +178,7 @@ describe("formulas an editable workbook cannot hold", () => {
     );
     const source = (await zip.generateAsync({ type: "uint8array" })) as Uint8Array<ArrayBuffer>;
     const date = new Date("2025-03-04T00:00:00.000Z");
-    expect(
-      cellsOf(await SpreadsheetFile.importXlsx(source)).getRange("A1:B2").values,
-    ).toEqual([
+    expect(cellsOf(await SpreadsheetFile.importXlsx(source)).getRange("A1:B2").values).toEqual([
       ["two parts", "two parts"],
       [date, date],
     ]);
