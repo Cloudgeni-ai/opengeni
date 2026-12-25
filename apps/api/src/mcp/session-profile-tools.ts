@@ -72,7 +72,9 @@ export const AppAvatarInput = AvatarInput.unwrap()
   })
   .nullable()
   .optional()
-  .describe("The app's icon, shown to people; give the field its kind names. null removes it.");
+  .describe(
+    "The app's icon, shown to people. Kind emoji takes emoji, kind icon takes icon, kind letters takes letters. null removes it.",
+  );
 
 export const sessionProfileToolInputShape = {
   description: z4.string().max(SESSION_DESCRIPTION_MAX_LENGTH).nullable().optional(),

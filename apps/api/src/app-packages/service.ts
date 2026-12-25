@@ -780,7 +780,8 @@ export async function installAppPackage(
       requestedSlug: null,
       title,
       description: pkg.app.description,
-      avatar: pkg.app.avatar ?? null,
+      // Left out without one, so a retry matches receipts from before apps had icons.
+      ...(pkg.app.avatar ? { avatar: pkg.app.avatar } : {}),
       ...(await prepareWorkspaceArtifactPublication(deps, grant, {
         html: pkg.app.html,
         ...(pkg.app.source ? { source: pkg.app.source } : {}),

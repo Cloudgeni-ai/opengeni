@@ -457,6 +457,12 @@ test("an exported app installs into another workspace and works there, with empt
   expect(listed.json.rows).toEqual([{ name: "Washers", qty: 3 }]);
 
   // The same request again returns the same app and adds nothing.
+  // The receipt has no icon, like those from before apps had one, so their retries match too.
+  const [receipt] = await shared.admin<{ input: Record<string, unknown> }[]>`
+    select request_input as input from workspace_artifact_events
+    where artifact_id = ${newApp.id} and request_input is not null`;
+  expect(receipt!.input).toHaveProperty("title");
+  expect(receipt!.input).not.toHaveProperty("avatar");
   const replayed = await f.install({ package: pkg, idempotencyKey: key });
   expect(replayed.status, replayed.text).toBe(200);
   expect(replayed.json.replayed).toBe(true);
