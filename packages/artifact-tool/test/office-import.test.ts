@@ -110,6 +110,20 @@ describe("verified Office import snapshot boundary", () => {
     expect(reported.leftOut).toEqual(["table_features", "charts"]);
     expect(await prepare({ officeImportLeftOut: () => [] })).not.toHaveProperty("leftOut");
     expect(await prepare({})).not.toHaveProperty("leftOut");
+
+    const formulaValues = {
+      saved: { cells: ["Budget!D2"], more: 0 },
+      empty: { cells: [], more: 0 },
+    };
+    expect(
+      (await prepare({ officeImportFormulaValues: () => formulaValues })).formulaValues,
+    ).toEqual(formulaValues);
+    for (const values of [undefined, { saved: "D2" }]) {
+      expect(await prepare({ officeImportFormulaValues: () => values })).not.toHaveProperty(
+        "formulaValues",
+      );
+    }
+    expect(await prepare({})).not.toHaveProperty("formulaValues");
   });
 });
 

@@ -9,6 +9,8 @@ export type ExcelLeftOutSource = {
   namedRanges: boolean;
   printNames: boolean;
   features: readonly string[];
+  /** Whether formulas were kept as their saved values. */
+  frozenFormulas: boolean;
   defaultFont: Partial<ExcelJS.Font> | undefined;
 };
 
@@ -41,6 +43,7 @@ export function leftOutOfWorkbook(
   note("formatting", features.has("rich-text"));
   note("named_ranges", source.namedRanges);
   note("page_setup", source.printNames);
+  note("formulas", source.frozenFormulas);
   for (const [feature, kind] of Object.entries(LEFT_OUT_FEATURES))
     note(kind, features.has(feature));
 
@@ -85,12 +88,6 @@ export function leftOutOfWorkbook(
       for (const cell of presentEntries(row._cells)) {
         if (cell.isMerged && cell.master !== cell) continue;
         noteStyle(cell.style);
-        if (leftOut.has("formulas")) continue;
-        const { value } = cell;
-        // A formula filled down from another cell is kept as its saved value.
-        if (value && typeof value === "object" && "sharedFormula" in value && !value.formula) {
-          leftOut.add("formulas");
-        }
       }
     }
   }

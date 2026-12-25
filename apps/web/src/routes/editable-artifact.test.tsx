@@ -15,6 +15,7 @@ let state = "ready";
 let modality = "document";
 let exportFormats: string[] | undefined;
 let importLeftOut: string[] | undefined;
+let importFormulaValues: object | undefined;
 let loadError: unknown = new Error("Fixture unavailable");
 const workspaceId = "5d929faa-c755-4146-9d60-e55f42251f0d";
 const fromSession = "cf39f8d3-673f-43c0-9f98-c2787fdcf84e";
@@ -41,6 +42,7 @@ mock.module("@/lib/editable-artifact-client", () => ({
         title: `Native ${modality}`,
         ...(exportFormats ? { exportFormats } : {}),
         ...(importLeftOut ? { importLeftOut } : {}),
+        ...(importFormulaValues ? { importFormulaValues } : {}),
       };
     },
   },
@@ -239,7 +241,7 @@ for (const [artifactExport, downloads] of [
 }
 
 // A newer server can name kinds this console has no words for; those are skipped.
-for (const [codes, line] of [
+for (const [codes, line, formulas] of [
   [
     ["comments", "charts", "merged_cells"],
     "Left out on import: comments, charts, and merged cells.",
@@ -251,6 +253,14 @@ for (const [codes, line] of [
     ["charts", "hidden_state"],
     "Left out on import: charts. Hidden rows, columns and sheets are now visible.",
   ],
+  [
+    ["formulas"],
+    "Left out on import: some formulas. These cells show the value saved in the file and don't update: Budget!D2:D50, Budget!F2, and 3\u00a0more. These cells are empty because the file had no saved value for their formula: Budget!E2.",
+    {
+      saved: { cells: ["Budget!D2:D50", "Budget!F2"], more: 3 },
+      empty: { cells: ["Budget!E2"], more: 0 },
+    },
+  ],
   [["from_a_newer_server"], null],
   [undefined, null],
 ] as const) {
@@ -258,6 +268,7 @@ for (const [codes, line] of [
     modality = "spreadsheet";
     state = "ready";
     importLeftOut = codes ? [...codes] : undefined;
+    importFormulaValues = formulas;
     const { EditableArtifactRoute } = await import("./editable-artifact");
     const route = createRootRoute({
       component: () => (
@@ -280,6 +291,7 @@ for (const [codes, line] of [
       expect(container.querySelector("p")?.textContent ?? null).toBe(line);
     } finally {
       importLeftOut = undefined;
+      importFormulaValues = undefined;
       await act(async () => root.unmount());
       container.remove();
     }

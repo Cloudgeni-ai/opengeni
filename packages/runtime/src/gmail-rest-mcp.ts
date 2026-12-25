@@ -6,7 +6,7 @@ import type {
 } from "@opengeni/capabilities";
 import { TOOL_REVIEW_SELECTION_LABELS_MAX, toolScopeShortfallReason } from "@opengeni/contracts";
 import type { ToolReviewCurrentValueRead } from "@opengeni/contracts/tool-review-current-values";
-import { type FetchLike, readResponseJsonBounded } from "@opengeni/network";
+import { bearerTokenRefused, type FetchLike, readResponseJsonBounded } from "@opengeni/network";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Buffer } from "node:buffer";
 import { decodeWords } from "postal-mime";
@@ -1738,13 +1738,18 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
     let response = await sendBounded(first);
     if (response.status === 401) {
       await response.body?.cancel().catch(() => undefined);
-      if (!replaySafe) {
-        throw new GmailRestOutcomeUnknownError(
+      const uncertain = () =>
+        new GmailRestOutcomeUnknownError(
           "Gmail authentication expired after the mutation was submitted; outcome is uncertain",
         );
+      // A change is sent again only when Google itself said it refused the
+      // token. Nango answers a proxied request, so its 401 is no such proof.
+      if (!replaySafe && (first.proxy || !bearerTokenRefused(response))) throw uncertain();
+      response = await sendBounded(await resolve(true));
+      if (!replaySafe && response.status === 401) {
+        await response.body?.cancel().catch(() => undefined);
+        throw uncertain();
       }
-      const refreshed = await resolve(true);
-      response = await sendBounded(refreshed);
     }
     if (
       response.ok &&

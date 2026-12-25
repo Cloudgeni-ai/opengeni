@@ -232,6 +232,68 @@ describe("OpenAPI compiler and local MCP invocation", () => {
     expect(credentialResolutions).toEqual([false, true]);
   });
 
+  test("sends a change once more after the provider clearly refused its expired token", async () => {
+    const widgets = compileOpenApiRevision(document, { definitionId: "widgets" });
+    const graph = compileGraphqlRevision(
+      introspectionFromSchema(
+        buildSchema("type Query { ok: Boolean } type Mutation { archive(id: ID!): Boolean }"),
+      ),
+      { definitionId: "graph", endpoint: "https://api.example.com/v1/graphql" },
+    );
+    const archive = Object.keys(graph.bindings).find((id) => id.includes("archive"))!;
+    for (const kind of ["openapi", "graphql"] as const) {
+      for (const renewed of ["fresh-token", "still-refused", null]) {
+        const sent: string[] = [];
+        const options = {
+          authority,
+          credentialResolver: {
+            resolve: async (request: { forceRefresh?: boolean }) =>
+              request.forceRefresh && !renewed
+                ? null
+                : {
+                    audience: { origin: "https://api.example.com", pathPrefix: "/v1/" },
+                    placements: [
+                      {
+                        carrier: "header" as const,
+                        name: "Authorization",
+                        value: request.forceRefresh ? renewed! : "expired-token",
+                      },
+                    ],
+                  },
+          },
+          transport: directIntegrationTransport(async (_input, init) => {
+            const authorization = new Headers(init?.headers).get("authorization") ?? "";
+            sent.push(authorization);
+            return authorization === "fresh-token"
+              ? Response.json({ data: { archive: true } })
+              : new Response(null, {
+                  status: 401,
+                  headers: { "www-authenticate": 'Bearer error="invalid_token"' },
+                });
+          }),
+        };
+        const change =
+          kind === "openapi"
+            ? invokeOpenApiOperation({ ...options, revision: widgets }, "widgets_delete", {
+                path: { id: "abc" },
+              })
+            : invokeGraphqlOperation(
+                { ...options, revision: graph, endpoint: "https://api.example.com/v1/graphql" },
+                archive,
+                { id: "abc" },
+              );
+        if (renewed === "fresh-token") expect(await change).toMatchObject({ ok: true });
+        else
+          await expect(change).rejects.toMatchObject({
+            code: "authorization_rejected",
+            outcome: "unknown",
+            status: 401,
+          });
+        expect(sent).toEqual(["expired-token", ...(renewed ? [renewed] : [])]);
+      }
+    }
+  });
+
   test("refreshes and retries a read exactly once after a provider 401", async () => {
     const revision = compileOpenApiRevision(document, { definitionId: "widgets" });
     const credentialResolutions: boolean[] = [];

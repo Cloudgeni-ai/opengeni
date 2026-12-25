@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import { decodeEditableArtifactCausalFrontier } from "@opengeni/contracts/editable-artifact-causal-frontier";
 import {
   EDITABLE_ARTIFACT_PRODUCT_MAX_SNAPSHOT_BYTES,
+  type EditableArtifactImportFormulaValues,
   currentEditableArtifactCompatibility,
+  parseEditableArtifactImportFormulaValues,
 } from "@opengeni/contracts/editable-artifacts";
 import {
   COMMITTED_TRANSACTION_PROTOCOL_VERSION,
@@ -62,6 +64,8 @@ export type PreparedArtifactOfficeImport = Readonly<{
       }>;
   /** Known kinds of content the source holds and the snapshot does not; it can hold others. */
   leftOut?: readonly OfficeLeftOutContent[];
+  /** Cells that hold the value saved in the file in place of their formula. */
+  formulaValues?: EditableArtifactImportFormulaValues;
 }>;
 
 /** The Office container is valid input bytes but cannot be modeled safely. */
@@ -122,6 +126,7 @@ export async function prepareArtifactOfficeImport(
       input.expectedKernelVersion,
     );
     const leftOut = readLeftOut(module, artifact);
+    const formulaValues = readFormulaValues(module, artifact);
     return Object.freeze({
       source: Object.freeze({
         filename: input.filename,
@@ -131,6 +136,7 @@ export async function prepareArtifactOfficeImport(
       }),
       snapshot,
       ...(leftOut.length > 0 ? { leftOut } : {}),
+      ...(formulaValues ? { formulaValues } : {}),
     });
   } finally {
     Reflect.apply(disposeArtifact, module, [artifact]);
@@ -146,6 +152,16 @@ function readLeftOut(
   const reported: unknown = Reflect.apply(module.officeImportLeftOut, module, [artifact]);
   if (!Array.isArray(reported)) return [];
   return Object.freeze(OFFICE_LEFT_OUT_CONTENT.filter((kind) => reported.includes(kind)));
+}
+
+function readFormulaValues(
+  module: Record<string, unknown>,
+  artifact: unknown,
+): EditableArtifactImportFormulaValues | undefined {
+  if (typeof module.officeImportFormulaValues !== "function") return undefined;
+  return parseEditableArtifactImportFormulaValues(
+    Reflect.apply(module.officeImportFormulaValues, module, [artifact]),
+  );
 }
 
 function validateSnapshot(

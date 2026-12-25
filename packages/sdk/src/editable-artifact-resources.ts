@@ -1,3 +1,4 @@
+import type { EditableArtifactImportFormulaValues } from "@opengeni/contracts/editable-artifacts";
 import type { OpenGeniRequestOptions } from "./client";
 import type { EditableArtifactModality } from "./editable-artifacts/types";
 
@@ -31,6 +32,13 @@ export type EditableArtifactResource = Readonly<{
    * name kinds this version does not know.
    */
   importLeftOut?: readonly string[];
+  /**
+   * Cells and ranges, such as `Budget!D2:D50`, whose formula this copy does not
+   * hold. `saved` ones show the value saved in the file and do not recalculate;
+   * `empty` ones had no saved value. `more` counts further cells that are not
+   * listed. Absent when there are none, and from older servers.
+   */
+  importFormulaValues?: EditableArtifactImportFormulaValues;
 }>;
 
 export type EditableArtifactListResource = Readonly<{

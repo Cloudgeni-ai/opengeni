@@ -1,4 +1,5 @@
 import type {
+  EditableArtifactImportFormulaValues,
   EditableArtifactMutationIntent as ContractEditableArtifactMutationIntent,
   EDITABLE_ARTIFACT_INTENT_VERSION,
 } from "@opengeni/contracts/editable-artifacts";
@@ -418,6 +419,8 @@ type EditableArtifactCommon = Readonly<{
   currentSnapshotId: EditableArtifactSnapshotId | null;
   /** Kinds of content the Office import left out of this copy; absent when none. */
   importLeftOut?: readonly string[];
+  /** Cells whose formula this copy does not hold; absent when none. */
+  importFormulaValues?: EditableArtifactImportFormulaValues;
   createdAt: string;
   updatedAt: string;
 }>;
@@ -475,6 +478,8 @@ export type EditableArtifactOriginalImport = Readonly<{
    * and is not part of the request identity.
    */
   leftOut?: readonly string[];
+  /** Cells whose formula the import replaced; like `leftOut`, not part of the request identity. */
+  formulaValues?: EditableArtifactImportFormulaValues;
 }>;
 
 export const EDITABLE_ARTIFACT_IMPORT_LEFT_OUT_MAX_KINDS = 32;

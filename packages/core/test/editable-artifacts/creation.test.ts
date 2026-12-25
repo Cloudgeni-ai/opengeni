@@ -28,6 +28,11 @@ const createRequest = (
     title,
   });
 
+const formulaValues = {
+  saved: { cells: ["Budget!D2:D50"], more: 3 },
+  empty: { cells: ["Budget!E2"], more: 0 },
+};
+
 const importRequest = (
   input: Readonly<{
     idempotencyKey?: string;
@@ -35,6 +40,7 @@ const importRequest = (
     blobReference?: string;
     sourceContentHash?: string;
     leftOut?: readonly string[];
+    formulaValues?: unknown;
   }> = {},
 ): ImportEditableArtifactRequest =>
   Object.freeze({
@@ -48,6 +54,7 @@ const importRequest = (
       contentHash: editableArtifactContentHash(input.sourceContentHash ?? hash(801)),
       mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" as const,
       ...(input.leftOut ? { leftOut: input.leftOut } : {}),
+      ...(input.formulaValues ? { formulaValues: input.formulaValues as never } : {}),
     }),
     snapshot: Object.freeze({
       modality: "spreadsheet" as const,
@@ -303,10 +310,28 @@ describe("editable artifact genesis composition", () => {
     }
   });
 
-  test("retries an import across servers that do and don't say what was left out", () => {
-    expect(hashEditableArtifactImportRequest(importRequest({ leftOut: ["charts"] }))).toBe(
-      hashEditableArtifactImportRequest(importRequest()),
+  test("keeps the cells whose formula an import replaced with the artifact", async () => {
+    const importedWith = async (values?: unknown) =>
+      (
+        await (
+          await artifactFixture({ seed: false })
+        ).service.importArtifact({
+          scope,
+          actor: humanActor,
+          request: importRequest(values ? { formulaValues: values } : {}),
+        })
+      ).artifact;
+    expect((await importedWith(formulaValues)).importFormulaValues).toEqual(formulaValues);
+    expect(await importedWith()).not.toHaveProperty("importFormulaValues");
+    await expect(importedWith({ saved: { cells: [7], more: 0 } })).rejects.toThrow(
+      "formula cells are malformed",
     );
+  });
+
+  test("retries an import across servers that do and don't say what was left out", () => {
+    expect(
+      hashEditableArtifactImportRequest(importRequest({ leftOut: ["charts"], formulaValues })),
+    ).toBe(hashEditableArtifactImportRequest(importRequest()));
   });
 
   test("hashes import semantics but not idempotency or infrastructure object references", () => {

@@ -343,7 +343,9 @@ async function startMcpOAuthWithinDeadline(
     clientRegistrationMethod: client.method,
     tokenEndpointAuthMethod: client.tokenEndpointAuthMethod,
     resourceParameterSupported,
-    ...(client.method === "manual" && client.clientSecret
+    // The callback finishes with this same client. A self-registered one is
+    // stored once per provider, and another sign-in may replace it meanwhile.
+    ...((client.method === "manual" || client.method === "dcr") && client.clientSecret
       ? {
           encryptedClientSecret: encryptEnvironmentValue(key, client.clientSecret),
         }

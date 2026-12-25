@@ -2,7 +2,11 @@ import {
   ArtifactExportFormat as EditableArtifactExportFormat,
   type AccessGrant,
 } from "@opengeni/contracts";
-import { EDITABLE_ARTIFACT_KERNEL_VERSION_MAX_BYTES } from "@opengeni/contracts/editable-artifacts";
+import {
+  EDITABLE_ARTIFACT_IMPORT_FORMULA_CELL_MAX_CHARACTERS,
+  EDITABLE_ARTIFACT_IMPORT_FORMULA_MAX_CELLS,
+  EDITABLE_ARTIFACT_KERNEL_VERSION_MAX_BYTES,
+} from "@opengeni/contracts/editable-artifacts";
 import {
   EDITABLE_ARTIFACT_READ_BATCH_LIMIT,
   EditableArtifactCompatibilityError,
@@ -200,6 +204,16 @@ const MintEditableArtifactLiveTicketResult = z
   })
   .strict();
 
+const ImportFormulaCells = z
+  .object({
+    cells: z
+      .array(z.string().min(1).max(EDITABLE_ARTIFACT_IMPORT_FORMULA_CELL_MAX_CHARACTERS))
+      .max(EDITABLE_ARTIFACT_IMPORT_FORMULA_MAX_CELLS)
+      .readonly(),
+    more: z.number().int().nonnegative(),
+  })
+  .strict();
+
 const EditableArtifactResult = z
   .object({
     id: ArtifactId,
@@ -220,6 +234,11 @@ const EditableArtifactResult = z
     exportFormats: z.array(EditableArtifactExportFormat).max(6).optional(),
     /** Kinds of content the Office import left out; absent when none. */
     importLeftOut: z.array(z.string().min(1).max(64)).min(1).max(32).optional(),
+    /** Cells whose formula this copy does not hold; absent when none. */
+    importFormulaValues: z
+      .object({ saved: ImportFormulaCells, empty: ImportFormulaCells })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -1083,6 +1102,7 @@ function projectArtifact(
     ownedByViewer: audience.ownedByViewer,
     ...(exportFormats ? { exportFormats: [...exportFormats] } : {}),
     ...(artifact.importLeftOut ? { importLeftOut: [...artifact.importLeftOut] } : {}),
+    ...(artifact.importFormulaValues ? { importFormulaValues: artifact.importFormulaValues } : {}),
   });
   if (!parsed.success) throw new Error("Editable artifact application returned invalid metadata");
   return parsed.data;

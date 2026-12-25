@@ -38,6 +38,11 @@ const SUBJECT_FIELDS = new Set(["subject", "title", "start", "end"]);
 const EVENT_ABOUT_FIELD = /^(title|subject|summary|when|(start|end)(s|time|date|datetime|at)?)$/;
 /** A place many people read, unlike one person's ID or number. */
 const CONVERSATION_FIELD = /channel|chat|space|room|conversation/;
+/** A field that can't name an email thread, as "conversation_id" can. */
+const CHAT_FIELD = /channel|chat|space|room/;
+/** A tool that says it works in chats: there "conversation_id" is one. */
+const CHAT_WORD =
+  /^((google|rocket)?chat|channel|space|room|sms|dm|im|whatsapp)s?$|^((ms|microsoft)?teams|slack|telegram|discord|messenger|mattermost|webex|zulip|wechat|lark)$/;
 const SENDER_FIELD =
   "(from|sender|mailfrom|sendas|onbehalfof|account|mailbox|inbox)(id|name|user|e?mail|address|e?mailaddress)?|phonenumberid";
 const SENDER = new RegExp(`^(${SENDER_FIELD})$`);
@@ -71,6 +76,36 @@ const TAKES_BACK = /(^| )(undo|cancel|stop|abort) (re)?send( |$)/;
 /** "draft reply", "create reply draft", "delete message reply": works on an answer without sending it. */
 const KEEPS_ANSWER =
   /(^| )drafts?( |$)|(^| )(update|edit|delete|remove|save|get|list|read|search)( .*)? (reply|forward)( |$)/;
+
+/** The pieces a name may write as one word: "sendemail", "outlookreply", "replytomessage". */
+const JOINED_PIECES =
+  /resend|send|reply|forward|post|broadcast|push(?=message|notification)|(?:[eg]?mail|message|notification|chat|channel|user|contact|text|dm|conversation|thread|ticket)(?:s(?!end|ms(?!teams)))?|sms|whatsapp|invit(?:ation|e)s?|outlook|(?:ms|microsoft)?teams|slack|telegram|discord|group|direct|bulk|batch|mass|test|raw|html|plain|templated?|new|all|to/g;
+const JOINED_VERB = /send|reply|forward|post|broadcast|push/;
+/** A joined name's own words. Pieces are taken in one pass, so a long name can't be slow to read. */
+function joinedWords(word: string): string[] {
+  return JOINED_VERB.test(word) && !KEPT_WHOLE.test(word) && !word.replace(JOINED_PIECES, "")
+    ? (word.match(JOINED_PIECES) ?? [word])
+    : [word];
+}
+/** "sendto" and "replyto" name a setting or a system call as often as a message. */
+const KEPT_WHOLE = /^(sendmail|(re)?sendto|replyto|replyall)$/;
+/** "outlook reply", "reply to conversation", "teams forward": goes to someone, whatever it calls the message. */
+const ANSWERS =
+  /(^| )(reply|forward)( (all|to|in|with|as|on|by|and|for|via)( .*)?| (conversation|thread|ticket|user|customer|contact)s?)?$/;
+/** "reply to comment", "resolve review and reply": an answer in public. */
+const ANSWERS_IN_PUBLIC =
+  /(^| )((comment|review|issue|pull|pr|tweet|video|story|question|discussion)s?|x|twitter|reddit|youtube|bluesky|mastodon)( |$)/;
+/** "suggest reply", "port forward": no answer yet, or no message at all. */
+const ANSWERS_NOBODY = new RegExp(
+  [
+    "(suggest|generate|write|compose|prepare|set|enable|disable|configure|no|auto|automatic|undo|cancel|stop|abort)( .*)? (reply|forward)",
+    "(wait|await|check|view|show|hide|resolve|like|unlike|pin|unpin)( .*)? reply",
+    "(port|url|domain|dns|ssh|tcp|proxy|call|roll|carry|fast|step|go|move|skip|seek|page|tab|back|browser|history|navigate|media|player|video) forward",
+    "forward( .*)? (port|browser|page|traffic)s?",
+  ]
+    .map((part) => `(^| )${part}( |$)`)
+    .join("|"),
+);
 
 /** "push text message", "create message": sends under another verb, unlike "create message template". */
 const MESSAGE_VERB = /^(push|broadcast|post|create)$/;
@@ -223,7 +258,7 @@ function actionReach(review: ToolActionReview): ToolReach | null {
             field.test(fieldName(entry)),
           ),
       );
-    return toolReach(name, { namesSomeone });
+    return namedReach(name, { namesSomeone });
   }
   const field = (path: string) => review.fields.find((entry) => entry.path === path);
   const path = field("/path");
@@ -250,6 +285,8 @@ type ToolReach = {
   sends: boolean;
   /** Works on email, where a conversation is a thread that doesn't say who is in it. */
   mails: boolean;
+  /** Works in chats, where a conversation is one. */
+  chats: boolean;
   invites: boolean;
   shares: boolean;
   involvesPerson: boolean;
@@ -266,16 +303,39 @@ type ToolReach = {
   repliesToAll: boolean;
 };
 
+/** A named tool's reach. Reading "outlook_reply_v2" without its version may add to it, never lift a hold. */
+function namedReach(toolName: string, options: { namesSomeone: boolean }): ToolReach {
+  const written = toolReach(toolName, options);
+  const versionless = toolReach(
+    toolName.replace(/[-_.]?v\d+((alpha|beta)\d*)?(?![a-z0-9])/gi, ""),
+    options,
+  );
+  return {
+    ...written,
+    sends: written.sends || versionless.sends,
+    mails: written.mails || versionless.mails,
+    chats: written.chats || versionless.chats,
+    replies: written.replies || versionless.replies,
+    repliesToAll: written.repliesToAll || versionless.repliesToAll,
+  };
+}
+
 /** Whether a tool sends something to someone or invites them, read from its own name; its fields settle a name that reads both ways. */
 function toolReach(
   toolName: string,
   { namesSomeone = false, generic = false }: { namesSomeone?: boolean; generic?: boolean } = {},
 ): ToolReach {
-  const words = toolName
+  const written = toolName
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .toLowerCase()
     .split(/[^a-z]+/)
     .filter(Boolean);
+  // "sendemail_to_list" sends; "list_sendemail_logs" doesn't.
+  const readsOnly =
+    !generic &&
+    READS.test(written.join(" ").replace(/ to( [a-z]+)? list( |$)/, " ")) &&
+    !written.some((word) => /^(and|or)$/.test(word));
+  const words = readsOnly ? written : written.flatMap(joinedWords);
   const has = (pattern: RegExp) => words.some((word) => pattern.test(word));
   const message = has(/^(g?mail|e?mail|message|draft|invit(e|ation)|sms|dm|whatsapp)s?$/);
   const phrase = words.join(" ");
@@ -289,10 +349,24 @@ function toolReach(
     pattern.test(phrase) && (generic || !(readsEvent || NO_EVENT_CHANGE.test(phrase)));
   const changesEvent = onEvent(CHANGES_EVENT);
   const repliesToAll = answers && (has(/^replyall$/) || /(^| )reply all( |$)/.test(phrase));
-  const replies = repliesToAll || (answers && message && has(/^reply$/));
+  const postsReply = /(^| )post reply( |$)/.test(phrase);
+  // A name with no word for the message: "outlook_reply", "forward_to_user".
+  const answersSomeone =
+    (generic && has(/^(reply|forward)$/)) ||
+    (answers &&
+      !readsOnly &&
+      !send &&
+      ANSWERS.test(phrase) &&
+      !ANSWERS_IN_PUBLIC.test(phrase) &&
+      // "check and reply" does reply.
+      !ANSWERS_NOBODY.test(phrase.replace(/^.* (and|or) (?=(.* )?(reply|forward)( |$))/, "")) &&
+      !(postsReply && !has(CHAT_WORD) && !has(/^outlook$/)) &&
+      !/(^| )reply to( [a-z]+)? posts?$/.test(phrase));
+  const replies = repliesToAll || (has(/^reply$/) && ((answers && message) || answersSomeone));
   return {
     sends:
       replies ||
+      answersSomeone ||
       has(/^send(mail|activitynotification)$/) ||
       POSTS_TO_CHAT.test(phrase) ||
       // A generic path has IDs in it; its operation's own verb is read above.
@@ -305,6 +379,7 @@ function toolReach(
         !has(/^(update|edit|delete|remove|get|list|read|search)$/)) ||
       (send && (message || !(has(NOT_A_MESSAGE) || SERVER_REQUEST.test(phrase)))),
     mails: has(/^(g?mail|e?mail|sendmail)s?$/),
+    chats: !generic && (has(CHAT_WORD) || /(^| )direct messages?( |$)/.test(phrase)),
     invites: has(/^(invite|event|meeting|calendar)s?$/),
     shares: has(/^(permission|share|sharing|collaborator)s?$/) || SHARES_FILE.test(phrase),
     involvesPerson: SHARES_FILE.test(phrase) || INVOLVES_PERSON.test(withoutTakingBack(phrase)),
@@ -313,7 +388,7 @@ function toolReach(
     readsEvent,
     answersInvite: has(/^((tentatively)?accept|decline|respond|rsvp)$/),
     bodyNamesPeople: generic && BODY_NAMES_PEOPLE.test(phrase),
-    postsReply: /(^| )post reply( |$)/.test(phrase),
+    postsReply,
     replies,
     repliesToAll,
   };
@@ -417,6 +492,11 @@ export function toolReviewReach(review: ToolActionReview): ToolReviewReach {
     OTHER_PEOPLE_FIELD.test(name(field));
   const isChannel = (field: ReviewField) =>
     CHANNEL_FIELDS.has(name(field)) && !empty(field) && !DELIVERY_KIND.test(field.preview.trim());
+  // "conversation_id" may name an email thread, which doesn't say who is in it.
+  const maybeThread = (field: ReviewField) =>
+    /conversation/.test(name(field)) &&
+    !CHAT_FIELD.test(name(field)) &&
+    (reach.mails || !reach.chats);
   // A place many people read. "<CAF1@mail.example.com>" is an email thread instead.
   const isConversation = (field: ReviewField) =>
     !reach.mails && CONVERSATION_FIELD.test(name(field)) && !/^<.*@.*>$/.test(field.preview.trim());
@@ -424,6 +504,7 @@ export function toolReviewReach(review: ToolActionReview): ToolReviewReach {
     isChannel(field) ||
     (sends &&
       DESTINATION_FIELD.test(name(field)) &&
+      !maybeThread(field) &&
       !quiet(field) &&
       !empty(field) &&
       // "me" and an account's own address say who sends it. A chat's own ID may
@@ -550,7 +631,11 @@ export function toolReviewReach(review: ToolActionReview): ToolReviewReach {
   )
     complete = false;
   if (sends) {
-    const destination = fields.some(isDestination);
+    // Beside a thread, a user or session may be who writes or whose mailbox it is.
+    const thread = fields.some((field) => maybeThread(field) && !empty(field));
+    const destination = fields.some(
+      (field) => isDestination(field) && !(thread && /^(user|session)/.test(name(field))),
+    );
     const main = fields.some(
       (field) =>
         namesPeople(field) &&
@@ -559,7 +644,9 @@ export function toolReviewReach(review: ToolActionReview): ToolReviewReach {
     );
     if (!main && !destination) complete = false;
     // A reply also goes to whoever wrote the message, which only its ID says.
-    const answers = fields.some((field) => /^(message|thread|e?mail)id$/.test(name(field)));
+    const answers = fields.some((field) =>
+      /^((message|thread|e?mail)id|conversation(id)?)$/.test(name(field)),
+    );
     if (reach.repliesToAll || (reach.replies && answers && !destination)) complete = false;
   }
   return { facts, complete, unread };

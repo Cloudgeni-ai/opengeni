@@ -593,6 +593,43 @@ describe("Google Calendar REST bridge", () => {
     }
   });
 
+  test("a change is sent once more after Google clearly refused its expired token", async () => {
+    for (const renewed of [true, false]) {
+      const refreshes: boolean[] = [];
+      let writes = 0;
+      const { instance } = server({
+        resolveCredential: async (request) => {
+          refreshes.push(request.forceRefresh === true);
+          return { status: "ok", headers: { authorization: "Bearer t" }, connectionId: "conn_1" };
+        },
+        fetchImpl: ({ method }) => {
+          if (method === "POST") writes++;
+          return refreshes.at(-1) && renewed
+            ? Response.json({ id: "evt_1" })
+            : new Response(null, {
+                status: 401,
+                headers: {
+                  "www-authenticate":
+                    'Bearer realm="https://accounts.google.com/", error="invalid_token"',
+                },
+              });
+        },
+      });
+      const change = instance.callToolResult("create_event", {
+        title: "Lunch",
+        start: "2026-03-20T12:00:00Z",
+        end: "2026-03-20T13:00:00Z",
+      });
+      if (renewed) expect((await change).isError).not.toBe(true);
+      else
+        await expect(change).rejects.toMatchObject({
+          code: 40_102,
+          connectorActionOutcome: "uncertain",
+        });
+      expect(writes).toBe(2);
+    }
+  });
+
   test("a read refreshes an expired credential once; a refusal is not executed", async () => {
     let calls = 0;
     const refreshes: boolean[] = [];

@@ -276,6 +276,11 @@ describe("spreadsheet range mutations", () => {
       ["12345678901234567890", "-9007199254740993", "1e999", 9007199254740992, 1e21, 0.1],
     ]);
 
+    const leadingZeros = await Workbook.fromCSV("0150,007,-01.5,00,0,0.5,-0.5,0e3,10");
+    expect(leadingZeros.worksheets.getActiveWorksheet().getRange("A1:I1").values).toEqual([
+      ["0150", "007", "-01.5", "00", 0, 0.5, -0.5, 0, 10],
+    ]);
+
     const empty = await Workbook.fromCSV("");
     expect(empty.worksheets.getActiveWorksheet().getUsedRange()).toBeNull();
   });

@@ -13,6 +13,7 @@ import {
   configureArtifactRuntime,
   disposeArtifact,
   getArtifactCompositeDiagnostics,
+  officeImportFormulaValues,
   officeImportLeftOut,
 } from "../src";
 import { createArtifactSnapshot } from "../src/snapshot";
@@ -232,11 +233,47 @@ describe("production facade over the real native addon", () => {
     }
   }, 30_000);
 
-  test("rejects fractional imported pixel dimensions instead of discarding geometry", async () => {
+  test("rounds imported row heights that are not whole pixels", async () => {
     const reference = ReferenceWorkbook.create();
     reference.worksheets.add("Fractional").setRowHeight(20, 25.5);
     const source = await ReferenceSpreadsheetFile.exportXlsx(reference);
-    await expect(SpreadsheetFile.importXlsx(source)).rejects.toThrow("integer pixels");
+    const production = await SpreadsheetFile.importXlsx(source);
+    try {
+      expect(production.worksheets.getItem("Fractional").rowHeight(20)).toBe(26);
+    } finally {
+      disposeArtifact(production);
+    }
+  });
+
+  test("keeps the saved values of unsupported formulas through a stored snapshot", async () => {
+    const source = new ExcelJS.Workbook();
+    const sheet = source.addWorksheet("S");
+    sheet.getCell("A1").value = { formula: "VLOOKUP(1,B1:C1,2)", result: 7 };
+    sheet.getCell("A2").value = { formula: "RAND()" } as ExcelJS.CellFormulaValue;
+    sheet.getCell("A3").value = { formula: 'TEXT(B1,"x")', result: "text" };
+    sheet.getCell("B1").value = { formula: "A1+1", result: 8 };
+    const production = await SpreadsheetFile.importXlsx(
+      new Uint8Array(await source.xlsx.writeBuffer()),
+    );
+    try {
+      expect(officeImportFormulaValues(production)).toEqual({
+        saved: { cells: ["S!A1", "S!A3"], more: 0 },
+        empty: { cells: ["S!A2"], more: 0 },
+      });
+      expect(officeImportLeftOut(production)).toEqual(["formulas"]);
+      const imported = production.worksheets.getItem("S");
+      expect(imported.getRange("A1:B3").values).toEqual([
+        [7, 8],
+        [null, null],
+        ["text", null],
+      ]);
+      expect(imported.getRange("A1:B1").formulas).toEqual([[null, "=A1+1"]]);
+      imported.getRange("A1").values = [[20]];
+      expect(imported.getRange("B1").values).toEqual([[21]]);
+      expect(createArtifactSnapshot(production).modality).toBe("spreadsheet");
+    } finally {
+      disposeArtifact(production);
+    }
   });
 
   test("rejects XLSX export of tiny native columns rather than changing their width", async () => {

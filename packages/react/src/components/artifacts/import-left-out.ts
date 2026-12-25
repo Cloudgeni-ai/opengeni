@@ -1,3 +1,4 @@
+import type { EditableArtifactResource } from "@opengeni/sdk";
 import type { OpenGeniMessageKey, OpenGeniText } from "../../messages/runtime";
 
 /** Words for each kind of content an Office import can leave out. */
@@ -30,6 +31,7 @@ const LEFT_OUT_LABELS = new Map<string, OpenGeniMessageKey>([
 export function importLeftOutLine(
   t: OpenGeniText,
   kinds: readonly string[] | undefined,
+  formulas?: EditableArtifactResource["importFormulaValues"],
 ): string | null {
   // A newer server can name kinds this version has no words for.
   const labels = (kinds ?? []).flatMap((kind) => {
@@ -42,8 +44,24 @@ export function importLeftOutLine(
       : []),
     // Not lost but uncovered: the hidden content itself was imported.
     ...(kinds?.includes("hidden_state") ? [t("artifacts.importLeftOut.nowVisible")] : []),
+    ...(formulas?.saved.cells.length
+      ? [t("artifacts.importLeftOut.savedValues", { cells: cellList(t, formulas.saved) })]
+      : []),
+    ...(formulas?.empty.cells.length
+      ? [t("artifacts.importLeftOut.noSavedValues", { cells: cellList(t, formulas.empty) })]
+      : []),
   ];
   return sentences.length > 0 ? sentences.join(" ") : null;
+}
+
+function cellList(
+  t: OpenGeniText,
+  { cells, more }: NonNullable<EditableArtifactResource["importFormulaValues"]>["saved"],
+): string {
+  return joinWords(t.locale, [
+    ...cells,
+    ...(more > 0 ? [t("artifacts.importLeftOut.moreCells", { count: more })] : []),
+  ]);
 }
 
 function joinWords(locale: string | undefined, words: readonly string[]): string {

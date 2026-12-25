@@ -368,6 +368,86 @@ describe("Gmail REST MCP adapter", () => {
     expect(providerAuthorizations).toBe(1);
   });
 
+  const expiredToken = () =>
+    Response.json(
+      { error: { status: "UNAUTHENTICATED" } },
+      {
+        status: 401,
+        headers: {
+          "www-authenticate": 'Bearer realm="https://accounts.google.com/", error="invalid_token"',
+        },
+      },
+    );
+
+  test("sends a change once more after Google clearly refused its expired token", async () => {
+    const refreshes: boolean[] = [];
+    const sent: Array<{ token: string; body: string }> = [];
+    const gmail = server({
+      resolveCredential: async ({ forceRefresh }) => {
+        refreshes.push(forceRefresh === true);
+        return {
+          status: "ok",
+          headers: { authorization: forceRefresh ? "Bearer fresh" : "Bearer expired" },
+          connectionId: "conn_1",
+        };
+      },
+      fetchImpl: async (_input, init) => {
+        const token = new Headers(init?.headers).get("authorization")!;
+        sent.push({ token, body: String(init?.body) });
+        return token === "Bearer fresh" ? Response.json({ id: "message-1" }) : expiredToken();
+      },
+    });
+    const result = (await gmail.callToolResult("send_message", {
+      to: ["user@example.com"],
+      body: "x",
+    })) as { isError?: boolean };
+    expect(result.isError).not.toBe(true);
+    expect(refreshes).toEqual([false, true]);
+    expect(sent.map(({ token }) => token)).toEqual(["Bearer expired", "Bearer fresh"]);
+    expect(sent[1]!.body).toBe(sent[0]!.body);
+  });
+
+  test("a change stays uncertain when renewing its sign-in does not help", async () => {
+    for (const renewal of ["refused", "failed", "auth_needed", "proxy"] as const) {
+      let requests = 0;
+      const gmail = server({
+        resolveCredential: async ({ forceRefresh }) => {
+          if (forceRefresh && renewal === "failed") throw new Error("refresh failed");
+          if (forceRefresh && renewal === "auth_needed")
+            return {
+              status: "auth_needed",
+              reason: "expired",
+              providerDomain: "gmailmcp.googleapis.com",
+            };
+          return {
+            status: "ok",
+            headers: { authorization: "Bearer token" },
+            connectionId: "conn_1",
+            ...(renewal === "proxy"
+              ? {
+                  proxy: {
+                    kind: "nango_proxy" as const,
+                    baseUrl: "https://nango.example.test",
+                    integrationKey: "gmail",
+                    providerConfigKey: "google-mail",
+                    nangoConnectionId: "nango-connection",
+                  },
+                }
+              : {}),
+          };
+        },
+        fetchImpl: async () => {
+          requests += 1;
+          return expiredToken();
+        },
+      });
+      await expect(
+        gmail.callToolResult("send_message", { to: ["user@example.com"], body: "x" }),
+      ).rejects.toMatchObject({ code: 40_102, connectorActionOutcome: "uncertain" });
+      expect(requests).toBe(renewal === "refused" ? 2 : 1);
+    }
+  });
+
   test("recoverable Trash uses the ordinary governed label operation", async () => {
     let requests = 0;
     const gmail = server({

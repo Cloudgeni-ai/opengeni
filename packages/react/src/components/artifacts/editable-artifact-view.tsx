@@ -215,11 +215,13 @@ export function EditableArtifactView({
       ? (signal: AbortSignal) => exportArtifact(opened, "pdf", signal)
       : undefined;
   const pdf = downloadPdf ? { downloadPdf } : {};
-  const leftOut = importLeftOutLine(t, artifact.importLeftOut);
+  const leftOut = importLeftOutLine(t, artifact.importLeftOut, artifact.importFormulaValues);
   return (
     <div className="flex h-full min-h-0 flex-col bg-og-bg text-og-fg">
       {leftOut ? (
-        <p className="shrink-0 px-3 py-1.5 text-og-xs text-og-fg-muted">{leftOut}</p>
+        <p className="max-h-24 shrink-0 overflow-y-auto px-3 py-1.5 text-og-xs text-og-fg-muted">
+          {leftOut}
+        </p>
       ) : null}
       <div className="min-h-0 flex-1">
         <EditableArtifactWorkbenchHost
