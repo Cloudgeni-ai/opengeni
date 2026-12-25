@@ -38,7 +38,7 @@
     },
     {
       "path": ".github/workflows/ci-e2e-shards.yml",
-      "sha256": "48aa3eb2babc719ad9723fb8d96c9beaeb54cb001681c2145f62eef8142fbfea"
+      "sha256": "d14e79058e974d6c2bc2edff2e3d901dfc8fb093aa5205af6035cb1040b02971"
     },
     {
       "path": ".github/workflows/ci-integration-shards-postgres-orchestrator.yml",
@@ -46,7 +46,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "6f5e249b667d74b8444d829086ea770e9b85e8c99f430c19da75e3955f75dcc6"
+      "sha256": "fecbe11c0c5cee2b6f7e9b29369be59be0f945cb0ab17779d4d3825ce1af7714"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -106,7 +106,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "af3a962d86e54be650da71dbd6c4e2de04f380d21bbc9e15ab91d2f63f1fd6d2"
+      "sha256": "dcd82ce251c9b5a4483a1fbd31260efe75c236ce2824ef617f290e6149081162"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
