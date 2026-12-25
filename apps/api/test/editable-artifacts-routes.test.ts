@@ -665,6 +665,7 @@ describe("editable artifact create/open routes", () => {
     const importFormulaValues = {
       saved: { cells: ["Budget!D2:D50"], more: 3 },
       empty: { cells: [], more: 0 },
+      dates: { cells: ["Budget!F2"], more: 0 },
     };
     const imported = routeFixture({ importLeftOut: ["comments", "charts"], importFormulaValues });
     expect(await (await imported.app.request(path, { headers })).json()).toMatchObject({
