@@ -18,6 +18,8 @@ import {
   type Database,
 } from "./database";
 import { connectionSubjectVisibility } from "./connection-metadata";
+import { withSessionRlsActorContext } from "./database/actor-context";
+import { fileReadableById } from "./file-read-authority";
 import { getRig } from "./rigs/rigs";
 import { getManagedUserProfilesByIds } from "./workspaces/people";
 import { listOrganizationMcpConnections } from "./mcp-oauth";
@@ -1237,6 +1239,48 @@ const documentLookup = workspaceRow(
         },
 );
 
+/** A file as the file routes read it: shared with the workspace, or the person's own Only me one. */
+const fileLookup: Lookup = async (where) =>
+  // Row security shows an Only me file only to the owner the transaction names.
+  await withSessionRlsActorContext(
+    { subjectId: where.subjectId, privateFileOwnerSubjectId: where.subjectId },
+    async () => await fileRow(where),
+  );
+const fileRow = workspaceRow(
+  "file",
+  "files:read",
+  async (db, workspaceId, id, where) =>
+    (
+      await db
+        .select({
+          filename: schema.files.filename,
+          privateTo: schema.files.privateOwnerSubjectIds,
+          createdAt: schema.files.createdAt,
+        })
+        .from(schema.files)
+        .where(
+          and(
+            eq(schema.files.id, id),
+            eq(schema.files.workspaceId, workspaceId),
+            fileReadableById(),
+            or(
+              isNull(schema.files.privateOwnerSubjectIds),
+              eq(schema.files.ownerSubjectId, where.subjectId),
+            ),
+          ),
+        )
+        .limit(1)
+    )[0],
+  (row) => ({
+    kind: "file",
+    name: row.filename,
+    facts: facts(
+      ["Who can see it", row.privateTo === null ? "Everyone in this workspace" : "Only you"],
+      ["Added", targetMoment(row.createdAt)],
+    ),
+  }),
+);
+
 const eventSourceLookup = workspaceRow(
   "event source",
   "scheduled_tasks:run",
@@ -1580,6 +1624,7 @@ const LOOKUPS: Record<string, Lookup> = {
   "channels/:channelId": named("channel", "sessions:read", schema.channels),
   "document-bases/:baseId": named("document collection", "documents:search", schema.documentBases),
   "documents/:documentId": documentLookup,
+  "files/:fileId": fileLookup,
   "event-sources/:sourceId": eventSourceLookup,
   "bot-templates/:templateId": agentLookup("bot template"),
   "agents/:agentId": agentLookup("agent"),
