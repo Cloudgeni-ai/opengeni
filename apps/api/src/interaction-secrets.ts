@@ -62,11 +62,16 @@ export interface InteractionPasskeyStore {
     ttlSeconds: number,
     held: string | null,
   ): Promise<PasskeyLease>;
-  /** Save a passkey the agent just registered; returns the new item. */
+  /** Save a passkey the agent just registered, and say on which item it is.
+   * Null when it is saved in a connected vault that doesn't list it here yet;
+   * saving it again then makes no second copy. */
   saveRegistered(
     principal: AttemptSecretPrincipal,
     input: { credential: BrowserPasskeyCredentialMaterial; origin: string | null },
-  ): Promise<{ itemId: string }>;
+  ): Promise<{ itemId: string | null }>;
+  /** What to tell the agent about a passkey saved elsewhere than in the vault
+   * the person chose for new secrets; null when there is nothing to tell. */
+  keptHereNotice?(principal: AttemptSecretPrincipal, itemId: string): Promise<string | null>;
   /** Monotonic write-back (`greatest(existing, new)`). `credentialId` names
    * the passkey when the item is a connected login that may hold several. */
   updateSignCount(
@@ -305,6 +310,11 @@ function isUnsupportedSync(error: unknown): boolean {
   return status === 404 || status === 405 || name === "BrowserControlUnsupportedError";
 }
 
+/** One key for both base64 spellings: browsers and vaults use different ones. */
+function credentialIdKey(credentialId: string): string {
+  return credentialId.replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/u, "");
+}
+
 /** The relying parties the browser holds passkeys for (no key material). */
 function loadedRpIds(credentials: readonly BrowserPasskeyCredential[]): string[] {
   return [...new Set(credentials.map((credential) => credential.rpId))].sort();
@@ -336,7 +346,15 @@ export function syncBrowserPasskeys(input: PasskeySyncInput): Promise<PasskeySyn
   return run;
 }
 
-type PasskeySyncResult = { saved: number; asserted: number } | null;
+/** `notices` are for the acting agent. Each is given again on every sync until
+ * one names its event as `told`. */
+type PasskeySyncResult = {
+  saved: number;
+  asserted: number;
+  notices?: PasskeyNotice[];
+} | null;
+
+export type PasskeyNotice = { eventId: string; text: string };
 
 type PasskeySyncInput = {
   port: InteractionSecretsPort | null | undefined;
@@ -349,6 +367,8 @@ type PasskeySyncInput = {
   /** A page registered or used a passkey. Runs before its events are
    * acknowledged, so a failure is retried with them. */
   onUsed?: () => Promise<void>;
+  /** Events whose notices the agent has now been given. */
+  told?: readonly string[];
   now?: () => number;
   log?: InteractionSecretsLog;
 };
@@ -496,8 +516,12 @@ async function syncBrowserPasskeysNow(input: PasskeySyncInput): Promise<PasskeyS
     await input.onUsed?.();
     const processed: string[] = [];
     const itemByCredential = new Map(
-      (state?.credentials ?? []).map((credential) => [credential.credentialId, credential.itemId]),
+      (state?.credentials ?? []).map(({ credentialId, itemId }) => [
+        credentialIdKey(credentialId),
+        itemId,
+      ]),
     );
+    const notices: PasskeyNotice[] = [];
     let saved = 0;
     let asserted = 0;
     let discarded = 0;
@@ -513,17 +537,30 @@ async function syncBrowserPasskeysNow(input: PasskeySyncInput): Promise<PasskeyS
             discarded += 1;
             continue;
           }
-          const existing = itemByCredential.get(event.credential.credentialId);
-          if (existing === undefined) {
+          const key = credentialIdKey(event.credential.credentialId);
+          let itemId = itemByCredential.get(key) ?? null;
+          if (itemId === null) {
             const result = await store.saveRegistered(principal, {
               credential: event.credential,
               origin: event.origin,
             });
-            itemByCredential.set(event.credential.credentialId, result.itemId);
             saved += 1;
+            // Saved, but in no set the browser could load yet: it keeps the
+            // passkey itself for as long as the event is not acknowledged.
+            if (result.itemId === null) continue;
+            itemId = result.itemId;
+            itemByCredential.set(key, itemId);
+          }
+          if (!input.told?.includes(event.eventId)) {
+            const text = (await store.keptHereNotice?.(principal, itemId)) ?? null;
+            if (text !== null) {
+              notices.push({ eventId: event.eventId, text });
+              continue;
+            }
           }
         } else {
-          const itemId = event.itemId ?? itemByCredential.get(event.credentialId) ?? null;
+          const itemId =
+            event.itemId ?? itemByCredential.get(credentialIdKey(event.credentialId)) ?? null;
           if (itemId !== null) {
             await store.updateSignCount(principal, itemId, event.signCount, event.credentialId);
             asserted += 1;
@@ -549,7 +586,7 @@ async function syncBrowserPasskeysNow(input: PasskeySyncInput): Promise<PasskeyS
         loadedRpIds: loadedRpIds(state?.credentials ?? []),
       });
     }
-    return { saved, asserted };
+    return { saved, asserted, ...(notices.length > 0 ? { notices } : {}) };
   } catch (error) {
     input.log?.("browser.passkey.sync_failed", {
       message: errorMessage(error),

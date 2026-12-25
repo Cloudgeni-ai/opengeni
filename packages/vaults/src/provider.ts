@@ -17,8 +17,8 @@ export interface VaultProviderCapabilities {
   groupGrants: boolean;
   /**
    * The provider can hand its own passkeys (for example a Bitwarden login's
-   * passkey) to an agent's browser through `readPasskeys`. New passkeys an
-   * agent registers are still saved in Opengeni-hosted vaults.
+   * passkey) to an agent's browser through `readPasskeys`. Whether it can
+   * also keep a new passkey is told by `savePasskey` being there.
    */
   passkeys: boolean;
   /** Additive: older in-process providers retain the legacy capability flags. */
@@ -262,6 +262,20 @@ export interface VaultProvider {
     externalItemId: string,
     update: { credentialId: string; signCount: number },
   ): Promise<void>;
+  /**
+   * Keep a passkey a browser registered, so that the password manager's own
+   * apps can sign in with it too. It goes on the one login `loginForPasskey`
+   * picks, else into a new login with `name` and `websites`. An item that
+   * already holds the credential id is left as it is, so saving again after an
+   * unclear answer makes no second copy. A key the provider can't hold is
+   * refused with `provider_conflict` before anything is written. Absent when
+   * the provider can't store passkeys: they stay in Opengeni's own vaults.
+   */
+  savePasskey?(
+    ctx: VaultProviderContext,
+    externalVaultId: string,
+    input: { passkey: ProviderPasskey; name: string; websites: string[] },
+  ): Promise<{ externalItemId: string }>;
   writeItem(
     ctx: VaultProviderContext,
     externalVaultId: string,

@@ -3150,7 +3150,7 @@ describe("an announced agent update that closes a Connected Machine's browsers",
     ]) {
       const handler = route(path);
       expect(handler).toContain("agentBrowserClosingNotice(deps.db, grant, workspaceId, record)");
-      expect(handler).toContain("withBrowserClosingNotice(");
+      expect(handler).toContain("withObservationNotice(");
     }
   });
 });

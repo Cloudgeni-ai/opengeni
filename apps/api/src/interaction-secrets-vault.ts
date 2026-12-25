@@ -7,6 +7,7 @@
  */
 import {
   createProviderCallBudget,
+  cutText,
   type ProviderPasskey,
   type VaultProviderRegistry,
 } from "@opengeni/vaults";
@@ -14,11 +15,17 @@ import {
   type BrowserPasskeyCredential,
   type BrowserPasskeyCredentialMaterial,
   PASSKEY_FIELD_NAMES,
+  PASSKEY_WHY_HERE_FIELD,
   type SecretPrincipal,
   type SecretResolver,
   secretNameKey,
 } from "@opengeni/contracts";
-import { createSecretResolver, createVaultService, type VaultService } from "@opengeni/core";
+import {
+  createSecretResolver,
+  createVaultService,
+  toVaultItem,
+  type VaultService,
+} from "@opengeni/core";
 import {
   type Database,
   decryptEnvironmentValue,
@@ -153,6 +160,25 @@ export function passkeyItemName(credential: BrowserPasskeyCredentialMaterial): s
   return safeName(
     user ? `${credential.rpId} passkey for ${user}` : `${credential.rpId} passkey`,
   ).slice(0, 180);
+}
+
+/** What the acting agent is told, once, about a passkey kept outside the chosen vault. */
+export function passkeyKeptHereNotice(input: {
+  rpId: string;
+  item: string;
+  vault: string;
+  whyHere: string;
+}): string {
+  return `The passkey just registered for ${input.rpId} is saved as "${input.item}" in ${input.vault}. ${input.whyHere} It works in this browser as it is. Tell the person where it is; secret_move moves it once that vault can take it.`;
+}
+
+const WHY_HERE_MAX_CHARS = 500;
+
+function whyHereText(vaultName: string, reason: string): string {
+  return cutText(
+    `New secrets go to ${vaultName}, but it didn't take this passkey: ${reason}.`,
+    WHY_HERE_MAX_CHARS,
+  );
 }
 
 /** base64url without padding, whichever base64 spelling came in. */
@@ -602,6 +628,23 @@ export function createVaultInteractionSecretsPort(deps: {
     },
     leaseUnlessHeld,
     async saveRegistered(principal, { credential, origin }) {
+      const websites = origin ? [origin] : [`https://${credential.rpId}`];
+      const registry = await providerRegistry(principal);
+      const chosen = registry
+        ? await createVaultService({
+            db: deps.db,
+            encryptionKey,
+            providers: registry,
+          }).savePasskeyInChosenVault(principal, {
+            passkey: credential,
+            name: passkeyItemName(credential),
+            websites,
+          })
+        : null;
+      if (chosen?.status === "saved") return { itemId: chosen.itemId };
+      const whyHere =
+        chosen?.status === "refused" ? whyHereText(chosen.vaultName, chosen.reason) : null;
+      if (whyHere) deps.log?.("browser.passkey.kept_here", { rpId: credential.rpId, whyHere });
       const fields = [
         { name: "rpId", kind: "text" as const, value: credential.rpId },
         { name: "credentialId", kind: "text" as const, value: credential.credentialId },
@@ -617,6 +660,9 @@ export function createVaultInteractionSecretsPort(deps: {
             ? []
             : [{ name, kind: "text" as const, value: String(credential[name]) }],
         ),
+        ...(whyHere
+          ? [{ name: PASSKEY_WHY_HERE_FIELD, kind: "text" as const, value: whyHere }]
+          : []),
       ];
       const base = passkeyItemName(credential);
       let saved: Awaited<ReturnType<VaultService["saveForAgent"]>> | null = null;
@@ -625,7 +671,7 @@ export function createVaultInteractionSecretsPort(deps: {
           saved = await vaults().saveForAgent(principal, {
             item: safeName(item),
             type: "passkey",
-            websites: origin ? [origin] : [`https://${credential.rpId}`],
+            websites,
             fields,
             mode: "create",
           });
@@ -643,6 +689,18 @@ export function createVaultInteractionSecretsPort(deps: {
         });
       }
       return { itemId: saved.item.id };
+    },
+    async keptHereNotice(principal, itemId) {
+      const row = await getVaultItem(deps.db, context(principal), { itemId });
+      const { passkey } = toVaultItem(row, encryptionKey);
+      return passkey?.whyHere
+        ? passkeyKeptHereNotice({
+            rpId: passkey.rpId,
+            item: row.name,
+            vault: row.vaultName,
+            whyHere: passkey.whyHere,
+          })
+        : null;
     },
     async updateSignCount(principal, itemId, signCount, credentialId) {
       await updatePasskeySignCount(deps.db, context(principal), { itemId, count: signCount });

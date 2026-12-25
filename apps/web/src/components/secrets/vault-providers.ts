@@ -313,6 +313,14 @@ export function acceptsItem(
 ): boolean {
   if (!target.canWrite || target.ownerKind === "task") return false;
   const operations = vaultOperations(target);
+  // A passkey goes on a login there; only Bitwarden's logins take one from here.
+  if (item.type === "passkey") {
+    return (
+      target.source === "bitwarden" &&
+      operations.updateItem &&
+      operations.createItemTypes.includes("login")
+    );
+  }
   if (!creatableTypes(operations).includes(item.type)) return false;
   if (item.fields.some((field) => field.kind === "file") && !operations.writeFiles) return false;
   if (item.fields.some((field) => field.kind === "totp") && !operations.createTotp) return false;

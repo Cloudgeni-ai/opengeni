@@ -629,6 +629,11 @@ export function ItemPage({
                   )}
                 </dd>
               </dl>
+              {item.passkey.whyHere && !archived ? (
+                <Notice tone="info" className="mt-4">
+                  {item.passkey.whyHere}
+                </Notice>
+              ) : null}
               {item.passkey.leasedUntil && Date.parse(item.passkey.leasedUntil) > Date.now() ? (
                 <Notice tone="waiting" className="mt-4">
                   An agent is signing in with this passkey until{" "}
