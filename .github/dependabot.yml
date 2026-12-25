@@ -24,7 +24,8 @@ updates:
   # "!apps/mobile" workspace pattern, then fails to find the app in the root
   # bun.lock. The app has its own entry so the exclusion applies only to the root.
   # Expo and React Native majors are ignored: they must move together in an Expo SDK
-  # upgrade. For the 0.x packages listed by name a minor is such an upgrade too.
+  # upgrade. Each SDK pins its own minor of the packages with a minor rule, so for
+  # those a minor is such an upgrade too.
   # react-native-webrtc and react-native-markdown-display are outside the SDK, so
   # check their majors by hand. Ignore by update type only, which never holds back
   # security fixes.
