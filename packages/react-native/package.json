@@ -87,7 +87,7 @@
   },
   "devDependencies": {
     "@types/react": "^19.2.14",
-    "expo-audio": "~57.0.5",
+    "expo-audio": "~58.0.12",
     "expo-modules-core": "57.0.20",
     "mathjax-full": "^3.2.2",
     "react-native-gesture-handler": "~2.32.0",
