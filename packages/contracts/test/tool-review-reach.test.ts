@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ToolActionReview } from "../src/tool-action-review";
 import { toolReviewFields } from "../src/tool-review-presentation";
-import { approvableUnseen, toolReviewReach } from "../src/tool-review-reach";
+import { approvableUnseen, approvalNeedsCard, toolReviewReach } from "../src/tool-review-reach";
 
 /** The saved review of a call, as the server words it. */
 function saved(
@@ -569,4 +569,111 @@ test("invites and shares are recognised by any usual name, and look-alikes are n
   const unseen = (toolName: string) => approvableUnseen(saved(toolName, { id: "1" }));
   expect(held.filter(unseen)).toEqual([]);
   expect(free.filter((toolName) => !unseen(toolName))).toEqual([]);
+});
+
+type Needs = Parameters<typeof approvalNeedsCard>[0];
+/** The server's answer for a call, from its whole review and the rows it keeps. */
+const needsCard = (
+  toolName: string,
+  args: Record<string, unknown>,
+  more: Partial<Needs> = {},
+  context?: Parameters<typeof toolReviewFields>[1],
+) =>
+  approvalNeedsCard({
+    toolName,
+    args,
+    shown: toolReviewFields(args, context, toolName).fields,
+    all: toolReviewFields(args, context, toolName, Infinity).fields,
+    ...more,
+  });
+const filler = (count: number) =>
+  Object.fromEntries(Array.from({ length: count }, (_, index) => [`field${index}`, `v${index}`]));
+const ann = "ann@example.com";
+
+test("an action that adds, removes or clears people is approved on its card only", () => {
+  const held: [string, Record<string, unknown>, Partial<Needs>?][] = [
+    ["save_record", { watchers: [], id: "1" }, { changes: [{ key: "attendees" }] }],
+    ["save_record", { id: "1" }, { changes: [{ key: "body.toRecipients" }] }],
+    ["add_attendees", { eventId: "e1", people: ["x"] }],
+    ["set_cc", { id: "1", value: ann }],
+    ["recipients_remove", { id: "1" }],
+    ["removeGuest", { id: "1" }],
+    ["manage_event", { eventId: "e1", addAttendees: [ann] }, { event: true }],
+    ["save_event", { eventId: "e1", removeAttendees: [ann] }, { event: true }],
+    // The list sent replaces the one that is there, which may name others.
+    ["update_event", { eventId: "e1", attendees: [ann] }, { event: true }],
+    ["update_event", { eventId: "e1", attendees: [] }, { event: true }],
+    ["update_record", { id: "1", recipients: null }],
+    ["update_record", { id: "1", to: [] }],
+    ["call_change_operation", { method: "PATCH", path: "/me/events/1", body: { attendees: [] } }],
+  ];
+  for (const [toolName, args, more] of held)
+    expect([toolName, args, needsCard(toolName, args, more)]).toEqual([toolName, args, true]);
+});
+
+test("people outside the rows a review keeps hold its Approve back", () => {
+  const late = { ...filler(16), recipient: ann };
+  expect(needsCard("create_record", late)).toBe(true);
+  expect(needsCard("create_record", { ...filler(15), recipient: ann })).toBe(false);
+  // In an API integration's request, the body's rows are cut the same way.
+  const api = { kind: "api" } as Parameters<typeof toolReviewFields>[1];
+  const request = { path: { id: "1" }, body: late };
+  expect(needsCard("records_create", request, {}, api)).toBe(true);
+  expect(needsCard("records_create", { body: { recipient: ann } }, {}, api)).toBe(false);
+  // However deep the call puts them.
+  let nested: Record<string, unknown> = { recipients: [ann] };
+  for (let depth = 0; depth < 12; depth++) nested = { inner: nested };
+  expect(needsCard("create_record", nested)).toBe(true);
+  // A target the provider was asked about that no longer fits.
+  expect(
+    approvalNeedsCard({
+      toolName: "delete_event",
+      args: { eventId: "e1" },
+      shown: [],
+      all: [row("/$target/0", "Guests", ann)],
+    }),
+  ).toBe(true);
+});
+
+test("an action without recipients, or that names all of them, keeps Approve", () => {
+  const free: [string, Record<string, unknown>, Partial<Needs>?][] = [
+    ["save_issue", { title: "Fix login", team: "Web" }],
+    ["update_issue", { ...filler(30), id: "1" }],
+    ["update_guest_settings", { id: "1", theme: "dark" }],
+    ["set_guest_count", { id: "1", count: 4 }],
+    ["update_event", { eventId: "e1", title: "Planning" }, { event: true }],
+    ["update_issue", { id: "1", to: "Done" }],
+    ["move_card", { id: "1", from: "Todo", to: "Done" }],
+    ["send_message", { to: [ann], cc: [], subject: "Hi" }],
+    ["create_event", { title: "Planning", attendees: [ann] }],
+    ["update_issue", { id: "1", from: ann }],
+    // Emptying what an action would add or remove changes nobody.
+    ["update_event", { eventId: "e1", addAttendees: [], title: "x" }, { event: true }],
+    // The current list was read, and it is the same.
+    ["update_record", { id: "1", recipients: [ann] }, { changes: [], current: ["recipients"] }],
+    ["admin_action_call", { id: "x", body: { recipients: [ann] } }],
+  ];
+  for (const [toolName, args, more] of free)
+    expect([toolName, args, needsCard(toolName, args, more)]).toEqual([toolName, args, false]);
+});
+
+test("a draft's update shows who it leaves out only when its current recipients were read", () => {
+  const draft = { draftId: "d1", subject: "Plan" };
+  expect(needsCard("update_draft", draft, { gmail: true })).toBe(true);
+  expect(needsCard("update_mail_draft", draft)).toBe(true);
+  expect(needsCard("update_draft", draft, { gmail: true, changes: [], current: ["to"] })).toBe(
+    false,
+  );
+  expect(needsCard("create_draft", { to: [ann] }, { gmail: true })).toBe(false);
+  expect(needsCard("update_draft_order", { id: "1" })).toBe(false);
+});
+
+test("the server's word holds back the inbox and every notification", () => {
+  const held = { approveOnCard: true };
+  const issue = saved("save_issue", { title: "Fix login" }, held);
+  expect(approvableUnseen(issue)).toBe(false);
+  expect(toolReviewReach(issue).complete).toBe(false);
+  const mail = { to: [ann], subject: "Hi" };
+  expect(toolReviewReach(saved("send_email", mail)).complete).toBe(true);
+  expect(toolReviewReach(saved("send_email", mail, held)).complete).toBe(false);
 });
