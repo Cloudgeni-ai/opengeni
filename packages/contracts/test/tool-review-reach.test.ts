@@ -239,6 +239,9 @@ test("a change that says it notifies nobody is complete in its row, but not appr
 });
 
 test("a generic call is held back when its path or body may reach someone it doesn't show", () => {
+  // An ID that reads like a verb reaches nobody when a message is moved.
+  const moved = { method: "POST", path: "/me/messages/notify-user/move", body: {} };
+  expect(toolReviewReach(saved("call_change_operation", moved)).complete).toBe(true);
   const generic = (method: string, path: string, body?: object | string) =>
     saved("call_change_operation", { method, path, ...(body ? { body } : {}) });
   const id = `AAMk${"x".repeat(150)}`;
@@ -320,6 +323,104 @@ test("reading an event is not a change to it, and cancelling one always tells it
     ["me_events_event_cancel", { body: { SendResponse: false } }],
   ] as const)
     expect([toolName, toolReviewReach(saved(toolName, args)).complete]).toEqual([toolName, false]);
+});
+
+test("a tool that writes to or calls someone without saying send is held back; look-alikes are not", () => {
+  const held = [
+    "schedule_message",
+    "slack_schedule_message",
+    "scheduleEmail",
+    "schedule_call",
+    "notify_user",
+    "notifyTeam",
+    "pagerduty_notify",
+    "make_call",
+    "twilio_create_call",
+    "make_phone_call",
+    "call_customer",
+    "text_customer",
+    "email_customer",
+    "email_all_users",
+    "message_user",
+    "dm_user",
+    "find_and_email_customer",
+    "make_call_to_customer",
+    "create_call_with_team",
+    "email_invoice",
+    "remind_user",
+    "ping_channel",
+    "alert_team",
+    "call_phone_number",
+    "text_number",
+  ];
+  const free = [
+    "list_scheduled_messages",
+    "cancel_schedule_message",
+    "delete_scheduled_message",
+    "schedule_backup",
+    "schedule_job",
+    "get_call",
+    "list_calls",
+    "get_call_participants",
+    "create_call_log",
+    "make_api_call",
+    "call_function",
+    "call_tool",
+    "text_search",
+    "text_to_speech",
+    "email_search",
+    "create_email_contact",
+    "email_contacts_list",
+    "message_list",
+    "get_message_recipients",
+    "update_notify_settings",
+    "notify_settings_update",
+    "buy_phone_number",
+    "release_phone_number",
+    "phone_number_lookup",
+    "twilio_phone_number_provision",
+    "rename_text_channel",
+    "archive_email_contact",
+    "merge_email_contacts",
+    "block_message_user",
+    "download_email_invoice",
+    "create_alert_group",
+  ];
+  const unseen = (toolName: string) => approvableUnseen(saved(toolName, { ref: "1" }));
+  expect(held.filter(unseen)).toEqual([]);
+  expect(free.filter((toolName) => !unseen(toolName))).toEqual([]);
+});
+
+test("the fields decide when a name can be read both ways", () => {
+  // "text" may be the verb or the kind of channel, and "twilio" a service or "pause" a verb.
+  for (const toolName of ["twilio_text_customer", "pause_text_channel", "acme_email_contact"]) {
+    const unseen = (args: object) => approvableUnseen(saved(toolName, args));
+    expect([toolName, unseen({ ref: "1" })]).toEqual([toolName, true]);
+    for (const args of [
+      { ref: "1", recipient_id: "u1" },
+      { ref: "1", phone_number: "+4712345678" },
+      { ref: "1", message: "On our way" },
+      { customer_id: "c1", template_id: "t1" },
+      { ref: "1", blocks: [{ type: "section" }, { type: "divider" }] },
+    ])
+      expect([toolName, args, unseen(args)]).toEqual([toolName, args, false]);
+    // A field the review leaves out may be the one that says it.
+    const cut = { ...saved(toolName, { ref: "1" }), moreFields: 1 };
+    expect([toolName, approvableUnseen(cut)]).toEqual([toolName, false]);
+  }
+  // Another verb settles it, whatever the fields are.
+  for (const toolName of ["buy_phone_number", "rename_text_channel"])
+    expect(toolReviewReach(saved(toolName, { phone_number: "+4712345678" })).complete).toBe(true);
+});
+
+test("a row says who such a tool reaches, and doesn't offer Approve when it can't", () => {
+  const reach = (toolName: string, args: object) => toolReviewReach(saved(toolName, args));
+  expect(reach("text_customer", { phone: "+4712345678", text: "On our way" })).toMatchObject({
+    facts: [{ values: ["+4712345678"] }],
+    complete: true,
+  });
+  expect(reach("schedule_message", { channel: "C1", text: "Hello" }).complete).toBe(true);
+  expect(reach("call_customer", { ref: "1" }).complete).toBe(false);
 });
 
 test("invites and shares are recognised by any usual name, and look-alikes are not", () => {

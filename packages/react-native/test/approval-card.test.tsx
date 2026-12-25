@@ -106,15 +106,24 @@ const hostScroll = hostElement("div");
 
 /** The text fields drawn last, by their test id. */
 const typedFields = new Map<string, { value: string; onChangeText: (text: string) => void }>();
+/** The row last drawn with actions for a screen reader: what it says and offers. */
+let spokenRow: SpokenRow | undefined;
+type SpokenRow = {
+  accessibilityActions?: { name: string; label?: string }[];
+  onAccessibilityAction?: (event: { nativeEvent: { actionName: string } }) => void;
+};
 mock.module("react-native", () => {
-  function Pressable(props: {
-    children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
-    onPress?: () => void;
-    disabled?: boolean;
-    accessibilityLabel?: string;
-    accessibilityRole?: string;
-    accessibilityState?: { busy?: boolean; expanded?: boolean };
-  }) {
+  function Pressable(
+    props: SpokenRow & {
+      children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
+      onPress?: () => void;
+      disabled?: boolean;
+      accessibilityLabel?: string;
+      accessibilityRole?: string;
+      accessibilityState?: { busy?: boolean; expanded?: boolean };
+    },
+  ) {
+    if (props.accessibilityActions) spokenRow = props;
     return createElement(
       "button",
       {
@@ -1032,10 +1041,25 @@ describe("approving from the phone's inbox", () => {
     createdAt: "2026-11-17T10:00:00.000Z",
     updatedAt: "2026-11-17T10:00:00.000Z",
   };
+  const plain = (label = "") => label.replaceAll("\u00a0", " ");
+  /** What a screen reader offers on the row, by label. */
+  const spokenActions = () => spokenRow!.accessibilityActions!.map(({ label }) => plain(label));
+  /** Chooses one as iOS does: the first whose label matches, or the label itself. */
+  async function speak(label: string) {
+    const { accessibilityActions, onAccessibilityAction } = spokenRow!;
+    const actionName =
+      accessibilityActions!.find((each) => plain(each.label) === label)?.name ?? label;
+    await act(async () => onAccessibilityAction!({ nativeEvent: { actionName } }));
+    await flush();
+  }
   /** The inbox with one approval, whose review `read` answers. */
   async function inboxWith(
     read: (id: string) => ToolActionReview | Promise<ToolActionReview>,
-    { client: overrides, ...props }: { scrollOffset?: unknown; client?: object } = {},
+    {
+      client: overrides,
+      item: changes,
+      ...props
+    }: { scrollOffset?: unknown; client?: object; item?: object } = {},
   ) {
     const { NativeInboxList } = await import("../src/timeline/inbox");
     const seen = {
@@ -1059,7 +1083,7 @@ describe("approving from the phone's inbox", () => {
       createElement(NativeInboxList, {
         client: client as never,
         inbox: {
-          data: { items: [{ ...entry }] },
+          data: { items: [{ ...entry, ...changes }] },
           loading: false,
           error: null,
           refresh: async () => undefined,
@@ -1135,6 +1159,13 @@ describe("approving from the phone's inbox", () => {
     await press("Open session");
     expect(seen.decisions).toEqual([]);
     expect(seen.opened).toEqual(["entry-1"]);
+    // The same for a screen reader, also when it asks for what the row no longer offers.
+    expect(spokenActions()).toEqual(["Deny", "Open session", "Snooze", "Remove from inbox"]);
+    await speak("Open session");
+    await speak("Approve");
+    await speak("approve");
+    expect(seen.decisions).toEqual([]);
+    expect(seen.opened).toEqual(["entry-1", "entry-1"]);
     const { settleToolReviewDraft } = await import("@opengeni/react/approval-review-model");
     settleToolReviewDraft("approval-1");
   });
@@ -1281,6 +1312,7 @@ describe("approving from the phone's inbox", () => {
       const { seen } = await inboxWith(read);
       expect(shown()).toContain(note);
       expect(button("Approve")).toBeUndefined();
+      expect(spokenActions()).toEqual(["Deny", "Open session", "Snooze", "Remove from inbox"]);
       await press("Open session");
       expect(seen.opened).toEqual(["entry-1"]);
       expect(seen.decisions).toEqual([]);
@@ -1312,14 +1344,81 @@ describe("approving from the phone's inbox", () => {
     expect(seen.decisions).toEqual([{ approvalId: "approval-1", decision: "approve" }]);
   });
 
+  // The row is one element to a screen reader, so its buttons can't be reached there.
+  test("a screen reader denies or approves from the row", async () => {
+    for (const [label, decision] of [
+      ["Deny", "reject"],
+      ["Approve", "approve"],
+    ] as const) {
+      const { seen } = await inboxWith(() => email(toKari));
+      expect(spokenActions()).toEqual(["Deny", "Approve", "Snooze", "Remove from inbox"]);
+      await speak(label);
+      expect(seen.decisions).toEqual([{ approvalId: "approval-1", decision }]);
+      expect(seen.opened).toEqual([]);
+      await mounted!.unmount();
+    }
+  });
+
+  test("a screen reader shows and hides the rest of a long recipient list", async () => {
+    const everyone = Array.from({ length: 12 }, (_, index) => `person${index + 1}@example.com`);
+    await inboxWith(() => email([field("to", "To", everyone.join(", ")), toKari[1]]));
+    expect(spokenActions().slice(0, 3)).toEqual(["Deny", "Approve", "To: and 9 more"]);
+    await speak("To: and 9 more");
+    expect(shown()).toContain(`To${everyone.join(", ")}Show less`);
+    await speak("To: show less");
+    expect(shown()).toContain("and 9 more");
+  });
+
+  test("a screen reader answers a question from the row, never with the row's own action", async () => {
+    const answers: unknown[] = [];
+    await inboxWith(() => email([]), {
+      item: {
+        kind: "question",
+        title: "Remind you later?",
+        choices: [
+          { id: "yes", label: "Yes" },
+          { id: "later", label: "Snooze" },
+        ],
+      },
+      client: {
+        updateInboxItem: async () => answers.push("row"),
+        getHumanInputRequest: async () => ({
+          id: "approval-1",
+          status: "pending",
+          version: 1,
+          questions: [
+            {
+              id: "q",
+              kind: "single_select",
+              options: [
+                { id: "yes", label: "Yes" },
+                { id: "later", label: "Snooze" },
+              ],
+            },
+          ],
+        }),
+        submitHumanInputResponse: async (...input: unknown[]) => answers.push(input.at(-1)),
+      },
+    });
+    // "Snooze" is offered once, for the answer: iOS picks an action by its label.
+    expect(spokenActions()).toEqual(["Yes", "Snooze", "Remove from inbox"]);
+    await speak("Snooze");
+    expect(JSON.stringify(answers)).toContain("later");
+    expect(answers).not.toContain("row");
+  });
+
   test("Approve waits for the details, Deny doesn't", async () => {
     const waiting = Promise.withResolvers<ToolActionReview>();
     const { seen } = await inboxWith(() => waiting.promise);
     expect(button("Approve")!.disabled).toBe(true);
     expect(button("Deny")!.disabled).toBe(false);
+    expect(spokenActions()).not.toContain("Approve");
+    await speak("approve");
+    expect(seen.decisions).toEqual([]);
     await act(async () => waiting.resolve(email(toKari)));
     await flush();
     expect(button("Approve")!.disabled).toBe(false);
+    expect(spokenActions()).toContain("Approve");
     await press("Deny");
     expect(seen.decisions).toEqual([{ approvalId: "approval-1", decision: "reject" }]);
   });
