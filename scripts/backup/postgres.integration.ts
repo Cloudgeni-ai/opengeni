@@ -131,11 +131,11 @@ integration(
         "local source all trust\nlocal recovery all trust\nlocal pristine all trust\nlocal ordered all trust\nlocal all all reject\n",
       );
       invoke("psql", ["-d", "source", "-Atc", "SELECT pg_reload_conf()"], pgEnv);
-      const cli = (mode: string, extra: string[] = []) =>
+      const cli = (mode: string, extra: string[] = [], extraEnv: NodeJS.ProcessEnv = {}) =>
         spawnSync(
           process.execPath,
           [join(import.meta.dir, "../backup.ts"), mode, "--config", configPath, ...extra],
-          { env, encoding: "utf8" },
+          { env: { ...env, ...extraEnv }, encoding: "utf8" },
         );
       expect(cli("init").status).toBe(0);
       const backup = cli("run");
@@ -151,10 +151,118 @@ integration(
       const next = cli("run");
       expect(next.status).toBe(0);
       const result = JSON.parse(next.stdout.trim().split("\n").at(-1)!) as {
-        files: { name: string; bytes: number; added: number }[];
+        files: { name: string; snapshot: string; bytes: number; added: number }[];
       };
       const archive = result.files.find((f) => f.name === "source.dump")!;
       expect(archive.added).toBeLessThan(archive.bytes / 4);
+      // A restore whose stored data cannot be read in full must say why and
+      // leave the empty target empty, even when everything the restore needs
+      // had arrived. Each case is undone, so a later restore succeeds.
+      const restic = (...args: string[]) =>
+        execFileSync("restic", ["-r", repository, "--password-file", password, ...args], {
+          encoding: "utf8",
+          maxBuffer: 64 * 1024 * 1024,
+        });
+      const pristineArgs = [
+        "--database",
+        "source",
+        "--target-service",
+        "pristine",
+        "--confirm-restore",
+      ];
+      const refused = (extraEnv: NodeJS.ProcessEnv = {}) => {
+        const attempt = cli("restore", pristineArgs, extraEnv);
+        expect(attempt.status).not.toBe(0);
+        // A runner that was killed leaves its database session to end by itself.
+        for (let i = 0; i < 100; i++) {
+          if (
+            invoke(
+              "psql",
+              [
+                "-d",
+                "source",
+                "-Atc",
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = 'pristine'",
+              ],
+              pgEnv,
+            ).trim() === "0"
+          )
+            break;
+          Bun.sleepSync(100);
+        }
+        expect(
+          invoke(
+            "psql",
+            [
+              "-d",
+              "pristine",
+              "-Atc",
+              "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname = 'public'",
+            ],
+            pgEnv,
+          ).trim(),
+        ).toBe("0");
+        return attempt.stderr;
+      };
+      /** The pack holding a stored file's last bytes, and where they are in it. */
+      const lastBlob = (snapshot: string, name: string) => {
+        const { nodes } = JSON.parse(restic("cat", "tree", snapshot)) as {
+          nodes: { name: string; content: string[] }[];
+        };
+        const id = nodes.find((node) => node.name === name)!.content.at(-1)!;
+        for (const index of restic("list", "index").trim().split("\n")) {
+          const { packs } = JSON.parse(restic("cat", "index", index)) as {
+            packs: { id: string; blobs: { id: string; offset: number }[] }[];
+          };
+          for (const pack of packs)
+            for (const blob of pack.blobs)
+              if (blob.id === id)
+                return {
+                  path: join(repository, "data", pack.id.slice(0, 2), pack.id),
+                  offset: blob.offset,
+                };
+        }
+        throw Error(`No pack holds ${id}`);
+      };
+      // Stands in for restic only while it reads a stored file back.
+      const realRestic = invoke("sh", ["-c", "command -v restic"]).trim();
+      const shim = join(root, "shim");
+      mkdirSync(shim);
+      writeFileSync(
+        join(shim, "restic"),
+        `#!/bin/sh\nif [ "$1" != dump ] || { [ -n "$ONLY" ] && [ "$3" != "$ONLY" ]; }; then exec '${realRestic}' "$@"; fi\n'${realRestic}' "$@" | head -c "$BYTES"\n[ "$THEN" = kill ] && kill -9 $$\n[ "$THEN" = orphan ] && kill -9 $PPID\necho 'Fatal: connection to storage lost' >&2\nexit 1\n`,
+        { mode: 0o755 },
+      );
+      const interrupted = (bytes: number, then: "kill" | "exit" | "orphan", only = "") =>
+        refused({
+          PATH: `${shim}:${process.env.PATH}`,
+          BYTES: String(bytes),
+          THEN: then,
+          ONLY: only,
+        });
+      const unreadable = (snapshot: string, name: string) => {
+        const { path, offset } = lastBlob(snapshot, name);
+        const intact = readFileSync(path);
+        const damaged = Buffer.from(intact);
+        damaged[offset + 20] = damaged[offset + 20]! ^ 1;
+        chmodSync(path, 0o600);
+        writeFileSync(path, damaged);
+        expect(refused()).toMatch(/^restic failed \(1\): .*ciphertext verification failed/m);
+        rmSync(path);
+        expect(refused()).toMatch(/^restic failed \(1\): .*(no such file|does not exist)/m);
+        writeFileSync(path, intact);
+      };
+      unreadable(archive.snapshot, archive.name);
+      expect(interrupted(Math.floor(archive.bytes / 2), "exit")).toContain(
+        "restic failed (1): Fatal: connection to storage lost",
+      );
+      // The whole archive arrived, and only then restic failed.
+      expect(interrupted(archive.bytes, "exit")).toContain("restic failed (1)");
+      expect(interrupted(archive.bytes, "kill")).toContain("restic failed (SIGKILL)");
+      writeFileSync(password, "another password\n");
+      expect(refused()).toContain("Wrong backup repository password");
+      writeFileSync(password, "integration password\n");
+
       const restoreArgs = [
         "--database",
         "source",
@@ -367,7 +475,7 @@ integration(
       const churned = cli("run");
       expect(churned.status).toBe(0);
       const churn = JSON.parse(churned.stdout.trim().split("\n").at(-1)!) as {
-        files: { name: string; bytes: number; added: number }[];
+        files: { name: string; snapshot: string; bytes: number; added: number }[];
       };
       expect(churn.files.map((f) => f.name)).toEqual(["source.dump", "source.tables", "roles.sql"]);
       // The same churn in the same rows: in physical order (in the archive) it
@@ -377,6 +485,18 @@ integration(
       expect(rows.added).toBeLessThan(rows.bytes / 3);
       expect(rows.added * 3).toBeLessThan(physical.added);
       expect(cli("verify").status).toBe(0);
+      // The same for a restore in several parts: rows that cannot be read, and
+      // restic failing in any part after all its bytes arrived.
+      unreadable(rows.snapshot, rows.name);
+      expect(interrupted(Math.floor(rows.bytes / 2), "exit", "/source.tables")).toContain(
+        "restic failed (1)",
+      );
+      expect(interrupted(rows.bytes, "kill", "/source.tables")).toContain(
+        "restic failed (SIGKILL)",
+      );
+      expect(interrupted(physical.bytes, "exit", "/source.dump")).toContain("restic failed (1)");
+      // The runner itself is killed between parts, so psql's input just ends.
+      interrupted(0, "orphan", "/source.tables");
       const orderedArgs = [
         "--database",
         "source",
@@ -438,26 +558,7 @@ integration(
           writeFileSync(pack, content);
         }
       expect(cli("verify").status).not.toBe(0);
-      const pristineArgs = [
-        "--database",
-        "source",
-        "--target-service",
-        "pristine",
-        "--confirm-restore",
-      ];
-      expect(cli("restore", pristineArgs).status).not.toBe(0);
-      expect(
-        invoke(
-          "psql",
-          [
-            "-d",
-            "pristine",
-            "-Atc",
-            "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname = 'public'",
-          ],
-          pgEnv,
-        ).trim(),
-      ).toBe("0");
+      expect(refused()).toContain("restic failed");
     } finally {
       if (started) invoke("pg_ctl", ["-D", data, "-m", "fast", "-w", "stop"]);
       rmSync(root, { recursive: true, force: true });

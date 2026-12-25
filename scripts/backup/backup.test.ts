@@ -1,6 +1,7 @@
 import { test, expect } from "bun:test";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -31,7 +32,14 @@ import {
   tableLines,
   tablesCheck,
 } from "./tables";
-import { fanout, ordered as joinInOrder, run as runCommands } from "./process";
+import {
+  concatenate,
+  fanout,
+  ordered as joinInOrder,
+  run as runCommands,
+  type Command,
+} from "./process";
+import { redactor } from "./redact";
 import { parseRelationSizes, recordMetrics, renderMetrics } from "./metrics";
 
 const config: BackupConfig = parseConfig({
@@ -395,6 +403,137 @@ test("a failed consumer stops every running range read at once", async () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+test("a reader that stops early is fine, but its writer must still succeed", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "opengeni-early-reader-"));
+  const output = join(directory, "output");
+  const sh = (script: string): Command => ({ binary: "sh", args: ["-c", script] });
+  // Commits what it was given only when told to, as psql does.
+  const target = sh(`if grep -q COMMIT; then echo committed; else echo partial; fi > '${output}'`);
+  const early = sh("head -c 5");
+  const megabytes = "head -c 5000000 /dev/zero";
+  const groups: Record<string, (writer: Command, reader: Command) => Promise<unknown>> = {
+    run: (writer, reader) => runCommands([writer, reader]),
+    fanout: (writer, reader) => fanout(writer, [reader]),
+    concatenate: (writer, reader) =>
+      concatenate([[writer, reader], Buffer.from("\nCOMMIT;\n")], target),
+  };
+  try {
+    for (const group of Object.values(groups)) {
+      rmSync(output, { force: true });
+      // The writer's whole output is read, so it never sees a closed output:
+      // it would end on SIGPIPE, or exit 9 here as restic exits 1.
+      await group(sh(megabytes), early);
+      await group(sh(`trap '' PIPE; ${megabytes} || exit 9`), early);
+      if (group === groups.concatenate) expect(readFileSync(output, "utf8")).toBe("committed\n");
+      rmSync(output, { force: true });
+      // Failures after the reader has all it needs and has exited 0.
+      await expect(group(sh(`${megabytes}; exit 1`), early)).rejects.toThrow("sh failed (1)");
+      await expect(group(sh(`${megabytes}; kill -9 $$`), early)).rejects.toThrow(
+        "sh failed (SIGKILL)",
+      );
+      // Output cut short: the writer's failure is reported, not the reader's.
+      await expect(group(sh("printf part; exit 4"), sh("cat; exit 3"))).rejects.toThrow(
+        "sh failed (4)",
+      );
+      // The reader's own failure counts, and stops a writer that would never end.
+      await expect(group(sh("exec cat /dev/zero"), sh("exit 3"))).rejects.toThrow("sh failed (3)");
+      expect(existsSync(output) ? readFileSync(output, "utf8") : "").not.toContain("committed");
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+test("a reader gets the last bytes and the end only from a writer that succeeded", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "opengeni-held-end-"));
+  try {
+    const seen = join(directory, "seen");
+    // Writes twice, all of it, and only then fails.
+    const writer = (status: number): Command => ({
+      binary: "sh",
+      args: ["-c", `printf first; sleep 0.3; printf last; sleep 0.3; exit ${status}`],
+    });
+    // Notes the last bytes and the end of its input, as a database would commit on them.
+    const reader: Command = {
+      binary: process.execPath,
+      args: [
+        "-e",
+        `const { appendFileSync } = require("node:fs");
+         process.stdin.on("data", (d) => appendFileSync(process.argv[1], String(d)));
+         process.stdin.on("end", () => appendFileSync(process.argv[1], "|end"));`,
+        seen,
+      ],
+    };
+    writeFileSync(seen, "");
+    await expect(runCommands([writer(1), reader])).rejects.toThrow("sh failed (1)");
+    expect(["", "first"]).toContain(readFileSync(seen, "utf8"));
+    writeFileSync(seen, "");
+    await runCommands([writer(0), reader]);
+    expect(readFileSync(seen, "utf8")).toBe("firstlast|end");
+    // In-process checks too: the writer's failure is reported, not a stream cut short.
+    const header = "SET client_encoding = 'UTF8';";
+    await expect(
+      runCommands([{ binary: "sh", args: ["-c", `echo "${header}"; echo COPY; exit 6`] }], {
+        output: tablesCheck(),
+      }),
+    ).rejects.toThrow("sh failed (6)");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+test("a failed command reports its own message without secrets, and only when it can redact it", async () => {
+  const secrets = redactor(
+    {
+      AWS_SECRET_ACCESS_KEY: "s3cr3t/+key",
+      RESTIC_PASSWORD_FILE: "/etc/restic-password",
+      PATH: "/usr/bin",
+    },
+    ["repository password\n", "", "eu"],
+  );
+  const failing = (script: string): Command => ({
+    binary: "sh",
+    args: ["-c", script],
+    redact: secrets,
+  });
+  const message = async (command: Command) =>
+    runCommands([command]).then(
+      () => "",
+      (error: Error) => error.message,
+    );
+  expect(
+    await message(
+      failing(
+        "echo 'Load(<data/1f2e>) failed: ciphertext verification failed' >&2; echo 'Fatal: stopped' >&2; exit 1",
+      ),
+    ),
+  ).toBe("sh failed (1): Load(<data/1f2e>) failed: ciphertext verification failed; Fatal: stopped");
+  expect(await message({ binary: "sh", args: ["-c", "echo detail >&2; exit 1"] })).toBe(
+    "sh failed (1)",
+  );
+  // Only the end of a long message, never part of a secret cut in half.
+  const long = await message(
+    failing(
+      "i=0; while [ $i -lt 4000 ]; do echo 'key s3cr3t/+key in eu'; i=$((i+1)); done >&2; exit 1",
+    ),
+  );
+  expect(long.length).toBeLessThan(2100);
+  expect(long).not.toContain("3t/+key");
+  expect(long).toEndWith("key *** in eu");
+  expect(
+    secrets(
+      [
+        "open s3cr3t%2F%2Bkey with repository password from /etc/restic-password",
+        "Get https://user:pa:ss@storage.example/bucket/data?X-Amz-Signature=abc&sig=def: timeout",
+        "Authorization: AWS4-HMAC-SHA256 Credential=AKIA/20261225, Signature=0011",
+      ].join("\n"),
+    ),
+  ).toBe(
+    [
+      "open *** with *** from /etc/restic-password",
+      "Get https://***@storage.example/bucket/data?*** timeout",
+      "Authorization: AWS4-HMAC-SHA256 ***",
+    ].join("\n"),
+  );
 });
 test("ordered joins outputs in order, pauses waiting ones at the limit, and fails on any failed part", async () => {
   const read = async (stream: NodeJS.ReadableStream) => {

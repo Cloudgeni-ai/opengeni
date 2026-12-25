@@ -223,9 +223,10 @@ command/Job failures; the runner does not add a notification receiver or public 
 endpoint. `list` works even when a backup is stale. None of these commands require
 the application to be up.
 
-Tool error output can contain connection details, so the runner reports only the
-failing tool and its exit status. Set `OPENGENI_BACKUP_DIAGNOSTICS=1` to see the
-tools' own error output while investigating.
+When restic fails, the runner reports its message with passwords and storage keys
+removed. Other tools' error output can contain connection details, so for them it
+reports only the tool and its exit status. Set `OPENGENI_BACKUP_DIAGNOSTICS=1` to see
+the tools' own unredacted error output while investigating.
 
 ## Retention and safety
 
