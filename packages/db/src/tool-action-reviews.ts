@@ -34,7 +34,7 @@ import {
 import { resolveAppActionTargets } from "./app-action-targets";
 import { getConnectionMetadata } from "./connection-metadata";
 import { missingRequestedScopes } from "./connection-token-resolver/binding";
-import { type Database, withRlsContext } from "./database";
+import { type Database, withRlsContext, withWorkspaceSubjectRls } from "./database";
 import { hasEncodedNames, withReadableNames } from "./connections/readable-email-names";
 import * as schema from "./schema";
 import { hydrateStoredAttemptToolCatalog } from "./session-content-blobs";
@@ -379,6 +379,52 @@ async function decisionCardsOn(db: Database, scope: ReviewScope): Promise<boolea
       .limit(1);
     return resolveWorkspaceDecisionCardsEnabled(workspace?.settings);
   });
+}
+
+/**
+ * The approvals a pause asks for, read as the person its push goes to. Null
+ * when they can't all be named.
+ */
+export async function listPauseApprovals(
+  db: Database,
+  input: { workspaceId: string; subjectId: string; sessionId: string; sequence: number },
+): Promise<{ accountId: string; approvalIds: string[] } | null> {
+  const [event] = await withWorkspaceSubjectRls(
+    db,
+    input.workspaceId,
+    input.subjectId,
+    async (tx) =>
+      await tx
+        .select({
+          accountId: schema.sessionEvents.accountId,
+          payload: schema.sessionEvents.payload,
+          payloadCodecVersion: schema.sessionEvents.payloadCodecVersion,
+        })
+        .from(schema.sessionEvents)
+        .where(
+          and(
+            eq(schema.sessionEvents.workspaceId, input.workspaceId),
+            eq(schema.sessionEvents.sessionId, input.sessionId),
+            eq(schema.sessionEvents.sequence, input.sequence),
+            eq(schema.sessionEvents.type, "session.requiresAction"),
+          ),
+        )
+        .limit(1),
+    undefined,
+    "none",
+  );
+  if (!event) return null;
+  const payload = fromPostgresLosslessJson(event.payload, event.payloadCodecVersion) as {
+    approvals?: unknown;
+  } | null;
+  if (!Array.isArray(payload?.approvals) || payload.approvals.length === 0) return null;
+  const approvalIds: string[] = [];
+  for (const approval of payload.approvals) {
+    const id = approvalIdentifier(approval);
+    if (id === null) return null;
+    approvalIds.push(id);
+  }
+  return { accountId: event.accountId, approvalIds };
 }
 
 /** The HTTP/core caller must independently authorize this session. RLS remains active here. */
