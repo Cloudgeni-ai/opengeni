@@ -252,13 +252,13 @@ for (const posture of ownerPostures)
                 embedding, embedding_model, account_id, workspace_id, authority_workspace_id)
               values (${uuid()}, ${uuid()}, ${file}, 0, 'Notes', array_fill(0, array[3072])::vector,
                 'm', ${on.account}, ${on.shared}, ${on.shared})`,
-          "a picture on a card that waits": (tx, _on, chat, file) =>
+          "a picture on a card that waits": (tx, _on, _chat, file) =>
             insertCard(tx, on, chat, { pictures: [{ fileId: file, alt: "Logo" }] }),
-          "a picture of a choice on a card that waits": (tx, _on, chat, file) =>
+          "a picture of a choice on a card that waits": (tx, _on, _chat, file) =>
             insertCard(tx, on, chat, {
               choices: [{ id: "a", label: "A", picture: { fileId: file.toUpperCase(), alt: "A" } }],
             }),
-          "a picture on a card its agent went on without": (tx, _on, chat, file) =>
+          "a picture on a card its agent went on without": (tx, _on, _chat, file) =>
             insertCard(tx, on, chat, { pictures: [{ fileId: file, alt: "Logo" }] }, "assumed"),
         };
         delete uses["published from a sandbox"];
