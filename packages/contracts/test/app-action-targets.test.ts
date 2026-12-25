@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   ACTION_CATALOG,
+  appActionCallNeedsConfirmation,
   appActionCallPathIds,
   appActionNeedsConfirmation,
   appActionConfirmationTitle,
@@ -159,6 +160,39 @@ test("other kinds name their target, and another workspace is named too", () => 
       here,
     ),
   ).toBe("Delete API key in this workspace?");
+});
+
+test("deleting a file names it and says that it can't be restored", () => {
+  const call = (workspaceId?: string) => ({
+    id: "deleteFile",
+    pathParameters: { ...(workspaceId ? { workspaceId } : {}), fileId: "file-1" },
+    query: {},
+  });
+  const fileId = {
+    kind: "file",
+    name: "Q3 report.pdf",
+    facts: [{ label: "Who can see it", value: "Only you" }],
+  };
+  expect(findAppAction("deleteFile")?.browserOnly).toBeUndefined();
+  expect(appActionCallNeedsConfirmation(call("ws-1"))).toBe(true);
+  for (const own of [call(), call("ws-1")])
+    expect(appActionConfirmationTitle(own, here, { fileId })).toBe(
+      "Delete the file “Q3 report.pdf”? It can't be restored.",
+    );
+  expect(appActionTargetFacts(call("ws-1"), here, { fileId })).toEqual(fileId.facts);
+  expect(
+    appActionConfirmationTitle(call("ws-2"), here, {
+      fileId,
+      workspaceId: { kind: "workspace", name: "Design" },
+    }),
+  ).toBe("Delete the file “Q3 report.pdf” in workspace “Design”? It can't be restored.");
+  // Unread, or not there for this person: still says that it's final.
+  expect(appActionConfirmationTitle(call("ws-1"), here)).toBe(
+    "Delete a file? It can't be restored.",
+  );
+  expect(appActionTargetFacts(call("ws-1"), here, { fileId: { kind: "file" } })).toEqual([
+    { label: "File", value: "Not found. It may have been removed already." },
+  ]);
 });
 
 test("an app action's target is the last id in its route", () => {
