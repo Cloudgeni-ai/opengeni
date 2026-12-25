@@ -234,9 +234,13 @@ const EditableArtifactResult = z
     exportFormats: z.array(EditableArtifactExportFormat).max(6).optional(),
     /** Kinds of content the Office import left out; absent when none. */
     importLeftOut: z.array(z.string().min(1).max(64)).min(1).max(32).optional(),
-    /** Cells whose formula this copy does not hold; absent when none. */
+    /** Cells this copy holds differently from the file; absent when none. */
     importFormulaValues: z
-      .object({ saved: ImportFormulaCells, empty: ImportFormulaCells })
+      .object({
+        saved: ImportFormulaCells,
+        empty: ImportFormulaCells,
+        dates: ImportFormulaCells.optional(),
+      })
       .strict()
       .optional(),
   })

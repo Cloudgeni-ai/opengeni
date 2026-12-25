@@ -417,6 +417,7 @@ describe("fail-closed change impact", () => {
     expect(sdk.typecheckProjects).toContain("packages/sdk");
     expect(sdk.unitTests).toContain("packages/sdk/test/client.test.ts");
     expect(sdk.e2eTests).toEqual([
+      "packages/react/test/decision-card-html.browser.e2e.ts",
       "packages/react/test/rolling-activity-reel.browser.e2e.ts",
       "packages/react/test/shimmer-text.browser.e2e.ts",
       "packages/react/test/tailwind-bridge-host.browser.e2e.ts",
@@ -1125,6 +1126,7 @@ describe("fail-closed change impact", () => {
     const tests = discoverTestFiles();
     expect(tests.integration.length).toBeGreaterThan(0);
     expect(tests.e2e).toEqual([
+      "packages/react/test/decision-card-html.browser.e2e.ts",
       "packages/react/test/rolling-activity-reel.browser.e2e.ts",
       "packages/react/test/shimmer-text.browser.e2e.ts",
       "packages/react/test/tailwind-bridge-host.browser.e2e.ts",

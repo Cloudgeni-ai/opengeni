@@ -1258,6 +1258,9 @@
 :where(.og-root).-m-1,:where(.og-root) .-m-1 {
     margin: calc(var(--spacing) * -1);
   }
+:where(.og-root).-m-\[3px\],:where(.og-root) .-m-\[3px\] {
+    margin: calc(3px * -1);
+  }
 :where(.og-root).m-0,:where(.og-root) .m-0 {
     margin: calc(var(--spacing) * 0);
   }
@@ -2023,6 +2026,9 @@
   }
 :where(.og-root).max-h-\[min\(60vh\,36rem\)\],:where(.og-root) .max-h-\[min\(60vh\,36rem\)\] {
     max-height: min(60vh, 36rem);
+  }
+:where(.og-root).max-h-\[min\(218px\,24dvh\)\],:where(.og-root) .max-h-\[min\(218px\,24dvh\)\] {
+    max-height: min(218px, 24dvh);
   }
 :where(.og-root).max-h-\[min\(480px\,70dvh\)\],:where(.og-root) .max-h-\[min\(480px\,70dvh\)\] {
     max-height: min(480px, 70dvh);
@@ -9461,6 +9467,11 @@
       display: none;
     }
   }
+:where(.og-root).has-\[\>p\:empty\]\:hidden,:where(.og-root) .has-\[\>p\:empty\]\:hidden {
+    &:has(>p:empty) {
+      display: none;
+    }
+  }
 :where(.og-root).has-\[\>svg\]\:px-1\.5,:where(.og-root) .has-\[\>svg\]\:px-1\.5 {
     &:has(>svg) {
       padding-inline: calc(var(--spacing) * 1.5);
@@ -12322,6 +12333,11 @@
       margin-right: calc(var(--spacing) * -3.5);
     }
   }
+:where(.og-root).pointer-coarse\:-mb-2\.5,:where(.og-root) .pointer-coarse\:-mb-2\.5 {
+    @media (pointer: coarse) {
+      margin-bottom: calc(var(--spacing) * -2.5);
+    }
+  }
 :where(.og-root).pointer-coarse\:block,:where(.og-root) .pointer-coarse\:block {
     @media (pointer: coarse) {
       display: block;
@@ -13558,6 +13574,11 @@
     &>:not([hidden])~:not([hidden]) {
       border-top-style: var(--tw-border-style);
       border-top-width: 1px;
+    }
+  }
+:where(.og-root).\[\&\>\[data-decision-card-own\]\~\*\]\:invisible,:where(.og-root) .\[\&\>\[data-decision-card-own\]\~\*\]\:invisible {
+    &>[data-decision-card-own]~* {
+      visibility: hidden;
     }
   }
 :where(.og-root).\[\&\>\[data-slot\=notice\]\]\:rounded-none,:where(.og-root) .\[\&\>\[data-slot\=notice\]\]\:rounded-none {

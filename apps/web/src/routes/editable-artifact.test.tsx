@@ -261,6 +261,15 @@ for (const [codes, line, formulas] of [
       empty: { cells: ["Budget!E2"], more: 0 },
     },
   ],
+  [
+    undefined,
+    "These cells hold a date as text because the file doesn't write it clearly: Budget!G2.",
+    {
+      saved: { cells: [], more: 0 },
+      empty: { cells: [], more: 0 },
+      dates: { cells: ["Budget!G2"], more: 0 },
+    },
+  ],
   [["from_a_newer_server"], null],
   [undefined, null],
 ] as const) {

@@ -36,7 +36,8 @@ export type EditableArtifactResource = Readonly<{
    * Cells and ranges, such as `Budget!D2:D50`, whose formula this copy does not
    * hold. `saved` ones show the value saved in the file and do not recalculate;
    * `empty` ones had no saved value. `more` counts further cells that are not
-   * listed. Absent when there are none, and from older servers.
+   * listed. `dates`, when present, are cells that hold an unclear date as text.
+   * Absent when there are none, and from older servers.
    */
   importFormulaValues?: EditableArtifactImportFormulaValues;
 }>;

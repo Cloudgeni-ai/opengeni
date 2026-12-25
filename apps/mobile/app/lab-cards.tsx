@@ -13,6 +13,7 @@ import {
   useNativeDecisionStackStore,
   type UseDecisionCardVoice,
 } from "@opengeni/react-native/decision-cards";
+import { renderDecisionCardHtml } from "@opengeni/react-native/decision-cards/html";
 import { useNativeTimelineTheme } from "@opengeni/react-native/timeline";
 import { createWebMarkdownRenderer } from "@opengeni/react-native/timeline/markdown";
 import {
@@ -112,6 +113,7 @@ function CardsLabBody({ params }: { params: Params }) {
         client={fixture.client}
         subjectId={subjectId}
         markdownFor={() => markdown}
+        renderHtml={renderDecisionCardHtml}
         onOpenChat={() => undefined}
         workspaceName={workspaceName}
         onCopy={(text) => void copyText(text)}

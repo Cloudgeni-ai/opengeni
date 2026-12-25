@@ -133,7 +133,7 @@ export class SpreadsheetXlsxCodec {
     const projectedSource = await loadExcelWorkbook(
       sourceBytes,
       preflight.relationships,
-      preflight.formulaResults,
+      preflight.misreadValues,
     );
     const projectedDigest = await workbookModelDigest(
       importWorkbook(projectedSource, preflight.comments, frozenFormulasOf(preflight)),
@@ -186,7 +186,7 @@ async function importWithin(
       namedRanges: preflight.namedRanges,
       printNames: preflight.printNames,
       features: preflight.opaqueContent.features,
-      frozenFormulas: formulaValues !== undefined,
+      frozenFormulas: frozenFormulas.any(),
       defaultFont: defaultExcelFont(excelWorkbook),
     }),
   );
@@ -219,7 +219,7 @@ async function readWorkbook(
   const excelWorkbook = await loadExcelWorkbook(
     sourceBytes,
     preflight.relationships,
-    preflight.formulaResults,
+    preflight.misreadValues,
   );
   const frozenFormulas = frozenFormulasOf(preflight);
   const workbook = modelOfficeSource(

@@ -442,6 +442,16 @@ test("one workspace alone, and back to all of them", async () => {
   expect(store.getSnapshot()).toMatchObject({ only: null, elsewhere: 0 });
 });
 
+test("what was answered before the app opened is under Earlier, in the words of the answer", async () => {
+  const { store } = await open("everything");
+  await press(waitingCount(store.getSnapshot().waiting.length));
+  await until(() => document.body.textContent!.includes("Which room should I book"));
+  const text = document.body.textContent!;
+  expect(text.slice(text.lastIndexOf("Earlier"))).toMatch(
+    /Send email to jonas\.lie@example\.org.*You: Approved.*Which room should I book.*You: The garden room, 24 people, with a table for the cake/,
+  );
+});
+
 test("the person's own priority moves a card, and it stays on screen", async () => {
   const { store } = await open("everything");
   const moved = store.getSnapshot().waiting.find((each) => each.priorityReason)!;

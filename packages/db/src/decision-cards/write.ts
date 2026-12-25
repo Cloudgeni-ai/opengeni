@@ -1,9 +1,10 @@
-import type {
-  DecisionCardAnswerKind,
-  DecisionCardAssumed,
-  DecisionCardDraft,
-  DecisionCardPriority,
-  DecisionCardPriorityReason,
+import {
+  type DecisionCardAnswerKind,
+  type DecisionCardAssumed,
+  type DecisionCardDraft,
+  type DecisionCardPriority,
+  type DecisionCardPriorityReason,
+  decisionCardContentOf,
 } from "@opengeni/contracts";
 import { and, desc, eq, inArray, isNotNull, notInArray, or, sql } from "drizzle-orm";
 import { type Database, rawRows, withWorkspaceSubjectRls } from "../database";
@@ -195,7 +196,8 @@ export async function postDecisionCardInTransaction(
 ): Promise<{ revision: number; alerted: string[] }> {
   const now = input.now ?? new Date();
   const deciders = [...new Set(input.deciders)].sort();
-  const { kind, title, decideBy, ...content } = input.draft;
+  const { kind, title, decideBy } = input.draft;
+  const content = decisionCardContentOf(input.draft);
   const assumeAt = content.assume?.at === undefined ? null : new Date(content.assume.at);
   const deadline = decideBy === null ? null : new Date(decideBy);
   const values = {

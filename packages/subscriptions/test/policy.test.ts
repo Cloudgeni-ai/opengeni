@@ -21,7 +21,9 @@ import {
   quotaCapacity,
   quotaBlockClaim,
   quotaObservationApplies,
+  quotaAfterLimitsCleared,
   quotaAfterRateLimitReset,
+  quotaLimitsClearedAt,
   rankConnections,
   spreadHash,
   storedQuotaDocument,
@@ -534,6 +536,57 @@ describe("shared quota model", () => {
     ).toBe(reset);
     // Nothing left to invalidate: unchanged.
     expect(quotaAfterRateLimitReset(reset, NOW + 1)).toBe(reset);
+  });
+
+  test("limits the provider cleared end only the older blocks that name nothing else", () => {
+    const until = NOW + 3_600_000;
+    const claim = (windowIds: string[], observedAt = NOW - 2_000) => ({
+      until,
+      observedAt,
+      windowIds,
+    });
+    const before = quota({
+      windows: [
+        { id: "five_hour", usedPercent: 100, resetsAt: until, status: "exhausted" },
+        { id: "seven_day", usedPercent: 98, resetsAt: until, status: "ok" },
+      ],
+      modelCooldowns: { cleared: until, both: until, later: until, unexplained: until },
+      modelCooldownClaims: {
+        cleared: claim(["five_hour"]),
+        both: claim(["five_hour", "seven_day_opus"]),
+        later: claim(["five_hour"], NOW + 1),
+      },
+      exhaustedUntil: until,
+      exhaustedKind: "quota",
+      exhaustedClaim: claim(["five_hour"]),
+      providerDetails: { limits: { observedAt: NOW - 1_000, value: [] } },
+    });
+    const after = quotaAfterLimitsCleared(before, { windowIds: ["five_hour"], at: NOW });
+    expect(after.windows).toEqual([
+      { id: "five_hour", usedPercent: null, resetsAt: null, status: "unknown" },
+      before.windows[1]!,
+    ]);
+    expect(Object.keys(after.modelCooldowns)).toEqual(["both", "later", "unexplained"]);
+    expect(Object.keys(storedQuotaDocument(after).modelCooldownClaims ?? {})).toEqual([
+      "both",
+      "later",
+    ]);
+    expect(after).toMatchObject({ exhaustedUntil: null, exhaustedKind: null, observedAt: NOW });
+    expect(quotaCapacity(after, NOW)).toEqual({ kind: "available" });
+    // The instant survives later observations, next to the other details.
+    const next = applyQuotaObservation(
+      { refreshGeneration: 1, quota: after },
+      quota({ observedAt: NOW + 5_000 }),
+    )!;
+    expect(quotaLimitsClearedAt(next)).toBe(NOW);
+    expect(Object.keys(next.providerDetails ?? {}).sort()).toEqual(["limits", "limitsCleared"]);
+    // A quota observed after the reset keeps what it says about its windows.
+    const newer = quotaAfterLimitsCleared(
+      { ...before, observedAt: NOW + 1 },
+      { windowIds: ["five_hour"], at: NOW },
+    );
+    expect(newer.windows).toEqual(before.windows);
+    expect(newer.observedAt).toBe(NOW + 1);
   });
 
   test("SUB-ELIG-06: an observation from an older credential generation never replaces the current quota", () => {

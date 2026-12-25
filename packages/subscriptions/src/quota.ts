@@ -245,6 +245,74 @@ export function quotaAfterRateLimitReset(
   return next;
 }
 
+/** The provider detail that says when the provider last cleared some of the limits. */
+const LIMITS_CLEARED_DETAIL = "limitsCleared";
+
+/** Limits the provider confirmed as cleared, and when. */
+export type QuotaLimitsCleared = {
+  windowIds: readonly string[];
+  /** Everything observed before this instant describes the limits before they were cleared. */
+  at: number;
+};
+
+/**
+ * The stored quota once the provider has confirmed that it cleared some of
+ * the connection's limits (a limit reset grant names the windows it clears).
+ * What was observed before that about those windows no longer holds:
+ *
+ * - each cleared window keeps its id with unknown usage and reset until a
+ *   later reading reports it;
+ * - the exhaustion deadline and each model cooldown end when their claim
+ *   (`QuotaBlockClaim`) names only cleared windows and was observed before
+ *   `at`. A block without a claim, one that also names another window, and a
+ *   later refusal stand.
+ *
+ * `at` is kept with the quota (`quotaLimitsClearedAt`), so a usage reading
+ * requested before it cannot bring the old state back.
+ */
+export function quotaAfterLimitsCleared(
+  quota: SubscriptionQuota,
+  cleared: QuotaLimitsCleared,
+): SubscriptionQuota {
+  const windowIds = new Set(cleared.windowIds);
+  const ended = (modelId: ModelId | null): boolean => {
+    const claim = quotaBlockClaim(quota, modelId);
+    return (
+      claim !== null &&
+      claim.observedAt < cleared.at &&
+      claim.windowIds.every((id) => windowIds.has(id))
+    );
+  };
+  // Windows carry no time of their own: a quota observed after the reset
+  // keeps what it says about them.
+  const observedBefore = quota.observedAt === null || quota.observedAt <= cleared.at;
+  return {
+    ...quota,
+    windows: quota.windows.map((window) =>
+      observedBefore && windowIds.has(window.id)
+        ? { id: window.id, usedPercent: null, resetsAt: null, status: "unknown" as const }
+        : window,
+    ),
+    modelCooldowns: Object.fromEntries(
+      Object.entries(quota.modelCooldowns).filter(([modelId]) => !ended(modelId)),
+    ),
+    ...(ended(null) ? { exhaustedUntil: null, exhaustedKind: null, exhaustedClaim: null } : {}),
+    observedAt: Math.max(quota.observedAt ?? cleared.at, cleared.at),
+    providerDetails: {
+      ...quota.providerDetails,
+      [LIMITS_CLEARED_DETAIL]: {
+        observedAt: Math.max(quotaLimitsClearedAt(quota) ?? cleared.at, cleared.at),
+        value: [...windowIds].sort(),
+      },
+    },
+  };
+}
+
+/** When the provider last confirmed that it cleared limits of this quota, else null. */
+export function quotaLimitsClearedAt(quota: SubscriptionQuota | null): number | null {
+  return quota?.providerDetails?.[LIMITS_CLEARED_DETAIL]?.observedAt ?? null;
+}
+
 /**
  * Apply an observation to the stored quota (design 2.2). It applies only to
  * the current credential generation, never replaces a newer or dated reading
