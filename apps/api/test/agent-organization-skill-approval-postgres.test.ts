@@ -12,6 +12,7 @@ import {
   createSession,
   initializeSessionStartAtomically,
   installPortableSkill,
+  listStackSkillChanges,
   saveAgentLearningSettings,
   type DbClient,
 } from "@opengeni/db";
@@ -122,14 +123,9 @@ async function owner() {
   return { accountId, workspaceId, subjectId, send };
 }
 
-/** The change an agent working for `person` leaves waiting. */
-async function agentChange(
-  person: Awaited<ReturnType<typeof owner>>,
-  skillId: string,
-  expectedRevisionId: string,
-) {
-  const { accountId, workspaceId, subjectId } = person;
-  const session = await createSession(client.db, {
+/** A chat of this person. */
+const chatOf = async ({ accountId, workspaceId, subjectId }: Awaited<ReturnType<typeof owner>>) =>
+  await createSession(client.db, {
     accountId,
     workspaceId,
     initialMessage: "Improve the Skill",
@@ -141,6 +137,15 @@ async function agentChange(
     sandboxBackend: "none",
     createdBy: { kind: "subject", subjectId },
   });
+
+/** The change an agent working for `person` leaves waiting. */
+async function agentChange(
+  person: Awaited<ReturnType<typeof owner>>,
+  skillId: string,
+  expectedRevisionId: string,
+) {
+  const { accountId, workspaceId } = person;
+  const session = await chatOf(person);
   await initializeSessionStartAtomically(client.db, {
     accountId,
     workspaceId,
@@ -433,6 +438,8 @@ const sourceUrl = "https://github.com/acme/skills/tree/main/release-operator";
 /** The Skill routes with a public source whose version the test decides. */
 function installer(person: Person) {
   let version = 0;
+  /** The chat an agent acts from. */
+  let sessionId: string | undefined;
   const markdown = () =>
     `---\nname: release-operator\ndescription: Releases\n---\nversion ${version}`;
   const github: GitHubSkillSourceClient = {
@@ -472,7 +479,11 @@ function installer(person: Person) {
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     if (agent)
-      stampActionAuditProvenance(request, { source: "agent", principalKind: "agent_attempt" });
+      stampActionAuditProvenance(request, {
+        source: "agent",
+        principalKind: "agent_attempt",
+        ...(sessionId ? { sessionId } : {}),
+      });
     if (agent && agent !== "absent") stampPersonPresent(request, agent);
     return await routes.request(request);
   };
@@ -557,6 +568,7 @@ function installer(person: Person) {
     libraryId,
     preview,
     release: () => (version += 1),
+    from: (chat: string) => (sessionId = chat),
   };
 }
 
@@ -639,10 +651,21 @@ test("installing a version of an organization Skill needs an owner or admin: pub
   expect(await activeRevision(first.skillId!)).toBe(first.revisionId!);
   await setRole(person, "owner");
 
+  // What waits stands in their decision stack, for the chat whose agent asked.
+  const chat = await chatOf(person);
+  skills.from(chat.id);
+  const stack = async () =>
+    (await listStackSkillChanges(client.db, person, new Set([person.workspaceId]))).map((each) => [
+      each.sessionId,
+      each.skill.revisionId,
+    ]);
   const waiting = await installReceipt(await skills.install("absent"));
   expect(waiting.outcome).toBe("pending");
   expect(await activeRevision(first.skillId!)).toBe(first.revisionId!);
+  expect(await stack()).toEqual([[chat.id, waiting.revisionId!]]);
   expect((await approveInstall(person, waiting, first.revisionId!)).outcome).toBe("applied");
+
+  expect(await stack()).toEqual([]);
 
   for (const agent of ["full_access", "confirmed", undefined] as const) {
     skills.release();

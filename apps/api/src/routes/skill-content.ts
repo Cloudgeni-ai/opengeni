@@ -45,6 +45,7 @@ import { disconnectAuditActor } from "../http/disconnect-audit-actor";
 import {
   organizationSkillPresence,
   requirePersonForOrganizationSkill,
+  withActingChat,
 } from "../http/person-present";
 
 /**
@@ -164,21 +165,16 @@ export function registerSkillContentRoutes(app: Hono, deps: ApiRouteDeps): void 
       invalidSkillRequest,
     );
     authorizeSkillScopeMutation(access, request.scope);
-    // A chat's agent saving as this person: what waits is reviewed there too.
-    const { sessionId, source } = disconnectAuditActor(c, access.grant);
     return c.json(
       await saveSkillFolder(
         deps,
         access,
         request,
-        {
+        withActingChat(c, access.grant, {
           kind: "human",
           principalKind: "human_session",
           subjectId: access.grant.subjectId,
-          ...(source === "agent" && sessionId && !outsideAgentReach(access.grant)
-            ? { sessionId }
-            : {}),
-        },
+        }),
         { presence: organizationSkillPresence(c, access.grant) },
       ),
     );

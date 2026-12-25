@@ -43,7 +43,7 @@ import {
   type ApiRouteDeps,
   type GitHubSkillSourceClient,
 } from "@opengeni/core";
-import { organizationSkillInstallPolicy } from "../http/person-present";
+import { organizationSkillInstallPolicy, withActingChat } from "../http/person-present";
 import {
   skillInstallerActor,
   skillInstallRefusal,
@@ -231,7 +231,7 @@ export function registerPluginRoutes(
         workspaceId,
       });
     const resolved = await resolvePluginPackage({
-      skillActor: () => skillInstallerActor(access),
+      skillActor: () => withActingChat(c, grant, skillInstallerActor(access)),
       skillInstallPolicy: organizationSkillInstallPolicy(c, grant),
       deps,
       github,
