@@ -633,6 +633,9 @@ describe("hot-table lock rules", () => {
     for (const before of [
       `${trigger}\nALTER TRIGGER tr ON sessions RENAME TO other;`,
       `${trigger}\nDROP TABLE sessions;`,
+      `${trigger}\nALTER TABLE sessions RENAME TO previous;\nCREATE TABLE sessions (id uuid);`,
+      `${trigger.replace("ON sessions", "ON next")}
+       DO $$ BEGIN IF x THEN ALTER TABLE next RENAME TO sessions; END IF; END $$;`,
       `DO $$ BEGIN IF x THEN EXECUTE '${trigger}'; END IF; END $$;`,
       `DO $$ BEGIN IF x THEN ${trigger} END IF; END $$;`,
     ]) {

@@ -154,7 +154,8 @@ if command -v jq >/dev/null; then
     touch "$w/src-$ref/repo/packages/db/drizzle/0001_base.sql"
   done
   touch "$w/src-new/repo/packages/db/drizzle/0002_b.sql"
-  log() { echo "$*" >>"$w/upgrade.log"; }
+  # To stdout, as in the script.
+  eval "$(grep '^log() ' "$here/opengeni-vm.sh")"
   sleep() { :; }
   curl() { tar -cz -C "$versions/src-${2##*/}" repo; }
   helm() {
@@ -173,6 +174,7 @@ if command -v jq >/dev/null; then
       "get pvc data-og-opengeni-postgres-0 "*) [ -e "$w/no-volume" ] || echo persistentvolumeclaim/data ;;
       *pg_try_advisory_lock*)
         # The first migration still commits while the lock is held.
+        [ ! -e "$w/held" ] || { echo f; return; }
         [ -e "$w/committing" ] || { echo t; return; }
         echo f; cat "$w/committing" >>"$w/applied"; rm "$w/committing" ;;
       *to_regclass*) echo schema_migrations ;;
@@ -198,7 +200,7 @@ if command -v jq >/dev/null; then
       release=og full=og-opengeni ns=opengeni chart=chart profile=() rotated="" upgrading=$w/upgrading
       OPENGENI_REF=$4 OG_TAG=${5:-canary-$4}
       eval "$upgrade_step"
-    ) >/dev/null 2>&1
+    ) >"$w/upgrade.log" 2>&1
     rc=$?
     set -e
     [ "$rc" = 0 ] || echo stopped
@@ -255,6 +257,11 @@ if command -v jq >/dev/null; then
   echo 0002_b.sql >"$w/committing"
   is "the old version while a migration still commits" \
     "$(upgrade_after "deployed failed" "$before" "new canary-new" old)" "stopped delete job"
+  touch "$w/held"
+  is "the old version while a database upgrade keeps running" \
+    "$(upgrade_after "deployed failed" "$before" "new canary-new" old)" "stopped delete job"
+  grep -qF "a database upgrade is still running" "$w/upgrade.log" || fail "the log says what the run waited for"
+  rm "$w/held"
   touch "$w/crashing"
   is "a version whose pods don't start" "$(upgrade_after deployed "$before" "" new)" "stopped upgrade new"
   [ "$(cat "$w/upgrading")" = "new canary-new" ] || fail "pods that don't start leave the marker"

@@ -746,6 +746,13 @@ function recordTableObjects(
             for (const fk of fks) if (fk.references === table.name) fk.references = renamed;
           for (const [index, owner] of schema.indexTables)
             if (owner === table.name) schema.indexTables.set(index, renamed);
+          // So do its triggers and policies, if the rename surely ran.
+          for (const object of [...schema.tableObjects]) {
+            const [kind, objectName, owner] = JSON.parse(object) as string[];
+            if (owner !== table.name) continue;
+            schema.tableObjects.delete(object);
+            if (!conditional) schema.tableObjects.add(JSON.stringify([kind, objectName, renamed]));
+          }
         }
       }
     }

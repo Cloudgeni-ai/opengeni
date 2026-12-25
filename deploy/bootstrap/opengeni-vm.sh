@@ -54,7 +54,7 @@ applied_migrations() {
   # then. Asked again and again, because a waiting query can block that
   # statement.
   while held=$("${psql[@]}" "SELECT pg_try_advisory_lock(727458)") || return 1; [ "$held" != t ]; do
-    [ $((tries += 1)) -lt 60 ] || { log "a database upgrade is still running"; return 1; }
+    [ $((tries += 1)) -lt 60 ] || { log "a database upgrade is still running" >&2; return 1; }
     sleep 10
   done
   table=$("${psql[@]}" "SELECT to_regclass('public.schema_migrations')") || return 1
