@@ -16,7 +16,9 @@ type AppPinClient = {
     pinned: boolean,
   ) => Promise<unknown>;
 };
-type AppPinListener = (workspaceId: string, appId: string) => unknown;
+/** A pin the server just saved. Each change is its own object, the same one for every listener. */
+export type AppPinChange = { readonly appId: string; readonly pinned: boolean };
+type AppPinListener = (workspaceId: string, change: AppPinChange) => unknown;
 
 const listeners = new Set<AppPinListener>();
 
@@ -30,16 +32,23 @@ export async function updatePin(
   await client.updateArtifactPin(workspaceId, item.kind, item.id, pinned);
   if (item.kind !== "site") return;
   invalidateArtifactCatalog(client, workspaceId);
-  await Promise.allSettled([...listeners].map((listener) => listener(workspaceId, item.id)));
+  const change: AppPinChange = { appId: item.id, pinned };
+  await Promise.allSettled([...listeners].map((listener) => listener(workspaceId, change)));
 }
 
-/** Read again when an app is pinned or unpinned in this workspace. */
-export function useAppPinChanges(workspaceId: string, refresh: (appId: string) => unknown): void {
-  const latest = useRef(refresh);
-  latest.current = refresh;
+/**
+ * Hear when an app is pinned or unpinned in this workspace: show the new value
+ * at once (a read may fail), then read again.
+ */
+export function useAppPinChanges(
+  workspaceId: string,
+  changed: (change: AppPinChange) => unknown,
+): void {
+  const latest = useRef(changed);
+  latest.current = changed;
   useEffect(() => {
-    const listener: AppPinListener = (changedWorkspaceId, appId) =>
-      changedWorkspaceId === workspaceId ? latest.current(appId) : undefined;
+    const listener: AppPinListener = (changedWorkspaceId, change) =>
+      changedWorkspaceId === workspaceId ? latest.current(change) : undefined;
     listeners.add(listener);
     return () => void listeners.delete(listener);
   }, [workspaceId]);

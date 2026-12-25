@@ -1602,6 +1602,19 @@ test("Pin in the app's menu is the app's own pin, and it never archives", async 
     await settle();
     expect(siteActions(container)).toEqual(withPin("Pin"));
 
+    // Saved, but the page can't read the app again: it keeps what was saved.
+    const readable = siteDetails;
+    siteDetails = async () => {
+      throw new OpenGeniApiError(500, "");
+    };
+    await act(async () => updatePin(client, workspaceId, { kind: "site", id: siteId }, true));
+    await settle();
+    expect(siteActions(container)).toEqual(withPin("Unpin"));
+    siteDetails = readable;
+    await act(async () => updatePin(client, workspaceId, { kind: "site", id: siteId }, false));
+    await settle();
+    expect(siteActions(container)).toEqual(withPin("Pin"));
+
     // A failure leaves what was there.
     pinAnswer = async () => {
       throw new OpenGeniApiError(500, "");

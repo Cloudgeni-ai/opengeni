@@ -168,7 +168,8 @@ function AppsPage({
     invalidateArtifactCatalog,
   );
   const canCreate = hasWorkspacePermission(context.accessContext, workspaceId, "sessions:create");
-  useAppPinChanges(workspaceId, async () => {
+  useAppPinChanges(workspaceId, async (change) => {
+    catalog.showAppPin(change.appId, change.pinned);
     invalidateAfterMutation();
     await catalog.refresh();
   });

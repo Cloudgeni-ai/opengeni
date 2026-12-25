@@ -110,6 +110,30 @@ test("a returning library reloads retained pages even with a fresh partial viewe
   }
 });
 
+test("an app's saved pin shows at once and stays when the refresh fails", async () => {
+  requests = [];
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<Probe workspaceId="pin-shown" />));
+    const apps = [
+      { ...item("Mine"), pinned: false },
+      { ...item("Other"), pinned: false },
+    ];
+    await act(async () => requests[0]!.resolve({ items: apps, nextCursor: null }));
+    const pins = () => catalog.items.map((entry) => entry.pinned);
+    await act(async () => catalog.showAppPin("Mine", true));
+    expect(pins()).toEqual([true, false]);
+    await act(async () => void catalog.refresh());
+    await act(async () => requests[1]!.reject(new TypeError("Failed to fetch")));
+    expect(pins()).toEqual([true, false]);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 test("mutation refresh can be awaited while retry remains a non-blocking event handler", async () => {
   requests = [];
   const container = document.createElement("div");
