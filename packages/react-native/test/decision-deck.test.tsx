@@ -447,6 +447,18 @@ let focused: boolean;
 /** Whether the app has a web view for the agent's own HTML. */
 let drawsHtml: boolean;
 let store: DecisionStackStore;
+/** Whether the person has allowed what an answer needs; null in an app that asks for nothing. */
+let allowed: boolean | null;
+/** The question on screen: what each press waits for. */
+const asked: ((allows: boolean) => void)[] = [];
+const answerAsked = async (allows: boolean) => {
+  expect(asked.length).toBeGreaterThan(0);
+  allowed = allows;
+  await actRun(() => {
+    for (const tell of asked.splice(0)) tell(allows);
+  });
+  await flush(1);
+};
 /** What was said, written down on the card on screen. */
 let writtenDown: (text: string) => void;
 let storage: Map<string, string>;
@@ -475,8 +487,13 @@ function Deck() {
     },
     focused,
     ...(drawsHtml ? { renderHtml: renderDecisionCardHtml } : {}),
+    ...(allowed === null ? {} : { permission: PERMISSION }),
   } as never);
 }
+const PERMISSION = {
+  missing: () => allowed === false,
+  ask: () => new Promise<boolean>((resolve) => void asked.push(resolve)),
+};
 async function open(
   scenario?: Parameters<typeof createDecisionCardsFixture>[0]["scenario"],
   prepare?: (client: typeof fixture.client) => void,
@@ -574,6 +591,8 @@ beforeEach(() => {
   voice = {};
   focused = true;
   drawsHtml = true;
+  allowed = null;
+  asked.length = 0;
   pages.clear();
   opened.length = 0;
   links.length = 0;
@@ -2103,5 +2122,181 @@ describe("a card whose middle the agent drew, on a phone", () => {
     await open("drawn");
     expect(topCard().textContent).toContain("Invite these customers");
     expect(page().html).toContain('name="deposit"');
+  });
+});
+
+describe("an answer the person has to allow something for first, on a phone", () => {
+  const RENEW = "Renew nordfjell.com for two years instead of one?";
+  /** Nothing has left: no answer, no time to undo, and the same card. */
+  const stands = (title: string) => {
+    expect(topCard().textContent).toContain(title);
+    expect(store.getSnapshot().unsent.size).toBe(0);
+    expect(button("Undo")).toBeUndefined();
+    expect(fixture.answers).toEqual([]);
+    expect(fixture.chatAnswers).toEqual([]);
+  };
+  beforeEach(() => {
+    allowed = false;
+  });
+
+  test("a button waits for them, then answers by itself, with the time to undo", async () => {
+    await open();
+    await tap("Merge");
+    await flush(20_000);
+    stands(MERGE);
+    expect(announced).toEqual([]);
+    await answerAsked(true);
+    expect(topCard().textContent).toContain(USAGE);
+    expect(announced).toEqual(["You: Merge"]);
+    expect(button("Undo")).toBeDefined();
+    expect(fixture.answers).toEqual([]);
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([{ answer: "yes" }]);
+    // Allowed once is allowed: the next one goes at once.
+    await tap("Later");
+    await tap("Close");
+    expect(await drag(-120)).toBe(true);
+    expect(asked).toEqual([]);
+    expect(topCard().textContent).not.toContain(USAGE);
+  });
+
+  test("a swipe puts the card back until they allow it, and a no is theirs too", async () => {
+    await open();
+    expect(await drag(-120)).toBe(true);
+    stands(MERGE);
+    await answerAsked(false);
+    await flush(6_000);
+    stands(MERGE);
+    expect(await drag(-120)).toBe(true);
+    await answerAsked(true);
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([{ answer: "no" }]);
+    expect(topCard().textContent).toContain(USAGE);
+  });
+
+  test("Not now keeps the words and the choice", async () => {
+    await open();
+    await tap("Say what you want");
+    await actRun(() => typed!("Merge it, but tell support first"));
+    await tap("Send");
+    await answerAsked(false);
+    await flush(6_000);
+    stands(MERGE);
+    expect(mounted.container.querySelector("textarea")!.value).toBe(
+      "Merge it, but tell support first",
+    );
+    await tap("Send");
+    await answerAsked(true);
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([
+      { answer: "words", text: "Merge it, but tell support first" },
+    ]);
+  });
+
+  test("of two presses while they are asked, only the last one counts", async () => {
+    await open();
+    await tap("Merge");
+    await tapNow("Don't merge");
+    expect(asked).toHaveLength(2);
+    await answerAsked(true);
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([{ answer: "no" }]);
+  });
+
+  test("a card the agent changed meanwhile isn't answered", async () => {
+    await open();
+    await tap("Merge");
+    await change("merge", { title: DELETE });
+    await answerAsked(true);
+    await flush(6_000);
+    expect(fixture.answers).toEqual([]);
+    expect(text()).toContain(LOST);
+    expect(topCard().textContent).toContain(DELETE);
+  });
+
+  test("Later asks for nothing", async () => {
+    await open();
+    await tap("Later");
+    await actRun(() =>
+      buttons()
+        .find((each) => each.textContent?.startsWith("In a week"))!
+        .click(),
+    );
+    expect(asked).toEqual([]);
+    expect(topCard().textContent).toContain(USAGE);
+  });
+
+  test("a question keeps what is picked, and its chat gets it once allowed", async () => {
+    await open("question");
+    await tap("The small one");
+    await tap("Send answer");
+    await answerAsked(false);
+    await flush(6_000);
+    stands(SERVER);
+    expect(text()).not.toContain("Couldn't");
+    expect(button("The small one")!.dataset.checked).toBe("");
+    await tap("Send answer");
+    await answerAsked(true);
+    await flush(6_000);
+    expect(fixture.chatAnswers).toMatchObject([{ outcome: "answered" }]);
+  });
+
+  test("an email keeps the person's version, and that is what goes out once allowed", async () => {
+    await openApproval();
+    await tap("Edit");
+    await actRun(() => typed!("Hi Ida,\n\nThree months, please."));
+    await tap(APPROVE);
+    await answerAsked(false);
+    await flush(6_000);
+    stands("Three months, please.");
+    // Nothing failed, so nothing says so.
+    expect(button("Try again")).toBeUndefined();
+    await tap(APPROVE);
+    await answerAsked(true);
+    await flush(6_000);
+    expect(fixture.chatAnswers).toMatchObject([
+      {
+        decision: "approve",
+        edits: { fields: { body: [{ text: "Hi Ida,\n\nThree months, please." }] } },
+      },
+    ]);
+  });
+
+  test("taking an answer back from the list waits for them, with the list put away", async () => {
+    await open("answered-for-you");
+    const list = "8 cards are waiting. Show all cards";
+    await tap(list);
+    await tap(`Take back, ${RENEW}`);
+    expect(mounted.container.querySelector("[data-sheet]")).toBeNull();
+    // Not while the list is still on its way out.
+    expect(asked).toEqual([]);
+    await flush(500);
+    await answerAsked(false);
+    await flush(600);
+    expect(store.getSnapshot().forYou).toHaveLength(2);
+    expect(topCard().textContent).not.toContain(RENEW);
+    await tap(list);
+    await tap(`Take back, ${RENEW}`);
+    await flush(500);
+    await answerAsked(true);
+    await flush(600);
+    expect(topCard().textContent).toContain(RENEW);
+    expect(store.getSnapshot().forYou.map((each) => each.id)).toEqual(["lunch"]);
+  });
+
+  test("the line about an answer given for them can be pressed again after Not now", async () => {
+    await open("one");
+    fixture.answerForThem("merge");
+    await actRun(() => void store.refresh());
+    await flush(DECISION_CARD_IN_PLACE_MS + 300);
+    await tap("Take back");
+    expect(button("Take back")!.disabled).toBe(true);
+    await answerAsked(false);
+    expect(button("Take back")!.disabled).toBe(false);
+    expect(text()).not.toContain("Couldn't take it back");
+    await tap("Take back");
+    await answerAsked(true);
+    await flush(600);
+    expect(topCard().textContent).toContain(MERGE);
   });
 });

@@ -226,6 +226,7 @@ function WaitingApprovals({
     if (!version.ok) showToolReviewProblem(id, version.problem);
     return version;
   };
+  /** Whether it was sent; null when the person chose not to go on after all. */
   const decide = async (
     id: string,
     decision: "approve" | "reject",
@@ -233,7 +234,7 @@ function WaitingApprovals({
     key = id,
     access?: AccessFirst & { approval: PendingApproval },
     edits?: ToolReviewEdits,
-  ): Promise<boolean> => {
+  ): Promise<boolean | null> => {
     // Declining while the provider's page is open ends that wait.
     if (decision === "reject" && consentRef.current?.key === key) {
       consentRef.current.controller.abort();
@@ -286,11 +287,12 @@ function WaitingApprovals({
         };
         setAllowedCount((count) => count + 1);
       }
-      await (edits
+      const given = await (edits
         ? onApproveEdited!(id, edits)
         : answer
           ? onDecide(id, decision, answer)
           : onDecide(id, decision));
+      if (given === false) return null;
       settleToolReviewDraft(id);
       if (mounted.current) setSettled((current) => ({ ...current, [key]: decision }));
       return true;
@@ -389,6 +391,7 @@ function WaitingApprovals({
           undefined,
           version.edits ?? undefined,
         ));
+      if (sent === null) break;
       if (!sent) failed.push(current.id);
     }
     bulkRef.current = false;

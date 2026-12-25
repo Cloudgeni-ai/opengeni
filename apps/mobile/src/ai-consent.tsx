@@ -63,14 +63,14 @@ export function AiConsentLabGate({ gate, children }: { gate: AiConsentGate; chil
 
 /**
  * A conversation whose Send, Steer, alternate Send and answers to the agent's
- * questions wait for the person's permission first. Not now sends nothing
- * and leaves the draft (or the answer) where it was.
+ * questions and approvals wait for the person's permission first. Not now sends
+ * nothing and leaves the draft (or the answer) where it was.
  */
 export function useAiConsentGatedSession<
-  T extends Pick<OpenGeniNativeSessionController, "composer" | "humanInput">,
+  T extends Pick<OpenGeniNativeSessionController, "composer" | "control" | "humanInput">,
 >(controller: T): T {
   const gate = useAiConsent();
-  const { composer, humanInput } = controller;
+  const { composer, control, humanInput } = controller;
   const gatedComposer = useMemo(() => {
     const { send, steer, sendAlternate } = composer;
     // Forward every argument, so a send's own options (its model context) survive the gate.
@@ -98,9 +98,25 @@ export function useAiConsentGatedSession<
     };
     return gated;
   }, [gate, humanInput]);
+  const gatedControl = useMemo(() => {
+    const { approve, reject } = control;
+    const gated: typeof control = {
+      ...control,
+      approve: async (...args: Parameters<typeof approve>) =>
+        (await gate.ensure()) ? await approve(...args) : null,
+      reject: async (...args: Parameters<typeof reject>) =>
+        (await gate.ensure()) ? await reject(...args) : null,
+    };
+    return gated;
+  }, [control, gate]);
   return useMemo(
-    () => ({ ...controller, composer: gatedComposer, humanInput: gatedHumanInput }),
-    [controller, gatedComposer, gatedHumanInput],
+    () => ({
+      ...controller,
+      composer: gatedComposer,
+      control: gatedControl,
+      humanInput: gatedHumanInput,
+    }),
+    [controller, gatedComposer, gatedControl, gatedHumanInput],
   );
 }
 

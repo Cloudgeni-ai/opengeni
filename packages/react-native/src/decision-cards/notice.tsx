@@ -190,7 +190,10 @@ function Close({ onClose }: { onClose: () => void }) {
 export function NoticeLine(props: {
   notice: DecisionCardNotice;
   onClose: () => void;
-  /** Take back what an agent answered for the person; rejects when it couldn't. */
+  /**
+   * Take back what an agent answered for the person; rejects when it couldn't.
+   * Another line, or none, stands here once it was; the same one if they chose not to.
+   */
   onTakeBack: (card: DecisionCard) => Promise<void>;
 }) {
   const t = useOpenGeniText();
@@ -213,10 +216,13 @@ export function NoticeLine(props: {
   }, [failed, onClose, props.notice.kind, taking, title, words]);
   const takeBack = () => {
     setTaking(true);
-    props.onTakeBack(props.notice.card).catch((error: unknown) => {
-      setTaking(false);
-      setFailed(decisionCardCouldntWords("take_back", error, t));
-    });
+    props.onTakeBack(props.notice.card).then(
+      () => setTaking(false),
+      (error: unknown) => {
+        setTaking(false);
+        setFailed(decisionCardCouldntWords("take_back", error, t));
+      },
+    );
   };
   return (
     <View style={{ ...lineStyle(theme), paddingLeft: 12 }}>
