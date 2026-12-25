@@ -28,7 +28,8 @@ updates:
   # those a minor is such an upgrade too.
   # The app gets no React or React Native updates at all, because its SDK pins most
   # of them to one exact version. When an update moves expo, run
-  # `bunx expo install --check` in apps/mobile to see if a pin moved too.
+  # `bunx expo install --check` in apps/mobile to see if a pin moved too. It always
+  # lists react-native-keyboard-controller and typescript, which already differ.
   # react-native-webrtc and react-native-markdown-display are outside the SDK, so
   # check them by hand. Ignore by update type only, which never holds back
   # security fixes.
