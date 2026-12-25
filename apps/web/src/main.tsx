@@ -87,7 +87,9 @@ installGlobalClientErrorReporting({ target: window, routePattern: appRoutePatter
 setAnalyticsConsentDecisionSender(beaconSender(`${apiBaseUrl}${ANALYTICS_CONSENT_PATH}`));
 // A load the browser cut off because the page is leaving is not a failure.
 // First, so no listener below reports it or reloads over the navigation.
-setDocumentLeaving(installLeavingPreloadErrorFilter({ target: window }).leaving);
+setDocumentLeaving(
+  installLeavingPreloadErrorFilter({ target: window, navigation: window.navigation }).leaving,
+);
 // A failed idle page warm-up is not the person's request: no report, no reload.
 installWarmupPreloadErrorFilter({ target: window, hold: holdDuringPageWarmup });
 // Before the recovery listener, so the report is sent before a reload starts.

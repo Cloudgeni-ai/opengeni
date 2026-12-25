@@ -124,7 +124,16 @@ fn io(path: &Path, error: std::io::Error) -> UpdateError {
 /// The advisory lock every update and cleanup of one installed app holds.
 /// Updaters since whole-app updates began use this same file.
 pub(crate) struct UpdateLock {
-    _fd: OwnedFd,
+    fd: OwnedFd,
+}
+
+impl Drop for UpdateLock {
+    /// Closing `fd` alone is not enough: a process another thread is starting
+    /// holds a copy of it until it execs, and the lock lasts as long as any
+    /// copy. Unlocking releases it for all of them.
+    fn drop(&mut self) {
+        let _ = flock(&self.fd, FlockOperation::Unlock);
+    }
 }
 
 /// Takes the app's update lock, or `None` while another process (or another
@@ -147,7 +156,7 @@ pub(crate) fn try_lock(app: &Path) -> UpdateResult<Option<UpdateLock>> {
     )
     .map_err(|error| io(&lock_path, error.into()))?;
     match flock(&fd, FlockOperation::NonBlockingLockExclusive) {
-        Ok(()) => Ok(Some(UpdateLock { _fd: fd })),
+        Ok(()) => Ok(Some(UpdateLock { fd })),
         Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
         Err(error) => Err(io(&lock_path, error.into())),
     }
@@ -906,6 +915,21 @@ mod tests {
         assert!(error.to_string().contains("already running"), "{error}");
         drop(held);
         assert!(try_lock(&install.app).unwrap().is_some());
+    }
+
+    #[test]
+    fn dropping_the_update_lock_frees_it_while_a_copied_descriptor_is_open() {
+        let install = install("1.0.0");
+        let held = try_lock(&install.app).unwrap().expect("free");
+        // What a process that is just being started holds until it execs.
+        let copy = held.fd.try_clone().unwrap();
+        assert!(try_lock(&install.app).unwrap().is_none());
+        drop(held);
+        let next = try_lock(&install.app).unwrap().expect("free again");
+        // Closing the copy later must not release the next holder's lock.
+        drop(copy);
+        assert!(try_lock(&install.app).unwrap().is_none());
+        drop(next);
     }
 
     #[test]

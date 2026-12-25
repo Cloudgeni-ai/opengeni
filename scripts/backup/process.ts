@@ -13,31 +13,73 @@ export type Command = {
    */
   input?: Buffer;
   /**
-   * In a pipeline: the next command may stop reading once it has what it needs,
-   * so this command ending on a closed output is not a failure. The next
-   * command's own exit status still decides the result.
+   * Makes the command's own error message safe to report; without this, its
+   * failure reports only the exit status.
    */
-  outputMayClose?: boolean;
+  redact?: (message: string) => string;
 };
 export class CommandError extends Error {
   constructor(
     readonly binary: string,
     readonly exitCode: number | null,
     readonly signal: string | null,
+    message = "",
   ) {
-    super(`${binary} failed (${exitCode ?? signal})`);
+    super(`${binary} failed (${exitCode ?? signal})${message && `: ${message}`}`);
   }
 }
 
 // Tool diagnostics can include connection details, so stderr is dropped and
-// failures report only the binary and status. Operators can opt in.
-const stderr = () => (process.env.OPENGENI_BACKUP_DIAGNOSTICS === "1" ? "inherit" : "ignore");
+// failures report only the binary and status, unless the command can redact its
+// own message. Operators can opt in to all of it.
+function stderr(command: Command): "inherit" | "pipe" | "ignore" {
+  if (process.env.OPENGENI_BACKUP_DIAGNOSTICS === "1") return "inherit";
+  return command.redact ? "pipe" : "ignore";
+}
 
 function start(command: Command): ChildProcess {
   return spawn(command.binary, command.args, {
     env: command.env ?? process.env,
-    stdio: ["pipe", "pipe", stderr()],
+    stdio: ["pipe", "pipe", stderr(command)],
   });
+}
+/** Error output kept to redact, and how much of its end is reported. */
+const MESSAGE_BUFFER = 64 * 1024;
+const MESSAGE_LIMIT = 2000;
+/** How long a failed command's last error output is waited for. */
+const MESSAGE_WAIT = 1000;
+/** Keep the end of a command's error output; resolves to a message that is safe to report. */
+function diagnostics(child: ChildProcess, command: Command): () => Promise<string> {
+  const output = child.stderr;
+  const { redact } = command;
+  if (!output || !redact) return async () => "";
+  let kept: Buffer = Buffer.alloc(0);
+  let cut = false;
+  output.on("data", (chunk: Buffer) => {
+    kept = Buffer.concat([kept, chunk]);
+    if (kept.length > MESSAGE_BUFFER) {
+      kept = kept.subarray(-MESSAGE_BUFFER);
+      cut = true;
+    }
+  });
+  const ended = finished(output).catch(() => undefined);
+  return async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      ended,
+      new Promise<void>((resolve) => (timer = setTimeout(resolve, MESSAGE_WAIT))),
+    ]);
+    clearTimeout(timer);
+    let text = kept.toString("utf8");
+    // A line cut in half could hold part of a secret, which would not be recognized.
+    if (cut) text = text.includes("\n") ? text.slice(text.indexOf("\n") + 1) : "";
+    return redact(text)
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .join("; ")
+      .slice(-MESSAGE_LIMIT);
+  };
 }
 /** Send a command its input and close it; a command that exits early fails on its status. */
 function send(child: ChildProcess, command: Command): void {
@@ -45,11 +87,14 @@ function send(child: ChildProcess, command: Command): void {
   child.stdin!.end(command.input);
 }
 function exited(child: ChildProcess, command: Command): Promise<void> {
+  const message = diagnostics(child, command);
   return new Promise<void>((resolve, reject) => {
     child.on("error", () => reject(Error(`Unable to start ${command.binary}`)));
-    child.on("exit", (code, signal) =>
-      code === 0 ? resolve() : reject(new CommandError(command.binary, code, signal)),
-    );
+    child.on("exit", (code, signal) => {
+      if (code === 0) resolve();
+      else
+        void message().then((text) => reject(new CommandError(command.binary, code, signal, text)));
+    });
   });
 }
 /** Output kept in memory by default; larger output fails the command group. */
@@ -73,14 +118,20 @@ function collector(limit = OUTPUT_LIMIT): { sink: Writable; text: () => string }
     text: () => Buffer.concat(chunks, size).toString("utf8"),
   };
 }
+/**
+ * Wait for a command group. The first failure stops every command and destroys
+ * the in-process `streams`, which would otherwise wait for an end that never
+ * comes; a failed writer's readers are not told its output ended (see
+ * `distribute`), so the first failure is the cause and is what is thrown.
+ */
 async function settle(
   children: ChildProcess[],
   work: Promise<unknown>[],
-  cleanup: () => void = () => undefined,
+  streams: (Readable | Writable)[] = [],
 ): Promise<void> {
   const terminate = () => {
     for (const child of children) child.kill("SIGTERM");
-    cleanup();
+    for (const stream of streams) if (stream instanceof Readable) stream.destroy();
   };
   process.once("SIGTERM", terminate);
   process.once("SIGINT", terminate);
@@ -88,6 +139,8 @@ async function settle(
     await Promise.all(work);
   } catch (error) {
     terminate();
+    for (const stream of streams) stream.destroy();
+    for (const child of children) child.stdout?.destroy();
     await Promise.allSettled(work);
     throw error;
   } finally {
@@ -98,13 +151,21 @@ async function settle(
 
 /**
  * Copy one process's output into the inputs of others; backpressure follows
- * the slowest reader. Exit codes decide success: a reader may exit as soon as
- * it has parsed what it needs (pg_restore stops after the last archive block),
- * so a closed input only stops copying to that reader. When every reader has
- * left while the writer still has data, the writer's output is closed, so it
- * fails on its next write instead of blocking.
+ * the slowest reader. A reader may exit as soon as it has parsed what it needs
+ * (pg_restore stops once it has written its sections), so a closed input only
+ * stops copying to that reader. The writer's output is always read to its end,
+ * so it never fails because its readers left, and any failure of it counts.
+ *
+ * `written` settles with the writer's exit. The last bytes and the end of the
+ * input reach the readers only once the writer has succeeded: a reader cannot
+ * take a failed writer's output for a complete one.
  */
-async function distribute(from: Readable, to: Writable[], end = true): Promise<void> {
+async function distribute(
+  from: Readable,
+  to: Writable[],
+  written: Promise<unknown>,
+  end = true,
+): Promise<void> {
   for (const reader of to) reader.on("error", () => undefined);
   const open = () => to.filter((reader) => !reader.destroyed && !reader.writableEnded);
   const drained = (reader: Writable) =>
@@ -115,20 +176,22 @@ async function distribute(from: Readable, to: Writable[], end = true): Promise<v
       };
       for (const event of ["drain", "close", "error"]) reader.on(event, done);
     });
+  const deliver = async (chunk: Buffer) => {
+    await Promise.all(open().map((reader) => (reader.write(chunk) ? undefined : drained(reader))));
+  };
+  let held: Buffer | undefined;
   try {
     for await (const chunk of from) {
-      const readers = open();
-      if (readers.length === 0) {
-        from.destroy();
-        return;
-      }
-      await Promise.all(
-        readers.map((reader) => (reader.write(chunk) ? undefined : drained(reader))),
-      );
+      if (held) await deliver(held);
+      held = chunk as Buffer;
     }
-  } catch {
-    // The writer's exit status reports a failed read.
+  } catch (error) {
+    // The writer's own failure explains a failed read.
+    await written;
+    throw error;
   }
+  await written;
+  if (held) await deliver(held);
   if (end) for (const reader of open()) reader.end();
 }
 
@@ -149,9 +212,9 @@ export async function run(
   const pumps: Promise<void>[] = [];
   send(children[0]!, commands[0]!);
   for (let i = 0; i < children.length - 1; i++)
-    pumps.push(distribute(children[i]!.stdout!, [children[i + 1]!.stdin!]));
-  pumps.push(pipeline(children.at(-1)!.stdout!, sink));
-  await settle(children, [...exits, ...pumps]);
+    pumps.push(distribute(children[i]!.stdout!, [children[i + 1]!.stdin!], exits[i]!));
+  pumps.push(finished(sink), distribute(children.at(-1)!.stdout!, [sink], exits.at(-1)!));
+  await settle(children, [...exits, ...pumps], [sink]);
   return collected.text();
 }
 
@@ -173,16 +236,18 @@ export async function fanout(
   const stream = producer ? producer.stdout! : (source as Readable);
   const children = consumers.map(start);
   const outputs = consumers.map(() => collector());
+  const written = producer ? exited(producer, source as Command) : finished(stream);
   const work: Promise<unknown>[] = [
-    producer ? exited(producer, source as Command) : finished(stream),
+    written,
     ...children.map((child, i) => exited(child, consumers[i]!)),
     ...children.map((child, i) => pipeline(child.stdout!, outputs[i]!.sink)),
     ...checks.map((check) => finished(check)),
-    distribute(stream, [...children.map((child) => child.stdin!), ...checks]),
+    distribute(stream, [...children.map((child) => child.stdin!), ...checks], written),
   ];
-  await settle(producer ? [producer, ...children] : children, work, () => {
-    if (!producer) stream.destroy();
-  });
+  await settle(producer ? [producer, ...children] : children, work, [
+    ...(producer ? [] : [stream]),
+    ...checks,
+  ]);
   return outputs.map((output) => output.text());
 }
 
@@ -301,38 +366,40 @@ export function ordered(parts: (Command | Buffer)[], window: number, limit: numb
 
 /**
  * Feed the outputs of several pipelines, one after another, into one consumer's
- * input, then close it. Any failed process fails the whole group.
+ * input, then close it; a Buffer part is literal bytes. Any failed process fails
+ * the whole group, and nothing after its output reaches the consumer.
  */
-export async function concatenate(parts: Command[][], consumer: Command): Promise<void> {
+export async function concatenate(parts: (Command[] | Buffer)[], consumer: Command): Promise<void> {
   const sink = start(consumer);
   const all: ChildProcess[] = [sink];
+  const consumed = exited(sink, consumer);
   const work: Promise<unknown>[] = [
-    exited(sink, consumer),
+    consumed,
     pipeline(sink.stdout!, new Writable({ write: (_chunk, _encoding, callback) => callback() })),
   ];
+  sink.stdin!.on("error", () => undefined);
   const feed = (async () => {
     for (const part of parts) {
-      if (part.length === 0) throw Error("Empty process pipeline");
-      const children = part.map(start);
-      all.push(...children);
-      send(children[0]!, part[0]!);
-      const steps: Promise<unknown>[] = children.map((child, i) =>
-        exited(child, part[i]!).catch((error: unknown) => {
-          if (
-            part[i]!.outputMayClose &&
-            i < children.length - 1 &&
-            error instanceof CommandError &&
-            error.signal === "SIGPIPE"
-          )
-            return;
-          throw error;
-        }),
-      );
-      for (let i = 0; i < children.length - 1; i++)
-        steps.push(distribute(children[i]!.stdout!, [children[i + 1]!.stdin!]));
-      steps.push(distribute(children.at(-1)!.stdout!, [sink.stdin!], false));
-      await Promise.all(steps);
-      if (sink.stdin!.destroyed) throw new CommandError(consumer.binary, null, "input closed");
+      if (Buffer.isBuffer(part)) sink.stdin!.write(part);
+      else {
+        if (part.length === 0) throw Error("Empty process pipeline");
+        const children = part.map(start);
+        all.push(...children);
+        send(children[0]!, part[0]!);
+        const exits = children.map((child, i) => exited(child, part[i]!));
+        await Promise.all([
+          ...exits,
+          ...children.map((child, i) =>
+            i < children.length - 1
+              ? distribute(child.stdout!, [children[i + 1]!.stdin!], exits[i]!)
+              : distribute(child.stdout!, [sink.stdin!], exits[i]!, false),
+          ),
+        ]);
+      }
+      if (sink.stdin!.destroyed) {
+        await consumed;
+        throw new CommandError(consumer.binary, null, "input closed");
+      }
     }
     sink.stdin!.end();
   })();

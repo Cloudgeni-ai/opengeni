@@ -16,6 +16,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../../../../ui/dropdown-menu";
+import { OwnDescription } from "../../../../lib/own-description";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../../ui/tooltip";
 import type { RailSession as Session } from "../../../lib/session-list-entry";
 import {
@@ -141,7 +142,11 @@ export function SessionGroup(props: {
         }
       : undefined;
   const sectionToggle = (
-    <ShowLessContextMenu onShowLess={showLess} disabled={showLessDisabled}>
+    <ShowLessContextMenu
+      onShowLess={showLess}
+      disabled={showLessDisabled}
+      aria-describedby={projectDescription ? projectDescriptionId : undefined}
+    >
       <button
         id={sectionId}
         type="button"
@@ -150,7 +155,6 @@ export function SessionGroup(props: {
         onClick={props.onToggleSection}
         // A described project explains itself in a tooltip instead.
         title={projectDescription ? undefined : `${summary.label} · ${summary.total} total`}
-        aria-describedby={projectDescription ? projectDescriptionId : undefined}
         className="flex h-full min-w-0 flex-1 items-center gap-1.5 py-1 pl-1.5 text-left text-sm font-normal text-og-fg"
       >
         <span className="flex w-4 shrink-0 items-center">
@@ -254,7 +258,9 @@ export function SessionGroup(props: {
         >
           {projectDescription ? (
             <Tooltip delayDuration={400}>
-              <TooltipTrigger asChild>{sectionToggle}</TooltipTrigger>
+              <TooltipTrigger asChild>
+                <OwnDescription>{sectionToggle}</OwnDescription>
+              </TooltipTrigger>
               <TooltipContent side="right" className="max-w-72 whitespace-pre-line text-pretty">
                 {projectDescription}
               </TooltipContent>

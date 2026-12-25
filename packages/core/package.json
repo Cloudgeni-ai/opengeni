@@ -78,7 +78,7 @@
     "@opengeni/vaults": "workspace:*",
     "@opengeni/xai-subscription": "workspace:*",
     "hono": "^4.13.17",
-    "zod": "^4.2.1"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "better-auth": "^1.7.16",

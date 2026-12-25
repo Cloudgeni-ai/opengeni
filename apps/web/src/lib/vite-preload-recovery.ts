@@ -38,12 +38,20 @@ export function claimVitePreloadRecovery(
 }
 
 /**
- * How long after `beforeunload` a failed load still counts as the navigation's
+ * How long after the page starts to leave a failed load still counts as the navigation's
  * doing. The browser cuts loads off as the navigation starts, so this only
  * covers a busy main thread; a navigation that ends up staying (a download)
  * gets the usual recovery back soon.
  */
 const LEAVING_MS = 2_000;
+
+type LeavingNavigation = Pick<EventTarget, "addEventListener" | "removeEventListener">;
+
+/** Whether a `navigate` event is for another document, not a move inside the app. */
+function leavesDocument(event: Event): boolean {
+  const { destination, downloadRequest } = event as NavigateEvent;
+  return !destination.sameDocument && downloadRequest === null;
+}
 
 /** Put in front of a cut-off load's message; see `markCutOff`. */
 const CUT_OFF_PREFIX = "Cut off while leaving the page: ";
@@ -72,13 +80,20 @@ function markCutOff(error: unknown): void {
  * this one, and from the router's own reload: nothing is reported and the one
  * recovery reload is not spent.
  *
+ * Safari on iOS never sends `beforeunload`, so the page also listens for the
+ * Navigation API's `navigate`, which comes before the cut-off loads fail. On an iOS
+ * too old for that API, the reload can still replace a navigation.
+ *
  * Returns whether the document is leaving, for reports made further on.
  */
 export function installLeavingPreloadErrorFilter({
   target,
+  navigation,
   now = () => performance.now(),
 }: {
   target: PreloadRecoveryTarget;
+  /** `window.navigation`, where the browser has it. */
+  navigation?: LeavingNavigation | undefined;
   now?: () => number;
 }): { leaving: () => boolean; uninstall: () => void } {
   let leftAt: number | null = null;
@@ -91,6 +106,9 @@ export function installLeavingPreloadErrorFilter({
       if (leftAt === Infinity) leftAt = now();
     }, 0);
   };
+  const onNavigate: EventListener = (event) => {
+    if (leavesDocument(event)) onLeave();
+  };
   // Back from the back/forward cache.
   const onShow = () => {
     leftAt = null;
@@ -102,12 +120,14 @@ export function installLeavingPreloadErrorFilter({
     markCutOff((event as Event & { payload?: unknown }).payload);
   };
   target.addEventListener("beforeunload", onLeave);
+  navigation?.addEventListener("navigate", onNavigate);
   target.addEventListener("pageshow", onShow);
   target.addEventListener("vite:preloadError", onPreloadError);
   return {
     leaving,
     uninstall: () => {
       target.removeEventListener("beforeunload", onLeave);
+      navigation?.removeEventListener("navigate", onNavigate);
       target.removeEventListener("pageshow", onShow);
       target.removeEventListener("vite:preloadError", onPreloadError);
     },

@@ -612,6 +612,26 @@ const config = defineConfig({
               priority: 21,
             },
             {
+              // Page tabs: the Console's agent and usage pages and the settings
+              // pages both draw them. Left to entry-aware merging they shared a
+              // chunk with settings code, which those Console pages then
+              // downloaded for nothing.
+              name: "page-tabs",
+              test: /packages[\\/]react[\\/]src[\\/]ui[\\/]line-tabs\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
+              // The workspace's default machine: the new-chat page reads it, and
+              // so do the settings pages. Left to entry-aware merging it shared
+              // a chunk with the settings tabs, keyboard shortcuts and
+              // dictation words, which a new chat then downloaded for nothing.
+              name: "workspace-default-machine",
+              test: /packages[\\/]react[\\/]src[\\/]app[\\/]lib[\\/]workspace-default-machine\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
               // Credit balance events: the chat and the Usage page both listen.
               // Kept apart from the models UI so the chat doesn't load it.
               name: "credit-balance-events",
@@ -846,6 +866,23 @@ const config = defineConfig({
               priority: 20,
             },
             {
+              // Who has access, role pickers and revision history: only
+              // management pages draw them. The chat loads the primitives group
+              // below for its form controls, so these stay out of it.
+              name: "management-access-ui",
+              test: /(?:(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]components|packages[\\/]react[\\/]src)[\\/]ui[\\/](?:access-list|revision-history|role-select)\.tsx)$/,
+              includeDependenciesRecursively: false,
+              priority: 19,
+            },
+            {
+              // Settings page frames, their navigation, secret fields and
+              // destructive confirmations: no chat draws these either.
+              name: "management-page-ui",
+              test: /(?:(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]components|packages[\\/]react[\\/]src)[\\/]ui[\\/](?:content-layout|destructive-confirm|disclosure|flush-form-page|secret-field|settings-nav)\.tsx)$/,
+              includeDependenciesRecursively: false,
+              priority: 19,
+            },
+            {
               // Design-system primitives used only by settings and other lazy
               // management routes. Keep them in one lazy unit so entry-aware
               // merging cannot fold them into chunks a direct session imports.
@@ -856,7 +893,7 @@ const config = defineConfig({
               // rendered by the session retention control, so they stay out of
               // this group; pinning them here loads the whole group with chats.
               name: "management-ui-primitives",
-              test: /(?:(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]components|packages[\\/]react[\\/]src)[\\/]ui[\\/](?:access-list|choice-cards|collapsible|content-layout|copy-field|destructive-confirm|detail-page|detail-sheet|diff-view|disclosure|error-message|field|flush-form-page|form-dialog|list-row|page-actions|page-header|retry-button|revision-history|role-select|secret-field|section|segmented-control|select|select-menu|settings-nav|sheet|status-badge|usage-meter)\.tsx|packages[\\/]react[\\/]src[\\/]lib[\\/]retry-state\.tsx)$/,
+              test: /(?:(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]components|packages[\\/]react[\\/]src)[\\/]ui[\\/](?:choice-cards|collapsible|copy-field|detail-page|detail-sheet|diff-view|error-message|field|form-dialog|list-row|page-actions|page-header|retry-button|section|segmented-control|select|select-menu|sheet|status-badge|usage-meter)\.tsx|packages[\\/]react[\\/]src[\\/]lib[\\/]retry-state\.tsx)$/,
               includeDependenciesRecursively: false,
               priority: 19,
             },

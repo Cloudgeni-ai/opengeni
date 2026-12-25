@@ -10,7 +10,7 @@
     },
     {
       "path": ".github/workflows/agent-release.yml",
-      "sha256": "3cd67a1a863904380fa4a18b00d054815e8ac95ebf58315a710f4f30e38386ce"
+      "sha256": "efa939104b752b63b5959ca0327b7726e163fcd71ac84a328a5661f699a81f09"
     },
     {
       "path": ".github/workflows/agent-windows-arm64.yml",
@@ -22,7 +22,7 @@
     },
     {
       "path": ".github/workflows/backup-image.yml",
-      "sha256": "c2b840b37e99263bd0dd0d0117c8010bad03dcbe3896592cd4b0ca1de14046ba"
+      "sha256": "9beedb791ebf7b71b4bf02ea33dc99b62738dab8d621917b98c4d26c7a432310"
     },
     {
       "path": ".github/workflows/bot-pin-pr-queue.yml",
@@ -491,13 +491,13 @@
       "workflow": ".github/workflows/agent-release.yml",
       "job": "build",
       "step": "macOS assemble + sign + notarize .app bundle (if creds present)",
-      "sha256": "60e1683d8efc64336cd5022f5fba31f2a092f7986d2f1d5f51bd9d029855143e"
+      "sha256": "8edab9f81cd8c1e31897b7c2fd55b47061d06e86e24153c31690d462ff02aa65"
     },
     {
       "workflow": ".github/workflows/agent-release.yml",
       "job": "build",
       "step": "macOS codesign + notarize (if creds present)",
-      "sha256": "ff7d743aa4be6825cb6bea2f83f79be40388cc9826e0ef5200d49e381575060a"
+      "sha256": "6a9fe8ecf256f4c883df31b2ccbc9fa6acfcba43d38f6c237aa0dcbaa42c4351"
     },
     {
       "workflow": ".github/workflows/agent-release.yml",
