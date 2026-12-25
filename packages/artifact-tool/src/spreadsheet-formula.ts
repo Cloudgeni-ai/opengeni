@@ -328,12 +328,12 @@ export function referencesInFormula(formula: string): FormulaReference[] {
   return references;
 }
 
-const ACTIVE_NAME = String.raw`(?:WEBSERVICE|FILTERXML|HYPERLINK|IMAGE|RTD|DDE|DDEINIT|CALL|REGISTER(?:\.ID)?|EXEC|EXECUTE|EVALUATE|INITIATE|SYSTEM|SHELL|RUN|OPEN|FOPEN|FILES|SQL\.REQUEST|CUBE\w*|PY|AI|COPILOT|TRANSLATE|DETECTLANGUAGE|STOCKHISTORY|IMPORT(?:XML|DATA|HTML|FEED|RANGE|CSV|TEXT)|GOOGLEFINANCE|GOOGLETRANSLATE)`;
+const ACTIVE_NAME = String.raw`(?:WEBSERVICE|FILTERXML|HYPERLINK|IMAGE|RTD|DDE|DDEINIT|CALL|REGISTER(?:\.ID)?|EXEC|EXECUTE|EVALUATE|INITIATE|SYSTEM|SHELL|RUN|OPEN|FOPEN|FILES|SQL\.(?:REQUEST|EXEC\.QUERY)|CUBE\w*|PY|AI|COPILOT|TRANSLATE|DETECTLANGUAGE|STOCKHISTORY|IMPORT(?:XML|DATA|HTML|FEED|RANGE|CSV|TEXT)|GOOGLEFINANCE|GOOGLETRANSLATE)`;
 /** A call such as `IMAGE(…)` or `(IMAGE)(…)`. */
 const ACTIVE_CALL = new RegExp(String.raw`(?<![\p{L}\p{N}_])${ACTIVE_NAME}[\s)]*\(`, "iu");
-/** The name alone, unless it is a sheet (`Image!A1`), a column (`AI:AI`) or a LET variable. */
+/** The name alone, unless it is a sheet (`Image!A1`), a column (`AI:AI`, `AI$1`) or a LET variable. */
 const ACTIVE_VALUE = new RegExp(
-  String.raw`(?<![\p{L}\p{N}_$:]|_xlpm\.)${ACTIVE_NAME}(?![\p{L}\p{N}_.!:])`,
+  String.raw`(?<![\p{L}\p{N}_$:]|_xlpm\.)${ACTIVE_NAME}(?![\p{L}\p{N}_.!:$])`,
   "iu",
 );
 /** Where a function can be passed or called by another name, so naming it is enough. */
@@ -353,14 +353,18 @@ const EXTERNAL_REFERENCE =
  * `validateSupportedFormula` rejects.
  */
 export function isActiveFormula(formula: string): boolean {
-  // `'` escapes characters in table references, so there it does not delimit a sheet name.
   const functionValues = FUNCTION_VALUES.test(formula);
-  if (formula.includes("[") && formula.includes("'")) {
+  // Inside a table reference neither `'` nor `"` delimits a name or text, so do not split there.
+  if (/\[[^[\]]*['"]/u.test(formula)) {
     return isActiveFormulaCode(formula, formula, functionValues);
   }
   let active = false;
   forEachFormulaCode(formula, (code) => {
-    active ||= isActiveFormulaCode(code, code.replace(TABLE_COLUMN, "[]"), functionValues);
+    active ||= isActiveFormulaCode(
+      code,
+      blankSheetNames(code).replace(TABLE_COLUMN, "[]"),
+      functionValues,
+    );
   });
   return active;
 }
@@ -368,11 +372,20 @@ export function isActiveFormula(formula: string): boolean {
 function isActiveFormulaCode(code: string, names: string, functionValues: boolean): boolean {
   return (
     code.includes("|") ||
-    /_xll\./iu.test(code) ||
+    /_xll\.|_xldudf_/iu.test(code) ||
+    // An escaped character, which a reader could turn into a letter of a function's name.
+    /_x[0-9a-f]{4}_/iu.test(names) ||
     ACTIVE_CALL.test(names) ||
     (functionValues && ACTIVE_VALUE.test(names)) ||
     EXTERNAL_REFERENCE.test(code) ||
     hasExternalSheetName(code)
+  );
+}
+
+/** Turns `'Open (old)'!A1` into `''!A1`, in one pass however many quotes there are. */
+function blankSheetNames(code: string): string {
+  return code.replace(/'(?:[^']|'')*(?:'(!?)|$)/gu, (quoted, sheet?: string) =>
+    sheet ? "''!" : quoted,
   );
 }
 

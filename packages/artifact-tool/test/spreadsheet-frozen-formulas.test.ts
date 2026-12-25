@@ -184,6 +184,15 @@ describe("formulas an editable workbook cannot hold", () => {
     ]);
   });
 
+  test("leave a saved date empty when it is not one, however long it is", async () => {
+    const cell = (value: string) => `<c r="A1" t="d"><f>TODAY()</f><v>${value}</v></c>`;
+    const imported = await SpreadsheetFile.importXlsx(
+      await xlsx(row(1, cell(`${"T".repeat(900_000)}-`))),
+    );
+    expect(cellsOf(imported).getRange("A1").values).toEqual([[null]]);
+    expect(formulaValuesOnImport(imported)?.empty?.cells).toEqual(["S!A1"]);
+  }, 20_000);
+
   test("join a rich text once, however many cells saved it", async () => {
     const parts = 2_000;
     const cells = 2_000;
@@ -320,6 +329,10 @@ test("tells formulas that reach outside a workbook from other unsupported ones",
     "LET(_xlpm.x,SUM(AI:AI),_xlpm.x+Image!A1)",
     "SUM(Table1[2024]*Sheet1!A1)",
     "PY1+AI20+MEDIAN(A1)",
+    "LET(x,'Open Orders'!A1,x*2)",
+    "XLOOKUP(5,'Run (old)'!A:A,'Run (old)'!A:A)",
+    "'My Sheet'!A1+SUM(T[Open (USD)])",
+    "LET(x,AI$1,x+A1)",
   ]) {
     expect(() => validateSupportedFormula(formula)).toThrow();
     expect([formula, isActiveFormula(formula)]).toEqual([formula, false]);
@@ -334,6 +347,13 @@ test("tells formulas that reach outside a workbook from other unsupported ones",
     "'\\\\server\\share\\[Book.xlsx]S'!A1",
     "cmd|' /c calc'!A1",
     'webservice ("x")',
+    "LET(x,'Open Orders'!A1,WEBSERVICE(x))",
+    "LET(f,WEBSERVICE,f('Open Orders'!A1))",
+    "'a'&WEBSERVICE(A1)&'b'!A1",
+    'SUM(T[a"b])&WEBSERVICE("x")',
+    '_x0057_EBSERVICE("x")',
+    '_xldudf_Addin("x")',
+    'SQL.EXEC.QUERY("a","b")',
     '_xlfn.WEBSERVICE("x")',
     '_xlfn.IMAGE("x")',
     'HYPERLINK("x","y")',

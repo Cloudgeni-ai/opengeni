@@ -492,6 +492,8 @@ export function inspectXml(
 /** A saved ISO 8601 date, which is in no time zone unless it names one. */
 function isoDate(text: string): Date {
   const value = text.trim();
+  // Longer than any ISO date, so not worth searching.
+  if (value.length > 64) return new Date(Number.NaN);
   return new Date(/T[^Z+-]*$/iu.test(value) ? `${value}Z` : value);
 }
 
