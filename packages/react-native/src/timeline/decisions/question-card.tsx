@@ -639,6 +639,43 @@ function confirmDecision(questions: readonly HumanInputQuestion[]): {
   };
 }
 
+/** What a choice comes to, such as the text it would send. */
+function OptionPreview({ text, whole }: { text: string; whole: boolean }) {
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  const box: ViewStyle = {
+    marginTop: 6,
+    borderRadius: theme.radius.md,
+    backgroundColor: withAlpha(c.fg, 0.04),
+  };
+  const inside: ViewStyle = { paddingHorizontal: 10, paddingVertical: 8 };
+  const words = (
+    <Text
+      style={{
+        ...fontStyle(theme, 400, "mono"),
+        fontSize: theme.size.sm,
+        lineHeight: 18,
+        color: c.fg,
+      }}
+    >
+      {text}
+    </Text>
+  );
+  // A decision card scrolls by itself, and picking the choice may send this
+  // very text: all of it stands there.
+  return whole ? (
+    <View style={[box, inside]}>{words}</View>
+  ) : (
+    <ScrollView
+      nestedScrollEnabled
+      style={[box, { maxHeight: 160 }]}
+      contentContainerStyle={inside}
+    >
+      {words}
+    </ScrollView>
+  );
+}
+
 function QuestionControls({
   question,
   draft,
@@ -658,6 +695,7 @@ function QuestionControls({
   /** A control that replaces the built-in ones (the secret field). */
   children?: ReactNode;
 }) {
+  const framed = useDecisionFrame() !== null;
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const textFieldColors = useTextFieldSelectionColors();
@@ -783,29 +821,7 @@ function QuestionControls({
                   {option.description ? (
                     <QuestionText text={option.description} tone="muted" style={secondary} />
                   ) : null}
-                  {option.preview ? (
-                    <ScrollView
-                      nestedScrollEnabled
-                      style={{
-                        marginTop: 6,
-                        maxHeight: 160,
-                        borderRadius: theme.radius.md,
-                        backgroundColor: withAlpha(c.fg, 0.04),
-                      }}
-                      contentContainerStyle={{ paddingHorizontal: 10, paddingVertical: 8 }}
-                    >
-                      <Text
-                        style={{
-                          ...fontStyle(theme, 400, "mono"),
-                          fontSize: theme.size.sm,
-                          lineHeight: 18,
-                          color: c.fg,
-                        }}
-                      >
-                        {option.preview}
-                      </Text>
-                    </ScrollView>
-                  ) : null}
+                  {option.preview ? <OptionPreview text={option.preview} whole={framed} /> : null}
                 </View>
               </Pressable>
             );

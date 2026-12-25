@@ -40,6 +40,8 @@ export const DECISION_CARDS_FIXTURE_SCENARIOS = [
   "everything",
   "question",
   "confirm",
+  // Three whole texts to choose between, more than the card can show at once.
+  "texts",
   "questions",
   "secret",
   "approval",
@@ -314,6 +316,9 @@ const ask = (over: Partial<HumanInputQuestion> & Pick<HumanInputQuestion, "id" |
   ...over,
 });
 
+const letter = (...body: string[]) =>
+  ["Hi,", "", ...body, "", "See you soon,", "The board"].join("\n");
+
 /** The questions behind the cards that are requests, by the card's id. */
 const QUESTIONS: Record<string, { questions: HumanInputQuestion[]; allowSkip?: boolean }> = {
   question: {
@@ -344,6 +349,44 @@ const QUESTIONS: Record<string, { questions: HumanInputQuestion[]; allowSkip?: b
         options: [
           { id: "yes", label: "Restart now" },
           { id: "no", label: "Not now" },
+        ],
+      }),
+    ],
+  },
+  texts: {
+    questions: [
+      ask({
+        id: "text",
+        prompt: "Which text should go to the members?",
+        helpText: "I send the one you pick to all 214 of them.",
+        options: [
+          {
+            id: "short",
+            label: "Short and plain",
+            recommended: true,
+            preview: letter("The hall is closed from 4 to 8 January while the floor is laid."),
+          },
+          {
+            id: "warm",
+            label: "Warm",
+            preview: letter(
+              "We finally get the new floor! It means that the hall has to stay closed from 4 to 8 January, and we can't wait to show it to you.",
+            ),
+          },
+          {
+            id: "full",
+            label: "With all the details",
+            description: "Says where each group trains while the hall is closed",
+            preview: letter(
+              "The hall is closed from 4 to 8 January while the floor is laid.",
+              "",
+              "Children under 12: the school hall, at the usual times.",
+              "Youth: the school hall, one hour later than usual.",
+              "Adults: no training on Tuesday. On Thursday we run together from the clubhouse at 18:30.",
+              "",
+              "Lockers must be empty by 3 January. What is left is put in the clubhouse, where you can pick it up until the end of the month.",
+            ),
+          },
         ],
       }),
     ],
@@ -451,6 +494,14 @@ const requests: Record<string, () => DecisionCard> = {
       sessionTitle: "Release agent",
       sessionAvatar: { kind: "icon", icon: "rocket", hue: 255 },
       title: "Restart the message service now?",
+    }),
+  texts: () =>
+    requestCard({
+      id: "texts",
+      workspaceId: "fixture-club",
+      sessionTitle: "Letter to the members",
+      sessionAvatar: { kind: "icon", icon: "mail", hue: 45 },
+      title: "Which text should go to the members?",
     }),
   questions: () =>
     requestCard({

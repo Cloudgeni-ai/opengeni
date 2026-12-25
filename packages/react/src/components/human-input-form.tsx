@@ -1083,6 +1083,7 @@ function QuestionControls({
   onSecretEdited: () => void;
   onUpdate: (apply: (draft: HumanInputAnswerDraft) => HumanInputAnswerDraft) => void;
 }) {
+  const framed = useDecisionFrame() !== null;
   const t = useOpenGeniText();
   const errorId = `${fieldId}-error`;
   const helpId = `${fieldId}-help`;
@@ -1274,7 +1275,12 @@ function QuestionControls({
                   {option.preview ? (
                     <span
                       data-human-input-preview=""
-                      className="mt-2 block max-h-40 overflow-auto whitespace-pre-wrap rounded-og-md bg-og-fg/[0.04] px-2.5 py-2 font-og-mono text-og-xs leading-[1.125rem] text-og-fg [overflow-wrap:anywhere]"
+                      className={cn(
+                        "mt-2 block whitespace-pre-wrap rounded-og-md bg-og-fg/[0.04] px-2.5 py-2 font-og-mono text-og-xs leading-[1.125rem] text-og-fg [overflow-wrap:anywhere]",
+                        // A decision card scrolls by itself, and picking the choice may send this
+                        // very text: all of it stands there.
+                        !framed && "max-h-40 overflow-auto",
+                      )}
                     >
                       {option.preview}
                     </span>

@@ -428,7 +428,11 @@ const buttons = (within: ParentNode = mounted.container) =>
 /** Its name as a screen reader says it; numbers keep their word on one line. */
 const nameOf = (each: Element) =>
   (each.getAttribute("aria-label") ?? each.textContent ?? "").replaceAll("\u00a0", " ").trim();
-const button = (label: string) => buttons().find((each) => nameOf(each) === label);
+const button = (label: string) => {
+  const named = buttons().filter((each) => nameOf(each) === label);
+  // The button that answers with a choice says the choice's own words, as its row does.
+  return named.find((each) => each.dataset.role !== "radio") ?? named[0];
+};
 /** A finger that comes down on it now; nothing happens where touches go through. */
 const tapNow = async (label: string) => {
   const target = button(label);
@@ -554,7 +558,7 @@ describe("the stack of decision cards on a phone", () => {
     await change("merge", { state: "withdrawn" });
     expect(topCard().textContent).toContain(USAGE);
     // The panel was the other card's.
-    expect(button("Pick What's left")).toBeDefined();
+    expect(button("What's left")).toBeDefined();
     await actRun(() => writtenDown("Yes, go ahead"));
     await flush(6_000);
     expect(fixture.answers).toEqual([]);
@@ -564,7 +568,7 @@ describe("the stack of decision cards on a phone", () => {
     await open("choose");
     const night = "Tonight at 03:00";
     await tap(`${night}, About 30 people online`);
-    expect(button(`Pick ${night}`)).toBeDefined();
+    expect(button(night)).toBeDefined();
     await change("move", { title: "Which server should go first?" });
     expect(button("Pick one first")!.disabled).toBe(true);
     await drag(120);
@@ -603,7 +607,7 @@ describe("the stack of decision cards on a phone", () => {
     await flush(500);
     expect(fixture.answers).toHaveLength(1);
     fixture.setOnline(false);
-    await tap("Pick What's left");
+    await tap("What's left");
     await setApp("background");
     await flush(500);
     expect(text()).toContain("not sent yet");
@@ -704,7 +708,7 @@ describe("the stack of decision cards on a phone", () => {
     await flush(6_000);
     expect(fixture.answers).toEqual([]);
     await tap(`${night}, About 30 people online`);
-    expect(button(`Pick ${night}`)!.disabled).toBe(false);
+    expect(button(night)!.disabled).toBe(false);
   });
 
   test("the picked choice is what the button, the swipe and the answer say", async () => {
@@ -712,7 +716,7 @@ describe("the stack of decision cards on a phone", () => {
     await tap("Merge");
     await tap("Day by day, A chart");
     expect(button("Day by day, A chart")!.dataset.checked).toBe("");
-    await tap("Pick Day by day");
+    await tap("Day by day");
     await flush(6_000);
     expect(fixture.answers.at(-1)).toMatchObject({ answer: "choice", choiceId: "b" });
   });
@@ -926,7 +930,7 @@ describe("the stack of decision cards on a phone", () => {
     await open("answered-elsewhere");
     await tap("Merge");
     await flush(6_000);
-    await tap("Pick What's left");
+    await tap("What's left");
     await flush(6_000);
     const next = store.getSnapshot().lost[1]!;
     expect(next.asked.title).toBe(USAGE);
@@ -968,9 +972,9 @@ describe("the stack of decision cards on a phone", () => {
     await measured(page().parentElement!, 540);
     expect(page().getAttribute("data-scrolls")).toBe("");
     // It moved, so a press meant for what stood there before doesn't answer it.
-    await tapNow("Pick What's left");
+    await tapNow("What's left");
     expect(topCard().textContent).toContain(USAGE);
-    await tap("Pick What's left");
+    await tap("What's left");
     expect(topCard().textContent).not.toContain(USAGE);
     expect(text()).toContain(LOST);
 
@@ -991,14 +995,14 @@ describe("the stack of decision cards on a phone", () => {
         pan.onEnd({ absoluteX: 360, velocityX: 0 }, true);
       });
     await flush(DECISION_CARD_ARRIVES_MS + DECISION_CARD_IN_PLACE_MS - 100);
-    await tapNow("Pick What's left");
+    await tapNow("What's left");
     await act(async () => pan.onBegin({ absoluteX: 200, velocityX: 0 }));
     // The finger came down too early, whenever it is lifted.
     await flush(1_000);
     await swipe();
     expect(topCard().textContent).toContain(USAGE);
-    expect(button("Pick What's left")!.disabled).toBe(false);
-    await tapNow("Pick What's left");
+    expect(button("What's left")!.disabled).toBe(false);
+    await tapNow("What's left");
     expect(topCard().textContent).not.toContain(USAGE);
   });
 
@@ -1054,6 +1058,18 @@ describe("questions and approvals in the stack on a phone", () => {
     await flush(6_000);
     expect(fixture.chatAnswers).toMatchObject([{ outcome: "answered" }]);
     expect(fixture.answers).toEqual([]);
+  });
+
+  test("a choice's whole text stands on its card, not in a box that scrolls", async () => {
+    await open("texts");
+    const last = [...topCard().querySelectorAll<HTMLElement>("span")].find((each) =>
+      each.textContent?.startsWith("Hi,\n\nThe hall is closed from 4 to 8 January while the floor"),
+    );
+    expect(last).toBeDefined();
+    const box = [...topCard().querySelectorAll<HTMLElement>("div")].filter(
+      (each) => each.style.maxHeight === "160px",
+    );
+    expect(box).toEqual([]);
   });
 
   test("Undo brings the question back as it was, and nothing is sent", async () => {
@@ -1389,7 +1405,7 @@ describe("questions and approvals in the stack on a phone", () => {
 
     await changeIt();
     await tap("Session");
-    await tap("Pick Session");
+    await tap("Session");
     expect(topCard().textContent).toContain(MERGE);
     await flush(6_000);
     const session = chosen.choices.find((each) => each.label === "Session")!;

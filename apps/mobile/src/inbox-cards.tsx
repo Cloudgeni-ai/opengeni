@@ -4,6 +4,7 @@ import {
   Icon,
   nativeInboxAttentionCount,
   nativeInboxHasUpdates,
+  nativeInboxUrgentTitle,
   useNativeTimelineTheme,
 } from "@opengeni/react-native/timeline";
 import { createWebMarkdownRenderer } from "@opengeni/react-native/timeline/markdown";
@@ -113,12 +114,14 @@ function MoreInInbox() {
   const { data } = useAppInbox();
   const waiting = nativeInboxAttentionCount(data);
   if (waiting === 0 && !nativeInboxHasUpdates(data)) return null;
-  const label =
+  const urgent = nativeInboxUrgentTitle(data);
+  const more =
     waiting === 0
-      ? "New updates"
+      ? null
       : waiting === 1
         ? "1 more thing needs you"
         : `${waiting} more things need you`;
+  const strong = urgent !== null || waiting > 0;
   return (
     <Pressable
       accessibilityRole="button"
@@ -135,18 +138,29 @@ function MoreInInbox() {
         backgroundColor: pressed ? c["surface-3"] : c["surface-2"],
       })}
     >
-      <Icon name="bell" size={16} color={waiting > 0 ? c.fg : c["fg-muted"]} />
-      <Text
-        style={{
-          ...fontStyle(theme, waiting > 0 ? 500 : 400),
-          flex: 1,
-          fontSize: 14,
-          lineHeight: 19,
-          color: waiting > 0 ? c.fg : c["fg-muted"],
-        }}
-      >
-        {label}
-      </Text>
+      <Icon
+        name={urgent ? "bell-ring" : "bell"}
+        size={16}
+        color={urgent ? c["status-waiting"] : strong ? c.fg : c["fg-muted"]}
+      />
+      <View style={{ flex: 1 }}>
+        <Text
+          numberOfLines={2}
+          style={{
+            ...fontStyle(theme, strong ? 500 : 400),
+            fontSize: 14,
+            lineHeight: 19,
+            color: strong ? c.fg : c["fg-muted"],
+          }}
+        >
+          {urgent ?? more ?? "New updates"}
+        </Text>
+        {urgent && more ? (
+          <Text style={{ ...fontStyle(theme), fontSize: 13, lineHeight: 18, color: c["fg-muted"] }}>
+            {more}
+          </Text>
+        ) : null}
+      </View>
       <Icon name="chevron-right" size={16} color={c["fg-muted"]} />
     </Pressable>
   );

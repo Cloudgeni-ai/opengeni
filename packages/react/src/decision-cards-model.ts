@@ -34,6 +34,7 @@ import {
   type DecisionCardStorage,
 } from "./decision-cards-enabled";
 import type { OpenGeniText } from "./messages/runtime";
+import { notificationPlainText } from "./notification-text";
 import { settleEditConflict } from "./tool-review-conflict";
 import { settleToolReviewDraft } from "./tool-review-edit-model";
 import { dismissUnsentToolReview } from "./tool-review-unsent-model";
@@ -1733,6 +1734,17 @@ export function decisionCardAdvice(
   }
   if (card.ifYouWait) rows.push({ label: t("decisionCards.ifYouWait"), value: card.ifYouWait });
   return rows;
+}
+
+/**
+ * What stands under a waiting card's title in the list: what waiting costs, or
+ * the card's text as one plain line, without the marks of its headings and
+ * quotes.
+ */
+export function decisionCardListLine(card: Pick<DecisionCard, "body" | "ifYouWait">): string {
+  if (card.ifYouWait !== null) return card.ifYouWait;
+  const unmarked = card.body.replace(/^[ \t]{0,3}(?:(?:>|#{1,6}(?=[ \t]))[ \t]*)+/gmu, "");
+  return notificationPlainText(unmarked).replace(/\s+/gu, " ").trim();
 }
 
 /** Above a card that came back: what was answered last time, and by whom. */

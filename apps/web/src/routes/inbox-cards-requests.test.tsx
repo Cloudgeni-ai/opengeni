@@ -159,6 +159,20 @@ test("a question is answered on its card, and its chat gets the answer", async (
   expect(answers).toEqual([]);
 });
 
+test("a choice's whole text stands on its card, and picking it moves nothing but the rows", async () => {
+  await open("texts");
+  await until(() => card().querySelector("[data-human-input-preview]") !== null);
+  const previews = [...card().querySelectorAll<HTMLElement>("[data-human-input-preview]")];
+  expect(previews).toHaveLength(3);
+  expect(previews[2]!.textContent).toEndWith("See you soon,\nThe board");
+  for (const each of previews) expect(each.className).not.toMatch(/max-h|overflow-(auto|y)/);
+  // A browser scrolls to a hidden radio that takes the focus. The nearest box it is placed
+  // against has to be the one that scrolls, or the card itself jumps and its buttons with it.
+  for (const radio of card().querySelectorAll<HTMLElement>("input[type=radio]")) {
+    expect(radio.closest("[class~=relative]")?.className).toContain("overflow-y-auto");
+  }
+});
+
 test("Undo brings the question back as it was, and nothing is sent", async () => {
   const { chatAnswers, store } = await open("question");
   await pick("The large one");
@@ -454,7 +468,7 @@ test("what an agent went on without can still be changed, or left as it is", asy
   await actRun(() => store.change(chosen));
   await until(() => heading() === chosen.title);
   await pick("Session");
-  await press("Pick Session");
+  await press("Session");
   await until(() => heading() === MERGE);
   await until(() => answers.length === 1);
   const session = chosen.choices.find((each) => each.label === "Session")!;

@@ -303,6 +303,30 @@ test("cards are the inbox, and what isn't a card stays one click away", async ()
   }
 });
 
+test("a note that can't wait says what it is, not only that something is new", async () => {
+  const urgent: InboxItem = {
+    ...question,
+    id: "00000000-0000-4000-8000-000000000002",
+    kind: "notification",
+    sourceKey: "disk",
+    title: "The disk on the build machine is almost full",
+    urgency: "time_sensitive",
+    unread: true,
+  };
+  const row = async (items: InboxItem[]) => {
+    const view = await open({ items });
+    try {
+      return view.container.querySelector('a[href*="view=more"]')?.textContent ?? null;
+    } finally {
+      await view.unmount();
+    }
+  };
+  expect(await row([{ ...urgent, urgency: "normal" }])).toBe("New updates");
+  expect(await row([urgent])).toBe(urgent.title);
+  expect(await row([urgent, question])).toBe(`${urgent.title}1 more thing needs you`);
+  expect(await row([{ ...urgent, unread: false }])).toBeNull();
+});
+
 test("an empty stack never says all is done while an approval waits", async () => {
   const page = async (items: InboxItem[]) => {
     const view = await open({ items, empty: true });
@@ -399,9 +423,9 @@ test("the arrows look through the cards, and a digit picks a choice", async () =
     await key("k");
     expect(current()).toBe(MERGE);
     await key("j");
-    expect(button("Pick What's left")).toBeDefined();
+    expect(button("What's left")).toBeDefined();
     await key("2");
-    expect(button("Pick Day by day")).toBeDefined();
+    expect(button("Day by day")).toBeDefined();
     // On a choice, up and down belong to the choices.
     const radio = document.querySelector<HTMLInputElement>(
       '[data-decision-card][data-mode="current"] input[type="radio"]',
@@ -632,11 +656,11 @@ test("a pick counts on the version of the card it was made on", async () => {
   try {
     await key("ArrowDown");
     await key("2");
-    expect(button("Pick Day by day")).toBeDefined();
+    expect(button("Day by day")).toBeDefined();
     await view.change("usage", {});
     expect(current()).toBe(USAGE);
-    expect(button("Pick Day by day")).toBeUndefined();
-    expect(button("Pick What's left")).toBeDefined();
+    expect(button("Day by day")).toBeUndefined();
+    expect(button("What's left")).toBeDefined();
   } finally {
     await view.unmount();
   }
