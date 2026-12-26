@@ -125,7 +125,8 @@ export async function runBrowserd(environment: NodeJS.ProcessEnv = process.env):
 /** One line per failed request: the error class, the stack's code locations
  * and, for a known driver failure, its message's code-written head. Window
  * titles, page text, paths and a driver's free-text reason are redacted, and
- * an unexpected error's message is left out, since it can be any text. */
+ * an unexpected error's message is left out, since it can be any text; a
+ * browser connection failure still says which one it was. */
 function reportUnexpectedControllerError(
   error: unknown,
   context: ControllerFailureContext,
@@ -141,6 +142,7 @@ function reportUnexpectedControllerError(
     error: {
       name: diagnostic.errorClass,
       ...(diagnostic.frame ? { frame: diagnostic.frame } : {}),
+      ...(diagnostic.reason ? { reason: diagnostic.reason } : {}),
       message:
         context.kind === "driver_failed" && error instanceof Error
           ? redactInteractionDriverMessage(error.message)
