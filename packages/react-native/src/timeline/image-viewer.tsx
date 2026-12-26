@@ -121,6 +121,9 @@ function ChromeButton(props: {
   );
 }
 
+/** From one release to the next. A single tap does nothing, so it needn't be short. */
+const DOUBLE_TAP_MS = 450;
+
 /** The most pixels a zoomed image is decoded to; about 80 MB of memory. */
 const SHARP_PIXELS = 20_000_000;
 
@@ -262,7 +265,7 @@ export function NativeZoomableImage(props: {
           // Double-tap zooms in on that spot, or back out. Android's view can't zoom.
           if (Platform.OS !== "ios") return;
           const now = Date.now();
-          if (now - lastTap.current < 280) {
+          if (now - lastTap.current < DOUBLE_TAP_MS) {
             lastTap.current = 0;
             if (zoomed.current) {
               scroll.current?.scrollResponderZoomTo({ x: 0, y: 0, ...box, animated: true });
