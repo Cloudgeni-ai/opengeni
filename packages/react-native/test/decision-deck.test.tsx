@@ -1242,9 +1242,9 @@ describe("the stack of decision cards on a phone", () => {
         node.textContent!.startsWith("Google must allow Opengeni to"),
       )!;
       // Outside the card's scroller it would keep its room, however large the text.
-      const scrolls = (node: Element) => topCard().contains(node.closest("[data-scroller]"));
-      expect(scrolls(line)).toBe(!pinned);
-      expect(scrolls(button("Send email")!)).toBe(false);
+      const inScroller = (node: Element) => topCard().contains(node.closest("[data-scroller]"));
+      expect(inScroller(line)).toBe(!pinned);
+      expect(inScroller(button("Send email")!)).toBe(false);
     });
 
   test("without room for both, the page scrolls to the card under the notice", async () => {
