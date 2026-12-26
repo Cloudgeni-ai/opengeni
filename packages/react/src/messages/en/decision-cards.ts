@@ -76,7 +76,7 @@ export const decisionCardsMessages = {
   "decisionCards.inAWeek": "In a week",
   "decisionCards.inTwoHours": "In two hours",
   "decisionCards.inbox": "Inbox",
-  "decisionCards.iSuggest": "I suggest",
+  "decisionCards.iSuggest": "I recommend",
   "decisionCards.later": "Later",
   "decisionCards.leaveIt": "Leave it",
   /** An answer that didn't count; {said} is the one that did. */
@@ -134,7 +134,7 @@ export const decisionCardsMessages = {
   "decisionCards.sayWhatYouWant": "Say what you want",
   "decisionCards.skip": "Skip",
   "decisionCards.subject": "Subject",
-  "decisionCards.suggested": "Suggested",
+  "decisionCards.suggested": "Recommended",
   "decisionCards.swipeHint": "Swipe right for “{yes}”, left for “{no}”",
   "decisionCards.swipeHintNo": "Swipe left for “{no}”",
   "decisionCards.swipeHintShort": "Swipe right for yes, left for no",

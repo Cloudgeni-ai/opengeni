@@ -1342,10 +1342,40 @@ describe("what a card says about itself", () => {
     expect(
       decisionCardAdvice(card("a", { suggestion: { pick: "Ship it", downside: "Later" } }), t),
     ).toEqual([
-      { label: "I suggest", value: "Ship it" },
+      { label: "I recommend", value: "Ship it" },
       { label: "Downside", value: "Later" },
       { label: "If you wait", value: "Nothing happens." },
     ]);
+    // Nothing waits for an answer to something they only read.
+    const read = card("a", { kind: "fyi", body: "The backup ran." });
+    expect(decisionCardAdvice(read, t)).toEqual([]);
+    expect(decisionCardListLine(read)).toBe("The backup ran.");
+  });
+
+  test("a card they only read says what they pressed, and a button's word isn't said twice", () => {
+    const stack = { unsent: new Map(), given: new Map() };
+    const words = (over: Partial<DecisionCard>, given: Partial<DecisionCard["answers"][number]>) =>
+      decisionCardLastWords(
+        card("a", { state: "done", answers: [answer(given)], ...over }),
+        stack,
+        "user:me",
+        t,
+      );
+    const read = { kind: "fyi", yesLabel: "Yes" } as const;
+    expect(words(read, { answer: "seen", said: "" })).toBe("You: Got it");
+    expect(words({ ...read, yesLabel: "Good" }, { answer: "seen", said: "" })).toBe("You: Good");
+    expect(words(read, { answer: "seen", said: "Thanks" })).toBe("You: Got it. Thanks");
+    for (const [said, shown] of [
+      ["No\n\nNo, don't order it.", "No, don't order it."],
+      ["No\n\nno", "no"],
+      ["No\n\nNo problem, go ahead", "No. No problem, go ahead"],
+      ["No\n\nNot now", "No. Not now"],
+      ["Yes\n\nBut wait until Monday", "Yes. But wait until Monday"],
+    ] as const) {
+      expect(words({}, { answer: said.startsWith("No") ? "no" : "yes", said })).toBe(
+        `You: ${shown}`,
+      );
+    }
   });
 
   test("an earlier answer says whose it was", () => {
@@ -1479,6 +1509,22 @@ describe("questions and approvals in the stack", () => {
     await store.refresh();
     expect(ids(store.getSnapshot().settled)).toEqual(["ask"]);
     expect(store.getSnapshot().notice).toBeNull();
+  });
+
+  test("an approval reads the same here as on every other device", async () => {
+    const api = mixed();
+    const store = await open(api);
+    const mail = store.getSnapshot().waiting.find((each) => each.id === "mail")!;
+    store.move(mail, send);
+    const said = () => {
+      const stack = store.getSnapshot();
+      const last = [...stack.withAgents, ...stack.settled].find((each) => each.id === "mail")!;
+      return decisionCardLastWords(last, stack, "me", t);
+    };
+    // Both before it is sent and after, though the button said "Send".
+    expect(said()).toBe("You: Approved");
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(said()).toBe("You: Approved");
   });
 
   test("a read from before the answer doesn't bring the question back", async () => {

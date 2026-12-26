@@ -435,9 +435,16 @@ uploaded from outside Opengeni, which has no chat. Agents don't see any of them 
 `list`, and an agent never approves one.
 
 Access says why the agent asked, in the reason it gave on its connection card. A call
-that merely failed gives none; the card then says "Something the agent tried in
-this chat needs it", which holds whether the agent waits or has finished
-(`packages/db/src/decision-cards/requests.ts`).
+that merely failed gives none; the card then names what was tried, "The agent needs
+it for “Send message”, which it tried in this chat", which holds whether the agent
+waits or has finished (`packages/db/src/decision-cards/requests.ts`).
+
+An approval's line says whom it reaches and what it is about: "Send email to Kari
+Berg: Offer for the garage". The server puts it together from the saved review, for
+the person's stack and "Earlier" alone (`packages/db/src/decision-cards/approval-titles.ts`).
+Agents' `list`, phone alerts and the inbox without cards keep the action's name. In
+the lists the answer is "Approved" or "Declined" on every device; only the bar with
+Undo says the button that was pressed.
 
 An action whose account lacks access says so before the press. In the stack the button
 opens the chat, because only the chat asks the provider: "Google must allow Opengeni to

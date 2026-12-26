@@ -53,6 +53,7 @@ import { DecisionCardView, loadRequestBody, type CardMode, type SwipeSide } from
 import { useChoicesSeen } from "./choices-seen";
 import { DecisionCardFooter, type DecisionCardPanel } from "./footer";
 import { DecisionDeckHostProvider } from "./host";
+import { CARD_ROOM, useGrownRoom } from "./grown-room";
 import { createInPlace } from "./in-place";
 import { DecisionCardList } from "./list";
 import {
@@ -599,6 +600,9 @@ export function DecisionDeck(props: DecisionDeckProps) {
     // It moved, so it counts as having just come up.
     inPlace.begin();
   }, [inPlace, short]);
+  // A few words or a later time take their room from the card's text for a moment.
+  const roomFor = wide && current && panel === "none" ? `${current.id}:${current.revision}` : null;
+  const grown = useGrownRoom(room, roomFor, inPlace.begin);
   /** The page is at its end, so all of the card is on screen. */
   const [whole, setWhole] = useState(false);
   useEffect(() => setWhole(false), [paged]);
@@ -733,10 +737,15 @@ export function DecisionDeck(props: DecisionDeckProps) {
             </aside>
           ) : null}
           <div
+            style={
+              wide
+                ? { gridTemplateRows: `auto minmax(0, ${grown ?? CARD_ROOM}px) auto` }
+                : undefined
+            }
             className={cn(
               "mx-auto grid h-full min-h-0 w-full max-w-[688px] min-w-0",
               wide
-                ? "grid-rows-[auto_minmax(0,640px)_auto] content-start px-6 pt-5 pb-3"
+                ? "content-start px-6 pt-5 pb-3"
                 : "grid-rows-[auto_auto_minmax(0,1fr)_auto] px-3 pt-2.5 pb-[max(4px,env(safe-area-inset-bottom))]",
             )}
           >

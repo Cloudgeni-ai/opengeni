@@ -827,8 +827,8 @@ describe("the stack of decision cards on a phone", () => {
   test("a choice picked beforehand says it is the agent's suggestion", async () => {
     await open();
     await tap("Merge");
-    expect(button("What's left, Suggested, One number")!.dataset.checked).toBe("");
-    expect(text()).toContain("Suggested · One number");
+    expect(button("What's left, Recommended, One number")!.dataset.checked).toBe("");
+    expect(text()).toContain("Recommended · One number");
     expect(button("Day by day, A chart")!.dataset.checked).toBeUndefined();
   });
 
@@ -840,7 +840,7 @@ describe("the stack of decision cards on a phone", () => {
   test("without a suggestion nothing is picked, and the button waits for a choice", async () => {
     await open("choose");
     const night = "Tonight at 03:00";
-    expect(text()).not.toContain("Suggested");
+    expect(text()).not.toContain("Recommended");
     expect(buttons().filter((each) => each.dataset.checked === "")).toEqual([]);
     expect(button("Pick one first")!.disabled).toBe(true);
     expect(text()).not.toContain("Swipe right");
@@ -1223,6 +1223,7 @@ describe("the stack of decision cards on a phone", () => {
 
   for (const [size, stands] of [
     [1, "row"],
+    [1.3, "row"],
     [1.35, null],
   ] as const)
     test(`at text size ${size} a label stands ${stands ? "beside" : "above"} what it says`, async () => {

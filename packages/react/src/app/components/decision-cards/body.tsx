@@ -27,6 +27,7 @@ import { useAppContext } from "../../app-context";
 import { Link, useNavigate } from "../../lib/navigation";
 import { useWorkspaceAppLinkResolver } from "../../lib/session-artifact-navigation";
 import { cn } from "../../lib/utils";
+import { EXTRA_ROOM } from "./grown-room";
 import {
   DecisionCardAvatar,
   decisionCardChat,
@@ -252,9 +253,10 @@ const PICTURE_ASPECT = 4 / 3;
  * How tall a choice's picture may be in the card's visible part (`cqh`), so
  * the names under the pictures show without scrolling: what is left when the
  * title, the text and the names have theirs. The large view shows the rest.
+ * Room the card gets beyond the usual is for its text: the picture stays as it is.
  */
 const CHOICE_PICTURE_MAX = {
-  wide: "clamp(120px, 100cqh - 240px, 420px)",
+  wide: `clamp(120px, 100cqh - var(${EXTRA_ROOM}, 0px) - 240px, 420px)`,
   narrow: "clamp(120px, 100cqh - 296px, 420px)",
 };
 

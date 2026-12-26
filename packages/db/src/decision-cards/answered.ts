@@ -4,11 +4,18 @@ import {
   type HumanInputQuestion,
   type HumanInputResponse,
   type SessionAvatar,
+  type ToolReviewEditedFields,
 } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
 import { type Database, rawRows, withWorkspaceSubjectRls } from "../database";
 import { readableApprovalToolName } from "../session-input-wait-reason";
 import { personsDeclineWordsByEvent } from "../sessions/approval-decisions";
+import {
+  type ApprovalAbout,
+  approvalAboutColumns,
+  approvalTitle,
+  approvedAbout,
+} from "./approval-titles";
 
 // Questions and approvals the person answered themselves, in the stack or in the
 // chat, for the stack's own "Earlier". The answer is read where it is kept; an
@@ -66,17 +73,20 @@ async function readAnswered(
           limit ${ANSWERED_MAX}`,
     );
     const approvals = await rawRows<
-      Chat & {
-        decision: "approve" | "reject";
-        edited: boolean;
-        decisionEventId: string | null;
-        title: string | null;
-        toolName: string;
-      }
+      Chat &
+        ApprovalAbout & {
+          decision: "approve" | "reject";
+          edits: Pick<ToolReviewEditedFields, "to" | "subject"> | null;
+          decisionEventId: string | null;
+          title: string | null;
+          toolName: string;
+        }
     >(
       tx,
       sql`select ${chat}, action.approval_id as "sourceKey", action.decision,
-            action.approved_edits is not null as edited, asked.title,
+            case when action.approved_edits is not null
+              then action.approved_edits - 'body' end as edits,
+            ${approvalAboutColumns}, asked.title,
             action.decision_event_id as "decisionEventId",
             action.tool_name as "toolName", action.created_at as "createdAt",
             action.decided_at as "answeredAt"
@@ -141,10 +151,13 @@ async function readAnswered(
       return {
         ...at(row),
         kind: "approval" as const,
-        title: row.title?.trim() || readableApprovalToolName(row.toolName),
+        title: approvalTitle(
+          row.title?.trim() || readableApprovalToolName(row.toolName),
+          approvedAbout(row, row.edits),
+        ),
         answer: {
           decision: row.decision,
-          ...(row.edited ? { edited: true as const } : {}),
+          ...(row.edits ? { edited: true as const } : {}),
           ...(words ? { words } : {}),
         },
       };

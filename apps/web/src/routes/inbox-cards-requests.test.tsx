@@ -494,7 +494,7 @@ test("what was answered before the app opened is under Earlier, in the words of 
   await until(() => document.body.textContent!.includes("Which room should I book"));
   const text = document.body.textContent!;
   expect(text.slice(text.lastIndexOf("Earlier"))).toMatch(
-    /Send email to jonas\.lie@example\.org.*You: Approved.*Which room should I book.*You: The garden room, 24 people, with a table for the cake/,
+    /Send email to Jonas Lie: Offer for the garage.*You: Approved.*Which room should I book.*You: The garden room, 24 people, with a table for the cake/,
   );
 });
 
