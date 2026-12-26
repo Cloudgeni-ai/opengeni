@@ -36,7 +36,7 @@ import {
   DecisionLink,
   DecisionMeta,
 } from "./decision-card";
-import { FramedDecision, useDecisionFrame } from "./decision-frame";
+import { FramedDecision, useDecisionFrame, useNotePins } from "./decision-frame";
 import { type ApprovalStripProps, defaultApprovalStripMessages } from "./decisions/messages";
 import { NativeReviewContent } from "./decisions/review-content";
 import {
@@ -158,6 +158,7 @@ function WaitingApprovals({
   // In a frame everything but the buttons scrolls, at every size.
   const framed = useDecisionFrame() !== null;
   const headerScrolls = largeText || framed;
+  const notePins = useNotePins();
   const [pending, setPending] = useState<Record<string, "approve" | "reject">>({});
   const [settled, setSettled] = useState<Record<string, "approve" | "reject">>({});
   const [details, setDetails] = useState<Record<string, boolean>>({});
@@ -880,15 +881,16 @@ function WaitingApprovals({
     if (framed) {
       const link = lead(edit);
       const editing = edit?.editing === true;
+      // What the press does stays in sight, except where it would take the room of
+      // what is asked or of the text being written.
+      const pinned = notePins && !editing;
       return (
         <FramedDecision
           key={request}
           editing={editing}
           actions={
             <>
-              {/* What the press does stays in sight, except where it would take room
-                  from the text being written. */}
-              {accessLine && !editing ? (
+              {accessLine && pinned ? (
                 <View style={{ paddingHorizontal: 4, paddingBottom: 12 }}>{accessLine}</View>
               ) : null}
               {actions(edit)}
@@ -896,7 +898,7 @@ function WaitingApprovals({
           }
         >
           {content(edit)}
-          {editing ? accessLine : null}
+          {pinned ? null : accessLine}
           {failureLine}
           {link ? <View style={{ flexDirection: "row" }}>{link}</View> : null}
         </FramedDecision>

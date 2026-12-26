@@ -1228,6 +1228,25 @@ describe("the stack of decision cards on a phone", () => {
       for (const control of controls) expect(scales(control)).toContain(1.5);
     });
 
+  for (const [size, pinned] of [
+    [1, true],
+    [1.64, false],
+    [3.12, false],
+  ] as const)
+    test(`at text size ${size} the line about access stands ${pinned ? "at the buttons" : "with the text"}`, async () => {
+      fontScale = size;
+      await open("email-access");
+      await flush(600);
+      fontScale = 1;
+      const line = [...topCard().querySelectorAll("span")].find((node) =>
+        node.textContent!.startsWith("Google must allow Opengeni to"),
+      )!;
+      // Outside the card's scroller it would keep its room, however large the text.
+      const scrolls = (node: Element) => topCard().contains(node.closest("[data-scroller]"));
+      expect(scrolls(line)).toBe(!pinned);
+      expect(scrolls(button("Send email")!)).toBe(false);
+    });
+
   test("without room for both, the page scrolls to the card under the notice", async () => {
     await open("answered-elsewhere");
     await tap("Merge");

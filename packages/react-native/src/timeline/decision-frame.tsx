@@ -12,7 +12,7 @@ import {
   type ComponentRef,
   type ReactNode,
 } from "react";
-import { ScrollView, TextInput, View } from "react-native";
+import { ScrollView, TextInput, useWindowDimensions, View } from "react-native";
 import { CaretScrollProvider, offsetShowingLine } from "./decisions/caret-in-view";
 import { useMoreBelow } from "./more-below";
 import { NativeTimelineSizes, useNativeTimelineTheme } from "./theme";
@@ -32,6 +32,16 @@ const Frame = createContext<DecisionFrame | null>(null);
 
 /** Null everywhere else: these cards then draw their own surface. */
 export const useDecisionFrame = (): DecisionFrame | null => useContext(Frame);
+
+/** How tall a window has to be, counted in ordinary text sizes, for a note to stand
+ * at the buttons without taking the room of what is asked. */
+const NOTE_PINS_FROM = 600;
+
+/** Whether there is room for a note at the buttons. Otherwise it scrolls with the text. */
+export function useNotePins(): boolean {
+  const { fontScale = 1, height } = useWindowDimensions();
+  return height / Math.max(1, fontScale) >= NOTE_PINS_FROM;
+}
 
 /** The card's own sizes: 15 to read, 13 for labels. */
 const TEXT = { xs: 13, sm: 13, base: 15, md: 15 };
