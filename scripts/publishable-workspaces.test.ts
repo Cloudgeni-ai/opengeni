@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  OLDEST_SUPPORTED_ZOD,
   OPENGENI_CLI_PACKAGE_NAME,
   PUBLISHED_DEP_FIELDS,
   isBestEffortPublication,
@@ -75,8 +76,7 @@ describe("published package names", () => {
     // A customer combines our schemas with their own zod, which only works while
     // both resolve to one copy. A range that leaves out their version installs a
     // second copy, so their z.toJSONSchema and type checks fail on our schemas.
-    // Security fixes go in our lockfile; raising this minimum is a breaking change.
-    const oldestSupportedZod = "4.2.1";
+    // scripts/oldest-zod-consumer-proof.ts loads the same packages with that zod.
     const ranges = publishableWorkspacePackages().flatMap((pkg) =>
       PUBLISHED_DEP_FIELDS.flatMap((field) => {
         const range = pkg.packageJson[field]?.zod;
@@ -86,7 +86,7 @@ describe("published package names", () => {
     expect(ranges.map(({ name }) => name)).toContain("@opengeni/contracts");
     expect(
       ranges
-        .filter(({ range }) => !Bun.semver.satisfies(oldestSupportedZod, range))
+        .filter(({ range }) => !Bun.semver.satisfies(OLDEST_SUPPORTED_ZOD, range))
         .map(({ name }) => name),
       // The runtime pins one exact zod and brings its own copy.
     ).toEqual(["@opengeni/runtime"]);
