@@ -1420,7 +1420,7 @@ e2e("runs multiple real browser sessions through one placement supervisor", asyn
   }
 });
 
-e2e.each(["read", "capture"] as const)(
+e2e.each(["read", "capture", "open"] as const)(
   "recovers after exact Chromium process loss before %s without reusing target refs",
   async (operation) => {
     const directory = await mkdtemp("/tmp/ogb-browser-loss-e2e-");
@@ -1482,6 +1482,15 @@ e2e.each(["read", "capture"] as const)(
         expect(captured.manifest.tabs).toEqual([{ url: fixture("Recovery"), selected: true }]);
         expect(await supervisor.captureState(input)).toEqual(captured);
         expect(uploads).toBe(1);
+      }
+
+      if (operation === "open") {
+        const opened = await supervisor.openTarget(session, fixture("Next"));
+        expect(opened.target.url).toBe(fixture("Next"));
+        // Opened once, beside the tab the lost browser had.
+        const urls = (await supervisor.listTargets(session)).map((target) => target.url);
+        expect(urls.sort()).toEqual([fixture("Next"), fixture("Recovery")].sort());
+        await supervisor.closeTarget(session, opened.target.id);
       }
 
       const recovered = await supervisor.listTargets(session);
