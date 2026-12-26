@@ -74,14 +74,20 @@ async function openChat(first: SessionAdminAccess) {
     // False shows "Couldn't turn off full access. Try again in a moment."
     turnOff: (next: Answer) => send(next, () => hook.result.current!.revoke()),
     dismiss: (next: Answer) => send(next, () => hook.result.current!.dismissEnded()),
-    // The read finishes while turning off is still on its way.
-    turnOffDuringRead: async (next: Answer, readFirst: SessionAdminAccess) => {
+    // A read finishes while a change is still on its way.
+    duringRead: async (
+      change: "turnOff" | "giveEverywhere",
+      next: Answer,
+      readFirst: SessionAdminAccess,
+    ) => {
       let done: boolean | undefined;
       let release = () => {};
       held = new Promise<void>((resolve) => (release = resolve));
       answers.push(next);
       await React.act(async () => {
-        void hook.result.current!.revoke().then((value) => (done = value));
+        const access = hook.result.current!;
+        const run = change === "turnOff" ? access.revoke() : access.grant("everywhere", "1");
+        void run.then((value) => (done = value));
       });
       read = readFirst;
       await hook.rerender({ client: client() });
@@ -112,10 +118,15 @@ test("an older server's answer doesn't count as off, and trying again on a new o
   expect(chat.reach()).toBeNull();
 });
 
-test("access first seen while turning off is on its way still counts", async () => {
-  const chat = await openChat(older({ ...ON, canRevoke: true }));
-  expect(await chat.turnOffDuringRead(older(), HERE)).toBe(false);
-  expect(chat.reach()).toBe("workspace");
+test("a read that finishes while a change is on its way counts", async () => {
+  const everywhere = older({ ...ON, canRevoke: true });
+  const off = await openChat(everywhere);
+  expect(await off.duringRead("turnOff", older(), HERE)).toBe(false);
+  expect(off.reach()).toBe("workspace");
+  const given = await openChat(everywhere);
+  expect(await given.duringRead("giveEverywhere", everywhere, HERE)).toBe(true);
+  expect(await given.turnOff(older())).toBe(false);
+  expect(given.reach()).toBe("workspace");
 });
 
 test("a new server's answer is taken as it is", async () => {

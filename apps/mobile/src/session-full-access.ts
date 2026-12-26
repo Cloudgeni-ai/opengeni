@@ -96,14 +96,12 @@ export function useSessionFullAccess(
     if (!state || !sessionAccessConcerns(state)) return null;
     const give = async (reach: SessionAccessReach, duration: AdminAccessDuration) => {
       const input = { durationHours: adminAccessDurationHours(duration) };
-      await change(async () =>
-        withKnownWorkspaceAccess(
-          latest.current ?? state,
-          reach === "workspace"
-            ? await client.grantSessionWorkspaceAccess(workspaceId, sessionId, input)
-            : await client.grantSessionAdminAccess(workspaceId, sessionId, input),
-        ),
-      );
+      await change(async () => {
+        const answer = await (reach === "workspace"
+          ? client.grantSessionWorkspaceAccess(workspaceId, sessionId, input)
+          : client.grantSessionAdminAccess(workspaceId, sessionId, input));
+        return withKnownWorkspaceAccess(latest.current ?? state, answer);
+      });
     };
     const end = async (endedOnly: boolean) => {
       let stillOn = false;
