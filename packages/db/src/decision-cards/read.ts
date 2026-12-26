@@ -174,7 +174,9 @@ type WhichCards =
  * Cards whose chat the current row-security context can see, each with its
  * newest `answers`, or all of them. The state of an answered card follows the
  * turn that read the answer: the message's own, or the running turn it was
- * added to.
+ * added to. That turn's id stands in JSON, and row security keeps a cast like
+ * this one out of an index, which would read all the workspace's turns for each
+ * card. So each turn is looked up by an id that is read first.
  */
 async function readCards(
   tx: Database,
@@ -211,11 +213,16 @@ async function readCards(
         on session.workspace_id = card.workspace_id and session.id = card.session_id
       left join decision_card_answers answer
         on answer.workspace_id = card.workspace_id and answer.id = card.answer_id
-      left join session_turns turn
-        on turn.workspace_id = card.workspace_id and turn.id = answer.turn_id
-      left join session_turns joined
-        on turn.status = 'superseded' and joined.workspace_id = card.workspace_id
-          and joined.id = nullif(turn.metadata ->> ${TURN_ADDITION_TARGET_METADATA_KEY}, '')::uuid
+      left join lateral (
+        select own.status, case when own.status = 'superseded'
+            then nullif(own.metadata ->> ${TURN_ADDITION_TARGET_METADATA_KEY}, '')::uuid end as added_to
+          from session_turns own
+          where own.workspace_id = card.workspace_id and own.id = answer.turn_id
+          limit 1) turn on true
+      left join lateral (
+        select target.status from session_turns target
+          where target.workspace_id = card.workspace_id and target.id = turn.added_to
+          limit 1) joined on true
       where card.workspace_id = ${workspaceId}::uuid
         and session.archived_at is null and session.content_archive_state is null
         and ${
