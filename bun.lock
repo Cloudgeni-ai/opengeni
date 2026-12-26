@@ -479,6 +479,7 @@
         "@opengeni/contracts": "workspace:*",
         "@opengeni/sdk": "workspace:*",
         "@opengeni/tool-gateway": "workspace:*",
+        "zod": "^4.2.1",
       },
       "devDependencies": {
         "tsup": "^8.5.0",
@@ -581,6 +582,7 @@
         "drizzle-orm": "^0.45.2",
         "postal-mime": "2.7.5",
         "postgres": "^3.4.7",
+        "zod": "^4.2.1",
       },
       "devDependencies": {
         "@opengeni/testing": "workspace:*",

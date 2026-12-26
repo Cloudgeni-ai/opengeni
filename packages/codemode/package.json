@@ -36,7 +36,8 @@
   "dependencies": {
     "@opengeni/contracts": "workspace:*",
     "@opengeni/sdk": "workspace:*",
-    "@opengeni/tool-gateway": "workspace:*"
+    "@opengeni/tool-gateway": "workspace:*",
+    "zod": "^4.2.1"
   },
   "devDependencies": {
     "tsup": "^8.5.0",
