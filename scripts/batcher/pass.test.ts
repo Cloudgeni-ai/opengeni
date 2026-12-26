@@ -4,12 +4,13 @@ import type {
   CheckSummary,
   CommitSummary,
   GitHub,
+  HeadSummary,
   MergeResult,
   PullFile,
   PullSummary,
   RunSummary,
 } from "./github";
-import { GitHubError, GitHubNetworkError } from "./github";
+import { GitHubError, GitHubLimitError, GitHubNetworkError } from "./github";
 import {
   CI_WORKFLOW,
   DEFAULT_SETTINGS,
@@ -19,7 +20,7 @@ import {
   parseManifest,
 } from "./model";
 import { LandingMismatch, PR_WORKFLOW, run } from "./pass";
-import type { Regeneration } from "./regenerate";
+import { regenerationTitle, type Regeneration } from "./regenerate";
 import type { RepoFile, TreeEntry } from "./renumber";
 
 const NOW = 1_800_000_000_000;
@@ -168,7 +169,33 @@ class FakeGitHub implements GitHub {
     return p.headRef ?? (p.title === "Version" ? "changeset-release/main" : `branch-${p.number}`);
   }
 
-  async check(headSha: string): Promise<CheckSummary | null> {
+  /** How often each group read was made, and for how many PRs. */
+  groupReads: { kind: "heads" | "files" | "comments"; size: number }[] = [];
+
+  async heads(shas: string[]) {
+    this.groupReads.push({ kind: "heads", size: shas.length });
+    const heads = new Map<string, HeadSummary>();
+    for (const sha of shas)
+      heads.set(sha, { date: (await this.commit(sha)).date, check: this.check(sha) });
+    return heads;
+  }
+
+  async filesOf(pulls: { number: number }[]) {
+    this.groupReads.push({ kind: "files", size: pulls.length });
+    const files = new Map<number, PullFile[] | null>();
+    for (const { number } of pulls) files.set(number, await this.pullFiles(number));
+    return files;
+  }
+
+  async commentsOf(pulls: { number: number; since: number }[]) {
+    this.groupReads.push({ kind: "comments", size: pulls.length });
+    const bodies = new Map<number, string[]>();
+    for (const { number, since } of pulls)
+      bodies.set(number, await this.commentBodies(number, since));
+    return bodies;
+  }
+
+  check(headSha: string): CheckSummary | null {
     const pull = [...this.pulls.values()].find((p) => p.head === headSha);
     if (pull?.ci)
       return {
@@ -287,9 +314,22 @@ class FakeGitHub implements GitHub {
     | null = null;
   blobs = new Map<string, string>();
 
-  async regenerations(_pull: number, head: string) {
-    return (this.regenerationRuns.get(head) ?? []).map(({ result: _, ...summary }) => summary);
+  async regenerations() {
+    this.regenerationListings++;
+    return [...this.regenerationRuns]
+      .flatMap(([head, runs]) =>
+        runs.map(({ result: _, ...summary }) => ({
+          ...summary,
+          title: regenerationTitle(
+            [...this.pulls.values()].find((p) => p.head === head)?.number ?? 0,
+            head,
+          ),
+        })),
+      )
+      .sort((a, b) => b.id - a.id);
   }
+
+  regenerationListings = 0;
 
   async dispatchRegeneration(pull: number, head: string, main: string) {
     this.dispatches.push({ pull, head, main });
@@ -1941,5 +1981,89 @@ describe("a batch built on the running batch", () => {
     expect(rebuilt.manifest.stackedOn).toBeUndefined();
     expect(rebuilt.manifest.base).toBe(await gh.mainSha());
     expect(rebuilt.manifest.members.map((m) => m.number)).toEqual([2]);
+  });
+});
+
+describe("the cost of a pass", () => {
+  test("follows the rounds, not the queue: every read of the queue is one group", async () => {
+    const gh = new FakeGitHub();
+    for (let number = 1; number <= 90; number++) gh.addPull(number);
+    // Main just moved, so GitHub does not know yet whether these conflict.
+    for (let number = 40; number <= 90; number++) gh.pulls.get(number)!.mergeable = "UNKNOWN";
+    await run(gh, options());
+    expect(gh.groupReads).toEqual([
+      { kind: "heads", size: 90 },
+      { kind: "files", size: 90 },
+      { kind: "comments", size: 51 },
+    ]);
+  });
+
+  test("a later round reads the files and notices it knows no second time", async () => {
+    const gh = new FakeGitHub();
+    for (let number = 1; number <= 30; number++) gh.addPull(number);
+    await run(gh, options());
+    gh.finishCi(gh.batch().sha, "success");
+    for (let number = 13; number <= 30; number++) gh.pulls.get(number)!.mergeable = "UNKNOWN";
+    gh.groupReads = [];
+    // Lands the first batch, looks again, and builds the next.
+    await run(gh, { ...options(), settings: { ...DEFAULT_SETTINGS, concurrentBatches: 1 } });
+    expect(gh.groupReads.filter((read) => read.kind === "heads").length).toBeGreaterThan(1);
+    expect(gh.groupReads.filter((read) => read.kind === "files")).toEqual([
+      { kind: "files", size: 30 },
+    ]);
+  });
+
+  test("the regeneration runs are listed once for all PRs that wait for one", async () => {
+    const gh = new FakeGitHub();
+    for (let number = 1; number <= 5; number++) gh.addPull(number, { mergeable: "CONFLICTING" });
+    await run(gh, options());
+    expect(gh.dispatches).toHaveLength(5);
+    await run(gh, options());
+    expect(gh.dispatches).toHaveLength(5);
+    expect(gh.regenerationListings).toBe(2);
+  });
+});
+
+describe("GitHub refusing for its request limit", () => {
+  const limitOnce = (gh: FakeGitHub, resetAt: number) => {
+    const queuedPulls = gh.queuedPulls.bind(gh);
+    let refused = 0;
+    gh.queuedPulls = async () => {
+      if (refused++) return queuedPulls();
+      throw new GitHubLimitError(403, "graphql", "API rate limit exceeded", resetAt);
+    };
+    let labelled = 0;
+    const read = gh.labelled.bind(gh);
+    gh.labelled = async (label) => (labelled++, read(label));
+    return { labelReads: () => labelled };
+  };
+
+  test("a pass that cannot wait for the reset ends quietly, and the next one carries on", async () => {
+    const gh = new FakeGitHub();
+    gh.addPull(1);
+    const { labelReads } = limitOnce(gh, NOW + 1_800_000);
+    const log: string[] = [];
+    const deadline = NOW + 600_000;
+    expect(await run(gh, { ...options(), deadline, log: (line) => log.push(line) })).toEqual([]);
+    expect(log).toEqual([
+      `GitHub's request limit is used up until ${new Date(NOW + 1_800_000).toISOString()}; a later pass carries on`,
+    ]);
+    expect(labelReads()).toBe(0);
+    await run(gh, options());
+    expect(gh.batch().manifest.members.map((m) => m.number)).toEqual([1]);
+  });
+
+  test("a pass that can wait starts over right after the reset", async () => {
+    const gh = new FakeGitHub();
+    gh.addPull(1);
+    limitOnce(gh, NOW + 120_000);
+    const slept: number[] = [];
+    await run(gh, {
+      ...options(),
+      deadline: NOW + 600_000,
+      sleep: async (ms) => void slept.push(ms),
+    });
+    expect(slept).toEqual([121_000]);
+    expect(gh.batch().manifest.members.map((m) => m.number)).toEqual([1]);
   });
 });

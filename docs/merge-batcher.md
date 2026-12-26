@@ -259,6 +259,32 @@ candidate; when that gives exactly the tree CI is testing there, the batch
 carries on and lands the new head (the landed-tree check still applies).
 Version PRs always restart.
 
+## Requests to GitHub
+
+The App may send GitHub 5,000 REST requests an hour, and GraphQL has a separate
+allowance of the same size. A pass must cost about the same however long the
+queue is:
+
+- **Many PRs in one request.** Each round asks GraphQL about up to 25 queued PRs
+  at a time: their newest PR CI check, the files of the green ones, and the
+  comments of those that conflict or may. Only a PR that GraphQL cannot describe
+  in full is read on its own: one that renames a file (GraphQL leaves out the
+  old name), changes more than 100 files, or has over 100 checks or many new
+  comments.
+- **Nothing fixed is read twice in a pass.** A commit, a directory at a commit, a
+  comparison of two commits and a finished attempt's failed jobs never change,
+  and neither do a head's files or the notice it was given. A head's check can
+  (PR CI may run again on the same head), so every round reads it.
+- **One pass per burst.** An event that wakes the batcher waits 20 seconds in the
+  `wake` job and is cancelled by the next one. Scheduled and manual runs start at
+  once.
+- **When GitHub refuses,** nothing more is sent until the reset time it gives. A
+  pass starts over then if it still has the time, and otherwise ends without
+  failing; a later one carries on.
+
+Nothing is stored between passes. Every pass logs how many requests it sent and
+what is left of the hour.
+
 ## Main CI records the batch result
 
 When a batch lands, its last PR's squash commit has exactly the Git tree the
@@ -347,5 +373,5 @@ staging deploys use the newest fully green `main` SHA as before.
   the batch size or other PRs' labels.
 - **Every pass is idempotent.** It reads GitHub, does the next step and exits,
   so a cancelled or failed pass is repaired by the next one (every 5 minutes,
-  and whenever PR CI or batch CI finishes or a PR is queued).
+  and soon after PR CI or batch CI finishes or a PR is queued).
 

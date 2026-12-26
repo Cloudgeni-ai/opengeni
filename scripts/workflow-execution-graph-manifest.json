@@ -82,7 +82,7 @@
     },
     {
       "path": ".github/workflows/merge-batcher.yml",
-      "sha256": "69173fa6a798b641ab190de06352523d27647875465ef3247cb470c2ac06f6b3"
+      "sha256": "91c6f60efe2b3d2c55231b5138dbb11281a8ded750f9f09cdb32eb10ad7902f8"
     },
     {
       "path": ".github/workflows/merge-content.yml",
@@ -1680,6 +1680,12 @@
       "job": "pass",
       "step": "Run one pass",
       "sha256": "4eb14398ac47147c8a3d583e5e45d1a0672904b6d9b93e9c2e27a67ba88c27f4"
+    },
+    {
+      "workflow": ".github/workflows/merge-batcher.yml",
+      "job": "wake",
+      "step": "Wait for the rest of a burst of events",
+      "sha256": "9568022c03b6336bfb9528cfa73dc738c50adaa119478b6c60a32ae575f28083"
     },
     {
       "workflow": ".github/workflows/merge-content.yml",

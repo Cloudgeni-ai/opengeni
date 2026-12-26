@@ -121,7 +121,7 @@ describe("RestGitHub regeneration runs", () => {
   }
   const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200 });
 
-  test("only main's dispatched runs for exactly this head count, newest first", async () => {
+  test("only main's dispatched runs are listed, newest first, with the title naming their PR head", async () => {
     const run = (id: number, extra: Record<string, unknown> = {}) => ({
       id,
       path: ".github/workflows/regenerate-generated.yml",
@@ -146,7 +146,11 @@ describe("RestGitHub regeneration runs", () => {
         ],
       }),
     );
-    expect((await gh.regenerations(7, HEAD)).map((r) => r.id)).toEqual([3, 2, 1]);
+    const listed = await gh.regenerations();
+    expect(listed.map((r) => r.id)).toEqual([6, 5, 3, 2, 1]);
+    expect(listed.filter((r) => r.title === regenerationTitle(7, HEAD)).map((r) => r.id)).toEqual([
+      3, 2, 1,
+    ]);
     expect(requests[0]!.url).toBe(
       "https://api.github.com/repos/owner/repo/actions/workflows/regenerate-generated.yml/runs?event=workflow_dispatch&branch=main&per_page=100",
     );
