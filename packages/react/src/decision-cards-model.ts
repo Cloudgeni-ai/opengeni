@@ -19,6 +19,7 @@ import {
   isOwnOutcome,
   isRequestCard,
   readDecisionCardRequestOutcome,
+  buttonAndWords,
   requestAnsweredWords,
   sendRequestMove,
   sentOnce,
@@ -1902,13 +1903,6 @@ export function decisionCardMoveWords(
   return buttonAndWords(button, said, t);
 }
 
-/** "Merge. Only after the backup is done": the button, then what they added. */
-function buttonAndWords(button: string, words: string, t: OpenGeniText): string {
-  if (!words) return button;
-  if (/[.!?…]$/.test(button)) return `${button} ${words}`;
-  return t("decisionCards.buttonAndWords", { button, words });
-}
-
 /** An answer the server has, as one sentence. It keeps the words a paragraph below the button. */
 function saidWords(given: Pick<DecisionCardAnswer, "answer" | "said">, t: OpenGeniText): string {
   const end = given.said.indexOf("\n\n");
@@ -2142,7 +2136,11 @@ export function decisionCardLostWords(
     typed?.words ?? ((move.kind === "approval" ? move.typed : undefined) || wordsOf(move));
   // Their own words stand by themselves, below what they pressed.
   const button =
-    move.kind === "answer" && move.answer !== "words" ? { ...move, text: undefined } : move;
+    move.kind === "answer" && move.answer !== "words"
+      ? { ...move, text: undefined }
+      : move.kind === "approval" && move.words
+        ? { ...move, said: t("decisionCards.declined") }
+        : move;
   const did = typed ? typed.picked : decisionCardMoveWords(asked, button, t);
   return { did: did === words ? "" : did, instead: insteadWords(instead, t), words };
 }

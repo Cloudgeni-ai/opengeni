@@ -1535,7 +1535,7 @@ describe("questions and approvals in the stack on a phone", () => {
     await tap("Say what to change");
     await actRun(() => typed!("Ask for three months."));
     await tap("Send");
-    expect(text()).toContain("You: Ask for three months.");
+    expect(text()).toContain("You: Declined. Ask for three months.");
     await flush(6_000);
     expect(fixture.chatAnswers).toMatchObject([
       { decision: "reject", message: "Ask for three months." },

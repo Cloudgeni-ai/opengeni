@@ -589,6 +589,7 @@ export const timelineMessages = {
   "timeline.noticePresentation.youRejectedActions_one": "You declined {count} action.",
   "timeline.noticePresentation.youRejectedActions_other": "You declined {count} actions.",
   "timeline.noticePresentation.youRejectedThis": "You declined this.",
+  "timeline.noticePresentation.youSaid": "You said: “{words}”",
   "timeline.noticePresentation.youRejectedTitle": "You declined “{title}”.",
   "timeline.noticePresentation.youRejectedTitleWithDetail": "You declined “{title}” ({detail}).",
   "timeline.noticePresentation.youRespondedToThisApproval": "You responded to this approval.",

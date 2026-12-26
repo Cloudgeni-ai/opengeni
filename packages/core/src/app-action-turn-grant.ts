@@ -29,6 +29,17 @@ function sentWithLimitedCredential(authorization: AccessGrantAuthorization): boo
 }
 
 /**
+ * Whether the request came through access somebody was given to act as this
+ * person: their personal key, a connected agent, their chat's agent, or a
+ * published Site. What it says is not known to be the person's own words. A
+ * sign-in to the app and an embed's token carry no such access.
+ */
+export function actsWithAccessGivenByPerson(authorization: AccessGrantAuthorization): boolean {
+  const context = authorizationContexts.get(authorization);
+  return !!context && delegatedHumanAccessSetting(context) !== null;
+}
+
+/**
  * What a message's turn may do through app actions, frozen when the message
  * is accepted (see resolveSessionAppActionAuthority):
  *

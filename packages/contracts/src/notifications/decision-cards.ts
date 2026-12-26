@@ -426,6 +426,8 @@ export const DecisionCardRequestAnswer = /* @__PURE__ */ defineSchema(() =>
       decision: z.enum(["approve", "reject"]),
       /** What was approved is the person's own version, not the agent's. */
       edited: z.literal(true).optional(),
+      /** What the person wrote when they declined it. */
+      words: z.string().optional(),
     }),
   ]),
 );
