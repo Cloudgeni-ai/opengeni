@@ -1,5 +1,10 @@
 import { ACTION_CATALOG } from "./app-action-catalog.gen";
-import { type AccessValue, type AccessValueName, givesAccess } from "./app-action-access-within";
+import {
+  type AccessValue,
+  type AccessValueName,
+  type ChatTools,
+  givesAccess,
+} from "./app-action-access-within";
 import type { ActionCatalogEntry } from "./app-action-catalog-types";
 import type { Permission } from "./permissions";
 import {
@@ -149,7 +154,6 @@ export const WORKSPACE_ACCESS_RUNS: ReadonlySet<string> = new Set([
   "clearCodexAppsAccount",
   "clearSessionContext",
   "closeBrowserTarget",
-  "codexDisconnect",
   "compactSessionContext",
   "completeFileUpload",
   "continueSessionWaitingWork",
@@ -405,7 +409,6 @@ export const WORKSPACE_ACCESS_RUNS: ReadonlySet<string> = new Set([
   "updateSessionUnattended",
   "updateSessionVisibility",
   "updateSidebarLayout",
-  "updateSiteLimitProfile",
   "updateSiteProject",
   "updateSiteSidebarState",
   "updateSiteSqlSettings",
@@ -570,8 +573,9 @@ export const WORKSPACE_ACCESS_ASKS: Readonly<
     "POST /v1/workspaces/:workspaceId/tools/target-approvals",
     "callWorkspaceSiteTool",
   ]),
-  // Spends or limits credits, or changes what the organization shares or the
-  // person has as their own: machines, subscriptions and connected accounts.
+  // Spends or limits credits, changes a limit on what may be spent, or changes
+  // what the organization shares or the person has as their own: machines,
+  // subscriptions and connected accounts.
   person_or_organization: new Set([
     "DELETE /v1/workspaces/:workspaceId/vault-providers/connections/:connectionId",
     "PATCH /v1/workspaces/:workspaceId/codex/accounts/:accountId/extra-credits",
@@ -585,6 +589,7 @@ export const WORKSPACE_ACCESS_ASKS: Readonly<
     "activateSuperGrokAccount",
     "claimClaudeSubscriptionAccountLimitReset",
     "clearWorkspaceAllowance",
+    "codexDisconnect",
     "disconnectAntigravityAccount",
     "disconnectClaudeSubscriptionAccount",
     "disconnectCodexAccount",
@@ -608,6 +613,7 @@ export const WORKSPACE_ACCESS_ASKS: Readonly<
     "updateCompanyProfile",
     "updateKnowledgeEntryReach",
     "updateMachineAgent",
+    "updateSiteLimitProfile",
     "updateSkillReach",
   ]),
   // Answers something that waits for a person.
@@ -668,6 +674,7 @@ const ACCESS_FIELDS: Readonly<Record<string, readonly string[]>> = {
   submitComposerDraft: MESSAGE_ACCESS_FIELDS,
   updateWorkspaceWebhook: [".url", ".eventTypes"],
   createAgent: [".cloudIdentities", ".repositories"],
+  createAgentFromTemplate: [".repositories"],
   // Credentials the deployment puts in every sandbox of the rig.
   createRig: [".credentialHooks"],
   "POST /v1/workspaces/:workspaceId/rigs/:rigId/versions": [".credentialHooks"],
@@ -687,7 +694,8 @@ const ACCESS_FIELDS: Readonly<Record<string, readonly string[]>> = {
 const NARROWING_VALUES: Readonly<Record<string, Readonly<Record<string, readonly unknown[]>>>> = {
   createSession: { ".agentLearning": ["off"] },
   saveNewSessionDraft: { ".options.agentLearning": ["off"] },
-  createScheduledTask: { ".agentLearning.settings": ["off"] },
+  // One that runs as the workspace is nobody's, so no person's access limits it.
+  createScheduledTask: { ".agentLearning.settings": ["off"], ".runAs": ["creator"] },
   updateScheduledTask: { ".agentLearning.settings": ["off"] },
   createAgent: { ".toolPermissions[].permission": ["block"] },
   updateAgentSetup: { ".choice.approvals[].permission": ["block"] },
@@ -790,9 +798,47 @@ const COMPARED_FIELDS: Readonly<
 /** New chats and schedules, and what they get unless the call says less. */
 const NEW_AGENTS: ReadonlySet<string> = new Set(["createSession", "createScheduledTask"]);
 const UNLESS_SAID: readonly AccessValue[] = [
+  // Without a list of its own, the default permissions.
+  ["permissions", null],
   ["capabilities", "all"],
   ["vaults", { mode: "all" }],
 ];
+
+/**
+ * The tools a new chat, or each chat a schedule starts, gets from this call. A
+ * draft gives only what it names: whoever sends it gets the rest anyway.
+ */
+function newChatTools(id: string, body: Readonly<Record<string, unknown>>): ChatTools | null {
+  const builtIn = (from: Record<string, unknown>) => from["firstPartyMcpTools"] ?? null;
+  const following = (from: Record<string, unknown>) => ({
+    follows: { excludedMcpServerIds: from["excludedMcpServerIds"] },
+  });
+  if (id === "createSession")
+    return {
+      // Named, they are all it gets.
+      ...(Object.hasOwn(body, "tools") ? {} : following(body)),
+      tools: body["tools"],
+      builtIn: builtIn(body),
+    };
+  if (id === "createScheduledTask") {
+    const config = parsedArguments(body["agentConfig"]) ?? {};
+    const policy = parsedArguments(config["toolPolicy"]);
+    return {
+      // With a policy too, they come on top of the workspace's.
+      ...(policy || !Object.hasOwn(config, "tools") ? following(policy ?? {}) : {}),
+      tools: config["tools"],
+      builtIn: builtIn(config),
+    };
+  }
+  if (id === "saveNewSessionDraft") {
+    const tools = body["toolsProvided"] === false ? undefined : body["tools"];
+    const own = builtIn(parsedArguments(body["options"]) ?? {});
+    return tools === undefined && own === null
+      ? null
+      : { tools, ...(own === null ? {} : { builtIn: own }) };
+  }
+  return null;
+}
 
 /** The path parameter that names each holder. */
 const HOLDER_PARAMETERS = { chat: "sessionId", schedule: "taskId", agent: "agentId" } as const;
@@ -1007,6 +1053,8 @@ function checksFor(
     .filter(givesAccess);
   for (const given of NEW_AGENTS.has(id) ? UNLESS_SAID : [])
     if (!wants.some(([name]) => name === given[0])) wants.push(given);
+  const tools = newChatTools(id, body);
+  if (tools) wants.push(["chatTools", tools]);
   const reachesOrganization = wants.some(
     ([name, value]) =>
       name === "permissions" &&

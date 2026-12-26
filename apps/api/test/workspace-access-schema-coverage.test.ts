@@ -112,16 +112,8 @@ const EXEMPT: Readonly<Record<string, string>> = Object.fromEntries(
         ],
       ],
       [
-        "Picks among the tools the workspace gives every chat, or leaves some out.",
-        [
-          "createSession .tools[].allowedTools",
-          "createSession .excludedMcpServerIds",
-          "createScheduledTask .agentConfig.tools[].allowedTools",
-          "createScheduledTask .agentConfig.toolPolicy",
-          "createScheduledTask .agentConfig.toolPolicy.excludedMcpServerIds",
-          "saveNewSessionDraft .tools[].allowedTools",
-          "saveNewSessionDraft .options.excludedMcpServerIds",
-        ],
+        "Leaves out some of the connectors every new chat gets.",
+        ["saveNewSessionDraft .options.excludedMcpServerIds"],
       ],
       [
         "How a new goal may change, which nobody has chosen to review yet.",

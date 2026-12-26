@@ -88,6 +88,81 @@ const CASES: Record<AccessValueName, { held: unknown; same: unknown[]; more: unk
       same: [{ mode: "workspace_default", excludedMcpServerIds: ["mail", "docs"] }],
       more: [{ mode: "workspace_default" }, { mode: "explicit", tools: [] }],
     },
+    // Without exclusions the built-in tools become the defaults too.
+    ...(["explicit", undefined] as const).map((firstPartyMode) => ({
+      held: { policy: { mode: "workspace_default", firstPartyMode }, permissions: null },
+      same: [{ mode: "workspace_default", excludedMcpServerIds: [] }],
+      more: [{ mode: "workspace_default" }],
+    })),
+    {
+      held: {
+        policy: { mode: "workspace_default", firstPartyMode: "workspace_default" },
+        permissions: null,
+      },
+      same: [{ mode: "workspace_default" }],
+      more: [],
+    },
+  ],
+  chatTools: [
+    // Most chats: they follow every default.
+    {
+      held: {
+        policy: { mode: "workspace_default", firstPartyMode: "workspace_default" },
+        tools: [{ id: "mail" }],
+        firstPartyMcpTools: ["a", "b"],
+      },
+      same: [
+        { follows: {}, builtIn: null },
+        { follows: { excludedMcpServerIds: ["mail"] }, builtIn: ["a"] },
+        { tools: [{ id: "opengeni" }, { id: "mail", allowedTools: ["read"] }], builtIn: null },
+        { tools: [], builtIn: [] },
+      ],
+      more: [
+        { tools: [{ id: "docs" }], builtIn: null },
+        { follows: {}, builtIn: ["c"] },
+      ],
+    },
+    {
+      held: {
+        policy: {
+          mode: "workspace_default",
+          firstPartyMode: "workspace_default",
+          excludedMcpServerIds: ["mail"],
+        },
+        tools: [{ id: "mail" }, { id: "docs" }],
+        firstPartyMcpTools: ["a", "b"],
+        workspaceFirstPartyMcpTools: ["a"],
+      },
+      same: [
+        { follows: { excludedMcpServerIds: ["mail"] }, builtIn: ["a"] },
+        { tools: [{ id: "docs" }], builtIn: null },
+      ],
+      more: [
+        { follows: {}, builtIn: null },
+        { tools: [{ id: "mail" }], builtIn: null },
+        // The workspace's own list has lost it since.
+        { tools: [], builtIn: ["b"] },
+      ],
+    },
+    // A chat whose tools were chosen: leaving them out is more.
+    {
+      held: {
+        policy: { mode: "explicit" },
+        tools: [{ id: "mail", allowedTools: ["read"] }],
+        firstPartyMcpTools: ["a"],
+      },
+      same: [
+        { tools: [{ id: "mail", allowedTools: ["read"] }], builtIn: ["a"] },
+        // A draft that names no built-in tools gives none.
+        { tools: [] },
+      ],
+      more: [
+        { follows: {}, builtIn: ["a"] },
+        { tools: [], builtIn: null },
+        { tools: [{ id: "mail" }], builtIn: ["a"] },
+      ],
+    },
+    { held: null, same: [], more: [{ follows: {}, builtIn: null }] },
   ],
   toolRules: [
     {
@@ -135,15 +210,48 @@ const CASES: Record<AccessValueName, { held: unknown; same: unknown[]; more: unk
   scheduleConfig: [
     {
       held: { vaultPolicy: { mode: "selected", vaultIds: ["a"] }, mcpServers: [{ id: "x" }] },
-      same: [{ prompt: "New words", vaultPolicy: { mode: "selected", vaultIds: ["a"] } }],
+      same: [
+        { prompt: "New words", tools: [], vaultPolicy: { mode: "selected", vaultIds: ["a"] } },
+      ],
       // What is left out counts too: without a policy a run may use every vault.
       more: [
-        { prompt: "New words" },
-        { vaultPolicy: { mode: "selected", vaultIds: ["a"] }, mcpServers: [{ id: "y" }] },
+        { prompt: "New words", tools: [] },
         {
+          tools: [],
+          vaultPolicy: { mode: "selected", vaultIds: ["a"] },
+          mcpServers: [{ id: "y" }],
+        },
+        {
+          tools: [],
           vaultPolicy: { mode: "selected", vaultIds: ["a"] },
           incidentTelemetryPreflight: { a: 1 },
         },
+      ],
+    },
+    // One with its own tools doesn't start to follow the workspace's.
+    {
+      held: { tools: [{ id: "mail", allowedTools: ["read"] }, { id: "docs" }] },
+      same: [{ tools: [{ id: "mail", allowedTools: ["read"] }] }, { tools: [{ id: "docs" }] }],
+      more: [
+        {},
+        { tools: [], toolPolicy: { mode: "workspace_default", excludedMcpServerIds: [] } },
+        { tools: [{ id: "mail" }] },
+        { tools: [{ id: "mail", allowedTools: ["read", "send"] }] },
+        { tools: [{ id: "new" }] },
+      ],
+    },
+    {
+      held: {
+        tools: [],
+        toolPolicy: { mode: "workspace_default", excludedMcpServerIds: ["mail"] },
+      },
+      same: [
+        {},
+        { toolPolicy: { mode: "workspace_default", excludedMcpServerIds: ["mail", "docs"] } },
+      ],
+      more: [
+        { toolPolicy: { mode: "workspace_default", excludedMcpServerIds: [] } },
+        { tools: [{ id: "mail" }] },
       ],
     },
   ],

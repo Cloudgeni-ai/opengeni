@@ -1,6 +1,10 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { allAgentCapabilities } from "@opengeni/contracts";
-import type { WorkspaceAccessCheck } from "@opengeni/contracts/app-action-workspace-access";
+import {
+  settledWorkspaceAccess,
+  type WorkspaceAccessCheck,
+  workspaceAccessCallDecision,
+} from "@opengeni/contracts/app-action-workspace-access";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 
 import { createDb, type DbClient, workspaceAccessCheckHolds } from "../src";
@@ -21,6 +25,13 @@ afterAll(async () => {
   await client?.close().catch(() => undefined);
   await shared?.release();
 }, 180_000);
+
+/** How a person's chat is stored unless they chose its tools. */
+const FOLLOWS_DEFAULTS = {
+  mode: "workspace_default",
+  inheritedFromSessionId: null,
+  firstPartyMode: "workspace_default",
+};
 
 /** A person in a workspace, and rows in it that nothing but these reads looks at. */
 async function setting() {
@@ -53,6 +64,9 @@ async function setting() {
       permissions?: string[] | null;
       vaultPolicy?: object;
       agentConfig?: object | null;
+      toolPolicy?: object;
+      tools?: object[];
+      builtIn?: string[];
     } = {},
   ) => {
     const id = crypto.randomUUID();
@@ -70,7 +84,10 @@ async function setting() {
         update sessions set visibility = ${values.visibility ?? "workspace_shared"},
           first_party_mcp_permissions = ${values.permissions ? tx.json(values.permissions) : null},
           vault_policy = ${tx.json((values.vaultPolicy ?? { mode: "all" }) as never)},
-          agent_config = ${values.agentConfig ? tx.json(values.agentConfig as never) : null}
+          agent_config = ${values.agentConfig ? tx.json(values.agentConfig as never) : null},
+          tool_policy = ${tx.json((values.toolPolicy ?? FOLLOWS_DEFAULTS) as never)},
+          tools = ${tx.json((values.tools ?? []) as never)},
+          first_party_mcp_tools = ${tx.json(values.builtIn ?? ["goal_set"])}
         where id = ${id}`;
     });
     return id;
@@ -185,6 +202,109 @@ test("a new chat gets what this one has, a changed one what it had", async () =>
     where id = ${workspaceId}`;
   expect(await defaults({ inheritConnectedMcpServers: false, mcpServerIds: [] })).toBe(true);
   expect(await defaults({ mcpServerIds: ["a", "b"] })).toBe(false);
+});
+
+test("a new chat gets no tools or permissions the one that makes it doesn't have", async () => {
+  if (!client) return;
+  const { workspaceId, admin, chat, holds } = await setting();
+  const everything = { from: "all", capabilities: allAgentCapabilities(), unavailable: [] };
+  const HERE = workspaceId;
+  /** Whether the call a chat makes runs, as the API and the worker decide it. */
+  const runs = async (own: string, id: string, body: object) => {
+    const decision = await settledWorkspaceAccess(
+      workspaceAccessCallDecision({ id, body }, HERE)!,
+      (check) => holds(check, own),
+    );
+    return decision.runs;
+  };
+  // A new top-level agent as an agent asks for one: a goal, a model, a machine.
+  const ordinary = {
+    goal: { text: "Weekly report", successCriteria: "Sent" },
+    model: "test-model",
+    profile: null,
+    timeZone: "Europe/Oslo",
+    channelId: crypto.randomUUID(),
+    visibility: "workspace",
+    workingDir: "/srv/report",
+    agentAccess: "workspace",
+    latencyMode: "standard",
+    memoryScope: "workspace",
+    idempotencyKey: crypto.randomUUID(),
+    initialMessage: "Take over the weekly report.",
+    sandboxBackend: "selfhosted",
+    reasoningEffort: "high",
+    targetSandboxId: crypto.randomUUID(),
+  };
+  const schedule = { name: "Weekly", agentConfig: { prompt: "Report" } };
+  const both = async (own: string) => [
+    await runs(own, "createSession", ordinary),
+    await runs(own, "createScheduledTask", schedule),
+  ];
+  const usual = await chat({ agentConfig: everything });
+  expect(await both(usual)).toEqual([true, true]);
+  // From before chats kept what they may use.
+  expect(await both(await chat())).toEqual([true, true]);
+
+  // Each of these has less than the defaults, so a new chat with them asks.
+  const mail = { kind: "mcp", id: "mail" };
+  const narrowed = {
+    permissions: { permissions: ["sessions:create"] },
+    exclusion: { toolPolicy: { ...FOLLOWS_DEFAULTS, excludedMcpServerIds: ["mail"] } },
+    "chosen connectors": {
+      toolPolicy: { ...FOLLOWS_DEFAULTS, mode: "explicit" },
+      tools: [mail],
+    },
+    "chosen built-in tools": { toolPolicy: { ...FOLLOWS_DEFAULTS, firstPartyMode: "explicit" } },
+    "no word on built-in tools": {
+      toolPolicy: { mode: "workspace_default", inheritedFromSessionId: null },
+    },
+  };
+  for (const [name, values] of Object.entries(narrowed))
+    for (const agentConfig of [everything, null])
+      expect([name, await both(await chat({ ...values, agentConfig }))]).toEqual([
+        name,
+        [false, false],
+      ]);
+
+  // One whose tools were chosen starts another with the same or fewer.
+  const chosen = await chat({
+    agentConfig: everything,
+    toolPolicy: { mode: "explicit", inheritedFromSessionId: null },
+    tools: [mail],
+    builtIn: ["goal_set", "session_get"],
+  });
+  const same = { ...ordinary, tools: [mail], firstPartyMcpTools: ["goal_set"] };
+  expect(await runs(chosen, "createSession", same)).toBe(true);
+  expect(
+    await runs(chosen, "createSession", { ...same, tools: [mail, { kind: "mcp", id: "docs" }] }),
+  ).toBe(false);
+  expect(await runs(chosen, "createSession", { ...same, firstPartyMcpTools: ["goal_pause"] })).toBe(
+    false,
+  );
+  // Without a record of what it may use, that is what its tools come to.
+  const old = await chat({
+    toolPolicy: { mode: "explicit", inheritedFromSessionId: null },
+    tools: [mail],
+    builtIn: ["goal_set"],
+  });
+  const goals = { ...ordinary, tools: [], firstPartyMcpTools: ["goal_set"] };
+  expect(await runs(old, "createSession", goals)).toBe(false);
+  expect(
+    await runs(old, "createSession", {
+      ...goals,
+      agent: { capabilities: { from: "none", goals: true } },
+    }),
+  ).toBe(true);
+
+  // A chat that follows the workspace's own list has only what is on it now.
+  const list = { ...ordinary, firstPartyMcpTools: ["goal_set"] };
+  expect(await runs(usual, "createSession", list)).toBe(true);
+  await admin`
+    update workspaces set settings = settings ||
+      ${admin.json({ sessionToolDefaults: { firstPartyMcpTools: ["session_get"] } })}
+    where id = ${workspaceId}`;
+  expect(await runs(usual, "createSession", list)).toBe(false);
+  expect(await runs(usual, "createSession", ordinary)).toBe(true);
 });
 
 test("a goal's changes run unless the person reviews them, or the call loosens that", async () => {
