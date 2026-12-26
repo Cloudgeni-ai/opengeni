@@ -336,7 +336,7 @@ test("full access in the workspace: what stays there runs, the rest waits for ex
       await shared.admin<{ granted_by_subject_id: string; expires_at: Date | null }[]>`
         select granted_by_subject_id, expires_at from session_workspace_access
         where session_id = ${sessionId}`
-    ).map((row) => ({ ...row }));
+    ).map((stored) => ({ ...stored }));
   const level = [{ granted_by_subject_id: subjectId, expires_at: null }];
   const agentStarts = async () => {
     const answer = await action({

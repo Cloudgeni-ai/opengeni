@@ -53,7 +53,12 @@ export { ADMIN_ACCESS_DURATIONS, endsText, type AdminAccessDuration };
 export type SessionAdminAccessControl = {
   state: SessionAdminAccess;
   busy: boolean;
-  grant: (reach: SessionAccessReach, duration: AdminAccessDuration) => Promise<void>;
+  grant: (
+    reach: SessionAccessReach,
+    duration: AdminAccessDuration,
+    /** Its agent waits on an approval now, so what comes after that already has the access. */
+    whileWaiting?: boolean,
+  ) => Promise<void>;
   revoke: () => void;
   /** Stop saying that access ended. */
   dismissEnded: () => void;
@@ -99,7 +104,7 @@ export function useSessionAdminAccess(session: {
 
   const reachNow = access?.reach ?? null;
   const grant = useCallback(
-    async (reach: SessionAccessReach, duration: AdminAccessDuration) => {
+    async (reach: SessionAccessReach, duration: AdminAccessDuration, whileWaiting = false) => {
       setBusy(true);
       const write = sharedQueryWriter(client);
       const input = { durationHours: durationHours(duration) };
@@ -115,7 +120,11 @@ export function useSessionAdminAccess(session: {
             reach === "workspace"
               ? "This session has full access in this workspace"
               : "This session has full access",
-            { description: `Its agent can use it from its next message. ${ends}.` },
+            {
+              description: whileWaiting
+                ? `${ends}.`
+                : `Its agent can use it from its next message. ${ends}.`,
+            },
           );
       } finally {
         setBusy(false);

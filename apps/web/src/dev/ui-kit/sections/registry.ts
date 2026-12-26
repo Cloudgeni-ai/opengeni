@@ -119,6 +119,7 @@ export const SECTION_KEYS = [
   // Chat
   "chat-approvals",
   "chat-app-actions",
+  "chat-full-access",
   "chat-questions",
   "chat-connect",
   "chat-answers",
@@ -807,6 +808,14 @@ export const SECTIONS: readonly SectionMeta[] = [
     purpose: "Ask the person to allow a change in Opengeni itself, naming exactly what it changes.",
     usedOn: "Chat, embedded chat, inbox, phone and Slack",
     load: () => import("./chat-app-actions"),
+  },
+  {
+    key: "chat-full-access",
+    group: "Chat",
+    title: "Full access for a chat",
+    purpose: "Let a chat's agent change things without asking: here, or everywhere the person can.",
+    usedOn: "Chat header, approval card, composer and Preferences",
+    load: () => import("./chat-full-access"),
   },
   {
     key: "chat-questions",

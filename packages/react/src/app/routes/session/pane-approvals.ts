@@ -225,7 +225,7 @@ export function usePaneApprovals({
       workspaceAccessApproval(
         adminAccess?.state,
         async () => {
-          await adminAccess?.grant("workspace", "none");
+          await adminAccess?.grant("workspace", "none", true);
         },
         (approval) => decideApproval(approval.id, "approve"),
         "the shield beside the title",

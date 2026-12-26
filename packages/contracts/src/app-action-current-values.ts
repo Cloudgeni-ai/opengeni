@@ -599,6 +599,7 @@ export const APP_ACTION_SAME_PATH_READS: ReadonlySet<string> = new Set<string>([
   "updateOrganizationWorkspace",
   "updateRig",
   "updateSession",
+  "updateSessionAccessDefault",
   "updateSiteAuthConnection",
   "updateSiteLimitProfile",
   "updateWorkspace",

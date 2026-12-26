@@ -47223,6 +47223,7 @@
       "SlashCommandContext": "type",
       "SlashCommandHandlers": "type",
       "sortPickerRows": "value",
+      "StandingApproval": "type",
       "StartupTimings": "value",
       "StatusDot": "value",
       "StatusDotProps": "type",
@@ -49087,6 +49088,7 @@
       "shouldRecallQueuedOnKey": "value",
       "shouldSteerOnKey": "value",
       "shouldSubmitOnKey": "value",
+      "StandingApproval": "type",
       "STOP_SETTLE_TIMEOUT_MS": "value",
       "StoredFileClientLike": "type",
       "StoredFilePreview": "type",
@@ -49166,12 +49168,24 @@
       "WorkerItem": "type"
     },
     "@opengeni/react/session-admin-access-model": {
+      "accessEndedEffect": "value",
+      "accessEndedText": "value",
+      "accessOnText": "value",
+      "activeSessionAccess": "value",
       "ADMIN_ACCESS_DURATIONS": "value",
       "ADMIN_ACCESS_GRANT_DESCRIPTION": "value",
       "AdminAccessDuration": "type",
       "adminAccessDurationHours": "value",
       "adminAccessGrantedByText": "value",
-      "endsText": "value"
+      "coveredByWorkspaceAccess": "value",
+      "defaultAccessDuration": "value",
+      "endsText": "value",
+      "offersWorkspaceAccess": "value",
+      "SESSION_ACCESS_REACHES": "value",
+      "sessionAccessConcerns": "value",
+      "SessionAccessReach": "type",
+      "WORKSPACE_ACCESS_GRANT_DESCRIPTION": "value",
+      "workspaceAccessApproval": "value"
     },
     "@opengeni/react/session-agents-model": {
       "AgentSignalOptions": "type",

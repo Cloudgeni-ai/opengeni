@@ -9,7 +9,7 @@ import {
   type Ref,
 } from "react";
 import { OpenGeniApiError, type ToolActionReview, type ToolReviewEdits } from "@opengeni/sdk";
-import type { PendingApproval } from "@opengeni/react/session";
+import type { PendingApproval, StandingApproval } from "@opengeni/react/session";
 import {
   flush,
   registerDom,
@@ -298,11 +298,13 @@ const strip = (
     overrides?: Partial<ToolActionReview>;
     allowApproveAll?: boolean;
     onDecide?: (id: string, decision: "approve" | "reject") => Promise<void | false>;
+    standingApproval?: StandingApproval;
   } = {},
 ) =>
   createElement(ApprovalStrip, {
     approvals,
     allowApproveAll: options.allowApproveAll,
+    standingApproval: options.standingApproval,
     loadReview: async (approval: PendingApproval) => review(approval.id, options.overrides),
     onDecide: options.onDecide ?? (async () => {}),
   });
@@ -398,6 +400,86 @@ describe("the standard approval card on React Native", () => {
     const labels = buttons().map((entry) => entry.textContent?.trim());
     expect(labels.indexOf("Decline")).toBeGreaterThanOrEqual(0);
     expect(labels.indexOf("Archive")).toBeGreaterThan(labels.indexOf("Decline"));
+  });
+
+  describe("a second way to approve", () => {
+    const standing = (overrides: Partial<StandingApproval> = {}): StandingApproval => ({
+      label: "Allow, and stop asking",
+      description: "Later changes here run without asking.",
+      offered: () => true,
+      onApprove: async () => {},
+      ...overrides,
+    });
+
+    test("shows only for the actions it is offered for, and only when they can be approved", async () => {
+      mounted = await renderComponent(strip([item("a")], { standingApproval: standing() }));
+      await flush();
+      expect(button("Allow, and stop asking")).toBeDefined();
+      expect(text()).toContain("Later changes here run without asking.");
+      expect(button("Archive")).toBeDefined();
+      for (const options of [
+        { standingApproval: standing({ offered: () => false }) },
+        { standingApproval: standing(), overrides: { availableActions: ["reject" as const] } },
+        {},
+      ]) {
+        await mounted.unmount();
+        mounted = await renderComponent(strip([item("a")], options));
+        await flush();
+        expect(button("Allow, and stop asking")).toBeUndefined();
+        expect(button("Decline")).toBeDefined();
+      }
+    });
+
+    test("a press approves through it once, and never through the ordinary Approve too", async () => {
+      const calls: string[] = [];
+      mounted = await renderComponent(
+        strip([item("a")], {
+          onDecide: async (id, decision) => void calls.push(`${id}:${decision}`),
+          standingApproval: standing({
+            onApprove: async (approval) => void calls.push(`${approval.id}:standing`),
+          }),
+        }),
+      );
+      await flush();
+      await act(async () => button("Allow, and stop asking")!.click());
+      await flush();
+      expect(calls).toEqual(["a:standing"]);
+      // Decided: nothing here can be pressed again until the host takes it away.
+      expect(button("Allow, and stop asking")?.disabled ?? true).toBe(true);
+      expect(button("Archive")?.disabled ?? true).toBe(true);
+    });
+
+    test("backing out keeps the action waiting", async () => {
+      mounted = await renderComponent(
+        strip([item("a")], { standingApproval: standing({ onApprove: async () => false }) }),
+      );
+      await flush();
+      await act(async () => button("Allow, and stop asking")!.click());
+      await flush();
+      expect(button("Allow, and stop asking")).toBeDefined();
+      expect(button("Archive")).toBeDefined();
+    });
+
+    test("a failure keeps the action waiting and says so", async () => {
+      const onDecide = mock(async () => {});
+      mounted = await renderComponent(
+        strip([item("a")], {
+          onDecide,
+          standingApproval: standing({
+            onApprove: async () => {
+              throw new Error("offline");
+            },
+          }),
+        }),
+      );
+      await flush();
+      const before = text();
+      await act(async () => button("Allow, and stop asking")!.click());
+      await flush();
+      expect(onDecide).not.toHaveBeenCalled();
+      expect(text().length).toBeGreaterThan(before.length);
+      expect(button("Decline")).toBeDefined();
+    });
   });
 
   test("long text shows six lines with Show all, and opens whole", async () => {
