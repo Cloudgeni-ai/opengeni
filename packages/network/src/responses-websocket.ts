@@ -635,6 +635,12 @@ type Connection = {
   closed: boolean;
   /** Requests this connection has started carrying. */
   requests: number;
+  /**
+   * The model of its first request; null before that. A provider may bind a
+   * connection to that model and keep answering with it whatever later requests
+   * name, so a connection never carries a request for another model.
+   */
+  model: string | null;
   /** Opened ahead of its first request by {@link ResponsesTransport.warm}. */
   warmed: boolean;
   /** The response the next request may continue; null after anything else. */
@@ -709,6 +715,10 @@ function jsonObject(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
+}
+
+function requestModel(payload: Record<string, unknown> | null | undefined): string | null {
+  return typeof payload?.model === "string" ? payload.model : null;
 }
 
 /** The request as the model client's own object, when its body stream names one. */
@@ -894,6 +904,7 @@ export function responsesTransport(
             busy: false,
             closed: false,
             requests: 0,
+            model: null,
             warmed: false,
             chain: null,
             idleTimer: null,
@@ -1018,13 +1029,14 @@ export function responsesTransport(
     };
   };
 
-  // The pooled connection a request may start on, retiring one that closed or
-  // aged out.
-  const pooled = (key: string): Connection | undefined => {
+  // The pooled connection a request for this model may start on, retiring one
+  // that closed, aged out or belongs to another model.
+  const pooled = (key: string, model: string | null): Connection | undefined => {
     const connection = pool.get(key);
-    if (connection?.busy) return connection;
-    if (connection && (connection.closed || now() - connection.openedAt > maxAgeMs)) {
-      if (!connection.busy) retire(connection);
+    if (!connection || connection.busy) return connection;
+    const otherModel = model !== null && connection.model !== null && connection.model !== model;
+    if (connection.closed || now() - connection.openedAt > maxAgeMs || otherModel) {
+      retire(connection);
       return undefined;
     }
     return connection;
@@ -1079,14 +1091,15 @@ export function responsesTransport(
     return true;
   };
 
-  const warm = (url: string, headers: HeadersInit): void => {
+  const warm = (url: string, headers: HeadersInit, model: string | null = null): void => {
     try {
       if (!endpoint.url.test(url)) return;
       const target = identity(url, headers);
       if (!target) return;
       if (!prepareSlot(target)) return;
       const { key } = target;
-      if (responsesConversation.getStore()?.httpOnly || pooled(key) || warming.has(key)) return;
+      if (responsesConversation.getStore()?.httpOnly || pooled(key, model) || warming.has(key))
+        return;
       void open(target, true).catch(() => undefined);
     } catch {
       // Warming is an optimization; the request opens its own connection.
@@ -1100,7 +1113,8 @@ export function responsesTransport(
     const method = (init?.method ?? "GET").toUpperCase();
     const body = init?.body;
     if (isResponsesWarmup()) {
-      if (url && method === "POST") warm(url, init?.headers ?? {});
+      if (url && method === "POST")
+        warm(url, init?.headers ?? {}, requestModel(sourceRequest(body)?.payload));
       return responsesWarmupResponse();
     }
     if (!url || method !== "POST" || !endpoint.url.test(url)) {
@@ -1223,7 +1237,8 @@ export function responsesTransport(
     if (turn?.httpOnly) return await viaHttp("turn_fallback");
 
     signal?.throwIfAborted();
-    let connection = pooled(key);
+    const model = requestModel(payload);
+    let connection = pooled(key, model);
     if (connection?.busy) return await viaHttp("connection_busy");
     if (connection?.warmed && connection.requests === 0) {
       // The first request on a connection opened ahead of it waited only for
@@ -1268,6 +1283,7 @@ export function responsesTransport(
       ...(handshakeMs !== undefined && connection.requests === 0 ? { handshakeMs } : {}),
     };
     active.requests += 1;
+    active.model ??= model;
     active.busy = true;
     if (active.idleTimer) clearTimeout(active.idleTimer);
     active.idleTimer = null;
