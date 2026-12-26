@@ -29,6 +29,30 @@ export function activeSessionAccess(state: SessionAdminAccess): {
     : null;
 }
 
+/**
+ * The server's answer, keeping access in the workspace that is known to be on
+ * when the answer doesn't mention it. During an upgrade a request can still
+ * reach a server from before that access existed: it can't see it or turn it
+ * off, and says that nothing is on. An organization that no longer allows full
+ * access has ended it already. Returns `answer` itself when it can be taken as
+ * it is, so a different object means the access is still on.
+ */
+export function withKnownWorkspaceAccess(
+  known: SessionAdminAccess | null | undefined,
+  answer: SessionAdminAccess,
+  now: Date = new Date(),
+): SessionAdminAccess {
+  const workspace = known?.workspaceAccess;
+  if (answer.workspaceAccess !== undefined || answer.allowed === false) return answer;
+  if (!known || !workspace?.active) return answer;
+  if (workspace.expiresAt && Date.parse(workspace.expiresAt) <= now.getTime()) return answer;
+  return {
+    ...answer,
+    canRevoke: answer.canRevoke || known.canRevoke,
+    workspaceAccess: workspace,
+  };
+}
+
 /** Whether the viewer has anything to see or do about it: it is on, just ended, or theirs to give. */
 export function sessionAccessConcerns(state: SessionAdminAccess): boolean {
   return activeSessionAccess(state) !== null || state.canGrant || Boolean(state.ended);

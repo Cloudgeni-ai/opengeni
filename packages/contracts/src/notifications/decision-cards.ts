@@ -329,6 +329,8 @@ export const DecisionCardAssumed = /* @__PURE__ */ defineSchema(() =>
     at: primitives.string,
     /** Whether the agent went on before the time the card named, or named none. */
     early: primitives.boolean,
+    /** Why it went on, when the agent said so, for the person to read. */
+    because: primitives.string.optional(),
   }),
 );
 

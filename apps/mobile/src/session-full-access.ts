@@ -4,6 +4,7 @@ import {
   sessionAccessConcerns,
   type AdminAccessDuration,
   type SessionAccessReach,
+  withKnownWorkspaceAccess,
 } from "@opengeni/react/session-admin-access-model";
 import type { ChatClient } from "@opengeni/sdk";
 import type { OpenGeniClient, SessionAdminAccess } from "@opengeni/sdk";
@@ -40,6 +41,9 @@ export function useSessionFullAccess(
   const [state, setState] = useState<SessionAdminAccess | null>(null);
   const [reloads, setReloads] = useState(0);
   const busy = useRef(false);
+  // What is known when an answer arrives: a read can finish while a change is on its way.
+  const latest = useRef(state);
+  latest.current = state;
   // The chat on screen: a late answer for another one is dropped.
   const shown = useRef("");
   shown.current = `${workspaceId}/${sessionId}`;
@@ -51,7 +55,7 @@ export function useSessionFullAccess(
     client
       .getSessionAdminAccess(workspaceId, sessionId)
       .then((value) => {
-        if (current) setState(value);
+        if (current) setState((known) => withKnownWorkspaceAccess(known, value));
       })
       // Older servers, or no access to read it: nothing to show.
       .catch(() => undefined);
@@ -96,18 +100,27 @@ export function useSessionFullAccess(
     if (!state || !sessionAccessConcerns(state)) return null;
     const give = async (reach: SessionAccessReach, duration: AdminAccessDuration) => {
       const input = { durationHours: adminAccessDurationHours(duration) };
-      await change(async () =>
-        reach === "workspace"
-          ? await client.grantSessionWorkspaceAccess(workspaceId, sessionId, input)
-          : await client.grantSessionAdminAccess(workspaceId, sessionId, input),
-      );
+      await change(async () => {
+        const answer = await (reach === "workspace"
+          ? client.grantSessionWorkspaceAccess(workspaceId, sessionId, input)
+          : client.grantSessionAdminAccess(workspaceId, sessionId, input));
+        return withKnownWorkspaceAccess(latest.current ?? state, answer);
+      });
     };
-    const end = async (endedOnly: boolean) =>
-      await succeeded(
-        change(
-          async () => await client.revokeSessionAdminAccess(workspaceId, sessionId, { endedOnly }),
-        ),
+    const end = async (endedOnly: boolean) => {
+      let stillOn = false;
+      const sent = await succeeded(
+        change(async () => {
+          const answer = await client.revokeSessionAdminAccess(workspaceId, sessionId, {
+            endedOnly,
+          });
+          const value = withKnownWorkspaceAccess(latest.current ?? state, answer);
+          stillOn = value !== answer;
+          return value;
+        }),
       );
+      return sent && (endedOnly || !stillOn);
+    };
     return {
       state,
       grant: async (reach, duration) => await succeeded(give(reach, duration)),

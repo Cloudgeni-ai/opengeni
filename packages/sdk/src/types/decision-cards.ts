@@ -143,7 +143,14 @@ export type DecisionCard = {
    * answers afterwards: their answer then corrects it.
    */
   assumed?:
-    | { pick: string; choiceId: string | null; at: string; early: boolean }
+    | {
+        pick: string;
+        choiceId: string | null;
+        at: string;
+        early: boolean;
+        /** Why it went on, when the agent said so. */
+        because?: string | undefined;
+      }
     | null
     | undefined;
   /** Why the agent took it back, when it said so. */

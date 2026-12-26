@@ -306,7 +306,7 @@ export function registerDecisionCardTool(input: {
         "post needs key (your stable name for the question, such as 'release-2.4') and card. The same key again replaces the card and asks them again, with their earlier answers kept; say in changed what is different since they last answered. Do the work first, then write for someone who hasn't read this chat and has one minute. title is the question itself, body only what they need to decide, suggestion what you would pick and its downside, ifYouWait what happens, and when, if they don't answer. One decision per card. Use choices for 'which one', and draft for the exact text that goes out on a yes. A picture is a published image's file id: look at the image at full size first, since it must show exactly what the card says it shows. kind fyi asks for nothing.",
         "priority is what waiting costs them. 5: something is being lost or is broken right now. 4: after today it costs money, a deadline or a promise. 3: someone, or you, stands still until they answer. 2: no hurry; the default. 1: good to know; the default for an fyi. Choose by these meanings, never to be seen sooner: every agent uses the same scale. Equals stand by the nearest decideBy, then the oldest, so set decideBy when there is a real one. A priority they set themselves stays. A decision at 5 or 4 alerts their phone, if they have one set up, when it is new, comes back after an answer or rises: phoneAlerted says whether it did. What can't wait for them to look needs a call instead.",
         "assume is what you go on with if they don't answer: pick, a few words that fit after 'Otherwise:', and at, when. The card then closes with it and wakes you. Without at, close it yourself once you go on. They can still change it afterwards, and you get their answer as a message. Never assume a yes to something that needs their approval, such as sending, paying or deleting.",
-        "action priority changes a waiting card when what waiting costs has changed; it never alerts. Yours by key. Another chat's in this workspace, or a question or approval, by cardId, as they agreed with you or asked, with because: the reason they see, best in their own words. withdraw takes your card back as soon as it no longer needs them, with because; if you go on with something before they answer, pass chose instead and the card closes with that. list shows what waits for them from this workspace, from the top, questions and approvals too, as far as this chat may see it, then your own cards with their latest answers; it counts what it leaves out.",
+        "action priority changes a waiting card when what waiting costs has changed; it never alerts. Yours by key. Another chat's in this workspace, or a question or approval, by cardId, as they agreed with you or asked, with because: the reason they see, best in their own words. withdraw takes your card back as soon as it no longer needs them, with because; if you go on with something before they answer, pass chose too and the card closes with that. list shows what waits for them from this workspace, from the top, questions and approvals too, as far as this chat may see it, then your own cards with their latest answers; it counts what it leaves out.",
         "action answer records an answer they have told you in a message, with their own words in theirWords: on your card by key, on another chat's in this workspace by cardId. Never answer from what you think they would say. If list shows theyTookBack, they took that answer back: answer again only with what they tell you afterwards. Questions and approvals only they can answer.",
       ].join(" "),
       inputSchema: decisionCardInput,
@@ -538,11 +538,6 @@ export function registerDecisionCardTool(input: {
 
   const withdraw = async ({ key, because, chose }: Args) => {
     if (!key) throw new ToolArgumentError("withdraw needs key");
-    if (because && chose) {
-      throw new ToolArgumentError(
-        "Give because when the card no longer needs them, or chose when you go on with something yourself, not both",
-      );
-    }
     const card = await ownCard(key);
     if (!card) throw new ToolArgumentError(`This chat has no card with the key ${key}`);
     const closed = (state: DecisionCardRow["state"], assumed: DecisionCardRow["assumed"]) => ({
@@ -571,6 +566,7 @@ export function registerDecisionCardTool(input: {
               ...target,
               revision: card.revision,
               pick: chose,
+              because,
             })) !== null
           : await withdrawDecisionCardInTransaction(tx, { ...target, because }),
     );

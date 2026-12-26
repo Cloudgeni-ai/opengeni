@@ -1965,6 +1965,7 @@ describe("questions and approvals in the stack on a phone", () => {
       await tap("1 card is waiting. Show all cards");
       await tap(`Change, ${chosen.title}`);
       expect(topCard().textContent).toContain(chosen.assumed!.pick);
+      expect(topCard().textContent).toContain(`Why: ${chosen.assumed!.because}`);
     };
     await changeIt();
     await tap("Leave it");

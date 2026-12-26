@@ -273,21 +273,25 @@ function Again({ card }: { card: DecisionCard }) {
   const c = theme.colors;
   const { subjectId } = useDecisionCardHost();
   if (card.state === "assumed" && card.assumed) {
+    const { pick, because } = card.assumed;
+    const line = { ...fontStyle(theme), fontSize: 15, lineHeight: 21 };
     return (
-      <Text
+      <View
         style={{
-          ...fontStyle(theme),
+          gap: 4,
           borderRadius: 12,
           paddingHorizontal: 14,
           paddingVertical: 12,
-          fontSize: 15,
-          lineHeight: 21,
-          color: c.fg,
           backgroundColor: c["surface-2"],
         }}
       >
-        {t("decisionCards.assumedForYou", { pick: card.assumed.pick })}
-      </Text>
+        <Text style={{ ...line, color: c.fg }}>{t("decisionCards.assumedForYou", { pick })}</Text>
+        {because ? (
+          <Text style={{ ...line, color: c["fg-muted"] }}>
+            {t("decisionCards.assumedBecause", { because })}
+          </Text>
+        ) : null}
+      </View>
     );
   }
   const said = decisionCardEarlierWords(card, subjectId, t);

@@ -21323,6 +21323,7 @@
       "shape": {
         "$": "object",
         "$.at": "string!",
+        "$.because": "string?",
         "$.choiceId": "string! null",
         "$.early": "boolean!",
         "$.pick": "string!"
@@ -49226,6 +49227,7 @@
       "SESSION_ACCESS_REACHES": "value",
       "sessionAccessConcerns": "value",
       "SessionAccessReach": "type",
+      "withKnownWorkspaceAccess": "value",
       "WORKSPACE_ACCESS_GRANT_DESCRIPTION": "value",
       "workspaceAccessApproval": "value"
     },

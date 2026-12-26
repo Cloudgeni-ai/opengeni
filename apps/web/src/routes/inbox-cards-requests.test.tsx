@@ -620,6 +620,7 @@ test("what an agent went on without can still be changed, or left as it is", asy
   await actRun(() => store.change(chosen));
   await until(() => heading() === chosen.title);
   expect(card().textContent).toContain(chosen.assumed!.pick);
+  expect(card().textContent).toContain(`Why: ${chosen.assumed!.because}`);
   await press("Leave it");
   await until(() => heading() === MERGE);
   expect(answers).toEqual([]);
