@@ -57,7 +57,11 @@ import { recordCoreCodexRefusal } from "../codex-core-settlement";
 import { CodexCredentialLeaseLostError } from "../credential-leases";
 import { PROVIDER_OVERLOAD_RECOVERY_CODE } from "../errors";
 import { SANDBOX_CAPACITY_UNAVAILABLE_CODE } from "../errors/failure-codes";
-import { agentRunFailurePayload, agentRunRecoveryFailurePayload } from "../errors/failure-payload";
+import {
+  agentRunFailurePayload,
+  agentRunRecoveryFailurePayload,
+  providerRefusalReason,
+} from "../errors/failure-payload";
 import {
   automaticRecoveryUnavailableFailure,
   modelSocketFallbackRecoveryLimit,
@@ -1766,12 +1770,15 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
   if (attempt.triggerType === "session.context.compaction.requested") {
     return await settleFailedCompactionCheckpoint(deps, error, failure.code, notStartedToolCallIds);
   }
+  // For the person reading the chat, so it isn't part of the event's payload.
+  const providerRefusal = providerRefusalReason(error);
   if (
     !(await eventing.settle!({
       events: [
         { type: "turn.failed", payload: failure },
         { type: "session.status.changed", payload: { status: "failed" } },
       ],
+      ...(providerRefusal ? { providerRefusal } : {}),
       turnStatus: "failed",
       sessionStatus: "failed",
       activeTurnId: null,

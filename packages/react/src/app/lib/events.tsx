@@ -1,3 +1,4 @@
+import { readProviderRefusal, type ProviderRefusal } from "@opengeni/contracts/provider-refusal";
 import { t } from "./console-text";
 import { buildTimeline, type TimelineItem } from "../../timeline";
 import { ACCEPTED_CREATE_MESSAGE_ID } from "../../timeline/own-send";
@@ -91,6 +92,8 @@ export type SessionFailureSummary = {
   quotaScope?: string | null | undefined;
   /** Spent automatic same-turn recovery: the affected model/provider and condition. */
   providerRecovery?: ProviderRecoveryFacts | undefined;
+  /** Why the provider refused the request, when it said. */
+  providerRefusal?: ProviderRefusal | undefined;
 };
 
 /** The stored failure text and code exactly as recorded (presentation input, never rewritten). */
@@ -100,6 +103,7 @@ function recordedFailureFacts(payload: Record<string, unknown>): {
   failureOrigin?: string | undefined;
   quotaScope?: string | undefined;
   providerRecovery?: ProviderRecoveryFacts | undefined;
+  providerRefusal?: ProviderRefusal | undefined;
 } {
   const text = (key: string): string | null => {
     const value = payload[key];
@@ -114,8 +118,10 @@ function recordedFailureFacts(payload: Record<string, unknown>): {
   const quotaScope = text("quotaScope")?.trim();
   const providerRecovery =
     payload.recoveryExhausted === true ? parseProviderRecovery(payload) : null;
+  const providerRefusal = readProviderRefusal(payload.providerRefusal);
   return {
     ...(providerRecovery ? { providerRecovery } : {}),
+    ...(providerRefusal ? { providerRefusal } : {}),
     ...(recorded.length > 0 ? { recordedDetail: recorded.join("\n") } : {}),
     ...(code ? { failureCode: code } : {}),
     ...(failureOrigin ? { failureOrigin } : {}),
