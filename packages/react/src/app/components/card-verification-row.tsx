@@ -23,7 +23,7 @@ export function CardVerificationRow(props: { client: CardVerificationClient; acc
       label="Verify your card"
       description={
         ownCardMissing
-          ? "The card you verified in another organization covers only your own work here. Other members' work needs one verified here. You won't be charged."
+          ? "Your card from another organization covers only your own work. Other members and API keys need one here. You won't be charged."
           : "The Free plan needs a verified card for sandboxes and Free credit. You won't be charged. A card saved under Payment details doesn't count."
       }
       controlWidth="auto"

@@ -41,8 +41,9 @@ export const CARD_VERIFICATION_RETURN_QUERY = {
  * needs a verified card before it starts a sandbox or gets Free credit.
  * `canVerify`: the caller is the organization's owner, who alone adds its card.
  * `ownCardMissing`: nothing is required of the caller only because they verified
- * a card in another organization; other members' work here still needs this
- * organization's own. Absent from an earlier API.
+ * a card in another organization; other members' work, and work with no acting
+ * person (an API key's), still needs this organization's own. Absent from an
+ * earlier API.
  */
 export const BillingCardVerificationStatus = z.object({
   accountId: primitives.uuid,

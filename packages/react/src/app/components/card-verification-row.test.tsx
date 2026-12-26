@@ -109,7 +109,7 @@ test("an owner whose card is from another organization is told why this one need
   status = { ...status, required: false, ownCardMissing: true };
   const { host, root } = await render();
   expect(host.textContent).toContain("Verify your card");
-  expect(host.textContent).toContain("Other members' work needs one verified here.");
+  expect(host.textContent).toContain("Other members and API keys need one here.");
   // One card gets Free credit once, so this never promises it.
   expect(host.textContent).not.toContain("Free credit");
   expect(host.querySelector("button")?.textContent).toContain("Add a card");
