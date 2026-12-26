@@ -123,7 +123,7 @@ mock.module("react-native-svg", () => {
   };
 });
 // No storage on this machine: pictures are drawn from their links.
-mock.module("expo-file-system", () => ({ Directory: class {}, File: class {}, Paths: {} }));
+mock.module("expo-file-system", () => ({ Directory: null, File: null, Paths: {} }));
 // The full-screen picture viewer is not what these tests are about.
 mock.module(new URL("../src/timeline/image-viewer.tsx", import.meta.url).pathname, () => ({
   NativeImageViewer: () => null,

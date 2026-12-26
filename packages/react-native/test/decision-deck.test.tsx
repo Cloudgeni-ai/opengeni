@@ -367,7 +367,7 @@ mock.module("../src/timeline/sheet", () => ({
   BottomSheetScrollView: host("div"),
 }));
 // No storage on this machine: pictures are drawn from their links.
-mock.module("expo-file-system", () => ({ Directory: class {}, File: class {}, Paths: {} }));
+mock.module("expo-file-system", () => ({ Directory: null, File: null, Paths: {} }));
 /** What the full-screen viewer was last given. */
 let viewer: { visible: boolean; index: number; images: readonly { alt: string }[] };
 mock.module("../src/timeline/image-viewer", () => ({
