@@ -1,3 +1,7 @@
+import {
+  CLAUDE_REFUSAL_MESSAGE,
+  PROVIDER_SAFETY_REFUSAL_CODE,
+} from "@opengeni/contracts/provider-refusal";
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { WORKSPACE_CLAUDE_PROVIDER_ACCOUNT_AUTHORITY_SNAPSHOT_V1 } from "@opengeni/contracts";
@@ -2650,6 +2654,53 @@ describe("child lifecycle notices", () => {
     } finally {
       configureChildLifecycleNotices({ enabled: true });
     }
+  });
+
+  test.each([
+    [
+      "Claude refused",
+      { code: PROVIDER_SAFETY_REFUSAL_CODE, error: CLAUDE_REFUSAL_MESSAGE, retryable: false },
+      "Claude refused this worker's request. Its finished work is still in its chat. Another try there is often refused too: narrow the task, or give what remains to a new worker.",
+    ],
+    [
+      "another provider refused",
+      { code: PROVIDER_SAFETY_REFUSAL_CODE, error: "The model provider blocked this request." },
+      "Child session failed; inspect the durable child timeline.",
+    ],
+    [
+      "something else failed",
+      { error: "boom" },
+      "Child session failed; inspect the durable child timeline.",
+    ],
+  ])("the notice of a failed worker when %s", async (_, failure, summary) => {
+    const grant = await workspace();
+    const parent = await startSession(grant, { message: "lead" });
+    const child = await startSession(grant, { parent, message: "work" });
+    await applySessionTurnSettlement(client.db, grant.workspaceId, {
+      sessionId: child.session.id,
+      turnId: child.turn.id,
+      triggerEventId: child.turn.triggerEventId,
+      attemptId: child.attemptId,
+      turnStatus: "failed",
+      sessionStatus: "failed",
+      activeTurnId: null,
+      events: [
+        { type: "turn.failed", payload: failure },
+        { type: "session.status.changed", payload: { status: "failed" } },
+      ],
+    });
+    const notice = await outbox(
+      grant,
+      `child-completion:${child.session.id}:turn:${child.turn.id}`,
+    );
+    expect(notice).toMatchObject({ classification: "failure", summary });
+    expect(notice!.payload).toMatchObject({
+      type: "child_terminal_result",
+      childSessionId: child.session.id,
+      status: "failed",
+      turnId: child.turn.id,
+      childEventEvidence: [{ type: "turn.failed", payload: failure }],
+    });
   });
 
   test("the rollout flag gates every producer", async () => {
