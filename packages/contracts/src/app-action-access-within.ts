@@ -72,8 +72,57 @@ const capabilities: Comparison = (wanted, held) => {
 };
 
 const excludes = (policy: unknown) => list(record(policy)["excludedMcpServerIds"]);
-/** A schedule's own tools: the workspace's, but for those it leaves out. */
+/** Tools that follow the workspace's, but for those left out: none it left out comes back. */
 const leavesOut: Comparison = (wanted, held) => subset(excludes(held), excludes(wanted));
+
+/** Each connector is there already, with every tool named. */
+const connectors: Comparison = (wanted, held) =>
+  list(wanted).every((tool) => {
+    // Opengeni's own server is in every chat; what it offers is compared by itself.
+    if (record(tool)["id"] === "opengeni") return true;
+    const server = list(held).find((each) => record(each)["id"] === record(tool)["id"]);
+    if (server === undefined) return false;
+    const allowed = record(server)["allowedTools"];
+    return (
+      allowed == null ||
+      (Array.isArray(record(tool)["allowedTools"]) && items(record(tool)["allowedTools"], allowed))
+    );
+  });
+
+const followsBuiltInDefaults = (policy: unknown) =>
+  record(policy)["firstPartyMode"] === "workspace_default";
+
+/** The tools a new chat starts with. */
+export type ChatTools = {
+  /** It follows the workspace's connectors, but for these; without it, only `tools`. */
+  follows?: { excludedMcpServerIds: unknown };
+  tools: unknown;
+  /** Its built-in tools; null for the workspace's defaults, omitted where the call sets none. */
+  builtIn?: unknown;
+};
+
+/** A new chat's tools, against the tools of the chat that makes it. */
+const chatTools: Comparison = (wanted, held) => {
+  const { follows, tools, builtIn } = record(wanted);
+  const has = record(held);
+  const { policy } = has;
+  if (
+    follows !== undefined &&
+    !(record(policy)["mode"] === "workspace_default" && leavesOut(follows, policy))
+  )
+    return false;
+  const left = excludes(policy);
+  const mine = list(has["tools"]).filter((each) => !left.includes(record(each)["id"]));
+  if (!connectors(tools, mine)) return false;
+  if (builtIn === undefined) return true;
+  if (builtIn === null) return followsBuiltInDefaults(policy);
+  const defaults = has["workspaceFirstPartyMcpTools"];
+  return (
+    items(builtIn, has["firstPartyMcpTools"]) &&
+    // One that follows the workspace's own list has lost what has since left it.
+    (!followsBuiltInDefaults(policy) || defaults == null || items(builtIn, defaults))
+  );
+};
 
 /** A chat's whole tool policy, as its route replaces it. */
 const toolPolicy: Comparison = (wanted, held) => {
@@ -82,21 +131,17 @@ const toolPolicy: Comparison = (wanted, held) => {
   if (!permissions(wants["firstPartyMcpPermissions"], has["permissions"])) return false;
   const mode = record(has["policy"])["mode"];
   if (wants["mode"] === "workspace_default")
-    return mode === "workspace_default" && leavesOut(wants, has["policy"]);
+    return (
+      mode === "workspace_default" &&
+      leavesOut(wants, has["policy"]) &&
+      // Without a list of what to leave out, its built-in tools become the defaults again.
+      (wants["excludedMcpServerIds"] !== undefined || followsBuiltInDefaults(has["policy"]))
+    );
   // Which servers the workspace's defaults come to is known only to the route.
   if (wants["mode"] !== "explicit" || mode !== "explicit") return false;
   return (
     items(wants["firstPartyMcpTools"], has["firstPartyMcpTools"]) &&
-    list(wants["tools"]).every((tool) => {
-      const server = list(has["tools"]).find((each) => record(each)["id"] === record(tool)["id"]);
-      if (server === undefined) return false;
-      const allowed = record(server)["allowedTools"];
-      return (
-        allowed == null ||
-        (Array.isArray(record(tool)["allowedTools"]) &&
-          items(record(tool)["allowedTools"], allowed))
-      );
-    })
+    connectors(wants["tools"], has["tools"])
   );
 };
 
@@ -151,7 +196,6 @@ const personalRepositories: Comparison = (wanted, held) =>
     );
 
 const SCHEDULE_CONFIG: Readonly<Record<string, Comparison>> = {
-  toolPolicy: leavesOut,
   mcpServers: items,
   mcpApprovalPolicies: same,
   vaultPolicy: vaults,
@@ -166,8 +210,23 @@ const SCHEDULE_CONFIG: Readonly<Record<string, Comparison>> = {
       items(record(wanted)["toolServers"], record(held)["toolServers"]) &&
       same(record(wanted)["capabilities"], record(held)["capabilities"])),
 };
+/**
+ * A schedule's own tools. Left out, a policy it has stays; without one, tools
+ * left out follow the workspace's from then on.
+ */
+const scheduleTools: Comparison = (wanted, held) => {
+  const { toolPolicy: policy, tools } = record(wanted);
+  const has = record(held);
+  const follows = has["toolPolicy"] != null;
+  return (
+    (policy === undefined
+      ? follows || tools !== undefined
+      : follows && leavesOut(policy, has["toolPolicy"])) && connectors(tools, has["tools"])
+  );
+};
 /** A schedule's whole configuration, as its route replaces it: what is left out counts too. */
 const scheduleConfig: Comparison = (wanted, held) =>
+  scheduleTools(wanted, held) &&
   Object.entries(SCHEDULE_CONFIG).every(([field, narrower]) =>
     narrower(record(wanted)[field], record(held)[field]),
   );
@@ -187,6 +246,7 @@ const COMPARISONS = {
   vaults,
   capabilities,
   toolPolicy,
+  chatTools,
   toolRules,
   identities,
   repositories,

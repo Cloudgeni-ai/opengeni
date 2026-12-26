@@ -533,8 +533,12 @@ and the same people give and end it.
     outside system access, removing a member or lowering their role, showing
     something private to others, loosening a tool approval, a session's own
     level. Making it narrower runs, as does a change that gives a session,
-    agent or schedule no more than the calling session has. Where that can't be
-    read, it asks;
+    agent or schedule no more than the calling session has: its permissions,
+    capabilities, vaults, connectors and their tools, and built-in tools. What a
+    new session or schedule leaves out counts as the default it then gets, so a
+    session that follows every default starts another without a question, and
+    one whose tools were narrowed asks. Where that can't be read, it asks;
+  - a schedule that runs as the workspace, which no person's access limits;
   - turning on learned instructions, Knowledge or Skills where the person chose
     to review them first;
   - a call that creates, shows or carries a secret. Without full access that is
@@ -543,7 +547,7 @@ and the same people give and end it.
     does deleting a whole vault, which can't be restored. Removing a key or a
     connection runs;
   - running a connected app's tool this way (those keep their own approval
-    settings), spending or limiting credits, answering something that waits for
+    settings), spending or limiting credits, changing an app's limits, answering something that waits for
     a person, and deleting the workspace;
   - an action nobody has listed. A test fails until somebody does, and another
     fails when an action takes a new field about access or secrets that nobody

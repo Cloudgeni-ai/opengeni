@@ -1,4 +1,10 @@
-import { allAgentCapabilities } from "@opengeni/contracts";
+import {
+  allAgentCapabilities,
+  FirstPartyMcpToolName,
+  legacyEffectiveAgentCapabilities,
+  SessionToolPolicy,
+  ToolRef,
+} from "@opengeni/contracts";
 import { accessWithin, type AccessValues } from "@opengeni/contracts/app-action-access-within";
 import type {
   WorkspaceAccessCheck,
@@ -122,7 +128,12 @@ const HELD: Readonly<Record<Exclude<WorkspaceAccessHolder["kind"], "own_chat">, 
       agent_config as capabilities, resources as "personalRepositories",
       jsonb_build_object('policy', tool_policy, 'tools', tools,
         'permissions', first_party_mcp_permissions,
-        'firstPartyMcpTools', first_party_mcp_tools) as "toolPolicy"`,
+        'firstPartyMcpTools', first_party_mcp_tools) as "toolPolicy",
+      jsonb_build_object('policy', tool_policy, 'tools', tools,
+        'firstPartyMcpTools', first_party_mcp_tools,
+        'workspaceFirstPartyMcpTools', (
+          select settings->'sessionToolDefaults'->'firstPartyMcpTools' from workspaces
+          where workspaces.id = sessions.workspace_id)) as "chatTools"`,
     sql`sessions where true`,
   ],
   schedule: [
@@ -158,10 +169,34 @@ async function heldAccess(
   const [columns, table] = HELD[kind];
   const here = kind === "workspace" ? sql`` : sql` and workspace_id = ${caller.workspaceId}::uuid`;
   const held = await readRow<AccessValues>(db, caller, id, columns, sql`${table}${here}`);
-  // A chat from before chats kept what they may use has everything there was.
   return holder.kind === "own_chat" && held && held.capabilities === null
-    ? { ...held, capabilities: { capabilities: allAgentCapabilities() } }
+    ? { ...held, capabilities: { capabilities: unrecordedCapabilities(held.chatTools) } }
     : held;
+}
+
+/**
+ * What a chat from before chats kept what they may use can do: everything
+ * while it follows all the workspace's defaults, else what its tools come to.
+ */
+function unrecordedCapabilities(chatTools: unknown) {
+  const { policy, tools, firstPartyMcpTools } = chatTools as Record<string, unknown>;
+  const toolPolicy = SessionToolPolicy.parse(policy);
+  if (
+    toolPolicy.mode === "workspace_default" &&
+    toolPolicy.firstPartyMode === "workspace_default" &&
+    !toolPolicy.excludedMcpServerIds?.length
+  )
+    return allAgentCapabilities();
+  return legacyEffectiveAgentCapabilities({
+    firstPartyMcpTools:
+      FirstPartyMcpToolName.array()
+        .nullable()
+        .parse(firstPartyMcpTools ?? null) ?? [],
+    tools: ToolRef.array().parse(tools),
+    toolPolicy,
+    // The workspace's setting, which a new chat follows too.
+    humanInputEnabled: true,
+  });
 }
 
 /** Whether nothing the person set sends this kind of learning to a review, or stops it. */

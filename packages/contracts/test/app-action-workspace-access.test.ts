@@ -37,12 +37,16 @@ const unless = (reason: WorkspaceAccessAskReason, ...checks: WorkspaceAccessChec
   ...asks(reason),
   checks,
 });
+/** All the defaults, for a chat or schedule that says nothing about them. */
+const DEFAULT_TOOLS = { follows: { excludedMcpServerIds: undefined }, builtIn: null };
 const NEW_CHAT = unless("access", {
   kind: "within",
   holder: { kind: "own_chat" },
   wants: [
+    ["permissions", null],
     ["capabilities", "all"],
     ["vaults", { mode: "all" }],
+    ["chatTools", DEFAULT_TOOLS],
   ],
 });
 /** The kinds of what the server still has to look up; "runs", or why it asks whatever it finds. */
@@ -140,6 +144,7 @@ describe("in the workspace", () => {
           ["permissions", ["workspace:admin"]],
           ["capabilities", "all"],
           ["vaults", { mode: "all" }],
+          ["chatTools", DEFAULT_TOOLS],
         ],
       }),
     );
@@ -184,6 +189,64 @@ describe("in the workspace", () => {
     expect(decide("updateWorkspaceWebhook", { body: { url: "https://example.com" } })).toEqual(
       asks("access"),
     );
+  });
+
+  test("a new chat's tools are compared as its route reads them", () => {
+    const tools = (id: string, body: object) => {
+      const decision = decide(id, { body });
+      const [check] = (decision && !decision.runs && decision.checks) || [];
+      return check?.kind === "within"
+        ? check.wants.find(([name]) => name === "chatTools")?.[1]
+        : undefined;
+    };
+    const mail = [{ kind: "mcp", id: "mail" }];
+    expect(tools("createSession", { excludedMcpServerIds: ["mail"] })).toEqual({
+      follows: { excludedMcpServerIds: ["mail"] },
+      builtIn: null,
+    });
+    expect(tools("createSession", { tools: mail, firstPartyMcpTools: ["goal_set"] })).toEqual({
+      tools: mail,
+      builtIn: ["goal_set"],
+    });
+    // A schedule's own tools come on top of a policy, and are all there is without one.
+    const toolPolicy = { mode: "workspace_default", excludedMcpServerIds: ["docs"] };
+    expect(tools("createScheduledTask", { agentConfig: { tools: mail } })).toEqual({
+      tools: mail,
+      builtIn: null,
+    });
+    expect(tools("createScheduledTask", { agentConfig: { tools: mail, toolPolicy } })).toEqual({
+      follows: { excludedMcpServerIds: ["docs"] },
+      tools: mail,
+      builtIn: null,
+    });
+    expect(tools("createScheduledTask", { name: "Weekly" })).toEqual(DEFAULT_TOOLS);
+    // A draft gives only what it names.
+    expect(tools("saveNewSessionDraft", { tools: mail })).toEqual({ tools: mail });
+    expect(
+      tools("saveNewSessionDraft", {
+        tools: [],
+        toolsProvided: false,
+        options: { firstPartyMcpTools: ["goal_set"] },
+      }),
+    ).toEqual({ builtIn: ["goal_set"] });
+    expect(outcome("saveNewSessionDraft", { body: { tools: [], toolsProvided: false } })).toBe(
+      "runs",
+    );
+  });
+
+  test("a schedule nobody owns, an app's limits and a shared account ask", () => {
+    expect(outcome("createScheduledTask", { body: { runAs: "creator" } })).toBe("within");
+    expect(decide("createScheduledTask", { body: { runAs: "workspace" } })).toEqual(asks("access"));
+    for (const id of ["updateSiteLimitProfile", "codexDisconnect"])
+      expect(decide(id)).toEqual(asks("person_or_organization"));
+    for (const id of ["createAgent", "createAgentFromTemplate"]) {
+      expect(decide(id, { body: { name: "x" } })).toEqual(RUNS);
+      expect(
+        decide(id, {
+          body: { repositories: [{ githubInstallationId: 1, githubRepositoryId: 2 }] },
+        }),
+      ).toEqual(asks("access"));
+    }
   });
 
   test("showing asks only when what is shown was private", () => {
