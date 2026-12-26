@@ -229,6 +229,7 @@ async function readRequests(
   /**
    * What the agent asks access for, and why, in its own words when it gave a reason.
    * "Connected Machine" is the catalogue's name for what the person calls their computer.
+   * One that is named is connected already, and only waits for its owner's permission.
    */
   const accessAbout = (item: InboxItemRow): { body: string; personTitle?: string } => {
     const card = accessCards.find(
@@ -236,10 +237,11 @@ async function readRequests(
         each.sessionId === item.sessionId && each.sequence + 1 === (item.eventSequence ?? 0),
     );
     const read = ToolAuthNeededPayload.safeParse(card?.payload);
-    const { capability, purpose, setupRequest, toolName } = read.data ?? {};
+    const { capability, purpose, requestedSandboxId, setupRequest, toolName } = read.data ?? {};
+    const computer = requestedSandboxId ? "Let agents use your computer" : "Connect your computer";
     return {
       ...(capability?.id === "api:connected-machine"
-        ? { personTitle: purpose === "chrome" ? "Connect your Chrome" : "Connect your computer" }
+        ? { personTitle: purpose === "chrome" ? "Connect your Chrome" : computer }
         : {}),
       body: (capability ?? setupRequest)?.rationale.trim() || accessWithoutReason(toolName),
     };

@@ -445,7 +445,9 @@ the lists the answer is "Approved" or "Declined" on every device; only the bar w
 Undo says the button that was pressed.
 
 Access to the person's own browser or computer reads "Connect your Chrome" or "Connect
-your computer" in the stack, not the catalogue's "Connected Machine".
+your computer" in the stack, not the catalogue's "Connected Machine". One that is
+connected already, and waits only for its owner's permission, reads "Let agents use
+your computer".
 
 The app reads the rest where the chat reads it: the question from
 `getHumanInputRequest`, the approval from `getToolActionReview`. The stack draws
