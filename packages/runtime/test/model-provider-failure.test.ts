@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { APIConnectionError, APIError } from "openai";
+import OpenAI, { APIConnectionError, APIError } from "openai";
 import {
   AnthropicRequestError,
   AnthropicStreamInterruptedError,
@@ -10,6 +10,7 @@ import {
   isTransientModelProviderFailure,
   mcpTransportErrorWithRetryMetadata,
 } from "../src/index";
+import { OpenGeniChatCompletionsModel } from "../src/model-provider-routing";
 
 function coded(message: string, code: string): Error {
   return Object.assign(new Error(message), { code });
@@ -198,6 +199,99 @@ describe("model provider failure classes", () => {
     expect(
       classifyModelProviderFailure(new Error("This request was blocked by our safety systems.")),
     ).toMatchObject({ failureClass: "safety_refusal" });
+  });
+});
+
+describe("an error event in a Chat Completions stream", () => {
+  /** What the real chat model throws when the provider answers 200 and sends `events`. */
+  async function streamed(...events: object[]): Promise<unknown> {
+    const model = new OpenGeniChatCompletionsModel(
+      new OpenAI({
+        apiKey: "fixture",
+        maxRetries: 0,
+        fetch: async () =>
+          new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
+            headers: { "content-type": "text/event-stream" },
+          }),
+      }),
+      "fixture",
+    );
+    try {
+      for await (const _event of model.getStreamedResponse({
+        input: "fixture",
+        modelSettings: {},
+        tools: [],
+        handoffs: [],
+        outputType: "text",
+        tracing: false,
+      }));
+    } catch (error) {
+      return error;
+    }
+    throw new Error("The stream did not fail");
+  }
+  const text = (id?: string) => ({
+    ...(id ? { id } : {}),
+    object: "chat.completion.chunk",
+    created: 0,
+    model: "fixture",
+    choices: [{ index: 0, delta: { role: "assistant", content: "Partial" }, finish_reason: null }],
+  });
+
+  test("the closed code and type decide exactly as in a Responses stream", async () => {
+    for (const [code, type] of [
+      ["server_error", "server_error"],
+      ["ServiceUnavailable", undefined],
+      ["502", undefined],
+      ["no_capacity", "server_error"],
+      ["rate_limit_exceeded", "server_error"],
+      ["no_capacity", "too_many_requests"],
+      ["invalid_value", "server_error"],
+      ["context_length_exceeded", "server_error"],
+      ["content_policy_violation", "server_error"],
+      ["new_code", "new_type"],
+      [undefined, undefined],
+    ] as const) {
+      const chat = classifyModelProviderFailure(
+        await streamed({ error: { message: "Unhelpful.", code, type } }),
+      );
+      const responses = classifyModelProviderFailure(
+        new ResponsesStreamingTerminalError("error", { message: "Unhelpful.", code, type }),
+      );
+      expect([code, type, isTransientModelProviderFailure(chat) && chat!.failureClass]).toEqual([
+        code,
+        type,
+        isTransientModelProviderFailure(responses) && responses!.failureClass,
+      ]);
+    }
+  });
+
+  test("a numeric status code and a wrapped error are read too", async () => {
+    const error = await streamed({ error: { message: "Unhelpful.", code: 503 } });
+    for (const seen of [error, new Error("model call failed", { cause: error })])
+      expect(classifyModelProviderFailure(seen)).toMatchObject({
+        failureClass: "unavailable",
+        evidence: "provider_code",
+      });
+  });
+
+  test("the same error from anywhere else means nothing", () => {
+    const body = { message: "Unhelpful.", code: "server_error", type: "server_error" };
+    for (const error of [
+      new APIError(undefined, body, undefined, new Headers()),
+      Object.assign(new Error("Unhelpful."), body),
+      coded("Unhelpful.", "500"),
+    ])
+      expect(classifyModelProviderFailure(error)).toBeNull();
+  });
+
+  test("shown text without a response id leaves the failure unclassified", async () => {
+    const failure = { error: { message: "Unhelpful.", code: "server_error" } };
+    expect(classifyModelProviderFailure(await streamed(text(), failure))).toBeNull();
+    expect(classifyModelProviderFailure(await streamed(text("chat-1"), failure))).toMatchObject({
+      failureClass: "unavailable",
+      evidence: "provider_code",
+    });
   });
 });
 

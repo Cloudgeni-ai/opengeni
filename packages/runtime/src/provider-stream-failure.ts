@@ -1,7 +1,11 @@
 import type { StreamEvent } from "@openai/agents";
 import { APIConnectionError, APIError, APIUserAbortError } from "openai";
 import { AnthropicRequestError } from "./anthropic-request-error";
-import { ResponsesStreamingTerminalError } from "./responses-terminal-error";
+import {
+  ResponsesStreamingTerminalError,
+  streamErrorCategory,
+  type StreamErrorCategory,
+} from "./responses-terminal-error";
 
 /**
  * Errors a model provider's own response stream raised after it had started
@@ -87,4 +91,45 @@ export function providerStreamFailureOf(error: unknown): object | undefined {
 /** Whether `error`, or an error it wraps, is a provider stream's own mid-response failure. */
 export function isProviderStreamFailure(error: unknown): boolean {
   return providerStreamFailureOf(error) !== undefined;
+}
+
+/** Errors the Chat Completions model's own response stream raised. */
+const chatStreamErrors = new WeakSet<object>();
+
+/**
+ * Record that the Chat Completions model's own stream raised `error`, when it
+ * is the provider's in-stream error. A tool that calls a provider with the
+ * same SDK can throw an identical error, so its shape alone is no evidence
+ * that the chat's model failed.
+ */
+export function markChatStreamError(error: unknown): void {
+  const providerError = providerInStreamError(error);
+  if (providerError) chatStreamErrors.add(providerError);
+}
+
+/**
+ * The closed category of the Chat Completions in-stream error that `error` is
+ * or wraps, read from the provider's own `code` and `type` exactly as for a
+ * Responses stream; undefined for every other error. Some gateways put the
+ * HTTP status in `code` as a number.
+ */
+export function chatStreamErrorCategory(error: unknown): StreamErrorCategory | undefined {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current !== null && typeof current === "object"; depth += 1) {
+    if (chatStreamErrors.has(current)) {
+      const { code, type, message } = current as Record<"code" | "type" | "message", unknown>;
+      return streamErrorCategory({
+        code:
+          typeof code === "string"
+            ? code
+            : typeof code === "number" && Number.isSafeInteger(code)
+              ? String(code)
+              : undefined,
+        type: typeof type === "string" ? type : undefined,
+        detail: typeof message === "string" ? message : "",
+      });
+    }
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
 }

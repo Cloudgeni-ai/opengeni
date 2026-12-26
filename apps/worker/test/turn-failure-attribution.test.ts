@@ -144,6 +144,15 @@ test("settlement uses frozen payer rather than external metering and actual term
         { type: "turn.failed", payload: { code: "provider_unavailable" } },
       ]),
     ).toBe("platform");
+    // The provider's own error event named the fault, as in provider_stream_failed.
+    expect(
+      settledTurnFailureOrigin(billing, "failed", [
+        {
+          type: "turn.failed",
+          payload: { code: "provider_unavailable", providerErrorCode: "server_error" },
+        },
+      ]),
+    ).toBe("customer_provider");
   }
 });
 

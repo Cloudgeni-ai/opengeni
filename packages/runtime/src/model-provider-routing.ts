@@ -83,7 +83,7 @@ import {
   responsesStreamingTerminalError,
 } from "./responses-terminal-error";
 import { markProviderFailureBeforeOutput } from "./provider-quota";
-import { providerInStreamError } from "./provider-stream-failure";
+import { markChatStreamError, providerInStreamError } from "./provider-stream-failure";
 import { isLifecycleStreamEvent } from "./stream-lifecycle";
 import { buildProviderClient } from "./model-provider-client";
 import {
@@ -384,6 +384,7 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
   override async *getStreamedResponse(request: ModelRequest): AsyncIterable<ResponseStreamEvent> {
     let produced = false;
     let ambiguous = false;
+    let unidentifiedText = false;
     const usage = chatStreamUsageObserver({
       preempted: () => isModelPreempted(request.signal),
       response: chatResponseWithUsage,
@@ -393,10 +394,14 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
         produced ||= !isLifecycleStreamEvent(event);
         if (event.type === "model") usage.observe(event.event);
         else if (event.type === "response_done") usage.complete();
+        else if (event.type === "output_text_delta") unidentifiedText ||= !event.itemId;
         yield event;
       }
     } catch (error) {
       ambiguous = error instanceof UnknownModelFinishReasonError;
+      // Text shown without a response id cannot be told apart from a retry's
+      // text: clients would join the two. Such a turn is not retried.
+      if (!unidentifiedText) markChatStreamError(error);
       markIfFailedBeforeOutput(error, produced);
       throw error;
     } finally {

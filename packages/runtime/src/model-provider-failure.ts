@@ -1,6 +1,7 @@
 import { HTTP2_CONNECTION_LOST_CODES } from "@opengeni/network";
 import { AnthropicRequestError } from "./anthropic-request-error";
 import { INCOMPLETE_MODEL_RESPONSE_CODE } from "./model-provider-errors";
+import { chatStreamErrorCategory } from "./provider-stream-failure";
 import { ResponsesStreamingTerminalError } from "./responses-terminal-error";
 
 /**
@@ -102,7 +103,8 @@ const INTERRUPTED_STREAM_CODE: ReadonlySet<string> = new Set([
  * statusless fault that a retry can clear. Such an error is typically an error
  * event in the middle of a streamed response. One that tells the caller to
  * retry (for example a server that produced a malformed tool call) is a bad
- * generation, not a request fault.
+ * generation, not a request fault. An error event this wording does not cover
+ * is read by its closed code and type (see `fromChatStreamError`).
  */
 const STATUSLESS_TRANSIENT_WORDING =
   /overloaded|an error occurred while processing your request|connection error|service unavailable|bad gateway|gateway timeout|\bplease (?:retry|try again)\b/i;
@@ -303,6 +305,26 @@ function fromStreamTerminal(error: ResponsesStreamingTerminalError): ModelProvid
 }
 
 /**
+ * A Chat Completions error event whose wording says nothing: the provider's
+ * closed code or type still names a server fault or a throttle, as it does in
+ * a Responses stream. Refused and unrecognized requests stay unclassified.
+ */
+function fromChatStreamError(error: unknown): ModelProviderFailure | null {
+  switch (chatStreamErrorCategory(error)) {
+    case "rate_limit":
+      return { failureClass: "rate_limited", evidence: "provider_code" };
+    case "unavailable":
+      return {
+        failureClass: "unavailable",
+        evidence: "provider_code",
+        overloaded: overloaded(error, undefined),
+      };
+    default:
+      return null;
+  }
+}
+
+/**
  * Classify a failed model request into its closed class, or `null` when the
  * error carries no model provider evidence at all.
  *
@@ -313,7 +335,8 @@ function fromStreamTerminal(error: ResponsesStreamingTerminalError): ModelProvid
  * transport fault, or an error event in the middle of a stream), and only
  * in the formats this boundary owns: the OpenAI-compatible error body, the
  * runtime fetch's exact statusless messages and the SDK's opaque connection
- * error.
+ * error. What that leaves open, the closed code and type of the chat model's
+ * own error event decide; the same code on any other error means nothing here.
  */
 export function classifyModelProviderFailure(error: unknown): ModelProviderFailure | null {
   const safety = safetyRefusalDetail(error);
@@ -357,7 +380,8 @@ export function classifyModelProviderFailure(error: unknown): ModelProviderFailu
   const transportCode = transientTransportCode(error);
   // Only this error's own transport evidence counts; a wrapper of a
   // connection failure (a checkpoint request, for example) keeps its own class.
-  if (!transportCode && !fetchMessage && !STATUSLESS_TRANSIENT_WORDING.test(message)) return null;
+  if (!transportCode && !fetchMessage && !STATUSLESS_TRANSIENT_WORDING.test(message))
+    return fromChatStreamError(error);
   const unreachable = unreachableEvidence(error);
   if (unreachable) {
     return { failureClass: "unreachable", evidence: fetchMessage ? "fetch_message" : unreachable };

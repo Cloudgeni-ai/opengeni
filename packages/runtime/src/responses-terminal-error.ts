@@ -94,6 +94,35 @@ const STATUS_TYPES = new Map<string, "rate_limit" | "unavailable">([
   ["too_many_requests", "rate_limit"],
 ]);
 
+export type StreamErrorCategory = "safety" | "request" | "rate_limit" | "unavailable" | "unknown";
+
+/**
+ * The closed category of an error a provider sent inside its response stream,
+ * where no HTTP status exists. The code is the most specific evidence. A
+ * recognized refusal code or type vetoes; an unrecognized code falls back only
+ * to a closed status type, never to wording and never to an arbitrary type.
+ */
+export function streamErrorCategory(error: {
+  code: string | undefined;
+  type: string | undefined;
+  detail: string;
+}): StreamErrorCategory {
+  const code = error.code?.toLowerCase();
+  const type = error.type?.toLowerCase();
+  const matches = (allowed: Set<string>) =>
+    [code, type].some((value) => value !== undefined && allowed.has(value));
+  if (
+    matches(SAFETY_CODES) ||
+    /\bthis request was blocked by our safety systems\b/i.test(error.detail)
+  )
+    return "safety";
+  if (matches(REQUEST_CODES)) return "request";
+  const recoveryCode = code || type;
+  if (recoveryCode !== undefined && RATE_CODES.has(recoveryCode)) return "rate_limit";
+  if (recoveryCode !== undefined && UNAVAILABLE_CODES.has(recoveryCode)) return "unavailable";
+  return (type !== undefined && STATUS_TYPES.get(type)) || "unknown";
+}
+
 /**
  * An unsuccessful Responses terminal, intercepted before the Agents SDK
  * replaces its provider code/diagnostic with a generic ModelBehaviorError.
@@ -106,7 +135,7 @@ export class ResponsesStreamingTerminalError extends Error {
   readonly detail: string;
   readonly headers: Headers;
   readonly retryAfterSeconds: number | undefined;
-  readonly category: "safety" | "request" | "rate_limit" | "unavailable" | "unknown";
+  readonly category: StreamErrorCategory;
 
   constructor(
     readonly eventType: "response.failed" | "response.error" | "error",
@@ -144,25 +173,7 @@ export class ResponsesStreamingTerminalError extends Error {
         : Number.isFinite(seconds) && seconds > 0
           ? seconds
           : undefined;
-    const codes = [this.code, this.type].map((value) => value?.toLowerCase());
-    const matches = (allowed: Set<string>) =>
-      codes.some((value) => value !== undefined && allowed.has(value));
-    // The code is the most specific evidence. A recognized refusal code or type
-    // vetoes; an unrecognized code falls back only to a closed status type,
-    // never to wording and never to an arbitrary type.
-    const [code, type] = codes;
-    const recoveryCode = code || type;
-    this.category =
-      matches(SAFETY_CODES) ||
-      /\bthis request was blocked by our safety systems\b/i.test(this.detail)
-        ? "safety"
-        : matches(REQUEST_CODES)
-          ? "request"
-          : recoveryCode !== undefined && RATE_CODES.has(recoveryCode)
-            ? "rate_limit"
-            : recoveryCode !== undefined && UNAVAILABLE_CODES.has(recoveryCode)
-              ? "unavailable"
-              : (type !== undefined && STATUS_TYPES.get(type)) || "unknown";
+    this.category = streamErrorCategory(this);
   }
 }
 
