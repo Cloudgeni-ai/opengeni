@@ -1803,6 +1803,9 @@ describe("questions and approvals in the stack on a phone", () => {
     try {
       await open("empty");
       expect(text()).toContain("Nothing is waiting");
+      // Large text can need more than the screen has, so the page scrolls.
+      const page = () => mounted.container.querySelector("[data-page]")!;
+      expect(page().getAttribute("data-scrolls")).toBe("");
       await tap("Also in your inbox");
       expect(went).toBe(1);
       await close();
@@ -1814,6 +1817,8 @@ describe("questions and approvals in the stack on a phone", () => {
       await flush(600);
       expect(text()).toContain(MERGE);
       expect(button("Also in your inbox")).toBeUndefined();
+      expect(page().getAttribute("data-scrolls")).toBeNull();
+      expect(scrolledTo).toBe(0);
     } finally {
       also = null;
     }
