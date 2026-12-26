@@ -872,6 +872,7 @@ const assumed = (): DecisionCard =>
       choiceId: "chat",
       at: new Date(Date.now() - HOUR).toISOString(),
       early: false,
+      because: "The new help pages go out tonight, and most people already say “chat”.",
     },
     state: "assumed",
   });

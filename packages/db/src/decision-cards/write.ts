@@ -429,6 +429,8 @@ export async function assumeDecisionCardInTransaction(
     cardId: string;
     revision: number;
     pick?: { pick: string; choiceId?: string | undefined } | undefined;
+    /** Why the agent goes on itself, for the person to read. */
+    because?: string | undefined;
     now?: Date;
   },
 ): Promise<{ card: typeof decisionCards.$inferSelect; assumed: DecisionCardAssumed } | null> {
@@ -444,6 +446,7 @@ export async function assumeDecisionCardInTransaction(
     choiceId: goesWith.choiceId ?? null,
     at: now.toISOString(),
     early: !due,
+    ...(input.because ? { because: input.because } : {}),
   };
   await tx
     .update(decisionCards)

@@ -3,6 +3,8 @@ export const decisionCardsMessages = {
   "decisionCards.approved": "Approved",
   "decisionCards.assumedForYou":
     "You hadn't answered, so the agent went with “{pick}”. You can still change it.",
+  /** The agent's own reason, under the line above. */
+  "decisionCards.assumedBecause": "Why: {because}",
   "decisionCards.declined": "Declined",
   "decisionCards.letTheAgentDecide": "Let the agent decide",
   "decisionCards.skipped": "Skipped",
