@@ -182,7 +182,10 @@ mock.module("react-native", () => {
     accessibilityRole?: string;
     accessibilityState?: { checked?: boolean };
     onLayout?: HostProps["onLayout"];
+    style?: unknown;
   }) {
+    const style = typeof props.style === "function" ? props.style({ pressed: false }) : props.style;
+    const fill = [style].flat(3).find((each) => each?.backgroundColor)?.backgroundColor;
     return createElement(
       "button",
       {
@@ -195,6 +198,7 @@ mock.module("react-native", () => {
         "aria-label": props.accessibilityLabel,
         "data-role": props.accessibilityRole,
         "data-checked": props.accessibilityState?.checked ? "" : undefined,
+        "data-fill": fill,
       },
       typeof props.children === "function" ? props.children({ pressed: false }) : props.children,
     );
@@ -763,6 +767,28 @@ describe("the stack of decision cards on a phone", () => {
     expect(button("Undo")).toBeUndefined();
   });
 
+  test("the button the agent suggests stands out, and neither moves", async () => {
+    const fills = () => ({
+      yes: button("Merge")!.dataset.fill,
+      no: button("Don't merge")!.dataset.fill,
+    });
+    await open();
+    const { yes: filled, no: plain } = fills();
+    expect(filled).not.toBe(plain);
+    const { id } = store.getSnapshot().current!;
+    // Said in words alone, it changes nothing.
+    await change(id, { suggestion: { pick: "Don't merge." } });
+    expect(fills()).toEqual({ yes: filled, no: plain });
+    const order = () => buttons().map(nameOf);
+    const before = order();
+    await change(id, { suggestedChoiceId: "no" });
+    expect(fills()).toEqual({ yes: plain, no: filled });
+    expect(order()).toEqual(before);
+    await tap("Merge");
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([{ answer: "yes" }]);
+  });
+
   test("undo brings the card back and sends nothing", async () => {
     await open();
     await tap("Don't merge");
@@ -1231,6 +1257,25 @@ describe("the stack of decision cards on a phone", () => {
       for (const control of controls) expect(scales(control)).toContain(1.5);
     });
 
+  for (const [size, pinned] of [
+    [1, true],
+    [1.64, false],
+    [3.12, false],
+  ] as const)
+    test(`at text size ${size} the line about access stands ${pinned ? "at the buttons" : "with the text"}`, async () => {
+      fontScale = size;
+      await open("email-access");
+      await flush(600);
+      fontScale = 1;
+      const line = [...topCard().querySelectorAll("span")].find((node) =>
+        node.textContent!.startsWith("Google must allow Opengeni to"),
+      )!;
+      // Outside the card's scroller it would keep its room, however large the text.
+      const inScroller = (node: Element) => topCard().contains(node.closest("[data-scroller]"));
+      expect(inScroller(line)).toBe(!pinned);
+      expect(inScroller(button("Send email")!)).toBe(false);
+    });
+
   test("without room for both, the page scrolls to the card under the notice", async () => {
     await open("answered-elsewhere");
     await tap("Merge");
@@ -1509,7 +1554,7 @@ describe("questions and approvals in the stack on a phone", () => {
     await tap("Say what to change");
     await actRun(() => typed!("Ask for three months."));
     await tap("Send");
-    expect(text()).toContain("You: Ask for three months.");
+    expect(text()).toContain("You: Declined. Ask for three months.");
     await flush(6_000);
     expect(fixture.chatAnswers).toMatchObject([
       { decision: "reject", message: "Ask for three months." },
@@ -1626,6 +1671,10 @@ describe("questions and approvals in the stack on a phone", () => {
         ...(connected ? {} : { accessNeeded: NEEDS_GMAIL }),
       });
     });
+    // Said before the press, since it opens the chat instead of sending.
+    expect(topCard().textContent).toContain(
+      "Google must allow Opengeni to write and send email from your Gmail first. “Send email” opens the chat, where you allow it.",
+    );
     await tap("Edit");
     await actRun(() => typed!(MINE));
     await tap(APPROVE);

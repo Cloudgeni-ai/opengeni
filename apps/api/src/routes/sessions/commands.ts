@@ -68,7 +68,7 @@ import { requireAiProcessingConsent } from "../ai-processing-consent";
 import { vaultProviderRegistryFor } from "../vault-providers";
 import { commandConflictResponse, sessionAuthorizationHttpError } from "./http-responses";
 import type { SessionRouteDeps, SessionRouteHelpers } from "./route-context";
-import { decidesAsSignedInPerson } from "./signed-in-person";
+import { decidesAsSignedInPerson, speaksAsSignedInPerson } from "./signed-in-person";
 
 /**
  * Bounded responder kind recorded on a child's requires-action resolution
@@ -344,6 +344,7 @@ export function registerSessionCommandRoutes(
           subjectId: grant.subjectId,
           respondedByKind: childRequiresActionRespondedByKindForGrant(grant),
           decidedBySignedInPerson: decidesAsSignedInPerson(settings, grant, authorization),
+          saidBySignedInPerson: speaksAsSignedInPerson(settings, grant, authorization),
           payload,
           ...(edits ? { edits } : {}),
           mcpCredentialUpdates,

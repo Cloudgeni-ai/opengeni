@@ -7,6 +7,7 @@ import {
   type ApiRouteDeps,
   sessionListsDecisionCards,
   type SessionWorkflowClient,
+  stampDelegatedHumanAuthorization,
 } from "@opengeni/core";
 import {
   appendSessionEvents,
@@ -1581,6 +1582,27 @@ describe("a card that says what its agent goes on with", () => {
       assume: { pick: "The small box", choiceId: "s", at: soon() },
       ...change,
     });
+  test("an agent can suggest the no button by name", async () => {
+    const { agent, stack } = await team();
+    const release = await agent();
+    const post = (change: Record<string, unknown>) =>
+      release.tool({ action: "post", key: "ship", card: card("Ship it?", change) });
+    await post({ suggestedChoiceId: "no" });
+    expect((await stack())[0]).toMatchObject({ suggestedChoiceId: "no", noLabel: "Hold it" });
+    // What the card shows anyway, so it isn't worth a refusal.
+    await post({ suggestedChoiceId: "yes" });
+    await expect(post({ suggestedChoiceId: "no", noLabel: null })).rejects.toThrow(
+      "no noLabel to suggest",
+    );
+    await expect(post({ suggestedChoiceId: "Hold it" })).rejects.toThrow(
+      // The error quotes the message as JSON.
+      String.raw`not one of the choices, or \"no\" for the no button`,
+    );
+    await expect(
+      release.tool({ action: "post", key: "box", card: boxes({ suggestedChoiceId: "yes" }) }),
+    ).rejects.toThrow(/not one of the choices(?!, or)/);
+  });
+
   /** The card's time comes, and the job that closes it runs. */
   const timePasses = async (of: { workspaceId: string; session: { id: string } }, id: string) => {
     await shared!.admin`
@@ -2511,6 +2533,60 @@ describe("questions and approvals in the stack", () => {
     });
     expect(await requestStillWaits(client.db, { ...paused, subjectId: bea })).toBe(true);
     expect(await requestStillWaits(client.db, { ...paused, subjectId: ada })).toBe(false);
+  });
+
+  test("words with a decline are the person's own only when they are signed in", async () => {
+    const { ada, accountId, agent } = await team();
+    const buys = await agent();
+    await buys.pause({ approvals: ["call-a", "call-b"] });
+    const path = `/v1/workspaces/${buys.workspaceId}/sessions/${buys.session.id}/events`;
+    const decline = async (approvalId: string, asAda: "signed in" | "with a key") => {
+      const body = JSON.stringify({
+        type: "user.approvalDecision",
+        payload: { approvalId, decision: "reject", message: "Say Thursday.", messageBy: "person" },
+      });
+      const request = new Request(`http://opengeni.test${path}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          // The body limit otherwise rebuilds the request, without what is stamped on it.
+          "content-length": String(Buffer.byteLength(body)),
+          ...(asAda === "signed in" ? { cookie: ada } : {}),
+        },
+        body,
+      });
+      if (asAda === "with a key") {
+        // How a personal key and a connected agent for all workspaces arrive.
+        stampDelegatedHumanAuthorization(request, {
+          organizationId: accountId,
+          subjectId: ada,
+          permissions: [...PERSON],
+          workspaceScope: { kind: "all" },
+        });
+      }
+      expect((await app.fetch(request)).status).toBe(202);
+      const events = await listSessionEvents(client.db, buys.workspaceId, buys.session.id, 0, 500);
+      return events
+        .filter((event) => event.type === "user.approvalDecision")
+        .map((event) => event.payload as Record<string, unknown>)
+        .find((payload) => payload.approvalId === approvalId);
+    };
+    const standalone = { app, deps };
+    // Where such a key may confirm changes for its owner too.
+    deps = {
+      ...deps,
+      settings: { ...deps.settings, delegatedSignInAppActionChangesEnabled: true },
+    };
+    app = createApp(deps);
+    try {
+      const said = { decision: "reject", message: "Say Thursday." };
+      const key = await decline("call-a", "with a key");
+      expect(key).toMatchObject(said);
+      expect(key).not.toHaveProperty("messageBy");
+      expect(await decline("call-b", "signed in")).toMatchObject({ ...said, messageBy: "person" });
+    } finally {
+      ({ app, deps } = standalone);
+    }
   });
 
   test("one in a chat the person can no longer see isn't listed", async () => {

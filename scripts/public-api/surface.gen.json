@@ -21351,7 +21351,8 @@
         "$|0.response": "ref(HumanInputResponse)!",
         "$|edited=true": "object",
         "$|edited=true.decision": "enum!=[\"\\\"approve\\\"\",\"\\\"reject\\\"\"]",
-        "$|edited=true.edited": "const?=[\"true\"]"
+        "$|edited=true.edited": "const?=[\"true\"]",
+        "$|edited=true.words": "string?"
       }
     },
     "DecisionCardRequestKind": {
@@ -47477,8 +47478,10 @@
     },
     "@opengeni/react/approval-review-model": {
       "accessAlreadyAllowed": "value",
+      "accessNeededNotice": "value",
       "accessNeededWording": "value",
       "APP_ACTION_TOOL_NAME": "value",
+      "ApprovalAccessAllowedIn": "type",
       "approvalAccessMissing": "value",
       "ApprovalAccessNeeded": "type",
       "approvalAnswerLabels": "value",
@@ -48189,6 +48192,7 @@
       "decisionCardHeldBack": "value",
       "DecisionCardInstead": "type",
       "decisionCardLastWords": "value",
+      "decisionCardLeansNo": "value",
       "decisionCardListLine": "value",
       "DecisionCardLost": "type",
       "decisionCardLostWords": "value",

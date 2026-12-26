@@ -264,7 +264,8 @@ dates. Screens only draw it.
 
 The phone app's Inbox is the stack where cards are on
 (`packages/react-native/src/decision-cards/`, `apps/mobile/app/inbox.tsx`). A
-swipe right gives the card's suggested answer and left its refusal; the drag
+swipe right presses the yes button and left the no button, whichever of them the
+agent suggests (`suggestedChoiceId: "no"` only makes the no button stand out); the drag
 runs on the UI thread. `react-native-gesture-handler` is a peer dependency of
 that entry point alone. `opengeni://lab-cards` shows the stack over fixture
 data, without a server.
@@ -438,6 +439,13 @@ that merely failed gives none; the card then says "Something the agent tried in
 this chat needs it", which holds whether the agent waits or has finished
 (`packages/db/src/decision-cards/requests.ts`).
 
+An action whose account lacks access says so before the press. In the stack the button
+opens the chat, because only the chat asks the provider: "Google must allow Opengeni to
+write and send email from your Gmail first. “Send email” opens the chat, where you allow
+it." In Opengeni's own chat the press asks the provider and the action then goes ahead,
+which the line says too ("The email is sent as soon as you allow it."). A product that
+embeds the chat keeps the shorter line unless it sets `accessAllowedIn`.
+
 The app reads the rest where the chat reads it: the question from
 `getHumanInputRequest`, the approval from `getToolActionReview`. The stack draws
 the frame, the order and Undo; the middle and the buttons are the same component
@@ -452,6 +460,16 @@ also after the app starts again and wherever they answered: the response has it 
 words it, so it reads the same in every language. An approval is there only when
 the chat records who decided it, which it does for tool calls through a connection,
 such as those of connected apps; the rest are under Earlier until the app is closed.
+
+Words written on an approval, with "Say what to change", are a no with a reason. When a
+signed-in person declines that way in a workspace with cards, the server marks the words
+as theirs on the decision (`messageBy: "person"`,
+`packages/db/src/sessions/approvals.ts`). Only then does the agent read "This tool call
+was not executed. The person declined it and said: …", and only then do the chat and
+Earlier repeat the words. A key, a chat integration or an agent that declines with a
+message never gets that mark, also where the deployment lets it confirm changes for the
+person, and neither does a workspace without cards: there the agent and the chat say
+what they said before.
 
 A chat that has another item in the stack doesn't show its paused goal as well.
 

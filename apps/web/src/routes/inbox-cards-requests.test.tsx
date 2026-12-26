@@ -317,6 +317,7 @@ test("words begun on an approval stand where its buttons were, until sent or thr
   await write("Ask for three months.");
   await press("Send");
   await until(() => heading() === MERGE);
+  expect(page().textContent).toContain("You: Declined. Ask for three months.");
   await until(() => chatAnswers.length === 1);
   expect(chatAnswers[0]).toMatchObject({ decision: "reject", message: "Ask for three months." });
 });
@@ -385,6 +386,11 @@ test("access allowed since the card was read isn't asked for again, and the pers
     });
   });
   await until(() => offers("Edit"));
+  // Said before the press, since it opens the chat instead of sending, and beside the
+  // buttons, where a long email can't push it out of sight.
+  expect(card().querySelector("footer [data-og-review-notice]")!.textContent).toBe(
+    "Google must allow Opengeni to write and send email from your Gmail first. “Send email” opens the chat, where you allow it.",
+  );
   allowed = true;
   await sendChanged(MINE);
   await until(() => chatAnswers.length === 1);

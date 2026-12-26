@@ -431,6 +431,7 @@ export function SessionChatPaneView({
                                     loadReview={loadToolReview}
                                     onViewDetails={viewToolReviewDetails}
                                     onAllowAccess={props.onAllowAccess}
+                                    accessAllowedIn="here"
                                     onApprove={(approval, answer) =>
                                       decideApproval(approval.id, "approve", answer)
                                     }

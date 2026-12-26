@@ -23,6 +23,7 @@ import {
   approvedActionEditsInTransaction,
 } from "../connections/connector-action-edits";
 import { type Database, withSessionActivityRlsContext } from "../database";
+import { workspaceHasDecisionCardsTx } from "../decision-cards/read";
 import { isGitHubGatewayApprovalId } from "../github-gateway";
 import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "../lossless-json";
 import {
@@ -176,6 +177,11 @@ export async function acceptSessionApprovalDecision(
      * decision confirms an app-action change.
      */
     decidedBySignedInPerson?: boolean;
+    /**
+     * The words in the decision are the person's own. Never for a personal
+     * key or connected agent, also where it may decide for them.
+     */
+    saidBySignedInPerson?: boolean;
     clientEventId?: string | null;
     interactionIntervention?: {
       interventionId: string;
@@ -191,6 +197,7 @@ export async function acceptSessionApprovalDecision(
     mcpCredentialUpdates: _writeOnlyCredentials,
     edits: _storedWithTheAction,
     editsDigest: _derivedHere,
+    messageBy: _saidByTheServer,
     ...requestedPayload
   } = input.payload;
   const edits = input.edits;
@@ -470,6 +477,20 @@ export async function acceptSessionApprovalDecision(
         if (edits && payload.decision !== "approve") {
           throw new SessionApprovalAnswerError("Only an approval can change the action");
         }
+        const byPerson =
+          input.decidedBySignedInPerson === true && (input.respondedByKind ?? "human") === "human";
+        // With decision cards a person can write why not, or what to change:
+        // the agent and the chat are told that the words are theirs.
+        if (
+          byPerson &&
+          input.saidBySignedInPerson === true &&
+          payload.decision === "reject" &&
+          typeof payload.message === "string" &&
+          payload.message.trim() &&
+          (await workspaceHasDecisionCardsTx(tx as unknown as Database, input.workspaceId))
+        ) {
+          payload = { ...payload, messageBy: "person" };
+        }
         const approvedEdits = edits
           ? await approvedActionEditsInTransaction(tx as unknown as Database, {
               workspaceId: input.workspaceId,
@@ -477,9 +498,7 @@ export async function acceptSessionApprovalDecision(
               turnId: liveTurn.id,
               approvalId,
               edits,
-              byPerson:
-                input.decidedBySignedInPerson === true &&
-                (input.respondedByKind ?? "human") === "human",
+              byPerson,
             })
           : null;
         if (input.interactionIntervention) {

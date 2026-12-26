@@ -9,7 +9,7 @@ import {
   delegatedHumanContexts,
   workspaceExternalPersonProofs,
 } from "../src/access/delegated-human";
-import { turnAppActionGrant } from "../src/app-action-turn-grant";
+import { actsWithAccessGivenByPerson, turnAppActionGrant } from "../src/app-action-turn-grant";
 
 // What a message may do through app actions is frozen when it is accepted:
 // changes need a person signed in to the app itself (or a deployment that
@@ -125,6 +125,25 @@ test("a person's own key or agent limited to selected workspaces never turns cha
   expect(sentWith({ kind: "all" })).toBe("confirm");
   // A product's own end user belongs to one workspace; that is not a limit.
   expect(sentWith({ kind: "selected", workspaceIds: ["ws-1"] }, true)).toBe("confirm");
+});
+
+test("a key, connected agent, chat agent or Site acts with access the person gave it", () => {
+  const value = grant();
+  const context = {} as Parameters<typeof delegatedHumanContexts.set>[0];
+  const signedIn = authorization(value, { canonicalManagedHumanSession: true });
+  expect(actsWithAccessGivenByPerson(signedIn)).toBe(false);
+  // Signed in to the app, or with an embed's token: resolved without such access.
+  authorizationContexts.set(signedIn, context);
+  expect(actsWithAccessGivenByPerson(signedIn)).toBe(false);
+  for (const external of [false, true]) {
+    const request = authorization(value);
+    const own = {} as Parameters<typeof delegatedHumanContexts.set>[0];
+    const proof = { workspaceScope: { kind: "all" } } as DelegatedHumanAuthorization;
+    authorizationContexts.set(request, own);
+    delegatedHumanContexts.set(own, proof);
+    if (external) workspaceExternalPersonProofs.add(proof);
+    expect(actsWithAccessGivenByPerson(request)).toBe(true);
+  }
 });
 
 test("a credential limited to selected workspaces passes on no organization administration", () => {

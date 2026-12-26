@@ -80,7 +80,7 @@ function fixture(
     /** The cards can't be read. */
     broken?: boolean;
     choose?: boolean;
-    scenario?: "words";
+    scenario?: "words" | "suggests-no";
   } = {},
 ) {
   const cards = createDecisionCardsFixture({
@@ -315,6 +315,26 @@ test("cards are the inbox, and what isn't a card stays one click away", async ()
     expect(more.container.textContent).toContain(question.title);
   } finally {
     await more.unmount();
+  }
+});
+
+test("a no the agent suggests stands out, and the keys and places stay", async () => {
+  const { change, answers, unmount } = await open();
+  const look = (label: string) => button(label)!.dataset.variant;
+  try {
+    expect([look("Merge"), look("Don't merge")]).toEqual(["default", "outline"]);
+    await change("merge", { suggestedChoiceId: "no" });
+    await until(() => look("Don't merge") === "default");
+    expect(look("Merge")).toBe("outline");
+    const [first, second] = [button("Don't merge")!, button("Merge")!];
+    expect(first.compareDocumentPosition(second)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    await key("ArrowRight");
+    await until(() => current() !== MERGE);
+    await leavePage();
+    await until(() => answers.length > 0);
+    expect(answers).toMatchObject([{ answer: "yes" }]);
+  } finally {
+    await unmount();
   }
 });
 

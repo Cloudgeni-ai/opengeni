@@ -166,6 +166,7 @@ import {
   TurnOperationCancelledError,
   WorkspaceHumanInputDisabledError,
 } from "../src/activities/agent-turn";
+import { providerRefusalReason } from "../src/activities/agent-turn/errors/failure-payload";
 import {
   CodexCredentialLeaseLostError,
   CodexTurnLease,
@@ -6681,6 +6682,33 @@ describe("transient provider error classifier", () => {
     expect(isTransientProviderError(error)).toBe(false);
     expect(classifyCodexCredentialFailure(error)).toBeNull();
     expect(classifyXaiProviderError(error)).toBeNull();
+  });
+
+  test("Claude's reason for a refusal is read apart from the failure payload", () => {
+    const refusal = { category: "synthetic_policy", explanation: "synthetic explanation" };
+    const error = new AnthropicProviderRejection(
+      "content_policy_violation",
+      200,
+      "req_synthetic_refusal",
+      undefined,
+      {},
+      false,
+      false,
+      refusal,
+    );
+    expect(providerRefusalReason(error)).toEqual(refusal);
+    expect(providerRefusalReason(new Error("wrapped", { cause: error }))).toEqual(refusal);
+    // Agents and webhooks read this payload, so it stays as it was.
+    expect(agentRunFailurePayload(error)).toEqual({
+      error: error.message,
+      code: "provider_safety_refusal",
+      retryable: false,
+      requestId: "req_synthetic_refusal",
+    });
+    expect(
+      providerRefusalReason(new AnthropicProviderRejection("content_policy_violation", 200)),
+    ).toBeNull();
+    expect(providerRefusalReason(new Error("Connection error."))).toBeNull();
   });
 
   test("classifies 5xx status codes as transient (status is authoritative)", () => {
