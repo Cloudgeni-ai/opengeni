@@ -777,6 +777,8 @@ export const timelineMessages = {
   "timeline.rollingActivity.thinking": "Thinking",
   "timeline.rollingActivity.working": "Working",
   "timeline.screenshotLightbox.close": "Close",
+  "timeline.screenshotLightbox.couldntDownload": "Couldn't download this image. Try again.",
+  "timeline.screenshotLightbox.couldntLoad": "Couldn't load this image.",
   "timeline.screenshotLightbox.downloadDownloadfilename": "Download {downloadFilename}",
   "timeline.screenshotLightbox.escOrClickOutsideTo": "Esc or click outside to close",
   "timeline.screenshotLightbox.expandedLowercase": "Expanded {lowerCase}",

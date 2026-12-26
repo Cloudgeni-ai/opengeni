@@ -40,7 +40,7 @@ export function RestoredResources() {
       previewClient &&
       previewWorkspaceId !== undefined &&
       typeof previewClient.createFileDownloadUrl === "function"
-        ? async (id: string) => {
+        ? async (id: string, _signal?: AbortSignal, options?: { refresh: boolean }) => {
             const fileId = fileIdByIdRef.current.get(id);
             return fileId
               ? await readStoredFilePreviewUrl(
@@ -50,6 +50,7 @@ export function RestoredResources() {
                     sessionId: previewSessionId,
                   },
                   fileId,
+                  options,
                 )
               : undefined;
           }

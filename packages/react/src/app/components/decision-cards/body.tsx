@@ -23,7 +23,11 @@ import {
 } from "../../../decision-cards-model";
 import { useOpenGeniText } from "../../../messages";
 import { readStoredFilePreviewUrl, useStoredFilePreview } from "../../../stored-file-preview";
-import { useLightbox, useLightboxGalleryItem } from "../../../timeline/screenshot-lightbox";
+import {
+  useLightbox,
+  useLightboxGalleryItem,
+  type LightboxImageLink,
+} from "../../../timeline/screenshot-lightbox";
 import { useDelayedFlag } from "../../../ui/content-swap";
 import { useAppContext } from "../../app-context";
 import { Link, useNavigate } from "../../lib/navigation";
@@ -289,14 +293,17 @@ function Picture(props: {
     id: picture.fileId,
     contentType: "image/*",
   });
+  const link: LightboxImageLink = (options) =>
+    readStoredFilePreviewUrl(source, picture.fileId, options);
   useLightboxGalleryItem(
     button,
     props.live && !failed
       ? {
           load: async () => ({
-            src: url ?? (await readStoredFilePreviewUrl(source, picture.fileId)),
+            src: url ?? (await link({ refresh: false })),
             caption: picture.shows,
             label: picture.shows,
+            link,
           }),
         }
       : null,
@@ -308,7 +315,17 @@ function Picture(props: {
       disabled={!url}
       aria-label={t("decisionCards.openPicture", { label: picture.shows })}
       onClick={() => {
-        if (url) lightbox.open(url, picture.shows, button.current, picture.shows);
+        if (!url) return;
+        lightbox.open(
+          url,
+          picture.shows,
+          button.current,
+          picture.shows,
+          undefined,
+          undefined,
+          undefined,
+          link,
+        );
       }}
       // A tall picture stops at its height, and its frame stays close to it.
       style={{ aspectRatio: shape, maxHeight, maxWidth: `calc(${maxHeight} * ${shape})` }}

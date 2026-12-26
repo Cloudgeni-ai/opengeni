@@ -117,7 +117,14 @@ export type UseFileAttachmentsResult = {
    * picture. Optional for upload-only embedded clients; local object-URL
    * previews remain usable without it.
    */
-  loadPreview?: ((id: string, signal?: AbortSignal) => Promise<string | undefined>) | undefined;
+  loadPreview?:
+    | ((
+        id: string,
+        signal?: AbortSignal,
+        /** `refresh` signs a new link, because the last one stopped loading. */
+        options?: { refresh: boolean },
+      ) => Promise<string | undefined>)
+    | undefined;
   /**
    * Look up a workspace file's content type by its file id, for files a
    * restored draft names without their metadata. Optional: present when the
@@ -813,7 +820,11 @@ export function useFileAttachments(
   );
 
   const loadPreview = useCallback(
-    async (id: string, signal?: AbortSignal): Promise<string | undefined> => {
+    async (
+      id: string,
+      signal?: AbortSignal,
+      linkOptions?: { refresh: boolean },
+    ): Promise<string | undefined> => {
       const generation = scopeGeneration.current;
       const attachment = attachmentsRef.current.find((candidate) => candidate.id === id);
       if (
@@ -829,7 +840,7 @@ export function useFileAttachments(
       const fileId = attachment.file.id;
       // One shared, cached read for every surface showing this file; an abort
       // only discards this caller's result.
-      const url = await readStoredFilePreviewUrl({ client, workspaceId }, fileId);
+      const url = await readStoredFilePreviewUrl({ client, workspaceId }, fileId, linkOptions);
       if (scopeGeneration.current !== generation || signal?.aborted) return undefined;
       const current = attachmentsRef.current.find((candidate) => candidate.id === id);
       if (current?.status !== "ready" || current.file?.id !== fileId) return undefined;
