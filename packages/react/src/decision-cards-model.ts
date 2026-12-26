@@ -23,6 +23,7 @@ import {
   buttonAndWords,
   requestAnsweredWords,
   giveChatAccess,
+  refusal,
   sendRequestMove,
   sentOnce,
   type DecisionCardRequestAnswered,
@@ -477,17 +478,6 @@ export function decisionCardAwayOptions(
 /** Eight in the morning of a day picked in a calendar. */
 export function decisionCardAwayDay(day: Date): Date {
   return dayAt(day, 0, 8);
-}
-
-/** A refusal that says so itself; everything else may pass and is tried again. */
-function refusal(error: unknown): OpenGeniApiError | null {
-  if (!(error instanceof OpenGeniApiError)) return null;
-  const { status } = error;
-  // A sign-in that ran out comes back; the answer waits for it.
-  if (status === 401 || status === 408 || status === 425 || status === 429 || status >= 500) {
-    return null;
-  }
-  return status >= 400 ? error : null;
 }
 
 /** What the server said, without the status and reference that are for support. */
