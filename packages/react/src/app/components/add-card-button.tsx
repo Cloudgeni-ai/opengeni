@@ -35,14 +35,14 @@ let latestBesidePress: string | null = null;
 /**
  * Reads an organization's shown status again, whatever its age, unless a
  * read is on its way. True once a shown status says no card is needed any
- * more; nothing is read while nothing shows it.
+ * more, not even the organization's own; nothing is read while nothing shows it.
  */
 function recheckCardStatus(accountId: string): boolean {
   let settled = false;
   for (const query of [...shownCardStatusQueries]) {
     if (query.accountId !== accountId) continue;
     const status = query.read.status;
-    if (status && (status.verified || !status.required)) settled = true;
+    if (status && (status.verified || (!status.required && !status.ownCardMissing))) settled = true;
     else if (!query.reading) readCardStatus(query);
   }
   return settled;

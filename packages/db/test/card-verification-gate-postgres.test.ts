@@ -246,18 +246,53 @@ describe("card verification gate (real PostgreSQL)", () => {
     }
     forgetCaches();
     expect((await refusal(acquire(two, "direct", { subjectId }))).reason).toBe("card_required");
-    await card(one.accountId, subjectId);
-    forgetCaches();
-    const standing = await resolveSandboxComputeStanding(db, {
-      accountId: two.accountId,
-      limits: NO_TRIAL_LIMITS,
-      subscriptionPlansEnabled: true,
-      actingSubjectId: subjectId,
+    const standingOf = (org: Org, actingSubjectId?: string) =>
+      resolveSandboxComputeStanding(db, {
+        accountId: org.accountId,
+        limits: NO_TRIAL_LIMITS,
+        subscriptionPlansEnabled: true,
+        ...(actingSubjectId ? { actingSubjectId } : {}),
+      });
+    // No card anywhere: it is asked for, not inherited.
+    expect(await standingOf(two, subjectId)).toMatchObject({
+      cardRequired: true,
+      cardInherited: false,
     });
-    expect(standing.cardRequired).toBe(false);
+    const fingerprint = crypto.randomUUID();
+    await card(one.accountId, subjectId, fingerprint);
+    forgetCaches();
+    expect(await standingOf(two, subjectId)).toMatchObject({
+      cardRequired: false,
+      cardInherited: true,
+    });
+    expect(await standingOf(one, subjectId)).toMatchObject({
+      cardRequired: false,
+      cardInherited: false,
+    });
     expect((await acquire(two, "direct", { subjectId })).role).toBe("spawner");
-    // Work no person acts for needs the organization's own card.
-    expect((await refusal(acquire(two, "direct"))).reason).toBe("card_required");
+    // Work no person or another person acts for needs the organization's own card.
+    const other = `user:${crypto.randomUUID()}`;
+    for (const actor of [undefined, other]) {
+      expect(await standingOf(two, actor)).toMatchObject({
+        cardRequired: true,
+        cardInherited: false,
+      });
+      const refused = acquire(two, "direct", actor ? { subjectId: actor } : {});
+      expect((await refusal(refused)).reason).toBe("card_required");
+    }
+    // Off, nobody needs a card, so none is inherited.
+    await setGate(false);
+    expect(await standingOf(two, subjectId)).toMatchObject({ cardInherited: false });
+    await setGate(true);
+    // The same card verified here covers everyone's work here.
+    await card(two.accountId, subjectId, fingerprint);
+    forgetCaches();
+    expect(await standingOf(two, subjectId)).toMatchObject({
+      cardRequired: false,
+      cardInherited: false,
+    });
+    expect((await acquire(two, "direct")).role).toBe("spawner");
+    expect(await standingOf(two, other)).toMatchObject({ cardRequired: false });
   }, 120_000);
 
   test("card trial: an agent turn starts one box before the card; nothing else does", async () => {

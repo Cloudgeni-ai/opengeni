@@ -14,7 +14,15 @@ afterAll(() => {
 });
 
 const accountId = "11111111-1111-4111-8111-111111111111";
-let status = { accountId, required: true, verified: false, canVerify: true, card: null };
+type Status = {
+  accountId: string;
+  required: boolean;
+  verified: boolean;
+  canVerify: boolean;
+  card: null;
+  ownCardMissing?: boolean;
+};
+let status: Status = { accountId, required: true, verified: false, canVerify: true, card: null };
 const getBillingCardVerification = mock(async () => status);
 const client = { getBillingCardVerification } as unknown as CardVerificationClient;
 
@@ -95,4 +103,40 @@ test("a late answer from an older status read never brings the row back", async 
   await act(async () => releaseFirst(stale));
   expect(host.textContent).toBe("");
   await act(async () => root.unmount());
+});
+
+test("an owner whose card is from another organization is told why this one needs its own", async () => {
+  status = { ...status, required: false, ownCardMissing: true };
+  const { host, root } = await render();
+  expect(host.textContent).toContain("Verify your card");
+  expect(host.textContent).toContain("Other members' work needs one verified here.");
+  // One card gets Free credit once, so this never promises it.
+  expect(host.textContent).not.toContain("Free credit");
+  expect(host.querySelector("button")?.textContent).toContain("Add a card");
+  status = { ...status, ownCardMissing: false, verified: true };
+  await act(async () => {
+    window.dispatchEvent(new Event(CARD_VERIFIED_EVENT));
+  });
+  expect(host.textContent).toBe("");
+  await act(async () => root.unmount());
+});
+
+test("only the owner sees that the organization has no card of its own, and only when the API says so", async () => {
+  for (const partial of [
+    { ownCardMissing: true, canVerify: false },
+    { ownCardMissing: false },
+    {},
+  ]) {
+    status = {
+      accountId,
+      required: false,
+      verified: false,
+      canVerify: true,
+      card: null,
+      ...partial,
+    };
+    const { host, root } = await render();
+    expect(host.textContent).toBe("");
+    await act(async () => root.unmount());
+  }
 });

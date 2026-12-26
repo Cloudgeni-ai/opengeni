@@ -567,7 +567,10 @@ card action where a box was refused and continues the refused chat once the
 card is added; other members are asked to have the owner add it. Billing
 shows the same action (Verify your card) while the organization still needs
 one, because a card saved under Payment details, in Stripe's portal, is not a
-verified card.
+verified card. An owner who verified a card in another organization is asked for
+nothing in chats (`required` is false), but `ownCardMissing` is true, and
+Billing alone shows them the action: other members' work needs this
+organization's own card. The same card can be verified in both.
 
 When an agent's own tool is refused for the card (opening a browser or a
 computer, for example), the chat shows Add a card at that step right away.
