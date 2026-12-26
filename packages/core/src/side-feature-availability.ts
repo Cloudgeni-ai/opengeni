@@ -1,4 +1,6 @@
 import {
+  azureLiveRoute,
+  configuredAzureLiveModels,
   decisionModelRoute,
   resolveWebSearchProvider,
   sideFeatureRouteIsEu,
@@ -41,15 +43,7 @@ function configuredDeclarableTargets(
         : [];
     }
     case "realtime_voice":
-      return settings.azureLiveEndpoint
-        ? [
-            {
-              route: "realtime_voice.azure_live",
-              endpoint: settings.azureLiveEndpoint,
-              deployment: settings.azureLiveDeployment,
-            },
-          ]
-        : [];
+      return configuredAzureLiveModels(settings).map((model) => azureLiveRoute(settings, model));
     case "voice_input":
     case "meeting_transcription":
     case "live_transcription": {

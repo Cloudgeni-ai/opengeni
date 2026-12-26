@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { realtimeModelCapabilities } from "@opengeni/config";
-import { AZURE_LIVE_MODEL_ID } from "../src/azure-live";
 import {
   azureLiveEndpointProfile,
   createGptLiveWebrtcSession,
@@ -66,9 +65,9 @@ describe("Instant Connect routes", () => {
     expect(profile("eu").capabilities.preNegotiatedDataChannel).toBe(false);
     const azure = azureLiveEndpointProfile({
       endpoint: "https://voice.example.test",
-      apiKey: "k",
+      auth: { apiKey: "k" },
       deployment: "d",
-      capabilities: realtimeModelCapabilities(AZURE_LIVE_MODEL_ID),
+      capabilities: realtimeModelCapabilities("opengeni-azure/gpt-live-1"),
     });
     expect(gptLiveConnectionsUrl(azure)).toBeNull();
   });
@@ -90,9 +89,9 @@ describe("Instant Connect routes", () => {
       profile("eu"),
       azureLiveEndpointProfile({
         endpoint: "https://voice.example.test",
-        apiKey: "k",
+        auth: { apiKey: "k" },
         deployment: "d",
-        capabilities: realtimeModelCapabilities(AZURE_LIVE_MODEL_ID),
+        capabilities: realtimeModelCapabilities("opengeni-azure/gpt-live-1"),
       }),
     ]) {
       const error = await createGptLiveWebrtcSession({

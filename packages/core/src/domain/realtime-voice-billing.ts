@@ -1,8 +1,10 @@
 import { API_CREDITS_REQUIRED_MESSAGE } from "@opengeni/contracts";
 import {
   AI_GATEWAY_REALTIME_MODELS,
-  AZURE_LIVE_REALTIME_MODEL_ID,
+  azureLiveModelConfigured,
+  azureLiveRoute,
   configuredStaticUsageLimits,
+  isAzureLiveRealtimeModel,
   parseRealtimeVoicePricingJson,
   parseRealtimeVoicePricingTableJson,
   realtimeVoiceMinuteCreditMicros,
@@ -92,11 +94,10 @@ export function deploymentRealtimeVoice(
   settings: Settings,
   model: SessionRealtimeModel | string,
 ): DeploymentRealtimeVoice | null {
-  const azureConfigured = Boolean(settings.azureLiveEndpoint && settings.azureLiveApiKey?.trim());
-  if (model === AZURE_LIVE_REALTIME_MODEL_ID) {
+  if (isAzureLiveRealtimeModel(model)) {
     return {
       provider: "azure-live",
-      configured: azureConfigured,
+      configured: azureLiveModelConfigured(settings, model),
       pricing: tolerantPricing(
         () =>
           parseRealtimeVoicePricingJson(
@@ -171,18 +172,14 @@ export type RealtimeVoiceRouteContext = {
  */
 export function realtimeVoiceRoute(
   model: SessionRealtimeModel | string,
-  settings: Pick<Settings, "azureLiveEndpoint" | "azureLiveDeployment" | "openaiLiveRegion">,
+  settings: Pick<
+    Settings,
+    "azureLiveEndpoint" | "azureLiveDeployment" | "azureLive12Deployment" | "openaiLiveRegion"
+  >,
   context: RealtimeVoiceRouteContext = {},
 ): SideFeatureTarget | null {
   // The deployment's own Azure resource, at the endpoint it connects to.
-  if (model === AZURE_LIVE_REALTIME_MODEL_ID) {
-    // The deployment it calls is the one the live session names.
-    return {
-      route: "realtime_voice.azure_live",
-      endpoint: settings.azureLiveEndpoint,
-      deployment: settings.azureLiveDeployment,
-    };
-  }
+  if (isAzureLiveRealtimeModel(model)) return azureLiveRoute(settings, model);
   if (model === CODEX_REALTIME_MODEL_ID) return "realtime_voice.codex_subscription";
   const openAiLive = resolveOpenAiLiveModel(model);
   if (openAiLive) {
@@ -218,6 +215,7 @@ export function realtimeVoiceRegionAllowed(
     | "requiredModelGeography"
     | "azureLiveEndpoint"
     | "azureLiveDeployment"
+    | "azureLive12Deployment"
     | "openaiLiveRegion"
   >,
   model: SessionRealtimeModel | string,

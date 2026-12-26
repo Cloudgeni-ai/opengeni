@@ -589,6 +589,7 @@ describe("native call events and models", () => {
   test("only WebRTC voice models run natively", () => {
     expect(nativeRealtimeModelSupported("gpt-live-1-boulder-alpha")).toBe(true);
     expect(nativeRealtimeModelSupported("opengeni-azure/gpt-live-1")).toBe(true);
+    expect(nativeRealtimeModelSupported("opengeni-azure/gpt-live-1.2")).toBe(true);
     expect(nativeRealtimeModelSupported("supergrok/grok-voice-think-fast-2.0")).toBe(false);
   });
 

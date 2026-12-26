@@ -48,6 +48,7 @@ const FIELD_VARIABLES: Readonly<Record<string, readonly string[]>> = {
   azureFederatedTokenFile: ["AZURE_FEDERATED_TOKEN_FILE"],
   azureClientSecret: ["AZURE_CLIENT_SECRET"],
   azureAuthorityHost: ["AZURE_AUTHORITY_HOST"],
+  azureLive12Deployment: ["OPENGENI_AZURE_LIVE_1_2_DEPLOYMENT"],
   modalSandboxMemoryMiB: ["OPENGENI_MODAL_SANDBOX_MEMORY_MIB"],
   modalSandboxMemoryLimitMiB: ["OPENGENI_MODAL_SANDBOX_MEMORY_LIMIT_MIB"],
   modalUnpaidSandboxMemoryLimitMiB: ["OPENGENI_MODAL_UNPAID_SANDBOX_MEMORY_LIMIT_MIB"],

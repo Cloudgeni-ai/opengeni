@@ -205,10 +205,15 @@ export const voiceFields = {
   voiceInputAzureApiVersion: z.string().optional(),
   voiceInputAzureApiKey: z.string().optional(),
   voiceInputAzureAdToken: z.string().optional(),
-  // Hosted realtime voice is configured independently of dictation.
+  // Hosted realtime voice is configured independently of dictation. Without an
+  // API key it signs in as the deployment's own Microsoft Entra identity (see
+  // azureLiveAuth), and azureLiveDeployment is left unset here because the
+  // model list depends on whether the operator named it (see azure-live.ts).
   azureLiveEndpoint: z.string().url().optional(),
   azureLiveApiKey: z.string().optional(),
-  azureLiveDeployment: z.string().default("gpt-live-1"),
+  azureLiveDeployment: z.string().optional(),
+  // The Azure deployment that serves GPT Live 1.2; unset does not offer it.
+  azureLive12Deployment: z.string().optional(),
   azureLiveVoice: z.string().default("marin"),
   // Credit price of deployment-funded live voice (RealtimeVoicePricing JSON).
   // Required while credit billing is active, otherwise the model is withheld.

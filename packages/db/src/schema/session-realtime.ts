@@ -112,6 +112,7 @@ export const sessionRealtimeModes = pgTable(
       "session_realtime_modes_model_check",
       sql`${table.model} in (
         'opengeni-azure/gpt-live-1',
+        'opengeni-azure/gpt-live-1.2',
         'gpt-live-1-boulder-alpha',
         'opengeni-openai/gpt-live-1.2',
         'opengeni-openai/gpt-live-1.1',

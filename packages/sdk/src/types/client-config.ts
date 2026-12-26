@@ -179,9 +179,9 @@ export type ClientConfig = {
   /** Session proxy sandbox-path download opt-in; absent on native deployments. */
   sandboxFiles?: boolean | undefined;
   /**
-   * `false` when a host's session proxy turns live voice off
-   * (`createSessionProxyHandler({ realtimeVoice: false })`), so UIs hide the
-   * voice button; `true` when the host explicitly offers it to end users
+   * `false` when the host turns live voice off in the client config it serves,
+   * so UIs hide the voice button (this refuses no call: a session proxy does
+   * that with `refuse` on the realtime routes); `true` when the host explicitly offers it to end users
    * (embedded stock UIs then show the button). Otherwise absent: availability
    * comes from the workspace's realtime model catalog.
    */
