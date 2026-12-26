@@ -531,7 +531,7 @@ const RULES: Rule[] = [
     method: "GET",
     pattern: /^\/v1\/billing\/card-verification$/,
     text: () =>
-      "Read whether the organization needs a verified card (Free plan sandboxes and Free credit), whether it has one, and whether this person, its owner, can add it (canVerify). A card saved in the billing portal is not a verified card.",
+      "Read whether the organization needs a verified card (Free plan sandboxes and Free credit), whether it has one, and whether this person, its owner, can add it (canVerify). A card saved in the billing portal is not a verified card. ownCardMissing: this owner's card from another organization covers only their own work; other members and API keys still need one verified here.",
   },
   {
     method: "POST",

@@ -14,6 +14,7 @@ import {
 } from "../../lib/card-verification";
 import { browserPage, pageBesideAt, ScopedPage } from "../../lib/navigation";
 import { BESIDE_CHECKOUT_WAIT_MS } from "../add-card-button";
+import { CardVerificationRow } from "../card-verification-row";
 import type { ChatSendContext } from "../capabilities/session-github-repositories";
 
 GlobalRegistrator.register({ url: "https://app.opengeni.test/workspaces/w/sessions/s" });
@@ -28,7 +29,15 @@ afterAll(() => {
 const accountId = "11111111-1111-4111-8111-111111111111";
 const workspaceId = "22222222-2222-4222-8222-222222222222";
 const sessionId = "33333333-3333-4333-8333-333333333333";
-let status = { accountId, required: true, verified: false, canVerify: true, card: null };
+type Status = {
+  accountId: string;
+  required: boolean;
+  verified: boolean;
+  canVerify: boolean;
+  card: null;
+  ownCardMissing?: boolean;
+};
+let status: Status = { accountId, required: true, verified: false, canVerify: true, card: null };
 const getBillingCardVerification = mock(async () => status);
 const createBillingCardVerificationSession = mock(
   async (_request: { idempotencyKey: string; successUrl: string; cancelUrl: string }) => ({
@@ -775,6 +784,46 @@ test("an embed stops watching for a card that never comes", async () => {
   } finally {
     jest.useRealTimers();
   }
+});
+
+test("an embed's Billing watches for the organization's own card though a chat needs none", async () => {
+  jest.useFakeTimers();
+  try {
+    status = { ...status, required: false, ownCardMissing: true };
+    const embed = { ...browserPage, assign: () => {}, opensBeside: true };
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <ScopedPage page={embed}>
+          <CardVerificationRow client={client!} accountId={accountId} />
+        </ScopedPage>,
+      );
+    });
+    await act(async () => host.querySelector("button")?.click());
+    await act(async () => {
+      jest.advanceTimersByTime(4_000);
+    });
+    expect(host.textContent).toContain("Verify your card");
+    status = { ...status, ownCardMissing: false, verified: true };
+    for (let passed = 0; passed < 15_000; passed += 1_000) {
+      await act(async () => {
+        jest.advanceTimersByTime(1_000);
+      });
+    }
+    expect(host.textContent).toBe("");
+    await act(async () => root.unmount());
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test("a chat asks for no card while only the organization's own is missing", async () => {
+  status = { ...status, required: false, ownCardMissing: true };
+  const { host, root } = await render();
+  expect(host.querySelector("[data-og-card-required='needed']")).toBeNull();
+  expect(host.querySelector("button")).toBeNull();
+  await act(async () => root.unmount());
 });
 
 test("the same chat shown twice on a page continues once, from one of them", async () => {
