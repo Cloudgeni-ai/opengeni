@@ -78,7 +78,11 @@ export type DecisionDeckProps = {
   above?: ReactNode;
   /** Something in `above` needs the person too, so an empty stack isn't all done. */
   moreWaiting?: boolean | undefined;
-  /** The way to what isn't a card, new or not: at the foot of the list, always in sight. */
+  /**
+   * The way to what isn't a card, new or not: at the foot of the list, always in
+   * sight. Where the list isn't beside the cards, it also stands under the words
+   * that say there is no card.
+   */
   also?: ReactNode;
   /** Beside the title. */
   actions?: ReactNode;
@@ -845,9 +849,15 @@ export function DecisionDeck(props: DecisionDeckProps) {
                     </div>
                   ) : !stack.loaded ? (
                     <Empty title={t("decisionCards.couldnTLoad")}>
-                      <Button type="button" variant="outline" onClick={() => void store.refresh()}>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="pointer-coarse:h-11 pointer-coarse:rounded-[12px]"
+                        onClick={() => void store.refresh()}
+                      >
                         {t("decisionCards.tryAgain")}
                       </Button>
+                      {wide ? null : props.also}
                     </Empty>
                   ) : (
                     <Empty
@@ -876,6 +886,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
                           {t("decisionCards.seeAllCards")}
                         </Button>
                       ) : null}
+                      {wide ? null : props.also}
                     </Empty>
                   )}
                   {shown.map(({ card, mode, way, from }) => {
@@ -1064,7 +1075,7 @@ function Empty(props: { title: string; detail?: string | undefined; children?: R
       {props.detail ? (
         <p className="mt-2 text-[15px] leading-[22px] text-og-fg-muted">{props.detail}.</p>
       ) : null}
-      <div className="mt-5">{props.children}</div>
+      <div className="mt-5 flex flex-col items-center gap-2">{props.children}</div>
     </div>
   );
 }

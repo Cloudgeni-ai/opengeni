@@ -1841,6 +1841,33 @@ describe("questions and approvals in the stack on a phone", () => {
     }
   });
 
+  test("the way to what isn't a card is on the page itself when no card is there", async () => {
+    for (const scenario of ["empty", "error"] as const) {
+      await open(scenario);
+      expect(button("Also in your inbox")).toBeUndefined();
+      await close();
+    }
+    let went = 0;
+    also = { label: "Also in your inbox", onPress: () => void (went += 1) };
+    try {
+      await open("empty");
+      expect(text()).toContain("Nothing is waiting");
+      await tap("Also in your inbox");
+      expect(went).toBe(1);
+      await close();
+      await open("error");
+      await tap("Also in your inbox");
+      expect(went).toBe(2);
+      // It goes with the words it stands under.
+      await tap("Try again");
+      await flush(600);
+      expect(text()).toContain(MERGE);
+      expect(button("Also in your inbox")).toBeUndefined();
+    } finally {
+      also = null;
+    }
+  });
+
   test("what an agent answered for them stands apart, and one press takes it back", async () => {
     await open("answered-for-you");
     const renew = "Renew nordfjell.com for two years instead of one?";
