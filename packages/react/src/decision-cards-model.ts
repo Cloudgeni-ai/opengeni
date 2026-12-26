@@ -1870,6 +1870,19 @@ export function decisionCardNo(
     : null;
 }
 
+/**
+ * Whether the no button is the one that stands out: the agent suggests it, and
+ * the person has not picked a choice since. The buttons keep their places.
+ */
+export function decisionCardLeansNo(card: DecisionCardAsked, choiceId: string | null): boolean {
+  return (
+    card.kind === "decision" &&
+    card.noLabel !== null &&
+    choiceId === "no" &&
+    !card.choices.some((each) => each.id === "no")
+  );
+}
+
 /** What the person did, in the words they pressed, wrote or said. */
 export function decisionCardMoveWords(
   card: DecisionCardAsked,

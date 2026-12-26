@@ -1581,6 +1581,27 @@ describe("a card that says what its agent goes on with", () => {
       assume: { pick: "The small box", choiceId: "s", at: soon() },
       ...change,
     });
+  test("an agent can suggest the no button by name", async () => {
+    const { agent, stack } = await team();
+    const release = await agent();
+    const post = (change: Record<string, unknown>) =>
+      release.tool({ action: "post", key: "ship", card: card("Ship it?", change) });
+    await post({ suggestedChoiceId: "no" });
+    expect((await stack())[0]).toMatchObject({ suggestedChoiceId: "no", noLabel: "Hold it" });
+    // What the card shows anyway, so it isn't worth a refusal.
+    await post({ suggestedChoiceId: "yes" });
+    await expect(post({ suggestedChoiceId: "no", noLabel: null })).rejects.toThrow(
+      "no noLabel to suggest",
+    );
+    await expect(post({ suggestedChoiceId: "Hold it" })).rejects.toThrow(
+      // The error quotes the message as JSON.
+      String.raw`not one of the choices, or \"no\" for the no button`,
+    );
+    await expect(
+      release.tool({ action: "post", key: "box", card: boxes({ suggestedChoiceId: "yes" }) }),
+    ).rejects.toThrow(/not one of the choices(?!, or)/);
+  });
+
   /** The card's time comes, and the job that closes it runs. */
   const timePasses = async (of: { workspaceId: string; session: { id: string } }, id: string) => {
     await shared!.admin`

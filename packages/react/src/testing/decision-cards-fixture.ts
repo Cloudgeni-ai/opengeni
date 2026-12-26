@@ -29,6 +29,8 @@ export const DECISION_CARDS_FIXTURE_SCENARIOS = [
   "one",
   // Two choices, and the agent suggests neither.
   "choose",
+  // Yes or no, and the agent suggests no.
+  "suggests-no",
   // Two that only the person's own words can answer; the second can be turned down.
   "words",
   "long",
@@ -956,6 +958,28 @@ const words = (): DecisionCard[] => [
   }),
 ];
 
+/** A yes/no card whose agent suggests the no. */
+const suggestsNo = (): DecisionCard =>
+  sample({
+    id: "renew",
+    sessionTitle: "Subscriptions",
+    sessionAvatar: { kind: "icon", icon: "receipt", hue: 160 },
+    title: "Renew the old booking tool for another year?",
+    ifYouWait: "It renews by itself on 1 March for $480.",
+    body: "Everyone moved to the new calendar in October. Two people have opened the old tool since, both to look up a past meeting.",
+    facts: [
+      { label: "Price", value: "$480 a year" },
+      { label: "Used last month", value: "Once" },
+    ],
+    suggestedChoiceId: "no",
+    suggestion: {
+      pick: "Let it end. I have saved a copy of all past meetings.",
+      downside: "Looking up an old meeting takes a minute longer.",
+    },
+    yesLabel: "Renew it",
+    noLabel: "Let it end",
+  });
+
 const offline = () => new TypeError("Network request failed");
 
 export type DecisionCardsFixture = {
@@ -1024,28 +1048,30 @@ export function createDecisionCardsFixture(options: {
           ? samples().flatMap((card) =>
               card.id === "move" ? [{ ...card, suggestedChoiceId: null, suggestion: null }] : [],
             )
-          : scenario === "words"
-            ? [...words(), ...samples().slice(0, 1)]
-            : scenario === "long"
-              ? [long(), ...samples()]
-              : scenario === "everything"
-                ? everything()
-                : scenario === "answered-for-you" || scenario === "answered-anew"
-                  ? [...samples(), ...forYou()]
-                  : scenario === "assumed"
-                    ? [...samples().slice(0, 1), assumed()]
-                    : scenario.startsWith("drawn")
-                      ? drawn(scenario.split("-")[1]).map((card) => ({
-                          ...card,
-                          html: options.html ?? card.html,
-                        }))
-                      : scenario === "approvals"
-                        ? [requests.approval!(), secondApproval(), ...samples().slice(0, 1)]
-                        : scenario.startsWith("email-")
-                          ? [requests.approval!(), ...samples().slice(0, 1)]
-                          : requests[scenario]
-                            ? [requests[scenario](), ...samples().slice(0, 1)]
-                            : samples();
+          : scenario === "suggests-no"
+            ? [suggestsNo(), ...samples().slice(0, 1)]
+            : scenario === "words"
+              ? [...words(), ...samples().slice(0, 1)]
+              : scenario === "long"
+                ? [long(), ...samples()]
+                : scenario === "everything"
+                  ? everything()
+                  : scenario === "answered-for-you" || scenario === "answered-anew"
+                    ? [...samples(), ...forYou()]
+                    : scenario === "assumed"
+                      ? [...samples().slice(0, 1), assumed()]
+                      : scenario.startsWith("drawn")
+                        ? drawn(scenario.split("-")[1]).map((card) => ({
+                            ...card,
+                            html: options.html ?? card.html,
+                          }))
+                        : scenario === "approvals"
+                          ? [requests.approval!(), secondApproval(), ...samples().slice(0, 1)]
+                          : scenario.startsWith("email-")
+                            ? [requests.approval!(), ...samples().slice(0, 1)]
+                            : requests[scenario]
+                              ? [requests[scenario](), ...samples().slice(0, 1)]
+                              : samples();
   cards = cards.map((card) => ({
     ...card,
     answers: card.answers.map((answer) =>
