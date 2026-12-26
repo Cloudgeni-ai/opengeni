@@ -34,7 +34,13 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Icon, type NativeIconName } from "./icon";
-import { keptPicture, loadPicture, pictureExtension } from "./picture-store";
+import {
+  holdPicture,
+  keptPicture,
+  loadPicture,
+  pictureExtension,
+  SHARED_FOLDER,
+} from "./picture-store";
 import { useOpenGeniText, type OpenGeniText } from "@opengeni/react/messages";
 
 export interface NativeViewerImage {
@@ -76,7 +82,7 @@ async function shareImage(image: NativeViewerImage): Promise<void> {
     return;
   }
   const uri = await loadPicture(image);
-  const folder = new Directory(Paths.cache, "opengeni-share");
+  const folder = new Directory(Paths.cache, SHARED_FOLDER);
   if (!folder.exists) folder.create({ intermediates: true, idempotent: true });
   const base = (image.filename ?? "image").replace(/\.[A-Za-z0-9]{2,5}$/u, "").slice(0, 60);
   const target = new File(folder, `${base || "image"}.${pictureExtension(image.filename, uri)}`);
@@ -154,6 +160,12 @@ export function NativeZoomableImage(props: {
   const [loaded, setLoaded] = useState(false);
   const [aspect, setAspect] = useState<number | null>(null);
   const [sharp, setSharp] = useState(false);
+  const id = image.id;
+  useEffect(() => (id ? holdPicture(id) : undefined), [id]);
+  // A turned phone shows the whole image again.
+  useEffect(() => {
+    zoomed.current = false;
+  }, [width, height]);
   useEffect(() => {
     let active = true;
     loadPicture(latest.current, { again: attempt > 0 }).then(
@@ -369,12 +381,14 @@ export function NativeImageViewer(props: {
   const labels = { ...DEFAULT_LABELS(t), ...props.labels };
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
-  const [index, setIndex] = useState(props.index);
+  const [wanted, setIndex] = useState(props.index);
   const [zoomed, setZoomed] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const list = useRef<FlatList<NativeViewerImage>>(null);
   const count = props.images.length;
+  // The open image may just have been removed.
+  const index = Math.min(wanted, Math.max(0, count - 1));
   const keys = useMemo(() => keysOf(props.images), [props.images]);
   const shownKey = useRef<string | undefined>(undefined);
   const opened = useRef(false);
@@ -396,7 +410,12 @@ export function NativeImageViewer(props: {
     }
     // Images came or went while this one is open: stay on it.
     const now = shownKey.current === undefined ? -1 : keys.indexOf(shownKey.current);
-    if (now >= 0 && now !== index) {
+    if (now < 0) {
+      // It is gone: go on with the one that took its place.
+      setZoomed(false);
+      show(index);
+      list.current?.scrollToOffset({ offset: index * width, animated: false });
+    } else if (now !== index) {
       setIndex(now);
       list.current?.scrollToOffset({ offset: now * width, animated: false });
     }

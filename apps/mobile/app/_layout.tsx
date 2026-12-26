@@ -2,6 +2,7 @@ import { PurchasePresentationProvider } from "@opengeni/react/app/lib/purchase-p
 import { OpenGeniMessagesProvider } from "@opengeni/react/messages";
 import { useRetainedReads } from "@opengeni/react/session";
 import { OpenGeniNativePendingSends, OpenGeniReactNativeProvider } from "@opengeni/react-native";
+import { forgetPictures } from "@opengeni/react-native/expo";
 import { Stack, router, usePathname } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useRef, useState } from "react";
@@ -29,6 +30,8 @@ export const unstable_settings = { initialRouteName: "index" };
 
 void restoreAppearance();
 void restoreOutsideCallTarget();
+// Pictures are kept only while the app runs.
+forgetPictures();
 
 function NativeEnvironment({ children }: { children: React.ReactNode }) {
   const { adapters, client, account, status } = useAccount();

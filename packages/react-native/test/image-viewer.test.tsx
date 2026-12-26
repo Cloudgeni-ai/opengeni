@@ -23,6 +23,8 @@ const host = (tag: string) => (props: Host) =>
 
 let window = { width: 400, height: 800 };
 let scrolledTo: number[] = [];
+let zoomTo: (scale: number) => void = () => {};
+let pagesTurn = true;
 let turnPage: (page: number) => void = () => {};
 let appState: (state: string) => void = () => {};
 const shared: unknown[] = [];
@@ -30,7 +32,10 @@ const shared: unknown[] = [];
 mock.module("react-native", () => ({
   View: host("div"),
   Text: host("span"),
-  ScrollView: host("div"),
+  ScrollView: (props: Host & { onScroll: (event: unknown) => void }) => {
+    zoomTo = (zoomScale) => props.onScroll({ nativeEvent: { zoomScale } });
+    return createElement("div", null, props.children);
+  },
   Modal: (props: Host & { visible: boolean }) =>
     props.visible ? createElement("section", null, props.children) : null,
   ActivityIndicator: () => createElement("i", { "data-spinner": "" }),
@@ -59,6 +64,7 @@ mock.module("react-native", () => ({
   FlatList: (props: {
     data: unknown[];
     ref?: Ref<unknown>;
+    scrollEnabled: boolean;
     renderItem: (entry: { item: unknown; index: number }) => ReactNode;
     keyExtractor: (item: unknown, index: number) => string;
     onMomentumScrollEnd: (event: unknown) => void;
@@ -66,6 +72,7 @@ mock.module("react-native", () => ({
     useImperativeHandle(props.ref, () => ({
       scrollToOffset: ({ offset }: { offset: number }) => scrolledTo.push(offset),
     }));
+    pagesTurn = props.scrollEnabled;
     turnPage = (page) =>
       props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: page * window.width } } });
     return props.data.map((item, index) =>
@@ -96,6 +103,8 @@ mock.module("../src/timeline/icon", () => ({ Icon: () => null }));
 /** What storage has: the picture's bytes, by the link that reads it. */
 let online = true;
 let deleted = new Set<string>();
+/** What each picture weighs; a few bytes when it isn't given. */
+let weight = 0;
 const downloads: string[] = [];
 const files = new Map<string, string>();
 
@@ -108,7 +117,7 @@ class FakeFile {
     return files.has(this.uri);
   }
   get size() {
-    return files.get(this.uri)?.length ?? 0;
+    return weight || (files.get(this.uri)?.length ?? 0);
   }
   delete() {
     files.delete(this.uri);
@@ -145,8 +154,15 @@ mock.module("expo-file-system", () => ({
 
 registerDom();
 const { NativeImageViewer } = await import("../src/timeline/image-viewer");
-const { forgetPictures, keepPicture, keptPicture, pictureId, storedPicture, useKeptPicture } =
-  await import("../src/timeline/picture-store");
+const {
+  forgetPictures,
+  keepPicture,
+  keptPicture,
+  loadPicture,
+  pictureId,
+  storedPicture,
+  useKeptPicture,
+} = await import("../src/timeline/picture-store");
 const { readStoredFilePreviewUrl } = await import("@opengeni/react/session");
 
 function storage(): StoredFileSource {
@@ -212,6 +228,7 @@ beforeEach(() => {
   later(0);
   online = true;
   deleted = new Set();
+  weight = 0;
   window = { width: 400, height: 800 };
   forgetPictures();
   files.clear();
@@ -373,6 +390,85 @@ test("the open picture stays when others arrive before it, and when the phone tu
   await view.rerender(show(NAMES));
   expect(text()).toContain("3 of 3");
   expect(scrolledTo).toEqual([800, 1600]);
+});
+
+test("the last picture can be removed while it is open", async () => {
+  const source = storage();
+  const show = (names: string[]) => (
+    <NativeImageViewer images={gallery(source, names)} index={2} visible onClose={() => {}} />
+  );
+  view = await renderComponent(show(NAMES));
+  await flush();
+  expect(text()).toContain("3 of 3");
+  await view.rerender(show(["first", "second"]));
+  expect(text()).toContain("2 of 2");
+  await fire(button("Share"), "click");
+  expect(shared).toEqual([{ url: "file:///cache/opengeni-share/second.png" }]);
+});
+
+test("a zoomed picture stops the pages from turning, also after the phone turned", async () => {
+  const source = storage();
+  const show = () => (
+    <NativeImageViewer
+      images={gallery(source, ["first", "second"])}
+      index={0}
+      visible
+      onClose={() => {}}
+    />
+  );
+  view = await renderComponent(show());
+  await flush();
+  await act(async () => zoomTo(3));
+  expect(pagesTurn).toBe(false);
+  window = { width: 800, height: 400 };
+  await view.rerender(show());
+  expect(pagesTurn).toBe(true);
+  await act(async () => zoomTo(3));
+  expect(pagesTurn).toBe(false);
+});
+
+test("beyond the limit, the picture used longest ago goes, and never an open one", async () => {
+  weight = 80 * 1024 * 1024;
+  const source = storage();
+  const id = (name: string) => pictureId(source.client, "workspace", name);
+  await open(source, 0, ["first"]);
+  await thumbnail(source, "second");
+  await thumbnail(source, "third");
+  expect(NAMES.map((name) => keptPicture(id(name)) !== null)).toEqual([true, false, true]);
+  await view!.unmount();
+  view = null;
+  // Used again, so "third" is now the one used longest ago.
+  await loadPicture(storedPicture(source, "first", { alt: "" }));
+  await thumbnail(source, "second");
+  expect(NAMES.map((name) => keptPicture(id(name)) !== null)).toEqual([true, true, false]);
+});
+
+test("pictures from an earlier run are deleted, also when this run showed none", () => {
+  files.set("file:///cache/opengeni-pictures/1.png", "left behind");
+  files.set("file:///cache/opengeni-share/first.png", "left behind");
+  forgetPictures();
+  expect([...files.keys()]).toEqual([]);
+});
+
+test("a picture that was loading at sign-out leaves nothing behind", async () => {
+  const source = storage();
+  const picture = storedPicture(source, "first", { alt: "" });
+  let answer = () => {};
+  const waits = new Promise<void>((resolve) => (answer = resolve));
+  let asked = 0;
+  const loading = loadPicture({
+    ...picture,
+    link: async (options) => {
+      asked += 1;
+      await waits;
+      return await picture.link!(options);
+    },
+  });
+  forgetPictures();
+  answer();
+  await expect(loading).rejects.toThrow("signed out");
+  expect(asked).toBe(1);
+  expect([...files.keys()]).toEqual([]);
 });
 
 test("two accounts never share a copy, and signing out deletes them", async () => {

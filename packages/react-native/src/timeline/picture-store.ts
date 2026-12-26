@@ -14,11 +14,15 @@ import { useCallback, useEffect, useState } from "react";
 import type { NativeViewerImage } from "./image-viewer";
 
 const FOLDER = "opengeni-pictures";
-/** The oldest copies go beyond this; the picture is then fetched again. */
+/** Copies under their own names, for the share sheet. */
+export const SHARED_FOLDER = "opengeni-share";
+/** Beyond this the copies used longest ago go; those pictures are then fetched again. */
 const KEPT_BYTES = 200 * 1024 * 1024;
 
 const kept = new Map<string, { file: File; bytes: number }>();
 const fetching = new Map<string, Promise<string>>();
+/** Pictures open in full screen, which keep their copies. */
+const held = new Map<string, number>();
 let folder: Directory | null = null;
 let generation = 0;
 let nextFile = 0;
@@ -76,19 +80,36 @@ export function dropPicture(id: string): void {
   deleteQuietly(copy.file);
 }
 
-/** Forget every picture (sign-out: nothing of an account stays). */
+/** Keep a picture's copy while it is open. Returns what lets go of it. */
+export function holdPicture(id: string): () => void {
+  held.set(id, (held.get(id) ?? 0) + 1);
+  return () => {
+    const left = (held.get(id) ?? 1) - 1;
+    if (left > 0) held.set(id, left);
+    else held.delete(id);
+  };
+}
+
+/**
+ * Forget every picture, also what an earlier run left: at sign-out, so nothing
+ * of an account stays, and when the app starts.
+ */
 export function forgetPictures(): void {
   generation += 1;
   kept.clear();
   fetching.clear();
-  const opened = folder;
   folder = null;
-  try {
-    if (opened?.exists) opened.delete();
-  } catch {
-    // The next run deletes what is left.
+  for (const name of [FOLDER, SHARED_FOLDER]) {
+    try {
+      const left = new Directory(Paths.cache, name);
+      if (left.exists) left.delete();
+    } catch {
+      // The next start deletes what is left.
+    }
   }
 }
+
+const signedOut = () => new Error("The account signed out.");
 
 /** Fetch a picture once and keep it. An address already on the phone is used as it is. */
 export function keepPicture(id: string, url: string): Promise<string> {
@@ -102,12 +123,13 @@ export function keepPicture(id: string, url: string): Promise<string> {
     const target = new File(openFolder(), `${++nextFile}.${pictureExtension(undefined, url)}`);
     try {
       const file = await File.downloadFileAsync(url, target, { idempotent: true });
-      if (started !== generation) throw new Error("The account signed out.");
+      if (started !== generation) throw signedOut();
       kept.set(id, { file, bytes: file.size });
       let bytes = 0;
       for (const copy of kept.values()) bytes += copy.bytes;
       for (const [oldest, copy] of kept) {
-        if (bytes <= KEPT_BYTES || oldest === id) break;
+        if (bytes <= KEPT_BYTES) break;
+        if (oldest === id || held.has(oldest)) continue;
         bytes -= copy.bytes;
         dropPicture(oldest);
       }
@@ -137,12 +159,24 @@ export async function loadPicture(
   const { id, link } = image;
   if (!id || !link) return image.url;
   if (options.again) dropPicture(id);
-  const have = keptPicture(id);
-  if (have) return have;
+  const have = kept.get(id);
+  if (have) {
+    // Used now, so the last to go.
+    kept.delete(id);
+    kept.set(id, have);
+    return have.file.uri;
+  }
+  const started = generation;
+  const fetchFrom = async (refresh: boolean) => {
+    const url = await link({ refresh });
+    if (started !== generation) throw signedOut();
+    return await keepPicture(id, url);
+  };
   try {
-    return await keepPicture(id, await link({ refresh: false }));
-  } catch {
-    return await keepPicture(id, await link({ refresh: true }));
+    return await fetchFrom(false);
+  } catch (error) {
+    if (started !== generation) throw error;
+    return await fetchFrom(true);
   }
 }
 
