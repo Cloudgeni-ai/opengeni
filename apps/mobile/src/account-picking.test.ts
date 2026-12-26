@@ -154,6 +154,7 @@ mock.module("@opengeni/react-native", () => ({
   useNativeImageProxy: () => undefined,
 }));
 mock.module("@opengeni/react-native/expo", () => ({
+  forgetPictures: () => undefined,
   createExpoOpenGeniAdapters: (adapters: object) => ({ ...adapters }),
   expoStreamingFetch: fetch,
 }));

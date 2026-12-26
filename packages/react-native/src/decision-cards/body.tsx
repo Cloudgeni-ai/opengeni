@@ -49,6 +49,7 @@ import { useOpenNativeLink } from "../links";
 import { textScale } from "../text-scale";
 import { Icon } from "../timeline/icon";
 import { LabelText } from "../timeline/label-text";
+import { pictureId, useKeptPicture } from "../timeline/picture-store";
 import type { NativeMarkdownRenderer } from "../timeline/message-timeline/types";
 import {
   SessionAvatar,
@@ -435,19 +436,15 @@ const PICTURE_ASPECT = 4 / 3;
 
 export type OpenDecisionCardPicture = (picture: DecisionCardPicture) => void;
 
-/**
- * One picture, whole and never cropped, at its own shape. `onLoaded` hands
- * its address to the full-screen viewer.
- */
+/** One picture, whole and never cropped, at its own shape. */
 function Picture(props: {
   card: DecisionCard;
   picture: DecisionCardPicture;
   selected?: boolean;
   maxHeight?: number;
   onPress: OpenDecisionCardPicture;
-  onUrl: (fileId: string, url: string) => void;
 }) {
-  const { card, picture, onUrl } = props;
+  const { card, picture } = props;
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
@@ -458,17 +455,17 @@ function Picture(props: {
     { client, workspaceId: card.workspaceId },
     { id: picture.fileId, contentType: "image/*" },
   );
-  const { url } = preview;
+  const { url, onError } = useKeptPicture(
+    pictureId(client, card.workspaceId, picture.fileId),
+    preview.url,
+    preview.onError,
+  );
   const maxHeight = props.maxHeight ?? PICTURE_MAX_HEIGHT;
   const shape = aspect ?? PICTURE_ASPECT;
-  useEffect(() => {
-    if (url) onUrl(picture.fileId, url);
-  }, [onUrl, picture.fileId, url]);
   return (
     <Pressable
       accessibilityRole="imagebutton"
       accessibilityLabel={t("decisionCards.openPicture", { label: picture.shows })}
-      disabled={!url}
       onPress={() => props.onPress(picture)}
       style={({ pressed }) => ({
         // The chosen picture's ring, drawn outside it without moving anything.
@@ -507,11 +504,11 @@ function Picture(props: {
               const source = nativeEvent.source as typeof nativeEvent.source | undefined;
               if (source?.width && source.height) setAspect(source.width / source.height);
             }}
-            onError={preview.onError}
+            onError={onError}
             style={{ width: "100%", height: "100%" }}
           />
         ) : null}
-        {preview.failed ? (
+        {preview.failed && !url ? (
           <Text
             style={{
               ...fontStyle(theme),
@@ -674,7 +671,6 @@ export function DecisionCardBody(props: {
   choiceId: string | null;
   onPick: (choiceId: string) => void;
   onOpenPicture: OpenDecisionCardPicture;
-  onPictureUrl: (fileId: string, url: string) => void;
   /** Told where the choices are. */
   laidOut: ChoicesLaidOut;
   titleRef?: Ref<ComponentRef<typeof Text>> | undefined;
@@ -721,12 +717,7 @@ export function DecisionCardBody(props: {
         <Columns>
           {card.pictures.map((picture) => (
             <View key={picture.fileId} style={{ ...column(card.pictures.length), gap: 10 }}>
-              <Picture
-                card={card}
-                picture={picture}
-                onPress={props.onOpenPicture}
-                onUrl={props.onPictureUrl}
-              />
+              <Picture card={card} picture={picture} onPress={props.onOpenPicture} />
               <Text style={muted}>{picture.shows}</Text>
             </View>
           ))}
@@ -752,7 +743,6 @@ export function DecisionCardBody(props: {
                       maxHeight={choicePictureHeight(props.viewHeight)}
                       selected={choice.id === choiceId}
                       onPress={props.onOpenPicture}
-                      onUrl={props.onPictureUrl}
                     />
                   ) : null}
                   <ChoiceRow

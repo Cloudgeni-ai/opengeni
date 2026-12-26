@@ -11,6 +11,7 @@ import { useCallback } from "react";
 import { Alert, Image, Pressable, Text, View } from "react-native";
 import { Button, fontStyle, Icon, useNativeTimelineTheme, withAlpha } from "../timeline";
 import type { NativeViewerImage } from "../timeline/image-viewer";
+import { useKeptPicture } from "../timeline/picture-store";
 import type { PendingMeetingPhoto } from "./meeting-photo-queue";
 
 /** An image of the meeting, or a photo from this phone on its way to it. */
@@ -41,15 +42,39 @@ export function meetingViewImages(
   ].sort((a, b) => a.positionMilliseconds - b.positionMilliseconds);
 }
 
-/** What the full-screen viewer pages through: every image there is a picture of. */
+/** A photo keeps its id when the meeting gets it. */
+const imageIdOf = (entry: MeetingViewImage): string =>
+  entry.kind === "image" ? entry.image.id : entry.photo.imageId;
+
+/** An image's link is asked for again when it has less than this left. */
+const LINK_MARGIN_MS = 60_000;
+
+/**
+ * What the full-screen viewer pages through: every image of the meeting.
+ * `readImages` reads the meeting's images again, for a link that ran out.
+ */
 export function meetingViewerImages(
   entries: readonly MeetingViewImage[],
-  label: (entry: MeetingViewImage) => string,
-): NativeViewerImage[] {
-  return entries.flatMap((entry) => {
-    const url = entry.kind === "image" ? entry.image.url : entry.photo.uri;
-    return url ? [{ url, alt: label(entry) }] : [];
-  });
+  options: {
+    label: (entry: MeetingViewImage) => string;
+    pictureId: (imageId: string) => string;
+    readImages: () => Promise<readonly RecordingImage[]>;
+  },
+): (NativeViewerImage & { id: string })[] {
+  return entries.map((entry) => ({
+    url: (entry.kind === "image" ? entry.image.url : entry.photo.uri) ?? "",
+    alt: options.label(entry),
+    id: options.pictureId(imageIdOf(entry)),
+    link: async ({ refresh }) => {
+      if (entry.kind === "photo") return entry.photo.uri;
+      const { id, url, urlExpiresAt } = entry.image;
+      const left = urlExpiresAt ? Date.parse(urlExpiresAt) - Date.now() : Infinity;
+      if (url && !refresh && left > LINK_MARGIN_MS) return url;
+      const fresh = (await options.readImages()).find((image) => image.id === id)?.url;
+      if (!fresh) throw new Error("This image is no longer in the meeting.");
+      return fresh;
+    },
+  }));
 }
 
 export function useMeetingImageLabel(): (entry: MeetingViewImage) => string {
@@ -74,6 +99,7 @@ const MAX_HEIGHT = 220;
 
 export function MeetingImageRow({
   entry,
+  pictureId,
   label,
   heading = formatClock(entry.positionMilliseconds),
   onOpen,
@@ -81,6 +107,8 @@ export function MeetingImageRow({
   onRemove,
 }: {
   entry: MeetingViewImage;
+  /** What its picture is kept under on the phone. */
+  pictureId: string;
   label: string;
   /** Above the picture; its time in the meeting by default. */
   heading?: string;
@@ -95,7 +123,10 @@ export function MeetingImageRow({
   const c = theme.colors;
   const failed = entry.kind === "photo" && entry.photo.failed ? entry.photo : null;
   const uploading = entry.kind === "photo" && !failed;
-  const url = entry.kind === "image" ? entry.image.url : entry.photo.uri;
+  const { url, onError } = useKeptPicture(
+    pictureId,
+    (entry.kind === "image" ? entry.image.url : entry.photo.uri) ?? undefined,
+  );
   const width = (entry.kind === "image" ? entry.image.width : entry.photo.width) ?? 4;
   const height = (entry.kind === "image" ? entry.image.height : entry.photo.height) ?? 3;
   const scale = Math.min(MAX_WIDTH / width, MAX_HEIGHT / height);
@@ -158,6 +189,7 @@ export function MeetingImageRow({
           <Image
             source={{ uri: url }}
             resizeMode="cover"
+            onError={onError}
             style={{ width: "100%", height: "100%", opacity: uploading ? 0.6 : 1 }}
           />
         ) : null}

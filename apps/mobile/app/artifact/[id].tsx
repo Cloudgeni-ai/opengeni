@@ -2,6 +2,8 @@ import {
   Button,
   fontStyle,
   IconButton,
+  NativeZoomableImage,
+  pictureId,
   SessionHeaderTitle,
   useNativeTimelineTheme,
 } from "@opengeni/react-native/timeline";
@@ -11,17 +13,7 @@ import * as Crypto from "expo-crypto";
 import * as Haptics from "expo-haptics";
 import { Stack, router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  ActivityIndicator,
-  Alert,
-  Image,
-  Linking,
-  Platform,
-  ScrollView,
-  Share,
-  Text,
-  View,
-} from "react-native";
+import { ActivityIndicator, Alert, Linking, Platform, Share, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { useAccount } from "@/account";
@@ -584,31 +576,36 @@ function useDownloadUrl(workspaceId: string, item: ArtifactCatalogItem) {
   return state;
 }
 
-/** An image, fitted to the screen and zoomable. */
+/** An image, fitted to the screen and zoomable: the picture its card already showed. */
 function ImageView({ workspaceId, item }: { workspaceId: string; item: ArtifactCatalogItem }) {
   const theme = useNativeTimelineTheme();
-  const link = useDownloadUrl(workspaceId, item);
-  if (!link)
-    return <ActivityIndicator style={{ marginTop: 48 }} color={theme.colors["fg-muted"]} />;
-  if ("failed" in link) return <Problem message="This image couldn't load." />;
+  const { client } = useAccount();
+  const [box, setBox] = useState<{ width: number; height: number } | null>(null);
+  const { file } = item;
+  if (!file) return <Problem message="This image couldn't load." />;
   return (
-    <ScrollView
+    <View
+      onLayout={({ nativeEvent: { layout } }) =>
+        setBox({ width: layout.width, height: layout.height })
+      }
       style={{ flex: 1 }}
-      contentContainerStyle={{ flexGrow: 1 }}
-      maximumZoomScale={4}
-      minimumZoomScale={1}
-      centerContent
-      bouncesZoom
-      showsVerticalScrollIndicator={false}
-      showsHorizontalScrollIndicator={false}
     >
-      <Image
-        accessibilityLabel={item.title}
-        source={{ uri: link.url }}
-        resizeMode="contain"
-        style={{ flex: 1, minHeight: 320 }}
-      />
-    </ScrollView>
+      {box ? (
+        <NativeZoomableImage
+          key={file.artifactId}
+          image={{
+            url: "",
+            alt: item.title,
+            id: pictureId(client, workspaceId, file.artifactId),
+            link: async () =>
+              (await client.createRetainedArtifactDownloadUrl(workspaceId, file)).url,
+          }}
+          width={box.width}
+          height={box.height}
+          color={theme.colors["fg-muted"]}
+        />
+      ) : null}
+    </View>
   );
 }
 

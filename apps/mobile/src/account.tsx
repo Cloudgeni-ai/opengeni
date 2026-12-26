@@ -19,7 +19,11 @@ import {
   type OpenGeniReactNativeAdapters,
   useNativeImageProxy,
 } from "@opengeni/react-native";
-import { createExpoOpenGeniAdapters, expoStreamingFetch } from "@opengeni/react-native/expo";
+import {
+  createExpoOpenGeniAdapters,
+  expoStreamingFetch,
+  forgetPictures,
+} from "@opengeni/react-native/expo";
 import { forgetAccountRecordings, prepareAccountRecordingsForSignOut } from "@/sign-out-recordings";
 import { revokeSignIn } from "@/sign-out-credential";
 import { forgetArtifactPreviews } from "@/site-preview-store";
@@ -657,8 +661,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       await AsyncStorage.removeItem(`opengeni:native:${id}:${RECENT_CHATS_KEY}`).catch(
         () => undefined,
       );
-      // Nor pictures of its apps.
+      // Nor pictures of its apps, or from its chats.
       forgetArtifactPreviews();
+      forgetPictures();
       return true;
     },
     [noteRead, persist, supersedeReads],

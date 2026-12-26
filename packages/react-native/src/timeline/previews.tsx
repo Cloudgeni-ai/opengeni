@@ -21,7 +21,7 @@ import {
   type RetainedArtifactReference,
 } from "@opengeni/sdk";
 import { useOpenGeniText, type OpenGeniText } from "@opengeni/react/messages";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AccessibilityInfo,
   Animated,
@@ -37,6 +37,7 @@ import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { opensOutside, useOpenNativeLink } from "../links";
 import { Icon } from "./icon";
 import { NativeImageViewer } from "./image-viewer";
+import { pictureId, useKeptPicture } from "./picture-store";
 import type { NativeInteractiveBlock } from "./markdown";
 import { fontStyle, useNativeTimelineTheme, type NativeTimelineTheme } from "./theme";
 import { LabelText } from "./label-text";
@@ -747,7 +748,7 @@ function SitePreview({
 
 type ImageState =
   | { status: "loading"; ratio: number | null }
-  | { status: "image"; url: string; ratio: number | null }
+  | { status: "image"; url: string; artifact: RetainedArtifactReference; ratio: number | null }
   | { status: "file"; artifact: RetainedArtifactReference }
   | { status: "deleted" }
   | { status: "failed" };
@@ -795,7 +796,8 @@ function RetainedImage({
         const download = await client.createRetainedArtifactDownloadUrl(workspaceId, metadata, {
           signal: abort.signal,
         });
-        if (!abort.signal.aborted) setState({ status: "image", url: download.url, ratio });
+        if (!abort.signal.aborted)
+          setState({ status: "image", url: download.url, artifact: metadata, ratio });
       } catch (error) {
         if (abort.signal.aborted) return;
         setState({ status: isDeletedArtifactError(error) ? "deleted" : "failed" });
@@ -803,6 +805,10 @@ function RetainedImage({
     })();
     return () => abort.abort();
   }, [artifactId, attempt, client, reveal, workspaceId]);
+
+  const failedToDraw = useCallback(() => setState({ status: "failed" }), []);
+  const id = pictureId(client, workspaceId, artifactId);
+  const drawn = useKeptPicture(id, state.status === "image" ? state.url : undefined, failedToDraw);
 
   const label = alt || t("native.timeline.previews.image");
   // Nothing to try again: the file is gone.
@@ -927,10 +933,10 @@ function RetainedImage({
         }}
       >
         {!loaded ? <Skeleton /> : null}
-        {state.status === "image" ? (
+        {state.status === "image" && drawn.url ? (
           <Animated.View style={{ flex: 1, opacity: reveal }}>
             <Image
-              source={{ uri: state.url }}
+              source={{ uri: drawn.url }}
               resizeMode="contain"
               accessibilityIgnoresInvertColors
               onLoad={(event) => {
@@ -944,7 +950,7 @@ function RetainedImage({
                   useNativeDriver: true,
                 }).start();
               }}
-              onError={() => setState({ status: "failed" })}
+              onError={drawn.onError}
               style={{ width: "100%", height: "100%" }}
             />
           </Animated.View>
@@ -952,7 +958,15 @@ function RetainedImage({
       </Pressable>
       {state.status === "image" ? (
         <NativeImageViewer
-          images={[{ url: state.url, alt: label }]}
+          images={[
+            {
+              url: state.url,
+              alt: label,
+              id,
+              link: async () =>
+                (await client.createRetainedArtifactDownloadUrl(workspaceId, state.artifact)).url,
+            },
+          ]}
           index={0}
           visible={viewer}
           onClose={() => setViewer(false)}
