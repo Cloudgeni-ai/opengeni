@@ -5,7 +5,13 @@ import {
   SessionToolPolicy,
   ToolRef,
 } from "@opengeni/contracts";
-import { accessWithin, type AccessValues } from "@opengeni/contracts/app-action-access-within";
+import {
+  accessWithin,
+  type AccessValue,
+  type AccessValues,
+  agentHasRules,
+  type ApprovalRules,
+} from "@opengeni/contracts/app-action-access-within";
 import type {
   WorkspaceAccessCheck,
   WorkspaceAccessHolder,
@@ -14,6 +20,7 @@ import type {
 } from "@opengeni/contracts/app-action-workspace-access";
 import { type SQL, sql } from "drizzle-orm";
 
+import { getAgent, getSessionCanUseChain } from "./agents";
 import { type Database, rawRows, setSubjectRlsContext, withRlsContext } from "./database";
 import { getAgentLearningSettings, getKnowledgeEntryReach } from "./knowledge-entries";
 import { getVault } from "./vaults";
@@ -154,10 +161,79 @@ const HELD: Readonly<Record<Exclude<WorkspaceAccessHolder["kind"], "own_chat">, 
   ],
 };
 
+/** Approval rules that ask or block anywhere: true, or a list of tools. */
+const approvalsAsk = (policies: unknown): boolean =>
+  Object.values(policies !== null && typeof policies === "object" ? policies : {}).some(
+    (policy) => policy !== false && !(Array.isArray(policy) && policy.length === 0),
+  );
+
+/** What makes a chat's connector calls ask or blocks them, its own and from above it. */
+async function approvalRules(
+  db: Database,
+  caller: WorkspaceAccessCaller,
+  sessionId: string,
+): Promise<ApprovalRules | null> {
+  const { workspaceId } = caller;
+  const chat = await readRow<{ agentId: string | null; policies: unknown }>(
+    db,
+    caller,
+    sessionId,
+    sql`agent_id::text as "agentId", mcp_approval_policies as policies`,
+    sql`sessions where workspace_id = ${workspaceId}::uuid`,
+  );
+  if (!chat) return null;
+  const { agents, setups } = await getSessionCanUseChain(db, { workspaceId, sessionId });
+  return {
+    agentId: chat.agentId,
+    ruledAgentIds: agents
+      .filter((agent) => agentHasRules(agent.toolPermissions))
+      .map((agent) => agent.id),
+    setup: setups.length > 0,
+    underSetup: setups.some((setup) => setup.sessionId !== sessionId),
+    approvals: approvalsAsk(chat.policies),
+  };
+}
+
+/** The same for a schedule: of its own configuration, and of the chat its runs go to. */
+async function scheduleApprovalRules(
+  db: Database,
+  caller: WorkspaceAccessCaller,
+  taskId: string,
+): Promise<Record<string, unknown> | null> {
+  const { accountId, workspaceId } = caller;
+  const task = await readRow<{
+    agentId: string | null;
+    runMode: string;
+    chatId: string | null;
+    policies: unknown;
+  }>(
+    db,
+    caller,
+    taskId,
+    sql`agent_config->>'agentId' as "agentId", run_mode as "runMode",
+      reusable_session_id::text as "chatId", agent_config->'mcpApprovalPolicies' as policies`,
+    sql`scheduled_tasks where deleted_at is null and workspace_id = ${workspaceId}::uuid`,
+  );
+  if (!task) return null;
+  const agent = task.agentId ? await getAgent(db, { accountId, workspaceId }, task.agentId) : null;
+  const chat = task.chatId ? await approvalRules(db, caller, task.chatId) : null;
+  // A chat this person can't see has rules nobody can compare.
+  if (task.chatId && !chat) return null;
+  return {
+    agentId: task.agentId,
+    agentHasRules: agentHasRules(agent?.toolPermissions),
+    runMode: task.runMode,
+    targetSessionId: task.runMode === "existing_session" ? task.chatId : null,
+    approvals: approvalsAsk(task.policies),
+    chat,
+  };
+}
+
 async function heldAccess(
   db: Database,
   caller: WorkspaceAccessCaller,
   holder: WorkspaceAccessHolder,
+  wants: readonly AccessValue[],
 ): Promise<AccessValues | null> {
   const [kind, id] =
     holder.kind === "own_chat"
@@ -169,9 +245,20 @@ async function heldAccess(
   const [columns, table] = HELD[kind];
   const here = kind === "workspace" ? sql`` : sql` and workspace_id = ${caller.workspaceId}::uuid`;
   const held = await readRow<AccessValues>(db, caller, id, columns, sql`${table}${here}`);
-  return holder.kind === "own_chat" && held && held.capabilities === null
-    ? { ...held, capabilities: { capabilities: unrecordedCapabilities(held.chatTools) } }
-    : held;
+  if (!held) return null;
+  const wanted = (name: AccessValue[0]) => wants.some((want) => want[0] === name);
+  // Rules that can't be read are left out, so whatever compares them asks.
+  const rules =
+    wanted("newChatRules") || wanted("forkedRules") ? await approvalRules(db, caller, id) : null;
+  const schedule = wanted("scheduleRules") ? await scheduleApprovalRules(db, caller, id) : null;
+  return {
+    ...held,
+    ...(holder.kind === "own_chat" && held.capabilities === null
+      ? { capabilities: { capabilities: unrecordedCapabilities(held.chatTools) } }
+      : {}),
+    ...(rules ? { newChatRules: rules, forkedRules: rules } : {}),
+    ...(schedule ? { scheduleRules: schedule } : {}),
+  };
 }
 
 /**
@@ -243,7 +330,7 @@ export async function workspaceAccessCheckHolds(
         )) !== null
       );
     case "within": {
-      const held = await heldAccess(db, caller, check.holder);
+      const held = await heldAccess(db, caller, check.holder, check.wants);
       return held !== null && accessWithin(check.wants, held);
     }
     case "nothing_blocked": {

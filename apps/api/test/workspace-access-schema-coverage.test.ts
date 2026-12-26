@@ -11,9 +11,9 @@ import { describeAction } from "../src/organization-mcp/catalog-search";
    action. A field that can give access, on an action that otherwise runs, must
    change that decision or stand below with why it needn't. */
 
-/** Names that say who may do, see, use or pay for something. */
+/** Names that say who may do, see, use or pay for something, or whose rules a chat follows. */
 const GIVES_ACCESS =
-  /permission|polic|visib|shar|scope|access|vault|credential|reach|authorit|grant|toolserver|mcpserver|allowed|audience|public|owner|capabilit|approval|learning|role$|connection|review|personal/i;
+  /permission|polic|visib|shar|scope|access|vault|credential|reach|authorit|grant|toolserver|mcpserver|allowed|audience|public|owner|capabilit|approval|learning|role$|connection|review|personal|^agentId$/i;
 
 const HERE = "00000000-0000-4000-8000-000000000001";
 
@@ -211,6 +211,8 @@ const EXEMPT: Readonly<Record<string, string>> = Object.fromEntries(
           "createScheduledTask .agentConfig.approvalTimeoutSeconds",
           "createSession .policyRole",
           "updateSidebarLayout .scope",
+          "updateSidebarLayout .changes[].item.agentId",
+          "updateSidebarLayout .changes[].item.items[].agentId",
           "createWorkspaceInstructionPolicyDraft .scope",
           "createWorkspaceInstructionPolicyOnboardingProposal .scope",
           "beginFileUpload .scope",

@@ -47,6 +47,7 @@ const NEW_CHAT = unless("access", {
     ["capabilities", "all"],
     ["vaults", { mode: "all" }],
     ["chatTools", DEFAULT_TOOLS],
+    ["newChatRules", { agentId: null }],
   ],
 });
 /** The kinds of what the server still has to look up; "runs", or why it asks whatever it finds. */
@@ -145,6 +146,7 @@ describe("in the workspace", () => {
           ["capabilities", "all"],
           ["vaults", { mode: "all" }],
           ["chatTools", DEFAULT_TOOLS],
+          ["newChatRules", { agentId: null }],
         ],
       }),
     );
@@ -234,6 +236,64 @@ describe("in the workspace", () => {
     );
   });
 
+  test("a call that may leave behind what asks or is blocked compares the rules", () => {
+    const rules = (
+      id: string,
+      body: object,
+      pathParameters: object = {},
+    ): unknown[] | undefined => {
+      const decision = decide(id, { body, pathParameters });
+      const check = ((decision && !decision.runs && decision.checks) || []).find(
+        (each) => each.kind === "within",
+      );
+      return check?.kind === "within"
+        ? [check.holder, check.wants.find(([name]) => name.endsWith("Rules"))]
+        : undefined;
+    };
+    const own = { kind: "own_chat" };
+    const newChat = (agentId: string | null) => [own, ["newChatRules", { agentId }]];
+    expect(rules("createSession", {})).toEqual(newChat(null));
+    expect(rules("createSession", { agentId: CHAT })).toEqual(newChat(CHAT));
+    expect(rules("createScheduledTask", { agentConfig: { agentId: CHAT } })).toEqual(newChat(CHAT));
+    expect(rules("createScheduledTask", { name: "Weekly" })).toEqual(newChat(null));
+    // Runs in a chat that is there already follow that chat's rules.
+    const existing = { runMode: "existing_session", targetSessionId: CHAT };
+    expect(rules("createScheduledTask", existing)?.[1]).toBeUndefined();
+    expect(rules("createScheduledTask", { ...existing, targetSessionId: null })).toEqual(
+      newChat(null),
+    );
+
+    const task = { taskId: CHAT };
+    const schedule = (wanted: object) => [
+      { kind: "schedule", id: CHAT },
+      ["scheduleRules", wanted],
+    ];
+    const updated = (body: object) => rules("updateScheduledTask", body, task);
+    expect(updated({ agentConfigPatch: { agentId: null } })).toEqual(schedule({ agentId: null }));
+    expect(updated({ agentConfigPatch: { agentId: CHAT } })).toEqual(schedule({ agentId: CHAT }));
+    // A whole configuration without an agent takes the one it had away.
+    expect(updated({ agentConfig: { prompt: "Hi" } })).toEqual(schedule({ agentId: null }));
+    expect(updated({ targetSessionId: CHAT })).toEqual(schedule(existing));
+    expect(updated({ targetSessionId: null })).toEqual(schedule({ targetSessionId: null }));
+    expect(updated({ runMode: "new_session_per_run" })).toEqual(
+      schedule({ runMode: "new_session_per_run" }),
+    );
+    expect(updated({ name: "Weekly", agentConfigPatch: { prompt: "Hi" } })).toBeUndefined();
+
+    expect(rules("forkSession", {}, { sessionId: CHAT })).toEqual([
+      { kind: "chat", id: CHAT },
+      ["forkedRules", true],
+    ]);
+    for (const [id, parameter] of [
+      ["deleteAgent", "agentId"],
+      ["deleteBotTemplate", "templateId"],
+    ] as const)
+      expect(rules(id, {}, { [parameter]: CHAT })).toEqual([
+        { kind: "agent", id: CHAT },
+        ["toolRules", []],
+      ]);
+  });
+
   test("a schedule nobody owns, an app's limits and a shared account ask", () => {
     expect(outcome("createScheduledTask", { body: { runAs: "creator" } })).toBe("within");
     expect(decide("createScheduledTask", { body: { runAs: "workspace" } })).toEqual(asks("access"));
@@ -261,12 +321,15 @@ describe("in the workspace", () => {
       ["updateEventSource", "sourceId", "event_source"],
     ] as const) {
       const pathParameters = { [parameter]: CHAT };
-      expect(decide(id, { pathParameters, body: { visibility: "workspace" } })).toEqual(
-        unless("access", { kind: "shared", item: { kind, id: CHAT } }),
-      );
+      const shown = decide(id, { pathParameters, body: { visibility: "workspace" } });
+      expect(shown).toMatchObject({
+        reason: "access",
+        checks: expect.arrayContaining([{ kind: "shared", item: { kind, id: CHAT } }]),
+      });
+      // A fork compares the rules it leaves behind, whoever sees it.
       expect([id, outcome(id, { pathParameters, body: { visibility: "private" } })]).toEqual([
         id,
-        "runs",
+        id === "forkSession" ? "within" : "runs",
       ]);
     }
     // Something new was never private.
@@ -398,7 +461,7 @@ describe("in the workspace", () => {
       expect(decide("saveKnowledgeEntry", { body })).toEqual(learned("knowledge", "knowledge"));
     // An agent by its older name.
     const pathParameters = { templateId: CHAT };
-    expect(decide("deleteBotTemplate", { pathParameters })).toEqual(record("agent"));
+    expect(outcome("deleteBotTemplate", { pathParameters })).toBe("own+within");
     expect(
       outcome("updateBotTemplate", { pathParameters, body: { visibility: "workspace" } }),
     ).toBe("own+shared");
