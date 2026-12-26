@@ -8,6 +8,7 @@ import {
   type DecisionCardPriority,
   type HumanInputResponse,
   type SessionEvent,
+  type SessionAdminAccess,
   type SessionHumanInputRequest,
   type SubmitHumanInputResponseRequest,
   type ToolActionReview,
@@ -20,6 +21,7 @@ import {
   DecisionStackStore,
   type DecisionCardMove,
   type DecisionCardStorage,
+  chatGivenAccess,
   decisionCardAdvice,
   decisionCardGoesOn,
   decisionCardMoreBelow,
@@ -50,6 +52,7 @@ import {
 } from "../src/decision-cards-model";
 import type { DecisionCardFilled } from "../src/decision-card-controls";
 import {
+  giveChatAccess,
   questionMove,
   readDecisionCardRequest,
   readDecisionCardRequestOutcome,
@@ -122,7 +125,26 @@ function server(cards: DecisionCard[]) {
     /** What the chats got, with the id each was sent under. */
     responses: [] as { response: SubmitHumanInputResponseRequest; id: string | undefined }[],
     decisions: [] as Record<string, unknown>[],
+    /** Whether the chat has full access, and what was done about it, in order. */
+    access: null as "workspace" | "everywhere" | null,
+    /** How many times it was given, which is when. */
+    accessGiven: 0,
+    accessCalls: [] as string[],
+    accessFailures: [] as unknown[],
   };
+  const access = () =>
+    ({
+      active: state.access === "everywhere",
+      canGrant: true,
+      expiresAt: null,
+      grantedBy: null,
+      workspaceAccess: {
+        active: state.access === "workspace",
+        expiresAt: null,
+        grantedBy: null,
+        grantedAt: state.access === "workspace" ? `given-${state.accessGiven}` : null,
+      },
+    }) as unknown as SessionAdminAccess;
   /** The chat settled what a card stands for, so it leaves the list. */
   const leaves = (sourceKey: string) => {
     state.cards = state.cards.filter((each) => each.request?.sourceKey !== sourceKey);
@@ -213,6 +235,23 @@ function server(cards: DecisionCard[]) {
       return event(decision.clientEventId as string);
     },
     listEventPage: async () => ({ events: [] }) as never,
+    getSessionAdminAccess: async () => access(),
+    grantSessionWorkspaceAccess: async () => {
+      state.accessCalls.push("given");
+      const failure = state.accessFailures.shift();
+      if (failure instanceof OpenGeniApiError && failure.status === 403) throw failure;
+      // Anything else breaks off once the server has given it.
+      state.access = "workspace";
+      state.accessGiven += 1;
+      if (failure) throw failure;
+      return access();
+    },
+    revokeSessionAdminAccess: async () => {
+      state.accessCalls.push("taken back");
+      if (state.accessFailures.length > 0) throw state.accessFailures.shift();
+      state.access = null;
+      return access();
+    },
   };
   const settleQuestion = (id: string, response: HumanInputResponse, by: string) => {
     const found = state.questions.get(id)!;
@@ -1645,6 +1684,175 @@ describe("questions and approvals in the stack", () => {
     expect(api.decisions).toHaveLength(1);
     expect(api.responses).toHaveLength(3);
     expect(api.responses[0]!.id).toBe(api.responses[1]!.id);
+  });
+
+  describe("allowing, and not being asked again in this chat", () => {
+    const allow = {
+      kind: "approval",
+      decision: "approve",
+      access: true,
+      said: "Allow, and don't ask again in this chat",
+    } as const;
+    const press = async () => {
+      const api = mixed();
+      const store = await open(api);
+      store.show("mail");
+      store.move(store.getSnapshot().current!, allow);
+      return { api, store };
+    };
+
+    test("gives the access and then the approval, both after the time to undo", async () => {
+      const { api, store } = await press();
+      await pass(DECISION_CARD_UNDO_MS - 1);
+      expect([api.accessCalls, api.decisions]).toEqual([[], []]);
+      await pass(1);
+      expect(api.accessCalls).toEqual(["given"]);
+      expect(api.access).toBe("workspace");
+      // What goes to the chat is an ordinary yes.
+      expect(api.decisions).toEqual([
+        { approvalId: "call-mail", decision: "approve", clientEventId: expect.any(String) },
+      ]);
+      expect(ids(store.getSnapshot().settled)).toEqual(["mail"]);
+    });
+
+    test("Undo leaves neither behind", async () => {
+      const { api, store } = await press();
+      const [mail] = api.cards.filter((each) => each.id === "mail");
+      expect(chatGivenAccess(store.getSnapshot(), mail!)).toBe(true);
+      store.undo();
+      expect(store.getSnapshot().current?.id).toBe("mail");
+      // The card offers it again.
+      expect(chatGivenAccess(store.getSnapshot(), mail!)).toBe(false);
+      await pass(DECISION_CARD_UNDO_MS * 2);
+      expect([api.accessCalls, api.decisions]).toEqual([[], []]);
+    });
+
+    test("the chat's other cards don't offer it again, and one made later may", async () => {
+      const { store } = await press();
+      const other = approval("other", { sessionId: "chat-mail" });
+      const later = approval("later", {
+        sessionId: "chat-mail",
+        createdAt: "2999-01-01T00:00:00.000Z",
+      });
+      await pass(DECISION_CARD_UNDO_MS);
+      expect(chatGivenAccess(store.getSnapshot(), other)).toBe(true);
+      expect(chatGivenAccess(store.getSnapshot(), later)).toBe(false);
+      expect(chatGivenAccess(store.getSnapshot(), { ...other, sessionId: "another" })).toBe(false);
+    });
+
+    test("nothing is allowed when the access is refused", async () => {
+      const { api, store } = await press();
+      api.accessFailures = [new OpenGeniApiError(403, "{}")];
+      await pass(DECISION_CARD_UNDO_MS);
+      await pass(600_000);
+      expect([api.accessCalls, api.decisions]).toEqual([["given"], []]);
+      expect(ids(store.getSnapshot().waiting)).toContain("mail");
+      expect(store.getSnapshot().lost).toHaveLength(1);
+    });
+
+    test("an approval that doesn't get through takes the access back", async () => {
+      const { api, store } = await press();
+      api.failures = [new TypeError("offline")];
+      await pass(DECISION_CARD_UNDO_MS);
+      expect(api.accessCalls).toEqual(["given", "taken back"]);
+      expect(api.access).toBeNull();
+      expect(ids(store.getSnapshot().waiting)).toContain("mail");
+    });
+
+    // The client reports a lost connection as status 0.
+    for (const status of [0, 401, 502, 503]) {
+      test(`after a ${status} the access is taken back as soon as it can be`, async () => {
+        const { api } = await press();
+        const lost = () => new OpenGeniApiError(status, "");
+        // It was given, but the answer never came; nor did the first try to take it back.
+        api.accessFailures = [lost(), lost()];
+        await pass(DECISION_CARD_UNDO_MS);
+        expect([api.accessCalls, api.decisions]).toEqual([["given", "taken back"], []]);
+        expect(api.access).toBe("workspace");
+        await pass(1_000);
+        expect(api.accessCalls).toEqual(["given", "taken back", "taken back"]);
+        expect(api.access).toBeNull();
+        await pass(600_000);
+        expect(api.accessCalls).toHaveLength(3);
+      });
+    }
+
+    /** The approval didn't get through, nor did the first try to take the access back. */
+    const leftBehind = async () => {
+      const { api } = await press();
+      api.failures = [new OpenGeniApiError(0, "")];
+      const { revokeSessionAdminAccess } = api.client;
+      api.client.revokeSessionAdminAccess = async (...given) => {
+        api.client.revokeSessionAdminAccess = revokeSessionAdminAccess;
+        api.accessFailures = [new OpenGeniApiError(0, "")];
+        return await revokeSessionAdminAccess(...given);
+      };
+      await pass(DECISION_CARD_UNDO_MS);
+      expect([api.access, api.accessCalls]).toEqual(["workspace", ["given", "taken back"]]);
+      return api;
+    };
+
+    test("pressed again, the chat keeps the access an earlier press left behind", async () => {
+      const api = await leftBehind();
+      const mail = api.cards.find((each) => each.id === "mail");
+      const again = await giveChatAccess(api.client, mail as RequestCard);
+      expect(again).not.toBeNull();
+      await pass(600_000);
+      expect(api.access).toBe("workspace");
+      expect(api.accessCalls).toEqual(["given", "taken back"]);
+      // It is still the press's own, so it goes if that approval doesn't count either.
+      await again!();
+      expect(api.access).toBeNull();
+    });
+
+    test("access that arrives after the connection broke is taken back too", async () => {
+      const { api } = await press();
+      api.client.grantSessionWorkspaceAccess = async () => {
+        setTimeout(() => Object.assign(api, { access: "workspace", accessGiven: 1 }), 500);
+        throw new OpenGeniApiError(0, "");
+      };
+      await pass(DECISION_CARD_UNDO_MS);
+      await pass(500);
+      expect(api.access).toBe("workspace");
+      await pass(500);
+      expect(api.access).toBeNull();
+    });
+
+    test("access given since is never taken back", async () => {
+      for (const since of ["everywhere", "again"] as const) {
+        const api = await leftBehind();
+        if (since === "everywhere") api.access = "everywhere";
+        else api.accessGiven += 1;
+        await pass(600_000);
+        expect(api.access).toBe(since === "everywhere" ? "everywhere" : "workspace");
+        expect(api.accessCalls).toEqual(["given", "taken back"]);
+      }
+    });
+
+    test("declined elsewhere first, the chat gets no access", async () => {
+      const { api } = await press();
+      api.reviews.set("call-mail", "rejected");
+      await pass(DECISION_CARD_UNDO_MS);
+      expect(api.accessCalls).toEqual(["given", "taken back"]);
+      expect(api.access).toBeNull();
+    });
+
+    test("approved elsewhere first, the chat keeps the access it was given", async () => {
+      const { api, store } = await press();
+      api.reviews.set("call-mail", "approved");
+      await pass(DECISION_CARD_UNDO_MS);
+      expect(api.accessCalls).toEqual(["given"]);
+      expect(store.getSnapshot().lost).toEqual([]);
+    });
+
+    test("access the chat already has is neither replaced nor taken back", async () => {
+      const { api } = await press();
+      api.access = "everywhere";
+      api.failures = [new TypeError("offline")];
+      await pass(DECISION_CARD_UNDO_MS);
+      expect(api.accessCalls).toEqual([]);
+      expect(api.access).toBe("everywhere");
+    });
   });
 
   test("an approval that did get through before the connection broke isn't asked again", async () => {

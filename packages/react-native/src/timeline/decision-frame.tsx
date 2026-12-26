@@ -36,11 +36,14 @@ export const useDecisionFrame = (): DecisionFrame | null => useContext(Frame);
 /** How tall a window has to be, counted in ordinary text sizes, for a note to stand
  * at the buttons without taking the room of what is asked. */
 const NOTE_PINS_FROM = 600;
+/** The same for the second way to approve, which takes more room. */
+const STANDING_PINS_FROM = 740;
 
-/** Whether there is room for a note at the buttons. Otherwise it scrolls with the text. */
-export function useNotePins(): boolean {
+/** Whether there is room for each of these at the buttons. Otherwise it scrolls with the text. */
+export function useRoomAtButtons(): { note: boolean; standing: boolean } {
   const { fontScale = 1, height } = useWindowDimensions();
-  return height / Math.max(1, fontScale) >= NOTE_PINS_FROM;
+  const room = height / Math.max(1, fontScale);
+  return { note: room >= NOTE_PINS_FROM, standing: room >= STANDING_PINS_FROM };
 }
 
 /** The card's own sizes: 15 to read, 13 for labels. */

@@ -18,6 +18,7 @@ import {
 import { answeredOnCard, knownRequest } from "../../../decision-card-open-request";
 import { isRequestCard, requestWordsMove, type RequestMove } from "../../../decision-card-requests";
 import {
+  chatGivenAccess,
   DECISION_CARD_MIN_HEIGHT,
   decisionCardChoice,
   decisionCardFill,
@@ -565,6 +566,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
     (id: string) => workspaces.find((each) => each.id === id)?.name ?? null,
     [workspaces],
   );
+  const { accessGiven } = stack;
   const host = useMemo(
     () => ({
       subjectId,
@@ -573,9 +575,10 @@ export function DecisionDeck(props: DecisionDeckProps) {
       workspaceName,
       onPriority: (card: DecisionCard, priority: DecisionCardPriority) =>
         void store.setPriority(card, priority),
+      accessGiven: (card: DecisionCard) => chatGivenAccess({ accessGiven }, card),
       onStale: () => void store.refresh(),
     }),
-    [mixed, store, subjectId, wide, workspaceName],
+    [accessGiven, mixed, store, subjectId, wide, workspaceName],
   );
   // While they write on a small screen there is no room for all of it: then only
   // what happened to this card is told, in a line.

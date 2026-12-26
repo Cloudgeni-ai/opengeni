@@ -467,6 +467,16 @@ it." In Opengeni's own chat the press asks the provider and the action then goes
 which the line says too ("The email is sent as soon as you allow it."). A product that
 embeds the chat keeps the shorter line unless it sets `accessAllowedIn`.
 
+An app action that full access in the workspace would have let run (`docs/mcp-surfaces.md`)
+has a second choice under its buttons, as in the chat: "Allow, and don't ask again in this
+chat". It is pressed, never swiped, and it is one move with the approval. Nothing is
+sent before the seconds to undo are over, so Undo leaves neither. Then the access is
+given first, and the action is approved only if that worked. If the approval doesn't
+count, access that this press gave is taken back; access the chat had before is left
+alone. The chat's other cards then no longer show the choice, but still wait for their
+own answer. Where the window is short, the choice scrolls with the text, so that what is
+asked keeps its room.
+
 The app reads the rest where the chat reads it: the question from
 `getHumanInputRequest`, the approval from `getToolActionReview`. The stack draws
 the frame, the order and Undo; the middle and the buttons are the same component

@@ -4,6 +4,7 @@ import {
   accessAllowedSince,
   editedApprovalMove,
   questionMove,
+  standingApprovalMove,
   useOpenRequest,
   type OpenDecisionCardRequest,
   type RequestMove,
@@ -148,7 +149,7 @@ function Open(props: {
 }) {
   const { card, onMove, open, said } = props;
   const t = useOpenGeniText();
-  const { client, markdownFor, onOpenChat } = useDecisionCardHost();
+  const { accessGiven, client, markdownFor, onOpenChat } = useDecisionCardHost();
   const { sessionId, workspaceId } = card;
   const loadReview = useCallback(
     (asked: { id: string }) => client.getToolActionReview(workspaceId, sessionId, asked.id),
@@ -187,6 +188,10 @@ function Open(props: {
             onMove(editedApprovalMove(id, edits, said(t("decisionCards.approved")), t))
           }
           loadReview={loadReview}
+          // One press, never a swipe, and undone together with the approval.
+          standingApproval={
+            accessGiven(card) ? undefined : standingApprovalMove(open, onMove, "the chat's menu")
+          }
           accessAllowedIn="chat"
           // Asking the account's provider for more is the chat's to do. The stack
           // stays behind that chat, so its card may still ask for what was allowed there.

@@ -8,6 +8,7 @@ import {
   type RequestMove,
 } from "@opengeni/react/decision-card-open-request";
 import {
+  chatGivenAccess,
   DECISION_CARD_MIN_HEIGHT,
   decisionCardChoice,
   decisionCardCouldntWords,
@@ -558,6 +559,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
     };
 
   const mixed = stack.only === null && stack.workspaces.length > 1;
+  const { accessGiven } = stack;
   const host = useMemo<DecisionDeckHost>(
     () => ({
       client,
@@ -572,9 +574,20 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
       },
       onPriority: (card: DecisionCard, priority: DecisionCardPriority) =>
         void store.setPriority(card, priority),
+      accessGiven: (card: DecisionCard) => chatGivenAccess({ accessGiven }, card),
       onStale: () => void store.refresh(),
     }),
-    [client, markdownFor, mixed, onOpenChat, renderHtml, store, subjectId, workspaceName],
+    [
+      accessGiven,
+      client,
+      markdownFor,
+      mixed,
+      onOpenChat,
+      renderHtml,
+      store,
+      subjectId,
+      workspaceName,
+    ],
   );
   const onPictureUrl = useCallback(
     (fileId: string, url: string) =>

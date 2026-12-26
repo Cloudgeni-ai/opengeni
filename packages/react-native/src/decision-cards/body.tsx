@@ -108,6 +108,8 @@ export type DecisionDeckHost = DecisionCardHost & {
   /** Cards from several workspaces are mixed, so each says where it is from. */
   mixed: boolean;
   onPriority: (card: DecisionCard, priority: DecisionCardPriority) => void;
+  /** An answer here already gave this card's chat full access. */
+  accessGiven: (card: DecisionCard) => boolean;
   /** The stack no longer says what is true; read it again. */
   onStale: () => void;
 };

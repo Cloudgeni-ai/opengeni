@@ -2,14 +2,14 @@
 // same components as in its chat, so the two never say different things.
 // Loaded when the stack holds one.
 import type { DecisionCard, HumanInputQuestion } from "@opengeni/sdk";
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 
 import type { PendingApproval } from "../../../approvals";
 import { ApprovalSurface } from "../../../components/approval-surface";
 import { DecisionFrameProvider, type DecisionFrame } from "../../../components/decision-card";
 import { HumanInputForm } from "../../../components/human-input-form";
 import type { ToolReviewDetailsLoader } from "../../../components/tool-action-review";
-import { accessAllowedSince } from "../../../decision-card-open-request";
+import { accessAllowedSince, standingApprovalMove } from "../../../decision-card-open-request";
 import {
   editedApprovalMove,
   questionMove,
@@ -26,9 +26,25 @@ import { decisionCardChat, useDecisionDeckHost } from "./host";
 import { useMoreBelow } from "./more-below";
 import { MoreBelowLine } from "./more-below-line";
 
-const frame = (wide: boolean): DecisionFrame => {
+/** Too short for more than the buttons under what is asked; counted in the browser's text size. */
+const SHORT_WINDOW = "(max-height: 46.24rem)";
+const shortWindow = () =>
+  typeof window.matchMedia === "function" ? window.matchMedia(SHORT_WINDOW) : null;
+const useShortWindow = () =>
+  useSyncExternalStore(
+    useCallback((changed) => {
+      const list = shortWindow();
+      list?.addEventListener?.("change", changed);
+      return () => list?.removeEventListener?.("change", changed);
+    }, []),
+    () => shortWindow()?.matches ?? false,
+    () => false,
+  );
+
+const frame = (wide: boolean, short: boolean): DecisionFrame => {
   const pad = wide ? "px-7" : "px-5";
   return {
+    standingScrolls: short,
     surface: cn(
       // `relative`: the visually hidden radios scroll with their rows. Placed against the card
       // instead, the browser scrolls the card itself to the one that takes the focus.
@@ -49,7 +65,7 @@ const frame = (wide: boolean): DecisionFrame => {
       // In line with the card's own buttons below them.
       wide ? pad : "px-4",
       // Words above the buttons begin where the text above them does.
-      !wide && "[&_[data-og-review-notice]]:px-1",
+      !wide && "[&_[data-og-review-notice]]:px-1 [&_[data-og-review-standing]]:px-1",
     ),
     button: cn(
       "h-auto min-w-0 rounded-[12px] px-4 py-2 text-[15px] leading-5 whitespace-normal active:scale-[0.985] @md/decision:w-full",
@@ -69,6 +85,7 @@ export type RequestBodyProps = {
 
 export default function RequestBody(props: RequestBodyProps) {
   const { wide } = useDecisionDeckHost();
+  const short = useShortWindow();
   const around = useRef<HTMLDivElement>(null);
   const { card } = props;
   const { above, foot, line, more, onMore } = useMoreBelow(
@@ -80,7 +97,7 @@ export default function RequestBody(props: RequestBodyProps) {
     { version: `${card.id}:${card.revision}`, within: around },
   );
   return (
-    <DecisionFrameProvider value={useMemo(() => frame(wide), [wide])}>
+    <DecisionFrameProvider value={useMemo(() => frame(wide, short), [short, wide])}>
       <div
         ref={around}
         data-more={more && !line ? "true" : undefined}
@@ -93,7 +110,7 @@ export default function RequestBody(props: RequestBodyProps) {
         {props.open.kind === "question" ? (
           <Question {...props} request={props.open.request} />
         ) : (
-          <Approval {...props} approval={props.open.approval} />
+          <Approval {...props} open={props.open} />
         )}
         {line ? <MoreBelowLine over={foot} onPress={onMore} /> : null}
       </div>
@@ -129,7 +146,13 @@ function Question({
   );
 }
 
-function Approval({ approval, card, onMove }: RequestBodyProps & { approval: PendingApproval }) {
+function Approval({
+  card,
+  onMove,
+  open,
+}: RequestBodyProps & { open: Extract<OpenDecisionCardRequest, { kind: "approval" }> }) {
+  const { approval } = open;
+  const { accessGiven } = useDecisionDeckHost();
   const t = useOpenGeniText();
   const navigate = useNavigate();
   const { client } = useAppContext();
@@ -179,6 +202,12 @@ function Approval({ approval, card, onMove }: RequestBodyProps & { approval: Pen
         }
         onReject={() =>
           onMove({ kind: "approval", decision: "reject", said: said(t("decisionCards.declined")) })
+        }
+        // One press, never a swipe or a key, and undone together with the approval.
+        standingApproval={
+          accessGiven(card)
+            ? undefined
+            : standingApprovalMove(open, onMove, "the shield in the chat")
         }
         accessAllowedIn="chat"
         // Asking the account's provider for more is the chat's to do, unless it

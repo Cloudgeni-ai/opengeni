@@ -48251,9 +48251,11 @@
       "questionMove": "value",
       "RequestMove": "type",
       "requestWordsMove": "value",
+      "standingApprovalMove": "value",
       "useOpenRequest": "value"
     },
     "@opengeni/react/decision-cards-model": {
+      "chatGivenAccess": "value",
       "DECISION_CARD_ARRIVES_MS": "value",
       "DECISION_CARD_IN_PLACE_MS": "value",
       "DECISION_CARD_MIN_HEIGHT": "value",

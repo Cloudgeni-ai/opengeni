@@ -13,6 +13,7 @@ import {
   type DecisionCard,
   type HumanInputQuestion,
   type OpenGeniClient,
+  type SessionAdminAccess,
   type SessionEvent,
   type SessionHumanInputRequest,
   type SkillRecord,
@@ -62,6 +63,8 @@ export const DECISION_CARDS_FIXTURE_SCENARIOS = [
   "email-access",
   // Two in a row, for a press that comes twice.
   "approvals",
+  // Two changes in the workspace from one chat, which full access there would let run.
+  "changes",
   "access",
   "paused",
   // A Skill change an agent made: to one in use, a new one, one for the whole
@@ -511,6 +514,25 @@ const REPLY_CONTEXT: NonNullable<Parameters<typeof toolReviewAction>[2]> = {
 };
 const REPLY_ARGUMENTS = { raw: "…", expectedContentSha256: "0".repeat(64) };
 
+const NEW_CHAT_CONTEXT: NonNullable<Parameters<typeof toolReviewAction>[2]> = {
+  kind: "generic",
+  title: "Create session in this workspace?",
+};
+/** What the agent asks to change, by the id of the call. */
+const CHANGES: Record<string, unknown> = Object.fromEntries(
+  [
+    "Go through the open pull requests and list the ones that wait for a review, oldest first.",
+    "Read this week's support questions and sort them by what they are about.",
+  ].map((initialMessage, index) => [
+    `asked-change-${index + 1}`,
+    {
+      id: "createSession",
+      pathParameters: { workspaceId: "fixture" },
+      body: { initialMessage },
+    },
+  ]),
+);
+
 const REPLY_EDITABLE: ToolReviewEditable = {
   kind: "email",
   to: ["ida.berg@example.org"],
@@ -849,6 +871,21 @@ const assumed = (): DecisionCard =>
     state: "assumed",
   });
 
+const changes = (): DecisionCard[] =>
+  ["change-1", "change-2"].map((id) =>
+    requestCard(
+      {
+        id,
+        sessionId: "changes",
+        sessionTitle: "Weekly planning",
+        sessionAvatar: { kind: "icon", icon: "megaphone", hue: 260 },
+        title: "Create session in this workspace?",
+        body: "Opengeni",
+      },
+      "approval",
+    ),
+  );
+
 const secondApproval = (): DecisionCard =>
   requestCard(
     {
@@ -1020,6 +1057,8 @@ export type DecisionCardsFixture = {
     | SubmitHumanInputResponseRequest
     | Parameters<DecisionCardsClient["sendApprovalDecision"]>[2]
   )[];
+  /** Whether the chat was given full access in its workspace. */
+  accessGiven: () => boolean;
   /** What became of the Skill changes, oldest first. */
   skillDecisions: ({ save: boolean } & Parameters<OpenGeniClient["approveWorkspaceSkill"]>[2])[];
   /** Turns the connection off and on. */
@@ -1080,13 +1119,15 @@ export function createDecisionCardsFixture(options: {
                             ...card,
                             html: options.html ?? card.html,
                           }))
-                        : scenario === "approvals"
-                          ? [requests.approval!(), secondApproval(), ...samples().slice(0, 1)]
-                          : scenario.startsWith("email-")
-                            ? [requests.approval!(), ...samples().slice(0, 1)]
-                            : requests[scenario]
-                              ? [requests[scenario](), ...samples().slice(0, 1)]
-                              : samples();
+                        : scenario === "changes"
+                          ? [...changes(), ...samples().slice(0, 1)]
+                          : scenario === "approvals"
+                            ? [requests.approval!(), secondApproval(), ...samples().slice(0, 1)]
+                            : scenario.startsWith("email-")
+                              ? [requests.approval!(), ...samples().slice(0, 1)]
+                              : requests[scenario]
+                                ? [requests[scenario](), ...samples().slice(0, 1)]
+                                : samples();
   cards = cards.map((card) => ({
     ...card,
     answers: card.answers.map((answer) =>
@@ -1140,6 +1181,40 @@ export function createDecisionCardsFixture(options: {
   /** Another one is another version of the email. */
   let digest = "digest";
   const event = (clientEventId: string | undefined) => ({ clientEventId }) as SessionEvent;
+  let accessGiven = false;
+  const access = (): SessionAdminAccess => ({
+    active: false,
+    grantedBy: null,
+    grantedAt: null,
+    expiresAt: null,
+    allowed: true,
+    canGrant: true,
+    canRevoke: accessGiven,
+    workspaceAccess: { active: accessGiven, grantedBy: null, grantedAt: null, expiresAt: null },
+    ended: null,
+  });
+  const setAccess = async (given: boolean) => {
+    await wait(300);
+    if (!online) throw offline();
+    accessGiven = given;
+    return access();
+  };
+  const changeReview = (id: string): ToolActionReview =>
+    ({
+      version: 1,
+      id,
+      actionDigest: "digest",
+      revision: "1",
+      status: asked(id) ? "pending" : "approved",
+      ...toolReviewAction("admin_action_call", CHANGES[id], NEW_CHAT_CONTEXT),
+      samples: [],
+      ...toolReviewFields(CHANGES[id], NEW_CHAT_CONTEXT, "admin_action_call"),
+      reason: "",
+      createdAt: new Date(0).toISOString(),
+      updatedAt: new Date(0).toISOString(),
+      availableActions: ["approve", "reject"],
+      detailsAvailable: true,
+    }) as ToolActionReview;
   const review = (id: string): ToolActionReview =>
     ({
       version: 1,
@@ -1234,7 +1309,7 @@ export function createDecisionCardsFixture(options: {
     getToolActionReview: async (_workspaceId, _sessionId, id) => {
       await wait(250);
       if (!online) throw offline();
-      return review(id);
+      return CHANGES[id] ? changeReview(id) : review(id);
     },
     getToolReviewDetails: async (_workspaceId, _sessionId, id, { path, offset = 0 }) => ({
       version: 1,
@@ -1254,12 +1329,36 @@ export function createDecisionCardsFixture(options: {
       settle(decision.approvalId, decision);
       return event(decision.clientEventId);
     },
+    getSessionAdminAccess: async () => {
+      await wait(150);
+      if (!online) throw offline();
+      return access();
+    },
+    grantSessionWorkspaceAccess: () => setAccess(true),
+    revokeSessionAdminAccess: () => setAccess(false),
     listEventPage: (async (_workspaceId: string, sessionId: string) => {
       await wait(250);
       if (!online) throw offline();
       const card = cards.find(
         (each) => each.sessionId === sessionId && each.request?.kind === "approval",
       );
+      if (sessionId === "changes") {
+        const approvals = cards.flatMap(({ request, title }) =>
+          request && CHANGES[request.sourceKey]
+            ? [
+                {
+                  id: request.sourceKey,
+                  name: "opengeni__admin_action_call",
+                  arguments: JSON.stringify(CHANGES[request.sourceKey]),
+                  display: { toolName: "admin_action_call", title },
+                  coveredByWorkspaceAccess: true,
+                },
+              ]
+            : [],
+        );
+        const waits = { id: "event", sequence: 1, type: "session.requiresAction" };
+        return { events: approvals.length > 0 ? [{ ...waits, payload: { approvals } }] : [] };
+      }
       const waiting = card && {
         id: "event",
         sequence: 1,
@@ -1388,6 +1487,7 @@ export function createDecisionCardsFixture(options: {
     client,
     answers,
     chatAnswers,
+    accessGiven: () => accessGiven,
     skillDecisions,
     setOnline: (value) => {
       online = value;
