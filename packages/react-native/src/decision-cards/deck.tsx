@@ -1107,12 +1107,12 @@ function Empty(props: { title: string; detail?: string | undefined; children?: R
       style={{
         flexGrow: 1,
         alignItems: "center",
-        justifyContent: "center",
         gap: 8,
         padding: 24,
       }}
     >
-      <View style={{ marginBottom: 4 }}>
+      {/* In the middle by its margins: with too little room it then starts at the top, not above it. */}
+      <View style={{ marginTop: "auto", marginBottom: 4 }}>
         <Icon name="inbox" size={28} color={c["fg-muted"]} />
       </View>
       <Text
@@ -1140,7 +1140,9 @@ function Empty(props: { title: string; detail?: string | undefined; children?: R
           {props.detail}.
         </Text>
       ) : null}
-      <View style={{ marginTop: 16, alignItems: "center", gap: 8 }}>{props.children}</View>
+      <View style={{ marginTop: 16, marginBottom: "auto", alignItems: "center", gap: 8 }}>
+        {props.children}
+      </View>
     </Animated.View>
   );
 }
