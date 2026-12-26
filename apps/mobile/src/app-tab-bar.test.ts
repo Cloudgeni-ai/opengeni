@@ -13,12 +13,16 @@ mock.module("react", () => React);
 mock.module("react/jsx-dev-runtime", () => JsxDevRuntime);
 mock.module("react/jsx-runtime", () => JsxRuntime);
 type Style = { width?: number; backgroundColor?: string };
-mock.module("react-native", () => ({
+const ReactNative = {
   AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
   Platform: { OS: "ios" },
   StyleSheet: { hairlineWidth: 1 },
-  Pressable: ({ accessibilityLabel, children }: { accessibilityLabel: string; children: never }) =>
-    React.createElement("button", { "aria-label": accessibilityLabel }, children),
+  Pressable: (props: { accessibilityLabel: string; onPress: () => void; children: never }) =>
+    React.createElement(
+      "button",
+      { "aria-label": props.accessibilityLabel, onClick: props.onPress },
+      props.children,
+    ),
   Text: ({ children }: { children: never }) => React.createElement("span", null, children),
   View: ({ style, children }: { style?: Style; children?: never }) =>
     React.createElement(
@@ -26,7 +30,10 @@ mock.module("react-native", () => ({
       { "data-dot": style?.width === 8 ? style.backgroundColor : undefined },
       children,
     ),
-}));
+};
+mock.module("react-native", () => ReactNative);
+// The package's own copy, which its files take.
+mock.module("../../../packages/react-native/node_modules/react-native", () => ReactNative);
 const { nativeInboxAttentionCount, nativeInboxHasUpdates } =
   await import("../../../packages/react-native/src/timeline/inbox-state");
 mock.module("@opengeni/react-native/timeline", () => ({
@@ -42,7 +49,15 @@ mock.module("@opengeni/react-native/timeline", () => ({
   }),
 }));
 mock.module("expo-haptics", () => ({ selectionAsync: async () => {} }));
-mock.module("expo-router", () => ({ router: {}, useFocusEffect: () => {} }));
+const closed: unknown[] = [];
+mock.module("expo-router", () => ({
+  router: {},
+  useFocusEffect: () => {},
+  useNavigation: () => ({
+    dispatch: (action: (pages: { key: string }) => unknown) =>
+      closed.push(action({ key: "pages" })),
+  }),
+}));
 mock.module("react-native-gesture-handler", () => ({ GestureDetector: () => null }));
 mock.module("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ bottom: 0 }),
@@ -66,11 +81,14 @@ mock.module("@/meetings", () => ({ isCapturing: () => false, useMeetingRecorder:
 mock.module("@/navigation", () => ({ dismissToHome: () => {} }));
 mock.module("@/sessions-drawer", () => ({
   drawerEdgeSwipe: () => null,
-  openSessionsDrawer: () => {},
+  openSessionsDrawer: () => void (menus += 1),
 }));
+let menus = 0;
+let overSheet = false;
+mock.module("@/over-sheet", () => ({ useOverSheet: () => overSheet }));
 let hidden: string[] = [];
 mock.module("@/use-sidebar-layout", () => ({ useSidebarHiddenEntries: () => hidden }));
-const { AppTabBar } = await import("./app-tab-bar");
+const { AppTabBar, TabCornerButton } = await import("./app-tab-bar");
 registerDom();
 
 const entry = (id: string, kind: InboxEntry["kind"], unread: boolean) =>
@@ -121,6 +139,25 @@ test("a hidden Inbox comes back for an unread note, with its dot, and leaves onc
     expect(inbox()).toBeNull();
   } finally {
     hidden = [];
+    await view.unmount();
+  }
+});
+
+test("a place's corner opens the chats menu, and over a sheet, which hides that menu, closes the place", async () => {
+  const view = await renderComponent(React.createElement(TabCornerButton));
+  const press = () => view.container.querySelector("button")!.click();
+  try {
+    expect(view.container.querySelector("button")!.getAttribute("aria-label")).toBe("Open chats");
+    press();
+    expect([menus, closed]).toEqual([1, []]);
+
+    overSheet = true;
+    await view.rerender(React.createElement(TabCornerButton));
+    expect(view.container.querySelector("button")!.getAttribute("aria-label")).toBe("Close");
+    press();
+    expect([menus, closed]).toEqual([1, [{ type: "GO_BACK", target: "pages" }]]);
+  } finally {
+    overSheet = false;
     await view.unmount();
   }
 });

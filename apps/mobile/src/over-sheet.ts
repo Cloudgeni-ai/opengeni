@@ -1,5 +1,6 @@
 import { useNavigation, useRoute } from "expo-router";
 import { Platform } from "react-native";
+import { closePage, type PageNavigation } from "@/close-page";
 
 /** The pages the layout shows as a sheet over the page before them. */
 export const SHEETS: ReadonlySet<string> = new Set([
@@ -31,7 +32,7 @@ export function useOverSheet(): boolean {
 
 /** What every page starts from. A page with a button of its own on the left keeps that. */
 export function pageOptions(page: {
-  navigation: { getState: () => Pages | undefined; goBack: () => void };
+  navigation: PageNavigation & { getState: () => Pages | undefined };
   route: { key: string };
 }) {
   return {
@@ -43,7 +44,7 @@ export function pageOptions(page: {
           label: "Close",
           accessibilityLabel: "Close",
           icon: { type: "sfSymbol" as const, name: "xmark" as const },
-          onPress: page.navigation.goBack,
+          onPress: () => closePage(page.navigation),
         },
       ],
     }),

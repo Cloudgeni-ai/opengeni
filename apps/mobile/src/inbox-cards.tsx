@@ -13,7 +13,7 @@ import { useCallback, useLayoutEffect } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { appSessionPath } from "@/app-links";
-import { ChatsMenuButton } from "@/app-tab-bar";
+import { TabCornerButton } from "@/app-tab-bar";
 import { tabBarHeight } from "@/app-tabs";
 import { useAskedCard } from "@/asked-card";
 import { AppDecisionDeck } from "@/decision-deck";
@@ -51,7 +51,7 @@ export function InboxCards({ store }: { store: DecisionStackStore }) {
         <AppDecisionDeck
           store={store}
           onOpenChat={onOpenChat}
-          leading={<ChatsMenuButton />}
+          leading={<TabCornerButton />}
           above={<MoreInInbox />}
           moreWaiting={nativeInboxAttentionCount(inbox) > 0}
           also={inbox && inbox.items.length > 0 ? ALSO_IN_INBOX : undefined}

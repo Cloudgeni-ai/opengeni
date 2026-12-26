@@ -10,10 +10,11 @@ mock.module("react-native", () => ({
 }));
 mock.module("expo-router", () => ({ useNavigation: () => null, useRoute: () => null }));
 const { isOverSheet, pageOptions, SHEETS } = await import("./over-sheet");
+const { StackRouter } = await import("expo-router/build/react-navigation/routers/StackRouter");
 
 const pages = (...names: string[]) => ({ routes: names.map((name) => ({ key: name, name })) });
-const options = (open: ReturnType<typeof pages>, key: string, goBack = () => undefined) =>
-  pageOptions({ navigation: { getState: () => open, goBack }, route: { key } });
+const options = (open: ReturnType<typeof pages>, key: string) =>
+  pageOptions({ navigation: { getState: () => open, dispatch: () => undefined }, route: { key } });
 
 test("a page is over a sheet when one is open anywhere below it", () => {
   const open = pages("index", "session/[id]", "session-cards/[id]", "artifact/[id]", "inbox");
@@ -28,14 +29,43 @@ test("a page is over a sheet when one is open anywhere below it", () => {
   expect(isOverSheet(undefined, "index")).toBe(false);
 });
 
-test("such a page gets Close, which leaves that page; other pages keep Back", () => {
-  let left = 0;
+test("such a page gets Close; other pages keep Back", () => {
   const open = pages("index", "feedback", "session/[id]");
-  const close = options(open, "session/[id]", () => void (left += 1)).unstable_headerLeftItems!();
-  expect(close).toMatchObject([{ accessibilityLabel: "Close" }]);
-  close[0]!.onPress();
-  expect(left).toBe(1);
+  expect(options(open, "session/[id]").unstable_headerLeftItems!()).toMatchObject([
+    { accessibilityLabel: "Close" },
+  ]);
   expect(options(pages("index", "session/[id]"), "session/[id]")).toEqual({ headerShown: true });
+});
+
+test("Close pressed twice leaves the sheet below", () => {
+  const names = ["index", "feedback", "session/[id]"];
+  const router = StackRouter({});
+  const known = { routeNames: names, routeParamList: {}, routeGetIdList: {} };
+  let open = router.getRehydratedState(
+    { index: 2, routes: names.map((name) => ({ key: name, name })) },
+    known,
+  );
+  const [close] = pageOptions({
+    navigation: {
+      getState: () => open,
+      // As the navigator does it: the action says which page it came from.
+      dispatch: (action) => {
+        const next = router.getStateForAction(
+          open,
+          { ...action(open), source: "session/[id]" } as Parameters<
+            typeof router.getStateForAction
+          >[1],
+          known,
+        );
+        if (next) open = next as typeof open;
+      },
+    },
+    route: { key: "session/[id]" },
+  }).unstable_headerLeftItems!();
+  close!.onPress();
+  expect(open.routes.map(({ name }) => name)).toEqual(["index", "feedback"]);
+  close!.onPress();
+  expect(open.routes.map(({ name }) => name)).toEqual(["index", "feedback"]);
 });
 
 test("on Android such a page has its Back as anywhere else", () => {

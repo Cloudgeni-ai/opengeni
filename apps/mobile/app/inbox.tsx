@@ -1,7 +1,7 @@
 import { useNativeTimelineTheme } from "@opengeni/react-native/timeline";
 import { Stack } from "expo-router";
 import type { ReactNode } from "react";
-import { TabScreen, tabHeaderOptions } from "@/app-tab-bar";
+import { TabScreen, useTabHeaderOptions } from "@/app-tab-bar";
 import { InboxCards } from "@/inbox-cards";
 import { InboxList, useInboxWhileShown } from "@/inbox-list";
 import { useAppDecisionCards } from "@/inbox-store";
@@ -23,6 +23,7 @@ const themed = (node: ReactNode) => <AppThemeProvider>{node}</AppThemeProvider>;
    else the inbox's rows. */
 function Inbox() {
   const c = useNativeTimelineTheme().colors;
+  const tabHeader = useTabHeaderOptions(themed);
   const { store, stack } = useAppDecisionCards();
   useInboxWhileShown();
   const cards = store !== null && stack?.enabled === true;
@@ -34,7 +35,7 @@ function Inbox() {
           headerStyle: { backgroundColor: c.bg },
           headerTintColor: c.fg,
           headerShadowVisible: false,
-          ...tabHeaderOptions(themed),
+          ...tabHeader,
         }}
       />
       {cards ? <InboxCards store={store} /> : <InboxList />}
