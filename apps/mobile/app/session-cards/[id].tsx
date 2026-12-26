@@ -61,7 +61,8 @@ function SessionCards({ sessionId, store }: { sessionId: string; store: Decision
     <View
       style={{
         flex: 1,
-        paddingTop: 8,
+        // Clear of the sheet's round corners.
+        paddingTop: 14,
         paddingBottom: insets.bottom,
         backgroundColor: theme.colors.bg,
       }}

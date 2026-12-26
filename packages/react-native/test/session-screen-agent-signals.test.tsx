@@ -50,7 +50,11 @@ mock.module("react-native", () => {
     Pressable,
     Modal: host("div"),
     KeyboardAvoidingView: host("div"),
-    Keyboard: { metrics: () => undefined, addListener: () => ({ remove: () => {} }) },
+    Keyboard: {
+      dismiss: () => {},
+      metrics: () => undefined,
+      addListener: () => ({ remove: () => {} }),
+    },
     StatusBar: {},
     TurboModuleRegistry: { get: () => null },
     Animated: {

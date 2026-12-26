@@ -2705,7 +2705,7 @@ describe("over a chat", () => {
     await tap("Send it");
     await flush(600);
     // The last answer can still be undone, and brings its card back.
-    expect(text()).toContain("Nothing more is waiting in this chat");
+    expect(text()).toContain("Nothing more is waiting here");
     expect(closed).toBe(0);
     await tap("Undo");
     await flush(600);

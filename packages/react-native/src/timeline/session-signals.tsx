@@ -11,7 +11,15 @@ import {
 } from "@opengeni/react/session-agents-model";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import { createContext, useContext, useState, type ReactNode } from "react";
-import { ActivityIndicator, Pressable, ScrollView, Text, View, type TextStyle } from "react-native";
+import {
+  ActivityIndicator,
+  Keyboard,
+  Pressable,
+  ScrollView,
+  Text,
+  View,
+  type TextStyle,
+} from "react-native";
 import { Button } from "./controls";
 import { Icon, type NativeIconName } from "./icon";
 import { SessionRow } from "./session-list";
@@ -77,6 +85,8 @@ export function SessionSignals(props: {
     <>
       <ScrollView
         horizontal
+        // A chip works at the first tap while the person is writing too.
+        keyboardShouldPersistTaps="handled"
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={{ gap: 6, alignItems: "center", padding: SIGNAL_SHADOW_ROOM_PX }}
         style={{ flexGrow: 0, flexShrink: 1 }}
@@ -180,7 +190,11 @@ function Chip(props: {
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={props.spoken ?? `${props.label}, ${props.detail ?? ""}`}
-      onPress={props.onPress}
+      onPress={() => {
+        // What it opens comes over the message box.
+        Keyboard.dismiss();
+        props.onPress();
+      }}
       hitSlop={{ top: 7, bottom: 7, left: 3, right: 3 }}
       style={({ pressed }) => [
         signalChipStyle(theme, pressed),

@@ -11,7 +11,7 @@ export const decisionCardsMessages = {
   "decisionCards.declined": "Declined",
   "decisionCards.inThisChat": "Cards in this chat",
   "decisionCards.letTheAgentDecide": "Let the agent decide",
-  "decisionCards.nothingMoreInChat": "Nothing more is waiting in this chat",
+  "decisionCards.nothingMoreInChat": "Nothing more is waiting here",
   "decisionCards.skipped": "Skipped",
   "decisionCards.secretGiven": "Given",
   "decisionCards.wentWith": "Went with {pick}",

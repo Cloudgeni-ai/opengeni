@@ -193,7 +193,7 @@ test("after the last answer has gone out it closes by itself, and the chip is go
     await until(() => (count() ?? "0") === String(left));
   }
   // The time to undo the last one is still running.
-  expect(dialog()!.textContent).toContain("Nothing more is waiting in this chat");
+  expect(dialog()!.textContent).toContain("Nothing more is waiting here");
   await actRun(() => inbox.cards!.store!.flush());
   await until(() => dialog() === null);
   expect(answers).toHaveLength(3);

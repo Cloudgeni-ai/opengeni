@@ -24,6 +24,7 @@ export const SIGNED_IN_ROUTES: readonly string[] = [
   "meetings",
   "runs",
   "session",
+  "session-cards",
   "sessions",
   "settings",
   "voice-command",
