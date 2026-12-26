@@ -3,7 +3,10 @@
 // fields, with the answer buttons in their words. Renderer-neutral, so the
 // web approval card and the React Native one read the same; no DOM here.
 import { toolReviewAction, toolReviewFields, type ToolActionReview } from "@opengeni/sdk";
-import { decodeReviewArguments } from "@opengeni/contracts/tool-review-presentation";
+import {
+  decodeReviewArguments,
+  TOOL_REVIEW_FIRST_MESSAGE_PATH,
+} from "@opengeni/contracts/tool-review-presentation";
 import {
   APP_ACTION_TOOL_NAME,
   toolReviewReach,
@@ -75,11 +78,16 @@ export const VISIBLE_REVIEW_FIELDS = 6;
 export const VISIBLE_REVIEW_SAMPLES = 3;
 /** Long text on a card (a value, the consequence) shows this many lines, then "Show all". */
 export const REVIEW_CLAMP_LINES = 6;
-/** An email's text is what the person approves, so far more of it shows at once. */
+/** An email's text, or a new chat's first message, is what the person approves, so far more of it shows at once. */
 const REVIEW_MESSAGE_CLAMP_LINES = 16;
 /** How many lines a field's value shows before "Show all". */
 export function reviewFieldLines(field: { path: string }): number {
-  return ["/$email/textBody", "/$email/htmlBody", "/$event/description"].includes(field.path)
+  return [
+    "/$email/textBody",
+    "/$email/htmlBody",
+    "/$event/description",
+    TOOL_REVIEW_FIRST_MESSAGE_PATH,
+  ].includes(field.path)
     ? REVIEW_MESSAGE_CLAMP_LINES
     : REVIEW_CLAMP_LINES;
 }

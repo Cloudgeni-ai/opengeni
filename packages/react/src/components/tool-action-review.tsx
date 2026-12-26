@@ -14,6 +14,7 @@ import {
   ShieldCheckIcon,
 } from "lucide-react";
 import {
+  type CSSProperties,
   createContext,
   useContext,
   useEffect,
@@ -617,7 +618,10 @@ function ReviewFacts({
                     onClick={() => onViewDetails!(field.path)}
                     className={cn(linkButton, "max-w-full")}
                   >
-                    <span className="line-clamp-6 min-w-0 break-words [overflow-wrap:anywhere]">
+                    <span
+                      className="line-clamp-(--og-lines) min-w-0 break-words [overflow-wrap:anywhere]"
+                      style={{ "--og-lines": reviewFieldLines(field) } as CSSProperties}
+                    >
                       <SecretRefText text={field.preview} linkable={false} />
                     </span>
                     <ChevronRightIcon className="size-3.5 shrink-0" aria-hidden="true" />
