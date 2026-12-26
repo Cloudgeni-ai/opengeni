@@ -148,6 +148,25 @@ document.getElementById("send").onclick = () => {
 </script></body></html>`;
 }
 
+/** A one-page PDF, which Chrome shows in its own viewer. */
+function pdf(text: string): string {
+  const content = `BT /F1 24 Tf 40 700 Td (${text}) Tj ET`;
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  let body = "%PDF-1.4\n";
+  const offsets = objects.map((object, index) => {
+    const offset = body.length;
+    body += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    return `${String(offset).padStart(10, "0")} 00000 n \n`;
+  });
+  return `${body}xref\n0 6\n0000000000 65535 f \n${offsets.join("")}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${body.length}\n%%EOF\n`;
+}
+
 type Fixture = Awaited<ReturnType<typeof launch>>;
 
 async function launch(
@@ -210,6 +229,8 @@ async function launch(
         return new Response("");
       }
       if (path === "/escape") return new Response(escape ? "yes" : "no");
+      if (path === "/document.pdf")
+        return new Response(pdf("Hello"), { headers: { "content-type": "application/pdf" } });
       if (path === "/holder")
         return new Response(
           `<!doctype html><title>Page-owned container</title>
@@ -384,8 +405,16 @@ process.stdin.on("end", () => process.exit(0));
   for (let tab = 0; tab < (options.menuTabs ?? 0); tab++) {
     await request({ type: "tabs.create", url: `http://127.0.0.1:${site.port}/?mode=menu-open` });
   }
+  // How long Chrome's answer to a navigation takes to arrive. The tab's
+  // events are not held back, so they can overtake it, as on a slow link.
+  let navigationAnswerDelayMs = 0;
+  const bridgeRequest = async (payload: Record<string, unknown>): Promise<any> => {
+    const answered = await request(payload);
+    if (payload.method === "Page.navigate") await Bun.sleep(navigationAnswerDelayMs);
+    return answered;
+  };
   const connection = new AttachedChromeCdpConnection(
-    { request, close: () => undefined },
+    { request: bridgeRequest as typeof request, close: () => undefined },
     { browserName: "Chrome", browserVersion: "155.0.0.0" },
   );
   const browserSessionId = randomUUID();
@@ -431,6 +460,11 @@ process.stdin.on("end", () => process.exit(0));
   return {
     observe,
     act,
+    driver,
+    origin: `http://127.0.0.1:${site.port}`,
+    delayNavigationAnswers: (delayMs: number) => {
+      navigationAnswerDelayMs = delayMs;
+    },
     heldFrames: () => heldFrames,
     pressEscape: () => {
       escape = true;
@@ -816,3 +850,32 @@ e2e(
   },
   120_000,
 );
+
+// Chrome ends an extension's debugging of a tab when its PDF viewer (a page
+// of Chrome's own extension) takes the tab over, and allows it again at once.
+for (const delayMs of [0, 150]) {
+  e2e(
+    `a PDF opens as the first page, in a new tab and in an open tab (navigation answered after ${delayMs} ms)`,
+    async () => {
+      await withFixture("src", async ({ observe, act, driver, origin, delayNavigationAnswers }) => {
+        const document = `${origin}/document.pdf`;
+        delayNavigationAnswers(delayMs);
+        const first = await driver.start(document);
+        expect(first.target.url).toBe(document);
+        const opened = await driver.openTarget(document);
+        expect(opened.target.url).toBe(document);
+        expect(opened.target.id).not.toBe(first.target.id);
+        const listed = await driver.openTargetWithInventory(document);
+        expect(listed.filter((target) => target.url === document)).toHaveLength(3);
+        const navigated = await act(await observe(), { type: "navigate", url: document });
+        expect(navigated.state, JSON.stringify(navigated)).toBe("completed");
+        expect(navigated.observation?.target.url).toBe(document);
+        // The new attachment controls the tab like any other.
+        const back = await act(await observe(), { type: "history", direction: "back" });
+        expect(back.state, JSON.stringify(back)).toBe("completed");
+        expect(shows(await observe(), "Send code to email")).toBe(true);
+      });
+    },
+    120_000,
+  );
+}

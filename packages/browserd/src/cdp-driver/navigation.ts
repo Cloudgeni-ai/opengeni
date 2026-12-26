@@ -32,6 +32,11 @@ const NAVIGATION_COMMIT_GRACE_MS = 2_000;
 
 const NAVIGATION_COMMIT_POLL_MS = 25;
 
+/** How often a navigation whose tab lost its debugging attaches it again. */
+const NAVIGATION_REATTACH_LIMIT = 3;
+
+const BROWSER_ERROR_PAGE_PREFIX = "chrome-error:";
+
 /** Back passes over at most this many history entries whose page navigates
  * on by itself as soon as it opens (a redirect step of a sign-in flow, say). */
 const HISTORY_REDIRECT_SKIPS = 3;
@@ -54,10 +59,71 @@ const NETWORK_CHANGED_LOAD_ERROR = "net::ERR_NETWORK_CHANGED";
 
 /** Navigating, history, waiting for a page to be ready and settling after an action. @internal */
 export class BrowserNavigation extends BrowserPageReader {
+  /** Load `url` in the tab. Chrome can end an extension's debugging of a tab
+   * as its new page commits: it does so for every PDF, whose viewer is a page
+   * of Chrome's own extension. `state` is then no longer the tab's attachment
+   * and `this.states` holds the new one. */
   protected async navigate(
     state: TargetState,
     url: string,
     options: BrowserTabNavigationOptions = {},
+  ): Promise<string | null> {
+    const loaderBefore = state.frame.loaderId;
+    try {
+      return await this.navigateAttached(state, url, options);
+    } catch (error) {
+      if (!(await this.arrivedOnNewAttachment(state, loaderBefore, error))) throw error;
+      return null;
+    }
+  }
+
+  /**
+   * Whether a navigation failed only because the tab's debugging ended under
+   * it, while the tab went on to its new page. Attaches the tab again and
+   * waits for that page. False when the tab cannot be attached, still shows
+   * the page it left, or shows the browser's error page, whose cause is then
+   * unknown: the navigation's own failure stands.
+   */
+  private async arrivedOnNewAttachment(
+    state: TargetState,
+    loaderBefore: string,
+    error: unknown,
+  ): Promise<boolean> {
+    let ended = state;
+    let cause = error;
+    for (let attempt = 0; attempt < NAVIGATION_REATTACH_LIMIT; attempt += 1) {
+      if (!(await this.attachmentEndedUnder(ended, cause))) return false;
+      let current: TargetState;
+      try {
+        const connection = await this.ensureConnection();
+        current = await this.ensureTargetState(
+          await this.requireTargetInfo(connection, state.targetId),
+        );
+      } catch {
+        return false;
+      }
+      try {
+        await this.refreshFrame(current);
+        if (
+          current.frame.loaderId === loaderBefore ||
+          current.frame.url.startsWith(BROWSER_ERROR_PAGE_PREFIX)
+        )
+          return false;
+        await this.waitForDocumentReady(current, DEFAULT_ACTION_TIMEOUT_MS);
+        await this.refreshFrame(current);
+        return true;
+      } catch (failure) {
+        ended = current;
+        cause = failure;
+      }
+    }
+    return false;
+  }
+
+  private async navigateAttached(
+    state: TargetState,
+    url: string,
+    options: BrowserTabNavigationOptions,
   ): Promise<string | null> {
     let errorText = await this.loadDestination(state, url, options);
     // The browser cancels a load that is still connecting whenever an
