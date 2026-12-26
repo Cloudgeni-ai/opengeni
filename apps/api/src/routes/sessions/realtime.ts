@@ -1,4 +1,8 @@
-import { realtimeModelCapabilities, resolveOpenAiLiveModel } from "@opengeni/config";
+import {
+  isAzureLiveRealtimeModel,
+  realtimeModelCapabilities,
+  resolveOpenAiLiveModel,
+} from "@opengeni/config";
 import {
   ActivateCodexRealtimeConnectionRequest,
   BeginSessionRealtimeRequest,
@@ -48,7 +52,7 @@ import { HTTPException } from "hono/http-exception";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { z } from "zod";
 import { creditDebitAttributionForGrant } from "../../access-grant-rls";
-import { AZURE_LIVE_MODEL_ID, buildSessionAzureLiveBroker } from "../../azure-live";
+import { buildSessionAzureLiveBroker } from "../../azure-live";
 import {
   CodexRealtimeBrokerError,
   buildSessionCodexRealtimeBroker,
@@ -481,11 +485,12 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
             deps.codexFetch,
             { onTicket: (outcome) => observeInstantConnect(deps.observability, outcome) },
           )
-        : claim.mode.model === AZURE_LIVE_MODEL_ID
+        : isAzureLiveRealtimeModel(claim.mode.model)
           ? buildSessionAzureLiveBroker(
               db,
               settings,
               { accountId: grant.accountId, workspaceId, sessionId },
+              claim.mode.model,
               deps.codexFetch,
             )
           : buildSessionCodexRealtimeBroker(

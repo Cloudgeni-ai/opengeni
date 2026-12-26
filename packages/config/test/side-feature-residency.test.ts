@@ -169,6 +169,7 @@ describe("side-feature residency records", () => {
     const azure = "https://res.openai.azure.com";
     for (const route of [
       "realtime_voice.azure_live",
+      "realtime_voice.azure_live_1_2",
       "transcription.azure-openai",
       "transcription.azure-openai-realtime",
     ] as const) {
@@ -345,6 +346,7 @@ describe("side-feature residency records", () => {
       "web_search.jina",
       "web_search.searxng",
       "realtime_voice.azure_live",
+      "realtime_voice.azure_live_1_2",
       "transcription.azure-openai",
       "transcription.azure-speech",
       "transcription.aws-transcribe",
@@ -396,7 +398,7 @@ describe("side-feature residency records", () => {
         sideFeatureRouteIsEu(booted, {
           route: "realtime_voice.azure_live",
           endpoint: azure,
-          deployment: booted.azureLiveDeployment,
+          deployment: "gpt-live-1",
         }),
       ).toBe(false);
     } finally {

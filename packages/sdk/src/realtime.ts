@@ -72,6 +72,12 @@ export type CreateSessionRealtimeControllerOptions = Omit<
   model: SessionRealtimeModel;
 };
 
+/** GPT-Live models on the deployment's own Azure resource. */
+const AZURE_GPT_LIVE_MODELS: ReadonlySet<SessionRealtimeModel> = new Set<SessionRealtimeModel>([
+  "opengeni-azure/gpt-live-1",
+  "opengeni-azure/gpt-live-1.2",
+]);
+
 /** GPT-Live models on the OpenAI API, which the server brokers on the `/v1/live/sessions` wire. */
 const OPENAI_GPT_LIVE_MODELS: ReadonlySet<SessionRealtimeModel> = new Set<SessionRealtimeModel>([
   "opengeni-openai/gpt-live-1.2",
@@ -84,7 +90,7 @@ const OPENAI_GPT_LIVE_MODELS: ReadonlySet<SessionRealtimeModel> = new Set<Sessio
 export function sessionRealtimeTransportKind(
   model: SessionRealtimeModel,
 ): SessionRealtimeTransportKind {
-  if (model === "opengeni-azure/gpt-live-1") return "azure-live";
+  if (AZURE_GPT_LIVE_MODELS.has(model)) return "azure-live";
   if (OPENAI_GPT_LIVE_MODELS.has(model)) return "gpt-live";
   if (model === "gpt-live-1-boulder-alpha") return "codex";
   return "websocket";

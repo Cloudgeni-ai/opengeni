@@ -518,6 +518,38 @@ describe("deployment-funded realtime voice credits (real PostgreSQL)", () => {
     });
   });
 
+  test("a deployment lists and starts exactly the Azure versions it names", async () => {
+    const value = await fixture(10 * MINUTE);
+    const offered = async (settings: Settings) => {
+      const response = await appFor(settings).request(
+        `http://x/v1/workspaces/${value.workspaceId}/realtime-model-catalog`,
+        { headers: value.headers },
+      );
+      const { models } = (await response.json()) as {
+        models: Array<{ id: string; label: string; provider: string; recommended: boolean }>;
+      };
+      return models
+        .filter((model) => model.provider === "OpenGeni")
+        .map((model) => [model.id, model.label, model.recommended]);
+    };
+    const v1 = [AZURE_MODEL, "GPT Live 1", true];
+    expect(await offered(pricedSettings)).toEqual([v1]);
+    const only12 = { ...pricedSettings, azureLive12Deployment: "live-12" };
+    expect(await offered(only12)).toEqual([["opengeni-azure/gpt-live-1.2", "GPT Live 1.2", true]]);
+    // Version 1 stays first, for apps that don't know the newer id.
+    expect(await offered({ ...only12, azureLiveDeployment: "live-1" })).toEqual([
+      v1,
+      ["opengeni-azure/gpt-live-1.2", "GPT Live 1.2", false],
+    ]);
+    const refused = await begin(appFor(only12), value, AZURE_MODEL);
+    expect(refused.response.status).toBe(409);
+    const started = await begin(appFor(only12), value, "opengeni-azure/gpt-live-1.2");
+    expect(started.response.status).toBe(201);
+    expect(await started.response.json()).toMatchObject({
+      mode: { model: "opengeni-azure/gpt-live-1.2" },
+    });
+  });
+
   test("bills each started minute once per connection and stops at a zero balance", async () => {
     const app = appFor(pricedSettings);
     const value = await fixture(3 * MINUTE);

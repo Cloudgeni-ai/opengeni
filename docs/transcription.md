@@ -314,13 +314,76 @@ workspace.
 
 ## Hosted realtime voice
 
-Dictation configuration is independent of live voice. Configure
-`OPENGENI_AZURE_LIVE_ENDPOINT`, `OPENGENI_AZURE_LIVE_API_KEY`,
-`OPENGENI_AZURE_LIVE_DEPLOYMENT` (default `gpt-live-1`) and
-`OPENGENI_AZURE_LIVE_VOICE` (default `marin`) to offer GPT Live as the hosted
-voice choice. Existing connected subscriptions and workspace Gateway choices
-remain available. Credentials stay in the API; the browser negotiates WebRTC
-using the ordinary session owner proof.
+Dictation configuration is independent of live voice. Set
+`OPENGENI_AZURE_LIVE_ENDPOINT` to the bare URL of an Azure OpenAI or Foundry
+resource to offer GPT Live as the hosted voice choice, in the voice
+`OPENGENI_AZURE_LIVE_VOICE` (default `marin`). Existing connected subscriptions
+and workspace Gateway choices remain available. Credentials stay in the API;
+the browser negotiates WebRTC using the ordinary session owner proof.
+
+### Signing in to Azure
+
+- **With a key:** `OPENGENI_AZURE_LIVE_API_KEY`. It is always used when it is set.
+- **Without a key:** the API signs in as the deployment's own Microsoft Entra
+  identity, the one the Knowledge embedder and Azure transcription also use:
+  `AZURE_TENANT_ID` and `AZURE_CLIENT_ID` with `AZURE_FEDERATED_TOKEN_FILE`
+  (workload identity) or `AZURE_CLIENT_SECRET`. It asks for a token with the
+  scope `https://cognitiveservices.azure.com/.default`. Give the identity the
+  role **Cognitive Services OpenAI User** on the voice resource, which is
+  Microsoft's role for calling models on Azure OpenAI. Without it Azure answers
+  403 and the call doesn't start.
+- **With neither**, hosted Azure voice counts as not set up, and no model from it
+  is offered.
+
+A token Azure refuses (401) is replaced once and the call tried again. When no
+token can be had, the API's log names Entra's error code; the caller only sees
+that voice couldn't start. `azureLiveAuth` in
+`packages/config/src/voice/azure-live.ts` is the one rule for all of this.
+
+### Which versions a deployment offers
+
+Azure serves a model under the deployment name you gave it, so each version has
+its own setting and its own model id. Both use the same endpoint, sign-in, voice
+and price (`OPENGENI_AZURE_LIVE_PRICING_JSON`).
+
+| Model id | Azure deployment name |
+| --- | --- |
+| `opengeni-azure/gpt-live-1` | `OPENGENI_AZURE_LIVE_DEPLOYMENT` |
+| `opengeni-azure/gpt-live-1.2` | `OPENGENI_AZURE_LIVE_1_2_DEPLOYMENT` |
+
+- With neither set, version 1 is offered under the name `gpt-live-1`.
+- With only the 1.2 setting, only 1.2 is offered. Set both to offer both.
+- The model id is what call records, prices and the model list name, so put a
+  1.2 deployment in the 1.2 setting.
+- 1.2 is voice only on Azure for now: video, standby, reply timing and Instant
+  Connect are not in Azure's API reference for it, and Azure refuses session
+  fields it doesn't know.
+
+**Older apps don't know the 1.2 id.** An app built with an SDK from before it
+can't hold a call on it. The model list therefore keeps version 1 first when both
+are offered, and the older `@opengeni/react-native` falls back to it. Update the
+apps before you offer only 1.2 or make it the default model.
+
+### Which model a call starts with
+
+The web components and `@opengeni/react-native` use the same order, whether or
+not the app shows a voice menu:
+
+1. The person's own earlier pick, when they can still use it. A browser keeps it
+   for each workspace; a phone app usually keeps it only while the screen is
+   open.
+2. The workspace's default (`realtimeDefaultModel` in the workspace settings).
+3. The organization's default.
+4. Codex Live, when the person has picked nothing.
+5. The first model they can use.
+
+A default that isn't available to the person is skipped. So an app that hides
+its voice menu starts with the workspace's default, except for people who picked
+another model there earlier. To keep voice calls off entirely, refuse the
+realtime routes in the session proxy (see "Embedded defaults" in
+[`embedding.md`](embedding.md#embedded-defaults)); hiding the button refuses nothing.
+
+### Transcripts and billing
 
 Azure's timed transcript fragments are grouped into application segments,
 explicitly marked as such in ledger metadata; they are not reported as
