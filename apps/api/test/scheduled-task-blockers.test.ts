@@ -455,7 +455,7 @@ describe("decideScheduledTaskBlocker", () => {
       kind: "block",
       state: "notified",
       message:
-        "The last scheduled run failed because the organization needs a verified card to use sandboxes. The organization's owner can verify one under Billing in the organization settings. The schedule keeps trying.",
+        "The last scheduled run failed because the organization needs a verified card to use sandboxes. The organization's owner can verify one on the web, under Billing in the organization settings. The schedule keeps trying.",
     });
   });
 
@@ -470,7 +470,7 @@ describe("decideScheduledTaskBlocker", () => {
       kind: "block",
       state: "notified",
       message:
-        "The last run failed because the organization needs a verified card to use sandboxes. The organization's owner can verify one under Billing in the organization settings. It runs again when the next event arrives. The event that started it may not have been handled and isn't tried again.",
+        "The last run failed because the organization needs a verified card to use sandboxes. The organization's owner can verify one on the web, under Billing in the organization settings. It runs again when the next event arrives. The event that started it may not have been handled and isn't tried again.",
     });
   });
 
