@@ -112,8 +112,8 @@ const REVIEWED_UPSTREAM_LABEL_MATCHES: Record<
     offsets: "all",
   },
   "agent/vendor/async-nats/src/lib.rs": {
-    bytes: 63_354,
-    sha256: "f57fc545dc1573c820d1176660cf18c668c75eb4be1e7f232f8b0e13dc06b00d",
+    bytes: 63_766,
+    sha256: "05bfb0391395c3cced6a6343f2fffb01c4b79fc6d59909ed4d69dcf77b759c01",
     // Only the signed-byte field primitive, not a string or comment.
     offsets: [9_379],
   },
@@ -127,9 +127,9 @@ const REVIEWED_UPSTREAM_LICENSE_CONTACT_MATCHES: Record<
   { bytes: number; sha256: string; offsets: readonly number[] }
 > = {
   "packages/runtime/THIRD_PARTY_NOTICES": {
-    bytes: 158_973,
-    sha256: "54a7182675be3447e930b6618ba90d5aa77fc087db9f01396697ecfa1381b44b",
-    offsets: [89_475, 106_321, 107_207, 129_103, 158_251],
+    bytes: 158_971,
+    sha256: "24b64043ac0e7a1bd9e806cf779791136048eb60e8f088e56e8d1517f36ca15e",
+    offsets: [89_473, 106_319, 107_205, 129_101, 158_249],
   },
 };
 const RUST_SIGNED_BYTE_TYPE = ["i", "8"].join("");

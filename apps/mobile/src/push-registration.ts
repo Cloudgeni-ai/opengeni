@@ -1,4 +1,8 @@
-import { isNativePushUnavailableError } from "@opengeni/sdk";
+import {
+  isNativePushUnavailableError,
+  type NativePushRule,
+  type OpenGeniClient,
+} from "@opengeni/sdk";
 
 /**
  * What Settings says when turning on notifications or calls fails. A server
@@ -59,4 +63,56 @@ export function pushRegistrationIsStale(
     current.environment !== stored.environment ||
     current.appId !== stored.appId
   );
+}
+
+/** What this phone would register now; each part is read only once it is needed. */
+export interface CurrentPushDevice {
+  platform: "ios" | "android";
+  appId: string;
+  voipToken: string | null;
+  token(): Promise<string | null>;
+  environment(): Promise<"development" | "production">;
+  /** Whether the phone may show notifications. */
+  granted(): Promise<boolean>;
+  isCallRule(rule: NativePushRule): boolean;
+}
+
+/**
+ * Tokens rotate: send the current ones for one account when what its server
+ * holds is out of date. The account's own choices stay as they are, and one
+ * that never turned notifications on stays unregistered. `wanted` is asked
+ * right before sending: false once the account signed out meanwhile. Never
+ * rejects; the next launch tries again.
+ */
+export async function refreshPushRegistration(
+  client: Pick<OpenGeniClient, "getNativePushDevice" | "registerNativePushDevice">,
+  phone: CurrentPushDevice,
+  wanted: () => boolean,
+): Promise<void> {
+  try {
+    const device = await client.getNativePushDevice();
+    if (!device || device.rules.length === 0 || !wanted()) return;
+    if (!(await phone.granted()) && !device.rules.every(phone.isCallRule)) return;
+    const token = await phone.token();
+    if (!token) return;
+    const environment = await phone.environment();
+    const ios = phone.platform === "ios";
+    const stale = pushRegistrationIsStale(device, {
+      token,
+      voipToken: ios && device.rules.some(phone.isCallRule) ? phone.voipToken : null,
+      environment,
+      appId: phone.appId,
+    });
+    if (!stale || !wanted()) return;
+    await client.registerNativePushDevice({
+      platform: phone.platform,
+      appId: phone.appId,
+      environment,
+      token,
+      rules: device.rules,
+      voipToken: ios ? (phone.voipToken ?? device.voipToken ?? null) : null,
+    });
+  } catch {
+    // No connection, or this account's sign-in has ended.
+  }
 }

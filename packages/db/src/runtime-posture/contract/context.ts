@@ -53,12 +53,16 @@ export function contractBasis(catalogPosture: RuntimeDatabasePosture) {
     posture.tables.some((table) =>
       (RETIRING_FEATURE_TABLES.variableSets as readonly string[]).includes(table.name),
     );
+  const retiringScopedKnowledgePresent = posture.tables.some((table) =>
+    (RETIRING_FEATURE_TABLES.scopedKnowledge as readonly string[]).includes(table.name),
+  );
   return {
     posture,
     identity,
     violations,
     retiringSubscriptionPresent,
     retiringVariableSetsPresent,
+    retiringScopedKnowledgePresent,
   };
 }
 
@@ -72,6 +76,7 @@ export function contractContext(
     violations,
     retiringSubscriptionPresent,
     retiringVariableSetsPresent,
+    retiringScopedKnowledgePresent,
   }: ContractBasis,
   options: RuntimeDatabasePostureOptions,
 ) {
@@ -145,6 +150,9 @@ export function contractContext(
   const notYetCreatedRoutines = new Set(options.routinesCreatedByLaterMigrations ?? []);
   const targetSchemaOwner = posture.schemas.find((schema) => schema.name === targetSchema)?.owner;
   const notYetCreatedTargetRoutines = new Set(options.targetRoutinesCreatedByLaterMigrations ?? []);
+  const notYetCreatedSubscriptionRoutines = new Set(
+    options.subscriptionRoutinesCreatedByLaterMigrations ?? [],
+  );
   return {
     posture,
     options,
@@ -152,6 +160,7 @@ export function contractContext(
     identity,
     retiringSubscriptionPresent,
     retiringVariableSetsPresent,
+    retiringScopedKnowledgePresent,
     expectedRole,
     targetSchema,
     protectedTables,
@@ -177,6 +186,7 @@ export function contractContext(
     notYetCreatedRoutines,
     targetSchemaOwner,
     notYetCreatedTargetRoutines,
+    notYetCreatedSubscriptionRoutines,
   };
 }
 

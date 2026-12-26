@@ -7,10 +7,11 @@ and builds the release images; releases deploy only a SHA whose full run passed.
 ## PR CI
 
 `pr-ci.yml` gives each PR one required result, **PR CI**, which the batcher
-needs on the exact head. Beside the fast checks (lint, guards, affected types,
-a capped unit sample and the web bundle), it runs part of the browser and E2E
-coverage that batches run, so a PR's own deterministic browser failure shows on
-the PR instead of failing a batch of PRs:
+needs on the exact head. Beside the fast checks (lint, guards, affected types
+with the declarations of published packages, a capped unit sample and the web
+bundle), it runs part of the browser and E2E coverage that batches run, so a
+PR's own deterministic browser failure shows on the PR instead of failing a
+batch of PRs:
 
 - It runs when a PR opens or gets a new head, drafts included. Marking a draft
   ready starts no second run. A stacked PR that moves to `main` needs a new head,
@@ -65,6 +66,9 @@ the PR instead of failing a batch of PRs:
   first; the rest are deferred to Batch. In the sample those tests tie with
   the module's hundreds of indirect dependents (#8591). The database client,
   test settings and other mega-hubs stay with the sample and Batch.
+- Dependency patches: a PR that changes a file under `patches/` runs every
+  unit test, in 14 shards of the same job, because the dependency graph cannot
+  tell which tests a patched package reaches (#9399).
 - `scripts/ci/pr-fast-plan.ts` picks from the impact plan. Authored tests (a
   changed test, or one that imports a changed shared helper or fixture, or a
   fixture under a package's `test/` directory) run in E2E and in their

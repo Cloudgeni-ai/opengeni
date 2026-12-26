@@ -87,7 +87,12 @@ import {
   publicListenerServesMetrics,
   registerPrometheusMetricsRoute,
 } from "./http/metrics-listener";
-import { readinessCatalogCheck, readinessChecks, runReadinessChecks } from "./http/readiness";
+import {
+  READINESS_PROBE_TIMEOUT_MS,
+  readinessCatalogCheck,
+  readinessChecks,
+  runReadinessChecks,
+} from "./http/readiness";
 import { registeredHandlerRoutePath } from "./http/registered-route-label";
 import { apiRequestBodyLimitBytes, installApiRequestGuards } from "./http/request-guards";
 import { installRequestCompletionLog } from "./http/request-log";
@@ -261,6 +266,7 @@ import {
   registerWorkspaceToolGatewayRoutes,
 } from "./routes/workspace-tool-gateway";
 import { registerWorkspaceRoutes } from "./routes/workspaces";
+import { API_INDEXING_WAIT, apiDocumentParserOptions } from "./document-reading";
 import { createApiSandboxClient, makeResumeBoxById } from "./sandbox/access";
 import { resolveSignedStateSecret } from "./signed-state-secret";
 
@@ -426,7 +432,7 @@ export function createAppComposition(
   let documentServices: DocumentServices | null = deps.documentServices ?? null;
 
   const getDocumentServices = () => {
-    documentServices ??= createDocumentServices(deps.settings);
+    documentServices ??= createDocumentServices(deps.settings, {}, apiDocumentParserOptions());
     return documentServices;
   };
 
@@ -485,6 +491,8 @@ export function createAppComposition(
         documentId,
         getDocumentServices(),
         { viewerSubjectId: authoritySubjectId },
+        crypto.randomUUID(),
+        { wait: API_INDEXING_WAIT, lastTry: true },
       );
       if (
         document.authorityKind !== authorityKind ||
@@ -916,18 +924,23 @@ export function createAppComposition(
   // Kept across probes; dependencies are read when a probe runs, as before.
   const catalogReady = readinessCatalogCheck(deps);
   app.get("/readyz", async (c) => {
-    const result = await runReadinessChecks(readinessChecks(deps, catalogReady), 2_000);
+    const result = await runReadinessChecks(
+      readinessChecks(deps, catalogReady),
+      READINESS_PROBE_TIMEOUT_MS,
+    );
     return c.json(result, result.ok ? 200 : 503);
   });
 
   app.get("/traffic-readyz", async (c) => {
     const { db } = readinessChecks(deps, catalogReady);
-    const result = await runReadinessChecks({ db }, 2_000);
+    const result = await runReadinessChecks({ db }, READINESS_PROBE_TIMEOUT_MS);
     return c.json(result, result.ok ? 200 : 503);
   });
 
   if (publicListenerServesMetrics(deps.settings)) {
-    registerPrometheusMetricsRoute(app, observability, () =>
+    registerPrometheusMetricsRoute(
+      app,
+      observability,
       automationRunMetrics(deps.db, deps.settings),
     );
   }

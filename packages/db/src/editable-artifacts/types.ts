@@ -1,3 +1,4 @@
+import type { EditableArtifactImportFormulaValues } from "@opengeni/contracts/editable-artifacts";
 import type { Database } from "../database";
 
 /**
@@ -60,6 +61,10 @@ type PersistedEditableArtifactCommon = Readonly<{
   headSequence: number;
   stateHash: string;
   currentSnapshotId: string | null;
+  /** Kinds of content the Office import left out of this copy; absent when none. */
+  importLeftOut?: readonly string[];
+  /** Cells this copy holds differently from the file; absent when none. */
+  importFormulaValues?: EditableArtifactImportFormulaValues;
   createdAt: string;
   updatedAt: string;
 }>;

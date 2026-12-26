@@ -61,8 +61,8 @@ test("the stock helpers make no third-party request: their libraries are inlined
     expect(html).not.toMatch(/@import|url\(\s*["']?https?:/iu);
     expect(html).not.toContain("unpkg.com");
     expect(html).not.toContain("sourceMappingURL");
-    expect(html).toContain("/*! @floating-ui/core 1.7.3 | MIT License");
-    expect(html).toContain("/*! @floating-ui/dom 1.7.4 | MIT License");
+    expect(html).toContain("/*! @floating-ui/core 1.8.1 | MIT License");
+    expect(html).toContain("/*! @floating-ui/dom 1.8.1 | MIT License");
   }
 });
 
@@ -89,7 +89,7 @@ test("a standalone export carries the license notice of every library it ships, 
   const comments = htmlComments(withIcons);
   const floatingUiNotice = comments.find((text) => text.includes(floatingUi));
   const lucideNotice = comments.find((text) => text.includes(lucide));
-  expect(floatingUiNotice).toContain("@floating-ui/core 1.7.3, @floating-ui/dom 1.7.4");
+  expect(floatingUiNotice).toContain("@floating-ui/core 1.8.1, @floating-ui/dom 1.8.1");
   expect(lucideNotice).toContain("lucide 1.17.0");
   // Each notice sits right before the library it covers.
   const lucideNoticeAt = withIcons.indexOf(lucideNotice!);
@@ -98,7 +98,7 @@ test("a standalone export carries the license notice of every library it ships, 
     withIcons.indexOf("@license lucide"),
   );
   expect(withIcons.indexOf(floatingUiNotice!)).toBeLessThan(
-    withIcons.indexOf("/*! @floating-ui/core 1.7.3"),
+    withIcons.indexOf("/*! @floating-ui/core 1.8.1"),
   );
 
   const withoutIcons = skillExport('<div id="chart">bars</div>', false);

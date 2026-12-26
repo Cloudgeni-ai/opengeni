@@ -1,9 +1,13 @@
 import {
+  type AccessGrant,
   FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY,
+  type Permission,
+  type SecretReferenceError,
+  type SecretReferenceFailureCode,
   VAULT_ERROR_HTTP_STATUS,
   type VaultErrorCode,
 } from "@opengeni/contracts";
-import { SessionAuthorizationDeniedError } from "@opengeni/core";
+import { SessionAuthorizationDeniedError, turnPersonRefusalFor } from "@opengeni/core";
 import {
   AgentCommandAuthorityError,
   SessionCommandIdempotencyError,
@@ -34,6 +38,17 @@ export class ToolArgumentError extends ToolRefusal {
 }
 
 /**
+ * The refusal of a call the agent's own credential allows but the person its
+ * turn works for may not make, or null when `permission` isn't withheld.
+ */
+export function turnPersonToolRefusal(
+  grant: AccessGrant,
+  permission: Permission | null,
+): ToolRefusal | null {
+  return permission && new ToolRefusal(turnPersonRefusalFor(grant, permission));
+}
+
+/**
  * HTTP statuses that mean the request itself was refused: it was invalid or
  * named something that does not exist. 409 is not among them: a conflict can
  * also report a call whose outcome is unknown, so a state conflict is a
@@ -58,6 +73,31 @@ function isRefusalHttpException(error: unknown): boolean {
 export function isVaultRefusalCode(code: VaultErrorCode): boolean {
   const status = VAULT_ERROR_HTTP_STATUS[code];
   return isRefusalHttpStatus(status) || status === 409;
+}
+
+/**
+ * Secret-reference failures where the vault isn't serving. Every other code
+ * is about the reference or its use, so the call was refused.
+ */
+const SECRET_PROVIDER_FAILURE_CODES: ReadonlySet<SecretReferenceFailureCode> = new Set([
+  "provider_unavailable",
+  "provider_rate_limited",
+  "provider_auth_expired",
+]);
+
+/**
+ * Whether a call was refused because of its secret references. A turn that
+ * has used its own allowance of vault requests (`attemptLimit`) is refused; a
+ * vault that is down, limits requests itself or needs signing in is a failure.
+ */
+export function isSecretReferenceRefusal(error: SecretReferenceError): boolean {
+  return (
+    error.failures.length > 0 &&
+    error.failures.every(
+      (failure) =>
+        failure.attemptLimit !== undefined || !SECRET_PROVIDER_FAILURE_CODES.has(failure.code),
+    )
+  );
 }
 
 /**
@@ -121,4 +161,37 @@ export function toolRefusalResult(error: Error) {
     content: [{ type: "text" as const, text: error.message }],
     isError: true as const,
   });
+}
+
+/**
+ * App error codes that refuse the call. A conflict, an SQL error, an
+ * unavailable service or a tool that failed is not among them.
+ */
+const APP_REFUSAL_CODES: ReadonlySet<string> = new Set([
+  "validation",
+  "not_found",
+  "forbidden",
+  "quota_exceeded",
+  "rate_limited",
+]);
+
+/** A refusal's code after the work began: something may have changed. */
+function mayHaveRun(details: unknown): boolean {
+  const { partialRebuild, outcomeUnknown } = (details ?? {}) as Record<string, unknown>;
+  return partialRebuild === true || outcomeUnknown === true;
+}
+
+/** The error result of the app tools, marked when the call was refused. */
+export function appToolErrorResult(error: { code: string; message: string; details: unknown }) {
+  const envelope = {
+    error: { code: error.code, message: error.message, details: error.details },
+  };
+  const result = {
+    content: [{ type: "text" as const, text: JSON.stringify(envelope, null, 2) }],
+    structuredContent: envelope,
+    isError: true as const,
+  };
+  return APP_REFUSAL_CODES.has(error.code) && !mayHaveRun(error.details)
+    ? markToolRefusal(result)
+    : result;
 }

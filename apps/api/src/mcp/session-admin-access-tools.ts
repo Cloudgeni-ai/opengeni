@@ -37,6 +37,7 @@ import {
   describeActionResult,
   searchActions,
 } from "../organization-mcp/catalog-search";
+import { markToolRefusal } from "./tool-refusal";
 import {
   contentFlowCheckFailure,
   withOtherWorkspaceContentFlow,
@@ -64,8 +65,9 @@ function text(value: unknown): CallToolResult {
   return { content: [{ type: "text", text: JSON.stringify(value, null, 2) }] };
 }
 
+/** Every use says nothing ran because this turn may not run it: a refusal, never a fault. */
 function failure(message: string): CallToolResult {
-  return { content: [{ type: "text", text: message }], isError: true };
+  return markToolRefusal({ content: [{ type: "text", text: message }], isError: true });
 }
 
 // Fixed texts, whatever the session's access: what the model reads never
@@ -301,6 +303,12 @@ export function createSessionAdminReach(input: {
     (acting.kind === "read_only" && acting.permissions.includes("account:admin"))
       ? { personInChat: true }
       : {}),
+    // Without full access a change runs only once they confirmed it.
+    ...(acting.kind === "confirm"
+      ? { personPresent: "confirmed" as const }
+      : acting.kind === "full_access" && acting.sentByPerson
+        ? { personPresent: "full_access" as const }
+        : {}),
     // The agent of this exact session turn acts for the person.
     auditProvenance: {
       source: "agent",
@@ -408,7 +416,10 @@ export function registerSessionAdminAccessTools(input: {
       const authority = await currentAuthority();
       if (authority.kind === "unavailable") return failure(UNAVAILABLE[authority.reason]);
       const entry = findAppAction(id);
-      if (!entry || entry.browserOnly) return describeActionResult(id);
+      if (!entry || entry.browserOnly) {
+        const result = describeActionResult(id);
+        return result.isError ? markToolRefusal(result) : result;
+      }
       return text({
         ...describeAction(entry),
         ...(entry.path.includes(":workspaceId")
@@ -472,11 +483,12 @@ export function registerSessionAdminAccessTools(input: {
       // EU-only content stays in EU-only workspaces, for the workspace the call
       // really reaches.
       return await withAppActionContentFlow(db, grant, call, async () =>
-        callOrganizationAction(
-          reach.actAs(authority),
-          call,
-          page ? { note: PAYMENT_PAGE[page], billingForbidden: PAYMENT_PAGE_FORBIDDEN[page] } : {},
-        ),
+        callOrganizationAction(reach.actAs(authority), call, {
+          markRefusals: true,
+          ...(page
+            ? { note: PAYMENT_PAGE[page], billingForbidden: PAYMENT_PAGE_FORBIDDEN[page] }
+            : {}),
+        }),
       );
     },
   );

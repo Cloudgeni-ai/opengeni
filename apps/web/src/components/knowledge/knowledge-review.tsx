@@ -1264,6 +1264,9 @@ function ReviewDetail({
         item.kind === "knowledge" && item.entry.scope !== "workspace"
           ? KNOWLEDGE_SCOPE_LABEL[item.entry.scope]
           : null,
+        item.kind === "skill" && item.skill.scope === "organization"
+          ? "for the whole organization"
+          : null,
         item.createdAt ? (
           <span key="at">
             proposed <RelativeTime date={item.createdAt} inSentence />

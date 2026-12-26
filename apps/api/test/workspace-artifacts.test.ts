@@ -925,6 +925,104 @@ describe("workspace artifact API and PostgreSQL authority", () => {
     ).toBe(409);
   }, 60_000);
 
+  test("an app's icon: set at creation, by a version or on its own, and copied with the app", async () => {
+    const base = `/v1/workspaces/${grant.workspaceId}/published-artifacts`;
+    const post = async (path: string, body: unknown) => {
+      const response = await requestAsCanonicalLocalHuman(path, {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      const text = await response.text();
+      return { status: response.status, json: text.startsWith("{") ? JSON.parse(text) : null };
+    };
+    const emoji = { kind: "emoji", emoji: "📊", hue: 210 };
+    const letters = { kind: "letters", letters: "RB", hue: 20 };
+    const icon = { kind: "icon", icon: "rocket", hue: 300 };
+    const create = {
+      title: "Icon board",
+      html: "<!doctype html><h1>Icons</h1>",
+      avatar: emoji,
+      idempotencyKey: "icon-board",
+    };
+    const created = await post(base, create);
+    expect(created.status).toBe(201);
+    expect(created.json.artifact.avatar).toEqual(emoji);
+    // A retry is the same request; another icon under the same key is not.
+    expect((await post(base, create)).json.replayed).toBe(true);
+    expect((await post(base, { ...create, avatar: letters })).status).toBe(409);
+    const id = created.json.artifact.id as string;
+    const read = async () =>
+      (await (await requestAsCanonicalLocalHuman(`${base}/${id}`)).json()) as any;
+
+    // A version keeps the icon unless it names one.
+    const publish = (key: string, expectedCurrentVersionId: string, rest: object = {}) =>
+      post(`${base}/${id}/versions`, {
+        html: `<!doctype html><h1>${key}</h1>`,
+        expectedCurrentVersionId,
+        idempotencyKey: key,
+        ...rest,
+      });
+    const second = await publish("icon-second", created.json.version.id);
+    expect(second.json.artifact.avatar).toEqual(emoji);
+    const third = await publish("icon-third", second.json.version.id, { avatar: letters });
+    expect(third.json.artifact.avatar).toEqual(letters);
+
+    // On its own it makes no version and is no update of the app.
+    const path = `${base}/${id}/avatar`;
+    const put = (body: unknown) =>
+      requestAsCanonicalLocalHuman(path, { method: "PUT", body: JSON.stringify(body) });
+    const before = await read();
+    const set = await put({ avatar: icon });
+    expect(set.status).toBe(200);
+    expect(((await set.json()) as any).artifact.avatar).toEqual(icon);
+    const after = await read();
+    expect(after).toEqual({ ...before, artifact: { ...before.artifact, avatar: icon } });
+
+    // The library and a copy have it too.
+    const catalog = (await (
+      await requestAsCanonicalLocalHuman(
+        `/v1/workspaces/${grant.workspaceId}/artifact-catalog?kind=site&q=Icon%20board`,
+      )
+    ).json()) as any;
+    expect(catalog.items.find((item: any) => item.id === id)?.avatar).toEqual(icon);
+    const copy = await post(`${base}/${id}/duplicate`, { idempotencyKey: "icon-copy" });
+    expect(copy.json.artifact.avatar).toEqual(icon);
+
+    // An image stays in its workspace, so an app can't have one.
+    const image = { kind: "image", artifactId: crypto.randomUUID() };
+    expect((await put({ avatar: image })).status).toBe(422);
+    expect((await put({ avatar: { ...emoji, emoji: "abc" } })).status).toBe(422);
+    expect((await put({})).status).toBe(422);
+    expect((await post(base, { ...create, avatar: image, idempotencyKey: "x" })).status).toBe(422);
+
+    // Reading isn't enough, and another workspace has no such app.
+    const body = JSON.stringify({ avatar: null });
+    expect((await request(grant, ["artifacts:read"], path, { method: "PUT", body })).status).toBe(
+      403,
+    );
+    expect(
+      (
+        await request(
+          otherGrant,
+          ["artifacts:publish"],
+          `/v1/workspaces/${otherGrant.workspaceId}/published-artifacts/${id}/avatar`,
+          { method: "PUT", body },
+        )
+      ).status,
+    ).toBe(404);
+    // Nor has anyone but its owner, when it is their Only me app.
+    await shared.admin`update workspace_artifacts set visibility = 'user_private', owner_subject_id = 'user:someone-else' where id = ${id}::uuid`;
+    expect((await put({ avatar: null })).status).toBe(404);
+    await shared.admin`update workspace_artifacts set visibility = 'workspace_shared' where id = ${id}::uuid`;
+    expect((await read()).artifact.avatar).toEqual(icon);
+
+    // Removed, it is absent.
+    expect(((await (await put({ avatar: null })).json()) as any).artifact).not.toHaveProperty(
+      "avatar",
+    );
+    expect((await read()).artifact).not.toHaveProperty("avatar");
+  }, 60_000);
+
   test("records a person opening an app, which orders its sidebar row", async () => {
     const base = `/v1/workspaces/${grant.workspaceId}/published-artifacts`;
     const site = WorkspaceArtifactMutationResponse.parse(
@@ -1248,6 +1346,33 @@ describe("workspace artifact API and PostgreSQL authority", () => {
     );
     expect(second.artifact.currentVersion?.id).toBe(detail.artifact.currentVersion?.id);
     expect(second.artifact.updatedAt).toBe(detail.artifact.updatedAt);
+
+    // Both say whether the workspace pinned the app, the pin Apps shows; the
+    // person's pin on its chats is another matter.
+    expect([second.artifact.pinned, detail.artifact.pinned]).toEqual([false, false]);
+    await requestAsCanonicalLocalHuman(`${base}/${site.artifact.id}/sidebar`, {
+      method: "PUT",
+      body: JSON.stringify({ pinned: true }),
+    });
+    expect((await read()).artifact.pinned).toBe(false);
+    const pin = async (pinned: boolean) =>
+      expect(
+        (
+          await requestAsCanonicalLocalHuman(
+            `/v1/workspaces/${grant.workspaceId}/artifact-catalog/site/${site.artifact.id}/pin`,
+            { method: "PUT", body: JSON.stringify({ pinned }) },
+          )
+        ).status,
+      ).toBe(200);
+    await pin(true);
+    expect((await read()).artifact.pinned).toBe(true);
+    expect(
+      WorkspaceArtifactDetailResponse.parse(
+        await (await request(grant, ["artifacts:read"], `${base}/${site.artifact.id}`)).json(),
+      ).artifact.pinned,
+    ).toBe(true);
+    await pin(false);
+    expect((await read()).artifact.pinned).toBe(false);
 
     // Reading permission, the workspace and a real id are required.
     expect((await request(grant, ["sessions:read"], path)).status).toBe(403);

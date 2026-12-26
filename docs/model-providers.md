@@ -795,7 +795,8 @@ so the Azure connection has an `authMethod`:
   lends one identity to every organization that selects it, so operators
   enable it only where that is intended, and
   `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES` (a
-  comma-separated list of resource names) limits the resources it may serve:
+  comma-separated list of resource names, or `*` for every resource; required
+  at startup except in local access mode) limits the resources it may serve:
   saving a connection for another resource is a 422, and the runtime refuses
   an unlisted resource at use time, so removing a name takes effect on the
   next request. Startup fails if it is enabled without an identity (with the
@@ -1841,11 +1842,18 @@ existing fenced recovery path from durable history. This is intentionally
 narrower than blindly replaying every interrupted stream; ordinary partial or
 outcome-unknown provider operations retain their existing safety classification.
 
+A response stream that closes without the provider's sign that the response is
+complete is a lost connection (`connection_lost`), in every wire format: the same
+turn recovers with `provider_unavailable`, the same number of attempts and the
+same delays as after a dropped socket. The sign is a finish reason (Chat), a
+terminal event (Responses) or `message_stop` (Claude). A proxy often turns a
+dropped connection into such a clean close. No tool call of the unfinished
+response runs, and text the person has already seen stays.
+
 The Chat streaming adapter also requires a nonempty finish reason on choice 0
 before accepting the SDK's `response_done`. Clean EOF or `[DONE]` alone cannot
-complete partial text or release assembled tool calls. A missing finish reason
-fails with `provider_incomplete_response` without automatic replay; a provider's
-explicit streamed error keeps its original evidence. Usage-only trailing chunks
+complete partial text or release assembled tool calls; a provider's explicit
+streamed error keeps its original evidence. Usage-only trailing chunks
 do not erase an observed finish reason, and a terminal reason does not require a
 redundant `[DONE]` marker.
 
@@ -2377,8 +2385,8 @@ from any other web-search declaration, or combining the enablement with any
 other drift (including the latency/input-modality subsets) still fails closed.
 
 Credential identity is also not a conversation-history compatibility boundary.
-Changing the selected Codex or SuperGrok subscription does not rewrite canonical history or
-a saved approval `RunState`. Responses providers receive canonical structured
+Changing the selected Codex or SuperGrok subscription does not rewrite canonical history
+or a call waiting for approval. Responses providers receive canonical structured
 items directly. Image-capable Chat Completions models receive attached images
 and `view_image` results. Tool images are delivered in a labelled image envelope
 after their paired tool results because Chat tool messages accept text only.
@@ -3181,7 +3189,9 @@ connections and continuation remain separate. Other providers are unchanged.
 See [design and live measurements](design/codex-cache-affinity.md).
 Each worker process keeps one socket per conversation and handshake identity;
 concurrent cold callers share one handshake and credential changes retire the
-old idle connection. Only explicitly scoped main-turn requests own that pool,
+old idle connection. So does a change of model: a provider can keep answering
+with the model a connection first carried, whatever a later request names, so a
+connection carries requests for one model only. Only explicitly scoped main-turn requests own that pool,
 including on Codex: a session-affinity header alone is not socket ownership.
 Titles explicitly leave the main conversation scope and use HTTP with unchanged
 authentication, affinity, request content and custody. They cannot retire a
@@ -3790,7 +3800,10 @@ otherwise use WebP with deterministic quality steps. Image payloads never grow.
 Dimension notes describe the transport image; coordinate tools must also account
 for any provider-side resizing. Original uploads, retained artifacts and canonical
 history stay unchanged. Replays produce
-the same projection; URL images keep their existing provider-managed behavior.
+the same projection. A run holds the projected images of its latest request until
+the next one, so a picture is encoded once per run however many other chats share
+the worker; a first request encodes up to four at a time. URL images keep their
+existing provider-managed behavior.
 Usage includes fresh input, cache reads, cache writes and output. Per-response SDK
 usage preserves reported 5-minute and 1-hour creation counts separately; downstream
 durable telemetry and UI currently show aggregate writes. Registry pricing has one
@@ -4024,11 +4037,21 @@ organization from the OAuth profile and sends
 `POST /api/organizations/{organization}/reset_rate_limits` with
 `{ program: "cedar_ember", grant_id, request_id }`. The request id is the caller's
 idempotency key: Claude settles each id once, so an unsettled claim (`retryable`)
-is retried with the same id and can never use two resets. Every claim that reached
-Claude is followed by a usage read past the refresh throttle; a reading below the
-limit ends each stored exhaustion or cooldown whose claimed limits it shows below
-the limit, and waiting turns are woken. Setup tokens cannot claim (no
-`user:profile`).
+is retried with the same id and can never use two resets. Setup tokens cannot claim
+(no `user:profile`).
+
+A `reset` answer is recorded on the stored quota at once: the readings of the
+windows it cleared are forgotten, and each exhaustion or cooldown ends whose claim
+names only those windows and was observed before the reset. A limit the reset did
+not clear, a block without a claim and a later refusal stand. Usage read before the
+reset, however late it arrives, is not merged. Every claim that reached Claude is
+then followed by a usage read past the refresh throttle. That answer leaves out a
+window that has not started again, which in an ordinary reading ends nothing. After
+a claim Claude's own reset status in the same answer decides instead: an older block
+of a limit it does not list as exhausted ends. This also covers `already_used` and a
+claim whose answer was lost, where Claude may have used the grant all the same.
+Waiting turns are woken after every settled claim (`reset` or `already_used`), and
+after any other whose reading ended a block.
 
 Opengeni never claims a grant on its own. Claude Code itself only offers a reset
 to the person at the limit; grants are scarce and expire, and whether one is worth

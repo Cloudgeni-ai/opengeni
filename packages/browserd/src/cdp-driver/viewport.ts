@@ -73,9 +73,9 @@ export class BrowserViewport extends BrowserFrames {
   }
 
   /** The page's size, screen and scale now, read where page scripts cannot
-   * change what it reports, or null when it cannot be read (between
-   * documents, or a window not laid out yet). */
-  protected async measureViewport(state: TargetState): Promise<MeasuredViewport | null> {
+   * change what it reports; null when it cannot be read (between documents,
+   * or a window not laid out yet), and "busy" when the page did not answer. */
+  protected async measureViewport(state: TargetState): Promise<MeasuredViewport | "busy" | null> {
     const response = await (async () => {
       const world = await this.sendTarget<{ executionContextId?: unknown }>(
         state,
@@ -94,7 +94,8 @@ export class BrowserViewport extends BrowserFrames {
         },
         { timeoutMs: 1_000 },
       );
-    })().catch(() => null);
+    })().catch((error: unknown) => (error instanceof CdpCommandTimeoutError ? "busy" : null));
+    if (response === "busy") return response;
     const value = response && isRecord(response.result) ? response.result.value : null;
     if (!response || response.exceptionDetails || !isRecord(value)) return null;
     const page: Partial<Record<Exclude<keyof MeasuredViewport, "window">, number>> = {};

@@ -115,6 +115,84 @@ describe("dictation robustness", () => {
     }
   });
 
+  test("a dictation with nothing in it says so, not that the microphone failed", async () => {
+    for (const silent of [false, true]) {
+      const server = new FakeServer();
+      server.heard = "";
+      const { platform, recorders } = fakePlatform(server);
+      const hook = await renderHook(
+        () =>
+          useNativeDictation({
+            client: { transcribeAudio: async () => ({ text: "", languages: [] }) },
+            recordings: server.client,
+            platform,
+            workspaceId: "ws-1",
+            capability: resumableCapability,
+            value: "",
+            setValue: () => undefined,
+          }),
+        undefined,
+      );
+      try {
+        await act(async () => hook.result.current.start());
+        await waitFor(() => hook.result.current.status === "recording");
+        if (silent) await act(async () => recorders[0]!.silence(true));
+        await act(async () => hook.result.current.stop());
+        await waitFor(() => hook.result.current.error !== null);
+        expect(hook.result.current.status).toBe("error");
+        expect(hook.result.current.hasSavedRecording).toBe(false);
+        expect(hook.result.current.error).toBe(
+          silent
+            ? "No sound came from the microphone. Try again."
+            : "No speech was heard. Try again.",
+        );
+      } finally {
+        await hook.unmount();
+      }
+    }
+  });
+
+  test("a recording that can't be read says so, not that the microphone failed", async () => {
+    const server = new FakeServer();
+    const { platform } = fakePlatform(server);
+    // The server refuses the audio, so stopping reports a failed upload.
+    const refusing: typeof platform = {
+      ...platform,
+      createRecorder: (options) => {
+        const recorder = platform.createRecorder(options);
+        const stop = recorder.stop.bind(recorder);
+        recorder.stop = async () => ({
+          ...(await stop())!,
+          failed: { code: "invalid_audio", message: "unreadable" },
+        });
+        return recorder;
+      },
+    };
+    const hook = await renderHook(
+      () =>
+        useNativeDictation({
+          client: { transcribeAudio: async () => ({ text: "", languages: [] }) },
+          recordings: server.client,
+          platform: refusing,
+          workspaceId: "ws-1",
+          capability: resumableCapability,
+          value: "",
+          setValue: () => undefined,
+        }),
+      undefined,
+    );
+    try {
+      await act(async () => hook.result.current.start());
+      await waitFor(() => hook.result.current.status === "recording");
+      await act(async () => hook.result.current.stop());
+      await waitFor(() => hook.result.current.error !== null);
+      expect(hook.result.current.hasSavedRecording).toBe(false);
+      expect(hook.result.current.error).toBe("The recording could not be read. Try again.");
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("segments roll over a little under the per-request limit", () => {
     expect(dictationSegmentSeconds(60)).toBe(57);
     expect(dictationSegmentSeconds(10)).toBe(9);
@@ -195,6 +273,59 @@ describe("dictation robustness", () => {
     expect(draft()).toBe("first part second part");
     expect(sent.every((seconds) => seconds <= 10)).toBe(true);
     expect(fake.discarded).toEqual(["file:///seg-1.m4a", "file:///seg-2.m4a"]);
+  });
+
+  test("cancelling while a segment rolls over closes the microphone and drops the segment", async () => {
+    for (const stage of ["stop", "start"] as const) {
+      const sent: string[] = [];
+      const { hook, fake, draft } = await startRecording({
+        maxDurationSeconds: 10,
+        transcribe: async (recording) => {
+          sent.push(recording.uri);
+          return "text";
+        },
+      });
+      let open = true;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const stop = fake.recorder.stop;
+      const start = fake.recorder.start;
+      fake.recorder.stop = async () => {
+        if (stage === "stop") await held;
+        open = false;
+        return await stop();
+      };
+      fake.recorder.start = async () => {
+        if (stage === "start") await held;
+        await start();
+        open = true;
+      };
+      fake.recorder.cancel = async () => {
+        open = false;
+      };
+      fake.advance(9.5);
+      await tick(150);
+      await act(async () => hook.result.current.cancel());
+      release();
+      await tick(30);
+      expect(open).toBe(false);
+      expect(fake.discarded).toEqual(["file:///seg-1.m4a"]);
+      expect(hook.result.current.status).toBe("idle");
+      if (stage === "stop") expect(sent).toEqual([]);
+
+      // A new dictation starts clean, without the cancelled segment.
+      await act(async () => hook.result.current.start());
+      await tick(40);
+      expect(hook.result.current.status).toBe("recording");
+      expect(open).toBe(true);
+      fake.advance(2);
+      await act(async () => hook.result.current.stop());
+      await tick(40);
+      expect(draft()).toBe("text");
+      await hook.unmount();
+    }
   });
 
   test("the reported length never exceeds the server limit", async () => {

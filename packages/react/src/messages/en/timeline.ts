@@ -6,6 +6,7 @@ export const timelineMessages = {
   "machineInputDisplay.agentDirection": "Agent direction",
   "machineInputDisplay.agentDirectionsCount_other": "{count} agent directions",
   "machineInputDisplay.agentFailed": "Agent failed",
+  "machineInputDisplay.agentCannotStart": "Agent can't start",
   "machineInputDisplay.agentNeedsInput": "Agent needs input",
   "machineInputDisplay.agentPaused": "Agent paused",
   "machineInputDisplay.agentProgress": "Agent progress",
@@ -42,9 +43,11 @@ export const timelineMessages = {
   "machineInputDisplay.lengthUpdatesPreviewSuffix": "{length} updates · {preview}{suffix}",
   "machineInputDisplay.nameFailed": "{name} failed",
   "machineInputDisplay.nameIsWaitingForCapacity": "{name} is waiting for capacity",
+  "machineInputDisplay.nameCannotStart": "{name} can't start",
   "machineInputDisplay.nameNeedsInput": "{name} needs input",
   "machineInputDisplay.namePaused": "{name} paused",
   "machineInputDisplay.nameUnblocked": "{name} unblocked",
+  "machineInputDisplay.nobodyAnswered": "Nobody answered in time",
   "machineInputDisplay.pausedBecauseLabel": "Paused because:",
   "machineInputDisplay.pausedByValue": "Paused by {value}",
   "machineInputDisplay.progressFromName": "Progress from {name}",
@@ -66,6 +69,7 @@ export const timelineMessages = {
   "machineInputDisplay.videoUpdatesCount_other": "{count} video updates",
   "machineInputDisplay.waitEnded": "Wait ended",
   "machineInputDisplay.waitsEndedCount_other": "{count} waits ended",
+  "markdown.artifactGone": "(deleted or not shared with you)",
   "markdown.artifactUnavailable": "(artifact unavailable)",
   "markdown.closeFindToShowThe": "Close Find to show the formatted message",
   "markdown.copyCode": "Copy code",
@@ -249,8 +253,9 @@ export const timelineMessages = {
   "messageTimeline.workerReportedBack": "Worker reported back",
   "messageTimeline.workResumed": "work resumed",
   "messageTimeline.attemptFailedRetried": "Attempt failed · retried",
-  "messageTimeline.youAnswered": "You answered",
-  "messageTimeline.youLetTheAgentDecide": "You let the agent decide",
+  /** A person answered; the event does not say if it was the viewer. */
+  "messageTimeline.youAnswered": "Answered",
+  "messageTimeline.youLetTheAgentDecide": "Left to the agent",
   "timeline.activityRail.archived": "Archived.",
   "timeline.activityRail.brief": "Brief",
   "timeline.activityRail.decision": "Decision",
@@ -540,27 +545,22 @@ export const timelineMessages = {
   "timeline.knowledgeReceipt.theOriginalFileRemainsAttached":
     "The original file remains attached. Searchable text has not been retained.",
   "timeline.knowledgeReceipt.viewInKnowledge": "View in Knowledge",
+  "timeline.decisionCard.answersCard": "Answer to: {title}",
+  "timeline.decisionCard.asked": "Asked for a decision: {title}",
+  "timeline.decisionCard.told": "Good to know: {title}",
+  "timeline.decisionCard.withdrawn": "No longer asking: {title}",
   "timeline.learningRefusal.agentLearningSettings": "Agent learning settings",
   "timeline.learningRefusal.instructionLearningOff":
     "Agent learning for workspace instructions is off where this would be saved. Turn it on in Agent learning settings, then ask again.",
-  "timeline.learningRefusal.instructionNotPermitted":
-    "This chat isn't allowed to change workspace instructions.",
   "timeline.learningRefusal.knowledgeLearningOff":
     "Agent learning for Knowledge is off where this would be saved. Turn it on in Agent learning settings, then ask again.",
-  "timeline.learningRefusal.knowledgeNotPermitted":
-    "This chat isn't allowed to make this change in Knowledge.",
   "timeline.learningRefusal.notSavedToKnowledge": "Not saved to Knowledge",
   "timeline.learningRefusal.notSavedToSkills": "Not saved to Skills",
   "timeline.learningRefusal.notSavedToWorkspaceInstructions": "Not saved to workspace instructions",
-  "timeline.learningRefusal.openKnowledge": "Open Knowledge",
-  "timeline.learningRefusal.openSkill": "Open Skill",
-  "timeline.learningRefusal.openSkills": "Open Skills",
-  "timeline.learningRefusal.openWorkspaceInstructions": "Open workspace instructions",
   "timeline.learningRefusal.siteAgent":
     "This save was refused under the app policy in effect at the time.",
   "timeline.learningRefusal.skillLearningOff":
     "Agent learning for Skills is off where this would be saved. Turn it on in Agent learning settings, then ask again.",
-  "timeline.learningRefusal.skillNotPermitted": "This chat isn't allowed to change this Skill.",
   "timeline.noticePresentation.waitedElapsed": "Waited · {elapsed}",
   "timeline.noticePresentation.waitedForAgentsElapsed_one": "Waited for {count} agent · {elapsed}",
   "timeline.noticePresentation.waitedForAgentsElapsed_other":

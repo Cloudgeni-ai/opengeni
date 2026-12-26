@@ -55,6 +55,10 @@ import {
 } from "./catalog-connected-accounts";
 import type { AccountOriginWorkspace } from "@opengeni/react/app/components/capabilities/connection-account-rows";
 import { MoreMenu, RowButton } from "@opengeni/react/ui/page-actions";
+import {
+  belongsToOrganization,
+  ORGANIZATION_SKILL_UPDATE_NOTICE,
+} from "@opengeni/react/app/lib/organization-skill-updates";
 import { Button } from "@opengeni/react/ui/button";
 import { ChoiceCard, ChoiceCards } from "@opengeni/react/ui/choice-cards";
 import { DetailSection } from "@opengeni/react/ui/detail-sheet";
@@ -91,7 +95,8 @@ import type {
    things sit and what they are called.
    -------------------------------------------------------------------------- */
 
-const buttonClass = "rounded-[10px] pointer-coarse:h-11";
+// A long capability name shortens inside the button; the page title shows it in full.
+const buttonClass = "min-w-0 shrink rounded-[10px] pointer-coarse:h-11";
 
 export function CatalogItemPage({
   workspaceId,
@@ -103,6 +108,7 @@ export function CatalogItemPage({
   socialConnections,
   canManageSocial,
   canManageSkills,
+  canUpdateOrganizationSkills = false,
   canTurnOnOrOff,
   onAction,
   onConnectAccount,
@@ -126,6 +132,8 @@ export function CatalogItemPage({
   socialConnections: SocialConnection[];
   canManageSocial: boolean;
   canManageSkills: boolean;
+  /** Owners and admins of the organization update the Skills that belong to it. */
+  canUpdateOrganizationSkills?: boolean;
   /**
    * Turning an integration off for everyone in this workspace, or an
    * organization connector back on, is integration admin work (capabilities:manage).
@@ -271,9 +279,11 @@ export function CatalogItemPage({
   // --- Header actions: at most one primary, then the ⋯ menu. -----------------
   let primary: ReactNode = null;
   const menu: ReactNode[] = [];
+  const organizationUpdateLocked =
+    isSkill && item.enabled && belongsToOrganization(item) && !canUpdateOrganizationSkills;
   if (isSkill) {
     const updateAvailable = item.metadata.updateAvailable === true;
-    if (!item.enabled || updateAvailable) {
+    if (!item.enabled || (updateAvailable && !organizationUpdateLocked)) {
       primary = (
         <Button
           type="button"
@@ -316,11 +326,13 @@ export function CatalogItemPage({
         onClick={() => onAction({ type: "social_oauth", item, provider: plan.provider, ownership })}
       >
         {busy ? spinner : null}
-        {socialAccounts.some((connection) => connection.status === "needs_reauth")
-          ? `Reconnect ${title}`
-          : socialAccounts.some((connection) => connection.status === "connected")
-            ? "Add another account"
-            : `Connect ${title}`}
+        <span className="truncate">
+          {socialAccounts.some((connection) => connection.status === "needs_reauth")
+            ? `Reconnect ${title}`
+            : socialAccounts.some((connection) => connection.status === "connected")
+              ? "Add another account"
+              : `Connect ${title}`}
+        </span>
       </Button>
     ) : null;
   } else if (item.enabled) {
@@ -335,7 +347,7 @@ export function CatalogItemPage({
           onClick={() => onAction({ type: "turn_on_here", item, connection: account })}
         >
           {busy ? spinner : <PowerIcon aria-hidden="true" />}
-          {connectionRepairLabel(repair, title)}
+          <span className="truncate">{connectionRepairLabel(repair, title)}</span>
         </Button>
       );
     } else if (reconnect?.kind === "oauth") {
@@ -364,7 +376,9 @@ export function CatalogItemPage({
           ) : (
             <RefreshCwIcon aria-hidden="true" />
           )}
-          {missingPersonalAccount ? `Connect ${title}` : "Reconnect"}
+          <span className="truncate">
+            {missingPersonalAccount ? `Connect ${title}` : "Reconnect"}
+          </span>
         </Button>
       );
     } else if (reconnect?.kind === "api_key" && !reconnecting) {
@@ -424,7 +438,7 @@ export function CatalogItemPage({
   } else if (signInFlow) {
     primary = (
       <Button type="button" size="sm" className={buttonClass} onClick={onConnectAccount}>
-        {`Connect ${title}`}
+        <span className="truncate">{`Connect ${title}`}</span>
       </Button>
     );
   } else if (plan.mode === "oauth") {
@@ -437,7 +451,7 @@ export function CatalogItemPage({
         onClick={() => onAction({ type: "oauth", item, ownership })}
       >
         {busy ? spinner : null}
-        {`Connect ${title}`}
+        <span className="truncate">{`Connect ${title}`}</span>
       </Button>
     );
   } else if (plan.mode === "enable" && item.kind === "mcp") {
@@ -451,7 +465,7 @@ export function CatalogItemPage({
         onClick={() => onAction({ type: "enable", item })}
       >
         {busy ? spinner : null}
-        {`Connect ${title}`}
+        <span className="truncate">{`Connect ${title}`}</span>
       </Button>
     );
   }
@@ -665,7 +679,7 @@ export function CatalogItemPage({
           title={`Connect ${title}`}
           description="Use a key for your own account or a service account. It is stored encrypted."
         >
-          <div className="grid max-w-md gap-5">
+          <div className="grid max-w-md grid-cols-[minmax(0,1fr)] gap-5">
             {ownershipChoice}
             <CredentialForm
               fields={plan.fields}
@@ -793,6 +807,9 @@ export function CatalogItemPage({
           <p className="mt-4 mb-0 text-xs leading-4.5 text-fg-muted">
             Skills add instructions only. They never get credentials or connect accounts.
             {!canManageSkills ? " Only workspace admins can install or remove skills." : ""}
+            {canManageSkills && organizationUpdateLocked && item.metadata.updateAvailable === true
+              ? ` ${ORGANIZATION_SKILL_UPDATE_NOTICE}`
+              : ""}
           </p>
         ) : null}
         {item.surfaceType === "codex_apps" ? (

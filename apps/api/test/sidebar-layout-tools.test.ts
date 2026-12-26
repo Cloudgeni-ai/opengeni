@@ -5,7 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { AccessGrant } from "@opengeni/contracts";
 import type { ApiRouteDeps } from "@opengeni/core";
 
-import { registerSidebarLayoutTools } from "../src/mcp/sidebar-layout-tools";
+import { registerSidebarLayoutTools, withoutAppState } from "../src/mcp/sidebar-layout-tools";
 
 const grant: AccessGrant = {
   accountId: crypto.randomUUID(),
@@ -49,5 +49,17 @@ describe("sidebar layout tools", () => {
       arguments: { scope: "personal", changes: [{ op: "options", appsPlacement: "drawer" }] },
     });
     expect(refused.isError).toBe(true);
+  });
+
+  test("agents get the layout without the menus' list of app pins", () => {
+    const layout = {
+      items: [],
+      hidden: [],
+      personal: { available: true, revision: 0, customized: false },
+      workspace: { revision: 0, canEdit: false },
+    };
+    expect(
+      withoutAppState({ ...layout, apps: [{ appId: crypto.randomUUID(), pinned: true }] }),
+    ).toEqual(layout);
   });
 });

@@ -173,7 +173,7 @@ export function RigDetailRoute({
         <LoadFailure
           title="Couldn't load this sandbox environment"
           error={rig.error}
-          onRetry={() => void refreshAll()}
+          onRetry={() => refreshAll()}
         />
       </DetailPage>,
     );
@@ -440,7 +440,7 @@ export function RigDetailRoute({
                   <LoadFailure
                     title="Couldn't load versions"
                     error={versions.error}
-                    onRetry={() => void versions.refresh()}
+                    onRetry={() => versions.refresh()}
                   />
                 ) : (
                   <RigVersionsTimeline
@@ -467,7 +467,7 @@ export function RigDetailRoute({
                   <LoadFailure
                     title="Couldn't load changes"
                     error={changes.error}
-                    onRetry={() => void changes.refresh()}
+                    onRetry={() => changes.refresh()}
                   />
                 ) : (
                   <RigChangesQueue

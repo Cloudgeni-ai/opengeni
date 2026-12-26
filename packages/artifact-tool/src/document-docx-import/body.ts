@@ -30,7 +30,7 @@ import {
   rejectUnsupportedContent,
   unsupportedElement,
 } from "./unsupported";
-import { stripUndefined, twipsToPt } from "./values";
+import { hasRunFormatting, stripUndefined, twipsToPt } from "./values";
 import {
   type XmlElement,
   assertUniqueChildNames,
@@ -120,6 +120,7 @@ function parseParagraph(element: XmlElement, context: ParseContext): ImportedPar
     if (run.kind === "run") {
       textOffset += run.text.length;
       consumeText(context.budget, run.text.length);
+      if (run.text.includes("\t")) context.budget.hasTabCharacter = true;
     }
   };
   const parseChildren = (parent: XmlElement, change?: ChangeMetadata): void => {
@@ -127,7 +128,7 @@ function parseParagraph(element: XmlElement, context: ParseContext): ImportedPar
       if (child.localName === "pPr") continue;
       if (child.localName === "r") {
         const paragraphOffset = textOffset;
-        const parsed = parseRun(child, change, (commentId, runOffset) => {
+        const parsed = parseRun(child, context, change, (commentId, runOffset) => {
           paragraph.commentAnchors.push({
             commentId,
             kind: "reference",
@@ -233,13 +234,14 @@ type ChangeMetadata = {
 
 function parseRun(
   element: XmlElement,
+  context: ParseContext,
   change?: ChangeMetadata,
   onCommentReference?: (commentId: string, textOffset: number) => void,
 ): ImportedInline[] {
   const properties = singletonChild(element, "rPr", "run");
   const styleId = valueOf(firstChild(properties, "rStyle"));
-  const style = parseRunProperties(properties);
-  const styled = styleId !== undefined || Object.keys(style).length > 0;
+  const style = parseRunProperties(properties, context.theme);
+  const styled = styleId !== undefined || hasRunFormatting(style);
   const inlines: ImportedInline[] = [];
   let text = "";
   let emittedTextLength = 0;

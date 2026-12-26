@@ -6,6 +6,8 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     ignore:
       # changesets/action v2 needs @changesets/cli v3 and renames its inputs, so it
       # moves together with the CLI upgrade rather than in the weekly bump.
@@ -18,17 +20,208 @@ updates:
           - "*"
 
   # JavaScript dependencies (Bun workspaces and the separately locked Expo app).
-  # Minor and patch releases arrive as one weekly PR per lockfile; security fixes
-  # are grouped the same way. Majors stay separate so each can be reviewed on its own.
+  # Minor and patch releases arrive as one weekly PR per lockfile, which is the only
+  # one to merge as it is.
+  # bun-held lists packages that need their own upgrade work: sign-in, sandbox
+  # providers, visible UI and others, and packages with a newer major we haven't taken.
+  # It must hold every direct dependency that the root package.json patches or pins in
+  # `overrides`, because a new version of those drops our patch or isn't what gets
+  # installed. Its PR is a reminder and is never queued as a whole: upgrade a package
+  # in its own PR, then remove it from bun-held if it no longer needs that.
+  # Any other major opens its own PR. Take it, or move the package to bun-held, so
+  # open majors don't use up the limit.
+  # Don't add another group with a "*" pattern: while one group's PR is open,
+  # Dependabot skips every package that group matches, so the two block each other.
+  # The root entry must exclude apps/mobile: Dependabot ignores the
+  # "!apps/mobile" workspace pattern, then fails to find the app in the root
+  # bun.lock. The app has its own entry so the exclusion applies only to the root.
+  # Expo and React Native majors are ignored: they must move together in an Expo SDK
+  # upgrade. Each SDK pins its own minor of the packages with a minor rule, so for
+  # those a minor is such an upgrade too.
+  # The app gets no React or React Native updates at all, because its SDK pins most
+  # of them to one exact version. When an update moves expo, run
+  # `bunx expo install --check` in apps/mobile to see if a pin moved too. It always
+  # lists react-native-keyboard-controller and typescript, which already differ.
+  # react-native-webrtc and react-native-markdown-display are outside the SDK, so
+  # check them by hand. Ignore by update type only, which never holds back
+  # security fixes.
+  # Version updates wait until a direct dependency's release is 7 days old. Packages it
+  # brings in can be newer, and security updates don't wait.
+  # The number of open version PRs is limited, and each lockfile runs on its own
+  # weekend night, so the updates don't take CI runners from the merge queue.
   # Transitive pins live in each package.json `overrides`; keep them at or above
   # the fixed versions when a group updates their parents.
   - package-ecosystem: bun
-    directories:
-      - "/"
-      - "/apps/mobile"
+    directory: "/"
+    exclude-paths:
+      - "apps/mobile/**"
     schedule:
       interval: weekly
-    open-pull-requests-limit: 10
+      day: sunday
+      time: "03:00"
+      timezone: Europe/Oslo
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "expo"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "expo-*"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "@expo/*"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "react-native"
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+      - dependency-name: "react-native-*"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "react-native-reanimated"
+        update-types:
+          - version-update:semver-minor
+      - dependency-name: "react-native-worklets"
+        update-types:
+          - version-update:semver-minor
+      - dependency-name: "@react-native/*"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "@react-native-*/*"
+        update-types:
+          - version-update:semver-major
+    groups:
+      bun-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+      # Before bun-held, so it gets a place first when few are left.
+      bun-minor-and-patch:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+      bun-held:
+        applies-to: version-updates
+        patterns:
+          - "@aws-sdk/*"
+          - "@axe-core/playwright"
+          - "@azure/*"
+          - "@bufbuild/protobuf"
+          - "@changesets/cli"
+          - "@codemirror/view"
+          - "@daytonaio/sdk"
+          - "@fontsource-variable/*"
+          - "@fontsource/*"
+          - "@google-cloud/storage"
+          - "@grpc/grpc-js"
+          - "@happy-dom/*"
+          - "@keeper-security/secrets-manager-core"
+          - "@llamaindex/liteparse"
+          - "@microsoft/teams.apps"
+          - "@modelcontextprotocol/*"
+          - "@noble/hashes"
+          - "@openai/agents*"
+          - "@pierre/diffs"
+          - "@react-native/*"
+          - "@runloop/api-client"
+          - "@simplewebauthn/*"
+          - "@tailwindcss/*"
+          - "@tanstack/*"
+          - "@temporalio/*"
+          - "@trycua/cua-driver"
+          - "@types/node"
+          - "@types/react"
+          - "@types/react-dom"
+          - "better-auth"
+          - "docx"
+          - "drizzle-orm"
+          - "e2b"
+          - "electron"
+          - "electron-builder"
+          - "electron-updater"
+          - "expo-modules-core"
+          - "graphql"
+          - "happy-dom"
+          - "hermes-parser"
+          - "hono"
+          - "jose"
+          - "js-yaml"
+          - "katex"
+          - "kysely"
+          - "lucide*"
+          - "metro*"
+          - "miniflare"
+          - "modal"
+          - "motion"
+          - "nodemailer"
+          - "openai"
+          - "oxc-parser"
+          - "pdfjs-dist"
+          - "pg-boss"
+          - "playwright"
+          - "postal-mime"
+          - "postcss-selector-parser"
+          - "postgres"
+          - "posthog-js"
+          - "protobufjs"
+          - "radix-ui"
+          - "react"
+          - "react-dom"
+          - "react-native-*"
+          - "react-resizable-panels"
+          - "saxes"
+          - "stripe"
+          - "tailwind-merge"
+          - "tailwindcss"
+          - "thinking-orbs"
+          - "ts-proto"
+          - "tsrs"
+          - "tsup"
+          - "undici"
+          - "virtua"
+          - "vite"
+          - "ws"
+          - "zod"
+
+  - package-ecosystem: bun
+    directory: "/apps/mobile"
+    schedule:
+      interval: weekly
+      day: saturday
+      time: "03:00"
+      timezone: Europe/Oslo
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "expo"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "expo-*"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "@expo/*"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "react*"
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch
+      - dependency-name: "@react-native*"
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch
+      - dependency-name: "@types/react*"
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
     groups:
       bun-security:
         applies-to: security-updates
@@ -41,6 +234,13 @@ updates:
         update-types:
           - minor
           - patch
+
+  # The Rust version of compute/. rust-toolchain.toml is its only source, so the
+  # pull request moves local builds, Compute CI and releases together.
+  - package-ecosystem: rust-toolchain
+    directory: "/compute"
+    schedule:
+      interval: weekly
 
   # Rust workspaces. agent/vendor/async-nats is a patched vendored crate
   # (agent/vendor/async-nats/OPENGENI-PATCH.md) and is updated by hand.

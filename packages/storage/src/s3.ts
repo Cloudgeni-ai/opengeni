@@ -28,20 +28,22 @@ import {
   parseContentLength,
 } from "./object-values";
 import { s3Sdk } from "./provider-sdks";
+import { discardResponseBody } from "@opengeni/network/stalled-read";
 import {
   S3MetadataProbeError,
   S3_METADATA_PROBE_PREFIX,
   S3_METADATA_PROBE_RETRY_MS,
   S3_METADATA_PROBE_TIMEOUT_MS,
   S3_SHA256_METADATA_HEADER,
-  discardResponseBody,
   probeErrorSummary,
   s3MetadataProbes,
 } from "./s3-metadata-probe";
+import { OBJECT_READ_STALL_MS, type ObjectRead, failWhenObjectReadStalls } from "./stalled-read";
 
 export function createS3CompatibleObjectStorage(
   settings: ObjectStorageSettings,
   multipart: ResolvedMultipartOptions,
+  readStallMs: number = OBJECT_READ_STALL_MS,
 ): ObjectStorage | null {
   if (
     settings.objectStorageBackend === "s3-compatible" &&
@@ -94,6 +96,11 @@ export function createS3CompatibleObjectStorage(
         endpoint: settings.objectStorageInternalEndpoint,
       })
     : presignClient;
+  // The SDK never gives up on a store that stops answering, so every read
+  // stops once nothing has arrived for a while. A slow read that still moves
+  // may take as long as it needs.
+  const reading = <T>(work: (read: ObjectRead) => Promise<T>): Promise<T> =>
+    failWhenObjectReadStalls(readStallMs, work);
   // Where a presigned PUT carries its checksum. By default the presigner puts
   // x-amz-meta-* in the URL query, so the uploader sends only content-type:
   // every uploader and bucket CORS rule in the field works that way, and AWS
@@ -237,8 +244,10 @@ export function createS3CompatibleObjectStorage(
   };
   const s3ObjectSize = async (key: string): Promise<number | null> => {
     try {
-      const head = await requestClient.send(
-        new HeadObjectCommand({ Bucket: bucketName, Key: key }),
+      const head = await reading((read) =>
+        requestClient.send(new HeadObjectCommand({ Bucket: bucketName, Key: key }), {
+          abortSignal: read.signal,
+        }),
       );
       return parseContentLength(head.ContentLength) ?? null;
     } catch (error) {
@@ -253,13 +262,16 @@ export function createS3CompatibleObjectStorage(
     const parts: { partNumber: number; sizeBytes: number; etag: string }[] = [];
     let marker: string | undefined;
     for (;;) {
-      const page = await requestClient.send(
-        new ListPartsCommand({
-          Bucket: bucketName,
-          Key: key,
-          UploadId: uploadId,
-          ...(marker ? { PartNumberMarker: marker } : {}),
-        }),
+      const page = await reading((read) =>
+        requestClient.send(
+          new ListPartsCommand({
+            Bucket: bucketName,
+            Key: key,
+            UploadId: uploadId,
+            ...(marker ? { PartNumberMarker: marker } : {}),
+          }),
+          { abortSignal: read.signal },
+        ),
       );
       for (const part of page.Parts ?? []) {
         const sizeBytes = parseContentLength(part.Size);
@@ -377,6 +389,9 @@ export function createS3CompatibleObjectStorage(
       for await (const part of fixedSizeParts(args.chunks, plan.partSizeBytes, args.byteSize)) {
         if (inFlight) await inFlight;
         inFlight = send(partNumber, part);
+        // Awaited above or after the loop; until then the source may still be
+        // producing, or fail first, and the part's failure must stay handled.
+        inFlight.catch(() => undefined);
         partNumber += 1;
       }
       if (inFlight) await inFlight;
@@ -592,11 +607,14 @@ export function createS3CompatibleObjectStorage(
       }
     },
     async headFile(file) {
-      const head = await requestClient.send(
-        new HeadObjectCommand({
-          Bucket: file.bucket,
-          Key: file.objectKey,
-        }),
+      const head = await reading((read) =>
+        requestClient.send(
+          new HeadObjectCommand({
+            Bucket: file.bucket,
+            Key: file.objectKey,
+          }),
+          { abortSignal: read.signal },
+        ),
       );
       return objectHead({
         contentLength: head.ContentLength,
@@ -607,11 +625,14 @@ export function createS3CompatibleObjectStorage(
     },
     async fileExists(file) {
       try {
-        await requestClient.send(
-          new HeadObjectCommand({
-            Bucket: file.bucket,
-            Key: file.objectKey,
-          }),
+        await reading((read) =>
+          requestClient.send(
+            new HeadObjectCommand({
+              Bucket: file.bucket,
+              Key: file.objectKey,
+            }),
+            { abortSignal: read.signal },
+          ),
         );
         return true;
       } catch (error) {
@@ -620,25 +641,31 @@ export function createS3CompatibleObjectStorage(
       }
     },
     async getFileBytes(file) {
-      const result = await requestClient.send(
-        new GetObjectCommand({
-          Bucket: file.bucket,
-          Key: file.objectKey,
-        }),
-      );
-      return await s3BodyToBytes(result.Body, file.objectKey);
-    },
-    async getFileRange(file, range) {
-      const length = assertFileByteRange(file, range);
-      try {
+      return await reading(async (read) => {
         const result = await requestClient.send(
           new GetObjectCommand({
             Bucket: file.bucket,
             Key: file.objectKey,
-            Range: `bytes=${range.start}-${range.end}`,
           }),
+          { abortSignal: read.signal },
         );
-        return await s3BodyToBoundedBytes(result.Body, file.objectKey, length);
+        return await s3BodyToBytes(result.Body, file.objectKey, read);
+      });
+    },
+    async getFileRange(file, range) {
+      const length = assertFileByteRange(file, range);
+      try {
+        return await reading(async (read) => {
+          const result = await requestClient.send(
+            new GetObjectCommand({
+              Bucket: file.bucket,
+              Key: file.objectKey,
+              Range: `bytes=${range.start}-${range.end}`,
+            }),
+            { abortSignal: read.signal },
+          );
+          return await s3BodyToBoundedBytes(result.Body, file.objectKey, length, read);
+        });
       } catch (error) {
         if (isS3NotFound(error)) return null;
         throw error;
@@ -646,8 +673,11 @@ export function createS3CompatibleObjectStorage(
     },
     async headObject(key) {
       try {
-        const head = await requestClient.send(
-          new HeadObjectCommand({ Bucket: settings.objectStorageBucket, Key: key }),
+        const head = await reading((read) =>
+          requestClient.send(
+            new HeadObjectCommand({ Bucket: settings.objectStorageBucket, Key: key }),
+            { abortSignal: read.signal },
+          ),
         );
         return objectHead({
           contentLength: head.ContentLength,
@@ -663,19 +693,22 @@ export function createS3CompatibleObjectStorage(
     async getObjectRange(args) {
       const length = assertRawObjectByteRange(args.key, args.start, args.endInclusive);
       try {
-        const result = await requestClient.send(
-          new GetObjectCommand({
-            Bucket: settings.objectStorageBucket,
-            Key: args.key,
-            Range: `bytes=${args.start}-${args.endInclusive}`,
-            IfMatch: args.expectedVersionToken,
-          }),
-        );
-        if (!result.ETag || result.ETag !== args.expectedVersionToken) return null;
-        return {
-          bytes: await s3BodyToBoundedBytes(result.Body, args.key, length),
-          versionToken: result.ETag,
-        };
+        return await reading(async (read) => {
+          const result = await requestClient.send(
+            new GetObjectCommand({
+              Bucket: settings.objectStorageBucket,
+              Key: args.key,
+              Range: `bytes=${args.start}-${args.endInclusive}`,
+              IfMatch: args.expectedVersionToken,
+            }),
+            { abortSignal: read.signal },
+          );
+          if (!result.ETag || result.ETag !== args.expectedVersionToken) return null;
+          return {
+            bytes: await s3BodyToBoundedBytes(result.Body, args.key, length, read),
+            versionToken: result.ETag,
+          };
+        });
       } catch (error) {
         if (isS3NotFound(error) || isS3VersionMismatch(error)) return null;
         throw error;
@@ -684,11 +717,14 @@ export function createS3CompatibleObjectStorage(
     async getObjectBytes(key) {
       let result: GetObjectCommandOutput;
       try {
-        result = await requestClient.send(
-          new GetObjectCommand({
-            Bucket: settings.objectStorageBucket,
-            Key: key,
-          }),
+        result = await reading((read) =>
+          requestClient.send(
+            new GetObjectCommand({
+              Bucket: settings.objectStorageBucket,
+              Key: key,
+            }),
+            { abortSignal: read.signal },
+          ),
         );
       } catch (error) {
         if (isS3NotFound(error)) {
@@ -697,7 +733,7 @@ export function createS3CompatibleObjectStorage(
         throw error;
       }
       const bytes = await completeObjectBody(key, result.ContentLength, () =>
-        s3BodyToBytes(result.Body, key),
+        reading((read) => s3BodyToBytes(result.Body, key, read)),
       );
       return { bytes, ...(result.ContentType ? { contentType: result.ContentType } : {}) };
     },
@@ -711,13 +747,16 @@ export function createS3CompatibleObjectStorage(
       );
     },
     async listObjects(args) {
-      const response = await requestClient.send(
-        new ListObjectsV2Command({
-          Bucket: settings.objectStorageBucket,
-          Prefix: args.prefix,
-          MaxKeys: listingPageSize(args.pageSize),
-          ...(args.continuationToken ? { ContinuationToken: args.continuationToken } : {}),
-        }),
+      const response = await reading((read) =>
+        requestClient.send(
+          new ListObjectsV2Command({
+            Bucket: settings.objectStorageBucket,
+            Prefix: args.prefix,
+            MaxKeys: listingPageSize(args.pageSize),
+            ...(args.continuationToken ? { ContinuationToken: args.continuationToken } : {}),
+          }),
+          { abortSignal: read.signal },
+        ),
       );
       const objects: ListedObject[] = [];
       for (const entry of response.Contents ?? []) {
@@ -736,32 +775,46 @@ export function createS3CompatibleObjectStorage(
   };
 }
 
-async function s3BodyToBytes(body: unknown, objectKey: string): Promise<Uint8Array> {
+async function s3BodyToBytes(
+  body: unknown,
+  objectKey: string,
+  read: ObjectRead,
+): Promise<Uint8Array> {
   if (!body) {
     throw new Error(`Object body is empty: ${objectKey}`);
   }
-  const withTransform = body as { transformToByteArray?: () => Promise<Uint8Array> };
-  if (typeof withTransform.transformToByteArray === "function") {
-    return await withTransform.transformToByteArray();
+  // Chunk by chunk, so a read that still moves is told from a stalled one.
+  if (typeof body === "object" && Symbol.asyncIterator in body) {
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for await (const chunk of read.follow(body as AsyncIterable<Uint8Array | string>)) {
+      const normalized = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+      size += normalized.byteLength;
+      chunks.push(normalized);
+    }
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return bytes;
   }
-  const chunks: Uint8Array[] = [];
-  for await (const chunk of body as AsyncIterable<Uint8Array | Buffer | string>) {
-    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
-  }
-  return Buffer.concat(chunks);
+  return await (body as { transformToByteArray(): Promise<Uint8Array> }).transformToByteArray();
 }
 
 async function s3BodyToBoundedBytes(
   body: unknown,
   objectKey: string,
   expectedBytes: number,
+  read: ObjectRead,
 ): Promise<Uint8Array> {
   if (!body) {
     throw new Error(`Object body is empty: ${objectKey}`);
   }
   const chunks: Uint8Array[] = [];
   let bytes = 0;
-  for await (const chunk of body as AsyncIterable<Uint8Array | Buffer | string>) {
+  for await (const chunk of read.follow(body as AsyncIterable<Uint8Array | string>)) {
     const normalized = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
     bytes += normalized.byteLength;
     if (bytes > expectedBytes) {

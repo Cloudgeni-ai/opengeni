@@ -52,6 +52,14 @@ export {
 export type { ConnectAttemptHints, ConnectWindowHost } from "./connect-window-host";
 export type { ConnectView } from "./hooks/use-connect";
 export type { ConnectAttempt, ConnectController, ConnectNavigation } from "@opengeni/connect";
+export { ConnectPopupClosedError, findConnectRecoveryAccount } from "@opengeni/connect";
+export { findConnectRecoveryTarget } from "./app/lib/connect-recovery-account";
+export {
+  ConnectionStepUpNotFinishedError,
+  moreAccessFailure,
+  stepUpFromCard,
+  type CardStepUpOutcome,
+} from "./app/lib/connection-step-up";
 export { useConnect } from "./hooks/use-connect";
 export { connectionCardSubtitle, showsMcpServerLabel } from "./components/mcp-server-label";
 export {
@@ -60,6 +68,28 @@ export {
   providerLabel,
   type AuthNeededPresentation,
 } from "./auth-needed-presentation";
+
+export { sessionAuthRecommendation } from "./session-auth-recommendation";
+
+/**
+ * Whether an auth notice is about an account or connection that may be signed
+ * in to again from the chat. `sessionAuthRecommendation` then finds its
+ * connector in the workspace's catalog, so a caller has to read that first.
+ */
+export function isInChatReconnect(item: AuthNeededItem): boolean {
+  return (
+    !item.capability &&
+    !item.setupRequest &&
+    item.authoritySource !== "host" &&
+    item.reason !== "unsupported_auth" &&
+    item.reason !== "resource_scope_unavailable" &&
+    item.reason !== "account_scope_fixed" &&
+    // Signing in again gives an automation no access to a person's account.
+    item.reason !== "personal_authority_unavailable" &&
+    // A connected account that needs more access is asked to allow it instead.
+    !(item.reason === "insufficient_scope" && item.connectionId)
+  );
+}
 
 /** Whether the chat shows a request this person might finish in the chat. */
 export function isInChatConnectRequest(item: AuthNeededItem): boolean {

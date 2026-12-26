@@ -133,13 +133,46 @@ export type ToolGatewayCall = {
 
 export type ToolGatewayCallSettlement =
   | { outcome: "completed"; result: ToolGatewayResultValue }
-  | { outcome: "failed"; error: unknown };
+  | {
+      outcome: "failed";
+      error: unknown;
+      /** The executor was never called, so nothing reached the provider. */
+      notStarted?: true;
+    };
+
+/**
+ * A person's own version of an approved call, read from the durable approval
+ * at the side-effect boundary. The call, its digests and its journal keep the
+ * arguments the agent wrote; only the executor receives this version.
+ */
+export type ToolGatewayApprovedArguments = {
+  /** The strings whose references may be looked up, resolved like a call's own arguments. */
+  resolve: Record<string, unknown>;
+  /** The arguments that run. What the person typed is added here, so it is never looked up. */
+  assemble: (resolved: Record<string, unknown>) => Record<string, unknown>;
+};
 
 export type PreparedToolGatewayCallLifecycle = {
   /** Exact durable review created by a trusted policy adapter. */
   waitingForApproval?: { requestId: string; actionFingerprint: string };
-  /** Cross the side-effect boundary immediately before the executor closure. */
-  begin?: () => Promise<void> | void;
+  /**
+   * The version to run when the person changed the call they approved. Read
+   * before anything is resolved, so nothing only the replaced version refers
+   * to is looked up.
+   */
+  approvedArguments?: () =>
+    | Promise<ToolGatewayApprovedArguments | undefined>
+    | ToolGatewayApprovedArguments
+    | undefined;
+  /**
+   * Cross the side-effect boundary immediately before the executor closure.
+   * Returns the approved version too: it runs even when `approvedArguments`
+   * did not know of it.
+   */
+  begin?: () =>
+    | Promise<{ approvedArguments: ToolGatewayApprovedArguments } | void>
+    | { approvedArguments: ToolGatewayApprovedArguments }
+    | void;
   /** Settle the side-effect lifecycle after a returned result or thrown failure. */
   complete?: (settlement: ToolGatewayCallSettlement) => Promise<void> | void;
 };
@@ -388,15 +421,28 @@ export class ToolGateway {
             if (lifecycle?.waitingForApproval) throw new ToolGatewayApprovalRequiredError();
             // Resolution failures behave like a refused begin: nothing crossed
             // the side-effect boundary, so no lifecycle settlement is recorded.
-            const executeArguments = this.resolveArguments
-              ? await this.resolveArguments({
-                  call,
-                  entry: definition.entry,
-                  arguments: structuredClone(callArguments),
-                  context,
-                })
-              : callArguments;
-            await measureMcpPhase("lifecycle_begin", () => lifecycle?.begin?.());
+            const resolve = async (args: Record<string, unknown>) =>
+              this.resolveArguments
+                ? await this.resolveArguments({
+                    call,
+                    entry: definition.entry,
+                    arguments: structuredClone(args),
+                    context,
+                  })
+                : args;
+            const assemble = async (approved: ToolGatewayApprovedArguments) =>
+              approved.assemble(await resolve(approved.resolve));
+            const known = await lifecycle?.approvedArguments?.();
+            let executeArguments = known ? await assemble(known) : await resolve(callArguments);
+            const begun = await measureMcpPhase("lifecycle_begin", () => lifecycle?.begin?.());
+            if (begun && !known) {
+              try {
+                executeArguments = await assemble(begun.approvedArguments);
+              } catch (error) {
+                await lifecycle?.complete?.({ outcome: "failed", error, notStarted: true });
+                throw error;
+              }
+            }
             let result: ToolGatewayResultValue;
             try {
               result = ToolGatewayResult.parse(
@@ -1227,6 +1273,14 @@ export {
   perCatalogEntry,
   withKnownCatalogEntries,
 } from "./known-entries";
+export {
+  type KnownJsonText,
+  isSharedJson,
+  jsonTextBytes,
+  knownJsonText,
+  sharedJson,
+  sharedJsonFrom,
+} from "./shared-json";
 export * from "./declarations";
 export * from "./errors";
 export * from "./input-issues";

@@ -1,4 +1,4 @@
-import type { SubscriptionQuotaBlock } from "./quota";
+import type { QuotaLimitsCleared, SubscriptionQuotaBlock } from "./quota";
 import type { ModelId, ModelTier, ProviderId, SubscriptionQuota } from "./types";
 
 /**
@@ -234,6 +234,21 @@ export interface SubscriptionCoreAdapter<Credential = unknown> {
    */
   usageReadEndsClaimedBlock?(response: unknown): (block: SubscriptionQuotaBlock) => boolean;
   /**
+   * When one `fetchUsage` response was requested. A reading requested before
+   * the provider cleared limits (`quotaLimitsClearedAt`) describes the state
+   * before that, however late it arrives, and is not merged. Absent or null:
+   * unknown, so the reading is merged by when it was received.
+   */
+  usageReadRequestedAt?(response: unknown): number | null;
+  /**
+   * For a reading made right after a limit reset claim reached the provider: the
+   * limits the provider itself says are not spent, as of the request. Used
+   * only then (`afterLimitReset`), because an answer may leave a cleared
+   * window out, which says nothing in an ordinary reading. Null: it says
+   * nothing about them.
+   */
+  usageReadLimitsCleared?(response: unknown): QuotaLimitsCleared | null;
+  /**
    * The provider's usage-endpoint readings are complete: each reports every
    * window that limits the connection, so a stored exhausted window that a
    * newer reading omits has ended and is dropped. Absent or false: a
@@ -275,14 +290,42 @@ export type CredentialRefresher<Credential> = {
   readonly windowMs: number;
   /** Refresh after this long when the expiry is unknown. */
   readonly fallbackMs: number;
-  /** Call the provider and return the rotated credential. */
-  rotate(credential: Credential): Promise<RotatedCredential<Credential>>;
+  /**
+   * Call the provider and return the rotated credential. Every request goes
+   * through `fetchWithinRotation(send, call)`.
+   */
+  rotate(credential: Credential, call?: RotationCall): Promise<RotatedCredential<Credential>>;
   /**
    * The needs-relogin message when `error` is a permanent refusal of the
    * credential (revoked or expired refresh token), else null.
    */
   reloginMessage(error: unknown): string | null;
 };
+
+/** The limits of the refresh lease a rotation runs under. */
+export type RotationCall = {
+  /** Aborts at the lease's deadline: after it, another process may send the same token. */
+  signal: AbortSignal;
+  /** Throws once that deadline has passed, also if the process was frozen meanwhile. */
+  beforeSend: () => void;
+};
+
+/**
+ * `send` that keeps to the rotation's deadline: checked right before each
+ * request, so a process that was frozen never sends a token another one may
+ * have rotated, and a request under way ends with it.
+ */
+export function fetchWithinRotation<Url, Fetched>(
+  send: (url: Url, init: RequestInit) => Promise<Fetched>,
+  call: RotationCall | undefined,
+): (url: Url, init?: RequestInit) => Promise<Fetched> {
+  return async (url, init = {}) => {
+    if (!call) return await send(url, init);
+    call.beforeSend();
+    const signal = init.signal ? AbortSignal.any([init.signal, call.signal]) : call.signal;
+    return await send(url, { ...init, signal });
+  };
+}
 
 export type RotatedCredential<Credential> = {
   credential: Credential;

@@ -1,7 +1,22 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 
-import { createAgent, createDb, createRig, createWorkspace, type DbClient } from "../src";
+import {
+  connectSubscriptionCoreAntigravityConnection,
+  createAgent,
+  createDb,
+  createRig,
+  createWorkspace,
+  decidePendingPersonalInstruction,
+  getPersonalInstructions,
+  getWorkspaceTeamsInstallation,
+  installTeamsBot,
+  linkTeamsActor,
+  ownPrivateSubject,
+  savePersonalInstructions,
+  undoPersonalInstructionChange,
+  type DbClient,
+} from "../src";
 import {
   resolveAppActionTargets,
   savedAppActionApprovalCard,
@@ -952,6 +967,209 @@ test("documents follow the document routes' authority, wherever they were added"
   expect((await named(mine))?.name).toBe("My notes");
   expect((await named(theirs))?.name).toBeUndefined();
   expect((await named(elsewhere))?.name).toBeUndefined();
+});
+
+test("a file is named only to someone who can see it", async () => {
+  if (!client) return;
+  const org = await organization("Cloudgeni");
+  const [person, colleague, outsider] = [
+    await member(org.accountId, org.workspaceId, "member", ["files:read"]),
+    await member(org.accountId, org.workspaceId, "admin", ["workspace:admin"]),
+    await member(org.accountId, org.workspaceId, "member", ["workspace:read"]),
+  ];
+  const file = async (filename: string, owner: string | null) => {
+    const id = crypto.randomUUID();
+    await shared!.admin`
+      insert into files (id, account_id, workspace_id, status, filename, safe_filename, content_type,
+        size_bytes, sha256, bucket, object_key, private_owner_subject_ids, owner_subject_id, created_at)
+      values (${id}, ${org.accountId}, ${org.workspaceId}, 'ready', ${filename}, 'file.pdf',
+        'application/pdf', 4, ${"a".repeat(64)}, 'files', ${`files/${id}`},
+        ${owner ? [owner] : null}, ${owner}, '2026-10-14T07:41:00Z')`;
+    return id;
+  };
+  const [everyones, own] = [await file("Q3 report.pdf", null), await file("Salary.pdf", person)];
+  // An Only me file from before owners were recorded.
+  const old = await file("Old contract.pdf", person);
+  await shared!.admin.begin(async (tx) => {
+    // Triggers keep new files from losing their owner; the old ones never had one.
+    await tx`set local session_replication_role = replica`;
+    await tx`update files set owner_subject_id = null where id = ${old}`;
+  });
+  const read = async (subjectId: string, fileId: string) =>
+    (
+      await resolveAppActionTargets(
+        client!.db,
+        { accountId: org.accountId, workspaceId: org.workspaceId, subjectId },
+        { id: "deleteFile", pathParameters: { workspaceId: org.workspaceId, fileId } },
+      )
+    ).fileId;
+  for (const subjectId of [person, colleague])
+    expect(await read(subjectId, everyones)).toMatchObject({
+      kind: "file",
+      name: "Q3 report.pdf",
+      facts: [
+        { label: "Who can see it", value: "Everyone in this workspace" },
+        { label: "Added", value: expect.stringContaining("2026") },
+      ],
+    });
+  expect(await read(person, own)).toMatchObject({
+    name: "Salary.pdf",
+    facts: [{ label: "Who can see it", value: "Only you" }, { label: "Added" }],
+  });
+  expect(await read(person, old)).toMatchObject({
+    name: "Old contract.pdf",
+    facts: [{ label: "Who can see it", value: "Only you" }, { label: "Added" }],
+  });
+  // To an administrator too, someone else's Only me file reads like a missing one.
+  for (const theirs of [own, old]) expect(await read(colleague, theirs)).toEqual({ kind: "file" });
+  expect(await read(colleague, crypto.randomUUID())).toEqual({ kind: "file" });
+  // Without files:read nothing is said about it at all.
+  expect(await read(outsider, everyones)).toBeUndefined();
+});
+
+test("a person's own Antigravity account and instruction changes are named only to them", async () => {
+  if (!client) return;
+  const org = await organization("Vera");
+  const may = ["workspace:read", "connections:write", "sessions:create"];
+  const owner = await member(org.accountId, org.workspaceId, "member", may);
+  const colleague = await member(org.accountId, org.workspaceId, "member", may);
+  const [personal] = await shared!.admin<{ id: string }[]>`
+    select personal_workspace_id as id from organization_memberships
+    where account_id = ${org.accountId} and subject_id = ${owner}`;
+  const connected = await connectSubscriptionCoreAntigravityConnection(client.db, {
+    accountId: org.accountId,
+    workspaceId: personal!.id,
+    subjectId: owner,
+    encryptionKey: new Uint8Array(32).fill(7),
+    signIn: {
+      subject: crypto.randomUUID(),
+      email: "vera@example.test",
+      plan: "standard",
+      modelIds: [],
+      tokens: {
+        accessToken: "access",
+        refreshToken: "refresh",
+        projectId: "project",
+      },
+      expiresAt: new Date(Date.now() + 3_600_000),
+    },
+  });
+  if (connected.kind !== "connected") throw new Error("account not connected");
+  const name = async (subjectId: string, id: string, ids: Record<string, string>) =>
+    await resolveAppActionTargets(
+      client!.db,
+      { ...org, subjectId },
+      { id, pathParameters: { workspaceId: org.workspaceId, ...ids } },
+    );
+  const account = { accountId: connected.id };
+  expect((await name(owner, "disconnectAntigravityAccount", account)).accountId).toMatchObject({
+    kind: "Google Antigravity account",
+    account: "vera@example.test",
+  });
+  expect(await name(colleague, "disconnectAntigravityAccount", account)).toEqual({
+    accountId: { kind: "Google Antigravity account" },
+  });
+
+  const mine = {
+    accountId: org.accountId,
+    workspaceId: org.workspaceId,
+    subjectId: ownPrivateSubject(owner),
+  };
+  await savePersonalInstructions(client.db, {
+    ...mine,
+    content: "Be brief.",
+    expectedVersion: 0,
+    source: "human",
+    status: "applied",
+  });
+  const { revision } = await savePersonalInstructions(client.db, {
+    ...mine,
+    content: "Be brief.\nAnswer in French.",
+    expectedVersion: 1,
+    source: "agent",
+    status: "pending",
+    operationId: crypto.randomUUID(),
+  });
+  const change = "POST /v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId";
+  expect(await name(owner, `${change}/dismiss`, { revisionId: revision.id })).toEqual({
+    revisionId: {
+      kind: "change",
+      name: "your personal instructions",
+      facts: [{ label: "Would have added", value: "Answer in French.", text: true }],
+    },
+  });
+  const noEffect = async (action: string, revisionId: string) =>
+    (await name(owner, `${change}/${action}`, { revisionId })).revisionId?.noEffect;
+  const current = async () => (await getPersonalInstructions(client!.db, mine)).revisionId!;
+  // The question says when the change can't be undone or dismissed.
+  const first = await current();
+  expect(await noEffect("undo", first)).toContain("only a change an agent made");
+  expect(await noEffect("undo", revision.id)).toContain("never applied");
+  expect(await noEffect("dismiss", first)).toContain("already applied");
+  await decidePendingPersonalInstruction(client.db, {
+    ...mine,
+    revisionId: revision.id,
+    decision: "apply",
+  });
+  expect(await noEffect("undo", first)).toContain("a newer change");
+  expect(await noEffect("undo", revision.id)).toBe(
+    "An agent can't undo it: you accepted it. You can undo it in the app.",
+  );
+  await undoPersonalInstructionChange(client.db, { ...mine, revisionId: revision.id });
+  expect(await noEffect("undo", revision.id)).toBe("It was already undone.");
+  // A change that applied without the person can be undone.
+  const { revision: direct } = await savePersonalInstructions(client.db, {
+    ...mine,
+    content: "Be brief.\nAnswer in German.",
+    expectedVersion: 3,
+    source: "agent",
+    status: "applied",
+    operationId: crypto.randomUUID(),
+  });
+  expect(await noEffect("undo", direct.id)).toBeUndefined();
+  expect(await name(colleague, `${change}/dismiss`, { revisionId: revision.id })).toEqual({
+    revisionId: { kind: "change" },
+  });
+});
+
+test("removing Teams says when there is nothing to remove", async () => {
+  if (!client) return;
+  const org = await organization("Teams");
+  const admin = await member(org.accountId, org.workspaceId, "member", ["workspace:admin"]);
+  const person = await member(org.accountId, org.workspaceId, "member", ["sessions:create"]);
+  const read = async (subjectId: string, what: "bot" | "link", chatWorkspaceId?: string) =>
+    await resolveAppActionTargets(
+      client!.db,
+      { ...org, workspaceId: chatWorkspaceId ?? org.workspaceId, subjectId },
+      {
+        id: `DELETE /v1/workspaces/:workspaceId/integrations/teams/${what}`,
+        pathParameters: { workspaceId: org.workspaceId },
+      },
+    );
+  const none = "No Teams bot is connected in this workspace, so nothing would change.";
+  expect(await read(admin, "bot")).toEqual({ $route: { kind: "Teams bot", noEffect: none } });
+  expect(await read(person, "link")).toEqual({ $route: { kind: "Teams account", noEffect: none } });
+  // From a chat in another workspace, the question names the workspace before "there".
+  expect((await read(admin, "bot", crypto.randomUUID())).$route?.noEffect).toBe(
+    "No Teams bot is connected there, so nothing would change.",
+  );
+  await installTeamsBot(client.db, {
+    ...org,
+    actorId: crypto.randomUUID(),
+    tenantId: crypto.randomUUID(),
+    subjectId: admin,
+    nonce: crypto.randomUUID(),
+  });
+  expect(await read(admin, "bot")).toEqual({ $route: { kind: "Teams bot" } });
+  expect((await read(person, "link")).$route?.noEffect).toContain("isn't linked in this workspace");
+  await linkTeamsActor(
+    client.db,
+    (await getWorkspaceTeamsInstallation(client.db, org.workspaceId))!,
+    { actorId: crypto.randomUUID(), subjectId: person, nonce: crypto.randomUUID() },
+  );
+  expect(await read(person, "link")).toEqual({ $route: { kind: "Teams account" } });
+  // Someone who can't remove the bot isn't told about it.
+  expect(await read(person, "bot")).toEqual({});
 });
 
 test("an integration missing from the catalog stays unresolved, and a suspended member sees nothing", async () => {

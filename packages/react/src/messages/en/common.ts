@@ -2,6 +2,8 @@
 export const commonMessages = {
   "copyButton.copied": "Copied",
   "copyButton.copy": "Copy",
+  "markdown.taskDone": "Done",
+  "markdown.taskToDo": "To do",
   "counts.agents_one": "{count} agent",
   "counts.agents_other": "{count} agents",
   "counts.annotations_one": "{count} annotation",
@@ -395,6 +397,9 @@ export const commonMessages = {
   "loadFailure.didNotLoad": "This didn't load. Check your connection, then reload.",
   "loadFailure.partDidNotLoad": "This part didn't load.",
   "loadFailure.reload": "Reload",
+  "retryButton.failedAgain": "That didn't work.",
+  "retryButton.tryAgain": "Try again",
+  "retryButton.tryingAgain": "Trying again…",
   "time.justNow": "Just now",
   "time.minutesAgo_other": "{count} min ago",
   "time.inMinutes_other": "In {count} min",

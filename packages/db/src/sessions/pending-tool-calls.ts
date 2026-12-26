@@ -1,6 +1,7 @@
 import { boundSessionEventPayloadForWrite } from "@opengeni/contracts";
 import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import * as schema from "../schema";
+import { connectorActionNeverBeganInTransaction } from "../connections/connector-actions";
 import { type Database, retryRlsPersistence, withRlsContext, withWorkspaceRls } from "../database";
 import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "../lossless-json";
 import {
@@ -411,6 +412,8 @@ export type OpenSuffixPendingToolCall = {
   modelToolOutputTruncationTokens: number | null;
   /** Private state of the MCP server question that paused this call, if any. */
   mcpInputRequest?: Record<string, unknown> | null;
+  /** A resume recorded this call's start (`startPausedToolCall`). */
+  startRecorded?: boolean;
 };
 
 function asOpenSuffixInterruptionKind(value: string | null): OpenSuffixInterruptionKind | null {
@@ -548,6 +551,7 @@ export async function listTurnOpenSuffixToolCalls(
         resultItem: row.resultItem ?? null,
         modelToolOutputTruncationTokens: row.modelToolOutputTruncationTokens,
         mcpInputRequest: row.mcpInputRequest ?? null,
+        startRecorded: row.resumeStartedAt != null,
       };
     });
   });
@@ -608,6 +612,49 @@ export async function listRecordedInteractionToolCallIds(
 }
 
 /**
+ * Record that a resume starts a paused call, before the call runs. `started`
+ * is false when an earlier attempt recorded it and left no result: that call
+ * may have taken effect, so it must not run again, unless its connector action
+ * record proves that the provider was never reached. One transaction without
+ * retries: a retry could not tell its own lost commit from an earlier start.
+ */
+export async function startPausedToolCall(
+  db: Database,
+  input: Omit<PendingSessionToolCallInput, "callType" | "callItem">,
+): Promise<{ accepted: boolean; started: boolean }> {
+  return await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) =>
+      await scopedDb.transaction(async (tx) => {
+        const fence = await lockTurnAttemptWriteFenceTx(tx, { ...input, rowProjection: "event" });
+        if (!fence.allowed) return { accepted: false, started: false };
+        const pending = schema.sessionPendingToolCalls;
+        const openCall = and(
+          eq(pending.workspaceId, input.workspaceId),
+          eq(pending.sessionId, input.sessionId),
+          eq(pending.turnId, input.turnId),
+          eq(pending.callId, input.callId),
+          isNull(pending.resultItem),
+        );
+        const updated = await tx
+          .update(pending)
+          .set({ resumeStartedAt: new Date() })
+          .where(and(openCall, isNull(pending.resumeStartedAt)))
+          .returning({ id: pending.id });
+        if (updated.length === 1) return { accepted: true, started: true };
+        const [startedEarlier] = await tx.select({ id: pending.id }).from(pending).where(openCall);
+        if (!startedEarlier) throw new Error(`Paused call ${input.callId} is no longer open`);
+        const neverBegan = await connectorActionNeverBeganInTransaction(tx as unknown as Database, {
+          ...input,
+          approvalId: input.callId,
+        });
+        return { accepted: true, started: neverBegan };
+      }),
+  );
+}
+
+/**
  * The MCP server answered a resumed call with another question: replace the
  * paused call's stored question so the next approval answers the new one. The
  * call stays open; only the attempt that resumed it may write.
@@ -635,7 +682,8 @@ export async function replacePendingToolCallMcpInputRequest(
         if (!fence.allowed) return { accepted: false };
         const updated = await tx
           .update(schema.sessionPendingToolCalls)
-          .set({ mcpInputRequest: input.mcpInputRequest })
+          // Answering the new question is a call of its own, which hasn't started.
+          .set({ mcpInputRequest: input.mcpInputRequest, resumeStartedAt: null })
           .where(
             and(
               eq(schema.sessionPendingToolCalls.workspaceId, input.workspaceId),

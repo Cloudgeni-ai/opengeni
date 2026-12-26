@@ -42,7 +42,7 @@ import {
   trailingTextRunStart,
 } from "./anthropic-messages/paused-turn";
 import { buildAnthropicRequest } from "./anthropic-messages/request";
-import { toolNames } from "./anthropic-messages/request-content";
+import { inlineImageBlocks, toolNames } from "./anthropic-messages/request-content";
 import { anthropicResponse } from "./anthropic-messages/response";
 import { requestSearchResultSources } from "./anthropic-messages/search-results";
 import { anthropicSse } from "./anthropic-messages/sse";
@@ -64,7 +64,13 @@ import {
   sentThinkingFingerprints,
   withReplayTransformations,
 } from "./anthropic-messages/thinking-replay";
-import { type Json, type Message, object, text } from "./anthropic-messages/values";
+import {
+  type Json,
+  type Message,
+  object,
+  text,
+  toolArgumentsObject,
+} from "./anthropic-messages/values";
 import { AnthropicRequestError } from "./anthropic-request-error";
 import {
   ANTHROPIC_IMAGE_MAX_ENCODED_BYTES,
@@ -76,9 +82,9 @@ import { anthropicSearchAccountScope, anthropicWebSearchQueries } from "./anthro
 import { bedrockFetch } from "./bedrock";
 import { applyClaudeCodeIdentity } from "./claude-code-identity";
 import { withClaudeModelRequest } from "./claude-subscription-usage";
-import { createModelImageSizer } from "./model-image-sizing";
+import { type SizedImage, createRequestImageSizer } from "./model-image-sizing";
 import { isModelPreempted, preemptedResponseDone } from "./model-preemption";
-import { unsuccessfulModelResponseReporter } from "./model-request-capture";
+import { unsuccessfulModelResponseReporter } from "./model-call-lifecycle";
 import { rememberRefusedOpaqueReasoning } from "./opaque-reasoning-replay";
 
 /** Native Messages transport; retries are owned by the worker, never hidden here. */
@@ -88,7 +94,7 @@ export class AnthropicMessagesModel implements Model {
   private previousRequestId: string | undefined;
   // The same bound applies from the first image onward. A growing conversation
   // must not resize its old prefix when it crosses the many-image threshold.
-  private readonly sizeImage = createModelImageSizer(2000, ANTHROPIC_IMAGE_MAX_ENCODED_BYTES);
+  private readonly sizeImages = createRequestImageSizer(2000, ANTHROPIC_IMAGE_MAX_ENCODED_BYTES);
   /** Pooled API keys Anthropic refused for lack of credits while this model ran. */
   private readonly refusedApiKeys = new Set<string>();
   /** The pooled API key each accepted response was sent with. */
@@ -163,21 +169,20 @@ export class AnthropicMessagesModel implements Model {
   }
 
   /** Project inline images only; never fetch arbitrary URLs or edit stored history. */
-  private async sizeImageBlocks(
+  private projectImageBlocks(
     blocks: Json[],
+    sized: ReadonlyMap<Json, SizedImage>,
     projection: { resized: boolean },
-    signal?: AbortSignal,
-  ): Promise<Json[]> {
+  ): Json[] {
     const result: Json[] = [];
     for (const block of blocks) {
-      signal?.throwIfAborted();
+      const image = sized.get(block);
       if (block.type === "tool_result" && Array.isArray(block.content)) {
         result.push({
           ...block,
-          content: await this.sizeImageBlocks(block.content, projection, signal),
+          content: this.projectImageBlocks(block.content, sized, projection),
         });
-      } else if (block.type === "image" && block.source?.type === "base64") {
-        const image = await this.sizeImage(block.source.data, block.source.media_type);
+      } else if (image) {
         if (image.data === block.source.data && image.mediaType === block.source.media_type) {
           result.push(block);
           continue;
@@ -235,8 +240,16 @@ export class AnthropicMessagesModel implements Model {
       ...(replay.omitThinking ? { omitThinking: replay.omitThinking } : {}),
     });
     const projection = { resized: false };
+    const images = body.messages.flatMap((message: Message) => inlineImageBlocks(message.content));
+    const sizes = await this.sizeImages(
+      images.map(({ source }: Json) => ({ data: source.data, mediaType: source.media_type })),
+      request.signal,
+    );
+    const sized = new Map<Json, SizedImage>(
+      images.map((block: Json, index: number) => [block, sizes[index]!]),
+    );
     for (const message of body.messages) {
-      message.content = await this.sizeImageBlocks(message.content, projection, request.signal);
+      message.content = this.projectImageBlocks(message.content, sized, projection);
     }
     const signedThinking = sentThinkingFingerprints(body.messages);
     request.signal?.throwIfAborted();
@@ -704,7 +717,7 @@ export class AnthropicMessagesModel implements Model {
     partial.blocks = blocks;
     let message: Json | undefined;
     let finalDelta = false;
-    let invalidToolInput = false;
+    let invalidServerToolInput = false;
     for await (const event of anthropicSse(
       response.body,
       this.provider.anthropic?.streamIdleTimeoutMs ?? 600000,
@@ -871,17 +884,16 @@ export class AnthropicMessagesModel implements Model {
           const state = blocks.get(event.index);
           if (!state || state.stopped)
             throw new AnthropicProtocolError("Invalid Claude block stop");
-          if (
-            (state.block.type === "tool_use" || state.block.type === "server_tool_use") &&
-            state.json
-          ) {
+          const { type } = state.block;
+          if ((type === "tool_use" || type === "server_tool_use") && state.json) {
+            const input = toolArgumentsObject(state.json);
+            if (input) state.block.input = input;
+            // Arguments that are no JSON object stay as Claude wrote them: the
+            // tool step answers such a call with an error, as on every provider.
+            else if (type === "tool_use") state.block.input = state.json;
             // Input cut off by the output limit is not whole JSON. The stop
             // reason that says so comes later, so message_stop decides.
-            try {
-              state.block.input = object(JSON.parse(state.json));
-            } catch {
-              invalidToolInput = true;
-            }
+            else invalidServerToolInput = true;
           }
           state.stopped = true;
           break;
@@ -926,7 +938,7 @@ export class AnthropicMessagesModel implements Model {
             .sort(([a], [b]) => a - b)
             .map(([, state]) => state.block);
           this.acceptedApiKey(response);
-          if (invalidToolInput) {
+          if (invalidServerToolInput) {
             const requestId = response.headers.get("request-id");
             throw new AnthropicProtocolError(
               message.stop_reason === "max_tokens"

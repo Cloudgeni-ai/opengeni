@@ -248,6 +248,35 @@ describe("queue surface browser acceptance", () => {
     );
   }
 
+  async function startDemo(): Promise<StartedProcess> {
+    return await startProcess(
+      [
+        "bun",
+        "run",
+        "vite",
+        "preview",
+        "demo",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        new URL(baseUrl).port,
+        "--strictPort",
+      ],
+      {
+        cwd: `${repoRoot}/packages/react`,
+        ready: demoAnswers,
+        timeoutMs: 45_000,
+      },
+    );
+  }
+
+  async function demoAnswers(): Promise<boolean> {
+    const response = await fetch(`${baseUrl}/queue.html`, {
+      signal: AbortSignal.timeout(2_000),
+    }).catch(() => null);
+    return response?.ok === true;
+  }
+
   async function newBrowserContext(
     options?: Parameters<Browser["newContext"]>[0],
   ): Promise<Awaited<ReturnType<Browser["newContext"]>>> {
@@ -272,30 +301,7 @@ describe("queue surface browser acceptance", () => {
       chromeExecutablePath =
         configuredChromium ?? (existsSync(sandboxChromium) ? sandboxChromium : undefined);
       browser = await launchChrome();
-      demo = await startProcess(
-        [
-          "bun",
-          "run",
-          "vite",
-          "preview",
-          "demo",
-          "--host",
-          "127.0.0.1",
-          "--port",
-          String(port),
-          "--strictPort",
-        ],
-        {
-          cwd: `${repoRoot}/packages/react`,
-          ready: async () =>
-            (
-              await fetch(`${baseUrl}/queue.html`, {
-                signal: AbortSignal.timeout(2_000),
-              }).catch(() => null)
-            )?.ok === true,
-          timeoutMs: 45_000,
-        },
-      );
+      demo = await startDemo();
     } catch (error) {
       await Promise.allSettled([demo?.stop(), browser?.close()]);
       throw error;
@@ -322,8 +328,17 @@ describe("queue surface browser acceptance", () => {
    * Bun test that exceeds its timeout is abandoned, not cancelled, and keeps
    * running concurrently with the tests that follow it. A repair reachable from
    * that abandoned test could swap the shared Chrome out from under a live one.
+   *
+   * A Bun test that times out also takes the demo server with it, because Bun
+   * kills the processes the file started. A server that no longer answers is
+   * started again here for the same reason. It is asked, and Chrome looked at
+   * after that: the exit of a process killed a moment ago is not known yet.
    */
   beforeEach(async () => {
+    if (!(await demoAnswers())) {
+      await demo.stop();
+      demo = await startDemo();
+    }
     if (browser?.isConnected()) return;
     browserRelaunchCount += 1;
     const dead = browser;
@@ -624,6 +639,10 @@ describe("queue surface browser acceptance", () => {
   test("Chrome exposes one useful bounded summary per duplicate-prefix prompt", async () => {
     const viewport = { width: 320, height: 800 };
     const context = await newBrowserContext({ viewport, hasTouch: true, isMobile: true });
+    // This test has hung in CI with nothing to show where. Bun's own timeout
+    // names only the test, so name the step just before it.
+    let step = "opening the page";
+    const stuck = setTimeout(() => console.error(`Still ${step} after 25 s`), 25_000);
     try {
       const page = await context.newPage();
       const diagnostics = observePageFailures(page);
@@ -631,6 +650,7 @@ describe("queue surface browser acceptance", () => {
         waitUntil: "networkidle",
       });
 
+      step = "reading the collapsed tree";
       const collapsedTree = await chromeAccessibilityTree(page);
       const collapsedControl = collapsedTree.find(
         (node) =>
@@ -643,7 +663,9 @@ describe("queue surface browser acceptance", () => {
       expect(exposedNodesContaining(collapsedTree, queuePromptFingerprint(0))).toHaveLength(1);
       expect(exposedTreeIncludes(collapsedTree, OMITTED_QUEUE_SOURCE_MARKER)).toBe(false);
 
+      step = "expanding the queue";
       await page.getByRole("button", { name: "100 queued prompts", exact: true }).click();
+      step = "reading the expanded tree";
       const expandedTree = await chromeAccessibilityTree(page);
       const summaryNodes = queueSummaryNodes(expandedTree);
       const contentSummaries = summaryNodes.map((node) =>
@@ -669,6 +691,7 @@ describe("queue surface browser acceptance", () => {
         ),
       ).toBe(false);
 
+      step = "showing the full prompt";
       await page
         .getByRole("button", {
           name: "Show full content for queued prompt 1",
@@ -676,6 +699,7 @@ describe("queue surface browser acceptance", () => {
         })
         .click();
       const exactPrompt = queueHarnessPrompt(0);
+      step = "reading the disclosed tree";
       const disclosedTree = await chromeAccessibilityTree(page);
       const disclosedRegion = disclosedTree.find(
         (node) =>
@@ -730,9 +754,12 @@ describe("queue surface browser acceptance", () => {
           ),
         },
       };
+      step = "taking the screenshot";
       await capture(page, viewport.width, "light", "disclosed");
+      step = "closing the page";
     } finally {
       await context.close();
+      clearTimeout(stuck);
     }
   }, 30_000);
 

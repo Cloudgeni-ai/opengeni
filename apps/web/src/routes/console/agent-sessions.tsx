@@ -104,7 +104,7 @@ export function AgentSessions({
             ))}
           </RowList>
           {page.moreError ? (
-            <ConsoleLoadError error={page.moreError} onRetry={() => void page.loadMore()} />
+            <ConsoleLoadError error={page.moreError} onRetry={() => page.loadMore()} />
           ) : page.nextCursor ? (
             <div>
               <Button

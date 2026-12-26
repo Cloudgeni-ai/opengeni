@@ -11,7 +11,11 @@ import {
 
 export async function runDevelopmentStack(
   repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), ".."),
-  options: { checkOnly?: boolean; checkPrerequisites?: typeof checkDevelopmentPrerequisites } = {},
+  options: {
+    checkOnly?: boolean;
+    checkPrerequisites?: typeof checkDevelopmentPrerequisites;
+    findTool?: (name: string, options: { PATH: string }) => string | null;
+  } = {},
 ): Promise<number> {
   process.chdir(repositoryRoot);
   const snapshot = readDevelopmentLaunchEnvironment(repositoryRoot);
@@ -27,6 +31,12 @@ export async function runDevelopmentStack(
   });
   if (options.checkOnly) {
     console.log("Opengeni startup prerequisites are satisfied; no services started.");
+    const findTool = options.findTool ?? Bun.which;
+    if (!findTool("rustup", { PATH: environment.PATH ?? process.env.PATH ?? "" })) {
+      console.log(
+        "Note: rustup is not installed. The first start needs it, and a C compiler, when no prebuilt document tools exist for this commit. Install it from https://rustup.rs.",
+      );
+    }
     return 0;
   }
   // Read the same project authority as the shell, before creating .env or

@@ -309,8 +309,8 @@ export {
   type RuntimeSkillIndexEntry,
   type SessionSkillActivation,
 } from "./runtime-skills";
-export { beforeModelRequest as awaitModelCallAdmission } from "./model-request-capture";
-export type { UnsuccessfulModelResponse } from "./model-request-capture";
+export { beforeModelRequest as awaitModelCallAdmission } from "./model-call-lifecycle";
+export type { UnsuccessfulModelResponse } from "./model-call-lifecycle";
 export {
   classifyModelStreamIdleTimeoutError,
   MODEL_STREAM_IDLE_TIMEOUT_ERROR_CODE,
@@ -339,19 +339,27 @@ export {
   MCP_LIFECYCLE_PHASES,
   MCP_LIFECYCLE_POLICIES,
   MCP_SERVER_ORIGINS,
+  MCP_TOOL_CALL_GROUP_RESULTS,
   MCP_TOOL_CALL_OUTCOMES,
+  MCP_TOOL_CHAT_GROUPS,
   MCP_TOOL_METRIC_EXTERNAL_LABEL,
+  MCP_TOOL_SERVER_GROUPS,
   SANDBOX_READINESS_REPLACEMENT_OUTCOMES,
   WORKSPACE_ARCHIVE_TRANSFER_PURPOSES,
   WORKSPACE_CAPTURE_SKIP_REASONS,
   isMcpToolMetricLabel,
   mcpServerOriginLabel,
+  mcpToolCallGroupResult,
+  mcpToolCallGroups,
   mcpToolMetricLabel,
   type McpLifecycleOutcome,
   type McpLifecyclePhase,
   type McpLifecyclePolicy,
   type McpServerOrigin,
+  type McpToolCallGroupResult,
+  type McpToolCallGroups,
   type McpToolCallOutcome,
+  type McpToolFailureCause,
   type RuntimeMetricsHooks,
   type SandboxReadinessReplacementOutcome,
   type WorkspaceArchiveTransferPurpose,
@@ -373,8 +381,8 @@ export {
 } from "./model-preparation-diagnostics";
 export {
   CodexSubscriptionUnavailableError,
-  INCOMPLETE_CHAT_COMPLETION_CODE,
-  IncompleteChatCompletionError,
+  INCOMPLETE_MODEL_RESPONSE_CODE,
+  IncompleteModelResponseError,
   OrganizationGatewayUnavailableError,
   OrganizationOpenRouterUnavailableError,
   OrganizationOpperUnavailableError,
@@ -531,7 +539,6 @@ export {
   type SearchRecordForm,
 } from "./hosted-search-evidence";
 export {
-  compactMcpResultCustomDataRunState,
   OPENGENI_INNER_MCP_CUSTOM_DATA_KEY,
   OPENGENI_MCP_RESULT_CUSTOM_DATA_KEY,
   mcpResultFromCustomData,
@@ -558,7 +565,6 @@ export {
   RETAINED_REPLY_TURN_FIELD,
   MODEL_ATTACHMENT_OCCURRENCE_FIELD,
   hasOpaqueProviderArtifact,
-  projectRejectedProviderArtifactsFromSerializedRunState,
   projectRejectedReasoningArtifact,
 } from "./history-sanitizer";
 export type { HistoryItem, OpenSuffixMember } from "./history-sanitizer";
@@ -567,11 +573,11 @@ export {
   OPEN_SUFFIX_MAX_JSON_BYTES,
   assertOpenSuffixResumable,
   extractOpenSuffixFromRunState,
-  extractOpenSuffixFromSerializedRunState,
   failedToolCallEventOutput,
   functionCallResultItem,
   interruptionKindForCallItem,
   invokePreparedAgentTool,
+  prepareAgentToolInvocation,
   protocolItemsFromGeneratedItems,
   type OpenSuffixInterruptionKind,
   type PreparedAgentToolResult,
@@ -591,6 +597,7 @@ export {
   PROVIDER_QUOTA_RETRY_HINT_MS,
   classifyProviderAccountRefusal,
   classifyProviderAccountRefusalError,
+  isModelWithoutProviderError,
   classifyProviderQuotaError,
   classifyProviderQuotaRefusal,
   providerMessageRetryHintMs,

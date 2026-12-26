@@ -18,6 +18,8 @@ const client =
         fetch: (input, init) => fetch(input, { ...init, credentials: "include" }),
       })
     : new MockOpenGeniClient();
+// Browser tests record what the viewer sends through this client.
+if (client instanceof MockOpenGeniClient) Object.assign(window, { demoComputerClient: client });
 const webSocketFactory =
   client instanceof MockOpenGeniClient
     ? createDemoComputerWebSocketFactory((computerSessionId, targetId) =>

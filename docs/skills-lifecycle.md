@@ -150,6 +150,52 @@ silently dropping supporting files.
 
 ## Authority and receipts
 
+### An agent's change to an organization Skill
+
+`skill_save` may edit an existing organization Skill for a person who may manage
+it: a live owner or admin of the organization, checked in the database when the
+change is saved (migration 2271). It is applied at once only when that person sent
+this turn's message themselves and gave the chat full access. Otherwise, and for
+every schedule, goal or message from another agent, it is a pending revision: the
+card in the chat and Knowledge > Review show what changes, and an owner or admin
+approves or declines it. The agent carries on meanwhile. Agent learning still
+applies: Off refuses, and Review first always waits. For anyone else nothing is
+saved, and the agent is told why.
+
+Creating, moving, restoring and removing an organization Skill stay outside
+`skill_save`.
+
+An agent that runs app actions as the person meets the same rule. The person counts
+as there when they sent the turn's message themselves in a chat they gave full
+access, or confirmed that exact action in the chat
+(`apps/api/src/http/person-present.ts`; the server marks the request, never the
+caller):
+
+- `saveWorkspaceSkill` on an existing organization Skill applies at once when they
+  confirmed it. With full access and their own message it follows Agent learning,
+  and in every other turn it is a pending revision (`learningPolicy: "review"`).
+- Creating one, restoring a version, moving one to or from the organization,
+  turning it off and changing its reach have no waiting state: without the person
+  there they are refused.
+- Installing another version of a Skill that belongs to the organization needs an
+  owner or admin of the organization (migration 2275), checked in the database for
+  the library, public sources and plugins. An agent's install follows the same rule
+  as `saveWorkspaceSkill`. The version it already has, and a Skill edited since it
+  was installed, are kept for anyone. The app offers Update only to an owner or
+  admin; `belongsToOrganization` on an installed Skill and an import preview says so.
+  While a version waits, or once it was declined, the installed list and the
+  catalog keep showing the version agents use, so Update is still offered.
+
+A person's own save in the app is unchanged. A connected agent outside Opengeni has
+no chat or turn; its uploads keep following Agent learning.
+
+An agent never approves a pending Skill, its own or another, at any scope. Its
+attempt can't call the approval, and the approve action is not offered as an app
+action. The route also refuses an agent acting as the person, and refuses it a
+restore of a revision that was only ever proposed.
+
+### Who may do what
+
 Product backends use the direct `organization-skills` API to save, edit or
 permanently remove organization Skills. Only an organization API key with
 literal `account:admin`, `workspace:read`, and all shared workspaces in scope
@@ -170,6 +216,10 @@ are returned; file bodies are fetched for the exact revision through the existin
 content API. Approval uses the same human-authorized Skill endpoint and revision
 fences as the Skills page. Deleted and settled proposals do not reappear from
 historical tool outputs. The chat does not need to enter `requires_action`.
+With decision cards on, the same proposals also stand in the stack of the person
+the agent worked for (`docs/decision-cards.md`). When an agent saves as the person
+through an app action, the actor keeps the chat's `sessionId`, so its chat and the
+stack show that proposal too.
 
 A person's save may ask to follow Agent learning (`learningPolicy: "follow"`).
 The Skill content route sends it for agents outside Opengeni acting as the
@@ -191,8 +241,8 @@ Those operations are not silently attributed to an initiating human.
 
 Agent claims must come from the live host attempt, never the tool arguments.
 The database binds account, workspace, session, active turn, active attempt,
-execution generation, state, and interruptions. Agent writes are workspace-only
-and attributed to `service:skill-attempt:<attempt id>`; no human impersonation,
+execution generation, state, and interruptions. Agent writes are
+attributed to `service:skill-attempt:<attempt id>`; no human impersonation,
 Knowledge evidence, or confidence score is involved. All workspace agents share
 the same Skill management authority; there is no per-agent or per-Skill ACL.
 

@@ -35,7 +35,11 @@ import {
 import { publishDurableSessionEvents } from "@opengeni/events";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
 import { currentActivityContext } from "./streaming";
-import { deliverFailedChildTurnToParent, notifyParentOfChildIdle } from "./parent-wake";
+import {
+  deliverChildLifecycleOutboxToParent,
+  deliverFailedChildTurnToParent,
+  notifyParentOfChildIdle,
+} from "./parent-wake";
 import { interactionInterventionMetricObserver } from "@opengeni/observability";
 import { recordRefusedUpdate } from "../observability-metrics/refused-updates";
 import { recordTurnsQueuedGauge } from "../observability-metrics/turn-queue";
@@ -55,6 +59,7 @@ import {
   PROVIDER_OVERLOAD_RECOVERY_CODE,
   validProviderOverloadRecoveryDelay,
 } from "./agent-turn/provider-recovery-policy";
+import { handOverCurrentWaitToSteer, handOverWaitToSteer } from "./agent-turn/waiting-steer";
 import { writeSessionUsageReceipts } from "./agent-turn/session-usage-custody";
 import { resolveWorkerShutdownTiming } from "../worker-shutdown";
 import type {
@@ -92,6 +97,7 @@ export type SessionStateActivityOverrides = Partial<{
   enqueueSessionWorkflowWake: typeof enqueueSessionWorkflowWake;
   failSessionWorkBeforeAttemptClaim: typeof failSessionWorkBeforeAttemptClaim;
   blockSessionWorkBeforeAttemptClaim: typeof blockSessionWorkBeforeAttemptClaim;
+  handOverCurrentWaitToSteer: typeof handOverCurrentWaitToSteer;
   requestSessionTurnRecovery: typeof requestSessionTurnRecovery;
   recoverSessionDispatch: typeof recoverSessionDispatch;
   reconcileSettledSessionAttempt: typeof reconcileSettledSessionAttempt;
@@ -114,6 +120,7 @@ export type SessionStateActivityOverrides = Partial<{
   markSessionAttemptQuiesced: typeof markSessionAttemptQuiesced;
   publishDurableSessionEvents: typeof publishDurableSessionEvents;
   deliverFailedChildTurnToParent: typeof deliverFailedChildTurnToParent;
+  deliverChildLifecycleOutboxToParent: typeof deliverChildLifecycleOutboxToParent;
   notifyParentOfChildIdle: typeof notifyParentOfChildIdle;
   recordTurnsQueuedGauge: typeof recordTurnsQueuedGauge;
   recordWorkerDeathRecoveryMetrics: typeof recordWorkerDeathRecoveryMetrics;
@@ -145,6 +152,8 @@ export function createSessionStateActivities(
     overrides.failSessionWorkBeforeAttemptClaim ?? failSessionWorkBeforeAttemptClaim;
   const blockSessionWorkBeforeAttemptClaimFn =
     overrides.blockSessionWorkBeforeAttemptClaim ?? blockSessionWorkBeforeAttemptClaim;
+  const handOverCurrentWaitToSteerFn =
+    overrides.handOverCurrentWaitToSteer ?? handOverCurrentWaitToSteer;
   const requestSessionTurnRecoveryFn =
     overrides.requestSessionTurnRecovery ?? requestSessionTurnRecovery;
   const recoverSessionDispatchFn = overrides.recoverSessionDispatch ?? recoverSessionDispatch;
@@ -181,6 +190,8 @@ export function createSessionStateActivities(
     overrides.publishDurableSessionEvents ?? publishDurableSessionEvents;
   const deliverFailedChildTurnToParentFn =
     overrides.deliverFailedChildTurnToParent ?? deliverFailedChildTurnToParent;
+  const deliverChildLifecycleOutboxToParentFn =
+    overrides.deliverChildLifecycleOutboxToParent ?? deliverChildLifecycleOutboxToParent;
   const notifyParentOfChildIdleFn = overrides.notifyParentOfChildIdle ?? notifyParentOfChildIdle;
   const recordTurnsQueuedGaugeFn = overrides.recordTurnsQueuedGauge ?? recordTurnsQueuedGauge;
   const recordWorkerDeathRecoveryMetricsFn =
@@ -216,6 +227,28 @@ export function createSessionStateActivities(
         // Logging is best-effort; the boundary's own settlement proceeds.
       }
     }
+  }
+
+  /**
+   * The ended attempt had already settled its turn. When that turn waits for a
+   * person or for capacity, the attempt may have ended before it handed the
+   * wait over to a Steer, so repeat that step here. It does nothing when the
+   * handover already happened or no Steer waits.
+   */
+  async function handOverSettledWait(
+    db: ControlActivityServices["db"],
+    bus: ControlActivityServices["bus"],
+    input: { accountId: string; workspaceId: string; sessionId: string },
+    turnId: string | null | undefined,
+    status: string | null,
+  ): Promise<void> {
+    if (!turnId || (status !== "requires_action" && status !== "waiting_capacity")) return;
+    await handOverWaitToSteer(db, bus, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      turnId,
+    });
   }
 
   async function failSessionAttempt(
@@ -273,7 +306,10 @@ export function createSessionStateActivities(
         attemptId: input.attemptId,
         temporalWorkflowId: workflowId,
       });
-      if (attempt) return { action: "stale" };
+      if (attempt) {
+        await handOverSettledWait(db, bus, input, session.activeTurnId, session.status);
+        return { action: "stale" };
+      }
 
       const preClaimFailureDisposition =
         input.preClaimFailure?.disposition ?? input.preClaimFailureDisposition;
@@ -301,6 +337,25 @@ export function createSessionStateActivities(
           input.sessionId,
           blocked.events,
         );
+        // An answered wait that may no longer resume makes way for a Steer that
+        // waited for it; the workflow then claims that one.
+        const handedOver =
+          blocked.action === "blocked" &&
+          (await handOverCurrentWaitToSteerFn(db, bus, {
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+          })) !== null;
+        // A parent that waits for this child learns it now; the reaper covers a
+        // crash between the two.
+        if (blocked.parentNoticeKey)
+          await deliverChildLifecycleOutboxToParentFn(
+            { db, bus, settings, observability, wakeSessionWorkflow },
+            input.workspaceId,
+            input.sessionId,
+            blocked.parentNoticeKey,
+          );
+        if (handedOver) return { action: "stale" };
         return { action: blocked.action };
       }
       if (preClaimFailureDisposition === "permanent" && input.trigger) {
@@ -765,9 +820,11 @@ export function createSessionStateActivities(
       maxRedispatches: WORKER_DEATH_MAX_REDISPATCHES,
       ...(input.returned ? { returned: input.returned } : {}),
     });
-    if (result.action === "stale" || result.action === "unclaimed") {
+    if (result.action === "stale") {
+      await handOverSettledWait(db, bus, input, result.activeTurnId, result.turnStatus);
       return { action: result.action };
     }
+    if (result.action === "unclaimed") return { action: result.action };
     const outcome = result.action === "exceeded" ? "exhausted" : "recovering";
     if (input.returned) recordReturnedAttemptMetrics(observability, outcome);
     else

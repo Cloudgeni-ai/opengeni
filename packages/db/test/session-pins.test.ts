@@ -43,6 +43,7 @@ import {
   publishWorkspaceArtifactVersion,
   rollbackWorkspaceArtifact,
   setWorkspaceArtifactStatus,
+  updateWorkspaceArtifactAvatar,
   WorkspaceArtifactNotFoundError,
   SITE_CONVERSATION_GROUP_LIMIT,
   withWorkspaceSessionActivityRls,
@@ -792,17 +793,24 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
     `,
     );
     await admin`analyze sessions`;
+    await admin`analyze session_event_cursors`;
+    // A list takes its order from the event cursors, so the index only has to
+    // find the creator's chats among everybody else's.
+    const sparsePage = sql`
+      select sessions.id from sessions
+      join session_event_cursors cursor on cursor.workspace_id = sessions.workspace_id
+        and cursor.session_id = sessions.id
+      where sessions.workspace_id = ${workspace.workspaceId}
+        and sessions.created_by_kind = 'subject'
+        and sessions.created_by_subject_id = 'user:sparse'
+      order by cursor.activity_xid desc, cursor.activity_at desc, cursor.session_id desc limit 20`;
     const plan = await withWorkspaceSubjectRls(
       db,
       workspace.workspaceId,
       "user:sparse",
-      async (tx) =>
-        await tx.execute(sql`explain (analyze, format json) select id from sessions
-        where workspace_id = ${workspace.workspaceId} and created_by_kind = 'subject'
-          and created_by_subject_id = 'user:sparse'
-        order by updated_at desc, id desc limit 20`),
+      async (tx) => await tx.execute(sql`explain (analyze, format json) ${sparsePage}`),
     );
-    expect(JSON.stringify(plan)).toContain("sessions_workspace_creator_updated_id_idx");
+    expect(JSON.stringify(plan)).toContain("sessions_workspace_creator_idx");
     const rows: Array<{ id: string }> = await withWorkspaceSubjectRls(
       db,
       workspace.workspaceId,
@@ -810,9 +818,7 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
       async (tx) =>
         await tx.execute<{
           id: string;
-        }>(sql`select id from sessions where workspace_id = ${workspace.workspaceId}
-        and created_by_kind = 'subject' and created_by_subject_id = 'user:sparse'
-        order by updated_at desc, id desc limit 20`),
+        }>(sparsePage),
     );
     expect(rows.map((row) => row.id)).toEqual([target.id]);
   }, 60_000);
@@ -2917,18 +2923,18 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
         await tx`update sessions set updated_at = ${at} where id = ${sessionId}`;
       });
     await setUpdatedAt(chat.id, "2025-12-01T00:00:00.000Z");
-    const sites = async (viewer = subjectId) =>
+    const siteGroups = async (viewer = subjectId) =>
       (
-        (
-          await listSessionEntriesForSubject(db, workspace.workspaceId, {
-            subjectId: viewer,
-            parentSessionId: null,
-            siteConversations: "group",
-            includePinned: false,
-            limit: 10,
-          })
-        ).siteGroups ?? []
-      ).map((group) => [group.siteId, group.updatedAt]);
+        await listSessionEntriesForSubject(db, workspace.workspaceId, {
+          subjectId: viewer,
+          parentSessionId: null,
+          siteConversations: "group",
+          includePinned: false,
+          limit: 10,
+        })
+      ).siteGroups ?? [];
+    const sites = async (viewer = subjectId) =>
+      (await siteGroups(viewer)).map((group) => [group.siteId, group.updatedAt]);
     const untouched = [
       [newer.siteId, "2026-02-01T00:00:00.000Z"],
       [older.siteId, "2026-01-01T00:00:00.000Z"],
@@ -2964,7 +2970,13 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
         operationKey: crypto.randomUUID(),
       });
     await admin`update workspace_artifacts set updated_at = now() where id = ${older.siteId}`;
+    // Its icon comes with the row, and setting it is not activity either.
+    const avatar = { kind: "letters", letters: "NL", hue: 120 } as const;
+    await updateWorkspaceArtifactAvatar(db, { ...change, avatar });
     expect(await sites()).toEqual(untouched);
+    const listed = new Map((await siteGroups()).map((group) => [group.siteId, group]));
+    expect(listed.get(older.siteId)?.avatar).toEqual(avatar);
+    expect(listed.get(newer.siteId)).not.toHaveProperty("avatar");
 
     // Opening it is not activity, for the person who opens it or anyone else.
     await recordSiteOpened(db, {
@@ -4413,7 +4425,7 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
     await expect(refused).rejects.toBeInstanceOf(SessionArchiveBlockedError);
     await expect(refused).rejects.toMatchObject({
       blockers: [{ kind: "keep_live", sessionId: root.id }],
-      message: expect.stringContaining("Keep this chat active"),
+      message: expect.stringContaining("Never archive automatically"),
     });
     const [row] = await admin<{ archived_at: Date | null }[]>`
       select archived_at from sessions where id = ${root.id}`;

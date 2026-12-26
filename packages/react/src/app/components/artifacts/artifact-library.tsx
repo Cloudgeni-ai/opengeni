@@ -96,6 +96,7 @@ import {
 import { useSimplifiedInterface } from "../../lib/simplified-interface";
 import { cn } from "../../lib/utils";
 import type { ArtifactReturnSearch } from "../../lib/routes";
+import { AppAvatar } from "./app-avatar";
 import { ArtifactKindTile, ArtifactTypeIcon } from "./artifact-page-chrome";
 import { useCopyArtifactLink } from "./copy-artifact-link";
 
@@ -112,8 +113,9 @@ const IMAGE_GLYPH = <ImageIcon className="size-4 text-og-fg-subtle" aria-hidden 
 
 export type ArtifactPinAction = (item: ArtifactCatalogItem, pinned: boolean) => Promise<void>;
 /**
- * Deletes a document, spreadsheet or presentation (archives it, so it leaves
- * the list and no longer opens), then refreshes the list.
+ * Deletes an artifact, then refreshes the list. A document, spreadsheet or
+ * presentation is archived: it leaves the list and no longer opens. A file or
+ * image is deleted for good, with its stored copy.
  */
 export type ArtifactArchiveAction = (item: ArtifactCatalogItem) => Promise<void>;
 
@@ -369,7 +371,12 @@ function useArtifactOpen({
         : null;
     },
   };
-  const canArchive = Boolean(onArchive && isEditableKind(item.kind) && item.status === "active");
+  const canArchive = Boolean(
+    onArchive &&
+    item.status === "active" &&
+    // The server says which files this person can delete.
+    (isEditableKind(item.kind) || item.deletable),
+  );
   const archive = async () => {
     if (!onArchive) return false;
     try {
@@ -378,8 +385,11 @@ function useArtifactOpen({
       toast(`Deleted ${item.title}`);
       return true;
     } catch (error) {
-      toast.error("Couldn't delete", { description: userErrorText(error) });
-      return false;
+      toast.error("Couldn't delete", {
+        description: userErrorText(error),
+      });
+      // Refused because of the file itself: asking again can't help, so close.
+      return (error as { status?: unknown } | null)?.status === 409;
     }
   };
   const togglePin = async () => {
@@ -387,11 +397,12 @@ function useArtifactOpen({
     pinInFlight.current = true;
     setPinning(true);
     const pinned = !item.pinned;
+    const noun = item.kind === "site" ? "App" : "Artifact";
     try {
       await onPin(item, pinned);
-      toast(pinned ? "Artifact pinned" : "Artifact unpinned");
+      toast(pinned ? `${noun} pinned` : `${noun} unpinned`);
     } catch (error) {
-      toast.error(pinned ? "Couldn't pin artifact" : "Couldn't unpin artifact", {
+      toast.error(`Couldn't ${pinned ? "pin" : "unpin"} ${noun.toLowerCase()}`, {
         description: userErrorText(error),
       });
     } finally {
@@ -471,7 +482,11 @@ function useArtifactOpen({
       open={confirmingArchive}
       onOpenChange={setConfirmingArchive}
       title={`Delete ${item.title}?`}
-      description="It's removed from Artifacts and can't be opened again."
+      description={
+        isEditableKind(item.kind)
+          ? "It's removed from Artifacts and can't be opened again."
+          : "It's removed from Artifacts and its stored copy is deleted. It can't be restored."
+      }
       confirmLabel={`Delete ${artifactKindLabel[item.kind].toLowerCase()}`}
       pendingLabel="Deleting…"
       restoreFocusFallbackRef={focusAfterDelete}
@@ -571,7 +586,12 @@ export function ArtifactRow({
           item.kind === "image" ? (
             <ImageTile workspaceId={workspaceId} item={item} />
           ) : (
-            <ArtifactKindTile kind={item.kind} seed={extras?.seed ?? item.id} />
+            <AppAvatar
+              app={item}
+              workspaceId={workspaceId}
+              size="md"
+              fallback={<ArtifactKindTile kind={item.kind} seed={extras?.seed ?? item.id} />}
+            />
           )
         }
         title={item.title}
@@ -1220,6 +1240,7 @@ export function ArtifactCard({
           quiet ? "px-1 pt-2 pb-1.5" : "px-3.5 pt-3 pb-3.5",
         )}
       >
+        <AppAvatar app={item} workspaceId={workspaceId} size="sm" />
         <div className="min-w-0 flex-1">
           {link ? (
             <a {...actionProps} data-card-action="" href={link.href} onClick={link.onClick}>

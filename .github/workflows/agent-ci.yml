@@ -37,6 +37,26 @@ on:
       - "packages/browserd/test/sqlite-file.test.ts"
       - "packages/contracts/src/cua-desktop-tools*"
       - "packages/browserd/package.json"
+      # What the op-stream test below runs against the built agent.
+      - "packages/agent-proto/**"
+      - "packages/events/package.json"
+      - "packages/events/src/**"
+      - "packages/runtime/src/sandbox/browser-control-http.ts"
+      - "packages/runtime/src/sandbox/git-config-environment.ts"
+      - "packages/runtime/src/sandbox/op-correlation.ts"
+      - "packages/runtime/src/sandbox/output-truncation.ts"
+      - "packages/runtime/src/sandbox/secret-delivery.ts"
+      - "packages/runtime/src/sandbox/select.ts"
+      - "packages/runtime/src/sandbox/selfhosted*"
+      - "packages/runtime/src/sandbox/selfhosted/**"
+      - "packages/runtime/src/sandbox/stream-port.ts"
+      - "test/e2e/opstream-runner.e2e.ts"
+      # What drives the agent's own debug binaries below.
+      - "packages/codemode/test/native-cli-arguments.test.ts"
+      - "packages/runtime/test/selfhosted-native-file-transfer.test.ts"
+      - "packages/runtime/test/selfhosted-rotation.integration.test.ts"
+      - ".bun-version"
+      - "bun.lock"
 
 concurrency:
   group: agent-ci-${{ github.ref }}
@@ -385,11 +405,62 @@ jobs:
       - name: cargo build --release --workspace
         run: cargo build --release --workspace
 
+      - name: Install JavaScript dependencies for the op-stream test
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: bun install --frozen-lockfile
+
+      # The test skips when the agent or nats-server is missing, so check both.
+      - name: Verify op-streams against the built agent
+        if: runner.os == 'Linux'
+        working-directory: .
+        timeout-minutes: 5
+        env:
+          OPENGENI_OPSTREAM_E2E: "1"
+          OPENGENI_RUNNER_BIN: ${{ github.workspace }}/agent/target/release/opengeni-agent
+        run: |
+          set -euo pipefail
+          test -x "$OPENGENI_RUNNER_BIN"
+          command -v nats-server
+          bun test --max-concurrency=1 --timeout 120000 ./test/e2e/opstream-runner.e2e.ts
+
       - name: cargo test --workspace
         env:
           OPENGENI_AGENT_REQUIRE_NATS: ${{ runner.os == 'Linux' && '1' || '' }}
           OPENGENI_AGENT_REQUIRE_MOUNT_NAMESPACE: ${{ runner.os == 'Linux' && '1' || '' }}
         run: cargo test --workspace --all-features
+
+      # The test build above made both binaries; the tests fail without them.
+      - name: Drive the agent's file transfer and Codemode command from TypeScript
+        if: runner.os == 'Linux'
+        working-directory: .
+        timeout-minutes: 4
+        env:
+          OPENGENI_TRANSACTIONAL_FS_FIXTURE: ${{ github.workspace }}/agent/target/debug/examples/transactional-fs-fixture
+          OPENGENI_REQUIRE_NATIVE_FS_TEST: "1"
+          OPENGENI_NATIVE_CODEMODE_FIXTURE: ${{ github.workspace }}/agent/target/debug/opengeni-agent
+          OPENGENI_REQUIRE_NATIVE_CODEMODE_TEST: "1"
+        run: |
+          bun test --max-concurrency=1 --timeout 120000 \
+            ./packages/runtime/test/selfhosted-native-file-transfer.test.ts \
+            ./packages/codemode/test/native-cli-arguments.test.ts
+
+      # The probe is a unit test inside the agent's own test binary, which the
+      # test step built; cargo only names it here.
+      - name: Rotate a running agent's NATS credentials from TypeScript
+        if: runner.os == 'Linux'
+        working-directory: .
+        timeout-minutes: 6
+        env:
+          OPENGENI_REQUIRE_ROTATION_TEST: "1"
+        run: |
+          set -euo pipefail
+          OPENGENI_ROTATION_PROBE_BINARY="$(cd agent && cargo test --workspace --all-features --no-run --message-format=json |
+            jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "opengeni-agent" and (.target.kind | index("bin"))) | .executable')"
+          OPENGENI_NATS_SERVER_BIN="$(command -v nats-server)"
+          export OPENGENI_ROTATION_PROBE_BINARY OPENGENI_NATS_SERVER_BIN
+          bun test --max-concurrency=1 --timeout 140000 \
+            ./packages/runtime/test/selfhosted-rotation.integration.test.ts
 
       - name: Verify publication receipts, websocket dialing and platform roots across reconnects
         run: cargo test --manifest-path vendor/async-nats/Cargo.toml --locked --lib --no-default-features --features ring,websockets -- flush_custody connector::tests platform_certs_tests

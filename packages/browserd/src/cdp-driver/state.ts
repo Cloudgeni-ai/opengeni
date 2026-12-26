@@ -93,6 +93,10 @@ export class BrowserDriverState {
   protected readonly navigationCommitTimeoutMs: number;
   /** Tabs this session created, in a browser it does not own. */
   protected readonly createdTargetIds = new Set<string>();
+  /** Hidden tabs this driver opened only to read the browser's User-Agent
+   * metadata. Never pages: Chrome acknowledges closing one before it is gone,
+   * and until then lists it, and attaches to it, like any other page. */
+  protected readonly metadataTargetIds = new Set<string>();
   /** Blank tabs this session closed itself, most recent last. */
   protected readonly closedBlankTargetIds = new Set<string>();
   /** Tabs that vanished while this driver knew them, or that a relaunch
@@ -515,7 +519,9 @@ export class BrowserDriverState {
       .map(normalizeTargetInfo)
       .filter(
         (target) =>
-          this.browserContextId === undefined || target.browserContextId === this.browserContextId,
+          !this.metadataTargetIds.has(target.targetId) &&
+          (this.browserContextId === undefined ||
+            target.browserContextId === this.browserContextId),
       );
   }
 

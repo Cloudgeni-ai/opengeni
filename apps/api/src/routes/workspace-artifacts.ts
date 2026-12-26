@@ -11,6 +11,8 @@ import {
   SiteSidebarStateResponse,
   UpdateSiteProjectRequest,
   UpdateSiteSidebarStateRequest,
+  UpdateWorkspaceArtifactAvatarRequest,
+  UpdateWorkspaceArtifactAvatarResponse,
   UpdateWorkspaceArtifactVisibilityRequest,
   UpdateWorkspaceArtifactVisibilityResponse,
   WORKSPACE_ARTIFACT_TITLE_MAX_CHARS,
@@ -45,6 +47,7 @@ import {
   getWorkspaceArtifact,
   getWorkspaceArtifactContentRef,
   getWorkspaceArtifactCurrent,
+  isAppPinned,
   listWorkspaceArtifacts,
   ChannelNotFoundError,
   ChannelAudienceMismatchError,
@@ -58,6 +61,7 @@ import {
   publishWorkspaceArtifactVersion,
   rollbackWorkspaceArtifact,
   setWorkspaceArtifactStatus,
+  updateWorkspaceArtifactAvatar,
   WorkspaceArtifactConflictError,
   WorkspaceArtifactNotFoundError,
   WorkspaceArtifactOperationError,
@@ -497,6 +501,7 @@ export function registerWorkspaceArtifactRoutes(app: Hono, deps: ApiRouteDeps): 
             requestedSlug: request.slug ?? null,
             title: request.title,
             description: request.description ?? null,
+            ...(request.avatar !== undefined ? { avatar: request.avatar } : {}),
             ...content,
             ...provenance(grant.subjectId, request.idempotencyKey),
           }),
@@ -512,18 +517,21 @@ export function registerWorkspaceArtifactRoutes(app: Hono, deps: ApiRouteDeps): 
     const workspaceId = context.req.param("workspaceId");
     const grant = await requireAccessGrant(context, deps, workspaceId, "artifacts:read");
     try {
-      const detail = await getWorkspaceArtifact(
-        deps.db,
-        workspaceId,
-        await siteViewerForGrant(deps.db, grant),
-        artifactId(context),
+      const id = artifactId(context);
+      const [detail, pinned] = await Promise.all([
+        siteViewerForGrant(deps.db, grant).then((viewer) =>
+          getWorkspaceArtifact(deps.db, workspaceId, viewer, id),
+        ),
+        isAppPinned(deps.db, { accountId: grant.accountId, workspaceId }, id),
+      ]);
+      const projected = await projectWorkspaceArtifactDetailProvenance(detail, (sessionId) =>
+        canReadProvenanceSession(deps, grant, sessionId),
       );
       return context.json(
-        WorkspaceArtifactDetailResponse.parse(
-          await projectWorkspaceArtifactDetailProvenance(detail, (sessionId) =>
-            canReadProvenanceSession(deps, grant, sessionId),
-          ),
-        ),
+        WorkspaceArtifactDetailResponse.parse({
+          ...projected,
+          artifact: { ...projected.artifact, pinned },
+        }),
       );
     } catch (error) {
       return workspaceArtifactErrorResponse(context, error);
@@ -537,15 +545,16 @@ export function registerWorkspaceArtifactRoutes(app: Hono, deps: ApiRouteDeps): 
     const workspaceId = context.req.param("workspaceId");
     const grant = await requireAccessGrant(context, deps, workspaceId, "artifacts:read");
     try {
-      const artifact = await getWorkspaceArtifactCurrent(
-        deps.db,
-        workspaceId,
-        await siteViewerForGrant(deps.db, grant),
-        artifactId(context),
-      );
+      const id = artifactId(context);
+      const [artifact, pinned] = await Promise.all([
+        siteViewerForGrant(deps.db, grant).then((viewer) =>
+          getWorkspaceArtifactCurrent(deps.db, workspaceId, viewer, id),
+        ),
+        isAppPinned(deps.db, { accountId: grant.accountId, workspaceId }, id),
+      ]);
       return context.json(
         WorkspaceArtifactCurrentResponse.parse({
-          artifact: redactWorkspaceArtifactProvenance(artifact),
+          artifact: { ...redactWorkspaceArtifactProvenance(artifact), pinned },
         }),
       );
     } catch (error) {
@@ -703,6 +712,7 @@ export function registerWorkspaceArtifactRoutes(app: Hono, deps: ApiRouteDeps): 
               expectedCurrentVersionId: request.expectedCurrentVersionId,
               ...(request.title !== undefined ? { title: request.title } : {}),
               ...(request.description !== undefined ? { description: request.description } : {}),
+              ...(request.avatar !== undefined ? { avatar: request.avatar } : {}),
               ...content,
               ...provenance(grant.subjectId, request.idempotencyKey),
             }),
@@ -830,6 +840,31 @@ export function registerWorkspaceArtifactRoutes(app: Hono, deps: ApiRouteDeps): 
             }),
           ),
         ),
+      );
+    } catch (error) {
+      return workspaceArtifactErrorResponse(context, error);
+    }
+  });
+
+  // The app's icon. Whoever may publish the app may change it; it makes no
+  // version and doesn't count as an update.
+  app.put(`${base}/:artifactId/avatar`, async (context) => {
+    const workspaceId = context.req.param("workspaceId");
+    const grant = await requireAccessGrant(context, deps, workspaceId, "artifacts:publish");
+    const request = await body(context, UpdateWorkspaceArtifactAvatarRequest);
+    try {
+      const artifact = await updateWorkspaceArtifactAvatar(deps.db, {
+        workspaceId,
+        artifactId: artifactId(context),
+        viewer: await siteViewerForGrant(deps.db, grant),
+        avatar: request.avatar,
+      });
+      const projected = await projectWorkspaceArtifactDetailProvenance(
+        { artifact, versions: [], events: [], versionsTruncated: false, eventsTruncated: false },
+        (sessionId) => canReadProvenanceSession(deps, grant, sessionId),
+      );
+      return context.json(
+        UpdateWorkspaceArtifactAvatarResponse.parse({ artifact: projected.artifact }),
       );
     } catch (error) {
       return workspaceArtifactErrorResponse(context, error);

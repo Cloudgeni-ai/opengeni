@@ -8,7 +8,16 @@
 //! both planes (the control-plane `resolveRelayTokenSecret` falls back to the
 //! stream-token secret), so the relay accepts one OR both.
 
+use std::time::Duration;
+
 use clap::Parser;
+
+/// Enough for the output that sockets and proxies hold (about 10 MB) at 34 KB/s, on
+/// top of how long before its expiry a token is replaced.
+const EXPIRED_BACKLOG_LIMIT: Duration = Duration::from_secs(5 * 60);
+
+/// Half of the memory the chart gives a relay pod. The rest is for what is being sent.
+const REPLAY_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 
 /// The relay edge configuration.
 #[derive(Debug, Clone, Parser)]
@@ -48,7 +57,8 @@ pub struct RelayConfig {
     #[arg(long, env = "OPENGENI_RELAY_TOKEN_SECRET", default_value = "")]
     pub relay_token_secret: String,
 
-    /// The per-channel-direction replay ring capacity (frames retained for resume).
+    /// The replay ring capacity of each direction of a terminal (frames retained for
+    /// resume). Other streams carry whole pictures and keep only the newest.
     #[arg(long, env = "OPENGENI_RELAY_RING_FRAMES", default_value_t = 1024)]
     pub ring_frames: usize,
 
@@ -83,9 +93,24 @@ pub struct RelayConfig {
     pub rate_bytes_per_sec: u64,
 
     /// How long a half-open channel (one side connected, awaiting its peer) is held
-    /// before it is reaped (seconds). Bounds the relay's transient state.
+    /// before it is reaped (seconds). Bounds the relay's transient state. A desktop
+    /// nobody has watched for this long is closed on its machine too. The default is
+    /// a viewer token's lifetime, so a viewer that lost its connection finds the
+    /// stream again for as long as its token could open it.
     #[arg(long, env = "OPENGENI_RELAY_PAIR_TIMEOUT_SECS", default_value_t = 120)]
     pub pair_timeout_secs: u64,
+
+    /// The longest a machine's connection may outlive its token while the relay still
+    /// reads what the machine sent earlier, where its renewal may be waiting. Not an
+    /// operator setting; tests shorten it.
+    #[arg(skip = EXPIRED_BACKLOG_LIMIT)]
+    pub expired_backlog_limit: Duration,
+
+    /// How much frame data all replay rings may hold together before terminals that
+    /// nobody has watched for the pair timeout give up older output. Not an operator
+    /// setting; tests shrink it.
+    #[arg(skip = REPLAY_BUDGET_BYTES)]
+    pub replay_budget_bytes: usize,
 }
 
 impl RelayConfig {
@@ -135,6 +160,8 @@ impl RelayConfig {
             rate_burst_bytes: 1024 * 1024,
             rate_bytes_per_sec: 1024 * 1024,
             pair_timeout_secs: 5,
+            expired_backlog_limit: EXPIRED_BACKLOG_LIMIT,
+            replay_budget_bytes: REPLAY_BUDGET_BYTES,
         }
     }
 }

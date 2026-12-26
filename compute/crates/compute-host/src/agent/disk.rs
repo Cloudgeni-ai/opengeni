@@ -33,7 +33,7 @@
 //! new end a hole its guest's file system grows into, and it is booked at
 //! that length like any disk.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use compute_core::{DiskSpace, Input, Level, Outcome, SandboxId, Step};
@@ -41,19 +41,15 @@ use compute_engine::{Engine, VmSpec, Writes};
 use tokio::task::JoinSet;
 
 use crate::disk_growth;
-use crate::layout::{Paths, copy_size, vm_spec};
+use crate::layout::{Paths, vm_spec};
 use crate::protocol::SandboxConfig;
 use crate::state::Record;
 use crate::store::{Claimed, ImageSize, OwnerEpoch, Store};
 
 use super::disk_meter::{Growth, RunningDisk};
+use super::first_files::FIRST_FILES_INODES;
 use super::{Going, HostAgent, HostError, Reply};
 use crate::protocol::{Id, ImageId};
-
-/// Inodes a new sandbox's or a ready sandbox's files take at most: its
-/// directories, disk, kernel link, image files and record, with room to
-/// spare.
-pub(super) const FIRST_FILES_INODES: u64 = 32;
 
 /// The most one write call may take of the host's disk beyond the bytes it
 /// writes. A file system widens a write to whole blocks at each end, XFS
@@ -96,6 +92,7 @@ pub(super) fn unwanted(key: SandboxId) -> Input {
     Input::Wants {
         key,
         disk: DiskSpace::default(),
+        create: false,
     }
 }
 
@@ -454,32 +451,11 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             .ok()
     }
 
-    /// What a new sandbox's first files may write: a copy of its
-    /// template's disk where it has one, otherwise of its image (`image`
-    /// or the base image), whichever is larger since a stale template
-    /// falls back to the image, as [`copy_size`] counts them; the
-    /// template's memory and state are shared by hard link. A source that
-    /// cannot be read counts at the most a disk may take.
-    pub(super) fn first_files_disk(
-        &self,
-        image: Option<ImageId>,
-        template: Option<&Path>,
-    ) -> DiskSpace {
-        let unit = self.allocation_unit;
-        let copy =
-            |source: &Path| copy_size(source, unit).unwrap_or_else(|_| self.disk_bound(image));
-        let bytes = template.map_or(0, copy).max(copy(&self.image_path(image)));
-        DiskSpace {
-            bytes,
-            inodes: FIRST_FILES_INODES,
-        }
-    }
-
     /// Books `disk` that work named `key` waits for disk relief to free
     /// (see [`Input::Wants`]), so the core frees it and nothing else takes
-    /// it.
-    pub(super) fn want_disk(&mut self, key: SandboxId, disk: DiskSpace) {
-        self.input(Input::Wants { key, disk });
+    /// it; `create` says whether for a new sandbox.
+    pub(super) fn want_disk(&mut self, key: SandboxId, disk: DiskSpace, create: bool) {
+        self.input(Input::Wants { key, disk, create });
     }
 
     /// Has `work` wait for the next disk reading.
@@ -491,20 +467,21 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
     }
 
     /// Takes up again, after a disk reading, the work that waited for one.
+    /// What each waited for stays booked until it is booked as its own or
+    /// refused, and counts as free for its own check. Were it let go
+    /// first, the core would give the room to a checkpoint waiting for it,
+    /// the very one that gave way, and the work would wait again.
     pub(super) fn resume_after_reading(&mut self) {
         for work in std::mem::take(&mut self.after_reading) {
             match work {
-                // What each waited for is booked again if it still waits:
-                // its own counts as free for its check either way.
                 AfterReading::Create(id, config, owner, reply) => {
                     self.preparing.remove(&id.0);
-                    self.input(unwanted(id.0));
                     self.create_fresh(id, *config, owner, reply);
                 }
                 AfterReading::Adopt(id, config, owner, from_files, reply) => {
                     self.preparing.remove(&id.0);
-                    self.input(unwanted(id.0));
                     self.adopt(id, *config, owner, from_files, reply);
+                    self.unwanted_unless_waiting(id);
                 }
                 AfterReading::Claimed(record, claimed, reply) => {
                     self.copy_claimed(*record, *claimed, reply);
@@ -519,10 +496,21 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                     self.hand_off(id, owner, going, reply);
                 }
                 AfterReading::Grow(id, disk_mib, reply) => {
-                    self.input(unwanted(id.0));
                     self.grow_disk(id, disk_mib, reply);
+                    self.unwanted_unless_waiting(id);
                 }
             }
+        }
+    }
+
+    /// Lets go what sandbox `id`'s adopt or growth waited for, unless it
+    /// waits for the next reading again.
+    fn unwanted_unless_waiting(&mut self, id: Id) {
+        let waits = self.after_reading.iter().any(|work| {
+            matches!(work, AfterReading::Adopt(waiting, ..) | AfterReading::Grow(waiting, ..) if *waiting == id)
+        });
+        if !waits {
+            self.input(unwanted(id.0));
         }
     }
 

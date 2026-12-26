@@ -332,6 +332,22 @@ export function delegatedHumanAccessSetting(
   return delegatedHumanContexts.get(context) ?? null;
 }
 
+/**
+ * TRUSTED VERIFIED CALLER ONLY, on the same terms as
+ * {@link stampDelegatedHumanAuthorization}: the person's own live grants, their
+ * Personal workspace's among them, as a request stamped with this proof would
+ * get them. Nobody but a native person has any here.
+ */
+export async function verifiedPersonWorkspaceGrants(
+  deps: AccessDeps,
+  input: DelegatedHumanAuthorization,
+): Promise<readonly AccessGrant[]> {
+  const proof = delegatedHumanAuthorizationSchema.safeParse(input);
+  if (!proof.success || deps.settings.productAccessMode === "local") return [];
+  return (await resolveDelegatedHumanAccessContext(deps, Object.freeze(proof.data)))
+    .workspaceGrants;
+}
+
 export async function resolveDelegatedHumanAccessContext(
   deps: AccessDeps,
   proof: DelegatedHumanAuthorization,

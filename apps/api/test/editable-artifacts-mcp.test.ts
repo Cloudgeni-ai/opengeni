@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { AccessGrant } from "@opengeni/contracts";
+import { EditableArtifactOfficeImportError } from "@opengeni/core/editable-artifacts";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -14,6 +15,119 @@ const attemptId = "55555555-5555-4555-8555-555555555555";
 const artifactId = "a".repeat(32);
 
 describe("editable artifact MCP surface", () => {
+  test("tells the agent what an import left out, only when something was", async () => {
+    const importWith = async (importLeftOut?: readonly string[], importFormulaValues?: object) => {
+      const server = new McpServer({ name: "artifact-import-left-out", version: "1" });
+      registerEditableArtifactAgentTools({
+        server,
+        deps: {
+          editableArtifactAgent: {
+            async import() {
+              return {
+                ...metadata("spreadsheet"),
+                ...(importLeftOut ? { importLeftOut } : {}),
+                ...(importFormulaValues ? { importFormulaValues } : {}),
+              };
+            },
+          },
+        } as never,
+        grant: grant(),
+        sessionId,
+        async authorize() {},
+      });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: "artifact-import-left-out", version: "1" });
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      try {
+        return await client.callTool({
+          name: "editable_artifact_import",
+          arguments: { fileId: accountId, modality: "spreadsheet", title: "Plan" },
+        });
+      } finally {
+        await Promise.all([client.close(), server.close()]);
+      }
+    };
+    const plain = await importWith();
+    const noticed = await importWith(["frozen_panes", "charts"]);
+    expect(plain.isError).toBeFalsy();
+    expect(plain.content).toHaveLength(1);
+    expect(noticed.structuredContent).toEqual(plain.structuredContent);
+    expect(noticed.content).toEqual([
+      ...(plain.content as unknown[]),
+      {
+        type: "text",
+        text: "Left out on import: frozen panes, charts. The source file still has them.",
+      },
+    ]);
+    const told = async (...kinds: string[]) =>
+      ((await importWith(kinds)).content as { text: string }[])[1]!.text;
+    // Hidden content is imported, so it must not be reported as left out.
+    expect(await told("hidden_state")).toBe("Hidden rows, columns and sheets are now visible.");
+    expect(await told("charts", "hidden_state")).toBe(
+      "Left out on import: charts. The source file still has them. Hidden rows, columns and sheets are now visible.",
+    );
+    const frozen = await importWith(["formulas"], {
+      saved: { cells: ["Budget!D2:D50", "'Q1 \"A\"'!B3"], more: 3 },
+      empty: { cells: ["Budget!E2"], more: 0 },
+    });
+    expect(frozen.isError).toBeFalsy();
+    expect(frozen.structuredContent).toEqual(plain.structuredContent);
+    expect((frozen.content as { text: string }[])[1]!.text).toBe(
+      [
+        "Left out on import: formulas. The source file still has them.",
+        `These cells hold the value saved in the file in place of a formula and do not recalculate: ["Budget!D2:D50","'Q1 \\"A\\"'!B3"] and 3 more cells.`,
+        `These cells had a formula with no saved value in the file, so they are empty: ["Budget!E2"].`,
+      ].join(" "),
+    );
+    const none = { cells: [], more: 0 };
+    const dated = await importWith(undefined, {
+      saved: none,
+      empty: none,
+      dates: { cells: ["Budget!F2"], more: 0 },
+    });
+    expect(dated.isError).toBeFalsy();
+    expect((dated.content as { text: string }[])[1]!.text).toBe(
+      'These cells hold a date as text, as the file writes it, because it is not a clear date: ["Budget!F2"].',
+    );
+  });
+
+  test("tells the agent what in an Office file was refused", async () => {
+    const server = new McpServer({ name: "artifact-import-refusal", version: "1" });
+    registerEditableArtifactAgentTools({
+      server,
+      deps: {
+        editableArtifactAgent: {
+          async import() {
+            throw new EditableArtifactOfficeImportError(
+              "unsupported_content",
+              "Spreadsheet pictures are not supported",
+            );
+          },
+        },
+      } as never,
+      grant: grant(),
+      sessionId,
+      async authorize() {},
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "artifact-import-refusal", version: "1" });
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    try {
+      const result = await client.callTool({
+        name: "editable_artifact_import",
+        arguments: { fileId: accountId, modality: "spreadsheet", title: "Plan" },
+      });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain(
+        "unsupported_content: Spreadsheet pictures are not supported",
+      );
+    } finally {
+      await Promise.all([client.close(), server.close()]);
+    }
+  });
+
   test("artifact-only create, get and final body inspection return a supported handoff reference", async () => {
     const server = new McpServer({ name: "artifact-only-report", version: "1" });
     const requests: string[] = [];

@@ -24,6 +24,7 @@ import type { EmbeddedRealtimeSessionClientLike } from "../client";
 import { useEmbeddedRealtimeSession } from "../session-context";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { useShowPurchasePrompts } from "../lib/purchase-presentation";
+import { listenToPage } from "../lib/page-listener";
 
 /** An abort reason that works where DOMException is missing (React Native). */
 function abortError(message: string): Error {
@@ -864,8 +865,7 @@ function latestConversationSequence(events: readonly SessionEvent[]): number {
 
 function subscribeDocumentVisibility(onChange: () => void): () => void {
   if (typeof document === "undefined") return () => undefined;
-  document.addEventListener("visibilitychange", onChange);
-  return () => document.removeEventListener("visibilitychange", onChange);
+  return listenToPage(document, "visibilitychange", onChange);
 }
 
 /** Whether the document is visible; always true where there is no document. */

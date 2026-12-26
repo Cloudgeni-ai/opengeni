@@ -69,8 +69,10 @@ import {
   resolveScheduledTaskCreateInput,
   scheduledTaskAgentNameRefusal,
   withResolvedScheduledTaskAgent,
+  withScheduledTaskOverlapChoice,
 } from "./scheduled-task-input";
 import {
+  pastScheduleWarnings,
   scheduleTimeZoneReceiptFacts,
   scheduledTaskCreateToolInput,
   scheduledTaskReceipt,
@@ -85,7 +87,7 @@ import {
 } from "./scheduled-task-view";
 import type { McpServerOptions } from "./server-options";
 import type { SessionLinkWake } from "./session-coordination-tools";
-import { ToolArgumentError } from "./tool-refusal";
+import { ToolArgumentError, isToolRefusal, markToolRefusal } from "./tool-refusal";
 import type { JsonResult } from "./tool-support";
 
 /** session_links_add's wakeWhen: the same create path as scheduled_tasks_create,
@@ -446,15 +448,17 @@ export function registerScheduledTaskTools(
           }),
         );
       }
+      const warnings = [
+        ...pastScheduleWarnings(task),
+        ...(registration.schedule === "pending"
+          ? [
+              "The scheduler did not answer; the schedule is registered automatically once it does. Don't create the task again.",
+            ]
+          : []),
+      ];
       return json(
         scheduledTaskReceipt("scheduled_tasks_create", task, "created", true, {
-          ...(registration.schedule === "pending"
-            ? {
-                warnings: [
-                  "The scheduler did not answer; the schedule is registered automatically once it does. Don't create the task again.",
-                ],
-              }
-            : {}),
+          ...(warnings.length > 0 ? { warnings } : {}),
           ...scheduleTimeZoneReceiptFacts(timeZoneDefault),
         }),
       );
@@ -496,15 +500,19 @@ export function registerScheduledTaskTools(
         },
         "agentConfigPatch",
       );
-      const payload = UpdateScheduledTaskRequest.parse(raw);
-      const patchWarnings = (task: ScheduledTask) =>
-        (payload.agentConfigPatch?.model !== undefined ||
+      const payload = UpdateScheduledTaskRequest.parse(withScheduledTaskOverlapChoice(raw));
+      const patchWarnings = (task: ScheduledTask) => [
+        ...((payload.agentConfigPatch?.model !== undefined ||
           payload.agentConfigPatch?.reasoningEffort !== undefined) &&
         (task.runMode === "existing_session" || task.reusableSessionId)
           ? [
               "The task uses an existing session, whose model and reasoning are unchanged. Change that session separately if intended.",
             ]
-          : [];
+          : []),
+        ...(payload.schedule !== undefined || payload.status !== undefined
+          ? pastScheduleWarnings(task)
+          : []),
+      ];
       const updateOrError = await validatedScheduledTaskUpdate({
         githubPersonalFetch: deps.githubPersonalFetch,
         settings: deps.settings,
@@ -523,7 +531,7 @@ export function registerScheduledTaskTools(
         throw error;
       });
       if (updateOrError instanceof ApiHttpError) {
-        return {
+        const result = {
           isError: true,
           ...json({
             error: {
@@ -533,6 +541,7 @@ export function registerScheduledTaskTools(
             },
           }),
         };
+        return isToolRefusal(updateOrError) ? markToolRefusal(result) : result;
       }
       const update = updateOrError;
       // events always rewrites the triggers, so it always counts as a change.
@@ -619,13 +628,14 @@ export function registerScheduledTaskTools(
         const task = await resumeScheduledTaskAsAdmin(deps.db, grant, existing, deps.settings);
         const sync = await syncScheduledTaskChange(previous, task);
         if ("failure" in sync) return sync.failure;
+        const warnings = [...pastScheduleWarnings(task), ...sync.warnings];
         return json(
           scheduledTaskReceipt(
             "scheduled_tasks_resume",
             task,
             "updated",
             true,
-            sync.warnings.length > 0 ? { warnings: sync.warnings } : {},
+            warnings.length > 0 ? { warnings } : {},
           ),
         );
       }
@@ -643,13 +653,14 @@ export function registerScheduledTaskTools(
       const task = await updateScheduledTaskForApi(deps.db, grant, id, update);
       const sync = await syncScheduledTaskChange(previous, task);
       if ("failure" in sync) return sync.failure;
+      const warnings = [...pastScheduleWarnings(task), ...sync.warnings];
       return json(
         scheduledTaskReceipt(
           "scheduled_tasks_resume",
           task,
           "updated",
           true,
-          sync.warnings.length > 0 ? { warnings: sync.warnings } : {},
+          warnings.length > 0 ? { warnings } : {},
         ),
       );
     },

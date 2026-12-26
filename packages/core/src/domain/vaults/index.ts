@@ -11,6 +11,7 @@ export {
   vaultCanManage,
   vaultCanWrite,
   vaultItemReferences,
+  vaultWriteAuthority,
   type VaultCallerAuthority,
 } from "./mapping";
 export {
@@ -23,6 +24,12 @@ export {
   createSecretResolver,
   type SecretResolverOptions,
 } from "./secret-resolver";
+export {
+  answerNotSavedMessage,
+  newSecretsVaultProblem,
+  saveInNewSecretsVault,
+  vaultItemNamed,
+} from "./new-secrets-vault";
 export { noteSecretReferencesSaved } from "./saved-references";
 export {
   resolveServiceConnectionHeaders,
@@ -33,4 +40,9 @@ export {
 } from "./service-connection-credentials";
 export type { VaultRequestActor, VaultServiceDeps } from "./types";
 export { getVaultItemApproval, revokeVaultItemGrant, setVaultItemApproval } from "./use-approvals";
-export { createVaultService, vaultActorIsApiKey, type VaultService } from "./vault-service";
+export {
+  createVaultService,
+  vaultActorIsApiKey,
+  type ChosenVaultPasskeyResult,
+  type VaultService,
+} from "./vault-service";

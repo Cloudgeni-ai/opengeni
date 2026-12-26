@@ -88,6 +88,11 @@ describe("workload image system package contract", () => {
     expect(stage(dockerfile, "server-runtime-base")).not.toMatch(/^RUN\s/mu);
     expect(runtime).not.toMatch(/^RUN\s/mu);
     expect(runtime).not.toContain("node_modules");
+    // The console and /office/ builds share many identical files. They are
+    // linked once built, so the image carries each of them once.
+    expect(builder).toMatch(
+      /USER bun\nRUN bun run --cwd apps\/web build \\\n\s+&& bun scripts\/link-identical-files\.ts apps\/web\/dist /u,
+    );
     expect(runtime).toContain("/app/apps/web/dist ./apps/web/dist");
     expect(runtime).toContain("/app/web-server/server.ts ./apps/web/src/server.ts");
     expect(runtime).toContain("USER bun");
@@ -351,6 +356,18 @@ describe("workload image system package contract", () => {
     const restic = /^ARG RESTIC_VERSION=(\d+)\.(\d+)\.(\d+)$/mu.exec(backup);
     expect(restic).not.toBeNull();
     expect(Number(restic?.[1]) * 1000 + Number(restic?.[2])).toBeGreaterThanOrEqual(20);
+    // A module the script imports but the image lacks stops every command.
+    const transpiler = new Bun.Transpiler({ loader: "ts" });
+    const needed = new Set(["scripts/backup.ts"]);
+    for (const file of needed) {
+      const source = (await readFile(resolve(root, file), "utf8")).replace(/^#!.*/u, "");
+      for (const { path } of transpiler.scanImports(source))
+        if (path.startsWith(".")) needed.add(`${join(dirname(file), path)}.ts`);
+    }
+    const shipped = [...backup.matchAll(/^COPY (scripts\/.*) \S+$/gmu)].flatMap((copy) =>
+      copy[1]!.split(" "),
+    );
+    expect(shipped.toSorted()).toEqual([...needed].toSorted());
   });
 
   test("the static control and relay images use the maintained distroless release", async () => {

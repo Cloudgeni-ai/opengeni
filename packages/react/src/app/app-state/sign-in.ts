@@ -263,7 +263,12 @@ export function useSignInActions({
     setAccessKeyVersion((version) => version + 1);
   }
 
-  async function handleManagedSignOut() {
+  /**
+   * Sign out and go home. `stayOnPage` keeps the address instead: sign-in shows
+   * on whatever path is open, so a page that waits for someone to sign in (a
+   * phone app's request) continues there with whoever signs in next.
+   */
+  async function handleManagedSignOut({ stayOnPage = false }: { stayOnPage?: boolean } = {}) {
     // Recordings still uploading from this device: the person waits for
     // them (and stays signed in) or discards them first.
     const owner = recordingOwnerKey(authSession?.user.email);
@@ -303,7 +308,7 @@ export function useSignInActions({
       throw result.error;
     }
     setSession(null);
-    await navigate({ to: "/", replace: true });
+    if (!stayOnPage) await navigate({ to: "/", replace: true });
   }
 
   async function handleBrowserActorTransition(transition: BrowserAccountTransition) {

@@ -211,6 +211,7 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
     "@opengeni/testing",
   ],
   "test/integration/nats.integration.ts": ["@opengeni/events"],
+  "test/integration/object-storage.integration.ts": ["@opengeni/storage", "@opengeni/testing"],
   "test/integration/selfhosted-auth-callout.integration.ts": [
     "@opengeni/agent-proto",
     "@opengeni/api-router",
@@ -297,6 +298,31 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
     "@opengeni/react",
     "@opengeni/sdk",
     "@opengeni/api-router",
+    "@opengeni/worker-bundle",
+    "@opengeni/core",
+    "@opengeni/db",
+    "@opengeni/testing",
+  ],
+  "test/e2e/transcription.browser.e2e.ts": [
+    "@opengeni/react",
+    "@opengeni/sdk",
+    "@opengeni/testing",
+  ],
+  "test/e2e/voice-recording-storage.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
+  "test/e2e/fleet-policy.browser.e2e.ts": ["@opengeni/react", "@opengeni/sdk", "@opengeni/testing"],
+  "test/e2e/react-demo-mobile.browser.e2e.ts": [
+    "@opengeni/react",
+    "@opengeni/sdk",
+    "@opengeni/testing",
+  ],
+  "test/e2e/session-header.browser.e2e.ts": [
+    "opengeni-web",
+    "@opengeni/react",
+    "@opengeni/sdk",
+    "@opengeni/api-router",
+    "@opengeni/db",
+    "@opengeni/events",
+    "@opengeni/testing",
   ],
   "test/e2e/browser-viewer-fit.browser.e2e.ts": [
     "@opengeni/react",
@@ -452,6 +478,7 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
   "test/e2e/annotation-scroll.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/approval-press.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/text-surfaces.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
+  "test/e2e/meeting-sticky-bars.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/approval-room.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/user-message-disclosure.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/realtime-demo.browser.e2e.ts": [
@@ -504,7 +531,11 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
     "@opengeni/db",
     "@opengeni/testing",
   ],
-  "test/e2e/slack-settings.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
+  "test/e2e/slack-settings.browser.e2e.ts": [
+    "opengeni-web",
+    "@opengeni/browser-extension",
+    "@opengeni/testing",
+  ],
   "test/e2e/slack-access-link.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
   "test/e2e/slack-installation-binding.browser.e2e.ts": [
     "opengeni-web",
@@ -570,6 +601,11 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
   ],
   "test/e2e/signed-out-page.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
   "test/e2e/capability-catalog.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
+  "test/e2e/capabilities.browser.e2e.ts": [
+    "opengeni-web",
+    "@opengeni/browser-extension",
+    "@opengeni/testing",
+  ],
   "test/e2e/plugin-discovery.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
   "test/e2e/plugin-removal.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
   "test/e2e/capability-details.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],

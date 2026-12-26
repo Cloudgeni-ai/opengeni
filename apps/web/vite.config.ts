@@ -11,6 +11,7 @@ import { bootRecoveryPlugin } from "./vite-boot-recovery";
 import { chunkEvaluationOrderPlugin } from "./vite-chunk-evaluation-order";
 import { eagerGraphPlugin } from "./vite-eager-graph";
 import { preloadLinkLookupPlugin } from "./vite-preload-link-lookup";
+import { reactNativeTextPlugin } from "./vite-react-native-text";
 import { safeReactHmrPlugin } from "./vite-safe-react-hmr";
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -66,12 +67,12 @@ const config = defineConfig({
             },
             {
               // Pure contract tables startup reads at module load: Site sign-in
-              // parses hostnames, and the contracts index builds tool-name and
-              // analytics schemas from the analytics tables. Keep them in one
+              // parses hostnames, and the contracts index builds tool-name,
+              // analytics and recording schemas from them. Keep them in one
               // leaf so they never share an entry-aware subgroup with
               // session-only code or with modules that import the index.
               name: "startup-contract-tables",
-              test: /packages[\\/]contracts[\\/]src[\\/](?:site-publishing|product-analytics)\.tsx?$/,
+              test: /packages[\\/]contracts[\\/]src[\\/](?:site-publishing|product-analytics|recordings)\.tsx?$/,
               includeDependenciesRecursively: false,
               priority: 22,
             },
@@ -611,6 +612,26 @@ const config = defineConfig({
               priority: 21,
             },
             {
+              // Page tabs: the Console's agent and usage pages and the settings
+              // pages both draw them. Left to entry-aware merging they shared a
+              // chunk with settings code, which those Console pages then
+              // downloaded for nothing.
+              name: "page-tabs",
+              test: /packages[\\/]react[\\/]src[\\/]ui[\\/]line-tabs\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
+              // The workspace's default machine: the new-chat page reads it, and
+              // so do the settings pages. Left to entry-aware merging it shared
+              // a chunk with the settings tabs, keyboard shortcuts and
+              // dictation words, which a new chat then downloaded for nothing.
+              name: "workspace-default-machine",
+              test: /packages[\\/]react[\\/]src[\\/]app[\\/]lib[\\/]workspace-default-machine\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
               // Credit balance events: the chat and the Usage page both listen.
               // Kept apart from the models UI so the chat doesn't load it.
               name: "credit-balance-events",
@@ -845,6 +866,23 @@ const config = defineConfig({
               priority: 20,
             },
             {
+              // Who has access, role pickers and revision history: only
+              // management pages draw them. The chat loads the primitives group
+              // below for its form controls, so these stay out of it.
+              name: "management-access-ui",
+              test: /(?:(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]components|packages[\\/]react[\\/]src)[\\/]ui[\\/](?:access-list|revision-history|role-select)\.tsx)$/,
+              includeDependenciesRecursively: false,
+              priority: 19,
+            },
+            {
+              // Settings page frames, their navigation, secret fields and
+              // destructive confirmations: no chat draws these either.
+              name: "management-page-ui",
+              test: /(?:(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]components|packages[\\/]react[\\/]src)[\\/]ui[\\/](?:content-layout|destructive-confirm|disclosure|flush-form-page|secret-field|settings-nav)\.tsx)$/,
+              includeDependenciesRecursively: false,
+              priority: 19,
+            },
+            {
               // Design-system primitives used only by settings and other lazy
               // management routes. Keep them in one lazy unit so entry-aware
               // merging cannot fold them into chunks a direct session imports.
@@ -855,7 +893,7 @@ const config = defineConfig({
               // rendered by the session retention control, so they stay out of
               // this group; pinning them here loads the whole group with chats.
               name: "management-ui-primitives",
-              test: /(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]components|packages[\\/]react[\\/]src)[\\/]ui[\\/](?:access-list|choice-cards|collapsible|content-layout|copy-field|destructive-confirm|detail-page|detail-sheet|diff-view|disclosure|error-message|field|flush-form-page|form-dialog|list-row|page-actions|page-header|revision-history|role-select|secret-field|section|segmented-control|select|select-menu|settings-nav|sheet|status-badge|usage-meter)\.tsx$/,
+              test: /(?:(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]components|packages[\\/]react[\\/]src)[\\/]ui[\\/](?:choice-cards|collapsible|copy-field|detail-page|detail-sheet|diff-view|error-message|field|form-dialog|list-row|page-actions|page-header|retry-button|section|segmented-control|select|select-menu|sheet|status-badge|usage-meter)\.tsx|packages[\\/]react[\\/]src[\\/]lib[\\/]retry-state\.tsx)$/,
               includeDependenciesRecursively: false,
               priority: 19,
             },
@@ -1013,8 +1051,9 @@ const config = defineConfig({
               // split by route, they land in chunks that import each other and
               // some schemas run before the ones they read. The small
               // vocabularies beside them would otherwise be a request each.
+              // Workspace settings read the recording settings that way too.
               name: "contracts-index",
-              test: /packages[\\/]contracts[\\/]src[\\/](?:index|machine-access|session-activity|session-topology-primitives|workspace-busy-send|(?!(?:agent-config|presentation-artifact-commands)[\\/])[a-z-]+[\\/][a-z-]+)\.ts$/,
+              test: /packages[\\/]contracts[\\/]src[\\/](?:index|machine-access|recordings|session-activity|session-topology-primitives|workspace-busy-send|(?!(?:agent-config|presentation-artifact-commands)[\\/])[a-z-]+[\\/][a-z-]+)\.ts$/,
               includeDependenciesRecursively: false,
               priority: 5,
             },
@@ -1094,6 +1133,8 @@ const config = defineConfig({
     // A page whose code fails to download reloads once, then says so.
     bootRecoveryPlugin(),
     preloadLinkLookupPlugin(),
+    // Every page loads the message catalog, so leave out the mobile app's part.
+    reactNativeTextPlugin(),
     chunkEvaluationOrderPlugin(),
     // Chats are opened directly from links and reloads. Allow a little
     // coalesced shell code, but fail when lazy-only code rides along.

@@ -97,6 +97,7 @@ export const ORCHESTRATOR_WORKFLOWS: Readonly<Record<string, OrchestratorWorkflo
   documentIndexWorkflow: entry("control", "index", "indexDocument"),
   fileUploadReaperWorkflow: entry("control", "sweep", "fileUploadSweep", 1),
   knowledgeIndexingWorkflow: entry("control", "index", "indexKnowledge"),
+  knowledgeFileReadWorkflow: entry("control", "read", "readKnowledgeFile"),
   orgAgentPublishMoveWorkflow: entry("control", "begin", "orgAgentPublishMove", 1),
   recordingTranscriptWorkflow: entry("control", "transcribe", "transcribeRecordingVersion", 1),
   recordingDeletionWorkflow: entry("control", "archive", "recordingMedia"),

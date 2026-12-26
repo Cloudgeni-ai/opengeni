@@ -110,10 +110,17 @@ workspace, or selected ones). The connection then acts as that person:
   they act across the person's organizations (creating an organization,
   listing their organization memberships and invitations, accepting an
   invitation) or are an identity ceremony in their own browser sign-in
-  (organization recovery, confirming an identity link) are marked
+  (organization recovery, confirming an identity link, connecting Microsoft
+  Teams or a Google Antigravity account) are marked
   `browserOnly` in the catalog (`ACTION_CATALOG_BROWSER_ONLY`
   in `scripts/public-api/action-catalog.ts`): search never returns them, and
-  describe or call answers with the reason without running anything.
+  describe or call answers with the reason without running anything. What such
+  a sign-in set up is managed like anything else: an agent can list, rename,
+  turn off and disconnect the person's Antigravity accounts, disconnect the
+  Teams bot and unlink their Teams account. Accepting a suggested change to the
+  person's own instructions stays theirs; an agent can undo the latest change
+  when an agent made it without the person accepting it, or dismiss a
+  suggestion.
   A personal API key (`ogp_…`) calls the same server as its owner, exactly
   like a connected agent with the key's access setting. Organization API keys
   may call it too and act as the organization.
@@ -346,7 +353,8 @@ Owners and admins manage issuers at
 issuer URL's keys before it is saved; `events` lists recent attempts with
 their refusal reason (`McpAutoConnectRefusalReason`, for example
 `no_matching_member` or `wrong_audience`) so an admin can fix a setup without
-logs. The web app shows them under Organization settings → Connected agents →
+logs. A personal key or connected agent limited to selected workspaces can read
+issuers but not change them. The web app shows them under Organization settings → Connected agents →
 Auto-connect. The routes answer `404` unless MCP OAuth and a public base URL
 are configured. Migrations `1263`, `1264` and `1265` are rolling.
 
@@ -547,9 +555,14 @@ authorized registry/account route before provider construction. Missing,
 unauthorized, or ambiguous targets return the same non-enumerating
 `tool_unavailable`; malformed contracts fail before preparation. There is no
 whole-catalog fallback. Cold calls use the current definition; optional
-`expectedDefinitionDigest` binds the complete public entry, account and workspace
-under a versioned hash domain. A mismatch returns `tool_definition_stale` before
-approval admission or execution. A selected MCP server may still need its own
+`expectedDefinitionDigest` binds the complete public entry and the workspace
+under a versioned hash domain. For a tool that runs on a connected account, the
+digest from `resolve`, `manifest` and `approval-review` also covers that account:
+it changes when a different account is connected, and stays the same when the
+sign-in is renewed. `invoke` also accepts the older digest of the definition
+alone, which does not pin the account; `target-approvals` does not. A mismatch
+returns `tool_definition_stale` before approval admission or execution. A selected
+MCP server may still need its own
 paginated `tools/list`; no provider revision atomicity is promised between that
 listing and its physical call.
 
@@ -557,7 +570,9 @@ Site calls that need approval are confirmed by the viewer in the Opengeni frame:
 `tools/invoke` answers 409 (`tool_gateway_approval_required`,
 `site_tool_account_required` or `site_tool_connection_required`), the host reads
 `POST tools/site-consent` for the viewer's own accounts and the provider's own
-review of the exact arguments (for Gmail, the message as it would be sent), then mints
+review of the exact arguments (for Gmail, the message as it would be sent, with its
+Reply-To address), asks again if the chosen account changed while the frame was
+open, then mints
 `tools/target-approvals` (optionally `rememberForSite`) and retries the same
 operation. A declared Site tool the viewer can neither use nor connect answers
 404 with `details.code` `site_tool_not_available_for_viewer`; publishing pairs
@@ -615,6 +630,16 @@ private authority are checked separately. The full public definition digest is
 only an optional invocation precondition, not approval provenance: changing
 Ask to Allow changes its public approval field without changing the approved
 effect. Missing executable effect digests fail closed.
+The approval page reads `POST tools/approval-review` (people only), which returns
+the resolved tool and the name of the account it would run on, and approves with
+that digest. If another account is connected in between, approving answers
+`tool_definition_stale`, nothing is approved, and the page shows the new account
+and asks again.
+The catalog approval path has the same check: `GET tools/catalog?accounts=1`
+adds `accounts`, an opaque value per server for the account connected to it, and
+`POST tools/approvals?account=<value>` answers `catalog_stale` when that is no
+longer the connected account. Both are query parameters, so either side may be
+older: without them, both endpoints work as before.
 For targeted raw/local providers without an adapter-owned private revision, the
 private binding uses the existing runtime executable-authority digest and exact
 selected server configuration, scoped to account, workspace and identity. It
@@ -693,8 +718,10 @@ genuine known preexecution stale signals authorize refresh.
 OAuth and explicit catalog/declarations discovery are unchanged.
 For a mixed-version fleet, apply rolling migration
 `0686_target_tool_approval_bindings.sql` first. Bring up a fully upgraded API pool
-and route all four new endpoints (`resolve`, `invoke`, `target-approvals`, and
+and route all four original endpoints (`resolve`, `invoke`, `target-approvals`, and
 `manifest`) exclusively to that pool before sending new-protocol traffic.
+`approval-review` came later: against an API without it, the approval page falls
+back to `resolve` and shows no account name.
 Existing v1 endpoints may still reach older replicas during the rollout. If
 endpoint-specific routing is unavailable, finish upgrading the entire API pool
 before releasing clients. Neither route relies on sticky sessions or a warm-up
@@ -737,7 +764,9 @@ sessions keep their own model; see [scheduled-task update semantics](scheduled-t
 For an **existing session**, use
 `session_set_model({ sessionId, model, reasoningEffort, idempotencyKey })`.
 Both model and reasoning are explicit; latency and all unrelated settings stay
-unchanged. The tool uses `sessions:control`, the caller's exact tool selection,
+unchanged. An effort the model does not offer is refused with the ones it does, as
+in every request that names one; an effort nobody chose for that model is
+brought down instead (`packages/core/src/default-session-model.ts`). The tool uses `sessions:control`, the caller's exact tool selection,
 live-attempt fencing, private-session ownership and the host's
 `session.model.write` decision. It adds no permission or approval layer.
 The response identifies the durable receipt and effective defaults; reuse the
@@ -1020,18 +1049,23 @@ An external server's JSON-RPC error `-32602` (Invalid params) in response to
 `tools/call` also counts as `outcome="rejected"`. A client-generated validation
 error is not the same as a server response. Either signal only changes
 metrics: it does not change the result, protocol error, or retry behavior.
-The failure-ratio alert excludes rejections from both the failure count and
+The tool failure alerts exclude rejections from both the failure count and
 the total. An unmarked `isError` result remains `provider_declared_error`.
 Do not use the mark for downstream failures or when the outcome is unknown.
 
 Opengeni's own tools follow the same rule from one place, the shared
 first-party MCP server (`FirstPartyMcpServer` in
 `apps/api/src/mcp/database-tool-failure.ts`). A tool that refuses a call
-throws `ToolRefusal`, or `ToolArgumentError` for its arguments
+throws `ToolRefusal`, or `ToolArgumentError` for its arguments, and one that
+builds its own error result marks it with `markToolRefusal`
 (`apps/api/src/mcp/tool-refusal.ts`); typed refusals from the shared session
 code (a reused operation key, a changed goal revision or control state, a
 stale or unauthorized caller, a session the caller cannot see) and API
-400/404/410/422 errors count too. A 409 is not a refusal by itself, because
+400/404/410/422 errors count too. So do an app action that nobody signed in
+is there to run or confirm, one the route answers with 403, and a command
+whose secret reference is wrong, needs approval, or goes beyond the turn's own
+allowance of vault requests. A vault that is down, limits requests itself or
+needs signing in is a failure. A 409 is not a refusal by itself, because
 a conflict can also report an unknown outcome. Missing configuration, an
 unavailable dependency, a missing grant and any other unexpected error stay
 failures. The result text and `isError` are exactly what the tool would
@@ -1097,6 +1131,8 @@ First-party Opengeni MCP Knowledge tools:
 - `knowledge_save`, `knowledge_archive`, `knowledge_retain_file`: exact-attempt
   writes through the shared Knowledge lifecycle. Accepted Agent learning controls
   publication: Automatic, Review first, or Off. Off leaves retrieval available.
+  `knowledge_retain_file` can answer that a file is still being read; a new call
+  saves it once the read is done (see [Knowledge](knowledge.md)).
 - `instruction_policy_save`: a non-destructive edit over the native instruction
   revision lifecycle, under its own accepted Agent learning category. Read the
   current baseline first; append new rules by default, use one exact anchored
@@ -1158,9 +1194,22 @@ An already prepared catalog or signed delegation does not gain tools mid-attempt
 Child omission inherits both the parent's effective selection and its default or
 pinned intent; an explicit child list can only narrow that selection.
 
-An explicit list, including `[]`, remains pinned. The existing **Reset to workspace
-defaults** action opts an older session into following defaults; editing connector
-exclusions alone preserves its built-in intent. Legacy sessions without that
+An explicit list, including `[]`, remains pinned. **Use workspace defaults**, under
+**Connectors** in the composer's **+** menu, opts an older session into following
+defaults and resets its connectors, with the built-in tools they brought. The menu shows it once the session has its own
+connector choices. Editing connector exclusions alone preserves its built-in intent.
+
+Adding or removing a connector never changes the built-in tools either. Clients
+send a connector outside the defaults as an `explicit` policy that repeats the
+`firstPartyMcpTools` the chat showed them. For a session that follows the built-in
+defaults the server reads such an update as a connector edit: it keeps
+`firstPartyMode: "workspace_default"` and the stored list, and keeps the tools
+Opengeni's own connectors bring (for example `fiken_*`) in `firstPartyAdditions`.
+An update chooses built-in tools, and pins exactly its list, when it leaves out a
+tool the chat showed, adds one that no connector brings, or repeats the list
+without a connector change.
+
+Legacy sessions without that
 intent remain pinned unless their latest retained tool-policy event proves a full
 reset and still matches the stored selection. Migration does not infer intent from
 connector mode or similarity to today's defaults. Scheduled accepted selections

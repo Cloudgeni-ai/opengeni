@@ -3,6 +3,7 @@
 // that message's own transaction, so either both happen or neither does.
 import {
   type AnswerDecisionCardRequest,
+  DECISION_CARD_BODY_MAX_CHARS,
   DecisionCard,
   DecisionCardContent,
   type DecisionCardConflict,
@@ -19,12 +20,26 @@ import {
   readWorkspacePeople,
   SessionCommandIdempotencyError,
   settleDecisionCardInTransaction,
+  type StackRequestRow,
+  type StackSkillChangeRow,
+  takeBackDecisionCardAnswerInTransaction,
   withWorkspaceSubjectRls,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import type { AccessGrantAuthorization } from "../access";
 import type { AcceptSessionUserMessageDependencies } from "../dependencies";
 import { acceptSessionUserMessage } from "./sessions/accept-message";
+
+/** Starts the client event id of the message that carries a card's answer. */
+export const DECISION_CARD_ANSWER_EVENT_PREFIX = "card-answer:";
+
+/** Starts the client event id of the message that takes back an answer an agent gave. */
+const DECISION_CARD_TAKE_BACK_EVENT_PREFIX = "card-take-back:";
+
+/** Whether a message is what the person did on a card, not words they wrote in the chat. */
+export const isDecisionCardMessage = (clientEventId: string | null | undefined): boolean =>
+  clientEventId?.startsWith(DECISION_CARD_ANSWER_EVENT_PREFIX) === true ||
+  clientEventId?.startsWith(DECISION_CARD_TAKE_BACK_EVENT_PREFIX) === true;
 
 type Labels = ReadonlyMap<string, string>;
 
@@ -69,10 +84,14 @@ export function presentDecisionCard(
     kind: card.kind,
     title: card.title,
     decideBy: card.decideBy,
+    priority: card.priority,
+    priorityReason: card.priorityReason,
     state: card.state === "waiting" && away ? "away" : card.state,
     revision: card.revision,
     awayUntil: away ? card.awayUntil : null,
     failed: card.failed,
+    assumed: card.assumed,
+    withdrawnBecause: card.withdrawnBecause,
     answers: card.answers.map((answer) => ({
       id: answer.id,
       revision: answer.revision,
@@ -85,6 +104,7 @@ export function presentDecisionCard(
       choiceId: answer.choiceId,
       said: answer.said,
       createdAt: answer.createdAt,
+      takenBackAt: answer.takenBackAt,
     })),
     eventSequence: card.eventSequence,
     createdAt: card.createdAt,
@@ -92,15 +112,55 @@ export function presentDecisionCard(
   });
 }
 
+/** A question, approval, Skill change or other request from a chat, as a card in the stack. */
+export function presentStackRequest(
+  request: StackRequestRow | StackSkillChangeRow,
+  now = Date.now(),
+): DecisionCard {
+  const away = request.awayUntil !== null && Date.parse(request.awayUntil) > now;
+  return DecisionCard.parse({
+    ...DecisionCardContent.parse({}),
+    body: request.body.slice(0, DECISION_CARD_BODY_MAX_CHARS),
+    id: request.id,
+    workspaceId: request.workspaceId,
+    sessionId: request.sessionId,
+    sessionTitle: request.sessionTitle,
+    sessionAvatar: request.sessionAvatar,
+    agentId: request.agentId,
+    kind: "decision",
+    title: request.title,
+    decideBy: request.decideBy,
+    priority: request.priority,
+    priorityReason: request.priorityReason,
+    state: away ? "away" : "waiting",
+    revision: request.round ?? 1,
+    awayUntil: away ? request.awayUntil : null,
+    failed: false,
+    request: {
+      kind: request.kind,
+      sourceKey: request.sourceKey,
+      round: request.round,
+      ...("skill" in request ? { skill: request.skill } : {}),
+    },
+    answers: [],
+    eventSequence: request.eventSequence,
+    createdAt: request.createdAt,
+    updatedAt: request.updatedAt,
+  });
+}
+
+/** What one answer can hold: the button, what the controls say and their own words. */
+const ANSWER_SAID_MAX_CHARS = 20_500;
+
 export type DecisionCardAnswerGiven = Pick<
   AnswerDecisionCardRequest,
-  "answer" | "choiceId" | "text"
+  "answer" | "choiceId" | "text" | "fields" | "fieldsSaid"
 >;
 
 /**
  * The words the chat reads for an answer: the button the person pressed, in
- * its own label, then anything they added. Throws when the card has no such
- * button.
+ * its own label, then what the card's own controls say and anything they
+ * added. Throws when the card has no such button.
  */
 export function decisionCardAnswerWords(
   card: { kind: PlacedDecisionCardRow["kind"]; content: Record<string, unknown> },
@@ -108,14 +168,19 @@ export function decisionCardAnswerWords(
 ): { said: string; how: string } {
   const content = DecisionCardContent.parse(card.content);
   const refuse = (message: string) => new HTTPException(422, { message });
+  if (given.fields && !content.html) throw refuse("The card has no controls of its own");
   const words = given.text?.trim() ?? "";
+  const filled = (given.fields && given.fieldsSaid?.trim()) || "";
   const pressed = (label: string, how: string) => ({
-    said: words ? `${label}\n\n${words}` : label,
+    said: [label, filled, words].filter(Boolean).join("\n\n"),
     how,
   });
   switch (given.answer) {
     case "words":
-      return { said: words, how: "in their own words, without pressing a button" };
+      return {
+        said: [words, filled].filter(Boolean).join("\n\n"),
+        how: "in their own words, without pressing a button",
+      };
     case "seen":
       if (card.kind !== "fyi") throw refuse("A decision needs an answer");
       return { said: words, how: "after reading it" };
@@ -127,6 +192,7 @@ export function decisionCardAnswerWords(
     case "yes":
       if (card.kind === "fyi") throw refuse("An FYI asks nothing");
       if (content.choices.length > 0) throw refuse("Pick one of the card's choices");
+      if (content.wordsOnly) throw refuse("This card has no yes button. Answer it in words");
       return pressed(content.yesLabel, `with the yes button, "${content.yesLabel}"`);
     case "no": {
       if (card.kind === "fyi") throw refuse("An FYI asks nothing");
@@ -136,12 +202,38 @@ export function decisionCardAnswerWords(
   }
 }
 
-/** Which card a message answers, for the agent that reads it. */
+/**
+ * Which card a message answers, for the agent that reads it. The chat shows
+ * the title beside the answer and reads it from these words
+ * (`answeredDecisionCardTitle` in @opengeni/react), so they change together.
+ */
 export function decisionCardAnswerContext(
-  card: { title: string; key: string },
+  card: Pick<PlacedDecisionCardRow, "title" | "key" | "assumed">,
   how: string,
+  given: Pick<DecisionCardAnswerGiven, "fields" | "fieldsSaid"> = {},
 ): string {
-  return `This message answers your decision card ${JSON.stringify(card.title)} (key ${JSON.stringify(card.key)}). They answered ${how}.`;
+  const read = given.fieldsSaid?.trim();
+  const controls = given.fields
+    ? `${read ? ` Sent with the answer, as they read it: ${read}.` : ""} The controls' values: ${JSON.stringify(given.fields)}.`
+    : "";
+  const answered = `This message answers your decision card ${JSON.stringify(card.title)} (key ${JSON.stringify(card.key)}). They answered ${how}.${controls}`;
+  if (!card.assumed) return answered;
+  return `${answered} You had already gone on with this, without an answer: ${JSON.stringify(card.assumed.pick)}. Their answer replaces it.`;
+}
+
+/** How much of the answer the agent is reminded of. */
+const TAKEN_BACK_SAID_CHARS = 500;
+
+/** What the agent reads when the person takes back an answer an agent gave for them. */
+export function decisionCardTakenBackContext(
+  card: Pick<PlacedDecisionCardRow, "title" | "key" | "assumed">,
+  said: string,
+): string {
+  const answer = JSON.stringify(said.slice(0, TAKEN_BACK_SAID_CHARS));
+  const now = card.assumed
+    ? `The card is back at what you had gone on with, ${JSON.stringify(card.assumed.pick)}`
+    : "The card waits for them again";
+  return `This message takes back an answer to your decision card ${JSON.stringify(card.title)} (key ${JSON.stringify(card.key)}). An agent recorded ${answer} as their answer. Stop anything you are doing because of it. Undo what you did because of it where that is safe, and tell them what stays done. ${now}.`;
 }
 
 /** The refusal of an answer that came too late, for a 409. */
@@ -191,7 +283,7 @@ export async function answerDecisionCard(
     if (given.subjectId !== subjectId) throw new DecisionCardNotFoundError();
     return card;
   }
-  if (card.state !== "waiting") {
+  if (card.state !== "waiting" && card.state !== "assumed") {
     throw new DecisionCardConflictError(
       card.state === "withdrawn" ? "withdrawn" : "answered",
       cardId,
@@ -199,6 +291,11 @@ export async function answerDecisionCard(
   }
   if (card.revision !== request.revision) throw new DecisionCardConflictError("changed", cardId);
   const { said, how } = decisionCardAnswerWords(card, request);
+  if (said.length > ANSWER_SAID_MAX_CHARS) {
+    throw new HTTPException(422, {
+      message: "Your answer is too long to send together with what is on the card. Shorten it.",
+    });
+  }
   const settle = (tx: Database, turnId: string | null) =>
     settleDecisionCardInTransaction(tx, {
       accountId: card.accountId,
@@ -228,8 +325,8 @@ export async function answerDecisionCard(
   try {
     await acceptSessionUserMessage(deps, grant, workspaceId, card.sessionId, {
       text: said,
-      modelContext: decisionCardAnswerContext(card, how),
-      clientEventId: `card-answer:${request.answerId}`,
+      modelContext: decisionCardAnswerContext(card, how, request),
+      clientEventId: `${DECISION_CARD_ANSWER_EVENT_PREFIX}${request.answerId}`,
       // A working agent reads it at its next step; an idle one wakes.
       delivery: "add_or_send",
       timeZone: request.timeZone ?? null,
@@ -246,4 +343,50 @@ export async function answerDecisionCard(
   // answer the person took back, so nothing was recorded here.
   if (!theAnswer(settled, request.answerId)) throw new DecisionCardAnswerIdError();
   return settled;
+}
+
+/**
+ * Take back an answer an agent gave for the signed-in person. Its chat is told,
+ * so the agent stops, and the card stands as it did before. Doing it again
+ * changes nothing; a card that moved on since throws {@link DecisionCardConflictError}.
+ */
+export async function takeBackDecisionCardAnswer(
+  deps: AcceptSessionUserMessageDependencies,
+  authorization: AccessGrantAuthorization,
+  input: { workspaceId: string; cardId: string; answerId: string },
+): Promise<PlacedDecisionCardRow> {
+  const { grant } = authorization;
+  const { workspaceId, cardId, answerId } = input;
+  const { subjectId } = grant;
+  const read = async () => {
+    const card = await getDecisionCard(deps.db, { workspaceId, cardId, subjectId });
+    if (!card) throw new DecisionCardNotFoundError();
+    return card;
+  };
+  const card = await read();
+  const answer = theAnswer(card, answerId);
+  if (!answer?.agentSessionId || answer.subjectId !== subjectId) {
+    throw new DecisionCardNotFoundError();
+  }
+  if (answer.takenBackAt) return card;
+  // Taken back before, but that message was removed unread: this is a new one.
+  const again = answer.takenBackTurnId ? `:${answer.takenBackTurnId}` : "";
+  await acceptSessionUserMessage(deps, grant, workspaceId, card.sessionId, {
+    text: `Taken back: ${answer.said}`,
+    modelContext: decisionCardTakenBackContext(card, answer.said),
+    clientEventId: `${DECISION_CARD_TAKE_BACK_EVENT_PREFIX}${answerId}${again}`,
+    delivery: "add_or_send",
+    authorization,
+    withAcceptedTurn: async (tx, turnId) => {
+      await takeBackDecisionCardAnswerInTransaction(tx, {
+        accountId: card.accountId,
+        workspaceId,
+        cardId,
+        answerId,
+        subjectId,
+        turnId,
+      });
+    },
+  });
+  return await read();
 }

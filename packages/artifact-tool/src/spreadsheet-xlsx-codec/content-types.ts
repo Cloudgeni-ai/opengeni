@@ -1,6 +1,7 @@
 import type { SpreadsheetOpaqueContentType } from "../spreadsheet-xlsx-api";
 import {
   type ZipEntry,
+  inertBinaryContentType,
   isCanonicalPartName,
   isInspectableXml,
   isMediaPart,
@@ -71,6 +72,14 @@ export function resolveContentTypes(
           entry.name,
         );
       }
+    } else if (inertBinaryContentType(entry.name)) {
+      if (contentType !== inertBinaryContentType(entry.name)) {
+        throw securityError(
+          "Inert part content type is inconsistent",
+          "active-content",
+          entry.name,
+        );
+      }
     } else if (/\.vml$/i.test(entry.name)) {
       if (contentType !== "application/vnd.openxmlformats-officedocument.vmlDrawing") {
         throw securityError("VML content type is inconsistent", "active-content", entry.name);
@@ -107,14 +116,16 @@ export function inspectContentTypeTag(
   if (!contentType || contentType.length > 2_048 || !/^[\x21-\x7e]+$/.test(contentType)) {
     throw securityError("OOXML content type is missing or invalid", "unsafe-xml", entryName);
   }
-  rejectActiveContentType(contentType, entryName);
   if (localName === "Default") {
+    // Some writers declare types for parts they do not write. Only the type of a part that is
+    // there matters, and `resolveContentTypes` checks each of those.
     const extension = attributes.get("Extension");
     if (!extension || extension.length > 32 || !/^[A-Za-z0-9]+$/.test(extension)) {
       throw securityError("OOXML default extension is invalid", "unsafe-xml", entryName);
     }
     return { kind: "default", extension: extension.toLowerCase(), contentType };
   }
+  rejectActiveContentType(contentType, entryName);
   const rawPartName = attributes.get("PartName");
   if (!rawPartName || !rawPartName.startsWith("/") || rawPartName.length > 2_049) {
     throw securityError("OOXML override part name is invalid", "unsafe-xml", entryName);
@@ -128,7 +139,7 @@ export function inspectContentTypeTag(
 
 function rejectActiveContentType(contentType: string, entryName: string): void {
   if (
-    /(?:macroenabled|vba|ole|activex|external(?:link|data)|connections?|querytable|webextension|html|javascript|svg|executable|encrypted|signature)/i.test(
+    /(?:macro|vba|ole|activex|external(?:link|data)|connections?|querytable|webextension|html|javascript|svg|executable|encrypted|signature)/i.test(
       contentType,
     )
   ) {

@@ -16,7 +16,7 @@ baseline → change one lever → re-measure against the same scenarios.
 ## Safety: it never touches your real enrollment
 
 Every agent the harness runs is **disposable**: it gets its own temp
-`$OPENGENI_CONFIG_DIR` containing a hand-written `credentials.json` (a throwaway
+`$OPENGENI_CONFIG_DIR` containing a hand-written connection file (a throwaway
 bearer a no-auth local server accepts), dials a throwaway local `nats-server` on
 a random port, and is killed on exit. The harness spawns each child in its own
 process group and installs a panic hook + signal handler + per-handle `Drop`

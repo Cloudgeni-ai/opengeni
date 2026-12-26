@@ -609,7 +609,12 @@ export async function getOwnTeamsLink(db: Database, i: TeamsInstallation, subjec
       )[0] ?? null,
   );
 }
-export async function removeTeamsLink(db: Database, i: TeamsInstallation, subjectId: string) {
+/** Removes the person's own link; false when they had none with this bot. */
+export async function removeTeamsLink(
+  db: Database,
+  i: TeamsInstallation,
+  subjectId: string,
+): Promise<boolean> {
   return teamsScoped(db, i, async (tx) => {
     await tx.execute(
       sql`select 1 from teams_bot_installations where tenant_id=${i.tenant_id}::uuid for update`,
@@ -618,7 +623,7 @@ export async function removeTeamsLink(db: Database, i: TeamsInstallation, subjec
       tx,
       sql`select actor_id from teams_bot_links where tenant_id=${i.tenant_id}::uuid and subject_id=${subjectId}`,
     );
-    if (!link) return;
+    if (!link) return false;
     await tx.execute(
       sql`update teams_bot_installations set group_revision=group_revision+1 where tenant_id=${i.tenant_id}::uuid`,
     );
@@ -649,8 +654,10 @@ export async function removeTeamsLink(db: Database, i: TeamsInstallation, subjec
     await tx.execute(
       sql`delete from teams_bot_links where tenant_id=${i.tenant_id}::uuid and actor_id=${link.actor_id}::uuid and subject_id=${subjectId}`,
     );
+    return true;
   });
 }
+/** Disconnects the bot; false when it was already disconnected from this workspace. */
 export async function disconnectTeamsBot(
   db: Database,
   i: TeamsInstallation,
@@ -658,7 +665,7 @@ export async function disconnectTeamsBot(
     /** Who disconnected the bot: audited in the same transaction when it was active. */
     audit?: DisconnectAuditActor | null;
   } = {},
-) {
+): Promise<boolean> {
   return teamsScoped(db, i, async (tx) => {
     // Only this tenant's binding to this workspace: a disconnect read before
     // the workspace was connected to another organization (or the tenant
@@ -667,7 +674,7 @@ export async function disconnectTeamsBot(
       tx,
       sql`select active from teams_bot_installations where tenant_id=${i.tenant_id}::uuid and workspace_id=${i.workspace_id}::uuid for update`,
     );
-    if (!prior) return;
+    if (!prior) return false;
     await tx.execute(
       sql`update teams_bot_installations set active=false,generation=gen_random_uuid() where tenant_id=${i.tenant_id}::uuid and workspace_id=${i.workspace_id}::uuid`,
     );
@@ -696,6 +703,7 @@ export async function disconnectTeamsBot(
         target: { type: "teams_bot_installation", id: i.tenant_id, provider: "microsoft_teams" },
       });
     }
+    return prior.active;
   });
 }
 export async function enqueueTeamsMessage(

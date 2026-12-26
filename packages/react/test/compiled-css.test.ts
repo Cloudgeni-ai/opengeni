@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse, type AtRule, type Declaration, type Node } from "postcss";
 import selectorParser, { type Selector } from "postcss-selector-parser";
@@ -146,7 +146,7 @@ describe("compiled CSS contract", () => {
     parsed.walkRules((rule) => {
       if (!rule.selector.includes('[hidden]:not([hidden="until-found"])')) return;
       rule.walkDecls("display", (decl) => {
-        hidden = decl.value === "none" && decl.important;
+        hidden = decl.value === "none" && decl.important === true;
       });
     });
     expect(hidden).toBe(true);
@@ -478,4 +478,16 @@ describe("compiled CSS contract", () => {
       ),
     ).toBe(true);
   });
+});
+
+test("every setup-card class the capability components render has a compiled rule", async () => {
+  const directory = join(packageRoot, "src/app/components/capabilities");
+  const used = new Set<string>();
+  for (const file of await readdir(directory)) {
+    if (!file.endsWith(".tsx")) continue;
+    const source = await readFile(join(directory, file), "utf8");
+    for (const [name] of source.matchAll(/session-capability-card__[a-z-]+/g)) used.add(name);
+  }
+  expect(used.size).toBeGreaterThan(0);
+  expect([...used].filter((name) => selectorsForUtility(name).length === 0)).toEqual([]);
 });

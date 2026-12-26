@@ -344,6 +344,12 @@ export const PASSKEY_FIELD_NAMES = [
   "backupState",
 ] as const;
 
+/**
+ * A text field of a passkey item an agent's browser registered while another
+ * vault was chosen for new secrets: why that vault doesn't hold it.
+ */
+export const PASSKEY_WHY_HERE_FIELD = "whyHere";
+
 // Forbidden anywhere in a name: / { } # \ and C0/C1 control characters.
 // oxlint-disable-next-line no-control-regex
 const FORBIDDEN_NAME_CHARACTERS = /[/{}#\\\u0000-\u001f\u007f-\u009f]/;
@@ -436,6 +442,8 @@ export const VaultSummary = /* @__PURE__ */ defineSchema(() =>
     /** Organization and Only-me vaults; null for workspace and task vaults. */
     availability: VaultAvailability.nullable(),
     isDefault: primitives.boolean,
+    /** The connected vault its owner chose for the secrets their agents save. */
+    takesNewSecrets: primitives.boolean.optional(),
     itemCount: z.number().int(),
     canWrite: primitives.boolean,
     canManage: primitives.boolean,
@@ -504,6 +512,11 @@ export const PasskeySummary = /* @__PURE__ */ defineSchema(() =>
     signCount: z.number().int(),
     leasedUntil: primitives.nullableString,
     lastUsedAt: primitives.nullableString,
+    /**
+     * Why the passkey is kept here although its owner chose another vault for
+     * new secrets. Absent when it isn't so, and from older servers.
+     */
+    whyHere: primitives.string.optional(),
   }),
 );
 export type PasskeySummary = z.infer<typeof PasskeySummary>;
@@ -574,6 +587,8 @@ export const UpdateVaultRequest = /* @__PURE__ */ defineSchema(() =>
       name: VaultName.optional(),
       description: primitives.string.max(VAULT_LIMITS.descriptionMaxChars).nullable().optional(),
       availability: VaultAvailability.optional(),
+      /** Your own writable connected vault: agents save new secrets there instead of Private. */
+      takesNewSecrets: primitives.boolean.optional(),
     })
     .strict(),
 );

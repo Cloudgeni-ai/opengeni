@@ -4,7 +4,8 @@ import {
 } from "@openai/agents-extensions/sandbox/daytona";
 import { normalizeSandboxClientCreateArgs } from "@openai/agents/sandbox";
 import { assertHostPathGrantsRebound } from "@openai/agents-core/sandbox/internal";
-import type { Daytona, Process as NativeProcess } from "@daytonaio/sdk";
+import type { Daytona, FileSystem, Process as NativeProcess, Sandbox } from "@daytonaio/sdk";
+import { downloadDaytonaFile } from "./daytona-download";
 
 type Options = NonNullable<ConstructorParameters<typeof DaytonaSandboxClient>[0]>;
 type Route = Readonly<{ apiKey: string; apiUrl: string; target?: string }>;
@@ -22,6 +23,7 @@ type Binding = {
   route: Route;
   client: Daytona;
   process?: Promise<DaytonaCommandProcess>;
+  files?: FileSystem;
 };
 const bindings = new WeakMap<DaytonaSandboxSession, Binding>();
 
@@ -62,10 +64,29 @@ async function selectedClient(options: Options) {
 function attach(
   session: DaytonaSandboxSession,
   selected: Awaited<ReturnType<typeof selectedClient>>,
+  sandbox?: Sandbox,
 ) {
   if (!session.state.sandboxId) throw new Error("Missing exact Daytona sandbox identity");
-  bindings.set(session, { sandboxId: session.state.sandboxId, ...selected });
+  const binding: Binding = { sandboxId: session.state.sandboxId, ...selected };
+  bindings.set(session, binding);
+  if (sandbox) {
+    // This is the same exact native get used by resume, not a second lookup.
+    binding.process = Promise.resolve(selectProcess(sandbox.process));
+    binding.files = sandbox.fs;
+  }
+  endStalledDownloads(session);
   return session;
+}
+
+/** Every workspace save reads its archive through this one session method. */
+function endStalledDownloads(session: DaytonaSandboxSession) {
+  const facade = data(session, "sandbox") as { fs: Pick<FileSystem, "downloadFile"> };
+  facade.fs = Object.create(facade.fs, {
+    downloadFile: {
+      value: async (path: string, timeoutSec?: number) =>
+        await downloadDaytonaFile(() => boundDaytonaFiles(session), path, timeoutSec),
+    },
+  }) as typeof facade.fs;
 }
 
 function selectedResumeOptions(options: Options, state: DaytonaSandboxSession["state"]): Options {
@@ -118,10 +139,7 @@ export function withDaytonaCommandBinding(client: DaytonaSandboxClient, initial:
     });
     await session.prepareWorkspaceRoot();
     await session.rematerializeMountEntries();
-    attach(session, selected);
-    // This is the same exact native get used by resume, not a second lookup.
-    bindings.get(session)!.process = Promise.resolve(selectProcess(sandbox.process));
-    return session;
+    return attach(session, selected, sandbox);
   };
   return client;
 }
@@ -156,10 +174,7 @@ function assertTarget(sandbox: object, route: Route) {
     throw new Error("Daytona command lookup returned a different target");
 }
 
-/** Resolve before the original command Start. Reads and control keep this
- * same selected Process forever; neither pointer moves nor state mutation can
- * create a new connection for an already-dispatched invocation. */
-export async function boundDaytonaCommandProcess(session: DaytonaSandboxSession) {
+function exactBinding(session: DaytonaSandboxSession): Binding {
   const binding = bindings.get(session);
   if (
     !binding ||
@@ -169,11 +184,30 @@ export async function boundDaytonaCommandProcess(session: DaytonaSandboxSession)
     session.state.target !== binding.route.target
   )
     throw new Error("Missing or changed exact Daytona command route binding");
-  binding.process ??= binding.client.get(binding.sandboxId).then((sandbox) => {
-    if (data(sandbox, "id") !== binding.sandboxId)
-      throw new Error("Daytona command lookup returned a different sandbox");
-    assertTarget(sandbox, binding.route);
-    return selectProcess(sandbox.process);
-  });
+  return binding;
+}
+
+async function lookUpSandbox(binding: Binding): Promise<Sandbox> {
+  const sandbox = await binding.client.get(binding.sandboxId);
+  if (data(sandbox, "id") !== binding.sandboxId)
+    throw new Error("Daytona command lookup returned a different sandbox");
+  assertTarget(sandbox, binding.route);
+  binding.files ??= sandbox.fs;
+  return sandbox;
+}
+
+/** The SDK's facade hides its native file client, so downloads use the one from
+ * the command lookup. Only a finished lookup is kept: a failed one is repeated. */
+async function boundDaytonaFiles(session: DaytonaSandboxSession): Promise<FileSystem> {
+  const binding = exactBinding(session);
+  return binding.files ?? (await lookUpSandbox(binding)).fs;
+}
+
+/** Resolve before the original command Start. Reads and control keep this
+ * same selected Process forever; neither pointer moves nor state mutation can
+ * create a new connection for an already-dispatched invocation. */
+export async function boundDaytonaCommandProcess(session: DaytonaSandboxSession) {
+  const binding = exactBinding(session);
+  binding.process ??= lookUpSandbox(binding).then((sandbox) => selectProcess(sandbox.process));
   return await binding.process;
 }

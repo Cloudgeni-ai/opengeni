@@ -76,6 +76,10 @@ export type SetSessionModelSettingsResponse = z.infer<typeof SetSessionModelSett
  * to current workspace defaults. MCP servers and individual Opengeni tools
  * advance atomically under one policy version.
  *
+ * On a session that follows the built-in defaults, an `explicit` update that
+ * repeats the shown `firstPartyMcpTools` with other `tools` is a connector edit
+ * and leaves the built-in tools following (docs/mcp-surfaces.md).
+ *
  * `firstPartyMcpPermissions`, when supplied, replaces the session's
  * first-party permission set under the same version, so a newly granted tool
  * and the permission it needs arrive together. The caller must hold every
@@ -248,7 +252,9 @@ export type UpdateSessionAttentionRequest = z.infer<typeof UpdateSessionAttentio
  * (`retention.archive.restoring` until done). Archive is refused (409
  * `session_archive_blocked`, blockers of kind `active_sub_chat`) while a
  * sub-chat is still in use, unless every such sub-chat is listed in
- * `confirmActiveSubChats`. Needs session control.
+ * `confirmActiveSubChats`. A chat marked keep-live refuses the same way
+ * (blockers of kind `keep_live`) unless it is listed in `confirmKeepLive`.
+ * Needs session control.
  */
 export const UpdateSessionArchiveRequest = /* @__PURE__ */ defineSchema(() =>
   z
@@ -259,6 +265,16 @@ export const UpdateSessionArchiveRequest = /* @__PURE__ */ defineSchema(() =>
        * too. Only after a refusal named them; ignored when unarchiving.
        */
       confirmActiveSubChats: z.array(primitives.uuid).max(1000).optional(),
+      /**
+       * Ids of chats marked keep-live (this one or its sub-chats) that a person
+       * asked to archive. The mark stays, so a chat brought back is kept again.
+       * Ignored when unarchiving.
+       */
+      confirmKeepLive: z
+        .array(primitives.uuid)
+        .max(1000)
+        .optional()
+        .describe("Only when a person asked to archive these kept chats: their ids."),
       /** Ignored; repeating an Archive changes nothing. Kept for older clients. */
       clientEventId: z.string().min(1).max(200).optional(),
       /** Ignored; there is one kind of archive. Kept for older clients. */

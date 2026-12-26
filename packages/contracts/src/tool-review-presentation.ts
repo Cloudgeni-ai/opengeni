@@ -135,8 +135,15 @@ const CONNECTION_STRING_SECRET =
 const AUTHORIZATION_VALUE = /\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}/g;
 // Bare tokens with a well-known shape: OpenAI/Anthropic and Stripe keys,
 // GitHub tokens, Slack tokens, AWS access key IDs and JWTs.
-const TOKEN_SHAPES =
-  /\b(?:sk-[A-Za-z0-9_-]{16,}|sk_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/g;
+const KEY_SHAPES =
+  "sk-[A-Za-z0-9_-]{16,}|sk_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}";
+const KEY_TOKENS = new RegExp(`\\b(?:${KEY_SHAPES})`, "g");
+// What starts like a JWT is matched even without its other two parts, so a
+// long run of such starts is read once, not once per start.
+const TOKEN_SHAPES = new RegExp(
+  `\\b(?:${KEY_SHAPES}|(eyJ[A-Za-z0-9_-]{10,})(\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,})?)`,
+  "g",
+);
 
 /**
  * Whether one URL path segment looks like a random secret rather than a
@@ -188,7 +195,12 @@ export function withoutTextSecrets(text: string): string {
     .replace(URL_IN_TEXT, withoutUrlSecret)
     .replace(CONNECTION_STRING_SECRET, "$1[Protected value]")
     .replace(AUTHORIZATION_VALUE, "$1 [Protected value]")
-    .replace(TOKEN_SHAPES, "[Protected value]");
+    .replace(TOKEN_SHAPES, (token: string, start?: string, rest?: string) =>
+      // Only the start of a JWT is no token, but may hold one.
+      start !== undefined && rest === undefined
+        ? token.replace(KEY_TOKENS, "[Protected value]")
+        : "[Protected value]",
+    );
 }
 const bound = (value: string, limit: number) =>
   value.length > limit ? `${value.slice(0, limit)}…` : value;
@@ -272,6 +284,8 @@ export function toolReviewFields(
   argumentsValue: unknown,
   context?: ToolReviewContext,
   toolName?: string,
+  /** How many rows a review keeps; a check of the whole call reads them all. */
+  rowLimit = 16,
 ): { fields: ToolActionReview["fields"]; moreFields: number } {
   // An app action's card lists what it changes, as the server found it, and
   // says what it does in one plain line (its consequence); its raw arguments
@@ -289,60 +303,93 @@ export function toolReviewFields(
       })),
       moreFields: 0,
     };
+  const affected = affectedReviewFields(context?.affected);
+  if (affected.length > 0) {
+    const rest = toolReviewFields(
+      argumentsValue,
+      { ...context!, affected: undefined },
+      toolName,
+      rowLimit,
+    );
+    // An event's card says which event it is before whom it reaches.
+    const event = rest.fields.filter((field) => field.path.startsWith("/$event/"));
+    const others = rest.fields.filter((field) => !event.includes(field));
+    const fields = [...event, ...affected, ...others];
+    return {
+      fields: fields.slice(0, rowLimit),
+      moreFields: rest.moreFields + Math.max(0, fields.length - rowLimit),
+    };
+  }
   const args = decodeReviewArguments(argumentsValue);
   if (!args) return { fields: [], moreFields: 0 };
   const entries = Object.entries(args);
   if (context?.email) {
-    const email = toolReviewFields(context.email);
-    const original = toolReviewFields(args, { ...context, email: undefined });
-    const html = differingHtmlMessage(context.email);
+    const email = emailReviewFields(context.email);
+    // A call that names its request path carries the message as an object in
+    // `body`; its text and attachments show as rows of their own.
+    const { body, ...outsideBody } = args;
+    const parts = (
+      plainObject(body) && typeof args.path === "string" ? [{ body }, outsideBody] : [args]
+    ).map((part) => toolReviewFields(part, { ...context, email: undefined }, undefined, rowLimit));
+    const original = {
+      fields: parts.flatMap((part) => part.fields),
+      moreFields: parts.reduce((total, part) => total + part.moreFields, 0),
+    };
     const fields = [
-      ...email.fields
-        .filter(
-          (field) =>
-            field.path !== "/contentSha256" &&
-            (field.path !== "/htmlBody" || html !== undefined) &&
-            field.preview !== "",
-        )
-        .map((field) => ({
-          ...field,
-          label: field.path === "/textBody" ? "Message" : field.label,
-          path: `/$email${field.path}`,
-          ...(field.path === "/attachments"
-            ? {
-                preview: context
-                  .email!.attachments.map((attachment) => attachment.name)
-                  .join(", ")
-                  .slice(0, 240),
-              }
-            : {}),
-          ...(field.path === "/htmlBody" && html
-            ? { label: "HTML message", preview: html.preview, truncated: html.truncated }
-            : {}),
-        })),
+      ...email,
       ...original.fields.filter(
         (field) =>
-          ![
-            "/raw",
-            "/expectedContentSha256",
-            "/from",
-            "/to",
-            "/cc",
-            "/bcc",
-            "/subject",
-            "/body",
-            "/textBody",
-            "/htmlBody",
-            "/attachments",
-          ].includes(field.path),
+          // A `body` that is an object also holds the call's own message.
+          (field.path === "/body" && plainObject(body)) ||
+          (!EMAIL_ARGUMENT_PATHS.has(field.path) &&
+            // A review saved before the prepared email named it still shows the call's own.
+            (!["/replyTo", "/body/message/replyTo"].includes(field.path) ||
+              !context.email?.replyTo?.trim())),
       ),
     ];
     return {
-      fields: fields.slice(0, 16),
-      moreFields: original.moreFields + Math.max(0, fields.length - 16),
+      fields: fields.slice(0, rowLimit),
+      moreFields: original.moreFields + Math.max(0, fields.length - rowLimit),
     };
   }
-  const api = apiEnvelopeReviewFields(args, context);
+  // The label a call changes or deletes, by its name instead of its id.
+  const labelled = typeof args.labelId === "string" ? labelName(context, args.labelId) : undefined;
+  if (labelled !== undefined) {
+    const original = toolReviewFields(
+      args,
+      { ...context!, labelNames: undefined },
+      toolName,
+      rowLimit,
+    );
+    return {
+      ...original,
+      fields: original.fields.map((field) =>
+        field.path === "/labelId" ? { ...field, label: "Label", preview: labelled } : field,
+      ),
+    };
+  }
+  if (context?.event) {
+    const event = eventReviewFields(context.event, args, toolName);
+    const original = toolReviewFields(args, { ...context, event: undefined }, undefined, rowLimit);
+    // A time the calendar would refuse has no plain reading: it shows as sent.
+    const unread = toolName === "update_event" && context.event.movesTo === undefined;
+    const fields = [
+      ...event,
+      ...original.fields
+        .filter(
+          (field) =>
+            (!EVENT_ARGUMENT_PATHS.has(field.path) ||
+              (unread && ["/start", "/end"].includes(field.path) && field.preview !== "")) &&
+            !(field.path === "/calendarId" && field.preview === "primary"),
+        )
+        .map((field) => (field.path === "/calendarId" ? { ...field, label: "Calendar" } : field)),
+    ];
+    return {
+      fields: fields.slice(0, rowLimit),
+      moreFields: original.moreFields + Math.max(0, fields.length - rowLimit),
+    };
+  }
+  const api = apiEnvelopeReviewFields(args, context, rowLimit);
   if (api) return api;
   const labelFor = (key: string) =>
     (context?.fieldLabels && Object.hasOwn(context.fieldLabels, key)
@@ -390,8 +437,8 @@ export function toolReviewFields(
     rows.push({ key, value, path, label });
   });
   return {
-    moreFields: Math.max(0, rows.length - 16),
-    fields: rows.slice(0, 16).map(({ key, value, path, label, nested }) => {
+    moreFields: Math.max(0, rows.length - rowLimit),
+    fields: rows.slice(0, rowLimit).map(({ key, value, path, label, nested }) => {
       const hidden = protectedReviewField(key, context?.protectedFields);
       const safe = hidden ? "[Protected value]" : value;
       const count = !hidden && Array.isArray(value) ? value.length : undefined;
@@ -429,6 +476,25 @@ export function toolReviewFields(
       };
     }),
   };
+}
+
+/** Who and what a call with only identifiers reaches, above its own arguments. */
+function affectedReviewFields(affected: ToolReviewContext["affected"]): ToolActionReview["fields"] {
+  if (!affected) return [];
+  return [
+    ...affected.facts.map((fact, index) => ({
+      path: `/$target/${index}`,
+      label: fact.label,
+      preview: fact.value,
+      truncated: false,
+    })),
+    ...(affected.unread ?? []).map((label, index) => ({
+      path: `/$unread/${index}`,
+      label,
+      preview: "Couldn't be loaded",
+      truncated: false,
+    })),
+  ];
 }
 
 /** The tool that runs an app action as the person (see @opengeni/contracts/app-actions). */
@@ -522,39 +588,120 @@ const BREAK_RUN = /[ \u0000-\u0002]*[\u0000-\u0002][ \u0000-\u0002]*/g;
 // Characters that change nothing a person reads.
 const INVISIBLE = /[\u00ad\u200b-\u200d\u2060\ufeff]/g;
 
-// HTML read the way a browser tokenizes it, closely enough for a review card:
-// quoted values may hold ">" or "<!--", an unquoted value may hold a stray
-// quote, and "a < b" stays text. Names and unquoted values stop at "<", and
-// each name or value is matched whole, so a broken tag fails fast.
-const HTML_NAME = `[^\\s"'>/=<]+(?![^\\s"'>/=<])`;
-const HTML_VALUE = `(?:"[^"]*"|'[^']*'|[^\\s><]*(?![^\\s><]))`;
-const HTML_TAG = new RegExp(
-  `<(/?)([a-z][^\\s/>]*)((?:\\s|/|${HTML_NAME}(?:\\s*=\\s*${HTML_VALUE})?)*)>`,
-  "iy",
-);
 // Comments end at "-->", "--!>", or at once for "<!-->" and "<!--->".
 const HTML_COMMENT = /<!--(?:-?>|[\s\S]*?(?:--!?>|$))/y;
 // Doctypes, processing instructions and "</ >" are skipped like comments.
 const HTML_BOGUS = /<(?:!|\?|\/(?![a-z]))[^>]*(?:>|$)/iy;
-const HTML_ATTRIBUTE = new RegExp(`(${HTML_NAME})(?:\\s*=\\s*(${HTML_VALUE}))?`, "g");
 // Their content is never shown; they end at the first literal closing tag.
 const HTML_RAW_TEXT = /^(script|style|title)$/;
+// Their content is shown as written, tags and all, up to the literal closing tag.
+const HTML_LITERAL_TEXT = /^(textarea|xmp)$/;
+// Some mail apps show their content and some don't, but none reads it past the
+// literal closing tag.
+const HTML_FALLBACK = /^(noscript|iframe|noembed|noframes)$/;
+// Inside these a browser reads what other elements hold as ordinary markup.
+const HTML_OTHER_RULES = /^(svg|math|select)$/;
+const HTML_SPACE = /[\t\n\f\r ]/;
+const HTML_TAG_NAME = /<(\/?)([a-z][^\t\n\f\r />]*)/iy;
+const HTML_ATTRIBUTE_NAME = /[^\t\n\f\r />][^\t\n\f\r />=]*/y;
+const HTML_UNQUOTED_VALUE = /[^\t\n\f\r >]*/y;
 // Any link target or form destination anywhere in the raw HTML, for the
 // fail-safe below.
 const HTML_ANY_TARGET =
   /(?:^|[\s"'/<])(?:(?:xlink:)?href|action|formaction)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>][^\s>]*))/gi;
 /** Enough HTML for the text a card previews; the full value stays in Details. */
 const HTML_READ_LIMIT = 200_000;
+const PARTS_NOT_SHOWN =
+  "This email has pictures or parts that only some mail apps show. They are not shown here.";
 
-/** The value of a tag's own `href` (or SVG `xlink:href`), not `data-href`. */
-function hrefOf(attributes: string): string | undefined {
-  for (const match of attributes.matchAll(HTML_ATTRIBUTE)) {
-    const name = match[1]!.toLowerCase();
-    if (name !== "href" && name !== "xlink:href") continue;
-    const value = match[2] ?? "";
-    return /^["']/.test(value) ? value.slice(1, -1) : value;
+type HtmlTag = {
+  /** Where the tag ends, after its ">". */
+  end: number;
+  closing: boolean;
+  name: string;
+  /** Lowercase names with their raw values, quotes removed. */
+  attributes: Array<[name: string, value: string]>;
+  /** Written so that it may be text a person meant to show ("a <b "c" > d"). */
+  odd: boolean;
+};
+
+/**
+ * The tag that starts at `index`, read the way a browser tokenizes it: quoted
+ * values may hold ">" or "<!--", and an unquoted value may hold a stray quote.
+ * "text" when no tag starts there ("a < b"), "unfinished" when it never ends.
+ * Each character is read once, so no input is slow.
+ */
+function readTag(html: string, index: number): HtmlTag | "text" | "unfinished" {
+  HTML_TAG_NAME.lastIndex = index;
+  const start = HTML_TAG_NAME.exec(html);
+  if (!start) return "text";
+  const attributes: HtmlTag["attributes"] = [];
+  let odd = false;
+  let quoteEnd = -1;
+  let at = HTML_TAG_NAME.lastIndex;
+  const skipSpace = () => {
+    while (at < html.length && HTML_SPACE.test(html[at]!)) at += 1;
+  };
+  for (;;) {
+    while (html[at] === "/" || (at < html.length && HTML_SPACE.test(html[at]!))) at += 1;
+    if (at >= html.length) return "unfinished";
+    if (html[at] === ">")
+      return {
+        end: at + 1,
+        closing: start[1] === "/",
+        name: start[2]!.toLowerCase(),
+        attributes,
+        odd,
+      };
+    HTML_ATTRIBUTE_NAME.lastIndex = at;
+    const name = HTML_ATTRIBUTE_NAME.exec(html)![0];
+    // Quotes right after a quoted value are a common slip: width="600"".
+    if ((at === quoteEnd ? /<|^=/ : /["'<]|^=/).test(name)) odd = true;
+    at += name.length;
+    skipSpace();
+    let value = "";
+    if (html[at] === "=") {
+      at += 1;
+      skipSpace();
+      const quote = html[at];
+      if (quote === '"' || quote === "'") {
+        const end = html.indexOf(quote, at + 1);
+        if (end < 0) return "unfinished";
+        value = html.slice(at + 1, end);
+        at = quoteEnd = end + 1;
+      } else {
+        HTML_UNQUOTED_VALUE.lastIndex = at;
+        value = HTML_UNQUOTED_VALUE.exec(html)![0];
+        if (value.includes("<")) odd = true;
+        at += value.length;
+      }
+    }
+    attributes.push([name.toLowerCase(), value]);
   }
-  return undefined;
+}
+
+/**
+ * Finds the first literal closing tag of an element at or after a position,
+ * for positions asked in order. Each stretch of the HTML is searched once.
+ */
+function closingTags(html: string): (name: string, from: number) => number | undefined {
+  const found = new Map<string, number>();
+  return (name, from) => {
+    let at = found.get(name) ?? -1;
+    if (at < from) {
+      const close = new RegExp(`</${name}(?=[\\t\\n\\f\\r />])`, "ig");
+      close.lastIndex = from;
+      at = close.exec(html)?.index ?? Infinity;
+      found.set(name, at);
+    }
+    return at === Infinity ? undefined : at;
+  };
+}
+
+/** Where reading goes on after the closing tag at `index`. */
+function afterTag(html: string, index: number): number {
+  const tag = readTag(html, index);
+  return typeof tag === "string" ? index : tag.end;
 }
 
 /** A link target as the browser reads it, or undefined when it goes nowhere.
@@ -578,15 +725,21 @@ function linkTarget(raw: string): string | undefined {
  * However long the message, a person never approves a link they can't see.
  * `spaceCells` also keeps the words of side-by-side table cells apart.
  */
-function plainText(content: string, contentType: unknown, spaceCells = false): ApiReading {
+function plainText(
+  content: string,
+  contentType: unknown,
+  spaceCells = false,
+  limit = API_TEXT_PREVIEW,
+): ApiReading {
   if (typeof contentType !== "string" || contentType.toLowerCase() !== "html")
     return { text: content };
-  const html = content.slice(0, HTML_READ_LIMIT);
   const shownTargets = new Set<string>();
   // Text is collected raw and decoded per piece, so nothing decodes twice.
   const pieces: string[] = [];
   let out = "";
   let link: { target: string | undefined; continued: boolean } | undefined;
+  let repeated = 0;
+  let unread = false;
   const flush = () => {
     pieces.push(decodeHTML(out).replace(/[\u0000-\u0002]/g, ""));
     out = "";
@@ -601,7 +754,9 @@ function plainText(content: string, contentType: unknown, spaceCells = false): A
     const shown = text.trim();
     if (!target) return void pieces.push(text);
     shownTargets.add(target);
-    if (shown === target) pieces.push(text);
+    if (continued && shown) repeated += target.length;
+    // Repeating a target past what any preview holds only costs memory.
+    if (shown === target || repeated > HTML_READ_LIMIT) pieces.push(text);
     else if (shown) {
       // The target follows the words, before any space after them.
       const words = text.trimEnd();
@@ -616,47 +771,100 @@ function plainText(content: string, contentType: unknown, spaceCells = false): A
     pieces.push(separator);
     if (open) link = { target: open.target, continued: true };
   };
-  let index = 0;
-  while (index < html.length) {
-    const next = html.indexOf("<", index);
-    if (next < 0) break;
-    out += html.slice(index, next);
-    index = next;
-    HTML_COMMENT.lastIndex = HTML_BOGUS.lastIndex = HTML_TAG.lastIndex = next;
-    const comment = HTML_COMMENT.exec(html) ?? HTML_BOGUS.exec(html);
-    if (comment) {
-      index = next + comment[0].length;
-      continue;
-    }
-    const tag = HTML_TAG.exec(html);
-    if (!tag) {
-      // Not a tag: a "<" in the text.
-      out += "<";
-      index = next + 1;
-      continue;
-    }
-    index = next + tag[0].length;
-    const [, closing, rawName = "", attributes = ""] = tag;
-    const name = rawName.toLowerCase();
-    if (!closing && HTML_RAW_TEXT.test(name)) {
-      const end = new RegExp(`</${name}(?=[\\s/>])[^>]*>?`, "ig");
-      end.lastIndex = index;
-      const found = end.exec(html);
-      index = found ? found.index + found[0].length : html.length;
-    } else if (name === "a") {
-      closeLink();
-      const href = closing ? undefined : hrefOf(attributes);
-      if (href !== undefined) {
-        flush();
-        link = { target: linkTarget(href), continued: false };
+  // Shown as written: an "&amp;" in it is not decoded.
+  const literal = (text: string) => {
+    out += text.replaceAll("&", "&amp;");
+  };
+  // Where one of those elements ends depends on the reader, so what follows it
+  // is shown under both rules or brings up the notice.
+  const otherRules = new Set<string>();
+  // `fallback` is the content of an element some mail apps ignore: what is left
+  // open in it goes on after it there.
+  const read = (html: string, fallback = false) => {
+    const closingTag = closingTags(html);
+    let index = 0;
+    while (index < html.length) {
+      const next = html.indexOf("<", index);
+      if (next < 0) break;
+      out += html.slice(index, next);
+      index = next;
+      if (otherRules.size > 0 && html.startsWith("<![CDATA[", next)) {
+        unread = true;
+        const end = html.indexOf("]]>", next);
+        literal(html.slice(next + 9, end < 0 ? undefined : end));
+        index = end < 0 ? html.length : end + 3;
+        continue;
       }
-    } else if (/^(p|h[1-6]|blockquote)$/.test(name)) block(PARAGRAPH_BREAK);
-    else if (!closing && name === "br") block(LINE_BREAK);
-    else if (/^(div|li|tr|ul|ol|table|section|article|header|footer)$/.test(name))
-      block(BLOCK_BREAK);
-    else if (spaceCells && /^(td|th|dt|dd|dl|hr|pre|center)$/.test(name)) out += " ";
-  }
-  out += html.slice(index);
+      HTML_COMMENT.lastIndex = HTML_BOGUS.lastIndex = next;
+      const comment = HTML_COMMENT.exec(html) ?? HTML_BOGUS.exec(html);
+      if (comment) {
+        index = next + comment[0].length;
+        if (fallback && !(comment[0].startsWith("<!--") ? /--!?>$/ : />$/).test(comment[0]))
+          unread = true;
+        continue;
+      }
+      const tag = readTag(html, next);
+      if (tag === "text") {
+        // Not a tag: a "<" in the text.
+        out += "<";
+        index = next + 1;
+        continue;
+      }
+      // What follows would be lost in a browser, so it shows as written.
+      if (tag === "unfinished") {
+        if (fallback) unread = true;
+        break;
+      }
+      index = tag.end;
+      const { closing, name, odd } = tag;
+      // Shown whole, so nothing inside it is taken for a tag or a comment.
+      if (odd) out += html.slice(next, tag.end);
+      if (!closing && HTML_OTHER_RULES.test(name)) otherRules.add(name);
+      if (
+        !closing &&
+        (name === "plaintext" ||
+          HTML_LITERAL_TEXT.test(name) ||
+          HTML_RAW_TEXT.test(name) ||
+          HTML_FALLBACK.test(name))
+      ) {
+        const end = name === "plaintext" ? undefined : closingTag(name, index);
+        const raw = HTML_RAW_TEXT.test(name);
+        if (end === undefined && (raw || fallback)) unread = true;
+        if (name === "iframe") unread = true;
+        if (end === undefined && (HTML_FALLBACK.test(name) || (raw && otherRules.size > 0))) {
+          if (otherRules.size > 0) unread = true;
+          continue;
+        }
+        const inside = html.slice(index, end);
+        // What fallback content leaves open is checked as it is read.
+        if (otherRules.size > 0 && inside.includes("<") && !HTML_FALLBACK.test(name)) unread = true;
+        // A list of choices shows even a title's plain words, and a drawing
+        // shows what follows a self-closed "<title/>".
+        const wordsShow = otherRules.has("select") || html[index - 2] === "/";
+        if (raw && otherRules.size > 0 && wordsShow && inside.trim()) unread = true;
+        if (name === "textarea") out += inside;
+        else if (HTML_FALLBACK.test(name)) read(inside, true);
+        else if (!raw || odd || (otherRules.size > 0 && /<\/?[a-z]/i.test(inside))) literal(inside);
+        index = end === undefined ? html.length : afterTag(html, end);
+      } else if (odd) continue;
+      else if (name === "a") {
+        closeLink();
+        const href = closing
+          ? undefined
+          : tag.attributes.find(([key]) => key === "href" || key === "xlink:href");
+        if (href) {
+          flush();
+          link = { target: linkTarget(href[1]), continued: false };
+        }
+      } else if (/^(p|h[1-6]|blockquote)$/.test(name)) block(PARAGRAPH_BREAK);
+      else if (!closing && name === "br") block(LINE_BREAK);
+      else if (/^(div|li|tr|ul|ol|table|section|article|header|footer)$/.test(name))
+        block(BLOCK_BREAK);
+      else if (spaceCells && /^(td|th|dt|dd|dl|hr|pre|center)$/.test(name)) out += " ";
+    }
+    out += html.slice(index);
+  };
+  read(content.slice(0, HTML_READ_LIMIT));
   closeLink();
   flush();
   const text = pieces
@@ -673,7 +881,7 @@ function plainText(content: string, contentType: unknown, spaceCells = false): A
       return "\n".repeat(Math.min(2, lines));
     })
     .trim();
-  const preview = bound(text, API_TEXT_PREVIEW);
+  const preview = bound(text, limit);
   // Every target in the whole message, in order, including any the reader missed.
   const targets = new Set<string>();
   for (const match of content.matchAll(HTML_ANY_TARGET)) {
@@ -700,6 +908,7 @@ function plainText(content: string, contentType: unknown, spaceCells = false): A
     truncated: preview !== text || more > 0,
     targets: [...targets],
     whole: text,
+    unread,
   };
 }
 
@@ -747,18 +956,16 @@ function plainStyle(declaration: string): boolean {
 /** Whether nothing but the words of an HTML message decides how it reads. */
 function plainHtml(html: string): boolean {
   for (let index = html.indexOf("<"); index >= 0; index = html.indexOf("<", index)) {
-    HTML_DOCTYPE.lastIndex = HTML_TAG.lastIndex = index;
+    HTML_DOCTYPE.lastIndex = index;
     const doctype = HTML_DOCTYPE.exec(html);
     if (doctype) {
       index += doctype[0].length;
       continue;
     }
-    const tag = HTML_TAG.exec(html);
-    if (!tag || !PLAIN_HTML_TAG.test(tag[2]!.toLowerCase())) return false;
-    index += tag[0].length;
-    for (const [, rawName = "", rawValue = ""] of tag[3]!.matchAll(HTML_ATTRIBUTE)) {
-      const name = rawName.toLowerCase();
-      const value = /^["']/.test(rawValue) ? rawValue.slice(1, -1) : rawValue;
+    const tag = readTag(html, index);
+    if (typeof tag === "string" || tag.odd || !PLAIN_HTML_TAG.test(tag.name)) return false;
+    index = tag.end;
+    for (const [name, value] of tag.attributes) {
       if (name === "style") {
         const declarations = decodeHTMLAttribute(value)
           .split(";")
@@ -776,6 +983,99 @@ function plainHtml(html: string): boolean {
   return true;
 }
 
+const HTML_PICTURE = /^(?:(?:img|image|picture|svg|video|object|embed|iframe)$|v:)/;
+// A style that loads something. "url(#...)" only points inside the message.
+const STYLE_LOADS = /\burl\s*\((?!["'\s]*#)/i;
+const HTML_CONDITION_START = /<!(?:--)?\s*\[if\b/iy;
+// "<!--[if mso]>" hides what follows from other mail apps. "<![if x]>",
+// "<!--[if x]-->" and "<!--[if x]><!-->" leave it readable to them.
+const HTML_CONDITION = /<!(--)?\s*\[if\b([^\]>]*)\]\s*(?:(-->)|>(<!-->|<!--\s*-->)?)/iy;
+const HTML_CONDITION_END = /<!(?:--)?\s*(?:<!)?\[endif\b(\]\s*--!?>)?/gi;
+// Office settings, which no mail app shows.
+const OFFICE_SETTINGS = /<xml(?:\s[^<>]*)?>(?:[^<]|<\/?[a-z]+:[^<>]*>)*<\/xml>/gi;
+
+function saysAnything(html: string): boolean {
+  const { whole, unread } = plainText(html, "html");
+  return Boolean(whole || unread);
+}
+
+/**
+ * Whether an HTML message has pictures, or words only some mail apps show,
+ * that its reading leaves out. Read from its markup, so words and links that
+ * merely mention these don't count, and neither does ordinary styling.
+ */
+function htmlBeyondWords(html: string): boolean {
+  const closingTag = closingTags(html);
+  // Nothing after the last ">" is a whole tag.
+  const last = html.lastIndexOf(">");
+  for (
+    let index = html.indexOf("<");
+    index >= 0 && index < last;
+    index = html.indexOf("<", index)
+  ) {
+    HTML_CONDITION_START.lastIndex = HTML_CONDITION.lastIndex = index;
+    if (HTML_CONDITION_START.test(html)) {
+      const condition = HTML_CONDITION.exec(html);
+      if (!condition) return true;
+      index += condition[0].length;
+      const readable = !condition[1] || condition[3] || condition[4];
+      // Word's own list numbers, which the reading includes.
+      if (readable && /^\s*!\s*supportLists\s*$/i.test(condition[2]!)) continue;
+      HTML_CONDITION_END.lastIndex = index;
+      const end = HTML_CONDITION_END.exec(html);
+      if (!end) return true;
+      const inside = html.slice(index, end.index);
+      if (
+        inside.length > HTML_READ_LIMIT ||
+        /\[if\b/i.test(inside) ||
+        // A hidden part is one comment: it must end where its condition does.
+        (!readable && (!end[1] || /--!?>/.test(inside))) ||
+        htmlBeyondWords(inside) ||
+        saysAnything(inside.replace(OFFICE_SETTINGS, ""))
+      )
+        return true;
+      index = end.index;
+      continue;
+    }
+    HTML_COMMENT.lastIndex = HTML_BOGUS.lastIndex = index;
+    const comment = HTML_COMMENT.exec(html) ?? HTML_BOGUS.exec(html);
+    if (comment) {
+      index += comment[0].length;
+      continue;
+    }
+    const tag = readTag(html, index);
+    if (tag === "text") {
+      index += 1;
+      continue;
+    }
+    // The reading shows the rest as written.
+    if (tag === "unfinished") return false;
+    index = tag.end;
+    const { name } = tag;
+    if (tag.closing) continue;
+    if (HTML_PICTURE.test(name)) return true;
+    for (const [attribute, value] of tag.attributes) {
+      if (attribute === "background" && value.trim()) return true;
+      if (attribute === "style" && STYLE_LOADS.test(decodeHTMLAttribute(value))) return true;
+    }
+    if (name === "plaintext") return false;
+    const hidden = HTML_RAW_TEXT.test(name);
+    const fallback = HTML_FALLBACK.test(name);
+    if (!hidden && !fallback && !HTML_LITERAL_TEXT.test(name)) continue;
+    const end = closingTag(name, index);
+    const inside = html.slice(index, end);
+    if (name === "style" && STYLE_LOADS.test(inside)) return true;
+    if (end === undefined) {
+      if (fallback) continue;
+      // Everything after it is hidden here, but maybe not in every mail app.
+      return hidden;
+    }
+    if (fallback && htmlBeyondWords(inside)) return true;
+    index = afterTag(html, end);
+  }
+  return false;
+}
+
 /**
  * What an email's HTML part says, unless it surely reads like its plain text
  * part. Most mail apps show the HTML part, so a person approving the email
@@ -787,7 +1087,7 @@ function differingHtmlMessage(email: {
   htmlBody: string;
 }): { preview: string; truncated: boolean } | undefined {
   if (!email.htmlBody.trim()) return undefined;
-  const reading = plainText(email.htmlBody, "html", true);
+  const reading = plainText(email.htmlBody, "html", true, EMAIL_TEXT_PREVIEW);
   const words = (value: string) => value.replace(INVISIBLE, "").replace(/\s+/g, " ").trim();
   const sameWords =
     email.htmlBody.length <= HTML_READ_LIMIT &&
@@ -795,18 +1095,219 @@ function differingHtmlMessage(email: {
     (reading.targets ?? []).every((target) => showsTarget(email.textBody, target));
   if (sameWords && plainHtml(email.htmlBody)) return undefined;
   const text = reading.text || "No readable text";
+  // Without a plain text part there is nothing to compare the words with.
+  if (!email.textBody.trim())
+    return {
+      preview:
+        reading.unread || htmlBeyondWords(email.htmlBody) ? `${PARTS_NOT_SHOWN}\n\n${text}` : text,
+      truncated: reading.truncated === true || email.htmlBody.length > HTML_READ_LIMIT,
+    };
   return {
     // Said first, because the words alone would look like a repeat.
     preview: sameWords
       ? `Same words, but pictures, styling or hidden parts can make it look different.\n\n${text}`
-      : text,
+      : reading.unread
+        ? `${PARTS_NOT_SHOWN}\n\n${text}`
+        : text,
     truncated: reading.truncated === true || email.htmlBody.length > HTML_READ_LIMIT,
   };
 }
 
+type ReviewEmail = NonNullable<ToolReviewContext["email"]>;
+
+/** Everything an HTML message says as plain text, or undefined when it can't be read whole. */
+export function emailMessageText(html: string): string | undefined {
+  if (html.length > HTML_READ_LIMIT) return undefined;
+  const reading = plainText(html, "html", true, HTML_READ_LIMIT);
+  return reading.truncated || reading.unread ? undefined : reading.text;
+}
+
+/** Enough for almost any email whole: its text is what a person approves. */
+const EMAIL_TEXT_PREVIEW = 20_000;
+/** Everyone who gets the email, not only the first few. */
+const EMAIL_HEADER_PREVIEW = 4000;
+/**
+ * The call's own arguments the prepared email already shows, and ids that mean
+ * nothing to a person (which draft, which message is answered). Details lists them.
+ */
+const EMAIL_ARGUMENT_PATHS = new Set([
+  "/raw",
+  "/expectedContentSha256",
+  "/from",
+  "/to",
+  "/cc",
+  "/bcc",
+  "/subject",
+  "/body",
+  "/textBody",
+  "/htmlBody",
+  "/attachments",
+  "/draftId",
+  "/replyToMessageId",
+  "/body/message/from",
+  "/body/message/toRecipients",
+  "/body/message/ccRecipients",
+  "/body/message/bccRecipients",
+  "/body/message/subject",
+]);
+
+/** "248 KB", as a mail program shows an attachment's size. */
+function fileSizeText(bytes: number): string {
+  if (bytes < 1000) return `${bytes} B`;
+  if (bytes < 1_000_000) return `${Math.round(bytes / 1000)} KB`;
+  return `${(bytes / 1_000_000).toFixed(1)} MB`;
+}
+
+/**
+ * An email's card, in the order a mail program shows one. The order is given
+ * here and never read from the saved object: the database keeps its keys sorted
+ * by length, which would put Cc before To. A part the email doesn't have is
+ * left out.
+ */
+function emailReviewFields(email: ReviewEmail): ToolActionReview["fields"] {
+  const html = differingHtmlMessage(email);
+  const answered = email.inReplyTo;
+  const field = (key: string, label: string, text: string, limit = EMAIL_HEADER_PREVIEW) =>
+    text.trim() === ""
+      ? []
+      : [
+          {
+            path: `/$email/${key}`,
+            ...(key === "inReplyTo" ? {} : { key }),
+            label,
+            preview: bound(text, limit),
+            truncated: text.length > limit,
+          },
+        ];
+  return [
+    ...field("from", "From", email.from),
+    ...field("to", "To", email.to),
+    ...field("cc", "Cc", email.cc),
+    ...field("bcc", "Bcc", email.bcc),
+    ...field("replyTo", "Reply to", email.replyTo ?? ""),
+    ...field("subject", "Subject", email.subject),
+    ...field(
+      "inReplyTo",
+      "In reply to",
+      answered ? [answered.from, answered.subject].filter((part) => part.trim()).join(" · ") : "",
+    ),
+    ...field("textBody", "Message", email.textBody, EMAIL_TEXT_PREVIEW),
+    ...(html
+      ? [
+          {
+            path: "/$email/htmlBody",
+            key: "htmlBody",
+            // Without a plain text part the HTML is simply the message.
+            label: email.textBody.trim() ? "HTML message" : "Message",
+            preview: html.preview,
+            truncated: html.truncated,
+          },
+        ]
+      : []),
+    ...field(
+      "attachments",
+      "Attachments",
+      email.attachments
+        // 0 also stands for a size the provider didn't give.
+        .map(({ name, bytes }) => (bytes > 0 ? `${name} (${fileSizeText(bytes)})` : name))
+        .join("\n"),
+    ).map((entry) => ({ ...entry, count: email.attachments.length })),
+  ];
+}
+
+type ReviewEvent = NonNullable<ToolReviewContext["event"]>;
+
+/** The call's own arguments an event's card words itself. Details lists them as sent. */
+const EVENT_ARGUMENT_PATHS = new Set([
+  "/eventId",
+  "/title",
+  "/start",
+  "/end",
+  "/timeZone",
+  "/location",
+  "/description",
+  "/attendees",
+  "/addAttendees",
+  "/removeAttendees",
+  "/sendUpdates",
+]);
+
+const EVENT_EMAILS: Readonly<Record<NonNullable<ReviewEvent["emails"]>, string>> = {
+  none: "No",
+  all: "Yes, to every guest",
+  externalOnly: "Only to guests outside the organization",
+};
+
+/**
+ * An event's card. A new or deleted event shows the whole event; a change
+ * shows which event it is, then each thing the call sets.
+ */
+function eventReviewFields(
+  event: ReviewEvent,
+  args: Record<string, unknown>,
+  toolName?: string,
+): ToolActionReview["fields"] {
+  const changes = toolName === "update_event";
+  const field = (key: string, label: string, value: unknown, limit = EMAIL_HEADER_PREVIEW) => {
+    const text = Array.isArray(value)
+      ? value.filter((entry) => typeof entry === "string").join(", ")
+      : typeof value === "string"
+        ? value
+        : "";
+    // A change that empties a field is said, not left out.
+    const cleared = changes && value === "" && (key === "location" || key === "description");
+    return text.trim() === "" && !cleared
+      ? []
+      : [
+          {
+            path: `/$event/${key}`,
+            key,
+            label,
+            preview: cleared ? "None" : bound(text, limit),
+            truncated: text.length > limit,
+          },
+        ];
+  };
+  const repeats =
+    event.repeats === undefined
+      ? []
+      : field(
+          "repeats",
+          "Repeating event",
+          event.repeats === "every" ? "Every occurrence" : "Only this occurrence",
+        );
+  const emails = event.emails
+    ? field("sendUpdates", "Email to guests", EVENT_EMAILS[event.emails])
+    : [];
+  if (changes)
+    return [
+      ...field("event", "Event", [event.title, event.when].filter(Boolean).join(" · ")),
+      ...repeats,
+      ...field("title", "Title", args.title),
+      ...field("when", "When", event.movesTo),
+      ...field("location", "Where", args.location),
+      ...field("addAttendees", "Add guests", args.addAttendees),
+      ...field("removeAttendees", "Remove guests", args.removeAttendees),
+      ...field("description", "Description", args.description, EMAIL_TEXT_PREVIEW),
+      ...emails,
+    ];
+  return [
+    ...field("title", "Event", event.title),
+    ...field("when", "When", event.when),
+    ...repeats,
+    ...field("location", "Where", event.where),
+    ...field("guests", "Guests", event.guests),
+    ...emails,
+    ...field("description", "Description", event.description, EMAIL_TEXT_PREVIEW),
+  ];
+}
+
 /** Whether a preview shows a whole link target, not just the start of a longer address. */
 function showsTarget(preview: string, target: string): boolean {
+  let tries = 0;
   for (let at = preview.indexOf(target); at >= 0; at = preview.indexOf(target, at + 1)) {
+    // Text that repeats part of an address over and over; the address is listed instead.
+    if ((tries += 1) > 1000) return false;
     const before = preview[at - 1] ?? " ";
     const end = at + target.length;
     const after = preview[end] ?? " ";
@@ -893,6 +1394,8 @@ type ApiReading = {
   targets?: string[];
   /** An HTML message's text before it was cut to its preview. */
   whole?: string;
+  /** Mail apps can disagree on what an HTML message says, so its text may leave some out. */
+  unread?: boolean;
 };
 
 /** A message body: its text and how it is written ({ content, contentType }). */
@@ -906,7 +1409,12 @@ function messageContent(value: unknown): { content: string; contentType: unknown
 
 function apiValueReading(value: unknown): ApiReading | undefined {
   const message = messageContent(value);
-  if (message) return plainText(message.content, message.contentType);
+  if (message) {
+    const reading = plainText(message.content, message.contentType);
+    return reading.unread
+      ? { ...reading, text: `${PARTS_NOT_SHOWN.replace("email", "message")}\n\n${reading.text}` }
+      : reading;
+  }
   const text = apiValueText(value);
   return text === undefined ? undefined : { text };
 }
@@ -914,6 +1422,7 @@ function apiValueReading(value: unknown): ApiReading | undefined {
 function apiEnvelopeReviewFields(
   args: Record<string, unknown>,
   context: ToolReviewContext | undefined,
+  rowLimit: number,
 ): { fields: ToolActionReview["fields"]; moreFields: number } | null {
   // Only an API integration's arguments are an HTTP request; another tool's
   // `body` or `query` argument means what that tool says it means.
@@ -996,7 +1505,10 @@ function apiEnvelopeReviewFields(
         : text.length > limit || (structured && read === undefined && compactList === undefined),
     };
   });
-  return { fields: fields.slice(0, 16), moreFields: Math.max(0, fields.length - 16) };
+  return {
+    fields: fields.slice(0, rowLimit),
+    moreFields: Math.max(0, fields.length - rowLimit),
+  };
 }
 // Bookkeeping and opaque identifiers say nothing a person can check.
 const APP_ACTION_UNREADABLE_KEY =
@@ -1076,6 +1588,9 @@ export function appActionReviewSummary(argumentsValue: unknown): string | undefi
   return parts.length > 0 ? bound(parts.join(" · "), 240) : undefined;
 }
 
+const labelName = (context: ToolReviewContext | undefined, id: string): string | undefined =>
+  context?.labelNames && Object.hasOwn(context.labelNames, id) ? context.labelNames[id] : undefined;
+
 /** Deterministic consequences from the reviewed bytes. Unknown fields remain visible. */
 export function toolReviewAction(
   toolName: string,
@@ -1114,6 +1629,11 @@ export function toolReviewAction(
       ? undefined
       : appActionReviewSummary(argumentsValue);
     return summary ? { ...fallback, consequence: `Sent by the agent: ${summary}` } : fallback;
+  }
+  if (context?.event) {
+    // The card says which event; the button says what happens to it.
+    const action = toolReviewFieldLabel(toolName.replace(/^mcp_[^_]+__/, ""));
+    return { title: action, approveLabel: action, effects: [] };
   }
   if (context?.kind !== "gmail") return fallback;
   const args = decodeReviewArguments(argumentsValue);
@@ -1154,7 +1674,7 @@ export function toolReviewAction(
     };
     return (
       (Object.hasOwn(known, label) ? known[label]?.[adding ? 0 : 1] : undefined) ??
-      `${adding ? "Add" : "Remove"} label ${bound(label, 120)}`
+      `${adding ? "Add" : "Remove"} label ${bound(labelName(context, label) ?? label, 120)}`
     );
   };
   const effects = [
@@ -1226,7 +1746,11 @@ export function toolReviewDetails(
   )
     throw new Error("Invalid review page");
   const args = decodeReviewArguments(argumentsValue);
-  let value: unknown = context?.email ? { ...args, $email: context.email } : args;
+  let value: unknown = context?.email
+    ? { ...args, $email: context.email }
+    : context?.event
+      ? { ...args, $event: context.event }
+      : args;
   if (path !== "") {
     if (!path.startsWith("/")) throw new Error("Invalid review field");
     for (const escaped of path.slice(1).split("/")) {

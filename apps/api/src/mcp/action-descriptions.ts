@@ -17,6 +17,7 @@ type Rule = {
 };
 
 const PROVIDERS: Record<string, string> = {
+  antigravity: "Google Antigravity (Gemini)",
   codex: "Codex (ChatGPT)",
   claude: "Claude",
   claude_subscription: "Claude",
@@ -24,6 +25,12 @@ const PROVIDERS: Record<string, string> = {
 };
 
 const RULES: Rule[] = [
+  {
+    method: "DELETE",
+    pattern: /\/workspaces\/:workspaceId\/files\/:fileId$/,
+    text: () =>
+      "Delete a file or image that was published to Artifacts, with its stored copy. It can't be restored. Refused while something still uses the file (a chat it's attached to, a document, Knowledge), and for files that belong to the chat that made them, such as generated images.",
+  },
   {
     method: "GET",
     pattern: /\/workspaces\/:workspaceId\/sessions$/,
@@ -103,6 +110,42 @@ const RULES: Rule[] = [
       "Disconnect a password manager and unlink its local vault mirrors. Removes the workspace's stored access; never deletes upstream vaults or items.",
   },
   {
+    method: "PATCH",
+    pattern: /\/vaults\/:vaultId$/,
+    text: () =>
+      "Rename a vault, change its description or the workspaces it is available in, or choose where new secrets go: `takesNewSecrets: true` makes the person's agents save new secrets in this connected Only me vault (such as Bitwarden) instead of Private; false goes back to Private.",
+  },
+  {
+    method: "GET",
+    pattern: /\/antigravity\/accounts$/,
+    text: () =>
+      "List the person's own Google Antigravity (Gemini) accounts, with health, plan, usage, models and whether each is used for new work. Connecting one is a Google sign-in, which the person does in the app.",
+  },
+  {
+    method: "DELETE",
+    pattern: /\/integrations\/teams\/bot$/,
+    text: () =>
+      "Disconnect the Microsoft Teams bot from a workspace: it stops accepting work there, and existing chats remain. Needs a workspace admin; connecting it again needs a Microsoft sign-in. `removed: false` means no bot was connected there.",
+  },
+  {
+    method: "DELETE",
+    pattern: /\/integrations\/teams\/link$/,
+    text: () =>
+      "Unlink the person's own Microsoft Teams account: the bot stops accepting work as them until they link it again. Other people's links remain. `removed: false` means they had no link in that workspace; the bot is connected to one workspace, so name that one.",
+  },
+  {
+    method: "POST",
+    pattern: /\/personal-instructions\/changes\/:revisionId\/undo$/,
+    text: () =>
+      "Undo the latest change to the person's own instructions, putting back the text it replaced. Only a change an agent made and the person didn't approve, and only while it is the latest.",
+  },
+  {
+    method: "POST",
+    pattern: /\/personal-instructions\/changes\/:revisionId\/dismiss$/,
+    text: () =>
+      "Dismiss a suggested change to the person's own instructions that is waiting for their review. Only the person can apply one.",
+  },
+  {
     method: "GET",
     pattern: /\/(codex|claude|supergrok)\/accounts$/,
     text: ({ provider, scope }) =>
@@ -110,12 +153,12 @@ const RULES: Rule[] = [
   },
   {
     method: "PATCH",
-    pattern: /\/(codex|claude|supergrok)\/accounts\/:accountId$/,
+    pattern: /\/(antigravity|codex|claude|supergrok)\/accounts\/:accountId$/,
     text: ({ provider }) => `Rename a connected ${provider} subscription account.`,
   },
   {
     method: "DELETE",
-    pattern: /\/(codex|claude|supergrok)\/accounts\/:accountId$/,
+    pattern: /\/(antigravity|codex|claude|supergrok)\/accounts\/:accountId$/,
     text: ({ provider }) =>
       `Disconnect a ${provider} subscription account. New work stops using it; work already running finishes first. Reconnecting needs a new sign-in.`,
   },
@@ -127,7 +170,7 @@ const RULES: Rule[] = [
   },
   {
     method: "PATCH",
-    pattern: /\/(codex|claude|supergrok)\/accounts\/:accountId\/allocator$/,
+    pattern: /\/(antigravity|codex|claude|supergrok)\/accounts\/:accountId\/allocator$/,
     text: ({ provider }) =>
       `Turn "Enable account" on or off for a ${provider} account (enable or disable it, sometimes called pause or resume). Disabled accounts aren't picked for new chats or schedules; running work continues. Send the current allocator version.`,
   },
@@ -542,14 +585,14 @@ const RULES: Rule[] = [
 
 /** Actions that must carry a description (subscriptions, models, vault connections and tool approvals). */
 export const DESCRIBED_ACTION_PATH =
-  /\/(codex|claude|supergrok)(\/|$)|\/model-providers\/|\/model-connections\/|\/model-account-settings(\/|$)|\/vault-providers\/|tool-permissions$/;
+  /\/(antigravity|codex|claude|supergrok)(\/|$)|\/model-providers\/|\/model-connections\/|\/model-account-settings(\/|$)|\/vault-providers\/|tool-permissions$/;
 
 function scopeOf(path: string): string {
   return path.startsWith("/v1/organizations/") ? "for the organization" : "in a workspace";
 }
 
 function providerOf(path: string): string {
-  const match = path.match(/\/(codex|claude_subscription|claude|supergrok)(\/|$)/);
+  const match = path.match(/\/(antigravity|codex|claude_subscription|claude|supergrok)(\/|$)/);
   return match ? PROVIDERS[match[1]!]! : "subscription";
 }
 

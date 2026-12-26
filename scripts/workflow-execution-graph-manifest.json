@@ -6,11 +6,11 @@
   "workflows": [
     {
       "path": ".github/workflows/agent-ci.yml",
-      "sha256": "f8b71addddfb1abb68c91bd6d24d5c250fb60db9849505daed8d197ed4552b31"
+      "sha256": "3eaf62a7dfb7b21f3de72d7f8f00a2cd89f79a4fdab81f6865e3b8e99cd82cc1"
     },
     {
       "path": ".github/workflows/agent-release.yml",
-      "sha256": "3cd67a1a863904380fa4a18b00d054815e8ac95ebf58315a710f4f30e38386ce"
+      "sha256": "efa939104b752b63b5959ca0327b7726e163fcd71ac84a328a5661f699a81f09"
     },
     {
       "path": ".github/workflows/agent-windows-arm64.yml",
@@ -18,11 +18,11 @@
     },
     {
       "path": ".github/workflows/artifact-runtime.yml",
-      "sha256": "18fd50c1676b3a04e459c27e79fe09dc369fa7d1670fe90e1b8405b62bce165f"
+      "sha256": "ee661eca9aac1545daece0e948bb46f978f6a12a2c6f5658f04bbe2255e567ad"
     },
     {
       "path": ".github/workflows/backup-image.yml",
-      "sha256": "4222e5ab17a8f1650764193c8210e4f3a94eff28713d3b1b8a9309732d7530cc"
+      "sha256": "9beedb791ebf7b71b4bf02ea33dc99b62738dab8d621917b98c4d26c7a432310"
     },
     {
       "path": ".github/workflows/bot-pin-pr-queue.yml",
@@ -34,11 +34,11 @@
     },
     {
       "path": ".github/workflows/ci-browser-acceptance.yml",
-      "sha256": "437f1fc8d918036c2512e860cf7dca5b5024af9a57eb9cb0932e85fecaf27925"
+      "sha256": "d7dca26391f8d692073f2f307b7669941ba0fe0b41b73848e22425a625e0add2"
     },
     {
       "path": ".github/workflows/ci-e2e-shards.yml",
-      "sha256": "48aa3eb2babc719ad9723fb8d96c9beaeb54cb001681c2145f62eef8142fbfea"
+      "sha256": "d14e79058e974d6c2bc2edff2e3d901dfc8fb093aa5205af6035cb1040b02971"
     },
     {
       "path": ".github/workflows/ci-integration-shards-postgres-orchestrator.yml",
@@ -46,7 +46,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "6f5e249b667d74b8444d829086ea770e9b85e8c99f430c19da75e3955f75dcc6"
+      "sha256": "d95ad7725d36733fcfc5b75db03366372d4f1675974c44631c97a143e7ce2a99"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -54,11 +54,11 @@
     },
     {
       "path": ".github/workflows/compute-ci.yml",
-      "sha256": "d6e679d99481bc5d9ddfaa1030b0b4df50a36c7a85918e9a6ee733ea44876669"
+      "sha256": "c51809a29725a481fd24f1f1c8c69abeb7af5a7e83913b29802ac6f8f5c0e649"
     },
     {
       "path": ".github/workflows/compute-release.yml",
-      "sha256": "327be8b115bf15a8928526ca044ed9a60b51806568741e6c4ba1344a426650cd"
+      "sha256": "61dbd5820b291f1ec2daadf79c4ce3e883d73b2817591e8461745720116a5e6a"
     },
     {
       "path": ".github/workflows/desktop-app-release.yml",
@@ -106,7 +106,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "09fdfb267782c22daa7f2efcf5e4067fae2cef11ba1d23f1e6c640a5df090c83"
+      "sha256": "5d441e19a717973b52112c7addff52e63f845e867a846758a6b2ec51014f5cfd"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -134,7 +134,7 @@
     },
     {
       "path": ".github/workflows/publish-desktop-image.yml",
-      "sha256": "06e931f88c4457d351c0f4446b62bee19d59974834e139cd860082d54f2e718e"
+      "sha256": "c911970bf14ec7eab0e430c290e44636c6befdd3cdc71710ea9aa764fa1af159"
     },
     {
       "path": ".github/workflows/publish-packages.yml",
@@ -166,7 +166,7 @@
     },
     {
       "path": ".github/workflows/release-candidate.yml",
-      "sha256": "c7d2ac8bbd9da09b22a3e326eaa675db5f72f838e0faac07a261d0342d8b154d"
+      "sha256": "9486ee52bd4019254da76e104544fba92fd099f21acf2f6836eddc28097495e1"
     },
     {
       "path": ".github/workflows/release-embedded.yml",
@@ -400,6 +400,12 @@
     {
       "workflow": ".github/workflows/agent-ci.yml",
       "job": "test",
+      "step": "Install JavaScript dependencies for the op-stream test",
+      "sha256": "39f720e9cf5074883c7ba1d02c5fd156b9db8d8b4297e2492e9cce3a9b1df81d"
+    },
+    {
+      "workflow": ".github/workflows/agent-ci.yml",
+      "job": "test",
       "step": "Install the pinned nats-server for the agent's wire tests",
       "sha256": "e25b35e241487667e4e4757f0268f42f7d3463758af56e2b608d027599803ef0"
     },
@@ -485,13 +491,13 @@
       "workflow": ".github/workflows/agent-release.yml",
       "job": "build",
       "step": "macOS assemble + sign + notarize .app bundle (if creds present)",
-      "sha256": "60e1683d8efc64336cd5022f5fba31f2a092f7986d2f1d5f51bd9d029855143e"
+      "sha256": "8edab9f81cd8c1e31897b7c2fd55b47061d06e86e24153c31690d462ff02aa65"
     },
     {
       "workflow": ".github/workflows/agent-release.yml",
       "job": "build",
       "step": "macOS codesign + notarize (if creds present)",
-      "sha256": "ff7d743aa4be6825cb6bea2f83f79be40388cc9826e0ef5200d49e381575060a"
+      "sha256": "6a9fe8ecf256f4c883df31b2ccbc9fa6acfcba43d38f6c237aa0dcbaa42c4351"
     },
     {
       "workflow": ".github/workflows/agent-release.yml",
@@ -1157,7 +1163,7 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "plan",
       "step": "Build fail-closed impact plan",
-      "sha256": "575d706ae5ae15b713f947fedb5da71f8c437bc1535bc2d75e30e25d29c0affc"
+      "sha256": "77f351abb0bb66f7a174917e772aab225ada6119ee3492246d8ee8763de20043"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -1173,6 +1179,18 @@
     },
     {
       "workflow": ".github/workflows/ci.yml",
+      "job": "sandbox-acceptance",
+      "step": "Install dependencies",
+      "sha256": "3fa04f6cfafc9a50512e6d78e631d6db90cacffcb1b8763db90a36b571cb8e12"
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
+      "job": "sandbox-acceptance",
+      "step": "Room on the runner",
+      "sha256": "2d8d62278999d5b5b02e8d4e984595bc1bf9a3a69fa334556b387e345ac7fffa"
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
       "job": "sandbox-image",
       "step": "Room on the runner",
       "sha256": "cc49ab77801c518e4caffc2c1acf4b64800e4fabb933439dbf4fa5ce33aca2e6"
@@ -1182,6 +1200,12 @@
       "job": "source-contracts",
       "step": "Check committed Site browser runtime before builds",
       "sha256": "05ad79d8a4f14bc9868e1a2863355bc44441eb00c8703163059a287fee4142b0"
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
+      "job": "source-contracts",
+      "step": "Compute lab and Vue example tests",
+      "sha256": "28770047575e8f454607bd39153cdc2f449baa143e439478ea2c801108528b7b"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -1212,12 +1236,6 @@
       "job": "test-suite",
       "step": "React warning-free test gate",
       "sha256": "20feeee1b61274d565e0e155da58ffabfa957e6360d1e785b0c4529320717904"
-    },
-    {
-      "workflow": ".github/workflows/ci.yml",
-      "job": "test-suite",
-      "step": "Room on the runner",
-      "sha256": "4a8bd7efa7e1fba32878c92d5c5ee95100b8295b947e4144db8f9d06d25ffbcc"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -1330,6 +1348,12 @@
     {
       "workflow": ".github/workflows/compute-ci.yml",
       "job": "kvm",
+      "step": "Install the Rust toolchain",
+      "sha256": "1c7f44621e779ad44bcad0005359ba18ff6785e8650b838552cf3c58a3484dd2"
+    },
+    {
+      "workflow": ".github/workflows/compute-ci.yml",
+      "job": "kvm",
       "step": "Let sandbox traffic through Docker's firewall",
       "sha256": "5051d376141b7e70aca44d9c1b14a14f3dbeebb0aa862c0142bb13e4257010ba"
     },
@@ -1371,6 +1395,12 @@
     },
     {
       "workflow": ".github/workflows/compute-ci.yml",
+      "job": "lint",
+      "step": "Install the Rust toolchain",
+      "sha256": "0abaecf869e0ffa142da559a6a74bea5b6d9b5ae7b53924263598383bbf68807"
+    },
+    {
+      "workflow": ".github/workflows/compute-ci.yml",
       "job": "runner",
       "step": "Check the image starts a runner",
       "sha256": "556a6d551f43e5f4f00da8ae9fbc1a83df2babcb829bebe6f98c3bd5e01e3ccb"
@@ -1396,6 +1426,12 @@
     {
       "workflow": ".github/workflows/compute-ci.yml",
       "job": "test",
+      "step": "Install the Rust toolchain",
+      "sha256": "6d669879e0cdd8dd979da63a7e253e55e5b3b1bb61a6e655cf1ec3f8957428a5"
+    },
+    {
+      "workflow": ".github/workflows/compute-ci.yml",
+      "job": "test",
       "step": "Smoke framework tests",
       "sha256": "738fe76d4eff704d48a722dae727cf2c89aeb01bce648cb8d664993856a51a9c"
     },
@@ -1415,13 +1451,19 @@
       "workflow": ".github/workflows/compute-release.yml",
       "job": "host-bundle",
       "step": "Build it again elsewhere; the two must match",
-      "sha256": "fd6daa4fdf3ed764bccd4dcf6cf2854f52371860ac811ab62b7db679a2505081"
+      "sha256": "117da0d2a9881def3ef35e341f630a942d690f23996cc151ee3a21be5f548d17"
     },
     {
       "workflow": ".github/workflows/compute-release.yml",
       "job": "host-bundle",
       "step": "Build the bundle",
-      "sha256": "9f2c3305775376b34cda1a5835aafb3887608496e7044de5eae2c8168ee57e85"
+      "sha256": "a9928cc5298159e2d0373f9996e80603b1e2e873fd4ab81fce661df2713d36e3"
+    },
+    {
+      "workflow": ".github/workflows/compute-release.yml",
+      "job": "host-bundle",
+      "step": "Install the Rust toolchain",
+      "sha256": "3be9986fe33f962c681f6282f5ae83510918d697190890fb53c1a0333450883a"
     },
     {
       "workflow": ".github/workflows/compute-release.yml",
@@ -1853,7 +1895,7 @@
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "shared",
       "step": "Test the shared modules' direct unit files",
-      "sha256": "21616121ec32cf8275c3709d6d19dcf187144c9cb555d43d49f12fa566757304"
+      "sha256": "b436c4e83fb0651344595b0d74759cc04a6f066bcf20d6e8aec88f4ea6115a86"
     },
     {
       "workflow": ".github/workflows/production-pr-heads.yml",

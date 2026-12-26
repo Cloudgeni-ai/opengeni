@@ -5,6 +5,77 @@ import {
   xmlAttributesEqual,
 } from "./xml-inspection";
 
+// This runs for every XML element, so nothing it compares with is built per call.
+const EXPECTED_THEME_COLORS: Readonly<Record<string, string>> = {
+  dk1: "000000",
+  lt1: "FFFFFF",
+  dk2: "1F497D",
+  lt2: "EEECE1",
+  accent1: "4F81BD",
+  accent2: "C0504D",
+  accent3: "9BBB59",
+  accent4: "8064A2",
+  accent5: "4BACC6",
+  accent6: "F79646",
+  hlink: "0000FF",
+  folHlink: "800080",
+};
+const WORKSHEET_FEATURES: ReadonlySet<string> = new Set([
+  "hyperlinks",
+  "hyperlink",
+  "sheetProtection",
+  "protectedRanges",
+  "autoFilter",
+  "sortState",
+  "printOptions",
+  "headerFooter",
+  "rowBreaks",
+  "colBreaks",
+  "selection",
+]);
+const SUPPORTED_VIEW_ATTRIBUTES: ReadonlySet<string> = new Set(["workbookViewId", "showGridLines"]);
+const SUPPORTED_PANE_ATTRIBUTES: ReadonlySet<string> = new Set(["xSplit", "ySplit", "state"]);
+const ADVANCED_STYLE_ELEMENTS: ReadonlySet<string> = new Set([
+  "gradientFill",
+  "protection",
+  "vertical",
+  "horizontal",
+  "strike",
+  "outline",
+  "shadow",
+  "condense",
+  "extend",
+  "vertAlign",
+]);
+const ADVANCED_STYLE_ATTRIBUTES: ReadonlySet<string> = new Set([
+  "indexed",
+  "auto",
+  "textRotation",
+  "indent",
+  "shrinkToFit",
+  "readingOrder",
+  "justifyLastLine",
+  "relativeIndent",
+  "diagonalUp",
+  "diagonalDown",
+]);
+const ADVANCED_TABLE_ELEMENTS: ReadonlySet<string> = new Set([
+  "calculatedColumnFormula",
+  "totalsRowFormula",
+  "sortState",
+  "filterColumn",
+]);
+const DRAWING_OBJECTS: ReadonlySet<string> = new Set([
+  "sp",
+  "grpSp",
+  "cxnSp",
+  "graphicFrame",
+  "absoluteAnchor",
+  "twoCellAnchor",
+]);
+const ROW_METADATA = ["hidden", "outlineLevel", "collapsed", "s", "customFormat"] as const;
+const COLUMN_METADATA = ["hidden", "outlineLevel", "collapsed", "style", "bestFit"] as const;
+
 export function detectOpaqueXmlFeature(
   entryName: string,
   localName: string,
@@ -14,7 +85,7 @@ export function detectOpaqueXmlFeature(
 ): void {
   if (/^xl\/charts\//i.test(entryName)) features.add("editable-charts");
   if (/^customXml\//i.test(entryName)) features.add("custom-xml");
-  if (/^xl\/comments[^/]*\.xml$/i.test(entryName)) features.add("comment-metadata");
+  if (/^xl\/comments(?:\/[^/]+|[^/]*)\.xml$/i.test(entryName)) features.add("comment-metadata");
   if (/\.vml$/i.test(entryName)) features.add("comment-layout");
 
   if (/^xl\/workbook\.xml$/i.test(entryName)) {
@@ -44,22 +115,8 @@ export function detectOpaqueXmlFeature(
       features.add("workbook-theme");
     }
     const colorRole = stack.at(-2);
-    const expectedThemeColors: Readonly<Record<string, string>> = {
-      dk1: "000000",
-      lt1: "FFFFFF",
-      dk2: "1F497D",
-      lt2: "EEECE1",
-      accent1: "4F81BD",
-      accent2: "C0504D",
-      accent3: "9BBB59",
-      accent4: "8064A2",
-      accent5: "4BACC6",
-      accent6: "F79646",
-      hlink: "0000FF",
-      folHlink: "800080",
-    };
     if ((localName === "sysClr" || localName === "srgbClr") && colorRole) {
-      const expected = expectedThemeColors[colorRole];
+      const expected = EXPECTED_THEME_COLORS[colorRole];
       const actual = (attributes.get("lastClr") ?? attributes.get("val"))?.toUpperCase();
       if (expected !== undefined && actual !== expected) features.add("workbook-theme");
     }
@@ -74,21 +131,7 @@ export function detectOpaqueXmlFeature(
   }
 
   if (/^xl\/worksheets\/[^/]+\.xml$/i.test(entryName)) {
-    if (
-      new Set([
-        "hyperlinks",
-        "hyperlink",
-        "sheetProtection",
-        "protectedRanges",
-        "autoFilter",
-        "sortState",
-        "printOptions",
-        "headerFooter",
-        "rowBreaks",
-        "colBreaks",
-        "selection",
-      ]).has(localName)
-    ) {
+    if (WORKSHEET_FEATURES.has(localName)) {
       features.add(`worksheet-${localName}`);
     }
     if (
@@ -117,33 +160,21 @@ export function detectOpaqueXmlFeature(
     ) {
       features.add("worksheet-pageSetup");
     }
-    if (
-      localName === "row" &&
-      ["hidden", "outlineLevel", "collapsed", "s", "customFormat"].some((name) =>
-        attributes.has(name),
-      )
-    ) {
+    if (localName === "row" && ROW_METADATA.some((name) => attributes.has(name))) {
       features.add("row-metadata");
     }
-    if (
-      localName === "col" &&
-      ["hidden", "outlineLevel", "collapsed", "style", "bestFit"].some((name) =>
-        attributes.has(name),
-      )
-    ) {
+    if (localName === "col" && COLUMN_METADATA.some((name) => attributes.has(name))) {
       features.add("column-metadata");
     }
     if (localName === "sheetView") {
-      const supported = new Set(["workbookViewId", "showGridLines"]);
-      if ([...attributes.keys()].some((name) => !supported.has(name))) {
+      if ([...attributes.keys()].some((name) => !SUPPORTED_VIEW_ATTRIBUTES.has(name))) {
         features.add("worksheet-view-state");
       }
     }
     if (localName === "pane") {
-      const supported = new Set(["xSplit", "ySplit", "state"]);
       if (
         (attributes.get("state") ?? "frozen") !== "frozen" ||
-        [...attributes.keys()].some((name) => !supported.has(name))
+        [...attributes.keys()].some((name) => !SUPPORTED_PANE_ATTRIBUTES.has(name))
       ) {
         features.add("worksheet-pane-state");
       }
@@ -165,38 +196,13 @@ export function detectOpaqueXmlFeature(
     features.add("rich-text");
   }
   if (/^xl\/styles\.xml$/i.test(entryName)) {
-    if (
-      [
-        "gradientFill",
-        "protection",
-        "vertical",
-        "horizontal",
-        "strike",
-        "outline",
-        "shadow",
-        "condense",
-        "extend",
-        "vertAlign",
-      ].includes(localName)
-    ) {
+    if (ADVANCED_STYLE_ELEMENTS.has(localName)) {
       features.add("advanced-cell-styles");
     }
     if (
       [...attributes].some(
         ([name, value]) =>
-          [
-            "indexed",
-            "auto",
-            "textRotation",
-            "indent",
-            "shrinkToFit",
-            "readingOrder",
-            "justifyLastLine",
-            "relativeIndent",
-            "diagonalUp",
-            "diagonalDown",
-          ].includes(name) ||
-          (name === "theme" && value !== "1"),
+          ADVANCED_STYLE_ATTRIBUTES.has(name) || (name === "theme" && value !== "1"),
       )
     ) {
       features.add("advanced-cell-styles");
@@ -209,11 +215,7 @@ export function detectOpaqueXmlFeature(
     }
   }
   if (/^xl\/tables\/[^/]+\.xml$/i.test(entryName)) {
-    if (
-      ["calculatedColumnFormula", "totalsRowFormula", "sortState", "filterColumn"].includes(
-        localName,
-      )
-    ) {
+    if (ADVANCED_TABLE_ELEMENTS.has(localName)) {
       features.add("advanced-table-semantics");
     }
     if (
@@ -227,11 +229,7 @@ export function detectOpaqueXmlFeature(
     }
   }
   if (/^xl\/drawings\/[^/]+\.xml$/i.test(entryName)) {
-    if (
-      ["sp", "grpSp", "cxnSp", "graphicFrame", "absoluteAnchor", "twoCellAnchor"].includes(
-        localName,
-      )
-    ) {
+    if (DRAWING_OBJECTS.has(localName)) {
       features.add("drawing-objects");
     }
     if (localName === "cNvPr" && (attributes.has("descr") || attributes.has("title"))) {

@@ -17,6 +17,7 @@ import { nestedErrorRecords, nestedPostgresSqlState } from "./persistence-errors
 import { registerSessionWorkflowWakeInTransaction } from "./session-control/wakes";
 import { endSessionRealtimeForPrivateTransitionInTransaction } from "./session-realtime";
 import { copySessionSecretRedactions } from "./session-secret-output-redactions";
+import { copyHistoryImageNotes } from "./session-image-notes";
 import {
   interruptSessionAttemptsForVisibilityChangeInTransaction,
   lockSessionForVisibilityWork,
@@ -943,6 +944,14 @@ export async function forkSessionContent(
             fromSessionId: input.sourceSessionId,
             toSessionId: result.sessionId,
           });
+          // A replay returns the fork as it is; its source may have moved on.
+          if (!result.replay)
+            await copyHistoryImageNotes(scopedDb, {
+              accountId,
+              workspaceId: input.sourceWorkspaceId,
+              fromSessionId: input.sourceSessionId,
+              toSessionId: result.sessionId,
+            });
           await input.beforeCommit?.(scopedDb);
           return result;
         }
@@ -985,6 +994,14 @@ export async function forkSessionContent(
           fromSessionId: input.sourceSessionId,
           toSessionId: result.sessionId,
         });
+        // A replay returns the fork as it is; its source may have moved on.
+        if (!result.replay)
+          await copyHistoryImageNotes(scopedDb, {
+            accountId,
+            workspaceId: input.sourceWorkspaceId,
+            fromSessionId: input.sourceSessionId,
+            toSessionId: result.sessionId,
+          });
         await input.beforeCommit?.(scopedDb);
         return result;
       },

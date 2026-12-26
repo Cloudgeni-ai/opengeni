@@ -111,10 +111,11 @@ export function withAppActionApprovalTitle(
  * with a plain question as the card's title that names what it changes, as
  * `targets` reads it from Opengeni's own records (never the call's text),
  * and the facts that tell it apart. A read, a full-access session,
- * and anything the API refuses whatever the answer (an action that handles
- * secrets, a change from a read-only embed, a turn where the route is
- * unavailable) run without a card, so nobody is asked to allow what can't run. The API checks the confirmation again before a
- * change runs. Every other call passes through untouched.
+ * and anything the API refuses whatever the answer (an action that doesn't
+ * exist, one that handles secrets, a change from a read-only embed, a turn
+ * where the route is unavailable) run without a card, so nobody is asked to
+ * allow what can't run. The API checks the confirmation again before a change
+ * runs. Every other call passes through untouched.
  *
  * One call keeps its first decision and wording within an attempt, so its
  * preparation, execution and pending event always agree; `cards` receives
@@ -260,6 +261,7 @@ export function withAppActionConfirmation(
       ? { preview: async (call) => await policy.preview!(await decide(call)) }
       : {}),
     prepare: async (call) => await policy.prepare(await decide(call)),
+    ...(policy.approvedEdits ? { approvedEdits: policy.approvedEdits } : {}),
     begin: async (call) => await policy.begin(await decide(call)),
     complete: policy.complete,
   };

@@ -47,6 +47,10 @@ import {
   DialogTitle as SheetTitle,
 } from "../../../ui/dialog";
 import {
+  belongsToOrganization,
+  ORGANIZATION_SKILL_UPDATE_NOTICE,
+} from "../../lib/organization-skill-updates";
+import {
   capabilityCategoryLabel,
   capabilityConnectPlan,
   capabilityItemKindLabel,
@@ -186,6 +190,7 @@ export function CapabilityDetailSheet({
   socialConnections,
   canManageSocial = false,
   canManageSkills = false,
+  canUpdateOrganizationSkills = false,
   onAction,
 }: {
   workspaceId?: string | undefined;
@@ -201,6 +206,8 @@ export function CapabilityDetailSheet({
   socialConnections?: SocialConnection[] | undefined;
   canManageSocial?: boolean | undefined;
   canManageSkills?: boolean | undefined;
+  /** Owners and admins of the organization update the Skills that belong to it. */
+  canUpdateOrganizationSkills?: boolean | undefined;
   onAction: (action: ConnectAction) => void;
 }) {
   const localRestoreFocusRef = useRef<HTMLElement | null>(null);
@@ -267,6 +274,7 @@ export function CapabilityDetailSheet({
             socialConnections={socialConnections}
             canManageSocial={canManageSocial}
             canManageSkills={canManageSkills}
+            canUpdateOrganizationSkills={canUpdateOrganizationSkills}
             onAction={onAction}
           />
         ) : null}
@@ -289,6 +297,7 @@ export function DetailBody({
   socialConnections,
   canManageSocial,
   canManageSkills = false,
+  canUpdateOrganizationSkills = false,
   onAction,
   onRetryAuthInspection,
   nobodyToShareWith = false,
@@ -308,6 +317,8 @@ export function DetailBody({
   socialConnections?: SocialConnection[] | undefined;
   canManageSocial: boolean;
   canManageSkills?: boolean | undefined;
+  /** Owners and admins of the organization update the Skills that belong to it. */
+  canUpdateOrganizationSkills?: boolean | undefined;
   onAction: (action: ConnectAction) => void;
   onRetryAuthInspection?: (() => void) | undefined;
   /**
@@ -507,6 +518,9 @@ export function DetailBody({
               item={item}
               busy={busy}
               canManage={canManageSkills}
+              updateLocked={
+                item.enabled && belongsToOrganization(item) && !canUpdateOrganizationSkills
+              }
               setupOnly={setupOnly}
               onCancel={onCancel}
               onAction={onAction}
@@ -760,6 +774,7 @@ function SkillControls({
   item,
   busy,
   canManage,
+  updateLocked,
   onAction,
   onCancel,
   setupOnly = false,
@@ -769,6 +784,8 @@ function SkillControls({
   onCancel?: (() => void) | undefined;
   setupOnly?: boolean | undefined;
   canManage: boolean;
+  /** The Skill belongs to the organization, and this person can't update it. */
+  updateLocked: boolean;
   onAction: (action: ConnectAction) => void;
 }) {
   const updateAvailable = item.metadata.updateAvailable === true;
@@ -794,7 +811,7 @@ function SkillControls({
           {updateAvailable ? "Installed · update available" : "Installed"}
         </div>
       ) : null}
-      {!item.enabled || updateAvailable ? (
+      {!item.enabled || (updateAvailable && !updateLocked) ? (
         <ConnectionActions onCancel={onCancel} busy={busy}>
           <Button
             type="button"
@@ -834,6 +851,8 @@ function SkillControls({
         <p className="text-center text-xs text-og-fg-muted">
           Workspace administrator permission is required to install, update, or remove Skills.
         </p>
+      ) : updateAvailable && updateLocked ? (
+        <p className="text-center text-xs text-og-fg-muted">{ORGANIZATION_SKILL_UPDATE_NOTICE}</p>
       ) : null}
       <p className="text-center text-xs text-og-fg-subtle">
         Skills add reviewed instructions only. They never grant credentials or connect provider
@@ -1365,12 +1384,12 @@ export function CredentialForm({
       <ConnectionActions onCancel={onCancel} busy={busy}>
         <Button
           type="submit"
-          className="w-full"
+          className="w-full pointer-coarse:h-11"
           disabled={busy || !ready}
           {...analyticsAction(analytics)}
         >
           {busy ? <Loader2Icon className="animate-og-tw-spin" /> : compact ? null : submitIcon}
-          {busy && compact ? "Connecting…" : submitLabel}
+          <span className="truncate">{busy && compact ? "Connecting…" : submitLabel}</span>
         </Button>
       </ConnectionActions>
     </form>
@@ -1468,7 +1487,7 @@ function ConnectionActions({
 }) {
   if (!onCancel) return children;
   return (
-    <div className="flex flex-wrap items-center justify-end gap-2 [&>button]:w-auto">
+    <div className="flex flex-wrap items-center justify-end gap-2 [&>button]:w-auto pointer-coarse:[&>button]:h-11">
       <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={onCancel}>
         Cancel
       </Button>

@@ -6,6 +6,7 @@ import {
   type OpenGeniClient,
   type SessionEvent,
 } from "@opengeni/sdk";
+import type { PendingApproval } from "../approvals";
 import type { ChatClient } from "@opengeni/sdk";
 import {
   lazy,
@@ -40,6 +41,7 @@ import {
   createWorkspaceRetainedArtifactLoader,
   createWorkspaceRetainedVideoLoader,
 } from "../timeline/retained-loaders";
+import { secretAnswerRefusalText } from "../human-input-model";
 import { useRealtimeVoiceModels } from "../hooks/use-realtime-voice-models";
 import type { SessionRealtimeControl } from "../realtime/realtime-control";
 import { EMBEDDED_GENIE_LOADING, type GenieLoadingOptions } from "../timeline/genie-loading";
@@ -57,6 +59,7 @@ import type {
 import { SessionChrome } from "./session-chrome";
 import { type SessionChromeProps } from "./session-chrome/types";
 import { HumanInputSurface, type HumanInputSurfaceProps } from "./human-input-surface";
+import { useLateAnswers } from "./answer-not-used-notice";
 import { AuthNeededRow } from "./auth-needed-row";
 import { capabilityReconnectConnectionId } from "../auth-needed-presentation";
 import { MessageTimeline } from "./message-timeline";
@@ -102,6 +105,9 @@ import {
 import { SingleSendWording, useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { ClientPaymentPageActivity } from "../timeline/payment-page-activity";
 import { ThisComputerCard, type ThisComputerCardProps } from "./this-computer/this-computer-card";
+
+/** One empty list, so a chat with nothing waiting never re-renders for it. */
+const NO_APPROVALS: PendingApproval[] = [];
 
 /** What a host may set on the composer's model control. */
 export type SessionModelPickerProps = Pick<
@@ -348,7 +354,7 @@ export type SessionConversationProps = ClientOverride<ChatClient> &
      */
     approvalProps?: Omit<
       ComponentProps<typeof ApprovalSurface>,
-      "approvals" | "onApprove" | "onReject" | "responding" | "error"
+      "approvals" | "onApprove" | "onApproveEdited" | "onReject" | "responding" | "error"
     >;
   };
 
@@ -523,6 +529,7 @@ function ConversationView({
     loadFailed,
   } = conversation;
   const context = conversation;
+  const lateAnswers = useLateAnswers(sessionId, human);
   // A dropped event stream shows the composer's one connection line while it
   // reconnects; it says "updating" only when Opengeni signals an update.
   const answerStore = useMemo(() => browserInteractiveAnswerStore(), []);
@@ -940,33 +947,44 @@ function ConversationView({
               className="relative z-20 flex min-h-0 flex-col overflow-y-auto empty:hidden"
               data-og-conversation-inputs=""
             >
-              {approvals.length > 0 && !terminal ? (
-                <ApprovalSurface
-                  className="mx-auto max-w-3xl"
-                  {...approvalProps}
-                  {...reviewLoaders}
-                  approvals={approvals}
-                  // A refusal rejects, so the card (or Approve all) names it
-                  // and keeps the action waiting.
-                  onApprove={async (approval, answer) => {
-                    await control.approve(approval.id, undefined, answer, { throwOnError: true });
-                  }}
-                  onReject={async (approval) => {
-                    await control.reject(approval.id, undefined, { throwOnError: true });
-                  }}
-                  responding={control.responding}
-                  // A 409 means it was already decided: nothing to show.
-                  error={
-                    control.error instanceof OpenGeniApiError && control.error.status === 409
-                      ? null
-                      : control.error
-                  }
-                />
-              ) : null}
+              {/* Also with nothing waiting: it says when a version of the
+                  person's own wasn't sent. */}
+              <ApprovalSurface
+                className="mx-auto max-w-3xl"
+                unsentEditsScope={sessionId ?? undefined}
+                {...approvalProps}
+                {...reviewLoaders}
+                approvals={terminal ? NO_APPROVALS : approvals}
+                // A refusal rejects, so the card (or Approve all) names it
+                // and keeps the action waiting.
+                onApprove={async (approval, answer) => {
+                  await control.approve(approval.id, undefined, answer, { throwOnError: true });
+                }}
+                onApproveEdited={async (approval, edits) => {
+                  await control.approve(approval.id, undefined, undefined, {
+                    throwOnError: true,
+                    edits,
+                  });
+                }}
+                onReject={async (approval) => {
+                  await control.reject(approval.id, undefined, { throwOnError: true });
+                }}
+                responding={control.responding}
+                // A 409 means it was already decided: nothing to show.
+                error={
+                  control.error instanceof OpenGeniApiError && control.error.status === 409
+                    ? null
+                    : control.error
+                }
+              />
               <ProviderRecoveryNotice
                 className="mx-auto w-full max-w-3xl px-1"
                 recovery={providerRecovery}
               />
+              {/* The question is gone by now, so this can't sit on its card. */}
+              {lateAnswers.notices ? (
+                <div className="flex shrink-0 flex-col gap-2">{lateAnswers.notices}</div>
+              ) : null}
               {/* Links in agent questions resolve like links in its replies. */}
               <OpenGeniLinkProvider
                 resolveLink={links}
@@ -992,7 +1010,12 @@ function ConversationView({
                     }
                   }}
                   respondingRequestId={human.respondingRequestId}
-                  error={human.mutationError ? formatError(human.mutationError) : null}
+                  error={
+                    lateAnswers.cardError
+                      ? (secretAnswerRefusalText(lateAnswers.cardError) ??
+                        formatError(lateAnswers.cardError))
+                      : null
+                  }
                 />
               </OpenGeniLinkProvider>
               <ConversationChrome

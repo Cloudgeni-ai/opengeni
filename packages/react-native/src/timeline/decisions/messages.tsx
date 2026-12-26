@@ -1,13 +1,15 @@
 import type { McpElicitationAnswer } from "@opengeni/contracts/mcp-elicitation-model";
 import { formatApprovalToolName } from "@opengeni/react/approval-review-model";
 import { type OpenGeniText, createOpenGeniText } from "@opengeni/react/messages";
+import type { ApprovalAccessNeeded } from "@opengeni/react/approval-review-model";
 import type { PendingApproval } from "@opengeni/react/session";
+import type { ToolReviewEdits } from "@opengeni/sdk";
 import {
   type HumanInputFormMessages,
   defaultHumanInputFormMessages,
 } from "@opengeni/react/timeline-model";
 import { type ReactNode, createContext, useContext, useMemo } from "react";
-import { Text, type TextStyle, View } from "react-native";
+import { Text, type TextStyle, useWindowDimensions, View } from "react-native";
 import type { ApprovalReviewLoader } from "../approval-reviews";
 import type { NativeMarkdownRenderer } from "../message-timeline/types";
 import { type SecretFieldMessages, defaultSecretFieldMessages } from "../secret-field-model";
@@ -41,6 +43,7 @@ export function QuestionText({
   tone,
   prefix,
   suffix,
+  maxFontSizeMultiplier,
 }: {
   text: string;
   style: TextStyle;
@@ -48,15 +51,28 @@ export function QuestionText({
   /** Plain lead-in kept outside the Markdown, such as a "2. " step number. */
   prefix?: string;
   suffix?: ReactNode;
+  /** For a heading: how far it follows the phone's text size. */
+  maxFontSizeMultiplier?: number;
 }) {
   const render = useContext(QuestionMarkdownContext);
+  const { fontScale } = useWindowDimensions();
+  // The Markdown renderer has no limit of its own, so its sizes carry it.
+  const held = Math.min(1, (maxFontSizeMultiplier ?? fontScale) / fontScale);
   // Callers build the style inline; keep it stable for the Markdown renderer.
   const styleKey = JSON.stringify(style);
-  // oxlint-disable-next-line react-hooks/exhaustive-deps -- keyed on the style's content
-  const textStyle = useMemo(() => style, [styleKey]);
+  const textStyle = useMemo(() => {
+    const { fontSize, lineHeight } = style;
+    if (held === 1) return style;
+    return {
+      ...style,
+      ...(fontSize ? { fontSize: fontSize * held } : {}),
+      ...(lineHeight ? { lineHeight: lineHeight * held } : {}),
+    };
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- keyed on the style's content
+  }, [styleKey, held]);
   if (!render || !MARKDOWN_SYNTAX.test(text))
     return (
-      <Text style={style}>
+      <Text style={style} maxFontSizeMultiplier={maxFontSizeMultiplier}>
         {prefix}
         {text}
         {suffix}
@@ -64,9 +80,17 @@ export function QuestionText({
     );
   return (
     <View style={{ flexDirection: "row", alignItems: "flex-start" }}>
-      {prefix ? <Text style={style}>{prefix}</Text> : null}
+      {prefix ? (
+        <Text style={style} maxFontSizeMultiplier={maxFontSizeMultiplier}>
+          {prefix}
+        </Text>
+      ) : null}
       <View style={{ flexShrink: 1, minWidth: 0 }}>{render(text, { tone, textStyle })}</View>
-      {suffix ? <Text style={style}>{suffix}</Text> : null}
+      {suffix ? (
+        <Text style={style} maxFontSizeMultiplier={maxFontSizeMultiplier}>
+          {suffix}
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -107,13 +131,40 @@ export interface ApprovalStripProps {
   /**
    * `answer` is present when approving answers its MCP server's question
    * (`approval.elicitation`): the answers and the round they answer. Send
-   * both with the decision.
+   * both with the decision. Resolve `false` when the person chose not to go on
+   * after all and nothing was sent: the card then stays as it was.
    */
   onDecide: (
     approvalId: string,
     decision: "approve" | "reject",
     answer?: McpElicitationAnswer,
-  ) => void | Promise<void>;
+  ) => void | false | Promise<void | false>;
+  /**
+   * Approve the person's own version of an email: send `edits` with the
+   * decision, and reject when it doesn't get through. The card offers Edit
+   * only when this is given and the server allows it (`review.editable`).
+   * `false` as for `onDecide`.
+   */
+  onApproveEdited?:
+    | ((approvalId: string, edits: ToolReviewEdits) => Promise<void | false>)
+    | undefined;
+  /** Puts text on the clipboard: lets a person copy their own version that wasn't sent. */
+  onCopy?: ((text: string) => void) | undefined;
+  /**
+   * Approving an action whose account lacks access (`review.accessNeeded`)
+   * asks its provider for it first, as on the web. Resolve `true` once the
+   * account has it: the approval then goes through. Resolve `false`, or
+   * reject with a line the person can read, to leave the action waiting.
+   * `signal` ends when the person declines instead or the action goes.
+   * Without it the card says the access is missing.
+   */
+  onAllowAccess?:
+    | ((
+        access: ApprovalAccessNeeded,
+        approval: PendingApproval,
+        signal: AbortSignal,
+      ) => Promise<boolean>)
+    | undefined;
   messages?: Partial<ApprovalStripMessages> | undefined;
   /**
    * The review each card shows, as the web `ApprovalSurface`'s `loadReview`
@@ -134,4 +185,11 @@ export interface ApprovalStripProps {
    * stays.
    */
   allowApproveAll?: boolean | undefined;
+  /**
+   * The chat these actions wait in. When a person's own version of an email
+   * wasn't sent because the action was decided first, the strip says so and
+   * shows what was approved; with this, also after it was unmounted. Keep it
+   * mounted with no approvals for the notice to show.
+   */
+  unsentEditsScope?: string | undefined;
 }

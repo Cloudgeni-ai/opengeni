@@ -22,6 +22,7 @@ import {
   sessionGroupDisclosurePlan,
   sessionGroupRowCounter,
   sessionGroupWindowNodes,
+  sessionGroupWindowRows,
 } from "../../../lib/session-group-window";
 import {
   type SessionListDirtyScopes,
@@ -74,7 +75,6 @@ export function useGroupPagination({
   merged,
   tree,
   branches,
-  rail,
   context,
   listHintsAvailable,
   dirtyScopes,
@@ -87,7 +87,6 @@ export function useGroupPagination({
   merged: RailSessions;
   tree: RailTree;
   branches: RailBranches;
-  rail: RailContextValue;
   context: AppContextValue;
   listHintsAvailable: boolean;
   dirtyScopes: SessionListDirtyScopes;
@@ -107,6 +106,7 @@ export function useGroupPagination({
   const {
     channelsQuery,
     refreshChannels,
+    listReader,
     nextCursor,
     error,
     rootReadRevision,
@@ -230,7 +230,7 @@ export function useGroupPagination({
         const readGeneration = context.sessionChannelProjectionAuthority.beginRead();
         const archiveStatus =
           group.kind === "archived" ? "archived" : browseStatus === "all" ? "active" : browseStatus;
-        const page = await context.client.listSessionSummaryPage(rail.workspaceId, {
+        const page = await listReader.readPage({
           // Server-filtered projects fetch only the displayed step. Client-only
           // discovery groups retain larger pages to avoid empty-match reads.
           limit,
@@ -405,10 +405,14 @@ export function useGroupPagination({
         loadedGroupWindows.current.set(group.key, {
           generation: requestGeneration,
           group,
-          rows:
+          rows: sessionGroupWindowRows(
             !rebased && previousWindow?.generation === requestGeneration
-              ? previousWindow.rows + receivedRowCount
-              : Math.max(pageSize, receivedRowCount),
+              ? previousWindow.rows
+              : undefined,
+            receivedRowCount,
+            pageSize,
+            current.nextCursor !== undefined,
+          ),
         });
         setGroupContinuations((states) => {
           if (!requestIsCurrent()) return states;
@@ -496,14 +500,13 @@ export function useGroupPagination({
       }
     },
     [
-      context.client,
+      listReader,
       context.sessionChannelProjectionAuthority,
       hierarchyMode,
       pageGeneration,
       paginationBrowseFilter,
       needsYouOnly,
       mineOnly,
-      rail.workspaceId,
       search,
       browseSortBy,
       browseStatus,

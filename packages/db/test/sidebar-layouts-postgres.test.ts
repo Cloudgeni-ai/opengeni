@@ -6,10 +6,13 @@ import {
   createDb,
   createWorkspace,
   createWorkspaceArtifact,
+  isAppPinned,
   readSidebarLinkedApps,
   readSidebarApps,
   readSidebarLayouts,
   recordSiteOpened,
+  updateArtifactPin,
+  updateWorkspaceArtifactAvatar,
   writeSidebarLayout,
   type DbClient,
 } from "../src";
@@ -189,10 +192,9 @@ test("recent apps are the ones this person opened or edited last, under their ow
   expect(await recent("user:nobody")).toEqual([]);
 });
 
-test("an app a person archived from their own sidebar drops out for them only", async () => {
+test("hiding an app's chats from the Sessions list leaves the app in the sidebar", async () => {
   if (!shared || !client) return;
-  const scope = await workspace("Sidebar archived apps");
-  const kept = await app(scope, "Kept", null);
+  const scope = await workspace("Sidebar hidden chats");
   const board = await app(scope, "Feedback board", null);
   await recordSiteOpened(client.db, {
     workspaceId: scope.workspaceId,
@@ -203,23 +205,62 @@ test("an app a person archived from their own sidebar drops out for them only", 
   await shared.admin`
     insert into site_sidebar_states (account_id, workspace_id, subject_id, site_id, archived_at)
     values (${scope.accountId}::uuid, ${scope.workspaceId}::uuid, 'user:ada', ${board}::uuid, now())`;
-  const read = (subjectId: string) =>
+  await updateArtifactPin(client.db, scope, { kind: "site", artifactId: board, pinned: true });
+  const read = await readSidebarApps(client.db, scope, {
+    viewer: { privateSubject: ownPrivateSubject("user:ada") },
+    appIds: [board],
+    pinnedLimit: 5,
+    recentLimit: 5,
+  });
+  const entry = { appId: board.toLowerCase(), title: "Feedback board", pinned: true };
+  expect(read.apps.get(entry.appId)).toEqual(entry);
+  expect(read.pinned).toEqual([entry]);
+  expect(read.recent).toEqual([entry]);
+  expect(await isAppPinned(client.db, scope, board.toUpperCase())).toBe(true);
+  expect(await isAppPinned(client.db, scope, crypto.randomUUID())).toBe(false);
+});
+
+test("an app's icon comes with it wherever the sidebar lists it, and goes when removed", async () => {
+  if (!shared || !client) return;
+  const scope = await workspace("Sidebar icons");
+  const board = await app(scope, "Feedback board", null);
+  const plain = await app(scope, "Plain", null);
+  const viewer = { privateSubject: ownPrivateSubject("user:owner") };
+  const avatar = { kind: "emoji", emoji: "📊", hue: 210 } as const;
+  const setAvatar = (value: typeof avatar | null) =>
+    updateWorkspaceArtifactAvatar(client!.db, {
+      workspaceId: scope.workspaceId,
+      artifactId: board,
+      viewer,
+      avatar: value,
+    });
+  await updateArtifactPin(client.db, scope, { kind: "site", artifactId: board, pinned: true });
+  const read = () =>
     readSidebarApps(client!.db, scope, {
-      viewer: { privateSubject: ownPrivateSubject(subjectId) },
-      appIds: [kept, board],
-      pinnedLimit: 0,
+      viewer,
+      appIds: [board, plain],
+      pinnedLimit: 5,
       recentLimit: 5,
     });
-  const ada = await read("user:ada");
-  expect([...ada.apps.keys()]).toEqual([kept.toLowerCase()]);
-  expect(ada.recent.map((entry) => entry.title)).not.toContain("Feedback board");
-  const bob = await read("user:bob");
-  expect([...bob.apps.keys()].sort()).toEqual([kept, board].map((id) => id.toLowerCase()).sort());
-  // Restored: back in place.
-  await shared.admin`
-    update site_sidebar_states set archived_at = null
-    where subject_id = 'user:ada' and site_id = ${board}::uuid`;
-  expect((await read("user:ada")).apps.has(board.toLowerCase())).toBe(true);
+  await setAvatar(avatar);
+  const withIcon = await read();
+  const entry = { appId: board.toLowerCase(), title: "Feedback board", pinned: true, avatar };
+  expect(withIcon.apps.get(entry.appId)).toEqual(entry);
+  expect(withIcon.pinned).toEqual([entry]);
+  expect(withIcon.recent.find((item) => item.appId === entry.appId)).toEqual(entry);
+  // An app without one has no such field, rather than null.
+  expect(withIcon.apps.get(plain.toLowerCase())).not.toHaveProperty("avatar");
+
+  await setAvatar(null);
+  expect((await read()).pinned[0]).not.toHaveProperty("avatar");
+  // One a later version wrote and this one can't read shows as none.
+  await shared.admin`update workspace_artifacts set avatar = '{"kind":"hologram"}' where id = ${board}::uuid`;
+  expect((await read()).pinned[0]).not.toHaveProperty("avatar");
+  // The database keeps it a small object, whoever writes it.
+  for (const bad of ['"text"', JSON.stringify({ kind: "emoji", emoji: "x".repeat(1100) })])
+    await expect(
+      shared.admin`update workspace_artifacts set avatar = ${bad}::text::jsonb where id = ${board}::uuid`.execute(),
+    ).rejects.toThrow("workspace_artifacts_avatar_bounds");
 });
 
 test("a sidebar keeps links to archived apps; a person's own drop other people's private apps", async () => {

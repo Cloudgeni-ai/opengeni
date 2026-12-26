@@ -25,7 +25,15 @@ import type {
 } from "@opengeni/react/app/types";
 import type { SkillSummary } from "@opengeni/sdk";
 import { useLocation, useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import type { SkillOwnerFilter } from "../skills-panel";
 import { catalogNavigation } from "./catalog-access";
 import { CAPABILITIES_LIST_PARAMS, skillOwnerFilterOf } from "./provider-copy";
@@ -285,10 +293,17 @@ export function useCapabilitiesDialogs({
   const [accountConnectOpen, setAccountConnectOpen] = useState(false);
   // The catalog's scroll position, restored when a page closes.
   const catalogScroll = useRef(0);
+  const catalogShown = () => !new URLSearchParams(window.location.search).get("open");
   const captureCatalogScroll = () => {
-    if (!new URLSearchParams(window.location.search).get("open")) {
+    if (catalogShown()) {
       catalogScroll.current = capabilityFocusFallbackRef.current?.scrollTop ?? 0;
     }
+  };
+  // The catalog row a page opened from. Going on to another page from there keeps it.
+  const rememberOpener = (opener: RefObject<HTMLElement | null>) => {
+    if (!catalogShown()) return;
+    const active = document.activeElement;
+    opener.current = active instanceof HTMLElement && active !== document.body ? active : null;
   };
   useEffect(() => setAccountConnectOpen(false), [itemKey, authorityKey]);
   const sheetOpenerRef = useRef<HTMLElement | null>(null);
@@ -423,6 +438,7 @@ export function useCapabilitiesDialogs({
     setAccountConnectOpen,
     catalogScroll,
     captureCatalogScroll,
+    rememberOpener,
     sheetOpenerRef,
     integrationOpenerRef,
     capabilityFocusFallbackRef,

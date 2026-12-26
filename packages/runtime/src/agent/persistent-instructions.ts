@@ -108,6 +108,7 @@ export function agentPromptResourcesFor(
     | "unattended"
     | "personalGitHubLogin"
     | "skillCatalog"
+    | "decisionCards"
   >,
 ): AgentPromptResources {
   const backend = promptSandboxBackend(
@@ -143,6 +144,7 @@ export function agentPromptResourcesFor(
     // The worker attaches finished commands to later tool results whenever a
     // sandbox is active (see installCommandCompletionDelivery).
     ...(backend !== "none" ? { commandCompletionDelivery: true } : {}),
+    ...(options.decisionCards ? { decisionCards: true } : {}),
     ...(repositoryIdentities.length > 0 ? { repositoryIdentities } : {}),
     // A host-supplied index that lists no Skill: nothing to read this turn.
     ...(options.skillCatalog?.length === 0 ? { skillsReadable: false } : {}),

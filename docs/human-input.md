@@ -65,8 +65,8 @@ decide", in place of Skip. It settles the request as
 `{ outcome: "skipped", agentDecides: true }`, which the server accepts even
 when the request does not allow an ordinary skip. The agent's tool result then
 carries a `note` telling it to make its own best choice, continue, and say in
-one short sentence what it chose; the settled card reads "You let the agent
-decide". It is never offered, and the server refuses it, for secret questions,
+one short sentence what it chose; the settled card reads "Left to the
+agent". It is never offered, and the server refuses it, for secret questions,
 Skill reviews and secret-use approval cards; tool approvals are a separate
 surface and stay human-only.
 
@@ -99,7 +99,9 @@ the destination again when accepting the answer. The agent's `saveTo` is a
 suggestion, not a grant. A signed-in person can save to Only me for their own
 turn. An embedding host can also submit for its verified external user through
 `asUser()` with `secrets:write`, subject to the same asking-turn vault reach.
-Only hosted vaults can be targets. Slack, push and email surfaces link to the card instead of
+The card offers only hosted vaults, but an answer saved to Only me goes to the
+connected vault the person chose for new secrets, if there is one. Slack, push
+and email surfaces link to the card instead of
 collecting values, and voice asks the person to answer in the app. The full
 model is in [`secrets.md`](secrets.md#asking-a-person).
 

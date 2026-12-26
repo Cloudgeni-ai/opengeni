@@ -18,6 +18,7 @@
     "./shared-pg": "./src/shared-pg.ts",
     "./test-image": "./src/test-image.ts",
     "./pg-wire-proxy": "./src/pg-wire-proxy.ts",
+    "./silent-proxy": "./src/silent-proxy.ts",
     "./private-slack-chat": "./src/private-slack-chat.ts",
     "./process": "./src/process.ts",
     "./sse": "./src/sse.ts",
@@ -29,6 +30,7 @@
     "./mcp-elicitation-server": "./src/mcp-elicitation-server.ts",
     "./mcp-events-server": "./src/mcp-events-server.ts",
     "./module-source": "./src/module-source.ts",
+    "./public-dns": "./src/public-dns.ts",
     "./quarantine": "./src/quarantine.ts"
   },
   "scripts": {
@@ -54,6 +56,6 @@
     "zod": "^4.2.1"
   },
   "devDependencies": {
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   }
 }

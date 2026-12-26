@@ -136,7 +136,8 @@ export function registerSecretTools(
               ? { retryAt: new Date(Date.now() + error.retryAfterMs).toISOString() }
               : {}),
           },
-          isVaultRefusalCode(code),
+          // The turn's own limit on vault requests, not a vault that is busy.
+          error.attemptLimit !== undefined || isVaultRefusalCode(code),
         );
       }
       const vaultError = isVaultError(error) ? error : vaultErrorFromDatabase(error);
@@ -169,12 +170,13 @@ export function registerSecretTools(
     "secret_save",
     {
       description:
-        'Save or update a secret item (login, API key, note) and get its references back. For a new password use a field with `generate` (for example {name: "password", generate: {length: 24}}) and save it before typing it anywhere; copy an existing secret with `fromReference`. Put a username in `username`. saveTo picks the vault: user (Only me), task (this task) or workspace; it defaults to Only me when a person started this work, otherwise the workspace. Values are never echoed; avoid putting a literal `value` here unless the task gave you that exact value.',
+        'Save or update a secret item (login, API key, note) and get its references back. For a new password use a field with `generate` (for example {name: "password", generate: {length: 24}}) and save it before typing it anywhere; copy an existing secret with `fromReference`. Put a username in `username`. saveTo picks the vault: user (Only me, in the vault the person chose for new secrets if they chose one), task (throwaway, only for this task) or workspace; it defaults to Only me when a person started this work, otherwise the workspace. Values are never echoed; avoid putting a literal `value` here unless the task gave you that exact value.',
       inputSchema: secretSaveInput,
     },
     (input) =>
       run(
-        (principal, service) => service.saveForAgent(principal, SecretSaveInput.parse(input)),
+        (principal, service) =>
+          service.saveForAgent(principal, SecretSaveInput.parse(input), grant),
         "write",
       ),
   );
@@ -203,7 +205,8 @@ export function registerSecretTools(
     },
     (input) =>
       run(
-        (principal, service) => service.moveForAgent(principal, SecretMoveInput.parse(input)),
+        (principal, service) =>
+          service.moveForAgent(principal, SecretMoveInput.parse(input), grant),
         "write",
       ),
   );
@@ -216,7 +219,8 @@ export function registerSecretTools(
     },
     (input) =>
       run(
-        (principal, service) => service.deleteForAgent(principal, SecretDeleteInput.parse(input)),
+        (principal, service) =>
+          service.deleteForAgent(principal, SecretDeleteInput.parse(input), grant),
         "write",
       ),
   );

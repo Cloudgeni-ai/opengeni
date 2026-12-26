@@ -15,7 +15,9 @@ import {
 } from "@opengeni/core";
 import type { z } from "zod";
 import { stampActionAuditProvenance } from "../http/disconnect-audit-actor";
+import { stampPersonPresent } from "../http/person-present";
 import { markStoredApprovalClaim } from "../mcp/stored-approval-claim";
+import { isRefusalHttpStatus, markToolRefusal } from "../mcp/tool-refusal";
 import type { OrganizationActionCallInput } from "../organization-mcp";
 import {
   type OrganizationActionContext,
@@ -40,13 +42,20 @@ export async function callOrganizationAction(
      * keep the route's answer.
      */
     billingForbidden?: string | undefined;
+    /**
+     * Mark an answer that says the call was refused, so a session's worker
+     * counts it as refused and not as a failed tool. The text is the same.
+     */
+    markRefusals?: boolean | undefined;
   } = {},
 ): Promise<CallToolResult> {
+  const refusal = (result: CallToolResult): CallToolResult =>
+    options.markRefusals && result.isError ? markToolRefusal(result) : result;
   const outcome = await runOrganizationAction(context, input);
   // Refusals decided before any request, including everything someone who
   // uses Opengeni through another product can't reach, come first and are
   // never reworded here.
-  if ("refused" in outcome) return outcome.refused;
+  if ("refused" in outcome) return refusal(outcome.refused);
   if (
     options.billingForbidden &&
     outcome.externalPerson !== true &&
@@ -54,12 +63,15 @@ export async function callOrganizationAction(
     (await refusedForBillingManage(outcome.response))
   ) {
     await outcome.response.body?.cancel();
-    return failure(options.billingForbidden);
+    return refusal(failure(options.billingForbidden));
   }
-  return await toolResult(outcome.response, outcome.entry, input.query, {
+  const { status } = outcome.response;
+  const result = await toolResult(outcome.response, outcome.entry, input.query, {
     externalPerson: outcome.externalPerson === true,
     note: options.note,
   });
+  // 403 is the route's answer that this person may not do it.
+  return status === 403 || isRefusalHttpStatus(status) ? refusal(result) : result;
 }
 
 /**
@@ -170,6 +182,7 @@ export async function runOrganizationAction(
       );
     }
     if (context.auditProvenance) stampActionAuditProvenance(request, context.auditProvenance);
+    if (context.personPresent) stampPersonPresent(request, context.personPresent);
   }
   if (options.claimStoredApproval && context.caller.kind === "person")
     markStoredApprovalClaim(request);

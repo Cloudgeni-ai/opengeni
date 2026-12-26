@@ -33,7 +33,7 @@ import {
   claudeSubscriptionModelIdForms,
   isClaudeSubscriptionModelId,
 } from "@opengeni/contracts/claude-subscription-model-ids";
-import type { SubscriptionCoreAdapter } from "@opengeni/subscriptions";
+import { fetchWithinRotation, type SubscriptionCoreAdapter } from "@opengeni/subscriptions";
 import {
   claudeRefreshedCredential,
   ClaudeSubscriptionReconnectRequired,
@@ -46,6 +46,8 @@ import {
   decodeSubscriptionCoreClaudeUsage,
   fetchSubscriptionCoreClaudeUsage,
   subscriptionCoreClaudeUsageConfirmsAvailability,
+  subscriptionCoreClaudeUsageLimitsCleared,
+  subscriptionCoreClaudeUsageRequestedAt,
   subscriptionCoreClaudeUsageEndsClaimedBlock,
 } from "./subscription-core-claude-usage";
 import { type SubscriptionCoreClaudeCredential } from "./subscription-core-claude-quota";
@@ -179,7 +181,7 @@ export function subscriptionCoreClaudeAdapter(
     refresh: {
       windowMs: SUBSCRIPTION_CORE_CLAUDE_REFRESH_WINDOW_MS,
       fallbackMs: SUBSCRIPTION_CORE_CLAUDE_REFRESH_FALLBACK_MS,
-      async rotate(credential) {
+      async rotate(credential, call) {
         // A setup token has no refresh token: never called for its format,
         // and refused as a relogin if it were.
         if (!credential.oauth) throw new ClaudeSubscriptionReconnectRequired();
@@ -188,14 +190,15 @@ export function subscriptionCoreClaudeAdapter(
         // refresh token nothing fallible may run before it is persisted.
         // Unknown (no scope, an expired token, any failure): the recorded
         // plan stays.
+        const send = fetchWithinRotation(deps.fetch ?? globalThis.fetch, call);
         const planType = await requestClaudeProfilePlan(
           credential.token,
           credential.oauth.scopes,
-          deps.fetch ?? globalThis.fetch,
+          send,
         );
         // The OAuth call has its own deadline and classifies a revoked grant
         // as ClaudeSubscriptionReconnectRequired, anything else as retryable.
-        const tokens = await requestClaudeTokenRefresh(credential, deps.fetch ?? globalThis.fetch);
+        const tokens = await requestClaudeTokenRefresh(credential, send);
         const rotated = claudeRefreshedCredential(credential, tokens, now());
         return { ...rotated, planType };
       },
@@ -220,6 +223,8 @@ export function subscriptionCoreClaudeAdapter(
     usageReadConfirmsAvailability: (response) =>
       subscriptionCoreClaudeUsageConfirmsAvailability(response),
     usageReadEndsClaimedBlock: (response) => subscriptionCoreClaudeUsageEndsClaimedBlock(response),
+    usageReadRequestedAt: (response) => subscriptionCoreClaudeUsageRequestedAt(response),
+    usageReadLimitsCleared: (response) => subscriptionCoreClaudeUsageLimitsCleared(response),
   };
 }
 

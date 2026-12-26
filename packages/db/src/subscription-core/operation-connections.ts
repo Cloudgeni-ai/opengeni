@@ -151,6 +151,8 @@ export type SubscriptionCoreConnectionProbeDeps = {
    * a model group reaches each listed model. Absent: no catalog.
    */
   modelIds?: readonly string[];
+  /** The read follows a limit reset claim that reached the provider (`usageReadLimitsCleared`). */
+  afterLimitReset?: boolean;
 };
 
 class ProbeUnavailable extends Error {}
@@ -299,8 +301,11 @@ export const subscriptionCoreOperationConnections = memoByProvider(
         policy: (loaded) => subscriptionCoreRefreshPolicy(provider.adapter, loaded.credential),
         load: () => load(db, settings, scope, connectionId, ref),
         embeddedExpiry: (loaded) => provider.adapter.credential.expiry(loaded.credential),
-        refresh: (loaded) =>
-          refreshCredential(db, settings, scope, connectionId, ref, loaded.refreshGeneration, deps),
+        refresh: (loaded, wait) =>
+          refreshCredential(db, settings, scope, connectionId, ref, loaded.refreshGeneration, {
+            ...deps,
+            wait,
+          }),
         snapshot: (loaded) => snapshot(loaded),
         refreshedSnapshot: (outcome, loaded) =>
           snapshot(loaded, outcome.credential, outcome.refreshGeneration),
@@ -509,7 +514,7 @@ export const subscriptionCoreOperationConnections = memoByProvider(
           scope,
           connectionId,
           quota,
-          subscriptionCoreUsageMergeOptions(provider.adapter, response),
+          subscriptionCoreUsageMergeOptions(provider.adapter, response, deps.afterLimitReset),
         )
         .catch((error: unknown) => {
           writeError = error;

@@ -323,7 +323,7 @@ export function useRailRows({
             });
           });
         }
-        await refreshSessionPages();
+        await refreshSessionPages(null, [target.id]);
         if (!context.ownsWorkspaceInvocation(target.workspaceId, acceptedTransition)) return null;
         const label = sessionDisplayTitle(target);
         announcePinResult(

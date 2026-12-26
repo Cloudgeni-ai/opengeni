@@ -176,7 +176,8 @@ const integrationMethods = [
   "listOfficeWorkbooks",
 ];
 
-// The native app exchanges its sign-in code, signs out and manages push and
+// The native app exchanges its sign-in code, signs out, lists the newest chats
+// of its sidebar projects and manages push and
 // AI processing consent through the public client. The web app only starts the
 // authorization (and approves a relayed one); Excel creates and polls its relay.
 const nativeAppMethods = [
@@ -189,6 +190,7 @@ const nativeAppMethods = [
   "withdrawAiProcessingConsent",
   "getAgentCall",
   "getNativePushDevice",
+  "listProjectChats",
   "pollNativeAppRelay",
   "registerNativePushDevice",
   "signOutNativeApp",
@@ -300,15 +302,9 @@ const workspacePageMethods = ["listWorkspacesPage"];
 // product decision). Remove the entry when a browser consumer lands.
 const pendingAttentionCountMethods = ["getWorkspaceAttentionCounts"];
 
-// Decision cards (docs/decision-cards.md) reach the web after the phone.
-// Remove the entries when the web inbox shows them.
-const pendingDecisionCardMethods = [
-  "answerDecisionCard",
-  "getDecisionCardSettings",
-  "listDecisionCards",
-  "setDecisionCardSettings",
-  "updateDecisionCard",
-];
+// Cards are ordered by priority now, so the web has no setting for who keeps the
+// order. The deprecated methods stay for SDK consumers.
+const retiredDecisionCardMethods = ["getDecisionCardSettings", "setDecisionCardSettings"];
 
 // SDK callers read one agent's usage; the web's agent page no longer shows its
 // cost (Insights > Usage groups by Agent through its own usage source).
@@ -408,7 +404,7 @@ describe("browser client runtime surface", () => {
         ...retiredDeadWebComponentMethods,
         ...workspacePageMethods,
         ...pendingAttentionCountMethods,
-        ...pendingDecisionCardMethods,
+        ...retiredDecisionCardMethods,
         ...agentUsageMethods,
         ...organizationInstructionHistoryMethods,
       ].sort(),

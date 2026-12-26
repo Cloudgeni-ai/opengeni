@@ -1,7 +1,7 @@
 // The session view — live timeline plus one compact prompt queue above the
 // composer. Enter queues and Cmd/Ctrl+Enter steers; failed sessions stay
 // honest (reason + retry history) and revivable from the same composer.
-import type { McpElicitationAnswer, SessionRealtimeModel } from "@opengeni/sdk";
+import type { McpElicitationAnswer, SessionRealtimeModel, ToolReviewEdits } from "@opengeni/sdk";
 import { OpenGeniApiError } from "@opengeni/sdk/browser";
 import { Suspense, useCallback, useMemo } from "react";
 import { LazyPart } from "../../components/lazy-part";
@@ -23,7 +23,8 @@ import { LoadingPanel, ProblemPanel } from "../components/common";
 import { useRail } from "../components/rail/rail-context";
 import { canArchiveChat } from "../lib/archive-session";
 import { type ComposerLaunchSearch, EMPTY_COMPOSER_LAUNCH } from "../lib/composer-launch";
-import { useReadSessionInbox } from "../lib/inbox";
+import { DecisionCardLinkProvider } from "../../timeline/decision-card-link";
+import { useDecisionCards, useReadSessionInbox } from "../lib/inbox";
 import { useNavigate, usePage } from "../lib/navigation";
 import { useShowPurchasePrompts } from "../lib/purchase-presentation";
 import { useRestoredHistory, useSessionReadingPlace } from "../lib/reading-place";
@@ -111,6 +112,16 @@ export function SessionRoute({
   const routed = placement === "page";
   const rail = useRail();
   const navigate = useNavigate();
+  const waitingCards = useDecisionCards().stack?.everywhere;
+  const openDecisionCard = useCallback(
+    (card: string) =>
+      void navigate({
+        to: "/workspaces/$workspaceId/inbox",
+        params: { workspaceId },
+        search: { card },
+      }),
+    [navigate, workspaceId],
+  );
   const page = usePage();
   const consumeRealtimeAutostart = useCallback(() => {
     if (onRealtimeAutostartConsumed) {
@@ -219,8 +230,13 @@ export function SessionRoute({
     jumpToSequence,
   });
   const readingPlace = useMemo(
-    () => ({ reader, restore: readerPlace, restoring: history.restoring }),
-    [reader, readerPlace, history.restoring],
+    () => ({
+      reader,
+      restore: history.restore,
+      restoring: history.restoring,
+      givenUp: history.givenUp,
+    }),
+    [reader, history.restore, history.restoring, history.givenUp],
   );
   const attention = useRouteAttention({
     openSession,
@@ -239,6 +255,7 @@ export function SessionRoute({
     connectGitHubApp,
     onReconnect,
     allowAccessForApproval,
+    settleWaitingApproval,
   } = useRouteConnections({ attention, workspaceId, sessionId, context, page });
   const {
     logos,
@@ -369,39 +386,13 @@ export function SessionRoute({
         resolveSessionTitle={resolveSessionTitle}
         onOpenSession={openLinkedSession}
         onMemoryClick={openMemory}
-        onLearningRefusalOpen={(place) => {
-          switch (place.kind) {
-            case "skill":
-              // The Skills page opens one Skill from its raw `open` parameter.
-              void navigate({
-                href: `/workspaces/${encodeURIComponent(workspaceId)}/plugins?section=skills&open=${encodeURIComponent(`skill:${place.skillId}`)}`,
-              });
-              return;
-            case "skills":
-              void navigate({
-                to: "/workspaces/$workspaceId/plugins",
-                params: { workspaceId },
-                search: { section: "skills" },
-              });
-              return;
-            case "instructions":
-              void navigate({
-                to: "/workspaces/$workspaceId/state",
-                params: { workspaceId },
-                search: { view: "instructions" },
-              });
-              return;
-            case "knowledge":
-              void navigate({ to: "/workspaces/$workspaceId/state", params: { workspaceId } });
-              return;
-            case "learning-settings":
-              void navigate({
-                to: "/workspaces/$workspaceId/settings",
-                params: { workspaceId },
-                search: { section: "learning" },
-              });
-          }
-        }}
+        onLearningRefusalOpen={() =>
+          void navigate({
+            to: "/workspaces/$workspaceId/settings",
+            params: { workspaceId },
+            search: { section: "learning" },
+          })
+        }
         onNewSession={
           onNewSession ??
           (() =>
@@ -422,7 +413,7 @@ export function SessionRoute({
             ? restoreArchived
             : undefined
         }
-        onApprove={(approvalId, answer) => approve(approvalId, "approve", answer)}
+        onApprove={(approvalId, answer, edits) => approve(approvalId, "approve", answer, edits)}
         onReject={(approvalId) => approve(approvalId, "reject")}
         onReconnect={onReconnect}
         onAllowAccess={allowAccessForApproval}
@@ -446,10 +437,15 @@ export function SessionRoute({
         <LazyPart fallback={<LoadingPanel label="Opening connection setup" />}>
           <NativeConnectSetup
             transport={reconnectTransport}
-            workspaceId={workspaceId}
+            // The account's own workspace, which can be another than the chat's.
+            workspaceId={reconnectRequest.scope.workspaceId}
             request={reconnectRequest}
-            onClose={() => setReconnectRequest(null)}
+            onClose={() => {
+              setReconnectRequest(null);
+              settleWaitingApproval(reconnectRequest, false);
+            }}
             onComplete={() => {
+              settleWaitingApproval(reconnectRequest, true);
               // Setup can finish after its dialog closed: leave a newer one open.
               setReconnectRequest((current) => (current === reconnectRequest ? null : current));
               if (reconnectRequest.providerId === "github-app") {
@@ -495,7 +491,9 @@ export function SessionRoute({
               context.workspaces.find((candidate) => candidate.id === workspaceId)?.accountId
             }
           >
-            {chatPane}
+            <DecisionCardLinkProvider waiting={waitingCards} onOpen={openDecisionCard}>
+              {chatPane}
+            </DecisionCardLinkProvider>
           </ChatPaymentPages>
         }
         onReloadSession={refreshSession}
@@ -524,12 +522,14 @@ export function SessionRoute({
     approvalId: string,
     decision: "approve" | "reject",
     answer?: McpElicitationAnswer,
+    edits?: ToolReviewEdits,
   ) {
     try {
       await context.client.sendApprovalDecision(workspaceId, sessionId, {
         approvalId,
         decision,
         ...answer,
+        ...(edits ? { edits } : {}),
       });
     } catch (error) {
       // Already decided (elsewhere, or by an earlier Approve all): no news.

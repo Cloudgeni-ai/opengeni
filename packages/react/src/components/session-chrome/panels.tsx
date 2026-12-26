@@ -11,16 +11,24 @@ import {
   sessionChromeGoalPillExplanation,
   sessionChromeGoalPillLabel,
 } from "./goal-pill";
+import { CANNOT_START, isUnansweredCard } from "../machine-input-display";
 import { IconAction } from "./queue-panel";
 import type { SessionChromeSignalTone } from "./types";
 import type { SessionChromeWaitPresentation } from "./waiting";
 
-function pendingKindLabel(t: OpenGeniText, kind: SessionPendingInputPreview["kind"]): string {
+function pendingKindLabel(
+  t: OpenGeniText,
+  { kind, summary }: Pick<SessionPendingInputPreview, "kind" | "summary">,
+): string {
   switch (kind) {
     case "child_terminal_result":
       return t("sessionChrome.childResult");
     case "child_requires_action":
-      return t("sessionChrome.childNeedsInput");
+      return t(
+        CANNOT_START.test(summary)
+          ? "sessionChrome.childCannotStart"
+          : "sessionChrome.childNeedsInput",
+      );
     case "child_requires_action_resolved":
       return t("sessionChrome.childUnblocked");
     case "child_paused":
@@ -40,7 +48,11 @@ function pendingKindLabel(t: OpenGeniText, kind: SessionPendingInputPreview["kin
     case "background_command_result":
       return t("sessionChrome.commandResult");
     case "session_wait_timeout":
-      return t("sessionChrome.waitEnded");
+      return t(
+        isUnansweredCard({ kind, summary })
+          ? "sessionChrome.nobodyAnswered"
+          : "sessionChrome.waitEnded",
+      );
     case "media_generation_result":
       return t("sessionChrome.videoResult");
     case "secret_use_approval_decided":
@@ -111,7 +123,7 @@ export function IncomingPanel({
                     : "bg-og-surface-3/80 text-og-fg-muted",
                 )}
               >
-                {pendingKindLabel(t, input.kind)}
+                {pendingKindLabel(t, input)}
               </span>
               <div className="min-w-0 flex-1">
                 <p className="break-words text-og-xs leading-4 text-og-fg">{input.summary}</p>
@@ -125,7 +137,7 @@ export function IncomingPanel({
                 <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 max-sm:opacity-100">
                   <IconAction
                     label={t("sessionChrome.dismissIncomingPendingkindlabel", {
-                      pendingKindLabel: pendingKindLabel(t, input.kind),
+                      pendingKindLabel: pendingKindLabel(t, input),
                     })}
                     tip="Dismiss"
                     onClick={() => onDismiss(input.id)}

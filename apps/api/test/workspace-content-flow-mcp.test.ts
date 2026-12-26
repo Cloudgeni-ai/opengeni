@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import {
+  FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY,
   OPENGENI_CALLING_WORKSPACE_HEADER,
   organizationAccessPresetPermissions,
   signCallingWorkspaceProof,
@@ -267,6 +268,12 @@ describe("session tools in another workspace", () => {
     );
     expect(textOf(contentFlowCheckFailure(refused, "after"))).toContain("The answer isn't shown");
     expect(textOf(contentFlowCheckFailure(new Error("x")))).toContain("Retry");
+    // Only a refusal before the call counts as a refused call.
+    expect(contentFlowCheckFailure(refused)._meta).toEqual({
+      [FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY]: true,
+    });
+    expect(contentFlowCheckFailure(refused, "after")._meta).toBeUndefined();
+    expect(contentFlowCheckFailure(new Error("x"))._meta).toBeUndefined();
   });
 });
 

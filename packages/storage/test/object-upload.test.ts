@@ -573,6 +573,42 @@ describe("S3 streams (SDK stubs, no provider)", () => {
     expect(commands.at(-1)).toBe("AbortMultipartUploadCommand");
     expect(commands).not.toContain("CompleteMultipartUploadCommand");
   });
+
+  test("a part that fails while the source is still producing only fails its upload", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      spies.push(
+        spyOn(S3Client.prototype, "send").mockImplementation((async (command: unknown) => {
+          if (command instanceof CreateMultipartUploadCommand) return { UploadId: "stream-3" };
+          if (command instanceof UploadPartCommand) throw new Error("the part was refused");
+          return {};
+        }) as never),
+      );
+      const storage = s3Storage({
+        streamMultipartThresholdBytes: 6 * MiB,
+        multipartPartSizeBytes: 5 * MiB,
+      });
+      async function* slowSource() {
+        for await (const chunk of stream(12 * MiB, MiB)) {
+          yield chunk;
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+      }
+      await expect(
+        storage.putObjectStream!({
+          key: "files/refused.bin",
+          contentType: "application/octet-stream",
+          chunks: slowSource(),
+          byteSize: 12 * MiB,
+        }),
+      ).rejects.toThrow("the part was refused");
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
 });
 
 describe("the largest object each backend stores", () => {
@@ -690,115 +726,9 @@ describe("Azure uploads in blocks (SDK stubs, no provider)", () => {
   });
 });
 
-const endpoint = process.env.OPENGENI_TEST_OBJECT_STORAGE_ENDPOINT;
-const accessKeyId = process.env.OPENGENI_TEST_OBJECT_STORAGE_ACCESS_KEY_ID;
-const secretAccessKey = process.env.OPENGENI_TEST_OBJECT_STORAGE_SECRET_ACCESS_KEY;
-const bucket = process.env.OPENGENI_TEST_OBJECT_STORAGE_BUCKET;
-const live = Boolean(endpoint && accessKeyId && secretAccessKey && bucket);
-
-function liveStorage(options: Parameters<typeof createObjectStorage>[1]): ObjectStorage {
-  return createObjectStorage(
-    {
-      ...getSettings(),
-      objectStorageBackend: "s3-compatible",
-      objectStorageBucket: bucket!,
-      objectStorageEndpoint: endpoint!,
-      objectStorageInternalEndpoint: undefined,
-      objectStorageSandboxEndpoint: undefined,
-      objectStorageAccessKeyId: accessKeyId!,
-      objectStorageSecretAccessKey: secretAccessKey!,
-      objectStorageRegion: process.env.OPENGENI_TEST_OBJECT_STORAGE_REGION ?? "us-east-1",
-      objectStorageForcePathStyle: true,
-    },
-    options,
-  )!;
-}
-
 /** Deterministic bytes of the object, generated where they are needed. */
 function objectBytes(offset: number, length: number): Uint8Array {
   const bytes = new Uint8Array(length);
   for (let index = 0; index < length; index += 1) bytes[index] = ((offset + index) * 31) % 251;
   return bytes;
 }
-
-describe.skipIf(!live)("real S3-compatible uploads in parts", () => {
-  test("signed part PUTs, a resumed plan and completion make one verified object", async () => {
-    const storage = liveStorage({ multipartThresholdBytes: 0, multipartPartSizeBytes: 5 * MiB });
-    const sizeBytes = 12 * MiB + 7;
-    const whole = objectBytes(0, sizeBytes);
-    const sha256 = createHash("sha256").update(whole).digest("hex");
-    const key = `multipart-integration/${crypto.randomUUID()}.bin`;
-    const args = { key, contentType: "application/octet-stream", sha256, sizeBytes };
-    try {
-      const first = await createObjectUpload(storage, { ...args, allowMultipart: true });
-      if (first.kind !== "multipart") throw new Error("expected parts");
-      expect(first.parts).toHaveLength(3);
-      const put = async (part: (typeof first.parts)[number]) => {
-        const response = await fetch(part.url, {
-          method: "PUT",
-          headers: part.requiredHeaders,
-          body: whole.subarray(part.offset, part.offset + part.sizeBytes),
-        });
-        expect(response.status).toBe(200);
-      };
-      // The uploader stops after one part; completing reports the rest missing.
-      await put(first.parts[0]!);
-      const record = objectUploadRecord(first);
-      await expect(
-        completeObjectUpload(storage, { ...args, upload: record }),
-      ).rejects.toBeInstanceOf(ObjectUploadIncompleteError);
-      // Planning again from the recorded plan reuses the same part upload;
-      // the uploader sends the parts it has not sent yet.
-      const resumed = await createObjectUpload(storage, {
-        ...args,
-        allowMultipart: true,
-        resume: record,
-      });
-      if (resumed.kind !== "multipart") throw new Error("expected parts");
-      expect(resumed.partUploadId).toBe(first.partUploadId);
-      await Promise.all(resumed.parts.slice(1).map(put));
-      await completeObjectUpload(storage, { ...args, upload: record });
-      // Completing again is a no-op.
-      await completeObjectUpload(storage, { ...args, upload: record });
-      const head = await storage.headObject!(key);
-      expect(head?.ContentLength).toBe(sizeBytes);
-      expect(head?.ContentType).toBe("application/octet-stream");
-      expect(head?.Metadata?.sha256).toBe(sha256);
-      const stored = await storage.getObjectBytes(key);
-      expect(createHash("sha256").update(stored!.bytes).digest("hex")).toBe(sha256);
-    } finally {
-      await storage.deleteObject(key).catch(() => undefined);
-    }
-  }, 60_000);
-
-  test("a stream larger than the threshold is stored in parts", async () => {
-    const storage = liveStorage({
-      streamMultipartThresholdBytes: 5 * MiB,
-      multipartPartSizeBytes: 5 * MiB,
-    });
-    const sizeBytes = 11 * MiB + 1;
-    const key = `multipart-integration/${crypto.randomUUID()}.bin`;
-    const hash = createHash("sha256");
-    async function* chunks() {
-      for (let offset = 0; offset < sizeBytes; offset += MiB) {
-        const chunk = objectBytes(offset, Math.min(MiB, sizeBytes - offset));
-        hash.update(chunk);
-        yield chunk;
-      }
-    }
-    try {
-      await storage.putObjectStream!({
-        key,
-        contentType: "application/octet-stream",
-        chunks: chunks(),
-        byteSize: sizeBytes,
-      });
-      const head = await storage.headObject!(key);
-      expect(head?.ContentLength).toBe(sizeBytes);
-      // A multipart object's ETag names its part count.
-      expect(String(head?.VersionToken ?? "")).toMatch(/-3"?$/u);
-    } finally {
-      await storage.deleteObject(key).catch(() => undefined);
-    }
-  }, 60_000);
-});

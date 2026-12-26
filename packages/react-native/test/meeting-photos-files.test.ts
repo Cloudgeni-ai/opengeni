@@ -22,6 +22,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import {
+  createFileRecordingChunkStore,
+  type RecordingFileSystem,
+} from "../src/recordings/file-store";
 
 const root = mkdtempSync(join(tmpdir(), "opengeni-photos-"));
 /** The app's own folder, which iOS gives a new name on every update. */
@@ -30,6 +34,8 @@ let updates = 0;
 /** Files that exist but can't be read now, by name. */
 const locked = new Set<string>();
 let closing = false;
+/** Whether files answer as in Expo SDK 58, where `write` finishes later. */
+let sdk58 = false;
 
 const pathOf = (part: string | { uri: string }) =>
   (typeof part === "string" ? part : part.uri).replace(/^file:\/\//u, "");
@@ -52,6 +58,9 @@ class Entry {
   }
 }
 class File extends Entry {
+  get modificationTime() {
+    return statSync(this.path).mtimeMs;
+  }
   private content() {
     if (locked.has(this.name)) throw new Error("can't be read now");
     return readFileSync(this.path);
@@ -65,7 +74,14 @@ class File extends Entry {
   create() {
     writeFileSync(this.path, "", { flag: "wx" });
   }
-  write(text: string) {
+  write(text: string): void | Promise<void> {
+    if (sdk58) return Bun.sleep(1).then(() => writeFileSync(this.path, text));
+    this.writeNow(text);
+  }
+  get writeSync() {
+    return sdk58 ? this.writeNow : undefined;
+  }
+  private writeNow(text: string) {
     if (closing) {
       // The app is closed halfway through writing.
       writeFileSync(this.path, text.slice(0, 10));
@@ -145,6 +161,7 @@ beforeEach(() => {
   container = "";
   locked.clear();
   closing = false;
+  sdk58 = false;
   uploads.length = 0;
   storageAnswers.length = 0;
   updateApp();
@@ -226,11 +243,36 @@ test("a photo survives several updates before it can be sent", async () => {
   expect(kept()).toEqual(["a.jpg", "a.json"]);
 });
 
+test("a photo's details are complete once it is kept, also where writing takes a while", async () => {
+  sdk58 = true;
+  savedPhoto("a", "picture a");
+  const camera = join(container, "camera.jpg");
+  writeFileSync(camera, "picture a");
+  const queue = await launch();
+  const { uri: _uri, ...photo } = queue.photos()[0]!;
+  await queue.add(photo, `file://${camera}`);
+  expect((await launch()).photos().map((each) => each.imageId)).toEqual(["a"]);
+  await Bun.sleep(5);
+  expect(kept()).toEqual(["a.jpg", "a.json"]);
+});
+
 test("files that can't be read for a moment are kept", async () => {
   savedPhoto("a", "picture a");
   locked.add("a.json");
-  expect((await launch()).photos()).toEqual([]);
+  const early = await launch();
+  expect(early.photos()).toMatchObject([{ imageId: "a", failed: true, unreadable: true }]);
+  const none = async () => {
+    throw new Error("not sent without its details");
+  };
+  expect(await early.send(none)).toBe(true);
+  expect(kept()).toEqual(["a.jpg", "a.json"]);
+  // Its details can be read again: it is sent without opening the app anew.
   locked.clear();
+  const late: unknown[] = [];
+  expect(await early.send(async (photo) => void late.push(photo.recordingId))).toBe(true);
+  expect(late).toEqual(["rec"]);
+  expect(kept()).toEqual([]);
+  savedPhoto("a", "picture a");
 
   locked.add("a.jpg");
   const queue = await launch();
@@ -248,6 +290,49 @@ test("details whose picture is gone are cleaned up", async () => {
   rmSync(join(container, "Documents", "opengeni-meeting-images", "account", "a.jpg"));
   expect((await launch()).photos()).toEqual([]);
   expect(kept()).toEqual([]);
+});
+
+const folder = () => join(container, "Documents", "opengeni-meeting-images", "account");
+
+for (const [damage, details] of [
+  ["cut short", "{ half"],
+  ["empty", "{}"],
+  ["not an object", "null"],
+  ["another photo's", JSON.stringify({ imageId: "z", mimeType: "image/jpeg" })],
+  ["missing", null],
+] as const) {
+  test(`a photo whose details are ${damage} is listed, kept, and removed only when asked`, async () => {
+    savedPhoto("a", "picture a");
+    savedPhoto("b", "picture b", "image/png");
+    if (details === null) rmSync(join(folder(), "a.json"));
+    else writeFileSync(join(folder(), "a.json"), details);
+    const queue = await launch();
+    const listed = queue.photos().find((photo) => photo.imageId === "a")!;
+    expect(listed).toMatchObject({ failed: true, unreadable: true, mimeType: "image/jpeg" });
+    expect(existsSync(pathOf(listed))).toBe(true);
+    expect(Number.isNaN(Date.parse(listed.capturedAt))).toBe(false);
+
+    const sent: string[] = [];
+    const send = async (photo: { imageId: string }) => void sent.push(photo.imageId);
+    queue.retry("a");
+    expect(await queue.send(send)).toBe(true);
+    expect(sent).toEqual(["b"]);
+    expect(kept()).toContain("a.jpg");
+
+    queue.remove("a");
+    expect(queue.photos()).toEqual([]);
+    expect(kept()).toEqual([]);
+  });
+}
+
+test("a photo being saved while others are sent is added once, with its details", async () => {
+  savedPhoto("a", "picture a");
+  writeFileSync(join(folder(), "a.json"), "{ half");
+  const queue = await launch();
+  // Its picture is there before its details.
+  writeFileSync(join(folder(), "c.jpg"), "picture c");
+  await queue.send(async () => undefined);
+  expect(queue.photos().map((photo) => photo.imageId)).toEqual(["a"]);
 });
 
 test("a photo saved again while the app is closed keeps its earlier details", async () => {
@@ -365,7 +450,29 @@ for (const status of [400, 403]) {
   });
 }
 
-test("a photo is let go once its meeting is gone, and kept while the phone can't tell", async () => {
+test("a photo the server refuses stays on the phone, also after the app opens again", async () => {
+  savedPhoto("a", "picture a");
+  const { client, meetings, images } = serverWithoutMeeting();
+  const recordings = () => createMemoryRecordingChunkStore();
+  for (let opened = 0; opened < 2; opened += 1) {
+    const app = await openApp();
+    const queue = app.meetingPhotoQueue("account");
+    // The meeting is gone: this phone has no recording of it either.
+    expect(await queue.send(app.meetingPhotoSender(client as never, recordings)!)).toBe(true);
+    expect(queue.photos().map((photo) => photo.failed)).toEqual([true]);
+    expect(kept()).toEqual(["a.jpg", "a.json"]);
+  }
+
+  // Opening the app tries once more, which sends it when the meeting is there.
+  meetings.add("rec");
+  const app = await openApp();
+  const queue = app.meetingPhotoQueue("account");
+  expect(await queue.send(app.meetingPhotoSender(client as never, recordings)!)).toBe(true);
+  expect(images).toEqual(["a"]);
+  expect(kept()).toEqual([]);
+});
+
+test("a photo is kept when its recording's details are damaged or can't be read", async () => {
   savedPhoto("a", "picture a");
   const { client } = serverWithoutMeeting();
   const app = await openApp();
@@ -376,9 +483,42 @@ test("a photo is let go once its meeting is gone, and kept while the phone can't
     },
   }))!;
   expect(await queue.send(unreadable)).toBe(false);
-  expect(kept()).toEqual(["a.jpg", "a.json"]);
+  expect(queue.photos()[0]?.failed).toBeFalsy();
 
-  const deleted = app.meetingPhotoSender(client as never, () => createMemoryRecordingChunkStore())!;
-  expect(await queue.send(deleted)).toBe(true);
-  expect(kept()).toEqual([]);
+  const damaged = createFileRecordingChunkStore({
+    fs: { readText: async () => '{"recordingId":"rec","crea' } as unknown as RecordingFileSystem,
+    root: "recordings",
+    sha256: async () => "",
+  });
+  expect(await queue.send(app.meetingPhotoSender(client as never, () => damaged)!)).toBe(true);
+  expect(queue.photos()[0]?.failed).toBe(true);
+  expect(kept()).toEqual(["a.jpg", "a.json"]);
+});
+
+test("a photo is kept by a server that has no photos of meetings", async () => {
+  savedPhoto("a", "picture a");
+  const missing = async () => {
+    throw Object.assign(new Error("Not Found"), { status: 404 });
+  };
+  const app = await openApp();
+  const queue = app.meetingPhotoQueue("account");
+  const client = { createRecordingImage: missing, completeRecordingImage: missing };
+  const send = app.meetingPhotoSender(client as never, () => createMemoryRecordingChunkStore())!;
+  expect(await queue.send(send)).toBe(true);
+  expect(kept()).toEqual(["a.jpg", "a.json"]);
+});
+
+test("photos only on this phone are counted, also those whose details can't be read", async () => {
+  const photos = await openApp();
+  expect(photos.unsentMeetingPhotos("account")).toBe(0);
+  savedPhoto("a", "picture a");
+  savedPhoto("b", "picture b", "image/png");
+  writeFileSync(
+    join(container, "Documents", "opengeni-meeting-images", "account", "b.json"),
+    "{ half",
+  );
+  expect(photos.unsentMeetingPhotos("account")).toBe(2);
+  expect(photos.unsentMeetingPhotos("other")).toBe(0);
+  photos.forgetMeetingPhotos("account");
+  expect(photos.unsentMeetingPhotos("account")).toBe(0);
 });

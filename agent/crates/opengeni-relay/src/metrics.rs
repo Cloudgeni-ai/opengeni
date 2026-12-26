@@ -14,7 +14,7 @@
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use crate::ring::RingDepth;
+use crate::ring::{HeldBytes, RingDepth};
 
 /// Process-wide relay metrics. Cheap to clone (an `Arc` over atomics) so every
 /// connection + the HTTP handler share one instance.
@@ -43,6 +43,7 @@ struct Inner {
     buffer_drops: AtomicU64,
     /// Connections ended because they took nothing while terminal data waited.
     stalled_disconnects: AtomicU64,
+    expired_disconnects: AtomicU64,
     /// Messages dropped because the sender's token does not authorize them
     /// (input on a view token, a foreign `channel_id`, an unknown mode).
     unauthorized_drops: AtomicU64,
@@ -50,6 +51,8 @@ struct Inner {
     buffer_high_water: AtomicU64,
     /// The high-water mark of buffered frame data across any single channel direction.
     buffer_high_water_bytes: AtomicU64,
+    /// The frame data all replay buffers hold together now.
+    replay_bytes: HeldBytes,
     /// Currently-live channels (paired or half-open). A gauge, not a counter.
     live_channels: AtomicI64,
 }
@@ -103,6 +106,12 @@ impl RelayMetrics {
             .fetch_add(1, Ordering::Relaxed);
     }
 
+    pub(crate) fn record_expired_disconnect(&self) {
+        self.inner
+            .expired_disconnects
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
     pub(crate) fn record_unauthorized_drop(&self) {
         self.inner
             .unauthorized_drops
@@ -117,6 +126,11 @@ impl RelayMetrics {
         self.inner
             .buffer_high_water_bytes
             .fetch_max(depth.bytes as u64, Ordering::Relaxed);
+    }
+
+    /// The total the replay buffers count towards.
+    pub(crate) fn replay_bytes(&self) -> &HeldBytes {
+        &self.inner.replay_bytes
     }
 
     pub(crate) fn channel_opened(&self) {
@@ -236,6 +250,13 @@ impl RelayMetrics {
         );
         line(
             &mut out,
+            "opengeni_relay_expired_disconnects_total",
+            "Connections ended because their token expired without a renewal.",
+            "counter",
+            u(&i.expired_disconnects),
+        );
+        line(
+            &mut out,
             "opengeni_relay_unauthorized_drops_total",
             "Messages dropped because the sender's token does not authorize them.",
             "counter",
@@ -254,6 +275,13 @@ impl RelayMetrics {
             "Max buffered frame data on any single channel direction.",
             "gauge",
             u(&i.buffer_high_water_bytes),
+        );
+        line(
+            &mut out,
+            "opengeni_relay_replay_bytes",
+            "Frame data all replay buffers hold together.",
+            "gauge",
+            i64::try_from(i.replay_bytes.get()).unwrap_or(i64::MAX),
         );
         line(
             &mut out,

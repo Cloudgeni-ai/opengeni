@@ -72,5 +72,15 @@ export function restrictToOperations<P extends VaultProvider>(
           },
         }
       : {}),
+    ...(provider.savePasskey
+      ? {
+          async savePasskey(ctx, vaultId, input) {
+            const operations = effective();
+            if (!operations.updateItem || !operations.createItemTypes.includes("login"))
+              refused("Saving passkeys");
+            return provider.savePasskey!(ctx, vaultId, input);
+          },
+        }
+      : {}),
   };
 }

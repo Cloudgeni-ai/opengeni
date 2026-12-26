@@ -8,7 +8,9 @@ import { rawRows, withRlsContext, type Database } from "./database";
  * row per object next to the cascade. The Site SQL databases, app package and
  * Site Data files are pre-claimed by the request that deletes the workspace;
  * `complete_workspace_temporal_connector_cleanups` records the rest unclaimed,
- * as the owner (migration 2172). The row is deleted once its object is gone,
+ * as the owner (migration 2172). A file a person deletes from Artifacts is
+ * recorded unclaimed too, while its workspace lives on (migration 2218). The
+ * row is deleted once its object is gone,
  * and released with a backoff when removing it fails. Rows are read and written
  * under their own workspace's row-level security, except
  * `listDueWorkspaceDeletionCleanups`, which lists due rows across workspaces

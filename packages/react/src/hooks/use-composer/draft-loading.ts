@@ -57,6 +57,7 @@ import {
   updatePendingComposerShadow,
 } from "./stored-operations";
 import type { UseComposerOptions } from "./types";
+import { listenToPage } from "../../lib/page-listener";
 
 /** Loading the saved draft, following changes from elsewhere and applying them to the text. */
 export function useDraftLoading({
@@ -916,11 +917,11 @@ export function useDraftLoading({
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       void loadDraft(false);
     };
-    document.addEventListener("visibilitychange", onWake);
-    window.addEventListener("pageshow", onWake);
+    const stopVisibility = listenToPage(document, "visibilitychange", onWake);
+    const stopPageShow = listenToPage(window, "pageshow", onWake);
     return () => {
-      document.removeEventListener("visibilitychange", onWake);
-      window.removeEventListener("pageshow", onWake);
+      stopVisibility();
+      stopPageShow();
     };
   }, [durableDrafts, loadDraft, sessionId]);
   useEffect(() => {

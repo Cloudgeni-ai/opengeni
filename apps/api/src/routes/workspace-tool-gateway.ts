@@ -2,12 +2,14 @@ import {
   type FirstPartyMcpToolPolicySettings,
   selectableFirstPartyMcpToolPolicy,
 } from "@opengeni/config";
+import { catalogForReferences } from "@opengeni/codemode";
 import {
   CodemodeCallRequest,
   type FirstPartyMcpToolName,
   type Session,
   SiteSessionPathError,
   ToolGatewayApprovalRequest,
+  ToolGatewayApprovalReviewRequest,
   ToolGatewayCallRequest,
   ToolGatewayInvokeRequest,
   ToolGatewayManifestRequest,
@@ -55,6 +57,7 @@ import { markLocalInternalDispatch } from "../http/local-browser-boundary";
 import { parseRequestBody } from "../http/request-body";
 import { claimsStoredApproval } from "../mcp/stored-approval-claim";
 import { isPreparedMcpConnectPath } from "../prepared-mcp-permissions";
+import { toolServerAccountDigests } from "../workspace-tool-gateway/account-digests";
 import {
   approveWorkspaceToolGatewayCall,
   callWorkspaceToolGatewayForCaller,
@@ -80,6 +83,7 @@ import {
   resetWorkspaceSiteToolAllowances,
   resolveWorkspaceToolManifest,
   resolveWorkspaceToolTarget,
+  reviewWorkspaceToolApproval,
 } from "../workspace-tool-target";
 import type { TargetAuthorityFence } from "../workspace-tool-target-fence";
 import { requireAiProcessingConsent } from "./ai-processing-consent";
@@ -110,6 +114,7 @@ export function registerWorkspaceToolGatewayRoutes(app: Hono, routeDeps: ApiRout
   for (const operation of [
     "resolve",
     "invoke",
+    "approval-review",
     "target-approvals",
     "manifest",
     "readiness",
@@ -147,7 +152,9 @@ export function registerWorkspaceToolGatewayRoutes(app: Hono, routeDeps: ApiRout
                 ? ToolGatewaySiteReadinessRequest
                 : operation === "site-setup"
                   ? ToolGatewaySiteSetupRequest
-                  : ToolGatewayTargetApprovalRequest;
+                  : operation === "approval-review"
+                    ? ToolGatewayApprovalReviewRequest
+                    : ToolGatewayTargetApprovalRequest;
       parseRequestBody(schema, body, { status: 400, message: "Invalid targeted tool request" });
       c.header("cache-control", "no-store");
       const started = performance.now();
@@ -189,12 +196,19 @@ export function registerWorkspaceToolGatewayRoutes(app: Hono, routeDeps: ApiRout
                         ToolGatewaySiteSetupRequest.parse(body),
                         options,
                       )
-                    : await approveWorkspaceToolTarget(
-                        routeDeps,
-                        authorization,
-                        ToolGatewayTargetApprovalRequest.parse(body),
-                        options,
-                      );
+                    : operation === "approval-review"
+                      ? await reviewWorkspaceToolApproval(
+                          routeDeps,
+                          authorization,
+                          ToolGatewayApprovalReviewRequest.parse(body),
+                          options,
+                        )
+                      : await approveWorkspaceToolTarget(
+                          routeDeps,
+                          authorization,
+                          ToolGatewayTargetApprovalRequest.parse(body),
+                          options,
+                        );
         c.header(
           "server-timing",
           `gw-target;dur=${(performance.now() - started).toFixed(1)};desc="${operation}"` +
@@ -300,7 +314,12 @@ export function registerWorkspaceToolGatewayRoutes(app: Hono, routeDeps: ApiRout
       });
       c.header("cache-control", "no-store");
       c.header("server-timing", workspaceToolGatewayServerTiming({ prepareMs, scope: "complete" }));
-      return c.json(prepared.toolGatewayCatalog);
+      // Only on request: earlier SDKs refuse fields they don't know.
+      return c.json(
+        c.req.query("accounts") === "1"
+          ? { ...prepared.toolGatewayCatalog, accounts: toolServerAccountDigests(prepared) }
+          : prepared.toolGatewayCatalog,
+      );
     } finally {
       await prepared.close();
     }
@@ -367,6 +386,9 @@ export function registerWorkspaceToolGatewayRoutes(app: Hono, routeDeps: ApiRout
           parsed,
           undefined,
           routeDeps.observability,
+          // A query parameter: earlier servers refuse body fields they don't
+          // know, and ignore this.
+          c.req.query("account"),
         ),
         201,
       );
@@ -428,7 +450,10 @@ export function registerCodemodeRoutes(app: Hono, routeDeps: ApiRouteDeps): void
       throw new HTTPException(403, { message: "Codemode access denied" });
     }
     try {
-      return c.json((await requireActiveCodemodeCatalog(routeDeps, grant)).catalog);
+      // Whole catalogs are megabytes of schemas. A client that already knows
+      // which tools it wants names them and gets those entries only.
+      const { catalog } = await requireActiveCodemodeCatalog(routeDeps, grant);
+      return c.json(catalogForReferences(catalog, c.req.queries("tool") ?? []));
     } catch (error) {
       throw codemodeHttpError(error);
     }

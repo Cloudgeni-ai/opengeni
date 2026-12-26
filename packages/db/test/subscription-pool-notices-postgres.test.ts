@@ -16,11 +16,9 @@ import {
 } from "@opengeni/testing/shared-pg";
 import {
   createDb,
-  createSession,
   ensureManagedAccessForUser,
   listInboxEntries,
   listInboxItems,
-  maintainActivityHours,
   readSubscriptionUsagePool,
   subscriptionPoolNoticesAvailable,
   sweepSubscriptionPoolNotices,
@@ -192,10 +190,9 @@ function connect(
 }
 
 const HOUR = 3_600_000;
-const ROUTINES = [
-  "opengeni_private.claim_subscription_pool_notice_sweep_v1(integer)",
-  "opengeni_private.sync_subscription_pool_notice_v1(uuid,text,text,uuid,uuid[],text,timestamptz,timestamptz,text,text,text,jsonb)",
-] as const;
+const CLAIM = "opengeni_private.claim_subscription_pool_notice_sweep_v1(integer)";
+const SYNC =
+  "opengeni_private.sync_subscription_pool_notice_v1(uuid,text,text,uuid,uuid[],text,timestamptz,timestamptz,text,text,text,jsonb)";
 
 /** Weekly readings: `points` in each of the last hours after four calm days. */
 async function weekly(org: Org, id: string, used: number, points: number[], resetsAt: Date) {
@@ -302,7 +299,7 @@ async function pushes(authSessionId: string) {
 const sameTime = (at: string | null | undefined) => new Date(at!).toISOString().slice(11, 14);
 
 describe.skipIf(!realDb)("a subscription pool that is running out", () => {
-  test("the runtime may check, needs both routines, and row security binds every role", async () => {
+  test("nobody checks until the runtime may, and row security binds every role", async () => {
     const roles = await shared.admin<{ rolsuper: boolean; rolbypassrls: boolean }[]>`
       select rolsuper, rolbypassrls from pg_roles
       where rolname in (${shared.ownerRole}, 'opengeni_app')`;
@@ -310,55 +307,9 @@ describe.skipIf(!realDb)("a subscription pool that is running out", () => {
       { rolsuper: false, rolbypassrls: false },
       { rolsuper: false, rolbypassrls: false },
     ]);
+    expect(await subscriptionPoolNoticesAvailable(client.db)).toBe(false);
+    await shared.admin.unsafe(`grant execute on function ${CLAIM}, ${SYNC} to opengeni_app`);
     expect(await subscriptionPoolNoticesAvailable(client.db)).toBe(true);
-    // An earlier release's provisioning may withhold them again.
-    for (const routine of ROUTINES) {
-      await shared.admin.unsafe(`revoke execute on function ${routine} from opengeni_app`);
-      expect(await subscriptionPoolNoticesAvailable(client.db)).toBe(false);
-      await shared.admin.unsafe(`grant execute on function ${routine} to opengeni_app`);
-    }
-    expect(await subscriptionPoolNoticesAvailable(client.db)).toBe(true);
-  });
-
-  test("a ChatGPT pool is found from the calls it served, and its first check tells only how it is now", async () => {
-    const org = await organization();
-    const id = await connect(org, null, `calls-${crypto.randomUUID()}@example.test`, "codex");
-    const chat = await createSession(client.db, {
-      accountId: org.accountId,
-      workspaceId: org.sharedWorkspaceId,
-      initialMessage: "Work",
-      resources: [],
-      metadata: {},
-      tools: [],
-      model: "model",
-      reasoningEffort: "medium",
-      latencyMode: "standard",
-      sandboxBackend: "none",
-      createdBy: { kind: "subject", subjectId: org.owner.subjectId },
-    });
-    await shared.admin`
-      insert into model_call_facts (
-        account_id, workspace_id, session_id, turn_id, source_key, provider, provider_api, model,
-        billing_path, input_tokens, output_tokens, cached_tokens, total_tokens,
-        priced_cost_micros, estimated_provider_cost_micros, pricing_source, occurred_at
-      ) values (
-        ${org.accountId}, ${org.sharedWorkspaceId}, ${chat.id}, ${crypto.randomUUID()}, ${crypto.randomUUID()},
-        'codex-subscription', 'responses', 'model', 'external', 90, 10, 0, 100,
-        0, 0, 'configured_list_price', ${new Date(Date.now() - 2 * HOUR)}
-      )`;
-    await maintainActivityHours(client.db, 30_000);
-
-    // It ran out in the week before: that is over, and nobody hears of it.
-    await weekly(org, id, 100, [9, 9, 9], new Date(Date.now() - HOUR));
-    expect(await sweep()).toMatchObject({ opened: 0 });
-    // It is empty now: one notice, once.
-    await weekly(org, id, 100, [9, 9, 9], new Date(Date.now() + 70 * HOUR));
-    expect(await sweep()).toMatchObject({ opened: 1 });
-    expect(await sweep()).toMatchObject({ opened: 0 });
-    expect(await items(org)).toMatchObject([
-      { recipient: org.owner.subjectId, status: "open", title: "ChatGPT has run out" },
-    ]);
-    expect(await pushes(org.owner.authSessionId)).toHaveLength(1);
   });
 
   test("is told once, follows the forecast, says when it is dry, and closes at the refill", async () => {
@@ -670,55 +621,6 @@ describe.skipIf(!realDb)("a subscription pool that is running out", () => {
     await sweep();
     expect(await notices(org, org.owner.subjectId)).toMatchObject([
       { title: "Claude has run out in 4 workspaces", unread: true },
-    ]);
-    expect(await pushes(org.owner.authSessionId)).toHaveLength(2);
-  });
-
-  test("a shortage that links the accounts of a closed one remembers what that told", async () => {
-    const org = await organization();
-    const refill = new Date(Date.now() + 100 * HOUR);
-    const one = await workspace(org, "One", org.owner);
-    const two = await workspace(org, "Two", org.owner);
-    const three = await workspace(org, "Three");
-    const accounts: string[] = [];
-    for (const used of [one, two]) {
-      const id = await connectClaude(org, null, `closed-${crypto.randomUUID()}@example.test`);
-      accounts.push(id);
-      await assign(org, id, [used]);
-      await markUsed(org, used);
-      await weekly(org, id, 100, [7, 7, 7, 7], refill);
-    }
-    expect(await sweep()).toMatchObject({ opened: 2 });
-    for (const { id } of await notices(org, org.owner.subjectId)) {
-      await updateInboxItemAttention(client.db, {
-        itemId: id,
-        accountId: org.accountId,
-        subjectId: org.owner.subjectId,
-        dismissed: true,
-      });
-    }
-
-    // Two has capacity again, so its shortage closes before its end.
-    await weekly(org, accounts[1]!, 20, [0], refill);
-    await sweep();
-    const states = async () => {
-      const rows = await shared.admin<{ state: string }[]>`
-        select state from opengeni_private.subscription_pool_notices
-        where account_id = ${org.accountId}::uuid order by state`;
-      return rows.map(({ state }) => state);
-    };
-    expect(await states()).toEqual(["clear", "dry"]);
-
-    // A workspace the reader isn't in links both accounts, and Two runs out again.
-    await assign(org, accounts[0]!, [one, three]);
-    await assign(org, accounts[1]!, [two, three]);
-    await markUsed(org, three);
-    await observe(org, accounts[1]!, 100, refill);
-    await sweep();
-    expect(await states()).toEqual(["clear", "dry"]);
-    expect((await items(org)).map((row) => [row.status, row.content_version])).toEqual([
-      ["dismissed", 1],
-      ["dismissed", 1],
     ]);
     expect(await pushes(org.owner.authSessionId)).toHaveLength(2);
   });

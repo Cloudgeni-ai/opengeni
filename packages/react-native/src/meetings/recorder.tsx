@@ -45,7 +45,7 @@ import {
 import { AppState } from "react-native";
 import { useNativeRecorderPlatform, type NativeRecorderPlatformOptions } from "../recordings";
 import { AudioImportError } from "./audio-files";
-import type { PendingMeetingPhoto } from "./meeting-photo-queue";
+import { keepSendingMeetingPhotos, type PendingMeetingPhoto } from "./meeting-photo-queue";
 import {
   meetingPhotoQueue,
   meetingPhotoSender,
@@ -63,7 +63,16 @@ export type MeetingRecorder = UseRecorderResult & {
    * when nothing is recording or the server can't keep meeting images.
    */
   takePhoto: (() => Promise<MeetingPhotoResult>) | null;
+  /** Send a failed photo again. Absent when the app built this object without it. */
+  retryPhoto?: (imageId: string) => void;
+  /**
+   * Delete a photo that its meeting doesn't have yet from the phone. Absent
+   * when the app built this object without it.
+   */
+  removePhoto?: (imageId: string) => void;
 };
+
+type PhotoActions = Required<Pick<MeetingRecorder, "retryPhoto" | "removePhoto">>;
 
 type RecorderStore = {
   get: () => MeetingRecorder | null;
@@ -73,6 +82,7 @@ type RecorderStore = {
   release: (recorder: UseRecorderResult) => void;
   markFinished: (recordingId: string) => void;
   setPhotos: (photos: readonly PendingMeetingPhoto[]) => void;
+  setPhotoActions: (actions: PhotoActions) => void;
   setTakePhoto: (takePhoto: MeetingRecorder["takePhoto"]) => void;
   /** In the background the screens hear nothing; back in front they get the latest. */
   setForeground: (foreground: boolean) => void;
@@ -83,6 +93,7 @@ function createRecorderStore(): RecorderStore {
   let finished: readonly string[] = [];
   let photos: readonly PendingMeetingPhoto[] = [];
   let takePhoto: MeetingRecorder["takePhoto"] = null;
+  let photoActions: PhotoActions = { retryPhoto: () => {}, removePhoto: () => {} };
   let snapshot: MeetingRecorder | null = null;
   let foreground = true;
   let stale = false;
@@ -93,7 +104,7 @@ function createRecorderStore(): RecorderStore {
       return;
     }
     stale = false;
-    snapshot = recorder ? { ...recorder, finished, photos, takePhoto } : null;
+    snapshot = recorder ? { ...recorder, finished, photos, takePhoto, ...photoActions } : null;
     for (const listener of listeners) listener();
   };
   return {
@@ -119,6 +130,10 @@ function createRecorderStore(): RecorderStore {
     setPhotos: (next) => {
       if (next === photos) return;
       photos = next;
+      publish();
+    },
+    setPhotoActions: (next) => {
+      photoActions = next;
       publish();
     },
     setTakePhoto: (next) => {
@@ -283,13 +298,11 @@ function RecorderHost({
   return null;
 }
 
-/** Wait this long before sending photos again after a send failed (no network, say). */
-const PHOTO_RETRY_MILLISECONDS = 30_000;
-
 /**
  * The account's waiting photos for the screens, sent with its client: at
- * once, whenever one is taken, when the app is back in front, and again a
- * while after a failure. While a meeting records, `takePhoto` adds one to it.
+ * once, whenever one is taken, when the app is back in front, when a
+ * recording starts or stops, and again a while after a failure. While a
+ * meeting records, `takePhoto` adds one to it.
  */
 function useMeetingPhotos({
   store,
@@ -316,41 +329,22 @@ function useMeetingPhotos({
     [recordings.client, platform],
   );
   const foreground = useAppInForeground();
-  const [attempt, setAttempt] = useState(0);
+  const live = recorder.state === "recording" || recorder.state === "paused";
 
   useEffect(() => {
     const publish = () => store.setPhotos(queue.photos());
     publish();
+    store.setPhotoActions({ retryPhoto: queue.retry, removePhoto: queue.remove });
     return queue.subscribe(publish);
   }, [queue, store]);
 
   useEffect(() => {
     if (!send || !foreground) return;
-    let stopped = false;
-    let retry: ReturnType<typeof setTimeout> | undefined;
-    const run = () => {
-      void queue.send(send).then((done) => {
-        if (done || stopped || retry) return;
-        retry = setTimeout(() => setAttempt((count) => count + 1), PHOTO_RETRY_MILLISECONDS);
-      });
-    };
-    run();
-    let waiting = queue.photos().length;
-    const unsubscribe = queue.subscribe(() => {
-      const count = queue.photos().length;
-      if (count > waiting) run();
-      waiting = count;
-    });
-    return () => {
-      stopped = true;
-      clearTimeout(retry);
-      unsubscribe();
-    };
-  }, [queue, send, foreground, attempt]);
+    return keepSendingMeetingPhotos(queue, send);
+  }, [queue, send, foreground, live]);
 
   const latest = useRef(recorder);
   latest.current = recorder;
-  const live = recorder.state === "recording" || recorder.state === "paused";
   const recordingId = live ? recorder.recordingId : null;
   const takePhoto = useCallback(
     async () =>
@@ -384,6 +378,13 @@ export function isCapturing(recorder: MeetingRecorder | null): boolean {
   return (
     state === "starting" || state === "recording" || state === "paused" || state === "stopping"
   );
+}
+
+/** Whether a meeting is still recorded or sent from this phone, so the list may not have it yet. */
+export function isOnItsWay(recorder: MeetingRecorder, recordingId: string): boolean {
+  if (isCapturing(recorder) && recorder.recordingId === recordingId) return true;
+  const upload = recorder.uploads[recordingId];
+  return Boolean(upload && !upload.finalized && !upload.discarded && !upload.failed);
 }
 
 function noopSubscribe(): () => void {

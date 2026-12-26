@@ -187,10 +187,13 @@ work. Removing one connection sends its own going-offline event and leaves every
 other link and command running.
 
 The control plane deliberately rotates each connection's short-lived NATS user
-JWT. That expected expiry reconnects immediately with the durable enrollment
-bearer; established op-stream commands detach, keep running, and replay any
-missed output after re-attachment. Full-jitter backoff is reserved for actual
-transport failures.
+JWT. Before it expires the agent opens a replacement pair of sockets, and the
+old control socket takes no new requests but answers those it was given before
+it closes, for at most three quarters of the time its credential has left. With
+an older server that does not report the expiry, the agent reconnects
+immediately once it happens, with the durable enrollment bearer. Established
+op-stream commands detach, keep running, and replay any missed output after
+re-attachment. Full-jitter backoff is reserved for actual transport failures.
 
 An authentication refusal pauses that connection's transport until credentials
 are renewed or the person reconnects. Failed renewal never re-enables the same

@@ -5,7 +5,7 @@
 // copy was saved but whose original could not be archived reports the copy as
 // saved, so it is never repeated.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { Settings } from "@opengeni/config";
 import {
   signDelegatedAccessToken,
@@ -76,12 +76,26 @@ const GRANTED: Permission[] = [
 ];
 const ADMIN: Permission[] = [...GRANTED, "workspace:admin"];
 
+const SHOP_PASSKEY = {
+  credentialId: "c2hvcC1wYXNza2V5",
+  rpId: "shop.test",
+  userHandle: "YWxpY2U",
+  userName: "alice",
+  userDisplayName: "Alice",
+  privateKey: "c2hvcC1rZXk",
+  signCount: 4,
+  backupEligibility: false,
+  backupState: false,
+};
+
 /**
  * The app with a remote bridge factory over one fake provider that keeps its
  * state across requests, as a configured bridge would.
  */
-function fixture() {
+function fixture(options: { savesPasskeys?: boolean } = {}) {
   const fake = createFakeVaultProvider({
+    capabilities: { passkeys: true },
+    ...options,
     vaults: [
       {
         externalVaultId: "remote-vault",
@@ -94,6 +108,22 @@ function fixture() {
           },
           { name: "Release token", type: "api_key", fields: [{ name: "value", value: "release" }] },
           { name: "Old token", type: "api_key", fields: [{ name: "value", value: "old-secret" }] },
+        ],
+      },
+      {
+        externalVaultId: "other-vault",
+        name: "Other",
+        items: [
+          {
+            name: "Shop",
+            type: "login",
+            websites: ["https://shop.test"],
+            fields: [
+              { name: "username", value: "alice" },
+              { name: "password", kind: "concealed", value: "Plain-Password-1" },
+            ],
+            passkeys: [SHOP_PASSKEY],
+          },
         ],
       },
     ],
@@ -186,7 +216,19 @@ function fixture() {
       await request(target, "/vaults", "POST", { name: "Team", ownerKind: "workspace" }),
       201,
     );
-    return { target, remote, team };
+    const other = async () =>
+      await json<{ id: string }>(
+        await request(target, "/vaults/link", "POST", {
+          provider: "external",
+          connectionId: installed.connectionId,
+          externalVaultId: "other-vault",
+          ownerKind: "workspace",
+          mode: "read_write",
+          name: "Other",
+        }),
+        201,
+      );
+    return { target, remote, team, other };
   }
   type Item = {
     id: string;
@@ -399,6 +441,259 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       expect(hosted.map((item) => item.name)).toContain("Shared token");
       expect(hosted.map((item) => item.name)).not.toContain("Moving token");
     }, 60_000);
+
+    describe("a login that holds a passkey", () => {
+      const inspection = () => ({
+        connectionId: "inspection",
+        budget: createProviderCallBudget(50),
+      });
+      async function withLogin(options: { savesPasskeys?: boolean } = { savesPasskeys: true }) {
+        const f = fixture(options);
+        const { target, remote, team, other } = await f.world();
+        const from = await other();
+        const shop = await f.itemNamed(target, from.id, "Shop");
+        const move = async (targetVaultId: string, mode = "move") =>
+          await f.request(
+            target,
+            `/vaults/${from.id}/items/${shop.id}/move`,
+            "POST",
+            { targetVaultId, mode },
+            ADMIN,
+          );
+        const passkeysIn = async (vault: "remote-vault" | "other-vault") => {
+          const items = await f.fake.listItems(inspection(), vault);
+          const logins = items.filter(({ name, archivedAt }) => name === "Shop" && !archivedAt);
+          return await Promise.all(
+            logins.map((item) => f.fake.readPasskeys!(inspection(), vault, item.externalItemId)),
+          );
+        };
+        return { ...f, target, remote, team, shop, move, passkeysIn };
+      }
+
+      test("moves with it, in one write, before the original is archived", async () => {
+        if (!shared) return;
+        const f = await withLogin();
+        // The count kept here can be ahead of the one in the password manager.
+        await shared.admin`update vault_items set passkey_sign_count = 6 where id = ${f.shop.id}`;
+        const moved = await f.json<{ vaultId: string; hasPasskey: boolean; type: string }>(
+          await f.move(f.remote.id),
+          200,
+        );
+        expect(moved).toMatchObject({ vaultId: f.remote.id, type: "login", hasPasskey: true });
+        expect(f.writes()).toHaveLength(1);
+        expect(await f.passkeysIn("remote-vault")).toEqual([[{ ...SHOP_PASSKEY, signCount: 6 }]]);
+        expect(await f.passkeysIn("other-vault")).toEqual([]);
+      }, 60_000);
+
+      test("stays where the other vault can't keep its passkey, and can be copied", async () => {
+        if (!shared) return;
+        const f = await withLogin();
+        const refused = await f.move(f.team.id);
+        expect(refused.status).toBeGreaterThanOrEqual(400);
+        expect(await refused.json()).toMatchObject({
+          error: "vault_operation_unsupported",
+          message:
+            "Shop holds a passkey, which Opengeni can't save with it in Team, so nothing was moved. A copy leaves the passkey on the original.",
+        });
+        expect(await f.items(f.target, f.team.id)).toEqual([]);
+        expect((await f.move(f.team.id, "copy")).status).toBe(200);
+        expect(await f.passkeysIn("other-vault")).toEqual([[SHOP_PASSKEY]]);
+
+        const unable = await withLogin({});
+        expect(await (await unable.move(unable.remote.id)).json()).toMatchObject({
+          error: "vault_operation_unsupported",
+        });
+        expect(unable.writes()).toEqual([]);
+        expect(await unable.passkeysIn("other-vault")).toEqual([[SHOP_PASSKEY]]);
+      }, 60_000);
+
+      test("stays when its passkey isn't given out, or isn't given back the same", async () => {
+        if (!shared) return;
+        const f = await withLogin();
+        const readPasskeys = f.fake.readPasskeys!;
+        f.fake.readPasskeys = async () => [];
+        expect(await (await f.move(f.remote.id)).json()).toMatchObject({
+          error: "vault_operation_unsupported",
+          message:
+            "Other doesn't give out the passkey of Shop, so nothing was moved. A copy leaves the passkey on the original.",
+        });
+        expect(f.writes()).toEqual([]);
+
+        f.fake.readPasskeys = async (ctx, vault, item) => {
+          const read = await readPasskeys(ctx, vault, item);
+          return vault === "other-vault"
+            ? read
+            : read.map((passkey) => ({ ...passkey, privateKey: "another" }));
+        };
+        const body = (await (await f.move(f.remote.id)).json()) as {
+          message: string;
+          details: Record<string, unknown>;
+        };
+        expect(body.message).toBe(
+          "Saved Shop in Remote, but could not confirm its passkey there (Remote accepted the passkey but did not give the same one back), so the original in Other was kept. Before moving it again, archive the copy in Remote.",
+        );
+        expect(body.details).toMatchObject({ saved: true, sourceArchived: false });
+        expect(f.archives()).toEqual([]);
+        f.fake.readPasskeys = readPasskeys;
+        expect(await f.passkeysIn("other-vault")).toEqual([[SHOP_PASSKEY]]);
+      }, 60_000);
+    });
+
+    describe("a passkey moving into a connected vault", () => {
+      const credentialId = "+/9hbGljZQ==";
+      const privateKey = "TUlHSEFnRUFNQk1H";
+      const user = createHash("sha256").update("person-a").digest("base64");
+      const inspection = () => ({
+        connectionId: "inspection",
+        budget: createProviderCallBudget(50),
+      });
+      async function withPasskey(options: { savesPasskeys?: boolean } = { savesPasskeys: true }) {
+        const f = fixture(options);
+        const { target, remote, team } = await f.world();
+        const text = (name: string, value: string) => ({ name, kind: "text", value });
+        const passkey = await f.json<{ id: string }>(
+          await f.request(target, `/vaults/${team.id}/items`, "POST", {
+            type: "passkey",
+            name: "example.test passkey for alice",
+            websites: ["https://login.example.test"],
+            fields: [
+              text("rpId", "example.test"),
+              text("credentialId", credentialId),
+              text("userHandle", user),
+              text("userName", "alice"),
+              text("backupEligibility", "true"),
+              text("backupState", "true"),
+              text("whyHere", "New secrets go to Remote, but it was away."),
+              { name: "privateKey", kind: "concealed", value: privateKey },
+            ],
+          }),
+          201,
+        );
+        await shared!.admin`update vault_items set passkey_sign_count = 9 where id = ${passkey.id}`;
+        const move = async (mode = "move") =>
+          await f.request(
+            target,
+            `/vaults/${team.id}/items/${passkey.id}/move`,
+            "POST",
+            { targetVaultId: remote.id, mode },
+            ADMIN,
+          );
+        const refusal = async (response: Response) => {
+          const { error, message } = (await response.json()) as { error: string; message: string };
+          return { status: response.status, error, message };
+        };
+        const hosted = async () => (await f.items(target, team.id)).map(({ name }) => name);
+        /** What the provider itself holds, by login name. */
+        const upstream = async () => {
+          const found = [];
+          for (const { name, externalItemId, passkeys } of await f.fake.listItems(
+            inspection(),
+            "remote-vault",
+          )) {
+            if (!passkeys?.length) continue;
+            const read = await f.fake.readPasskeys!(inspection(), "remote-vault", externalItemId);
+            found.push(...read.map((entry) => ({ name, ...entry })));
+          }
+          return found;
+        };
+        return { ...f, target, remote, team, passkey, move, refusal, hosted, upstream };
+      }
+      const moved = {
+        name: "example.test passkey for alice",
+        rpId: "example.test",
+        credentialId: "-_9hbGljZQ",
+        userHandle: user.replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/u, ""),
+        userName: "alice",
+        userDisplayName: "alice",
+        privateKey,
+        signCount: 9,
+        backupEligibility: true,
+        backupState: true,
+      };
+
+      test("arrives as the same passkey, and only then is the original archived", async () => {
+        if (!shared) return;
+        const f = await withPasskey();
+        // A second copy would count its sign-ins apart.
+        expect(await f.refusal(await f.move("copy"))).toMatchObject({
+          error: "vault_operation_unsupported",
+          message: "a passkey can't be copied to a connected vault; move it instead",
+        });
+        expect(await f.upstream()).toEqual([]);
+
+        // A browser signs in with the original while its copy is being read back.
+        const readPasskeys = f.fake.readPasskeys!;
+        f.fake.readPasskeys = async (...args) => {
+          const read = await readPasskeys(...args);
+          await shared!
+            .admin`update vault_items set passkey_sign_count = 12 where id = ${f.passkey.id}`;
+          return read;
+        };
+        const result = await f.json<{ vaultId: string; name: string; passkey: unknown }>(
+          await f.move(),
+          200,
+        );
+        f.fake.readPasskeys = readPasskeys;
+        expect(result).toMatchObject({ vaultId: f.remote.id, name: moved.name });
+        expect(await f.upstream()).toEqual([{ ...moved, signCount: 12 }]);
+        expect(await f.hosted()).toEqual([]);
+        const [original] = await shared.admin`
+          select archived_at from vault_items where id = ${f.passkey.id}`;
+        expect(original!["archived_at"]).not.toBeNull();
+      }, 60_000);
+
+      test("joins the only login for its site and account", async () => {
+        if (!shared) return;
+        const f = await withPasskey();
+        await f.json(
+          await f.request(f.target, `/vaults/${f.remote.id}/items`, "POST", {
+            type: "login",
+            name: "Example",
+            websites: ["https://example.test"],
+            fields: [
+              { name: "username", kind: "text", value: "Alice" },
+              { name: "password", kind: "concealed", value: "Plain-Password-1" },
+            ],
+          }),
+          201,
+        );
+        expect(await f.json<{ name: string }>(await f.move(), 200)).toMatchObject({
+          name: "Example",
+        });
+        expect(await f.upstream()).toEqual([{ ...moved, name: "Example" }]);
+      }, 60_000);
+
+      test("keeps the original when the vault can't take it or gives another one back", async () => {
+        if (!shared) return;
+        const unable = await withPasskey({});
+        expect(await unable.refusal(await unable.move())).toMatchObject({
+          error: "vault_operation_unsupported",
+          message: "Opengeni can't save passkeys in Remote, so this one stays in Team",
+        });
+        expect(await unable.hosted()).toEqual([moved.name]);
+
+        const f = await withPasskey();
+        const { readPasskeys, savePasskey } = f.fake;
+        f.fake.savePasskey = async () => {
+          throw new VaultProviderError("provider_unavailable", "The server did not answer.");
+        };
+        expect(await f.refusal(await f.move())).toMatchObject({ error: "provider_unavailable" });
+        expect(await f.hosted()).toEqual([moved.name]);
+        f.fake.savePasskey = savePasskey!;
+        f.fake.readPasskeys = async (...args) =>
+          (await readPasskeys!(...args)).map((entry) => ({ ...entry, privateKey: "another" }));
+        expect(await f.refusal(await f.move())).toMatchObject({
+          error: "provider_outcome_unknown",
+        });
+        expect(await f.hosted()).toEqual([moved.name]);
+
+        // The vault has it by now: moving again finishes without a second copy.
+        f.fake.readPasskeys = readPasskeys!;
+        expect((await f.move()).status).toBe(200);
+        expect(await f.upstream()).toEqual([moved]);
+        expect(await f.hosted()).toEqual([]);
+      }, 60_000);
+    });
 
     test("moves keep their permission and path checks", async () => {
       if (!shared) return;

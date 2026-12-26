@@ -64,11 +64,18 @@ import type { AttemptToolDefinition } from "@opengeni/codemode";
 const TELL_PERSON =
   "Tell the person in your reply that it was not saved, why, and what would make it work; your other work can continue.";
 
-/** Plain reasons for the genuine refusals the person is shown. */
+const TELL_PERSON_IF_ASKED =
+  "If the person asked for this change, tell them in your reply that it was not saved and why; your other work can continue.";
+
+/** Plain reasons for the refusals the agent gets and the person isn't shown. */
 const NOT_PERMITTED_REASONS: ReadonlyMap<string, string> = new Map([
   [
     "Skill outside accepted learning scope",
     "the Skill belongs to another person or the organization, or this chat can't remove it (in a shared workspace, a private chat removes only personal Skills and a shared chat only workspace Skills; a workspace Skill or the person's own Skill can still be removed on the Skills page by someone who manages Skills)",
+  ],
+  [
+    "Organization Skill changes require organization administration",
+    "it is an organization Skill, and only the organization's owners and admins can change those; this turn doesn't work for one",
   ],
   [
     "Skill scope is not available to this chat",
@@ -114,7 +121,7 @@ export function skillRefusalMessage(
     case "learning_off":
       return `Nothing was saved. Agent learning for Skills is Off where this change would be saved (this chat's, the workspace's or the person's own setting). Turning it on in Agent learning settings would let you save it. ${TELL_PERSON}`;
     case "not_permitted":
-      return `Nothing was saved. This chat isn't allowed to make this Skill change: ${NOT_PERMITTED_REASONS.get(error.message) ?? error.message}. ${TELL_PERSON}`;
+      return `Nothing was saved. This chat isn't allowed to make this Skill change: ${NOT_PERMITTED_REASONS.get(error.message) ?? error.message}. ${TELL_PERSON_IF_ASKED}`;
     default:
       return `Nothing was saved: ${error.message}.`;
   }

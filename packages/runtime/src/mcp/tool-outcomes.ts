@@ -9,11 +9,12 @@ import {
   assertMcpPayloadWithinBytes,
   mcpJsonRpcErrorPayloadForRequest,
 } from "../mcp-network";
-import type { McpToolCallOutcome } from "../metrics";
+import type { McpToolCallOutcome, McpToolFailureCause } from "../metrics";
 import { MCP_AUTH_NEEDED_ERROR } from "./auth-needed";
 import {
   exactErrorMessage,
   inspectMcpTransportError,
+  isMcpRequestNotSentError,
   isMcpRequestTimeoutError,
   isMcpTransportConnectivityError,
 } from "./transport-errors";
@@ -130,6 +131,22 @@ export function recoverableIntegrationFailure(
   }
 }
 
+const mcpCallsNotRun = new WeakSet<object>();
+
+/** Remembers that this failed call was refused without running the tool. */
+export function markMcpCallNotRun(error: unknown): void {
+  if (typeof error === "object" && error !== null) mcpCallsNotRun.add(error);
+}
+
+/**
+ * Whether a tool may have run although its call failed with this error. Only a
+ * request that never left and a call that was refused are known not to have.
+ */
+export function mcpCallMayHaveRun(error: unknown): boolean {
+  if (typeof error === "object" && error !== null && mcpCallsNotRun.has(error)) return false;
+  return !isMcpRequestNotSentError(error);
+}
+
 export function mcpToolOutcomeUncertainContent(
   error: unknown,
 ): Array<{ type: "text"; text: string }> {
@@ -212,6 +229,43 @@ export function hasMcpArgumentRejectionMark({ _meta: meta }: AttemptToolResultVa
     Object.hasOwn(meta, FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY) &&
     meta[FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY] === true
   );
+}
+
+const record = (value: unknown) =>
+  value && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
+
+const isHttpStatus = (value: unknown): value is number =>
+  typeof value === "number" && value >= 100 && value <= 599;
+
+/**
+ * The cause an error result names in `structuredContent.error`. Connectors
+ * give an HTTP `status`, a `code`, or, as Google does, the status as the code.
+ */
+export function mcpToolResultFailureCause(result: AttemptToolResultValue): McpToolFailureCause {
+  const error = record(record(result.structuredContent)?.error);
+  const status = [error?.status, error?.code].find(isHttpStatus);
+  return {
+    ...(status === undefined ? {} : { status }),
+    ...(typeof error?.code === "string" ? { code: error.code } : {}),
+  };
+}
+
+/** The HTTP status or integration code behind a call that threw. */
+export function mcpThrownFailureCause(error: unknown): McpToolFailureCause {
+  try {
+    const uncertain = record(record(record(error)?.data)?.providerFailure)?.status;
+    // The MCP SDK gives the HTTP status of a failed request as the code.
+    const status = isHttpStatus(uncertain)
+      ? uncertain
+      : inspectMcpTransportError(error).statuses[0];
+    return {
+      ...(status === undefined ? {} : { status }),
+      ...(error instanceof IntegrationInvocationError ? { code: error.code } : {}),
+    };
+  } catch {
+    // Strictly observational, as in mcpThrownToolCallOutcome.
+    return {};
+  }
 }
 
 export function mcpThrownToolCallOutcome(

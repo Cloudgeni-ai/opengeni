@@ -28,6 +28,7 @@ import {
   authorizePersonalMachineForAttempt,
   getSandbox,
   getSessionTurnSurfaces,
+  getEnrollment,
   listEnrollments,
   removeEnrollment,
   requireSession,
@@ -50,7 +51,12 @@ import {
   connectedMachineCardReadyMessage,
   personConnectedMachines,
 } from "./connected-machine-card";
-import { ToolArgumentError, ToolRefusal } from "./tool-refusal";
+import {
+  ToolArgumentError,
+  ToolRefusal,
+  isSecretReferenceRefusal,
+  markToolRefusal,
+} from "./tool-refusal";
 import {
   type JsonResult,
   UUID_TARGET,
@@ -317,7 +323,11 @@ export function registerFleetTools(
         );
       } catch (error) {
         if (isSecretReferenceError(error)) {
-          return { isError: true, content: [{ type: "text", text: error.toModelOutput() }] };
+          const result = {
+            isError: true,
+            content: [{ type: "text" as const, text: error.toModelOutput() }],
+          };
+          return isSecretReferenceRefusal(error) ? markToolRefusal(result) : result;
         }
         throw error;
       }
@@ -536,9 +546,7 @@ export function registerConnectedMachineTools(
                   .initiatingHumanSubjectId ?? grant.subjectId,
             }
           : grant;
-      const enrollment = (await listEnrollments(deps.db, resourceGrant, { status: "active" })).find(
-        (candidate) => candidate.id === enrollmentId,
-      );
+      const enrollment = await getEnrollment(deps.db, resourceGrant, enrollmentId);
       if (!enrollment) {
         throw new ToolArgumentError("machine enrollment not found in this access scope");
       }

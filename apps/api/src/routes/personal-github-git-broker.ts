@@ -106,7 +106,7 @@ export type PersonalGitHubGitBrokerServices = {
   completePush?: (
     authority: BrokerAuthority,
     requestId: string,
-    outcome: "completed" | "uncertain",
+    outcome: "completed" | "uncertain" | "not_executed",
   ) => Promise<void>;
   fetch: typeof fetch;
   idleTimeoutMs?: number;
@@ -170,12 +170,6 @@ export function registerPersonalGitHubGitBrokerRoutes(
       "receive_pack",
       services,
     ),
-  );
-}
-
-export function isPersonalGitHubGitBrokerPath(pathname: string): boolean {
-  return /^\/v1\/git\/personal\/[A-Za-z0-9_-]{43}\/(?:info\/refs|git-upload-pack|git-receive-pack)$/u.test(
-    pathname,
   );
 }
 
@@ -302,9 +296,11 @@ export async function handlePersonalGitHubGitBrokerRequest(
         inspected,
         request.headers.get("content-encoding")?.trim().toLowerCase() === "gzip",
         repositoryLive.defaultBranch,
-        // Waiting behind other pushes is not the client being idle.
-        { signal: request.signal, waiting: deadline.clear, started: deadline.activity },
+        // Waiting behind other pushes, GitHub or an approval check is not the
+        // client being idle.
+        { signal: request.signal, waiting: deadline.pause },
       );
+      deadline.resume();
     } catch (error) {
       deadline.clear();
       if (controller.signal.aborted || request.signal.aborted) {
@@ -319,7 +315,7 @@ export async function handlePersonalGitHubGitBrokerRequest(
     body = inspection.body instanceof Uint8Array ? bytesStream(inspection.body) : inspection.body;
     pushRequestId = inspection.requestId;
   }
-  const completePush = async (outcome: "completed" | "uncertain") => {
+  const completePush = async (outcome: "completed" | "uncertain" | "not_executed") => {
     if (!pushRequestId || !services.completePush) return;
     const requestId = pushRequestId;
     pushRequestId = null;
@@ -335,6 +331,13 @@ export async function handlePersonalGitHubGitBrokerRequest(
           () => controller.abort(),
         )
       : undefined;
+  // Nothing has been sent yet, so this is known not to have run.
+  if (controller.signal.aborted || (pushRequestId && request.signal.aborted)) {
+    deadline.clear();
+    await streamedBody?.cancel().catch(() => undefined);
+    await completePush("not_executed");
+    return brokerError(502, "The Git client stopped sending.");
+  }
   try {
     const headers = upstreamRequestHeaders(request, operation, providerToken);
     const init: RequestInit & { duplex?: "half" } = {
@@ -1130,7 +1133,11 @@ function idleDeadline(
 ): {
   activity: () => void;
   clear: () => void;
+  /** Stops the clock, whatever activity follows, until `resume`. */
+  pause: () => void;
+  resume: () => void;
 } {
+  let paused = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const clear = () => {
     if (timer) clearTimeout(timer);
@@ -1138,10 +1145,18 @@ function idleDeadline(
   };
   const activity = () => {
     clear();
-    timer = setTimeout(() => controller.abort(), timeoutMs);
+    if (!paused) timer = setTimeout(() => controller.abort(), timeoutMs);
+  };
+  const pause = () => {
+    paused = true;
+    clear();
+  };
+  const resume = () => {
+    paused = false;
+    activity();
   };
   activity();
-  return { activity, clear };
+  return { activity, clear, pause, resume };
 }
 
 function streamWithActivity(

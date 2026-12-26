@@ -7,6 +7,13 @@ import {
   parseNotificationText,
   type NotificationSpan,
 } from "@opengeni/react/timeline-model";
+import {
+  accessNeededWording,
+  approvalAccessMissing,
+  type InboxApprovalState,
+  settleToolReviewDraft,
+  toolReviewDraftEdits,
+} from "@opengeni/react/approval-review-model";
 import type { InboxEntry } from "@opengeni/sdk";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
@@ -24,6 +31,13 @@ import {
 import { useOpenNativeLink } from "../links";
 import { Button } from "./controls";
 import { Icon, type NativeIconName } from "./icon";
+import {
+  InboxApproval,
+  InboxApprovalFacts,
+  inboxApprovalExpanders,
+  inboxApprovalSpoken,
+  type ExpandedFacts,
+} from "./inbox-approval";
 import { inboxRowMeta, inboxRowSpokenLabel, inboxRowWhen } from "./inbox-row-text";
 import { withAlpha } from "./primitives";
 import { SectionLabel } from "./session-list";
@@ -95,6 +109,32 @@ function Spans({ spans }: { spans: NotificationSpan[] }) {
       <Text key={index}>{span.text}</Text>
     ),
   );
+}
+
+/** A button on a row, named so a screen reader's action finds the same one. */
+type RowControl = {
+  name: string;
+  label: string;
+  icon?: NativeIconName;
+  busy?: boolean;
+  disabled?: boolean;
+  onPress: () => void;
+};
+
+/**
+ * The row's controls as a screen reader's actions. One that can't be pressed
+ * now is left out. iOS finds the action by its label and takes the first match,
+ * so a label is offered once: an answer called "Snooze" never snoozes.
+ */
+function rowSpokenActions<T extends { name: string; label: string; disabled?: boolean }>(
+  controls: readonly T[],
+): T[] {
+  const labels = new Set<string>();
+  return controls.filter(({ label, disabled }) => {
+    if (disabled || labels.has(label)) return false;
+    labels.add(label);
+    return true;
+  });
 }
 
 /**
@@ -385,6 +425,11 @@ export interface NativeInboxListProps {
   onNotice?: ((message: string) => void) | undefined;
   /** A light haptic when a swipe passes the point where letting go acts. */
   onSwipeThreshold?: (() => void) | undefined;
+  /**
+   * How far the screen around the list is scrolled, so an approval's details
+   * are read only once its row is near the screen. Read at once without it.
+   */
+  scrollOffset?: Animated.Value | undefined;
 }
 
 /** The Inbox's sections and rows; the host supplies the screen around it. */
@@ -395,6 +440,7 @@ export function NativeInboxList({
   workspaceNames,
   onNotice,
   onSwipeThreshold,
+  scrollOffset,
 }: NativeInboxListProps) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
@@ -477,6 +523,33 @@ export function NativeInboxList({
 
   const decide = (item: InboxEntry, decision: "approve" | "reject") =>
     void run(item, decision, async () => {
+      // The row shows the agent's email. A version the person changed is read and sent in its chat.
+      if (decision === "approve") {
+        const version = toolReviewDraftEdits(item.sourceKey);
+        if (!version.ok || version.edits) {
+          open(item);
+          return;
+        }
+      }
+      // Its account lacks the access: approving would use the decision up on a
+      // call that is sure to fail. The chat can ask the provider first.
+      const { getToolActionReview } = client;
+      const missing =
+        decision === "approve" && !item.serverQuestion && getToolActionReview
+          ? await approvalAccessMissing(
+              { getToolActionReview: getToolActionReview.bind(client) },
+              {
+                workspaceId: item.workspaceId,
+                sessionId: chatOf(item),
+                approvalId: item.sourceKey,
+              },
+            )
+          : null;
+      if (missing) {
+        onNotice?.(accessNeededWording(t, missing).missingLine);
+        open(item);
+        return;
+      }
       await client.sendApprovalDecision(item.workspaceId, chatOf(item), {
         approvalId: item.sourceKey,
         decision,
@@ -485,6 +558,7 @@ export function NativeInboxList({
           ? { elicitationRound: item.serverQuestion.round }
           : {}),
       });
+      settleToolReviewDraft(item.sourceKey);
       leave(item);
       onNotice?.(
         decision === "reject"
@@ -607,100 +681,139 @@ export function NativeInboxList({
   const meta = (item: InboxEntry): string =>
     inboxRowMeta(t, item, spansWorkspaces ? workspaceNames?.get(item.workspaceId) : undefined);
 
-  const actions = (item: InboxEntry) => {
+  /**
+   * What a row offers, once for both its buttons and the actions a screen
+   * reader finds on it: the row is one element there, so its buttons can't be
+   * reached, and neither may offer what the other holds back.
+   */
+  const controls = (item: InboxEntry, approval?: InboxApprovalState): RowControl[] => {
     const pending = busy[item.id];
+    const disabled = Boolean(pending);
     if (item.kind === "approval" && item.serverQuestion) {
       // A plain confirmation is answered here; fields are filled in the session.
-      return (
-        <>
-          <Button
-            label={
-              pending === "reject"
-                ? t("native.timeline.inbox.denying")
-                : t("native.timeline.inbox.deny")
-            }
-            icon="x"
-            disabled={Boolean(pending)}
-            onPress={() => decide(item, "reject")}
-          />
-          {item.serverQuestion.kind === "confirm" ? (
-            <Button
-              label={
+      return [
+        {
+          name: "deny",
+          label:
+            pending === "reject"
+              ? t("native.timeline.inbox.denying")
+              : t("native.timeline.inbox.deny"),
+          icon: "x",
+          disabled,
+          onPress: () => decide(item, "reject"),
+        },
+        item.serverQuestion.kind === "confirm"
+          ? {
+              name: "approve",
+              label:
                 pending === "approve"
                   ? t("native.timeline.inbox.allowing")
-                  : t("native.timeline.inbox.allow")
-              }
-              icon="check"
-              disabled={Boolean(pending)}
-              onPress={() => decide(item, "approve")}
-            />
-          ) : (
-            <Button
-              label={t("native.timeline.inbox.answer")}
-              disabled={Boolean(pending)}
-              onPress={() => onOpenSession(item)}
-            />
-          )}
-        </>
-      );
-    }
-    if (item.kind === "approval") {
-      return (
-        <>
-          <Button
-            label={
-              pending === "reject"
-                ? t("native.timeline.inbox.denying")
-                : t("native.timeline.inbox.deny")
+                  : t("native.timeline.inbox.allow"),
+              icon: "check",
+              disabled,
+              onPress: () => decide(item, "approve"),
             }
-            icon="x"
-            disabled={Boolean(pending)}
-            onPress={() => decide(item, "reject")}
-          />
-          <Button
-            label={
-              pending === "approve"
-                ? t("native.timeline.inbox.approving")
-                : t("native.timeline.inbox.approve")
-            }
-            icon="check"
-            disabled={Boolean(pending)}
-            onPress={() => decide(item, "approve")}
-          />
-        </>
-      );
+          : {
+              name: "answer",
+              label: t("native.timeline.inbox.answer"),
+              disabled,
+              onPress: () => onOpenSession(item),
+            },
+      ];
     }
-    if (item.kind === "question" && item.choices.length > 0) {
-      return item.choices.map((choice) => (
-        <Button
-          key={choice.id}
-          label={
-            pending === `choice:${choice.id}` ? t("native.timeline.inbox.sending") : choice.label
-          }
-          disabled={Boolean(pending)}
-          onPress={() => choose(item, choice)}
-        />
-      ));
+    if (approval) {
+      const offered: RowControl[] = [];
+      if (approval.deny)
+        offered.push({
+          name: "deny",
+          label:
+            pending === "reject"
+              ? t("native.timeline.inbox.denying")
+              : t("native.timeline.inbox.deny"),
+          icon: "x",
+          disabled,
+          onPress: () => decide(item, "reject"),
+        });
+      if (approval.approve === "offered" || approval.approve === "loading")
+        offered.push({
+          name: "approve",
+          label:
+            pending === "approve"
+              ? t("native.timeline.inbox.approving")
+              : t("native.timeline.inbox.approve"),
+          icon: "check",
+          // Waits until the row says who it reaches.
+          busy: approval.approve === "loading",
+          disabled: approval.approve === "loading" || disabled,
+          onPress: () => decide(item, "approve"),
+        });
+      if (approval.approve === "open-session" && item.sessionAvailable !== false)
+        offered.push({
+          name: "open",
+          label: t("native.timeline.inbox.openSession"),
+          disabled,
+          onPress: () => open(item),
+        });
+      return offered;
     }
-    if (item.kind === "question") {
-      return (
-        <Button
-          label={t("native.timeline.inbox.answer")}
-          disabled={Boolean(pending)}
-          onPress={() => onOpenSession(item)}
-        />
-      );
-    }
+    if (item.kind === "question" && item.choices.length > 0)
+      return item.choices.map((choice) => ({
+        name: `choice:${choice.id}`,
+        label:
+          pending === `choice:${choice.id}` ? t("native.timeline.inbox.sending") : choice.label,
+        disabled,
+        onPress: () => choose(item, choice),
+      }));
+    if (item.kind === "question")
+      return [
+        {
+          name: "answer",
+          label: t("native.timeline.inbox.answer"),
+          disabled,
+          onPress: () => onOpenSession(item),
+        },
+      ];
     if (item.kind === "notification" && item.link) {
       const url = item.link.url;
-      return <Button label={item.link.label} icon="arrow-up-right" onPress={() => openLink(url)} />;
+      return [
+        {
+          name: "link",
+          label: item.link.label,
+          icon: "arrow-up-right",
+          onPress: () => openLink(url),
+        },
+      ];
     }
-    return null;
+    return [];
   };
 
-  const row = (item: InboxEntry, index: number) => {
+  const row = (
+    item: InboxEntry,
+    index: number,
+    approval?: InboxApprovalState,
+    expanded?: ExpandedFacts,
+  ) => {
     const unread = !isNeedsYouKind(item.kind) && (item.unread || shownUnread.current.has(item.id));
-    const rowActions = actions(item);
+    const rowControls = controls(item, approval);
+    const spokenActions = rowSpokenActions([
+      ...rowControls,
+      ...(approval && expanded ? inboxApprovalExpanders(t, approval, expanded) : []),
+      {
+        name: "snooze",
+        label: snoozedNow(item, now)
+          ? t("native.timeline.inbox.unsnooze")
+          : t("native.timeline.inbox.snooze"),
+        onPress: () => swipeSnooze(item),
+      },
+      {
+        name: "dismiss",
+        label:
+          item.kind === "notification"
+            ? t("native.timeline.inbox.dismiss")
+            : t("native.timeline.inbox.removeFromInbox"),
+        onPress: () => dismiss(item),
+      },
+    ]);
     return (
       <View key={item.id}>
         {index > 0 ? (
@@ -727,27 +840,18 @@ export function NativeInboxList({
         >
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={inboxRowSpokenLabel(t, item, meta(item), inboxRowWhen(t, item))}
+            accessibilityLabel={inboxRowSpokenLabel(
+              t,
+              item,
+              meta(item),
+              inboxRowWhen(t, item),
+              approval ? inboxApprovalSpoken(t, approval) : [],
+            )}
             accessibilityHint={t("native.timeline.inbox.opensTheSession")}
-            accessibilityActions={[
-              {
-                name: "snooze",
-                label: snoozedNow(item, now)
-                  ? t("native.timeline.inbox.unsnooze")
-                  : t("native.timeline.inbox.snooze"),
-              },
-              {
-                name: "dismiss",
-                label:
-                  item.kind === "notification"
-                    ? t("native.timeline.inbox.dismiss")
-                    : t("native.timeline.inbox.removeFromInbox"),
-              },
-            ]}
-            onAccessibilityAction={(event) => {
-              if (event.nativeEvent.actionName === "snooze") swipeSnooze(item);
-              if (event.nativeEvent.actionName === "dismiss") dismiss(item);
-            }}
+            accessibilityActions={spokenActions.map(({ name, label }) => ({ name, label }))}
+            onAccessibilityAction={(event) =>
+              spokenActions.find(({ name }) => name === event.nativeEvent.actionName)?.onPress()
+            }
             onPress={() => open(item)}
             onLongPress={() => openMenu(item)}
             style={({ pressed }) => ({
@@ -843,6 +947,12 @@ export function NativeInboxList({
                 >
                   {notificationPlainText(item.body)}
                 </Text>
+              ) : approval && expanded ? (
+                <InboxApprovalFacts
+                  state={approval}
+                  expanded={expanded}
+                  onOpen={item.sessionAvailable === false ? undefined : () => open(item)}
+                />
               ) : null}
               {meta(item) ? (
                 <LabelText
@@ -857,9 +967,12 @@ export function NativeInboxList({
                   {meta(item)}
                 </LabelText>
               ) : null}
-              {rowActions ? (
+              {rowControls.length > 0 ? (
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
-                  {rowActions}
+                  {/* Each keeps its own identity, so a press never lands on what replaced it. */}
+                  {rowControls.map(({ name, ...control }) => (
+                    <Button key={name} {...control} />
+                  ))}
                 </View>
               ) : null}
             </View>
@@ -913,7 +1026,15 @@ export function NativeInboxList({
         <View style={{ paddingHorizontal: 2 }}>
           <SectionLabel>{title}</SectionLabel>
         </View>
-        {list.map(row)}
+        {list.map((item, index) =>
+          item.kind === "approval" && !item.serverQuestion ? (
+            <InboxApproval key={item.id} client={client} item={item} scrollOffset={scrollOffset}>
+              {(approval, expanded) => row(item, index, approval, expanded)}
+            </InboxApproval>
+          ) : (
+            row(item, index)
+          ),
+        )}
       </View>
     );
 

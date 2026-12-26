@@ -1,8 +1,8 @@
 import { contextInputBudgetTokens } from "@opengeni/config";
 import { sessionCompactionRequestTrigger } from "@opengeni/db";
 import {
-  ANTHROPIC_REQUEST_MAX_BYTES,
   type AnthropicRequestSizeError,
+  AnthropicSizeRecoveryExhaustedError,
   compactionProviderRejection,
   findAnthropicRequestSizeError,
   findCompactionNeededError,
@@ -41,6 +41,7 @@ import { waitForTurnOperation } from "../sandbox-provision";
 import { flushHeldSessionUsageReceipts } from "../session-usage-custody";
 import { isCoreSourceLifecycleError } from "../subscription-core-capacity";
 import { prepareRunAttemptInput } from "./model-input";
+import { makeRoomWithImageNotes, sizeCheckpointMaxBytes } from "./request-size";
 import { finishParallelSessionTitle } from "./session-title";
 import type { TurnStream } from "./turn-stream";
 
@@ -108,12 +109,7 @@ async function forceContextCompaction(
         ...(requestSizeError
           ? {
               requestSizeRecovery: {
-                // A proxy may reject below the documented API maximum. The
-                // checkpoint uses at most half the rejected payload size.
-                maxBytes: Math.min(
-                  ANTHROPIC_REQUEST_MAX_BYTES,
-                  Math.floor(requestSizeError.requestSize.requestBytes / 2),
-                ),
+                maxBytes: sizeCheckpointMaxBytes(requestSizeError),
                 size: requestSizeError.requestSize,
               },
             }
@@ -216,15 +212,33 @@ export async function recoverByCompacting(
     recoveryKind === "proactive" &&
     compactionNeeded?.signalSource === "provider" &&
     compactionNeeded.trigger === "threshold";
+  // Pictures fill a request that is too large in bytes, not text: replace them
+  // by notes first, and make a checkpoint only when that isn't enough.
+  const imageRoom = requestSizeError && turn.source !== "compaction" ? requestSizeError : null;
+  const imagesNoted =
+    imageRoom !== null && (await makeRoomWithImageNotes(run, imageRoom, "before_checkpoint"));
   try {
-    const outcome = await forceContextCompaction(
-      run,
-      recoveryKind,
-      compactionNeeded?.signalTokens ?? null,
-      requestSizeError,
-    );
-    compacted = outcome.compacted;
-    if (outcome.compacted) {
+    // Null when image notes made room instead of a checkpoint.
+    const outcome = imagesNoted
+      ? null
+      : await forceContextCompaction(
+          run,
+          recoveryKind,
+          compactionNeeded?.signalTokens ?? null,
+          requestSizeError,
+        ).catch(async (error: unknown) => {
+          if (
+            imageRoom &&
+            error instanceof AnthropicSizeRecoveryExhaustedError &&
+            (await makeRoomWithImageNotes(run, imageRoom, "after_checkpoint"))
+          )
+            return null;
+          throw error;
+        });
+    compacted = outcome?.compacted === true;
+    if (!outcome) {
+      compactionHandled = true;
+    } else if (outcome.compacted) {
       compactionHandled = true;
       run.automaticCompaction.declinedAt = null;
     } else if (
@@ -258,6 +272,8 @@ export async function recoverByCompacting(
     )
       throw compactError;
     if (compactError instanceof TurnAttemptFencedError) throw compactError;
+    // Refused before a checkpoint started, so no failed checkpoint is shown.
+    if (compactError instanceof AnthropicSizeRecoveryExhaustedError) throw compactError;
     if (isContextCompactionInterruption(compactError, cancellationSignal)) {
       // Graceful worker shutdown (or a control's activity cancellation)
       // aborted the in-flight checkpoint request. That is not a
@@ -306,6 +322,13 @@ export async function recoverByCompacting(
       turnId: run.activeTurnId,
       error: compactError,
     });
+  }
+  if (
+    !compactionHandled &&
+    imageRoom &&
+    (await makeRoomWithImageNotes(run, imageRoom, "after_checkpoint"))
+  ) {
+    compactionHandled = true;
   }
   if (!compactionHandled) {
     const errorMessage =

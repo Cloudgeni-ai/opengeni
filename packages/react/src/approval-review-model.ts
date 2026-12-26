@@ -4,15 +4,57 @@
 // web approval card and the React Native one read the same; no DOM here.
 import { toolReviewAction, toolReviewFields, type ToolActionReview } from "@opengeni/sdk";
 import { decodeReviewArguments } from "@opengeni/contracts/tool-review-presentation";
+import {
+  APP_ACTION_TOOL_NAME,
+  toolReviewReach,
+  type ToolReviewReach,
+  type ToolReviewReachFact,
+} from "@opengeni/contracts/tool-review-reach";
 import { dequal } from "dequal";
+import type { ApprovalAccessNeeded } from "./approval-access";
 import type { PendingApproval } from "./approvals";
 import type { OpenGeniText } from "./messages/runtime";
 import { toolDisplayName } from "./timeline/tool-display-name";
 import { builtInToolStep } from "./timeline/tool-steps";
-import { toolActionTitle } from "./tool-action-wording";
+import { toolActionTitle, wordedToolActionReview } from "./tool-action-wording";
 
-/** The tool a settings-through-chat action calls; its card asks a plain question. */
-export const APP_ACTION_TOOL_NAME = "admin_action_call";
+export { accessAlreadyAllowed, type ApprovalAccessNeeded } from "./approval-access";
+export { accessNeededWording } from "./auth-needed-presentation";
+export { APP_ACTION_TOOL_NAME, splitRecipients } from "@opengeni/contracts/tool-review-reach";
+export { wordedToolActionReview } from "./tool-action-wording";
+export {
+  editedToolReview,
+  settleToolReviewDraft,
+  showToolReviewProblem,
+  toolReviewDraftEdits,
+  toolReviewEmailHeader,
+  toolReviewEmailLabel,
+  toolReviewPartsText,
+  toolReviewProblemField,
+  toolReviewProblemText,
+  useChangedToolReviews,
+  useToolReviewEdit,
+  type ToolReviewDraft,
+  type ToolReviewEdit,
+  type ToolReviewEmailField,
+} from "./tool-review-edit-model";
+export {
+  useToolReviewPartsState,
+  type ToolReviewParts,
+  type ToolReviewPartsAction,
+  type ToolReviewPartsOptions,
+  type ToolReviewPartsState,
+} from "./tool-review-parts-model";
+export { settleEditConflict } from "./tool-review-conflict";
+export {
+  approvedInstead,
+  dismissUnsentToolReview,
+  unsentToolReviewCopyText,
+  unsentToolReviewText,
+  useUnsentToolReviews,
+  type ToolReviewUnsent,
+  type ToolReviewUnsentOutcome,
+} from "./tool-review-unsent-model";
 
 /** Fields that only identify the selection; the count, examples and details cover them. */
 const SELECTION_PATHS = new Set([
@@ -29,6 +71,14 @@ export const VISIBLE_REVIEW_FIELDS = 6;
 export const VISIBLE_REVIEW_SAMPLES = 3;
 /** Long text on a card (a value, the consequence) shows this many lines, then "Show all". */
 export const REVIEW_CLAMP_LINES = 6;
+/** An email's text is what the person approves, so far more of it shows at once. */
+const REVIEW_MESSAGE_CLAMP_LINES = 16;
+/** How many lines a field's value shows before "Show all". */
+export function reviewFieldLines(field: { path: string }): number {
+  return ["/$email/textBody", "/$email/htmlBody", "/$event/description"].includes(field.path)
+    ? REVIEW_MESSAGE_CLAMP_LINES
+    : REVIEW_CLAMP_LINES;
+}
 
 /** The small icon beside each named record: chosen by what kind of records they are. */
 export type ReviewSampleIcon = "mail" | "conversation" | "record";
@@ -89,7 +139,21 @@ export function reviewFacts(review: ToolActionReview) {
   const fields = selection
     ? review.fields.filter((field) => !SELECTION_PATHS.has(field.path))
     : review.fields;
-  const shown = review.detailsAvailable ? fields.slice(0, VISIBLE_REVIEW_FIELDS) : fields;
+  // Every part of an email or event is what the person approves: none waits in Details.
+  const parts = fields.filter(({ path }) => /^\/\$(email|event)\//.test(path));
+  const event = parts.some(({ path }) => path.startsWith("/$event/"));
+  // Whom an event reaches is stated beside the event's own rows.
+  const part = (field: (typeof fields)[number]) =>
+    parts.includes(field) || (event && field.path.startsWith("/$target/"));
+  // A reply's own message can be a row of the call instead, after the email's.
+  const messageElsewhere =
+    parts.length > 0 &&
+    !event &&
+    !parts.some(({ path }) => path === "/$email/textBody" || path === "/$email/htmlBody");
+  const limit = VISIBLE_REVIEW_FIELDS + (messageElsewhere ? parts.length : 0);
+  const shown = review.detailsAvailable
+    ? fields.filter((field, index) => index < limit || part(field))
+    : fields;
   const samples = (review.samples ?? []).slice(0, VISIBLE_REVIEW_SAMPLES);
   return {
     selection,
@@ -107,6 +171,10 @@ export function reviewFacts(review: ToolActionReview) {
   };
 }
 
+/** Fits on its label's line, as a sender or a subject does and a message doesn't. */
+export const fitsBesideLabel = (field: { label: string; preview: string }): boolean =>
+  field.label.length <= 14 && field.preview.length <= 120 && !field.preview.includes("\n");
+
 /** What one read of an approval's review settled to, as its card shows it. */
 export type ApprovalReviewOutcome =
   | { kind: "review"; review: ToolActionReview }
@@ -114,20 +182,255 @@ export type ApprovalReviewOutcome =
   | { kind: "denied" }
   | { kind: "failed" };
 
-/** Access an action's account lacks, which approving asks its provider for first. */
-export type ApprovalAccessNeeded = NonNullable<ToolActionReview["accessNeeded"]>;
+/** What reading an approval's review came to: the review, or the status it failed with. */
+export function approvalReviewOutcome(
+  approvalId: string,
+  settled: { review: ToolActionReview | null | undefined } | { status: number | undefined },
+): ApprovalReviewOutcome {
+  if ("status" in settled) {
+    if (settled.status === 404) return { kind: "legacy" };
+    if (settled.status === 401 || settled.status === 403) return { kind: "denied" };
+    return { kind: "failed" };
+  }
+  const { review } = settled;
+  if (review === null || review === undefined) return { kind: "legacy" };
+  return review.id === approvalId ? { kind: "review", review } : { kind: "failed" };
+}
+
+/** Still waiting, but its review offers no decision yet: worth reading again. */
+export function reviewUndecidable(
+  review: ToolActionReview | undefined,
+): review is ToolActionReview {
+  return (
+    review?.status === "pending" &&
+    !review.availableActions.includes("approve") &&
+    !review.availableActions.includes("reject")
+  );
+}
+
+/** One line of who an action reaches: people one by one, or plain text. */
+export type ApprovalReachFact = ToolReviewReachFact;
 
 /**
- * Whether access a review asked for was since allowed on the same account. A
- * review is read once, so after the first consent the other waiting actions
- * on that account no longer ask the provider again.
+ * Who an action reaches and about what, in the card's words: the shared rules
+ * over the review as this person reads it. When `complete` is false somebody
+ * may be missing, and the surface must not offer Approve.
  */
-export function accessAlreadyAllowed(
-  access: ApprovalAccessNeeded,
-  allowed: Readonly<Record<string, readonly string[]>>,
-): boolean {
-  const scopes = allowed[access.connectionId];
-  return scopes !== undefined && access.scopes.every((scope) => scopes.includes(scope));
+export function approvalReach(review: ToolActionReview, t: OpenGeniText): ToolReviewReach {
+  return toolReviewReach(wordedToolActionReview(review, t));
+}
+
+/** What an inbox row says and offers for what reading its review came to. */
+export type InboxApprovalState = {
+  facts: ApprovalReachFact[];
+  /** What the card warns of or explains ("This can't be undone"). */
+  consequence?: string;
+  /** Why Approve isn't offered. */
+  note?: string;
+  /** What the row leaves out ("Read the message in the chat"); pressing it opens the chat. */
+  more?: string;
+  approve: "loading" | "offered" | "open-session" | "none";
+  deny: boolean;
+};
+
+/**
+ * What the row leaves out of an action it can approve, and the chat's card
+ * shows: an email's message, or whatever else the action holds.
+ */
+function leftOutOfRow(
+  review: ToolActionReview,
+  facts: ApprovalReachFact[],
+  t: OpenGeniText,
+): string | undefined {
+  const shown = new Set(facts.map((fact) => fact.path));
+  const leftOut =
+    review.moreFields > 0 ||
+    (review.selectionCount ?? 0) > 0 ||
+    (review.samples?.length ?? 0) > 0 ||
+    review.fields.some(
+      (field) =>
+        field.truncated ||
+        (!shown.has(field.path) &&
+          // The row's own line names the account that sends.
+          field.path !== "/$email/from" &&
+          field.count !== 0 &&
+          !/^(None|0 fields)?$/.test(field.preview.trim())),
+    );
+  if (!leftOut) return undefined;
+  return review.fields.some((field) => field.path.startsWith("/$email/"))
+    ? t("approvalReach.readTheMessage")
+    : t("approvalReach.seeWhatItChanges");
+}
+
+/**
+ * One state for the web's and the phone's inbox row; `undefined` while the
+ * review is read. `changed` when the person has changed the action and not
+ * sent it yet: the review holds the agent's version, so the row shows none of
+ * it and leaves approving to the chat.
+ */
+export function inboxApprovalState(
+  outcome: ApprovalReviewOutcome | undefined,
+  t: OpenGeniText,
+  { changed = false }: { changed?: boolean | undefined } = {},
+): InboxApprovalState {
+  if (!outcome) return { facts: [], approve: "loading", deny: true };
+  if (outcome.kind === "denied") {
+    return {
+      facts: [],
+      note: t("approvalSurface.youDonTHaveAccess"),
+      approve: "none",
+      deny: false,
+    };
+  }
+  if (outcome.kind !== "review") {
+    return {
+      facts: [],
+      note: t("toolActionReview.couldnTLoadTheseDetails"),
+      approve: "open-session",
+      deny: true,
+    };
+  }
+  const { review } = outcome;
+  const { facts, complete, unread } = approvalReach(review, t);
+  if (review.status !== "pending") return { facts, approve: "none", deny: false };
+  const warns = review.consequence?.trim();
+  const consequence = warns ? { consequence: warns } : {};
+  if (review.availableActions.length === 0) {
+    return {
+      facts,
+      ...consequence,
+      note: t("approvalSurface.thisActionCanTBeDecided"),
+      approve: "open-session",
+      deny: false,
+    };
+  }
+  const deny = review.availableActions.includes("reject");
+  if (!review.availableActions.includes("approve")) {
+    return {
+      facts,
+      ...consequence,
+      note: declineOnlyNote(review, t),
+      approve: "open-session",
+      deny,
+    };
+  }
+  if (changed) {
+    return {
+      facts: [],
+      ...consequence,
+      note: t("approvalReach.youChangedThisEmail"),
+      approve: "open-session",
+      deny,
+    };
+  }
+  if (!complete) {
+    return {
+      facts,
+      ...consequence,
+      note:
+        unread.length > 0
+          ? t("approvalReach.couldntLoadNames", { names: unread.join(", ") })
+          : review.approveOnCard
+            ? t("approvalReach.seeWhatItChanges")
+            : facts.some((fact) => fact.people || isTargetFact(fact))
+              ? t("approvalReach.someRecipientsArentShown")
+              : t("approvalReach.couldntLoadTheRecipients"),
+      approve: "open-session",
+      deny,
+    };
+  }
+  const more = leftOutOfRow(review, facts, t);
+  return { facts, ...consequence, ...(more ? { more } : {}), approve: "offered", deny };
+}
+
+function declineOnlyNote(review: ToolActionReview, t: OpenGeniText): string {
+  if (review.approvedBy !== "account_owner") return t("toolActionReview.theDetailsOfThisOlder");
+  return review.accountOwnerLabel
+    ? t("toolActionReview.onlyNameCanApprove", { name: review.accountOwnerLabel })
+    : t("toolActionReview.onlyTheAccountOwnerCanApprove");
+}
+
+/**
+ * What the review read from the provider: an event and its guests, a chat and
+ * its members. It may list people, so it is never clipped.
+ */
+export function isTargetFact(fact: Pick<ApprovalReachFact, "path">): boolean {
+  return fact.path.startsWith("/$target/");
+}
+
+/** A longer list starts with this many recipients, and says how many more there are. */
+const VISIBLE_RECIPIENTS = 3;
+
+/** The recipients a row starts with. Never cut to hide just one name. */
+export function shortRecipients(values: readonly string[]): { shown: string[]; more: number } {
+  const shown =
+    values.length > VISIBLE_RECIPIENTS + 1 ? values.slice(0, VISIBLE_RECIPIENTS) : [...values];
+  return { shown, more: values.length - shown.length };
+}
+
+/** Quiet re-reads of a review that couldn't be loaded, or offers no decision yet. */
+const REVIEW_RETRY_DELAYS_MS = [3_000, 10_000, 30_000];
+
+/**
+ * Read an inbox approval's review, and again a few times while it couldn't be
+ * loaded or can't be decided yet. Returns what stops it.
+ */
+export function followApprovalReview(
+  approvalId: string,
+  read: () => Promise<ToolActionReview>,
+  settled: (outcome: ApprovalReviewOutcome) => void,
+): () => void {
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const attempt = async (index: number) => {
+    const outcome = await read().then(
+      (review) => approvalReviewOutcome(approvalId, { review }),
+      (error: unknown) =>
+        approvalReviewOutcome(approvalId, {
+          status: (error as { status?: number } | null)?.status,
+        }),
+    );
+    if (stopped) return;
+    settled(outcome);
+    const again =
+      outcome.kind === "failed" || (outcome.kind === "review" && reviewUndecidable(outcome.review));
+    const delay = REVIEW_RETRY_DELAYS_MS[index];
+    if (again && delay !== undefined) timer = setTimeout(() => void attempt(index + 1), delay);
+  };
+  void attempt(0);
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
+}
+
+/**
+ * The access an action's account still lacks, read before a surface without
+ * the provider's consent step (the inbox) approves it: approving such an
+ * action would use the decision up on a call that is sure to fail. Null when
+ * nothing is missing, or when the server keeps no review of the action.
+ */
+export async function approvalAccessMissing(
+  client: {
+    getToolActionReview: (
+      workspaceId: string,
+      sessionId: string,
+      approvalId: string,
+    ) => Promise<ToolActionReview>;
+  },
+  approval: { workspaceId: string; sessionId: string; approvalId: string },
+): Promise<ApprovalAccessNeeded | null> {
+  try {
+    const review = await client.getToolActionReview(
+      approval.workspaceId,
+      approval.sessionId,
+      approval.approvalId,
+    );
+    return review.accessNeeded ?? null;
+  } catch (error) {
+    if ((error as { status?: unknown } | null)?.status === 404) return null;
+    throw error;
+  }
 }
 
 /**

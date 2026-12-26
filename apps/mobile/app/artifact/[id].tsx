@@ -2,8 +2,10 @@ import {
   Button,
   fontStyle,
   IconButton,
+  SessionHeaderTitle,
   useNativeTimelineTheme,
 } from "@opengeni/react-native/timeline";
+import { isDeletedArtifactError } from "@opengeni/react-native/timeline/previews";
 import type { ArtifactCatalogItem, ArtifactCatalogKind } from "@opengeni/sdk";
 import * as Crypto from "expo-crypto";
 import * as Haptics from "expo-haptics";
@@ -50,6 +52,7 @@ import {
 import { signInWebViews } from "@/artifact-web-session";
 import { copyText } from "@/clipboard";
 import { NativeMenu, type MenuAction } from "@/native-menu";
+import { refreshSidebarLayout, sidebarLayoutKey } from "@/sidebar-layout";
 import { AppThemeProvider } from "@/theme";
 import { hostedUrl, openOnWeb } from "@/web-links";
 
@@ -97,6 +100,7 @@ function ArtifactViewer() {
     workspaceId ? cachedArtifact(client, workspaceId, kind, params.id) : null,
   );
   const [problem, setProblem] = useState<string | null>(null);
+  const [deleted, setDeleted] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [webFileMissing, setWebFileMissing] = useState(false);
   /* One download at a time, stopped when the screen loses focus (Open chat
@@ -108,10 +112,12 @@ function ArtifactViewer() {
     if (!workspaceId) return;
     let active = true;
     setProblem(null);
+    setDeleted(false);
     void loadArtifactItem(client, workspaceId, item?.kind ?? kind, params.id, params.title)
       .then((next) => active && setItem(next))
       .catch((caught: unknown) => {
         if (!active) return;
+        setDeleted(isDeletedArtifactError(caught));
         // A row already shown stays; only a first open says it couldn't.
         setProblem(caught instanceof Error ? caught.message : "This artifact couldn't open.");
       });
@@ -158,6 +164,13 @@ function ArtifactViewer() {
           const next = { ...item, pinned };
           setItem(next);
           artifactChanged(client, workspaceId, item, next);
+          // The side menu's Pinned apps follow at once.
+          if (account && item.kind === "site")
+            void refreshSidebarLayout(
+              client,
+              sidebarLayoutKey(account.id, workspaceId),
+              workspaceId,
+            );
           void Haptics.selectionAsync();
           return;
         }
@@ -212,7 +225,7 @@ function ArtifactViewer() {
         }
       }
     },
-    [client, item, setItem, startDownload, url, workspaceId],
+    [account, client, item, setItem, startDownload, url, workspaceId],
   );
   const runAction = useRef(run);
   runAction.current = run;
@@ -238,10 +251,21 @@ function ArtifactViewer() {
     [menuKey, share, busy],
   );
 
+  // An app with an icon shows it beside its name, as a chat does.
+  const appTitle = item?.avatar
+    ? themed(
+        <SessionHeaderTitle
+          title={item.title}
+          status={null}
+          avatar={{ avatar: item.avatar, name: item.title, workspaceId, seed: item.id }}
+        />,
+      )
+    : null;
   const header = (
     <Stack.Screen
       options={{
         title: item?.title ?? params.title ?? "",
+        ...(appTitle ? { headerTitle: () => appTitle } : {}),
         headerStyle: { backgroundColor: c.bg },
         headerTintColor: c.fg,
         headerShadowVisible: false,
@@ -277,7 +301,9 @@ function ArtifactViewer() {
 
   let content: React.ReactNode;
   if (!item) {
-    content = problem ? (
+    content = deleted ? (
+      <Problem message="This file was deleted. It can't be opened anymore." />
+    ) : problem ? (
       <Problem message={problem} onRetry={() => setAttempt((value) => value + 1)} />
     ) : (
       <ActivityIndicator style={{ marginTop: 48 }} color={c["fg-muted"]} />

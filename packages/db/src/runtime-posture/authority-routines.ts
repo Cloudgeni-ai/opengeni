@@ -241,6 +241,14 @@ export const OWNER_INTERNAL_PRIVATE_ROUTINES = new Set<string>([
   // Migration 0713: the provider-keyed auto-assignment apply path, run by
   // the two auto-assignment trigger functions as their owner.
   "apply_subscription_core_auto_assignments(text, uuid, uuid, boolean)",
+  // Migration 2162: the refresh lease helpers, run by the begin, persist and
+  // fail refresh writers as their owner.
+  "set_subscription_refresh_row_access(text, uuid, uuid, uuid, boolean)",
+  "await_subscription_refresh_lease(text, uuid, uuid, uuid)",
+  "claim_subscription_refresh_lease(text, text, uuid, uuid, uuid)",
+  "resume_subscription_refresh_lease(text, uuid, uuid, uuid)",
+  "release_subscription_refresh_lease(text, uuid, uuid, uuid)",
+  "renew_subscription_refresh_lease(text, uuid, uuid, uuid)",
   // Lifecycle fact writers (migrations 0532 and 0565): owner-run trigger
   // functions and the migration-owner backfill. Runtime roles may still hold
   // EXECUTE until a follow-up migration revokes it once no pre-0565 binary
@@ -274,14 +282,7 @@ export const GOOGLE_DRIVE_FILE_AUTHORIZATION_ROUTINE =
 export const GOOGLE_DRIVE_DOCUMENT_CITATION_ROUTINE =
   "google_drive_document_citation(uuid, uuid, text, uuid, uuid)";
 
-export const GOOGLE_DRIVE_AUTHORITY_TABLES = [
-  "connections",
-  "files",
-  "knowledge_document_versions",
-  "knowledge_providers",
-  "knowledge_source_objects",
-  "knowledge_sources",
-] as const;
+export const GOOGLE_DRIVE_AUTHORITY_TABLES = ["connections", "files"] as const;
 
 export const KNOWLEDGE_SOURCE_SYNC_LOCK_AUTHORITY_TABLES = [
   "knowledge_sources",
@@ -442,10 +443,6 @@ export const PREFERENCE_KNOWLEDGE_PROPOSAL_ROUTINE =
 
 export const PREFERENCE_KNOWLEDGE_PROPOSAL_AUTHORITY_TABLES = [
   "company_brain_preference_proposal_receipts",
-  "knowledge_change_proposals",
-  "knowledge_claim_evidence",
-  "knowledge_claim_reviews",
-  "knowledge_claims",
   "preference_registry_events",
   "preference_registry_preferences",
   "preference_registry_revisions",
@@ -592,6 +589,12 @@ export const RETIRING_VARIABLE_SET_ROUTINES: ReadonlySet<string> = new Set([
 export const RETIRING_SUBSCRIPTION_TARGET_ROUTINES: ReadonlySet<string> = new Set([
   "resolve_workspace_codex_subscription_source(uuid, uuid)",
   "capture_legacy_codex_turn_sources(uuid, uuid)",
+]);
+
+/** They go together with the tables of the first Knowledge store. Nothing calls them since 2152. */
+export const RETIRING_SCOPED_KNOWLEDGE_ROUTINES: ReadonlySet<string> = new Set([
+  "knowledge_entry_confirm_legacy(uuid, uuid, jsonb, jsonb)",
+  "knowledge_source_sync_lock_authority(uuid, uuid, uuid)",
 ]);
 
 export const VAULT_CAPABILITY_PREDICATE_ROUTINE = "vault_authority_capability_active(text)";
@@ -839,7 +842,16 @@ export const GOVERNED_LEARNING_EVALUATION_AUTHORITY_TABLES = [
 ] as const;
 
 export const GOVERNED_LEARNING_ACTIVATION_AUTHORITY_TABLES = [
-  ...GOVERNED_LEARNING_EVALUATION_AUTHORITY_TABLES,
+  "document_chunks",
+  "documents",
+  "governed_learning_decision_receipts",
+  "session_attempt_interruptions",
+  "session_turn_attempts",
+  "session_turns",
+  "sessions",
+  "task_notes",
+  "workspace_learning_policy_snapshots",
+  "workspaces",
   "company_brain_preference_proposal_receipts",
   "governed_learning_activation_receipts",
   "governed_learning_activation_undo_receipts",

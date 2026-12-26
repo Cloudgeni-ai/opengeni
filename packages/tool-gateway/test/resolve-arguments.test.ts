@@ -197,4 +197,103 @@ describe("ToolGateway resolveArguments", () => {
     await gateway.call(callFor(catalog.digest, { token: REF }));
     expect(observed[0]).toEqual({ token: REF });
   });
+
+  const approvedVersion = (observed: Array<Record<string, unknown>>, settled: unknown[]) =>
+    baseDefinition(observed, {
+      lifecycle: {
+        prepare: () => ({
+          begin: () => ({
+            approvedArguments: {
+              resolve: { kept: [REF] },
+              assemble: ({ kept }) => ({ token: `${REF} typed, ${(kept as string[])[0]} kept` }),
+            },
+          }),
+          complete: (settlement) => {
+            settled.push(settlement);
+          },
+        }),
+      },
+    });
+
+  test("runs the version a person approved, and looks up nothing they typed", async () => {
+    const observed: Array<Record<string, unknown>> = [];
+    const settled: unknown[] = [];
+    const { catalog, gateway } = gatewayFor(approvedVersion(observed, settled), literal);
+    const prepared = await gateway.prepareCall(callFor(catalog.digest, { token: "agent's own" }));
+    await prepared.execute();
+    expect(observed).toEqual([{ token: `${REF} typed, ${VALUE} kept` }]);
+    expect(prepared.call.arguments).toEqual({ token: "agent's own" });
+    expect(settled).toMatchObject([{ outcome: "completed" }]);
+  });
+
+  const knownVersion = (
+    observed: Array<Record<string, unknown>>,
+    order: string[],
+    changed = true,
+  ) => {
+    const approvedArguments = {
+      resolve: { kept: REF },
+      assemble: ({ kept }: Record<string, unknown>) => ({ token: String(kept) }),
+    };
+    return baseDefinition(observed, {
+      lifecycle: {
+        prepare: () => ({
+          approvedArguments: () => (changed ? approvedArguments : undefined),
+          begin: () => {
+            order.push("begin");
+            if (changed) return { approvedArguments };
+          },
+          complete: () => void order.push("complete"),
+        }),
+      },
+    });
+  };
+
+  test("looks up only what the approved version still says, once, before it starts", async () => {
+    const observed: Array<Record<string, unknown>> = [];
+    const order: string[] = [];
+    const { catalog, gateway } = gatewayFor(knownVersion(observed, order), (input) => {
+      order.push(JSON.stringify(input.arguments));
+      return literal(input);
+    });
+    await gateway.call(callFor(catalog.digest, { token: "a reference they took out" }));
+    expect(observed).toEqual([{ token: VALUE }]);
+    expect(order).toEqual([JSON.stringify({ kept: REF }), "begin", "complete"]);
+  });
+
+  test("an approved version that can't be put together never starts", async () => {
+    const observed: Array<Record<string, unknown>> = [];
+    const order: string[] = [];
+    const { catalog, gateway } = gatewayFor(knownVersion(observed, order), () => {
+      throw new Error("The secret was removed");
+    });
+    await expect(gateway.call(callFor(catalog.digest, { token: "x" }))).rejects.toThrow(
+      "The secret was removed",
+    );
+    expect(order).toEqual([]);
+    expect(observed).toEqual([]);
+  });
+
+  test("a call nobody changed runs as it was written", async () => {
+    const observed: Array<Record<string, unknown>> = [];
+    const order: string[] = [];
+    const { catalog, gateway } = gatewayFor(knownVersion(observed, order, false), literal);
+    await gateway.call(callFor(catalog.digest, { token: REF }));
+    expect(observed).toEqual([{ token: VALUE }]);
+    expect(order).toEqual(["begin", "complete"]);
+  });
+
+  test("a version only known at the start, that can't be put together, settles as never started", async () => {
+    const observed: Array<Record<string, unknown>> = [];
+    const settled: unknown[] = [];
+    let lookups = 0;
+    const { catalog, gateway } = gatewayFor(approvedVersion(observed, settled), (input) => {
+      if ((lookups += 1) > 1) throw new Error("The secret was removed");
+      return literal(input);
+    });
+    const prepared = await gateway.prepareCall(callFor(catalog.digest, { token: "x" }));
+    await expect(prepared.execute()).rejects.toThrow("The secret was removed");
+    expect(observed).toEqual([]);
+    expect(settled).toMatchObject([{ outcome: "failed", notStarted: true }]);
+  });
 });

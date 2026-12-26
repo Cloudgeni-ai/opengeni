@@ -10,6 +10,7 @@ import {
   type SlackInteraction,
   type SlackInteractionActionKind,
   childRequiresActionResolutionExists,
+  isChildAdmissionBlockedNotice,
   getSessionHumanInputRequest,
   getSessionSystemUpdateById,
   getSlackSharedTaskOrigin,
@@ -27,12 +28,12 @@ import {
 } from "../slack-tool-review";
 import { slackSessionUrl } from "./links";
 import { controlActionBlocks, slackPostSeed } from "./start-message";
+import { deterministicUuid } from "../../deterministic-uuid";
 import {
   SLACK_ACTION_ID_BY_KIND,
   SLACK_ACTION_TTL_MS,
   boundedOutput,
   boundedString,
-  deterministicUuid,
   hasSecretQuestion,
   record,
   safePayloadText,
@@ -101,95 +102,6 @@ function slackApprovalSummaries(payload: unknown): SlackApprovalSummary[] {
     })
     .filter((approval): approval is SlackApprovalSummary => approval !== null)
     .slice(0, MAX_SLACK_APPROVALS_PER_CARD);
-}
-
-/** Byte-compatible repair only for an existing pre-review post ledger entry. */
-export async function legacySlackApprovalCard(
-  deps: ApiRouteDeps,
-  interaction: SlackInteraction,
-  event: SessionEvent,
-  mention: string,
-  requesterAuthorized: boolean,
-): Promise<{ text: string; blocks?: SlackMessageBlock[]; operationId: string }> {
-  const operationId = deterministicUuid(
-    slackPostSeed(interaction, `slack-delivery:${interaction.id}:${event.sequence}:approval`),
-  );
-  const approvals = slackApprovalSummaries(event.payload);
-  const fallback = approvals.length
-    ? `${mention}Opengeni needs approval for ${approvals.map((approval) => approval.name).join(", ")}.`
-    : `${mention}Opengeni needs approval. Open the task to review it.`;
-  if (
-    !requesterAuthorized ||
-    !interaction.sessionId ||
-    !interaction.initiatingSlackUserId ||
-    approvals.length === 0
-  ) {
-    return { text: fallback, operationId };
-  }
-  const specs = approvals
-    .flatMap((approval) => [
-      {
-        actionKind: "approval_approve" as const,
-        actionKey: `approval:${approval.id}:approve`,
-        targetId: approval.id,
-      },
-      {
-        actionKind: "approval_reject" as const,
-        actionKey: `approval:${approval.id}:reject`,
-        targetId: approval.id,
-      },
-    ])
-    .slice(0, MAX_SLACK_ACTIONS_PER_CARD);
-  const handles = await reserveSlackInteractionActionHandles(deps.db, {
-    interaction,
-    sessionEventSequence: event.sequence,
-    messageOperationId: operationId,
-    expiresAt: new Date(Date.now() + SLACK_ACTION_TTL_MS),
-    actions: specs,
-  });
-  const byKey = new Map(handles.map((handle) => [handle.actionKey, handle]));
-  const blocks: SlackMessageBlock[] = [];
-  for (const approval of approvals) {
-    const approve = byKey.get(`approval:${approval.id}:approve`);
-    const reject = byKey.get(`approval:${approval.id}:reject`);
-    blocks.push({
-      type: "section",
-      text: { type: "mrkdwn", text: `*Approval required*\n${approval.name}` },
-    });
-    if (approve?.status === "pending" && reject?.status === "pending") {
-      blocks.push({
-        type: "actions",
-        block_id: `opengeni_approval_${event.sequence}_${blocks.length}`,
-        elements: [
-          {
-            type: "button",
-            action_id: SLACK_ACTION_ID_BY_KIND.approval_approve,
-            value: approve.id,
-            text: { type: "plain_text", text: "Approve once", emoji: true },
-            style: "primary",
-          },
-          {
-            type: "button",
-            action_id: SLACK_ACTION_ID_BY_KIND.approval_reject,
-            value: reject.id,
-            text: { type: "plain_text", text: "Reject", emoji: true },
-            style: "danger",
-          },
-        ],
-      });
-    }
-  }
-  return {
-    text: fallback,
-    blocks: [
-      {
-        type: "section",
-        text: { type: "mrkdwn", text: `${mention}Opengeni needs your approval.` },
-      },
-      ...blocks,
-    ],
-    operationId,
-  };
 }
 
 export async function slackApprovalCard(
@@ -597,7 +509,8 @@ export async function slackHumanInputCard(
  * blocked" fact. But a notice the parent's turn has claimed is `delivered` and
  * keeps that state forever, so state alone is not enough - the resolution row
  * for that exact (child, turn, generation) boundary is checked as well, on the
- * parent's own rows. A re-freeze is a new generation and a new notice.
+ * parent's own rows. A re-freeze is a new generation and a new notice. A child
+ * that can't start has nothing an answer could resolve, so its notice stands.
  *
  * Every read is wrapped: a malformed or unreadable durable row is not a
  * delivery failure. Throwing would burn a delivery attempt and, after
@@ -610,7 +523,7 @@ async function resolveSlackBlockedChildNotice(
   interaction: SlackInteraction,
   sessionId: string,
   updateId: string,
-): Promise<ChildRequiresActionPayload | null> {
+): Promise<{ payload: ChildRequiresActionPayload; summary: string } | null> {
   try {
     const update = await getSessionSystemUpdateById(
       deps.db,
@@ -620,6 +533,8 @@ async function resolveSlackBlockedChildNotice(
     );
     if (!update || update.payload.type !== "child_requires_action") return null;
     if (update.state === "superseded" || update.state === "cancelled") return null;
+    const notice = { payload: update.payload, summary: update.summary };
+    if (isChildAdmissionBlockedNotice(update.payload)) return notice;
     const resolved = await childRequiresActionResolutionExists(
       deps.db,
       interaction.workspaceId,
@@ -630,7 +545,7 @@ async function resolveSlackBlockedChildNotice(
         childTurnGeneration: update.payload.childTurnGeneration,
       },
     );
-    return resolved ? null : update.payload;
+    return resolved ? null : notice;
   } catch {
     return null;
   }
@@ -651,8 +566,23 @@ export async function slackChildRequiresActionCard(
   // The bounded event preview is lossy by construction. Resolve the exact
   // durable notice under the ordinary workspace scope; the child session is
   // never read, only linked.
-  const notice = await resolveSlackBlockedChildNotice(deps, interaction, sessionId, updateId);
-  if (!notice) return null;
+  const update = await resolveSlackBlockedChildNotice(deps, interaction, sessionId, updateId);
+  if (!update) return null;
+  const { payload: notice, summary } = update;
+  const link = slackSessionUrl(deps, interaction.workspaceId, notice.childSessionId);
+  const open = link ? [`<${link}|Open in Opengeni>`] : [];
+  if (isChildAdmissionBlockedNotice(notice)) {
+    const why = summary.split("\n")[0]!.replace(/^Worker \S+ can't start:\s*/, "");
+    return {
+      text: boundedOutput(
+        [
+          `${mention}A worker you started can't start.`,
+          `> ${boundedSlackChildDetail(why.charAt(0).toUpperCase() + why.slice(1))}`,
+          ...open,
+        ].join("\n"),
+      ),
+    };
+  }
   const questions = notice.requests.filter((request) => request.kind === "human_input");
   const approvals = notice.requests.filter((request) => request.kind === "approval");
   const first = questions[0];
@@ -663,11 +593,9 @@ export async function slackChildRequiresActionCard(
     : approvals.length > 0
       ? `${approvals.length} tool approval${approvals.length > 1 ? "s are" : " is"} waiting for a human.`
       : "";
-  const link = slackSessionUrl(deps, interaction.workspaceId, notice.childSessionId);
   const lines = [`${mention}A worker you started needs input.`];
   if (detail) lines.push(`> ${detail}`);
-  if (link) lines.push(`<${link}|Open in Opengeni>`);
-  return { text: boundedOutput(lines.join("\n")) };
+  return { text: boundedOutput([...lines, ...open].join("\n")) };
 }
 
 /** Opengeni's own approval card for a blocked secret use. */

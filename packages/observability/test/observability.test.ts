@@ -10,6 +10,7 @@ import {
   interactionInterventionMetricObserver,
   interactionOperationMetricObserver,
   logStartupDependencyRetry,
+  logStartupDependencyWaiting,
   parseHeaders,
   recordTenancyCompatibilityLaneUse,
   sandboxOperationMetricObserver,
@@ -716,13 +717,17 @@ describe("observability", () => {
         attempt: 1,
         attempts: 3,
         delayMs: 100,
-        error: new Error("temporarily unavailable"),
+        error: new Error("temporarily unavailable at private-host", {
+          cause: Object.assign(new Error("connect private-host"), { code: "ECONNREFUSED" }),
+        }),
       });
     } finally {
       console.warn = originalWarn;
     }
 
-    expect(observed).toEqual(["Startup dependency Temporal check failed; retrying (1/3 in 100ms)"]);
+    expect(observed).toEqual([
+      "Startup dependency Temporal check failed; retrying (1/3 in 100ms); cause_class=Error; cause_code=ECONNREFUSED",
+    ]);
   });
 
   test("snapshot logs preserve closed provider classification and opaque lease correlation", () => {
@@ -1029,6 +1034,35 @@ describe("observability", () => {
       origin: "observability",
     });
     expect(observed[0]).not.toContain("must remain private");
+  });
+
+  test("names a startup dependency that has not answered yet", () => {
+    const observed: string[] = [];
+    const originalWarn = console.warn;
+    console.warn = (message?: unknown) => observed.push(String(message));
+    try {
+      const obs = createObservability(
+        { ...settings, observabilityStructuredLogs: true },
+        { component: "worker" },
+      );
+      logStartupDependencyWaiting(obs, { label: "NATS", waitedMs: 15_004 });
+      logStartupDependencyWaiting(obs, { label: "nats://user:secret@host", waitedMs: 15_004 });
+      logStartupDependencyWaiting(obs, { label: "Modal private-registry image", waitedMs: 1_000 });
+    } finally {
+      console.warn = originalWarn;
+    }
+    expect(JSON.parse(observed[0]!)).toMatchObject({
+      dependency: "NATS",
+      errorClass: "StartupDependencyError",
+      errorCode: "startup_dependency_waiting",
+    });
+    expect(observed[0]).toContain(
+      "NATS is not ready after 15s; still waiting. Check that it is running",
+    );
+    expect(observed[1]).not.toContain("secret");
+    // A step that builds or downloads is slow without anything being wrong.
+    expect(observed[2]).toContain("Modal private-registry image is not ready after 1s");
+    expect(observed[2]).not.toContain("credentials");
   });
 
   test("public structured logs omit identifiers and arbitrary source fields", () => {

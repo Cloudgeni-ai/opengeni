@@ -2533,6 +2533,44 @@ describe("OpenGeniClient", () => {
     expect(requests[0]!.url).toContain("needsYouOnly=true");
   });
 
+  test("reads counts in place of totals, and totals from servers without counts", async () => {
+    const id = "00000000-0000-4000-8000-000000000001";
+    const page = { pinned: [], sessions: [], nextCursor: null, projection: "summary" };
+    const root = { parentSessionId: null, includeTotals: true, treeStats: "children" as const };
+    const counts = { after: "now", hiddenSites: "", trees: [], changed: [], gone: [] };
+    const { client, requests } = makeClient(() => jsonResponse({ ...page, counts }));
+    const named = { after: "2026-01-01T00:00:00Z", changed: [id], trees: [id] };
+    for (const request of ["all" as const, named, { ...named, changed: [], trees: [] }])
+      expect(
+        (await client.listSessionSummaryPage(WORKSPACE_ID, { ...root, counts: request })).counts,
+      ).toEqual(counts);
+    const asked = requests.map(({ url }) =>
+      Object.fromEntries(
+        [...new URL(url).searchParams].filter(([name]) => /^(counts|treeStats)/.test(name)),
+      ),
+    );
+    expect(asked).toEqual([
+      { counts: "all", treeStats: "children" },
+      {
+        counts: "changed",
+        countsAfter: named.after,
+        countsChanged: id,
+        countsTrees: id,
+        treeStats: "children",
+      },
+      { counts: "changed", countsAfter: named.after, treeStats: "children" },
+    ]);
+    const totals = { needsYouCount: 0, groups: [] };
+    const old = makeClient(() => jsonResponse({ ...page, totals }));
+    expect(
+      await old.client.listSessionSummaryPage(WORKSPACE_ID, { ...root, counts: "all" }),
+    ).toMatchObject({ totals });
+    const neither = makeClient(() => jsonResponse(page));
+    await expect(
+      neither.client.listSessionSummaryPage(WORKSPACE_ID, { ...root, counts: "all" }),
+    ).rejects.toThrow("complete session totals");
+  });
+
   test("selects sessions by id only on servers that acknowledge the selection", async () => {
     const ids = [crypto.randomUUID(), crypto.randomUUID()];
     const old = makeClient(() =>
@@ -2572,6 +2610,49 @@ describe("OpenGeniClient", () => {
       nextCursor: null,
     });
     expect(requests).toHaveLength(1);
+  });
+
+  test("reads the newest chats of many projects and says when the server cannot", async () => {
+    const ids = Array.from({ length: 41 }, () => crypto.randomUUID());
+    const { client, requests } = makeClient((request) =>
+      jsonResponse({
+        available: true,
+        projects: new URL(request.url).searchParams
+          .get("channelIds")!
+          .split(",")
+          .map((channelId) => ({ channelId, sessions: [], nextCursor: null })),
+      }),
+    );
+    const read = await client.listProjectChats(WORKSPACE_ID, {
+      channelIds: [...ids, ids[0]!, ids[1]!.toUpperCase()],
+      limit: 4,
+    });
+    expect(read.available).toBe(true);
+    expect(read.projects.map((project) => project.channelId)).toEqual(ids);
+    expect(
+      requests.map((request) => {
+        const { pathname, searchParams } = new URL(request.url);
+        return [pathname, searchParams.get("view"), searchParams.get("limit")];
+      }),
+    ).toEqual([
+      [`/v1/workspaces/${WORKSPACE_ID}/sessions`, "project_chats", "4"],
+      [`/v1/workspaces/${WORKSPACE_ID}/sessions`, "project_chats", "4"],
+    ]);
+    // Asking for no projects needs no request.
+    expect(await client.listProjectChats(WORKSPACE_ID, { channelIds: [] })).toEqual({
+      available: true,
+      projects: [],
+    });
+    expect(requests).toHaveLength(2);
+    // An older server returns its plain list; a newer one may not be ready yet.
+    for (const reply of [[{ id: ids[0] }], { available: false, projects: [] }]) {
+      const other = makeClient(() => jsonResponse(reply));
+      expect(await other.client.listProjectChats(WORKSPACE_ID, { channelIds: ids })).toEqual({
+        available: false,
+        projects: [],
+      });
+      expect(other.requests).toHaveLength(1);
+    }
   });
 
   test("compact session pages retain cursors and filters across a rolling API upgrade", async () => {

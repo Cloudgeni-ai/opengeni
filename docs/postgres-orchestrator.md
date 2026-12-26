@@ -197,9 +197,13 @@ Temporal workflow file is unchanged in behaviour.
   The loop cap therefore bounds sessions being decided, not running turns.
   Deadlines are compared with the database's `now()`, so the loop's clock
   (`host.now()`) and every park deadline it writes use the database clock:
-  the coordinator keeps the offset from `now()` that each claim and renewal
-  returns, and an app clock that runs behind never writes a deadline that is
-  already due.
+  the coordinator keeps the offset from `now()` that each claim, renewal and
+  session read returns, and an app clock that runs behind never writes a
+  deadline that is already due. An answer can arrive long after its statement
+  read `now()` (a claim waits for its commit to reach the disk), so it only
+  proves that `now()` lay between the request and the answer: a slow answer
+  leaves the offset where faster ones put it, and the local wake timer aims at
+  the due time itself, so a slow commit does not push the next timer back.
 - **Runs.** continueAsNew has no equivalent and is not needed. Every claim
   starts a new `pg:` run id. A `TemporalFailure` escaping the loop closes
   the run as failed; the next signal starts a fresh run.
@@ -950,7 +954,12 @@ polls).
 `orchestrator`, and `temporal` only where the process uses Temporal; without
 it the output is unchanged. A control worker is unready while its
 process-wide paths (claims, renewals, sweeps, wake outbox) failed within the
-last lease interval; one session's failure is logged and counted only.
+last lease interval; one session's failure is logged and counted only. A claim
+or turn pickup that gets no answer for a lease (a dropped connection without a
+reset) counts as failed: the worker tries again on another connection, gives
+back whatever a late answer brings, and stays unready until one succeeds. A turn
+worker with no free slot has no pickup to try, so an earlier one no longer
+counts.
 
 **Connections.** One LISTEN connection per process
 (`application_name` `<service>:orchestrator-listen`, runs only `LISTEN`), and

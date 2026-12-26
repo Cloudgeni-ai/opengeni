@@ -149,6 +149,15 @@ function Row({
           size="xs"
           client={client}
         />
+      ) : row.kind === "app" && !row.icon && row.avatar ? (
+        <SessionAvatar
+          avatar={row.avatar}
+          name={row.label}
+          workspaceId={workspaceId}
+          seed={row.appId}
+          size="xs"
+          client={client}
+        />
       ) : row.kind === "link" && !row.icon ? (
         <SiteIcon url={row.url} workspaceId={workspaceId} client={client} color={c["fg-muted"]} />
       ) : (

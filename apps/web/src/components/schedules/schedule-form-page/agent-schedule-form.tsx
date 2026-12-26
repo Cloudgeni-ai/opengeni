@@ -61,6 +61,7 @@ import { CheckboxField, Field, FieldStack, TextInput } from "@opengeni/react/ui/
 import { FormPage } from "@opengeni/react/ui/form-dialog";
 import { HelpLink } from "@opengeni/react/ui/inline-help";
 import { Notice } from "@opengeni/react/ui/notice";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 import { SelectMenu, type SelectOption } from "@opengeni/react/ui/select-menu";
 import type { Agent, AgentChat } from "@opengeni/sdk";
 import { Link } from "@tanstack/react-router";
@@ -907,7 +908,13 @@ export function AgentScheduleForm({
   /* ----- summaries */
   const eachRun = draft.runMode as EachRun;
   const ifStillRunning: IfStillRunning =
-    draft.overlapPolicy === "skip" ? "skip" : draft.overlapPolicy === "steer" ? "steer" : "queue";
+    draft.overlapPolicy === "skip"
+      ? "skip"
+      : draft.overlapPolicy !== "steer"
+        ? "queue"
+        : draft.steersAnyTurn
+          ? "interrupt"
+          : "steer";
   const learningCustom = Boolean(draft.agentLearning && Object.keys(draft.agentLearning).length);
   // Secrets: shown while this schedule's agent can use secrets.
   const canListSecrets = hasWorkspacePermission(context.accessContext, workspaceId, "secrets:list");
@@ -1613,14 +1620,7 @@ export function AgentScheduleForm({
                       tone="failed"
                       action={
                         connectionAccounts.accessDenied ? undefined : (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => void connectionAccounts.refresh()}
-                          >
-                            Try again
-                          </Button>
+                          <RetryButton shape="plain" onRetry={() => connectionAccounts.refresh()} />
                         )
                       }
                     >
@@ -1647,18 +1647,25 @@ export function AgentScheduleForm({
 
               {eachRun !== "new_session_per_run" ? (
                 <Field
-                  label="If the previous run is still working"
+                  label="If the chat is still working"
                   hint={IF_STILL_RUNNING_HINT[ifStillRunning]}
                 >
                   <FieldSegmented<IfStillRunning>
                     value={ifStillRunning}
                     onValueChange={(value) =>
                       update({
-                        overlapPolicy: value === "queue" ? "allow_concurrent" : value,
+                        overlapPolicy:
+                          value === "queue"
+                            ? "allow_concurrent"
+                            : value === "interrupt"
+                              ? "steer"
+                              : value,
+                        steersAnyTurn: value === "interrupt",
                       })
                     }
                     options={[
                       { value: "steer", label: "Steer" },
+                      { value: "interrupt", label: "Interrupt" },
                       { value: "queue", label: "Queue" },
                       { value: "skip", label: "Skip" },
                     ]}

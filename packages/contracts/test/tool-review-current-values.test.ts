@@ -606,6 +606,18 @@ test("a Site's visibility and its database read the Site", () => {
     before: "Only me",
     after: "Workspace",
   });
+  const icon = review(
+    {
+      id: "updateWorkspaceArtifactAvatar",
+      pathParameters: { artifactId: "s1" },
+      body: { avatar: null },
+    },
+    ok({ artifact: { id: "s1", avatar: { kind: "emoji", emoji: "📊", hue: 210 } }, versions: [] }),
+  );
+  expect(icon.plan.arguments).toEqual({
+    id: "getWorkspaceArtifact",
+    pathParameters: { artifactId: "s1" },
+  });
   const sql = review(
     {
       id: "updateSiteSqlSettings",

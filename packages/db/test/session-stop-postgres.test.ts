@@ -367,6 +367,49 @@ describe("a person's Stop", () => {
     expect((await claim(grant, session.id)).turn).not.toBeNull();
   });
 
+  test("the agent still hears that its decision card closed by itself, on its next turn", async () => {
+    const { grant, session } = await fixture();
+    const run = await startRun(grant, session.id);
+    const cardId = crypto.randomUUID();
+    const closed = await addSessionSystemUpdate(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: session.id,
+      kind: "session_wait_timeout",
+      classification: "info",
+      sourceId: cardId,
+      dedupeKey: `decision-card-assumed:${cardId}:1`,
+      summary: "Nobody answered your decision card",
+      lineage: { causalTurnId: run.turn.id },
+      payload: {
+        type: "session_wait_timeout",
+        waitTurnId: run.turn.id,
+        deadlineAt: new Date().toISOString(),
+        reason: "Which box?",
+        decisionCard: { cardId, key: "box", revision: 1, pick: "The small box", choiceId: null },
+      },
+    });
+    if (!closed.added) throw new Error("The update was not accepted");
+    const state = async () => {
+      const [row] = await withWorkspaceRls(client.db, grant.workspaceId, (db) =>
+        db
+          .select({ state: schema.sessionSystemUpdates.state })
+          .from(schema.sessionSystemUpdates)
+          .where(eq(schema.sessionSystemUpdates.id, closed.update.id)),
+      );
+      return row?.state;
+    };
+    await stop(grant, session.id);
+    await finish(grant, session.id, run);
+    // It doesn't start the chat again, and it isn't lost.
+    expect((await claim(grant, session.id)).turn).toBeNull();
+    expect(await state()).toBe("pending");
+    await send(grant, session.id, "Go on");
+    expect((await claim(grant, session.id)).turn).not.toBeNull();
+    expect(await state()).not.toBe("pending");
+    expect(await state()).not.toBe("cancelled");
+  });
+
   test("new intent that arrived between two Stops waits after the second", async () => {
     const { grant, session } = await fixture();
     const run = await startRun(grant, session.id);

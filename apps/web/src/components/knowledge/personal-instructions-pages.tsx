@@ -209,7 +209,8 @@ export function PersonalInstructionsEditPage({
 }
 
 function historySummary(revision: PersonalInstructionHistory["revisions"][number]): string {
-  if (revision.source === "undo") return "Undid a change";
+  if (revision.source === "undo")
+    return revision.undoneByAgent ? "An agent undid a change" : "Undid a change";
   if (revision.content === "") return "Cleared your instructions";
   if (revision.baseRevisionId === null) return "Created your instructions";
   return revision.source === "agent" ? "Added from a chat" : "Edited your instructions";
@@ -224,8 +225,8 @@ export function personalInstructionRevisions(history: PersonalInstructionHistory
     .filter((revision) => revision.status === "applied")
     .map((revision) => ({
       id: revision.id,
-      // An Undo is always a person's click; an agent change was applied by its Automatic mode.
-      author: revision.source === "agent" ? "Opengeni" : "You",
+      // An agent's change was applied by its Automatic mode, or undone by an agent for the person.
+      author: revision.source === "agent" || revision.undoneByAgent ? "Opengeni" : "You",
       createdAt: revision.decidedAt ?? revision.createdAt,
       summary: historySummary(revision),
       content: revision.content,

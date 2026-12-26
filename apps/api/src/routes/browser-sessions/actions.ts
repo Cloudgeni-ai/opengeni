@@ -14,7 +14,7 @@ import {
   type ResolvedSessionAuthorization,
   requireAccessGrant,
 } from "@opengeni/core";
-import { getFilesForSubject } from "@opengeni/db";
+import { getFilesForSubject, recordBrowserSignIn } from "@opengeni/db";
 import { BrowserControlRequestError } from "@opengeni/runtime/sandbox";
 import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
@@ -26,8 +26,12 @@ import {
   InteractionRouteStages,
   reportInteractionRouteStages,
 } from "../../interaction-route-stages";
-import { resolveInteractionSecretValues, syncBrowserPasskeys } from "../../interaction-secrets";
-import { withBrowserClosingNotice } from "../../sandbox/agent-update";
+import {
+  resolveInteractionSecretValues,
+  syncBrowserPasskeys,
+  usesSecretValues,
+} from "../../interaction-secrets";
+import { withObservationNotice } from "../../sandbox/agent-update";
 import type { ActiveBrowserControllers } from "./active-controllers";
 import { agentBrowserClosingNotice } from "./errors";
 import type { BrowserPlacements } from "./placements";
@@ -80,7 +84,14 @@ export function registerBrowserActionRoutes(
             "browser.action",
             async ({ sessionClient, binding, record, sourceAuthorization }) => {
               stages.mark("placement");
-              const passkeySync = (refresh: boolean) =>
+              // A saved login used here keeps the browser from its clean-up.
+              const signedIn = async () =>
+                await recordBrowserSignIn(deps.db, {
+                  accountId: grant.accountId,
+                  workspaceId,
+                  browserSessionId,
+                });
+              const passkeySync = (refresh: boolean, told: readonly string[] = []) =>
                 syncBrowserPasskeys({
                   port: interactionSecrets,
                   grant,
@@ -88,6 +99,8 @@ export function registerBrowserActionRoutes(
                   controllerGeneration: binding.controllerGeneration,
                   client: sessionClient,
                   refresh,
+                  told,
+                  onUsed: signedIn,
                   log: (event, fields) => console.warn(event, { browserSessionId, ...fields }),
                 });
               // Before the action this browser takes over the principal's passkeys.
@@ -172,7 +185,8 @@ export function registerBrowserActionRoutes(
                   );
                 }
               }
-              await passkeyTakeover;
+              const passkeyNotices = (await passkeyTakeover)?.notices ?? [];
+              let told: string[] = [];
               stages.mark("passkey_pre");
               // Resolved last, right before dispatch, so TOTP codes are fresh (Q-33).
               const secretValues = await resolveInteractionSecretValues({
@@ -197,6 +211,7 @@ export function registerBrowserActionRoutes(
                   record.session.placement,
                 ),
               });
+              if (usesSecretValues(secretValues)) await signedIn();
               stages.mark("secrets");
               try {
                 const [receipt, notice] = await Promise.all([
@@ -210,18 +225,19 @@ export function registerBrowserActionRoutes(
                   ),
                   agentBrowserClosingNotice(deps.db, grant, workspaceId, record),
                 ]);
-                return notice && receipt.observation
-                  ? {
-                      ...receipt,
-                      observation: withBrowserClosingNotice(receipt.observation, notice),
-                    }
-                  : receipt;
+                if (!receipt.observation) return receipt;
+                told = passkeyNotices.map(({ eventId }) => eventId);
+                const observation = [notice, ...passkeyNotices.map(({ text }) => text)].reduce(
+                  withObservationNotice,
+                  receipt.observation,
+                );
+                return { ...receipt, observation };
               } finally {
                 stages.mark("dispatch");
                 // Write back what the action did (new registrations, sign counts)
                 // without holding the response: unacknowledged events stay in
                 // browserd, and the session's next sync waits for this one.
-                void passkeySync(false);
+                void passkeySync(false, told);
               }
             },
             true,

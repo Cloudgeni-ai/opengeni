@@ -9,6 +9,8 @@ import { createHash } from "node:crypto";
 import {
   generatePassword,
   isValidTotpInput,
+  PASSKEY_FIELD_NAMES,
+  formatSecretReference,
   parseSecretReference,
   parseTotpInput,
   secretDeleteAlreadyArchived,
@@ -22,6 +24,7 @@ import {
   totpRemainingMs,
   systemSecretClock,
   VAULT_LIMITS,
+  type AccessGrant,
   type CreateVaultItemRequest,
   type CreateVaultRequest,
   type ListVaultItemsQuery,
@@ -81,27 +84,34 @@ import {
   updateVault,
   upsertVaultItem,
   VaultError,
+  type DefaultVaultRow,
   type SessionSecretsViewRow,
   type VaultDbContext,
   type VaultFieldCiphertext,
   type VaultFieldWrite,
+  type VaultFieldRow,
   type VaultItemRow,
   type VaultItemWrite,
   type VaultRow,
 } from "@opengeni/db";
+import { CHOSEN_VAULT_UNUSABLE, vaultItemNamed } from "./new-secrets-vault";
 import {
   createProviderCallBudget,
   EMPTY_VAULT_PROVIDER_REGISTRY,
   isVaultProviderError,
+  type ProviderPasskey,
 } from "@opengeni/vaults";
 import { hasLiteralPermission, hasPermission } from "../../access/index";
 import {
+  isOwnVault,
   toVaultItem,
   toVaultItemSummary,
   toVaultSummary,
   vaultItemReferences,
+  vaultWriteAuthority,
   type VaultCallerAuthority,
 } from "./mapping";
+import { matchFieldChanges } from "./field-changes";
 import { vaultErrorCodeForProvider } from "./provider-registry";
 import { noteSecretReferencesSavedSinceItemCreated } from "./saved-references";
 import {
@@ -115,7 +125,9 @@ import {
   archiveProviderVaultItem,
   assertProviderVaultAccepts,
   assertProviderVaultReleases,
+  assertProviderVaultWritable,
   observeProviderItemVersion,
+  refuseHostedOnlyChanges,
   refuseProviderOperation,
   savedNotListedError,
   writeProviderVaultItem,
@@ -123,6 +135,15 @@ import {
   type ProviderWriteDeps,
   type ProviderWriteOutcome,
 } from "./provider-writes";
+import {
+  assertPasskeyStored,
+  confirmProviderPasskey,
+  passkeysToMove,
+  passkeyVaultProvider,
+  raiseProviderSignCount,
+  saveProviderPasskey,
+  type RegisteredPasskey,
+} from "./passkey-writes";
 import {
   chooseSecretCandidate,
   createSecretResolver,
@@ -224,19 +245,97 @@ export interface VaultService {
   ): Promise<SessionSecretsView>;
   // Agent paths (the secret_* tools).
   searchForAgent(principal: SecretPrincipal, input: SecretSearchInput): Promise<SecretSearchOutput>;
-  saveForAgent(principal: SecretPrincipal, input: SecretSaveInput): Promise<SecretSaveOutput>;
-  moveForAgent(principal: SecretPrincipal, input: SecretMoveInput): Promise<SecretMoveOutput>;
+  // `grant` is what the call may do now: with `secrets:personal` alone, only
+  // the acting person's own private logins change. Left out, the caller has
+  // already checked the change itself.
+  saveForAgent(
+    principal: SecretPrincipal,
+    input: SecretSaveInput,
+    grant?: AgentVaultGrant,
+  ): Promise<SecretSaveOutput>;
+  /**
+   * Keeps a passkey an agent's browser registered in the connected vault the
+   * person chose for new secrets. The site already knows the passkey, so a
+   * vault that can't take it is an answer here, never an error. The caller has
+   * it in an Opengeni vault first, and lets go of that copy only on `saved`.
+   */
+  savePasskeyInChosenVault(
+    principal: SecretPrincipal,
+    input: {
+      passkey: RegisteredPasskey;
+      name: string;
+      websites: string[];
+      /** Why this chat's browser couldn't load it from a connected vault. */
+      unusableHere(): Promise<string | null>;
+    },
+  ): Promise<ChosenVaultPasskeyResult>;
+  /**
+   * Makes sure the connected login `itemId` holds this very passkey, with a
+   * count at least as high, so that the caller may let go of a second copy.
+   * Throws when it doesn't, or when that can't be told.
+   */
+  confirmConnectedPasskey(
+    principal: SecretPrincipal,
+    input: { itemId: string; passkey: RegisteredPasskey },
+  ): Promise<void>;
+  moveForAgent(
+    principal: SecretPrincipal,
+    input: SecretMoveInput,
+    grant?: AgentVaultGrant,
+  ): Promise<SecretMoveOutput>;
   /**
    * secret_delete: archive the item. With `erase`, erase for good instead an
    * item this chat created (secret question or secret_save) that nothing
    * else since moved, copied, edited or used.
    */
-  deleteForAgent(principal: SecretPrincipal, input: SecretDeleteInput): Promise<SecretDeleteOutput>;
+  deleteForAgent(
+    principal: SecretPrincipal,
+    input: SecretDeleteInput,
+    grant?: AgentVaultGrant,
+  ): Promise<SecretDeleteOutput>;
   readForAgent(
     principal: SecretPrincipal,
     input: SecretGetInput,
     permissions: readonly string[],
   ): Promise<RevealVaultFieldResponse>;
+}
+
+/** What the calling agent may do now, limited to the person its turn works for. */
+export type AgentVaultGrant = Pick<AccessGrant, "permissions" | "permissionMode">;
+
+export type ChosenVaultPasskeyResult =
+  /** No vault is chosen, or the chosen one can't store passkeys at all. */
+  | { status: "not_chosen" }
+  /** `itemId` is null while the vault's new item is not listed here yet. */
+  | { status: "saved"; itemId: string | null }
+  | { status: "refused"; vaultName: string; reason: string };
+
+/** Why the chosen vault can't be reached from this chat. */
+function chosenVaultOutOfReach(choice: { availableHere: boolean }): string {
+  return choice.availableHere
+    ? "this chat's own list of vaults leaves it out. The person can add it there, or choose another vault for new secrets"
+    : "it isn't available in this workspace. The person can add this workspace under Available in… on the vault's page, from a workspace that has it, or choose another vault for new secrets";
+}
+
+/** The save is refused, never sent to another vault: the person chose where new secrets go. */
+function chosenVaultUnusable(name: string, reason: string, cause?: VaultError): VaultError {
+  return new VaultError(
+    cause?.code ?? "secret_save_forbidden",
+    `New secrets are saved in ${name}, which this person chose, and it can't be used now: ${reason.replace(/\.$/u, "")}. Nothing was saved. If everyone in this workspace may use it, save it with \`saveTo: "workspace"\`. Otherwise try again later, or ask the person before saving somewhere else with \`vault\`.`,
+    cause?.details,
+  );
+}
+
+/** The refusal of an agent's change outside the person's own private logins. */
+function ownLoginsOnly(): VaultError {
+  return new VaultError(
+    "vault_permission_denied",
+    "In this turn you can only save, change, move and delete the private logins of the person it works for (Only me), so nothing was done. Changing anything else needs permission to change secrets in this workspace.",
+  );
+}
+
+function mayChangeEveryReachableVault(grant: AgentVaultGrant | undefined): boolean {
+  return grant === undefined || vaultWriteAuthority(grant).write;
 }
 
 function subjectContext(actor: VaultRequestActor, workspaceId: string): VaultDbContext {
@@ -253,10 +352,7 @@ function principalContext(principal: SecretPrincipal): VaultDbContext {
 }
 
 function authorityOf(actor: VaultRequestActor): VaultCallerAuthority {
-  return {
-    write: hasPermission(actor.grant.permissions, "secrets:write", actor.grant.permissionMode),
-    accountAdmin: actor.accountAdmin,
-  };
+  return { ...vaultWriteAuthority(actor.grant), accountAdmin: actor.accountAdmin };
 }
 
 /** API keys and configured keys are not people. */
@@ -364,20 +460,14 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
   /** Encrypt one field input into the routine's write shape. */
   async function fieldWrite(
     input: FieldSource,
-    existing: VaultItemRow | null,
+    current: VaultFieldRow | undefined,
     type: VaultItemType,
     resolveReference: (raw: string) => Promise<string>,
     generated: string[],
   ): Promise<VaultFieldWrite> {
-    const current = existing?.fields.find(
-      (field) =>
-        (input.fieldId !== undefined && field.id === input.fieldId) ||
-        secretNameKey(field.name) === secretNameKey(input.name),
-    );
-    const name = current?.name ?? input.name;
-    const write: VaultFieldWrite = { name };
+    // With an id, the routine renames the field when the name differs.
+    const write: VaultFieldWrite = { name: input.name };
     if (current) write.fieldId = current.id;
-    if (current && current.name !== input.name) write.newName = input.name;
     if (input.remove) return { ...write, remove: true };
     if (input.restoreVersion !== undefined)
       return { ...write, restoreVersion: input.restoreVersion };
@@ -515,8 +605,8 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       const type = req.type ?? existing?.type ?? "login";
       const fields = await prepareTypedFields(type, req.fields, resolveReference, generated);
       write.fields = [];
-      for (const field of fields) {
-        write.fields.push(await fieldWrite(field, existing, type, resolveReference, generated));
+      for (const { input, current } of matchFieldChanges(fields, existing?.fields ?? [])) {
+        write.fields.push(await fieldWrite(input, current, type, resolveReference, generated));
       }
     }
     return write;
@@ -675,6 +765,9 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
    * untouched, and a confirmed copy whose original could not be archived is
    * reported as saved, so the move is not repeated.
    *
+   * A passkey moves only from an Opengeni vault into a connected one that can
+   * keep passkeys, and is read back from there before the original is archived.
+   *
    * A move out of a connected vault records the provider's version of the
    * original from a fresh listing before anything is copied. A version that
    * differs from the mirrored one (whose field list the copy follows) is
@@ -722,17 +815,38 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
         vaultId: sourceVault.id,
       });
     }
-    if (source.type === "passkey") {
-      // A passkey's sign count and credential stay with the store that created it.
+    const isPasskey = source.type === "passkey";
+    if (isPasskey && input.mode === "copy") {
+      // Two copies would count their sign-ins apart, which sites may refuse.
       throw new VaultError(
-        "provider_unavailable",
-        "passkeys stay in the vault they were created in",
-        {
-          itemId: source.id,
-        },
+        "vault_operation_unsupported",
+        "a passkey can't be copied to a connected vault; move it instead",
+        { itemId: source.id },
       );
     }
-    if (target.source !== "opengeni") {
+    // A login in a password manager can hold passkeys. A copy leaves them on
+    // the original; a move takes them along, or archiving would lose them.
+    const holdsPasskeys = input.mode === "move" && (source.providerPasskeys?.length ?? 0) > 0;
+    // Looked up once, so what allowed the write also checks it afterwards.
+    const passkeyProvider =
+      isPasskey || (holdsPasskeys && source.type === "login" && target.source !== "opengeni")
+        ? await passkeyVaultProvider(input.providerWrites, target)
+        : null;
+    if (isPasskey && !passkeyProvider) {
+      throw new VaultError(
+        "vault_operation_unsupported",
+        `Opengeni can't save passkeys in ${target.name}, so this one stays in ${sourceVault.name}`,
+        { itemId: source.id, vaultId: target.id },
+      );
+    }
+    if (holdsPasskeys && !passkeyProvider) {
+      throw new VaultError(
+        "vault_operation_unsupported",
+        `${source.name} holds a passkey, which Opengeni can't save with it in ${target.name}, so nothing was moved. A copy leaves the passkey on the original.`,
+        { itemId: source.id, vaultId: target.id },
+      );
+    }
+    if (target.source !== "opengeni" && !isPasskey) {
       await assertProviderVaultAccepts(input.providerWrites, target, source);
     }
     if (input.mode === "move" && source.vaultSource !== "opengeni") {
@@ -810,13 +924,37 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
     };
     let created: VaultItemRow | null = null;
     let notListed: Extract<ProviderWriteOutcome, { status: "saved_not_listed" }> | null = null;
+    const passkey = isPasskey ? hostedPasskey(source, fields) : null;
+    let loginPasskeys: ProviderPasskey[] = [];
+    if (holdsPasskeys) {
+      const { providerItemRef } = await getProviderVaultItemRef(deps.db, input.context, {
+        vaultId: sourceVault.id,
+        itemId: source.id,
+      });
+      loginPasskeys = await passkeysToMove(
+        input.providerWrites,
+        sourceVault,
+        source,
+        providerItemRef,
+      );
+    }
+    let savedItemRef: string | null = null;
     if (target.source !== "opengeni") {
       // A failed or unknown target write throws here, before the original is touched.
-      const outcome = await writeProviderVaultItemOutcome(input.providerWrites, {
-        vault: target,
-        existing: null,
-        change,
-      });
+      const outcome = passkey
+        ? await saveProviderPasskey(input.providerWrites, {
+            vault: target,
+            passkey,
+            name,
+            websites: source.websites,
+          })
+        : await writeProviderVaultItemOutcome(input.providerWrites, {
+            vault: target,
+            existing: null,
+            change,
+            passkeys: loginPasskeys,
+          });
+      savedItemRef = outcome.providerItemRef;
       if (outcome.status === "listed") {
         created = await getVaultItem(deps.db, input.context, { itemId: outcome.itemId });
       } else {
@@ -837,7 +975,34 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       });
     }
     if (input.mode === "move") {
+      const movedPasskeys = passkey ? [passkey] : loginPasskeys;
+      let unconfirmed = false;
       try {
+        if (passkeyProvider && savedItemRef) {
+          const itemRef = savedItemRef;
+          unconfirmed = loginPasskeys.length > 0;
+          for (const each of loginPasskeys) {
+            await assertPasskeyStored(input.providerWrites, {
+              vault: target,
+              provider: passkeyProvider,
+              itemRef,
+              passkey: each,
+            });
+          }
+          unconfirmed = false;
+          // A browser may have signed in with the original meanwhile.
+          const now = await getVaultItem(deps.db, input.context, { itemId: source.id });
+          const signCount = Number(now.passkeySignCount ?? 0);
+          for (const each of movedPasskeys) {
+            if (signCount <= each.signCount) continue;
+            await raiseProviderSignCount(input.providerWrites, {
+              vault: target,
+              provider: passkeyProvider,
+              itemRef,
+              passkey: { ...each, signCount },
+            });
+          }
+        }
         if (source.vaultSource !== "opengeni") {
           if (pinned) await assertSourceUnchanged(input.providerWrites, sourceVault, pinned);
           await archiveProviderVaultItem(input.providerWrites, {
@@ -851,9 +1016,11 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
         const changed = isVaultError(error) && error.details?.sourceChanged === true;
         throw new VaultError(
           isVaultError(error) ? error.code : "provider_outcome_unknown",
-          changed
-            ? `Saved ${name} in ${target.name} with the values that were read, but the original in ${sourceVault.name} ${error.message}, so it was kept. Do not move it again: compare the two, then update the copy or archive the original in ${sourceVault.name}.`
-            : `Saved ${name} in ${target.name}, but archiving the original in ${sourceVault.name} did not complete${isVaultError(error) ? ` (${error.message})` : ""}. Do not move it again: check ${sourceVault.name} and archive the original there if it is still listed.`,
+          unconfirmed
+            ? `Saved ${name} in ${target.name}, but could not confirm its passkey there${isVaultError(error) ? ` (${error.message})` : ""}, so the original in ${sourceVault.name} was kept. Before moving it again, archive the copy in ${target.name}.`
+            : changed
+              ? `Saved ${name} in ${target.name} with the values that were read, but the original in ${sourceVault.name} ${error.message}, so it was kept. Do not move it again: compare the two, then update the copy or archive the original in ${sourceVault.name}.`
+              : `Saved ${name} in ${target.name}, but archiving the original in ${sourceVault.name} did not complete${isVaultError(error) ? ` (${error.message})` : ""}. Do not move it again: check ${sourceVault.name} and archive the original there if it is still listed.`,
           {
             saved: true,
             sourceArchived: false,
@@ -1061,6 +1228,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
   async function agentItemByReference(
     principal: SecretPrincipal,
     raw: string,
+    options: { wholeItem?: boolean } = {},
   ): Promise<{
     itemId: string;
     fieldId: string | null;
@@ -1070,7 +1238,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
     actingSubjectId: string | null;
   }> {
     const { reference, candidates, meta } = await agentReferenceCandidates(principal, raw);
-    const outcome = chooseSecretCandidate(reference, candidates, meta);
+    const outcome = chooseSecretCandidate(reference, candidates, meta, options);
     if ("failure" in outcome) throw new SecretReferenceError([outcome.failure], null);
     return {
       itemId: outcome.candidate.itemId,
@@ -1081,10 +1249,36 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
     };
   }
 
+  /**
+   * Refuse an agent's change of an existing item its grant doesn't cover.
+   * `secrets:write` covers every item it reaches; `secrets:personal` covers
+   * the acting person's own vaults and what they saved in the task vault.
+   */
+  async function requireAgentItemChange(
+    principal: SecretPrincipal,
+    grant: AgentVaultGrant | undefined,
+    itemId: string,
+  ): Promise<void> {
+    if (mayChangeEveryReachableVault(grant)) return;
+    const context = principalContext(principal);
+    const item = await getVaultItem(deps.db, context, { itemId });
+    const vault = await getVault(deps.db, context, { vaultId: item.vaultId });
+    if (isOwnVault(vault)) return;
+    if (vault.ownerKind === "task" && item.createdBySubjectId !== null) {
+      const reference = formatSecretReference({ itemId });
+      const { actingSubjectId } = await agentItemByReference(principal, reference, {
+        wholeItem: true,
+      });
+      if (item.createdBySubjectId === actingSubjectId) return;
+    }
+    throw ownLoginsOnly();
+  }
+
   async function agentSaveVault(
     principal: SecretPrincipal,
     input: SecretSaveInput,
-  ): Promise<VaultRow> {
+    canChangeShared: boolean,
+  ): Promise<DefaultVaultRow> {
     const context = principalContext(principal);
     if (input.vault !== undefined) return await agentVault(principal, input.vault);
     const saveTo = input.saveTo ?? "user";
@@ -1104,7 +1298,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       });
     } catch (error) {
       // No acting person: "Only me" falls back to the workspace vault.
-      if (input.saveTo === undefined && error instanceof VaultError) {
+      if (input.saveTo === undefined && canChangeShared && error instanceof VaultError) {
         return await ensureDefaultVault(deps.db, context, {
           workspaceId: principal.workspaceId,
           ownerKind: "workspace",
@@ -1112,6 +1306,36 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       }
       throw error;
     }
+  }
+
+  /**
+   * Where a save without a named vault goes: the connected vault the person
+   * chose for new secrets, else the default vault. An item the default vault
+   * already has stays there, so one name never means two items. A passkey is
+   * saved here first, and put in the chosen vault by `savePasskeyInChosenVault`.
+   */
+  async function saveTarget(
+    context: VaultDbContext,
+    fallback: DefaultVaultRow,
+    input: SecretSaveInput,
+  ): Promise<{ vault: VaultRow; existing: VaultItemRow | null; chosen: boolean }> {
+    const choice = input.type === "passkey" ? null : fallback.newSecretsVault;
+    const existing = await vaultItemNamed(deps.db, context, fallback.id, input.item).catch(
+      (error: unknown) => {
+        // This chat's own list may leave the default vault out; the choice still counts.
+        if (choice && isVaultError(error) && error.code === "vault_not_found") return null;
+        throw error;
+      },
+    );
+    if (existing || !choice) return { vault: fallback, existing, chosen: false };
+    if (!choice.reachable) throw chosenVaultUnusable(choice.name, chosenVaultOutOfReach(choice));
+    const vault = await getVault(deps.db, context, { vaultId: choice.id });
+    if (vault.mode !== "read_write") throw chosenVaultUnusable(vault.name, "it is read-only");
+    return {
+      vault,
+      existing: await vaultItemNamed(deps.db, context, vault.id, input.item),
+      chosen: true,
+    };
   }
 
   return {
@@ -1163,6 +1387,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
         ...(req.name !== undefined ? { name: req.name } : {}),
         ...(req.description !== undefined ? { description: req.description } : {}),
         ...(req.availability !== undefined ? { availability: req.availability } : {}),
+        ...(req.takesNewSecrets !== undefined ? { takesNewSecrets: req.takesNewSecrets } : {}),
         allowOrganization: actor.accountAdmin,
       });
       return toVaultSummary(row, authorityOf(actor));
@@ -1220,6 +1445,8 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       const vault = await getVault(deps.db, context, { vaultId });
       if (vault.source !== "opengeni") {
         if (req.useOnly) refuseUseOnlyInProvider(vault);
+        assertProviderVaultWritable(vault);
+        refuseHostedOnlyChanges(vault, req, null);
         // W5: connected read-write vaults change through their provider.
         const itemId = await writeProviderVaultItem(providerWriteDeps(actor, workspaceId), {
           vault,
@@ -1261,6 +1488,8 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       if (existing.vaultSource !== "opengeni") {
         const vault = await getVault(deps.db, context, { vaultId: existing.vaultId });
         if (useOnly) refuseUseOnlyInProvider(vault);
+        assertProviderVaultWritable(vault);
+        refuseHostedOnlyChanges(vault, changes, existing);
         const updatedId = await writeProviderVaultItem(providerWriteDeps(actor, workspaceId), {
           vault,
           existing: {
@@ -1599,17 +1828,18 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       }
     },
 
-    async saveForAgent(principal, input) {
+    async saveForAgent(principal, input, grant) {
       const context = principalContext(principal);
-      const vault = await agentSaveVault(principal, input);
-      const existingPage = await listVaultItems(deps.db, context, {
-        vaultId: vault.id,
-        q: input.item,
-        limit: VAULT_LIMITS.searchResultsMax,
-      });
-      const existing =
-        existingPage.items.find((item) => secretNameKey(item.name) === secretNameKey(input.item)) ??
-        null;
+      const canChangeShared = mayChangeEveryReachableVault(grant);
+      if (!canChangeShared && input.vault === undefined && input.saveTo === "workspace")
+        throw ownLoginsOnly();
+      const { vault, existing, chosen } = await saveTarget(
+        context,
+        await agentSaveVault(principal, input, canChangeShared),
+        input,
+      );
+      if (!canChangeShared && vault.ownerKind !== "task" && !isOwnVault(vault))
+        throw ownLoginsOnly();
       if (input.mode === "create" && existing) {
         throw new VaultError(
           "vault_item_name_conflict",
@@ -1622,6 +1852,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
           `${vault.name} has no item named ${input.item}`,
         );
       }
+      if (existing) await requireAgentItemChange(principal, grant, existing.id);
       const fullExisting = existing
         ? await getVaultItem(deps.db, context, { itemId: existing.id })
         : null;
@@ -1660,7 +1891,11 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
             },
             generated,
           },
-        );
+        ).catch((error: unknown) => {
+          if (!chosen || !isVaultError(error) || !CHOSEN_VAULT_UNUSABLE.has(error.code))
+            throw error;
+          throw chosenVaultUnusable(vault.name, error.message, error);
+        });
         const saved = await getVaultItem(deps.db, context, { itemId });
         return {
           item: toVaultItemSummary(saved, key()),
@@ -1691,10 +1926,77 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       return { item: summary, references: vaultItemReferences(row), generatedFields: generated };
     },
 
-    async moveForAgent(principal, input) {
+    async savePasskeyInChosenVault(principal, input) {
       const context = principalContext(principal);
-      const target = await agentItemByReference(principal, input.reference);
+      let choice: DefaultVaultRow["newSecretsVault"];
+      try {
+        const own = await ensureDefaultVault(deps.db, context, {
+          workspaceId: principal.workspaceId,
+          ownerKind: "user",
+        });
+        choice = own.newSecretsVault;
+      } catch (error) {
+        // No acting person has chosen anything.
+        if (isVaultError(error)) return { status: "not_chosen" };
+        throw error;
+      }
+      if (!choice) return { status: "not_chosen" };
+      const refused = (reason: string) => ({
+        status: "refused" as const,
+        vaultName: choice.name,
+        reason: reason.replace(/\.$/u, ""),
+      });
+      if (!choice.reachable) return refused(chosenVaultOutOfReach(choice));
+      try {
+        const vault = await getVault(deps.db, context, { vaultId: choice.id });
+        const providerWrites: ProviderWriteDeps = {
+          db: deps.db,
+          context,
+          providers: deps.providers ?? EMPTY_VAULT_PROVIDER_REGISTRY,
+          encryptionKey: deps.encryptionKey,
+          resolveReference: (raw) => resolveTextReference(principal, raw, "browser_passkey"),
+        };
+        if (!(await passkeyVaultProvider(providerWrites, vault))) return { status: "not_chosen" };
+        const reason = await input.unusableHere();
+        if (reason) return refused(reason);
+        const saved = await saveProviderPasskey(providerWrites, {
+          vault,
+          passkey: input.passkey,
+          name: input.name,
+          websites: input.websites,
+        });
+        return { status: "saved", itemId: saved.status === "listed" ? saved.itemId : null };
+      } catch (error) {
+        return refused(isVaultError(error) ? error.message : "saving the passkey there failed");
+      }
+    },
+
+    async confirmConnectedPasskey(principal, { itemId, passkey }) {
+      const context = principalContext(principal);
+      const { vaultId } = await getVaultItem(deps.db, context, { itemId });
+      const vault = await getVault(deps.db, context, { vaultId });
+      const { providerItemRef } = await getProviderVaultItemRef(deps.db, context, {
+        vaultId,
+        itemId,
+      });
+      await confirmProviderPasskey(
+        {
+          db: deps.db,
+          context,
+          providers: deps.providers ?? EMPTY_VAULT_PROVIDER_REGISTRY,
+          encryptionKey: deps.encryptionKey,
+          resolveReference: (raw) => resolveTextReference(principal, raw, "browser_passkey"),
+        },
+        { vault, itemRef: providerItemRef, passkey },
+      );
+    },
+
+    async moveForAgent(principal, input, grant) {
+      const context = principalContext(principal);
+      const target = await agentItemByReference(principal, input.reference, { wholeItem: true });
       const vault = await agentVault(principal, input.toVault);
+      if (!mayChangeEveryReachableVault(grant) && !isOwnVault(vault)) throw ownLoginsOnly();
+      await requireAgentItemChange(principal, grant, target.itemId);
       const visibility = await moveVisibility(
         context,
         target.itemId,
@@ -1733,13 +2035,13 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       return { item: toVaultItemSummary(row, key()), references: vaultItemReferences(row) };
     },
 
-    async deleteForAgent(principal, input) {
+    async deleteForAgent(principal, input, grant) {
       const context = principalContext(principal);
       const { reference, candidates, meta } = await agentReferenceCandidates(
         principal,
         input.reference,
       );
-      const outcome = chooseSecretCandidate(reference, candidates, meta);
+      const outcome = chooseSecretCandidate(reference, candidates, meta, { wholeItem: true });
       if ("failure" in outcome) {
         // Erase asked for an item this chat created and archived already: say
         // so, instead of not found. Archiving an archived item changes
@@ -1760,6 +2062,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
         throw new SecretReferenceError([outcome.failure], null);
       }
       const target = outcome.candidate;
+      await requireAgentItemChange(principal, grant, target.itemId);
       const current = await getVaultItem(deps.db, context, { itemId: target.itemId });
       if (current.vaultSource !== "opengeni") {
         const vault = await getVault(deps.db, context, { vaultId: current.vaultId });
@@ -1858,6 +2161,32 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       });
       return await revealFromCiphertext(read);
     },
+  };
+}
+
+/** A hosted passkey item as a password manager takes it. */
+function hostedPasskey(item: VaultItemRow, fields: readonly FieldSource[]): RegisteredPasskey {
+  const value = (name: (typeof PASSKEY_FIELD_NAMES)[number]) =>
+    fields.find((field) => secretNameKey(field.name) === secretNameKey(name))?.value || null;
+  const rpId = value("rpId");
+  const credentialId = value("credentialId");
+  const privateKey = value("privateKey");
+  if (!rpId || !credentialId || !privateKey) {
+    throw new VaultError("vault_field_not_found", `${item.name} lacks a part of its passkey`, {
+      itemId: item.id,
+    });
+  }
+  const userName = value("userName");
+  return {
+    rpId,
+    credentialId,
+    privateKey,
+    userHandle: value("userHandle"),
+    userName,
+    userDisplayName: userName,
+    signCount: Number(item.passkeySignCount ?? 0),
+    backupEligibility: value("backupEligibility") === "true",
+    backupState: value("backupState") === "true",
   };
 }
 

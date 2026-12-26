@@ -5,6 +5,7 @@ import { rawRows, withWorkspaceRls, type Database } from "./database";
 import { jsonbNodeCountSql, jsonbPropertyCountSql } from "./jsonb-shape-counts";
 import { fromPostgresLosslessJson } from "./lossless-json";
 import * as schema from "./schema";
+import type { HistoryImageNote } from "./session-image-notes";
 import type { PasteProjection } from "./session-paste-projection";
 
 /**
@@ -146,6 +147,8 @@ export type ActiveSessionHistoryRow = {
   id: string;
   /** Separate from the canonical item; null on pre-pin attachment rows. */
   pastedTextProjection?: PasteProjection | null;
+  /** This tool result's images are sent as a note (`session_history_items.image_note`). */
+  imageNote?: HistoryImageNote | null;
   position: number;
   /** The turn that wrote this row; null for rows a compaction rewrote without one. */
   turnId: string | null;
@@ -198,10 +201,11 @@ export type ActiveSessionHistoryReadOptions = {
 };
 
 /** Same item as `clearedContextMarkerItem()`, the neutral row a context clear inserts. */
+const CLEARED_CONTEXT_MARKER_CONTENT = "[context cleared]";
 const CLEARED_CONTEXT_MARKER_JSON = JSON.stringify({
   type: "message",
   role: "user",
-  content: "[context cleared]",
+  content: CLEARED_CONTEXT_MARKER_CONTENT,
 });
 
 /**
@@ -258,13 +262,25 @@ async function resolveStoredTranscriptBounds(
   const [clear] = await rawRows<{ position: string | null }>(
     scopedDb,
     sql`
-      select max(marker.position)::text as position
+      select marker.position::text as position
       from session_history_items marker
       where marker.workspace_id = ${workspaceId}
         and marker.session_id = ${sessionId}
         and marker.turn_id is null
-        and marker.item = ${CLEARED_CONTEXT_MARKER_JSON}::jsonb
+        -- A tool exchange is never a clear: skipped before its JSON is read.
+        and marker.tool_call_id is null
+        -- Equal as JSON values, whatever the stored text's whitespace, key
+        -- order or escapes. Top-level json ->> reads the same value as
+        -- jsonb ->> (the last of duplicate keys), so a row whose content is
+        -- not the marker's can never be equal and is not decoded to jsonb.
+        and case when marker.item_ordered ->> 'content' = ${CLEARED_CONTEXT_MARKER_CONTENT}
+          then marker.item_ordered::jsonb = ${CLEARED_CONTEXT_MARKER_JSON}::jsonb
+          else false end
         and not ${compactionRowFilter("marker", compactionRows)}
+      -- Newest first along the position index: the walk stops at the latest
+      -- clear instead of testing every older row.
+      order by marker.position desc
+      limit 1
     `,
   );
   return { clearPosition: clear?.position ?? null, compactionRows };
@@ -567,9 +583,10 @@ export async function readActiveSessionHistory(
                  least(coalesce(sum(properties), 0), ${limits.jsonProperties + 1})::text
                    as properties
           from (
-            select ${jsonbNodeCountSql(sql`history.item`)} as nodes,
-                   ${jsonbPropertyCountSql(sql`history.item`)} as properties
+            select ${jsonbNodeCountSql(sql`decoded.item`)} as nodes,
+                   ${jsonbPropertyCountSql(sql`decoded.item`)} as properties
             from session_history_items history
+            cross join lateral (select history.item_ordered::jsonb as item offset 0) decoded
             where history.workspace_id = ${workspaceId}
               and history.session_id = ${sessionId}
               and ${historyRowsFilter("history", rowsMode)}
@@ -665,10 +682,11 @@ async function measureActiveHistoryRows(
             'g'
           )
         )::text as elided_bytes,
-        ${jsonbNodeCountSql(sql`history.item`)}::text as nodes,
-        ${jsonbPropertyCountSql(sql`history.item`)}::text as properties,
-        coalesce(history.item->>'type' = 'message', false) as message
+        ${jsonbNodeCountSql(sql`decoded.item`)}::text as nodes,
+        ${jsonbPropertyCountSql(sql`decoded.item`)}::text as properties,
+        coalesce(decoded.item->>'type' = 'message', false) as message
       from session_history_items history
+      cross join lateral (select history.item_ordered::jsonb as item offset 0) decoded
       where history.workspace_id = ${workspaceId}
         and history.session_id = ${sessionId}
         and ${historyRowsFilter("history", rowsMode)}
@@ -718,6 +736,7 @@ async function pageActiveHistory(
     const page: Array<{
       id: string;
       pastedTextProjection: PasteProjection | null;
+      imageNote: HistoryImageNote | null;
       position: number;
       turnId: string | null;
       item: Record<string, unknown>;
@@ -729,6 +748,7 @@ async function pageActiveHistory(
       .select({
         id: history.id,
         pastedTextProjection: history.pastedTextProjection,
+        imageNote: history.imageNote,
         position: history.position,
         turnId: history.turnId,
         item,
@@ -749,11 +769,18 @@ async function pageActiveHistory(
       )
       .orderBy(history.position)
       .limit(pageSize);
-    for (const { itemCodecVersion, elided: rowElided, pastedTextProjection, ...row } of page) {
+    for (const {
+      itemCodecVersion,
+      elided: rowElided,
+      pastedTextProjection,
+      imageNote,
+      ...row
+    } of page) {
       const decoded = fromPostgresLosslessJson(row.item, itemCodecVersion);
       rows.push({
         ...row,
         ...(Array.isArray(decoded[MODEL_ATTACHMENT_REFS_FIELD]) ? { pastedTextProjection } : {}),
+        ...(imageNote ? { imageNote } : {}),
         item: rowElided
           ? (restoreElidedInlinePayloads(decoded) as Record<string, unknown>)
           : decoded,

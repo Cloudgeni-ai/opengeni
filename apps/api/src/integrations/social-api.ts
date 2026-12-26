@@ -6,8 +6,10 @@ import { OAUTH_MAX_RESPONSE_BYTES, pinnedFetch, readResponseJsonBounded } from "
 import {
   freshSocialAccessToken,
   markNeedsReauth,
+  socialConnectionChangedMessage,
   SOCIAL_TIMEOUT_MS,
   SOCIAL_USER_AGENT,
+  type SocialAccess,
   type SocialCredentialBundle,
   type SocialProviderFetch,
 } from "./social-oauth";
@@ -33,6 +35,8 @@ type SocialApiDeps = {
   observability?: Observability | undefined;
   // Test-only provider seam; production leaves it unset and uses pinnedFetch.
   providerFetch?: SocialProviderFetch | undefined;
+  /** See `McpServerOptions.onAccountUse`. */
+  onAccountUse?: ((account: string) => void) | undefined;
 };
 
 type ConnectionRef = { workspaceId: string; connectionId: string; subjectId?: string | null };
@@ -55,7 +59,8 @@ export async function socialSearchLive(
   ref: ConnectionRef,
   input: { query: string; limit?: number | undefined; subreddit?: string | undefined },
 ): Promise<{ connection: SocialConnection; posts: SocialLivePost[] }> {
-  const { connection, bundle } = await freshSocialAccessToken(deps, ref);
+  const access = await freshSocialAccessToken(deps, ref);
+  const { connection, bundle } = access;
   const limit = boundedLiveLimit(input.limit);
   if (bundle.provider === "x") {
     // X recent search requires max_results in [10, 100].
@@ -65,7 +70,7 @@ export async function socialSearchLive(
     url.searchParams.set("tweet.fields", "created_at,public_metrics,author_id,conversation_id");
     url.searchParams.set("expansions", "author_id");
     url.searchParams.set("user.fields", "username");
-    const payload = await socialApiGet(deps, ref, bundle, url);
+    const payload = await socialApiGet(deps, ref, access, url);
     return { connection, posts: mapXTweets(payload).slice(0, limit) };
   }
   const base = input.subreddit
@@ -79,7 +84,7 @@ export async function socialSearchLive(
   if (input.subreddit) {
     url.searchParams.set("restrict_sr", "1");
   }
-  const payload = await socialApiGet(deps, ref, bundle, url);
+  const payload = await socialApiGet(deps, ref, access, url);
   return { connection, posts: mapRedditListing(payload).slice(0, limit) };
 }
 
@@ -88,7 +93,8 @@ export async function socialMentionsLive(
   ref: ConnectionRef,
   input: { limit?: number | undefined; sinceId?: string | undefined },
 ): Promise<{ connection: SocialConnection; posts: SocialLivePost[] }> {
-  const { connection, bundle } = await freshSocialAccessToken(deps, ref);
+  const access = await freshSocialAccessToken(deps, ref);
+  const { connection, bundle } = access;
   const limit = boundedLiveLimit(input.limit);
   if (bundle.provider === "x") {
     if (!connection.externalAccountId) {
@@ -106,7 +112,7 @@ export async function socialMentionsLive(
     if (input.sinceId) {
       url.searchParams.set("since_id", input.sinceId);
     }
-    const payload = await socialApiGet(deps, ref, bundle, url);
+    const payload = await socialApiGet(deps, ref, access, url);
     return { connection, posts: mapXTweets(payload).slice(0, limit) };
   }
   // Reddit surfaces username mentions and comment replies in the inbox.
@@ -118,7 +124,7 @@ export async function socialMentionsLive(
     // newer than the anchor, matching X's since_id semantics.
     url.searchParams.set("before", input.sinceId);
   }
-  const payload = await socialApiGet(deps, ref, bundle, url);
+  const payload = await socialApiGet(deps, ref, access, url);
   return { connection, posts: mapRedditListing(payload).slice(0, limit) };
 }
 
@@ -127,7 +133,8 @@ export async function socialThreadLive(
   ref: ConnectionRef,
   input: { id: string; limit?: number | undefined },
 ): Promise<{ connection: SocialConnection; posts: SocialLivePost[] }> {
-  const { connection, bundle } = await freshSocialAccessToken(deps, ref);
+  const access = await freshSocialAccessToken(deps, ref);
+  const { connection, bundle } = access;
   const limit = boundedLiveLimit(input.limit);
   if (bundle.provider === "x") {
     const url = new URL("https://api.x.com/2/tweets/search/recent");
@@ -136,7 +143,7 @@ export async function socialThreadLive(
     url.searchParams.set("tweet.fields", "created_at,public_metrics,author_id,conversation_id");
     url.searchParams.set("expansions", "author_id");
     url.searchParams.set("user.fields", "username");
-    const payload = await socialApiGet(deps, ref, bundle, url);
+    const payload = await socialApiGet(deps, ref, access, url);
     return { connection, posts: mapXTweets(payload).slice(0, limit) };
   }
   const article = redditArticleId(input.id);
@@ -144,7 +151,7 @@ export async function socialThreadLive(
   url.searchParams.set("limit", String(limit));
   url.searchParams.set("depth", "2");
   url.searchParams.set("raw_json", "1");
-  const payload = await socialApiGet(deps, ref, bundle, url);
+  const payload = await socialApiGet(deps, ref, access, url);
   return { connection, posts: mapRedditThread(payload).slice(0, limit + 1) };
 }
 
@@ -153,7 +160,8 @@ export async function socialOwnPostsLive(
   ref: ConnectionRef,
   input: { limit?: number | undefined },
 ): Promise<{ connection: SocialConnection; posts: SocialLivePost[] }> {
-  const { connection, bundle } = await freshSocialAccessToken(deps, ref);
+  const access = await freshSocialAccessToken(deps, ref);
+  const { connection, bundle } = access;
   const limit = boundedLiveLimit(input.limit);
   if (bundle.provider === "x") {
     if (!connection.externalAccountId) {
@@ -166,7 +174,7 @@ export async function socialOwnPostsLive(
     );
     url.searchParams.set("max_results", String(Math.max(5, limit)));
     url.searchParams.set("tweet.fields", "created_at,public_metrics,author_id,conversation_id");
-    const payload = await socialApiGet(deps, ref, bundle, url);
+    const payload = await socialApiGet(deps, ref, access, url);
     return { connection, posts: mapXTweets(payload, connection.accountHandle).slice(0, limit) };
   }
   const url = new URL(
@@ -174,7 +182,7 @@ export async function socialOwnPostsLive(
   );
   url.searchParams.set("limit", String(limit));
   url.searchParams.set("raw_json", "1");
-  const payload = await socialApiGet(deps, ref, bundle, url);
+  const payload = await socialApiGet(deps, ref, access, url);
   return { connection, posts: mapRedditListing(payload).slice(0, limit) };
 }
 
@@ -183,12 +191,13 @@ export async function socialPostReply(
   ref: ConnectionRef,
   input: { inReplyToId: string; text: string },
 ): Promise<{ connection: SocialConnection; postedId: string | null; url: string | null }> {
-  const { connection, bundle } = await freshSocialAccessToken(deps, ref);
+  const access = await freshSocialAccessToken(deps, ref);
+  const { connection, bundle } = access;
   if (bundle.provider === "x") {
     const payload = await socialApiSend(
       deps,
       ref,
-      bundle,
+      access,
       new URL("https://api.x.com/2/tweets"),
       {
         "content-type": "application/json",
@@ -217,7 +226,7 @@ export async function socialPostReply(
   const payload = await socialApiSend(
     deps,
     ref,
-    bundle,
+    access,
     new URL("https://oauth.reddit.com/api/comment"),
     { "content-type": "application/x-www-form-urlencoded" },
     body,
@@ -276,25 +285,25 @@ export function redditUrl(path: string): string | null {
 async function socialApiGet(
   deps: SocialApiDeps,
   ref: ConnectionRef,
-  bundle: SocialCredentialBundle,
+  access: SocialAccess,
   url: URL,
 ): Promise<Record<string, unknown>> {
-  return await socialApiRequest(deps, ref, bundle, url, {
-    headers: socialApiHeaders(bundle),
+  return await socialApiRequest(deps, ref, access, url, {
+    headers: socialApiHeaders(access.bundle),
   });
 }
 
 async function socialApiSend(
   deps: SocialApiDeps,
   ref: ConnectionRef,
-  bundle: SocialCredentialBundle,
+  access: SocialAccess,
   url: URL,
   headers: Record<string, string>,
   body: BodyInit,
 ): Promise<Record<string, unknown>> {
-  return await socialApiRequest(deps, ref, bundle, url, {
+  return await socialApiRequest(deps, ref, access, url, {
     method: "POST",
-    headers: { ...socialApiHeaders(bundle), ...headers },
+    headers: { ...socialApiHeaders(access.bundle), ...headers },
     body,
   });
 }
@@ -310,10 +319,11 @@ function socialApiHeaders(bundle: SocialCredentialBundle): Record<string, string
 async function socialApiRequest(
   deps: SocialApiDeps,
   ref: ConnectionRef,
-  bundle: SocialCredentialBundle,
+  access: SocialAccess,
   url: URL,
   init: RequestInit,
 ): Promise<Record<string, unknown>> {
+  const { bundle } = access;
   const requestInit = { ...init, signal: AbortSignal.timeout(SOCIAL_TIMEOUT_MS) };
   const label = `social ${bundle.provider} API`;
   const response = deps.providerFetch
@@ -324,9 +334,20 @@ async function socialApiRequest(
       });
   if (response.status === 401) {
     await response.body?.cancel().catch(() => undefined);
+    // The provider could not refresh this token a moment ago, so its refusal
+    // says nothing about the refresh token. The next call refreshes first, and
+    // a rejected refresh asks for a sign-in.
+    if (access.refreshPending) {
+      throw new Error(
+        `${bundle.provider} API no longer accepts the current access token (HTTP 401), and it could not be refreshed right now; try again later`,
+      );
+    }
     // A 401 after freshSocialAccessToken means the access token the provider
     // just vouched for is no longer honored — the grant itself is gone.
-    await markNeedsReauth(deps, ref);
+    // A reconnect, renewal or disconnect that finished meanwhile stays as it is.
+    if (!(await markNeedsReauth(deps, ref, access.credentialEncrypted))) {
+      throw new Error(socialConnectionChangedMessage(ref.connectionId));
+    }
     deps.observability?.warn("social connection marked needs_reauth after provider 401", {
       "opengeni.social.provider": bundle.provider,
       "opengeni.social.connection_id": ref.connectionId,

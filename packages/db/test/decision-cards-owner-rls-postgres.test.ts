@@ -2,16 +2,19 @@
 // with FORCE RLS: the tables' owner runs the migration and queues phone
 // alerts without superuser or BYPASSRLS, and still sees no private chat's card.
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import type { DecisionCardRequestKind, SessionEventType } from "@opengeni/contracts";
 import {
   acquireOwnerMigratedTestDatabase,
   type OwnerMigratedTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { sql } from "drizzle-orm";
 import {
+  appendSessionEvents,
   claimNativePushDeliveries,
   createDb,
   type DbClient,
   registerNativePushDevice,
+  setStackRequestPriorityInTransaction,
   updateDecisionCardPlace,
   withWorkspaceSubjectRls,
 } from "../src";
@@ -97,7 +100,7 @@ describe("row security also binds the tables' owner", () => {
   test("a private chat's card, answer and alert are its owner's alone", async () => {
     const { scope, ada, bea, chat, post, settle } = await decisionCardFixture(app.db, owned!.admin);
     const session = await chat("user_private");
-    await post(session.id, "waiting");
+    await post(session.id, "waiting", { priority: 4 });
     const answered = await post(session.id, "answered");
     await settle(answered.cardId);
     for (const { db } of [app, owner]) {
@@ -124,6 +127,95 @@ describe("row security also binds the tables' owner", () => {
   });
 });
 
+describe("a priority chosen for a request", () => {
+  test("ends with the request, so the next one of the same name starts afresh", async () => {
+    const { scope, ada, chat } = await decisionCardFixture(app.db, owned!.admin);
+    await owned!.admin`insert into opengeni_private.inbox_settings
+      (account_id, subject_id, paused_goals) values (${scope.accountId}, ${ada}, true)`;
+    for (const visibility of ["workspace_shared", "user_private"] as const) {
+      const { id: sessionId } = await chat(visibility);
+      const happens = async (type: SessionEventType, payload: Record<string, unknown> = {}) =>
+        void (await appendSessionEvents(app.db, scope.workspaceId, sessionId, [{ type, payload }]));
+      const choose = async (kind: DecisionCardRequestKind, sourceKey: string) => {
+        for (const subjectId of [null, ada]) {
+          await withWorkspaceSubjectRls(app.db, scope.workspaceId, ada, (tx) =>
+            setStackRequestPriorityInTransaction(
+              tx,
+              { ...scope, sessionId, kind, sourceKey },
+              { subjectId, priority: 1, byPerson: subjectId !== null, reason: null },
+            ),
+          );
+        }
+      };
+      const chosen = async () =>
+        (
+          await owned!.admin<{ key: string }[]>`
+            select distinct source_key as key from decision_request_priorities
+            where session_id = ${sessionId} order by 1`
+        ).map((row) => row.key);
+      const pause = { actor: "agent", rationale: "Which font?" };
+      const access = {
+        key: "connection-card:1",
+        title: "Connect Gmail",
+        body: "",
+        urgency: "normal",
+      };
+
+      await happens("goal.paused", pause);
+      await happens("session.requiresAction", { approvals: [{ id: "call_0", name: "send" }] });
+      await happens("session.notification.posted", access);
+      await choose("goal_paused", "goal");
+      await choose("approval", "call_0");
+      await choose("access", access.key);
+      expect(await chosen()).toEqual(["call_0", access.key, "goal"]);
+
+      await happens("user.approvalDecision", { approvalId: "call_0", decision: "approve" });
+      expect(await chosen()).toEqual([access.key, "goal"]);
+      await happens("goal.resumed");
+      await happens("goal.paused", pause);
+      expect(await chosen()).toEqual([access.key]);
+
+      // A new turn takes the card back and posts it again: it is the same request.
+      await happens("turn.started");
+      await happens("session.notification.posted", access);
+      expect(await chosen()).toEqual([access.key]);
+      await happens("session.notification.withdrawn", { key: access.key });
+      expect(await chosen()).toEqual([]);
+    }
+  });
+});
+
+test("the idle archive leaves a chat alone while a card in it waits, a private one too", async () => {
+  const { scope, chat, post, settle } = await decisionCardFixture(app.db, owned!.admin);
+  const [asks, quiet] = [await chat("user_private"), await chat("user_private")];
+  const { cardId } = await post(asks.id, "Ship 2.4 now?");
+  await owned!.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update sessions set created_at = now() - interval '40 days', status = 'idle'
+      where workspace_id = ${scope.workspaceId}`;
+    await tx`update session_turns set created_at = now() - interval '40 days',
+        updated_at = now() - interval '40 days', status = 'completed'
+      where workspace_id = ${scope.workspaceId}`;
+  });
+  const candidates = async () => {
+    const listed = await rawRows<{ session_id: string }>(
+      app.db,
+      sql`select session_id from opengeni_private.session_archive_candidates(3600, 100)
+        where workspace_id = ${scope.workspaceId}`,
+    );
+    // The archiver checks each chat once more under its lock.
+    const [again] = await rawRows<{ listed: boolean }>(
+      app.db,
+      sql`select exists (
+        select 1 from opengeni_private.session_archive_candidates(3600, 1, ${asks.id})) as listed`,
+    );
+    return { all: new Set(listed.map((row) => row.session_id)), asks: again!.listed };
+  };
+  expect(await candidates()).toEqual({ all: new Set([quiet.id]), asks: false });
+  await settle(cardId);
+  expect(await candidates()).toEqual({ all: new Set([quiet.id, asks.id]), asks: true });
+});
+
 const SYNC = "opengeni_private.sync_decision_card_pushes_v1(uuid)";
 
 describe("the phone alert", () => {
@@ -131,7 +223,7 @@ describe("the phone alert", () => {
     const ada = await signedInOnPhone();
     const { chat, post } = await decisionCardFixture(app.db, owned!.admin, { ada });
     const session = await chat();
-    const { cardId, alerted } = await post(session.id, "Ship 2.4 now?");
+    const { cardId, alerted } = await post(session.id, "Ship 2.4 now?", { priority: 4 });
     expect(alerted).toEqual([]);
     expect(await pushes(cardId)).toEqual([]);
     await owned!.admin.unsafe(`grant execute on function ${SYNC} to opengeni_app`);
@@ -141,7 +233,7 @@ describe("the phone alert", () => {
     const ada = await signedInOnPhone();
     const { scope, bea, chat, post } = await decisionCardFixture(app.db, owned!.admin, { ada });
     const session = await chat("user_private");
-    const { cardId } = await post(session.id, "private");
+    const { cardId } = await post(session.id, "private", { priority: 4 });
     await withWorkspaceSubjectRls(app.db, scope.workspaceId, bea, (tx) =>
       rawRows(tx, sql`select opengeni_private.sync_decision_card_pushes_v1(${cardId}::uuid)`),
     );
@@ -152,7 +244,7 @@ describe("the phone alert", () => {
     const ada = await signedInOnPhone();
     const { chat, post } = await decisionCardFixture(app.db, owned!.admin, { ada });
     const session = await chat("user_private");
-    const { cardId } = await post(session.id, "Ship 2.4 now?");
+    const { cardId } = await post(session.id, "Ship 2.4 now?", { priority: 4 });
     expect(await pushes(cardId)).toEqual([
       expect.objectContaining({
         rule: "needs_input",
@@ -170,12 +262,11 @@ describe("the phone alert", () => {
     const ada = await signedInOnPhone();
     const { scope, bea, chat, post } = await decisionCardFixture(app.db, owned!.admin, { ada });
     const session = await chat();
-    const asksBoth = await post(session.id, "both", { deciders: [ada, bea] });
+    const asksBoth = await post(session.id, "both", { deciders: [ada, bea], priority: 4 });
     // Bea has no phone set up.
     expect(asksBoth).toMatchObject({ alerted: [ada] });
-    expect(new Set(asksBoth.first)).toEqual(new Set([ada, bea]));
-    // Below the first card it alerts nobody.
-    expect((await post(session.id, "below")).alerted).toEqual([]);
+    // One that can wait alerts nobody.
+    expect((await post(session.id, "waits", { priority: 3 })).alerted).toEqual([]);
     // One that returns later isn't on its way now.
     await updateDecisionCardPlace(app.db, {
       ...scope,
@@ -195,7 +286,7 @@ describe("the phone alert", () => {
     const ada = await signedInOnPhone();
     const { chat, post } = await decisionCardFixture(app.db, owned!.admin, { ada });
     const session = await chat();
-    const { cardId, revision } = await post(session.id, "Ship 2.3 now?");
+    const { cardId, revision } = await post(session.id, "Ship 2.3 now?", { priority: 4 });
     const corrected = await post(session.id, "Ship 2.3 now?", {
       cardId,
       replaces: revision,
@@ -216,7 +307,7 @@ describe("the phone alert", () => {
     const ada = await signedInOnPhone();
     const { bea, chat, post } = await decisionCardFixture(app.db, owned!.admin, { ada });
     const session = await chat();
-    const { cardId, revision } = await post(session.id, "Who decides?");
+    const { cardId, revision } = await post(session.id, "Who decides?", { priority: 4 });
     await post(session.id, "Who decides?", { cardId, replaces: revision, deciders: [bea] });
     expect(await pushes(cardId)).toEqual([]);
   });
@@ -227,10 +318,13 @@ describe("the phone alert", () => {
       ada,
     });
     const session = await chat();
-    const answered = await post(session.id, "answered");
+    const answered = await post(session.id, "answered", { priority: 4 });
     await settle(answered.cardId);
     expect(await pushes(answered.cardId)).toEqual([]);
-    const away = await post(session.id, "away", { draft: decisionCardDraft("away") });
+    const away = await post(session.id, "away", {
+      draft: decisionCardDraft("away"),
+      priority: 4,
+    });
     await updateDecisionCardPlace(db, {
       ...scope,
       cardId: away.cardId,

@@ -41,6 +41,7 @@ fn host(id: u64, name: &str, state: HostState) -> Known {
             disk_free_mib: 90_000,
             disk_available_mib: Some(95_000),
             disk_reclaimable_mib: 4_000,
+            disk_from_checkpoints_mib: 700,
             ready: Vec::new(),
             awake: 2,
             sandboxes: 5,
@@ -124,6 +125,19 @@ fn the_leader_reports_paused_sandboxes_holding_commands() {
         ),
         Some(8_192.0 * 1_048_576.0)
     );
+}
+
+/// What ending checkpoints would free shows apart from what is reclaimable.
+#[test]
+fn a_host_tells_what_its_checkpoints_would_free() {
+    let metrics = Metrics::default();
+    metrics.leads(true);
+    let text = metrics.render(&[host(1, "hosts-a", HostState::Live)]);
+    let from_checkpoints = value(
+        &text,
+        "compute_fleet_host_disk_from_checkpoints_bytes{host_name=\"hosts-a\"}",
+    );
+    assert_eq!(from_checkpoints, Some(700.0 * 1_048_576.0));
 }
 
 #[test]

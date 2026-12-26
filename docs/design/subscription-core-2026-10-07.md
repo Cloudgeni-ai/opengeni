@@ -549,10 +549,57 @@ caller already held in the same transaction (for example an earlier v1 Claude
 authorization for the same owner). It inserts with `ON CONFLICT DO NOTHING`
 and limits every cleanup to the rows it inserted itself.
 
-##### Codex credential refresh seam
+##### Credential refresh: one lease, no transaction during the provider call
+
+Since migration 2162 every subscription refresh (chat turn, operation, usage
+read, administered connection, Codex Apps) runs in three steps
+(`packages/db/src/subscription-core/refresh-lease.ts`, on the runner
+`packages/db/src/refresh-lease.ts` that integration connections share):
+
+1. **Claim**, in one short transaction. The path's own begin routine takes
+   the advisory key `subscription-refresh:<connection id>`, checks access
+   exactly as described below, and turns it into a lease on the connection's
+   row: an owner, a generation that only grows, and an expiry 60 seconds away.
+   The holder renews it every 5 seconds until it is done.
+2. **Ask the provider** outside any transaction, for at most 30 seconds.
+3. **Store** the answer in a second transaction, which needs only the lease:
+   `persist_subscription_core_refresh_with_plan` or
+   `fail_subscription_core_connection_refresh`, called with the lease in
+   `opengeni.subscription_refresh_settle`. Access that ended meanwhile does
+   not cost the connection its new token.
+
+The rules:
+
+- A request whose access token still works uses that token at once: while
+  somebody else refreshes, during the pause after a failed attempt, and while
+  the refresh it started itself runs in the background
+  (`subscription-core/background-refresh.ts`). Only an expired token or a
+  forced refresh waits. A shutdown waits for background refreshes.
+- A process that died is replaced within 60 seconds.
+- Every provider request checks the lease's deadline right before it is sent.
+- Only the holder of the current lease sends the refresh token. Others poll
+  without holding a database connection, and fail along with an attempt that
+  fails, so an outage never makes a queue ask one after another.
+- No answer, an unreadable one, or a holder that died: nobody has a successor
+  of the token, so the next use sends the same one again, after a pause of 1,
+  2, 4 and then 8 seconds. Only the provider's refusal asks for a new sign-in.
+- A holder that lost its lease can store nothing. An answer whose storing
+  failed is stored again until 5 seconds before the lease ends: for up to 55
+  seconds, at least 25.
+- Any new credential clears the lease (the refresh-generation trigger).
+- A release that predates leases refreshes in one transaction under the
+  advisory key. Its begin routines wait for a live lease; its organization
+  administrator read, which reads the row directly, is refused with
+  `lock_not_available` by the policy `subscription_connections_refresh_lease`.
+  Drop that policy, its setting `opengeni.subscription_refresh_lease_v1` and
+  the waiting in the begin routines once no supported release takes the key
+  through a provider call.
+
+The rest of this section describes the authorization the claim still makes,
+and the one-transaction form the previous release uses.
 
 Codex OAuth refresh tokens rotate: once the provider accepts the old refresh
-token, only the returned token is valid. Refresh is therefore split into two
+token, only the returned token is valid. Refresh was therefore split into two
 calls inside one transaction around the provider request.
 
 1. `begin_subscription_codex_refresh` authorizes before the network call. It
@@ -602,12 +649,6 @@ provider call, so lease renewal, release, takeover and connection
 administration never wait on a refresh. Any future writer that replaces a
 Codex credential, such as reconnect, should also take the same advisory key so
 it does not race the provider call itself.
-
-Residual risk, accepted for now: a rotated token is still lost if the
-surrounding transaction fails after `persist` (commit failure, a dropped
-connection, or an idle-in-transaction timeout during a slow provider call).
-Moving refresh to a session-level advisory lock with its own short persist
-transaction would remove it; that belongs with the refresh consumer.
 
 #### Runtime and consumer entry points
 
@@ -2889,7 +2930,7 @@ it opens and never borrowed:
   shared connection of the provider's registered kind that no workspace
   manages (`managed_by_workspace_id is null`), not disconnected, is read; a
   workspace-managed connection stays with its workspace. The credential
-  refresh (under the per-connection refresh lock) and the quota write go
+  refresh claim (under the per-connection refresh lock) and the quota write go
   through the administrator's row policies.
 - `personal_owner`: the owner's own Personal workspace context and subject.
   Every read and write goes through three owner-only routines (0735): the
@@ -2913,21 +2954,19 @@ it opens and never borrowed:
   never reach the credential. A test pins these predicates to the live 0707
   routines that state them, so the two cannot drift apart.
 
-Request custody. Each provider request runs in a transaction that holds the
-per-connection refresh lock, rechecks the scope's authority and that the
-credential is still active at the bearer's refresh generation, and buffers
-the bounded response (`redirect: "error"`, 1 MiB) before it ends. The
-deadline, which includes the locks and the recheck, is five seconds on the
-organization route, whose transaction also holds the organization
-membership lock for the request (Codex's organization usage budget), and
-ten seconds for an owner's personal read. Only native fetch, or an injected
-transport that aborts and joins its local work for the request's signal
-(as Codex's organization read requires), is accepted; any other is refused
-before a credential is loaded. A disconnect or refresh waits for the request
-(both take the refresh lock), and so does an organization membership change
-on the organization route. An owner's membership or authority change does
-not wait for a personal request, but no request starts after it, and the
-quota write rechecks both and drops the reading. Credential refresh flights are
+Request custody. Right before each provider request, one short transaction
+rechecks the scope's authority and that the credential is still active at the
+bearer's refresh generation. The request itself runs outside any transaction,
+so a slow provider holds no database connection or lock, and its bounded
+response is buffered (`redirect: "error"`, 1 MiB) before it is used. The
+deadline, which includes the recheck, is five seconds on the organization
+route (Codex's organization usage budget) and ten seconds for an owner's
+personal read. Only native fetch, or an injected transport that aborts and
+joins its local work for the request's signal (as Codex's organization read
+requires), is accepted; any other is refused before a credential is loaded. A
+disconnect, a refresh or a loss of access does not wait for the one request
+already admitted, but no request starts after it, and the quota write rechecks
+access and generation and drops the reading. Credential refresh flights are
 namespaced by scope. Every outcome is reported, never thrown; a refused
 scope is `not_visible` and reads nothing. Nothing here changes allocation,
 policies or assignments.
@@ -4563,7 +4602,7 @@ and label; its names are thin bindings of the shared code):
 
 | Codex-named (M3) | Provider-neutral |
 | --- | --- |
-| `failOverCoreCodexTurn`, `coreCodexFailoverDisposition`, `SUBSCRIPTION_CORE_CODEX_TURN_REFUSAL_LIMIT` (`codex-core-failover.ts`) | `failOverCoreSubscriptionTurn`, `coreFailoverDisposition`, `SUBSCRIPTION_CORE_TURN_REFUSAL_LIMIT` with a `CoreFailoverBinding` (display name, lease, refusal count, recovery reason and provider label, metrics) in `subscription-core-failover.ts` |
+| `failOverCoreCodexTurn`, `SUBSCRIPTION_CORE_CODEX_TURN_REFUSAL_LIMIT` (`codex-core-failover.ts`) | `failOverCoreSubscriptionTurn`, `coreFailoverDisposition`, `SUBSCRIPTION_CORE_TURN_REFUSAL_LIMIT` with a `CoreFailoverBinding` (display name, lease, refusal count, recovery reason and provider label, metrics) in `subscription-core-failover.ts` |
 | `parkCoreCodexTurn` | `parkCoreSubscriptionTurn` (`subscription-core-capacity.ts`) |
 | wake delivery, blocked-turn evaluation, health recovery with wake, and reconcile in `subscription-core-codex-waits.ts` | the same steps over a `CoreWaitBinding`: `wakeSubscriptionCoreWaitersAndDeliver`, `evaluateCoreBlockedTurn`, `recoverCoreHealthAndWake`, `reconcileCoreCapacityWait` |
 | `armSubscriptionCoreCodexCapacityWait`, `reconcileSubscriptionCoreCodexCapacityWait` | `armSubscriptionCoreCapacityWait(db, provider, input)` and `reconcileSubscriptionCoreCapacityWait` (which uses the waiter's own provider), with one session-event vocabulary per provider |

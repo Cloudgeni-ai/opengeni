@@ -598,6 +598,12 @@ describe("responsive production session header", () => {
           const first = page.getByRole("menu").getByRole("menuitem").first();
           await first.waitFor();
           expect(await first.getAttribute("aria-label")).toMatch(/^Back to /);
+          // Who can see the chat and the panel button have no room in the row.
+          const menu = page.getByRole("menu");
+          expect(await menu.locator("[data-session-menu-access]").isVisible()).toBe(true);
+          expect(
+            await menu.getByRole("menuitem", { name: /^(Open|Hide) workspace/ }).isVisible(),
+          ).toBe(true);
           await page.keyboard.press("Escape");
         }
         expect(pageErrors.get(context)).toEqual([]);

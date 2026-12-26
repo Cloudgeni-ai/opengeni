@@ -39,7 +39,7 @@ function refusedSave(id: string, fact: unknown) {
 
 describe("learning refusal timeline notice", () => {
   test("a refused save is told to the person once per turn, outside the work row", () => {
-    const fact = { destination: "skill", reason: "not_permitted", skillId } as const;
+    const fact = { destination: "skill", reason: "learning_off", skillId } as const;
     const items = buildTimeline(englishText, [
       event("user.message", { text: "Always remember to use metric units in reports" }),
       event("agent.toolCall.created", { id: "read", name: "skill_read", arguments: {} }),
@@ -58,7 +58,7 @@ describe("learning refusal timeline notice", () => {
     expect(notice.tone).toBe("failed");
     expect(notice.learningRefusal).toEqual(fact);
     expect(notice.text).toContain("Not saved to Skills");
-    expect(notice.text).toContain("isn't allowed to change this Skill");
+    expect(notice.text).toContain("Agent learning for Skills is off");
     // Never folded away with the turn's work: it stays beside the answer,
     // whether settled turns fold into one row or not.
     for (const readableTurns of [false, true]) {
@@ -72,9 +72,9 @@ describe("learning refusal timeline notice", () => {
     ).toEqual(["user-message", "turn", "notice", "agent-message"]);
   });
 
-  test("different destinations each get their notice; ordinary failures get none", () => {
+  test("each destination with Agent learning off gets its notice; ordinary failures get none", () => {
     const items = buildTimeline(englishText, [
-      ...refusedSave("call-1", { destination: "skill", reason: "not_permitted", skillId }),
+      ...refusedSave("call-1", { destination: "skill", reason: "learning_off", skillId }),
       event("agent.toolCall.created", { id: "call-2", name: "instruction_policy_save" }),
       event("agent.toolCall.output", {
         id: "call-2",
@@ -82,7 +82,7 @@ describe("learning refusal timeline notice", () => {
           isError: true,
           content: [{ type: "text", text: "{}" }],
           _meta: {
-            [LEARNING_REFUSAL_META_KEY]: { destination: "instruction", reason: "not_permitted" },
+            [LEARNING_REFUSAL_META_KEY]: { destination: "instruction", reason: "learning_off" },
           },
         },
       }),
@@ -97,5 +97,23 @@ describe("learning refusal timeline notice", () => {
       expect.stringContaining("Not saved to Skills"),
       expect.stringContaining("Not saved to workspace instructions"),
     ]);
+  });
+
+  test("a change the chat isn't permitted to make shows no notice, also in stored events", () => {
+    const items = buildTimeline(englishText, [
+      event("user.message", { text: "Tidy up the Skills" }),
+      ...(["skill", "instruction", "knowledge"] as const).flatMap((destination, index) =>
+        refusedSave(`call-${index}`, { destination, reason: "not_permitted" }),
+      ),
+      // A reason this version doesn't know yet.
+      ...refusedSave("call-new", { destination: "skill", reason: "a_newer_reason" }),
+      event("agent.message.completed", { text: "Done." }),
+      event("turn.completed", {}),
+    ]);
+    expect(items.filter((item) => item.kind === "notice")).toEqual([]);
+    for (const readableTurns of [false, true])
+      expect(JSON.stringify(groupTimeline(englishText, items, { readableTurns }))).not.toContain(
+        "Not saved",
+      );
   });
 });

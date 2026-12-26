@@ -18,6 +18,7 @@ import { requestRecordingPermissionsAsync } from "expo-audio";
 import { fetch as expoFetch } from "expo/fetch";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import type { RecorderPlatform } from "@opengeni/sdk/recordings";
+import { writeFileNow } from "../write-file";
 import {
   createFileRecordingChunkStore,
   type FileRecordingChunkStore,
@@ -26,6 +27,7 @@ import {
 import { createNativeRecorder, type NativeAudioCapture } from "./native-recorder";
 import { forgetMeetingPhotos } from "../meetings/meeting-photos";
 
+export { unsentMeetingPhotos } from "../meetings/meeting-photos";
 export { readAdtsFrame, wholeAdtsFrames } from "./adts";
 export { useNativeDictation, type UseNativeDictationOptions } from "./dictation";
 export {
@@ -95,7 +97,7 @@ function replaceFile(path: string, content: string | Uint8Array): void {
   const temporary = new File(`${path}.tmp`);
   if (temporary.exists) temporary.delete();
   temporary.create({ intermediates: true });
-  temporary.write(content);
+  writeFileNow(temporary, content);
   temporary.moveSync(new File(path), { overwrite: true });
 }
 

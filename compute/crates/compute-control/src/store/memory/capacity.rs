@@ -78,8 +78,8 @@ impl crate::store::PlacementStore for super::MemoryStore {
         }
         std::future::ready(Ok(kept))
     }
-    fn give_up_place(&self, sandbox: Id, by: u64) -> impl Future<Output = super::Result<()>> {
-        self.change_places(|row| row.give_up_place(sandbox, by));
+    fn give_up_place(&self, sandbox: Id, until_ms: u64) -> impl Future<Output = super::Result<()>> {
+        self.change_places(|row| row.give_up_place(sandbox, until_ms));
         std::future::ready(Ok(()))
     }
     fn end_place(&self, sandbox: Id, until_ms: u64) -> impl Future<Output = super::Result<()>> {

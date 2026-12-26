@@ -708,8 +708,9 @@ export async function readTurnSenderAccess(
  * - `full_access`: the session has full access and this turn is one the
  *   person who gave it caused: their own message (with the grant frozen with
  *   it theirs), or a continuation whose recorded causal person is them. That
- *   person, with everything they can do, no confirmation. A turn someone else
- *   caused continues below exactly as without full access.
+ *   person, with everything they can do, no confirmation. `sentByPerson`
+ *   marks their own message, for a change that needs them present. A turn
+ *   someone else caused continues below exactly as without full access.
  * - `confirm`: the person who sent this turn's message, in a session a person
  *   started, in an organization that allows in-chat actions, from where they
  *   can confirm (see {@link TurnAppActionGrant}). Reads run; each change runs
@@ -727,7 +728,7 @@ export async function resolveSessionAppActionAuthority(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string; turnId: string },
 ): Promise<
-  | { kind: "full_access"; subjectId: string }
+  | { kind: "full_access"; subjectId: string; sentByPerson?: true }
   | { kind: "confirm" | "read_only"; subjectId: string; permissions: Permission[] }
   | { kind: "unavailable"; reason: SessionAppActionUnavailableReason }
 > {
@@ -754,6 +755,28 @@ export async function resolveSessionPermissionMode(
   return turn.kind === "confirm" ? "approvals" : "nobody_confirms";
 }
 
+/**
+ * The person who both gave this session full access and sent this turn's
+ * message themselves, or null. Narrower than `full_access` above, which also
+ * covers that person's schedules, goals and other continuations: use it where
+ * a change that reaches beyond the chat needs them present.
+ */
+export async function resolveSentTurnFullAccess(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sessionId: string; turnId: string },
+): Promise<string | null> {
+  const full = await resolveSessionAdminAuthority(db, input);
+  if (!full) return null;
+  const turn = await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) => readTurnCause(scopedDb, input),
+  );
+  return turn && sentByPerson(turn) && turnCausalPerson(turn) === full.subjectId
+    ? full.subjectId
+    : null;
+}
+
 async function resolveTurnAppActionAuthority(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string; turnId: string },
@@ -765,7 +788,11 @@ async function resolveTurnAppActionAuthority(
     async (scopedDb) => {
       const turn = await readTurnCause(scopedDb, input);
       if (full && turn && turnCausalPerson(turn) === full.subjectId) {
-        return { kind: "full_access", subjectId: full.subjectId } as const;
+        return {
+          kind: "full_access",
+          subjectId: full.subjectId,
+          ...(sentByPerson(turn) ? { sentByPerson: true as const } : {}),
+        } as const;
       }
       const allowance = await readAllowance(scopedDb, input.accountId);
       if (!allowance.chatActionsAllowed) {

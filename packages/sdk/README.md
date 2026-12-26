@@ -252,12 +252,15 @@ read; `listProps={{ mineOnly: true }}` narrows it to the user's own chats.
 session control) takes the chat out of every list, offers Undo
 (`{ archived: false }`) for about ten seconds, and then moves its content to
 long-term storage for good. The deployment's idle-session archive does the
-same to long-idle sessions. An archived session stays readable and searchable
+same to long-idle sessions, after the workspace's own
+`settings.sessionArchiveIdleDays` or the deployment's standard. An archived session stays readable and searchable
 (`archiveStatus: "archived"`) but is read-only, and its state is reported on
 `session.retention`. Pass `keepLive: true` to
 `createSession`, or call
 `updateSessionRetention(workspaceId, sessionId, { keepLive: true })`, to keep a
-persistent agent's session out of it.
+persistent agent's session out of it; when a person asks
+to archive such a session, list its id in `confirmKeepLive`. The setting stays on,
+so the session is kept again if it is restored.
 
 Composer uploads are refused for anonymous visitors: return `visitor: true`
 from `resolve` for a user your product has not signed in (for example a
@@ -681,7 +684,14 @@ can use the same session; private visibility prevents access by other users.
 Use `chatBySessionId` for existing and legacy user-namespaced conversations.
 A user is added to the workspace on their first request (see
 [External users](#external-users-asuser)). Without a `user`, the host must name the conversation
-from `resolve`. The Vercel and OpenAI adapters send only the latest user
+from `resolve`.
+
+When several people share a conversation, the first answer to a question counts. For a
+different, later answer `respond` still returns the agent's reply, with
+`reply.answerNotUsed` set to `"answered"`, or to `"closed"` if the question expired or was
+withdrawn. Tell the person their answer wasn't used. Sending the same answer again doesn't set it.
+
+The Vercel and OpenAI adapters send only the latest user
 message; the earlier messages in that request are imported once, as context on
 the first message of a conversation, after which Opengeni owns the history.
 
@@ -1261,7 +1271,9 @@ selected MCP provider may still require its own `tools/list`. Symbolic paths
 use the canonical registry projection and reject ambiguity before connecting.
 Cold calls use the current definition. `$resolve({ identity })` returns one
 entry and a `definitionDigest`; pass it as `expectedDefinitionDigest` to require
-that complete public definition before execution. Digests never grant access.
+that complete public definition before execution. For a tool that runs on a
+connected account the digest also covers that account, so the pin goes stale when
+a different account is connected. Digests never grant access.
 Returned executed metadata preserves structured-output unwrapping without a
 catalog load.
 
@@ -1284,7 +1296,10 @@ available. Stale-named transport errors without that proof use
 Pins are not silently advanced. An approved call uses the server's executable-effect and
 private-authority binding, not an implicit full-public-entry pin; supply
 `expectedDefinitionDigest` when that additional precondition is wanted.
-Changed executable effect or private authority requires reapproval. Operation IDs are correlation
+Changed executable effect or private authority requires reapproval.
+`$approveTarget` also fails as stale if a different account was connected after
+the tool was resolved; the next attempt resolves the tool again, so show it to the
+person again before retrying. Operation IDs are correlation
 keys, not general idempotency for unapproved calls.
 
 ```ts
@@ -1334,6 +1349,26 @@ once. A call that already carries an approval token cannot reuse that
 single-use capability after the catalog digest changes; instead it throws
 `OpenGeniToolReapprovalRequiredError` with the refreshed identity and digest so
 the trusted host can show approval again for the same operation id.
+
+`$approve()` also covers the account connected to the tool's server. `$catalog()`
+returns an opaque value per server in `accounts`. Pass the value from the catalog
+your approval screen showed as `account`; without it, `$approve()` uses the
+catalog this client last loaded, which may be newer than the screen. When a
+different account is connected in between, nothing is approved and `$approve()`
+throws `OpenGeniToolReapprovalRequiredError` with `reason: "account_changed"`:
+show the tool with its current account and ask again. Renewing the same sign-in
+keeps the value. For tools that choose their account while running, the value
+doesn't change. An API without `accounts` works as before. Use
+`$approveTarget()` for new code.
+
+```ts
+const shown = await tools.$catalog();
+// Show the approval, then:
+await tools.$approve(identity, input, {
+  operationId,
+  account: shown.accounts?.[identity.serverId],
+});
+```
 
 Concurrent callers share one in-flight catalog request (`$catalog` and every
 call path). Each caller's `signal` cancels only its own wait; the shared request
@@ -1852,7 +1887,7 @@ Every public endpoint group has typed methods:
 | --- | --- |
 | Access + workspaces | `getAccessContext`, `listWorkspaces`, `createWorkspace`, `ensureWorkspace`, `getWorkspace`, `updateWorkspace` |
 | Managed organizations | `createOrganization` for first-time compatibility; `createAdditionalOrganization` for an already-onboarded human; `listOrganizationMemberships`, `listOrganizationInvitations`, `acceptOrganizationInvitation` |
-| Sessions + events | `createSession`, `listSessions`, `listSessionPage`, `listAgentTopology`, `getSession`, `getSessionLineage`, `updateSession`, `setSessionModelSettings`, `listEvents`, `sendEvent`, `sendMessage`, `steerMessage`, `pauseSession`, `resumeSession`, `stopSession`, `cancelSession`, `sendApprovalDecision`, `streamEvents`, `openEventStream` |
+| Sessions + events | `createSession`, `listSessions`, `listSessionPage`, `listProjectChats`, `listAgentTopology`, `getSession`, `getSessionLineage`, `updateSession`, `setSessionModelSettings`, `listEvents`, `sendEvent`, `sendMessage`, `steerMessage`, `pauseSession`, `resumeSession`, `stopSession`, `cancelSession`, `sendApprovalDecision`, `streamEvents`, `openEventStream` |
 | Machines (bring-your-own-compute) | `listMachines`, `machineMetricsSeries`, `swapActiveSandbox`, `mintEnrollToken`, `lookupDeviceEnrollment`, `approveDeviceEnrollment`, `denyDeviceEnrollment` |
 | Turn queue | `getQueue`, `moveQueueItem`, `editQueueItem`, `steerQueueItem`, `deleteQueueItem` |
 | Goal | `getGoal`, `findGoal`, `updateGoal`, `pauseGoal`, `resumeGoal`, `listGoalRevisions`, `listGoalRevisionPage`, `applyGoalRevision`, `rejectGoalRevision`, `rollbackGoalRevision` |
@@ -2003,7 +2038,17 @@ visibility permission; it never re-runs a search. Secret/write-only fields stay
 hidden. A missing legacy snapshot may return 404; other authorization or transport
 failures must not be interpreted as permission to execute. Responses are private
 and non-cacheable. Review states distinguish waiting, execution, cancellation,
-failure and uncertain outcome. Exact stored arguments are never client-editable.
+failure and uncertain outcome. The arguments the agent wrote are never changed.
+
+In a workspace with decision cards, a person signed in to the app may change an
+email before approving it. The review's `editable` then holds the whole current
+recipients, subject and message. Send the changed fields as
+`edits: { actionDigest: review.actionDigest, fields }` with the approval, and
+exactly that version is sent: `{ text }` character for character, `{ reference }`
+for a secret reference the agent wrote and the person kept. The agent reads in
+the result what was changed. A 409 means the action changed after the review was
+read; a 422 says what can't be sent. Nothing is decided in either case. After
+the approval the review shows the person's version, with `edited: true`.
 
 ## Stateless decisions
 

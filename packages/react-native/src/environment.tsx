@@ -234,7 +234,12 @@ export function installOpenGeniReactNativeEnvironment(
       }
     },
   );
-  Reflect.set(globals, "window", nativeWindow);
+  // React Native 0.88 defines `window` as the global object itself and lets
+  // nothing replace it. There the members go on that window instead.
+  const replaced =
+    Reflect.set(globals, "window", nativeWindow) && Reflect.get(globals, "window") === nativeWindow;
+  const windowValue = replaced ? nativeWindow : hostWindow;
+  const restoreMembers = replaced ? () => undefined : addMembers(hostWindow, nativeWindow);
   Reflect.set(globals, "sessionStorage", sessionStorage);
 
   const nativeDocument = {
@@ -257,15 +262,15 @@ export function installOpenGeniReactNativeEnvironment(
     const wasActive = lifecycleState === "active";
     lifecycleState = next;
     documentTarget.dispatch("visibilitychange", nativeDocument);
-    if (!wasActive && next === "active") windowTarget.dispatch("pageshow", nativeWindow);
+    if (!wasActive && next === "active") windowTarget.dispatch("pageshow", windowValue);
   });
   let online: boolean | null = null;
   const stopNetwork =
     adapters.network?.subscribe((next) => {
       const was = online;
       online = next;
-      if (next && was !== true) windowTarget.dispatch("online", nativeWindow);
-      if (!next && was !== false) windowTarget.dispatch("offline", nativeWindow);
+      if (next && was !== true) windowTarget.dispatch("online", windowValue);
+      if (!next && was !== false) windowTarget.dispatch("offline", windowValue);
     }) ?? (() => undefined);
 
   installedAdapters = adapters;
@@ -275,11 +280,34 @@ export function installOpenGeniReactNativeEnvironment(
       if (installedAdapters === adapters) installedAdapters = null;
       unsubscribe();
       stopNetwork();
+      restoreMembers();
       restoreGlobal(globals, "window", nativeWindow, existingWindow);
       restoreGlobal(globals, "sessionStorage", sessionStorage, existingSessionStorage);
       restoreGlobal(globals, "document", nativeDocument, existingDocument);
       restoreGlobal(globals, "crypto", nativeCrypto, existingCrypto);
     },
+  };
+}
+
+/** Put `members` on `target` itself. The returned function puts back what was there. */
+function addMembers(target: object, members: object): () => void {
+  const previous = Object.keys(members).map((key) => {
+    const before = Reflect.getOwnPropertyDescriptor(target, key);
+    const value: unknown = Reflect.get(members, key);
+    Reflect.defineProperty(target, key, {
+      configurable: true,
+      enumerable: true,
+      writable: true,
+      value,
+    });
+    return { key, before, value };
+  });
+  return () => {
+    for (const { key, before, value } of previous) {
+      if (Reflect.get(target, key) !== value) continue;
+      if (before) Reflect.defineProperty(target, key, before);
+      else Reflect.deleteProperty(target, key);
+    }
   };
 }
 
@@ -362,6 +390,10 @@ export interface OpenGeniReactNativeProviderProps {
   toolRows?: ToolRows | undefined;
 }
 
+// How long to wait before reading saved data again after a failure, doubling each time.
+const HYDRATE_RETRY_MIN_MS = 1_000;
+const HYDRATE_RETRY_MAX_MS = 30_000;
+
 export function OpenGeniReactNativeProvider({
   adapters,
   children,
@@ -373,14 +405,38 @@ export function OpenGeniReactNativeProvider({
 
   useEffect(() => {
     let mounted = true;
+    let loading = false;
+    let loaded = false;
+    let delay = HYDRATE_RETRY_MIN_MS;
+    let retry: ReturnType<typeof setTimeout> | null = null;
     setHydrated(false);
-    void adapters.persistence.hydrate().then(() => {
-      if (!mounted) return;
-      setHydrated(true);
+    // A failed read is tried again rather than opening with empty storage:
+    // the first write would replace what is saved.
+    const load = async () => {
+      if (loading || loaded) return;
+      if (retry) clearTimeout(retry);
+      retry = null;
+      loading = true;
+      try {
+        await adapters.persistence.hydrate();
+        loaded = true;
+        if (mounted) setHydrated(true);
+      } catch {
+        if (!mounted) return;
+        retry = setTimeout(() => void load(), delay);
+        delay = Math.min(delay * 2, HYDRATE_RETRY_MAX_MS);
+      } finally {
+        loading = false;
+      }
+    };
+    void load();
+    const unsubscribe = adapters.lifecycle.subscribe((state) => {
+      setActive(state === "active");
+      if (state === "active") void load();
     });
-    const unsubscribe = adapters.lifecycle.subscribe((state) => setActive(state === "active"));
     return () => {
       mounted = false;
+      if (retry) clearTimeout(retry);
       unsubscribe();
     };
   }, [adapters]);

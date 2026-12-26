@@ -1,14 +1,16 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import AxeBuilder from "@axe-core/playwright";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile } from "node:fs/promises";
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, type Browser, type Locator, type Page, type Request } from "playwright";
 
-import { freePort } from "@opengeni/testing/compose";
-import { runCommand, startProcess, type StartedProcess } from "@opengeni/testing/process";
 import { OPENGENI_API_CONTRACT_REVISION } from "@opengeni/sdk";
+import {
+  BUILT_WEB_PREVIEW_TIMEOUT_MS,
+  startBuiltWebApp,
+  type BuiltWebPreview,
+} from "./built-web-preview";
+import { installedRows } from "./fixtures/capabilities-tabs";
 
-const repoRoot = new URL("../..", import.meta.url).pathname;
 const workspaceId = "00000000-0000-4000-8000-000000000017";
 const secondWorkspaceId = "00000000-0000-4000-8000-000000000117";
 const accountId = "00000000-0000-4000-8000-000000000018";
@@ -16,201 +18,119 @@ const capabilityId = "mcp:browser-focus";
 const capabilityName = "Example capability connector with a deterministically long provider name";
 const mobbinCapabilityId = "mcp:integrations-sh:mobbin-com-browser-fixture";
 const mobbinConnectionId = "00000000-0000-4000-8000-000000000120";
-const driveCapabilityId = "api:openapi:google-drive-browser-fixture";
-const driveConnectionId = "00000000-0000-4000-8000-000000000130";
-const driveInstanceId = "00000000-0000-4000-8000-000000000131";
-const evidenceDir = new URL("../../.agent/evidence/capabilities-focus/", import.meta.url).pathname;
-const mobbinEvidenceDir = new URL("../../.agent/evidence/mobbin-mcp/", import.meta.url).pathname;
+const consentUrl = "https://provider.fixture.invalid/consent";
 const apiContractRevision = OPENGENI_API_CONTRACT_REVISION;
 
-type CapabilityState = {
-  enabled: boolean;
-  failNextEnable: boolean;
-  enableCalls: number;
+type MobbinUiState = { mode: "disconnected" | "connected" | "signed_out" };
+
+type Json = (body: unknown, status?: number) => Promise<void>;
+
+type ApiFixture = {
+  /** The catalog of a workspace. Awaited, so a test can hold or reject it. */
+  catalog: (workspaceId: string) => unknown[] | Promise<unknown[]>;
+  connections?: () => unknown[];
+  workspaces?: ReturnType<typeof workspace>[];
+  /** Answers a request of its own; returns null for the shared answers below. */
+  handle?: (request: Request, url: URL, json: Json) => Promise<void> | null;
 };
 
-type MobbinUiState = {
-  mode: "disconnected" | "connected" | "revoked";
-  oauthStarts: number;
-  oauthRequest: Record<string, unknown> | null;
-};
-
-type AtlassianUiState = {
-  nativeRetired: true;
-  nativeConnected: boolean;
-  nativeRequests: number;
-};
-
-type DriveUiState = {
-  /** Requests to the retired facet browse and source routes; must stay 0. */
-  driveSaves: number;
-  binding: Record<string, unknown> | null;
-};
+type EnableState = { enabled: boolean; failNextEnable: boolean; enableCalls: number };
 
 describe("capabilities browser e2e", () => {
   let browser: Browser;
-  let web: StartedProcess;
+  let web: BuiltWebPreview;
   let webBaseUrl: string;
 
   beforeAll(async () => {
-    const webPort = await freePort();
-    webBaseUrl = `http://127.0.0.1:${webPort}`;
-    await Promise.all([
-      mkdir(evidenceDir, { recursive: true }),
-      mkdir(mobbinEvidenceDir, { recursive: true }),
-    ]);
-    const webEnv = {
-      NODE_ENV: "production",
-      VITE_API_BASE_URL: "http://127.0.0.1:9",
-    };
-    const build = await runCommand(["bun", "run", "build"], {
-      cwd: `${repoRoot}/apps/web`,
-      env: webEnv,
-      timeoutMs: 120_000,
-    });
-    if (build.exitCode !== 0) {
-      throw new Error(`Production web build failed:\n${build.stdout}\n${build.stderr}`);
-    }
-    await expectNoCapabilitiesChunkCycle(`${repoRoot}/apps/web/dist/assets`);
-    web = await startProcess(
-      [
-        "bun",
-        "run",
-        "vite",
-        "preview",
-        "--port",
-        String(webPort),
-        "--strictPort",
-        "--host",
-        "127.0.0.1",
-      ],
-      {
-        cwd: `${repoRoot}/apps/web`,
-        env: webEnv,
-        ready: async () =>
-          (
-            await fetch(webBaseUrl, {
-              signal: AbortSignal.timeout(2_000),
-            }).catch(() => null)
-          )?.ok === true,
-        timeoutMs: 45_000,
-      },
-    );
+    web = await startBuiltWebApp({ apiBaseUrl: "http://127.0.0.1:9" });
+    webBaseUrl = web.url;
     const executablePath = existsSync("/usr/local/bin/chromium")
       ? "/usr/local/bin/chromium"
       : undefined;
     browser = await chromium.launch(executablePath ? { executablePath } : undefined);
-  }, 180_000);
+  }, BUILT_WEB_PREVIEW_TIMEOUT_MS);
 
   afterAll(async () => {
     await Promise.allSettled([browser?.close(), web?.stop()]);
   }, 30_000);
 
-  test("successful enable focuses the rendered Enabled control and preserves keyboard flow", async () => {
-    const state: CapabilityState = { enabled: false, failNextEnable: false, enableCalls: 0 };
-    const context = await browser.newContext({
-      viewport: { width: 1440, height: 900 },
-    });
+  const openCatalog = async (page: Page, id = workspaceId) => {
+    await page.goto(`${webBaseUrl}/workspaces/${id}/capabilities`);
+    await expectVisible(page.getByRole("heading", { name: "Capabilities", exact: true }));
+  };
+
+  test("a capability connects by keyboard and moves to Your connections", async () => {
+    const state: EnableState = { enabled: false, failNextEnable: false, enableCalls: 0 };
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
     try {
-      await installCapabilityApi(page, state);
-      await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/capabilities`, {
-        waitUntil: "networkidle",
-      });
+      await installApi(page, enableFixture(state));
+      await openCatalog(page);
 
-      const browseOpener = await openBrowseSheet(page);
-      await page.getByRole("dialog").getByRole("button", { name: "Enable" }).click();
+      const opener = catalogRow(page, capabilityName);
+      await opener.focus();
+      await page.keyboard.press("Enter");
+      const detail = capabilityPage(page);
+      await expectVisible(detail.getByRole("heading", { name: capabilityName, exact: true }));
+      expect(new URL(page.url()).searchParams.get("open")).toBe(`item:${capabilityId}`);
 
-      const enabledControl = page.locator(
-        `[data-capability-focus-target][data-capability-id="${capabilityId}"]`,
-      );
-      await expectVisible(enabledControl);
-      await expectFocused(enabledControl);
-      expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("BUTTON");
-      expect(await page.evaluate(() => document.activeElement?.getAttribute("aria-hidden"))).toBe(
-        null,
-      );
-      expect(await browseOpener.count()).toBe(0);
-
-      await page.keyboard.press("Tab");
-      await expectFocused(page.getByRole("button", { name: "Disconnect" }));
-
-      await page.screenshot({ path: `${evidenceDir}success-desktop-1440x900.png`, fullPage: true });
-    } finally {
-      await context.close();
-    }
-  }, 60_000);
-
-  test("default-dark Enable action preserves WCAG AA text contrast", async () => {
-    const state: CapabilityState = { enabled: false, failNextEnable: false, enableCalls: 0 };
-    const context = await browser.newContext({
-      viewport: { width: 1440, height: 900 },
-    });
-    const page = await context.newPage();
-    try {
-      await installCapabilityApi(page, state);
-      await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/capabilities`, {
-        waitUntil: "networkidle",
-      });
-
-      expect(
-        await page.evaluate(() => document.documentElement.hasAttribute("data-og-theme")),
-      ).toBe(false);
-      await openBrowseSheet(page);
-      await expectVisible(page.getByRole("dialog").getByRole("button", { name: "Enable" }));
-
-      const axe = await new AxeBuilder({ page })
-        .include('[role="dialog"]')
-        .withRules(["color-contrast"])
-        .analyze();
-      expect(axe.violations).toEqual([]);
-    } finally {
-      await context.close();
-    }
-  }, 60_000);
-
-  test("Escape and an enable error restore the exact opener on a coarse pointer", async () => {
-    const state: CapabilityState = { enabled: false, failNextEnable: false, enableCalls: 0 };
-    const context = await browser.newContext({
-      viewport: { width: 390, height: 844 },
-      hasTouch: true,
-      isMobile: true,
-    });
-    const page = await context.newPage();
-    try {
-      await installCapabilityApi(page, state);
-      await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/capabilities`, {
-        waitUntil: "networkidle",
-      });
-
-      const escapeOpener = await openBrowseSheet(page);
-      await page.keyboard.press("Escape");
-      await expectHidden(page.getByRole("dialog"));
-      await expectFocused(escapeOpener);
-
-      const errorOpener = await openBrowseSheet(page);
-      state.failNextEnable = true;
-      await page.getByRole("dialog").getByRole("button", { name: "Enable" }).click();
-      await expectText(page.getByRole("dialog"), "simulated enable failure");
-      expect(await page.getByRole("dialog").isVisible()).toBe(true);
-
-      await page.keyboard.press("Escape");
-      await expectHidden(page.getByRole("dialog"));
-      await expectFocused(errorOpener);
+      const connect = detail.getByRole("button", { name: `Connect ${capabilityName}` });
+      await connect.focus();
+      await page.keyboard.press("Enter");
+      // The page stays open on the capability, now connected.
+      const more = detail.getByRole("button", { name: `More actions for ${capabilityName}` });
+      await expectVisible(more);
+      await expectHidden(connect);
       expect(state.enableCalls).toBe(1);
 
-      const disable = page.getByRole("button", { name: "Disconnect" });
-      expect(await disable.count()).toBe(0);
-      const browseBox = await errorOpener.boundingBox();
-      expect(browseBox?.width ?? 0).toBeGreaterThan(0);
-      await page.screenshot({ path: `${evidenceDir}error-mobile-390x844.png`, fullPage: true });
+      await more.focus();
+      await page.keyboard.press("Enter");
+      await expectVisible(page.getByRole("menuitem", { name: "Turn off for this workspace" }));
+      await page.keyboard.press("Escape");
+      await expectFocused(more);
+
+      const back = detail.getByRole("button", { name: "Capabilities", exact: true });
+      await back.focus();
+      await page.keyboard.press("Enter");
+      await expectHidden(detail);
+      const connected = installedRows(page, "Your connections").filter({ hasText: capabilityName });
+      await expectVisible(connected);
+      expect(await connected.count()).toBe(1);
+      expect(await catalogRow(page, capabilityName).count()).toBe(1);
+      // The row that opened the page moved lists, so focus lands on the catalog, not on nothing.
+      await expectFocused(page.getByRole("region", { name: "Capabilities", exact: true }));
     } finally {
       await context.close();
     }
   }, 60_000);
 
-  test("coarse Enabled controls retain the existing 44px target and modal semantics", async () => {
-    const state: CapabilityState = { enabled: true, failNextEnable: false, enableCalls: 0 };
+  test("leaving a newly connected capability by the sidebar keeps focus on the sidebar", async () => {
+    const state: EnableState = { enabled: false, failNextEnable: false, enableCalls: 0 };
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+    try {
+      await installApi(page, enableFixture(state));
+      await openCatalog(page);
+      await catalogRow(page, capabilityName).click();
+      const detail = capabilityPage(page);
+      await detail.getByRole("button", { name: `Connect ${capabilityName}` }).click();
+      await expectVisible(
+        detail.getByRole("button", { name: `More actions for ${capabilityName}` }),
+      );
+
+      const sidebarLink = page.getByRole("link", { name: "Capabilities", exact: true });
+      await sidebarLink.focus();
+      await page.keyboard.press("Enter");
+      await expectHidden(detail);
+      await expectVisible(catalogRow(page, capabilityName));
+      await expectFocused(sidebarLink);
+    } finally {
+      await context.close();
+    }
+  }, 60_000);
+
+  test("a failed connect says so, stays open, and Back returns focus to its row", async () => {
+    const state: EnableState = { enabled: false, failNextEnable: true, enableCalls: 0 };
     const context = await browser.newContext({
       viewport: { width: 390, height: 844 },
       hasTouch: true,
@@ -218,569 +138,554 @@ describe("capabilities browser e2e", () => {
     });
     const page = await context.newPage();
     try {
-      await installCapabilityApi(page, state);
-      await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/capabilities`, {
-        waitUntil: "networkidle",
-      });
+      await installApi(page, enableFixture(state));
+      await openCatalog(page);
 
-      const enabledControl = page.locator(
-        `[data-capability-focus-target][data-capability-id="${capabilityId}"]`,
-      );
-      await expectVisible(enabledControl);
-      await enabledControl.click();
-      const dialog = page.getByRole("dialog");
-      await expectVisible(dialog);
-      const disable = dialog.getByRole("button", { name: "Disconnect" });
-      const disableBox = await disable.boundingBox();
-      expect(disableBox?.height ?? 0).toBeGreaterThanOrEqual(44);
-      expect(await dialog.getAttribute("aria-describedby")).not.toBeNull();
+      const opener = catalogRow(page, capabilityName);
+      await assertTouchTarget(opener);
+      await opener.focus();
+      await page.keyboard.press("Enter");
+      const detail = capabilityPage(page);
+      const connect = detail.getByRole("button", { name: `Connect ${capabilityName}` });
+      await assertTouchTarget(connect);
+      await assertTouchTarget(detail.getByRole("button", { name: "Capabilities", exact: true }));
+      await connect.click();
 
-      const axe = await new AxeBuilder({ page }).include('[role="dialog"]').analyze();
-      expect(axe.violations).toEqual([]);
-      await page.screenshot({ path: `${evidenceDir}enabled-mobile-390x844.png`, fullPage: true });
+      await expectVisible(detail.getByText("That didn't work", { exact: true }));
+      await expectVisible(connect);
+      expect(state).toMatchObject({ enabled: false, enableCalls: 1 });
+      await assertAccessibleAndBounded(page, "[data-capability-page]");
+
+      await detail.getByRole("button", { name: "Capabilities", exact: true }).click();
+      await expectHidden(detail);
+      await expectFocused(opener);
+      expect(await installedRows(page, "Your connections").count()).toBe(0);
     } finally {
       await context.close();
     }
   }, 60_000);
 
-  test("responsive theme matrix stays bounded from 320px through 1440px", async () => {
-    const viewports = [
-      { name: "320", width: 320, height: 700, mobile: true },
-      { name: "375", width: 375, height: 812, mobile: true },
-      { name: "768", width: 768, height: 900, mobile: false },
-      { name: "1280", width: 1280, height: 900, mobile: false },
-      { name: "1440", width: 1440, height: 900, mobile: false },
-    ] as const;
+  test("Back returns focus to the row that opened Slack, or to the catalog when no row did", async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await context.newPage();
+    try {
+      await installApi(page, slackFixture());
+      await openCatalog(page);
+      const detail = capabilityPage(page);
+      const row = catalogRow(page, "Slack");
+      await row.focus();
+      await page.keyboard.press("Enter");
+      // From Slack's own page on to one of its two ways to connect, then Back twice.
+      const mode = detail.getByRole("button", { name: "Add Opengeni to Slack" });
+      await mode.focus();
+      await page.keyboard.press("Enter");
+      await expectHidden(mode);
+      await page.goBack();
+      await expectVisible(mode);
+      await page.goBack();
+      await expectHidden(detail);
+      await expectFocused(row);
 
-    for (const viewport of viewports) {
-      const state: CapabilityState = { enabled: false, failNextEnable: false, enableCalls: 0 };
+      // Leaving by the sidebar keeps focus there, also with the row still in the catalog.
+      const sidebarLink = page.getByRole("link", { name: "Capabilities", exact: true });
+      for (const viaMode of [false, true]) {
+        await row.focus();
+        await page.keyboard.press("Enter");
+        await expectVisible(mode);
+        if (viaMode) {
+          await mode.click();
+          await expectHidden(mode);
+        }
+        await sidebarLink.focus();
+        await page.keyboard.press("Enter");
+        await expectHidden(detail);
+        await expectFocused(sidebarLink);
+      }
+      await row.focus();
+
+      // A reload forgets the row, and a direct link never had one.
+      await page.keyboard.press("Enter");
+      await expectVisible(mode);
+      await page.reload();
+      await expectVisible(mode);
+      await page.goBack();
+      await expectHidden(detail);
+      await expectFocused(page.getByRole("region", { name: "Capabilities", exact: true }));
+
+      await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/capabilities?integration=slack`);
+      await expectVisible(detail.getByRole("heading", { name: "Slack", exact: true }));
+      await detail.getByRole("button", { name: "Slack", exact: true }).click();
+      await detail.getByRole("button", { name: "Capabilities", exact: true }).click();
+      await expectHidden(detail);
+      await expectFocused(page.getByRole("region", { name: "Capabilities", exact: true }));
+    } finally {
+      await context.close();
+    }
+  }, 60_000);
+
+  test("the API key form's button is a full touch target on a phone only", async () => {
+    for (const touch of [true, false]) {
       const context = await browser.newContext({
-        viewport: { width: viewport.width, height: viewport.height },
-        hasTouch: viewport.mobile,
-        isMobile: viewport.mobile,
+        viewport: touch ? { width: 390, height: 844 } : { width: 1280, height: 900 },
+        hasTouch: touch,
+        isMobile: touch,
       });
       const page = await context.newPage();
       try {
-        await installCapabilityApi(page, state);
-        await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/capabilities`, {
-          waitUntil: "networkidle",
+        await installApi(page, {
+          catalog: () => [{ ...capability(false), authKind: "api_key" }],
         });
-
-        for (const theme of ["light", "dark"] as const) {
-          await setTheme(page, theme);
-          await expectVisible(page.getByLabel("Search all plugins"));
-          expect(await page.getByLabel("Search all plugins").count()).toBe(1);
-          await assertAccessibleAndBounded(page, '[role="region"][aria-label="Plugins"]');
-          await page.screenshot({
-            path: `${evidenceDir}responsive-${viewport.name}-${theme}.png`,
-            fullPage: true,
-          });
-        }
+        await openCatalog(page);
+        await catalogRow(page, capabilityName).click();
+        const connect = capabilityPage(page).getByRole("button", {
+          name: `Connect ${capabilityName}`,
+        });
+        await expectVisible(connect);
+        if (touch) await assertTouchTarget(connect);
+        else expect((await connect.boundingBox())?.height).toBe(36);
       } finally {
         await context.close();
       }
     }
-  }, 150_000);
+  }, 60_000);
 
-  test("top-level search filters MCP servers and apps, and resource names opt out of identity autofill", async () => {
-    const state: CapabilityState = { enabled: false, failNextEnable: false, enableCalls: 0 };
+  test("a connected account's buttons are full touch targets on a phone only", async () => {
+    for (const touch of [true, false]) {
+      const context = await browser.newContext({
+        viewport: touch ? { width: 390, height: 844 } : { width: 1280, height: 900 },
+        hasTouch: touch,
+        isMobile: touch,
+      });
+      const page = await context.newPage();
+      try {
+        await installApi(page, {
+          catalog: () => [mobbinCapability("connected")],
+          connections: () =>
+            mobbinConnections("connected").map((each) => ({
+              ...each,
+              subjectId: null,
+            })),
+        });
+        await openCatalog(page);
+        await catalogRow(page, "Mobbin").click();
+        for (const name of [/^Add account/, /^Rename /, /^Remove /]) {
+          const button = capabilityPage(page).getByRole("button", { name });
+          await expectVisible(button);
+          if (touch) await assertTouchTarget(button);
+          else expect((await button.boundingBox())?.height).toBe(36);
+        }
+        await assertBounded(page);
+      } finally {
+        await context.close();
+      }
+    }
+  }, 60_000);
+
+  test("the notices on Slack's page have full touch targets on a phone only", async () => {
+    for (const touch of [true, false]) {
+      const context = await browser.newContext({
+        viewport: touch ? { width: 390, height: 844 } : { width: 1280, height: 900 },
+        hasTouch: touch,
+        isMobile: touch,
+      });
+      const page = await context.newPage();
+      const slack = slackFixture();
+      try {
+        await installApi(page, {
+          ...slack,
+          handle: (request, url, json) =>
+            url.pathname.endsWith("/connections/slack-bot/available")
+              ? json({ message: "Unavailable" }, 503)
+              : (slack.handle?.(request, url, json) ?? null),
+        });
+        await page.goto(
+          `${webBaseUrl}/workspaces/${workspaceId}/capabilities?integration=slack&slack=error`,
+        );
+        for (const name of ["Retry", "Dismiss"]) {
+          const button = capabilityPage(page).getByRole("button", { name, exact: true });
+          await expectVisible(button);
+          if (touch) await assertTouchTarget(button);
+          else expect((await button.boundingBox())?.height).toBe(32);
+        }
+        await assertBounded(page);
+      } finally {
+        await context.close();
+      }
+    }
+  }, 60_000);
+
+  test("Try again in the chat list, a new chat and a schedule shows that it is trying", async () => {
+    const sessions = `/workspaces/${workspaceId}/sessions`;
+    const accounts = /\/connections(\/accounts)?$/;
+    const places = [
+      { path: sessions, fails: /\/sessions$/, message: "Session history is unavailable." },
+      { path: sessions, fails: accounts, message: "Couldn't load your connected accounts." },
+      { path: `/workspaces/${workspaceId}/schedules/new`, fails: accounts, tab: "Settings" },
+    ];
+    for (const { path, fails, message, tab } of places) {
+      const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+      const page = await context.newPage();
+      const held: (() => void)[] = [];
+      let hold = false;
+      try {
+        await installApi(page, {
+          catalog: () => [capability(true), mobbinCapability("connected")],
+          connections: () => mobbinConnections("connected"),
+          handle: (_request, url, json) => {
+            const answer = chatFixture(url, json);
+            if (!fails.test(url.pathname)) return answer;
+            const refuse = () => json({ message: "Synthetic refusal" }, 422);
+            if (!hold) return refuse();
+            return new Promise<void>((resolve) => held.push(() => resolve(refuse())));
+          },
+        });
+        await page.goto(`${webBaseUrl}${path}`);
+        if (tab) await page.getByText(tab, { exact: true }).last().click();
+        if (message) await expectVisible(page.getByText(message).first());
+        const retry = page.getByRole("button", { name: "Try again", exact: true });
+        await expectVisible(retry);
+        hold = true;
+        await retry.click();
+        await expectVisible(page.getByRole("button", { name: "Trying again…", exact: true }));
+        hold = false;
+        for (const release of held) release();
+        await expectVisible(retry);
+      } finally {
+        await context.close();
+      }
+    }
+  }, 60_000);
+
+  test("the catalog and a capability page stay accessible and bounded at every width", async () => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
     try {
-      await installCapabilityApi(page, state);
-      await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/capabilities`, {
-        waitUntil: "networkidle",
+      await installApi(page, {
+        catalog: () => [
+          capability(true),
+          { ...capability(false), id: "mcp:not-connected", name: `Second ${capabilityName}` },
+          {
+            ...capability(false),
+            id: "mcp:needs-key",
+            name: `Keyed ${capabilityName}`,
+            authKind: "api_key",
+          },
+        ],
       });
-      const search = page.getByLabel("Search all plugins");
-      const apps = page.locator("[data-integration-list] [data-integration-row]");
-      const appCount = await apps.count();
-      expect(appCount).toBeGreaterThan(0);
-      const searchBox = await search.boundingBox();
-      const appsHeading = await page
-        .getByRole("heading", { name: "Apps", exact: true })
-        .boundingBox();
-      expect(searchBox!.y).toBeLessThan(appsHeading!.y);
-      await search.fill(capabilityName);
-      await expectVisible(page.locator(`[data-capability-catalog-tile="${capabilityId}"]`));
-      expect(await apps.count()).toBe(0);
-      await search.fill("GitHub");
-      await expectVisible(apps.first());
-      expect(await apps.count()).toBeLessThan(appCount);
-      await search.fill("no-such-plugin-xyz");
-      expect(await page.locator("[data-capability-catalog-tile]").count()).toBe(0);
-      expect(await apps.count()).toBe(0);
-      await search.fill("");
-      expect(await apps.count()).toBe(appCount);
-      await page.getByRole("button", { name: "Add MCP server", exact: true }).click();
-      const name = page.getByRole("dialog").getByLabel("Name", { exact: true });
-      expect(await name.getAttribute("autocomplete")).toBe("off");
-      expect(await name.getAttribute("data-1p-ignore")).toBe("true");
-      await name.fill("Internal Tools MCP");
-      await page.screenshot({ path: `${evidenceDir}mcp-name-autofill-desktop.png` });
+      await openCatalog(page);
+      const detail = capabilityPage(page);
+      for (const theme of ["light", "dark"] as const) {
+        await setTheme(page, theme);
+        await expectVisible(catalogRow(page, capabilityName).first());
+        await assertAccessibleAndBounded(page, '[role="region"][aria-label="Capabilities"]');
+        await catalogRow(page, `Second ${capabilityName}`).click();
+        await expectVisible(detail);
+        await assertAccessibleAndBounded(page, "[data-capability-page]");
+        await detail.getByRole("button", { name: "Capabilities", exact: true }).click();
+        await expectHidden(detail);
+      }
+      for (const width of [320, 375, 768, 1280, 1440]) {
+        await page.setViewportSize({ width, height: 844 });
+        await expectVisible(catalogRow(page, `Second ${capabilityName}`));
+        await assertBounded(page);
+      }
+      await page.setViewportSize({ width: 320, height: 844 });
+      await catalogRow(page, `Second ${capabilityName}`).click();
+      await expectVisible(detail);
+      await assertBounded(page);
+      // A page that asks for a key also has a form, whose submit button names the capability.
+      await detail.getByRole("button", { name: "Capabilities", exact: true }).click();
+      await catalogRow(page, `Keyed ${capabilityName}`).click();
+      await expectVisible(detail.getByRole("button", { name: `Connect Keyed ${capabilityName}` }));
+      await assertBounded(page);
     } finally {
       await context.close();
     }
   }, 60_000);
 
-  test("four-column tiles preserve readable names and non-overlapping metadata", async () => {
-    const state: CapabilityState = { enabled: false, failNextEnable: false, enableCalls: 0 };
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-    const page = await context.newPage();
-    try {
-      await installCapabilityApi(page, state);
-      await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/capabilities`, {
-        waitUntil: "networkidle",
-      });
-
-      const tile = page.locator(`[data-capability-catalog-tile="${capabilityId}"]`);
-      await expectVisible(tile);
-      const layout = await tile.evaluate((element) => {
-        const bounds = (node: Element) => {
-          const box = node.getBoundingClientRect();
-          return {
-            left: box.left,
-            right: box.right,
-            top: box.top,
-            bottom: box.bottom,
-            width: box.width,
-          };
-        };
-        const rect = (selector: string) => {
-          const node = element.querySelector<HTMLElement>(selector);
-          if (!node) throw new Error(`Missing tile element: ${selector}`);
-          return bounds(node);
-        };
-        const name = element.querySelector<HTMLElement>("[data-capability-name]");
-        if (!name) throw new Error("Missing capability name");
-        const style = getComputedStyle(name);
-        const grid = element.parentElement;
-        return {
-          gridColumns: grid ? getComputedStyle(grid).gridTemplateColumns.split(" ").length : 0,
-          tile: bounds(element),
-          name: rect("[data-capability-name]"),
-          official: rect("[data-capability-official]"),
-          metadata: rect("[data-capability-metadata]"),
-          kind: rect("[data-capability-kind]"),
-          state: rect(":scope > span:last-child"),
-          nameScrollWidth: name.scrollWidth,
-          nameClientWidth: name.clientWidth,
-          nameOverflow: style.overflow,
-          nameTextOverflow: style.textOverflow,
-          nameWhiteSpace: style.whiteSpace,
-          nameTitle: name.title,
-        };
-      });
-
-      expect(layout.gridColumns).toBe(4);
-      expect(layout.name.width).toBeGreaterThanOrEqual(120);
-      expect(layout.nameScrollWidth).toBeGreaterThan(layout.nameClientWidth);
-      expect(layout.nameOverflow).toBe("hidden");
-      expect(layout.nameTextOverflow).toBe("ellipsis");
-      expect(layout.nameWhiteSpace).toBe("nowrap");
-      expect(layout.nameTitle).toBe(capabilityName);
-      expect(layout.name.bottom).toBeLessThanOrEqual(layout.metadata.top);
-      expect(layout.official.right).toBeLessThanOrEqual(layout.kind.left);
-      expect(layout.metadata.left).toBeGreaterThanOrEqual(layout.tile.left);
-      expect(layout.metadata.right).toBeLessThanOrEqual(layout.state.left);
-      expect(layout.state.right).toBeLessThanOrEqual(layout.tile.right);
-      expect(await tile.locator("button").count()).toBe(2);
-
-      await assertAccessibleAndBounded(page, '[role="region"][aria-label="Plugins"]');
-      await page.screenshot({
-        path: `${evidenceDir}tile-layout-four-column-1440.png`,
-        fullPage: true,
-      });
-      await tile.screenshot({ path: `${evidenceDir}tile-layout-four-column-tile.png` });
-    } finally {
-      await context.close();
-    }
-  }, 60_000);
-
-  test("forced-colors and reduced-motion preserve the complete control surface", async () => {
-    const state: CapabilityState = { enabled: false, failNextEnable: false, enableCalls: 0 };
+  test("forced colors and reduced motion keep every control visible and usable", async () => {
     const context = await browser.newContext({
-      viewport: { width: 768, height: 900 },
+      viewport: { width: 1280, height: 900 },
       forcedColors: "active",
       reducedMotion: "reduce",
     });
     const page = await context.newPage();
     try {
-      await installCapabilityApi(page, state);
-      await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/capabilities`, {
-        waitUntil: "networkidle",
+      await installApi(page, { catalog: () => [capability(false)] });
+      await openCatalog(page);
+      const opener = catalogRow(page, capabilityName);
+      await opener.focus();
+      // A keyboard user still sees where they are without the theme's colors.
+      const focusMark = await opener.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return { outline: style.outlineStyle, width: Number.parseFloat(style.outlineWidth) };
       });
-      expect(await page.evaluate(() => matchMedia("(forced-colors: active)").matches)).toBe(true);
-      expect(
-        await page.evaluate(() => matchMedia("(prefers-reduced-motion: reduce)").matches),
-      ).toBe(true);
-      const tile = page.locator(`[data-capability-catalog-tile="${capabilityId}"]`);
-      await expectVisible(tile);
-      const transitionMs = await tile.evaluate((element) => {
-        const value = getComputedStyle(element).transitionDuration.split(",")[0]?.trim() ?? "0s";
-        return value.endsWith("ms") ? Number.parseFloat(value) : Number.parseFloat(value) * 1_000;
-      });
-      expect(transitionMs).toBeLessThanOrEqual(0.01);
-      await assertBounded(page);
-      await page.screenshot({
-        path: `${evidenceDir}forced-colors-reduced-motion-768.png`,
-        fullPage: true,
-      });
-    } finally {
-      await context.close();
-    }
-  }, 60_000);
-
-  test("a delayed five-thousand-item catalog renders one bounded window and filters responsively", async () => {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-    const page = await context.newPage();
-    try {
-      await installLargeCatalogApi(page, 1_500);
-      await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/capabilities`, {
-        waitUntil: "domcontentloaded",
-      });
-      await expectVisible(page.locator("[data-capability-catalog-skeleton]"));
-
-      const tiles = page.locator("[data-capability-catalog-tile]");
-      await expectVisible(tiles.first());
-      const initialCount = await tiles.count();
-      expect(initialCount).toBe(48);
-
-      const seeMore = page.getByRole("button", { name: "See more" });
-      await expectVisible(seeMore);
-      await page.getByRole("heading", { name: "Bundles" }).scrollIntoViewIfNeeded();
-      await page.waitForTimeout(100);
-      expect(await tiles.count()).toBe(initialCount);
-
-      await seeMore.click();
-      expect(await tiles.count()).toBe(96);
-
-      const startedAt = performance.now();
-      await page.getByLabel("Search all plugins").fill("Capability 4999");
-      await expectVisible(page.locator('[data-capability-catalog-tile="mcp:large-4999"]'));
-      expect(performance.now() - startedAt).toBeLessThan(1_000);
-      expect(await tiles.count()).toBe(1);
-      await assertAccessibleAndBounded(page, '[role="region"][aria-label="Plugins"]');
-      await page.screenshot({
-        path: `${evidenceDir}large-catalog-filtered-1280.png`,
-        fullPage: true,
-      });
-    } finally {
-      await context.close();
-    }
-  }, 90_000);
-
-  test("final See more keyboard activation enters the appended results", async () => {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-    const page = await context.newPage();
-    try {
-      await installLargeCatalogApi(page, 0, 96);
-      await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/capabilities`, {
-        waitUntil: "networkidle",
-      });
-
-      const tiles = page.locator("[data-capability-catalog-tile]");
-      expect(await tiles.count()).toBe(48);
-
-      const seeMore = page.getByRole("button", { name: "See more" });
-      await seeMore.focus();
-      await expectFocused(seeMore);
+      expect(focusMark.outline).not.toBe("none");
+      expect(focusMark.width).toBeGreaterThan(0);
+      // The page has motion to turn off, and all of it is off for this person.
+      await page.emulateMedia({ forcedColors: "active", reducedMotion: "no-preference" });
+      expect(await movingElements(page)).toBeGreaterThan(0);
+      await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" });
+      expect(await movingElements(page)).toBe(0);
       await page.keyboard.press("Enter");
-
-      expect(await tiles.count()).toBe(96);
-      expect(await seeMore.count()).toBe(0);
-      await expectFocused(tiles.nth(48).locator("button").first());
-
-      await page.keyboard.press("Tab");
-      const activeTileIndex = await page.evaluate(() => {
-        const activeTile = document.activeElement?.closest<HTMLElement>(
-          "[data-capability-catalog-tile]",
-        );
-        if (!activeTile) return -1;
-        return [...document.querySelectorAll("[data-capability-catalog-tile]")].indexOf(activeTile);
-      });
-      expect(activeTileIndex).toBeGreaterThanOrEqual(48);
+      await expectVisible(
+        capabilityPage(page).getByRole("button", { name: `Connect ${capabilityName}` }),
+      );
+      expect(await movingElements(page)).toBe(0);
+      await assertBounded(page);
     } finally {
       await context.close();
     }
   }, 60_000);
 
-  test("in-place workspace navigation clears Browse while the next workspace loads", async () => {
+  test("search filters the catalog, and naming a new connection invites no autofill", async () => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const page = await context.newPage();
     try {
-      const catalog = await installWorkspaceCatalogApi(page, 120, 96);
-      await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/capabilities`, {
-        waitUntil: "networkidle",
+      await installApi(page, {
+        catalog: () => [
+          capability(false),
+          { ...capability(false), id: "mcp:other", name: "Other service" },
+        ],
       });
+      await openCatalog(page);
+      const search = page.getByPlaceholder("Search connections");
+      await search.fill("deterministically long");
+      await expectHidden(catalogRow(page, "Other service"));
+      expect(await catalogRow(page, capabilityName).count()).toBe(1);
 
-      const tiles = page.locator("[data-capability-catalog-tile]");
-      expect(await tiles.count()).toBe(48);
-      const seeMore = page.getByRole("button", { name: "See more" });
-      await seeMore.click();
-      expect(await tiles.count()).toBe(96);
-      await expectFocused(seeMore);
-
-      const focusedWorkspaceATile = tiles.nth(95).locator("button").first();
-      await focusedWorkspaceATile.focus();
-      await expectFocused(focusedWorkspaceATile);
-
-      await page.evaluate((nextWorkspaceId) => {
-        window.history.pushState(null, "", `/workspaces/${nextWorkspaceId}/plugins`);
-        window.dispatchEvent(new PopStateEvent("popstate"));
-      }, secondWorkspaceId);
-      await page.waitForURL(`**/workspaces/${secondWorkspaceId}/plugins`);
-      await catalog.waitForSecondCatalogRequest();
-      // The B request starts only after B's first route commit. At that boundary,
-      // no A catalog or focused A action may survive while the request stays held.
-      await expectNoWorkspaceATileOrFocus(page);
-      await expectVisible(page.locator("[data-capability-catalog-skeleton]"));
-      expect(await tiles.count()).toBe(0);
-
-      await page.waitForTimeout(100);
-      expect(await tiles.count()).toBe(0);
-      await expectNoWorkspaceATileOrFocus(page);
-
-      catalog.resolveSecondCatalog();
-      await expectVisible(
-        page.locator('[data-capability-catalog-tile^="mcp:workspace-b-"]').first(),
-      );
-
-      expect(await tiles.count()).toBe(48);
-      await expectVisible(page.getByRole("button", { name: "See more" }));
-      await expectNoWorkspaceATileOrFocus(page);
-    } finally {
-      await context.close();
-    }
-  }, 60_000);
-
-  test("a rejected next-workspace catalog never restores the previous workspace", async () => {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-    const page = await context.newPage();
-    try {
-      const catalog = await installWorkspaceCatalogApi(page, 120, 96);
-      await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/capabilities`, {
-        waitUntil: "networkidle",
-      });
-
-      const tiles = page.locator("[data-capability-catalog-tile]");
-      expect(await tiles.count()).toBe(48);
-      const seeMore = page.getByRole("button", { name: "See more" });
-      await seeMore.click();
-      expect(await tiles.count()).toBe(96);
-
-      const focusedWorkspaceATile = tiles.nth(95).locator("button").first();
-      await focusedWorkspaceATile.focus();
-      await expectFocused(focusedWorkspaceATile);
-
-      await page.evaluate((nextWorkspaceId) => {
-        window.history.pushState(null, "", `/workspaces/${nextWorkspaceId}/plugins`);
-        window.dispatchEvent(new PopStateEvent("popstate"));
-      }, secondWorkspaceId);
-      await page.waitForURL(`**/workspaces/${secondWorkspaceId}/plugins`);
-      await catalog.waitForSecondCatalogRequest();
-      // The rejected path must be isolated at B's first commit too, before its
-      // held catalog request is allowed to fail.
-      await expectNoWorkspaceATileOrFocus(page);
-      await expectVisible(page.locator("[data-capability-catalog-skeleton]"));
-      expect(await tiles.count()).toBe(0);
-
-      catalog.rejectSecondCatalog();
-      const error = page.getByRole("alert").filter({ hasText: "Couldn't load plugins" });
-      await expectVisible(error);
-      await expectText(error, "Workspace B catalog rejected");
-      await expectVisible(error.getByRole("button", { name: "Retry" }));
-      expect(await tiles.count()).toBe(0);
-      expect(await page.getByRole("button", { name: "See more" }).count()).toBe(0);
-      await expectNoWorkspaceATileOrFocus(page);
-    } finally {
-      await context.close();
-    }
-  }, 60_000);
-
-  test("a historical native Atlassian connection stays hidden while hosted agent tools remain", async () => {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-    const page = await context.newPage();
-    try {
-      const state: AtlassianUiState = {
-        nativeRetired: true,
-        nativeConnected: true,
-        nativeRequests: 0,
-      };
-      await installCapabilityApi(page, state);
-      await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/plugins`, {
-        waitUntil: "networkidle",
-      });
-      await expectVisible(page.getByRole("button", { name: /^Jira & Confluence(?:\s|$)/ }));
-      await page.screenshot({
-        path: `${evidenceDir}atlassian-catalog-desktop.png`,
-        fullPage: true,
-      });
-      await page.getByRole("button", { name: /^Jira & Confluence(?:\s|$)/ }).click();
-      await expectVisible(
-        page.getByRole("button", { name: /Let agents work in Jira and Confluence/ }),
-      );
-      // Integration Knowledge sync was removed: a saved native connection is
-      // inert and no longer shown, and nothing calls the native routes.
-      expect(await page.getByRole("button", { name: /Previous sync connections/ }).count()).toBe(0);
-      expect(await page.getByText(/Knowledge sync retired/).count()).toBe(0);
-      await expectVisible(page.getByRole("heading", { name: "Jira & Confluence", exact: true }));
-      await assertAccessibleAndBounded(page, "main");
-      expect(state.nativeRequests).toBe(0);
-    } catch (error) {
-      console.error(
-        "Jira failed browser body:",
-        (await page.locator("body").innerText()).slice(0, 4000),
-      );
-      await page.screenshot({
-        path: `${evidenceDir}atlassian-failure-desktop.png`,
-        fullPage: true,
-      });
-      throw error;
-    } finally {
-      await context.close();
-    }
-  }, 60_000);
-
-  test("a saved Google Drive Knowledge source facet is never shown", async () => {
-    const state: DriveUiState = {
-      driveSaves: 0,
-      binding: driveBinding(),
-    };
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-    const page = await context.newPage();
-    try {
-      await installCapabilityApi(page, state);
-      await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/capabilities`, {
-        waitUntil: "networkidle",
-      });
-
-      // One Google Drive row folds every account in. The accounts - with
-      // their per-instance facets - live in the row's detail sheet.
-      const driveRow = page.getByRole("button", {
-        name: "Google Drive. Not connected",
-        exact: true,
-      });
-      await expectVisible(driveRow);
-      await driveRow.click();
-      const sheet = page.locator('[data-integration-sheet="google-drive"]');
-      await expectVisible(sheet);
-      const instance = sheet.locator('[data-integration-access-item="finance"]');
-      await expectVisible(instance);
-      await expectText(instance, "Google Drive — Finance");
-      await instance
-        .getByRole("button", { name: "Manage facets for Google Drive — Finance" })
+      await search.fill("nothing has this name");
+      await expectVisible(page.getByText('No connections match "nothing has this name".'));
+      await page
+        .getByRole("status")
+        .getByRole("button", { name: "Clear search", exact: true })
         .click();
-      // Integration Knowledge sync was removed: a stale knowledge_source facet
-      // from an older server is never shown; the account's other facets are.
-      await expectVisible(instance.locator('[data-integration-facet="account-identity"]'));
-      expect(await instance.locator('[data-integration-facet="drive-content"]').count()).toBe(0);
-      await assertAccessibleAndBounded(page, '[data-integration-sheet="google-drive"]');
-      expect(state.driveSaves).toBe(0);
+      await expectVisible(catalogRow(page, "Other service"));
+      expect(await search.inputValue()).toBe("");
+
+      await page.getByRole("button", { name: "Add connection", exact: true }).click();
+      const name = page.getByRole("dialog").getByLabel("Name", { exact: true });
+      await expectVisible(name);
+      expect(await name.getAttribute("autocomplete")).toBe("off");
+      expect(await name.getAttribute("data-1p-ignore")).not.toBeNull();
     } finally {
       await context.close();
     }
   }, 60_000);
 
-  test("Mobbin OAuth states stay truthful, bounded, accessible, and responsive", async () => {
-    const state: MobbinUiState = {
-      mode: "disconnected",
-      oauthStarts: 0,
-      oauthRequest: null,
+  test("a slow five-thousand-item catalog says it is loading, stays short, and finds one item", async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await context.newPage();
+    const release = deferred<void>();
+    try {
+      await installApi(page, {
+        catalog: async () => {
+          await release.promise;
+          return [capability(false), ...communityCatalog("Community", 5_000)];
+        },
+      });
+      await openCatalog(page);
+      await expectVisible(page.getByRole("status").filter({ hasText: "Loading connections" }));
+      expect(await page.locator("button.og-capability-catalog-row").count()).toBe(0);
+
+      release.resolve();
+      await expectVisible(catalogRow(page, capabilityName));
+      // The registry is announced, not rendered: only a search lists its items.
+      await expectVisible(page.getByText(/Search to find 5,?000 more community connections/));
+      expect(await page.locator("button.og-capability-catalog-row").count()).toBe(1);
+
+      await page.getByPlaceholder("Search connections").fill("Community 4999");
+      await expectVisible(catalogRow(page, "Community 4999"));
+      await expectHidden(catalogRow(page, capabilityName));
+      expect(await page.locator("button.og-capability-catalog-row").count()).toBe(1);
+      await assertAccessibleAndBounded(page, '[role="region"][aria-label="Capabilities"]');
+    } finally {
+      release.resolve();
+      await context.close();
+    }
+  }, 60_000);
+
+  // Late answers and cached rows are covered by use-capabilities-catalog.test.tsx: the app
+  // remounts this page for each workspace, so no browser path keeps its state.
+  for (const outcome of ["loads", "fails"] as const) {
+    test(`switching workspace says the next catalog is loading, then shows how it ${outcome}`, async () => {
+      const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+      const page = await context.newPage();
+      const requested = deferred<void>();
+      const release = deferred<void>();
+      try {
+        await installApi(page, {
+          workspaces: [workspace(), { ...workspace(), id: secondWorkspaceId, name: "Second" }],
+          catalog: async (id) => {
+            if (id === workspaceId) return [{ ...capability(false), name: "Workspace A item" }];
+            requested.resolve();
+            await release.promise;
+            if (outcome === "fails") throw new CatalogRejected("Workspace B catalog rejected");
+            return [{ ...capability(false), name: "Workspace B item" }];
+          },
+        });
+        await openCatalog(page);
+        const first = catalogRow(page, "Workspace A item");
+        await expectVisible(first);
+        await first.focus();
+
+        // In-app navigation, without reloading the document.
+        await page.evaluate((next) => {
+          window.history.pushState(null, "", `/workspaces/${next}/capabilities`);
+          window.dispatchEvent(new PopStateEvent("popstate"));
+        }, secondWorkspaceId);
+        await requested.promise;
+        await expectVisible(page.getByRole("status").filter({ hasText: "Loading connections" }));
+        expect(await first.count()).toBe(0);
+        expect(await page.locator("button.og-capability-catalog-row").count()).toBe(0);
+
+        release.resolve();
+        if (outcome === "loads") {
+          await expectVisible(catalogRow(page, "Workspace B item"));
+        } else {
+          await expectVisible(page.getByText("Couldn't load connections"));
+          await expectVisible(page.getByRole("button", { name: "Retry", exact: true }));
+          expect(await page.locator("button.og-capability-catalog-row").count()).toBe(0);
+        }
+        expect(await first.count()).toBe(0);
+      } finally {
+        release.resolve();
+        await context.close();
+      }
+    }, 60_000);
+  }
+
+  test("a retired native Atlassian connection stays hidden while the hosted tools remain", async () => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+    let nativeRequests = 0;
+    try {
+      await installApi(page, {
+        catalog: () => [
+          {
+            ...mobbinCapability("disconnected"),
+            id: "mcp:atlassian-browser",
+            name: "Atlassian",
+            providerDomain: "atlassian.com",
+            mcpUrl: "https://mcp.atlassian.com/v1/mcp",
+            endpointUrl: "https://mcp.atlassian.com/v1/mcp",
+            description: "Hosted Jira and Confluence agent tools.",
+            metadata: { curation: { featured: true, official: true } },
+          },
+        ],
+        connections: () => [historicalAtlassianConnection()],
+        handle: (_request, url, json) => {
+          if (!url.pathname.includes("/connections/atlassian")) return null;
+          nativeRequests += 1;
+          return json({ error: "Native provider is retired" }, 410);
+        },
+      });
+      await openCatalog(page);
+      const row = catalogRow(page, "Jira & Confluence");
+      await expectVisible(row);
+      expect(await installedRows(page, "Your connections").count()).toBe(0);
+      await row.click();
+      const detail = capabilityPage(page);
+      await expectVisible(detail.getByRole("heading", { name: "Jira & Confluence", exact: true }));
+      await expectVisible(detail.getByRole("button", { name: "Connect Jira & Confluence" }));
+      expect(await page.getByText("Historical Owner").count()).toBe(0);
+      expect(await page.getByText(/knowledge sync/i).count()).toBe(0);
+      await assertAccessibleAndBounded(page, "main");
+      expect(nativeRequests).toBe(0);
+    } finally {
+      await context.close();
+    }
+  }, 60_000);
+
+  test("an OAuth capability signs in, shows as connected, and offers Reconnect once signed out", async () => {
+    const state: MobbinUiState = { mode: "disconnected" };
+    const starts: Record<string, unknown>[] = [];
+    let attempt: Record<string, unknown> | null = null;
+    const fixture: ApiFixture = {
+      catalog: () => [mobbinCapability(state.mode)],
+      connections: () => mobbinConnections(state.mode),
+      handle: (request, url, json) => {
+        const attempts = `/v1/workspaces/${workspaceId}/connect/attempts`;
+        if (url.pathname === attempts && request.method() === "GET") return json([]);
+        if (url.pathname === attempts && request.method() === "POST") {
+          const input = request.postDataJSON() as Record<string, unknown>;
+          starts.push(input);
+          attempt = {
+            id: "mobbin-attempt",
+            workspaceId,
+            providerId: input.providerId,
+            ownership: input.ownership,
+            installationTarget: input.installationTarget,
+            revision: 1,
+            state: "requires_user_action",
+            credentialsCommitted: false,
+            integrationInstalled: false,
+            completionRequirement: "integration",
+            expiresAt: new Date(Date.now() + 600_000).toISOString(),
+            nextAction: { type: "authorize", url: consentUrl },
+          };
+          return json(attempt);
+        }
+        if (url.pathname === `${attempts}/mobbin-attempt`) return json(attempt);
+        return null;
+      },
     };
-    const authorizationOrigin = "https://ujasntkfphywizsdaapi.supabase.co";
     const desktop = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await desktop.route(consentUrl, (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: "<!doctype html><title>Consent</title><h1>Provider consent</h1>",
+      }),
+    );
     const page = await desktop.newPage();
     try {
-      await installCapabilityApi(page, state);
-      await page.route(`${authorizationOrigin}/**`, async (route) => {
-        const url = new URL(route.request().url());
-        expect(url.pathname).toBe("/auth/v1/oauth/authorize");
-        expect(url.searchParams.get("resource")).toBe("https://api.mobbin.com/mcp");
-        expect(url.searchParams.get("scope")).toBe("openid");
-        expect(url.searchParams.get("code_challenge_method")).toBe("S256");
-        await route.fulfill({
-          status: 200,
-          contentType: "text/html",
-          body: `<!doctype html>
-            <html lang="en" style="color-scheme:dark">
-              <head>
-                <meta name="viewport" content="width=device-width,initial-scale=1">
-                <title>Mobbin authorization fixture</title>
-                <style>
-                  *{box-sizing:border-box} body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0d1117;color:#f2f4f8;font:16px system-ui,sans-serif;padding:24px}
-                  main{width:min(100%,460px);padding:32px;border:1px solid #30363d;border-radius:20px;background:#161b22;box-shadow:0 24px 80px #0008}
-                  .brand{display:grid;place-items:center;width:48px;height:48px;border-radius:14px;background:#282f3a;color:#dce3ee;font-weight:700}
-                  h1{font-size:25px;margin:20px 0 10px} p{line-height:1.55;color:#aeb8c7} code{color:#d7e3f4} .fixture{font-size:12px;color:#8994a3;border-top:1px solid #30363d;margin-top:24px;padding-top:18px}
-                </style>
-              </head>
-              <body><main aria-labelledby="authorization-heading"><div class="brand" aria-hidden="true">M</div><h1 id="authorization-heading">Authorize Mobbin for Opengeni</h1><p>Requested access: <code>openid</code></p><p>You would return to Opengeni after approving access.</p><p class="fixture">Browser evidence fixture - no account, client, credential, or token was used.</p></main></body>
-            </html>`,
-        });
-      });
+      await installApi(page, fixture);
+      await openCatalog(page);
+      await page.getByPlaceholder("Search connections").fill("Mobbin");
+      await catalogRow(page, "Mobbin").click();
+      const detail = capabilityPage(page);
+      await expectText(detail, "Requires a paid Mobbin plan");
+      await detail.getByRole("button", { name: "Technical details" }).click();
+      expect(
+        await detail
+          .getByRole("link", { name: "docs.mobbin.com", exact: true })
+          .getAttribute("href"),
+      ).toBe("https://docs.mobbin.com/mcp/clients/overview");
 
-      await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/capabilities`, {
-        waitUntil: "networkidle",
-      });
-      await setTheme(page, "light");
-      await openMobbinSheet(page, false);
-      await expectText(
-        page.getByRole("dialog"),
-        "Search Mobbin’s library for real-world product screens, flows, and UI/UX references. Requires a paid Mobbin plan (Pro, Team, or Enterprise). Provider-managed usage credits apply.",
-      );
-      const setupLink = page
-        .getByRole("dialog")
-        .getByRole("link", { name: "docs.mobbin.com", exact: true });
-      await expectVisible(setupLink);
-      expect(await setupLink.getAttribute("href")).toBe(
-        "https://docs.mobbin.com/mcp/clients/overview",
-      );
-      await expectVisible(
-        page.getByRole("dialog").getByRole("button", { name: "Connect for workspace" }),
-      );
+      await detail.getByRole("button", { name: "Connect Mobbin", exact: true }).click();
+      const dialog = page.getByRole("dialog");
+      const everyone = dialog.getByRole("radio", { name: "Everyone in this workspace" });
+      await expectVisible(everyone);
+      await everyone.check();
       await assertAccessibleAndBounded(page, '[role="dialog"]');
-      await page.screenshot({
-        path: `${mobbinEvidenceDir}disconnected-desktop-light.png`,
-        fullPage: true,
-      });
-
-      await setTheme(page, "dark");
-      await page.screenshot({
-        path: `${mobbinEvidenceDir}connect-desktop-dark.png`,
-        fullPage: true,
-      });
-      await Promise.all([
-        page.waitForURL(`${authorizationOrigin}/**`),
-        page.getByRole("dialog").getByRole("button", { name: "Connect for workspace" }).click(),
+      // Nothing is sent to the provider before the person confirms.
+      expect(starts).toHaveLength(0);
+      const [consent] = await Promise.all([
+        desktop.waitForEvent("page"),
+        dialog.getByRole("button", { name: "Connect Mobbin", exact: true }).click(),
       ]);
-      await expectVisible(page.getByRole("heading", { name: "Authorize Mobbin for Opengeni" }));
-      expect(state.oauthStarts).toBe(1);
-      expect(state.oauthRequest).toMatchObject({
-        mcpUrl: "https://api.mobbin.com/mcp",
-        providerDomain: "mobbin.com",
-      });
-      await assertAccessibleAndBounded(page, "main");
-      await page.screenshot({
-        path: `${mobbinEvidenceDir}authorization-desktop-dark.png`,
-        fullPage: true,
-      });
+      await consent.waitForURL(consentUrl);
+      expect(starts).toHaveLength(1);
+      expect(starts[0]).toMatchObject({ ownership: "workspace" });
+      expect(new URL(String(starts[0]?.returnUrl)).searchParams.get("open")).toBe(
+        `item:${mobbinCapabilityId}`,
+      );
+      await consent.close();
 
       state.mode = "connected";
-      await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/capabilities`, {
-        waitUntil: "networkidle",
-      });
-      await setTheme(page, "dark");
-      await openMobbinSheet(page, true);
-      await expectText(page.getByRole("dialog"), "Personal connection to mobbin.com");
-      await assertAccessibleAndBounded(page, '[role="dialog"]');
-      await page.screenshot({
-        path: `${mobbinEvidenceDir}connected-desktop-dark.png`,
-        fullPage: true,
-      });
+      await openCatalog(page);
+      const connected = installedRows(page, "Your connections").filter({ hasText: "Mobbin" });
+      await expectVisible(connected);
+      await connected.click();
+      await expectVisible(detail.getByRole("button", { name: "More actions for Mobbin" }));
+      expect(await detail.getByRole("button", { name: "Connect Mobbin" }).count()).toBe(0);
+      expect(await detail.getByRole("button", { name: /^Reconnect/ }).count()).toBe(0);
+      await assertAccessibleAndBounded(page, "[data-capability-page]");
     } finally {
       await desktop.close();
     }
 
-    state.mode = "revoked";
+    state.mode = "signed_out";
     const mobile = await browser.newContext({
       viewport: { width: 390, height: 844 },
       hasTouch: true,
@@ -789,53 +694,56 @@ describe("capabilities browser e2e", () => {
     });
     const mobilePage = await mobile.newPage();
     try {
-      await installCapabilityApi(mobilePage, state);
-      await mobilePage.goto(`${webBaseUrl}/workspaces/${workspaceId}/capabilities`, {
-        waitUntil: "networkidle",
-      });
+      await installApi(mobilePage, fixture);
+      await openCatalog(mobilePage);
       await setTheme(mobilePage, "dark");
-      await expectText(mobilePage.getByRole("region", { name: "Plugins" }), "Needs attention");
-      await openMobbinSheet(mobilePage, true);
-      await expectText(
-        mobilePage.getByRole("dialog"),
-        "Personal connection needs to be reconnected",
-      );
-      await expectVisible(
-        mobilePage.getByRole("dialog").getByRole("button", { name: "Reconnect Mobbin" }),
-      );
-      await assertAccessibleAndBounded(mobilePage, '[role="dialog"]');
-      await mobilePage.screenshot({
-        path: `${mobbinEvidenceDir}revoked-needs-attention-mobile-dark.png`,
-        fullPage: true,
-      });
+      const row = installedRows(mobilePage, "Your connections").filter({ hasText: "Mobbin" });
+      await expectVisible(row);
+      await row.click();
+      const detail = capabilityPage(mobilePage);
+      await expectVisible(detail.getByRole("button", { name: /^Reconnect/ }).first());
+      await assertAccessibleAndBounded(mobilePage, "[data-capability-page]");
     } finally {
       await mobile.close();
     }
   }, 90_000);
 });
 
-async function openBrowseSheet(page: Page) {
-  const opener = page
-    .locator("button:not([data-capability-focus-target])")
-    .filter({ hasText: "Example capability" })
-    .first();
-  await expectVisible(opener);
-  await opener.focus();
-  await expectFocused(opener);
-  await page.keyboard.press("Enter");
-  await expectVisible(page.getByRole("dialog"));
-  await expectText(page.getByRole("dialog"), "Example capability");
-  return opener;
+/** A catalog row by its exact name, wherever the page lists it. */
+function catalogRow(page: Page, name: string): Locator {
+  return page
+    .locator("button.og-capability-catalog-row")
+    .filter({ has: page.locator("strong").getByText(name, { exact: true }) });
 }
 
-async function openMobbinSheet(page: Page, enabled: boolean): Promise<void> {
-  const opener = enabled
-    ? page.locator(`[data-capability-focus-target][data-capability-id="${mobbinCapabilityId}"]`)
-    : page.getByRole("button").filter({ hasText: "Mobbin" }).first();
-  await expectVisible(opener);
-  await opener.click();
-  await expectVisible(page.getByRole("dialog"));
-  await expectText(page.getByRole("dialog"), "Mobbin");
+function capabilityPage(page: Page): Locator {
+  return page.locator("[data-capability-page]");
+}
+
+/** How many elements would visibly animate or transition with the current motion setting. */
+async function movingElements(page: Page): Promise<number> {
+  return await page.evaluate(() => {
+    const longest = (value: string) =>
+      Math.max(
+        ...value
+          .split(",")
+          .map((part) => Number.parseFloat(part) * (part.trim().endsWith("ms") ? 0.001 : 1)),
+      );
+    return [...document.querySelectorAll("body *")].filter((element) => {
+      const style = getComputedStyle(element);
+      return (
+        (style.transitionProperty !== "none" && longest(style.transitionDuration) > 0.01) ||
+        (style.animationName !== "none" && longest(style.animationDuration) > 0.01)
+      );
+    }).length;
+  });
+}
+
+async function assertTouchTarget(locator: Locator): Promise<void> {
+  await expectVisible(locator);
+  const box = await locator.boundingBox();
+  expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+  expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
 }
 
 async function assertAccessibleAndBounded(page: Page, selector: string): Promise<void> {
@@ -845,6 +753,22 @@ async function assertAccessibleAndBounded(page: Page, selector: string): Promise
 }
 
 async function assertBounded(page: Page): Promise<void> {
+  // After a resize the sidebar changes form a moment later, so let the layout settle first.
+  await page
+    .waitForFunction(
+      () => {
+        const region = document.querySelector('[role="region"][aria-label="Capabilities"]');
+        return (
+          document.documentElement.scrollWidth <= window.innerWidth &&
+          document.body.scrollWidth <= window.innerWidth &&
+          region !== null &&
+          region.scrollWidth <= region.clientWidth
+        );
+      },
+      undefined,
+      { timeout: 5_000 },
+    )
+    .catch(() => undefined);
   expect(
     await page.evaluate(
       () =>
@@ -852,6 +776,11 @@ async function assertBounded(page: Page): Promise<void> {
         document.body.scrollWidth <= window.innerWidth,
     ),
   ).toBe(true);
+  // The catalog scrolls inside its own region, so its overflow never reaches the document.
+  const region = await page
+    .getByRole("region", { name: "Capabilities", exact: true, includeHidden: true })
+    .evaluate((element) => ({ content: element.scrollWidth, visible: element.clientWidth }));
+  expect(region.content).toBeLessThanOrEqual(region.visible);
 }
 
 async function setTheme(page: Page, theme: "light" | "dark"): Promise<void> {
@@ -860,306 +789,49 @@ async function setTheme(page: Page, theme: "light" | "dark"): Promise<void> {
     await new Promise<void>((resolve) => {
       requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
     });
-    await new Promise<void>((resolve) => setTimeout(resolve, 250));
+    await Promise.allSettled(document.getAnimations().map((animation) => animation.finished));
   }, theme);
 }
 
-async function expectVisible(locator: import("playwright").Locator): Promise<void> {
+async function expectVisible(locator: Locator): Promise<void> {
   await locator.waitFor({ state: "visible", timeout: 15_000 });
 }
 
-async function expectHidden(locator: import("playwright").Locator): Promise<void> {
+async function expectHidden(locator: Locator): Promise<void> {
   await locator.waitFor({ state: "hidden", timeout: 15_000 });
 }
 
-async function expectFocused(locator: import("playwright").Locator): Promise<void> {
-  await locator.waitFor({ state: "attached", timeout: 15_000 });
-  expect(await locator.evaluate((element) => element === document.activeElement)).toBe(true);
-}
-
-async function expectText(locator: import("playwright").Locator, expected: string): Promise<void> {
-  await locator.waitFor({ state: "visible", timeout: 15_000 });
-  const deadline = Date.now() + 15_000;
-  let text = "";
-  while (Date.now() < deadline) {
-    text = (await locator.textContent()) ?? "";
-    if (text.includes(expected)) return;
+async function expectFocused(locator: Locator): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  const focused = () => locator.evaluate((element) => element === document.activeElement);
+  while (!(await focused()) && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  expect(text).toContain(expected);
+  expect(await focused()).toBe(true);
 }
 
-async function expectNoCapabilitiesChunkCycle(assetsDir: string): Promise<void> {
-  const assets = (await readdir(assetsDir)).filter((asset) => asset.endsWith(".js"));
-  const graph = new Map<string, string[]>();
-  await Promise.all(
-    assets.map(async (asset) => {
-      const source = await readFile(`${assetsDir}/${asset}`, "utf8");
-      const imports = [...source.matchAll(/(?:\bfrom|\bimport)["']\.\/([^"']+\.js)["']/g)].map(
-        (match) => match[1]!,
-      );
-      graph.set(asset, imports);
-    }),
-  );
-
-  const active = new Set<string>();
-  const complete = new Set<string>();
-  const path: string[] = [];
-
-  function visit(asset: string): string[] | null {
-    if (active.has(asset)) {
-      const cycle = [...path.slice(path.indexOf(asset)), asset];
-      return cycle.some(
-        (member) =>
-          member.startsWith("capabilities-services-") ||
-          member.startsWith("integration-account-facets-") ||
-          member.startsWith("integration-facets-panel-") ||
-          member.startsWith("custom-api-setup-dialog-"),
-      )
-        ? cycle
-        : null;
-    }
-    if (complete.has(asset)) return null;
-    active.add(asset);
-    path.push(asset);
-    for (const dependency of graph.get(asset) ?? []) {
-      const cycle = visit(dependency);
-      if (cycle) return cycle;
-    }
-    path.pop();
-    active.delete(asset);
-    complete.add(asset);
-    return null;
-  }
-
-  for (const asset of assets) {
-    const cycle = visit(asset);
-    if (cycle) {
-      throw new Error(
-        `Capabilities production chunks contain a static import cycle: ${cycle.join(" -> ")}`,
-      );
-    }
-  }
+async function expectText(locator: Locator, expected: string): Promise<void> {
+  await expectVisible(locator.filter({ hasText: expected }));
 }
 
-async function installCapabilityApi(
-  page: Page,
-  state: CapabilityState | MobbinUiState | DriveUiState | AtlassianUiState,
-): Promise<void> {
-  await page.route("http://127.0.0.1:9/**", async (route) => {
-    const request = route.request();
-    const url = new URL(request.url());
-    const headers = { "x-opengeni-api-contract": apiContractRevision };
-    const json = (body: unknown, status = 200) =>
-      route.fulfill({
-        status,
-        headers,
-        contentType: "application/json",
-        body: JSON.stringify(body),
-      });
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
 
-    if ("nativeRetired" in state) {
-      if (url.pathname === `/v1/workspaces/${workspaceId}/connect/catalog`) return json([]);
-      if (url.pathname === `/v1/workspaces/${workspaceId}/capabilities/discovery/plugins`) {
-        return json({ items: [], total: 0, nextOffset: null });
-      }
-      if (url.pathname === `/v1/workspaces/${workspaceId}/skills/search`) {
-        return json({
-          provider: "skills_sh",
-          query: url.searchParams.get("q") ?? "",
-          items: [],
-          nextCursor: null,
-        });
-      }
-      if (url.pathname === `/v1/workspaces/${workspaceId}`) return json(workspace());
-      if (url.pathname === `/v1/workspaces/${workspaceId}/knowledge/entries/search`) {
-        return json({ entries: [], nextCursor: null, truncated: false });
-      }
-      if (url.pathname === `/v1/workspaces/${workspaceId}/scheduled-tasks/attention`)
-        return json([]);
-    }
-    if ("nativeRetired" in state && url.pathname.includes("/connections/atlassian")) {
-      state.nativeRequests++;
-      return json({ error: "Native provider is retired" }, 410);
-    }
-    if (url.pathname === "/v1/config/client") {
-      return json({
-        deploymentRevision: "browser-focus-test",
-        apiContractRevision,
-        defaultModel: "gpt-5.6-sol",
-        allowedModels: ["gpt-5.6-sol"],
-        models: [],
-        defaultReasoningEffort: "low",
-        allowedReasoningEfforts: ["low"],
-        mcpServers: [],
-        fileUploads: { enabled: false, maxSizeBytes: 1_048_576 },
-        productAccessMode: "configured",
-        auth: { mode: "none" },
-        structuredServices: { fileSystem: false, git: false, terminalEvents: false },
-      });
-    }
-    if (url.pathname === "/v1/access/me") {
-      return json({
-        mode: "configured",
-        subjectId: "browser-focus-subject",
-        subjectLabel: "Browser focus test",
-        accountGrants: [
-          {
-            accountId,
-            subjectId: "browser-focus-subject",
-            role: "owner",
-            permissions: [
-              "account:admin",
-              "workspace:admin",
-              "capabilities:read",
-              "capabilities:write",
-            ],
-          },
-        ],
-        workspaceGrants: [
-          {
-            workspaceId,
-            accountId,
-            subjectId: "browser-focus-subject",
-            permissions: [
-              "workspace:admin",
-              "capabilities:read",
-              "capabilities:write",
-              "connections:read",
-              ...("nativeRetired" in state ? ["connections:write"] : []),
-            ],
-          },
-        ],
-        defaultAccountId: accountId,
-        defaultWorkspaceId: workspaceId,
-      });
-    }
-    if (url.pathname === "/v1/workspaces") {
-      return json([workspace()]);
-    }
-    if (url.pathname === `/v1/workspaces/${workspaceId}/channels`) return json([]);
-    if (url.pathname === `/v1/workspaces/${workspaceId}/capabilities`) {
-      return json({
-        items:
-          "nativeRetired" in state
-            ? [
-                {
-                  ...mobbinCapability("disconnected"),
-                  id: "mcp:atlassian-browser",
-                  name: "Atlassian",
-                  providerDomain: "atlassian.com",
-                  mcpUrl: "https://mcp.atlassian.com/v1/mcp",
-                  endpointUrl: "https://mcp.atlassian.com/v1/mcp",
-                  description: "Hosted Jira and Confluence agent tools.",
-                  metadata: { curation: { featured: true, official: true } },
-                },
-              ]
-            : "driveSaves" in state
-              ? []
-              : ["mode" in state ? mobbinCapability(state.mode) : capability(state.enabled)],
-        installations: [],
-      });
-    }
-    if (url.pathname === `/v1/workspaces/${workspaceId}/connections/slack-bot/bindings`) {
-      return json({ bindings: [] });
-    }
-    if (url.pathname === `/v1/workspaces/${workspaceId}/connections`) {
-      return json({
-        connections:
-          "nativeRetired" in state
-            ? state.nativeConnected
-              ? [historicalAtlassianConnection()]
-              : []
-            : "driveSaves" in state
-              ? [driveConnection()]
-              : "mode" in state
-                ? mobbinConnections(state.mode)
-                : [],
-      });
-    }
-    if (url.pathname === `/v1/workspaces/${workspaceId}/integrations/definitions`) {
-      return json({ definitions: "driveSaves" in state ? [driveDefinition()] : [] });
-    }
-    if (url.pathname === `/v1/workspaces/${workspaceId}/integrations`) {
-      return json({ integrations: "driveSaves" in state ? [driveInstallation()] : [] });
-    }
-    if (url.pathname === `/v1/workspaces/${workspaceId}/skills`) {
-      return json({ skills: [] });
-    }
-    if (url.pathname === `/v1/workspaces/${workspaceId}/skills/content`) {
-      return json({ skills: [], nextCursor: null });
-    }
-    if (url.pathname === `/v1/workspaces/${workspaceId}/plugins`) {
-      return json({ plugins: [] });
-    }
-    if (url.pathname === `/v1/workspaces/${workspaceId}/social/connections`) {
-      return json([]);
-    }
-    if (
-      "driveSaves" in state &&
-      request.method() === "GET" &&
-      url.pathname ===
-        `/v1/workspaces/${workspaceId}/integrations/${encodeURIComponent(driveCapabilityId)}/instances/finance/facets`
-    ) {
-      return json(driveFeatures(state.binding));
-    }
-    if (
-      "driveSaves" in state &&
-      url.pathname.startsWith(
-        `/v1/workspaces/${workspaceId}/integrations/${encodeURIComponent(driveCapabilityId)}/instances/finance/facets/drive-content/`,
-      )
-    ) {
-      state.driveSaves += 1;
-      return json({ message: "retired" }, 410);
-    }
-    if (url.pathname === `/v1/workspaces/${workspaceId}/variable-sets`) {
-      return json([]);
-    }
-    if (url.pathname === `/v1/workspaces/${workspaceId}/rigs`) return json([]);
-    if (url.pathname === `/v1/workspaces/${workspaceId}/github/app`) {
-      return json({
-        configured: false,
-        status: "disabled",
-        missing: [],
-        installUrl: null,
-        installations: [],
-      });
-    }
-    if (url.pathname === `/v1/workspaces/${workspaceId}/sessions`) {
-      return json({
-        sessions: [],
-        pinned: [],
-        pinnedTruncated: false,
-        nextCursor: null,
-        filtersApplied: true,
-        sortBy: url.searchParams.get("sortBy") ?? "updatedAt",
-        archiveStatus: url.searchParams.get("archiveStatus") ?? "active",
-        ...(url.searchParams.get("needsYouOnly") === "true" ? { needsYouOnly: true } : {}),
-        ...(url.searchParams.get("includeTotals") === "true"
-          ? { totals: { needsYouCount: 0, groups: [] } }
-          : {}),
-      });
-    }
-    if (
-      "mode" in state &&
-      request.method() === "POST" &&
-      url.pathname === `/v1/workspaces/${workspaceId}/connections/oauth/start`
-    ) {
-      state.oauthStarts += 1;
-      state.oauthRequest = request.postDataJSON() as Record<string, unknown>;
-      return json({
-        state: "mobbin-browser-fixture",
-        authorizationUrl:
-          "https://ujasntkfphywizsdaapi.supabase.co/auth/v1/oauth/authorize?resource=https%3A%2F%2Fapi.mobbin.com%2Fmcp&scope=openid&code_challenge_method=S256",
-        expiresAt: new Date(Date.now() + 300_000).toISOString(),
-      });
-    }
-    if (
-      !("mode" in state) &&
-      request.method() === "POST" &&
-      url.pathname ===
-        `/v1/workspaces/${workspaceId}/capabilities/${encodeURIComponent(capabilityId)}/enable`
-    ) {
+/** A definitive refusal: unlike a 500, the app shows it at once instead of retrying. */
+class CatalogRejected extends Error {}
+
+/** One capability that connects directly, optionally failing the first time. */
+function enableFixture(state: EnableState): ApiFixture {
+  const enablePath = `/v1/workspaces/${workspaceId}/capabilities/${encodeURIComponent(capabilityId)}/enable`;
+  return {
+    catalog: () => [capability(state.enabled)],
+    handle: (request, url, json) => {
+      if (request.method() !== "POST" || url.pathname !== enablePath) return null;
       state.enableCalls += 1;
       if (state.failNextEnable) {
         state.failNextEnable = false;
@@ -1178,172 +850,132 @@ async function installCapabilityApi(
         enabledAt: new Date(0).toISOString(),
         updatedAt: new Date(0).toISOString(),
       });
-    }
-    return json({});
-  });
+    },
+  };
 }
 
-async function installLargeCatalogApi(
-  page: Page,
-  catalogDelayMs: number,
-  catalogSize = 5_000,
-): Promise<void> {
-  const catalog = Array.from({ length: catalogSize }, (_, index) => ({
+/** Slack with both ways to connect: the workspace's bot and a person's own account. */
+function slackFixture(): ApiFixture {
+  const provider = (id: string) => ({
+    id,
+    label: id,
+    family: "slack",
+    readiness: "available",
+    ownership: ["workspace", "personal"],
+    setup: ["oauth"],
+  });
+  const slackTools = {
     ...capability(false),
-    id: `mcp:large-${index}`,
-    kind: "mcp",
-    source: "public_registry",
-    name: `Capability ${index}`,
-    description: `Large catalog performance fixture ${index}.`,
-    category: "integrations",
-    tags: ["large-catalog", `row-${index}`],
-    surfaceType: "mcp",
-  }));
-
-  await page.route("http://127.0.0.1:9/**", async (route) => {
-    const url = new URL(route.request().url());
-    const headers = { "x-opengeni-api-contract": apiContractRevision };
-    const json = (body: unknown, status = 200) =>
-      route.fulfill({
-        status,
-        headers,
-        contentType: "application/json",
-        body: JSON.stringify(body),
-      });
-
-    if (url.pathname === "/v1/config/client") {
-      return json({
-        deploymentRevision: "large-catalog-browser-test",
-        apiContractRevision,
-        defaultModel: "gpt-5.6-sol",
-        allowedModels: ["gpt-5.6-sol"],
-        models: [],
-        defaultReasoningEffort: "low",
-        allowedReasoningEfforts: ["low"],
-        mcpServers: [],
-        fileUploads: { enabled: false, maxSizeBytes: 1_048_576 },
-        productAccessMode: "configured",
-        auth: { mode: "none" },
-        structuredServices: { fileSystem: false, git: false, terminalEvents: false },
-      });
-    }
-    if (url.pathname === "/v1/access/me") {
-      return json({
-        mode: "configured",
-        subjectId: "large-catalog-subject",
-        subjectLabel: "Large catalog test",
-        accountGrants: [
-          {
-            accountId,
-            subjectId: "large-catalog-subject",
-            role: "owner",
-            permissions: ["account:admin", "workspace:admin", "capabilities:read"],
-          },
-        ],
-        workspaceGrants: [
-          {
-            workspaceId,
-            accountId,
-            subjectId: "large-catalog-subject",
-            permissions: ["workspace:admin", "capabilities:read", "connections:read"],
-          },
-        ],
-        defaultAccountId: accountId,
-        defaultWorkspaceId: workspaceId,
-      });
-    }
-    if (url.pathname === "/v1/workspaces") return json([workspace()]);
-    if (url.pathname === `/v1/workspaces/${workspaceId}/channels`) return json([]);
-    if (url.pathname === `/v1/workspaces/${workspaceId}/capabilities`) {
-      await new Promise((resolve) => setTimeout(resolve, catalogDelayMs));
-      return json({ items: catalog, installations: [] });
-    }
-    if (url.pathname === `/v1/workspaces/${workspaceId}/connections/slack-bot/bindings`) {
-      return json({ bindings: [] });
-    }
-    if (url.pathname === `/v1/workspaces/${workspaceId}/connections`) {
-      return json({ connections: [] });
-    }
-    if (url.pathname === `/v1/workspaces/${workspaceId}/social/connections`) return json([]);
-    if (url.pathname === `/v1/workspaces/${workspaceId}/integrations/definitions`) {
-      return json({ definitions: [] });
-    }
-    if (url.pathname === `/v1/workspaces/${workspaceId}/integrations`) {
-      return json({ integrations: [] });
-    }
-    if (url.pathname === `/v1/workspaces/${workspaceId}/skills`) {
-      return json({ skills: [] });
-    }
-    if (url.pathname === `/v1/workspaces/${workspaceId}/skills/content`) {
-      return json({ skills: [], nextCursor: null });
-    }
-    if (url.pathname === `/v1/workspaces/${workspaceId}/plugins`) {
-      return json({ plugins: [] });
-    }
-    if (url.pathname === `/v1/workspaces/${workspaceId}/variable-sets`) return json([]);
-    if (url.pathname === `/v1/workspaces/${workspaceId}/rigs`) return json([]);
-    if (url.pathname === `/v1/workspaces/${workspaceId}/github/app`) {
-      return json({
-        configured: false,
-        status: "disabled",
-        missing: [],
-        installUrl: null,
-        installations: [],
-      });
-    }
-    if (url.pathname === `/v1/workspaces/${workspaceId}/sessions`) {
-      return json({
-        sessions: [],
-        pinned: [],
-        pinnedTruncated: false,
-        nextCursor: null,
-        filtersApplied: true,
-        sortBy: url.searchParams.get("sortBy") ?? "updatedAt",
-        archiveStatus: url.searchParams.get("archiveStatus") ?? "active",
-        ...(url.searchParams.get("needsYouOnly") === "true" ? { needsYouOnly: true } : {}),
-        ...(url.searchParams.get("includeTotals") === "true"
-          ? { totals: { needsYouCount: 0, groups: [] } }
-          : {}),
-      });
-    }
-    return json({});
-  });
+    id: "mcp:slack-tools",
+    name: "Slack",
+    providerDomain: "slack.com",
+    mcpUrl: "https://mcp.slack.com/mcp",
+    endpointUrl: "https://mcp.slack.com/mcp",
+  };
+  return {
+    catalog: () => [capability(false), slackTools],
+    handle: (_request, url, json) => {
+      if (url.pathname.endsWith("/connect/catalog")) {
+        return json([provider("slack-bot"), provider("slack-personal")]);
+      }
+      if (url.pathname.endsWith("/connections/slack-bot/bindings")) return json({ bindings: [] });
+      if (url.pathname.endsWith("/connections/slack-bot/available")) {
+        return json({ connections: [], organizationSharedConnectionIds: [] });
+      }
+      return null;
+    },
+  };
 }
 
-async function installWorkspaceCatalogApi(
-  page: Page,
-  firstCatalogSize: number,
-  secondCatalogSize: number,
-): Promise<{
-  waitForSecondCatalogRequest: () => Promise<void>;
-  resolveSecondCatalog: () => void;
-  rejectSecondCatalog: () => void;
-}> {
-  const catalogs = new Map([
-    [workspaceId, largeCatalog("workspace-a", firstCatalogSize)],
-    [secondWorkspaceId, largeCatalog("workspace-b", secondCatalogSize)],
-  ]);
-  const secondCatalogRequested = deferred<void>();
-  const secondCatalogOutcome = deferred<"resolve" | "reject">();
-  const workspaces = [
-    workspace(),
-    { ...workspace(), id: secondWorkspaceId, name: "Second Focus Test Workspace" },
+/** What a new chat and the schedule form read besides the capabilities answers. */
+function chatFixture(url: URL, json: Json): Promise<void> | null {
+  const permissions = [
+    "workspace:admin",
+    "workspace:read",
+    "capabilities:manage",
+    "connections:read",
+    "connections:write",
+    "sessions:create",
+    "sessions:control",
+    "sessions:read",
+    "vaults:read",
+    "secrets:read",
+    "scheduled_tasks:manage",
   ];
+  const subjectId = "browser-focus-subject";
+  if (url.pathname === "/v1/access/me") {
+    return json({
+      mode: "configured",
+      subjectId,
+      subjectLabel: "Browser focus test",
+      accountGrants: [
+        { accountId, subjectId, role: "owner", permissions: ["account:admin", ...permissions] },
+      ],
+      workspaceGrants: [{ workspaceId, accountId, subjectId, permissions }],
+      defaultAccountId: accountId,
+      defaultWorkspaceId: workspaceId,
+    });
+  }
+  if (url.pathname.endsWith("/new-session-draft")) {
+    return json({
+      revision: 0,
+      text: "",
+      resources: [],
+      tools: [],
+      toolsProvided: false,
+      model: "gpt-5.6-sol",
+      reasoningEffort: "low",
+      latencyMode: "standard",
+      options: {},
+      selectionHistory: { projects: [] },
+      updatedAt: null,
+    });
+  }
+  if (url.pathname.endsWith("/session-tenancy/capabilities")) {
+    return json({
+      activated: true,
+      canCreatePrivate: false,
+      reason: "not_activated",
+      defaultVisibility: "workspace",
+    });
+  }
+  if (url.pathname.endsWith("/machines")) return json({ machines: [] });
+  if (url.pathname.endsWith("/vaults")) return json([]);
+  if (url.pathname.endsWith("/usage/me")) {
+    return json({ error: { code: "not_found", message: "none" } }, 404);
+  }
+  if (url.pathname.endsWith("/agent-learning/read")) {
+    return json({ settings: {}, version: 1, ownerKey: `workspace:${workspaceId}` });
+  }
+  return null;
+}
 
+async function installApi(page: Page, fixture: ApiFixture): Promise<void> {
+  const workspaces = fixture.workspaces ?? [workspace()];
+  const subjectId = "browser-focus-subject";
+  const permissions = [
+    "workspace:admin",
+    "capabilities:manage",
+    "connections:read",
+    "connections:write",
+  ];
   await page.route("http://127.0.0.1:9/**", async (route) => {
-    const url = new URL(route.request().url());
-    const headers = { "x-opengeni-api-contract": apiContractRevision };
-    const json = (body: unknown, status = 200) =>
+    const request = route.request();
+    const url = new URL(request.url());
+    const json: Json = (body, status = 200) =>
       route.fulfill({
         status,
-        headers,
+        headers: { "x-opengeni-api-contract": apiContractRevision },
         contentType: "application/json",
         body: JSON.stringify(body),
       });
 
+    const handled = fixture.handle?.(request, url, json);
+    if (handled) return await handled;
+
     if (url.pathname === "/v1/config/client") {
       return json({
-        deploymentRevision: "workspace-catalog-browser-test",
+        deploymentRevision: "capabilities-browser-test",
         apiContractRevision,
         defaultModel: "gpt-5.6-sol",
         allowedModels: ["gpt-5.6-sol"],
@@ -1360,111 +992,130 @@ async function installWorkspaceCatalogApi(
     if (url.pathname === "/v1/access/me") {
       return json({
         mode: "configured",
-        subjectId: "workspace-catalog-subject",
-        subjectLabel: "Workspace catalog test",
+        subjectId,
+        subjectLabel: "Browser focus test",
         accountGrants: [
           {
             accountId,
-            subjectId: "workspace-catalog-subject",
+            subjectId,
             role: "owner",
-            permissions: ["account:admin", "workspace:admin", "capabilities:read"],
+            permissions: ["account:admin", ...permissions],
           },
         ],
-        workspaceGrants: workspaces.map((candidate) => ({
-          workspaceId: candidate.id,
+        workspaceGrants: workspaces.map(({ id }) => ({
+          workspaceId: id,
           accountId,
-          subjectId: "workspace-catalog-subject",
-          permissions: ["workspace:admin", "capabilities:read", "connections:read"],
+          subjectId,
+          permissions,
         })),
         defaultAccountId: accountId,
         defaultWorkspaceId: workspaceId,
       });
     }
+    if (url.pathname === "/v1/inbox") return json({ items: [], needsYouCount: 0, unreadCount: 0 });
     if (url.pathname === "/v1/workspaces") return json(workspaces);
 
-    const match = /^\/v1\/workspaces\/([^/]+)\/(.+)$/.exec(url.pathname);
-    const routeWorkspaceId = match?.[1];
-    const resource = match?.[2];
-    if (!routeWorkspaceId || !catalogs.has(routeWorkspaceId)) return json({});
-    if (resource === "capabilities") {
-      if (routeWorkspaceId === secondWorkspaceId) {
-        secondCatalogRequested.resolve();
-        if ((await secondCatalogOutcome.promise) === "reject") {
-          return json({ message: "Workspace B catalog rejected" }, 500);
+    const match = /^\/v1\/workspaces\/([^/]+)(?:\/(.+))?$/.exec(url.pathname);
+    const current = workspaces.find(({ id }) => id === match?.[1]);
+    if (!current) return json({});
+    if (/^capabilities\/[^/]+\/tool-permissions$/.test(match?.[2] ?? "")) {
+      return json({
+        connectionId: "",
+        serverId: "browser-focus",
+        defaultPermission: null,
+        tools: [],
+        discoveryError: null,
+        canManage: true,
+      });
+    }
+    switch (match?.[2]) {
+      case undefined:
+        return json(current);
+      case "capabilities":
+        try {
+          return await json({ items: await fixture.catalog(current.id), installations: [] });
+        } catch (error) {
+          return json({ message: String(error) }, error instanceof CatalogRejected ? 422 : 500);
         }
-      }
-      return json({ items: catalogs.get(routeWorkspaceId), installations: [] });
+      case "connections":
+      case "connections/accounts":
+        return json({ connections: fixture.connections?.() ?? [] });
+      case "connections/slack-bot/bindings":
+        return json({ bindings: [] });
+      case "integrations/definitions":
+        return json({ definitions: [] });
+      case "integrations":
+        return json({ integrations: [] });
+      case "capabilities/discovery/plugins":
+        return json({ items: [], total: 0, nextOffset: null });
+      case "skills/search":
+        return json({
+          provider: "skills_sh",
+          query: url.searchParams.get("q") ?? "",
+          items: [],
+          nextCursor: null,
+        });
+      case "skills":
+      case "skills/library":
+        return json({ skills: [] });
+      case "skills/content":
+        return json({ skills: [], nextCursor: null });
+      case "plugins":
+        return json({ plugins: [] });
+      case "agents":
+        return json({ agents: [] });
+      case "agent-templates":
+      case "app-templates":
+        return json({ templates: [] });
+      case "app-packages/status":
+        return json({ apps: [] });
+      case "model-catalog":
+        return json({ models: [] });
+      case "knowledge/entries/search":
+        return json({ entries: [], nextCursor: null, truncated: false });
+      case "channels":
+      case "connect/catalog":
+      case "rigs":
+      case "scheduled-tasks/attention":
+      case "social/connections":
+      case "variable-sets":
+        return json([]);
+      case "github/app":
+        return json({
+          configured: false,
+          status: "disabled",
+          missing: [],
+          installUrl: null,
+          installations: [],
+        });
+      case "sessions":
+        return json({
+          sessions: [],
+          pinned: [],
+          pinnedTruncated: false,
+          nextCursor: null,
+          filtersApplied: true,
+          sortBy: url.searchParams.get("sortBy") ?? "updatedAt",
+          archiveStatus: url.searchParams.get("archiveStatus") ?? "active",
+          ...(url.searchParams.get("needsYouOnly") === "true" ? { needsYouOnly: true } : {}),
+          ...(url.searchParams.get("includeTotals") === "true"
+            ? { totals: { needsYouCount: 0, groups: [] } }
+            : {}),
+        });
+      default:
+        return json({});
     }
-    if (resource === "connections/slack-bot/bindings") return json({ bindings: [] });
-    if (resource === "connections") return json({ connections: [] });
-    if (resource === "social/connections") return json([]);
-    if (resource === "integrations/definitions") return json({ definitions: [] });
-    if (resource === "integrations") return json({ integrations: [] });
-    if (resource === "skills") return json({ skills: [] });
-    if (resource === "skills/content") return json({ skills: [], nextCursor: null });
-    if (resource === "plugins") return json({ plugins: [] });
-    if (resource === "variable-sets" || resource === "rigs" || resource === "channels") {
-      return json([]);
-    }
-    if (resource === "github/app") {
-      return json({
-        configured: false,
-        status: "disabled",
-        missing: [],
-        installUrl: null,
-        installations: [],
-      });
-    }
-    if (resource === "sessions") {
-      return json({
-        sessions: [],
-        pinned: [],
-        pinnedTruncated: false,
-        nextCursor: null,
-        filtersApplied: true,
-        sortBy: url.searchParams.get("sortBy") ?? "updatedAt",
-        archiveStatus: url.searchParams.get("archiveStatus") ?? "active",
-        ...(url.searchParams.get("needsYouOnly") === "true" ? { needsYouOnly: true } : {}),
-        ...(url.searchParams.get("includeTotals") === "true"
-          ? { totals: { needsYouCount: 0, groups: [] } }
-          : {}),
-      });
-    }
-    return json({});
   });
-
-  return {
-    waitForSecondCatalogRequest: async () => await secondCatalogRequested.promise,
-    resolveSecondCatalog: () => secondCatalogOutcome.resolve("resolve"),
-    rejectSecondCatalog: () => secondCatalogOutcome.resolve("reject"),
-  };
 }
 
-function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((settle) => {
-    resolve = settle;
-  });
-  return { promise, resolve };
-}
-
-async function expectNoWorkspaceATileOrFocus(page: Page): Promise<void> {
-  expect(await page.locator('[data-capability-catalog-tile^="mcp:workspace-a-"]').count()).toBe(0);
-  expect(
-    (await page.evaluate(() =>
-      document.activeElement
-        ?.closest("[data-capability-catalog-tile]")
-        ?.getAttribute("data-capability-catalog-tile"),
-    )) ?? "",
-  ).not.toMatch(/^mcp:workspace-a-/);
-}
-
-function largeCatalog(prefix: string, size: number) {
+/** Unreviewed public-registry items, which the page lists only in search results. */
+function communityCatalog(prefix: string, size: number) {
   return Array.from({ length: size }, (_, index) => ({
     ...capability(false),
-    id: `mcp:${prefix}-${index}`,
+    id: `mcp:community-${index}`,
     source: "public_registry",
-    name: `${prefix} Capability ${index}`,
+    name: `${prefix} ${index}`,
+    metadata: {},
   }));
 }
 
@@ -1536,7 +1187,7 @@ function capability(enabled: boolean) {
     enabled,
     enabledReason: enabled ? "explicit" : null,
     connectionRef: null,
-    metadata: { curation: { featured: false, official: true } },
+    metadata: { curation: { featured: true, official: true } },
     createdAt: new Date(0).toISOString(),
     updatedAt: new Date(0).toISOString(),
   };
@@ -1591,7 +1242,7 @@ function mobbinCapability(mode: MobbinUiState["mode"]) {
           ? "OAuth connection required"
           : mode === "connected"
             ? "connected"
-            : "authorization revoked",
+            : "signed out",
       managedBy: "workspace",
     },
     actions:
@@ -1632,12 +1283,12 @@ function mobbinConnections(mode: MobbinUiState["mode"]) {
       subjectId: "browser-focus-subject",
       providerDomain: "mobbin.com",
       kind: "oauth2",
-      status: mode === "connected" ? "active" : "revoked",
+      status: mode === "connected" ? "active" : "needs_reauth",
       grantedScopes: ["openid"],
       expiresAt: null,
       lastRefreshAt: null,
       lastUsedAt: null,
-      lastError: mode === "revoked" ? "Authorization was revoked." : null,
+      lastError: mode === "signed_out" ? "The sign-in expired." : null,
       version: 1,
       metadata: {},
       createdBySubjectId: "browser-focus-subject",
@@ -1646,51 +1297,6 @@ function mobbinConnections(mode: MobbinUiState["mode"]) {
       updatedAt: new Date(0).toISOString(),
     },
   ];
-}
-
-function driveDefinition() {
-  return {
-    id: "google-drive",
-    name: "Google Drive",
-    summary: "Files, folders, permissions, and shared drives.",
-    protocol: "openapi",
-    provider: { id: "google", domain: "www.googleapis.com" },
-    authentication: {
-      kind: "oauth2",
-      scopes: ["openid", "email", "profile", "https://www.googleapis.com/auth/drive"],
-    },
-    facets: [driveFacetDefinition(), driveIdentityDefinition()],
-  };
-}
-
-function driveInstallation() {
-  return {
-    capabilityId: driveCapabilityId,
-    pluginKey: "integration/google-drive-browser-fixture",
-    installationVersion: 1,
-    instanceId: driveInstanceId,
-    instanceKey: "finance",
-    displayName: "Google Drive — Finance",
-    instanceVersion: 1,
-    serverId: "google_drive_browser_fixture",
-    name: "Google Drive",
-    description: "Files, folders, permissions, and shared drives.",
-    protocol: "openapi",
-    definitionId: "google-drive",
-    definitionProvenance: "curated",
-    providerDomain: "www.googleapis.com",
-    baseUrl: "https://www.googleapis.com/drive/v3/",
-    sourceUrl: "https://www.googleapis.com/discovery/v1/apis/drive/v3/rest",
-    connected: true,
-    requiresConnection: true,
-    connectionId: driveConnectionId,
-    ownership: "personal",
-    allowedTools: ["drive_files_list"],
-    toolCount: 1,
-    approvalRequiredToolCount: 0,
-    revisionId: "openapi:444444444444444444444444",
-    contentSha256: "4".repeat(64),
-  };
 }
 
 function historicalAtlassianConnection() {
@@ -1728,108 +1334,9 @@ function historicalAtlassianConnection() {
       lifecycle: { state: "active", recoverable: true, observedAt: now },
       selectedSources: [],
     },
-    createdAt: now,
-    updatedAt: now,
-  };
-}
-
-function driveConnection() {
-  return {
-    id: driveConnectionId,
-    accountId,
-    workspaceId,
-    subjectId: "browser-focus-subject",
-    providerDomain: "www.googleapis.com",
-    kind: "oauth2",
-    status: "active",
-    grantedScopes: ["https://www.googleapis.com/auth/drive"],
-    expiresAt: null,
-    lastRefreshAt: null,
-    lastUsedAt: null,
-    lastError: null,
-    version: 1,
-    metadata: {
-      credentialRole: "api_integration_oauth",
-      providerFamily: "google",
-      providerPrincipalId: "google-finance",
-      providerEmail: "finance@example.com",
-      providerDisplayName: "Finance",
-      authorizedDefinitionIds: ["google-drive"],
-      verifiedAt: new Date(0).toISOString(),
-    },
     createdBySubjectId: "browser-focus-subject",
     updatedBySubjectId: "browser-focus-subject",
-    createdAt: new Date(0).toISOString(),
-    updatedAt: new Date(0).toISOString(),
-  };
-}
-
-function driveFeatures(binding: Record<string, unknown> | null) {
-  return {
-    capabilityId: driveCapabilityId,
-    instanceKey: "finance",
-    providerDomain: "www.googleapis.com",
-    connectionId: driveConnectionId,
-    facets: [
-      { definition: driveIdentityDefinition(), binding: null },
-      { definition: driveFacetDefinition(), binding },
-    ],
-  };
-}
-
-function driveFacetDefinition() {
-  return {
-    facetKey: "drive-content",
-    kind: "knowledge_source",
-    configSchema: {
-      type: "object",
-      required: ["sources", "destination", "syncCadence", "readPolicy"],
-      properties: {
-        sources: { type: "array", minItems: 1, maxItems: 100, items: { type: "object" } },
-        destination: { type: "object" },
-        syncCadence: { type: "string", enum: ["manual", "hourly", "daily"] },
-        readPolicy: { type: "string", enum: ["allow", "ask", "block"] },
-      },
-    },
-    capabilities: { provider: "google-drive", connectionRequired: true },
-  };
-}
-
-function driveIdentityDefinition() {
-  return {
-    facetKey: "account-identity",
-    kind: "identity_link",
-    configSchema: { type: "object", properties: {}, additionalProperties: false },
-    capabilities: { provider: "google", connectionRequired: true },
-  };
-}
-
-function driveBinding() {
-  return {
-    id: "00000000-0000-4000-8000-000000000132",
-    facetKey: "drive-content",
-    kind: "knowledge_source",
-    bindingKey: "finance",
-    displayName: "Google Drive — Finance — Drive Content",
-    connectionId: driveConnectionId,
-    status: "active",
-    config: {
-      sources: [{ id: "root", name: "My Drive", sourceKind: "my_drive", includeDescendants: true }],
-      destination: {
-        authorityKind: "workspace",
-        authorityAccountId: accountId,
-        authorityWorkspaceId: workspaceId,
-      },
-      syncCadence: "hourly",
-      readPolicy: "allow",
-    },
-    version: 1,
-    hasCursor: false,
-    lastSuccessAt: null,
-    lastErrorCode: null,
-    createdAt: new Date(0).toISOString(),
-    updatedAt: new Date(0).toISOString(),
-    directlyOwned: true,
-    owners: [{ kind: "direct", id: "finance", removable: true }],
+    createdAt: now,
+    updatedAt: now,
   };
 }

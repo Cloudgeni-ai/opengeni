@@ -19,6 +19,7 @@ import type {
   OrganizationRetentionDeletionPreview,
   OrganizationRetentionDeletionResult,
 } from "@opengeni/contracts";
+import { deleteKnowledgeFileText } from "@opengeni/core";
 import { createObjectStorage } from "@opengeni/storage";
 import { dropSiteSqlDatabases } from "./site-sql/manage";
 
@@ -169,12 +170,18 @@ export async function runOrganizationRetentionSweep(
         }),
       );
     } catch (error) {
-      // The database names what is left by kind and number only.
-      const incomplete = [...nestedErrorRecords(error)].some(
-        (record) => record.constraint_name === "retention_deletion_incomplete",
-      );
+      // The database names what is left by kind and number only. Of any other
+      // refusal only the key's own name is told: the message can hold a row.
+      const constraint = [...nestedErrorRecords(error)]
+        .map((record) => record.constraint_name)
+        .find((name): name is string => typeof name === "string" && /^\w{1,63}$/.test(name));
+      const incomplete = constraint === "retention_deletion_incomplete";
       if (incomplete) reasonCode = "retention_deletion_incomplete";
-      const detail = incomplete ? nestedPostgresMessage(error) : null;
+      const detail = incomplete
+        ? nestedPostgresMessage(error)
+        : constraint
+          ? `database constraint: ${constraint}`
+          : null;
       await ports
         .fail({
           organizationId: input.organizationId,
@@ -238,6 +245,7 @@ async function main(): Promise<void> {
           if (objectBucket !== storage!.bucket) {
             throw new Error("Retention object bucket does not match configured storage");
           }
+          await deleteKnowledgeFileText(storage!, objectKey);
           await storage!.deleteObject(objectKey);
         },
         recordObjectDeleted: async (request) =>

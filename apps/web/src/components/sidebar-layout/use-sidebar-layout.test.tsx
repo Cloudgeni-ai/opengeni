@@ -18,6 +18,8 @@ mock.module("@opengeni/react/app/app-context", () => ({ useAppContext: () => con
 const { useSidebarLayout, resetSidebarLayoutCache, SIDEBAR_OPTIONS_WAIT_MS } =
   await import("./use-sidebar-layout");
 
+const { updateAppAvatar, updatePin } = await import("@opengeni/react/app/lib/app-pins");
+
 registerDom();
 afterEach(() => {
   resetSidebarLayoutCache();
@@ -70,6 +72,182 @@ describe("useSidebarLayout", () => {
         await first;
       });
       expect(labels(hook.result.current.layout)).toEqual(["second"]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("an app pinned anywhere shows at once, never from a read that began before", async () => {
+    const answers = [deferred<SidebarLayoutResponse>(), deferred<SidebarLayoutResponse>()];
+    let reads = 0;
+    const client = {
+      getSidebarLayout: mock(() => answers[reads++]!.promise),
+      updateArtifactPin: mock(async () => ({})),
+    };
+    context.client = client;
+    // The rail and the Sessions list both use the layout.
+    const hook = await renderHook(
+      () => [useSidebarLayout("w"), useSidebarLayout("w")] as const,
+      {},
+    );
+    try {
+      let pin!: Promise<unknown>;
+      await actRun(() => {
+        pin = updatePin(client, "w", { kind: "site", id: "app-1" }, true);
+      });
+      await flush();
+      expect(reads).toBe(2);
+      await actRun(async () => {
+        answers[1]!.resolve(layout("pinned", 0, 0));
+        await pin;
+        answers[0]!.resolve(layout("before", 0, 0));
+      });
+      expect(labels(hook.result.current[0].layout)).toEqual(["pinned"]);
+      expect(labels(hook.result.current[1].layout)).toEqual(["pinned"]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  describe("an app's pin in the shown layout", () => {
+    const withApps = (label: string, one: boolean, two: boolean): SidebarLayoutResponse => ({
+      ...layout(label, 0, 0),
+      apps: [
+        { appId: "app-1", pinned: one },
+        { appId: "app-2", pinned: two },
+      ],
+    });
+    const pins = (value: SidebarLayoutResponse | null) => value?.apps?.map((app) => app.pinned);
+
+    test("two apps pinned within one read both show, and the later read stays", async () => {
+      const answers = [deferred<SidebarLayoutResponse>(), deferred<SidebarLayoutResponse>()];
+      let reads = 0;
+      const client = {
+        getSidebarLayout: mock(async () => {
+          reads += 1;
+          return reads === 1 ? withApps("start", false, false) : answers[reads - 2]!.promise;
+        }),
+        updateArtifactPin: mock(async () => ({})),
+      };
+      context.client = client;
+      const hook = await renderHook(() => useSidebarLayout("w"), {});
+      try {
+        await flush();
+        await actRun(() => void updatePin(client, "w", { kind: "site", id: "app-1" }, true));
+        await flush();
+        await actRun(() => void updatePin(client, "w", { kind: "site", id: "app-2" }, true));
+        await flush();
+        expect(reads).toBe(3);
+        // Shown before any read answers.
+        expect(pins(hook.result.current.layout)).toEqual([true, true]);
+        await actRun(() => answers[0]!.resolve(withApps("between", true, false)));
+        await flush();
+        expect(pins(hook.result.current.layout)).toEqual([true, true]);
+        await actRun(() => answers[1]!.resolve(withApps("after", true, true)));
+        await flush();
+        expect(labels(hook.result.current.layout)).toEqual(["after"]);
+      } finally {
+        await hook.unmount();
+      }
+    });
+
+    test("a pin or icon stays shown when the read after it fails", async () => {
+      let reads = 0;
+      const client = {
+        getSidebarLayout: mock(async () => {
+          reads += 1;
+          if (reads === 2 || reads === 3) throw new Error("synthetic failure");
+          return withApps("start", false, false);
+        }),
+        updateArtifactPin: mock(async () => ({})),
+      };
+      context.client = client;
+      const hook = await renderHook(() => useSidebarLayout("w"), {});
+      try {
+        await flush();
+        await actRun(async () => updatePin(client, "w", { kind: "site", id: "app-1" }, true));
+        expect(reads).toBe(2);
+        expect(pins(hook.result.current.layout)).toEqual([true, false]);
+        const avatar = { kind: "emoji", emoji: "📈", hue: 150 } as const;
+        const saveIcon = { updateWorkspaceArtifactAvatar: async () => ({ artifact: { avatar } }) };
+        await actRun(
+          async () => void (await updateAppAvatar(saveIcon as never, "w", "app-1", avatar)),
+        );
+        expect(reads).toBe(3);
+        expect(hook.result.current.layout?.apps?.[0]).toEqual({
+          appId: "app-1",
+          pinned: true,
+          avatar,
+        });
+        // Unpinned elsewhere since: the next read decides.
+        await actRun(async () => hook.result.current.reload());
+        expect(pins(hook.result.current.layout)).toEqual([false, false]);
+      } finally {
+        await hook.unmount();
+      }
+    });
+
+    test("a pin made while a sidebar change saves is kept, and read again", async () => {
+      const saving = deferred<SidebarLayoutResponse>();
+      let reads = 0;
+      const client = {
+        getSidebarLayout: mock(async () => {
+          reads += 1;
+          return withApps(`read ${reads}`, reads > 1, false);
+        }),
+        updateSidebarLayout: mock(() => saving.promise),
+        updateArtifactPin: mock(async () => ({})),
+      };
+      context.client = client;
+      const hook = await renderHook(() => useSidebarLayout("w"), {});
+      try {
+        await flush();
+        let update!: Promise<unknown>;
+        await actRun(() => {
+          update = hook.result.current.update({ scope: "personal", changes: [{ op: "reset" }] });
+        });
+        await actRun(async () => updatePin(client, "w", { kind: "site", id: "app-1" }, true));
+        expect(reads).toBe(2);
+        await actRun(async () => {
+          saving.resolve(withApps("saved", false, false));
+          expect(pins((await update) as SidebarLayoutResponse)).toEqual([true, false]);
+        });
+        await flush();
+        expect(reads).toBe(3);
+        expect(labels(hook.result.current.layout)).toEqual(["read 3"]);
+        expect(pins(hook.result.current.layout)).toEqual([true, false]);
+      } finally {
+        await hook.unmount();
+      }
+    });
+  });
+
+  test("reading again reports when the read is done, so Try again can show it", async () => {
+    const answer = deferred<SidebarLayoutResponse>();
+    let reads = 0;
+    context.client = {
+      getSidebarLayout: mock(async () => {
+        reads += 1;
+        if (reads === 1) throw new Error("synthetic failure");
+        return answer.promise;
+      }),
+    };
+    const hook = await renderHook(() => useSidebarLayout("w"), {});
+    try {
+      await flush();
+      expect(hook.result.current.layout).toBeNull();
+      let done = false;
+      let read!: Promise<unknown>;
+      await actRun(() => {
+        read = Promise.resolve(hook.result.current.reload()).then(() => (done = true));
+      });
+      await flush();
+      expect(done).toBe(false);
+      await actRun(async () => {
+        answer.resolve(layout("again", 1, 0));
+        await read;
+      });
+      expect(labels(hook.result.current.layout)).toEqual(["again"]);
     } finally {
       await hook.unmount();
     }

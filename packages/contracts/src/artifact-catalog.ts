@@ -1,6 +1,7 @@
 import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
+import { SessionAvatar } from "./bots";
 import { RetainedArtifactReferenceSchema } from "./retained-output";
 
 export const ArtifactCatalogKind = /* @__PURE__ */ defineSchema(() =>
@@ -26,6 +27,10 @@ export const ArtifactCatalogItem = /* @__PURE__ */ defineSchema(() =>
       status: z.enum(["active", "archived"]),
       /** Shared workspace metadata, not content-access authority. */
       pinned: primitives.optionalBoolean,
+      /** Apps: how it looks in lists. Absent when it has none, and from older servers. */
+      get avatar() {
+        return SessionAvatar.optional();
+      },
       /**
        * Sites, files, documents, spreadsheets and presentations: "private"
        * when only its owner (the viewer) can see it.
@@ -36,6 +41,12 @@ export const ArtifactCatalogItem = /* @__PURE__ */ defineSchema(() =>
        * so they can share or limit it.
        */
       ownedByViewer: primitives.optionalBoolean,
+      /**
+       * Files and images: the viewer may delete it (`DELETE .../files/:fileId`).
+       * Absent when they may not, for kinds a chat still needs, and from older
+       * servers. One that something still uses is refused when they try.
+       */
+      deletable: primitives.optionalBoolean,
       /**
        * Documents, spreadsheets and presentations: the file formats a download
        * can produce on this deployment. Empty when it can't be downloaded;

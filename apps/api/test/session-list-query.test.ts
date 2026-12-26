@@ -1,5 +1,36 @@
 import { describe, expect, test } from "bun:test";
-import { sessionListQuery } from "../src/routes/sessions/list-query";
+import { sessionListQuery, sessionProjectChatsQuery } from "../src/routes/sessions/list-query";
+
+describe("project chats query", () => {
+  const id = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
+
+  test("takes 1 to 40 projects, each once, and 1 to 5 chats of each", () => {
+    expect(sessionProjectChatsQuery({ channelIds: id(171) })).toEqual({
+      channelIds: [id(171)],
+      limit: 5,
+    });
+    expect(
+      sessionProjectChatsQuery({
+        channelIds: `${id(171)},${id(1)},${id(171).toUpperCase()}`,
+        limit: "4",
+      }),
+    ).toEqual({ channelIds: [id(171), id(1)], limit: 4 });
+    const forty = Array.from({ length: 40 }, (_, index) => id(index));
+    expect(sessionProjectChatsQuery({ channelIds: forty.join(",") }).channelIds).toEqual(forty);
+    for (const query of [
+      {},
+      { channelIds: "" },
+      { channelIds: `${id(1)},` },
+      { channelIds: "project-1" },
+      { channelIds: [...forty, id(40)].join(",") },
+      { channelIds: id(1), limit: "0" },
+      { channelIds: id(1), limit: "6" },
+      { channelIds: id(1), limit: "1.5" },
+      { channelIds: id(1), limit: "many" },
+    ])
+      expect(() => sessionProjectChatsQuery(query as Record<string, string>)).toThrow();
+  });
+});
 
 describe("session list sorting and archive query", () => {
   test("validates root totals and acknowledges attention as a page filter", () => {
@@ -134,6 +165,39 @@ describe("session list sorting and archive query", () => {
     ])
       expect(() => sessionListQuery(query)).toThrow();
     expect(() => sessionListQuery({ sessionIds: id(1) }, false)).toThrow();
+  });
+
+  test("reads counts of all chats or of the named ones, only beside totals", () => {
+    const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const root = { parentSessionId: "null", includeTotals: "true" };
+    expect(sessionListQuery(root)).toMatchObject({ counts: undefined, treeStats: undefined });
+    expect(sessionListQuery({ ...root, counts: "all", treeStats: "children" })).toMatchObject({
+      counts: "all",
+      treeStats: "children",
+      includeTotals: true,
+    });
+    const after = "2026-01-01T00:00:00.123456Z";
+    const changed = { ...root, counts: "changed", countsAfter: after };
+    expect(sessionListQuery(changed).counts).toEqual({ after, changed: [], trees: [] });
+    expect(
+      sessionListQuery({
+        ...changed,
+        countsChanged: `${id(1)},${id(2)},${id(1)}`,
+        countsTrees: id(3),
+      }).counts,
+    ).toEqual({ after, changed: [id(1), id(2)], trees: [id(3)] });
+    const ids = (count: number) => Array.from({ length: count }, (_, n) => id(n)).join(",");
+    expect(sessionListQuery({ ...changed, countsChanged: ids(200) }).counts).toBeDefined();
+    for (const query of [
+      { parentSessionId: "null", counts: "all" },
+      { ...root, counts: "some" },
+      { ...root, counts: "changed" },
+      { ...changed, countsAfter: "yesterday" },
+      { ...changed, countsChanged: "not-a-session" },
+      { ...changed, countsChanged: ids(200), countsTrees: id(300) },
+      { ...root, treeStats: "all" },
+    ])
+      expect(() => sessionListQuery(query)).toThrow();
   });
 
   test("accepts each sorting/archive mode and retains legacy defaults", () => {

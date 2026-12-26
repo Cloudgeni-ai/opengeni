@@ -46,6 +46,10 @@
       "types": "./src/desktop-bridge.ts",
       "default": "./src/desktop-bridge.ts"
     },
+    "./tool-review-reach": {
+      "types": "./src/tool-review-reach.ts",
+      "default": "./src/tool-review-reach.ts"
+    },
     "./inbox-attention": {
       "types": "./src/inbox-attention.ts",
       "default": "./src/inbox-attention.ts"
@@ -242,6 +246,10 @@
       "types": "./src/session-list-entries.ts",
       "default": "./src/session-list-entries.ts"
     },
+    "./session-list-counts": {
+      "types": "./src/session-list-counts.ts",
+      "default": "./src/session-list-counts.ts"
+    },
     "./package.json": "./package.json",
     "./teams": {
       "types": "./src/teams.ts",
@@ -271,11 +279,11 @@
     "@opengeni/artifact-kernel-wasm-presentation": "workspace:*",
     "@opengeni/artifact-kernel-wasm-spreadsheet": "workspace:*",
     "@opengeni/deployment": "workspace:*",
-    "fake-indexeddb": "^6.2.5",
+    "fake-indexeddb": "^6.2.9",
     "happy-dom": "21.0.4",
     "openai": "6.47.0",
     "tsup": "^8.5.0",
-    "typescript": "7.0.2",
+    "typescript": "7.1.2",
     "zod": "^4.2.1"
   },
   "engines": {

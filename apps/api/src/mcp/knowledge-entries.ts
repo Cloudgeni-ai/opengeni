@@ -18,6 +18,8 @@ import {
   agentMemoryAccess,
   type AgentMemoryAccess,
   agentMemoryReadOnlyMessage,
+  KnowledgeFileRefusedError,
+  KnowledgeFileRetryableError,
   prepareKnowledgeFile,
   prepareKnowledgeSave,
   readKnowledgeContent,
@@ -36,8 +38,6 @@ import {
   archiveKnowledgeEntry,
   classifyLearningRefusal,
   learningSaveCorrection,
-  confirmLegacyKnowledge,
-  confirmLegacyInstruction,
   getKnowledgeEntry,
   KNOWLEDGE_SEARCH_MAX_PASSAGES,
   getSessionAgentMemoryState,
@@ -76,6 +76,9 @@ const InstructionToolTarget = z.union([
   WorkspaceInstructionPolicyTarget,
 ]);
 
+const REFERENCE_UNAVAILABLE =
+  "Nothing was saved: a referenced entry, revision or source is unavailable. Check the referenced IDs and current versions, then retry with a new operation ID.";
+
 const TELL_PERSON =
   "Tell the person in your reply that it was not saved, why, and what would make it work; your other work can continue.";
 
@@ -109,7 +112,7 @@ function refusalAgentMessage(
     case "source_not_shared":
       return "Nothing was saved: the source file or document is private to its owner, belongs to another workspace or isn't ready, so readers of this destination couldn't open it. A private file can back only its owner's personal Knowledge: in their private chat, save without scope. Otherwise use a file or document everyone in the destination can open, or save the finding without the file, with a new operation ID.";
     case "reference_unavailable":
-      return "Nothing was saved: a referenced entry, revision or source is unavailable. Check the referenced IDs and current versions, then retry with a new operation ID.";
+      return REFERENCE_UNAVAILABLE;
     case "scope_kept":
       return "Nothing was saved: a new entry goes where this chat learns, and an existing entry keeps its own scope. Retry without scope, or save a new entry instead of changing one outside this chat's scope, with a new operation ID.";
     case null:
@@ -130,8 +133,8 @@ function refusalAgentMessage(
       return `Nothing was saved. Agent learning for ${what} is Off where this change would be saved (this chat's or the workspace's setting). Turning it on in Agent learning settings would let you save it. ${tell}`;
     case "not_permitted":
       return surface === "instruction"
-        ? `Nothing was saved. This chat isn't allowed to change workspace instructions. ${tell}`
-        : `Nothing was saved. This chat isn't allowed to make this Knowledge change. ${tell}`;
+        ? `Nothing was saved. This chat isn't allowed to change workspace instructions. ${TELL_PERSON_IF_ASKED}`
+        : `Nothing was saved. This chat isn't allowed to make this Knowledge change. ${TELL_PERSON_IF_ASKED}`;
   }
 }
 
@@ -148,13 +151,12 @@ class AgentMemoryReadOnlyError extends Error {
   }
 }
 
-const rememberConfirmInput = {
-  operationId: z.uuid(),
-  claimId: z.uuid().optional(),
-  proposalId: z.uuid().optional(),
-  decisionReceiptId: z.uuid().optional(),
-  humanInputRequestId: z.uuid(),
-};
+/** A refused write into the agent's Memory, or by a chat that saves no Knowledge. */
+function memoryWriteRefused(access: AgentMemoryAccess): AgentMemoryReadOnlyError {
+  return new AgentMemoryReadOnlyError(
+    `${agentMemoryReadOnlyMessage(access)} ${TELL_PERSON_IF_ASKED}`,
+  );
+}
 
 const knowledgePrepareSaveInput = KnowledgeSavePreparationRequest.shape;
 
@@ -238,7 +240,7 @@ export function registerKnowledgeEntryTools(
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
     } catch (error) {
       if (error instanceof KnowledgePersonLeftError)
-        return {
+        return markToolRefusal({
           isError: true,
           content: [
             {
@@ -248,7 +250,7 @@ export function registerKnowledgeEntryTools(
               }),
             },
           ],
-        };
+        });
       if (error instanceof PersonalInstructionToolError) {
         const result = {
           isError: true,
@@ -272,6 +274,8 @@ export function registerKnowledgeEntryTools(
       if (
         error instanceof KnowledgeEntryIdTakenError ||
         error instanceof KnowledgeEntryIdRequiredError ||
+        error instanceof KnowledgeFileRefusedError ||
+        error instanceof KnowledgeFileRetryableError ||
         error instanceof AgentMemoryReadOnlyError
       ) {
         const result = {
@@ -283,7 +287,7 @@ export function registerKnowledgeEntryTools(
             },
           ],
         };
-        // A refused Memory write tells the timeline it was not saved.
+        // The timeline can see that a refused Memory write was not saved.
         return markToolRefusal(
           error instanceof AgentMemoryReadOnlyError && error.code === "agent_memory_read_only"
             ? withLearningRefusalMeta(result, { destination: "knowledge", reason: "not_permitted" })
@@ -327,7 +331,7 @@ export function registerKnowledgeEntryTools(
       };
       // A definite authority refusal of a write also carries the content-free
       // refusal fact in `_meta`, which the model never sees, so the timeline
-      // tells the person it was not saved.
+      // can tell the person it was not saved.
       if (refusal) return markToolRefusal(withLearningRefusalMeta(result, refusal));
       // A reused operation ID or an invalid change is the caller's to fix; a
       // serialization failure or an outage is not.
@@ -398,7 +402,7 @@ export function registerKnowledgeEntryTools(
     const access = await agentMemoryState();
     if (!access) return;
     if (!access.saveKnowledge && target.kind === "save") {
-      throw new AgentMemoryReadOnlyError(agentMemoryReadOnlyMessage(access));
+      throw memoryWriteRefused(access);
     }
     const collection = access.collectionId;
     if (!collection || access.write) return;
@@ -408,7 +412,7 @@ export function registerKnowledgeEntryTools(
       (target.entryId
         ? await withinCollection(context, await entryGroups(context, target.entryId), collection)
         : false);
-    if (touches) throw new AgentMemoryReadOnlyError(agentMemoryReadOnlyMessage(access));
+    if (touches) throw memoryWriteRefused(access);
   }
   /** Refuse reading the agent's collection while its Memory is off (or from a shared chat with an Only me agent). */
   async function requireAgentMemoryRead(target: {
@@ -428,39 +432,6 @@ export function registerKnowledgeEntryTools(
       throw new AgentMemoryReadOnlyError(agentMemoryUnreadableMessage(access), "agent_memory_off");
     }
   }
-  // Compatibility recovery for tool selections persisted before the cutover.
-  // This name is absent from new defaults. No legacy proposal writer is registered.
-  server.registerTool(
-    "remember_confirm",
-    {
-      description:
-        "Finish an existing pre-migration remember confirmation after its exact human answered Save. Knowledge publishes the migrated entry; instruction proposals retain their original authority. This tool never creates new proposals.",
-      inputSchema: rememberConfirmInput,
-    },
-    (input) =>
-      run(
-        async (context) => {
-          if (input.claimId && !input.proposalId && !input.decisionReceiptId) {
-            return confirmLegacyKnowledge(deps.db, context, {
-              operationId: input.operationId,
-              claimId: input.claimId,
-              humanInputRequestId: input.humanInputRequestId,
-            });
-          }
-          if (input.proposalId && input.decisionReceiptId && !input.claimId) {
-            return confirmLegacyInstruction(deps.db, context, {
-              operationId: input.operationId,
-              proposalId: input.proposalId,
-              decisionReceiptId: input.decisionReceiptId,
-              humanInputRequestId: input.humanInputRequestId,
-            });
-          }
-          throw new Error("Pass exactly one existing confirmation target");
-        },
-        "knowledge",
-        "write",
-      ),
-  );
   server.registerTool(
     "knowledge_prepare_save",
     {

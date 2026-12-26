@@ -1,3 +1,4 @@
+import type { EditableArtifactImportFormulaValues } from "@opengeni/contracts/editable-artifacts";
 import type { OpenGeniRequestOptions } from "./client";
 import type { EditableArtifactModality } from "./editable-artifacts/types";
 
@@ -23,6 +24,22 @@ export type EditableArtifactResource = Readonly<{
    * downloaded; absent from older servers (only spreadsheets as XLSX worked there).
    */
   exportFormats?: EditableArtifactMaterializationFormat[];
+  /**
+   * Kinds of content the Office file held that this copy does not, such as
+   * `charts` or `comments`. `hidden_state` means that hidden rows, columns or
+   * sheets are now visible. The list covers known kinds and may be incomplete,
+   * so its absence does not mean that nothing was left out. Newer servers can
+   * name kinds this version does not know.
+   */
+  importLeftOut?: readonly string[];
+  /**
+   * Cells and ranges, such as `Budget!D2:D50`, whose formula this copy does not
+   * hold. `saved` ones show the value saved in the file and do not recalculate;
+   * `empty` ones had no saved value. `more` counts further cells that are not
+   * listed. `dates`, when present, are cells that hold an unclear date as text.
+   * Absent when there are none, and from older servers.
+   */
+  importFormulaValues?: EditableArtifactImportFormulaValues;
 }>;
 
 export type EditableArtifactListResource = Readonly<{

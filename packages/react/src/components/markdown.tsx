@@ -33,6 +33,7 @@ import { INTERACTIVE_ANSWER_FENCE, trailingOpenFence } from "../interactive-answ
 import { PreviewLoading } from "./preview-loading";
 import type { observeMarkdownTableLayout } from "./markdown-table-layout";
 import { remarkSoftLineBreaks } from "./remark-soft-line-breaks";
+import { remarkWrittenListNumbers } from "./remark-written-list-numbers";
 import { rehypeInlineFlow } from "./rehype-inline-flow";
 import { rehypeSecretRefs } from "./rehype-secret-refs";
 import { mayContainSecretReference, SecretRefChip } from "./secret-ref-chip";
@@ -154,6 +155,20 @@ export type SandboxFileLocation = {
 
 /* --- element renderers (themed to og-* tokens) ------------------------------ */
 
+/** A task-list checkbox. It says whether the task is done, since it has no label of its own. */
+function TaskCheckbox(props: ComponentPropsWithoutRef<"input">) {
+  const t = useOpenGeniText();
+  return (
+    <input
+      {...props}
+      type="checkbox"
+      disabled
+      aria-label={t(props.checked ? "markdown.taskDone" : "markdown.taskToDo")}
+      className="mr-2 size-3.5 translate-y-[2px] cursor-default accent-og-accent align-baseline"
+    />
+  );
+}
+
 const baseComponents: Components = {
   h1: ({ children, ...props }) => (
     <h1
@@ -227,16 +242,7 @@ const baseComponents: Components = {
     </li>
   ),
   input: ({ type, ...props }) =>
-    type === "checkbox" ? (
-      <input
-        {...props}
-        type="checkbox"
-        disabled
-        className="mr-2 size-3.5 translate-y-[2px] cursor-default accent-og-accent align-baseline"
-      />
-    ) : (
-      <input type={type} {...props} />
-    ),
+    type === "checkbox" ? <TaskCheckbox {...props} /> : <input type={type} {...props} />,
   blockquote: ({ children, ...props }) => (
     <blockquote
       className="my-3 border-l-2 border-og-border-strong pl-3.5 text-og-fg-muted [&>p]:my-1.5 first:mt-0 last:mb-0"
@@ -394,6 +400,14 @@ const markdownComponents: Components = {
     const resolved = useArtifactLinkTarget(parsed);
     if (!showPurchasePrompts && isStripePaymentLink(href)) return null;
     if (resolved.pending) return <span aria-busy="true">{children}</span>;
+    // A definite answer: deleted, or hidden from this person, which the server
+    // doesn't tell apart. Asking again can't help, so there is no link.
+    if ((resolved.error as { status?: unknown } | null)?.status === 404)
+      return (
+        <span data-og-link-unavailable="file">
+          {children} <span className="text-og-fg-muted">{t("markdown.artifactGone")}</span>
+        </span>
+      );
     if (resolved.error) {
       return (
         <ActionMarkdownLink
@@ -838,10 +852,11 @@ function MarkdownTable({ children, className, ...props }: ComponentPropsWithoutR
 }
 
 type RemarkPlugins = NonNullable<Parameters<typeof ReactMarkdown>[0]["remarkPlugins"]>;
-const REMARK_PLUGINS: RemarkPlugins = [remarkGfm];
 // Structural plugin types (see remark-soft-line-breaks.ts) need one cast at the seam.
+const REMARK_PLUGINS = [remarkGfm, remarkWrittenListNumbers] as unknown as RemarkPlugins;
 const SOFT_LINE_BREAK_REMARK_PLUGINS = [
   remarkGfm,
+  remarkWrittenListNumbers,
   remarkSoftLineBreaks,
 ] as unknown as RemarkPlugins;
 

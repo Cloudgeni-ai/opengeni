@@ -39,6 +39,15 @@ export async function underOwnerPosture<T>(
   }
 }
 
+/**
+ * Older PostgreSQL minors (17.10 and before) keep using a plan cached before
+ * the owner's attributes changed. A connection that stays open across a
+ * posture change calls this before it is used again.
+ */
+export async function dropCachedPlans(sql: postgres.Sql | postgres.TransactionSql): Promise<void> {
+  await sql`discard plans`;
+}
+
 /** Every row of the account, by table, with this run's own values replaced. */
 export type AccountState = Record<string, string[]>;
 

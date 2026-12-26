@@ -17,8 +17,8 @@ export interface VaultProviderCapabilities {
   groupGrants: boolean;
   /**
    * The provider can hand its own passkeys (for example a Bitwarden login's
-   * passkey) to an agent's browser through `readPasskeys`. New passkeys an
-   * agent registers are still saved in Opengeni-hosted vaults.
+   * passkey) to an agent's browser through `readPasskeys`. Whether it can
+   * also keep a new passkey is told by `savePasskey` being there.
    */
   passkeys: boolean;
   /** Additive: older in-process providers retain the legacy capability flags. */
@@ -112,6 +112,7 @@ export interface ProviderWriteField {
    * refuse with `provider_conflict` when the item lists a field of that name.
    * Never match by name instead; the name can belong to another field, as a
    * mirrored field keeps its name when same-named fields come and go.
+   * Opengeni sends at most one change per existing field.
    */
   externalFieldId?: string;
   /**
@@ -121,8 +122,10 @@ export interface ProviderWriteField {
    */
   name: string;
   /**
-   * The caller gave an existing field another name than its mirrored one. Not
-   * sent to HTTP vault hosts, whose released versions refuse unknown keys.
+   * The caller gave an existing field another name than its mirrored one:
+   * save the name as well as the value, or refuse with `provider_conflict`
+   * before writing anything. Not sent to HTTP vault hosts, whose released
+   * versions refuse unknown keys.
    */
   renamed?: true;
   kind: VaultFieldKind;
@@ -145,7 +148,19 @@ export interface ProviderWriteItem {
    */
   category?: string | null;
   websites: string[];
+  /**
+   * On an update, the parts the caller left alone. `name` and `websites` then
+   * hold the mirrored form, which can differ from the provider's own (a
+   * cleaned or shortened name), so keep what the provider has. Not sent to
+   * HTTP vault hosts, whose released versions refuse unknown keys.
+   */
+  unchanged?: { name?: true; websites?: true };
   fields: ProviderWriteField[];
+  /**
+   * Passkeys a new login holds from the start, so that it and they arrive in
+   * one write or not at all. Only for a provider with `savePasskey`.
+   */
+  passkeys?: readonly ProviderPasskey[];
 }
 export type ProviderCallOperation = "list" | "read" | "write" | "admin";
 export interface ProviderCallBudget {
@@ -252,6 +267,26 @@ export interface VaultProvider {
     externalItemId: string,
     update: { credentialId: string; signCount: number },
   ): Promise<void>;
+  /**
+   * Keep a passkey a browser registered, so that the password manager's own
+   * apps can sign in with it too. It goes on the one login `loginForPasskey`
+   * picks, else into a new login with `name` and `websites`. An item that
+   * already holds the credential id is left as it is, so saving again after an
+   * unclear answer makes no second copy. A key the provider can't hold is
+   * refused with `provider_conflict` before anything is written. Absent when
+   * the provider can't store passkeys: they stay in Opengeni's own vaults.
+   * `notOn` names items that never take a new passkey, whatever they match.
+   */
+  savePasskey?(
+    ctx: VaultProviderContext,
+    externalVaultId: string,
+    input: {
+      passkey: ProviderPasskey;
+      name: string;
+      websites: string[];
+      notOn?: readonly string[];
+    },
+  ): Promise<{ externalItemId: string }>;
   writeItem(
     ctx: VaultProviderContext,
     externalVaultId: string,
@@ -290,8 +325,19 @@ export type VaultProviderErrorCode = (typeof VAULT_PROVIDER_ERROR_CODES)[number]
 export class VaultProviderError extends Error {
   readonly code: VaultProviderErrorCode;
   readonly retryAfterMs: number | undefined;
-  constructor(code: VaultProviderErrorCode, message: string, retryAfterMs?: number) {
+  /**
+   * Set when Opengeni's own limit of this many provider requests per turn
+   * attempt stopped the call: the provider was not asked and is not limiting.
+   */
+  readonly attemptLimit: number | undefined;
+  constructor(
+    code: VaultProviderErrorCode,
+    message: string,
+    retryAfterMs?: number,
+    attemptLimit?: number,
+  ) {
     super(message);
+    this.attemptLimit = attemptLimit;
     this.name = "VaultProviderError";
     this.code = code;
     this.retryAfterMs = retryAfterMs;
@@ -365,7 +411,9 @@ export const EMPTY_VAULT_PROVIDER_REGISTRY: VaultProviderRegistry = createVaultP
 
 /**
  * A simple counting budget: at most `limit` calls of any kind (Q-18 uses 50
- * reads per attempt). Exhaustion raises `provider_rate_limited`.
+ * reads per attempt). An adapter charges it only for a request it really
+ * makes, never for a value it reuses. Exhaustion raises
+ * `provider_rate_limited` with `attemptLimit` set.
  */
 export function createProviderCallBudget(limit: number): ProviderCallBudget & { used(): number } {
   let used = 0;
@@ -375,6 +423,8 @@ export function createProviderCallBudget(limit: number): ProviderCallBudget & { 
         throw new VaultProviderError(
           "provider_rate_limited",
           `this attempt used its ${limit} vault provider calls (last: ${op})`,
+          undefined,
+          limit,
         );
       }
       used += 1;

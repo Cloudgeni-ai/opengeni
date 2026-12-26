@@ -10,6 +10,7 @@ import {
   type VaultProviderContext,
   type VaultProviderErrorCode,
 } from "../provider";
+import { loginForPasskey } from "../passkey-logins";
 
 export interface FakeProviderSeedField {
   externalFieldId?: string;
@@ -40,6 +41,8 @@ export interface FakeProviderSeed {
   capabilities?: Partial<VaultProviderCapabilities>;
   /** Every call fails with this code (auth, outage and rate-limit tests). */
   failWith?: VaultProviderErrorCode | null;
+  /** Logins also take new passkeys (with `capabilities.passkeys`). */
+  savesPasskeys?: boolean;
   /** Archived items stay listed, marked with `archivedAt`, as some providers do. */
   listArchived?: boolean;
 }
@@ -53,7 +56,8 @@ export interface FakeProviderCall {
     | "archiveItem"
     | "createVault"
     | "readPasskeys"
-    | "updatePasskeySignCount";
+    | "updatePasskeySignCount"
+    | "savePasskey";
   connectionId: string | null;
   externalVaultId?: string;
   externalItemId?: string;
@@ -279,7 +283,7 @@ export function createFakeVaultProvider(
           category: null,
           websites: [],
           fields: [],
-          passkeys: [],
+          passkeys: (input.passkeys ?? []).map((passkey) => ({ ...passkey })),
           version: 0,
           archived: false,
           archivedAt: null,
@@ -405,6 +409,74 @@ export function createFakeVaultProvider(
             item.version += 1;
             item.updatedAt = now();
             vault.contentVersion += 1;
+          },
+        }
+      : {}),
+    ...(capabilities.passkeys && seed.savesPasskeys
+      ? {
+          async savePasskey(
+            ctx: VaultProviderContext,
+            externalVaultId: string,
+            input: {
+              passkey: ProviderPasskey;
+              name: string;
+              websites: string[];
+              notOn?: readonly string[];
+            },
+          ) {
+            charge(
+              ctx,
+              { op: "savePasskey", connectionId: ctx.connectionId, externalVaultId },
+              "write",
+            );
+            const vault = writableVault(externalVaultId);
+            const { passkey } = input;
+            const logins = vault.items.filter((item) => item.type === "login" && !item.archived);
+            let item = logins.find((candidate) =>
+              candidate.passkeys.some(({ credentialId }) => credentialId === passkey.credentialId),
+            );
+            if (item) return { externalItemId: item.externalItemId };
+            item = loginForPasskey(
+              logins
+                .filter(({ externalItemId }) => !input.notOn?.includes(externalItemId))
+                .map((login) => ({
+                  websites: login.websites,
+                  username: login.fields.find(({ name }) => name === "username")?.value ?? null,
+                  hasPasskey: login.passkeys.length > 0,
+                  login,
+                })),
+              passkey,
+            )?.login;
+            if (!item) {
+              item = {
+                externalItemId: fakeId("fi"),
+                name: input.name,
+                type: "login",
+                category: null,
+                websites: [...input.websites],
+                fields: passkey.userName
+                  ? [
+                      {
+                        externalFieldId: fakeId("ff"),
+                        name: "username",
+                        kind: "text",
+                        value: passkey.userName,
+                      },
+                    ]
+                  : [],
+                passkeys: [],
+                version: 0,
+                archived: false,
+                archivedAt: null,
+                updatedAt: now(),
+              };
+              vault.items.push(item);
+            }
+            item.passkeys.push({ ...passkey });
+            item.version += 1;
+            item.updatedAt = now();
+            vault.contentVersion += 1;
+            return { externalItemId: item.externalItemId };
           },
         }
       : {}),

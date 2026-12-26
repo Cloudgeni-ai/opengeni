@@ -29,8 +29,9 @@ export type LearningSaveCorrection =
  * - `fence`: the attempt, its host context or what it depended on is no
  *   longer current. The change was not judged; the next attempt or turn
  *   retries it under current authority, so no one is shown a refusal.
- * - `refusal`: a genuine decision a person can act on, Agent learning Off or
- *   not permitted. The agent tells the person and the timeline shows it.
+ * - `refusal`: a genuine decision. Agent learning Off is one the person can
+ *   change, so the agent tells them and the timeline shows it. Not permitted is
+ *   told to the agent, which mentions it when the person asked for the change.
  */
 export type LearningRefusalClass =
   | { kind: "correction"; correction: LearningSaveCorrection }
@@ -51,9 +52,8 @@ const NOT_PERMITTED: LearningRefusalClass = { kind: "refusal", reason: "not_perm
  * place that decides it. `learning-refusal-audit-postgres.test.ts` reads every
  * 42501 raise reachable from those routines in the migrated schema and fails
  * on one missing here, so a new message is classified on purpose instead of
- * silently becoming a refusal card. A message not listed (such as a
- * row-level security refusal) is still shown as `not_permitted`: a refusal
- * is never lost silently.
+ * silently becoming a refusal. A message not listed (such as a row-level
+ * security refusal) reads as `not_permitted`: the agent always learns of it.
  */
 export const LEARNING_REFUSAL_MESSAGES: ReadonlyMap<string, LearningRefusalClass> = new Map([
   // Agent learning is Off where the change would be saved.
@@ -78,6 +78,7 @@ export const LEARNING_REFUSAL_MESSAGES: ReadonlyMap<string, LearningRefusalClass
   ["Skill outside accepted learning scope", NOT_PERMITTED],
   ["Skill scope is not available to this chat", NOT_PERMITTED],
   ["Skill is outside authorized scope", NOT_PERMITTED],
+  ["Organization Skill changes require organization administration", NOT_PERMITTED],
   ["Skill lifecycle actor is not authorized", NOT_PERMITTED],
   ["Skill confirming human no longer has workspace authority", NOT_PERMITTED],
   ["Permanent removal does not manage organization Skills", NOT_PERMITTED],
@@ -89,8 +90,8 @@ export const LEARNING_REFUSAL_MESSAGES: ReadonlyMap<string, LearningRefusalClass
   ["Removal requires explicit exact deletion approval", NOT_PERMITTED],
   ["governed-learning Task-note authority was revoked", NOT_PERMITTED],
   ["governed-learning document authority was revoked", NOT_PERMITTED],
-  // Internal guards no ordinary agent call reaches. If one ever fires it is
-  // shown, so the defect is visible rather than retried forever.
+  // Internal guards no ordinary agent call reaches. If one ever fires the
+  // agent is told, rather than retrying forever.
   ["Source preparation is limited to its retained original", NOT_PERMITTED],
   ["A removal proposal cannot be activated as Skill content", NOT_PERMITTED],
   ["instruction-policy head deletion requires governed-learning capability", NOT_PERMITTED],
@@ -198,7 +199,7 @@ export const LEARNING_REFUSAL_MESSAGES: ReadonlyMap<string, LearningRefusalClass
   ["workspace kind authority required", FENCE],
 ]);
 
-/** What a 42501 refusal of a durable learning write means; unlisted ones are shown. */
+/** What a 42501 refusal of a durable learning write means; unlisted ones are not permitted. */
 export function learningRefusalClass(message: string): LearningRefusalClass {
   return LEARNING_REFUSAL_MESSAGES.get(message) ?? NOT_PERMITTED;
 }

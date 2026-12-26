@@ -190,6 +190,13 @@ export const UpdateFileReachResponse = /* @__PURE__ */ defineSchema(() =>
 
 export type UpdateFileReachResponse = z.infer<typeof UpdateFileReachResponse>;
 
+/** The file, its place in Artifacts and its stored copy are deleted for good. */
+export const DeleteFileResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({ deleted: z.literal(true) }),
+);
+
+export type DeleteFileResponse = z.infer<typeof DeleteFileResponse>;
+
 export const FileDownloadUrlResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({
     url: z.string().url(),

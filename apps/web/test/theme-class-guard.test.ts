@@ -81,6 +81,8 @@ async function offenders(globs: string[], theme: Theme): Promise<string[]> {
   for (const pattern of globs) {
     for await (const file of new Glob(pattern).scan(repo)) {
       if (file.includes("visualization-assets") || file.includes("visualization-icons")) continue;
+      // An agent's own HTML, styled by the visualization sheet above.
+      if (file.endsWith("decision-cards-html-fixture.ts")) continue;
       for (const utility of unknownThemeClasses(await readFile(join(repo, file), "utf8"), theme)) {
         found.push(`${file}: ${utility}`);
       }

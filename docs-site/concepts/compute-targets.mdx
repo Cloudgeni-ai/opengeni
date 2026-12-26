@@ -15,7 +15,7 @@ Each session runs its commands, files, and tools on one of two targets.
 
 ## Managed sandboxes
 
-Opengeni provisions a fresh sandbox for the session. Backends include Docker (the local default), Modal, local, and several cloud sandbox providers.
+Opengeni provisions a fresh sandbox for the session. Backends include local (the default with `bun run dev`), Docker, Modal, and several cloud sandbox providers.
 
 The stock images include Terraform, Checkov, GitHub CLI, git, `psql`, a Python toolchain, common shell tools, and a Chromium-based browser. The headless image adds Azure CLI; the desktop image adds a graphical desktop and FFmpeg.
 

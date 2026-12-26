@@ -532,6 +532,7 @@ const READ_OVERRIDES: Readonly<Record<string, AppActionReadOverride>> = {
         }
       : undefined,
   updateWorkspaceArtifactVisibility: SITE_ARTIFACT,
+  updateWorkspaceArtifactAvatar: SITE_ARTIFACT,
   setWorkspaceArtifactStatus: SITE_ARTIFACT,
   updateSiteSqlSettings: () => ({ action: "getSiteSql", read: {} }),
   updateGoal: () => ({ action: "getGoal", read: { revision: "objectiveRevision" } }),

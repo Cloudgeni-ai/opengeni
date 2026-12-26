@@ -8,6 +8,7 @@ import {
   sessionUsageLimitNotConfirmed,
 } from "../errors";
 import type { SessionDetailsResponse, SessionModelContextResponse } from "../model-context";
+import type { SessionListCountsRequest } from "../session-list-counts";
 import type {
   SessionMessagePreview,
   SessionMessagePreviewReference,
@@ -28,6 +29,7 @@ import type {
   SessionLineageResponse,
   SessionListEntryResponse,
   SessionListResponse,
+  SessionProjectChatsResponse,
   SessionScopeSubjectId,
   SessionStatus,
   SessionUsageLimit,
@@ -58,6 +60,9 @@ import type {
 import { sessionPath } from "./requests";
 import { SessionSharingApi } from "./session-sharing";
 
+/** Projects one `view=project_chats` request accepts. */
+const PROJECT_CHATS_MAX_PROJECTS = 40;
+
 function sessionListQuery(options: {
   siteAccessId?: string;
   originSiteId?: string;
@@ -80,6 +85,16 @@ export type SessionListPageOptions = {
   siteAccessId?: string;
   /** Complete content-free totals for an authorized root page. */
   includeTotals?: boolean;
+  /**
+   * With `includeTotals` on the plain root page of active chats: what the
+   * chats add to the totals, `"all"` of them or the ones that changed, for a
+   * reader that keeps a `SessionListCountState`. The answer has `counts` in
+   * place of `totals`, and Site rows without status counts. Older servers, and
+   * pages with other filters, answer `totals` as if this were absent.
+   */
+  counts?: SessionListCountsRequest;
+  /** `children` leaves `treeStats` off top-level rows; a `SessionListCountState` knows them. */
+  treeStats?: "children";
   /** Filter attention rows before pagination. */
   needsYouOnly?: boolean;
   /** Only read-only sessions moved to the idle-session archive. */
@@ -605,6 +620,40 @@ export class SessionsApi extends SessionSharingApi {
     };
   }
 
+  /**
+   * The newest chats of several projects in as few requests as possible: up to
+   * 40 projects each, 1 to 5 chats per project (5 by default). A project that
+   * is empty, unknown or hidden from the caller has no chats. With
+   * `available: false` (an older server, or one still preparing this read)
+   * list each project with `listSessionSummaryPage` instead.
+   */
+  async listProjectChats(
+    workspaceId: string,
+    options: { channelIds: readonly string[]; limit?: number; signal?: AbortSignal },
+  ): Promise<SessionProjectChatsResponse> {
+    // As the server returns them, so one project in two spellings is asked for once.
+    const channelIds = [...new Set(options.channelIds.map((id) => id.toLowerCase()))];
+    const projects: SessionProjectChatsResponse["projects"] = [];
+    for (let start = 0; start < channelIds.length; start += PROJECT_CHATS_MAX_PROJECTS) {
+      const response = await this.requestJson<SessionProjectChatsResponse | Session[]>(
+        "GET",
+        `/v1/workspaces/${workspaceId}/sessions`,
+        undefined,
+        {
+          view: "project_chats",
+          channelIds: channelIds.slice(start, start + PROJECT_CHATS_MAX_PROJECTS).join(","),
+          // Always sent: an older server reads it as the size of its plain list.
+          limit: String(options.limit ?? 5),
+        },
+        { signal: options.signal },
+      );
+      // An older server ignores the view and returns its plain list.
+      if (Array.isArray(response) || !response.available) return { available: false, projects: [] };
+      projects.push(...response.projects);
+    }
+    return { available: true, projects };
+  }
+
   private async requestSessionPage(
     path: string,
     options: SessionListPageOptions,
@@ -641,6 +690,14 @@ export class SessionsApi extends SessionSharingApi {
       }
       if (options.pinsOnly) query.pinsOnly = "true";
       if (options.includeTotals) query.includeTotals = "true";
+      if (options.counts === "all") query.counts = "all";
+      else if (options.counts) {
+        query.counts = "changed";
+        query.countsAfter = options.counts.after;
+        if (options.counts.changed.length) query.countsChanged = options.counts.changed.join(",");
+        if (options.counts.trees.length) query.countsTrees = options.counts.trees.join(",");
+      }
+      if (options.treeStats) query.treeStats = options.treeStats;
       if (options.needsYouOnly) query.needsYouOnly = "true";
       if (options.contentArchivedOnly) query.contentArchivedOnly = "true";
       if (options.mineOnly) query.mineOnly = "true";
@@ -704,7 +761,11 @@ export class SessionsApi extends SessionSharingApi {
       if (unsupported) throw unsupportedSessionPage(unsupported);
       return { pinned: [], sessions: response, nextCursor: null };
     }
-    if (options.includeTotals && response.totals === undefined)
+    if (
+      options.includeTotals &&
+      response.totals === undefined &&
+      !(options.counts && response.counts)
+    )
       throw unsupportedSessionPage("complete session totals");
     if (options.needsYouOnly && response.needsYouOnly !== true)
       throw unsupportedSessionPage("attention session filtering");

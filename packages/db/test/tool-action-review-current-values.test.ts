@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { approvableUnseen, toolReviewReach } from "@opengeni/contracts/tool-review-reach";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
   applySessionTurnSettlement,
@@ -183,6 +184,98 @@ test("an outside service's update shows its read values to the person who asked 
   expect((await review())?.changes).toBeUndefined();
 }, 180_000);
 
+test("a draft's changed recipients show by address to the person who asked only", async () => {
+  if (!shared) return;
+  const { alice, bob, review } = await waitingApproval({
+    serverId: "gmail",
+    toolName: "update_draft",
+    connectionId: crypto.randomUUID(),
+    // Cc is left out, which removes it.
+    arguments: { draftId: "d1", to: ["new@example.com", "Ann <ann@example.com>"], subject: "Plan" },
+    reviewContext: () => ({
+      kind: "gmail",
+      title: "Update draft",
+      before: {
+        values: {
+          to: ["ann@example.com", "old@example.com"],
+          cc: ["secret@example.com"],
+          attachments: ["a.pdf"],
+          subject: "Plan",
+        },
+      },
+      after: {
+        values: {
+          to: ["new@example.com", "ann@example.com"],
+          cc: [],
+          attachments: [],
+          subject: "Plan",
+        },
+        replaces: ["draftId"],
+      },
+    }),
+  });
+  const row = async (key: string, viewer?: string) =>
+    (await review(viewer))?.fields.find((field) => field.key === key);
+  expect((await row("to", alice))?.preview).toBe("Added new@example.com\nRemoved old@example.com");
+  expect(await row("cc", alice)).toEqual({
+    path: "/cc",
+    key: "cc",
+    label: "Cc",
+    preview: "Removed secret@example.com",
+    truncated: false,
+  });
+  for (const viewer of [bob, undefined]) {
+    expect((await row("to", viewer))?.preview).not.toMatch(/Added|Removed|old@/u);
+    expect(await row("cc", viewer)).toBeUndefined();
+    expect(JSON.stringify(await review(viewer))).not.toMatch(/old@|secret@/u);
+  }
+}, 180_000);
+
+test("a removed address never pushes whom the action reaches off a full card", async () => {
+  if (!shared) return;
+  const plain = Object.fromEntries(
+    Array.from({ length: 14 }, (_, index) => [`field${index}`, `value ${index}`]),
+  );
+  const { alice, review } = await waitingApproval({
+    serverId: "tracker",
+    toolName: "update_record",
+    connectionId: crypto.randomUUID(),
+    // The whole record is written without its watchers, which clears them.
+    arguments: { ...plain, id: "r1", recipient: "ann@example.com" },
+    reviewContext: () => ({
+      kind: "generic",
+      title: "Update record",
+      before: { values: { field0: "old", watchers: ["bob@example.com"] } },
+      after: { values: { watchers: null } },
+    }),
+  });
+  const asked = (await review(alice))!;
+  expect(asked.changes?.map((change) => change.key)).toContain("watchers");
+  expect(asked.fields).toHaveLength(16);
+  expect(asked.fields.find((field) => field.key === "recipient")?.preview).toBe("ann@example.com");
+  expect(asked.moreFields).toBe(1);
+  expect(approvableUnseen(asked)).toBe(false);
+}, 180_000);
+
+test("a guest removed from an event shows once, in the event's own rows", async () => {
+  if (!shared) return;
+  const { alice, review } = await waitingApproval({
+    serverId: "google-calendar",
+    toolName: "update_event",
+    connectionId: crypto.randomUUID(),
+    arguments: { eventId: "e1", removeAttendees: ["ann@example.com"] },
+    reviewContext: () => ({
+      kind: "generic",
+      title: "Update event",
+      event: { title: "Planning", when: "Mon 28 Dec 2026, 10:00–11:00", emails: "all" },
+      before: { values: { guests: ["ann@example.com"] } },
+      after: { values: { guests: [] }, replaces: ["eventId", "removeAttendees"] },
+    }),
+  });
+  const fields = (await review(alice))!.fields;
+  expect(fields.filter((field) => field.preview.includes("ann@example.com"))).toHaveLength(1);
+}, 180_000);
+
 test("a paired read's workspace settings show to the person they were read as", async () => {
   if (!shared) return;
   const { alice, bob, review } = await waitingApproval({
@@ -270,4 +363,99 @@ test("an approval saved before current values existed reads as it did", async ()
   expect(asked).not.toHaveProperty("otherFields");
   expect(asked).not.toHaveProperty("changedSinceRequested");
   expect(asked?.fields.find((field) => field.key === "state")?.preview).toBe("In Progress");
+}, 180_000);
+
+test("whom a call reaches shows by name only to the person whose account it was read with", async () => {
+  if (!shared) return;
+  const { alice, bob, review } = await waitingApproval({
+    serverId: "calendar",
+    toolName: "delete_event",
+    connectionId: crypto.randomUUID(),
+    arguments: { eventId: "e1" },
+    reviewContext: () => ({
+      kind: "generic",
+      title: "Delete event",
+      affected: {
+        facts: [
+          { label: "Event", value: "Layoffs" },
+          { label: "Guests", value: "ann@example.com", shared: "1 guest" },
+        ],
+        unread: ["Organizer"],
+        sha256: "a".repeat(64),
+      },
+    }),
+  });
+  const rows = async (viewer?: string) =>
+    (await review(viewer))?.fields.map((field) => `${field.label}: ${field.preview}`);
+  expect(await rows(alice)).toEqual([
+    "Event: Layoffs",
+    "Guests: ann@example.com",
+    "Organizer: Couldn't be loaded",
+    "Event ID: e1",
+  ]);
+  // Bob, and a post without a viewer such as Slack's, learn only how many.
+  for (const viewer of [bob, undefined]) {
+    expect(await rows(viewer)).toEqual([
+      "Guests: 1 guest",
+      "Organizer: Couldn't be loaded",
+      "Event ID: e1",
+    ]);
+    expect(JSON.stringify(await review(viewer))).not.toMatch(/Layoffs|ann@example/u);
+  }
+}, 180_000);
+
+test("the inbox and a notification never approve a change of people, whoever looks", async () => {
+  if (!shared) return;
+  const plain = Object.fromEntries(
+    Array.from({ length: 16 }, (_, index) => [`field${index}`, `value ${index}`]),
+  );
+  const call = (
+    toolName: string,
+    args: Record<string, unknown>,
+    before?: Record<string, unknown>,
+    after?: Record<string, unknown>,
+  ) =>
+    waitingApproval({
+      serverId: "tracker",
+      toolName,
+      connectionId: crypto.randomUUID(),
+      arguments: args,
+      reviewContext: () => ({
+        kind: "generic",
+        title: "Run",
+        ...(before ? { before: { values: before } } : {}),
+        ...(after ? { after: { values: after } } : {}),
+      }),
+    });
+  const held = [
+    // Everyone is removed.
+    await call("update_event", { id: "1", attendees: [] }, { attendees: ["bob@example.com"] }),
+    // One is added, one removed.
+    await call(
+      "update_record",
+      { id: "1", recipients: ["ann@example.com"] },
+      { recipients: ["bob@example.com"] },
+    ),
+    // The recipient is the seventeenth field.
+    await call("send_record", { ...plain, recipient: "ann@example.com" }),
+  ];
+  for (const { alice, bob, review } of held)
+    for (const viewer of [alice, bob, undefined]) {
+      const asked = (await review(viewer))!;
+      expect(asked.approveOnCard).toBe(true);
+      expect(toolReviewReach(asked).complete).toBe(false);
+      expect(approvableUnseen(asked)).toBe(false);
+    }
+  // What is hidden from Bob doesn't show in the answer he gets either.
+  const same = { id: "1", recipients: ["ann@example.com"] };
+  const unchanged = await call("update_record", same, { recipients: ["ann@example.com"] });
+  expect((await unchanged.review(unchanged.alice))?.approveOnCard).toBeUndefined();
+  expect((await unchanged.review(unchanged.bob))?.approveOnCard).toBe(true);
+  // An action without recipients is approved as before.
+  const issue = await call("save_issue", { ...plain, title: "Fix login" }, { title: "Fix" });
+  for (const viewer of [issue.alice, issue.bob, undefined]) {
+    const asked = (await issue.review(viewer))!;
+    expect(asked).not.toHaveProperty("approveOnCard");
+    expect(toolReviewReach(asked).complete).toBe(true);
+  }
 }, 180_000);

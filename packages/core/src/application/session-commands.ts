@@ -1122,7 +1122,8 @@ function scheduleHumanControlPostCommit(
  * its sub-chats archived at once and schedules {@link stopArchivedSessionWork}
  * for when the undo window ends; the archiver then stores them. It refuses
  * while a sub-chat is still in use unless the caller confirmed that sub-chat
- * (`confirmActiveSubChats`). Unarchiving within the window returns the chat
+ * (`confirmActiveSubChats`), or while a chat is kept live unless the caller
+ * confirmed that one (`confirmKeepLive`). Unarchiving within the window returns the chat
  * exactly as it was; after it, the chat is live again and anything already in
  * long-term storage is restored in the background. Both need session control.
  *
@@ -1146,6 +1147,8 @@ export async function archiveHumanSessionWorkstream(
     archived: boolean;
     /** Sub-chats in use the caller saw and chose to archive too. */
     confirmActiveSubChats?: readonly string[];
+    /** Chats marked keep-live the caller chose to archive anyway. */
+    confirmKeepLive?: readonly string[];
     /** Verified owning-user proof, for a Personal workspace (see requireSessionArchivePersonalWorkspaceOwner). */
     personalWorkspaceOwnerException?: boolean;
   },
@@ -1196,6 +1199,7 @@ export async function archiveHumanSessionWorkstream(
     ...scope,
     subjectId: context.subjectId,
     ...(input.confirmActiveSubChats ? { confirmActiveSubChats: input.confirmActiveSubChats } : {}),
+    ...(input.confirmKeepLive ? { confirmKeepLive: input.confirmKeepLive } : {}),
   });
   if (!request) return null;
   if (!request.alreadyArchived) {
@@ -1350,7 +1354,7 @@ async function replaceWaitingScheduledRunInTransaction(
     actor: { type: "service", subjectId: "scheduler" },
     operationKey: `scheduled-run-replaced:${waiting.runId}`,
     expectOnlyReply: true,
-    keepCapacityWaitNotice: true,
+    replacedByNewerRun: true,
   });
 }
 

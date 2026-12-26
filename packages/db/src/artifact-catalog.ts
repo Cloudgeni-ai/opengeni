@@ -32,6 +32,8 @@ export type ArtifactCatalogCandidate = {
   visibility?: "workspace_shared" | "user_private" | null;
   /** Who may change that audience; null for legacy and non-audience rows. */
   owner_subject_id?: string | null;
+  /** Apps: the stored avatar. */
+  avatar?: unknown;
 };
 
 /** API callers must first verify publish permission and domain-specific read authority. */
@@ -44,6 +46,21 @@ export async function updateArtifactPin(
     await tx.execute(sql`select opengeni_private.update_artifact_pin(
       ${scope.accountId}::uuid, ${scope.workspaceId}::uuid,
       ${input.kind}::text, ${input.artifactId}::text, ${input.pinned}::boolean)`);
+  });
+}
+
+/** Whether the workspace pinned this app. The caller has checked who may open it. */
+export async function isAppPinned(
+  db: Database,
+  scope: { accountId: string; workspaceId: string },
+  appId: string,
+): Promise<boolean> {
+  return await withRlsContext(db, scope, async (tx) => {
+    const result = await tx.execute(sql`select 1 from opengeni_private.list_artifact_pins(
+      ${scope.accountId}::uuid, ${scope.workspaceId}::uuid) pins
+      where pins.kind = 'site' and pins.artifact_id = ${appId.toLowerCase()} limit 1`);
+    const found = Array.isArray(result) ? result : (result as { rows: unknown[] }).rows;
+    return found.length > 0;
   });
 }
 
@@ -107,7 +124,7 @@ export async function listArtifactCatalogCandidates(
           ? sql`(SELECT sv.source_session_id FROM workspace_artifact_versions sv WHERE sv.workspace_id = a.workspace_id AND sv.artifact_id = a.id AND sv.source_session_id = ANY(${sourceArray}) ORDER BY sv.revision DESC LIMIT 1)`
           : sql`v.source_session_id`
       } AS source_session_id,
-      a.current_version_id::text AS version_id, 'site'::text AS origin, a.visibility, a.owner_subject_id
+      a.current_version_id::text AS version_id, 'site'::text AS origin, a.visibility, a.owner_subject_id, a.avatar
     FROM workspace_artifacts a LEFT JOIN workspace_artifact_versions v
       ON v.workspace_id = a.workspace_id AND v.artifact_id = a.id AND v.id = a.current_version_id
     WHERE a.account_id = ${scope.accountId}::uuid AND a.workspace_id = ${scope.workspaceId}::uuid
@@ -127,7 +144,7 @@ export async function listArtifactCatalogCandidates(
         sourceArray
           ? sql`(SELECT l.session_id FROM editable_artifact_session_links l WHERE l.account_id = a.account_id AND l.workspace_id = a.workspace_id AND l.artifact_id = a.id AND l.session_id = ANY(${sourceArray}) ORDER BY l.last_used_at DESC, l.session_id LIMIT 1)`
           : sql`NULL::uuid`
-      } AS source_session_id, NULL::text AS version_id, 'editable_artifact'::text AS origin, a.visibility, a.owner_subject_id
+      } AS source_session_id, NULL::text AS version_id, 'editable_artifact'::text AS origin, a.visibility, a.owner_subject_id, NULL::jsonb AS avatar
     FROM editable_artifacts a WHERE a.account_id = ${scope.accountId}::uuid AND a.workspace_id = ${scope.workspaceId}::uuid
       -- Archiving removes a document, spreadsheet or presentation: it no longer opens.
       AND a.lifecycle_state = 'active'
@@ -144,7 +161,7 @@ export async function listArtifactCatalogCandidates(
   if (input.kinds.includes("image"))
     branches.push(sql`
     SELECT f.id::text, 'image'::text AS kind, f.filename AS title, 'active'::text AS status,
-      g.created_at, g.updated_at, g.session_id AS source_session_id, NULL::text AS version_id, 'generated_image'::text AS origin, NULL::text AS visibility, NULL::text AS owner_subject_id
+      g.created_at, g.updated_at, g.session_id AS source_session_id, NULL::text AS version_id, 'generated_image'::text AS origin, NULL::text AS visibility, NULL::text AS owner_subject_id, NULL::jsonb AS avatar
     FROM generated_image_artifacts g JOIN files f ON f.account_id = g.account_id AND f.workspace_id = g.workspace_id AND f.id = g.artifact_id
     WHERE g.account_id = ${scope.accountId}::uuid AND g.workspace_id = ${scope.workspaceId}::uuid AND g.status = 'ready' AND f.status = 'ready'
       ${sourceArray ? sql`AND g.session_id = ANY(${sourceArray})` : sql``}`);
@@ -152,7 +169,7 @@ export async function listArtifactCatalogCandidates(
   if (publishedKinds.length)
     branches.push(sql`
     SELECT p.file_id::text AS id, p.kind, p.title, 'active'::text AS status,
-      p.published_at AS created_at, p.published_at AS updated_at, p.source_session_id, NULL::text AS version_id, 'sandbox_file'::text AS origin, NULL::text AS visibility, NULL::text AS owner_subject_id
+      p.published_at AS created_at, p.published_at AS updated_at, p.source_session_id, NULL::text AS version_id, 'sandbox_file'::text AS origin, NULL::text AS visibility, NULL::text AS owner_subject_id, NULL::jsonb AS avatar
     FROM opengeni_private.list_sandbox_file_publications_pinned(${scope.accountId}::uuid, ${scope.workspaceId}::uuid,
       ${JSON.stringify({ sourceSessionIds: sources, q: query.q, kinds: publishedKinds, sort: query.sort, snapshotAt: input.snapshotAt, after: input.after, limit: input.limit })}::jsonb) p`);
   if (!branches.length) return [];

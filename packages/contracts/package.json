@@ -50,6 +50,10 @@
       "types": "./src/billing-credit-notifications.ts",
       "default": "./src/billing-credit-notifications.ts"
     },
+    "./tool-review-reach": {
+      "types": "./src/tool-review-reach.ts",
+      "default": "./src/tool-review-reach.ts"
+    },
     "./inbox-attention": {
       "types": "./src/inbox-attention.ts",
       "default": "./src/inbox-attention.ts"
@@ -85,6 +89,10 @@
     "./connection-account-label": {
       "types": "./src/connection-account-label.ts",
       "default": "./src/connection-account-label.ts"
+    },
+    "./external-member-defaults": {
+      "types": "./src/external-member-defaults.ts",
+      "default": "./src/external-member-defaults.ts"
     },
     "./personal-integration-setup": {
       "types": "./src/personal-integration-setup.ts",
@@ -382,6 +390,10 @@
       "types": "./src/secret-use-approval-question.ts",
       "default": "./src/secret-use-approval-question.ts"
     },
+    "./tool-review-text": {
+      "types": "./src/tool-review-text.ts",
+      "default": "./src/tool-review-text.ts"
+    },
     "./tool-review-presentation": {
       "types": "./src/tool-review-presentation.ts",
       "default": "./src/tool-review-presentation.ts"
@@ -482,6 +494,10 @@
       "types": "./src/session-list-entries.ts",
       "default": "./src/session-list-entries.ts"
     },
+    "./session-list-counts": {
+      "types": "./src/session-list-counts.ts",
+      "default": "./src/session-list-counts.ts"
+    },
     "./workspace-control-event": {
       "types": "./src/workspace-control-event.ts",
       "default": "./src/workspace-control-event.ts"
@@ -539,12 +555,12 @@
   "dependencies": {
     "@noble/hashes": "^1.8.0",
     "entities": "^7.0.1",
-    "yaml": "2.9.0",
+    "yaml": "2.9.1",
     "zod": "^4.2.1"
   },
   "devDependencies": {
     "tsup": "^8.5.0",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   },
   "engines": {
     "node": ">=18"

@@ -110,6 +110,11 @@ export type BuildAgentOptions = {
    */
   subSession?: boolean;
   /**
+   * The agent also has `decision_card`: `request_human_input` then says when to
+   * use which, and takes a priority. Omitted or false keeps today's bytes.
+   */
+  decisionCards?: boolean;
+  /**
    * The session is unattended (frozen at create): no person will see or answer
    * a question until the task ends. Both compositions say so, and the
    * human-input tool is not attached. Omitted or false keeps today's bytes.

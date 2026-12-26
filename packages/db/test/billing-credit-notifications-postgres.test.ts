@@ -64,11 +64,17 @@ async function account() {
   });
   return { accountId: access.defaultAccountId!, subjectId: `user:${userId}`, userId };
 }
+/**
+ * The detector reads up to its own clock in whole milliseconds, so an entry
+ * dated in the millisecond of the read is not in it yet. Entries of "now" are
+ * dated five milliseconds back.
+ */
+const JUST_NOW_HOURS = 5 / 3_600_000;
 async function ledger(
   accountId: string,
   amount: number,
   type = "grant",
-  agoHours = 0,
+  agoHours = JUST_NOW_HOURS,
   scope: string[] | null = null,
 ) {
   await fixture!
@@ -437,7 +443,8 @@ test("the inbox read leaves out used-up and low credits once over, and a failed 
   // Only a credit purchase after the failed top-up ends it.
   await ledger(a.accountId, 10_000_000, "credit_topup", 1);
   expect(await listed(true)).toEqual([spend, failed]);
-  await ledger(a.accountId, 10_000_000, "credit_topup");
+  // Dated now, so that it comes after the notice.
+  await ledger(a.accountId, 10_000_000, "credit_topup", 0);
   expect(await listed(true)).toEqual([spend]);
   // The billing listing still reads every undismissed notice.
   expect(await listed(false)).toEqual([spend, exhausted, low, failed]);
@@ -1151,12 +1158,12 @@ test("first claim names the organization and its window's top workspaces without
   };
   await ledger(a.accountId, 100_000_000, "grant", 48);
   await spend(a.accountId, prod, -4_000_000, 3); // outside the notice's hour
-  await spend(a.accountId, prod, -20_000_000, 0, "credit_refund"); // not spend
-  await spend(a.accountId, dev, -14_000_000, 0);
-  await spend(a.accountId, dev, -5_000_000, 0);
-  await spend(a.accountId, personal, -2_000_000, 0);
-  await spend(a.accountId, prod, -1_500_000, 0);
-  await spend(a.accountId, null, -500_000, 0);
+  await spend(a.accountId, prod, -20_000_000, JUST_NOW_HOURS, "credit_refund"); // not spend
+  await spend(a.accountId, dev, -14_000_000, JUST_NOW_HOURS);
+  await spend(a.accountId, dev, -5_000_000, JUST_NOW_HOURS);
+  await spend(a.accountId, personal, -2_000_000, JUST_NOW_HOURS);
+  await spend(a.accountId, prod, -1_500_000, JUST_NOW_HOURS);
+  await spend(a.accountId, null, -500_000, JUST_NOW_HOURS);
   const [id] = await evaluateBillingCreditAlerts(client.db, a.accountId);
   const [notice] = await fixture!.admin`select n.kind,n.details,
       n.created_at<=s.checked_at and n.created_at>s.checked_at-interval '1 millisecond' as at_cutoff

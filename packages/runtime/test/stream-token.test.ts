@@ -60,6 +60,16 @@ describe("@opengeni/runtime/sandbox stream-token mint/verify", () => {
     expect(verified?.authorityEpoch).toBeUndefined();
   });
 
+  test("only a relay token of a client that renews says so", async () => {
+    const relayChannel = { workspaceId: baseInput.workspaceId, agentId: "a", channelId: "ch" };
+    const renews = async (input: object) =>
+      (await verifyStreamToken(SECRET, await mintStreamToken(SECRET, { ...baseInput, ...input })))
+        ?.renews;
+    expect(await renews({ relayChannel, renews: true })).toBe(true);
+    expect(await renews({ relayChannel })).toBeUndefined();
+    expect(await renews({ renews: true })).toBeUndefined();
+  });
+
   test("a relay token is minted for the machine's channel, not the chat's workspace", async () => {
     const machineWorkspaceId = "55555555-5555-4555-8555-555555555555";
     const token = await mintStreamToken(SECRET, {

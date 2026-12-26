@@ -685,38 +685,88 @@ class SpreadsheetCommandBatcher {
   }
 }
 
+const MAX_BLOCK_CELLS = 4_096;
+const MAX_BLOCK_BYTES = 512 * 1024;
+
+type CellBlock = {
+  readonly row: number;
+  readonly column: number;
+  readonly columns: number;
+  rows: number;
+  bytes: number;
+  readonly cells: SpreadsheetCellInput[];
+};
+
+/**
+ * Writes the sheet as rectangles. Neighbouring rows with cells in the same
+ * columns share one command, because the kernel's work grows with the number of
+ * commands it already holds.
+ */
 function* cellCommands(
   worksheet: SerializedWorksheet,
   generation: SpreadsheetSheetGeneration,
 ): Iterable<SpreadsheetArtifactCommand> {
+  const command = (block: CellBlock): SpreadsheetArtifactCommand => ({
+    kind: "cells.set",
+    sheet: generation,
+    anchor: { row: block.row, column: block.column },
+    rows: block.rows,
+    columns: block.columns,
+    cells: block.cells,
+  });
+  // Blocks the next row may still extend, by first column.
+  const open = new Map<number, CellBlock>();
+  let row = -1;
+  for (const run of cellRuns(worksheet)) {
+    if (run.row !== row) {
+      row = run.row;
+      for (const [column, block] of open) {
+        if (block.row + block.rows === row) continue;
+        open.delete(column);
+        yield command(block);
+      }
+    }
+    const block = open.get(run.column);
+    if (
+      block &&
+      block.columns === run.columns &&
+      block.cells.length + run.cells.length <= MAX_BLOCK_CELLS &&
+      block.bytes + run.bytes <= MAX_BLOCK_BYTES
+    ) {
+      block.cells.push(...run.cells);
+      block.rows += 1;
+      block.bytes += run.bytes;
+      continue;
+    }
+    if (block) yield command(block);
+    open.set(run.column, run);
+  }
+  for (const block of open.values()) yield command(block);
+}
+
+/** Cells next to each other in one row, in row order. */
+function* cellRuns(worksheet: SerializedWorksheet): Iterable<CellBlock> {
   const cells = [...worksheet.cells].sort(
     (left, right) => left.row - right.row || left.col - right.col,
   );
   let index = 0;
   while (index < cells.length) {
     const first = cells[index]!;
-    const rowCells: SpreadsheetCellInput[] = [nativeCell(first)];
-    let nextColumn = first.col + 1;
-    index += 1;
-    while (
+    const run: SpreadsheetCellInput[] = [];
+    let bytes = 0;
+    do {
+      const cell = nativeCell(cells[index]!);
+      run.push(cell);
+      bytes += estimateCellBytes(cell);
+      index += 1;
+    } while (
       index < cells.length &&
       cells[index]!.row === first.row &&
-      cells[index]!.col === nextColumn &&
-      rowCells.length < 4_096 &&
-      estimateCellsBytes(rowCells) < 512 * 1024
-    ) {
-      rowCells.push(nativeCell(cells[index]!));
-      nextColumn += 1;
-      index += 1;
-    }
-    yield {
-      kind: "cells.set",
-      sheet: generation,
-      anchor: { row: first.row, column: first.col },
-      rows: 1,
-      columns: rowCells.length,
-      cells: rowCells,
-    };
+      cells[index]!.col === first.col + run.length &&
+      run.length < MAX_BLOCK_CELLS &&
+      bytes < MAX_BLOCK_BYTES
+    );
+    yield { row: first.row, column: first.col, columns: run.length, rows: 1, bytes, cells: run };
   }
 }
 
@@ -784,15 +834,18 @@ function estimateCommandBytes(command: SpreadsheetArtifactCommand): number {
 }
 
 function estimateCellsBytes(cells: readonly SpreadsheetCellInput[]): number {
-  let bytes = cells.length * 16;
-  for (const cell of cells) {
-    if (typeof cell === "string") bytes += textEncoder.encode(cell).byteLength;
-    else if (typeof cell === "object" && cell !== null) {
-      if ("formula" in cell) bytes += textEncoder.encode(cell.formula).byteLength;
-      else if ("error" in cell) bytes += textEncoder.encode(cell.error).byteLength;
-    }
-  }
+  let bytes = 0;
+  for (const cell of cells) bytes += estimateCellBytes(cell);
   return bytes;
+}
+
+function estimateCellBytes(cell: SpreadsheetCellInput): number {
+  if (typeof cell === "string") return 16 + textEncoder.encode(cell).byteLength;
+  if (typeof cell === "object" && cell !== null) {
+    if ("formula" in cell) return 16 + textEncoder.encode(cell.formula).byteLength;
+    if ("error" in cell) return 16 + textEncoder.encode(cell.error).byteLength;
+  }
+  return 16;
 }
 
 function isRange(value: unknown): value is RangeLike {

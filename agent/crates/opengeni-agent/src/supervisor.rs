@@ -35,8 +35,10 @@ mod connection;
 mod handover;
 mod lanes;
 mod links;
+mod liveness;
 mod presence;
 mod requests;
+mod retired;
 mod signals;
 
 use crate::uploads::update_drain::UpdateDrain;
@@ -62,6 +64,7 @@ use self::links::WorkspaceLink;
 pub use self::links::{ComputeLink, SupervisorLink};
 use self::presence::{housekeeping_loop, sampled_capacity, HOUSEKEEPING_TICK};
 use self::requests::{ReplyJournal, ReplyScope, UploadActivity};
+use self::retired::RetiredControl;
 pub use self::signals::{ReconnectSignal, ShutdownSignal};
 use crate::backoff::Backoff;
 use crate::browser_bridge::BrowserBridgeInventory;
@@ -512,9 +515,23 @@ impl<P: Platform + 'static> Supervisor<P> {
         }
     }
 
-    /// Runs one workspace link's dial → serve → reconnect loop until a clean
-    /// shutdown is requested.
+    /// Serves one workspace link until a clean shutdown is requested. Sockets
+    /// retired by a planned swap finish answering beside their successor; what
+    /// is left of them closes when the link stops.
     async fn run_link(&self, link: &WorkspaceLink<P>) {
+        let (retire, retired) = tokio::sync::mpsc::unbounded_channel();
+        tokio::select! {
+            () = self.serve_link(link, &retire) => {},
+            () = self.finish_retired(link, retired) => {},
+        }
+    }
+
+    /// Runs one link's dial → serve → reconnect loop.
+    async fn serve_link(
+        &self,
+        link: &WorkspaceLink<P>,
+        retired: &tokio::sync::mpsc::UnboundedSender<RetiredControl>,
+    ) {
         if link.authentication_state.is_some() {
             // Keep the frame/reply scope alive. Returning would make the outer
             // reconciler respawn this same rejected link in a tight loop.
@@ -554,7 +571,7 @@ impl<P: Platform + 'static> Supervisor<P> {
             reconnect.mark_unchanged();
             credentials.mark_unchanged();
             match self
-                .serve_one_connection(link, &mut backoff, &mut reconnect, prepared.take())
+                .serve_one_connection(link, &mut backoff, &mut reconnect, prepared.take(), retired)
                 .await
             {
                 ConnectionOutcome::CleanShutdown => return,
@@ -593,7 +610,7 @@ impl<P: Platform + 'static> Supervisor<P> {
                         "NATS user credential rotated; reconnecting immediately"
                     );
                 }
-                ConnectionOutcome::RotateTo(next) => {
+                ConnectionOutcome::RotateTo { next, .. } => {
                     info!(connection_id = %link.connection_id, "rotating NATS sockets before credential expiry");
                     prepared = Some(next);
                 }
@@ -664,7 +681,11 @@ enum ConnectionOutcome {
     /// An older server expired the NATS user credential. Reconnect immediately.
     CredentialRotation,
     /// A proactive rotation already authenticated and subscribed its successor.
-    RotateTo(Box<PreparedNats>),
+    /// The replaced pair works until `expires_at`.
+    RotateTo {
+        next: Box<PreparedNats>,
+        expires_at: tokio::time::Instant,
+    },
     /// A reconnect was asked for ([`ReconnectSignal`]): dial again at once.
     Reconnect,
     /// A clean shutdown was requested; the run loop should exit.
@@ -675,7 +696,7 @@ impl ConnectionOutcome {
     fn reason(&self) -> &'static str {
         match self {
             Self::CleanShutdown => "shutdown",
-            Self::CredentialRotation | Self::RotateTo(_) => "credential_rotation",
+            Self::CredentialRotation | Self::RotateTo { .. } => "credential_rotation",
             Self::Reconnect => "reconnect",
             Self::AuthenticationRejected(_) => "authentication_rejected",
             Self::Disconnected(_) => "disconnect",

@@ -295,6 +295,13 @@ test("late catalog reads cannot display another organization's plan", async () =
   expect(document.body.textContent).toBe("Legacy billing");
 });
 
+test("a failed balance read is explained once, by the billing error beside it", async () => {
+  const container = await mount(
+    <OrganizationCreditBalance canReadBilling hasAccount loading={false} hasError billing={null} />,
+  );
+  expect(container.textContent).toBe("");
+});
+
 test("scoped monthly credit appears once and is not subtracted from purchased general credit", async () => {
   const container = await mount(
     <OrganizationCreditBalance

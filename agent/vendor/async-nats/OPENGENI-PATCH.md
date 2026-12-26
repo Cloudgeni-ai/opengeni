@@ -24,6 +24,11 @@ The local changes are confined to four source files and synthetic tests:
   including cancellation, panic and closure. A replacement socket cannot redeem
   an old receipt. Commands not yet handled have not been dispatched and retain
   the client's ordinary queue behavior.
+- `connection.rs` also splits what it writes to a websocket into messages of at
+  most 16 KiB. The websocket stream accepts a message whole, so `out_bytes`
+  counted a large reply as sent long before it left, and a slow link looked
+  idle. NATS reads the messages as one byte stream, so where they split has no
+  meaning.
 - `connector.rs` makes a `ws://` or `wss://` attempt dial the resolved socket
   address the connector is trying. The websocket client otherwise resolves the
   host again and always dials its first answer, so an unreachable first address
@@ -53,6 +58,14 @@ its connection ends; a replacement connection cannot answer it. Its tests in
 `flush_custody_tests.rs` use real TCP fixtures that hold back the PONG or
 drop the connection that carried the PUB.
 
+`lib.rs` also changes `Subscriber::drain` to end the subscription on the
+server's PONG behind its UNSUB. Upstream removes it as soon as the UNSUB is
+written, so a message the server had already sent was discarded on arrival, and
+a planned socket swap lost that request. When the connection ends during a
+drain the subscription ends too, rather than being subscribed again on the
+replacement. Draining the whole client is unchanged. Its tests in
+`flush_custody_tests.rs` hold back the PONG and close the socket.
+
 A separate local change in `tls.rs` reads the platform trust store on the
 blocking pool and keeps its first successful result for the process, instead
 of reading it on the async worker for every dial. On macOS that read can block
@@ -75,3 +88,6 @@ The package is excluded from the workspace's member set. Native CI runs its
 focused library tests explicitly; unrelated upstream server integration tests
 are not part of the agent suite. Remove this vendored copy when an upstream
 release compatible with the supported Rust minimum provides these guarantees.
+
+`scripts/check-public-repo-hygiene.ts` pins the exact size and hash of
+`lib.rs`. Renew that pin with every change to the file, including an upgrade.

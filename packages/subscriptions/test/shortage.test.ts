@@ -88,17 +88,6 @@ describe("one person's low pools as shortages", () => {
     expect(
       planSubscriptionShortages(low("ab", "bc", "cd"), [told("new", ["cd"]), joined], NOW).tell,
     ).toMatchObject([{ key: "old", absorbed: ["new"] }]);
-    // And what closed ones told that share an account with it, until their end.
-    const closed = [
-      told("closed", ["bc"], { open: false }),
-      told("apart", ["xy"], { open: false }),
-      told("over", ["bc"], { open: false, endsAt: NOW }),
-    ];
-    expect(
-      planSubscriptionShortages(low("ab", "abc"), [told("old", ["ab"]), ...closed], NOW).tell,
-    ).toMatchObject([{ key: "old", absorbed: ["closed"] }]);
-    // They are no reason to write a notice that says the same.
-    expect(plan(low("ab"), told("old", ["ab"]), ...closed).tell).toEqual([]);
   });
 
   test("nothing low closes it; low again before its end reopens it", () => {

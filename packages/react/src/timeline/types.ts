@@ -1,4 +1,3 @@
-import type { LearningRefusal } from "@opengeni/sdk/learning-refusal";
 import type {
   AllowanceExhaustedRefusal,
   HumanInputQuestion,
@@ -14,6 +13,7 @@ import type {
   ToolRef,
   ToolDisplayMetadata,
 } from "@opengeni/sdk";
+import type { ShownLearningRefusal } from "./learning-refusal-copy";
 
 /* ----------------------------------------------------------------------------
    Timeline item types
@@ -70,6 +70,8 @@ export type UserMessageItem = {
    * decide"). Hosts may show the decision instead of the plain text.
    */
   humanInputDelegation?: { sessionId: string; requestId: string } | undefined;
+  /** The title of the decision card this message answered. */
+  answersCard?: string | undefined;
   occurredAt: string;
   /** Local-only delivery projection; absent for authoritative durable events. */
   delivery?:
@@ -546,11 +548,11 @@ export type NoticeItem = {
   sessionUsageLimit?: SessionUsageLimitStop;
   /**
    * A Skill, workspace instruction, or Knowledge change the agent tried to
-   * save was refused. `text` keeps the plain sentence for plain-text
-   * consumers; `MessageTimeline` renders it as a "Not saved" row with the
-   * place where the change can still be made.
+   * save was refused because Agent learning is Off. `text` keeps the plain
+   * sentence for plain-text consumers; `MessageTimeline` renders it as a "Not
+   * saved" row with the way to Agent learning settings.
    */
-  learningRefusal?: LearningRefusal;
+  learningRefusal?: ShownLearningRefusal;
   /**
    * A tool the agent called was refused because the organization has no
    * verified card. `text` keeps a plain sentence; `MessageTimeline` renders
@@ -558,6 +560,13 @@ export type NoticeItem = {
    * one, that the sandbox is unavailable.
    */
   cardRequired?: true;
+  /**
+   * The agent put a decision card in someone's inbox, told them something
+   * there, or took a card back. `text` keeps the plain sentence;
+   * `MessageTimeline` renders one quiet line that leads to the card when the
+   * host says how (`DecisionCardLinkProvider`).
+   */
+  decisionCard?: { cardId: string; state: "asked" | "told" | "withdrawn" };
   /**
    * An internal update (an agent's result, an automation run, a command
    * result, ...) that this chat could not take in, so its agent never reads
@@ -695,6 +704,8 @@ export type AuthNeededItem = {
   /** Explicit recovery identity; never inferred from an opaque execution alias. */
   canonicalServerId?: string | null;
   connectionSubjectScope?: "workspace" | "subject" | null;
+  /** The failed account as people know it (its email address), when known. */
+  accountLabel?: string | null | undefined;
   /** Durable event family that produced this notice. */
   source?: "tool" | "credential" | "capability" | undefined;
   /** The connection's registrable domain, e.g. "linear.app". */

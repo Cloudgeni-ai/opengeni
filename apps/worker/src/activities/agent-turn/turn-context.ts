@@ -1,3 +1,5 @@
+import type { WithdrawEarlierRunCredentials } from "./earlier-run-credentials";
+import type { RewriteRunFilesOnReplacement } from "./replaced-sandbox-run-files";
 import type { TurnHeartbeatDetails } from "../../op-journal";
 import type { AppActionApprovalCard } from "./app-action-confirmation";
 import type { Settings } from "@opengeni/config";
@@ -181,6 +183,20 @@ export type SandboxRuntimeState = {
   // resolves, so milestones recorded before then fall back to the turn's own
   // recorded backend and later ones report the effective route.
   startupMilestoneBackend: Settings["sandboxBackend"] | null;
+  /**
+   * Removes the run credential files an earlier turn left in a box, before
+   * this turn runs anything there. Set for a turn without credentials of its
+   * own (see earlier-run-credentials.ts).
+   */
+  withdrawEarlierRunCredentials?: WithdrawEarlierRunCredentials;
+  /**
+   * Gives a box restored from a whole-machine image this turn's own files, in
+   * place of those the image brought back, and publishes the box once they are
+   * there (see replaced-sandbox-run-files.ts).
+   */
+  rewriteRunFilesOnReplacement?: RewriteRunFilesOnReplacement;
+  /** Renewals that hold `previous` write through `session` from now on. */
+  runFilesFollowSession?: (previous: unknown, session: object) => void;
 };
 
 export type RenewalState = {

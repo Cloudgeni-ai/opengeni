@@ -7,14 +7,15 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::time::{Duration, Instant};
 
 use compute_control::e2b::lifecycle::{OnTimeout, Record, State};
-use compute_control::store::SlotClaims as _;
 use compute_control::store::{
     Admission, AgentRef, Arriving, Collector, Found, Gone, HostRow, Import, Imported, Inserted,
     LifecycleRow, Linked, MemoryStore, PointerRow, PostgresStore, RequestRow, SandboxRow, Spec,
     Store, TEMPLATE_PREFIX, TemplateRow, Write, replace_lifecycle,
 };
+use compute_control::store::{PlacementStore as _, SlotClaims as _};
 use compute_fleet::{
     AnsweredAt, Demand, HostId, HostState, Offers, OwnerEpoch, Ownership, Prefer, SandboxId, Sends,
     Stamp,
@@ -51,6 +52,7 @@ fn capacity() -> Capacity {
         disk_free_mib: 1024,
         disk_available_mib: None,
         disk_reclaimable_mib: 0,
+        disk_from_checkpoints_mib: 0,
         ready: Vec::new(),
         awake: 0,
         sandboxes: 0,
@@ -1022,15 +1024,14 @@ async fn the_leaders_drain_is_noted_with_when_it_began() {
     each(leader_drained, leader_drained).await;
 }
 
-/// A place for a sandbox of its own, asked for by the wake `by`.
-fn place(by: u64) -> Arriving {
+/// A place for a sandbox of its own.
+fn place() -> Arriving {
     Arriving {
         sandbox: Id(SandboxId(u128::from(random()))),
         memory_mib: 0,
         cpu_millis: 0,
         disk_mib: 0,
         until_ms: now_ms() + 60_000,
-        by,
     }
 }
 
@@ -1047,7 +1048,7 @@ async fn places_kept<S: Store>(store: S) {
         reach: Offers::NONE,
         prefer: Prefer::Any,
     };
-    let (first, second, third) = (place(1), place(2), place(3));
+    let (first, second, third) = (place(), place(), place());
     let keep =
         async |place: &Arriving, now: u64| store.keep_place(host, &demand, *place, now).await;
     // Asked for at once, as through several replicas: as many as fit.
@@ -1074,13 +1075,30 @@ async fn places_kept<S: Store>(store: S) {
         })
         .unwrap();
 
-    // One asked for again by another wake is that wake's to give up.
-    let again = Arriving { by: 7, ..held };
-    let changed = keep(&again, now_ms()).await.unwrap().unwrap().changed;
+    // One asked for again is kept for longer, also by a wake whose clock
+    // is behind, and then only who asked last gives it up.
+    let until_ms = |row: &HostRow| {
+        let places = row.arriving.iter();
+        (places.filter(|place| place.sandbox == held.sandbox))
+            .map(|place| place.until_ms)
+            .next()
+    };
+    let mut last = held.until_ms;
+    for asked in [last + 5000, last + 5000, last - 5000] {
+        let again = Arriving {
+            until_ms: asked,
+            ..held
+        };
+        let row = keep(&again, now_ms()).await.unwrap().unwrap();
+        let kept = until_ms(&row).unwrap();
+        assert!(kept >= asked && kept > last, "{kept} after {last}");
+        store.give_up_place(held.sandbox, last).await.unwrap();
+        assert_eq!(until_ms(&row_of(&store, host).await), Some(kept));
+        last = kept;
+    }
+    let changed = row_of(&store, host).await.changed;
     assert!(changed > row.changed, "replicas read it");
-    store.give_up_place(held.sandbox, held.by).await.unwrap();
-    assert_eq!(row_of(&store, host).await.arriving.len(), 2);
-    store.give_up_place(held.sandbox, 7).await.unwrap();
+    store.give_up_place(held.sandbox, last).await.unwrap();
     let row = row_of(&store, host).await;
     assert_eq!(row.arriving, [other]);
     assert!(row.changed > changed);
@@ -1104,6 +1122,14 @@ async fn places_kept<S: Store>(store: S) {
             .unwrap()
     );
     assert!(keep(&held, now_ms()).await.unwrap().is_none());
+
+    // None is kept in disk that only the end of a checkpoint frees.
+    let mut short = register(&self::name(), random(), Vec::new());
+    short.capacity.disk_free_mib = 60;
+    short.capacity.disk_from_checkpoints_mib = 1024;
+    let (host, _) = registered(&store, &short).await;
+    let kept = store.keep_place(host, &demand, place(), now_ms()).await;
+    assert!(kept.unwrap().is_none());
 }
 
 /// A host keeps places for sandboxes on their way there, no more than it
@@ -1111,6 +1137,46 @@ async fn places_kept<S: Store>(store: S) {
 #[tokio::test]
 async fn a_host_keeps_no_more_places_than_it_has_room_for() {
     each(places_kept, places_kept).await;
+}
+
+/// A build from before a place was its sandbox's, still running during a
+/// rollout, stored with each which wake asked for it last, and reads no
+/// host's row that lacks that. Rows with and without it are read here.
+#[tokio::test]
+async fn an_older_build_reads_the_places_kept_and_its_own_are_read() {
+    let Ok(url) = std::env::var("COMPUTE_TEST_POSTGRES") else {
+        return;
+    };
+    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let store = PostgresStore::connect(&url, None, 2).await.unwrap();
+    let (host, _) = registered(&store, &register(&name(), random(), Vec::new())).await;
+    let at = i64::try_from(host.0).unwrap();
+    let demand = Demand {
+        memory_mib: 256,
+        memory_max_mib: 256,
+        cpu_millis: 100,
+        vcpus: 1,
+        disk_mib: 100,
+        reach: Offers::NONE,
+        prefer: Prefer::Any,
+    };
+    let kept = store.keep_place(host, &demand, place(), now_ms()).await;
+    let kept = kept.unwrap().unwrap().arriving;
+    let stored = "select (arriving->0->>'by')::bigint from compute_hosts where id = $1";
+    let by: Option<i64> = client.query_one(stored, &[&at]).await.unwrap().get(0);
+    assert_eq!(by, Some(0));
+
+    for change in [
+        "jsonb_set(arriving, '{0,by}', '18446744073709551615')",
+        "arriving #- '{0,by}'",
+    ] {
+        let change = format!("update compute_hosts set arriving = {change} where id = $1");
+        assert_eq!(client.execute(&change, &[&at]).await.unwrap(), 1);
+        assert_eq!(row_of(&store, host).await.arriving, kept);
+    }
 }
 
 async fn taken_back_slow<S: Store>(store: S) {
@@ -2286,6 +2352,166 @@ async fn replicas_starting_together_migrate_a_new_database_once() {
         .get(0);
     assert_eq!(version, 16);
     drop(again);
+    client
+        .batch_execute(&format!("drop schema {schema} cascade"))
+        .await
+        .unwrap();
+}
+
+/// Waits until a connection to the schema named as its application waits
+/// for a lock of the kind `event`.
+async fn waits_for(client: &tokio_postgres::Client, schema: &str, event: &str) {
+    let waiting = "select count(*) from pg_stat_activity where application_name = $1 \
+                   and wait_event_type = 'Lock' and wait_event = $2";
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while client
+            .query_one(waiting, &[&schema, &event])
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+            == 0
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("nothing waits for a lock ({event})"));
+}
+
+/// An empty schema of its own, by name, and how a store reaches it.
+async fn schema_of_its_own(client: &tokio_postgres::Client, url: &str) -> (String, String) {
+    let schema = format!("compute_locked_{:x}", random());
+    client
+        .batch_execute(&format!("create schema {schema}"))
+        .await
+        .unwrap();
+    let scoped = format!("{url} options='-c search_path={schema}' application_name={schema}");
+    (schema, scoped)
+}
+
+async fn version_of(client: &tokio_postgres::Client, schema: &str) -> i32 {
+    client
+        .query_one(&format!("select version from {schema}.compute_schema"), &[])
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// A migration of a table that something reads for hours, as a backup
+/// does, gives up in seconds: every renewal queues behind it meanwhile.
+/// The service that starts next migrates once the table is free.
+#[tokio::test]
+async fn a_migration_gives_up_on_a_table_in_long_use_and_the_next_start_tries_again() {
+    let Ok(url) = std::env::var("COMPUTE_TEST_POSTGRES") else {
+        return;
+    };
+    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let (mut backup, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let (schema, scoped) = schema_of_its_own(&client, &url).await;
+    // A replica of the build before, which runs on.
+    let running = PostgresStore::connect(&scoped, None, 2).await.unwrap();
+    let name = name();
+    let (host, epoch) = registered(&running, &register(&name, random(), Vec::new())).await;
+    // Version 16 alters the hosts' table, also when it has nothing to add.
+    let back = format!("update {schema}.compute_schema set version = 15");
+    client.batch_execute(&back).await.unwrap();
+
+    let reads = backup.transaction().await.unwrap();
+    reads
+        .batch_execute(&format!(
+            "lock table {schema}.compute_hosts in access share mode"
+        ))
+        .await
+        .unwrap();
+    let starting = {
+        let scoped = scoped.clone();
+        tokio::spawn(async move { PostgresStore::connect(&scoped, None, 1).await })
+    };
+    waits_for(&client, &schema, "relation").await;
+    let waited = Instant::now();
+    let renew = Renew {
+        host: host.0,
+        epoch,
+        seq: 1,
+        capacity: Some(capacity()),
+    };
+    let renewed = running.renew(&renew, std::slice::from_ref(&name));
+    let renewed = tokio::time::timeout(Duration::from_secs(10), renewed).await;
+    assert!(
+        matches!(renewed, Ok(Ok(true))),
+        "the host renews while the table is still read: {renewed:?}"
+    );
+    let started = tokio::time::timeout(Duration::from_secs(10), starting).await;
+    let refused = started.expect("it gives up").unwrap().unwrap_err();
+    assert!(waited.elapsed() < Duration::from_secs(10));
+    let refused = refused.to_string();
+    assert!(
+        refused.contains("stays at version 15") && refused.contains("the next start tries again"),
+        "{refused}"
+    );
+    assert_eq!(version_of(&client, &schema).await, 15);
+
+    reads.commit().await.unwrap();
+    let next = PostgresStore::connect(&scoped, None, 1).await.unwrap();
+    assert_eq!(version_of(&client, &schema).await, 16);
+    drop((running, next));
+    client
+        .batch_execute(&format!("drop schema {schema} cascade"))
+        .await
+        .unwrap();
+}
+
+/// A service whose schema is at the latest version starts although other
+/// tables are locked and another replica migrates. One that has something
+/// to migrate waits for its turn for longer than for a table.
+#[tokio::test]
+async fn only_a_service_with_something_to_migrate_waits_for_a_lock() {
+    let Ok(url) = std::env::var("COMPUTE_TEST_POSTGRES") else {
+        return;
+    };
+    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let (mut other, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let (schema, scoped) = schema_of_its_own(&client, &url).await;
+    drop(PostgresStore::connect(&scoped, None, 1).await.unwrap());
+
+    // The lock replicas take turns by, and the tables.
+    let migrates = other.transaction().await.unwrap();
+    migrates
+        .batch_execute(&format!(
+            "select pg_advisory_xact_lock(7231401); \
+             lock table {schema}.compute_hosts, {schema}.compute_sandboxes \
+             in access exclusive mode"
+        ))
+        .await
+        .unwrap();
+    let latest = PostgresStore::connect(&scoped, None, 1);
+    let latest = tokio::time::timeout(Duration::from_secs(10), latest).await;
+    drop(latest.expect("it waits for no lock").unwrap());
+
+    let back = format!("update {schema}.compute_schema set version = 15");
+    client.batch_execute(&back).await.unwrap();
+    let starting = {
+        let scoped = scoped.clone();
+        tokio::spawn(async move { PostgresStore::connect(&scoped, None, 1).await })
+    };
+    waits_for(&client, &schema, "advisory").await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(!starting.is_finished(), "it waits for its turn");
+    migrates.commit().await.unwrap();
+    drop(starting.await.unwrap().expect("it has its turn"));
+    assert_eq!(version_of(&client, &schema).await, 16);
     client
         .batch_execute(&format!("drop schema {schema} cascade"))
         .await

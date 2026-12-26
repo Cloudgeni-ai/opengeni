@@ -196,7 +196,8 @@ Default URLs:
 - API health: `http://127.0.0.1:8000/healthz`
 - NATS monitor: `http://127.0.0.1:8222`
 - Object storage: Garage `http://127.0.0.1:3900` for fresh Docker/native projects,
-  or MinIO `http://127.0.0.1:9000` for existing/explicit MinIO projects
+  or MinIO `http://127.0.0.1:9000` for existing native MinIO data or
+  `OPENGENI_OBJECT_STORAGE_FIXTURE=minio`
 - Temporal gRPC: `127.0.0.1:7233`
 - Native Temporal UI: `http://127.0.0.1:8233`
 
@@ -206,10 +207,11 @@ Use this when you want separate terminals for each long-running process:
 
 ```bash
 bun install
+test -f .env || cp .env.example .env
 docker compose up -d postgres nats temporal garage
 bun scripts/dev-native-storage.ts provision .
 bun run db:migrate
-docker build -f docker/sandbox.Dockerfile -t opengeni-sandbox:local .
+bun run db:provision-roles
 bun run dev:api
 bun run dev:worker:control
 bun run dev:worker:turn
@@ -219,6 +221,13 @@ bun run dev:web
 The control and turn workers poll separate Temporal task queues, so both must run.
 A stack with only the control worker serves the API and web app normally but never
 executes an agent turn.
+
+These steps are for the default `local` sandbox. For the Docker sandbox, use
+`bun run dev`, which also builds its image and connects it to the Compose network
+that object storage is on. On Linux Docker Engine it also publishes the sandbox
+route to the API described above. Without that route, sandboxes there cannot
+reach the API: `host.docker.internal` does not resolve, and adding it as a
+`host-gateway` entry does not help while the API listens only on `127.0.0.1`.
 
 ### Without Temporal
 
@@ -405,14 +414,24 @@ queues parsing to the existing control worker through Temporal. Only the worker
 image includes LiteParse's native parser, headless LibreOffice for Office
 conversion and local English OCR data. The API keeps FFmpeg for voice transcription
 and fonts for native artifact rendering; artifact import/export does not use
-LibreOffice. Desktop recording runs FFmpeg inside the desktop sandbox, while
+LibreOffice. The API imports a Word, Excel or PowerPoint file as an artifact in a
+separate process with the same kind of limits, one at a time, in turn with the
+files it reads itself. An import that waits longer than 45 seconds is asked to try
+again. Desktop recording runs FFmpeg inside the desktop sandbox, while
 worker-side video validation uses
 FFprobe from the worker's FFmpeg package.
 
 Native source runs and embedded API compositions using the inline indexing
 fallback require LibreOffice and OCR data on the host that parses documents.
 The parser uses built-in image conversion and native Tesseract OCR, not the
-Tesseract CLI. Missing converters or OCR data persist an explicit indexing
+Tesseract CLI. It runs in a separate process of the host's Bun or Node executable,
+with limits on time, memory, disk and text and a private temporary directory
+that is removed afterwards (`packages/documents/src/file-text.ts`). Two files are
+read at once, at most one per workspace. An API that reads files itself reads one
+at a time and asks the others to try again. Memory is limited on Linux only. A file
+over a limit fails with a message that says to split it. A compiled host has no
+such executable, so it reads files in its own process, without these limits.
+Missing converters or OCR data persist an explicit indexing
 failure rather than a ready document with empty text. Failed documents can be
 retried from the UI after the dependency issue is fixed. See
 [`knowledge.md`](knowledge.md) for how indexed content is retrieved.

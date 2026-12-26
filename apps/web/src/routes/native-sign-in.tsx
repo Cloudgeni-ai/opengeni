@@ -60,16 +60,7 @@ function appName(search: NativeSignInSearch): string {
 
 function UseAnotherAccount({ signOut }: { signOut: () => Promise<void> }) {
   return (
-    <Button
-      type="button"
-      variant="ghost"
-      onClick={() => {
-        // Sign-out returns home; come back to this request to sign in
-        // as someone else, so the app's sign-in continues.
-        const request = window.location.href;
-        void signOut().then(() => window.location.replace(request));
-      }}
-    >
+    <Button type="button" variant="ghost" onClick={() => void signOut()}>
       Use another account
     </Button>
   );
@@ -166,7 +157,7 @@ export function NativeSignInRoute({ search }: { search: NativeSignInSearch }) {
   const [leaving, setLeaving] = useState(false);
   const callback = nativeCallbackUrl(search.redirect_uri);
   if (!context) return null;
-  const { client, email, handleManagedSignOut } = context;
+  const { client, email, signOutHere } = context;
 
   if (search.relay && search.platform) {
     return (
@@ -175,7 +166,7 @@ export function NativeSignInRoute({ search }: { search: NativeSignInSearch }) {
         relayId={search.relay}
         email={email}
         approve={(input) => client.approveNativeAppRelay(input)}
-        signOut={handleManagedSignOut}
+        signOut={signOutHere}
       />
     );
   }
@@ -219,7 +210,7 @@ export function NativeSignInRoute({ search }: { search: NativeSignInSearch }) {
         pendingLabel="Signing in…"
         pending={leaving}
         onCancel={cancel}
-        footerStart={<UseAnotherAccount signOut={handleManagedSignOut} />}
+        footerStart={<UseAnotherAccount signOut={signOutHere} />}
         onSubmit={async () => {
           try {
             const { redirectUrl } = await client.authorizeNativeApp({
