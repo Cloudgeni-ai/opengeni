@@ -147,7 +147,9 @@ export const DecisionCardContent = /* @__PURE__ */ defineSchema(() =>
     suggestedChoiceId: line(40)
       .nullable()
       .default(null)
-      .describe("Starts selected. Give no when you suggest noLabel: that button then stands out."),
+      .describe(
+        'Starts selected. To suggest the noLabel button, give "no": that button then stands out.',
+      ),
     link: z
       .object({
         url: z
@@ -225,7 +227,9 @@ export const DecisionCardDraft = /* @__PURE__ */ defineSchema(() =>
           "suggestedChoiceId",
           card.suggestedChoiceId === "no"
             ? "The card has no noLabel to suggest"
-            : "The suggested choice is not one of the choices",
+            : card.noLabel
+              ? 'The suggested choice is not one of the choices, or "no" for the no button'
+              : "The suggested choice is not one of the choices",
         );
       }
       if (card.assume?.choiceId && !ids.includes(card.assume.choiceId)) {

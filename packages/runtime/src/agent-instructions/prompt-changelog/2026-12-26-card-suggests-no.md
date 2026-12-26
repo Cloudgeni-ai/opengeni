@@ -8,12 +8,14 @@ say which button it means, and the app doesn't guess from the words of the sugge
 What the model sees differently, in `card.suggestedChoiceId` of `decision_card`:
 
 - Before: "Starts selected."
-- After: "Starts selected. Give no when you suggest noLabel: that button then stands out."
+- After: `Starts selected. To suggest the noLabel button, give "no": that button then stands out.`
 
 `no` is accepted on a card that has a `noLabel`, with or without choices, unless a choice has
 that id itself. `yes` is accepted on a card without choices and changes nothing. A `no`
-without a `noLabel` is refused with "The card has no noLabel to suggest". The buttons and
-swipes keep their places, and a card without it looks as before.
+without a `noLabel` is refused with "The card has no noLabel to suggest". Anything else that
+is no choice is refused as before, and on a card with a `noLabel` the refusal now ends in
+`, or "no" for the no button`. The buttons and swipes keep their places, and a card without
+it looks as before.
 
 Not tried with a model.
 
@@ -22,8 +24,8 @@ Claude Opus 5.6:
 
 | Text | GPT before | GPT after | Claude before | Claude after |
 | --- | --- | --- | --- | --- |
-| The sentence | 3 | 17 | 6 | 26 |
-| `decision_card`, description and schema | 2,254 | 2,268 | 3,280 | 3,300 |
+| The sentence | 3 | 20 | 6 | 28 |
+| `decision_card`, description and schema | 2,254 | 2,271 | 3,280 | 3,304 |
 
 `decision_card` is only paid for where a workspace turned cards on and the tool is loaded.
 

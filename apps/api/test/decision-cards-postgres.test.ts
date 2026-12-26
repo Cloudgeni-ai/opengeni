@@ -1593,10 +1593,13 @@ describe("a card that says what its agent goes on with", () => {
     await expect(post({ suggestedChoiceId: "no", noLabel: null })).rejects.toThrow(
       "no noLabel to suggest",
     );
-    await expect(post({ suggestedChoiceId: "hold" })).rejects.toThrow("not one of the choices");
+    await expect(post({ suggestedChoiceId: "Hold it" })).rejects.toThrow(
+      // The error quotes the message as JSON.
+      String.raw`not one of the choices, or \"no\" for the no button`,
+    );
     await expect(
       release.tool({ action: "post", key: "box", card: boxes({ suggestedChoiceId: "yes" }) }),
-    ).rejects.toThrow("not one of the choices");
+    ).rejects.toThrow(/not one of the choices(?!, or)/);
   });
 
   /** The card's time comes, and the job that closes it runs. */
