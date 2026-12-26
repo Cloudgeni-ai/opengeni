@@ -211,9 +211,13 @@ export function useThisComputer(
 
   // A service outlives this desktop process; its state changes without the
   // hosted-child notifications (including pause/resume from another client).
+  // Nor does the host hear when the server sees this computer come online.
   const pollMs =
     options.pollMs ??
-    (status?.management === "service" && status.state !== "not_connected" ? 5_000 : undefined);
+    ((status?.management === "service" && status.state !== "not_connected") ||
+    (status?.state === "connected" && status.reconnecting)
+      ? 5_000
+      : undefined);
   useEffect(() => {
     if (!host || !pollMs) return;
     const timer = window.setInterval(refresh, pollMs);

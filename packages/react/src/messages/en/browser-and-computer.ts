@@ -520,6 +520,9 @@ export const browserAndComputerMessages = {
   "thisComputer.turnOn": "Turn on",
   "thisComputer.settingUp": "Setting up {machineName}…",
   "thisComputer.settingUpDetail": "This only happens once and takes about a minute.",
+  "thisComputer.stalledTitle": "Couldn't connect {machineName} yet",
+  "thisComputer.stalledNext":
+    "The app keeps trying while it's open. Check the internet connection, then try again.",
   "thisComputer.permissionsTitle": "Allow access on your Mac",
   "thisComputer.permissionsIntro":
     "Your Mac keeps apps from seeing the screen or using the keyboard until you allow it. Turn on {productName} in a few places, and we'll show you where.",

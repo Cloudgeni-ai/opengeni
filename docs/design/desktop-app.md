@@ -262,7 +262,11 @@ token and runs `connect --non-interactive` again (the agent replaces that
 deployment/workspace connection in place and a running service reloads it). A
 failed read keeps its own meaning (offline, signed out, or the server's error)
 and is never shown as a network failure when the server answered. A just-made
-enrollment the server doesn't list yet is still turning on, not removed. Only
+enrollment the server doesn't list yet is still turning on, not removed. A
+running agent never counts as on by itself: while the server sees it offline,
+doesn't list it yet or can't be asked, it is still connecting
+(`waitingOn: "server"`), and after a minute the setup dialog, the offer and the
+settings panel say so with Try again. Only
 the view of the account that owns the enrollment (the one that made it, or the
 first whose view listed it) can say it was removed: enrollments are the
 person's own, so another account signed in to the same workspace doesn't see

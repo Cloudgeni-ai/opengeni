@@ -19,6 +19,7 @@ import {
   SettingsRowIllustration,
 } from "./illustrations";
 import { useOpenGeniText } from "../../messages/runtime";
+import { computerUseStalledText } from "./computer-use";
 import { defaultThisComputerLabels, type ThisComputerLabels } from "./labels";
 import type { UseThisComputerResult } from "./use-this-computer";
 
@@ -120,7 +121,7 @@ export function ThisComputerSetup({
           ? "permissions"
           : ready
             ? "done"
-            : status?.busy
+            : status?.busy || status?.state === "connected"
               ? "working"
               : "intro",
       );
@@ -235,7 +236,9 @@ export function ThisComputerSetup({
 
   const machineName = status?.machineName ?? "";
   const close = () => onOpenChange(false);
-  const busyConnecting = phase === "working";
+  // Waited too long: say so and what to do, instead of a progress bar without end.
+  const stalled = phase === "working" && computer.stalled === true;
+  const busyConnecting = phase === "working" && !stalled;
   // Once the app has done its part, only the agent coming online is awaited,
   // which carries on without this dialog.
   const closable = phase !== "working" || (!acting && !status?.busy);
@@ -388,6 +391,21 @@ export function ThisComputerSetup({
         )}
       </>
     );
+  } else if (stalled) {
+    title = catalogText("thisComputer.stalledTitle", { machineName });
+    description = computerUseStalledText(status?.waitingOn ?? null, machineName, catalogText);
+    lead = <ComputerIllustration mark={agentMark} />;
+    body = <p className="og-tc-safety">{catalogText("thisComputer.stalledNext")}</p>;
+    footer = (
+      <>
+        <button type="button" className="og-tc-button og-tc-quiet" onClick={close}>
+          {labels.close}
+        </button>
+        <button type="button" className="og-tc-button og-tc-primary" onClick={() => void turnOn()}>
+          {labels.tryAgain}
+        </button>
+      </>
+    );
   } else if (phase === "working" || (phase === "permissions" && !permissionsKnown)) {
     const progress = status?.setupProgress;
     title =
@@ -483,7 +501,8 @@ export function ThisComputerSetup({
               <div className="og-tc-body" aria-busy={busyConnecting || undefined}>
                 <div
                   className="og-tc-content"
-                  key={phase === "permissions" ? `p-${current}` : phase}
+                  key={phase === "permissions" ? `p-${current}` : stalled ? "stalled" : phase}
+                  role={stalled ? "alert" : undefined}
                 >
                   {lead}
                   <Dialog.Title className="og-tc-title">{title}</Dialog.Title>

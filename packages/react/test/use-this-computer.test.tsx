@@ -1,4 +1,4 @@
-import { expect, setSystemTime, test } from "bun:test";
+import { expect, jest, setSystemTime, test } from "bun:test";
 import type { ThisComputerHost, ThisComputerStatus } from "@opengeni/sdk/this-computer";
 import { useThisComputer } from "../src/components/this-computer/use-this-computer";
 import { actRun, flush, registerDom, renderHook, renderComponent } from "./render-hook";
@@ -441,6 +441,71 @@ test("turning on that never connects stops waiting after the limit, and Try agai
     expect(hook.result.current.stalled).toBe(false);
   } finally {
     await hook.unmount();
+  }
+});
+
+test("setup finishes when the server sees the computer online, without the host saying so", async () => {
+  jest.useFakeTimers();
+  let reading: ThisComputerStatus = { ...connected, reconnecting: true, waitingOn: "server" };
+  let resumed = 0;
+  let ready = 0;
+  const { host } = fakeHost([connected]);
+  host.status = async () => ({ ...reading });
+  host.resume = async () => {
+    resumed += 1;
+  };
+  function Setup() {
+    const computer = useThisComputer(host, "workspace");
+    return (
+      <>
+        <ThisComputerPanel computer={computer} platform="windows" onSetup={() => undefined} />
+        {computer.status ? (
+          <ThisComputerSetup
+            open
+            onOpenChange={() => undefined}
+            computer={computer}
+            platform="windows"
+            productName="Acme"
+            onReady={() => {
+              ready += 1;
+            }}
+          />
+        ) : null}
+      </>
+    );
+  }
+  const view = await renderComponent(<Setup />);
+  const dialog = () => document.querySelector('[role="dialog"]')!;
+  const button = (root: Element, label: string) =>
+    [...root.querySelectorAll("button")].find((entry) => entry.textContent === label);
+  const pass = async (ms: number) => {
+    await actRun(() => jest.advanceTimersByTime(ms));
+    await flush();
+  };
+  try {
+    await flush();
+    expect(dialog().querySelector('[role="progressbar"]')).not.toBeNull();
+    expect(dialog().textContent).not.toContain("all set");
+
+    // A minute without coming online: what is wrong, and Try again.
+    await pass(60_000);
+    expect(dialog().querySelector('[role="progressbar"]')).toBeNull();
+    expect(dialog().textContent).toContain("Couldn't connect");
+    expect(dialog().textContent).toContain("the server can't see");
+    expect(button(view.container, "Try again")).toBeDefined();
+    await actRun(() => button(dialog(), "Try again")!.click());
+    await flush();
+    expect(resumed).toBe(1);
+    expect(dialog().querySelector('[role="progressbar"]')).not.toBeNull();
+    expect(ready).toBe(0);
+
+    reading = { ...connected };
+    await pass(5_000);
+    expect(ready).toBe(1);
+    expect(dialog().getAttribute("data-phase")).toBe("done");
+  } finally {
+    await view.unmount();
+    jest.useRealTimers();
   }
 });
 

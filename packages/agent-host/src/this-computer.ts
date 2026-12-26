@@ -599,7 +599,11 @@ export class ThisComputer {
             ? ("agent" as const)
             : signIn === "renewal_required"
               ? ("sign_in" as const)
-              : reading?.kind === "listed" && !reading.machine.online
+              : // Offline there, not listed yet, or the server couldn't be asked: a
+                // running agent alone doesn't mean agents can use this computer.
+                (reading?.kind === "listed" && !reading.machine.online) ||
+                  reading?.kind === "missing" ||
+                  reading?.kind === "unread"
                 ? ("server" as const)
                 : null;
     return {

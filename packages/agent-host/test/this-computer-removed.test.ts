@@ -217,6 +217,31 @@ describe.skipIf(process.platform === "win32")("a computer removed on the server"
     });
   }
 
+  test("the app's own agent running isn't connected until the server sees it online", async () => {
+    const c = computer({ service: false });
+    const app = c.create();
+    await app.resume();
+    const read = async () => {
+      app.invalidate();
+      return await app.status(SERVER, "w1", "me");
+    };
+    const waiting = { state: "connected", reconnecting: true, waitingOn: "server" };
+    c.readings.a1 = { online: false };
+    expect(await read()).toMatchObject(waiting);
+    // A server that can't be asked hasn't said it is online either.
+    c.readings.a1 = new Error("fetch failed");
+    expect(await read()).toMatchObject({ ...waiting, error: null });
+    c.readings.a1 = { online: true };
+    const online = await read();
+    expect(online.state).toBe("connected");
+    expect(online.reconnecting ?? false).toBe(false);
+    // Just enrolled, and not in the server's list yet.
+    c.readings.a1 = null;
+    expect((await read()).errorCode).toBe("removed");
+    const enrolled = await app.connect("me", SERVER, "w1", { screenControl: true });
+    expect(enrolled).toMatchObject(waiting);
+  });
+
   for (const service of [true, false]) {
     const kind = service ? "an existing agent service" : "the app's own agent";
     test(`with ${kind}: turned off, then removed on the server: turning on registers afresh`, async () => {

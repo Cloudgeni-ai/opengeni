@@ -6,6 +6,7 @@ import {
 import { LaptopIcon, XIcon } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useOpenGeniText } from "../../messages/runtime";
+import { computerUseStalledText } from "./computer-use";
 import { defaultThisComputerLabels, type ThisComputerLabels } from "./labels";
 import { useReadWhileUnknown, type UseThisComputerResult } from "./use-this-computer";
 
@@ -124,6 +125,24 @@ export function ThisComputerOffer({
   const mark = icon ?? <LaptopIcon aria-hidden />;
   const classes = ["og-tc-offer", className].filter(Boolean).join(" ");
 
+  if (view === "reconnecting" && computer.stalled) {
+    return (
+      <div className={classes} data-view={view} role="status">
+        <span className="og-tc-offer-mark">{mark}</span>
+        <span className="og-tc-offer-line">
+          {computerUseStalledText(status?.waitingOn ?? null, machineName, catalogText)}
+        </span>
+        <button
+          type="button"
+          className="og-tc-button og-tc-secondary og-tc-small"
+          disabled={computer.acting}
+          onClick={() => void computer.turnOn()}
+        >
+          {labels.tryAgain}
+        </button>
+      </div>
+    );
+  }
   if (view === "setting_up" || view === "resuming" || view === "reconnecting") {
     // A connection the app can't verify says why, like the settings panel does.
     const error = view === "reconnecting" ? thisComputerError(computer, labels) : null;
@@ -263,22 +282,40 @@ export function ThisComputerPanel({
   }
   const machineName = status?.machineName ?? "";
   const error = thisComputerError(computer, labels);
+  const stalled = view === "reconnecting" && computer.stalled === true;
 
   let line: string;
   let actions: ReactNode;
   switch (view) {
     case "ready":
     case "reconnecting":
-      line = view === "ready" ? labels.ready(machineName) : labels.reconnecting(machineName);
+      line =
+        view === "ready"
+          ? labels.ready(machineName)
+          : stalled
+            ? computerUseStalledText(status?.waitingOn ?? null, machineName, catalogText)
+            : labels.reconnecting(machineName);
       actions = (
-        <button
-          type="button"
-          className="og-tc-button og-tc-secondary og-tc-small"
-          disabled={computer.acting}
-          onClick={() => void computer.pause()}
-        >
-          {labels.pause}
-        </button>
+        <>
+          {stalled ? (
+            <button
+              type="button"
+              className="og-tc-button og-tc-primary og-tc-small"
+              disabled={computer.acting}
+              onClick={() => void computer.turnOn()}
+            >
+              {labels.tryAgain}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="og-tc-button og-tc-secondary og-tc-small"
+            disabled={computer.acting}
+            onClick={() => void computer.pause()}
+          >
+            {labels.pause}
+          </button>
+        </>
       );
       break;
     case "paused":
