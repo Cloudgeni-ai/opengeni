@@ -22,12 +22,15 @@ import {
   getCanonicalHumanExactLoginBindingForAuthUser,
   grantSessionAdminAccess,
   initializeSessionStartAtomically,
+  listDecisionCardPlaces,
   listDueDecisionCards,
   listInboxItems,
   listSessionEvents,
   listSkillRecords,
+  listStackSkillChanges,
   PERSONAL_WORKSPACE_EXTERNAL_SOURCE,
   prepareConnectorActionApproval,
+  readPlacedDecisionCards,
   registerNativePushDevice,
   requestAlertStands,
   requestStillWaits,
@@ -3507,6 +3510,83 @@ describe("Skill changes in the stack", () => {
       await hears(2);
     } finally {
       await listening.unlisten();
+    }
+  });
+
+  test("reading them looks up their own chats and turns, however many the workspace has", async () => {
+    const { ada, accountId, agent, answer, change, scope, skill } = await reviewed();
+    const admin = shared!.admin;
+    /** Finished copies of a row, written without triggers. */
+    const fill = async (table: "sessions" | "session_turns", id: string, own: string) => {
+      const columns = await admin<{ name: string }[]>`
+        select column_name as name from information_schema.columns
+        where table_schema = 'public' and table_name = ${table}
+          and generation_expression is null and is_identity = 'NO'`;
+      const value = (name: string) =>
+        name === "id" ? "copy.id" : name === "status" ? own : `source."${name}"`;
+      await admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx.unsafe(
+          `insert into ${table} (${columns.map(({ name }) => `"${name}"`).join(", ")})
+           select ${columns.map(({ name }) => value(name)).join(", ")}
+           from ${table} source,
+             (select gen_random_uuid() as id from generate_series(1, 3000)) copy
+           where source.id = $1::uuid`,
+          [id],
+        );
+      });
+    };
+    // Before the rows that are looked up, so that a read of the whole table can't end early.
+    const other = await agent();
+    await fill("sessions", other.session.id, "'idle'");
+    await fill("session_turns", other.turnId, "'completed'");
+    const chat = await agent();
+    await change(chat, await skill(), "Use large boxes.");
+    for (const title of ["Ship it?", "Bill it?", "Send it?"]) {
+      await chat.tool({ action: "post", key: title, card: card(title) });
+    }
+    const person = { accountId, subjectId: ada };
+    const [answered] = await listDecisionCardPlaces(client.db, person);
+    const sent = await answer(chat, answered!.cardId, { answer: "yes" });
+    expect(sent.status).toBe(200);
+    const [{ turnId } = { turnId: null }] = await admin<{ turnId: string | null }[]>`
+      select turn_id as "turnId" from decision_card_answers where card_id = ${answered!.cardId}`;
+    expect(turnId).not.toBeNull();
+    // The running turn took the answer in, so the answer's own turn never runs.
+    await admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update session_turns set status = 'superseded',
+        metadata = metadata || ${tx.json({ addToTurnId: chat.turnId })} where id = ${turnId}`;
+    });
+    await admin`analyze sessions, session_turns`;
+
+    // One connection, so that the server counts all of its rows when it is asked to.
+    const own = createDb(shared!.appUrl, { max: 1 });
+    try {
+      const driver = (own.db as unknown as { $client: typeof admin }).$client;
+      const rowsRead = async () => {
+        await driver.unsafe("select pg_stat_force_next_flush()");
+        await driver.unsafe("select 1");
+        const [row] = await admin<{ rows: number }[]>`
+          select sum(seq_tup_read + idx_tup_fetch)::int as rows from pg_stat_user_tables
+          where relname in ('sessions', 'session_turns')`;
+        return row!.rows;
+      };
+      const places = await listDecisionCardPlaces(own.db, person);
+      let before = await rowsRead();
+      const cards = await readPlacedDecisionCards(own.db, ada, places);
+      const forCards = (await rowsRead()) - before;
+      expect(cards.map((each) => each.state).sort()).toEqual(["waiting", "waiting", "with_agent"]);
+      before = await rowsRead();
+      const changes = await listStackSkillChanges(own.db, person, new Set([scope.workspaceId]));
+      const forChanges = (await rowsRead()) - before;
+      expect(changes.map((each) => each.sessionId)).toEqual([chat.session.id]);
+      expect(forCards).toBeGreaterThan(0);
+      expect(forCards).toBeLessThan(100);
+      expect(forChanges).toBeGreaterThan(0);
+      expect(forChanges).toBeLessThan(100);
+    } finally {
+      await own.close();
     }
   });
 });

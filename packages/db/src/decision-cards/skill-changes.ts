@@ -85,17 +85,32 @@ async function readSkillChanges(
             chat.title AS "sessionTitle", chat.avatar AS "sessionAvatar",
             chat.agent_id AS "agentId", chat.visibility = 'user_private' AS "sessionPrivate"
           FROM skill_write_receipts w
+          -- Read the ids before looking them up: row security keeps a cast out of
+          -- an index, which would read every chat and turn of the workspace.
+          CROSS JOIN LATERAL (
+            SELECT (w.receipt->>'skillId')::uuid AS skill_id,
+              (w.receipt->>'revisionId')::uuid AS revision_id,
+              (w.actor->>'sessionId')::uuid AS session_id,
+              (w.actor->>'turnId')::uuid AS turn_id
+            OFFSET 0
+          ) named
           JOIN preference_registry_preferences h
-            ON h.account_id = w.account_id AND h.id = (w.receipt->>'skillId')::uuid
+            ON h.account_id = w.account_id AND h.id = named.skill_id
           JOIN LATERAL (
             SELECT newest.* FROM preference_registry_revisions newest
             WHERE newest.account_id = h.account_id AND newest.preference_id = h.id
             ORDER BY newest.revision DESC LIMIT 1
-          ) r ON r.id = (w.receipt->>'revisionId')::uuid
-          JOIN sessions chat
-            ON chat.workspace_id = w.workspace_id AND chat.id = (w.actor->>'sessionId')::uuid
-          LEFT JOIN session_turns turn
-            ON turn.workspace_id = w.workspace_id AND turn.id = (w.actor->>'turnId')::uuid
+          ) r ON r.id = named.revision_id
+          JOIN LATERAL (
+            SELECT * FROM sessions
+            WHERE sessions.workspace_id = w.workspace_id AND sessions.id = named.session_id
+            LIMIT 1
+          ) chat ON true
+          LEFT JOIN LATERAL (
+            SELECT * FROM session_turns
+            WHERE session_turns.workspace_id = w.workspace_id AND session_turns.id = named.turn_id
+            LIMIT 1
+          ) turn ON true
           WHERE w.account_id = ${accountId}::uuid AND w.workspace_id = ${workspaceId}::uuid
             AND w.receipt->>'outcome' = 'pending'
             AND coalesce(w.receipt->>'pendingReason', 'approval') = 'approval'
