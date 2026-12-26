@@ -455,6 +455,11 @@ Agents' `list`, phone alerts and the inbox without cards keep the action's name.
 the lists the answer is "Approved" or "Declined" on every device; only the bar with
 Undo says the button that was pressed.
 
+Access to the person's own browser or computer reads "Connect your Chrome" or "Connect
+your computer" in the stack, not the catalogue's "Connected Machine". One that is
+connected already, and waits only for its owner's permission, reads "Let agents use
+your computer".
+
 An action whose account lacks access says so before the press. In the stack the button
 opens the chat, because only the chat asks the provider: "Google must allow Opengeni to
 write and send email from your Gmail first. “Send email” opens the chat, where you allow

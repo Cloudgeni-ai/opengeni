@@ -2532,6 +2532,26 @@ describe("questions and approvals in the stack", () => {
       "Reconnect Linear": "The agent needs it for “List issues”, which it tried in this chat.",
       "Reconnect Notion": "Something the agent tried in this chat needs it.",
     });
+    // Their own Chrome and computer go by the names they use.
+    const own = (more: { purpose?: "chrome"; requestedSandboxId?: string } = {}) => ({
+      providerDomain: "opengeni.local",
+      reason: "missing_connection",
+      ...more,
+      capability: {
+        ...wanted("The build runs there.").capability,
+        id: "api:connected-machine",
+        name: "Connected Machine",
+        kind: "api",
+      },
+    });
+    await post(own());
+    expect((await said())["Connect your computer"]).toBe("The build runs there.");
+    // One that is connected waits only for its owner's permission.
+    await post(own({ requestedSandboxId: crypto.randomUUID() }));
+    expect(Object.keys(await said())).toContain("Let agents use your computer");
+    await post(own({ purpose: "chrome" }));
+    expect(await said()).toMatchObject({ "Connect your Chrome": "The build runs there." });
+    expect(Object.keys(await said()).filter((title) => title.includes("computer"))).toEqual([]);
     // Asked again, the card says the newest reason.
     await post(wanted("The delivery date is in Gmail."));
     expect((await said())["Connect Gmail"]).toBe("The delivery date is in Gmail.");
@@ -2541,6 +2561,7 @@ describe("questions and approvals in the stack", () => {
       subjectId: ada,
     });
     expect(items.map((item) => item.body)).toEqual([
+      "The agent is waiting for you in this chat.",
       "The agent is waiting for you in this chat.",
       "The agent is waiting for you in this chat.",
       "The agent is waiting for you in this chat.",
