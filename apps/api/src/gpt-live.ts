@@ -41,13 +41,17 @@ export function openAiLiveEndpointProfile(input: {
 
 export function azureLiveEndpointProfile(input: {
   endpoint: string;
-  apiKey: string;
+  /** The resource's key, or a Microsoft Entra ID access token. */
+  auth: { apiKey: string } | { accessToken: string };
   deployment: string;
   capabilities: RealtimeModelCapabilities;
 }): GptLiveEndpointProfile {
   return {
     url: `${input.endpoint.replace(/\/+$/, "")}/openai/v1/live/sessions`,
-    headers: { "api-key": input.apiKey },
+    headers:
+      "apiKey" in input.auth
+        ? { "api-key": input.auth.apiKey }
+        : { authorization: `Bearer ${input.auth.accessToken}` },
     model: input.deployment,
     capabilities: input.capabilities,
   };

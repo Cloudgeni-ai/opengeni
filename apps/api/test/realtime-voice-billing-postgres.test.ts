@@ -14,6 +14,7 @@ import {
   renewSessionRealtimeInTransaction,
   setMemberAllowance,
   setWorkspaceAllowance,
+  updateWorkspaceSettings,
   upsertOrganizationPlan,
   withBillingOriginOverride,
   withWorkspaceSessionActivityRls,
@@ -516,6 +517,108 @@ describe("deployment-funded realtime voice credits (real PostgreSQL)", () => {
     expect(models.find((model) => model.provider === "OpenGeni")).toMatchObject({
       available: true,
     });
+  });
+
+  test("a deployment lists and starts exactly the Azure versions it names", async () => {
+    const value = await fixture(10 * MINUTE);
+    const offered = async (settings: Settings) => {
+      const response = await appFor(settings).request(
+        `http://x/v1/workspaces/${value.workspaceId}/realtime-model-catalog`,
+        { headers: value.headers },
+      );
+      const { models } = (await response.json()) as {
+        models: Array<{ id: string; label: string; provider: string; recommended: boolean }>;
+      };
+      return models
+        .filter((model) => model.provider === "OpenGeni")
+        .map((model) => [model.id, model.label, model.recommended]);
+    };
+    const v1 = [AZURE_MODEL, "GPT Live 1", true];
+    expect(await offered(pricedSettings)).toEqual([v1]);
+    const only12 = { ...pricedSettings, azureLive12Deployment: "live-12" };
+    expect(await offered(only12)).toEqual([["opengeni-azure/gpt-live-1.2", "GPT Live 1.2", true]]);
+    // Version 1 stays first, for apps that don't know the newer id.
+    expect(await offered({ ...only12, azureLiveDeployment: "live-1" })).toEqual([
+      v1,
+      ["opengeni-azure/gpt-live-1.2", "GPT Live 1.2", false],
+    ]);
+    const refused = await begin(appFor(only12), value, AZURE_MODEL);
+    expect(refused.response.status).toBe(409);
+    const started = await begin(appFor(only12), value, "opengeni-azure/gpt-live-1.2");
+    expect(started.response.status).toBe(201);
+    expect(await started.response.json()).toMatchObject({
+      mode: { model: "opengeni-azure/gpt-live-1.2" },
+    });
+  });
+
+  test("an EU-only workspace gets each Azure version only on that version's own EU declaration", async () => {
+    const V12 = "opengeni-azure/gpt-live-1.2";
+    const residency = {
+      geography: "eu",
+      deploymentType: "azure_data_zone",
+      regions: ["swedencentral"],
+      evidence: {
+        source: "operator_declaration",
+        reference: "Operator-declared EU deployment",
+        verifiedAt: "2026-12-26",
+      },
+    };
+    const declared = (routes: Record<string, string>) =>
+      appFor({
+        ...pricedSettings,
+        azureLiveDeployment: "live-1",
+        azureLive12Deployment: "live-12",
+        sideFeatureResidencyJson: JSON.stringify(
+          Object.fromEntries(
+            Object.entries(routes).map(([route, deployment]) => [
+              route,
+              { endpoint: pricedSettings.azureLiveEndpoint, deployment, residency },
+            ]),
+          ),
+        ),
+      });
+    const cases = [
+      { app: declared({}), eu: [] },
+      { app: declared({ "realtime_voice.azure_live": "live-1" }), eu: [AZURE_MODEL] },
+      { app: declared({ "realtime_voice.azure_live_1_2": "live-12" }), eu: [V12] },
+      // Naming the other version's deployment covers neither.
+      {
+        app: declared({
+          "realtime_voice.azure_live": "live-12",
+          "realtime_voice.azure_live_1_2": "live-1",
+        }),
+        eu: [],
+      },
+    ];
+    for (const { app, eu } of cases) {
+      for (const model of [AZURE_MODEL, V12]) {
+        const value = await fixture(10 * MINUTE);
+        await shared.admin`insert into organization_inference_residency
+          (account_id, eu_only, version, updated_by_subject_id)
+          values (${value.accountId}, true, 1, ${value.subjectId})`;
+        // Each is also refused as the workspace's saved default, and when an
+        // app asks for it by name, as it does for an earlier pick.
+        await updateWorkspaceSettings(client.db, value.workspaceId, {
+          realtimeDefaultModel: model,
+        });
+        const response = await app.request(
+          `http://x/v1/workspaces/${value.workspaceId}/realtime-model-catalog`,
+          { headers: value.headers },
+        );
+        const { models } = (await response.json()) as { models: Array<Record<string, unknown>> };
+        const allowed = eu.includes(model);
+        expect(models.find((candidate) => candidate.id === model)).toMatchObject({
+          workspaceDefault: true,
+          available: allowed,
+          unavailableCode: allowed ? null : "region_restricted",
+        });
+        const calls = providerCalls;
+        const { response: started } = await begin(app, value, model);
+        if (allowed) expect(started.status).toBe(201);
+        else expect(await started.text()).toContain("region_restricted");
+        expect(providerCalls).toBe(calls);
+      }
+    }
   });
 
   test("bills each started minute once per connection and stops at a zero balance", async () => {

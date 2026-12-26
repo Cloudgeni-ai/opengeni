@@ -322,6 +322,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     azureLiveEndpoint: optional("OPENGENI_AZURE_LIVE_ENDPOINT"),
     azureLiveApiKey: optional("OPENGENI_AZURE_LIVE_API_KEY"),
     azureLiveDeployment: optional("OPENGENI_AZURE_LIVE_DEPLOYMENT"),
+    azureLive12Deployment: optional("OPENGENI_AZURE_LIVE_1_2_DEPLOYMENT"),
     azureLiveVoice: optional("OPENGENI_AZURE_LIVE_VOICE"),
     azureLivePricingJson: optional("OPENGENI_AZURE_LIVE_PRICING_JSON"),
     openaiLiveApiKey: optional("OPENGENI_OPENAI_LIVE_API_KEY"),

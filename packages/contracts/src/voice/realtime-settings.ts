@@ -6,6 +6,7 @@ import { defineSchema } from "../define-schema";
 export const SessionRealtimeModel = /* @__PURE__ */ defineSchema(() =>
   z.enum([
     "opengeni-azure/gpt-live-1",
+    "opengeni-azure/gpt-live-1.2",
     "gpt-live-1-boulder-alpha",
     "opengeni-openai/gpt-live-1.2",
     "opengeni-openai/gpt-live-1.1",

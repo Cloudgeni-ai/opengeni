@@ -21,6 +21,7 @@ describe("GPT-Live session config", () => {
         azureLiveEndpoint: "https://voice.example.test/",
         azureLiveApiKey: "synthetic-key",
       }),
+      model: "opengeni-azure/gpt-live-1",
       request: { sdp: "synthetic offer" },
       context: { initialItems: [], agent: {} },
       fetch: async (_url, init) => {
@@ -63,7 +64,7 @@ describe("GPT-Live session config", () => {
     expect(
       azureLiveEndpointProfile({
         endpoint: "https://voice.example.test//",
-        apiKey: "k",
+        auth: { apiKey: "k" },
         deployment: "d",
         capabilities,
       }).url,
@@ -219,6 +220,7 @@ describe("GPT-Live voice options", () => {
       "workspace-openai/gpt-live-1.2",
       "workspace-openai/gpt-live-1.1",
       "opengeni-azure/gpt-live-1",
+      "opengeni-azure/gpt-live-1.2",
       "gpt-live-1-boulder-alpha",
     ] as const;
     for (const model of models) {

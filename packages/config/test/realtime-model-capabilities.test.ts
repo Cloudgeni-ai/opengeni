@@ -28,6 +28,7 @@ describe("realtime model capabilities", () => {
     expect(realtimeModelCapabilities("workspace-openai/gpt-live-1.1").videoInput).toBe(false);
     for (const model of [
       "opengeni-azure/gpt-live-1",
+      "opengeni-azure/gpt-live-1.2",
       "gpt-live-1-boulder-alpha",
       "opengeni-gateway/openai/gpt-realtime-2.1",
       "unknown/model",
@@ -39,6 +40,7 @@ describe("realtime model capabilities", () => {
       expect(capabilities.delegationModes).toContain("client");
     }
     expect(realtimeModelCapabilities("opengeni-azure/gpt-live-1").transport).toBe("webrtc");
+    expect(realtimeModelCapabilities("opengeni-azure/gpt-live-1.2").transport).toBe("webrtc");
     expect(realtimeModelCapabilities("opengeni-gateway/openai/gpt-realtime-2.1").transport).toBe(
       "websocket",
     );
@@ -61,6 +63,7 @@ describe("realtime model capabilities", () => {
     }
     for (const model of [
       "opengeni-azure/gpt-live-1",
+      "opengeni-azure/gpt-live-1.2",
       "gpt-live-1-boulder-alpha",
       "opengeni-gateway/openai/gpt-realtime-2.1",
       "unknown/model",
