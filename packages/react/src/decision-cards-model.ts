@@ -21,8 +21,8 @@ import {
   readDecisionCardRequestOutcome,
   approvalAnswered,
   buttonAndWords,
+  chatHasAccess,
   requestAnsweredWords,
-  giveChatAccess,
   refusal,
   sendRequestMove,
   sentOnce,
@@ -1523,20 +1523,19 @@ export class DecisionStackStore {
       this.loaded?.cards.find((each) => each.id === entry.cardId) ?? this.moved.get(entry.id);
     let failure: unknown = null;
     const access = move.kind === "approval" && move.access === true;
-    let takeBack: (() => Promise<void>) | null = null;
-    let given = false;
+    const send = () => sendRequestMove(client, at, move, entry.id);
     try {
-      // Given first, as in the chat: when that is refused, nothing has been allowed either.
-      if (access) {
-        takeBack = await giveChatAccess(client, at);
-        given = true;
-      }
-      if (await sendRequestMove(client, at, move, entry.id)) {
+      // Without an answer nobody knows whether both were done. The same id again
+      // does them now, or returns what was done.
+      const sent = access
+        ? await send().catch((error) => (refusal(error) ? Promise.reject(error) : send()))
+        : await send();
+      if (sent) {
         this.settle(entry, card, move);
         return this.changed();
       }
     } catch (error) {
-      if (this.stopped && !takeBack) return;
+      if (this.stopped) return;
       failure = error;
       // A question's answer waits for the connection. An approval, or a secret, doesn't.
       if (!refusal(error) && !sentOnce(move)) return this.delay(entry.id);
@@ -1551,11 +1550,11 @@ export class DecisionStackStore {
       if (became === "told") return await this.letGo(entry);
     }
     const outcome = await readDecisionCardRequestOutcome(client, at).catch(() => undefined);
-    // An approval that doesn't count takes the access that came with it along.
-    if (takeBack && !(outcome && isOwnOutcome(outcome, move, subjectId))) await takeBack();
+    // Approved elsewhere is what they asked for only if the chat has the access too.
+    const counts = !access || (await chatHasAccess(client, at).catch(() => false));
     if (this.stopped) return;
     if (outcome && !(move.kind === "approval" && move.edits)) {
-      if (isOwnOutcome(outcome, move, subjectId) && given === access) {
+      if (isOwnOutcome(outcome, move, subjectId) && counts) {
         this.settle(entry, card, move);
         this.changed();
         return void this.refresh();

@@ -1,4 +1,5 @@
 import {
+  ApproveWithWorkspaceAccessRequest,
   GrantSessionAdminAccessRequest,
   GrantSessionWorkspaceAccessRequest,
   OrganizationAgentAdminAccess,
@@ -10,7 +11,9 @@ import {
   type SessionAuthorizationOperation,
 } from "@opengeni/contracts";
 import {
+  currentSiteSessionOrigin,
   requireAccessGrant,
+  requireAccessGrantAuthorization,
   requireSessionAuthorization,
   SessionAuthorizationDeniedError,
   SessionAuthorizationUnavailableError,
@@ -45,6 +48,10 @@ import {
 import { requireOrganizationCodexHuman } from "./codex/authority";
 import { requireSameOriginBrowserMutation } from "../http/browser-mutation-origin";
 import { parseRequestBody } from "../http/request-body";
+import { requireAiProcessingConsent } from "./ai-processing-consent";
+import { acceptApprovalDecision } from "./sessions/approval-decision";
+import { sessionAuthorizationHttpError } from "./sessions/http-responses";
+import { speaksAsSignedInPerson } from "./sessions/signed-in-person";
 
 /* ----------------------------------------------------------------------------
    Full access for agent sessions (named "admin access" in the API).
@@ -89,19 +96,20 @@ async function authorizeSession(
   if (!z.string().uuid().safeParse(sessionId).success) {
     throw new HTTPException(404, { message: "Session not found" });
   }
-  const grant = await requireAccessGrant(
+  const grantAuthorization = await requireAccessGrantAuthorization(
     c,
     deps,
     workspaceId,
     operation === "session.read" ? "sessions:read" : "sessions:control",
   );
+  const { grant } = grantAuthorization;
   try {
     const authorization = await requireSessionAuthorization(deps, grant, {
       sessionId,
       operation,
       surface: "http",
     });
-    return { grant, workspaceId, sessionId, authorization };
+    return { grant, grantAuthorization, workspaceId, sessionId, authorization };
   } catch (error) {
     if (error instanceof SessionAuthorizationDeniedError) {
       throw new HTTPException(404, { message: "Session not found" });
@@ -111,6 +119,38 @@ async function authorizeSession(
     }
     throw error;
   }
+}
+
+/**
+ * Whether this request is the person themselves, who may give a session access
+ * with their yes to one action: never an agent or key acting as them, also with
+ * all their access, nor a page's code.
+ */
+function mayApproveWithAccess(
+  c: Context,
+  deps: ApiRouteDeps,
+  { grant, grantAuthorization }: Awaited<ReturnType<typeof authorizeSession>>,
+): boolean {
+  return (
+    !isAgentActingAsPerson(c) &&
+    !currentSiteSessionOrigin() &&
+    (grant.principalKind === undefined || grant.principalKind === "human_session") &&
+    speaksAsSignedInPerson(deps.settings, grant, grantAuthorization)
+  );
+}
+
+/** Why the session can't be given the person's access; anything else is thrown on. */
+function accessRefused(error: unknown): never {
+  if (error instanceof SessionAdminAccessNotAllowedError) {
+    throw new HTTPException(409, { message: error.message });
+  }
+  if (
+    error instanceof SessionAdminAccessNotOwnSessionError ||
+    error instanceof SessionAdminAccessNotWorkspaceMemberError
+  ) {
+    throw new HTTPException(403, { message: error.message, cause: error });
+  }
+  throw error;
 }
 
 async function personName(deps: ApiRouteDeps, subjectId: string): Promise<string | null> {
@@ -186,6 +226,7 @@ export function registerSessionAdminAccessRoutes(app: Hono, deps: ApiRouteDeps):
     const mayEnd = (grant: SessionAdminAccessGrant | null) =>
       grant !== null &&
       (grant.grantedBySubjectId === target.grant.subjectId || state.viewerIsAdministrator);
+    const canGrant = state.allowed && asThePerson && state.viewerStartedSession;
     const given = [state.grant, state.workspaceGrant].filter((grant) => grant !== null);
     return SessionAdminAccess.parse({
       active: state.active,
@@ -193,7 +234,7 @@ export function registerSessionAdminAccessRoutes(app: Hono, deps: ApiRouteDeps):
       grantedAt: state.active ? (state.grant?.grantedAt ?? null) : null,
       expiresAt: state.active ? (state.grant?.expiresAt ?? null) : null,
       allowed: state.allowed,
-      canGrant: state.allowed && asThePerson && state.viewerStartedSession,
+      canGrant,
       // Ending it ends both, so whoever ends it must be able to end each.
       canRevoke: given.length > 0 && given.every(mayEnd),
       workspaceAccess: {
@@ -201,6 +242,7 @@ export function registerSessionAdminAccessRoutes(app: Hono, deps: ApiRouteDeps):
         grantedBy: state.workspaceActive ? await giver(state.workspaceGrant) : null,
         grantedAt: state.workspaceActive ? (state.workspaceGrant?.grantedAt ?? null) : null,
         expiresAt: state.workspaceActive ? (state.workspaceGrant?.expiresAt ?? null) : null,
+        ...(canGrant && mayApproveWithAccess(c, deps, target) ? { withApproval: true } : {}),
       },
       ended: asThePerson ? state.ended : null,
     });
@@ -265,16 +307,7 @@ export function registerSessionAdminAccessRoutes(app: Hono, deps: ApiRouteDeps):
       if (target.authorization) await withResolvedSessionAuthorization(target.authorization, grant);
       else await grant();
     } catch (error) {
-      if (error instanceof SessionAdminAccessNotAllowedError) {
-        throw new HTTPException(409, { message: error.message });
-      }
-      if (
-        error instanceof SessionAdminAccessNotOwnSessionError ||
-        error instanceof SessionAdminAccessNotWorkspaceMemberError
-      ) {
-        throw new HTTPException(403, { message: error.message, cause: error });
-      }
-      throw error;
+      accessRefused(error);
     }
     return c.json(await view(c, target));
   };
@@ -286,6 +319,54 @@ export function registerSessionAdminAccessRoutes(app: Hono, deps: ApiRouteDeps):
   app.put(
     "/v1/workspaces/:workspaceId/sessions/:sessionId/workspace-access",
     async (c) => await give(c, "workspace", GrantSessionWorkspaceAccessRequest),
+  );
+
+  // The person's yes to one action together with that access: one transaction, so
+  // a lost connection or a refusal never leaves one without the other. An API
+  // without this route answers "not found" and does neither.
+  app.post(
+    "/v1/workspaces/:workspaceId/sessions/:sessionId/workspace-access/approvals",
+    async (c) => {
+      if (!c.req.header("authorization")) requireSameOriginBrowserMutation(c, deps);
+      await requireAiProcessingConsent(c, deps);
+      const target = await authorizeSession(c, deps, "session.tool_policy.write");
+      if (!mayApproveWithAccess(c, deps, target)) {
+        throw new HTTPException(403, { message: "Give a session your access as yourself" });
+      }
+      const { grantAuthorization, sessionId, workspaceId } = target;
+      const { approvalId, clientEventId } = parseRequestBody(
+        ApproveWithWorkspaceAccessRequest,
+        await c.req.json().catch(() => null),
+        { status: 422, message: "invalid approval" },
+      );
+      try {
+        await requireSessionAuthorization(deps, target.grant, {
+          sessionId,
+          operation: "session.approval.write",
+          surface: "http",
+        });
+      } catch (error) {
+        throw sessionAuthorizationHttpError(error);
+      }
+      const accept = () =>
+        acceptApprovalDecision(deps, grantAuthorization, {
+          workspaceId,
+          sessionId,
+          payload: { approvalId, decision: "approve" },
+          // Apart from the ids of ordinary decisions: finding this one again means
+          // that the access was given with it.
+          clientEventId: `workspace-access:${clientEventId}`,
+          givesWorkspaceAccess: true,
+        });
+      try {
+        const event = target.authorization
+          ? await withResolvedSessionAuthorization(target.authorization, accept)
+          : await accept();
+        return c.json({ event, access: await view(c, target) });
+      } catch (error) {
+        accessRefused(error);
+      }
+    },
   );
 
   app.delete(sessionPath, async (c) => {

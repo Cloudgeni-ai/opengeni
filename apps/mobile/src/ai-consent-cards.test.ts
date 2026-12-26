@@ -52,6 +52,7 @@ function app(granted: boolean) {
     {
       answerDecisionCard: send("card"),
       sendApprovalDecision: send("approval"),
+      approveWithWorkspaceAccess: send("approval with access"),
       submitHumanInputResponse: send("question"),
       takeBackDecisionCardAnswer: send("back"),
       listEventPage: async () => ({ events: [] }),
@@ -79,6 +80,7 @@ test("the stack asks only for what is known to be missing", async () => {
 for (const [name, call] of [
   ["card", "answerDecisionCard"],
   ["approval", "sendApprovalDecision"],
+  ["approval with access", "approveWithWorkspaceAccess"],
   ["question", "submitHumanInputResponse"],
 ] as const) {
   test(`an answer refused for want of it goes out once allowed: ${name}`, async () => {

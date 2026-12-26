@@ -20,7 +20,9 @@ export function aiConsentCardsClient(
   client: Pick<
     OpenGeniClient,
     | "answerDecisionCard"
+    | "approveWithWorkspaceAccess"
     | "getHumanInputRequest"
+    | "getSessionAdminAccess"
     | "getToolActionReview"
     | "listDecisionCards"
     | "listEventPage"
@@ -41,9 +43,12 @@ export function aiConsentCardsClient(
   };
   return {
     answerDecisionCard: (...args) => allowed(() => client.answerDecisionCard(...args)),
+    approveWithWorkspaceAccess: (...args) =>
+      allowed(() => client.approveWithWorkspaceAccess(...args)),
     sendApprovalDecision: (...args) => allowed(() => client.sendApprovalDecision(...args)),
     submitHumanInputResponse: (...args) => allowed(() => client.submitHumanInputResponse(...args)),
     getHumanInputRequest: (...args) => client.getHumanInputRequest(...args),
+    getSessionAdminAccess: (...args) => client.getSessionAdminAccess(...args),
     getToolActionReview: (...args) => client.getToolActionReview(...args),
     listDecisionCards: (...args) => client.listDecisionCards(...args),
     listEventPage: client.listEventPage.bind(client),

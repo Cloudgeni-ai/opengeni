@@ -1,4 +1,6 @@
 import type {
+  ApproveWithWorkspaceAccessRequest,
+  ApproveWithWorkspaceAccessResponse,
   AddSessionLinkRequest,
   ForkSessionRequest,
   ForkSessionResponse,
@@ -228,6 +230,25 @@ export class SessionSharingApi extends SessionEventsApi {
     return await this.requestJson<SessionAdminAccess>(
       "PUT",
       `${sessionPath(workspaceId, sessionId)}/workspace-access`,
+      input,
+    );
+  }
+
+  /**
+   * Approve one waiting action and give your own session full access in its
+   * workspace, with no time limit: both happen, or neither. Only for you, signed
+   * in, where `getSessionAdminAccess` returns `workspaceAccess.withApproval`, and
+   * for an action that access covers. After a lost answer, send the same
+   * `clientEventId` again.
+   */
+  async approveWithWorkspaceAccess(
+    workspaceId: string,
+    sessionId: string,
+    input: ApproveWithWorkspaceAccessRequest,
+  ): Promise<ApproveWithWorkspaceAccessResponse> {
+    return await this.requestJson<ApproveWithWorkspaceAccessResponse>(
+      "POST",
+      `${sessionPath(workspaceId, sessionId)}/workspace-access/approvals`,
       input,
     );
   }

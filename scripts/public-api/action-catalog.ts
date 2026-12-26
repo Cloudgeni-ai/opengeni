@@ -151,6 +151,11 @@ export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason:
       "the person's own stack of decision cards; agents use the decision_card tool, which records an answer an agent gave for the person as the agent's",
   },
   {
+    pattern: /^\/v1\/workspaces\/:workspaceId\/sessions\/:sessionId\/workspace-access\/approvals$/,
+    reason:
+      "the person's own yes on an approval card, which gives the chat access with it; no agent or key may answer for them",
+  },
+  {
     pattern:
       /^\/v1\/workspaces\/:workspaceId\/sessions\/:sessionId\/realtime\/:realtimeId\/recording$/,
     reason:

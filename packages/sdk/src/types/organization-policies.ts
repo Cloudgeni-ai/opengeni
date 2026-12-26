@@ -1,3 +1,5 @@
+import type { SessionEvent } from "./session-events";
+
 /**
  * What agents may do in the app for a person, organization-wide.
  * `sessionAdminAccessAllowed`: members may give a session they started their
@@ -166,6 +168,8 @@ export type SessionWorkspaceAccess = {
   grantedAt: string | null;
   /** While active: when it ends by itself, or null for no time limit. */
   expiresAt: string | null;
+  /** You may give it with your yes to one waiting action (`approveWithWorkspaceAccess`). */
+  withApproval?: true;
 };
 
 /**
@@ -182,6 +186,21 @@ export type GrantSessionAdminAccessRequest = {
  */
 export type GrantSessionWorkspaceAccessRequest = {
   durationHours?: number | null;
+};
+
+/**
+ * Approve one waiting action and give the session full access in its workspace.
+ * Send the same `clientEventId` again after a lost answer.
+ */
+export type ApproveWithWorkspaceAccessRequest = {
+  approvalId: string;
+  clientEventId: string;
+};
+
+/** The recorded approval, and the session's full access after it. */
+export type ApproveWithWorkspaceAccessResponse = {
+  event: SessionEvent;
+  access: SessionAdminAccess;
 };
 
 /**

@@ -310,6 +310,8 @@ export type {
   SessionAdminAccess,
   GrantSessionAdminAccessRequest,
   GrantSessionWorkspaceAccessRequest,
+  ApproveWithWorkspaceAccessRequest,
+  ApproveWithWorkspaceAccessResponse,
   SessionAccessDefault,
   UpdateSessionAccessDefaultRequest,
   SessionWorkspaceAccess,

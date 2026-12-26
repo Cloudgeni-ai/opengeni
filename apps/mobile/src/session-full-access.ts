@@ -17,10 +17,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
  */
 export type SessionFullAccess = {
   state: SessionAdminAccess;
-  /** Rejects when it wasn't given. */
-  give: (reach: SessionAccessReach, duration: AdminAccessDuration) => Promise<void>;
-  /** The same, telling whether it was. */
+  /** Tells whether it was given. */
   grant: (reach: SessionAccessReach, duration: AdminAccessDuration) => Promise<boolean>;
+  /** Approve a waiting action and give it here: both, or neither. Rejects when it wasn't done. */
+  approve: (approvalId: string) => Promise<void>;
   revoke: () => Promise<boolean>;
   /** Stop saying that access ended. */
   dismissEnded: () => Promise<boolean>;
@@ -81,6 +81,10 @@ export function useSessionFullAccess(
       try {
         const value = await send();
         if (shown.current === chat) setState(value);
+      } catch (error) {
+        // It may have been done although the answer was lost.
+        setReloads((count) => count + 1);
+        throw error;
       } finally {
         busy.current = false;
       }
@@ -106,8 +110,13 @@ export function useSessionFullAccess(
       );
     return {
       state,
-      give,
       grant: async (reach, duration) => await succeeded(give(reach, duration)),
+      approve: async (approvalId) =>
+        await change(async () => {
+          const request = { approvalId, clientEventId: crypto.randomUUID() };
+          const done = await client.approveWithWorkspaceAccess(workspaceId, sessionId, request);
+          return done.access;
+        }),
       revoke: async () => await end(false),
       dismissEnded: async () => await end(true),
     };

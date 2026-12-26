@@ -24,7 +24,7 @@ import { toolReviewDraftWords } from "./tool-review-edit-model";
 import {
   activeSessionAccess,
   coveredByWorkspaceAccess,
-  offersWorkspaceAccess,
+  offersAccessWithApproval,
 } from "./session-admin-access-model";
 import { unsentToolReviewCopyText } from "./tool-review-unsent-model";
 import { OPEN_REQUEST_EVENT_LIMIT, OPEN_REQUEST_EVENT_TYPES } from "./request-events";
@@ -41,13 +41,10 @@ export type DecisionCardRequestsClient = Pick<
   Partial<
     Pick<OpenGeniClient, "readWorkspaceSkill" | "approveWorkspaceSkill" | "rejectWorkspaceSkill">
   > &
-  /** For full access in the chat's workspace. A client without all three isn't offered it. */
+  /** For full access in the chat's workspace. A client without both isn't offered it. */
   Partial<AccessClient>;
 
-type AccessClient = Pick<
-  OpenGeniClient,
-  "getSessionAdminAccess" | "grantSessionWorkspaceAccess" | "revokeSessionAdminAccess"
->;
+type AccessClient = Pick<OpenGeniClient, "getSessionAdminAccess" | "approveWithWorkspaceAccess">;
 
 type SkillClient = Required<
   Pick<
@@ -75,8 +72,7 @@ function givesAccess<Client extends Partial<AccessClient>>(
 ): client is Client & AccessClient {
   return (
     typeof client.getSessionAdminAccess === "function" &&
-    typeof client.grantSessionWorkspaceAccess === "function" &&
-    typeof client.revokeSessionAdminAccess === "function"
+    typeof client.approveWithWorkspaceAccess === "function"
   );
 }
 
@@ -214,11 +210,17 @@ async function accessToGive(
 ): Promise<SessionAdminAccess | null> {
   if (!coveredByWorkspaceAccess(approval) || !givesAccess(client)) return null;
   const access = await client.getSessionAdminAccess(workspaceId, sessionId).catch(() => null);
-  return access && offersWorkspaceAccess(access) && !activeSessionAccess(access) ? access : null;
+  return access && offersAccessWithApproval(access) ? access : null;
 }
 
-/** How long it is tried again to take access back while there is no connection. */
-const TAKE_BACK_DELAYS_MS = [1_000, 4_000, 15_000, 60_000, 240_000];
+/** Whether the chat has full access now, also when it is everywhere. */
+export async function chatHasAccess(
+  client: DecisionCardRequestsClient,
+  { sessionId, workspaceId }: RequestAddress,
+): Promise<boolean> {
+  if (!givesAccess(client)) return false;
+  return activeSessionAccess(await client.getSessionAdminAccess(workspaceId, sessionId)) !== null;
+}
 
 /** A refusal that says so itself; everything else may pass and is tried again. */
 export function refusal(error: unknown): OpenGeniApiError | null {
@@ -229,98 +231,6 @@ export function refusal(error: unknown): OpenGeniApiError | null {
     return null;
   }
   return status >= 400 ? error : null;
-}
-
-/** Access that a press gave a chat, while it may have to be taken back. */
-type GivenAccess = {
-  /** When the server says it was given; null until then, when its answer never came. */
-  since: string | null;
-  trying: Promise<void> | null;
-  next?: ReturnType<typeof setTimeout>;
-};
-
-/** What is still being taken back, by chat: a new press there takes it over. */
-const takingBack = new WeakMap<AccessClient, Map<string, GivenAccess>>();
-
-/** Whether the access the chat has now is the one that press gave, and all it has. */
-function isStillGiven({ active, workspaceAccess }: SessionAdminAccess, given: GivenAccess) {
-  return (
-    !active &&
-    workspaceAccess?.active === true &&
-    workspaceAccess.expiresAt === null &&
-    (given.since === null || workspaceAccess.grantedAt === given.since)
-  );
-}
-
-/**
- * Give a chat full access in its workspace. Resolves to what takes it back, for
- * when the approval it came with doesn't count; null when the chat already had it.
- */
-export async function giveChatAccess(
-  client: DecisionCardRequestsClient,
-  { sessionId, workspaceId }: RequestAddress,
-): Promise<(() => Promise<void>) | null> {
-  if (!givesAccess(client)) throw new Error("This client can't give a chat full access");
-  const chats = takingBack.get(client) ?? new Map<string, GivenAccess>();
-  takingBack.set(client, chats);
-  const chat = `${workspaceId}/${sessionId}`;
-  const read = () => client.getSessionAdminAccess(workspaceId, sessionId);
-  const done = (given: GivenAccess) => {
-    clearTimeout(given.next);
-    if (chats.get(chat) === given) chats.delete(chat);
-  };
-  const takeBack = async (given: GivenAccess, tries = 0): Promise<void> => {
-    chats.set(chat, given);
-    const again = () => {
-      const delay = TAKE_BACK_DELAYS_MS[tries];
-      if (delay === undefined) return done(given);
-      // Nobody waits for the next try.
-      given.next = setTimeout(() => void takeBack(given, tries + 1), delay);
-    };
-    const attempt = async () => {
-      try {
-        const now = await read();
-        if (isStillGiven(now, given)) {
-          given.since = now.workspaceAccess?.grantedAt ?? null;
-          await client.revokeSessionAdminAccess(workspaceId, sessionId);
-        } else if (given.since === null && tries === 0 && !activeSessionAccess(now)) {
-          // What was asked for as the connection broke may still arrive.
-          return again();
-        }
-        done(given);
-      } catch (error) {
-        // A refusal says there is nothing to take back.
-        if (refusal(error)) done(given);
-        else again();
-      }
-    };
-    given.trying = attempt();
-    await given.trying;
-    given.trying = null;
-  };
-  let now: SessionAdminAccess;
-  do {
-    await chats.get(chat)?.trying;
-    now = await read();
-  } while (chats.get(chat)?.trying);
-  const earlier = chats.get(chat);
-  if (activeSessionAccess(now)) {
-    if (!earlier || !isStillGiven(now, earlier)) return null;
-    // An earlier press gave it and it wasn't taken back yet. Now it is wanted again.
-    done(earlier);
-    return () => takeBack(earlier);
-  }
-  if (earlier) done(earlier);
-  try {
-    const { workspaceAccess } = await client.grantSessionWorkspaceAccess(workspaceId, sessionId, {
-      durationHours: null,
-    });
-    return () => takeBack({ since: workspaceAccess?.grantedAt ?? null, trying: null });
-  } catch (error) {
-    // The connection may have gone after it was given. A refusal gave nothing.
-    if (!refusal(error)) await takeBack({ since: null, trying: null });
-    throw error;
-  }
 }
 
 /** How a request ended. */
@@ -526,6 +436,15 @@ export async function sendRequestMove(
     return save
       ? receipt.outcome === "applied" && receipt.decision !== "rejected"
       : receipt.decision === "rejected";
+  }
+  if (move.kind === "approval" && move.access) {
+    if (!givesAccess(client)) return false;
+    // Both or neither, on the server. The same id again gets what the first time did.
+    await client.approveWithWorkspaceAccess(workspaceId, sessionId, {
+      approvalId: sourceKey,
+      clientEventId: id,
+    });
+    return true;
   }
   const event =
     move.kind === "question"
