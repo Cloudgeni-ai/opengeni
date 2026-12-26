@@ -24,10 +24,25 @@ import {
   SUBSCRIPTION_PLAN_FREE_ANNIVERSARY_ROUTINE,
   SUBSCRIPTION_PLAN_MAINTENANCE_INVENTORY_ROUTINE,
 } from "../maintenance-probes";
-import { DECLARED_PRIVATE_TABLES } from "../private-tables";
+import { DECLARED_PRIVATE_TABLES, RUNTIME_ACCESS_CONTRACT_TABLE } from "../private-tables";
 import { securelyShapedUnknownTable } from "../routine-privileges";
 import { FULL_DML_PRIVILEGES, RUNTIME_UPDATE_COLUMNS } from "../tables";
 import type { ContractContext } from "./context";
+
+/** The runtime access contract exists, and the runtime can only read it. */
+export function checkRuntimeAccessContract({
+  posture,
+  options,
+  violations,
+  accessContractProblem,
+  notYetCreatedTables,
+}: ContractContext): void {
+  const present = posture.privateTables.some(({ name }) => name === RUNTIME_ACCESS_CONTRACT_TABLE);
+  const mayBeAbsent =
+    options.protectedTables !== undefined ||
+    notYetCreatedTables.has(`opengeni_private.${RUNTIME_ACCESS_CONTRACT_TABLE}`);
+  if (accessContractProblem && (present || !mayBeAbsent)) violations.push(accessContractProblem);
+}
 
 /** Every private table is declared, with exactly its declared privileges. */
 export function checkPrivateTableDeclarations({
@@ -35,6 +50,7 @@ export function checkPrivateTableDeclarations({
   options,
   violations,
   expectedRole,
+  rowRightsAreDeclared,
 }: ContractContext): void {
   for (const table of posture.privateTables) {
     if (DECLARED_PRIVATE_TABLES.has(table.name)) {
@@ -70,6 +86,7 @@ export function checkPrivateTableDeclarations({
         table.extraPrivileges?.length ||
         table.columnPrivileges?.length) &&
       (!securelyShapedUnknownTable(table, expectedRole) ||
+        !rowRightsAreDeclared(table, "opengeni_private") ||
         table.truncate ||
         table.references ||
         table.trigger ||

@@ -10,6 +10,7 @@ import {
   migrationRemovals,
   normalizeRoutineSignature,
   previousReleaseContract,
+  undeclarableAccessFinding,
 } from "./migration-previous-release";
 
 const COMPACT_INVENTORY = "list_uncompacted_recording_tracks_v1(integer, text)";
@@ -88,6 +89,128 @@ describe("migration previous-release guard", () => {
     expect(normalizeRoutineSignature("f(at timestamptz, d double precision DEFAULT 1)")).toBe(
       "f(timestamp with time zone, double precision)",
     );
+  });
+
+  test("a declaration of runtime access keeps only the rights it names", () => {
+    const declare = (args: string) =>
+      rolling(`SELECT opengeni_private.declare_runtime_access(${args});`);
+    const fn = `opengeni_private.${COMPACT_INVENTORY}`;
+    expect(kinds(declare(`'routine', '${fn}', '{EXECUTE}'`))).toEqual([]);
+    expect(kinds(declare(`'routine', '${fn}', '{}'`))).toEqual(["previous-release-dependency"]);
+    expect(
+      kinds(
+        rolling(
+          `DO $$ BEGIN PERFORM opengeni_private.declare_runtime_access('routine', '${fn}', '{}'); END $$;`,
+        ),
+      ),
+    ).toEqual(["previous-release-dependency"]);
+    expect(kinds(declare("'table', 'workspaces', '{SELECT,INSERT,UPDATE,DELETE}'"))).toEqual([]);
+    expect(kinds(declare("'table', 'workspaces', '{SELECT}'"))).toEqual([
+      "previous-release-dependency",
+    ]);
+    expect(
+      kinds(
+        declare(
+          "'table', 'workspaces', '{SELECT,INSERT,DELETE}', '{\"UPDATE\": [\"name\", \"slug\"]}'",
+        ),
+      ),
+    ).toEqual(["previous-release-dependency"]);
+    // An object the guard cannot read needs a reviewed reason.
+    expect(kinds(declare("'routine', kept_routine, '{}'"))).toEqual(["unannotated-removal"]);
+    expect(
+      kinds(
+        rolling(
+          "CREATE FUNCTION opengeni_private.brand_new_v1(integer) RETURNS void LANGUAGE sql AS $$ SELECT $$;\nSELECT opengeni_private.declare_runtime_access('routine', 'opengeni_private.brand_new_v1(integer)', '{EXECUTE}');",
+        ),
+      ),
+    ).toEqual([]);
+  });
+
+  test("a declaration of runtime access is read wherever it stands, in the order it is written", () => {
+    const fn = `opengeni_private.${COMPACT_INVENTORY}`;
+    const take = `opengeni_private.declare_runtime_access('routine', '${fn}', '{}')`;
+    const keep = `opengeni_private.declare_runtime_access('routine', '${fn}', '{EXECUTE}')`;
+    const other = "opengeni_private.declare_runtime_access('table', 'things', '{SELECT}')";
+    for (const body of [
+      `SELECT ${other}, ${take};`,
+      `SELECT * FROM ${take};`,
+      `SELECT 1 AS one, ${take};`,
+      `SELECT ${take.replace("opengeni_private.declare_runtime_access", '"opengeni_private"."declare_runtime_access"')};`,
+      `SELECT ${take.replace("opengeni_private.declare_runtime_access", "DECLARE_RUNTIME_ACCESS")};`,
+      `DO $$ DECLARE v jsonb; BEGIN v := ${take}; END $$;`,
+      `CREATE FUNCTION pg_temp.helper() RETURNS void LANGUAGE sql AS $$ SELECT ${take} $$;\nSELECT pg_temp.helper();`,
+      // What the last statement about the object says counts.
+      `DO $$ BEGIN PERFORM ${keep}; REVOKE EXECUTE ON FUNCTION ${fn} FROM opengeni_app; END $$;`,
+      `DO $$ BEGIN PERFORM ${keep}; PERFORM ${take}; END $$;`,
+      `SELECT ${keep}, ${take};`,
+    ])
+      expect({ body, kinds: kinds(rolling(body)) }).toEqual({
+        body,
+        kinds: ["previous-release-dependency"],
+      });
+    for (const body of [
+      `DO $$ BEGIN REVOKE EXECUTE ON FUNCTION ${fn} FROM opengeni_app; PERFORM ${keep}; END $$;`,
+      `SELECT ${take}, ${keep};`,
+      // A routine nothing calls while the migration runs.
+      `CREATE FUNCTION opengeni_private.later() RETURNS void LANGUAGE sql AS $$ SELECT ${take} $$;`,
+      // The function itself, not a call of it.
+      "REVOKE ALL ON FUNCTION opengeni_private.declare_runtime_access(text, text, text[], jsonb) FROM PUBLIC;",
+      "COMMENT ON FUNCTION opengeni_private.declare_runtime_access(text, text, text[], jsonb) IS 'text';",
+    ])
+      expect({ body, kinds: kinds(rolling(body)) }).toEqual({ body, kinds: [] });
+    // Forms whose object or rights the guard can't read need a reviewed reason.
+    for (const body of [
+      `DO $x$ BEGIN EXECUTE 'SELECT opengeni_private.declare_runtime_access(''routine'', ''${fn}'', ''{}'')'; END $x$;`,
+      "DO $x$ BEGIN EXECUTE format('SELECT %I.declare_runtime_access(%L, %L, %L)', 'opengeni_private', 'routine', 'f()', '{}'); END $x$;",
+      `SELECT opengeni_private.declare_runtime_access(object_kind => 'routine', object_name => '${fn}', rights => '{}');`,
+      `SELECT opengeni_private.declare_runtime_access('routine', '${fn}', ARRAY[]::text[]);`,
+      "CREATE FUNCTION pg_temp.helper(name text) RETURNS void LANGUAGE sql AS $$ SELECT opengeni_private.declare_runtime_access('routine', name, '{}') $$;\nSELECT pg_temp.helper('x()');",
+    ])
+      expect({ body, kinds: kinds(rolling(body)) }).toEqual({
+        body,
+        kinds: ["unannotated-removal"],
+      });
+  });
+
+  test("a migration numbered below the access contract may not change rights once that one shipped", () => {
+    const shipped = ["2150_things.sql", "2151_runtime_access_contract.sql", "2170_more_things.sql"];
+    const finding = (body: string, name = "2149_late.sql", files: Iterable<string> = shipped) =>
+      undeclarableAccessFinding(name, rolling(body), files)?.kind ?? null;
+    const grant = "GRANT SELECT ON things TO opengeni_app;";
+    for (const body of [
+      grant,
+      "REVOKE ALL ON FUNCTION opengeni_private.kept_v1(uuid) FROM PUBLIC;",
+      "DO $$ BEGIN EXECUTE format('GRANT SELECT ON TABLE %I TO %I', 'things', 'app'); END $$;",
+      "GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA opengeni_private TO opengeni_app;",
+      "CREATE FUNCTION opengeni_private.new_v1() RETURNS void LANGUAGE sql AS $$ SELECT $$;",
+      "DROP TABLE things;",
+      "ALTER TABLE things RENAME TO other_things;",
+      "SELECT opengeni_private.declare_runtime_access('table', 'things', '{SELECT}');",
+    ])
+      expect({ body, finding: finding(body) }).toEqual({ body, finding: "undeclarable-access" });
+    for (const body of [
+      "CREATE TABLE things (id uuid);",
+      "ALTER TABLE things ADD COLUMN name text;",
+      "CREATE OR REPLACE FUNCTION opengeni_private.kept_v1(uuid) RETURNS void LANGUAGE sql AS $$ SELECT $$;",
+      "GRANT USAGE ON SEQUENCE things_id_seq TO opengeni_app;",
+      "CREATE INDEX things_name_idx ON things (name);",
+    ])
+      expect({ body, finding: finding(body) }).toEqual({ body, finding: null });
+    // Above it, or before any release has it, the order is right.
+    expect(finding(grant, "2171_next.sql")).toBeNull();
+    expect(finding(grant, "2149_late.sql", ["2150_things.sql"])).toBeNull();
+    // The number the contract got does not matter.
+    expect(finding(grant, "2171_late.sql", ["2180_runtime_access_contract.sql"])).toBe(
+      "undeclarable-access",
+    );
+    // A maintenance migration has the same problem.
+    expect(
+      undeclarableAccessFinding(
+        "2149_late.sql",
+        `-- deployment-mode: maintenance\n${grant}`,
+        shipped,
+      )?.detail,
+    ).toContain("bun scripts/renumber-migration.ts 2149_late --next");
   });
 
   test("removals the migration undoes before it commits are not removals", () => {

@@ -64,10 +64,15 @@ export function securelyShapedUnknownTable(
   );
 }
 
+/**
+ * `declared`: the runtime access contract has a row granting EXECUTE, and the
+ * routine passes {@link declaredDefinerIsSafe}.
+ */
 export function unknownRoutineViolations(
   routine: RuntimeRoutinePosture,
   schema: string,
   runtimeRole: string,
+  declared: boolean,
 ): string[] {
   const violations: string[] = [];
   if (routine.owner === runtimeRole) {
@@ -83,10 +88,12 @@ export function unknownRoutineViolations(
   // indirect invocation mechanism or infer its caller ACL.
   // A callable unknown definer is NOT proven
   // safe by FORCE RLS, a trusted owner or a fixed search_path: its body could
-  // disable owner RLS or expose a capability. Require a prior explicit binary
-  // contract for it. Treat missing PUBLIC metadata as unknown, not revoked.
+  // disable owner RLS or expose a capability. Require an explicit contract for
+  // it: this binary's own, or the row its migration declared. Treat missing
+  // PUBLIC metadata as unknown, not revoked.
   if (
     routine.securityDefiner &&
+    !declared &&
     (routine.execute ||
       routine.publicExecute !== false ||
       routine.triggerCallable !== false ||
@@ -111,6 +118,56 @@ export function pinsCatalogSearchPath(
   configuration: readonly string[] | null | undefined,
 ): boolean {
   return configuration?.includes(CATALOG_SEARCH_PATH) ?? false;
+}
+
+function pinnedSearchPath(configuration: readonly string[] | null | undefined): string[] {
+  const searchPath = configuration
+    ?.find((value) => value.startsWith("search_path="))
+    ?.slice("search_path=".length);
+  return (searchPath ?? "")
+    .split(",")
+    .map((entry) => entry.trim().replaceAll('"', ""))
+    .filter((entry) => entry.length > 0);
+}
+
+/** Whether a routine pins a search_path of trusted schemas only, with `pg_temp` at most last. */
+function pinsTrustedSearchPath(
+  configuration: readonly string[] | null | undefined,
+  targetSchema: string,
+): boolean {
+  const entries = pinnedSearchPath(configuration);
+  const allowed = new Set(["$user", targetSchema, "opengeni_private", "public", "pg_catalog"]);
+  return (
+    entries.length > 0 &&
+    entries[0] !== "pg_temp" &&
+    entries.every(
+      (entry, index) => allowed.has(entry) || (entry === "pg_temp" && index === entries.length - 1),
+    )
+  );
+}
+
+/**
+ * The checks of {@link runtimeDefinerRoutineViolations} for a definer newer
+ * than this binary, whose tables it cannot name: `owner` is the owner of the
+ * runtime access contract, which is the owner of `sessions`. Its path must also
+ * end with `pg_temp`: left out, PostgreSQL looks there first, and a temporary
+ * table the runtime creates would stand in for one the routine reads.
+ */
+export function declaredDefinerIsSafe(
+  routine: RuntimeRoutinePosture,
+  owner: string | undefined,
+  targetSchema: string,
+): boolean {
+  return (
+    routine.securityDefiner &&
+    routine.publicExecute === false &&
+    routine.triggerCallable === false &&
+    routine.hasDependents === false &&
+    owner !== undefined &&
+    routine.owner === owner &&
+    pinsTrustedSearchPath(routine.configuration, targetSchema) &&
+    pinnedSearchPath(routine.configuration).at(-1) === "pg_temp"
+  );
 }
 
 /**
@@ -139,21 +196,7 @@ export function runtimeDefinerRoutineViolations(
   if (owners.length === 0 || owners.some((owner) => owner !== routine.owner)) {
     violations.push(`${label} owner ${routine.owner} does not match its tables' owner`);
   }
-  const searchPath = routine.configuration
-    ?.find((value) => value.startsWith("search_path="))
-    ?.slice("search_path=".length);
-  const entries = (searchPath ?? "")
-    .split(",")
-    .map((entry) => entry.trim().replaceAll('"', ""))
-    .filter((entry) => entry.length > 0);
-  const allowed = new Set(["$user", targetSchema, "opengeni_private", "public", "pg_catalog"]);
-  const pinned =
-    entries.length > 0 &&
-    entries[0] !== "pg_temp" &&
-    entries.every(
-      (entry, index) => allowed.has(entry) || (entry === "pg_temp" && index === entries.length - 1),
-    );
-  if (!pinned) {
+  if (!pinsTrustedSearchPath(routine.configuration, targetSchema)) {
     violations.push(`${label} has no pinned search_path`);
   }
   return violations;

@@ -82,10 +82,12 @@ export function checkTargetRoutines({
   tableByName,
   targetSchemaOwner,
   notYetCreatedTargetRoutines,
+  isDeclaredDefiner,
 }: ContractContext): void {
   for (const routine of posture.targetRoutines) {
     if (!knownTargetRoutines.has(routine.name)) {
-      violations.push(...unknownRoutineViolations(routine, targetSchema, expectedRole));
+      const declared = isDeclaredDefiner(routine, targetSchema);
+      violations.push(...unknownRoutineViolations(routine, targetSchema, expectedRole, declared));
     }
   }
   for (const forbiddenRoutine of targetSchemaForbiddenRoutines) {

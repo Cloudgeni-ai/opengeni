@@ -38,13 +38,25 @@ afterAll(async () => {
   await fixture?.release();
 }, 180_000);
 
+/** Roles and memberships belong to the whole cluster, not to this database. */
+async function clusterRoles(): Promise<string> {
+  const [row] = await fixture!.admin<{ roles: string }[]>`
+    select md5(concat(
+      (select string_agg(r::text, ',' order by r.oid) from pg_catalog.pg_roles r),
+      (select string_agg(concat(m.oid, m.xmin, m::text), ',' order by m.oid)
+        from pg_catalog.pg_auth_members m))) as roles`;
+  return row!.roles;
+}
+
 async function probe(cache: RuntimeDatabaseCatalogPostureCache) {
+  const rolesBefore = await clusterRoles();
   const statements: string[] = [];
   const originalDebug = driver.options.debug;
   driver.options.debug = (_connection, query) => statements.push(query);
   try {
     const posture = await inspectRuntimeDatabasePosture(client!.db, options, cache);
     return {
+      rolesBefore,
       posture,
       catalogQueries: statements.filter((query) =>
         CATALOG_QUERY_MARKERS.some((marker) => query.includes(marker)),
@@ -53,6 +65,22 @@ async function probe(cache: RuntimeDatabaseCatalogPostureCache) {
     };
   } finally {
     driver.options.debug = originalDebug;
+  }
+}
+
+/**
+ * A probe with nothing changed since `previous`. Another test file can add or
+ * drop a role on the same cluster at any moment; the cache must read again
+ * then, so only such a read is probed once more.
+ */
+async function probeUnchanged(
+  cache: RuntimeDatabaseCatalogPostureCache,
+  previous: Awaited<ReturnType<typeof probe>>,
+) {
+  for (let last = previous; ;) {
+    const next = await probe(cache);
+    if (!next.readCatalogs || (await clusterRoles()) === last.rolesBefore) return next;
+    last = next;
   }
 }
 
@@ -82,7 +110,7 @@ realTest(
     expect(first.posture.privateRoutines.length).toBeGreaterThan(0);
     expect(first.posture).toEqual(await uncached());
 
-    const second = await probe(cache);
+    const second = await probeUnchanged(cache, first);
     expect(second.readCatalogs).toBe(false);
     expect(second.catalogQueries).toBe(0);
     expect(second.posture).toEqual(await uncached());
@@ -90,7 +118,7 @@ realTest(
     // A caller changing its answer does not change the next one.
     second.posture.tables.length = 0;
     second.posture.privateRoutines[0]!.execute = !second.posture.privateRoutines[0]!.execute;
-    const third = await probe(cache);
+    const third = await probeUnchanged(cache, second);
     expect(third.readCatalogs).toBe(false);
     expect(third.posture).toEqual(await uncached());
   },
@@ -161,7 +189,7 @@ realTest(
         });
         expect(next.posture).not.toEqual(previous);
         expect(next.posture).toEqual(await uncached());
-        const unchanged = await probe(cache);
+        const unchanged = await probeUnchanged(cache, next);
         expect(unchanged.readCatalogs).toBe(false);
         expect(unchanged.posture).toEqual(next.posture);
         previous = next.posture;
@@ -214,7 +242,7 @@ realTest(
       `);
       const unrelated = await probe(cache);
       expect(unrelated.posture).toEqual(await uncached());
-      expect((await probe(cache)).readCatalogs).toBe(false);
+      expect((await probeUnchanged(cache, unrelated)).readCatalogs).toBe(false);
 
       // A relation given to the runtime role is in scope through its owner.
       await admin.unsafe("alter table cache_probe_other.cache_probe_moved owner to opengeni_app");
@@ -232,7 +260,7 @@ realTest(
       expect(moved.readCatalogs).toBe(true);
       expect(moved.posture.tables.map((table) => table.name)).toContain("cache_probe_moved");
       expect(moved.posture).toEqual(await uncached());
-      expect((await probe(cache)).readCatalogs).toBe(false);
+      expect((await probeUnchanged(cache, moved)).readCatalogs).toBe(false);
     } finally {
       await admin.unsafe(`
         drop schema cache_probe_other cascade;

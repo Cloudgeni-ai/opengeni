@@ -16,6 +16,7 @@ import {
 import { artifactWorkerGrants } from "./artifact-workers";
 import { jobQueueGrants } from "./job-queue";
 import { triggerFunctionRevocations } from "./trigger-functions";
+import { declaredAccessGrants } from "./declared-access";
 import { type AppRoleTarget, literal } from "./sql-text";
 
 /**
@@ -27,7 +28,8 @@ import { type AppRoleTarget, literal } from "./sql-text";
  * PUBLIC, which a hardened host may have revoked.
  *
  * The parts run in this order in one statement, so a later revoke wins over an
- * earlier grant. Each part is the plain SQL text of one subject.
+ * earlier grant. Each part is the plain SQL text of one subject. What the
+ * migrations declare comes last: it also covers tables no list here names.
  */
 export async function grantAppRoleIfSchemaExists(
   sql: postgres.Sql,
@@ -68,6 +70,7 @@ BEGIN
   END IF;
 `,
       triggerFunctionRevocations(target),
+      declaredAccessGrants(target),
       `\
 END $$;
 `,

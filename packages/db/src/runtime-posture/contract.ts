@@ -24,6 +24,7 @@ import {
   checkBillingSwitches,
   checkFullProtectedSet,
   checkPrivateTableDeclarations,
+  checkRuntimeAccessContract,
   checkSingletonPrivateTables,
   checkTableClassification,
   checkTablePrivileges,
@@ -53,7 +54,22 @@ export function evaluateRuntimeDatabasePosture(
   return [
     ...evaluateRuntimeDatabaseContract(catalogPosture, options),
     ...ownerTriggerExecuteViolations(catalogPosture, options),
+    ...missingAccessViolations(catalogPosture, options),
   ];
+}
+
+/**
+ * Declared rights the runtime does not hold (`missingRuntimeAccess`). Release
+ * gates reject them. Running processes report them as degraded: nothing is
+ * exposed, only what uses the object fails, and the objects this binary needs
+ * have their own checks. One right an operator took from a table of their own
+ * must not stop every process.
+ */
+export function missingAccessViolations(
+  posture: RuntimeDatabasePosture,
+  options: RuntimeDatabasePostureOptions,
+): string[] {
+  return options.rlsStrategy === "scoped" ? [] : (posture.missingRuntimeAccess ?? []);
 }
 
 const OWNER_TRIGGER_EXECUTE_FINDING = "runtime role or PUBLIC can execute owner trigger function";
@@ -132,6 +148,7 @@ export function evaluateRuntimeDatabaseContract(
 
   const context = contractContext(basis, options);
   checkRuntimeIdentity(context);
+  checkRuntimeAccessContract(context);
   checkPrivateTableDeclarations(context);
   checkPrecursorRoutines(context);
   checkPrivateRoutineOwners(context);

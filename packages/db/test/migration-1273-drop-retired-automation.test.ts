@@ -14,6 +14,7 @@ import { assertRuntimeDatabasePosture } from "../src/runtime-posture/readiness";
 import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
 import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
 import { RETIRING_FEATURE_TABLES } from "../src/runtime-posture/retiring-features";
+import { assertPostureBeforeProvisioning } from "./predecessor-runtime-posture";
 
 const migration = "1273_drop_retired_automation_and_pr_review.sql";
 const sourceDirectory = join(import.meta.dir, "../drizzle");
@@ -158,7 +159,7 @@ describe.skipIf(!realDatabase)("retired automation and PR-review contraction", (
       createdBy: { kind: "subject", subjectId: "contract-test-owner" },
     });
     expect(session.workspaceId).toBe(scope.workspaceId);
-    await assertRuntimeDatabasePosture(client!.db, options);
+    await assertPostureBeforeProvisioning(client!.db, options);
     await provisionRoles(owned!.adminUrl, { appPassword: owned!.appPassword });
     await assertRuntimeDatabasePosture(client!.db, options);
     await migrate(owned!.ownerUrl);

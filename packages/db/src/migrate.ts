@@ -47,6 +47,8 @@ const DEFAULT_MAX_NESTED_AGENT_DEPTH = 3;
 const MAX_NESTED_AGENT_DEPTH = 2_147_483_647;
 const DEFAULT_APPLICATION_DATABASE_ROLE = "opengeni_app";
 const MIGRATION_APPLICATION_ROLES_SETTING = "opengeni.migration_application_roles";
+/** The database function that declares and grants runtime access reads the setting itself. */
+const RUNTIME_ACCESS_WRITER = "opengeni_private.declare_runtime_access";
 const MAX_MIGRATION_APPLICATION_ROLES = 16;
 const batchedBackfillDirective =
   /^-- opengeni:batched-backfill batch-size=(\d+) lock-timeout=(\d+(?:ms|s|min)) statement-timeout=(\d+(?:ms|s|min))$/;
@@ -860,8 +862,10 @@ export async function migrate(
     // setting the bounded role list for a migration that only mentions the GUC
     // is harmless, while omitting it makes an otherwise valid upgrade fail.
     if (
-      Array.from(pendingMigrationSources.values()).some((source) =>
-        source.includes(MIGRATION_APPLICATION_ROLES_SETTING),
+      Array.from(pendingMigrationSources.values()).some(
+        (source) =>
+          source.includes(MIGRATION_APPLICATION_ROLES_SETTING) ||
+          source.includes(RUNTIME_ACCESS_WRITER),
       )
     ) {
       const applicationRoles = migrationApplicationRoles(schema, runtimeOptions);
