@@ -45,6 +45,21 @@ e2e(
         const opened = await driver.openTarget(url);
         expect(opened.target.url).toBe(url);
       }
+      // Closing only what was opened never gathers blank tabs.
+      for (const target of await driver.listTargets())
+        if (target.url === url) await driver.closeTarget(target.id);
+      for (let round = 0; round < 3; round += 1) {
+        const opened = await driver.openTarget(url);
+        const remaining = await driver.closeTarget(opened.target.id);
+        expect(remaining.map((target) => target.url)).toEqual(["about:blank"]);
+      }
+      // The blank tab itself can be closed too: a new one takes its place.
+      const [blank] = await driver.listTargets();
+      const replaced = await driver.closeTarget(blank!.id);
+      expect(replaced.map((target) => target.url)).toEqual(["about:blank"]);
+      expect(replaced[0]!.id).not.toBe(blank!.id);
+      await Bun.sleep(1_000);
+      expect(await driver.listTargets()).toHaveLength(1);
       expect(await driver.ownedProcessIdentity()).toEqual(browser);
     } finally {
       await driver.close();
