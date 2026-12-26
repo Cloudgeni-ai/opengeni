@@ -1229,10 +1229,33 @@ describe("durable programmatic review", () => {
       }
     });
   }
-  for (const scenario of ["approve", "reject", "reject in words", "stale", "connected"] as const) {
+  const saidWhenDeclining: Record<string, { message: string; read: string }> = {
+    "reject in words": {
+      message: "Ask Kari first.",
+      read: "The person declined it and said: Ask Kari first.",
+    },
+    // A call's error holds 4,096 characters; the person's own words can be longer.
+    "reject in long words": {
+      message: `Write this instead: ${"å😀".repeat(3_000)}`,
+      read: "",
+    },
+    "reject in words with a NUL": {
+      message: "Ask\u0000Kari first.",
+      read: "The person declined it and said: Ask\u0000Kari first.",
+    },
+  };
+  for (const scenario of [
+    "approve",
+    "reject",
+    "reject in words",
+    "reject in long words",
+    "reject in words with a NUL",
+    "stale",
+    "connected",
+  ] as const) {
     test(`preserves origin and fences continuation: ${scenario}`, async () => {
       if (!available) throw new Error("Real database is required");
-      const inWords = scenario === "reject in words";
+      const inWords = saidWhenDeclining[scenario];
       const outcome = scenario === "connected" ? "approve" : inWords ? "reject" : scenario;
       const original = await fixture(scenario === "connected" ? "mail.example.test" : undefined);
       const binding = (
@@ -1373,9 +1396,9 @@ describe("durable programmatic review", () => {
         payload: {
           approvalId: operationId,
           decision: outcome === "reject" ? "reject" : "approve",
-          ...(inWords ? { message: "Ask Kari first." } : {}),
+          ...(inWords ? { message: inWords.message } : {}),
         },
-        ...(inWords ? { decidedBySignedInPerson: true } : {}),
+        ...(inWords ? { decidedBySignedInPerson: true, saidBySignedInPerson: true } : {}),
         clientEventId,
       };
       if (inWords) {
@@ -1451,11 +1474,20 @@ describe("durable programmatic review", () => {
         executionStartedAt: null,
       });
       if (outcome === "reject") {
-        expect(adopted?.errorMessage).toBe(
-          inWords
-            ? "The person declined it and said: Ask Kari first."
-            : "This action was declined or is no longer available.",
-        );
+        const read = adopted?.errorMessage;
+        if (scenario === "reject in long words") {
+          expect(read).toStartWith("The person declined it and said: Write this instead: å😀å😀");
+          expect(read).toEndWith("… [cut: the rest is too long to show here]");
+          expect(read!.length).toBeGreaterThan(4_090);
+          expect(read!.length).toBeLessThanOrEqual(4_096);
+          expect(read).not.toMatch(/\p{Surrogate}/u);
+        } else {
+          expect(read).toBe(
+            inWords ? inWords.read : "This action was declined or is no longer available.",
+          );
+        }
+        // The decision keeps every word.
+        expect(decision.event.payload).toMatchObject(inWords ? { message: inWords.message } : {});
       }
       expect(await readTurnCodemodeOperation(client.db, continuation)).toMatchObject({
         operationId,

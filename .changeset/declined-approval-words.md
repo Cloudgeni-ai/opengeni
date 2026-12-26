@@ -2,6 +2,8 @@
 "@opengeni/runtime": patch
 "@opengeni/contracts": patch
 "@opengeni/db": patch
+"@opengeni/core": patch
+"@opengeni/api-router": patch
 "@opengeni/react": patch
 "@opengeni/react-native": patch
 "@opengeni/sdk": patch

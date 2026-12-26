@@ -265,7 +265,11 @@ export {
   resolveTurnBillingOrigin,
   stampRequestBillingOrigin,
 } from "./billing-origin";
-export { resolveTurnAppActionGrant, turnAppActionGrant } from "./app-action-turn-grant";
+export {
+  actsWithAccessGivenByPerson,
+  resolveTurnAppActionGrant,
+  turnAppActionGrant,
+} from "./app-action-turn-grant";
 
 export {
   agentPrivateFileOwnerSubjectId,
