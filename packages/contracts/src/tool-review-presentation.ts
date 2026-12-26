@@ -204,6 +204,15 @@ export function withoutTextSecrets(text: string): string {
 }
 const bound = (value: string, limit: number) =>
   value.length > limit ? `${value.slice(0, limit)}…` : value;
+/** Cut between words, unless the last one would take much of what is shown. */
+function boundWords(value: string, limit: number): string {
+  if (value.length <= limit) return value;
+  const shown = value.slice(0, limit + 1);
+  const end = shown.search(/\s\S*$/u);
+  const cut = end > limit / 2 ? shown.slice(0, end) : shown.slice(0, limit);
+  // Never half an emoji.
+  return `${cut.replace(/[\ud800-\udbff]$/u, "").trimEnd()}…`;
+}
 export function toolReviewFieldLabel(key: string): string {
   const label = key
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
@@ -295,12 +304,15 @@ export function toolReviewFields(
   // same way, so the app card and Slack show what the approval does.
   if (toolName === APP_ACTION_REVIEW_TOOL || (context?.targetFacts?.length ?? 0) > 0)
     return {
-      fields: (context?.targetFacts ?? []).map((fact, index) => ({
-        path: `/$target/${index}`,
-        label: fact.label,
-        preview: bound(fact.value, 240),
-        truncated: false,
-      })),
+      fields: [
+        ...(context?.targetFacts ?? []).map((fact, index) => ({
+          path: `/$target/${index}`,
+          label: fact.label,
+          preview: bound(fact.value, 240),
+          truncated: false,
+        })),
+        ...(toolName === APP_ACTION_REVIEW_TOOL ? firstMessageField(argumentsValue) : []),
+      ],
       moreFields: 0,
     };
   const affected = affectedReviewFields(context?.affected);
@@ -1537,6 +1549,54 @@ const oneLine = (text: string) =>
     .trim();
 const sentLabel = (key: string) => oneLine(toolReviewFieldLabel(key));
 
+/** Where a review shows the first message of a chat the agent asks to start. */
+export const TOOL_REVIEW_FIRST_MESSAGE_PATH = "/body/initialMessage";
+/** Slack offers no answer to a review with a line longer than 2,800 characters. */
+const FIRST_MESSAGE_PREVIEW = 2000;
+
+/** What the agent writes to a chat it asks to start, without secrets; empty for any other action. */
+function firstMessage(argumentsValue: unknown): string {
+  const args = decodeReviewArguments(argumentsValue);
+  const sent = args?.id === "createSession" && plainObject(args.body) && args.body.initialMessage;
+  if (typeof sent !== "string") return "";
+  return (
+    withoutTextSecrets(sent)
+      // Invisible format characters could turn the text around; joiners stay.
+      .replace(/(?![\u200c\u200d])\p{Cf}/gu, "")
+      .replace(/\r\n?/g, "\n")
+      .replace(/(?![\n\t])\p{Cc}/gu, " ")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim()
+  );
+}
+
+/** The start of that message on one line, as a list has room for it. */
+export const firstMessageLine = (argumentsValue: unknown, limit: number): string =>
+  boundWords(oneLine(firstMessage(argumentsValue)), limit);
+
+/** The same message as a row of its own, said to be the agent's. */
+function firstMessageField(argumentsValue: unknown): ToolActionReview["fields"] {
+  const text = firstMessage(argumentsValue);
+  if (!text) return [];
+  return [
+    {
+      path: TOOL_REVIEW_FIRST_MESSAGE_PATH,
+      label: "First message, written by the agent",
+      preview: boundWords(text, FIRST_MESSAGE_PREVIEW),
+      truncated: text.length > FIRST_MESSAGE_PREVIEW,
+    },
+  ];
+}
+
+/** How that row starts, with its label, for a surface that shows no rows. */
+export function reviewFirstMessageLine(
+  review: Pick<ToolActionReview, "fields">,
+  limit: number,
+): string | undefined {
+  const field = review.fields.find(({ path }) => path === TOOL_REVIEW_FIRST_MESSAGE_PATH);
+  return field && `${field.label}: ${boundWords(oneLine(field.preview), limit)}`;
+}
+
 /**
  * One short readable line of an app action's key values, for example
  * "Email: anna@example.com · Role: admin", taken from its body and query.
@@ -1549,8 +1609,11 @@ export function appActionReviewSummary(argumentsValue: unknown): string | undefi
   const args = decodeReviewArguments(argumentsValue);
   if (!args) return undefined;
   const parts: string[] = [];
+  const ownRow = firstMessage(args) !== "";
   const visit = (key: string, value: unknown, depth: number) => {
     if (parts.length >= 4 || APP_ACTION_UNREADABLE_KEY.test(key)) return;
+    // It has a row of its own.
+    if (ownRow && depth === 0 && key === "initialMessage") return;
     if (secretFieldName(key)) {
       parts.push(`${sentLabel(key)}: [Protected value]`);
       return;
@@ -1579,13 +1642,13 @@ export function appActionReviewSummary(argumentsValue: unknown): string | undefi
         ? shown(value)
         : "";
     const line = oneLine(text);
-    if (line) parts.push(`${sentLabel(key)}: ${bound(line, 80)}`);
+    if (line) parts.push(`${sentLabel(key)}: ${boundWords(line, 80)}`);
   };
   for (const source of [args.body, args.query]) {
     if (source && typeof source === "object" && !Array.isArray(source))
       for (const [name, entry] of Object.entries(source)) visit(name, entry, 0);
   }
-  return parts.length > 0 ? bound(parts.join(" · "), 240) : undefined;
+  return parts.length > 0 ? boundWords(parts.join(" · "), 240) : undefined;
 }
 
 const labelName = (context: ToolReviewContext | undefined, id: string): string | undefined =>

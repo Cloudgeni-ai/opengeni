@@ -249,7 +249,7 @@ test("the confirmation is a plain question built only from checked values", () =
       { id: "updateSessionArchive", pathParameters: { workspaceId: "ws-1", sessionId: "chat-1" } },
       here,
     ),
-  ).toBe("Update session archive for this chat?");
+  ).toBe("Archive this chat?");
   // A kept chat is archived only when the call names it, and the card says so.
   const archive = (confirmKeepLive: string[], sessionId = "chat-1") =>
     appActionConfirmationTitle(
@@ -261,7 +261,7 @@ test("the confirmation is a plain question built only from checked values", () =
       here,
       { sessionId: { kind: "chat", name: "Q3 plan" } },
     );
-  expect(archive([])).toBe("Update session archive for this chat?");
+  expect(archive([])).toBe("Archive this chat?");
   expect(archive(["chat-1"])).toBe(
     "Archive this chat, although “Never archive automatically” is on for it?",
   );
@@ -779,4 +779,96 @@ test("a chat redeems a usage-limit reset with one approval card, naming the acco
       "Redeem a usage-limit reset for this ChatGPT account?",
     );
   }
+});
+
+test("a new chat is asked about in plain words, with its first message on a row of its own", () => {
+  const call = (initialMessage: string, more: Record<string, unknown> = {}) => ({
+    id: "createSession",
+    pathParameters: { workspaceId: "ws-1" },
+    body: { initialMessage, ...more },
+  });
+  expect(appActionConfirmationTitle(call("Hi"), here)).toBe("Start a new chat?");
+  expect(
+    appActionConfirmationTitle({ ...call("Hi"), pathParameters: { workspaceId: "ws-2" } }, here, {
+      workspaceId: { kind: "workspace", name: "Acme" },
+    }),
+  ).toBe("Start a new chat in workspace “Acme”?");
+
+  const message = "List the open pull requests.\r\n\r\nThen say which to review first.\u202e";
+  const sent = call(message, { visibility: "workspace" });
+  expect(toolReviewFields(sent, undefined, "admin_action_call").fields).toEqual([
+    {
+      path: "/body/initialMessage",
+      label: "First message, written by the agent",
+      preview: "List the open pull requests.\n\nThen say which to review first.",
+      truncated: false,
+    },
+  ]);
+  // The rest of the call is still said, without the message a second time.
+  expect(toolReviewAction("admin_action_call", sent).consequence).toBe(
+    "Sent by the agent: Visibility: workspace",
+  );
+  expect(toolReviewAction("admin_action_call", call(message)).consequence).toBeUndefined();
+
+  // Too long for the card: cut between words, short enough for Slack to offer an answer.
+  const [long] = toolReviewFields(
+    call("review ".repeat(900)),
+    undefined,
+    "admin_action_call",
+  ).fields;
+  expect(long!.truncated).toBe(true);
+  expect(long!.preview).toMatch(/ review…$/);
+  expect(long!.preview.length).toBeLessThanOrEqual(2_001);
+  // One word with no spaces is cut where it has to be, never inside an emoji.
+  const [emoji] = toolReviewFields(
+    call(`a${"😀".repeat(1_500)}`),
+    undefined,
+    "admin_action_call",
+  ).fields;
+  expect(emoji!.preview).toMatch(/^a(😀)+…$/u);
+  // A secret in the text stays hidden, as on the short line.
+  const secret = call("Use https://anna:hunter2@example.com/feed to read it");
+  expect(JSON.stringify(toolReviewFields(secret, undefined, "admin_action_call"))).not.toContain(
+    "hunter2",
+  );
+});
+
+test("what an agent sends is cut between words", () => {
+  const consequence = toolReviewAction("admin_action_call", {
+    id: "updateSession",
+    body: {
+      title:
+        "Go through the open pull requests and list the ones that wait for a review, oldest first",
+    },
+  }).consequence!;
+  expect(consequence).toBe(
+    "Sent by the agent: Title: Go through the open pull requests and list the ones that wait for a review,…",
+  );
+});
+
+test("people read chat, not session, when asked about a change", () => {
+  const title = (id: string, body: Record<string, unknown> = {}) =>
+    appActionConfirmationTitle(
+      {
+        id,
+        pathParameters: {
+          workspaceId: "ws-1",
+          ...(findAppAction(id)!.path.includes(":sessionId") ? { sessionId: "chat-1" } : {}),
+        },
+        body,
+      },
+      here,
+    );
+  expect(title("updateSessionPin")).toBe("Update pin for this chat?");
+  expect(title("updateSessionArchive", { archived: true })).toBe("Archive this chat?");
+  expect(title("updateSessionArchive", { archived: false })).toBe(
+    "Take this chat out of the archive?",
+  );
+  expect(title("saveNewSessionDraft")).toBe("Save new chat draft in this workspace?");
+  expect(title("grantSessionAdminAccess")).toBe("Give this chat full access everywhere?");
+  // Only what isn't a chat keeps the word, and routes that are named by their address.
+  const left = ACTION_CATALOG.filter(
+    ({ id, method }) => method !== "GET" && /^\w+$/.test(id) && /session/i.test(title(id)),
+  ).map(({ id }) => id);
+  expect(left.filter((id) => !/Browser|Computer|Billing/.test(id))).toEqual([]);
 });

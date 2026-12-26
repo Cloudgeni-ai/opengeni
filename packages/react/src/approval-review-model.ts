@@ -3,7 +3,11 @@
 // fields, with the answer buttons in their words. Renderer-neutral, so the
 // web approval card and the React Native one read the same; no DOM here.
 import { toolReviewAction, toolReviewFields, type ToolActionReview } from "@opengeni/sdk";
-import { decodeReviewArguments } from "@opengeni/contracts/tool-review-presentation";
+import {
+  decodeReviewArguments,
+  reviewFirstMessageLine,
+  TOOL_REVIEW_FIRST_MESSAGE_PATH,
+} from "@opengeni/contracts/tool-review-presentation";
 import {
   APP_ACTION_TOOL_NAME,
   toolReviewReach,
@@ -75,11 +79,16 @@ export const VISIBLE_REVIEW_FIELDS = 6;
 export const VISIBLE_REVIEW_SAMPLES = 3;
 /** Long text on a card (a value, the consequence) shows this many lines, then "Show all". */
 export const REVIEW_CLAMP_LINES = 6;
-/** An email's text is what the person approves, so far more of it shows at once. */
+/** An email's text, or a new chat's first message, is what the person approves, so far more of it shows at once. */
 const REVIEW_MESSAGE_CLAMP_LINES = 16;
 /** How many lines a field's value shows before "Show all". */
 export function reviewFieldLines(field: { path: string }): number {
-  return ["/$email/textBody", "/$email/htmlBody", "/$event/description"].includes(field.path)
+  return [
+    "/$email/textBody",
+    "/$email/htmlBody",
+    "/$event/description",
+    TOOL_REVIEW_FIRST_MESSAGE_PATH,
+  ].includes(field.path)
     ? REVIEW_MESSAGE_CLAMP_LINES
     : REVIEW_CLAMP_LINES;
 }
@@ -224,9 +233,14 @@ export function approvalReach(review: ToolActionReview, t: OpenGeniText): ToolRe
   return toolReviewReach(wordedToolActionReview(review, t));
 }
 
+/** How much of a new chat's first message a row shows; the chat shows the rest. */
+const ROW_MESSAGE_LIMIT = 240;
+
 /** What an inbox row says and offers for what reading its review came to. */
 export type InboxApprovalState = {
   facts: ApprovalReachFact[];
+  /** How the first message of a chat the agent asks to start begins. */
+  message?: string;
   /** What the card warns of or explains ("This can't be undone"). */
   consequence?: string;
   /** Why Approve isn't offered. */
@@ -298,11 +312,15 @@ export function inboxApprovalState(
   const { facts, complete, unread } = approvalReach(review, t);
   if (review.status !== "pending") return { facts, approve: "none", deny: false };
   const warns = review.consequence?.trim();
-  const consequence = warns ? { consequence: warns } : {};
+  const starts = changed ? undefined : reviewFirstMessageLine(review, ROW_MESSAGE_LIMIT);
+  const says = {
+    ...(starts ? { message: starts } : {}),
+    ...(warns ? { consequence: warns } : {}),
+  };
   if (review.availableActions.length === 0) {
     return {
       facts,
-      ...consequence,
+      ...says,
       note: t("approvalSurface.thisActionCanTBeDecided"),
       approve: "open-session",
       deny: false,
@@ -312,7 +330,7 @@ export function inboxApprovalState(
   if (!review.availableActions.includes("approve")) {
     return {
       facts,
-      ...consequence,
+      ...says,
       note: declineOnlyNote(review, t),
       approve: "open-session",
       deny,
@@ -321,7 +339,7 @@ export function inboxApprovalState(
   if (changed) {
     return {
       facts: [],
-      ...consequence,
+      ...says,
       note: t("approvalReach.youChangedThisEmail"),
       approve: "open-session",
       deny,
@@ -330,7 +348,7 @@ export function inboxApprovalState(
   if (!complete) {
     return {
       facts,
-      ...consequence,
+      ...says,
       note:
         unread.length > 0
           ? t("approvalReach.couldntLoadNames", { names: unread.join(", ") })
@@ -344,7 +362,7 @@ export function inboxApprovalState(
     };
   }
   const more = leftOutOfRow(review, facts, t);
-  return { facts, ...consequence, ...(more ? { more } : {}), approve: "offered", deny };
+  return { facts, ...says, ...(more ? { more } : {}), approve: "offered", deny };
 }
 
 function declineOnlyNote(review: ToolActionReview, t: OpenGeniText): string {

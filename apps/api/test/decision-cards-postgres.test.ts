@@ -2146,6 +2146,46 @@ describe("questions and approvals in the stack", () => {
     }
   });
 
+  test("a chat that waits to be started shows how its message starts, to the person alone", async () => {
+    const { ada, http, agent, wholeStack } = await team();
+    const asks = await agent();
+    await asks.pause({ approvals: ["call-start"] });
+    // Saved by an earlier release, with the title it had then.
+    const call = {
+      id: "createSession",
+      pathParameters: { workspaceId: asks.workspaceId },
+      body: { initialMessage: `Sort the garage notes.\n\n${"Then the rest. ".repeat(270)}` },
+    };
+    await shared!.admin`
+      insert into connector_action_requests
+        (account_id, workspace_id, session_id, turn_id, creation_attempt_id,
+         creation_execution_generation, approval_id, initiator_kind, initiator_subject_id,
+         connection_id, server_id, tool_name, action_name, policy_source, policy_decision,
+         action_fingerprint, status, review_arguments, review_context)
+      select account_id, workspace_id, session_id, turn_id, id, execution_generation,
+        'call-start', 'subject', ${ada}, 'session-mcp:opengeni:hash', 'opengeni',
+        'admin_action_call', 'admin_action_call', 'default', 'ask', ${"f".repeat(64)}, 'pending',
+        ${JSON.stringify(call)}, ${shared!.admin.json({ kind: "generic", title: "An earlier title?" })}
+      from session_turn_attempts where turn_id = ${asks.turnId}`;
+    const [waiting] = await wholeStack();
+    expect(waiting!.body).toMatch(/^Sort the garage notes\. Then the rest\..* (Then|the|rest\.)…$/);
+    // Agents read only that something waits.
+    const { stack } = await asks.tool({ action: "list" });
+    expect(stack).toHaveLength(1);
+    expect(JSON.stringify(stack)).not.toContain("garage");
+
+    const chat = `/v1/workspaces/${asks.workspaceId}/sessions/${asks.session.id}`;
+    const decided = await http(ada, "POST", `${chat}/events`, {
+      type: "user.approvalDecision",
+      payload: { approvalId: "call-start", decision: "approve" },
+    });
+    expect(decided.status).toBeLessThan(300);
+    const [saved] = await shared!.admin`
+      select status, review_context ->> 'title' as title from connector_action_requests
+      where approval_id = 'call-start' and workspace_id = ${asks.workspaceId}`;
+    expect(saved).toEqual({ status: "approved", title: "An earlier title?" });
+  });
+
   test("what the person answered themselves stays to look back on, for them alone", async () => {
     const { ada, bea, http, agent } = await team();
     const answered = async (subjectId = ada, query = "?requests=true") =>

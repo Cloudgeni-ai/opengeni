@@ -120,7 +120,7 @@ export function presentStackRequest(
   const away = request.awayUntil !== null && Date.parse(request.awayUntil) > now;
   return DecisionCard.parse({
     ...DecisionCardContent.parse({}),
-    body: request.body.slice(0, DECISION_CARD_BODY_MAX_CHARS),
+    body: (request.personBody ?? request.body).slice(0, DECISION_CARD_BODY_MAX_CHARS),
     id: request.id,
     workspaceId: request.workspaceId,
     sessionId: request.sessionId,

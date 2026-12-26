@@ -1591,6 +1591,12 @@
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 6;
   }
+:where(.og-root).line-clamp-16,:where(.og-root) .line-clamp-16 {
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 16;
+  }
 :where(.og-root).\!inline,:where(.og-root) .\!inline {
     display: inline !important;
   }

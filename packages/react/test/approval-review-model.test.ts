@@ -817,3 +817,26 @@ test("a reply that may go to an email thread is approved in the chat, a chat's o
     );
   expect(state("teams_reply", { chat_id: "19:a@thread.v2", body: "Hi" }).approve).toBe("offered");
 });
+
+test("a row says how a new chat's first message starts, so two of them can be told apart", () => {
+  const start = (initialMessage: string, options?: { changed: boolean }) =>
+    inboxApprovalState(
+      {
+        kind: "review",
+        review: saved("admin_action_call", { id: "createSession", body: { initialMessage } }),
+      },
+      t,
+      options,
+    );
+  expect(start("Delete every old branch.\n\nThen tell me which.")).toMatchObject({
+    message: "First message, written by the agent: Delete every old branch. Then tell me which.",
+    approve: "offered",
+  });
+  const long = start("branch ".repeat(100)).message!;
+  expect(long).toEndWith(" branch…");
+  expect(long.length).toBeLessThan(300);
+  expect(start("Delete every old branch.", { changed: true })).not.toHaveProperty("message");
+  // Any other action has none.
+  const other = saved("admin_action_call", { id: "updateWorkspace", body: { name: "Acme" } });
+  expect(inboxApprovalState({ kind: "review", review: other }, t)).not.toHaveProperty("message");
+});

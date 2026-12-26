@@ -31,6 +31,7 @@ import type {
   ToolReviewEdits,
   ToolReviewStatus,
 } from "@opengeni/sdk";
+import { TOOL_REVIEW_FIRST_MESSAGE_PATH } from "@opengeni/contracts/tool-review-presentation";
 import { cn } from "../lib/cn";
 import { SecretRefText } from "./secret-ref-chip";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
@@ -617,7 +618,14 @@ function ReviewFacts({
                     onClick={() => onViewDetails!(field.path)}
                     className={cn(linkButton, "max-w-full")}
                   >
-                    <span className="line-clamp-6 min-w-0 break-words [overflow-wrap:anywhere]">
+                    <span
+                      className={cn(
+                        "min-w-0 break-words [overflow-wrap:anywhere]",
+                        field.path === TOOL_REVIEW_FIRST_MESSAGE_PATH
+                          ? "line-clamp-16"
+                          : "line-clamp-6",
+                      )}
+                    >
                       <SecretRefText text={field.preview} linkable={false} />
                     </span>
                     <ChevronRightIcon className="size-3.5 shrink-0" aria-hidden="true" />
