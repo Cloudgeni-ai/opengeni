@@ -852,14 +852,33 @@ export abstract class SupervisorRuntimes extends SupervisorState {
     });
   }
 
+  /** Opening a tab needs nothing from the browser that was there before, so a
+   * browser found to have ended before the call sent anything is relaunched
+   * first. One that ends later is still never sent the change again: whether
+   * it opened the tab is unknown. */
+  protected async openWithRecovery<T>(runtime: Runtime, operation: () => Promise<T>): Promise<T> {
+    return await this.mutateWithRecovery(runtime, async () => {
+      if (
+        this.relaunchable(runtime) &&
+        !runtime.driver.requiresExplicitProfileRestore &&
+        (await runtime.driver.connectionState?.()) === "lost"
+      )
+        await this.recoverRuntimeAfterLoss(runtime, "browser_lost");
+      return await operation();
+    });
+  }
+
+  private relaunchable(runtime: Runtime): boolean {
+    const { transport } = runtime.options;
+    return (
+      transport.kind !== "attached_chrome" &&
+      !(transport.kind === "managed" && transport.ephemeralPartition) &&
+      Boolean(runtime.driver.isAvailable || runtime.driver.connectionState)
+    );
+  }
+
   protected async recoverIfUnavailable(runtime: Runtime): Promise<boolean> {
-    if (
-      runtime.options.transport.kind === "attached_chrome" ||
-      (runtime.options.transport.kind === "managed" &&
-        runtime.options.transport.ephemeralPartition) ||
-      (!runtime.driver.isAvailable && !runtime.driver.connectionState)
-    )
-      return false;
+    if (!this.relaunchable(runtime)) return false;
     const state = await this.browserProcessState(runtime);
     if (state === "connected") return false;
     if (runtime.driver.requiresExplicitProfileRestore) {

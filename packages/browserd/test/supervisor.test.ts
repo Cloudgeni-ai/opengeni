@@ -473,6 +473,72 @@ describe("BrowserSupervisor", () => {
     );
   });
 
+  test("opening a tab relaunches a browser that had already ended", async () => {
+    let ended = false;
+    let factories = 0;
+    const opened: number[] = [];
+    await withSupervisor(
+      async ({ supervisor }) => {
+        const session = reference(16);
+        await supervisor.createSession({
+          ...session,
+          headed: false,
+          transport: { kind: "managed", engine: "chromium" },
+        });
+        ended = true;
+        const observation = await supervisor.openTarget(session, "https://next.test/");
+        expect(observation.target.url).toBe("https://next.test/");
+        expect(opened).toEqual([2]);
+        expect(factories).toBe(2);
+      },
+      {
+        onFactory: () => {
+          factories += 1;
+        },
+        driverHooks: {
+          available: (instance) => instance > 1 || !ended,
+          connectionState: () => undefined,
+          openTarget: (instance) => void opened.push(instance),
+        },
+      },
+    );
+  });
+
+  test("a browser that ends while it opens a tab is relaunched but never asked again", async () => {
+    let ended = false;
+    let factories = 0;
+    const opened: number[] = [];
+    await withSupervisor(
+      async ({ supervisor }) => {
+        const session = reference(17);
+        await supervisor.createSession({
+          ...session,
+          headed: false,
+          transport: { kind: "managed", engine: "chromium" },
+        });
+        await expect(supervisor.openTarget(session, "https://next.test/")).rejects.toThrow(
+          "fixture connection closed",
+        );
+        expect(opened).toEqual([1]);
+        expect(factories).toBe(2);
+      },
+      {
+        onFactory: () => {
+          factories += 1;
+        },
+        driverHooks: {
+          available: (instance) => instance > 1 || !ended,
+          connectionState: () => undefined,
+          openTarget: (instance) => {
+            opened.push(instance);
+            ended = true;
+            throw new Error("fixture connection closed");
+          },
+        },
+      },
+    );
+  });
+
   test.each(["chromium", "lightpanda"] as const)(
     "repairs a lost managed %s browser without replaying an ambiguous action",
     async (engine) => {
@@ -2014,6 +2080,7 @@ async function withSupervisor(
       hung?: (instance: number) => boolean;
       connectionState?: (instance: number) => "connected" | "lost" | "unresponsive" | undefined;
       hangDispatch?: (instance: number) => boolean;
+      openTarget?: (instance: number) => void;
       requiresExplicitProfileRestore?: boolean;
       noteRelaunchedTabs?: (instance: number, relaunched: BrowserRelaunchedTabs) => void;
     };
@@ -2076,6 +2143,7 @@ function fakeDriver(
     connectionState?: (instance: number) => "connected" | "lost" | "unresponsive" | undefined;
     /** Dispatch waits until the driver is closed. */
     hangDispatch?: (instance: number) => boolean;
+    openTarget?: (instance: number) => void;
     requiresExplicitProfileRestore?: boolean;
     noteRelaunchedTabs?: (instance: number, relaunched: BrowserRelaunchedTabs) => void;
     /** The page a tab shows when started without a URL. */
@@ -2157,6 +2225,7 @@ function fakeDriver(
     },
     async openTarget(url) {
       requireOpen();
+      hooks.openTarget?.(instance);
       target.url = url ?? "about:blank";
       return observation();
     },
