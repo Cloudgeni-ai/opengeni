@@ -174,7 +174,7 @@ export function InboxApprovalRowView({
   rowRef?: InboxRowProps["rowRef"];
 }) {
   const state = inboxApprovalState(outcome, t, { changed });
-  const { facts, consequence, note, approve, deny } = state;
+  const { facts, message, consequence, note, approve, deny } = state;
   const canOpen = item.sessionAvailable !== false;
   const more = canOpen ? state.more : undefined;
   const decides = (decision: "approve" | "reject") => ({
@@ -213,9 +213,14 @@ export function InboxApprovalRowView({
       {...row}
       {...(rowRef ? { rowRef } : {})}
       details={
-        facts.length > 0 || consequence || note || more ? (
+        facts.length > 0 || message || consequence || note || more ? (
           <>
             {facts.length > 0 ? <ReachFacts facts={facts} /> : null}
+            {message ? (
+              <p className="text-[0.8125rem] leading-5 text-fg [overflow-wrap:anywhere]">
+                {message}
+              </p>
+            ) : null}
             {consequence ? (
               <p className="text-[0.8125rem] leading-5 text-fg [overflow-wrap:anywhere]">
                 {consequence}

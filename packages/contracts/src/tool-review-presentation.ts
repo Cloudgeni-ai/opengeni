@@ -1588,6 +1588,15 @@ function firstMessageField(argumentsValue: unknown): ToolActionReview["fields"] 
   ];
 }
 
+/** How that row starts, with its label, for a surface that shows no rows. */
+export function reviewFirstMessageLine(
+  review: Pick<ToolActionReview, "fields">,
+  limit: number,
+): string | undefined {
+  const field = review.fields.find(({ path }) => path === TOOL_REVIEW_FIRST_MESSAGE_PATH);
+  return field && `${field.label}: ${boundWords(oneLine(field.preview), limit)}`;
+}
+
 /**
  * One short readable line of an app action's key values, for example
  * "Email: anna@example.com · Role: admin", taken from its body and query.
