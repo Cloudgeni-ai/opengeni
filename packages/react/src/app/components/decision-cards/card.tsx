@@ -36,7 +36,8 @@ import { cn } from "../../lib/utils";
 import { CARD_TITLE, CardText, DecisionCardBody, DecisionCardWho } from "./body";
 import { useDecisionDeckHost } from "./host";
 import { useOnlyInPlace, type InPlace } from "./in-place";
-import { useMoreBelow } from "./more-below";
+import { lineRoom, useMoreBelow } from "./more-below";
+import { MoreBelowLine } from "./more-below-line";
 import { DecisionCardPriorityMenu } from "./priority";
 
 /** What a question and an approval look like: only a stack that holds one needs it. */
@@ -224,7 +225,21 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   const caught = useRef<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [ready, setReady] = useState(false);
-  const { more } = useMoreBelow(useCallback(() => scroller.current, []));
+  const below = useMoreBelow(
+    useCallback(() => scroller.current, []),
+    { version: `${card.id}:${card.revision}` },
+  );
+  /** Which version's own HTML has its room: what stands under it shows only then. */
+  const [room, setRoom] = useState<number | null>(null);
+  const { onRoom: tellRoom } = props;
+  const onRoom = useCallback(
+    (cardId: string, revision: number | null) => {
+      setRoom(revision);
+      tellRoom(cardId, revision);
+    },
+    [tellRoom],
+  );
+  const tells = below.line && !(card.html && room !== card.revision);
   const asks = answeredOnCard(card);
   const only = useOnlyInPlace(inPlace);
   const round = card.request?.round;
@@ -413,27 +428,36 @@ export function DecisionCardView(props: DecisionCardViewProps) {
             <RequestMiddle card={card} attempt={props.attempt} onMove={props.onRequestMove} />
           </>
         ) : (
-          <div
-            ref={scroller}
-            data-decision-card-scroller
-            className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [container-type:size] group-data-below/page:overflow-y-hidden"
-          >
-            <DecisionCardBody
-              card={card}
-              live={live}
-              who={who}
-              choiceId={props.choiceId}
-              onPick={props.onPick}
-              fill={props.fill}
-              onFill={props.onFill}
-              onRoom={props.onRoom}
-            />
-          </div>
+          <>
+            <div
+              ref={scroller}
+              data-decision-card-scroller
+              style={lineRoom(tells)}
+              className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [container-type:size] group-data-below/page:overflow-y-hidden"
+            >
+              <DecisionCardBody
+                card={card}
+                live={live}
+                who={who}
+                choiceId={props.choiceId}
+                onPick={props.onPick}
+                fill={props.fill}
+                onFill={props.onFill}
+                onRoom={onRoom}
+              />
+            </div>
+            {tells ? (
+              <MoreBelowLine
+                choices={below.choices.filter((id) => id !== props.choiceId).length}
+                onPress={below.onMore}
+              />
+            ) : null}
+          </>
         )}
         <div
           className={cn(
             "relative max-h-[80%] shrink-0 overflow-y-auto border-t transition-colors duration-[120ms]",
-            more ? "border-og-border" : "border-transparent",
+            below.more && !tells ? "border-og-border" : "border-transparent",
             wide ? "px-7 pb-6" : "px-4 pb-4",
             // Right under the buttons of a question or an approval, which keep room for their focus ring.
             asks && !props.panelOpen ? "pt-1" : wide ? "pt-4" : "pt-3",

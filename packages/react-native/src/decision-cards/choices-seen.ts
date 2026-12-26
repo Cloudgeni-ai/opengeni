@@ -1,5 +1,6 @@
 // Which choices of the card on top have been on screen. A swipe sends a choice
-// without naming it, so one further down is brought into view first.
+// without naming it, so one further down is brought into view first. And how
+// many are still below the card's edge.
 import { decisionCardSwipeShows } from "@opengeni/react/decision-cards-model";
 import type { DecisionCard } from "@opengeni/sdk";
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
@@ -73,9 +74,15 @@ export function useChoicesSeen(props: {
     [fontScale, groupAt],
   );
   const { choices } = card;
+  const [below, setBelow] = useState<readonly string[]>([]);
   const look = useCallback(() => {
-    if (!stands) return;
     const { offset, view } = known.current;
+    const under = choices.flatMap(({ id }) => {
+      const name = nameAt(id);
+      return name && view > 0 && name.bottom > offset + view + 1 ? [id] : [];
+    });
+    setBelow((before) => (before.join() === under.join() ? before : under));
+    if (!stands) return;
     const now = choices.flatMap(({ id }) => {
       const name = nameAt(id);
       return name && name.top >= offset - 1 && name.bottom <= offset + view + 1 ? [id] : [];
@@ -144,6 +151,8 @@ export function useChoicesSeen(props: {
     onView,
     onOffset,
     shown,
+    /** How many are below the card's edge, besides the one its button names. */
+    below: below.filter((id) => id !== props.choiceId).length,
     /** What a swipe to the right does instead, until its choice has been on screen. */
     first: waits ? show : null,
   };

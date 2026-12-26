@@ -14,7 +14,7 @@ import {
 } from "react";
 import { ScrollView, TextInput, useWindowDimensions, View } from "react-native";
 import { CaretScrollProvider, offsetShowingLine } from "./decisions/caret-in-view";
-import { useMoreBelow } from "./more-below";
+import { MoreBelowLine, useMoreBelow } from "./more-below";
 import { NativeTimelineSizes, useNativeTimelineTheme } from "./theme";
 
 export type DecisionFrame = {
@@ -71,6 +71,8 @@ export function FramedDecision(props: {
   actions: ReactNode;
   /** Its form in place of what it says, or back: both begin at the top. */
   editing?: boolean | undefined;
+  /** Which question it shows, where there are several: each begins at the top. */
+  question?: string | undefined;
 }) {
   const c = useNativeTimelineTheme().colors;
   const frame = useDecisionFrame();
@@ -78,13 +80,14 @@ export function FramedDecision(props: {
   const page = useRef<ComponentRef<typeof View>>(null);
   const now = useRef({ offset: 0, view: 0 });
   const [view, setView] = useState(0);
-  const { editing = false } = props;
-  const wasEditing = useRef(editing);
+  const { editing = false, question } = props;
+  const shows = `${question ?? ""}:${editing}`;
+  const showed = useRef(shows);
   useLayoutEffect(() => {
-    if (wasEditing.current === editing) return;
-    wasEditing.current = editing;
+    if (showed.current === shows) return;
+    showed.current = shows;
     scroller.current?.scrollTo({ y: 0, animated: false });
-  }, [editing]);
+  }, [shows]);
   /** The line being typed in a field that is taller than the page. */
   const reveal = useCallback(
     (node: ComponentRef<typeof View> | null, line: { height: number; below: number }) => {
@@ -98,7 +101,12 @@ export function FramedDecision(props: {
     },
     [],
   );
-  const { more, above, onLayout, onScroll, onContentSizeChange } = useMoreBelow();
+  const { more, above, line, next, onLayout, onScroll, onContentSizeChange } = useMoreBelow(
+    question,
+    true,
+  );
+  // Not in their own form: they are moving through its fields.
+  const tells = line && !editing;
   // Too early a touch goes to the scroller, which still scrolls.
   const touches = frame?.early ? "none" : "auto";
   /** The keyboard takes room from the page: the field being written in stays in sight. */
@@ -128,41 +136,49 @@ export function FramedDecision(props: {
         borderTopColor: above ? c.border : "transparent",
       }}
     >
-      <ScrollView
-        nestedScrollEnabled
-        scrollEnabled={frame?.scrolls ?? true}
-        ref={scroller}
-        style={{ flex: 1 }}
-        keyboardShouldPersistTaps="handled"
-        alwaysBounceVertical={false}
-        scrollEventThrottle={32}
-        onLayout={(event) => {
-          now.current.view = event.nativeEvent.layout.height;
-          setView(event.nativeEvent.layout.height);
-          onLayout(event);
-          follow();
-        }}
-        onContentSizeChange={(width, height) => {
-          onContentSizeChange(width, height);
-          follow();
-        }}
-        onScroll={(event) => {
-          now.current.offset = event.nativeEvent.contentOffset.y;
-          onScroll(event);
-        }}
-      >
-        <View
-          ref={page}
-          pointerEvents={touches}
-          collapsable={false}
-          onFocus={follow}
-          style={{ gap: 14, paddingHorizontal: 20, paddingTop: 5, paddingBottom: 20 }}
+      <View style={{ flex: 1 }} onLayout={onLayout}>
+        <ScrollView
+          nestedScrollEnabled
+          scrollEnabled={frame?.scrolls ?? true}
+          ref={scroller}
+          style={{ flex: 1 }}
+          keyboardShouldPersistTaps="handled"
+          alwaysBounceVertical={false}
+          scrollEventThrottle={32}
+          onLayout={(event) => {
+            now.current.view = event.nativeEvent.layout.height;
+            setView(event.nativeEvent.layout.height);
+            follow();
+          }}
+          onContentSizeChange={(width, height) => {
+            onContentSizeChange(width, height);
+            follow();
+          }}
+          onScroll={(event) => {
+            now.current.offset = event.nativeEvent.contentOffset.y;
+            onScroll(event);
+          }}
         >
-          <CaretScrollProvider frame={view} reveal={reveal}>
-            {props.children}
-          </CaretScrollProvider>
-        </View>
-      </ScrollView>
+          <View
+            ref={page}
+            pointerEvents={touches}
+            collapsable={false}
+            onFocus={follow}
+            style={{ gap: 14, paddingHorizontal: 20, paddingTop: 5, paddingBottom: 20 }}
+          >
+            <CaretScrollProvider frame={view} reveal={reveal}>
+              {props.children}
+            </CaretScrollProvider>
+          </View>
+        </ScrollView>
+        {tells ? (
+          <View pointerEvents={touches}>
+            <MoreBelowLine
+              onPress={() => scroller.current?.scrollTo({ y: next(), animated: true })}
+            />
+          </View>
+        ) : null}
+      </View>
       {frame?.hidesActions ? null : (
         <View
           pointerEvents={touches}
@@ -170,7 +186,7 @@ export function FramedDecision(props: {
             paddingTop: 12,
             paddingHorizontal: 16,
             borderTopWidth: 1,
-            borderTopColor: more ? c.border : "transparent",
+            borderTopColor: more && !tells ? c.border : "transparent",
           }}
         >
           {props.actions}

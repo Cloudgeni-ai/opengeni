@@ -64,6 +64,7 @@ type HostProps = {
     nativeEvent: { layout: { width: number; height: number; y?: number } };
   }) => void;
   onScroll?: (event: unknown) => void;
+  onContentSizeChange?: (width: number, height: number) => void;
   ref?: Ref<{ scrollTo: (to: { y: number }) => void }>;
 };
 /** What asked how large it became. */
@@ -71,6 +72,8 @@ const layouts = new WeakMap<Element, NonNullable<HostProps["onLayout"]>>();
 
 /** What scrolls, and where the app scrolled it to last. */
 const scrolls = new WeakMap<Element, (y: number) => void>();
+/** How tall what scrolls turned out. */
+const contents = new WeakMap<Element, (height: number) => void>();
 let scrolledTo: number | null = null;
 
 /** The gesture of each card on screen, by the element around it. */
@@ -122,6 +125,7 @@ function Scroller(props: HostProps) {
       "data-scroller": "",
       ref: (node: Element | null) => {
         if (!node || !props.onScroll) return;
+        contents.set(node, (height) => props.onContentSizeChange?.(366, height));
         scrolls.set(node, (y) =>
           props.onScroll!({
             nativeEvent: {
@@ -278,7 +282,7 @@ mock.module("react-native", () => {
     TurboModuleRegistry: { get: () => ({ getConstants: () => ({ isEdgeToEdge: true }) }) },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1, absoluteFill: {} },
     Text: host("span"),
-    TextInput,
+    TextInput: Object.assign(TextInput, { State: { currentlyFocusedInput: () => null } }),
     useWindowDimensions: () => ({ width: 390, height: 844, scale: 3, fontScale }),
     View: host("div"),
   };
@@ -950,6 +954,74 @@ describe("the stack of decision cards on a phone", () => {
     await drag(120);
     await flush(6_000);
     expect(fixture.answers).toMatchObject([{ answer: "choice", choiceId: "night" }]);
+  });
+
+  /** How much of the card on top shows, and how tall what it says is. */
+  const fill = (view: number, content: number) =>
+    actRun(() => {
+      const scroller = topCard().querySelector("[data-scroller]")!;
+      layouts.get(scroller.parentElement!)!({
+        nativeEvent: { layout: { width: 366, height: view } },
+      });
+      contents.get(scroller)!(content);
+    });
+
+  test("a line above the buttons says what is below the card's edge, until its end has been there", async () => {
+    await open("choose");
+    // The first is what the button names; the second is under the edge, and so are both from 0.
+    await layOut(371, [300, 120], ROWS);
+    await fill(400, 700);
+    await tap("Wednesday 30 December at 06:00, 2 people were online last time");
+    expect(button("1 more choice below")).toBeDefined();
+    expect(button("More below")).toBeUndefined();
+    await scrollCard(120);
+    expect(button("1 more choice below")).toBeUndefined();
+    // A press shows what comes next, with what stood last still there.
+    await tap("More below");
+    expect(scrolledTo).toBe(300);
+    await scrollCard(80);
+    await tap("More below");
+    expect(scrolledTo).toBe(300);
+    await scrollCard(300);
+    expect(button("More below")).toBeUndefined();
+    await scrollCard(0);
+    expect(button("1 more choice below")).toBeUndefined();
+    // The agent wrote something else, which hasn't been on screen.
+    await change("move", { body: "Everything is down for forty minutes." });
+    expect(button("1 more choice below")).toBeDefined();
+    // What it says keeps the room where there is little.
+    await fill(140, 700);
+    expect(button("1 more choice below")).toBeUndefined();
+  });
+
+  test("the next question begins at its top, and says again that it goes on", async () => {
+    await open("questions");
+    await fill(400, 700);
+    expect(button("More below")).toBeDefined();
+    await scrollCard(300);
+    expect(button("More below")).toBeUndefined();
+    await tap("On Monday");
+    scrolledTo = -1;
+    await tap("Next");
+    // As tall as the one before.
+    expect(topCard().textContent).toContain("Who should get it?");
+    expect(scrolledTo).toBe(0);
+    expect(button("More below")).toBeDefined();
+  });
+
+  test("the suggestion stands before the text, and what waiting does after it", async () => {
+    await open("choose");
+    await change("move", {
+      body: "It takes four minutes.",
+      suggestion: { pick: "Sunday", downside: "Someone has to be up." },
+      ifYouWait: "Nothing breaks.",
+    });
+    const said = topCard().textContent!;
+    const order = ["Someone has to be up.", "It takes four minutes.", "If you wait"];
+    const at = order.map((each) => said.indexOf(each));
+    expect(at).toEqual([...at].sort((one, other) => one - other));
+    expect(at).not.toContain(-1);
+    expect(said.indexOf("I recommend")).toBeLessThan(at[0]!);
   });
 
   const REWRITTEN = "Now, and delete the old one";

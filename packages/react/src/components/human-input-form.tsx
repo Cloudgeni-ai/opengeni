@@ -556,13 +556,13 @@ function HumanInputRequestForm({
     }
   };
 
-  const focusQuestion = (questionId: string): void => {
+  const focusQuestion = (questionId: string, scroll = true): void => {
     const root = bodyRef.current;
     if (!root) return;
     const block = Array.from(
       root.querySelectorAll<HTMLElement>("[data-human-input-question]"),
     ).find((node) => node.getAttribute("data-human-input-question") === questionId);
-    block?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    if (scroll) block?.scrollIntoView({ block: "nearest", behavior: "smooth" });
     const focusable = block?.querySelector<HTMLElement>(
       "input:not([type='hidden']):not([disabled]), textarea:not([disabled])",
     );
@@ -584,8 +584,8 @@ function HumanInputRequestForm({
     const target = request.questions[next];
     if (!target) return;
     setStep(next);
-    // After paint, once the step is visible.
-    requestAnimationFrame(() => focusQuestion(target.id));
+    // After paint, once the step is visible. A frame shows it from its top, title included.
+    requestAnimationFrame(() => focusQuestion(target.id, !frame));
   };
 
   const nextStep = (): void => {

@@ -1838,6 +1838,9 @@
 :where(.og-root).h-\[22px\],:where(.og-root) .h-\[22px\] {
     height: 22px;
   }
+:where(.og-root).h-\[29px\],:where(.og-root) .h-\[29px\] {
+    height: 29px;
+  }
 :where(.og-root).h-\[42px\],:where(.og-root) .h-\[42px\] {
     height: 42px;
   }
@@ -7593,10 +7596,22 @@
       inset-block: auto;
     }
   }
+:where(.og-root).after\:-top-1,:where(.og-root) .after\:-top-1 {
+    &::after {
+      content: var(--tw-content);
+      top: calc(var(--spacing) * -1);
+    }
+  }
 :where(.og-root).after\:top-1\/2,:where(.og-root) .after\:top-1\/2 {
     &::after {
       content: var(--tw-content);
       top: calc(1 / 2 * 100%);
+    }
+  }
+:where(.og-root).after\:-bottom-2\.5,:where(.og-root) .after\:-bottom-2\.5 {
+    &::after {
+      content: var(--tw-content);
+      bottom: calc(var(--spacing) * -2.5);
     }
   }
 :where(.og-root).after\:-bottom-px,:where(.og-root) .after\:-bottom-px {
