@@ -75,12 +75,19 @@ const excludes = (policy: unknown) => list(record(policy)["excludedMcpServerIds"
 /** Tools that follow the workspace's, but for those left out: none it left out comes back. */
 const leavesOut: Comparison = (wanted, held) => subset(excludes(held), excludes(wanted));
 
+/** Opengeni's own server, which every chat has: with every tool, unless the list limits it. */
+const OWN_SERVER = "opengeni";
+const ownServer = (tools: unknown) => {
+  const named = list(tools).filter((tool) => record(tool)["id"] === OWN_SERVER);
+  return named.length > 0 ? named : [{ id: OWN_SERVER }];
+};
+
 /** Each connector is there already, with every tool named. */
 const connectors: Comparison = (wanted, held) =>
-  list(wanted).every((tool) => {
-    // Opengeni's own server is in every chat; what it offers is compared by itself.
-    if (record(tool)["id"] === "opengeni") return true;
-    const server = list(held).find((each) => record(each)["id"] === record(tool)["id"]);
+  [...list(wanted), ...ownServer(wanted)].every((tool) => {
+    const server = [...list(held), ...ownServer(held)].find(
+      (each) => record(each)["id"] === record(tool)["id"],
+    );
     if (server === undefined) return false;
     const allowed = record(server)["allowedTools"];
     return (
@@ -146,7 +153,8 @@ const toolPolicy: Comparison = (wanted, held) => {
 };
 
 const STRICTNESS: Readonly<Record<string, number>> = { allow: 0, ask: 1, block: 2 };
-const strictness = (rule: unknown) => STRICTNESS[String(record(rule)["permission"])] ?? 0;
+/** A permission a later release added asks, as it does when a chat runs. */
+const strictness = (rule: unknown) => STRICTNESS[String(record(rule)["permission"])] ?? 1;
 /** An agent's rules for its tools: none it has may go or loosen, and a new one may only block. */
 const toolRules: Comparison = (wanted, held) => {
   const matching = (rules: unknown[], rule: unknown) =>
@@ -169,6 +177,61 @@ const identities: Comparison = (wanted, held) =>
   Object.entries(record(wanted)).every(
     ([cloud, identity]) => identity == null || identity === record(held)[cloud],
   );
+
+/**
+ * What makes a chat's connector calls ask or blocks them, besides the
+ * connection's own settings: its approval rules, and the rules of its own agent
+ * and of every agent and guided setup it runs under.
+ */
+export type ApprovalRules = {
+  /** The agent it is with. */
+  agentId: string | null;
+  /** The agents it runs under, its own among them, that have a rule which asks or blocks. */
+  ruledAgentIds: readonly string[];
+  /** It is a guided setup, or runs under one. */
+  setup: boolean;
+  underSetup: boolean;
+  /** It has approval rules of its own. */
+  approvals: boolean;
+};
+
+/** Whether any of an agent's rules asks or blocks. */
+export const agentHasRules = (toolPermissions: unknown): boolean =>
+  list(toolPermissions).some((rule) => strictness(rule) > 0);
+
+const onlyAgent = (rules: Record<string, unknown>, agentId: unknown) =>
+  Array.isArray(rules["ruledAgentIds"]) && rules["ruledAgentIds"].every((id) => id === agentId);
+
+/** What a new chat, or the chats of a new schedule, keep: the rules of the agent they are with. */
+const newChatRules: Comparison = (wanted, held) => {
+  const rules = record(held);
+  return (
+    rules["setup"] === false &&
+    rules["approvals"] === false &&
+    onlyAgent(rules, record(wanted)["agentId"] ?? null)
+  );
+};
+
+/** A fork keeps everything of the chat's own, and nothing of the chats above it. */
+const forkedRules: Comparison = (_wanted, held) => {
+  const rules = record(held);
+  return rules["underSetup"] === false && onlyAgent(rules, rules["agentId"]);
+};
+
+/**
+ * A schedule's agent stays unless it has no rules, and its runs leave the chat
+ * they go to only when nothing there asks or blocks.
+ */
+const scheduleRules: Comparison = (wanted, held) => {
+  const wants = record(wanted);
+  const has = record(held);
+  const stays = (field: string) => wants[field] === undefined || same(wants[field], has[field]);
+  return (
+    (stays("agentId") || has["agentHasRules"] === false) &&
+    ((stays("runMode") && stays("targetSessionId")) ||
+      (has["approvals"] === false && (has["chat"] === null || newChatRules({}, has["chat"]))))
+  );
+};
 
 const repositoryKey = (repository: unknown) => {
   const { githubInstallationId, githubRepositoryId } = record(repository);
@@ -248,6 +311,9 @@ const COMPARISONS = {
   toolPolicy,
   chatTools,
   toolRules,
+  newChatRules,
+  forkedRules,
+  scheduleRules,
   identities,
   repositories,
   personalRepositories,

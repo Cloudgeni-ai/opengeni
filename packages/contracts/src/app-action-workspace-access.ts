@@ -772,6 +772,8 @@ const COMPARED_FIELDS: Readonly<
     fields: { ".agent.capabilities": "capabilities", ".agent.vaultPolicy": "vaults" },
   },
   updateSessionToolPolicy: { holder: "chat", fields: { "": "toolPolicy" } },
+  // What it leaves behind is added by keptRules.
+  forkSession: { holder: "chat", fields: {} },
   sendEvent: { holder: "chat", fields: { ".payload.resources": "personalRepositories" } },
   steerMessage: { holder: "chat", fields: { ".resources": "personalRepositories" } },
   saveComposerDraft: { holder: "chat", fields: { ".resources": "personalRepositories" } },
@@ -785,6 +787,8 @@ const COMPARED_FIELDS: Readonly<
       ".editAccess": "editAccess",
     },
   },
+  deleteAgent: { holder: "agent", fields: {} },
+  deleteBotTemplate: { holder: "agent", fields: {} },
   updateWorkspaceSettings: {
     holder: "workspace",
     fields: {
@@ -840,8 +844,42 @@ function newChatTools(id: string, body: Readonly<Record<string, unknown>>): Chat
   return null;
 }
 
-/** The path parameter that names each holder. */
-const HOLDER_PARAMETERS = { chat: "sessionId", schedule: "taskId", agent: "agentId" } as const;
+/**
+ * What the call does to the rules that make connector calls ask or block them.
+ * A new chat, fork or moved schedule may leave rules of the calling chat, its
+ * agent or those above it behind; deleting an agent drops its own.
+ */
+function keptRules(id: string, body: Readonly<Record<string, unknown>>): AccessValue | null {
+  if (id === "createSession") return ["newChatRules", { agentId: body["agentId"] ?? null }];
+  if (id === "createScheduledTask") {
+    // Runs in a chat that is there already follow that chat's rules, as a message does.
+    if (body["runMode"] === "existing_session" && body["targetSessionId"] != null) return null;
+    const config = parsedArguments(body["agentConfig"]) ?? {};
+    return ["newChatRules", { agentId: config["agentId"] ?? null }];
+  }
+  if (id === "forkSession") return ["forkedRules", true];
+  if (id === "deleteAgent" || id === "deleteBotTemplate") return ["toolRules", []];
+  if (id === "updateScheduledTask") {
+    const { agentConfig, targetSessionId } = body;
+    // A whole configuration replaces the agent too; a patch changes what it names.
+    const agentId =
+      agentConfig === undefined
+        ? parsedArguments(body["agentConfigPatch"])?.["agentId"]
+        : (parsedArguments(agentConfig)?.["agentId"] ?? null);
+    const runMode = body["runMode"] ?? (targetSessionId ? "existing_session" : undefined);
+    return [agentId, runMode, targetSessionId].every((value) => value === undefined)
+      ? null
+      : ["scheduleRules", { agentId, runMode, targetSessionId }];
+  }
+  return null;
+}
+
+/** The path parameters that name each holder; an agent has an older name too. */
+const HOLDER_PARAMETERS = {
+  chat: ["sessionId"],
+  schedule: ["taskId"],
+  agent: ["agentId", "templateId"],
+} as const;
 
 /**
  * Actions that can show something to the whole workspace, by what it is and
@@ -1055,6 +1093,8 @@ function checksFor(
     if (!wants.some(([name]) => name === given[0])) wants.push(given);
   const tools = newChatTools(id, body);
   if (tools) wants.push(["chatTools", tools]);
+  const rules = keptRules(id, body);
+  if (rules) wants.push(rules);
   const reachesOrganization = wants.some(
     ([name, value]) =>
       name === "permissions" &&
@@ -1067,7 +1107,10 @@ function checksFor(
     const holder: WorkspaceAccessHolder =
       kind === "own_chat" || kind === "workspace"
         ? { kind }
-        : { kind, id: String(path[HOLDER_PARAMETERS[kind]]) };
+        : {
+            kind,
+            id: String(HOLDER_PARAMETERS[kind].map((name) => path[name]).find((each) => each)),
+          };
     checks.push({ kind: "within", holder, wants });
   }
 

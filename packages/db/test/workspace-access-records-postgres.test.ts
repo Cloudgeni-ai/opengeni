@@ -67,6 +67,10 @@ async function setting() {
       toolPolicy?: object;
       tools?: object[];
       builtIn?: string[];
+      agentId?: string;
+      parentId?: string;
+      approvals?: Record<string, unknown>;
+      setup?: boolean;
     } = {},
   ) => {
     const id = crypto.randomUUID();
@@ -87,14 +91,36 @@ async function setting() {
           agent_config = ${values.agentConfig ? tx.json(values.agentConfig as never) : null},
           tool_policy = ${tx.json((values.toolPolicy ?? FOLLOWS_DEFAULTS) as never)},
           tools = ${tx.json((values.tools ?? []) as never)},
-          first_party_mcp_tools = ${tx.json(values.builtIn ?? ["goal_set"])}
+          first_party_mcp_tools = ${tx.json(values.builtIn ?? ["goal_set"])},
+          agent_id = ${values.agentId ?? null}, parent_session_id = ${values.parentId ?? null},
+          mcp_approval_policies = ${tx.json((values.approvals ?? {}) as never)},
+          metadata = ${tx.json((values.setup ? { agentSetup: { phase: "x" } } : {}) as never)}
         where id = ${id}`;
     });
     return id;
   };
+  const agent = async (permission?: string) => {
+    const name = `Agent ${crypto.randomUUID()}`;
+    const rules = permission ? [{ connector: "mail", tool: null, permission }] : [];
+    const [row] = await admin<{ id: string }[]>`
+      insert into agents (account_id, workspace_id, visibility, name, name_key, origin,
+        tool_permissions)
+      values (${accountId}, ${workspaceId}, 'workspace', ${name}, ${name.toLowerCase()}, 'app',
+        ${admin.json(rules)})
+      returning id`;
+    return row!.id;
+  };
   const holds = (check: WorkspaceAccessCheck, sessionId: string) =>
     workspaceAccessCheckHolds(client!.db, { accountId, workspaceId, subjectId, sessionId }, check);
-  return { admin, accountId, workspaceId, elsewhere, subjectId, chat, holds };
+  /** Whether the call a chat makes runs, as the API and the worker decide it. */
+  const runs = async (own: string, id: string, body: object, pathParameters: object = {}) => {
+    const decision = await settledWorkspaceAccess(
+      workspaceAccessCallDecision({ id, body, pathParameters }, workspaceId)!,
+      (check) => holds(check, own),
+    );
+    return decision.runs;
+  };
+  return { admin, accountId, workspaceId, elsewhere, subjectId, chat, agent, holds, runs };
 }
 
 test("every lookup reads, and what isn't there never counts", async () => {
@@ -206,17 +232,8 @@ test("a new chat gets what this one has, a changed one what it had", async () =>
 
 test("a new chat gets no tools or permissions the one that makes it doesn't have", async () => {
   if (!client) return;
-  const { workspaceId, admin, chat, holds } = await setting();
+  const { workspaceId, admin, chat, runs } = await setting();
   const everything = { from: "all", capabilities: allAgentCapabilities(), unavailable: [] };
-  const HERE = workspaceId;
-  /** Whether the call a chat makes runs, as the API and the worker decide it. */
-  const runs = async (own: string, id: string, body: object) => {
-    const decision = await settledWorkspaceAccess(
-      workspaceAccessCallDecision({ id, body }, HERE)!,
-      (check) => holds(check, own),
-    );
-    return decision.runs;
-  };
   // A new top-level agent as an agent asks for one: a goal, a model, a machine.
   const ordinary = {
     goal: { text: "Weekly report", successCriteria: "Sent" },
@@ -306,6 +323,79 @@ test("a new chat gets no tools or permissions the one that makes it doesn't have
   expect(await runs(usual, "createSession", list)).toBe(false);
   expect(await runs(usual, "createSession", ordinary)).toBe(true);
 });
+
+test("rules that ask or block aren't left behind without a question", async () => {
+  if (!client) return;
+  const { admin, accountId, workspaceId, subjectId, chat, agent, runs } = await setting();
+  const [plain, ruled, other] = [await agent("allow"), await agent("ask"), await agent("block")];
+  /** A new chat and a new schedule, with this agent or none. */
+  const starts = async (own: string, agentId?: string) => [
+    await runs(own, "createSession", { initialMessage: "Hi", agentId }),
+    await runs(own, "createScheduledTask", { name: "Weekly", agentConfig: { agentId } }),
+  ];
+  const fork = (id: string) => runs(own, "forkSession", {}, { sessionId: id });
+  const own = await chat({ agentId: plain });
+  expect(await starts(own)).toEqual([true, true]);
+  expect(await starts(own, ruled)).toEqual([true, true]);
+  expect(await fork(own)).toBe(true);
+
+  const withRules = await chat({ agentId: ruled });
+  expect(await starts(withRules)).toEqual([false, false]);
+  expect(await starts(withRules, plain)).toEqual([false, false]);
+  expect(await starts(withRules, ruled)).toEqual([true, true]);
+  // A fork keeps the chat's own agent, approval rules and setup, not those above it.
+  expect(await fork(withRules)).toBe(true);
+  const below = await chat({ parentId: await chat({ parentId: withRules }) });
+  expect(await starts(below)).toEqual([false, false]);
+  expect(await starts(below, ruled)).toEqual([true, true]);
+  expect(await fork(below)).toBe(false);
+  const belowOther = await chat({ parentId: withRules, agentId: other });
+  expect(await starts(belowOther, other)).toEqual([false, false]);
+  expect(await fork(belowOther)).toBe(false);
+
+  for (const policy of [true, ["send"]]) {
+    const asks = await chat({ approvals: { mail: policy } });
+    expect(await starts(asks)).toEqual([false, false]);
+    expect(await fork(asks)).toBe(true);
+  }
+  expect(await starts(await chat({ approvals: { mail: false, docs: [] } }))).toEqual([true, true]);
+  const setup = await chat({ setup: true });
+  expect(await starts(setup)).toEqual([false, false]);
+  expect(await fork(setup)).toBe(true);
+  expect(await fork(await chat({ parentId: setup }))).toBe(false);
+
+  const schedule = async (agentConfig: object, target: string | null = null) => {
+    const [task] = await admin<{ id: string }[]>`
+      insert into scheduled_tasks (account_id, workspace_id, name, schedule, temporal_schedule_id,
+        agent_config, execution_digest, visibility, created_by_kind, created_by_subject_id,
+        run_mode, reusable_session_id)
+      values (${accountId}, ${workspaceId}, 'Weekly', ${admin.json({ type: "manual" })},
+        ${`t-${crypto.randomUUID()}`}, ${admin.json(agentConfig as never)}, ${"d".repeat(64)},
+        'workspace_shared', 'subject', ${subjectId},
+        ${target ? "existing_session" : "new_session_per_run"}, ${target})
+      returning id`;
+    return task!.id;
+  };
+  const update = (taskId: string, body: object) =>
+    runs(own, "updateScheduledTask", body, { taskId });
+  const patch = (agentId: string | null) => ({ agentConfigPatch: { agentId } });
+  const guarded = await schedule({ prompt: "Hi", agentId: ruled });
+  expect(await update(guarded, patch(null))).toBe(false);
+  expect(await update(guarded, patch(plain))).toBe(false);
+  expect(await update(guarded, patch(ruled))).toBe(true);
+  expect(await update(guarded, { agentConfig: { prompt: "Hi", tools: [] } })).toBe(false);
+  expect(await update(await schedule({ prompt: "Hi", agentId: plain }), patch(null))).toBe(true);
+  // Runs that go to a chat with rules stay there; those of one without may move.
+  const alone = { runMode: "new_session_per_run", targetSessionId: null };
+  expect(await update(await schedule({}, withRules), alone)).toBe(false);
+  expect(await update(await schedule({}, withRules), { targetSessionId: withRules })).toBe(true);
+  expect(await update(await schedule({}, withRules), { name: "Monthly" })).toBe(true);
+  expect(await update(await schedule({}, await chat()), alone)).toBe(true);
+
+  expect(await runs(own, "deleteAgent", {}, { agentId: ruled })).toBe(false);
+  expect(await runs(own, "deleteBotTemplate", {}, { templateId: other })).toBe(false);
+  expect(await runs(own, "deleteAgent", {}, { agentId: plain })).toBe(true);
+}, 60_000);
 
 test("a goal's changes run unless the person reviews them, or the call loosens that", async () => {
   if (!client) return;

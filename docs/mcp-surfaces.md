@@ -538,6 +538,12 @@ and the same people give and end it.
     new session or schedule leaves out counts as the default it then gets, so a
     session that follows every default starts another without a question, and
     one whose tools were narrowed asks. Where that can't be read, it asks;
+  - a change that leaves behind rules which make a connector's tools ask or
+    block them: a new session or schedule made from a session with approval
+    rules, or one that runs under an agent with rules (its own or that of a
+    session above it) or a guided setup, unless it is with that same agent; a
+    fork of a session under such a session; taking a schedule from an agent or
+    session with rules; and deleting an agent that has rules;
   - a schedule that runs as the workspace, which no person's access limits;
   - turning on learned instructions, Knowledge or Skills where the person chose
     to review them first;
