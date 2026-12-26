@@ -490,6 +490,16 @@ describe("an error event in a Chat Completions stream (production worker, Postgr
       },
       "provider_quota_exhausted",
     ],
+    [
+      "numeric 403 with a quota type",
+      { message: "Too many requests.", code: 403, type: "insufficient_quota" },
+      "provider_quota_exhausted",
+    ],
+    [
+      "numeric 400 with a quota type",
+      { message: "Quota used, please try again later.", code: 400, type: "insufficient_quota" },
+      "provider_quota_exhausted",
+    ],
   ] as const)
     test(`a ${name} code still ends the turn after one request`, async () => {
       const result = await turn([failure(error), answer]);

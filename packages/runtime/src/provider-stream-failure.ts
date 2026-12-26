@@ -102,16 +102,18 @@ const chatStreamErrors = new WeakSet<object>();
  * same SDK can throw an identical error, so its shape alone is no evidence
  * that the chat's model failed.
  *
- * Some gateways put the HTTP status in `code` as a number. The SDK declares
- * `code` a string and every reader of it (quota, rate limit, category) expects
- * one, so it is made a string here; the raw body in `error` stays untouched.
+ * Some gateways put the HTTP status in `code` as a number, which the quota
+ * reader does not see. The two statuses that can mean exhausted quota are made
+ * strings here. Any other status would make that reader ignore an explicit
+ * quota `type` beside it, so it stays a number. The raw body in `error` is
+ * untouched.
  */
 export function markChatStreamError(error: unknown): void {
   const providerError = providerInStreamError(error);
   if (!providerError) return;
   chatStreamErrors.add(providerError);
   const { code } = providerError as { code?: unknown };
-  if (Number.isSafeInteger(code)) (providerError as { code?: unknown }).code = String(code);
+  if (code === 402 || code === 429) (providerError as { code?: unknown }).code = String(code);
 }
 
 /**
@@ -124,7 +126,8 @@ export function chatStreamErrorCategory(error: unknown): StreamErrorCategory | u
   for (let depth = 0; depth < 4 && current !== null && typeof current === "object"; depth += 1) {
     if (chatStreamErrors.has(current)) {
       const { code, type, message } = current as Record<"code" | "type" | "message", unknown>;
-      const closedCode = typeof code === "string" ? code : undefined;
+      const closedCode =
+        typeof code === "string" ? code : Number.isSafeInteger(code) ? String(code) : undefined;
       // A 4xx refusal outranks a broad type; 408 and 429 can clear on a retry.
       if (closedCode && /^4\d\d$/.test(closedCode) && !["408", "429"].includes(closedCode))
         return "request";

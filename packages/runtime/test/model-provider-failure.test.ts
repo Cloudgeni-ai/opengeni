@@ -11,6 +11,7 @@ import {
   mcpTransportErrorWithRetryMetadata,
 } from "../src/index";
 import { OpenGeniChatCompletionsModel } from "../src/model-provider-routing";
+import { classifyProviderQuotaError, classifyProviderQuotaRefusal } from "../src/provider-quota";
 
 function coded(message: string, code: string): Error {
   return Object.assign(new Error(message), { code });
@@ -282,11 +283,26 @@ describe("an error event in a Chat Completions stream", () => {
           await streamed({ error: { message: "Unhelpful.", code, type: "server_error" } }),
         ),
       ).toBeNull();
-    expect(
-      classifyModelProviderFailure(
-        await streamed({ error: { message: "Unhelpful.", code: 429, type: "server_error" } }),
-      ),
-    ).toMatchObject({ failureClass: "rate_limited" });
+    for (const [code, failureClass] of [
+      [408, "unavailable"],
+      [429, "rate_limited"],
+    ] as const)
+      expect(
+        classifyModelProviderFailure(
+          await streamed({ error: { message: "Unhelpful.", code, type: "server_error" } }),
+        ),
+      ).toMatchObject({ failureClass });
+  });
+
+  test("a numeric status code never hides an explicit quota type", async () => {
+    for (const code of [400, 402, 403, 404, 429, 500]) {
+      const error = await streamed({
+        error: { message: "Too many requests.", code, type: "insufficient_quota" },
+      });
+      expect([code, classifyProviderQuotaError(error)]).toEqual([code, expect.anything()]);
+      // The refusal that lets a fallback route take over.
+      expect([code, classifyProviderQuotaRefusal(error)]).toEqual([code, expect.anything()]);
+    }
   });
 
   test("the same error from anywhere else means nothing", () => {
