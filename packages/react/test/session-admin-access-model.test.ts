@@ -92,26 +92,26 @@ describe("session full access model", () => {
   });
 
   test("the card's second yes: only where it covers the change and the person may give it", async () => {
-    const order: string[] = [];
-    const offer = (value: never, give = async () => void order.push("give")) =>
-      workspaceAccessApproval(value, give, async () => void order.push("approve"), "the menu");
+    const approved: string[] = [];
+    const offer = (value: never) =>
+      workspaceAccessApproval(value, async ({ id }) => void approved.push(id), "the menu");
+    const able = (over: object = {}) =>
+      state({ workspaceAccess: { active: false, expiresAt: null, withApproval: true, ...over } });
     const covered = { id: "1", name: "x", raw: { coveredByWorkspaceAccess: true } } as never;
-    const standing = offer(state())!;
+    const standing = offer(able())!;
     expect(standing.label).toBe("Allow, and don't ask again in this chat");
     expect(standing.offered(covered)).toBe(true);
     expect(standing.offered({ id: "2", name: "x", raw: {} } as never)).toBe(false);
     expect(standing.offered({ id: "2", name: "x" } as never)).toBe(false);
     await standing.onApprove(covered);
-    expect(order).toEqual(["give", "approve"]);
-    // Refused access allows nothing.
-    order.length = 0;
-    const refused = offer(state(), () => Promise.reject(new Error("no")))!;
-    await expect(refused.onApprove(covered)).rejects.toThrow("no");
-    expect(order).toEqual([]);
+    expect(approved).toEqual(["1"]);
+    // A server that can give the access, but not in one request with the approval.
+    expect(offer(able({ withApproval: undefined }))).toBeUndefined();
     // Already on, not theirs to give, or a server without it.
-    expect(offer(state(here))).toBeUndefined();
-    expect(offer(state({ active: true }))).toBeUndefined();
-    expect(offer(state({ canGrant: false }))).toBeUndefined();
+    expect(offer(able({ active: true }))).toBeUndefined();
+    const { workspaceAccess } = able() as { workspaceAccess: object };
+    expect(offer(state({ workspaceAccess, active: true }))).toBeUndefined();
+    expect(offer(state({ workspaceAccess, canGrant: false }))).toBeUndefined();
     expect(offer(state({ workspaceAccess: undefined }))).toBeUndefined();
     expect(offer(null as never)).toBeUndefined();
   });

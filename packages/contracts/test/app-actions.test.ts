@@ -67,6 +67,15 @@ test("a person's decision cards can't be read or answered as an app action", () 
   ).toEqual(["GET", "PUT"].map(() => "/v1/workspaces/:workspaceId/decision-card-settings"));
 });
 
+test("an approval that also gives the chat access can't be sent as an app action", () => {
+  for (const name of [
+    "approveWithWorkspaceAccess",
+    "POST /v1/workspaces/:workspaceId/sessions/:sessionId/workspace-access/approvals",
+  ]) {
+    expect([name, findAppAction(name)]).toEqual([name, undefined]);
+  }
+});
+
 test("opening a checkout needs no confirmation in the chat; a billing portal link still does", () => {
   for (const id of PAYMENT_PAGE_ACTIONS) {
     const entry = findAppAction(id);

@@ -516,12 +516,17 @@ const REPLY_ARGUMENTS = { raw: "…", expectedContentSha256: "0".repeat(64) };
 
 const NEW_CHAT_CONTEXT: NonNullable<Parameters<typeof toolReviewAction>[2]> = {
   kind: "generic",
-  title: "Create session in this workspace?",
+  title: "Start a new chat?",
 };
 /** What the agent asks to change, by the id of the call. */
 const CHANGES: Record<string, unknown> = Object.fromEntries(
   [
-    "Go through the open pull requests and list the ones that wait for a review, oldest first.",
+    [
+      "Go through the open pull requests and list the ones that wait for a review, oldest first.",
+      "For each one, say who opened it, how long it has waited and what it changes, in one line. Leave out drafts and the ones that only update dependencies. If a check is red, say which one and whether it also fails on main.",
+      "Then suggest which three to review first. Put the ones that hold up other work before the ones that have waited longest, and say why in a few words.",
+      "Do this every weekday at eight, and only write to me when the list has changed since the day before.",
+    ].join("\n\n"),
     "Read this week's support questions and sort them by what they are about.",
   ].map((initialMessage, index) => [
     `asked-change-${index + 1}`,
@@ -872,15 +877,23 @@ const assumed = (): DecisionCard =>
   });
 
 const changes = (): DecisionCard[] =>
-  ["change-1", "change-2"].map((id) =>
+  (
+    [
+      [
+        "change-1",
+        "Go through the open pull requests and list the ones that wait for a review, oldest first. For each…",
+      ],
+      ["change-2", "Read this week's support questions and sort them by what they are about."],
+    ] as const
+  ).map(([id, body]) =>
     requestCard(
       {
         id,
         sessionId: "changes",
         sessionTitle: "Weekly planning",
         sessionAvatar: { kind: "icon", icon: "megaphone", hue: 260 },
-        title: "Create session in this workspace?",
-        body: "Opengeni",
+        title: "Start a new chat?",
+        body,
       },
       "approval",
     ),
@@ -1190,15 +1203,15 @@ export function createDecisionCardsFixture(options: {
     allowed: true,
     canGrant: true,
     canRevoke: accessGiven,
-    workspaceAccess: { active: accessGiven, grantedBy: null, grantedAt: null, expiresAt: null },
+    workspaceAccess: {
+      active: accessGiven,
+      grantedBy: null,
+      grantedAt: null,
+      expiresAt: null,
+      withApproval: true,
+    },
     ended: null,
   });
-  const setAccess = async (given: boolean) => {
-    await wait(300);
-    if (!online) throw offline();
-    accessGiven = given;
-    return access();
-  };
   const changeReview = (id: string): ToolActionReview =>
     ({
       version: 1,
@@ -1334,8 +1347,14 @@ export function createDecisionCardsFixture(options: {
       if (!online) throw offline();
       return access();
     },
-    grantSessionWorkspaceAccess: () => setAccess(true),
-    revokeSessionAdminAccess: () => setAccess(false),
+    approveWithWorkspaceAccess: async (_workspaceId, _sessionId, { approvalId, clientEventId }) => {
+      await wait(300);
+      if (!online) throw offline();
+      if (!asked(approvalId)) throw new OpenGeniApiError(409, "{}");
+      settle(approvalId, { approvalId, decision: "approve", clientEventId });
+      accessGiven = true;
+      return { event: event(clientEventId), access: access() };
+    },
     listEventPage: (async (_workspaceId: string, sessionId: string) => {
       await wait(250);
       if (!online) throw offline();

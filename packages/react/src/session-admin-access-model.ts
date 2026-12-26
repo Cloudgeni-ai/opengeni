@@ -39,6 +39,15 @@ export function offersWorkspaceAccess(state: SessionAdminAccess): boolean {
   return state.canGrant && Boolean(state.workspaceAccess);
 }
 
+/** Whether the viewer can give it now with their yes to a waiting action, in one request. */
+export function offersAccessWithApproval(state: SessionAdminAccess): boolean {
+  return (
+    offersWorkspaceAccess(state) &&
+    state.workspaceAccess?.withApproval === true &&
+    activeSessionAccess(state) === null
+  );
+}
+
 /** The time limit offered first: none in the workspace, an hour everywhere. */
 export function defaultAccessDuration(reach: SessionAccessReach): AdminAccessDuration {
   return reach === "workspace" ? "none" : "1";
@@ -144,24 +153,20 @@ export function coveredByWorkspaceAccess(approval: PendingApproval): boolean {
 
 /**
  * The approval card's second yes: allow this change, and give the session full
- * access in its workspace from now on. Only on a change that access covers, and
- * only for someone who may give it. Null offers nothing.
+ * access in its workspace from now on. Only on a change that access covers, only
+ * for someone who may give it, and only where the server takes both in the one
+ * request `approve` sends. Undefined offers nothing.
  */
 export function workspaceAccessApproval(
   state: SessionAdminAccess | null | undefined,
-  give: () => Promise<void>,
   approve: (approval: PendingApproval) => Promise<void | false>,
   whereToTurnOff: string,
 ): StandingApproval | undefined {
-  if (!state || !offersWorkspaceAccess(state) || activeSessionAccess(state)) return undefined;
+  if (!state || !offersAccessWithApproval(state)) return undefined;
   return {
     label: "Allow, and don't ask again in this chat",
     description: `Gives this chat full access in this workspace. It still asks before it ${WORKSPACE_ACCESS_STILL_ASKS}. Turn it off from ${whereToTurnOff}.`,
     offered: coveredByWorkspaceAccess,
-    onApprove: async (approval) => {
-      // Given first: when that is refused, nothing has been allowed either.
-      await give();
-      return await approve(approval);
-    },
+    onApprove: approve,
   };
 }

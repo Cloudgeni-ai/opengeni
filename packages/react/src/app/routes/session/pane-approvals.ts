@@ -189,6 +189,8 @@ export function usePaneApprovals({
       decision: "approve" | "reject",
       answer?: McpElicitationAnswer,
       edits?: ToolReviewEdits,
+      /** How this yes is sent, when it isn't the ordinary way. */
+      send?: () => Promise<void>,
     ) => {
       const approval = props.approvals.find((candidate) => candidate.id === approvalId);
       const key = approval ? approvalDecisionKey(approval) : approvalId;
@@ -201,7 +203,7 @@ export function usePaneApprovals({
       // the buttons stay live for a retry.
       try {
         await (decision === "approve"
-          ? props.onApprove(approvalId, answer, edits)
+          ? (send?.() ?? props.onApprove(approvalId, answer, edits))
           : props.onReject(approvalId));
         setApprovalSettled((current) => ({
           ...current,
@@ -224,10 +226,10 @@ export function usePaneApprovals({
     () =>
       workspaceAccessApproval(
         adminAccess?.state,
-        async () => {
-          await adminAccess?.grant("workspace", "none", true);
-        },
-        (approval) => decideApproval(approval.id, "approve"),
+        (approval) =>
+          decideApproval(approval.id, "approve", undefined, undefined, () =>
+            adminAccess!.approve(approval.id),
+          ),
         "the shield beside the title",
       ),
     [adminAccess, decideApproval],

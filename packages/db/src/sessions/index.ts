@@ -13,6 +13,7 @@ export {
 export {
   type AcceptSessionApprovalDecisionResult,
   type SessionApprovalConflictReason,
+  SessionApprovalAccessError,
   SessionApprovalAnswerError,
   acceptSessionApprovalDecision,
 } from "./approvals";

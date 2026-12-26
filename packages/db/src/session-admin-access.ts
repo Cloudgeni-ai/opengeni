@@ -290,14 +290,27 @@ export async function getSessionAdminAccess(
  */
 export async function grantSessionAdminAccess(
   db: Database,
-  input: {
-    organizationId: string;
-    workspaceId: string;
-    sessionId: string;
-    actorSubjectId: string;
-    durationHours: number | null;
-    reach?: SessionAccessReach;
-  },
+  input: GrantSessionAccessInput,
+): Promise<SessionAdminAccessGrant> {
+  return await withRlsContext(
+    db,
+    { accountId: input.organizationId, workspaceId: input.workspaceId },
+    async (scopedDb) => await grantSessionAccessInScope(scopedDb, input),
+  );
+}
+
+type GrantSessionAccessInput = {
+  organizationId: string;
+  workspaceId: string;
+  sessionId: string;
+  actorSubjectId: string;
+  durationHours: number | null;
+  reach?: SessionAccessReach;
+};
+
+async function grantSessionAccessInScope(
+  scopedDb: Database,
+  input: GrantSessionAccessInput,
 ): Promise<SessionAdminAccessGrant> {
   const table = accessTable(input.reach ?? "everywhere");
   const hours = input.durationHours;
@@ -310,67 +323,92 @@ export async function grantSessionAdminAccess(
     );
   }
   const expiresAt = hours === null ? null : sql`now() + make_interval(hours => ${hours}::int)`;
-  return await withRlsContext(
-    db,
-    { accountId: input.organizationId, workspaceId: input.workspaceId },
-    async (scopedDb) => {
-      if (
-        !(await canActInWorkspace(scopedDb, {
-          accountId: input.organizationId,
-          workspaceId: input.workspaceId,
-          subjectId: input.actorSubjectId,
-        }))
-      ) {
-        throw new SessionAdminAccessNotWorkspaceMemberError();
-      }
-      const allowance = await readAllowance(scopedDb, input.organizationId, true);
-      if (!allowance.sessionAdminAccessAllowed) throw new SessionAdminAccessNotAllowedError();
-      const [own] = await scopedDb
-        .select({ id: schema.sessions.id })
-        .from(schema.sessions)
-        .where(
-          and(
-            eq(schema.sessions.id, input.sessionId),
-            eq(schema.sessions.workspaceId, input.workspaceId),
-            eq(schema.sessions.accountId, input.organizationId),
-            eq(schema.sessions.createdByKind, "subject"),
-            eq(schema.sessions.createdBySubjectId, input.actorSubjectId),
-          ),
-        )
-        .limit(1);
-      if (!own) throw new SessionAdminAccessNotOwnSessionError();
-      if (input.reach === "workspace") {
-        await scopedDb
-          .delete(schema.sessionAdminAccess)
-          .where(eq(schema.sessionAdminAccess.sessionId, input.sessionId));
-      }
-      const [row] = await scopedDb
-        .insert(table)
-        .values({
-          sessionId: input.sessionId,
-          accountId: input.organizationId,
-          workspaceId: input.workspaceId,
-          grantedBySubjectId: input.actorSubjectId,
-          expiresAt,
-        })
-        .onConflictDoUpdate({
-          target: table.sessionId,
-          set: {
-            expiresAt,
-            grantedBySubjectId: input.actorSubjectId,
-            grantedAt: sql`case
-              when ${table.expiresAt} is not null
-                and ${table.expiresAt} <= now()
-              then now()
-              else ${table.grantedAt}
-            end`,
-          },
-        })
-        .returning();
-      if (!row) throw new Error("session admin access could not be recorded");
-      return mapGrant(row);
-    },
-  );
+  if (
+    !(await canActInWorkspace(scopedDb, {
+      accountId: input.organizationId,
+      workspaceId: input.workspaceId,
+      subjectId: input.actorSubjectId,
+    }))
+  ) {
+    throw new SessionAdminAccessNotWorkspaceMemberError();
+  }
+  const allowance = await readAllowance(scopedDb, input.organizationId, true);
+  if (!allowance.sessionAdminAccessAllowed) throw new SessionAdminAccessNotAllowedError();
+  const [own] = await scopedDb
+    .select({ id: schema.sessions.id })
+    .from(schema.sessions)
+    .where(
+      and(
+        eq(schema.sessions.id, input.sessionId),
+        eq(schema.sessions.workspaceId, input.workspaceId),
+        eq(schema.sessions.accountId, input.organizationId),
+        eq(schema.sessions.createdByKind, "subject"),
+        eq(schema.sessions.createdBySubjectId, input.actorSubjectId),
+      ),
+    )
+    .limit(1);
+  if (!own) throw new SessionAdminAccessNotOwnSessionError();
+  if (input.reach === "workspace") {
+    await scopedDb
+      .delete(schema.sessionAdminAccess)
+      .where(eq(schema.sessionAdminAccess.sessionId, input.sessionId));
+  }
+  const [row] = await scopedDb
+    .insert(table)
+    .values({
+      sessionId: input.sessionId,
+      accountId: input.organizationId,
+      workspaceId: input.workspaceId,
+      grantedBySubjectId: input.actorSubjectId,
+      expiresAt,
+    })
+    .onConflictDoUpdate({
+      target: table.sessionId,
+      set: {
+        expiresAt,
+        grantedBySubjectId: input.actorSubjectId,
+        grantedAt: sql`case
+          when ${table.expiresAt} is not null
+            and ${table.expiresAt} <= now()
+          then now()
+          else ${table.grantedAt}
+        end`,
+      },
+    })
+    .returning();
+  if (!row) throw new Error("session admin access could not be recorded");
+  return mapGrant(row);
+}
+
+/**
+ * Hold the organization's setting still for the rest of this transaction, before
+ * it locks a session: the order in which access is given and turned off.
+ */
+export async function lockSessionAccessAllowance(tx: Database, accountId: string): Promise<void> {
+  await readAllowance(tx, accountId, true);
+}
+
+/**
+ * Give a session full access in its workspace, without a time limit, inside the
+ * transaction that records what the person approved with it: by the same rules as
+ * {@link grantSessionAdminAccess}, which throw, so that neither is left. Access
+ * everywhere that is on already covers it and stays. Do this last: it sets the
+ * person as the transaction's subject.
+ */
+export async function grantSessionWorkspaceAccessInTransaction(
+  tx: Database,
+  input: { accountId: string; workspaceId: string; sessionId: string; actorSubjectId: string },
+): Promise<void> {
+  const [everywhere] = await readGrantsInTime(tx, ["everywhere"], input);
+  if (everywhere) return;
+  await grantSessionAccessInScope(tx, {
+    organizationId: input.accountId,
+    workspaceId: input.workspaceId,
+    sessionId: input.sessionId,
+    actorSubjectId: input.actorSubjectId,
+    durationHours: null,
+    reach: "workspace",
+  });
 }
 
 /**

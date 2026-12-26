@@ -595,6 +595,12 @@ Three ways to give it, or notice that it is gone:
   worker marks the approval `coveredByWorkspaceAccess` when the level would have
   let the call run, and the chat shows the choice only to someone who may give
   it. The access applies at once, also to the rest of the turn.
+  `POST …/workspace-access/approvals` records the approval and the access in one
+  transaction, so both happen or neither. Repeated with the same `clientEventId`,
+  it returns the same decision and gives nothing again. Only the person signed in
+  can send it: no agent, key or page, also with all their access.
+  `workspaceAccess.withApproval` in `GET …/admin-access` says that the viewer can;
+  without it, as from an older API, the apps don't show the choice.
 - **When a time limit runs out.** `GET …/admin-access` returns `ended` (which
   level, and when) to the person who gave it, for seven days or until they
   dismiss it (`DELETE …/admin-access?endedOnly=true`) or give access again. The

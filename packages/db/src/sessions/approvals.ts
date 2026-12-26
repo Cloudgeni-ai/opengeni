@@ -30,6 +30,10 @@ import {
   SessionApprovalForbiddenError,
   pendingApprovalAccountOwner,
 } from "../personal-connection-approval";
+import {
+  grantSessionWorkspaceAccessInTransaction,
+  lockSessionAccessAllowance,
+} from "../session-admin-access";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import {
   mirrorSessionRealtimeContextInTransaction,
@@ -97,6 +101,20 @@ function approvalConflict(
 /** The answer to an approval's MCP server questions does not fit their forms. */
 export class SessionApprovalAnswerError extends Error {
   override readonly name = "SessionApprovalAnswerError";
+}
+
+/** Full access in the workspace would not have let this action run, so it isn't given with it. */
+export class SessionApprovalAccessError extends Error {
+  override readonly name = "SessionApprovalAccessError";
+}
+
+/** Whether the worker marked this action as one that full access in the workspace covers. */
+function coveredByWorkspaceAccess(pending: unknown): boolean {
+  return (
+    pending !== null &&
+    typeof pending === "object" &&
+    (pending as { coveredByWorkspaceAccess?: unknown }).coveredByWorkspaceAccess === true
+  );
 }
 
 /**
@@ -182,6 +200,13 @@ export async function acceptSessionApprovalDecision(
      * key or connected agent, also where it may decide for them.
      */
     saidBySignedInPerson?: boolean;
+    /**
+     * Give the session full access in its workspace with this yes, as
+     * `subjectId`: both are recorded, or neither. When it can't be given, this
+     * throws what giving it throws. The same `clientEventId` again only returns
+     * what was recorded, so access turned off since stays off.
+     */
+    givesWorkspaceAccess?: boolean;
     clientEventId?: string | null;
     interactionIntervention?: {
       interventionId: string;
@@ -211,6 +236,27 @@ export async function acceptSessionApprovalDecision(
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (scopedDb) =>
       await scopedDb.transaction(async (tx) => {
+        if (input.givesWorkspaceAccess) {
+          await lockSessionAccessAllowance(tx as unknown as Database, input.accountId);
+        }
+        const giveWorkspaceAccess = async (pending: unknown) => {
+          if (!input.givesWorkspaceAccess) return;
+          // Undefined once the approved action has left the pause: nothing to check it against.
+          if (
+            payload.decision !== "approve" ||
+            (pending !== undefined && !coveredByWorkspaceAccess(pending))
+          ) {
+            throw new SessionApprovalAccessError(
+              "Full access in this workspace doesn't cover this action",
+            );
+          }
+          await grantSessionWorkspaceAccessInTransaction(tx as unknown as Database, {
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            actorSubjectId: input.subjectId,
+          });
+        };
         const sessionIds = await sessionIdsWithParentTx(
           tx as unknown as Database,
           input.workspaceId,
@@ -405,6 +451,7 @@ export async function acceptSessionApprovalDecision(
                 reason: "approval_decision",
               },
             );
+            await giveWorkspaceAccess(pendingApproval);
             return {
               action: "accepted",
               event: mapEvent(prior.event),
@@ -669,6 +716,7 @@ export async function acceptSessionApprovalDecision(
             reason: "approval_decision",
           },
         );
+        await giveWorkspaceAccess(pendingApproval);
         const mapped = mapEvent(event);
         return {
           action: "accepted",

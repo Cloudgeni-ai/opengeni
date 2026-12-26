@@ -53,7 +53,7 @@ import {
 import { Alert, Linking, Platform, Pressable, Share, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount } from "@/account";
-import { useAiConsentGatedSession } from "@/ai-consent";
+import { useAiConsent, useAiConsentGatedSession } from "@/ai-consent";
 import { ChatDecisionCardLinks } from "@/chat-decision-cards";
 import { useChatSession } from "@/chat-session";
 import { BrandMark } from "@/brand-mark";
@@ -671,21 +671,18 @@ function LiveSession(props: {
     ],
   );
   // The approval card's second yes, for a change that full access here would let run.
-  const approve = controller.control.approve;
+  const consent = useAiConsent();
   const standingApproval = useMemo(
     () =>
       workspaceAccessApproval(
         fullAccess?.state,
-        async () => {
-          await fullAccess?.give("workspace", "none");
-        },
         async (approval) => {
-          const given = await approve(approval.id, undefined, undefined, { throwOnError: true });
-          return given === null ? false : undefined;
+          if (!(await consent.ensure())) return false;
+          await fullAccess!.approve(approval.id);
         },
         "this chat's menu",
       ),
-    [approve, fullAccess],
+    [consent, fullAccess],
   );
   // Camera, photos and files, as the web composer's + offers them.
   const takePhoto = controller.attachments.takePhoto;
