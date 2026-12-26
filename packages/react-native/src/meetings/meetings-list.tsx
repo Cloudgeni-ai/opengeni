@@ -374,6 +374,7 @@ function UnsentPhotos({
           return (
             <MeetingImageRow
               key={photo.imageId}
+              pictureId={photo.imageId}
               entry={{ kind: "photo", photo, positionMilliseconds: photo.positionMilliseconds }}
               label={msg("native.meetings.photos.photoFrom", { date })}
               heading={date}

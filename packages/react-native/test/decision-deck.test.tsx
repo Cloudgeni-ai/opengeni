@@ -374,7 +374,16 @@ mock.module("../src/timeline/sheet", () => ({
     props.open ? createElement("section", { "data-sheet": "" }, props.children) : null,
   BottomSheetScrollView: host("div"),
 }));
-mock.module("../src/timeline/image-viewer", () => ({ NativeImageViewer: () => null }));
+// No storage on this machine: pictures are drawn from their links.
+mock.module("expo-file-system", () => ({ Directory: null, File: null, Paths: {} }));
+/** What the full-screen viewer was last given. */
+let viewer: { visible: boolean; index: number; images: readonly { alt: string }[] };
+mock.module("../src/timeline/image-viewer", () => ({
+  NativeImageViewer: (props: typeof viewer) => {
+    viewer = props;
+    return null;
+  },
+}));
 
 /** The web view of each card with its own HTML, by the card's title. */
 type WebPage = {
@@ -859,6 +868,24 @@ describe("the stack of decision cards on a phone", () => {
   test("a choice's picture leaves room for its name on every phone", () => {
     // Not laid out yet, a tall phone, a small one, and one with hardly any room.
     expect([0, 520, 342, 200, 2_000].map(choicePictureHeight)).toEqual([420, 224, 120, 120, 420]);
+  });
+
+  test("a picture opens as itself, also when another one couldn't load", async () => {
+    await open(undefined, (client) => {
+      const read = client.createFileDownloadUrl;
+      client.createFileDownloadUrl = async (workspaceId, fileId) => {
+        if (fileId === "usage-a") throw new Error("No network");
+        return await read(workspaceId, fileId);
+      };
+    });
+    await tap("Merge");
+    await tap("See large: Usage page with a bar for each day");
+    expect(viewer.visible).toBe(true);
+    expect(viewer.images.map((image) => image.alt)).toEqual([
+      "Usage page with one large number, 62% left",
+      "Usage page with a bar for each day",
+    ]);
+    expect(viewer.index).toBe(1);
   });
 
   test("without a suggestion nothing is picked, and the button waits for a choice", async () => {

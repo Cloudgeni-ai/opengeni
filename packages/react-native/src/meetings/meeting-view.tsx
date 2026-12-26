@@ -27,6 +27,7 @@ import {
   unrecordedMarkText,
   useRecording,
   useRecordingImages,
+  useRecordingsClient,
   useRecordingModels,
   useRecordingPeople,
   useTranscript,
@@ -58,6 +59,7 @@ import {
 } from "../timeline";
 import { useTextFieldSelectionColors } from "../timeline/theme";
 import { NativeImageViewer } from "../timeline/image-viewer";
+import { pictureId } from "../timeline/picture-store";
 import { LabelText } from "../timeline/label-text";
 import { WholeWordText } from "../timeline/whole-word-text";
 import {
@@ -227,27 +229,39 @@ export function useMeetingView({
     [recording, meetingImages.images, phonePhotos],
   );
   const imageLabel = useMeetingImageLabel();
+  const { client: meetings, workspaceId: meetingWorkspace } = useRecordingsClient(scope);
+  const meetingId = recording?.id;
   const viewerImages = useMemo(
-    () => meetingViewerImages(imageEntries, imageLabel),
-    [imageEntries, imageLabel],
+    () =>
+      meetingViewerImages(imageEntries, {
+        label: imageLabel,
+        pictureId: (imageId) => pictureId(meetings, meetingWorkspace, imageId),
+        readImages: async () =>
+          meetingId && meetings.listRecordingImages
+            ? (await meetings.listRecordingImages(meetingWorkspace, meetingId)).images
+            : [],
+      }),
+    [imageEntries, imageLabel, meetingId, meetingWorkspace, meetings],
   );
-  const [viewing, setViewing] = useState<number | null>(null);
-  const openImage = (entry: MeetingViewImage): (() => void) | null => {
-    const url = entry.kind === "image" ? entry.image.url : entry.photo.uri;
-    if (!url) return null;
-    const index = viewerImages.findIndex((image) => image.url === url);
-    return index < 0 ? null : () => setViewing(index);
+  const [viewing, setViewing] = useState<string | null>(null);
+  const imageRow = (entry: MeetingViewImage) => {
+    const id = pictureId(
+      meetings,
+      meetingWorkspace,
+      entry.kind === "image" ? entry.image.id : entry.photo.imageId,
+    );
+    return (
+      <MeetingImageRow
+        key={entry.kind === "image" ? `image-${entry.image.id}` : `photo-${entry.photo.imageId}`}
+        entry={entry}
+        label={imageLabel(entry)}
+        pictureId={id}
+        onOpen={() => setViewing(id)}
+        onRetry={recorder?.retryPhoto?.bind(recorder)}
+        onRemove={recorder?.removePhoto?.bind(recorder)}
+      />
+    );
   };
-  const imageRow = (entry: MeetingViewImage) => (
-    <MeetingImageRow
-      key={entry.kind === "image" ? `image-${entry.image.id}` : `photo-${entry.photo.imageId}`}
-      entry={entry}
-      label={imageLabel(entry)}
-      onOpen={openImage(entry)}
-      onRetry={recorder?.retryPhoto?.bind(recorder)}
-      onRemove={recorder?.removePhoto?.bind(recorder)}
-    />
-  );
   // No turn runs across a stretch without audio or a picture's moment, so its
   // line or picture sits between them.
   const turns = useMemo(
@@ -698,7 +712,10 @@ export function useMeetingView({
       ) : null}
       <NativeImageViewer
         images={viewerImages}
-        index={viewing ?? 0}
+        index={Math.max(
+          0,
+          viewerImages.findIndex((image) => image.id === viewing),
+        )}
         visible={viewing !== null}
         onClose={() => setViewing(null)}
       />

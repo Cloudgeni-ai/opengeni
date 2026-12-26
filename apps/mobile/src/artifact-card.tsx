@@ -2,7 +2,9 @@ import type { OpenGeniText } from "@opengeni/react/messages";
 import {
   fontStyle,
   Icon,
+  pictureId,
   SessionAvatar,
+  useKeptPicture,
   useNativeTimelineTheme,
 } from "@opengeni/react-native/timeline";
 import type {
@@ -387,6 +389,10 @@ export const ArtifactThumbnail = memo(function ArtifactThumbnail({
   const imageUrl = useLoaded(imageKey, () =>
     cachedLink(imageKey!, () => client.createRetainedArtifactDownloadUrl(workspaceId, file!)),
   );
+  const image = useKeptPicture(
+    file ? pictureId(client, workspaceId, file.artifactId) : "",
+    imageUrl ?? undefined,
+  );
   const pictureKey = isEditableKind(item.kind)
     ? `${clientKey(client)}:${workspaceId}:${item.id}:${item.updatedAt}`
     : null;
@@ -444,14 +450,15 @@ export const ArtifactThumbnail = memo(function ArtifactThumbnail({
         onLive={onLive}
       />
     );
-  } else if (imageUrl) {
-    stillKey = imageUrl;
+  } else if (item.kind === "image" && image.url) {
+    stillKey = image.url;
     still = (
       <Image
-        source={{ uri: imageUrl }}
+        source={{ uri: image.url }}
         resizeMode="cover"
         onLoad={markPainted}
-        style={{ flex: 1, opacity: paintedKey === imageUrl ? 1 : 0 }}
+        onError={image.onError}
+        style={{ flex: 1, opacity: paintedKey === image.url ? 1 : 0 }}
       />
     );
   } else if (

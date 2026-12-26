@@ -171,7 +171,6 @@ export type DecisionCardViewProps = {
   fill: DecisionCardFill | null;
   onFill: (filled: DecisionCardFilled | null) => void;
   onOpenPicture: OpenDecisionCardPicture;
-  onPictureUrl: (fileId: string, url: string) => void;
   /** Where a screen reader goes when the card comes up. */
   titleRef?: Ref<ComponentRef<typeof Text>> | undefined;
   /** Answers a question or an approval; resolves once its chat has the answer. */
@@ -544,7 +543,6 @@ export function DecisionCardView(props: DecisionCardViewProps) {
                         onCaret={onCaret}
                         frameRef={frame}
                         onOpenPicture={props.onOpenPicture}
-                        onPictureUrl={props.onPictureUrl}
                         laidOut={choices.laidOut}
                         titleRef={props.titleRef}
                       />

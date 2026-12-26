@@ -112,7 +112,8 @@ export {
 export { nativeInboxHasUpdates, nativeInboxUrgentTitle } from "./inbox-state";
 export type { ButtonVariant } from "./controls";
 export { NativeMessageAttachments } from "./message-attachments";
-export { NativeImageViewer } from "./image-viewer";
+export { NativeImageViewer, NativeZoomableImage } from "./image-viewer";
+export { pictureId, useKeptPicture } from "./picture-store";
 export type { NativeImageViewerLabels, NativeViewerImage } from "./image-viewer";
 export { QueueDock } from "./queue-dock";
 export { SessionCommandsList, SessionSignals, type SessionWaitingCards } from "./session-signals";

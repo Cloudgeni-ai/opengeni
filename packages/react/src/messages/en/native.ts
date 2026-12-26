@@ -322,9 +322,13 @@ export const nativeMessages = {
   "native.timeline.feedback.couldnTSendFeedbackDetail": "Couldn't send feedback.{detail}",
   "native.timeline.feedback.tryAgain": "Try again.",
   "native.timeline.imageViewer.close": "Close",
+  "native.timeline.imageViewer.couldnTLoadThisImage": "Couldn't load this image.",
   "native.timeline.imageViewer.couldnTShareThisImage": "Couldn't share this image.",
   "native.timeline.imageViewer.doubleTapToZoom": "Double-tap to zoom",
+  /** Which image of a message's images is on screen: "2 of 3". */
+  "native.timeline.imageViewer.position": "{position} of {count}",
   "native.timeline.imageViewer.share": "Share",
+  "native.timeline.imageViewer.tryAgain": "Try again",
   "native.timeline.inChatConnect.close": "Close",
   "native.timeline.inChatConnect.couldNotLoad": "Couldn't load this connection. Try again.",
   "native.timeline.landmarks.earlier": "+{count} earlier",

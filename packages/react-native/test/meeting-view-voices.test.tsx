@@ -122,6 +122,8 @@ mock.module("react-native-svg", () => {
     Rect: nothing,
   };
 });
+// No storage on this machine: pictures are drawn from their links.
+mock.module("expo-file-system", () => ({ Directory: null, File: null, Paths: {} }));
 // The full-screen picture viewer is not what these tests are about.
 mock.module(new URL("../src/timeline/image-viewer.tsx", import.meta.url).pathname, () => ({
   NativeImageViewer: () => null,
@@ -149,7 +151,8 @@ registerDom();
 
 const { useMeetingView } = await import("../src/meetings/meeting-view");
 const { MeetingRecorderProvider } = await import("../src/meetings/recorder");
-const { MeetingImageRow } = await import("../src/meetings/meeting-view-images");
+const { MeetingImageRow, meetingViewerImages } =
+  await import("../src/meetings/meeting-view-images");
 const { createMeetingsFixture, FAILED_RECORDING_ID } =
   await import("../../react/src/testing/meetings-fixture");
 
@@ -527,12 +530,46 @@ describe("meeting screen actions", () => {
   });
 });
 
+test("a meeting's image is read again when its link has run out or is refused", async () => {
+  const fixture = createMeetingsFixture();
+  const { images } = await fixture.client.listRecordingImages!("ws", fixture.readyId);
+  const image = images[0]!;
+  let reads = 0;
+  const linkWith = (minutesLeft: number) =>
+    meetingViewerImages(
+      [
+        {
+          kind: "image",
+          positionMilliseconds: 0,
+          image: {
+            ...image,
+            url: "https://storage.example/old",
+            urlExpiresAt: new Date(Date.now() + minutesLeft * 60_000).toISOString(),
+          },
+        },
+      ],
+      {
+        label: () => "Image",
+        pictureId: (imageId) => imageId,
+        readImages: async () => {
+          reads += 1;
+          return [{ ...image, url: "https://storage.example/new" }];
+        },
+      },
+    )[0]!.link!;
+  expect(await linkWith(30)({ refresh: false })).toBe("https://storage.example/old");
+  expect(reads).toBe(0);
+  expect(await linkWith(-1)({ refresh: false })).toBe("https://storage.example/new");
+  expect(await linkWith(30)({ refresh: true })).toBe("https://storage.example/new");
+});
+
 describe("a photo taken on this phone", () => {
   async function renderPhoto(failed: boolean) {
     alerts.length = 0;
     const asked: string[] = [];
     const view = await renderComponent(
       <MeetingImageRow
+        pictureId="photo-1"
         entry={{
           kind: "photo",
           positionMilliseconds: 60_000,

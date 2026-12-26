@@ -69,6 +69,7 @@ import { useOpenGeniReactNativeEnvironment } from "../environment";
 import { CardButton } from "../timeline/card-button";
 import { Icon } from "../timeline/icon";
 import { NativeImageViewer } from "../timeline/image-viewer";
+import { storedPicture } from "../timeline/picture-store";
 import { AndroidKeyboardColumn } from "../timeline/android-keyboard";
 import { KeyboardLiftColumn, useNativeKeyboardFrame } from "../timeline/keyboard-frame";
 import { LabelText } from "../timeline/label-text";
@@ -238,7 +239,6 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
   const [filterOpen, setFilterOpen] = useState(false);
   const [viewer, setViewer] = useState<{ card: DecisionCard; index: number } | null>(null);
   const [swiped, setSwiped] = useState(() => persistence.getItem(SWIPED) !== null);
-  const [urls, setUrls] = useState<Record<string, string>>({});
   const title = useRef<ComponentRef<typeof Text>>(null);
   /** The notice about a lost answer and the cards under it. */
   const page = useRef<ComponentRef<typeof ScrollView>>(null);
@@ -598,19 +598,12 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
       workspaceName,
     ],
   );
-  const onPictureUrl = useCallback(
-    (fileId: string, url: string) =>
-      setUrls((now) => (now[fileId] === url ? now : { ...now, [fileId]: url })),
-    [],
-  );
   const openPicture = (card: DecisionCard, picture: DecisionCardPicture) =>
     setViewer({
       card,
       index: Math.max(
         0,
-        decisionCardPictures(card)
-          .filter((each) => urls[each.fileId])
-          .findIndex((each) => each.fileId === picture.fileId),
+        decisionCardPictures(card).findIndex((each) => each.fileId === picture.fileId),
       ),
     });
 
@@ -1014,7 +1007,6 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
                     fill={fill}
                     onFill={(filled) => store.fill(card, filled)}
                     onOpenPicture={(picture) => openPicture(card, picture)}
-                    onPictureUrl={onPictureUrl}
                     titleRef={live ? title : undefined}
                     onRequestMove={(move) => answerRequest(card, move)}
                     attempt={attempts.current.get(card.id) ?? 0}
@@ -1144,10 +1136,11 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
         index={viewer?.index ?? 0}
         images={
           viewer
-            ? decisionCardPictures(viewer.card).flatMap((picture) => {
-                const url = urls[picture.fileId];
-                return url ? [{ url, alt: picture.shows }] : [];
-              })
+            ? decisionCardPictures(viewer.card).map((picture) =>
+                storedPicture({ client, workspaceId: viewer.card.workspaceId }, picture.fileId, {
+                  alt: picture.shows,
+                }),
+              )
             : []
         }
         onClose={() => setViewer(null)}
