@@ -48,6 +48,7 @@ import {
   sessionMissingHttpError,
   sessionUsageLimitHttpError,
   workspaceControlBusyHttpError,
+  API_PUBLIC_ERROR_MESSAGE_MAX_BYTES,
 } from "./api-error";
 import { isNativeIosRequest, neutralPurchaseRefusalMessage } from "./native-purchase-presentation";
 import { nullCharacterHttpError } from "./null-character";
@@ -55,8 +56,6 @@ import { invalidPathIdentifierHttpError, invalidQueryIdentifierHttpError } from 
 import { rejectedValueHttpError } from "./rejected-value";
 import { requestBodyValidationHttpError } from "./request-body";
 import { errorCodeForStatus, httpStatusForError } from "./request-errors";
-
-const API_PUBLIC_ERROR_MESSAGE_MAX_BYTES = 512;
 
 export function installFallbackHandlers(
   app: Hono,
