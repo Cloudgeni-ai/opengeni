@@ -143,6 +143,11 @@ export type PageGraph = Readonly<{
  * All Console pages were measured again on 22 Dec 2026, when they stopped
  * loading the chat's model policy, rail context and machine hooks for the icons
  * beside them: 57 KB raw (17 KB gzip) and five files less on each.
+ * The two chat pages were measured again on 26 Dec 2026, when a chat learned to
+ * show the decision cards that wait in it. The chip and what counts for it add
+ * about 13-15 KB raw (4 KB gzip). The stack itself loads only once a card waits,
+ * which shifts the entry-aware split and adds two small shared chunks, on main's
+ * 158 and 181 files then, the second already at its limit.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
   { name: "first load", routes: [], measured: { raw: 2_399_335, gzip: 637_345, files: 54 } },
@@ -164,7 +169,7 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     // raw then.
     // 24 Dec 2026: decision cards; their words, rules and the inbox count add 30 KB
     // raw (10 KB gzip) and two files here, and 10 KB raw (3 KB gzip) to every page.
-    measured: { raw: 5_561_128, gzip: 1_624_966, files: 156 },
+    measured: { raw: 5_590_261, gzip: 1_639_446, files: 160 },
   },
   {
     name: "new chat in a workspace",
@@ -180,7 +185,7 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     // Markdown and motion code: two files more than main's 176, bytes unchanged.
     // 24 Dec 2026: as chat opened directly, "Never archive automatically".
     // 24 Dec 2026: decision cards, as above.
-    measured: { raw: 5_907_391, gzip: 1_738_458, files: 178 },
+    measured: { raw: 5_930_325, gzip: 1_750_739, files: 183 },
   },
   {
     name: "sign-in page",
