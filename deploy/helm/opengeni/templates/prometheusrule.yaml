@@ -1284,14 +1284,46 @@ spec:
           # browser answered correctly; the agent re-observes and retries.
           # A program that attaches to a live view (mode="automated") has nobody
           # waiting for the picture; its refusals are not people's failures.
+          # A closed laptop is offline, not broken (reason="control_agent_offline"),
+          # and a script can ask it many times. So the machine with the most such
+          # refusals is left out of both sides, and the others count: machines
+          # going offline together point at our control path. A cloud sandbox that
+          # is offline is in machine_group="other" and always counts.
           expr: |
             (
-              sum by (resource, operation) (increase(opengeni_interaction_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome=~"failed|denied|outcome_unknown",reason!~"destination_.+|locator_.+|invalid_action",mode!="automated"}[15m]))
+              sum by (resource, operation) (
+                increase(opengeni_interaction_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome=~"failed|denied|outcome_unknown",reason!~"destination_.+|locator_.+|invalid_action|control_agent_offline",mode!="automated"}[15m])
+                or
+                (
+                  sum by (resource, operation) (increase(opengeni_interaction_offline_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[15m]))
+                  -
+                  max by (resource, operation) (sum by (resource, operation, machine_group) (increase(opengeni_interaction_offline_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},machine_group!="other"}[15m])))
+                )
+              )
               /
-              clamp_min(sum by (resource, operation) (increase(opengeni_interaction_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},reason!~"destination_.+|locator_.+|invalid_action",mode!="automated"}[15m])), 1)
+              clamp_min(
+                sum by (resource, operation) (
+                  increase(opengeni_interaction_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},reason!~"destination_.+|locator_.+|invalid_action|control_agent_offline",mode!="automated"}[15m])
+                  or
+                  (
+                    sum by (resource, operation) (increase(opengeni_interaction_offline_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[15m]))
+                    -
+                    max by (resource, operation) (sum by (resource, operation, machine_group) (increase(opengeni_interaction_offline_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},machine_group!="other"}[15m])))
+                  )
+                ),
+                1
+              )
             ) > 0.25
             and on (resource, operation)
-            sum by (resource, operation) (increase(opengeni_interaction_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome=~"failed|denied|outcome_unknown",reason!~"destination_.+|locator_.+|invalid_action",mode!="automated"}[15m])) >= 5
+            sum by (resource, operation) (
+              increase(opengeni_interaction_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome=~"failed|denied|outcome_unknown",reason!~"destination_.+|locator_.+|invalid_action|control_agent_offline",mode!="automated"}[15m])
+              or
+              (
+                sum by (resource, operation) (increase(opengeni_interaction_offline_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[15m]))
+                -
+                max by (resource, operation) (sum by (resource, operation, machine_group) (increase(opengeni_interaction_offline_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},machine_group!="other"}[15m])))
+              )
+            ) >= 5
           for: 10m
           labels:
             severity: warning
@@ -1301,8 +1333,8 @@ spec:
             headline: '{{ "{{ $labels.resource }}" }} {{ "{{ $labels.operation }}" }} operations failing'
             value: '{{ "{{ $value | humanizePercentage }}" }} failed or refused (15 min)'
             user_impact: 'The agent (or a person) cannot drive the browser or computer: pages do not open, observations fail, or actions are refused, so tasks that need a browser stall.'
-            next_step: 'Split opengeni_interaction_operations_total by reason in Grafana: permission_denied/access_denied is an authorization bug, control_* is a Connected Machine problem, timeout/controller_lost/driver_failed/tab_* point at the browser or its controller, stale is usually benign churn.'
-            description: 'Counts every Browser/Computer control route (including observe, tab, and attach routes) plus receipt outcomes; denied means a 401/403 refusal. Websites that did not answer or could not be reached (reason destination_*) are excluded; if every site fails that way at once, check the browser''s network. The agent''s own addressing mistakes (reason locator_* or invalid_action) are excluded too, as are programs attaching to a live view (mode="automated").'
+            next_step: 'Split opengeni_interaction_operations_total by reason in Grafana: permission_denied/access_denied is an authorization bug, control_agent_offline means several machines, or a cloud sandbox, were offline, so check the control path, other control_* is a Connected Machine problem, timeout/controller_lost/driver_failed/tab_* point at the browser or its controller, stale is usually benign churn.'
+            description: 'Counts every Browser/Computer control route (including observe, tab, and attach routes) plus receipt outcomes; denied means a 401/403 refusal. Websites that did not answer or could not be reached (reason destination_*) are excluded; if every site fails that way at once, check the browser''s network. The agent''s own addressing mistakes (reason locator_* or invalid_action) are excluded too, as are programs attaching to a live view (mode="automated"). Of the machines that are offline (reason control_agent_offline), the one refusing the most operations is left out, so one closed laptop cannot raise this; the others count.'
         - alert: OpenGeniHandoffsExpiringUnanswered
           expr: |
             (

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   AuthRunMutationResponse,
   BrowserActionReceipt,
@@ -13,6 +14,8 @@ import type {
 import { parseInteractionFailureReason } from "@opengeni/contracts";
 import {
   errorCauseAttributes,
+  initializeInteractionOfflineMetrics,
+  INTERACTION_MACHINE_GROUPS,
   interactionAuthMetricObserver,
   interactionInterventionMetricObserver,
   interactionOperationMetricObserver,
@@ -355,6 +358,17 @@ export function interactionRouteOperation(
   return INTERACTION_ROUTE_OPERATIONS.get(`${method} ${route}`) ?? null;
 }
 
+/** Every offline series exists from start, so a machine's first failures count. */
+export function initializeInteractionRouteMetrics(observability: Observability): void {
+  initializeInteractionOfflineMetrics(observability, [...INTERACTION_ROUTE_OPERATIONS.values()]);
+}
+
+/** One machine has the same group in every API process. */
+function machineGroup(machineId: string): string {
+  const [byte] = createHash("sha256").update(machineId).digest();
+  return INTERACTION_MACHINE_GROUPS[byte! % INTERACTION_MACHINE_GROUPS.length]!;
+}
+
 /**
  * The operator-only failure reason a browser controller sent beside a
  * refused request, found on the thrown error or any error it wraps.
@@ -439,6 +453,8 @@ export function observeInteractionRouteOutcome(
     rejectionReason?: string | undefined;
     /** The controller's operator-only reason (interactionFailureReasonFromError). */
     failureReason?: InteractionFailureReason | null | undefined;
+    /** The person's own machine that is offline; it becomes a hashed group. */
+    offlineMachineId?: string | undefined;
   },
 ) {
   const operation = interactionRouteOperation(input.method, input.route);
@@ -468,6 +484,7 @@ export function observeInteractionRouteOutcome(
     outcome,
     reason,
     durationMs: input.durationMs,
+    ...(input.offlineMachineId ? { machineGroup: machineGroup(input.offlineMachineId) } : {}),
   });
   if (failed) return interactionFailureAttributes(input.context, operation, { outcome, reason });
 }

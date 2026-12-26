@@ -1331,6 +1331,40 @@ describe("AgentError → runtime reason mapping (the M3 ruling)", () => {
     detail: {},
   });
 
+  test("an offline Connected Machine names itself for telemetry, a compute sandbox does not", async () => {
+    class ComputeLike extends SelfhostedSession {
+      override readonly backendId = "compute" as const;
+    }
+    const deps = {
+      workspaceId: WS,
+      agentId: AGENT,
+      connectionInstanceId: CONNECTION_INSTANCE,
+      workspaceRoot: "/home/user/project",
+      relay: RELAY,
+      controlRpc: {
+        request: async (_subject: string, req: ControlRequest) => ({
+          requestId: req.requestId,
+          error: err(ErrorCode.ERROR_CODE_AGENT_OFFLINE),
+          result: undefined,
+        }),
+      },
+    };
+    for (const [Session, machine] of [
+      [SelfhostedSession, AGENT],
+      [ComputeLike, null],
+    ] as const) {
+      for (const admission of [{}, { resolveOperationAdmission: async () => null }]) {
+        const error = await new Session({ ...deps, ...admission }).pathExists("a.txt").then(
+          () => null,
+          (thrown) => thrown,
+        );
+        expect(error).toBeInstanceOf(SelfhostedControlError);
+        expect(error.agentOffline).toBe(true);
+        expect(error.offlineConnectedMachineId).toBe(machine);
+      }
+    }
+  });
+
   test("AGENT_OFFLINE → agent_offline, NOT a NotFound", () => {
     const mapped = agentErrorToControlError(err(ErrorCode.ERROR_CODE_AGENT_OFFLINE));
     expect(mapped.reason).toBe("agent_offline");

@@ -28,6 +28,19 @@ No locator, URL, page data, raw ID or credential is needed. See the
 `opengeni_interaction_operations_total` entry in [deployment.md](deployment.md)
 for matching a known session. These keys are never metric labels.
 
+A person's laptop that is closed is offline, not broken, and a script can ask it
+hundreds of times. So `OpenGeniInteractionOperationFailureRatio` doesn't count
+every operation refused with `control_agent_offline`. The API also counts those in
+`opengeni_interaction_offline_operations_total{resource,operation,machine_group}`,
+where `machine_group` is `00` to `15`, a hash of the Connected Machine's ID, or
+`other` for a cloud sandbox or a machine the error doesn't name. For each
+operation, the alert leaves out the group with the most refusals, from both the
+failures and the total, and counts all the others, with `other` always counted in
+full. One machine can therefore never raise it, however many browsers and chats
+use it, while several machines going offline together, or our own sandboxes, can.
+Machines that share a group count as one (for two machines, 1 in 16). Every other
+reason counts as before, also when only one browser fails.
+
 ### Managed email delivery failures
 
 Every managed email that fails or has an unknown outcome logs one

@@ -577,6 +577,8 @@ async function withChannelAOperation<T>(
           // project the same bounded `agent_offline` contract as control RPC.
           throw agentErrorToControlError(
             offlineAgentError("Connected Machine has no live runner connection", true),
+            null,
+            enrollmentId,
           );
         }
         if (!enrollment.workspaceRoot) {

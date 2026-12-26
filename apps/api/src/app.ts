@@ -99,6 +99,7 @@ import { installRequestCompletionLog } from "./http/request-log";
 import { replaceTrustedClientAddressHeader } from "./http/request-source";
 import { routeLabel } from "./http/route-labels";
 import { observeConnectAttemptTransition } from "./integration-connect-metrics";
+import { initializeInteractionRouteMetrics } from "./interaction-metrics";
 import { registerConnectCallbackReturns } from "./integrations/connect-callback-return";
 import { registerSlackInteractionRoutes } from "./integrations/slack-interactions/routes";
 import { registerTeamsBotRoutes } from "./integrations/teams-bot/routes";
@@ -394,6 +395,8 @@ export function createAppComposition(
     deps.managedEmailTransport ?? createManagedEmailTransport(deps.settings, observability);
 
   assertManagedEmailTransportMetadata(managedEmailTransport);
+
+  initializeInteractionRouteMetrics(observability);
 
   // Connect attempt state lives in the db layer; count its committed
   // transitions with bounded provider/state labels (integration-connect-metrics).

@@ -434,7 +434,9 @@ describe("turn-capacity Prometheus alerts", () => {
         [
           "opengeni_interaction_operations_total",
           'outcome=~"failed|denied|outcome_unknown"',
-          'reason!~"destination_.+|locator_.+|invalid_action",mode!="automated"',
+          'reason!~"destination_.+|locator_.+|invalid_action|control_agent_offline",mode!="automated"',
+          "opengeni_interaction_offline_operations_total",
+          'machine_group!="other"',
         ],
       ],
       [
