@@ -93,7 +93,7 @@
   font-size: 13.5px;
   line-height: 1.55;
   color: var(--og-color-fg-muted);
-  text-wrap: pretty;
+  text-wrap: balance;
 }
 .og-tc-footer {
   display: flex;
@@ -755,8 +755,10 @@
   border-radius: 12px;
   background: var(--og-color-surface-1);
 }
+/* Where the text and the buttons don't fit beside each other, the buttons go below. */
 .og-tc-panel-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
 }
@@ -770,7 +772,7 @@
   height: 18px;
 }
 .og-tc-panel-text {
-  flex: 1;
+  flex: 1 1 8rem;
   min-width: 0;
 }
 .og-tc-panel-actions {
@@ -778,8 +780,10 @@
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+  margin-left: auto;
 }
 .og-tc-dot {
+  flex-shrink: 0;
   width: 7px;
   height: 7px;
   border-radius: 999px;
