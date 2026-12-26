@@ -1,0 +1,11 @@
+{
+  "repository": "https://github.com/cloudgeni-ai/opengeni.git",
+  "pullRequest": 6918,
+  "title": "fix(runtime): capture Git output once for bounded review reads",
+  "description": "Large workspace reviews can exceed the 120-second capture deadline because each 512 KiB transport chunk reruns the complete Git diff. A read-only reproduction across 21 repositories took 442.9 seconds; the same repository/status/HEAD/branch file counts now complete in 62.4 seconds.\n\nCapture each producer once into a private temporary file and read bounded chunks from it. Preserve complete branch diffs and transport limits; verify the reconstructed SHA256 against the initial capture. An isolated runtime Python helper binds reads and cleanup to no-follow directory descriptors and the captured directory identity. Cleanup has a five-second process alarm and removes only the exact owned file and empty directory. A worker killed before cleanup, or a lost initial receipt, can still leave a private temporary file; this change never guesses ownership or deletes broadly.\n\nValidation: runtime typecheck, lint, formatting, and the ChannelA regression suite plus descriptor-substitution tests. Coverage includes a multi-chunk producer executed exactly once, retained-output limits, same-size corruption rejection, directory/output symlink replacement and cleanup that preserves outside sentinel files. Updated the existing macOS hash-command assertions because capture hashing now uses Python; its descriptor attack coverage remains intact. No model calls or cloud resources used. Independently reviewed.",
+  "baseSha": "4b67778a97ee8c91ca09583fe30c842b8c00fab4",
+  "headSha": "0db8e4ffe5fa49a6101c7789ae5d4eb3e2427d67",
+  "kind": "clean",
+  "bugs": [],
+  "note": "Every source line this pull request added was still unchanged on main on 2026-12-16, and no later fix is known."
+}

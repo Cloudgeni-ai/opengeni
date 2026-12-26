@@ -557,7 +557,13 @@ async function runJob(api: OpengeniApi, job: Job, outDir: string): Promise<RunRe
     chatUrl: null,
     startedAt: new Date(started).toISOString(),
   };
-  const emptyUsage = { inputTokens: 0, cachedTokens: 0, outputTokens: 0, costMicros: null };
+  const emptyUsage = {
+    inputTokens: 0,
+    cachedTokens: 0,
+    outputTokens: 0,
+    costMicros: null,
+    unpricedTurns: 0,
+  };
   try {
     const session = await api.createSession(workspaceId, {
       initialMessage: testCase.prompt.replaceAll("{RUN}", marker),
@@ -943,7 +949,10 @@ export function writeReport(outDir: string) {
     record.cards.join(" "),
     record.approvals.join(" "),
     Math.round(record.durationMs / 1000),
-    record.usage.costMicros === null ? "" : (record.usage.costMicros / 1e6).toFixed(4),
+    // A partial sum is not the cost: leave it blank when a turn had no price.
+    record.usage.costMicros === null || record.usage.unpricedTurns > 0
+      ? ""
+      : (record.usage.costMicros / 1e6).toFixed(4),
     record.chatUrl ?? "",
     record.error ?? "",
   ]);

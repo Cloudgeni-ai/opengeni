@@ -11,6 +11,12 @@ export class HttpFailure extends Error {
     readonly path: string,
     readonly status: number,
     readonly body: string,
+    /**
+     * An earlier send of this request in the same call failed with an
+     * unknown outcome (a network error or 5xx) before this answer, so the
+     * request may have taken effect even though this answer refuses it.
+     */
+    readonly afterUnknownSend = false,
   ) {
     super(`${method} ${path} -> ${status}: ${body.slice(0, 500)}`);
   }
@@ -34,7 +40,21 @@ export type SessionSnapshot = {
 
 export type HumanInputRequest = { id: string; status: string; allowSkip?: boolean };
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Waits `ms`, or rejects with the signal's reason as soon as it aborts. */
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 /**
  * How the harness authenticates. An API key bills chats as API use (paid
@@ -56,6 +76,7 @@ export function authFromEnv(env: Record<string, string | undefined> = process.en
 export class OpengeniApi {
   private contract = "";
   private cookies = new Map<string, string>();
+  private signal: AbortSignal | undefined;
   clientConfig: Record<string, unknown> = {};
   readonly baseUrl: string;
 
@@ -66,6 +87,17 @@ export class OpengeniApi {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
   }
 
+  /**
+   * This client, signed in the same way, whose requests, sign-in refreshes
+   * and retry waits stop as soon as `signal` aborts (rejecting with its
+   * reason).
+   */
+  withSignal(signal: AbortSignal): OpengeniApi {
+    const scoped = Object.create(this) as OpengeniApi;
+    scoped.signal = signal;
+    return scoped;
+  }
+
   async init(): Promise<this> {
     const { body } = await this.call("GET", "/v1/config/client");
     this.clientConfig = (body ?? {}) as Record<string, unknown>;
@@ -74,14 +106,19 @@ export class OpengeniApi {
     return this;
   }
 
-  /** Email and password sign-in; keeps the session cookies for later calls. */
+  /**
+   * Email and password sign-in; keeps the session cookies for later calls.
+   * A scoped client's signal stops it too (`withSignal`).
+   */
   private async signIn(): Promise<void> {
     if (!("email" in this.auth)) return;
     const response = await fetch(`${this.baseUrl}/v1/auth/sign-in/email`, {
       method: "POST",
       headers: { "content-type": "application/json", origin: this.baseUrl },
       body: JSON.stringify({ email: this.auth.email, password: this.auth.password }),
-      signal: AbortSignal.timeout(30_000),
+      signal: this.signal
+        ? AbortSignal.any([this.signal, AbortSignal.timeout(30_000)])
+        : AbortSignal.timeout(30_000),
     });
     if (!response.ok) {
       throw new HttpFailure(
@@ -117,7 +154,11 @@ export class OpengeniApi {
   ): Promise<{ body: unknown; headers: Headers }> {
     let lastError: unknown = null;
     let signedInAgain = false;
+    // A 429 or 401 answer refused the send; a 5xx or a network error may not have.
+    let unknownSend = false;
+    const signal = this.signal;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
+      signal?.throwIfAborted();
       const headers: Record<string, string> = { accept: "application/json", ...this.authHeaders() };
       if (this.contract) headers["x-opengeni-api-contract"] = this.contract;
       if (body !== undefined) headers["content-type"] = "application/json";
@@ -126,13 +167,15 @@ export class OpengeniApi {
           method,
           headers,
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-          signal: AbortSignal.timeout(90_000),
+          signal: signal
+            ? AbortSignal.any([signal, AbortSignal.timeout(90_000)])
+            : AbortSignal.timeout(90_000),
         });
         const raw = await response.text();
         if (response.ok) {
           return { body: raw ? JSON.parse(raw) : null, headers: response.headers };
         }
-        const failure = new HttpFailure(method, path, response.status, raw);
+        const failure = new HttpFailure(method, path, response.status, raw, unknownSend);
         // A long grid can outlive a web session: sign in again once.
         if (response.status === 401 && "email" in this.auth && !signedInAgain) {
           signedInAgain = true;
@@ -141,15 +184,23 @@ export class OpengeniApi {
         }
         // POSTs here are idempotent (create keys, approval ids), so they retry too.
         if (response.status === 429 || response.status >= 500) {
+          if (response.status >= 500) unknownSend = true;
           lastError = failure;
-          await sleep(Math.min(30_000, 2_000 * 2 ** attempt));
+          await sleep(Math.min(30_000, 2_000 * 2 ** attempt), signal);
           continue;
         }
         throw failure;
       } catch (error) {
-        if (error instanceof HttpFailure) throw error;
+        if (error instanceof HttpFailure) {
+          // A failed sign-in refresh is not an answer to the request: keep
+          // whether an earlier send of it had an unknown outcome.
+          if (!unknownSend || error.afterUnknownSend) throw error;
+          throw new HttpFailure(error.method, error.path, error.status, error.body, true);
+        }
+        signal?.throwIfAborted();
+        unknownSend = true;
         lastError = error;
-        await sleep(Math.min(30_000, 2_000 * 2 ** attempt));
+        await sleep(Math.min(30_000, 2_000 * 2 ** attempt), signal);
       }
     }
     throw lastError instanceof Error ? lastError : new Error(String(lastError));
