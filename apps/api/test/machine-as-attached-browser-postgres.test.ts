@@ -166,25 +166,23 @@ async function open(target: Workspace, subjectId: string, deviceId: string) {
 
 const notABrowser = (name: string) =>
   `This deviceId is the connected machine "${name}", not an attached browser. `;
-const managedInstead = (sandboxId: string) =>
-  `To open a managed browser on that machine, use placement kind connected_machine with sandboxId ${sandboxId}; this chat then runs there too. `;
 const noneConnected =
-  "No attached browser you can use is connected right now. Leave out deviceId to get the steps for connecting one.";
+  "No attached browser you can use is connected right now. Leave out deviceId to show the person how to connect one.";
 
 test("a machine's id given as a deviceId names the machine and the browsers to use", async () => {
   const target = await workspace();
   const laptop = await machine(target, { name: "Laptop", scope: "user", profiles: ["Work"] });
   const server = await machine(target, { name: "Server", scope: "workspace", profiles: [] });
-  const browser = `"Chrome" ("Work") on "Laptop", deviceId ${laptop.deviceIds[0]}`;
+  const browser = `"Chrome" (Work) on "Laptop", deviceId ${laptop.deviceIds[0]}`;
   const laptopAnswer = {
     status: 404,
-    text: `${notABrowser("Laptop")}${managedInstead(laptop.sandboxId)}Attached browsers you can use: ${browser}.`,
+    text: `${notABrowser("Laptop")}Attached browsers you can use: ${browser}.`,
   };
   expect(await open(target, target.owner, laptop.sandboxId)).toEqual(laptopAnswer);
   expect(await open(target, target.owner, laptop.enrollmentId)).toEqual(laptopAnswer);
   expect(await open(target, target.owner, server.sandboxId)).toEqual({
     status: 404,
-    text: `${notABrowser("Server")}${managedInstead(server.sandboxId)}Attached browsers you can use: ${browser}.`,
+    text: `${notABrowser("Server")}Attached browsers you can use: ${browser}.`,
   });
   // The machine's own browser comes first, and the two are named whole.
   const desktop = await machine(target, { name: "Desktop", scope: "user", profiles: ["Home"] });
@@ -209,7 +207,6 @@ test("the answer never cuts off an id, however many browsers and however long th
     const own = await machine(target, { name, scope: "user", profiles, browser });
     const { text } = await open(target, target.owner, own.sandboxId);
     expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(512);
-    expect(text).toContain(`with sandboxId ${own.sandboxId}; `);
     const named = [...text.matchAll(/, deviceId ([^\s;.]+)/gu)].map((match) => match[1]!);
     expect(named.length).toBeGreaterThan(0);
     for (const id of named) expect(own.deviceIds).toContain(id);

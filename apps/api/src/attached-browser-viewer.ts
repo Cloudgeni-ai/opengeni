@@ -56,16 +56,15 @@ export async function attachedBrowserViewer(
 
 const utf8Bytes = (text: string) => new TextEncoder().encode(text).byteLength;
 
-/** A name people wrote, in quotation marks and short enough that an id after
- * it is never cut off. */
+/** A name people wrote, short enough that an id after it is never cut off. */
 function shortName(name: string, maxBytes: number): string {
-  if (utf8Bytes(name) <= maxBytes) return `"${name}"`;
+  if (utf8Bytes(name) <= maxBytes) return name;
   let kept = "";
   for (const character of name) {
     if (utf8Bytes(kept + character) > maxBytes - utf8Bytes("…")) break;
     kept += character;
   }
-  return `"${kept}…"`;
+  return `${kept}…`;
 }
 
 /** The refusal for a connected machine's id given as a `deviceId`: names the
@@ -75,7 +74,7 @@ export function machineAsAttachedBrowserMessage(
   machine: { sandboxId: string; machineName: string },
   inventory: AttachedBrowserDeviceListResponse,
 ): string {
-  const wrongId = `This deviceId is the connected machine ${shortName(machine.machineName, 60)}, not an attached browser.`;
+  const wrongId = `This deviceId is the connected machine "${shortName(machine.machineName, 60)}", not an attached browser.`;
   const bridges = new Map(inventory.bridges.map((bridge) => [bridge.enrollmentId, bridge]));
   const onMachine = (device: { enrollmentId: string }) =>
     bridges.get(device.enrollmentId)?.sandboxId === machine.sandboxId;
@@ -83,18 +82,17 @@ export function machineAsAttachedBrowserMessage(
     .filter((device) => device.state === "connected" && device.capabilities.debuggerAttachment)
     .sort((left, right) => Number(onMachine(right)) - Number(onMachine(left)));
   if (usable.length === 0)
-    return `${wrongId} No attached browser you can use is connected right now. Leave out deviceId to get the steps for connecting one.`;
+    return `${wrongId} No attached browser you can use is connected right now. Leave out deviceId to show the person how to connect one.`;
   const named = usable.map((device) => {
     const label =
       device.profileLabel && device.profileLabel !== device.name
         ? ` (${shortName(device.profileLabel, 40)})`
         : "";
     const on = bridges.get(device.enrollmentId)?.machineName;
-    return `${shortName(device.name, 40)}${label}${on ? ` on ${shortName(on, 40)}` : ""}, deviceId ${device.id}`;
+    return `"${shortName(device.name, 40)}"${label}${on ? ` on "${shortName(on, 40)}"` : ""}, deviceId ${device.id}`;
   });
   const message = (count: number) =>
-    `${wrongId} To open a managed browser on that machine, use placement kind connected_machine with sandboxId ${machine.sandboxId}; this chat then runs there too. ` +
-    `Attached browsers you can use: ${named.slice(0, count).join("; ")}${count < named.length ? `; and ${named.length - count} more` : ""}.`;
+    `${wrongId} Attached browsers you can use: ${named.slice(0, count).join("; ")}${count < named.length ? `; and ${named.length - count} more` : ""}.`;
   let count = named.length;
   while (count > 1 && utf8Bytes(message(count)) > API_PUBLIC_ERROR_MESSAGE_MAX_BYTES) count -= 1;
   return message(count);
