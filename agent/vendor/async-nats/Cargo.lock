@@ -127,6 +127,7 @@ dependencies = [
  "tracing-subscriber",
  "tryhard",
  "url",
+ "webpki-roots 1.0.11",
 ]
 
 [[package]]
