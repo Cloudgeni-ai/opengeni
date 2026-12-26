@@ -53,8 +53,11 @@ export type StandingApproval = {
   description: string;
   /** Whether this action's card offers it. */
   offered: (approval: PendingApproval) => boolean;
-  /** Approve the action and make the change; throw when either doesn't get through. */
-  onApprove: (approval: PendingApproval) => Promise<void>;
+  /**
+   * Approve the action and make the change; throw when either doesn't get
+   * through, and resolve `false` when the person chose not to go on after all.
+   */
+  onApprove: (approval: PendingApproval) => Promise<void | false>;
 };
 
 /** The approvals carried by one `session.requiresAction` payload. */

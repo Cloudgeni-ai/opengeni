@@ -507,6 +507,14 @@ describe("app actions in a chat", () => {
     }
     expect(await continuation(org.owner)).toEqual({ ...theirs, canConfirm: true });
 
+    // Nobody is asked in a session set to work without a person.
+    await shared!.admin`
+      update sessions set unattended_setting = 'unattended' where id = ${others.sessionId}`;
+    expect(await resolveSessionAppActionAuthority(db, others)).toEqual({
+      ...theirs,
+      canConfirm: false,
+    });
+
     // Access everywhere counts first while the chat has both.
     await give(own.sessionId, "everywhere");
     expect(await resolveSessionAppActionAuthority(db, own)).toMatchObject({ kind: "full_access" });

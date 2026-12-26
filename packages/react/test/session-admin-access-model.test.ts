@@ -2,8 +2,13 @@ import { describe, expect, test } from "bun:test";
 import {
   ADMIN_ACCESS_DURATIONS,
   adminAccessDurationHours,
+  accessEndedEffect,
+  accessEndedText,
+  activeSessionAccess,
   adminAccessGrantedByText,
   endsText,
+  sessionAccessConcerns,
+  workspaceAccessApproval,
 } from "../src/session-admin-access-model";
 
 describe("session full access model", () => {
@@ -41,5 +46,73 @@ describe("session full access model", () => {
     expect(adminAccessGrantedByText({ ...base, grantedBy: null } as never)).toContain(
       "the person who gave it access",
     );
+  });
+
+  const off = { active: false, grantedBy: null, grantedAt: null, expiresAt: null };
+  const state = (values: object = {}) =>
+    ({
+      ...off,
+      allowed: true,
+      canGrant: true,
+      canRevoke: false,
+      workspaceAccess: off,
+      ended: null,
+      ...values,
+    }) as never;
+  const here = {
+    workspaceAccess: { ...off, active: true, grantedBy: { subjectId: "u", name: "Ada" } },
+  };
+
+  test("access in the workspace never reads as access everywhere", () => {
+    expect(activeSessionAccess(state())).toBeNull();
+    expect(activeSessionAccess(state(here))).toMatchObject({ reach: "workspace" });
+    expect(activeSessionAccess(state({ ...here, active: true }))).toMatchObject({
+      reach: "everywhere",
+    });
+    const text = adminAccessGrantedByText(state(here));
+    expect(text).toContain("in this workspace without asking, as Ada");
+    expect(text).toContain("still asks before it gives anyone more access, handles a secret");
+  });
+
+  test("says when it ended, and what happens now", () => {
+    const now = new Date(2026, 9, 25, 10, 0);
+    const ended = (reach: string, ...at: [number, number, number, number, number]) =>
+      ({ reach, endedAt: new Date(...at).toISOString() }) as never;
+    expect(accessEndedText(ended("everywhere", 2026, 9, 25, 9, 39), now)).toStartWith(
+      "Full access ended at ",
+    );
+    expect(accessEndedText(ended("workspace", 2026, 9, 24, 9, 39), now)).toStartWith(
+      "Full access in this workspace ended yesterday at ",
+    );
+    expect(accessEndedEffect(state())).toContain("now asks you before each change");
+    expect(accessEndedEffect(state(here))).toContain("still has full access in this workspace");
+    // Someone who can't give it still sees that theirs ended.
+    const seen = { canGrant: false, ended: ended("everywhere", 2026, 9, 25, 9, 39) };
+    expect(sessionAccessConcerns(state(seen))).toBe(true);
+    expect(sessionAccessConcerns(state({ canGrant: false }))).toBe(false);
+  });
+
+  test("the card's second yes: only where it covers the change and the person may give it", async () => {
+    const order: string[] = [];
+    const offer = (value: never, give = async () => void order.push("give")) =>
+      workspaceAccessApproval(value, give, async () => void order.push("approve"), "the menu");
+    const covered = { id: "1", name: "x", raw: { coveredByWorkspaceAccess: true } } as never;
+    const standing = offer(state())!;
+    expect(standing.offered(covered)).toBe(true);
+    expect(standing.offered({ id: "2", name: "x", raw: {} } as never)).toBe(false);
+    expect(standing.offered({ id: "2", name: "x" } as never)).toBe(false);
+    await standing.onApprove(covered);
+    expect(order).toEqual(["give", "approve"]);
+    // Refused access allows nothing.
+    order.length = 0;
+    const refused = offer(state(), () => Promise.reject(new Error("no")))!;
+    await expect(refused.onApprove(covered)).rejects.toThrow("no");
+    expect(order).toEqual([]);
+    // Already on, not theirs to give, or a server without it.
+    expect(offer(state(here))).toBeUndefined();
+    expect(offer(state({ active: true }))).toBeUndefined();
+    expect(offer(state({ canGrant: false }))).toBeUndefined();
+    expect(offer(state({ workspaceAccess: undefined }))).toBeUndefined();
+    expect(offer(null as never)).toBeUndefined();
   });
 });

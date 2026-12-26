@@ -10,6 +10,8 @@ import { prefixedMcpToolName } from "@opengeni/runtime";
 import { SEEDANCE_2_5_MODEL_ID } from "@opengeni/contracts";
 import { testSettings } from "@opengeni/testing/settings";
 
+const APP_ACTION = prefixedMcpToolName("opengeni", "admin_action_call");
+
 function recording() {
   const seen: { stage: string; call: ConnectorActionToolCall }[] = [];
   const policy: ConnectorActionPolicyHooks = {
@@ -553,7 +555,12 @@ test("values a card already read from the server's records aren't replaced by an
 
 /** A chat with full access in workspace "ws-1" only. */
 function inWorkspace(
-  options: { canConfirm?: boolean; interactive?: () => Promise<boolean>; targets?: object } = {},
+  options: {
+    canConfirm?: boolean;
+    interactive?: () => Promise<boolean>;
+    targets?: object;
+    holds?: () => Promise<boolean>;
+  } = {},
 ) {
   const { seen, policy } = recording();
   const cards = new Map();
@@ -571,6 +578,7 @@ function inWorkspace(
     },
     interactive: options.interactive ?? (async () => true),
     targets: async () => (options.targets ?? {}) as never,
+    ...(options.holds ? { holds: options.holds } : {}),
     cards,
   });
   return { seen, hooks, cards, checks: () => checks };
@@ -596,10 +604,24 @@ test("full access in the workspace: what stays there runs without a card, the re
     [true, { id: "grantSessionAdminAccess", pathParameters: { sessionId: "chat-1" } }],
     [true, { id: "grantSessionWorkspaceAccess", pathParameters: { sessionId: "chat-2" } }],
   ] as const) {
-    const { seen, hooks } = inWorkspace();
+    const { seen, hooks } = inWorkspace({ holds: async () => true });
     await hooks.prepare(appCall("call-1", args));
     expect([args.id, seen[0]!.call.defaultDecision]).toEqual([args.id, asks ? "ask" : "allow"]);
     expect(seen[0]!.call.approvalMode).toBe(asks ? "session_mcp" : undefined);
+  }
+});
+
+test("full access in the workspace: a record asks unless it is the workspace's own", async () => {
+  const change = { id: "updateRig", pathParameters: { rigId: "rig-1" }, body: { name: "x" } };
+  for (const [decision, holds] of [
+    ["allow", async () => true],
+    ["ask", async () => false],
+    ["ask", () => Promise.reject(new Error("down"))],
+    ["ask", undefined],
+  ] as const) {
+    const { seen, hooks } = inWorkspace(holds ? { holds } : {});
+    await hooks.prepare(appCall("call-1", change));
+    expect(seen[0]!.call.defaultDecision).toBe(decision);
   }
 });
 
@@ -676,4 +698,47 @@ test("values read for another card never ask on their own", async () => {
   const read = { id: "getSession", pathParameters: { workspaceId: "ws-2", sessionId: "chat-9" } };
   await hooks.prepare(appCall("call-1:current-values", read));
   expect(seen[0]!.call.defaultDecision).toBe("allow");
+});
+
+test("a card says that full access here would let the change run, and only then", async () => {
+  const card = async (
+    args: unknown,
+    options: { holds?: () => Promise<boolean>; newChatsGetAccess?: () => Promise<boolean> } = {},
+  ) => {
+    const { seen, policy } = recording();
+    const cards = new Map();
+    const chat = { workspaceId: "ws-1", sessionId: "chat-1", cards };
+    const hooks = withAppActionConfirmation(policy, {
+      ...chat,
+      authority: async () => ({ kind: "confirm", subjectId: "user:anna" }),
+      ...options,
+    });
+    await hooks.prepare(appCall("call-1", args));
+    expect(seen[0]!.call.defaultDecision).toBe("ask");
+    const approval = withAppActionApprovalTitle(
+      { id: "call-1", name: APP_ACTION, arguments: args },
+      chat,
+    ) as { coveredByWorkspaceAccess?: true };
+    return { covered: approval.coveredByWorkspaceAccess, facts: cards.get("call-1").targetFacts };
+  };
+  const newChat = { id: "createSession", body: { initialMessage: "Hello" } };
+  const yes = async () => true;
+  expect((await card(newChat, { holds: yes })).covered).toBe(true);
+  // More than this chat has, unknown, or further than the workspace.
+  expect((await card(newChat, { holds: async () => false })).covered).toBeUndefined();
+  expect((await card(newChat)).covered).toBeUndefined();
+  expect((await card(invite, { holds: yes })).covered).toBeUndefined();
+  expect(
+    (await card({ ...newChat, pathParameters: { workspaceId: "ws-2" } }, { holds: yes })).covered,
+  ).toBeUndefined();
+  expect(
+    (await card({ id: "addWorkspaceMember", body: {} }, { holds: yes })).covered,
+  ).toBeUndefined();
+
+  // A chat that starts with the person's choice for new chats says so.
+  const says = { label: "Access", value: "The new chat gets full access in its workspace." };
+  expect((await card(newChat, { newChatsGetAccess: yes })).facts).toContainEqual(says);
+  expect((await card(newChat, { newChatsGetAccess: async () => false })).facts).not.toContainEqual(
+    says,
+  );
 });

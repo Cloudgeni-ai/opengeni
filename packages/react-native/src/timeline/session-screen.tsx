@@ -167,6 +167,8 @@ export interface NativeSessionScreenProps extends Omit<
    * shows). See `ApprovalStrip`'s `allowApproveAll`.
    */
   allowApproveAll?: ApprovalStripProps["allowApproveAll"];
+  /** See `ApprovalStrip`'s `standingApproval`. */
+  standingApproval?: ApprovalStripProps["standingApproval"];
   /** Reads the commands panel (the full client; omit to hide command details). */
   client?: ChatClient<OpenGeniClient> | undefined;
   /**
@@ -226,6 +228,7 @@ export function NativeSessionScreen({
   loadReview,
   showArgumentsWhileLoading,
   allowApproveAll,
+  standingApproval,
   client,
   inChatConnect,
   models,
@@ -270,6 +273,7 @@ export function NativeSessionScreen({
                 loadReview={loadReview}
                 showArgumentsWhileLoading={showArgumentsWhileLoading}
                 allowApproveAll={allowApproveAll}
+                standingApproval={standingApproval}
                 client={client}
                 inChatConnect={inChatConnect}
                 models={models}
@@ -342,6 +346,7 @@ function SessionScreenBody({
   loadReview,
   showArgumentsWhileLoading,
   allowApproveAll,
+  standingApproval,
   client,
   inChatConnect,
   models,
@@ -805,6 +810,7 @@ function SessionScreenBody({
                   loadReview={approvalReviews}
                   showArgumentsWhileLoading={showArgumentsWhileLoading}
                   allowApproveAll={allowApproveAll}
+                  standingApproval={standingApproval}
                   onAllowAccess={allowsAccess ? allowAccess : undefined}
                   onApproveEdited={async (id, edits) => {
                     const given = await control.approve(id, undefined, undefined, {

@@ -3,6 +3,7 @@ import {
   type AccessGrant,
   type Permission,
 } from "@opengeni/contracts";
+import { WORKSPACE_ACCESS_WITHHOLDS } from "@opengeni/contracts/app-action-workspace-access";
 import { permissionSetCovers } from "@opengeni/contracts/personal-integration-setup";
 
 import type { AccessGrantAuthorization } from "./access";
@@ -14,7 +15,11 @@ import {
   workspaceExternalPersonProofs,
 } from "./access/delegated-human";
 
-const FULL_ACCESS: readonly Permission[] = organizationAccessPresetPermissions("full");
+// Everything but what only the organization can give, which full access in a
+// workspace asks for too.
+const EVERYTHING_HERE: readonly Permission[] = organizationAccessPresetPermissions("full").filter(
+  (permission) => !WORKSPACE_ACCESS_WITHHOLDS.includes(permission),
+);
 
 /**
  * The person whose choice for new sessions (see applySessionAccessDefault)
@@ -22,8 +27,9 @@ const FULL_ACCESS: readonly Permission[] = organizationAccessPresetPermissions("
  * session more than the request could do there itself:
  *
  * - the person, signed in to the app;
- * - their own agent when it has everything they can do in this workspace, or
- *   when they allowed this very change in their chat.
+ * - their own agent when it has everything they can do in this workspace, as a
+ *   chat with full access here has, or when they allowed this very change in
+ *   their chat.
  *
  * An agent or personal key with less, an embed, a chat integration and a
  * child session start one that asks.
@@ -52,7 +58,7 @@ export function sessionAccessDefaultPerson(
   if (!agent || workspaceExternalPersonProofs.has(agent)) return null;
   if (inChatPersonProofs.has(agent)) return grant.subjectId;
   return organizationWorkspaceInScope(agent.workspaceScope, grant.workspaceId) &&
-    FULL_ACCESS.every((permission) => permissionSetCovers(agent.permissions, permission))
+    EVERYTHING_HERE.every((permission) => permissionSetCovers(agent.permissions, permission))
     ? grant.subjectId
     : null;
 }

@@ -317,6 +317,7 @@ test("words begun on an approval stand where its buttons were, until sent or thr
   await write("Ask for three months.");
   await press("Send");
   await until(() => heading() === MERGE);
+  expect(page().textContent).toContain("You: Declined. Ask for three months.");
   await until(() => chatAnswers.length === 1);
   expect(chatAnswers[0]).toMatchObject({ decision: "reject", message: "Ask for three months." });
 });

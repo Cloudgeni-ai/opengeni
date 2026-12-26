@@ -1,22 +1,36 @@
 import {
+  activeSessionAccess,
   adminAccessDurationHours,
+  sessionAccessConcerns,
   type AdminAccessDuration,
+  type SessionAccessReach,
 } from "@opengeni/react/session-admin-access-model";
 import type { ChatClient } from "@opengeni/sdk";
 import type { OpenGeniClient, SessionAdminAccess } from "@opengeni/sdk";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 /**
  * Full access for one session (named "admin access" in the API), as the web
- * header offers it: whether it is on, until when, and giving or ending it.
- * Null while loading, on servers without it, and for people who can neither
- * see it on nor give it.
+ * header offers it: whether it is on, how far it reaches, until when, that it
+ * just ended, and giving or ending it. Null while loading, on servers without
+ * it, and for people with nothing to see or do about it.
  */
 export type SessionFullAccess = {
   state: SessionAdminAccess;
-  grant: (duration: AdminAccessDuration) => Promise<boolean>;
+  /** Rejects when it wasn't given. */
+  give: (reach: SessionAccessReach, duration: AdminAccessDuration) => Promise<void>;
+  /** The same, telling whether it was. */
+  grant: (reach: SessionAccessReach, duration: AdminAccessDuration) => Promise<boolean>;
   revoke: () => Promise<boolean>;
+  /** Stop saying that access ended. */
+  dismissEnded: () => Promise<boolean>;
 };
+
+const succeeded = (done: Promise<void>): Promise<boolean> =>
+  done.then(
+    () => true,
+    () => false,
+  );
 
 export function useSessionFullAccess(
   client: ChatClient<OpenGeniClient>,
@@ -26,6 +40,9 @@ export function useSessionFullAccess(
   const [state, setState] = useState<SessionAdminAccess | null>(null);
   const [reloads, setReloads] = useState(0);
   const busy = useRef(false);
+  // The chat on screen: a late answer for another one is dropped.
+  const shown = useRef("");
+  shown.current = `${workspaceId}/${sessionId}`;
   useEffect(() => {
     setState(null);
   }, [sessionId, workspaceId]);
@@ -43,8 +60,8 @@ export function useSessionFullAccess(
     };
   }, [client, reloads, sessionId, workspaceId]);
 
-  // When the time limit is reached, read it again so the badge goes away.
-  const expiresAt = state?.active ? state.expiresAt : null;
+  // When a time limit is reached, read it again: the badge goes away and the chat says so.
+  const expiresAt = state ? (activeSessionAccess(state)?.expiresAt ?? null) : null;
   useEffect(() => {
     if (!expiresAt) return;
     const delay = Date.parse(expiresAt) - Date.now();
@@ -56,40 +73,43 @@ export function useSessionFullAccess(
     return () => clearTimeout(timer);
   }, [expiresAt]);
 
-  const grant = useCallback(
-    async (duration: AdminAccessDuration) => {
-      if (busy.current) return false;
+  const change = useCallback(
+    async (send: () => Promise<SessionAdminAccess>) => {
+      if (busy.current) throw new Error("Another change is on its way. Try again in a moment.");
       busy.current = true;
+      const chat = `${workspaceId}/${sessionId}`;
       try {
-        setState(
-          await client.grantSessionAdminAccess(workspaceId, sessionId, {
-            durationHours: adminAccessDurationHours(duration),
-          }),
-        );
-        return true;
-      } catch {
-        return false;
+        const value = await send();
+        if (shown.current === chat) setState(value);
       } finally {
         busy.current = false;
       }
     },
-    [client, sessionId, workspaceId],
+    [sessionId, workspaceId],
   );
 
-  const revoke = useCallback(async () => {
-    if (busy.current) return false;
-    busy.current = true;
-    try {
-      setState(await client.revokeSessionAdminAccess(workspaceId, sessionId));
-      return true;
-    } catch {
-      return false;
-    } finally {
-      busy.current = false;
-    }
-  }, [client, sessionId, workspaceId]);
-
-  if (!state) return null;
-  if (!state.active && !state.canGrant) return null;
-  return { state, grant, revoke };
+  return useMemo(() => {
+    if (!state || !sessionAccessConcerns(state)) return null;
+    const give = async (reach: SessionAccessReach, duration: AdminAccessDuration) => {
+      const input = { durationHours: adminAccessDurationHours(duration) };
+      await change(async () =>
+        reach === "workspace"
+          ? await client.grantSessionWorkspaceAccess(workspaceId, sessionId, input)
+          : await client.grantSessionAdminAccess(workspaceId, sessionId, input),
+      );
+    };
+    const end = async (endedOnly: boolean) =>
+      await succeeded(
+        change(
+          async () => await client.revokeSessionAdminAccess(workspaceId, sessionId, { endedOnly }),
+        ),
+      );
+    return {
+      state,
+      give,
+      grant: async (reach, duration) => await succeeded(give(reach, duration)),
+      revoke: async () => await end(false),
+      dismissEnded: async () => await end(true),
+    };
+  }, [change, client, sessionId, state, workspaceId]);
 }

@@ -132,6 +132,7 @@ import { z } from "zod";
 import { withAccessGrantSessionRlsContext } from "../access-grant-rls";
 import { agentCloudIdentitiesForSave, agentCloudIdentityChoices } from "../agent-cloud-identities";
 import { agentRepositoriesForSave, workspaceRepositoryCatalog } from "../agent-repositories";
+import { requireAgentEveryWorkspace } from "../http/acting-person";
 import { ApiHttpError } from "../http/api-error";
 import { personLabel } from "../mcp/notification-tools";
 import { parseRequestJson, readRequestJson } from "../http/request-body";
@@ -410,6 +411,14 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   function requireEditable(context: RequestContext, agent: AgentRecord): void {
     if (!agentEditableBy(context.viewer, agent)) throw forbidden(EDIT_REFUSED);
+  }
+
+  /**
+   * An agent or key limited to some workspaces changes no agent that the whole
+   * organization uses, as on the organization's own page of agents.
+   */
+  function requireReachOf(c: Context, agent: AgentRecord): void {
+    if (agent.organizationAccess) requireAgentEveryWorkspace(c, "An agent for the organization");
   }
 
   /** Who can use or edit it, and deleting it: its creator or an admin. */
@@ -1320,6 +1329,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     const context = await requestContext(c, "sessions:create");
     const current = await requireVisibleAgent(c, context);
     requireEditable(context, current);
+    requireReachOf(c, current);
     const request = await parseRequestJson(c, UpdateAgentRequest);
     const { grant, viewer, home } = context;
     const access = agentVisibilityRecord(request.visibility ?? agentVisibilityValue(current));
@@ -1472,6 +1482,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     const context = await requestContext(c, "sessions:create");
     const agent = await requireVisibleAgent(c, context);
     requireManageable(context, agent);
+    requireReachOf(c, agent);
     const deleted = await deleteAgent(db, context.home, agent.id, (locked) =>
       agentManageableBy(context.viewer, locked),
     ).catch((error: unknown) => {

@@ -65,6 +65,7 @@ import {
   resolveInitiatingHuman,
   getSessionAccessDefault,
   resolveSessionAppActionAuthority,
+  workspaceAccessCheckHolds,
   sessionRepositoryRemoved,
   settleSessionFirstRequestToolsRevision,
   subscriptionCoreCodexAppsRequestAuth,
@@ -780,6 +781,18 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
       newChatsGetAccess: async (whose) =>
         (await getSessionAccessDefault(db, { accountId: input.accountId, ...whose }))
           .workspaceAccess,
+      // The API reads the same before it runs the call.
+      holds: async (check, reader) =>
+        await workspaceAccessCheckHolds(
+          db,
+          {
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            subjectId: reader.subjectId,
+            sessionId: input.sessionId,
+          },
+          check,
+        ),
       // Names what a confirmed change touches, read as the person it asks.
       targets: async (args, reader) =>
         await resolveAppActionTargets(

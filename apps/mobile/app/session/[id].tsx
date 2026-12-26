@@ -11,10 +11,10 @@ import {
 } from "@/chat-header";
 import { sessionDisplayTitle } from "@opengeni/react/session-list-model";
 import {
-  ADMIN_ACCESS_DURATIONS,
+  activeSessionAccess,
   ADMIN_ACCESS_GRANT_DESCRIPTION,
-  endsText,
-  type AdminAccessDuration,
+  WORKSPACE_ACCESS_GRANT_DESCRIPTION,
+  workspaceAccessApproval,
 } from "@opengeni/react/session-admin-access-model";
 import { useUnavailableModelReplacement } from "@opengeni/react-native";
 import {
@@ -72,7 +72,13 @@ import { useWorkspaceModelCatalog } from "@/model-catalog";
 import { readPendingPrompt, forgetPendingPrompt } from "@/pending-prompt";
 import { ComposerPlusMenu } from "@/new-session-options";
 import { SubscriptionAccountRow } from "@/subscription-account-row";
-import { useSessionFullAccess, type SessionFullAccess } from "@/session-full-access";
+import { SessionAccessEndedNotice } from "@/session-access-ended-notice";
+import { useSessionFullAccess } from "@/session-full-access";
+import {
+  FULL_ACCESS_REVOKE_ACTION,
+  fullAccessGrantOf,
+  fullAccessMenuAction,
+} from "@/session-full-access-menu";
 import { AppThemeProvider } from "@/theme";
 import { useComposerVoice } from "@/voice";
 import { openLinkFromApp } from "@/app-link-registry";
@@ -94,58 +100,6 @@ const OPEN_ON_WEB_ACTION = "opengeni.open-on-web";
 const COPY_LINK_ACTION = "opengeni.copy-link";
 /** The session menu item that mutes or unmutes this session's replies for the person. */
 const MUTE_REPLIES_ACTION = "opengeni.mute-replies";
-/** Session menu items for full access: a time limit to give it for, or turning it off. */
-const FULL_ACCESS_ACTION = "opengeni.full-access";
-const FULL_ACCESS_GRANT_PREFIX = "opengeni.full-access.grant:";
-const FULL_ACCESS_REVOKE_ACTION = "opengeni.full-access.revoke";
-
-/** The session menu's full access entry, as the web header's shield and ⋯ menu offer it. */
-function fullAccessMenuAction(access: SessionFullAccess | null): MenuAction[] {
-  if (!access) return [];
-  const durations = ADMIN_ACCESS_DURATIONS.map((each) => ({
-    id: `${FULL_ACCESS_GRANT_PREFIX}${each.value}`,
-    title: each.label,
-  }));
-  const { state } = access;
-  if (!state.active) {
-    return state.canGrant
-      ? [
-          {
-            id: FULL_ACCESS_ACTION,
-            title: "Give full access",
-            image: "checkmark.shield" as MenuAction["image"],
-            subactions: durations,
-          },
-        ]
-      : [];
-  }
-  const subactions: MenuAction[] = [
-    ...(state.canGrant
-      ? [{ id: `${FULL_ACCESS_ACTION}.change`, title: "Change time limit", subactions: durations }]
-      : []),
-    ...(state.canRevoke
-      ? [
-          {
-            id: FULL_ACCESS_REVOKE_ACTION,
-            title: "Turn off full access",
-            image: "xmark.shield" as MenuAction["image"],
-            attributes: { destructive: true },
-          },
-        ]
-      : []),
-  ];
-  return subactions.length > 0
-    ? [
-        {
-          id: FULL_ACCESS_ACTION,
-          title: `Full access · ${endsText(state.expiresAt)}`,
-          image: "checkmark.shield.fill" as MenuAction["image"],
-          subactions,
-        },
-      ]
-    : [];
-}
-
 /** Interactive answers remember picks and what was sent across app launches. */
 const answerStore: InteractiveAnswerStore = {
   get: (key) => AsyncStorage.getItem(key),
@@ -449,7 +403,10 @@ function LiveSession(props: {
     session ? session.parentSessionId === null : false,
   );
   const fullAccess = useSessionFullAccess(props.client, props.workspaceId, props.sessionId);
-  const fullAccessOn = fullAccess?.state.active === true;
+  const fullAccessReach = fullAccess
+    ? (activeSessionAccess(fullAccess.state)?.reach ?? null)
+    : null;
+  const fullAccessOn = fullAccessReach === "workspace" ? "workspace" : fullAccessReach !== null;
   const onFullAccessAction = useCallback(
     (event: string) => {
       if (!fullAccess) return;
@@ -461,33 +418,34 @@ function LiveSession(props: {
         void fullAccess.revoke().then((ok) => done(ok, "Couldn't turn off full access"));
         return;
       }
-      const duration = event.slice(FULL_ACCESS_GRANT_PREFIX.length) as AdminAccessDuration;
+      const chosen = fullAccessGrantOf(event);
+      if (!chosen) return;
+      const { reach, duration } = chosen;
+      const changesTime = fullAccessReach === reach;
       const give = () =>
         void fullAccess
-          .grant(duration)
+          .grant(reach, duration)
           .then((ok) =>
-            done(
-              ok,
-              fullAccess.state.active
-                ? "Couldn't change the time limit"
-                : "Couldn't give full access",
-            ),
+            done(ok, changesTime ? "Couldn't change the time limit" : "Couldn't give full access"),
           );
-      // Changing the time limit needs no second confirmation; turning it on does.
-      if (fullAccess.state.active) {
+      // Changing the time limit, or giving less, needs no second confirmation.
+      if (changesTime || fullAccessReach === "everywhere") {
         give();
         return;
       }
+      const inWorkspace = reach === "workspace";
       Alert.alert(
-        "Give this session your full access?",
-        `${ADMIN_ACCESS_GRANT_DESCRIPTION} You can turn it off at any time from this menu.`,
+        inWorkspace
+          ? "Give this session full access in this workspace?"
+          : "Give this session your full access?",
+        `${inWorkspace ? WORKSPACE_ACCESS_GRANT_DESCRIPTION : ADMIN_ACCESS_GRANT_DESCRIPTION} You can turn it off at any time from this chat's menu.`,
         [
           { text: "Cancel", style: "cancel" },
           { text: "Give full access", onPress: give },
         ],
       );
     },
-    [fullAccess],
+    [fullAccess, fullAccessReach],
   );
   const headerTitle = useCallback(
     () => (
@@ -595,7 +553,7 @@ function LiveSession(props: {
                           },
                         ]
                       : []),
-                    ...fullAccessMenuAction(fullAccess),
+                    ...fullAccessMenuAction(fullAccess?.state),
                     ...actions.map((action) => ({
                       id: action.key,
                       title: action.label,
@@ -662,7 +620,7 @@ function LiveSession(props: {
                     }
                     if (
                       nativeEvent.event === FULL_ACCESS_REVOKE_ACTION ||
-                      nativeEvent.event.startsWith(FULL_ACCESS_GRANT_PREFIX)
+                      fullAccessGrantOf(nativeEvent.event)
                     ) {
                       void Haptics.selectionAsync();
                       onFullAccessAction(nativeEvent.event);
@@ -712,6 +670,23 @@ function LiveSession(props: {
       workspaceId,
     ],
   );
+  // The approval card's second yes, for a change that full access here would let run.
+  const approve = controller.control.approve;
+  const standingApproval = useMemo(
+    () =>
+      workspaceAccessApproval(
+        fullAccess?.state,
+        async () => {
+          await fullAccess?.give("workspace", "none");
+        },
+        async (approval) => {
+          const given = await approve(approval.id, undefined, undefined, { throwOnError: true });
+          return given === null ? false : undefined;
+        },
+        "this chat's menu",
+      ),
+    [approve, fullAccess],
+  );
   // Camera, photos and files, as the web composer's + offers them.
   const takePhoto = controller.attachments.takePhoto;
   const attachMenu = (
@@ -747,13 +722,29 @@ function LiveSession(props: {
         onCopy={(text) => void copyText(text)}
         onOpenSession={(sessionId) => router.push(`/session/${sessionId}`)}
         topBar={
-          parent ? (
-            <ParentChatLink
-              title={sessionDisplayTitle(parent)}
-              onPress={() => router.push(appSessionPath(parent.id, workspaceId, null))}
-            />
+          parent || fullAccess?.state.ended ? (
+            <>
+              {parent ? (
+                <ParentChatLink
+                  title={sessionDisplayTitle(parent)}
+                  onPress={() => router.push(appSessionPath(parent.id, workspaceId, null))}
+                />
+              ) : null}
+              {fullAccess ? (
+                <SessionAccessEndedNotice
+                  access={fullAccess}
+                  onAction={onFullAccessAction}
+                  onDismiss={() =>
+                    void fullAccess.dismissEnded().then((ok) => {
+                      if (!ok) Alert.alert("Couldn't dismiss this", "Try again in a moment.");
+                    })
+                  }
+                />
+              ) : null}
+            </>
           ) : undefined
         }
+        standingApproval={standingApproval}
         bottomInset={insets.bottom}
         inChatConnect={inChatConnect}
         computeLabel={computeLabel}

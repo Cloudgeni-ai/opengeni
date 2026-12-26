@@ -40,7 +40,9 @@ export function githubGatewayContinuationNote(
       const title = request.title ?? request.toolName;
       return request.status === "approved"
         ? `- Approved: ${title}. Run the same command again, unchanged, to do it.`
-        : `- Declined: ${title}. Do not retry it.`;
+        : request.declinedSaying
+          ? `- Declined: ${title}. Do not run the same command again. The person said: ${request.declinedSaying}`
+          : `- Declined: ${title}. Do not retry it.`;
     }),
   ].join("\n");
 }

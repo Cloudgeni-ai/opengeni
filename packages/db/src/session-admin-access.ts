@@ -1,4 +1,10 @@
-import { MAX_SESSION_ADMIN_ACCESS_HOURS, Permission } from "@opengeni/contracts";
+import {
+  MAX_SESSION_ADMIN_ACCESS_HOURS,
+  Permission,
+  resolveSessionUnattended,
+  sessionMetadataUnattended,
+  type SessionUnattendedSetting,
+} from "@opengeni/contracts";
 import { assertOrganizationAdministrationAuthority } from "./organization-administration-directory";
 import { and, desc, eq, gt, isNull, lte, or, sql } from "drizzle-orm";
 
@@ -534,6 +540,8 @@ type TurnCause = {
   initiatorKind: string;
   initiatorSubjectId: string;
   initiatingHumanSubjectId: string | null;
+  /** A schedule's run, or a session set to work without a person: nobody is asked there. */
+  nobodyAnswers: boolean;
   frozen: {
     subjectId: string;
     changes: string;
@@ -554,6 +562,11 @@ async function readTurnCause(
       initiatorKind: schema.sessionTurns.initiatorKind,
       initiatorSubjectId: schema.sessionTurns.initiatorSubjectId,
       initiatingHumanSubjectId: schema.sessionTurns.initiatingHumanSubjectId,
+      // As scheduledTurnMcpServerIds reads it (core).
+      scheduled: sql<boolean>`coalesce(jsonb_typeof(${schema.sessionTurns.metadata} -> 'scheduledEffectiveMcpServerIds') = 'array', false)`,
+      unattendedSetting: schema.sessions.unattendedSetting,
+      sessionMetadata: schema.sessions.metadata,
+      forkedFromSessionId: schema.sessions.forkedFromSessionId,
     })
     .from(schema.sessionTurns)
     .innerJoin(schema.sessions, eq(schema.sessions.id, schema.sessionTurns.sessionId))
@@ -580,7 +593,15 @@ async function readTurnCause(
       ),
     )
     .limit(1);
-  return { ...row, frozen: frozen ?? null };
+  const { scheduled, unattendedSetting, sessionMetadata, forkedFromSessionId, ...cause } = row;
+  const nobodyAnswers =
+    scheduled ||
+    resolveSessionUnattended({
+      setting: (unattendedSetting as SessionUnattendedSetting | null) ?? null,
+      createdUnattended: sessionMetadataUnattended(sessionMetadata),
+      forked: forkedFromSessionId !== null,
+    });
+  return { ...cause, nobodyAnswers, frozen: frozen ?? null };
 }
 
 /** A message a person sent themselves (not a schedule, goal, inbox or other continuation). */
@@ -802,8 +823,9 @@ export async function readTurnSenderAccess(
  *   too, but only what stays in the workspace (`workspaceAccessDecision` in the
  *   contracts) runs without asking; anything else needs their confirmation.
  *   `canConfirm` says whether they can give one: not when the organization
- *   turned confirmations off, nor for a message they sent from an embed that
- *   can't confirm changes.
+ *   turned confirmations off, in a schedule's run or a session set to work
+ *   without them, nor for a message they sent from an embed that can't confirm
+ *   changes.
  * - `confirm`: the person who sent this turn's message, in a session a person
  *   started, in an organization that allows in-chat actions, from where they
  *   can confirm (see {@link TurnAppActionGrant}). Reads run; each change runs
@@ -901,6 +923,7 @@ async function resolveTurnAppActionAuthority(
           subjectId: workspace.subjectId,
           canConfirm:
             allowance.chatActionsAllowed &&
+            !turn.nobodyAnswers &&
             (!sentByPerson(turn) || turn.frozen?.changes === "confirm"),
         } as const;
       }

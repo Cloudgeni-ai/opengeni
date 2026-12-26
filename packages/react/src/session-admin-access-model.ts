@@ -93,7 +93,7 @@ export function adminAccessGrantedByText(state: SessionAdminAccess): string {
 }
 
 const WORKSPACE_ACCESS_STILL_ASKS =
-  "gives anyone access, handles a secret or changes anything outside the workspace";
+  "gives anyone more access, handles a secret, spends credits, deletes the workspace or changes anything outside it";
 
 /** What giving full access means, shown before it is given. */
 export const ADMIN_ACCESS_GRANT_DESCRIPTION =
@@ -144,7 +144,7 @@ export function coveredByWorkspaceAccess(approval: PendingApproval): boolean {
 export function workspaceAccessApproval(
   state: SessionAdminAccess | null | undefined,
   give: () => Promise<void>,
-  approve: (approval: PendingApproval) => Promise<void>,
+  approve: (approval: PendingApproval) => Promise<void | false>,
   whereToTurnOff: string,
 ): StandingApproval | undefined {
   if (!state || !offersWorkspaceAccess(state) || activeSessionAccess(state)) return undefined;
@@ -155,7 +155,7 @@ export function workspaceAccessApproval(
     onApprove: async (approval) => {
       // Given first: when that is refused, nothing has been allowed either.
       await give();
-      await approve(approval);
+      return await approve(approval);
     },
   };
 }

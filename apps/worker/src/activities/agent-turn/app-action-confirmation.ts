@@ -14,6 +14,8 @@ import {
   otherWorkspaceToolCall,
   otherWorkspaceToolTarget,
   otherWorkspaceToolTitle,
+  settledWorkspaceAccess,
+  type WorkspaceAccessCheck,
   workspaceAccessCallDecision,
 } from "@opengeni/contracts/app-action-workspace-access";
 import type { Settings } from "@opengeni/config";
@@ -61,6 +63,8 @@ export type AppActionApprovalCard = {
   before?: ToolReviewBefore | undefined;
   /** What the computed fields read as after it (see ToolReviewContext.after). */
   after?: ToolReviewAfter | undefined;
+  /** Full access in the chat's workspace would have let the change run. */
+  coveredByWorkspaceAccess?: true | undefined;
 };
 
 /**
@@ -123,12 +127,9 @@ export function withAppActionApprovalTitle(
     },
     // Beside the display, which older clients parse strictly.
     ...(saved && saved.targetFacts.length > 0 ? { targetFacts: saved.targetFacts } : {}),
-    // The chat can offer full access in the workspace instead of asking again:
-    // only for a change that access covers. The API decides who may give it.
-    ...(appAction &&
-    workspaceAccessCallDecision(item.arguments ?? raw.arguments, chat.workspaceId)?.runs
-      ? { coveredByWorkspaceAccess: true }
-      : {}),
+    // The chat can offer full access in the workspace instead of asking again.
+    // The API decides who may give it.
+    ...(saved?.coveredByWorkspaceAccess ? { coveredByWorkspaceAccess: true } : {}),
   };
 }
 
@@ -163,6 +164,8 @@ export function withAppActionConfirmation(
     interactive?: () => Promise<boolean>;
     /** Whether chats this person starts in a workspace get full access in it. */
     newChatsGetAccess?: (whose: { workspaceId: string; subjectId: string }) => Promise<boolean>;
+    /** Whether what the call depends on is as full access here needs, read as that person. */
+    holds?: (check: WorkspaceAccessCheck, reader: AppActionReader) => Promise<boolean>;
     /** What the call's ids name, read as the person the chat acts for. */
     targets?: (args: unknown, reader: AppActionReader) => Promise<AppActionTargets>;
     /**
@@ -197,12 +200,30 @@ export function withAppActionConfirmation(
           appActionCallNeedsConfirmation(call.arguments) &&
           !appActionCallHandlesSecrets(call.arguments);
         // Current values read for another card never ask on their own.
+        const inWorkspace = elsewhere
+          ? null
+          : workspaceAccessCallDecision(call.arguments, chat.workspaceId);
         const beyondWorkspace =
           !call.approvalId.endsWith(CURRENT_VALUES_CHECK_SUFFIX) &&
-          (elsewhere !== null ||
-            workspaceAccessCallDecision(call.arguments, chat.workspaceId)?.runs === false);
+          (elsewhere !== null || inWorkspace?.runs === false);
         if (!everyChange && !beyondWorkspace) return null;
         const authority = await chat.authority();
+        const { subjectId } = authority;
+        // What it reaches may be there already; unknown asks. Asked about every
+        // change, the card says whether access here would have let this one run.
+        const covered =
+          (authority.kind === "workspace_access" ||
+            (authority.kind === "confirm" && everyChange)) &&
+          !elsewhere &&
+          inWorkspace !== null &&
+          subjectId !== undefined &&
+          (
+            await settledWorkspaceAccess(
+              inWorkspace,
+              async (check) => (await chat.holds?.(check, { subjectId })) ?? false,
+            )
+          ).runs;
+        if (authority.kind === "workspace_access" && covered) return null;
         const asks =
           authority.kind === "confirm"
             ? everyChange
@@ -212,11 +233,14 @@ export function withAppActionConfirmation(
               // Unknown reads as someone there: the card waits, it never runs.
               ((await chat.interactive?.().catch(() => true)) ?? true);
         if (!asks) return null;
-        const card =
+        const worded =
           (await chat.saved?.(call.approvalId).catch(() => undefined)) ??
           (elsewhere
             ? await elsewhereCard(elsewhere, authority)
             : await cardFor(call.approvalId, call.arguments, authority));
+        const card: AppActionApprovalCard = covered
+          ? { ...worded, coveredByWorkspaceAccess: true }
+          : worded;
         chat.cards?.set(call.approvalId, card);
         return card;
       })();
