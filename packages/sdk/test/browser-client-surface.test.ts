@@ -298,6 +298,9 @@ const retiredDeadWebComponentMethods = [
 // list through listWorkspaces(). Remove it when a browser consumer lands.
 const workspacePageMethods = ["listWorkspacesPage"];
 
+// Its web and phone controls follow in the next change; agents reach it as an app action.
+const pendingWorkspaceAccessMethods = ["grantSessionWorkspaceAccess"];
+
 // The settings rail can show "needs you" counts, but none are placed yet (a
 // product decision). Remove the entry when a browser consumer lands.
 const pendingAttentionCountMethods = ["getWorkspaceAttentionCounts"];
@@ -404,6 +407,7 @@ describe("browser client runtime surface", () => {
         ...retiredDeadWebComponentMethods,
         ...workspacePageMethods,
         ...pendingAttentionCountMethods,
+        ...pendingWorkspaceAccessMethods,
         ...retiredDecisionCardMethods,
         ...agentUsageMethods,
         ...organizationInstructionHistoryMethods,
