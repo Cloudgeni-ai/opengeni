@@ -3130,3 +3130,86 @@ describe("SessionChrome needs you", () => {
     });
   });
 });
+
+describe("SessionChrome waiting cards", () => {
+  const cardsChip = (within: ParentNode) =>
+    within.querySelector<HTMLButtonElement>('[data-og-session-chrome-signal="cards"]');
+
+  test("the chip leads the row, says how many wait and opens them, with no panel", async () => {
+    const opened: string[] = [];
+    mounted = await renderComponent(
+      <SessionChrome
+        queue={queue()}
+        composer={composer()}
+        goal={goal()}
+        waitingCards={{ count: 3, onOpen: () => opened.push("cards") }}
+      />,
+    );
+    const chip = cardsChip(mounted.container)!;
+    expect(chip.textContent).toMatch(/^3\scards$/u);
+    expect(chip.getAttribute("aria-label")).toMatch(/^3\scards are waiting for you\. Show them$/u);
+    expect(chip.hasAttribute("aria-expanded")).toBe(false);
+    expect(mounted.container.querySelector("[data-og-session-chrome-signal]")).toBe(chip);
+    // It keeps its size; the goal's state gives way before how much is queued does.
+    const group = (id: string) =>
+      mounted!.container
+        .querySelector(`[data-og-session-chrome-signal="${id}"]`)!
+        .closest('[role="group"]')!
+        .className.split(" ");
+    expect(group("cards")).toContain("shrink-0");
+    expect(group("goal")).toContain("shrink");
+    expect(group("queue")).toContain("shrink-[9999]");
+    // What is open under the row stays as it is.
+    const panel = () =>
+      mounted!.container
+        .querySelector("[data-og-session-chrome-open]")!
+        .getAttribute("data-og-session-chrome-open") +
+      [...mounted!.container.querySelectorAll('[aria-expanded="true"]')]
+        .map((each) => each.getAttribute("aria-label"))
+        .join();
+    const before = panel();
+    await act(async () => chip.click());
+    await flush(50);
+    expect(opened).toEqual(["cards"]);
+    expect(panel()).toBe(before);
+  });
+
+  test("on a phone it floats first, beside the goal, and the row keeps the queue", async () => {
+    mounted = await renderComponent(
+      <SessionChrome
+        queue={queue()}
+        composer={composer()}
+        goal={goal()}
+        waitingCards={{ count: 1, onOpen: () => undefined }}
+        floatingSignals
+      />,
+    );
+    const lane = mounted.container.querySelector("[data-og-session-chrome-floating]")!;
+    expect(
+      [...lane.querySelectorAll<HTMLElement>("[data-og-session-chrome-signal]")].map(
+        (each) => each.dataset.ogSessionChromeSignal,
+      ),
+    ).toEqual(["cards", "goal"]);
+    expect(cardsChip(lane)!.textContent).toMatch(/^1\scard$/u);
+    const rail = mounted.container.querySelector("[data-og-session-chrome-rail]")!;
+    expect(cardsChip(rail)).toBeNull();
+  });
+
+  test("nothing shows while no card waits, and the row is as it was", async () => {
+    mounted = await renderComponent(
+      <SessionChrome
+        queue={queue()}
+        composer={composer()}
+        goal={goal()}
+        waitingCards={{ count: 0, onOpen: () => undefined }}
+      />,
+    );
+    expect(cardsChip(mounted.container)).toBeNull();
+    expect(
+      mounted.container
+        .querySelector('[data-og-session-chrome-signal="goal"]')!
+        .closest('[role="group"]')!
+        .className.split(" "),
+    ).toContain("shrink-0");
+  });
+});

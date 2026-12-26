@@ -31,8 +31,6 @@ function Inbox() {
       <Stack.Screen
         options={{
           title: "Inbox",
-          // The stack draws its own title row: it doubles as the place to undo.
-          headerShown: !cards,
           headerStyle: { backgroundColor: c.bg },
           headerTintColor: c.fg,
           headerShadowVisible: false,

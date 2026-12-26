@@ -217,6 +217,12 @@ export type ListDecisionCardsResponse = {
    * older server leaves it out.
    */
   answered?: AnsweredDecisionCardRequest[] | undefined;
+  /**
+   * Which chat each chat above was started from, by id, and those in turn, up to
+   * the first one the person can't open. A chat nobody started from another is
+   * left out. An older server leaves out all of it.
+   */
+  sessionParents?: Record<string, string> | undefined;
 };
 
 export type AnswerDecisionCardRequest = {

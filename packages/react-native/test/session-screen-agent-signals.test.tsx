@@ -50,7 +50,11 @@ mock.module("react-native", () => {
     Pressable,
     Modal: host("div"),
     KeyboardAvoidingView: host("div"),
-    Keyboard: { metrics: () => undefined, addListener: () => ({ remove: () => {} }) },
+    Keyboard: {
+      dismiss: () => {},
+      metrics: () => undefined,
+      addListener: () => ({ remove: () => {} }),
+    },
     StatusBar: {},
     TurboModuleRegistry: { get: () => null },
     Animated: {
@@ -202,6 +206,7 @@ const client = new Proxy({} as Record<string, unknown>, {
 const noop = async () => {};
 function Screen(props: {
   agentSignals?: unknown;
+  waitingCards?: unknown;
   loadReview?: unknown;
   showArgumentsWhileLoading?: boolean;
   approvals?: unknown[];
@@ -268,6 +273,7 @@ function Screen(props: {
     renderComposer: (composer: { above?: ReactNode }) =>
       createElement("div", { "data-testid": "above-composer" }, composer.above),
     ...(props.agentSignals === undefined ? {} : { agentSignals: props.agentSignals }),
+    ...(props.waitingCards ? { waitingCards: props.waitingCards } : {}),
     ...(props.loadReview === undefined ? {} : { loadReview: props.loadReview }),
     showArgumentsWhileLoading: props.showArgumentsWhileLoading,
     ...(props.fullClient === undefined ? {} : { client: props.fullClient }),
@@ -328,6 +334,30 @@ test("{ agents: false } and { commands: false } each hide only their chip", asyn
   expect(chip(noCommands.container, "1\u00a0agent")).not.toBeNull();
   expect(chip(noCommands.container, "1\u00a0command")).toBeNull();
   await noCommands.unmount();
+});
+
+test("the cards that wait in this chat come first, and a tap shows them", async () => {
+  const opened: string[] = [];
+  const waitingCards = { count: 2, onOpen: () => opened.push("cards") };
+  const view = await renderComponent(createElement(Screen, { waitingCards }));
+  await flush();
+  const lane = view.container.querySelector('[data-testid="floating-lane"]')!;
+  const first = lane.querySelector("button")!;
+  expect(first.getAttribute("aria-label")).toBe("2\u00a0cards are waiting for you. Show them");
+  expect(first.textContent).toContain("2\u00a0cards");
+  expect(chip(view.container, "Goal")).not.toBeNull();
+  await act(async () => first.click());
+  expect(opened).toEqual(["cards"]);
+  await view.unmount();
+  // Also without anything else in the row, and never for none.
+  for (const count of [2, 0]) {
+    const alone = await renderComponent(
+      createElement(Screen, { agentSignals: false, waitingCards: { ...waitingCards, count } }),
+    );
+    await flush();
+    expect(alone.container.innerHTML.includes("waiting for you. Show them")).toBe(count > 0);
+    await alone.unmount();
+  }
 });
 
 test("the turn-detail switch reaches the timeline unchanged", async () => {

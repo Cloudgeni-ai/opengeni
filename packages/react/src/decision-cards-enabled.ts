@@ -1,6 +1,7 @@
 // The little an app needs of decision cards where a person may have none: what
 // it remembers about them, and how cards and the inbox share one count. The
 // stack itself (decision-cards-model.ts) can then load only where it is used.
+import type { DecisionCard } from "@opengeni/sdk";
 import type { DecisionStackSnapshot } from "./decision-cards-model";
 
 /** Where unsent answers are kept, so they survive a restart of the app. */
@@ -60,4 +61,46 @@ export function entriesBesideCards<Entry extends { id: string }>(
 ): readonly Entry[] {
   if (!stack?.enabled || stack.requestIds.size === 0) return entries;
   return entries.filter((entry) => !stack.requestIds.has(entry.id));
+}
+
+/** Whether a chat is this one or stands below it, at any depth. */
+export function chatStandsUnder(
+  sessionId: string,
+  chat: string,
+  parents: ReadonlyMap<string, string>,
+): boolean {
+  let at: string | undefined = sessionId;
+  // Never further up than there are chats, should one ever stand under itself.
+  for (let left = parents.size; at !== undefined && at !== chat && left > 0; left -= 1) {
+    at = parents.get(at);
+  }
+  return at === chat;
+}
+
+/**
+ * What waits for the person in this chat and the chats below it, in the
+ * stack's order: the cards `DecisionStackStore.enterChat` shows.
+ */
+export function decisionCardsInChat(
+  stack: Pick<DecisionStackSnapshot, "everywhere" | "sessionParents">,
+  sessionId: string,
+): readonly DecisionCard[] {
+  return stack.everywhere.filter((card) =>
+    chatStandsUnder(card.sessionId, sessionId, stack.sessionParents),
+  );
+}
+
+/**
+ * Whether each of these questions and approvals, by its id in this chat, is the
+ * person's own card there, or was one until they answered it a moment ago.
+ */
+export function requestsAreCardsInChat(
+  stack: Pick<DecisionStackSnapshot, "everywhere" | "unsent">,
+  sessionId: string,
+  sourceKeys: readonly string[],
+): boolean {
+  const cards = [...stack.everywhere, ...[...stack.unsent.values()].map((move) => move.request)];
+  return sourceKeys.every((sourceKey) =>
+    cards.some((card) => card?.sessionId === sessionId && card.request?.sourceKey === sourceKey),
+  );
 }

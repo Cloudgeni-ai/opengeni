@@ -464,6 +464,8 @@ export const ListDecisionCardsResponse = /* @__PURE__ */ defineSchema(() =>
     cards: z.array(DecisionCard),
     /** Only to look back on, newest first, for a client that asks for requests. */
     answered: z.array(AnsweredDecisionCardRequest).optional(),
+    /** Which chat each of these chats was started from, and those in turn; one at the top is left out. */
+    sessionParents: z.record(primitives.uuid, primitives.uuid).optional(),
   }),
 );
 

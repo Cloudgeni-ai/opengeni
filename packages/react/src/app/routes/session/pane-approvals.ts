@@ -271,6 +271,10 @@ export function usePaneApprovals({
   const needsYouCount = firstWaitingApproval
     ? waitingApprovals.length
     : props.humanInput.requests.length;
+  // Everything that count stands for.
+  const needsYouIds = firstWaitingApproval
+    ? waitingApprovals.map((approval) => approval.id)
+    : props.humanInput.requests.map((request) => request.id);
   const needsYouCardSelector =
     needsYouKind === "approval"
       ? "[data-og-approval-surface]"
@@ -377,6 +381,7 @@ export function usePaneApprovals({
     standingApproval,
     timelineRef,
     needsYou,
+    needsYouIds,
   };
 }
 

@@ -31,6 +31,7 @@ import {
   PERSONAL_WORKSPACE_EXTERNAL_SOURCE,
   prepareConnectorActionApproval,
   readPlacedDecisionCards,
+  readSessionParents,
   registerNativePushDevice,
   requestAlertStands,
   requestStillWaits,
@@ -822,6 +823,59 @@ describe("who may see and answer", () => {
     await expect(
       secret.tool({ action: "post", key: "s2", card: card("Raise?"), deciders: [bea] }),
     ).rejects.toThrow("can't open this chat");
+  });
+
+  test("the list says which chats a card's chat stands under, as far as they may see", async () => {
+    const { accountId, ada, agent, bea, http, main, second } = await team();
+    await setMemberNotificationsAllowed(client.db, {
+      accountId,
+      workspaceId: main,
+      subjectId: bea,
+      allowed: true,
+    });
+    const [top, middle, low, own, apart] = [
+      await agent(),
+      await agent(),
+      await agent(),
+      await agent({ visibility: "user_private" }),
+      await agent({ workspaceId: second }),
+    ];
+    const under = async (child: typeof top, parent: typeof top) =>
+      await shared!.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`update sessions set parent_session_id = ${parent.session.id},
+          root_session_id = ${top.session.id} where id = ${child.session.id}`;
+      });
+    await under(middle, top);
+    await under(low, middle);
+    const parents = async (subjectId = ada) =>
+      (await http(subjectId, "GET", "/v1/decision-cards?requests=true")).json.sessionParents;
+    expect(await parents()).toEqual({});
+    await low.tool({ action: "post", key: "a", card: card("Ship it?"), deciders: [ada, bea] });
+    await apart.tool({ action: "post", key: "b", card: card("Bill it?") });
+    const whole = {
+      [low.session.id]: middle.session.id,
+      [middle.session.id]: top.session.id,
+    };
+    expect(await parents()).toEqual(whole);
+    // A question too, and nothing twice.
+    await middle.pause({ question: "Which box?" });
+    expect(await parents()).toEqual(whole);
+    // The way up ends at a chat the person can't open.
+    await under(middle, own);
+    expect(await parents()).toEqual({
+      [low.session.id]: middle.session.id,
+      [middle.session.id]: own.session.id,
+    });
+    expect(await parents(bea)).toEqual({ [low.session.id]: middle.session.id });
+    // So it does where a host decides who may open it, and neither its own parent
+    // nor what is above it is named.
+    await under(middle, top);
+    const except = (...refused: string[]) =>
+      withHost((input) => !refused.includes(input.target.sessionId), parents);
+    expect(await except()).toEqual(whole);
+    expect(await except(top.session.id)).toEqual({ [low.session.id]: middle.session.id });
+    expect(await except(middle.session.id)).toEqual({});
   });
 
   test("a teammate who isn't asked sees the chat but can't answer its card", async () => {
@@ -3625,6 +3679,8 @@ describe("Skill changes in the stack", () => {
       await tx`set local session_replication_role = replica`;
       await tx`update session_turns set status = 'superseded',
         metadata = metadata || ${tx.json({ addToTurnId: chat.turnId })} where id = ${turnId}`;
+      await tx`update sessions set parent_session_id = ${other.session.id},
+        root_session_id = ${other.session.id} where id = ${chat.session.id}`;
     });
     await admin`analyze sessions, session_turns`;
 
@@ -3649,10 +3705,18 @@ describe("Skill changes in the stack", () => {
       const changes = await listStackSkillChanges(own.db, person, new Set([scope.workspaceId]));
       const forChanges = (await rowsRead()) - before;
       expect(changes.map((each) => each.sessionId)).toEqual([chat.session.id]);
+      before = await rowsRead();
+      const parents = await readSessionParents(own.db, ada, [...cards, ...changes]);
+      const forParents = (await rowsRead()) - before;
+      expect(parents).toEqual([
+        { workspaceId: scope.workspaceId, id: chat.session.id, sessionId: other.session.id },
+      ]);
       expect(forCards).toBeGreaterThan(0);
       expect(forCards).toBeLessThan(100);
       expect(forChanges).toBeGreaterThan(0);
       expect(forChanges).toBeLessThan(100);
+      expect(forParents).toBeGreaterThan(0);
+      expect(forParents).toBeLessThan(100);
     } finally {
       await own.close();
     }

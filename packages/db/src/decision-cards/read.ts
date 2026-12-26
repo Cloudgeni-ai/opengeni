@@ -449,6 +449,48 @@ export async function readPlacedDecisionCards(
   });
 }
 
+/**
+ * Which chat each of these chats was started from, and those in turn: `id` was
+ * started from `sessionId`. Each workspace is read as the person, so a chat
+ * they can't open ends the way up.
+ */
+export async function readSessionParents(
+  db: Database,
+  subjectId: string,
+  chats: ReadonlyArray<{ workspaceId: string; sessionId: string }>,
+): Promise<Array<{ workspaceId: string; id: string; sessionId: string }>> {
+  const byWorkspace = new Map<string, Set<string>>();
+  for (const { workspaceId, sessionId } of chats) {
+    const ids = byWorkspace.get(workspaceId) ?? new Set();
+    byWorkspace.set(workspaceId, ids.add(sessionId));
+  }
+  const parents: Array<{ workspaceId: string; id: string; sessionId: string }> = [];
+  for (const [workspaceId, ids] of byWorkspace) {
+    const rows = await withWorkspaceSubjectRls(db, workspaceId, subjectId, (tx) =>
+      // Each chat is read once, also one that many of them stand under.
+      rawRows<{ id: string; parent_id: string }>(
+        tx,
+        sql`
+          with recursive up(id, parent_id) as (
+            select ${sessions.id}, ${sessions.parentSessionId}
+            from ${sessions}
+            where ${sessions.workspaceId} = ${workspaceId} and ${anyOf(sessions.id, [...ids])}
+            union
+            select parent.id, parent.parent_session_id
+            from up
+            join ${sessions} parent
+              on parent.workspace_id = ${workspaceId} and parent.id = up.parent_id
+          )
+          select up.id, up.parent_id
+          from up
+          join up parent on parent.id = up.parent_id`,
+      ),
+    );
+    parents.push(...rows.map((row) => ({ workspaceId, id: row.id, sessionId: row.parent_id })));
+  }
+  return parents;
+}
+
 /** Nobody can see, answer or withdraw a card in a workspace without this. */
 export const cardsTurnedOn = sql`${workspaces.settings} -> 'decisionCardsEnabled' = 'true'::jsonb`;
 

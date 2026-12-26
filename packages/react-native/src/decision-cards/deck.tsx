@@ -24,6 +24,8 @@ import {
   decisionCardsUnsentWords,
   decisionCardWay,
   decisionCardYes,
+  decisionCardsInChatDone,
+  toldWithDecisionCards,
   type DecisionCardMove,
   type DecisionCardWay,
   type DecisionStackStore,
@@ -128,9 +130,15 @@ export type NativeDecisionDeckProps = DecisionCardHost & {
    * sight, and under the words that say there is no card.
    */
   also?: { label: string; onPress: () => void } | undefined;
+  /**
+   * Over a chat, with that chat's cards alone (`store.enterChat`): it has its own
+   * title and a button that closes it, and it closes by itself once the last
+   * answer has gone out and this is the screen in front (`focused`).
+   */
+  chat?: { onClose: () => void } | undefined;
   /** How far the deck's bottom is from the window's, for the keyboard. */
   keyboardBottomOffset?: number | undefined;
-  /** Whether this is the screen in front: only then Android's Back closes a panel. */
+  /** Whether this is the screen in front: only then it closes by itself, or on Android's Back a panel. */
   focused?: boolean | undefined;
   /** Puts text on the clipboard: their own words, when an answer didn't count. */
   onCopy?: ((text: string) => void) | undefined;
@@ -491,7 +499,8 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
     [waiting],
   );
   const emails = useUnsentToolReviews({ waiting: asking });
-  const email = roomy && !lost ? emails[0] : undefined;
+  const email =
+    roomy && !lost ? emails.find((each) => toldWithDecisionCards(stack, each.scope)) : undefined;
   const above = lost?.id ?? email?.id;
   const lostHere = roomy
     ? undefined
@@ -661,115 +670,163 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
     titled.value = busy ? 0 : withTiming(1, { duration: 160, reduceMotion: ReduceMotion.Never });
   }, [busy, titled]);
   const titleShown = useAnimatedStyle(() => ({ opacity: titled.value }));
+  const { chat } = props;
+  const front = props.focused ?? true;
+  // The last card is gone from the screen too, and nobody looks at the others in the list.
+  const over =
+    chat !== undefined &&
+    front &&
+    bare &&
+    !listOpen &&
+    !email &&
+    !couldnt &&
+    decisionCardsInChatDone(stack);
+  const close = useRef(chat?.onClose);
+  close.current = chat?.onClose;
+  useEffect(() => {
+    if (over) close.current?.();
+  }, [over]);
   const nameOf = (id: string) => workspaceName?.(id) ?? t("decisionCards.workspace");
   const filtered = stack.only === null ? t("decisionCards.allWorkspaces") : nameOf(stack.only);
 
   return (
     <DecisionCardHostProvider value={host}>
       <DeckColumn keyboardBottomOffset={props.keyboardBottomOffset ?? 0}>
-        <View style={{ height: 54, marginBottom: 8 }}>
-          <Animated.View
-            accessibilityElementsHidden={busy}
-            importantForAccessibility={busy ? "no-hide-descendants" : "auto"}
-            pointerEvents={busy ? "none" : "auto"}
-            style={[
-              {
-                flex: 1,
-                flexDirection: "row",
+        <View
+          style={{
+            height: 54,
+            marginBottom: 8,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 4,
+            paddingLeft: chat ? 4 : 0,
+          }}
+        >
+          {chat ? (
+            // Beside Undo too: they needn't wait for it to go.
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("decisionCards.close")}
+              onPress={chat.onClose}
+              style={({ pressed }) => ({
+                width: 44,
+                height: 44,
                 alignItems: "center",
-                gap: 4,
-                paddingHorizontal: 4,
-              },
-              titleShown,
-            ]}
-          >
-            {props.leading}
-            <Text
-              accessibilityRole="header"
-              numberOfLines={1}
-              maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
-              style={{
-                ...fontStyle(theme, 600),
-                flexGrow: 1,
-                fontSize: 20,
-                lineHeight: 26,
-                letterSpacing: -0.24,
-                color: c.fg,
-              }}
+                justifyContent: "center",
+                borderRadius: 10,
+                backgroundColor: pressed ? c["surface-2"] : "transparent",
+              })}
             >
-              {t("decisionCards.inbox")}
-            </Text>
-            {stack.workspaces.length > 1 || stack.only !== null ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`${t("decisionCards.workspace")}: ${filtered}`}
-                onPress={() => setFilterOpen(true)}
-                style={({ pressed }) => ({
-                  height: 44,
-                  flexShrink: 1,
+              <Icon name="x" size={20} color={c["fg-muted"]} />
+            </Pressable>
+          ) : null}
+          <View style={{ flex: 1, height: 54 }}>
+            <Animated.View
+              accessibilityElementsHidden={busy}
+              importantForAccessibility={busy ? "no-hide-descendants" : "auto"}
+              pointerEvents={busy ? "none" : "auto"}
+              style={[
+                {
+                  flex: 1,
                   flexDirection: "row",
                   alignItems: "center",
                   gap: 4,
-                  paddingHorizontal: 10,
-                  borderRadius: 10,
-                  backgroundColor: pressed ? c["surface-2"] : "transparent",
-                })}
+                  paddingLeft: chat ? 0 : 4,
+                  paddingRight: 4,
+                },
+                titleShown,
+              ]}
+            >
+              {chat ? null : props.leading}
+              <Text
+                accessibilityRole="header"
+                numberOfLines={1}
+                maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
+                style={{
+                  ...fontStyle(theme, 600),
+                  flexGrow: 1,
+                  // Its own title is longer, and gives way to the count.
+                  flexShrink: chat ? 1 : 0,
+                  fontSize: 20,
+                  lineHeight: 26,
+                  letterSpacing: -0.24,
+                  color: c.fg,
+                }}
               >
-                <LabelText
-                  maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
-                  style={{
-                    ...fontStyle(theme),
+                {t(chat ? "decisionCards.inThisChat" : "decisionCards.inbox")}
+              </Text>
+              {stack.workspaces.length > 1 || stack.only !== null ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`${t("decisionCards.workspace")}: ${filtered}`}
+                  onPress={() => setFilterOpen(true)}
+                  style={({ pressed }) => ({
+                    height: 44,
                     flexShrink: 1,
-                    fontSize: 14,
-                    lineHeight: 20,
-                    color: c["fg-muted"],
-                  }}
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 4,
+                    paddingHorizontal: 10,
+                    borderRadius: 10,
+                    backgroundColor: pressed ? c["surface-2"] : "transparent",
+                  })}
                 >
-                  {filtered}
-                </LabelText>
-                <Icon name="chevron-down" size={16} color={c["fg-muted"]} />
-              </Pressable>
+                  <LabelText
+                    maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
+                    style={{
+                      ...fontStyle(theme),
+                      flexShrink: 1,
+                      fontSize: 14,
+                      lineHeight: 20,
+                      color: c["fg-muted"],
+                    }}
+                  >
+                    {filtered}
+                  </LabelText>
+                  <Icon name="chevron-down" size={16} color={c["fg-muted"]} />
+                </Pressable>
+              ) : null}
+              {!stack.loaded ? null : (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    waiting.length === 0
+                      ? t("decisionCards.seeAllCards")
+                      : t("decisionCards.waitingCount", { count: waiting.length })
+                  }
+                  onPress={() => setListOpen(true)}
+                  style={({ pressed }) => ({
+                    height: 44,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 6,
+                    paddingHorizontal: 14,
+                    borderRadius: 22,
+                    borderWidth: 1,
+                    borderColor: c.border,
+                    backgroundColor: pressed ? c["surface-2"] : c["surface-1"],
+                  })}
+                >
+                  <Icon name="layers" size={16} color={c["fg-muted"]} />
+                  <Text
+                    maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
+                    style={{
+                      ...fontStyle(theme, 600),
+                      fontSize: 15,
+                      lineHeight: 20,
+                      fontVariant: ["tabular-nums"],
+                      color: c.fg,
+                    }}
+                  >
+                    {waiting.length}
+                  </Text>
+                </Pressable>
+              )}
+            </Animated.View>
+            {undoable && undoCard ? (
+              <UndoBar key={undoable.id} card={undoCard} unsent={undoable} onUndo={undo} />
             ) : null}
-            {!stack.loaded ? null : (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={
-                  waiting.length === 0
-                    ? t("decisionCards.seeAllCards")
-                    : t("decisionCards.waitingCount", { count: waiting.length })
-                }
-                onPress={() => setListOpen(true)}
-                style={({ pressed }) => ({
-                  height: 44,
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 6,
-                  paddingHorizontal: 14,
-                  borderRadius: 22,
-                  borderWidth: 1,
-                  borderColor: c.border,
-                  backgroundColor: pressed ? c["surface-2"] : c["surface-1"],
-                })}
-              >
-                <Icon name="layers" size={16} color={c["fg-muted"]} />
-                <Text
-                  maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
-                  style={{
-                    ...fontStyle(theme, 600),
-                    fontSize: 15,
-                    lineHeight: 20,
-                    fontVariant: ["tabular-nums"],
-                    color: c.fg,
-                  }}
-                >
-                  {waiting.length}
-                </Text>
-              </Pressable>
-            )}
-          </Animated.View>
-          {undoable && undoCard ? (
-            <UndoBar key={undoable.id} card={undoCard} unsent={undoable} onUndo={undo} />
-          ) : null}
+          </View>
         </View>
         {props.above}
         <LineSlot>
@@ -884,9 +941,11 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
               ) : (
                 <Empty
                   title={t(
-                    props.moreWaiting
-                      ? "decisionCards.noCardsWaiting"
-                      : "decisionCards.nothingIsWaiting",
+                    chat
+                      ? "decisionCards.nothingMoreInChat"
+                      : props.moreWaiting
+                        ? "decisionCards.noCardsWaiting"
+                        : "decisionCards.nothingIsWaiting",
                   )}
                   detail={[
                     stack.withAgents.length > 0 &&
@@ -897,6 +956,13 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
                     .filter(Boolean)
                     .join(". ")}
                 >
+                  {chat ? (
+                    <CardButton
+                      label={t("decisionCards.backToChat")}
+                      onPress={chat.onClose}
+                      style={{ paddingHorizontal: 24 }}
+                    />
+                  ) : null}
                   {stack.withAgents.length + stack.away.length + stack.settled.length > 0 ? (
                     <CardButton
                       label={t("decisionCards.seeAllCards")}
@@ -960,7 +1026,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
                         fill={fill}
                         panel={live ? panel : (from?.panel ?? "none")}
                         onPanel={live ? setPanel : nothing}
-                        backCloses={live && (props.focused ?? true)}
+                        backCloses={live && front}
                         onMove={live ? (move) => void act(card, move) : nothing}
                         onLeave={live && stack.changing ? leave : undefined}
                         focusPanel={openedHere !== null}

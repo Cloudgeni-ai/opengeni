@@ -44,6 +44,7 @@ import {
   type PlacedDecisionCardRow,
   readDecisionStack,
   readPlacedDecisionCards,
+  readSessionParents,
   requestsInStack,
   setDecisionCardKeeper,
   type StackRequestRow,
@@ -84,6 +85,27 @@ async function openableCards<Card extends { workspaceId: string; sessionId: stri
     });
   }
   return cards.filter((card) => openable.has(card.sessionId));
+}
+
+/**
+ * Which chat each card's chat was started from, as far up as the person may
+ * open them: a chat they may not is named neither as a parent nor by its own.
+ */
+async function openableParents(
+  deps: ApiRouteDeps,
+  readable: ReadonlyMap<string, AccessGrant>,
+  subjectId: string,
+  cards: ReadonlyArray<{ workspaceId: string; sessionId: string }>,
+): Promise<Record<string, string>> {
+  const parents = await openableCards(
+    deps,
+    readable,
+    await readSessionParents(deps.db, subjectId, cards),
+  );
+  const openable = new Set([...cards, ...parents].map(({ sessionId }) => sessionId));
+  return Object.fromEntries(
+    parents.filter(({ id }) => openable.has(id)).map(({ id, sessionId }) => [id, sessionId]),
+  );
 }
 
 /**
@@ -253,13 +275,16 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
     const labels = await decisionCardLabels(deps.db, shown);
     const now = Date.now();
     const presented = shown.map((card) => presentDecisionCard(card, labels, now));
+    const stack = withRequests
+      ? oneStack(presented, await openableCards(deps, readable, requests), now)
+      : presented;
+    const earlier = withRequests ? await openableCards(deps, readable, answered) : [];
     return c.json(
       ListDecisionCardsResponse.parse({
         enabled: true,
-        cards: withRequests
-          ? oneStack(presented, await openableCards(deps, readable, requests), now)
-          : presented,
-        ...(withRequests ? { answered: await openableCards(deps, readable, answered) } : {}),
+        cards: stack,
+        ...(withRequests ? { answered: earlier } : {}),
+        sessionParents: await openableParents(deps, readable, subjectId, [...stack, ...earlier]),
       }),
     );
   });

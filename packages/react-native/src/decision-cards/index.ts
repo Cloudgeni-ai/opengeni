@@ -11,6 +11,7 @@ export type {
 } from "./body";
 export { useDecisionStack, useNativeDecisionStackStore } from "./stack";
 export {
+  decisionCardsInChat,
   decisionCardsNeedingYou,
   entriesBesideCards,
   DecisionStackStore,

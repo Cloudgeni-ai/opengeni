@@ -24,11 +24,13 @@ import {
   decisionCardFill,
   decisionCardHeldBack,
   decisionCardNo,
+  decisionCardsInChatDone,
   decisionCardSwipeHint,
   decisionCardSwipeShows,
   decisionCardsUnsentWords,
   decisionCardWay,
   decisionCardYes,
+  toldWithDecisionCards,
   type DecisionCardMove,
   type DecisionCardWay,
   type DecisionStackStore,
@@ -38,6 +40,7 @@ import { isTextEntryTarget } from "../../../lib/keyboard-targets";
 import { useOpenGeniText } from "../../../messages";
 import { LightboxProvider } from "../../../timeline/screenshot-lightbox";
 import { Button } from "../../../ui/button";
+import { DialogTitle } from "../../../ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -88,6 +91,12 @@ export type DecisionDeckProps = {
   also?: ReactNode;
   /** Beside the title. */
   actions?: ReactNode;
+  /**
+   * In a dialog over a chat, with that chat's cards alone (`store.enterChat`): it
+   * has its own title and a button that closes it, and it closes by itself once
+   * the last answer has gone out.
+   */
+  chat?: { onClose: () => void } | undefined;
 };
 
 type Leaving = {
@@ -112,9 +121,10 @@ function readSwiped(): boolean {
   }
 }
 
-/** Something on top of the page has the keyboard. */
-function layerOpen(): boolean {
-  return document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"]') !== null;
+/** Something on top of the page has the keyboard; not the dialog the page itself is in. */
+function layerOpen(page: HTMLElement | null): boolean {
+  const layers = document.querySelectorAll('[role="dialog"],[role="alertdialog"],[role="menu"]');
+  return [...layers].some((layer) => !layer.contains(page));
 }
 
 /** Whether the notice above the cards leaves a card less than the height it needs. */
@@ -156,7 +166,7 @@ const atEnd = (node: HTMLElement): boolean =>
   node.scrollTop + node.clientHeight >= node.scrollHeight - 1;
 
 export function DecisionDeck(props: DecisionDeckProps) {
-  const { askedCardId, onAsked, store, subjectId } = props;
+  const { askedCardId, chat, onAsked, store, subjectId } = props;
   const t = useOpenGeniText();
   const titleInWindowBar = useWindowBarTitle(t("decisionCards.inbox"));
   const stack = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
@@ -441,8 +451,10 @@ export function DecisionDeck(props: DecisionDeckProps) {
     if (event.defaultPrevented || event.isComposing) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     const { target } = event;
-    if (target !== document.body && !page.current?.contains(target as Node)) return;
-    if (layerOpen()) return;
+    // The dialog itself has the keyboard until something in it is pressed.
+    const around = chat && target instanceof Element && target.contains(page.current);
+    if (target !== document.body && !around && !page.current?.contains(target as Node)) return;
+    if (layerOpen(page.current)) return;
     if (event.key === "Escape") {
       if (panel === "none") return;
       // Words held on an approval are sent or thrown away with their own button.
@@ -510,6 +522,19 @@ export function DecisionDeck(props: DecisionDeckProps) {
     window.addEventListener("keydown", listen);
     return () => window.removeEventListener("keydown", listen);
   }, []);
+  // Escape closes what is open on the card first, and only then the dialog around
+  // it, which hears the key before anything in it does.
+  const inDialog = chat !== undefined && panel !== "none";
+  useEffect(() => {
+    if (!inDialog) return;
+    const first = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || layerOpen(page.current)) return;
+      event.stopPropagation();
+      onKey.current(event);
+    };
+    window.addEventListener("keydown", first, true);
+    return () => window.removeEventListener("keydown", first, true);
+  }, [inDialog]);
 
   const swipe = (move: DecisionCardMove) => (card: DecisionCard) => {
     if (!swiped) {
@@ -590,7 +615,8 @@ export function DecisionDeck(props: DecisionDeckProps) {
     [waiting],
   );
   const emails = useUnsentToolReviews({ waiting: asking });
-  const email = roomy && !lost ? emails[0] : undefined;
+  const email =
+    roomy && !lost ? emails.find((each) => toldWithDecisionCards(stack, each.scope)) : undefined;
   const above = lost?.id ?? email?.id;
   const lostHere = roomy
     ? undefined
@@ -619,6 +645,18 @@ export function DecisionDeck(props: DecisionDeckProps) {
     // Once for each answer.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [above]);
+  // The last card is gone from the screen too, and nobody looks at the others in the list.
+  const over =
+    chat !== undefined &&
+    leaving.length === 0 &&
+    !listOpen &&
+    !email &&
+    decisionCardsInChatDone(stack);
+  const close = useRef(chat?.onClose);
+  close.current = chat?.onClose;
+  useEffect(() => {
+    if (over) close.current?.();
+  }, [over]);
   const told = lostHere ? (
     <LostLine key={lostHere.id} lost={lostHere} onClose={() => store.dismissLost(lostHere.id)} />
   ) : news ? (
@@ -698,7 +736,11 @@ export function DecisionDeck(props: DecisionDeckProps) {
   const foot = props.also ? (
     <div className="shrink-0 border-t border-og-border pt-1.5">{props.also}</div>
   ) : null;
-  const title = (
+  const title = chat ? (
+    <DialogTitle className="min-w-0 flex-1 truncate text-lg leading-7 tracking-[-0.01em]">
+      {t("decisionCards.inThisChat")}
+    </DialogTitle>
+  ) : (
     <div className="min-w-0 flex-1">
       <h1
         className={cn(
@@ -752,49 +794,63 @@ export function DecisionDeck(props: DecisionDeckProps) {
                 : "grid-rows-[auto_auto_minmax(0,1fr)_auto] px-3 pt-2.5 pb-[max(4px,env(safe-area-inset-bottom))]",
             )}
           >
-            <div className="relative mb-2 h-[54px]">
-              {wide ? null : (
+            <div className="mb-2 flex h-[54px] items-center gap-1">
+              <div className="relative h-full min-w-0 flex-1">
+                {wide ? null : (
+                  <div
+                    {...inertProps(busy)}
+                    className={cn(
+                      "flex h-full items-center gap-1 px-1 transition-opacity duration-[120ms]",
+                      chat && "pr-0",
+                      busy && "opacity-0",
+                    )}
+                  >
+                    {title}
+                    {filter}
+                    {props.actions}
+                    {stack.loaded ? (
+                      <button
+                        type="button"
+                        aria-haspopup="dialog"
+                        aria-label={
+                          waiting.length === 0
+                            ? t("decisionCards.seeAllCards")
+                            : t("decisionCards.waitingCount", { count: waiting.length })
+                        }
+                        onClick={() => setListOpen(true)}
+                        className="flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-og-border bg-og-surface-1 px-3.5 text-[15px] leading-5 font-semibold text-og-fg tabular-nums transition-colors duration-[120ms] hover:bg-og-surface-2"
+                      >
+                        <LayersIcon aria-hidden="true" className="size-4 text-og-fg-muted" />
+                        {waiting.length}
+                      </button>
+                    ) : null}
+                  </div>
+                )}
                 <div
-                  {...inertProps(busy)}
-                  className={cn(
-                    "flex h-full items-center gap-1 px-1 transition-opacity duration-[120ms]",
-                    busy && "opacity-0",
-                  )}
+                  ref={bar}
+                  role="status"
+                  onFocus={() => {
+                    barFocused.current = true;
+                  }}
                 >
-                  {title}
-                  {filter}
-                  {props.actions}
-                  {stack.loaded ? (
-                    <button
-                      type="button"
-                      aria-haspopup="dialog"
-                      aria-label={
-                        waiting.length === 0
-                          ? t("decisionCards.seeAllCards")
-                          : t("decisionCards.waitingCount", { count: waiting.length })
-                      }
-                      onClick={() => setListOpen(true)}
-                      className="flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-og-border bg-og-surface-1 px-3.5 text-[15px] leading-5 font-semibold text-og-fg tabular-nums transition-colors duration-[120ms] hover:bg-og-surface-2"
-                    >
-                      <LayersIcon aria-hidden="true" className="size-4 text-og-fg-muted" />
-                      {waiting.length}
-                    </button>
+                  {undoable && undoCard ? (
+                    <UndoBar key={undoable.id} card={undoCard} unsent={undoable} onUndo={undo} />
+                  ) : wide ? (
+                    told
                   ) : null}
                 </div>
-              )}
-              <div
-                ref={bar}
-                role="status"
-                onFocus={() => {
-                  barFocused.current = true;
-                }}
-              >
-                {undoable && undoCard ? (
-                  <UndoBar key={undoable.id} card={undoCard} unsent={undoable} onUndo={undo} />
-                ) : wide ? (
-                  told
-                ) : null}
               </div>
+              {chat && !wide ? (
+                // Beside Undo too: they needn't wait for it to go.
+                <button
+                  type="button"
+                  aria-label={t("decisionCards.close")}
+                  onClick={chat.onClose}
+                  className="-mr-0.5 grid size-11 shrink-0 cursor-pointer place-items-center rounded-[10px] text-og-fg-muted transition-colors duration-[120ms] hover:bg-og-hover hover:text-og-fg"
+                >
+                  <XIcon aria-hidden="true" className="size-[18px]" />
+                </button>
+              ) : null}
             </div>
             {wide ? null : (
               <div>
@@ -874,9 +930,11 @@ export function DecisionDeck(props: DecisionDeckProps) {
                   ) : (
                     <Empty
                       title={t(
-                        props.moreWaiting
-                          ? "decisionCards.noCardsWaiting"
-                          : "decisionCards.nothingIsWaiting",
+                        chat
+                          ? "decisionCards.nothingMoreInChat"
+                          : props.moreWaiting
+                            ? "decisionCards.noCardsWaiting"
+                            : "decisionCards.nothingIsWaiting",
                       )}
                       detail={[
                         stack.withAgents.length > 0 &&
@@ -887,6 +945,15 @@ export function DecisionDeck(props: DecisionDeckProps) {
                         .filter(Boolean)
                         .join(". ")}
                     >
+                      {chat ? (
+                        <Button
+                          type="button"
+                          className="pointer-coarse:h-11 pointer-coarse:rounded-[12px]"
+                          onClick={chat.onClose}
+                        >
+                          {t("decisionCards.backToChat")}
+                        </Button>
+                      ) : null}
                       {!wide &&
                       stack.withAgents.length + stack.away.length + stack.settled.length ? (
                         <Button

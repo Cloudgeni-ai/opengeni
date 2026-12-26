@@ -54,6 +54,7 @@ import { Alert, Linking, Platform, Pressable, Share, Text, View } from "react-na
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount } from "@/account";
 import { useAiConsent, useAiConsentGatedSession } from "@/ai-consent";
+import { useChatWaitingCards } from "@/chat-cards";
 import { ChatDecisionCardLinks } from "@/chat-decision-cards";
 import { useChatSession } from "@/chat-session";
 import { BrandMark } from "@/brand-mark";
@@ -333,6 +334,7 @@ function LiveSession(props: {
       }),
     });
   }, [props.client, props.workspaceId, props.sessionId, t, appWorkspaceId, webBaseUrl]);
+  const waitingCards = useChatWaitingCards(props.sessionId);
   const catalog = useWorkspaceModelCatalog(props.workspaceId);
   const computeLabel = useSessionComputeLabel(props.workspaceId, props.sessionId);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -742,6 +744,7 @@ function LiveSession(props: {
           ) : undefined
         }
         standingApproval={standingApproval}
+        waitingCards={waitingCards}
         bottomInset={insets.bottom}
         inChatConnect={inChatConnect}
         accessAllowedIn="here"

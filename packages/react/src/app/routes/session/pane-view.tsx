@@ -82,6 +82,7 @@ import {
   SessionSkillReviews,
   SubagentTree,
 } from "./lazy-parts";
+import { ChatCards, useChatCards } from "./chat-cards";
 import type { PendingApproval } from "../../../approvals";
 import { SessionAccessEndedNotice } from "../../components/session/session-admin-access";
 import type { PaneApprovals } from "./pane-approvals";
@@ -213,7 +214,9 @@ export function SessionChatPaneView({
     standingApproval,
     timelineRef,
     needsYou,
+    needsYouIds,
   } = approvals;
+  const chatCards = useChatCards(props.session.id, needsYouIds);
   const {
     attachments,
     composerAttachments,
@@ -773,9 +776,17 @@ export function SessionChatPaneView({
                   </OpenGeniLinkProvider>
                 </LazyPart>
               ) : null}
+              <ChatCards
+                sessionId={props.session.id}
+                open={chatCards.open}
+                onClose={chatCards.onClose}
+                composer={composerRegionRef}
+              />
               <SessionChrome
                 sessionStatus={props.session.status}
-                needsYou={needsYou}
+                waitingCards={chatCards.waiting}
+                // Unless it is one of the person's cards: another's is not.
+                needsYou={chatCards.covers ? null : needsYou}
                 // Same rule as the header's Waiting badge, plus the merged admission control.
                 wait={admissionControl.state === "active" ? sessionInputWait(props.session) : null}
                 onOpenSession={props.onOpenSession}
