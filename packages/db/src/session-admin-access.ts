@@ -132,7 +132,12 @@ function accessTable(reach: SessionAccessReach) {
   return reach === "everywhere" ? schema.sessionAdminAccess : schema.sessionWorkspaceAccess;
 }
 
-function mapGrant(row: typeof schema.sessionAdminAccess.$inferSelect): SessionAdminAccessGrant {
+function mapGrant(
+  row: Pick<
+    typeof schema.sessionAdminAccess.$inferSelect,
+    "sessionId" | "grantedBySubjectId" | "grantedAt" | "expiresAt"
+  >,
+): SessionAdminAccessGrant {
   return {
     sessionId: row.sessionId,
     grantedBySubjectId: row.grantedBySubjectId,
@@ -144,6 +149,37 @@ function mapGrant(row: typeof schema.sessionAdminAccess.$inferSelect): SessionAd
 /** A grant still in effect: no time limit, or one not yet reached (database clock). */
 function grantNotExpired(table: ReturnType<typeof accessTable>) {
   return or(isNull(table.expiresAt), gt(table.expiresAt, sql`now()`));
+}
+
+/** The session's grants of these reaches that are within their time limit, in one statement. */
+async function readGrantsInTime(
+  scopedDb: Database,
+  reaches: readonly SessionAccessReach[],
+  input: { workspaceId: string; sessionId: string },
+): Promise<(SessionAdminAccessGrant & { reach: SessionAccessReach })[]> {
+  const read = (reach: SessionAccessReach) => {
+    const table = accessTable(reach);
+    return scopedDb
+      .select({
+        reach: sql<SessionAccessReach>`${reach}::text`,
+        sessionId: table.sessionId,
+        grantedBySubjectId: table.grantedBySubjectId,
+        grantedAt: table.grantedAt,
+        expiresAt: table.expiresAt,
+      })
+      .from(table)
+      .where(
+        and(
+          eq(table.sessionId, input.sessionId),
+          eq(table.workspaceId, input.workspaceId),
+          grantNotExpired(table),
+        ),
+      );
+  };
+  const [first, second] = reaches;
+  if (!first) return [];
+  const rows = second ? await read(first).unionAll(read(second)) : await read(first);
+  return rows.map(({ reach, ...row }) => ({ reach, ...mapGrant(row) }));
 }
 
 /** One recorded grant of this reach, whether or not it still holds; or null. */
@@ -370,6 +406,14 @@ export async function revokeSessionAdminAccess(
   );
 }
 
+/** A grant in effect: the person whose access the session uses, since when and until when. */
+export type SessionAccessAuthority = {
+  subjectId: string;
+  grantedAt: string;
+  expiresAt: string | null;
+};
+export type SessionAccessAuthorities = Record<SessionAccessReach, SessionAccessAuthority | null>;
+
 /**
  * The person whose access this session uses right now, or null. Live on every
  * call: the organization must still allow it, the grant must still exist and
@@ -382,8 +426,8 @@ export async function revokeSessionAdminAccess(
 export async function resolveSessionAdminAuthority(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string },
-): Promise<{ subjectId: string; grantedAt: string; expiresAt: string | null } | null> {
-  return await resolveGrantInEffect(db, input, "everywhere");
+): Promise<SessionAccessAuthority | null> {
+  return (await resolveGrantsInEffect(db, input, ["everywhere"])).everywhere;
 }
 
 /**
@@ -394,37 +438,51 @@ export async function resolveSessionAdminAuthority(
 export async function resolveSessionWorkspaceAuthority(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string },
-): Promise<{ subjectId: string; grantedAt: string; expiresAt: string | null } | null> {
-  return await resolveGrantInEffect(db, input, "workspace");
+): Promise<SessionAccessAuthority | null> {
+  return (await resolveGrantsInEffect(db, input, ["workspace"])).workspace;
 }
 
-async function resolveGrantInEffect(
+/** Both of the above, in one transaction, for a caller that needs to tell them apart. */
+export async function resolveSessionAccessAuthorities(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string },
-  reach: SessionAccessReach,
-): Promise<{ subjectId: string; grantedAt: string; expiresAt: string | null } | null> {
+): Promise<SessionAccessAuthorities> {
+  return await resolveGrantsInEffect(db, input, ["everywhere", "workspace"]);
+}
+
+async function resolveGrantsInEffect(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sessionId: string },
+  reaches: readonly SessionAccessReach[],
+): Promise<SessionAccessAuthorities> {
   return await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: null },
     async (scopedDb) => {
+      const inEffect: SessionAccessAuthorities = { everywhere: null, workspace: null };
       const allowance = await readAllowance(scopedDb, input.accountId);
-      if (!allowance.sessionAdminAccessAllowed) return null;
-      const grant = await readGrant(scopedDb, reach, input, "not_expired");
-      if (!grant) return null;
-      if (
-        !(await canActInWorkspace(scopedDb, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          subjectId: grant.grantedBySubjectId,
-        }))
-      ) {
-        return null;
+      if (!allowance.sessionAdminAccessAllowed) return inEffect;
+      // Whether each person who gave one still belongs here, asked once each.
+      const belongs = new Map<string, boolean>();
+      for (const { reach, ...grant } of await readGrantsInTime(scopedDb, reaches, input)) {
+        const subjectId = grant.grantedBySubjectId;
+        if (!belongs.has(subjectId))
+          belongs.set(
+            subjectId,
+            await canActInWorkspace(scopedDb, {
+              accountId: input.accountId,
+              workspaceId: input.workspaceId,
+              subjectId,
+            }),
+          );
+        if (belongs.get(subjectId))
+          inEffect[reach] = {
+            subjectId,
+            grantedAt: grant.grantedAt,
+            expiresAt: grant.expiresAt,
+          };
       }
-      return {
-        subjectId: grant.grantedBySubjectId,
-        grantedAt: grant.grantedAt,
-        expiresAt: grant.expiresAt,
-      };
+      return inEffect;
     },
   );
 }
@@ -450,9 +508,8 @@ export async function getSessionAdminAccessView(
   viewerStartedSession: boolean;
   viewerIsAdministrator: boolean;
 }> {
-  const [authority, workspaceAuthority, details] = await Promise.all([
-    resolveSessionAdminAuthority(db, input),
-    resolveSessionWorkspaceAuthority(db, input),
+  const [authorities, details] = await Promise.all([
+    resolveSessionAccessAuthorities(db, input),
     withRlsContext(
       db,
       { accountId: input.accountId, workspaceId: input.workspaceId },
@@ -495,8 +552,8 @@ export async function getSessionAdminAccessView(
       },
     ),
   ]);
-  const active = authority !== null;
-  const workspaceActive = workspaceAuthority !== null;
+  const active = authorities.everywhere !== null;
+  const workspaceActive = authorities.workspace !== null;
   // Nothing to say while the session still has at least what ended.
   const replaced = active || (workspaceActive && details.ended?.reach === "workspace");
   return { ...details, ended: replaced ? null : details.ended, active, workspaceActive };
@@ -848,11 +905,11 @@ export async function resolveSessionAppActionAuthority(
   | { kind: "confirm" | "read_only"; subjectId: string; permissions: Permission[] }
   | { kind: "unavailable"; reason: SessionAppActionUnavailableReason }
 > {
-  const [full, workspace] = await Promise.all([
-    resolveSessionAdminAuthority(db, input),
-    resolveSessionWorkspaceAuthority(db, input),
-  ]);
-  return await resolveTurnAppActionAuthority(db, input, { full, workspace });
+  return await resolveTurnAppActionAuthority(
+    db,
+    input,
+    await resolveSessionAccessAuthorities(db, input),
+  );
 }
 
 /**
@@ -865,9 +922,10 @@ export async function resolveSessionPermissionMode(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string; turnId: string },
 ): Promise<"full_access" | "workspace_access" | "approvals" | "nobody_confirms"> {
-  if (await resolveSessionAdminAuthority(db, input)) return "full_access";
-  if (await resolveSessionWorkspaceAuthority(db, input)) return "workspace_access";
-  const turn = await resolveTurnAppActionAuthority(db, input, { full: null, workspace: null });
+  const given = await resolveSessionAccessAuthorities(db, input);
+  if (given.everywhere) return "full_access";
+  if (given.workspace) return "workspace_access";
+  const turn = await resolveTurnAppActionAuthority(db, input, given);
   return turn.kind === "confirm" ? "approvals" : "nobody_confirms";
 }
 
@@ -897,10 +955,7 @@ export async function resolveSentTurnFullAccess(
 async function resolveTurnAppActionAuthority(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string; turnId: string },
-  given: {
-    full: Awaited<ReturnType<typeof resolveSessionAdminAuthority>>;
-    workspace: Awaited<ReturnType<typeof resolveSessionWorkspaceAuthority>>;
-  },
+  given: SessionAccessAuthorities,
 ): ReturnType<typeof resolveSessionAppActionAuthority> {
   return await withRlsContext(
     db,
@@ -908,7 +963,7 @@ async function resolveTurnAppActionAuthority(
     async (scopedDb) => {
       const turn = await readTurnCause(scopedDb, input);
       const causedBy = turn ? turnCausalPerson(turn) : null;
-      const { full, workspace } = given;
+      const { everywhere: full, workspace } = given;
       if (full && turn && causedBy === full.subjectId) {
         return {
           kind: "full_access",

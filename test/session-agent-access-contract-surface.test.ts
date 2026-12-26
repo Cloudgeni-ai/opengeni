@@ -82,6 +82,30 @@ const OUT_OF_MODULE_HANDLER_MARKERS = [
 ];
 
 /**
+ * Route files whose handlers share a function that calls the seam. Each step
+ * is pinned: the call in the route, then the source of every function it goes
+ * through until the seam.
+ */
+const OUT_OF_MODULE_DELEGATES: Record<string, { delegate: string; steps: [string, string][] }> = {
+  "apps/api/src/routes/session-admin-access.ts": {
+    delegate: "await give(c, ",
+    steps: [
+      ["const give = async (", "await authorizeSession(c, deps, "],
+      ["async function authorizeSession(", "await requireSessionAuthorization(deps, grant, "],
+    ],
+  },
+};
+
+/** The source of the function declared by `head`, up to its closing line. */
+function functionBody(source: string, head: string): string {
+  const start = source.indexOf(head);
+  expect(start, `${head} is missing`).toBeGreaterThanOrEqual(0);
+  const indent = source.slice(source.lastIndexOf("\n", start) + 1, start);
+  const end = source.indexOf(`\n${indent}}`, source.indexOf("{\n", source.indexOf(")", start)));
+  return source.slice(start, end);
+}
+
+/**
  * First-party MCP tools that name a target session but delegate the seam
  * call to a core command. Each entry pins the delegate that appears in the
  * tool body and the core file that calls the seam for it.
@@ -311,6 +335,13 @@ describe("agent-access scope stays enforced at every session entry point", () =>
       const source = await read(file);
       for (const route of sessionRoutes(source)) {
         found += 1;
+        const shared = OUT_OF_MODULE_DELEGATES[file];
+        if (shared && route.body.includes(shared.delegate)) {
+          for (const [head, call] of shared.steps) {
+            expect(functionBody(source, head), `${file}: ${head}`).toContain(call);
+          }
+          continue;
+        }
         expect(
           OUT_OF_MODULE_HANDLER_MARKERS.some((marker) => route.body.includes(marker)),
           `${file}: ${route.method} ${route.path} names a target session but never calls requireSessionAuthorization; the session middleware does not cover routes registered by other modules.`,

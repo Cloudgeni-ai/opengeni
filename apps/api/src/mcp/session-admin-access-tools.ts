@@ -33,10 +33,9 @@ import type { PresentedAppActionPage } from "@opengeni/contracts/session-history
 import {
   findWorkspaceByExternalIdentity,
   listConfirmedAppActionChanges,
-  resolveSessionAdminAuthority,
+  resolveSessionAccessAuthorities,
   resolveSessionAppActionAuthority,
   workspaceAccessCheckHolds,
-  resolveSessionWorkspaceAuthority,
   withAccountRls,
   type Database,
   type SessionAppActionUnavailableReason,
@@ -503,11 +502,8 @@ export function createSessionAdminReach(input: {
     },
     async sessionHasFullAccess() {
       const session = { accountId: grant.accountId, workspaceId: grant.workspaceId, sessionId };
-      const given = await Promise.all([
-        resolveSessionAdminAuthority(db, session),
-        resolveSessionWorkspaceAuthority(db, session),
-      ]);
-      return given.some((each) => each !== null);
+      const given = await resolveSessionAccessAuthorities(db, session);
+      return given.everywhere !== null || given.workspace !== null;
     },
   };
 }
