@@ -1,6 +1,14 @@
-import { ATTACHED_BROWSER_UNAVAILABLE_CODE, type AccessGrant } from "@opengeni/contracts";
+import {
+  ATTACHED_BROWSER_UNAVAILABLE_CODE,
+  type AccessGrant,
+  type AttachedBrowserDeviceListResponse,
+} from "@opengeni/contracts";
 import { requireLiveAgentAttemptAuthorization, type ApiRouteDeps } from "@opengeni/core";
-import type { AttachedBrowserViewer } from "@opengeni/db";
+import {
+  AttachedBrowserDeviceNotFoundError,
+  type AttachedBrowserViewer,
+  listAttachedBrowserDevices,
+} from "@opengeni/db";
 import { ApiHttpError } from "./http/api-error";
 
 /**
@@ -44,4 +52,58 @@ export async function attachedBrowserViewer(
     }
   }
   return { accountId: grant.accountId, workspaceId, subjectId };
+}
+
+/** At most this many attached browsers are named in one refusal. */
+const NAMED_ATTACHED_BROWSERS = 10;
+
+/** The refusal for a connected machine's id given as a `deviceId`: names the
+ * machine, and the attached browsers this caller can use instead. */
+export function machineAsAttachedBrowserMessage(
+  machine: { sandboxId: string; machineName: string },
+  inventory: AttachedBrowserDeviceListResponse,
+): string {
+  const machineNames = new Map(
+    inventory.bridges.map((bridge) => [bridge.enrollmentId, bridge.machineName]),
+  );
+  const usable = inventory.devices.filter(
+    (device) => device.state === "connected" && device.capabilities.debuggerAttachment,
+  );
+  const named = usable.slice(0, NAMED_ATTACHED_BROWSERS).map((device) => {
+    const label =
+      device.profileLabel && device.profileLabel !== device.name ? ` (${device.profileLabel})` : "";
+    const on = machineNames.get(device.enrollmentId);
+    return `"${device.name}"${label}${on ? ` on "${on}"` : ""}, deviceId ${device.id}`;
+  });
+  const more = usable.length - named.length;
+  return [
+    `This deviceId is the connected machine "${machine.machineName}", not an attached browser.`,
+    named.length > 0
+      ? `Attached browsers you can use: ${named.join("; ")}${more > 0 ? `; and ${more} more` : ""}.`
+      : "No attached browser you can use is connected right now.",
+    `To open a managed browser on that machine instead, use placement kind connected_machine with sandboxId ${machine.sandboxId}.`,
+  ].join(" ");
+}
+
+/** Explains a `deviceId` that is a connected machine the caller can use. Any
+ * other failure, and one whose browsers can't be listed, is returned as is. */
+export async function explainMachineAsAttachedBrowser(
+  deps: Pick<ApiRouteDeps, "db">,
+  grant: AccessGrant,
+  workspaceId: string,
+  error: unknown,
+): Promise<unknown> {
+  if (!(error instanceof AttachedBrowserDeviceNotFoundError) || !error.machine) return error;
+  try {
+    const inventory = await listAttachedBrowserDevices(
+      deps.db,
+      await attachedBrowserViewer(deps, grant, workspaceId),
+    );
+    return new AttachedBrowserDeviceNotFoundError(
+      machineAsAttachedBrowserMessage(error.machine, inventory),
+      error.machine,
+    );
+  } catch {
+    return error;
+  }
 }
