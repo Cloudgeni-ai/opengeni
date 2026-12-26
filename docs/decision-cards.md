@@ -255,7 +255,9 @@ dates. Screens only draw it.
   person is told and keeps their words.
 - What isn't a card (finished replies, billing, notifications) stays one tap away:
   above the cards while something is new or needs the person, and always at the
-  foot of the list. Nothing counts twice. An unread note an agent
+  foot of the list. Where the list isn't beside the cards, the way there also
+  stands on the page itself when there is no card, or when the cards couldn't
+  load. Nothing counts twice. An unread note an agent
   called `time_sensitive` shows its title there, since it can't wait to be found.
 - A choice's `preview` stands in full on a question's card, and the card scrolls.
   In a chat a long one scrolls in a box of its own, as before.
@@ -448,6 +450,13 @@ Access to the person's own browser or computer reads "Connect your Chrome" or "C
 your computer" in the stack, not the catalogue's "Connected Machine". One that is
 connected already, and waits only for its owner's permission, reads "Let agents use
 your computer".
+
+An action whose account lacks access says so before the press. In the stack the button
+opens the chat, because only the chat asks the provider: "Google must allow Opengeni to
+write and send email from your Gmail first. “Send email” opens the chat, where you allow
+it." In Opengeni's own chat the press asks the provider and the action then goes ahead,
+which the line says too ("The email is sent as soon as you allow it."). A product that
+embeds the chat keeps the shorter line unless it sets `accessAllowedIn`.
 
 The app reads the rest where the chat reads it: the question from
 `getHumanInputRequest`, the approval from `getToolActionReview`. The stack draws

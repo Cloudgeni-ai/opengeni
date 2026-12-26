@@ -83,6 +83,7 @@ export {
   type EnqueueCapabilitySetupContinuationInput,
   type EnqueueCapabilitySetupContinuationResult,
   capabilitySetupContinuationDedupeKey,
+  CAPABILITY_CARD_CONTINUES_FOR_MS,
   enqueueCapabilitySetupContinuation,
   latestConnectionAuthNotice,
   latestCapabilityAuthNotice,

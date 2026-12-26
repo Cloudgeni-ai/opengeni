@@ -486,6 +486,7 @@ function DescendantRequestItem({
               onApproveEdited={(approval, edits) => decide(approval, "approve", undefined, edits)}
               onReject={(approval) => decide(approval, "reject")}
               onAllowAccess={onAllowAccess}
+              accessAllowedIn="here"
             />
           </div>
         ) : null}

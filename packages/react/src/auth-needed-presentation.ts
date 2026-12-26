@@ -1,6 +1,7 @@
 // The words of the connection-recovery row: who it is about, what the person
 // can do and what happens afterwards. Renderer-neutral, so the web row and the
 // React Native row say the same thing; no DOM here.
+import type { ToolActionReview } from "@opengeni/sdk";
 import type { OpenGeniText } from "./messages/runtime";
 import type { AuthNeededItem } from "./timeline/types";
 import { connectorProviderDomain } from "@opengeni/contracts/nango";
@@ -143,22 +144,64 @@ export function accessNeededWording(
 ): { consent: string; line: string; missingLine: string } {
   const provider = providerLabel(t, access.providerDomain);
   const consent = consentName(access.scopes) ?? provider;
-  const known = [...new Set(access.scopes.flatMap((scope) => ADDITIONAL_ACCESS[scope] ?? []))];
+  const asked = accessAsked(t, access);
   return {
     consent,
     // For a surface that can't ask the provider itself: running the action
     // then asks in the chat.
     missingLine: t("approvalSurface.accessStillMissing", { provider }),
-    line:
-      known.length > 0
-        ? t("approvalSurface.consentAsksFirst", {
-            consent,
-            access: known
-              .map((entry) => t(entry.action, { provider }))
-              .join(t("messageTimeline.accessJoin")),
-          })
-        : t("approvalSurface.consentAsksFirstMoreAccess", { consent, provider }),
+    line: asked
+      ? t("approvalSurface.consentAsksFirst", { consent, access: asked })
+      : t("approvalSurface.consentAsksFirstMoreAccess", { consent, provider }),
   };
+}
+
+/** What the missing access lets Opengeni do ("organize your Gmail"), where it is known. */
+function accessAsked(
+  t: OpenGeniText,
+  access: { providerDomain: string; scopes: readonly string[] },
+): string | undefined {
+  const provider = providerLabel(t, access.providerDomain);
+  const known = [...new Set(access.scopes.flatMap((scope) => ADDITIONAL_ACCESS[scope] ?? []))];
+  if (known.length === 0) return undefined;
+  return known.map((entry) => t(entry.action, { provider })).join(t("messageTimeline.accessJoin"));
+}
+
+/**
+ * Where a person allows access an action lacks: `"here"` when approving asks the
+ * provider and the action then runs without another press, `"chat"` when
+ * approving only opens the chat, where they allow it.
+ */
+export type ApprovalAccessAllowedIn = "here" | "chat";
+
+/**
+ * The line under an action whose account lacks access, said before the press:
+ * what the provider asks and, where the host says so, what the press then does.
+ */
+export function accessNeededNotice(
+  t: OpenGeniText,
+  review: Pick<ToolActionReview, "approveLabel" | "fields" | "toolName">,
+  access: { providerDomain: string; scopes: readonly string[] },
+  allowedIn?: ApprovalAccessAllowedIn | undefined,
+): string {
+  const { consent, line } = accessNeededWording(t, access);
+  if (allowedIn === "chat") {
+    const asked = accessAsked(t, access);
+    const action = review.approveLabel;
+    return asked
+      ? t("approvalSurface.consentFirstInChat", { consent, access: asked, action })
+      : t("approvalSurface.consentFirstInChatMoreAccess", {
+          provider: providerLabel(t, access.providerDomain),
+          action,
+        });
+  }
+  if (allowedIn !== "here") return line;
+  const sends =
+    /(^|__)send_(message|draft)$/.test(review.toolName ?? "") &&
+    review.fields.some((field) => field.path.startsWith("/$email/"));
+  return `${line} ${t(
+    sends ? "approvalSurface.emailSentOnceAllowed" : "approvalSurface.goesAheadOnceAllowed",
+  )}`;
 }
 
 /** Service names for connection identities whose domain says nothing to a person. */

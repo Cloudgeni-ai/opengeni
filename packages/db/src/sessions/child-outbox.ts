@@ -12,6 +12,10 @@ import {
   childTerminalResultFinalAnswerWithGoalContinuations,
   isChildLifecycleSystemUpdateKind,
 } from "@opengeni/contracts";
+import {
+  CLAUDE_REFUSAL_MESSAGE,
+  PROVIDER_SAFETY_REFUSAL_CODE,
+} from "@opengeni/contracts/provider-refusal";
 import { type SQL, and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import {
@@ -138,6 +142,19 @@ export async function lockChildLifecycleOutboxWriteRowsTx(
 }
 
 const FAILED_CHILD_SUMMARY = "Child session failed; inspect the durable child timeline.";
+
+// Claude judges the whole conversation, so a refused request left in it is
+// often refused again.
+const CLAUDE_REFUSED_CHILD_SUMMARY =
+  "Claude refused this worker's request. Its finished work is still in its chat. Another try there is often refused too: narrow the task, or give what remains to a new worker.";
+
+/** `failure` is the payload of the child's `turn.failed`, when a turn failed. */
+function failedChildSummary(failure: unknown): string {
+  const recorded = (failure ?? {}) as { code?: unknown; error?: unknown };
+  return recorded.code === PROVIDER_SAFETY_REFUSAL_CODE && recorded.error === CLAUDE_REFUSAL_MESSAGE
+    ? CLAUDE_REFUSED_CHILD_SUMMARY
+    : FAILED_CHILD_SUMMARY;
+}
 
 /**
  * Commit the workflow's terminal-for-now idle decision and its parent delivery
@@ -759,14 +776,14 @@ async function enqueueFailedChildOutboxTx(
   tx: Database,
   workspaceId: string,
   session: ChildOutboxSession,
-  input: { turnId: string | null; dedupeKey: string },
+  input: { turnId: string | null; dedupeKey: string; failure?: unknown },
 ): Promise<void> {
   if (!session.parentSessionId) return;
   await enqueueChildLifecycleNoticeOutboxTx(tx, workspaceId, session, {
     dedupeKey: input.dedupeKey,
     kind: "child_terminal_result",
     classification: "failure",
-    summary: FAILED_CHILD_SUMMARY,
+    summary: failedChildSummary(input.failure),
     payload: {
       type: "child_terminal_result",
       childSessionId: session.id,
@@ -1071,6 +1088,8 @@ export async function enqueueFailedChildOutboxForTurnTx(
     "id" | "accountId" | "parentSessionId" | "parentTurnId"
   >,
   turn: Pick<typeof schema.sessionTurns.$inferSelect, "id" | "accountId" | "sessionId">,
+  /** The payload of the turn's `turn.failed`, for what the notice says. */
+  failure?: unknown,
 ): Promise<void> {
   if (turn.accountId !== session.accountId || turn.sessionId !== session.id) {
     throw new SessionControlInvariantError(
@@ -1080,6 +1099,7 @@ export async function enqueueFailedChildOutboxForTurnTx(
   await enqueueFailedChildOutboxTx(tx, workspaceId, session, {
     turnId: turn.id,
     dedupeKey: childFailedTurnDedupeKey(turn.sessionId, turn.id),
+    failure,
   });
 }
 
