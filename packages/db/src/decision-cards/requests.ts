@@ -67,7 +67,7 @@ export type StackRequestRow = StackRequestRef & {
   /** Which of the call's questions this is, when an MCP server asks. */
   round: number | null;
   title: string;
-  /** What the person reads instead: an approval also with whom it reaches and what it is about. */
+  /** What the person reads instead, where the title alone says too little or not in their words. */
   personTitle?: string;
   body: string;
   /** When a question stops waiting; null when it doesn't. */
@@ -226,15 +226,23 @@ async function readRequests(
   );
   const chatById = new Map(chats.map((chat) => [chat.id, chat]));
   const expiry = new Map(questions.map((question) => [question.id, question.expiresAt]));
-  /** Why the agent asked for this access, in its own words when it gave a reason. */
-  const accessReason = (item: InboxItemRow): string => {
+  /**
+   * What the agent asks access for, and why, in its own words when it gave a reason.
+   * "Connected Machine" is the catalogue's name for what the person calls their computer.
+   */
+  const accessAbout = (item: InboxItemRow): { body: string; personTitle?: string } => {
     const card = accessCards.find(
       (each) =>
         each.sessionId === item.sessionId && each.sequence + 1 === (item.eventSequence ?? 0),
     );
     const read = ToolAuthNeededPayload.safeParse(card?.payload);
-    const { capability, setupRequest, toolName } = read.data ?? {};
-    return (capability ?? setupRequest)?.rationale.trim() || accessWithoutReason(toolName);
+    const { capability, purpose, setupRequest, toolName } = read.data ?? {};
+    return {
+      ...(capability?.id === "api:connected-machine"
+        ? { personTitle: purpose === "chrome" ? "Connect your Chrome" : "Connect your computer" }
+        : {}),
+      body: (capability ?? setupRequest)?.rationale.trim() || accessWithoutReason(toolName),
+    };
   };
   return asked.flatMap(({ item, kind }) => {
     const chat = chatById.get(item.sessionId);
@@ -263,7 +271,7 @@ async function readRequests(
               ),
             }
           : {}),
-        body: kind === "access" ? accessReason(item) : item.body,
+        ...(kind === "access" ? accessAbout(item) : { body: item.body }),
         decideBy: expiry.get(item.sourceKey)?.toISOString() ?? null,
         sessionTitle: chat.title,
         sessionAvatar: chat.avatar,

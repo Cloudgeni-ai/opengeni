@@ -442,6 +442,9 @@ Agents' `list`, phone alerts and the inbox without cards keep the action's name.
 the lists the answer is "Approved" or "Declined" on every device; only the bar with
 Undo says the button that was pressed.
 
+Access to the person's own browser or computer reads "Connect your Chrome" or "Connect
+your computer" in the stack, not the catalogue's "Connected Machine".
+
 The app reads the rest where the chat reads it: the question from
 `getHumanInputRequest`, the approval from `getToolActionReview`. The stack draws
 the frame, the order and Undo; the middle and the buttons are the same component
