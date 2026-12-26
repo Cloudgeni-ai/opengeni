@@ -1,6 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { act, createElement, useImperativeHandle, useState, type ReactNode, type Ref } from "react";
+import {
+  act,
+  createElement,
+  useImperativeHandle,
+  useReducer,
+  useState,
+  type ReactNode,
+  type Ref,
+} from "react";
 import {
   createDecisionCardsFixture,
   DECISION_CARDS_FIXTURE_SUBJECT,
@@ -477,8 +485,15 @@ let also: { label: string; onPress: () => void } | null = null;
 const copied: string[] = [];
 /** Over a chat: how often it was closed, or null in the inbox. */
 let closed: number | null = null;
+let drawAgain: () => void;
+const comesInFront = (front: boolean) =>
+  actRun(() => {
+    focused = front;
+    drawAgain();
+  });
 
 function Deck() {
+  drawAgain = useReducer((count: number) => count + 1, 0)[1];
   const mine = useNativeDecisionStackStore({
     client: fixture.client,
     subjectId: DECISION_CARDS_FIXTURE_SUBJECT,
@@ -2729,6 +2744,22 @@ describe("over a chat", () => {
     await flush(6_000);
     expect(fixture.answers).toHaveLength(1);
     expect(store.getSnapshot().waiting.some((each) => each.id === "merge")).toBe(false);
+  });
+
+  test("with another screen in front it doesn't close by itself until it is back", async () => {
+    await openChat();
+    expect(await drag(200)).toBe(true);
+    await flush(600);
+    await tap("What's left");
+    await flush(600);
+    await tap("Send it");
+    // A page opened from a card, or a chat from a notification.
+    await comesInFront(false);
+    await flush(6_000);
+    expect(fixture.answers).toHaveLength(3);
+    expect(closed).toBe(0);
+    await comesInFront(true);
+    expect(closed).toBe(1);
   });
 
   test("its close button leaves the cards waiting", async () => {

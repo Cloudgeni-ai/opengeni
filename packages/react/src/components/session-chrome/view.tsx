@@ -739,6 +739,8 @@ export function SessionChromeView({
             !floating &&
             (signal.id === "queue" || signal.id === "wait") &&
             "min-w-21 shrink-[9999]",
+          // What waits here on somebody else is at least its icon.
+          cardsCount > 0 && signal.id === "needs" && "min-w-7 shrink-[9999]",
           floating ? FLOATING_PILL_CLASS : "rounded-og-md",
           selected && (floating ? "border-og-border-strong bg-og-surface-3" : "bg-og-surface-3"),
         )}
@@ -809,7 +811,7 @@ export function SessionChromeView({
             className={cn(
               signal.id === "wait" ? "text-og-fg" : "font-medium text-og-fg",
               (signal.id === "queue" && queuePeek?.text && !selected) ||
-                (opensCard && signal.detail)
+                (opensCard && signal.detail && cardsCount === 0)
                 ? "shrink-0"
                 : "min-w-0 truncate",
             )}
@@ -834,7 +836,11 @@ export function SessionChromeView({
             <span className="shrink-0 tabular-nums text-og-fg-subtle">{signal.detail}</span>
           ) : null}
           {opensCard && signal.detail ? (
-            <span className="min-w-0 truncate text-og-fg-muted">{signal.detail}</span>
+            <span
+              className={cn("min-w-0 truncate text-og-fg-muted", cardsCount > 0 && "shrink-[9999]")}
+            >
+              {signal.detail}
+            </span>
           ) : null}
           {signal.id === "queue" && queuePeek?.text && !selected ? (
             <AnimatePresence initial={false} mode="popLayout">

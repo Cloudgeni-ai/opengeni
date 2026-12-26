@@ -89,3 +89,18 @@ export function decisionCardsInChat(
     chatStandsUnder(card.sessionId, sessionId, stack.sessionParents),
   );
 }
+
+/**
+ * Whether each of these questions and approvals, by its id in this chat, is the
+ * person's own card there, or was one until they answered it a moment ago.
+ */
+export function requestsAreCardsInChat(
+  stack: Pick<DecisionStackSnapshot, "everywhere" | "unsent">,
+  sessionId: string,
+  sourceKeys: readonly string[],
+): boolean {
+  const cards = [...stack.everywhere, ...[...stack.unsent.values()].map((move) => move.request)];
+  return sourceKeys.every((sourceKey) =>
+    cards.some((card) => card?.sessionId === sessionId && card.request?.sourceKey === sourceKey),
+  );
+}

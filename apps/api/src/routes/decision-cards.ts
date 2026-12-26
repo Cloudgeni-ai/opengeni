@@ -88,6 +88,27 @@ async function openableCards<Card extends { workspaceId: string; sessionId: stri
 }
 
 /**
+ * Which chat each card's chat was started from, as far up as the person may
+ * open them: a chat they may not is named neither as a parent nor by its own.
+ */
+async function openableParents(
+  deps: ApiRouteDeps,
+  readable: ReadonlyMap<string, AccessGrant>,
+  subjectId: string,
+  cards: ReadonlyArray<{ workspaceId: string; sessionId: string }>,
+): Promise<Record<string, string>> {
+  const parents = await openableCards(
+    deps,
+    readable,
+    await readSessionParents(deps.db, subjectId, cards),
+  );
+  const openable = new Set([...cards, ...parents].map(({ sessionId }) => sessionId));
+  return Object.fromEntries(
+    parents.filter(({ id }) => openable.has(id)).map(({ id, sessionId }) => [id, sessionId]),
+  );
+}
+
+/**
  * The chat must be open to the person, asking a host that decides that too,
  * before anything of its card is changed or shown. Otherwise the card is not
  * found.
@@ -263,7 +284,7 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
         enabled: true,
         cards: stack,
         ...(withRequests ? { answered: earlier } : {}),
-        sessionParents: await readSessionParents(deps.db, subjectId, [...stack, ...earlier]),
+        sessionParents: await openableParents(deps, readable, subjectId, [...stack, ...earlier]),
       }),
     );
   });

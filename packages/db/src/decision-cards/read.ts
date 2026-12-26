@@ -450,21 +450,21 @@ export async function readPlacedDecisionCards(
 }
 
 /**
- * Which chat each of these chats was started from, and those in turn: child to
- * parent. Each workspace is read as the person, so a chat they can't open ends
- * the way up.
+ * Which chat each of these chats was started from, and those in turn: `id` was
+ * started from `sessionId`. Each workspace is read as the person, so a chat
+ * they can't open ends the way up.
  */
 export async function readSessionParents(
   db: Database,
   subjectId: string,
   chats: ReadonlyArray<{ workspaceId: string; sessionId: string }>,
-): Promise<Record<string, string>> {
+): Promise<Array<{ workspaceId: string; id: string; sessionId: string }>> {
   const byWorkspace = new Map<string, Set<string>>();
   for (const { workspaceId, sessionId } of chats) {
     const ids = byWorkspace.get(workspaceId) ?? new Set();
     byWorkspace.set(workspaceId, ids.add(sessionId));
   }
-  const parents: Record<string, string> = {};
+  const parents: Array<{ workspaceId: string; id: string; sessionId: string }> = [];
   for (const [workspaceId, ids] of byWorkspace) {
     const rows = await withWorkspaceSubjectRls(db, workspaceId, subjectId, (tx) =>
       // Each chat is read once, also one that many of them stand under.
@@ -486,7 +486,7 @@ export async function readSessionParents(
           join up parent on parent.id = up.parent_id`,
       ),
     );
-    for (const row of rows) parents[row.id] = row.parent_id;
+    parents.push(...rows.map((row) => ({ workspaceId, id: row.id, sessionId: row.parent_id })));
   }
   return parents;
 }

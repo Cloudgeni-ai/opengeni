@@ -1,7 +1,8 @@
 // Full access belongs to Opengeni's own app. A chat embedded in another
 // product never offers it: no second yes on the approval card, no notice that
 // it ended and nothing in the header, even when the server would allow it all.
-import { describe, expect, mock, test } from "bun:test";
+// Nor does it show the person's decision cards, or read them again by itself.
+import { describe, expect, mock, spyOn, test } from "bun:test";
 import type { AccessContext, ChatSession as Session } from "@opengeni/sdk";
 import { forwardRef } from "react";
 
@@ -128,8 +129,31 @@ async function openChat(preset: SessionUiPreset) {
     workspaceAccess: { ...off, withApproval: true },
     ended: { reach: "everywhere", endedAt: AT },
   }));
+  // The approval is a card in the person's stack too.
+  const listDecisionCards = mock(async () => ({
+    enabled: true,
+    cards: [
+      {
+        id: "card-1",
+        workspaceId: WORKSPACE_ID,
+        sessionId: SESSION_ID,
+        kind: "decision",
+        title: "Start a chat",
+        choices: [],
+        answers: [],
+        state: "waiting",
+        revision: 1,
+        request: { kind: "approval", sourceKey: "call-1", round: null },
+        createdAt: AT,
+        updatedAt: AT,
+      },
+    ],
+    sessionParents: {},
+  }));
   const own: Record<string, unknown> = {
     getSessionAdminAccess,
+    listDecisionCards,
+    listInbox: async () => ({ items: [], unreadCount: 0, needsYouCount: 0 }),
     getSession: async () => session,
     listEvents: async () => events,
     listSessionLinks: async () => ({ links: [] }),
@@ -235,7 +259,7 @@ async function openChat(preset: SessionUiPreset) {
     [...document.querySelectorAll("button")].map((each) => each.textContent?.trim());
   for (let i = 0; i < 50 && !buttons().includes("Start chat"); i++) await flush(10);
   await flush(100);
-  return { view, buttons, getSessionAdminAccess };
+  return { view, buttons, getSessionAdminAccess, listDecisionCards };
 }
 
 describe("full access in a chat that waits for an approval", () => {
@@ -261,6 +285,50 @@ describe("full access in a chat that waits for an approval", () => {
         expect(view.container.querySelector("[data-session-admin-access]")).toBeNull();
         expect(document.body.textContent).not.toMatch(/full access/i);
         expect(getSessionAdminAccess).not.toHaveBeenCalled();
+      } finally {
+        await view.unmount();
+      }
+    });
+  }
+});
+
+describe("the person's decision cards that wait in the chat", () => {
+  const chip = () => document.querySelector('[data-testid="session-chrome-cards"]');
+  /** They come back to the page a minute after the cards were read. */
+  const comesBack = async () => {
+    const now = Date.now();
+    const clock = spyOn(Date, "now").mockImplementation(() => now + 60_000);
+    try {
+      await actRun(() => void document.dispatchEvent(new Event("visibilitychange")));
+      await flush(50);
+    } finally {
+      clock.mockRestore();
+    }
+  };
+
+  test("Opengeni's own app says how many over the composer, and keeps them up to date", async () => {
+    const { view, listDecisionCards } = await openChat("app");
+    try {
+      for (let i = 0; i < 100 && !chip(); i++) await flush(20);
+      expect(chip()?.textContent).toMatch(/^1\s+card$/u);
+      const before = listDecisionCards.mock.calls.length;
+      await comesBack();
+      expect(listDecisionCards.mock.calls.length).toBe(before + 1);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  for (const preset of ["embed", "companion"] as const) {
+    test(`the ${preset} preset does neither`, async () => {
+      const { view, buttons, listDecisionCards } = await openChat(preset);
+      try {
+        expect(buttons()).toContain("Start chat");
+        await flush(500);
+        const before = listDecisionCards.mock.calls.length;
+        await comesBack();
+        expect(listDecisionCards.mock.calls.length).toBe(before);
+        expect(chip()).toBeNull();
       } finally {
         await view.unmount();
       }

@@ -214,8 +214,9 @@ export function SessionChatPaneView({
     standingApproval,
     timelineRef,
     needsYou,
+    needsYouIds,
   } = approvals;
-  const chatCards = useChatCards(props.session.id);
+  const chatCards = useChatCards(props.session.id, needsYouIds);
   const {
     attachments,
     composerAttachments,
@@ -784,8 +785,8 @@ export function SessionChatPaneView({
               <SessionChrome
                 sessionStatus={props.session.status}
                 waitingCards={chatCards.waiting}
-                // The chat's own question or approval is one of its cards.
-                needsYou={chatCards.waiting ? null : needsYou}
+                // Unless it is one of the person's cards: another's is not.
+                needsYou={chatCards.covers ? null : needsYou}
                 // Same rule as the header's Waiting badge, plus the merged admission control.
                 wait={admissionControl.state === "active" ? sessionInputWait(props.session) : null}
                 onOpenSession={props.onOpenSession}

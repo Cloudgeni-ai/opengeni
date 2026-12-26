@@ -22,6 +22,7 @@ import {
   decisionCardsInChat,
   decisionCardsNeedingYou,
   entriesBesideCards,
+  requestsAreCardsInChat,
 } from "../../decision-cards-enabled";
 import type { DecisionStackSnapshot, DecisionStackStore } from "../../decision-cards-model";
 import { OpenGeniContext } from "../../session-context";
@@ -620,23 +621,23 @@ export function useDecisionCards(Store?: DecisionStackStoreClass): {
  * {@link useDecisionCards}, kept up to date by whoever shows it: on a phone the
  * rail, and the inbox entry in it, is only there while it is open. Someone
  * without cards costs nothing more, and a stack another reader has just read
- * isn't read again.
+ * isn't read again. With `follow` off it is only {@link useDecisionCards}.
  */
-export function useFollowedDecisionCards(): ReturnType<typeof useDecisionCards> {
+export function useFollowedDecisionCards(follow = true): ReturnType<typeof useDecisionCards> {
   const store = inboxStoreFor(useAppContext());
   const cards = useDecisionCards();
-  const enabled = cards.stack?.enabled === true;
+  const enabled = follow && cards.stack?.enabled === true;
   useInboxHints(store, enabled);
   useCardAnswersGoOut(store, enabled);
   useEffect(() => {
     if (!enabled) return;
-    const follow = (maxAgeMs: number) => {
+    const read = (maxAgeMs: number) => {
       if (document.visibilityState !== "hidden") store.readCardsUnlessRecent(maxAgeMs);
     };
-    const back = () => follow(MOUNT_READ_REUSE_MS);
+    const back = () => read(MOUNT_READ_REUSE_MS);
     back();
     // Just under a poll, so that another reader's poll a moment ago serves here too.
-    const timer = window.setInterval(() => follow(POLL_MS - 1_000), POLL_MS);
+    const timer = window.setInterval(() => read(POLL_MS - 1_000), POLL_MS);
     window.addEventListener("focus", back);
     document.addEventListener("visibilitychange", back);
     return () => {
@@ -649,20 +650,38 @@ export function useFollowedDecisionCards(): ReturnType<typeof useDecisionCards> 
 }
 
 /**
- * How much of the person's stack is from this chat and the chats below it.
- * Counted from the stack the app holds already, so a chat asks for nothing to
- * know it, and is drawn again only when the number changes.
+ * How much of the person's stack is from this chat and the chats below it, and
+ * whether all of `asked` (the chat's own questions or approvals) is. Told from
+ * the stack the app holds already, so a chat asks for nothing to know it, and
+ * is drawn again only when one of the two changes. Nothing without a chat.
  */
-export function useCardsWaitingInChat(sessionId: string): number {
+export function useCardsWaitingInChat(
+  sessionId: string | null,
+  asked: readonly string[],
+): { count: number; covers: boolean } {
   const { cards } = inboxStoreFor(useAppContext());
-  return useSyncExternalStore(
-    cards?.subscribe ?? NO_STACK_SUBSCRIPTION,
+  const subscribe = cards?.subscribe ?? NO_STACK_SUBSCRIPTION;
+  const read = () => {
+    const stack = sessionId === null ? null : cards?.getSnapshot();
+    return stack?.enabled ? stack : null;
+  };
+  const count = useSyncExternalStore(
+    subscribe,
     () => {
-      const stack = cards?.getSnapshot();
-      return stack?.enabled ? decisionCardsInChat(stack, sessionId).length : 0;
+      const stack = read();
+      return stack ? decisionCardsInChat(stack, sessionId!).length : 0;
     },
     () => 0,
   );
+  const covers = useSyncExternalStore(
+    subscribe,
+    () => {
+      const stack = read();
+      return stack !== null && requestsAreCardsInChat(stack, sessionId!, asked);
+    },
+    () => false,
+  );
+  return { count, covers };
 }
 
 /** Questions, approvals and paused goals wait on the person; notes and replies don't. */

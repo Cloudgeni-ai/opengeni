@@ -23,6 +23,7 @@ import { Dialog, DialogContent, DialogTitle } from "../../../ui/dialog";
 import { useAppContext } from "../../app-context";
 import { useCardsWaitingInChat, useDecisionCards, useFollowedDecisionCards } from "../../lib/inbox";
 import { useLocation, useNavigate } from "../../lib/navigation";
+import { useSessionUiFeature } from "../../lib/session-ui-features";
 
 const loadDeck = () => import("../../components/decision-cards/deck");
 const DecisionDeck = lazy(async () => ({ default: (await loadDeck()).DecisionDeck }));
@@ -33,7 +34,7 @@ export function WaitingCardLinks(props: { workspaceId: string; children: ReactNo
   const { workspaceId } = props;
   const navigate = useNavigate();
   // This keeps the stack up to date for all of the chat.
-  const waiting = useFollowedDecisionCards().stack?.everywhere;
+  const waiting = useFollowedDecisionCards(useSessionUiFeature("waitingCards")).stack?.everywhere;
   const onOpen = useCallback(
     (card: string) =>
       void navigate({
@@ -53,12 +54,19 @@ export function WaitingCardLinks(props: { workspaceId: string; children: ReactNo
 export type ChatCardsState = {
   /** For the chip; null while nothing waits. */
   waiting: SessionChromeWaitingCards | null;
+  /** Whether everything the chat itself asks is among those cards. */
+  covers: boolean;
   open: boolean;
   onClose: () => void;
 };
 
-export function useChatCards(sessionId: string): ChatCardsState {
-  const count = useCardsWaitingInChat(sessionId);
+export function useChatCards(
+  sessionId: string,
+  /** The questions or approvals the chat waits on somebody for, by id. */
+  asked: readonly string[],
+): ChatCardsState {
+  const shown = useSessionUiFeature("waitingCards");
+  const { count, covers } = useCardsWaitingInChat(shown ? sessionId : null, asked);
   const [openIn, setOpenIn] = useState<string | null>(null);
   const onOpen = useCallback(() => setOpenIn(sessionId), [sessionId]);
   const onClose = useCallback(() => setOpenIn(null), []);
@@ -68,7 +76,7 @@ export function useChatCards(sessionId: string): ChatCardsState {
     if (some) void loadDeck().catch(nothing);
   }, [some]);
   const waiting = useMemo(() => (some ? { count, onOpen } : null), [count, onOpen, some]);
-  return { waiting, open: openIn === sessionId, onClose };
+  return { waiting, covers, open: openIn === sessionId, onClose };
 }
 
 /** That chat's cards, over it. The chat stays as it was underneath. */

@@ -1,7 +1,7 @@
 import { useNativeTimelineTheme } from "@opengeni/react-native/timeline";
 import type { DecisionStackStore } from "@opengeni/react-native/decision-cards";
 import type { DecisionCard } from "@opengeni/sdk";
-import { router, useLocalSearchParams } from "expo-router";
+import { router, useIsFocused, useLocalSearchParams, useNavigation } from "expo-router";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -24,13 +24,20 @@ export default function SessionCardsScreen() {
   );
 }
 
-const close = () => {
-  if (router.canGoBack()) router.back();
-};
+/** Closes this screen and no other, whatever has come on top of it. */
+function useCloseThis(): () => void {
+  const navigation = useNavigation();
+  return useCallback(() => {
+    if (!navigation.canGoBack()) return;
+    // Without a target it is the screen in front that goes.
+    navigation.dispatch((state: { key: string }) => ({ type: "GO_BACK", target: state.key }));
+  }, [navigation]);
+}
 
 /** There is nothing to show, as after signing out. */
 function Closes() {
-  useEffect(close, []);
+  const close = useCloseThis();
+  useEffect(close, [close]);
   return null;
 }
 
@@ -38,6 +45,8 @@ function SessionCards({ sessionId, store }: { sessionId: string; store: Decision
   const theme = useNativeTimelineTheme();
   const insets = useSafeAreaInsets();
   const { stack } = useAppDecisionCards();
+  const close = useCloseThis();
+  const front = useIsFocused();
   // Once: their press and the last answer going out can come together, and a
   // second step back would leave the chat too.
   const left = useRef(false);
@@ -47,17 +56,19 @@ function SessionCards({ sessionId, store }: { sessionId: string; store: Decision
     go();
   }, []);
   useLayoutEffect(() => {
-    store.enterChat(sessionId);
-    return () => store.leaveChat(sessionId);
-  }, [sessionId, store]);
-  // A notification's card from another chat came up: it is in the Inbox.
+    // Whichever screen is in front has the stack: another chat's cards may have
+    // had it in between, or the Inbox.
+    if (front) store.enterChat(sessionId);
+  }, [front, sessionId, store]);
+  useLayoutEffect(() => () => store.leaveChat(sessionId), [sessionId, store]);
   const here = stack?.chat === sessionId;
-  const was = useRef(here);
+  const was = useRef(false);
   useEffect(() => {
-    if (was.current && !here) leave(close);
-    was.current = here;
-  }, [here, leave]);
-  const chat = useMemo(() => ({ onClose: () => leave(close) }), [leave]);
+    // A card from another chat was asked for: it is in the Inbox.
+    if (front && was.current && !here) leave(close);
+    was.current = front && here;
+  }, [close, front, here, leave]);
+  const chat = useMemo(() => ({ onClose: () => leave(close) }), [close, leave]);
   const onOpenChat = useCallback(
     (card: DecisionCard) =>
       leave(
@@ -66,7 +77,7 @@ function SessionCards({ sessionId, store }: { sessionId: string; store: Decision
           : () =>
               router.replace(appSessionPath(card.sessionId, card.workspaceId, card.eventSequence)),
       ),
-    [leave, sessionId],
+    [close, leave, sessionId],
   );
   return (
     <View

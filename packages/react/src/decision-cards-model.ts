@@ -224,6 +224,8 @@ export type DecisionStackSnapshot = {
   chat: string | null;
   /** Which chat each chat here was started from, as far up as the person can open them. */
   sessionParents: ReadonlyMap<string, string>;
+  /** Whether an answer from that chat still has to go out, or what became of its card is being read. */
+  underway: boolean;
   /** Every workspace where something waits, and how much; also the one looked at alone when nothing does. */
   workspaces: readonly { id: string; waiting: number }[];
   /** How much waits in the workspaces the filter leaves out. */
@@ -351,12 +353,11 @@ export function toldWithDecisionCards(
 export function decisionCardsInChatDone(
   stack: Pick<
     DecisionStackSnapshot,
-    "away" | "chat" | "current" | "loaded" | "lost" | "notice" | "unsent" | "withAgents"
+    "chat" | "current" | "loaded" | "lost" | "notice" | "underway"
   >,
 ): boolean {
-  const { away, chat, current, loaded, lost, notice, unsent, withAgents } = stack;
-  if (chat === null || !loaded || current || notice || lost.length > 0) return false;
-  return ![...withAgents, ...away].some((card) => unsent.has(card.id));
+  const { chat, current, loaded, lost, notice, underway } = stack;
+  return chat !== null && loaded && !current && !notice && lost.length === 0 && !underway;
 }
 
 /** As a row to look back on. Its words come from the answer itself, in the reader's language. */
@@ -625,6 +626,8 @@ export class DecisionStackStore {
   private answered = new Map<string, DecisionCard>();
   /** What each unsent move answers: a read may take the card away before it is sent. */
   private moved = new Map<string, DecisionCard>();
+  /** What left the screen without the person, while its chat is asked why. */
+  private readonly asking = new Set<RequestCard>();
   /** What the agent got for them, when that is not what was pressed here. */
   private given: ReadonlyMap<string, DecisionCardRequestAnswered> = new Map();
   /** Answers that didn't count, until the person has put them away. */
@@ -694,6 +697,15 @@ export class DecisionStackStore {
     const { chat, filter, loaded } = this;
     if (chat) return chatStandsUnder(card.sessionId, chat.sessionId, loaded?.parents ?? NO_PARENTS);
     return !filter || card.workspaceId === filter;
+  }
+
+  /** Whether something the person looks at isn't settled yet, also where a read took its card away. */
+  private isUnderway(): boolean {
+    const answering = this.moves.flatMap(
+      ({ cardId, id }) =>
+        this.moved.get(id) ?? this.loaded?.cards.find((card) => card.id === cardId) ?? [],
+    );
+    return [...this.asking, ...answering].some((card) => this.among(card));
   }
 
   /** A card that comes on screen ends a look at something it isn't among. */
@@ -779,6 +791,7 @@ export class DecisionStackStore {
       only: chat ? null : this.filter,
       chat,
       sessionParents,
+      underway: chat !== null && this.isUnderway(),
       everywhere: waitingEverywhere,
       // One chat's cards are shown without the rest.
       workspaces: chat ? [] : [...counts].map(([id, count]) => ({ id, waiting: count })),
@@ -943,7 +956,9 @@ export class DecisionStackStore {
         enabled: enabled === true,
         cards: Array.isArray(cards) ? cards : [],
         answered: answered ?? [],
-        parents: new Map(Object.entries(sessionParents ?? {})),
+        // A chat never moves. One whose last card has left is still to be placed, for
+        // what became of that card.
+        parents: new Map([...(before?.parents ?? []), ...Object.entries(sessionParents ?? {})]),
       };
       this.remember(this.loaded.enabled);
       this.error = null;
@@ -1038,9 +1053,12 @@ export class DecisionStackStore {
     this.changed();
   };
 
-  /** Look at the whole stack again, where they were. Nothing when they look at something else already. */
-  leaveChat = (sessionId: string): void => {
-    if (this.chat?.sessionId !== sessionId) return;
+  /**
+   * Look at the whole stack again, where they were. With a chat, nothing when
+   * they look at something else already.
+   */
+  leaveChat = (sessionId?: string): void => {
+    if (!this.chat || (sessionId ?? this.chat.sessionId) !== this.chat.sessionId) return;
     const { before } = this.chat;
     this.chat = null;
     this.changingId = before.changingId;
@@ -1798,10 +1816,13 @@ export class DecisionStackStore {
     // The others leave when the person does what they ask, wherever they do it.
     if (!answeredOnCard(shown)) return;
     const { client, subjectId } = this.options;
+    this.asking.add(shown);
     const outcome = await readDecisionCardRequestOutcome(client, shown).catch(() => null);
-    if (!outcome || this.stopped) return;
-    if (outcome.kind === "answered" && outcome.by === subjectId) return;
-    this.tellOutcome(shown, outcome);
+    this.asking.delete(shown);
+    if (this.stopped) return;
+    if (outcome && !(outcome.kind === "answered" && outcome.by === subjectId)) {
+      this.tellOutcome(shown, outcome);
+    }
     this.changed();
   }
 

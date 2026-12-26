@@ -21,10 +21,12 @@ const { createDecisionCardsFixture, DECISION_CARDS_FIXTURE_SUBJECT } =
   await import("@opengeni/react/testing/decision-cards");
 const { ChatCards, useChatCards, WaitingCardLinks } =
   await import("@opengeni/react/app/routes/session/chat-cards");
+const { SessionUiFeaturesProvider } = await import("@opengeni/react/app/lib/session-ui-features");
 await import("../navigation-host");
 
 const workspaceId = "22222222-2222-4222-8222-222222222222";
 const CHAT = "the-chat";
+const NOTHING: string[] = [];
 
 const animate = Element.prototype.animate;
 let close: (() => Promise<void>) | null = null;
@@ -43,7 +45,16 @@ afterEach(async () => {
 });
 
 /** One card in the chat, two in chats below it (one under the other), the rest elsewhere. */
-async function open(options: { enabled?: boolean } = {}) {
+async function open(
+  options: {
+    enabled?: boolean;
+    preset?: "app" | "companion" | "embed";
+    /** What the chat itself asks somebody, by id. */
+    asked?: string[];
+    /** Those of them that are a card for this person. */
+    mine?: string[];
+  } = {},
+) {
   const cards = createDecisionCardsFixture({ pictures: {} });
   let reads = 0;
   const below = (each: DecisionCard) => (each.id === "merge" ? { ...each, sessionId: CHAT } : each);
@@ -56,7 +67,15 @@ async function open(options: { enabled?: boolean } = {}) {
         const read = await cards.client.listDecisionCards();
         return {
           ...read,
-          cards: read.cards.map(below),
+          cards: [
+            ...read.cards.map(below),
+            ...(options.mine ?? []).map((sourceKey) => ({
+              ...read.cards[0]!,
+              id: sourceKey,
+              sessionId: CHAT,
+              request: { kind: "question" as const, sourceKey, round: null },
+            })),
+          ],
           sessionParents: {
             "chat-usage": CHAT,
             "chat-email": "chat-usage",
@@ -80,10 +99,11 @@ async function open(options: { enabled?: boolean } = {}) {
   } as unknown as AppContextValue;
 
   function Chat() {
-    const state = useChatCards(CHAT);
+    const state = useChatCards(CHAT, options.asked ?? NOTHING);
     const composer = useRef<HTMLDivElement>(null);
     return (
       <WaitingCardLinks workspaceId={workspaceId}>
+        {state.covers ? <i data-covers="" /> : null}
         {state.waiting ? (
           <button type="button" data-chip="" onClick={state.waiting.onOpen}>
             {state.waiting.count}
@@ -111,7 +131,9 @@ async function open(options: { enabled?: boolean } = {}) {
   const view = await renderComponent(
     // oxlint-disable-next-line react/jsx-no-constructed-context-values -- one stable fixture created outside React rendering
     <AppContext.Provider value={context}>
-      <RouterProvider router={router} />
+      <SessionUiFeaturesProvider preset={options.preset}>
+        <RouterProvider router={router} />
+      </SessionUiFeaturesProvider>
     </AppContext.Provider>,
   );
   // Whoever shows the inbox entry reads the stack first.
@@ -131,6 +153,7 @@ async function until(what: () => boolean) {
   expect(what()).toBe(true);
 }
 const chip = () => document.querySelector<HTMLElement>("[data-chip]");
+const covers = () => document.querySelector("[data-covers]") !== null;
 const count = () => chip()?.textContent ?? null;
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
 const title = () =>
@@ -247,6 +270,39 @@ test("a chat keeps the cards up to date where nothing else shows them", async ()
     clock.mockRestore();
   }
   expect(reads()).toBe(before + 1);
+});
+
+for (const preset of ["companion", "embed"] as const) {
+  test(`the ${preset} preset shows no chip and doesn't keep the cards up to date`, async () => {
+    const { inbox, reads } = await open({ preset, asked: ["q"], mine: ["q"] });
+    // The person has cards here, which the app's own chat would show.
+    await until(() => inbox.cards!.getSnapshot()?.enabled === true);
+    await pass(50);
+    const before = reads();
+    const now = Date.now();
+    const clock = spyOn(Date, "now").mockImplementation(() => now + 60_000);
+    try {
+      await actRun(() => void window.dispatchEvent(new Event("focus")));
+      await pass(50);
+    } finally {
+      clock.mockRestore();
+    }
+    expect(reads()).toBe(before);
+    expect(chip()).toBeNull();
+    // What the chat asks is still pointed at.
+    expect(covers()).toBe(false);
+  });
+}
+
+test("the chat's own questions are covered only when every one is the person's card", async () => {
+  await open({ asked: ["q", "r"], mine: ["q", "r"] });
+  await until(() => count() === "5");
+  expect(covers()).toBe(true);
+  await close!();
+  // Somebody else is asked the second one, though the chip shows here too.
+  await open({ asked: ["q", "r"], mine: ["q"] });
+  await until(() => count() === "4");
+  expect(covers()).toBe(false);
 });
 
 test("without decision cards a chat shows nothing and asks for nothing more", async () => {

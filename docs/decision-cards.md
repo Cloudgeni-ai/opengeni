@@ -304,12 +304,14 @@ row above the message box, such as "3 cards", while something waits from that ch
 or from any chat started from it, at any depth. A press shows the same stack with
 those cards alone, over the chat, which stays as it was underneath
 (`DecisionStackStore.enterChat`, `decisionCardsInChat`). It never opens by itself,
-and closes by itself once the last answer has gone out. Its close button stands
+and closes by itself once the last answer has gone out and nothing is left to tell,
+such as that an answer didn't count or a question ran out of time. Its close button stands
 beside Undo; an answer they close on goes out all the same. The count comes from
 the stack the app holds already, so opening a chat asks for nothing more. Which chat
 stands under which is read with the stack (`sessionParents`), as the person: a chat
 they can't open ends the way up, so a card below somebody else's private chat isn't
-counted above it. Without cards there is no chip.
+counted above it. Without cards there is no chip. Chats embedded in another product,
+and first-party side panes, have none either (`waitingCards` in `SessionUiFeatures`).
 
 One setting: a workspace admin turns cards on under the workspace's General
 settings.

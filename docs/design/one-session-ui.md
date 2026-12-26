@@ -88,6 +88,7 @@ person's permissions, exactly as in the web app. A switch only hides.
 | `brand` (the Opengeni row at the top of the chat list) | on | on | off |
 | `shareLinks` (Share in the chat header: a read-only link anyone holding it can open) | on | on | off |
 | `refusalAdvice` (after Claude refused a request: what the person can do, and Claude's reason under Details) | on | on | off |
+| `waitingCards` (how many of the person's decision cards wait in the chat and the chats below it, and those cards over the chat) | on | off | off |
 
 `SessionApp` defaults to `embed`; first-party hosts pass `companion` or `app`.
 With the dock off, entries that only open a dock panel (the header's usage

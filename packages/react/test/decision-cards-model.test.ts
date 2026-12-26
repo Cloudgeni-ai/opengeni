@@ -2838,4 +2838,121 @@ describe("one chat's cards, over that chat", () => {
     store.dismissLost(store.getSnapshot().lost[0]!.id);
     expect(decisionCardsInChatDone(store.getSnapshot())).toBe(true);
   });
+
+  describe("a request that is settled elsewhere is told before it is done", () => {
+    /** One question or approval, alone in this chat or in the chat below it. */
+    const alone = async (request: DecisionCard) => {
+      const api = server([request]);
+      const parents = { sub: "top" };
+      // As the server does: only for chats that still have something in the list.
+      Object.defineProperty(api, "sessionParents", {
+        get: () => (api.cards.some((each) => each.sessionId === "sub") ? parents : {}),
+      });
+      api.questions.set("q-ask", question("q-ask"));
+      api.reviews.set("call-mail", "pending");
+      const store = await open(api);
+      store.enterChat("top");
+      expect(store.getSnapshot().current?.id).toBe(request.id);
+      return { api, store, done: () => decisionCardsInChatDone(store.getSnapshot()) };
+    };
+    const lost = (store: DecisionStackStore) =>
+      store.getSnapshot().lost.map(({ cardId, instead }) => [cardId, instead.kind]);
+    const declined = (api: ReturnType<typeof server>) => {
+      api.reviews.set("call-mail", "rejected");
+      api.leaves("call-mail");
+    };
+    const rightAway: HumanInputResponse = {
+      outcome: "answered",
+      answers: [{ questionId: "when", values: ["now"] }],
+    } as HumanInputResponse;
+
+    for (const sessionId of ["top", "sub"]) {
+      test(`${sessionId}: an approval somebody else declined first`, async () => {
+        const { api, done, store } = await alone(approval("mail", { sessionId }));
+        store.move(store.getSnapshot().current!, send);
+        declined(api);
+        await pass(DECISION_CARD_UNDO_MS);
+        expect(lost(store)).toEqual([["mail", "answered"]]);
+        // Its chat has nothing left in the list, and it is still told there.
+        await store.refresh();
+        expect(lost(store)).toEqual([["mail", "answered"]]);
+        expect(done()).toBe(false);
+        store.dismissLost(store.getSnapshot().lost[0]!.id);
+        expect(done()).toBe(true);
+      });
+
+      test(`${sessionId}: a read finds it settled while the answer can be undone`, async () => {
+        const { api, done, store } = await alone(asks("ask", { sessionId }));
+        store.move(
+          store.getSnapshot().current!,
+          questionMove(api.questions.get("q-ask")!, monday, t),
+        );
+        api.settleQuestion("q-ask", rightAway, "somebody else");
+        await store.refresh();
+        expect(store.getSnapshot()).toMatchObject({ current: null, lost: [], underway: true });
+        expect(done()).toBe(false);
+        await pass(DECISION_CARD_UNDO_MS);
+        expect(lost(store)).toEqual([["ask", "answered"]]);
+        expect(done()).toBe(false);
+      });
+
+      test(`${sessionId}: a question on screen runs out of time`, async () => {
+        const { api, done, store } = await alone(asks("ask", { sessionId }));
+        const seen: boolean[] = [];
+        store.subscribe(() => seen.push(done()));
+        api.questions.set("q-ask", question("q-ask", { status: "expired" }));
+        api.leaves("q-ask");
+        await store.refresh();
+        await pass(0);
+        expect(store.getSnapshot().notice).toMatchObject({ kind: "expired", card: { id: "ask" } });
+        // Not for a moment, or the stack had closed in front of them.
+        expect(seen.length).toBeGreaterThan(0);
+        expect(seen).not.toContain(true);
+        store.dismissNotice();
+        expect(done()).toBe(true);
+      });
+    }
+
+    test("one the person answered themselves, elsewhere, leaves nothing to tell", async () => {
+      const { api, done, store } = await alone(asks("ask", { sessionId: "sub" }));
+      api.settleQuestion("q-ask", rightAway, "me");
+      await store.refresh();
+      await pass(0);
+      expect(store.getSnapshot().notice).toBeNull();
+      expect(done()).toBe(true);
+    });
+
+    test("nor does one whose chat can't be asked why it left", async () => {
+      const { api, done, store } = await alone(asks("ask", { sessionId: "sub" }));
+      api.leaves("q-ask");
+      api.client.getHumanInputRequest = async () => {
+        throw new TypeError("offline");
+      };
+      await store.refresh();
+      await pass(0);
+      expect(store.getSnapshot().notice).toBeNull();
+      expect(done()).toBe(true);
+    });
+
+    test("an answer from another chat doesn't hold it", async () => {
+      const api = family(from("a", "else"), from("b", "top"));
+      const store = await open(api);
+      store.move(store.getSnapshot().current!, yes);
+      store.enterChat("top");
+      api.set("b", { state: "done" });
+      await store.refresh();
+      store.dismissNotice();
+      expect(store.getSnapshot()).toMatchObject({ underway: false, current: null });
+      expect(decisionCardsInChatDone(store.getSnapshot())).toBe(true);
+    });
+  });
+
+  test("whoever is in front takes it, also without knowing which chat had it", async () => {
+    const store = await open(family(from("a", "else"), from("b", "top")));
+    store.enterChat("top");
+    store.leaveChat();
+    expect(store.getSnapshot()).toMatchObject({ chat: null, current: { id: "a" } });
+    store.leaveChat();
+    expect(store.getSnapshot().current?.id).toBe("a");
+  });
 });

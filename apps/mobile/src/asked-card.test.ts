@@ -24,7 +24,7 @@ registerDom();
 
 test("a second tap on the same notification opens its card again", async () => {
   const asked: string[] = [];
-  const store = { open: (id: string) => void asked.push(id) };
+  const store = { leaveChat: () => undefined, open: (id: string) => void asked.push(id) };
   const view = await renderHook(() => useAskedCard(store), undefined);
   expect(asked).toEqual([]);
   await actRun(() => setParams({ card: "a" }));

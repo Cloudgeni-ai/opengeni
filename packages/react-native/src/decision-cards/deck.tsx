@@ -133,12 +133,12 @@ export type NativeDecisionDeckProps = DecisionCardHost & {
   /**
    * Over a chat, with that chat's cards alone (`store.enterChat`): it has its own
    * title and a button that closes it, and it closes by itself once the last
-   * answer has gone out.
+   * answer has gone out and this is the screen in front (`focused`).
    */
   chat?: { onClose: () => void } | undefined;
   /** How far the deck's bottom is from the window's, for the keyboard. */
   keyboardBottomOffset?: number | undefined;
-  /** Whether this is the screen in front: only then Android's Back closes a panel. */
+  /** Whether this is the screen in front: only then it closes by itself, or on Android's Back a panel. */
   focused?: boolean | undefined;
   /** Puts text on the clipboard: their own words, when an answer didn't count. */
   onCopy?: ((text: string) => void) | undefined;
@@ -671,9 +671,16 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
   }, [busy, titled]);
   const titleShown = useAnimatedStyle(() => ({ opacity: titled.value }));
   const { chat } = props;
+  const front = props.focused ?? true;
   // The last card is gone from the screen too, and nobody looks at the others in the list.
   const over =
-    chat !== undefined && bare && !listOpen && !email && !couldnt && decisionCardsInChatDone(stack);
+    chat !== undefined &&
+    front &&
+    bare &&
+    !listOpen &&
+    !email &&
+    !couldnt &&
+    decisionCardsInChatDone(stack);
   const close = useRef(chat?.onClose);
   close.current = chat?.onClose;
   useEffect(() => {
@@ -1019,7 +1026,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
                         fill={fill}
                         panel={live ? panel : (from?.panel ?? "none")}
                         onPanel={live ? setPanel : nothing}
-                        backCloses={live && (props.focused ?? true)}
+                        backCloses={live && front}
                         onMove={live ? (move) => void act(card, move) : nothing}
                         onLeave={live && stack.changing ? leave : undefined}
                         focusPanel={openedHere !== null}

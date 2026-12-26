@@ -868,6 +868,14 @@ describe("who may see and answer", () => {
       [middle.session.id]: own.session.id,
     });
     expect(await parents(bea)).toEqual({ [low.session.id]: middle.session.id });
+    // So it does where a host decides who may open it, and neither its own parent
+    // nor what is above it is named.
+    await under(middle, top);
+    const except = (...refused: string[]) =>
+      withHost((input) => !refused.includes(input.target.sessionId), parents);
+    expect(await except()).toEqual(whole);
+    expect(await except(top.session.id)).toEqual({ [low.session.id]: middle.session.id });
+    expect(await except(middle.session.id)).toEqual({});
   });
 
   test("a teammate who isn't asked sees the chat but can't answer its card", async () => {
@@ -3672,7 +3680,9 @@ describe("Skill changes in the stack", () => {
       before = await rowsRead();
       const parents = await readSessionParents(own.db, ada, [...cards, ...changes]);
       const forParents = (await rowsRead()) - before;
-      expect(parents).toEqual({ [chat.session.id]: other.session.id });
+      expect(parents).toEqual([
+        { workspaceId: scope.workspaceId, id: chat.session.id, sessionId: other.session.id },
+      ]);
       expect(forCards).toBeGreaterThan(0);
       expect(forCards).toBeLessThan(100);
       expect(forChanges).toBeGreaterThan(0);

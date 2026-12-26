@@ -8,8 +8,8 @@ import {
   useNativeTimelineTheme,
 } from "@opengeni/react-native/timeline";
 import type { DecisionCard } from "@opengeni/sdk";
-import { router } from "expo-router";
-import { useCallback } from "react";
+import { router, useIsFocused } from "expo-router";
+import { useCallback, useLayoutEffect } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { appSessionPath } from "@/app-links";
@@ -26,6 +26,12 @@ export function InboxCards({ store }: { store: DecisionStackStore }) {
   const inbox = useAppInbox().data;
   const { stack } = useAppDecisionCards();
 
+  const front = useIsFocused();
+  useLayoutEffect(() => {
+    // One chat's cards may still be open further back, as where a link in one of
+    // them was followed. They take the stack again when they are in front.
+    if (front) store.leaveChat();
+  }, [front, store]);
   useAskedCard(store);
 
   const onOpenChat = useCallback(

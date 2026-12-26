@@ -7,10 +7,12 @@ import { useEffect } from "react";
  * address. Taken off once it is asked for, so the next tap on the same one
  * counts again.
  */
-export function useAskedCard(store: Pick<DecisionStackStore, "open">): void {
+export function useAskedCard(store: Pick<DecisionStackStore, "leaveChat" | "open">): void {
   const { card } = useLocalSearchParams<{ card?: string }>();
   useEffect(() => {
     if (!card) return;
+    // It is shown here, also when it is among the cards open over a chat.
+    store.leaveChat();
     store.open(card);
     router.setParams({ card: undefined });
   }, [card, store]);
