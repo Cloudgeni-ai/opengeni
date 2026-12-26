@@ -5,11 +5,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { FailedSessionActions } from "./failed-session-actions";
 import { FailureRecoveryBoundary } from "./failure-recovery-boundary";
 import { machineTurnedOffMessage } from "@opengeni/contracts/machine-access";
+import { CLAUDE_REFUSAL_MESSAGE } from "@opengeni/contracts/provider-refusal";
 import { OpenGeniApiError } from "@opengeni/sdk/browser";
 import {
   createFailedSessionRetry,
   type FailedSessionRetryInput,
 } from "../../lib/failed-session-retry";
+import { SessionUiFeaturesProvider } from "../../lib/session-ui-features";
 
 mock.module("../../lib/navigation", () => ({
   Link: ({ children }: { children: ReactNode }) => <a href="#fixture">{children}</a>,
@@ -959,6 +961,28 @@ test("safety refusal preserves draft and has no recovery action", async () => {
   );
   expect(container.querySelector("button")).toBeNull();
   expect(container.querySelector("textarea")!.value).toBe("My draft");
+});
+
+test("a Claude refusal gives advice in the app, and an embed keeps the generic line", async () => {
+  const refused = {
+    ...failure,
+    reason: CLAUDE_REFUSAL_MESSAGE,
+    recordedDetail: CLAUDE_REFUSAL_MESSAGE,
+    safetyRefusal: true,
+    providerRefusal: { category: "synthetic_policy", explanation: "Synthetic explanation." },
+  };
+  const banner = <FailedSessionBanner failure={refused} actions={actions} />;
+  const container = await render(
+    <SessionUiFeaturesProvider preset="app">{banner}</SessionUiFeaturesProvider>,
+  );
+  expect(container.textContent).toContain("Narrow the task, or start a new chat.");
+  expect(container.querySelector("details")!.textContent).toContain("Synthetic explanation.");
+  expect(container.querySelector("button")).toBeNull();
+  await act(async () =>
+    root!.render(<SessionUiFeaturesProvider preset="embed">{banner}</SessionUiFeaturesProvider>),
+  );
+  expect(container.textContent).toContain("The model provider declined this request.");
+  expect(container.textContent).not.toMatch(/Claude refused|Synthetic|synthetic/);
 });
 
 test("billing offers at most one authorized action and never Retry", async () => {

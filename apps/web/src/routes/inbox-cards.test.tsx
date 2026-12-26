@@ -78,7 +78,7 @@ function fixture(
     offline?: boolean;
     empty?: boolean;
     choose?: boolean;
-    scenario?: "words";
+    scenario?: "words" | "suggests-no";
   } = {},
 ) {
   const cards = createDecisionCardsFixture({
@@ -314,6 +314,26 @@ test("cards are the inbox, and what isn't a card stays one click away", async ()
   }
 });
 
+test("a no the agent suggests stands out, and the keys and places stay", async () => {
+  const { change, answers, unmount } = await open();
+  const look = (label: string) => button(label)!.dataset.variant;
+  try {
+    expect([look("Merge"), look("Don't merge")]).toEqual(["default", "outline"]);
+    await change("merge", { suggestedChoiceId: "no" });
+    await until(() => look("Don't merge") === "default");
+    expect(look("Merge")).toBe("outline");
+    const [first, second] = [button("Don't merge")!, button("Merge")!];
+    expect(first.compareDocumentPosition(second)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    await key("ArrowRight");
+    await until(() => current() !== MERGE);
+    await leavePage();
+    await until(() => answers.length > 0);
+    expect(answers).toMatchObject([{ answer: "yes" }]);
+  } finally {
+    await unmount();
+  }
+});
+
 test("a note that can't wait says what it is, not only that something is new", async () => {
   const urgent: InboxItem = {
     ...question,
@@ -327,7 +347,10 @@ test("a note that can't wait says what it is, not only that something is new", a
   const row = async (items: InboxItem[]) => {
     const view = await open({ items });
     try {
-      return view.container.querySelector('a[href*="view=more"]')?.textContent ?? null;
+      const [first, last] = view.container.querySelectorAll('a[href*="view=more"]');
+      // The way there is always at the foot of the list; what is new stands above the cards too.
+      expect((last ?? first)?.textContent).toBe("Also in your inbox");
+      return last ? first!.textContent : null;
     } finally {
       await view.unmount();
     }
@@ -336,6 +359,23 @@ test("a note that can't wait says what it is, not only that something is new", a
   expect(await row([urgent])).toBe(urgent.title);
   expect(await row([urgent, question])).toBe(`${urgent.title}1 more thing needs you`);
   expect(await row([{ ...urgent, unread: false }])).toBeNull();
+});
+
+test("a note stays within reach after it was read, and nothing leads to an empty page", async () => {
+  const read: InboxItem = { ...question, kind: "notification", sourceKey: "renew", unread: false };
+  const ways = async (items: InboxItem[], empty = false) => {
+    const view = await open({ items, empty });
+    try {
+      return [...view.container.querySelectorAll('a[href*="view=more"]')].map(
+        (way) => way.textContent,
+      );
+    } finally {
+      await view.unmount();
+    }
+  };
+  expect(await ways([read])).toEqual(["Also in your inbox"]);
+  expect(await ways([read], true)).toEqual(["Also in your inbox"]);
+  expect(await ways([])).toEqual([]);
 });
 
 test("an empty stack never says all is done while an approval waits", async () => {

@@ -5,15 +5,23 @@ import {
   sessionDetailsContextUnpaired,
   sessionUsageLimitForRead,
 } from "@opengeni/core";
-import { getLatestSessionModelContext, getSessionForSubject } from "@opengeni/db";
+import type { AccessGrant, Session } from "@opengeni/contracts";
+import { PROVIDER_SAFETY_REFUSAL_CODE } from "@opengeni/contracts/provider-refusal";
+import {
+  getLatestSessionModelContext,
+  getSessionForSubject,
+  getTurnProviderRefusal,
+  type Database,
+} from "@opengeni/db";
 import {
   backgroundCommandActivityForSessions,
   listSessionBackgroundCommands,
   requestSessionBackgroundCommandCancellation,
 } from "@opengeni/db/session-background-commands";
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
+import { disconnectAuditActor } from "../../http/disconnect-audit-actor";
 import {
   connectedCommandStopRpc,
   deliverConnectedCommandStop,
@@ -33,6 +41,31 @@ import type { SessionRouteDeps, SessionRouteHelpers } from "./route-context";
 const BACKGROUND_COMMAND_STOP_DELIVERY_TIMEOUT_MS = 5_000;
 
 const PARTIAL_DETAILS_TTL_MS = 2_000;
+
+/**
+ * Adds the provider's own reason for a safety refusal, for a person reading
+ * the failed chat in the app. Agents and keys read the failure without it.
+ */
+async function failureDiagnosticsForReader(
+  c: Context,
+  db: Database,
+  grant: AccessGrant,
+  session: Pick<Session, "id" | "workspaceId" | "failureDiagnostics">,
+): Promise<Pick<Session, "failureDiagnostics">> {
+  const diagnostics = session.failureDiagnostics;
+  const payload = diagnostics?.payload as Record<string, unknown> | null | undefined;
+  if (!diagnostics?.turnId || payload?.code !== PROVIDER_SAFETY_REFUSAL_CODE) return {};
+  if (disconnectAuditActor(c, { subjectId: grant.subjectId, grant }).source !== "app") return {};
+  const providerRefusal = await getTurnProviderRefusal(
+    db,
+    session.workspaceId,
+    session.id,
+    diagnostics.turnId,
+  );
+  return providerRefusal
+    ? { failureDiagnostics: { ...diagnostics, payload: { ...payload, providerRefusal } } }
+    : {};
+}
 
 export function registerSessionDetailRoutes(
   app: Hono,
@@ -65,30 +98,33 @@ export function registerSessionDetailRoutes(
     // Independent reads of the already-authorized session: the effective
     // policy context depends only on the session row, not on the activity or
     // schedule annotations, so all three are read concurrently.
-    const [[activity, scheduleTargets, policy], usageLimit] = await readSessionResponsePair(
-      db,
-      () =>
-        Promise.all([
-          backgroundCommandActivityForSessions(db, {
-            accountId: grant.accountId,
-            workspaceId,
-            sessionIds: [sessionId],
-          }),
-          sessionScheduleTargetsForGrant(db, grant, workspaceId, [sessionId]),
-          loadEffectivePolicyContext(
-            deps,
-            workspaceId,
-            grant.subjectId,
-            [session],
-            compactSessionResponse(c),
-          ),
-        ]),
-      () => sessionUsageLimitForRead(db, session, { subjectId: grant.subjectId }),
-    );
+    const [[activity, scheduleTargets, policy, failure], usageLimit] =
+      await readSessionResponsePair(
+        db,
+        () =>
+          Promise.all([
+            backgroundCommandActivityForSessions(db, {
+              accountId: grant.accountId,
+              workspaceId,
+              sessionIds: [sessionId],
+            }),
+            sessionScheduleTargetsForGrant(db, grant, workspaceId, [sessionId]),
+            loadEffectivePolicyContext(
+              deps,
+              workspaceId,
+              grant.subjectId,
+              [session],
+              compactSessionResponse(c),
+            ),
+            failureDiagnosticsForReader(c, db, grant, session),
+          ]),
+        () => sessionUsageLimitForRead(db, session, { subjectId: grant.subjectId }),
+      );
     return c.json(
       sessionResponse(
         {
           ...session,
+          ...failure,
           ...(usageLimit ? { usageLimit } : {}),
           ...sessionAutomationFacts(scheduleTargets, sessionId),
           ...(activity.get(sessionId)

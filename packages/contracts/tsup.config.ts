@@ -137,6 +137,7 @@ export default defineConfig({
     "src/mcp-elicitation-model.ts",
     "src/machine-access.ts",
     "src/encrypted-reasoning-refusal.ts",
+    "src/provider-refusal.ts",
   ],
   format: ["esm"],
   target: "es2022",

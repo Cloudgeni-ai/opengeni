@@ -82,7 +82,7 @@ import {
   type SwipeSide,
 } from "./card";
 import { DecisionCardFooter, type DecisionCardPanel, type DecisionCardVoice } from "./footer";
-import { DecisionCardList } from "./list";
+import { AlsoLine, DecisionCardList } from "./list";
 import {
   LineSlot,
   LostAnswer,
@@ -122,6 +122,8 @@ export type NativeDecisionDeckProps = DecisionCardHost & {
   above?: ReactNode;
   /** Something in `above` needs the person too, so an empty stack isn't all done. */
   moreWaiting?: boolean | undefined;
+  /** The way to what isn't a card, new or not: at the foot of the list, always in sight. */
+  also?: { label: string; onPress: () => void } | undefined;
   /** How far the deck's bottom is from the window's, for the keyboard. */
   keyboardBottomOffset?: number | undefined;
   /** Whether this is the screen in front: only then Android's Back closes a panel. */
@@ -267,7 +269,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
     [currentId],
   );
 
-  const { permission } = props;
+  const { also, permission } = props;
   /** The last press; one that waits is let go when the person does something else. */
   const presses = useRef(0);
   const letGo = useCallback(() => {
@@ -983,7 +985,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
           contentContainerStyle={{
             paddingHorizontal: 12,
             paddingTop: 4,
-            paddingBottom: 20 + insets.bottom,
+            paddingBottom: also ? 20 : 20 + insets.bottom,
           }}
         >
           <DecisionCardList
@@ -1001,6 +1003,25 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
             onAll={() => store.only(null)}
           />
         </BottomSheetScrollView>
+        {also ? (
+          <View
+            style={{
+              marginHorizontal: 12,
+              paddingTop: 6,
+              paddingBottom: Math.max(insets.bottom, 8),
+              borderTopWidth: 1,
+              borderTopColor: c.border,
+            }}
+          >
+            <AlsoLine
+              label={also.label}
+              onPress={() => {
+                setListOpen(false);
+                also.onPress();
+              }}
+            />
+          </View>
+        ) : null}
       </BottomSheet>
       <PickSheet
         open={filterOpen}

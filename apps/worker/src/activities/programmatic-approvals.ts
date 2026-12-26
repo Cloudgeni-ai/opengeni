@@ -5,6 +5,7 @@ import {
 } from "@opengeni/contracts";
 import {
   APPROVAL_PENDING_MAX_JSON_BYTES,
+  CODEMODE_CALL_DECLINED,
   getSessionEventByClientEventId,
   getSessionToolCallCreatedEventByOperationId,
   type Database,
@@ -106,6 +107,15 @@ function storedCallDisplay(
   return { toolName: operation.identity.toolName };
 }
 
+/** What the person wrote when they declined the call; its result says it too. */
+function declinedSaying(operation: CodemodeOperation): string {
+  return operation.errorCode === "approval_rejected" &&
+    operation.errorMessage &&
+    operation.errorMessage !== CODEMODE_CALL_DECLINED
+    ? `. ${operation.errorMessage}`
+    : "";
+}
+
 export function programmaticContinuationNote(
   operations: readonly CodemodeOperation[],
 ): string | undefined {
@@ -114,7 +124,7 @@ export function programmaticContinuationNote(
     "Stored programmatic operations (durable server receipts):",
     ...operations.map(
       (operation) =>
-        `${operation.operationId}: ${operation.state}${operation.errorCode ? ` (${operation.errorCode})` : ""}`,
+        `${operation.operationId}: ${operation.state}${operation.errorCode ? ` (${operation.errorCode})` : ""}${declinedSaying(operation)}`,
     ),
     "Approval resumes the stored operation, not the earlier program's JavaScript stack. Read results with the current Codemode client's status/resume handle. Do not resubmit arguments for completed, running, waiting, or uncertain operations.",
   ].join("\n");

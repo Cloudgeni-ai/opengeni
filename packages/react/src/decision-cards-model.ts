@@ -19,6 +19,7 @@ import {
   isOwnOutcome,
   isRequestCard,
   readDecisionCardRequestOutcome,
+  buttonAndWords,
   requestAnsweredWords,
   sendRequestMove,
   sentOnce,
@@ -1870,6 +1871,19 @@ export function decisionCardNo(
     : null;
 }
 
+/**
+ * Whether the no button is the one that stands out: the agent suggests it, and
+ * the person has not picked a choice since. The buttons keep their places.
+ */
+export function decisionCardLeansNo(card: DecisionCardAsked, choiceId: string | null): boolean {
+  return (
+    card.kind === "decision" &&
+    card.noLabel !== null &&
+    choiceId === "no" &&
+    !card.choices.some((each) => each.id === "no")
+  );
+}
+
 /** What the person did, in the words they pressed, wrote or said. */
 export function decisionCardMoveWords(
   card: DecisionCardAsked,
@@ -1887,13 +1901,6 @@ export function decisionCardMoveWords(
       ? (card.noLabel ?? t("decisionCards.no"))
       : decisionCardYes(card, move.choiceId ?? null, t).label;
   return buttonAndWords(button, said, t);
-}
-
-/** "Merge. Only after the backup is done": the button, then what they added. */
-function buttonAndWords(button: string, words: string, t: OpenGeniText): string {
-  if (!words) return button;
-  if (/[.!?…]$/.test(button)) return `${button} ${words}`;
-  return t("decisionCards.buttonAndWords", { button, words });
 }
 
 /** An answer the server has, as one sentence. It keeps the words a paragraph below the button. */
@@ -2129,7 +2136,11 @@ export function decisionCardLostWords(
     typed?.words ?? ((move.kind === "approval" ? move.typed : undefined) || wordsOf(move));
   // Their own words stand by themselves, below what they pressed.
   const button =
-    move.kind === "answer" && move.answer !== "words" ? { ...move, text: undefined } : move;
+    move.kind === "answer" && move.answer !== "words"
+      ? { ...move, text: undefined }
+      : move.kind === "approval" && move.words
+        ? { ...move, said: t("decisionCards.declined") }
+        : move;
   const did = typed ? typed.picked : decisionCardMoveWords(asked, button, t);
   return { did: did === words ? "" : did, instead: insteadWords(instead, t), words };
 }

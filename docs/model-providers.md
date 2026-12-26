@@ -124,6 +124,17 @@ for every five minutes of activity, plus the changes. The forecast from it
 equals the forecast from every row, except that a total's calls are capped at
 their average size when the forecast damps call-size outliers.
 
+What the read returns can be decided one UTC hour at a time, so worker
+maintenance stores it once per finished hour in `subscription_usage_hours`
+(migration 2277). The read takes stored hours instead of raw rows and returns
+exactly the same. It still reads raw rows for the hours not stored yet (always
+the last one to two), the part of an hour where the 14 days start, the hour of
+each window's newest reading, and hours changed since they were stored. Code
+that writes `subscription_usage_readings` or `subscription_usage_calls` must add
+the changed hour to `subscription_usage_late_hours` in the same transaction when
+the time it records is more than 15 minutes old. `append_usage_reading` and
+`capture_usage_call`, the only writers, do that.
+
 `model_call_facts.connection_id` is the canonical account ID used by Codex and
 Claude Models lists, in both scopes. Facts have no age-based prune job, but writes
 are best-effort; old unattributed facts, deleted workspaces and deleted accounts

@@ -3,7 +3,30 @@ import type { CodemodeOperation } from "@opengeni/contracts";
 import { type Database, withRlsContext, readInRlsContext } from "./database";
 import * as schema from "./schema";
 import { lockTurnAttemptAdmissionFenceTx } from "./session-attempt-fence";
-import { CodemodeOperationNotExecutableError, mapCodemodeOperation } from "./codemode-operations";
+import {
+  CodemodeOperationNotExecutableError,
+  encodeCodemodeOutcome,
+  mapCodemodeOperation,
+} from "./codemode-operations";
+import { declinedCallWords, personsDeclineWordsByEvent } from "./sessions/approval-decisions";
+
+/** What a declined call's caller reads when the person wrote nothing of their own. */
+export const CODEMODE_CALL_DECLINED = "This action was declined or is no longer available.";
+
+/** The longest error a stored call can hold (`CodemodeOperation.errorMessage`). */
+const CALL_ERROR_MAX_CHARS = 4_096;
+const WORDS_CUT = "… [cut: the rest is too long to show here]";
+
+/** The person's words as the call's error; the decision's event keeps all of them. */
+function declinedCallError(words: string): string {
+  const error = declinedCallWords(words);
+  if (error.length <= CALL_ERROR_MAX_CHARS) return error;
+  // Never half a character: one outside the first plane is two units long.
+  const kept = error
+    .slice(0, CALL_ERROR_MAX_CHARS - WORDS_CUT.length)
+    .replace(/[\ud800-\udbff]$/, "");
+  return `${kept}${WORDS_CUT}`;
+}
 
 export type CodemodeContinuationScope = {
   accountId: string;
@@ -240,6 +263,16 @@ export async function adoptCodemodeApproval(
           return mapCodemodeOperation(waiting!);
         }
         const approved = (!request || request.status === "approved") && !stale;
+        const declinedSaying =
+          request?.status === "rejected" && !stale
+            ? (
+                await personsDeclineWordsByEvent(tx as unknown as Database, input.workspaceId, [
+                  request.decisionEventId,
+                ])
+              )
+                .values()
+                .next().value
+            : undefined;
         const [updated] = await tx
           .update(schema.sessionAttemptCodemodeCalls)
           .set(
@@ -265,10 +298,15 @@ export async function adoptCodemodeApproval(
                   claimExpiresAt: null,
                   completedAt: now,
                   updatedAt: now,
-                  errorCode: stale ? "approval_stale" : "approval_rejected",
-                  errorMessage: stale
-                    ? "The tool or account changed. Prepare a new action for review."
-                    : "This action was declined or is no longer available.",
+                  ...encodeCodemodeOutcome({
+                    result: null,
+                    errorCode: stale ? "approval_stale" : "approval_rejected",
+                    errorMessage: stale
+                      ? "The tool or account changed. Prepare a new action for review."
+                      : declinedSaying
+                        ? declinedCallError(declinedSaying)
+                        : CODEMODE_CALL_DECLINED,
+                  }),
                 },
           )
           .where(eq(schema.sessionAttemptCodemodeCalls.operationId, row.operationId))

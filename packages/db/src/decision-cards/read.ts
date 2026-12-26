@@ -445,6 +445,19 @@ export async function readPlacedDecisionCards(
 /** Nobody can see, answer or withdraw a card in a workspace without this. */
 export const cardsTurnedOn = sql`${workspaces.settings} -> 'decisionCardsEnabled' = 'true'::jsonb`;
 
+/** Whether this workspace has decision cards turned on, inside a transaction of its own. */
+export async function workspaceHasDecisionCardsTx(
+  tx: Database,
+  workspaceId: string,
+): Promise<boolean> {
+  const [on] = await tx
+    .select({ id: workspaces.id })
+    .from(workspaces)
+    .where(and(eq(workspaces.id, workspaceId), cardsTurnedOn))
+    .limit(1);
+  return on !== undefined;
+}
+
 /** The account's workspaces that have decision cards turned on. */
 export async function listWorkspacesWithDecisionCards(
   db: Database,
