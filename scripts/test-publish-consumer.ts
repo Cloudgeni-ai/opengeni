@@ -482,6 +482,8 @@ try {
     "package/dist/machine-access.d.ts",
     "package/dist/encrypted-reasoning-refusal.js",
     "package/dist/encrypted-reasoning-refusal.d.ts",
+    "package/dist/provider-refusal.js",
+    "package/dist/provider-refusal.d.ts",
   ]) {
     if (!contractsTarballContents.split("\n").includes(artifact)) {
       throw new Error(`contracts tarball is missing ${artifact}`);

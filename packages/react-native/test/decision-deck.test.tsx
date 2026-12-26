@@ -182,7 +182,10 @@ mock.module("react-native", () => {
     accessibilityRole?: string;
     accessibilityState?: { checked?: boolean };
     onLayout?: HostProps["onLayout"];
+    style?: unknown;
   }) {
+    const style = typeof props.style === "function" ? props.style({ pressed: false }) : props.style;
+    const fill = [style].flat(3).find((each) => each?.backgroundColor)?.backgroundColor;
     return createElement(
       "button",
       {
@@ -195,6 +198,7 @@ mock.module("react-native", () => {
         "aria-label": props.accessibilityLabel,
         "data-role": props.accessibilityRole,
         "data-checked": props.accessibilityState?.checked ? "" : undefined,
+        "data-fill": fill,
       },
       typeof props.children === "function" ? props.children({ pressed: false }) : props.children,
     );
@@ -463,6 +467,8 @@ const answerAsked = async (allows: boolean) => {
 let writtenDown: (text: string) => void;
 let storage: Map<string, string>;
 const opened: string[] = [];
+/** What else the inbox has, or null when there is nothing. */
+let also: { label: string; onPress: () => void } | null = null;
 const copied: string[] = [];
 
 function Deck() {
@@ -488,6 +494,7 @@ function Deck() {
     focused,
     ...(drawsHtml ? { renderHtml: renderDecisionCardHtml } : {}),
     ...(allowed === null ? {} : { permission: PERMISSION }),
+    ...(also ? { also } : {}),
   } as never);
 }
 const PERMISSION = {
@@ -758,6 +765,28 @@ describe("the stack of decision cards on a phone", () => {
     await flush(2_000);
     expect(fixture.answers).toMatchObject([{ answer: "yes" }]);
     expect(button("Undo")).toBeUndefined();
+  });
+
+  test("the button the agent suggests stands out, and neither moves", async () => {
+    const fills = () => ({
+      yes: button("Merge")!.dataset.fill,
+      no: button("Don't merge")!.dataset.fill,
+    });
+    await open();
+    const { yes: filled, no: plain } = fills();
+    expect(filled).not.toBe(plain);
+    const { id } = store.getSnapshot().current!;
+    // Said in words alone, it changes nothing.
+    await change(id, { suggestion: { pick: "Don't merge." } });
+    expect(fills()).toEqual({ yes: filled, no: plain });
+    const order = () => buttons().map(nameOf);
+    const before = order();
+    await change(id, { suggestedChoiceId: "no" });
+    expect(fills()).toEqual({ yes: plain, no: filled });
+    expect(order()).toEqual(before);
+    await tap("Merge");
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([{ answer: "yes" }]);
   });
 
   test("undo brings the card back and sends nothing", async () => {
@@ -1767,6 +1796,27 @@ describe("questions and approvals in the stack on a phone", () => {
     await flush(6_000);
     const session = chosen.choices.find((each) => each.label === "Session")!;
     expect(fixture.answers).toMatchObject([{ answer: "choice", choiceId: session.id }]);
+  });
+
+  test("the list ends with the way to what isn't a card, when there is anything", async () => {
+    await open();
+    await tap("8 cards are waiting. Show all cards");
+    expect(button("Also in your inbox")).toBeUndefined();
+    await close();
+    let went = 0;
+    also = { label: "Also in your inbox", onPress: () => void (went += 1) };
+    try {
+      await open();
+      await tap("8 cards are waiting. Show all cards");
+      const sheet = mounted.container.querySelector("[data-sheet]")!;
+      expect(sheet.textContent!.endsWith("Also in your inbox")).toBe(true);
+      await tap("Also in your inbox");
+      expect(went).toBe(1);
+      // The list doesn't stay open over the page it leads to.
+      expect(mounted.container.querySelector("[data-sheet]")).toBeNull();
+    } finally {
+      also = null;
+    }
   });
 
   test("what an agent answered for them stands apart, and one press takes it back", async () => {

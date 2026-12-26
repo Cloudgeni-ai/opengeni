@@ -7,6 +7,10 @@ import {
   hasCodexUsageLimitType,
   isCodexTransportError,
 } from "@opengeni/codex";
+import {
+  PROVIDER_SAFETY_REFUSAL_CODE,
+  type ProviderRefusal,
+} from "@opengeni/contracts/provider-refusal";
 import { errorMessage } from "@opengeni/contracts/values";
 import {
   ActiveSessionHistoryLimitExceededError,
@@ -562,7 +566,7 @@ export function baseAgentRunFailurePayload(
   if (error instanceof AnthropicProviderRejection) {
     return {
       error: error.message,
-      code: error.code === "content_policy_violation" ? "provider_safety_refusal" : error.code,
+      code: error.code === "content_policy_violation" ? PROVIDER_SAFETY_REFUSAL_CODE : error.code,
       retryable: false,
       ...(error.request_id ? { requestId: error.request_id } : {}),
     };
@@ -572,7 +576,7 @@ export function baseAgentRunFailurePayload(
     return {
       error:
         "The model provider blocked this request through its safety systems. Automatic retries stopped.",
-      code: "provider_safety_refusal",
+      code: PROVIDER_SAFETY_REFUSAL_CODE,
       retryable: false,
       detail: safetyRefusalDiagnostic,
     };
@@ -1013,4 +1017,14 @@ export function baseAgentRunFailurePayload(
     };
   }
   return { error: message };
+}
+
+/** The provider's own reason for a safety refusal, when it gave one. */
+export function providerRefusalReason(error: unknown): ProviderRefusal | null {
+  let current = error;
+  for (let depth = 0; depth < 8 && current instanceof Error; depth += 1) {
+    if (current instanceof AnthropicProviderRejection) return current.refusal;
+    current = current.cause;
+  }
+  return null;
 }

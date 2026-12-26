@@ -152,6 +152,8 @@ beforeAll(async () => {
   await owned.admin`alter table scheduled_tasks
     add column if not exists steers_any_turn boolean not null default false`;
   await owned.admin`alter table scheduled_task_runs add column if not exists steer_outcome text`;
+  // And it writes the attempt, whose provider_refusal 2278 adds.
+  await owned.admin`alter table session_turn_attempts add column if not exists provider_refusal jsonb`;
   // Today's claim reads realtime owners, whose video_intervals 2053 adds.
   await owned.admin`alter table session_realtime_modes add column if not exists video_intervals jsonb`;
   // Today's advanceWorkspaceGeneration reads the physical reader ID when

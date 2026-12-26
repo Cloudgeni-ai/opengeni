@@ -61,7 +61,8 @@ export function InboxCards({ store }: { store: DecisionStackStore }) {
       router.push(appSessionPath(card.sessionId, card.workspaceId, card.eventSequence)),
     [],
   );
-  const moreWaiting = nativeInboxAttentionCount(useAppInbox().data) > 0;
+  const inbox = useAppInbox().data;
+  const moreWaiting = nativeInboxAttentionCount(inbox) > 0;
   const webBaseUrl = account?.baseUrl ?? null;
   // One renderer per chat, so a card's text is not laid out again as it moves.
   const markdownFor = useMemo(() => {
@@ -105,6 +106,7 @@ export function InboxCards({ store }: { store: DecisionStackStore }) {
         leading={<ChatsMenuButton />}
         above={<MoreInInbox />}
         moreWaiting={moreWaiting}
+        also={inbox && inbox.items.length > 0 ? ALSO_IN_INBOX : undefined}
         keyboardBottomOffset={tabBarHeight(insets.bottom)}
         focused={focused}
         permission={permission}
@@ -114,7 +116,13 @@ export function InboxCards({ store }: { store: DecisionStackStore }) {
   );
 }
 
-/** What else is in the inbox; nothing shows when there is nothing. */
+/** The way back to notes that were read and replies: they stay until they are dismissed. */
+const ALSO_IN_INBOX = {
+  label: "Also in your inbox",
+  onPress: () => router.push("/inbox-more"),
+};
+
+/** What else waits or is new in the inbox; nothing shows when nothing is. */
 function MoreInInbox() {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;

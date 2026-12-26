@@ -253,15 +253,17 @@ dates. Screens only draw it.
   it is only in that window: closed before, nothing is sent and the card still
   waits. If somebody else decided first, or the agent changed the email, the
   person is told and keeps their words.
-- What isn't a card (finished replies, billing, notifications) stays one tap away
-  and says so above the cards. Nothing counts twice. An unread note an agent
+- What isn't a card (finished replies, billing, notifications) stays one tap away:
+  above the cards while something is new or needs the person, and always at the
+  foot of the list. Nothing counts twice. An unread note an agent
   called `time_sensitive` shows its title there, since it can't wait to be found.
 - A choice's `preview` stands in full on a question's card, and the card scrolls.
   In a chat a long one scrolls in a box of its own, as before.
 
 The phone app's Inbox is the stack where cards are on
 (`packages/react-native/src/decision-cards/`, `apps/mobile/app/inbox.tsx`). A
-swipe right gives the card's suggested answer and left its refusal; the drag
+swipe right presses the yes button and left the no button, whichever of them the
+agent suggests (`suggestedChoiceId: "no"` only makes the no button stand out); the drag
 runs on the UI thread. `react-native-gesture-handler` is a peer dependency of
 that entry point alone. `opengeni://lab-cards` shows the stack over fixture
 data, without a server.

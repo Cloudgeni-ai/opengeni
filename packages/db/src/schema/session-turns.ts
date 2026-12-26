@@ -13,6 +13,7 @@ import {
   WORKSPACE_XAI_PROVIDER_ACCOUNT_AUTHORITY_SNAPSHOT_V1,
   type XaiProviderAccountAuthoritySnapshotV1,
 } from "@opengeni/contracts";
+import type { ProviderRefusal } from "@opengeni/contracts/provider-refusal";
 import { sql } from "drizzle-orm";
 import {
   bigint,
@@ -496,6 +497,10 @@ export const sessionTurnAttempts = pgTable(
     startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     closedAt: timestamp("closed_at", { withTimezone: true }),
+    // The provider's category and explanation when its safety systems refused
+    // this attempt. For people reading the failed chat, so it stays off the
+    // `turn.failed` event that agents, webhooks and embeds read.
+    providerRefusal: jsonb("provider_refusal").$type<ProviderRefusal>(),
     // The cancelled activity writes this after losing inference, user-visible
     // output, and workspace-persistence authority. Fenced/idempotent cleanup
     // and telemetry may still finish. Temporal activity cancellation or

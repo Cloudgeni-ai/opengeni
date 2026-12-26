@@ -23,7 +23,7 @@ import {
 import {
   AnthropicContextWindowError,
   AnthropicProtocolError,
-  AnthropicProviderRejection,
+  claudeRefusal,
   AnthropicSchemaEnforcementError,
   AnthropicStreamInterruptedError,
   BEDROCK_UNAUTHENTICATED,
@@ -545,8 +545,7 @@ export class AnthropicMessagesModel implements Model {
       requestId = response.headers.get("request-id") ?? undefined;
       const message = withReplayTransformations(object(await response.json()), response);
       progress.partial = { message, final: true };
-      if (message.stop_reason === "refusal")
-        throw new AnthropicProviderRejection("content_policy_violation", 200, requestId);
+      if (message.stop_reason === "refusal") throw claudeRefusal(message, requestId);
       this.acceptedApiKey(response);
       merged = mergePausedMessage(merged, message);
       progress.merged = merged;
@@ -904,11 +903,7 @@ export class AnthropicMessagesModel implements Model {
           message.usage = { ...message.usage, ...event.usage };
           partial.final = true;
           if (message.stop_reason === "refusal")
-            throw new AnthropicProviderRejection(
-              "content_policy_violation",
-              200,
-              response.headers.get("request-id") ?? undefined,
-            );
+            throw claudeRefusal(message, response.headers.get("request-id") ?? undefined);
           // Raised here, not at message_stop: the block that failed its
           // schema or ran out of context can stay open or hold cut-off JSON.
           if (

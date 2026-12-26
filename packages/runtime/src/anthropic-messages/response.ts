@@ -6,7 +6,7 @@ import { ARTIFACT_ORIGIN_KEY } from "../provider-history-adapter";
 import {
   AnthropicContextWindowError,
   AnthropicProtocolError,
-  AnthropicProviderRejection,
+  claudeRefusal,
   AnthropicSchemaEnforcementError,
   anthropicResponseShape,
   anthropicThinkingIsProgressUpdate,
@@ -33,8 +33,7 @@ export function anthropicResponse(
 ): ModelResponse {
   // A refused response can be HTTP 200 with no content blocks. It must not
   // become an empty successful response or admit a tool call from partial output.
-  if (message.stop_reason === "refusal")
-    throw new AnthropicProviderRejection("content_policy_violation", 200, requestId);
+  if (message.stop_reason === "refusal") throw claudeRefusal(message, requestId);
   if (message.stop_reason === "schema_enforcement_failed")
     throw new AnthropicSchemaEnforcementError({
       detail: anthropicResponseShape(message),
