@@ -21,7 +21,7 @@ import {
   normalizeWorkClaimNamespace,
   projectGoalStoppedBySessionFailure,
 } from "@opengeni/contracts";
-import { type SQL, and, desc, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
+import { type SQL, and, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import type { PgTransactionConfig } from "drizzle-orm/pg-core";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -33,18 +33,14 @@ import {
   type SessionDiscoveryControl,
   evaluateSessionDiscoveryControls,
 } from "../session-control/discovery-control";
-import {
-  projectSessionTextPrefix,
-  sessionMcpProgressScalarIsEncodedSql,
-  sessionTextStoragePrefixChars,
-} from "../session-mcp-progress";
-import { excludeUnclaimedHumanPromptEventFilter } from "../session-prompt-visibility";
+import { projectSessionTextPrefix } from "../session-mcp-progress";
 import { normalizeSessionActivityRevision } from "./list-cursors";
 import {
   sessionAuthorizationScopeFilter,
   sessionIdsCoveredByAuthorizationRoots,
   sessionMineSql,
 } from "./list-filters";
+import { latestSessionMessagesQuery } from "./latest-messages";
 import { EMPTY_SESSION_TREE_STATS, sessionTreeStatsForSessions } from "./tree-stats";
 
 export type SessionDiscoveryOrderBy = "createdAt" | "updatedAt" | "relevance";
@@ -1134,43 +1130,13 @@ export async function listSessionDiscoverySummaries(
     const queueBySession = new Map(
       queueCounts.map((entry) => [entry.sessionId, Number(entry.count)]),
     );
-    // Read enough stored characters to decode the preview: a string PostgreSQL
-    // cannot hold literally is stored encoded, and cutting it would show base64.
-    const latestText = sql`coalesce(
-      ${schema.sessionEvents.payload}->>'text',
-      ${schema.sessionEvents.payload}->>'message',
-      ${schema.sessionEvents.payload}->>'content'
-    )`;
     const latestMessages = options.includeLastMessage
-      ? await scopedDb
-          .selectDistinctOn([schema.sessionEvents.sessionId], {
-            sessionId: schema.sessionEvents.sessionId,
-            type: schema.sessionEvents.type,
-            // Extract only the bounded textual preview in PostgreSQL. Selecting
-            // the JSON payload here would re-materialize the exact multi-MB
-            // event bodies this compact discovery path exists to avoid.
-            codecVersion: schema.sessionEvents.payloadCodecVersion,
-            storedPrefix: sql<string | null>`left(${latestText}, case
-              when ${schema.sessionEvents.payloadCodecVersion} is null
-                then ${SESSION_DISCOVERY_MESSAGE_MAX_CHARS}::integer
-              else ${sessionTextStoragePrefixChars(SESSION_DISCOVERY_MESSAGE_MAX_CHARS)}::integer
-            end)`,
-            storedChars: sql<number | null>`char_length(${latestText})::integer`,
-            encoded: sessionMcpProgressScalarIsEncodedSql(
-              latestText,
-              schema.sessionEvents.payloadCodecVersion,
-            ),
-          })
-          .from(schema.sessionEvents)
-          .where(
-            and(
-              eq(schema.sessionEvents.workspaceId, workspaceId),
-              inArray(schema.sessionEvents.sessionId, ids),
-              inArray(schema.sessionEvents.type, ["user.message", "agent.message.completed"]),
-              excludeUnclaimedHumanPromptEventFilter(workspaceId),
-            ),
-          )
-          .orderBy(schema.sessionEvents.sessionId, desc(schema.sessionEvents.sequence))
+      ? await latestSessionMessagesQuery(
+          scopedDb,
+          workspaceId,
+          ids,
+          SESSION_DISCOVERY_MESSAGE_MAX_CHARS,
+        )
       : [];
     const latestBySession = new Map(latestMessages.map((entry) => [entry.sessionId, entry]));
     const sessions = page.map((row): SessionDiscoverySummary => {
