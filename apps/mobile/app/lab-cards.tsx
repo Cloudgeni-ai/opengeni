@@ -128,6 +128,7 @@ function CardsLabBody({ params }: { params: Params }) {
           onCopy={(text) => void copyText(text)}
           useVoice={params.voice === "on" ? useSpokenSample : useNoVoice}
           moreWaiting={params.more === "1"}
+          also={ALSO}
           keyboardBottomOffset={under}
           permission={permission}
         />
@@ -136,6 +137,8 @@ function CardsLabBody({ params }: { params: Params }) {
     </AiConsentLabGate>
   );
 }
+
+const ALSO = { label: "Also in your inbox", onPress: () => undefined };
 
 const workspaceName = (id: string) =>
   DECISION_CARDS_FIXTURE_WORKSPACES.find((each) => each.id === id)?.name ?? null;
